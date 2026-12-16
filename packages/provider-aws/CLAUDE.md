@@ -62,6 +62,8 @@ bun test
   policy documents are generated from the CloudFormation renderers (`src/tofu/policies.ts`, `bun run tofu:policies`):
   never edit a `*.json.tftpl` by hand. A change to `ceilings.ts`, `access.ts`'s apps boundary or `deployer.ts`
   regenerates them in the same commit; `policies.test.ts` fails while one is stale, and `tofu.live.test.ts` (CI's
-  `tofu` job) plans the module with a mock provider and compares every document, name and path. The coordinates an
+  `tofu` job) plans the module with a mock provider and compares every document and setting. What CloudFormation
+  keeps (`Retain`, or never deletes, like GitHub's OIDC provider) is `prevent_destroy` there, the bucket's settings
+  included, since the module holds them as resources of their own. The coordinates an
   operator's module outputs (`src/tofu/coordinates.ts`, ADR-0092 §3) carry each stack's outputs under the keys the
   stacks use and are read by the same parsers; `platform install` does not take them yet.

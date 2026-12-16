@@ -68,7 +68,7 @@ variable "audit_bucket_days" {
 }
 
 variable "create_github_oidc_provider" {
-  description = "Whether to create the account's OIDC provider for GitHub Actions; false where the account already holds one, which must list the sts.amazonaws.com audience."
+  description = "Whether this module creates and keeps the account's OIDC provider for GitHub Actions; false where the account held one before, which the plan reads and which must list the sts.amazonaws.com audience. A provider this module created stays in its state: see the README before setting false."
   type        = bool
   default     = true
 }

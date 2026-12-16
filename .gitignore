@@ -42,3 +42,8 @@ packages/runner-container/docker/vendor/
 
 # OpenTofu's working directories; the lock files are committed.
 .terraform/
+# An operator's state and variables never belong here (packages/provider-aws/tofu/README.md).
+*.tfstate
+*.tfstate.*
+*.tfvars
+*.tfvars.json

@@ -24,14 +24,13 @@ export interface BootstrapPolicyInput {
 
 type PolicyName = 'platform-boundary' | 'apps-boundary' | 'trail-bucket-policy' | 'audit-bucket-policy' | 'deployer-trust'
 
-/** A value inside a rendered template, reached by its keys; a renderer change that moves it fails here. */
-function at(value: JsonValue, path: readonly string[]): JsonValue {
+/** A value inside a rendered template, reached by its keys and indexes; a renderer change that moves it fails here. */
+export function at(value: JsonValue, path: readonly (string | number)[]): JsonValue {
 	let current = value
 	for (const key of path) {
-		if (typeof current !== 'object' || current === null || Array.isArray(current) || !Object.hasOwn(current, key)) {
-			throw new Error(`tofu: the rendered template has no ${path.join('.')}`)
-		}
-		const next = current[key]
+		const next = typeof key === 'number'
+			? (Array.isArray(current) ? current[key] : undefined)
+			: (typeof current === 'object' && current !== null && !Array.isArray(current) && Object.hasOwn(current, key) ? current[key] : undefined)
 		if (next === undefined) throw new Error(`tofu: the rendered template has no ${path.join('.')}`)
 		current = next
 	}
@@ -113,7 +112,7 @@ export function bootstrapPolicyTemplates(): Readonly<Record<string, string>> {
 /** Writes the templates, or with `check` names each file that differs from what the renderers make. */
 async function sync(check: boolean): Promise<string[]> {
 	const expected = bootstrapPolicyTemplates()
-	await mkdir(BOOTSTRAP_POLICY_DIR, { recursive: true })
+	if (!check) await mkdir(BOOTSTRAP_POLICY_DIR, { recursive: true })
 	const present = (await readdir(BOOTSTRAP_POLICY_DIR)).filter((name) => name.endsWith('.json.tftpl'))
 	const stale: string[] = []
 	for (const name of present) {

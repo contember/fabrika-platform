@@ -5,6 +5,10 @@ stacks ([ADR-0092](../../../docs/decisions/0092-the-installation-is-a-model-each
 stays what `fabrika platform install` applies; nothing here changes it. An installation uses one path for its whole
 life: moving between them is a reinstall.
 
+**Not usable on its own yet.** No `fabrika platform` command reads what these modules make: `init` and `install`
+expect the CloudFormation ceilings stack and would collide with the module's names. The modules land first so their
+parity with the CloudFormation path is checked in CI while the install learns to take an operator's coordinates.
+
 OpenTofu `1.13.2` (`.opentofu-version`), the `hashicorp/aws` provider the lock files pin.
 
 ## `bootstrap/`
@@ -19,22 +23,48 @@ whenever a release changes it:
 - the deployer, the role the sidecar workflow takes: administrator access inside the platform's ceiling, trusted only
   by one repository's workflow in one GitHub Environment, compared by GitHub's numeric ids.
 
+`bootstrap/` is a root module. Copy it, at the release tag the installation runs, into the operator's own
+infrastructure repository and add a backend block there, for example `backend.tf` with `terraform { backend "s3" {} }`.
+Without one, `-backend-config` only warns and the state stays local. Keep the state where the deployer cannot write it,
+in another account: the platform's ceiling does not protect a state bucket.
+
 ```bash
-cd bootstrap
-tofu init                       # with the operator's state backend: a backend block or -backend-config
+tofu init -backend-config=backend.hcl
 tofu plan -var-file=installation.tfvars
 tofu apply -var-file=installation.tfvars
 ```
 
 `installation.tfvars` names `account_id`, `region`, `repository`, `repository_owner_id`, `repository_id`,
 `environment`, `cloudtrail` and `audit_bucket_days` (a number of days, or `null`); `cloudtrail` and `audit_bucket_days`
-have no default, because only the operator knows whether the account keeps a trail already. The plan stops when the
-credentials are another account's than `account_id`.
+have no default, because only the operator knows whether the account keeps a trail already. Every operation stops
+when the credentials are another account's than `account_id` (`allowed_account_ids`).
 
 The platform's ceiling names the deployer, the GitHub provider and both ceilings by ARN and denies every platform role
-any change to them, so the names and paths here are fixed. The trail's and the audit bucket's buckets are kept
-(`prevent_destroy`): their names are global and predictable. Turning `cloudtrail` off on an installation that had it
-removes the trail; take the bucket out of the state first (`tofu state rm`), as CloudFormation keeps it.
+any change to them, so the names and paths here are fixed.
+
+### What is never deleted
+
+The module keeps what the CloudFormation path keeps, under `prevent_destroy`, so a plan that would delete it stops:
+
+- **the trail's and the audit bucket's buckets with their settings** (versioning, Object Lock retention, public access
+  block, ownership, encryption): their names are global and predictable, and the files are the installation's evidence.
+  Turning `cloudtrail` off, or `audit_bucket_days` to `null`, on an installation that had them takes them out of the
+  state first; the plan then deletes the trail and the bucket's policy, as CloudFormation does:
+
+  ```bash
+  tofu state rm 'aws_s3_bucket.trail[0]' 'aws_s3_bucket_versioning.trail[0]' \
+    'aws_s3_bucket_public_access_block.trail[0]' 'aws_s3_bucket_ownership_controls.trail[0]' \
+    'aws_s3_bucket_server_side_encryption_configuration.trail[0]'
+  tofu state rm 'aws_s3_bucket.audit[0]' 'aws_s3_bucket_versioning.audit[0]' \
+    'aws_s3_bucket_object_lock_configuration.audit[0]' 'aws_s3_bucket_public_access_block.audit[0]' \
+    'aws_s3_bucket_ownership_controls.audit[0]' 'aws_s3_bucket_server_side_encryption_configuration.audit[0]'
+  ```
+
+  Turned on again, the apply fails on the bucket's name until the operator deletes the old bucket, as on CloudFormation.
+- **the account's GitHub OIDC provider**, which other workflows may use. The module changes none of its audiences.
+  Where the account held one before, set `create_github_oidc_provider = false`: the plan reads it and stops unless it
+  lists `sts.amazonaws.com`. To hand over one the module created, `tofu state rm 'aws_iam_openid_connect_provider.github[0]'`
+  before setting `false`.
 
 The policy documents in `bootstrap/policies/` are generated from the CloudFormation renderers, so both paths hold the
 same ceilings; `bun run --filter @fabrika/provider-aws tofu:policies` rewrites them, and CI's `tofu` job checks the

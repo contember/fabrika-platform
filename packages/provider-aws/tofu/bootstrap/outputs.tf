@@ -20,10 +20,10 @@ output "github_oidc_provider_arn" {
 
 output "trail_bucket" {
   description = "The trail's bucket, where the installation keeps its own trail."
-  value       = var.cloudtrail ? aws_s3_bucket.trail[0].id : null
+  value       = var.cloudtrail ? aws_s3_bucket.trail[0].bucket : null
 }
 
 output "audit_bucket" {
   description = "The audit bucket IAM exports to, where the installation keeps one."
-  value       = var.audit_bucket_days == null ? null : aws_s3_bucket.audit[0].id
+  value       = var.audit_bucket_days == null ? null : aws_s3_bucket.audit[0].bucket
 }
