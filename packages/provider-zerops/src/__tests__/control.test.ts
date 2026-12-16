@@ -2094,14 +2094,16 @@ describe('Zerops ControlProvider lifecycle', () => {
 		expect(recorded.envWrites).toEqual([])
 	})
 
-	test("refuses a secret named as the owned bootstrap's marker, for an application that does not own its database too", async () => {
+	test("refuses a secret named as the owned bootstrap's marker or digest, for an application that does not own its database too", async () => {
 		const control = createTestControlProvider({ accessToken: 'zt-secret', api: makeApi(recorded) })
 		if (control.secrets === undefined) {
 			throw new Error('expected Zerops managed secrets')
 		}
-		await expect(control.secrets.put({ environment: environment(), name: 'FABRIKA_OWNED_BOOTSTRAP_OF', value: 'notes' })).rejects.toThrow(
-			'zerops: application configuration uses a Fabrika-managed environment name',
-		)
+		for (const name of ['FABRIKA_OWNED_BOOTSTRAP_OF', 'FABRIKA_OWNED_BOOTSTRAP_DIGEST']) {
+			await expect(control.secrets.put({ environment: environment(), name, value: 'notes' })).rejects.toThrow(
+				'zerops: application configuration uses a Fabrika-managed environment name',
+			)
+		}
 		expect(recorded.envWrites).toEqual([])
 	})
 

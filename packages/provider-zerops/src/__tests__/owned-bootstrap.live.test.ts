@@ -7,17 +7,19 @@
 //
 // WHAT IT DOES TO THE PROJECT. It imports a `postgresql:single@18` and an `alpine/bun@1.3` deploy service named
 // `ob<run id>*`, writes the two login passwords on the deploy service as SENSITIVE variables it generates, and runs the
-// deploy's own bootstrap step (`runOwnedBootstrap`) three times: once with a bootstrap that creates both logins with
-// `Bun.SQL` and connects as the migrating one, once with one that exits 1, and once more after it imported an
-// `ob<run id>boot` itself with the step's own import (its `FABRIKA_OWNED_BOOTSTRAP_OF` marker included), a leftover the
-// step must recognise and delete first. Each run creates and deletes its own `ob<run id>boot`. Afterwards it deletes,
-// by id, only the services it created, a failed case included. It settles what the reference documents leave
-// UNVERIFIED: that a SENSITIVE variable of the deploy service resolves through a cross-service reference inside the
-// bootstrap's container, and that the marker an import writes is listed by name. Both bootstraps print a marker their
-// command does not spell, and the relayed build log must not carry it: the runtime window, with the superuser, is never
-// relayed.
+// deploy's own bootstrap step (`runOwnedBootstrap`) against the same two services, in order: with a bootstrap that
+// creates both logins with `Bun.SQL` and connects as the migrating one (it runs and records its digest on the deploy
+// service), again unchanged (it skips and imports nothing), with an extra argument (it runs again and records the new
+// digest), with one that exits 1, and once more after it imported an `ob<run id>boot` itself with the step's own import
+// (its `FABRIKA_OWNED_BOOTSTRAP_OF` marker included), a leftover the step must recognise and delete first. The cases
+// build on each other's digest, so they run in this order. Each run that is due creates and deletes its own
+// `ob<run id>boot`. Afterwards it deletes, by id, only the services it created, a failed case included. It settles what
+// the reference documents leave UNVERIFIED: that a SENSITIVE variable of the deploy service resolves through a
+// cross-service reference inside the bootstrap's container, and that the marker an import writes is listed by name.
+// Both bootstraps print a marker their command does not spell, and the relayed build log must not carry it: the runtime
+// window, with the superuser, is never relayed.
 //
-// The token is read here and put in one header. No variable value is ever logged or asserted on.
+// The token is read here and put in one header. No variable value is logged or asserted on but the plain digest.
 
 import type { ProviderRunEvents } from '@fabrika/provider-contract'
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
@@ -25,8 +27,8 @@ import { createZeropsApi, waitForProcess, type ZeropsApi } from '../api'
 import { defaultSleep } from '../collaborators'
 import { FABRIKA_CHECK_VERSION, renderOwnedBootstrapDescriptor, ZEROPS_START_MIN_RAM_GB, type ZeropsOwnedExecution } from '../execution'
 import { createZeropsArtifactSourceDescriptor } from '../manifest'
-import { type OwnedBootstrapRun, renderOwnedBootImportYaml, runOwnedBootstrap } from '../owned-bootstrap'
-import { generateLoginPassword, loginPasswordVariable, ownedBootHostname } from '../owned-database'
+import { ownedBootstrapFingerprint, type OwnedBootstrapRun, renderOwnedBootImportYaml, runOwnedBootstrap } from '../owned-bootstrap'
+import { generateLoginPassword, loginPasswordVariable, OWNED_BOOTSTRAP_DIGEST, ownedBootHostname } from '../owned-database'
 import type { ZeropsSourcePort } from '../source/port'
 import type { ZeropsOwnedRuntime } from '../types'
 import { type ArchiveFile, probeArchive } from './platform-facts-archive'
@@ -58,8 +60,8 @@ const RUN_PREFIX = 'ob'
 if (account === null) {
 	console.warn(
 		`owned-bootstrap.live.test.ts skipped: set ${TOKEN_VAR} and ${PROJECT_VAR} to run the database bootstrap against a real Zerops account — `
-			+ `it imports a throwaway PostgreSQL and a deploy service named ${RUN_PREFIX}*, runs the bootstrap three times (each on its own `
-			+ 'throwaway service), and deletes every service it created again',
+			+ `it imports a throwaway PostgreSQL and a deploy service named ${RUN_PREFIX}*, runs the bootstrap step five times (each due run on `
+			+ 'its own throwaway service), and deletes every service it created again',
 	)
 }
 
@@ -175,6 +177,8 @@ describe.skipIf(account === null)('the database bootstrap, against a real Zerops
 	/** Every service this file created, by the id its import answered: teardown deletes these and nothing else. */
 	const created: { hostname: string; id: string }[] = []
 	let api: ZeropsApi
+	let deployServiceId = ''
+	let databaseServiceId = ''
 
 	let lines: string[] = []
 	/** The step's own `imported <boot> (<id>)` line names the service it created. */
@@ -192,7 +196,8 @@ describe.skipIf(account === null)('the database bootstrap, against a real Zerops
 			source: archiveSource(filesOf(runId)),
 			sleep: defaultSleep,
 			projectId: account?.projectId ?? '',
-			deployService: { hostname: deployService, type: 'alpine/bun@1.3', minRam: ZEROPS_START_MIN_RAM_GB },
+			deployService: { hostname: deployService, serviceId: deployServiceId, type: 'alpine/bun@1.3', minRam: ZEROPS_START_MIN_RAM_GB },
+			declaration: { bootstrap: runtime.bootstrap, logins: runtime.logins, databaseHostname: database },
 			descriptor: renderOwnedBootstrapDescriptor(contents, undefined, deployService, owned, FABRIKA_CHECK_VERSION),
 			upload: {
 				runId,
@@ -244,7 +249,10 @@ describe.skipIf(account === null)('the database bootstrap, against a real Zerops
 			await waitForProcess({ api, processId: process.id, sleep: defaultSleep, signal, label: 'the import' })
 		}
 		const deploy = imported.services.find((service) => service.name === deployService)
-		if (deploy === undefined) throw new Error('owned-bootstrap.live: the import did not report the deploy service')
+		const db = imported.services.find((service) => service.name === database)
+		if (deploy === undefined || db === undefined) throw new Error('owned-bootstrap.live: the import did not report both services')
+		deployServiceId = deploy.id
+		databaseServiceId = db.id
 		// As registration writes them: sensitive, generated here, never printed.
 		for (const key of [loginPasswordVariable(LOGINS.migrate), loginPasswordVariable(LOGINS.serve)]) {
 			await api.putServiceEnv({ serviceId: deploy.id, key, value: generateLoginPassword(), sensitive: true, signal })
@@ -277,17 +285,52 @@ describe.skipIf(account === null)('the database bootstrap, against a real Zerops
 
 	const runtime = (bootstrap: string): ZeropsOwnedRuntime => ({ bootstrap, build: 'true', migrate: 'true', start: 'true', logins: LOGINS })
 
-	test('creates both logins with the passwords of the deploy service, relays no runtime line, and deletes its service', async () => {
+	const fingerprintOf = (bootstrapCommand: string): Promise<string> =>
+		ownedBootstrapFingerprint({ bootstrap: bootstrapCommand, logins: LOGINS, database: { hostname: database, serviceId: databaseServiceId } })
+
+	/** The deploy service's digest record: present, plain, and its value. The digest is no secret. */
+	const storedDigest = async (): Promise<string | undefined> => {
+		const records = await api.listServiceEnv({ serviceId: deployServiceId, signal: AbortSignal.timeout(30_000) })
+		const record = records.find((candidate) => candidate.key === OWNED_BOOTSTRAP_DIGEST)
+		expect(record?.sensitive).toBe(false)
+		return record === undefined || record.sensitive ? undefined : record.content
+	}
+
+	test('runs on the first deploy and records its digest, skips an unchanged declaration, and runs a changed one again', async () => {
+		// (a) The first run creates both logins with the passwords of the deploy service, relays no runtime line, and
+		// deletes its service.
 		await bootstrap(runtime('bun bootstrap.ts'))
 		expect(await exists(boot)).toBe(false)
+		expect(lines).toContain('  the bootstrap runs: no bootstrap has run on this deploy service')
 		expect(lines).toContain(`  the bootstrap ran; ${boot} is deleted`)
 		expectBuildLinesWithoutMarker()
-	}, CASE_TIMEOUT_MS)
+		const first = await fingerprintOf('bun bootstrap.ts')
+		expect(await storedDigest()).toBe(first)
 
-	test('a bootstrap that exits 1 fails the step, relays no runtime line, and its service is deleted too', async () => {
+		// (b) The same declaration skips: no import, so no boot service.
+		const createdBefore = created.length
+		await bootstrap(runtime('bun bootstrap.ts'))
+		expect(lines.some((line) => /^ {2}bootstrap declaration unchanged \([0-9a-f]{12}\); skipped$/.test(line))).toBe(true)
+		expect(lines.filter((line) => line.startsWith('  imported '))).toEqual([])
+		expect(created.length).toBe(createdBefore)
+		expect(await exists(boot)).toBe(false)
+		expect(await storedDigest()).toBe(first)
+
+		// (c) A changed command runs again and records its own digest.
+		await bootstrap(runtime('bun bootstrap.ts --again'))
+		expect(lines.some((line) => line.startsWith('  the bootstrap runs: the bootstrap declaration changed ('))).toBe(true)
+		expect(lines).toContain(`  the bootstrap ran; ${boot} is deleted`)
+		expect(await exists(boot)).toBe(false)
+		const second = await fingerprintOf('bun bootstrap.ts --again')
+		expect(second).not.toBe(first)
+		expect(await storedDigest()).toBe(second)
+	}, CASE_TIMEOUT_MS * 2 + SETUP_TIMEOUT_MS)
+
+	test('a bootstrap that exits 1 fails the step, relays no runtime line, records no digest, and its service is deleted too', async () => {
 		await expect(bootstrap(runtime('bun marker.ts && exit 1'))).rejects.toThrow('zerops: the database bootstrap failed')
 		expect(await exists(boot)).toBe(false)
 		expectBuildLinesWithoutMarker()
+		expect(await storedDigest()).toBe(await fingerprintOf('bun bootstrap.ts --again'))
 	}, CASE_TIMEOUT_MS)
 
 	test('deletes a leftover under the bootstrap hostname (its runtime, the marker) first, then runs on a service of its own', async () => {
@@ -303,6 +346,7 @@ describe.skipIf(account === null)('the database bootstrap, against a real Zerops
 		created.push({ hostname: boot, id: leftover.id })
 		for (const process of leftover.processes) await waitForProcess({ api, processId: process.id, sleep: defaultSleep, signal, label: 'the leftover' })
 
+		// A declaration other than the stored one, so the run is due; the sweep runs before the gate either way.
 		await bootstrap(runtime('bun bootstrap.ts'))
 		expect(lines).toContain(`  deleting ${boot}, the bootstrap service an interrupted deploy left`)
 		const own = created.at(-1)

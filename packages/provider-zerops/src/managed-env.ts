@@ -8,18 +8,19 @@ import {
 	type PreparedZeropsDescriptor,
 	selectZeropsDescriptorSetup,
 } from './descriptor'
-import { OWNED_BOOTSTRAP_MARKER } from './owned-database'
+import { OWNED_BOOTSTRAP_DIGEST, OWNED_BOOTSTRAP_MARKER } from './owned-database'
 
 const refuse = (): never => {
 	throw new Error('zerops: application configuration uses a Fabrika-managed environment name')
 }
 
 /**
- * Refuse every framework-only name (ADR-0043), not only the ones a deploy writes today, and the owned bootstrap's
- * marker: a service an application declares never carries it, so the bootstrap's sweep never takes one for a leftover.
+ * Refuse every framework-only name (ADR-0043), not only the ones a deploy writes today, and the owned bootstrap's two:
+ * its marker, so the sweep never takes a declared service for a leftover, and its digest, so no application skips its
+ * own bootstrap.
  */
 export function assertAuthoredManagedName(name: string): void {
-	if (isFrameworkVariableName(name) || name === OWNED_BOOTSTRAP_MARKER) refuse()
+	if (isFrameworkVariableName(name) || name === OWNED_BOOTSTRAP_MARKER || name === OWNED_BOOTSTRAP_DIGEST) refuse()
 }
 
 /**

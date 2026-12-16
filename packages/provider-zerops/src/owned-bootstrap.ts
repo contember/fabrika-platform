@@ -1,9 +1,13 @@
 // The bootstrap of an application that owns its database (ADR-0098 rule 8), run by the deploy before a version is
 // reserved: a throwaway service in the application's project, built from the same commit, whose one init command runs
-// `runtime.owned.bootstrap` with the PostgreSQL superuser. The step deletes the service it imported on success, failure
-// and cancel. It survives, holding the superuser, when the lease is lost first (ADR-0044), when its deletion fails or
-// times out, when the import request fails after the platform created it, and when the invocation stops inside the
-// step: Control settles such a run, which recorded no external id, without calling the provider. The registration's
+// `runtime.owned.bootstrap` with the PostgreSQL superuser. It runs on the first deploy and whenever its declaration
+// changes: the command, the logins, or the database service (its hostname and id, so a recreated one reruns). The deploy
+// service's plain `FABRIKA_OWNED_BOOTSTRAP_DIGEST` holds the fingerprint of the one that last reached `ACTIVE`; a deploy
+// with an equal one skips the bootstrap, and deleting the variable forces a rerun. The leftover sweep runs either way.
+// The step deletes the service it imported on success, failure and cancel. It survives, holding the superuser, when the
+// lease is lost first (ADR-0044), when its deletion fails or times out, when the import request fails after the
+// platform created it, and when the invocation stops inside the step: Control settles such a run, which recorded no
+// external id, without calling the provider. The registration's
 // claim keeps the name this environment's, but the claim does not prove what stands under it: the next deploy deletes
 // a leftover only when it carries the marker the step's import writes and looks like one (`assertBootLeftover`), and
 // otherwise stops until an operator removes it.
@@ -28,11 +32,13 @@ import {
 	type ZeropsLogAccess,
 	type ZeropsProcess,
 	type ZeropsService,
+	type ZeropsServiceEnv,
 } from './api'
+import { readableContent } from './api/service-env-response'
 import type { Sleeper } from './collaborators'
 import { ENV_ISOLATION, renderYaml } from './compile'
 import type { PreparedZeropsDescriptor } from './descriptor'
-import { isOwnedDatabaseVariableName, OWNED_BOOTSTRAP_MARKER, ownedBootHostname } from './owned-database'
+import { isOwnedDatabaseVariableName, OWNED_BOOTSTRAP_DIGEST, OWNED_BOOTSTRAP_MARKER, ownedBootHostname } from './owned-database'
 import { zeropsRunAttempt } from './run-attempt'
 import { isZeropsUploadDestination } from './source'
 import type { ZeropsSourcePort, ZeropsSourcePrivateBinding } from './source/port'
@@ -62,18 +68,77 @@ const BOOT_LOG_TIMEOUT_MS = 10_000
  */
 const BOOT_DELETE_TIMEOUT_MS = 6 * 60_000
 
+/** What the bootstrap's fingerprint covers; nothing in it is secret. */
+export interface OwnedBootstrapDeclaration {
+	readonly bootstrap: string
+	readonly logins: { readonly migrate: string; readonly serve: string }
+	readonly database: { readonly hostname: string; readonly serviceId: string }
+}
+
+/** `sha256:<hex>` of the declaration as canonical JSON: every key in a fixed order, no whitespace. */
+export async function ownedBootstrapFingerprint(declaration: OwnedBootstrapDeclaration): Promise<string> {
+	const canonical = JSON.stringify({
+		bootstrap: declaration.bootstrap,
+		database: { hostname: declaration.database.hostname, serviceId: declaration.database.serviceId },
+		logins: { migrate: declaration.logins.migrate, serve: declaration.logins.serve },
+	})
+	const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(canonical)))
+	return `sha256:${Array.from(digest, (byte) => byte.toString(16).padStart(2, '0')).join('')}`
+}
+
+/** The fingerprint's first hex characters, for a log line. */
+const shortDigest = (fingerprint: string): string => fingerprint.slice('sha256:'.length, 'sha256:'.length + 12)
+
+/** Whether the bootstrap runs: unless the deploy service holds, readable, the fingerprint of this very declaration. */
+export const ownedBootstrapDue = (stored: ZeropsServiceEnv | undefined, fingerprint: string): boolean => readableContent(stored) !== fingerprint
+
+/** What the gate decided, and why, in words for the run log. */
+export interface OwnedBootstrapGate {
+	readonly due: boolean
+	readonly reason: string
+	/** Null when the database service does not exist yet, which only a dry run before the first import meets. */
+	readonly fingerprint: string | null
+}
+
 /**
- * Whether this deploy runs the bootstrap. Every deploy does for now; whether only the first deploy and a changed
- * declaration should (a marker on the deploy service) is undecided, and plugs in here.
+ * Read the gate: the database service's id and the deploy service's stored digest. `bound` runs each request (the step's
+ * deadline, or the bare signal of a dry run). Reads only.
  */
-export const ownedBootstrapDue = (): boolean => true
+export async function readOwnedBootstrapGate(input: {
+	readonly api: Pick<ZeropsApi, 'findService' | 'listServiceEnv'>
+	readonly projectId: string
+	readonly deployServiceId: string
+	readonly declaration: OwnedBootstrapRun['declaration']
+	readonly bound: <T>(request: (signal: AbortSignal) => Promise<T>) => Promise<T>
+}): Promise<OwnedBootstrapGate> {
+	const { api, declaration } = input
+	const database = await input.bound((signal) => api.findService({ projectId: input.projectId, hostname: declaration.databaseHostname, signal }))
+	if (database === null) return { due: true, reason: `the database service ${declaration.databaseHostname} does not exist yet`, fingerprint: null }
+	const fingerprint = await ownedBootstrapFingerprint({
+		bootstrap: declaration.bootstrap,
+		logins: declaration.logins,
+		database: { hostname: declaration.databaseHostname, serviceId: database.id },
+	})
+	const records = await input.bound((signal) => api.listServiceEnv({ serviceId: input.deployServiceId, signal }))
+	const stored = records.find((record) => record.key === OWNED_BOOTSTRAP_DIGEST)
+	if (!ownedBootstrapDue(stored, fingerprint)) {
+		return { due: false, reason: `bootstrap declaration unchanged (${shortDigest(fingerprint)})`, fingerprint }
+	}
+	const previous = readableContent(stored)
+	const reason = stored === undefined
+		? 'no bootstrap has run on this deploy service'
+		: previous === undefined
+		? `${OWNED_BOOTSTRAP_DIGEST} is not readable`
+		: `the bootstrap declaration changed (${shortDigest(previous)} → ${shortDigest(fingerprint)})`
+	return { due: true, reason, fingerprint }
+}
 
 /**
  * The services-only import of the boot service: one container of the deploy service's type, isolated like every service
  * fabrika creates. `override: false`, unlike a steady-state import: a service that appeared under the name since the
  * leftover check fails the import instead of being adopted, deployed with the superuser and deleted.
  */
-export const renderOwnedBootImportYaml = (deployService: OwnedBootstrapRun['deployService']): string =>
+export const renderOwnedBootImportYaml = (deployService: Pick<OwnedBootstrapRun['deployService'], 'hostname' | 'type' | 'minRam'>): string =>
 	renderYaml({
 		services: [{
 			hostname: ownedBootHostname(deployService.hostname),
@@ -94,6 +159,7 @@ export interface OwnedBootstrapRun {
 		ZeropsApi,
 		| 'findService'
 		| 'listServiceEnv'
+		| 'putServiceEnv'
 		| 'deleteService'
 		| 'importServices'
 		| 'getProcess'
@@ -112,7 +178,13 @@ export interface OwnedBootstrapRun {
 	 * The deploy service's hostname and declared type, and the minimum RAM its boot service starts with
 	 * (`ownedBootMinRam`): the boot service is `ownedBootHostname(hostname)`, of the same type.
 	 */
-	readonly deployService: { readonly hostname: string; readonly type: string; readonly minRam: number }
+	readonly deployService: { readonly hostname: string; readonly serviceId: string; readonly type: string; readonly minRam: number }
+	/** What the fingerprint covers but the database service's id, which the step reads. */
+	readonly declaration: {
+		readonly bootstrap: string
+		readonly logins: OwnedBootstrapDeclaration['logins']
+		readonly databaseHostname: string
+	}
 	/** `renderOwnedBootstrapDescriptor`'s output. Never logged: it names the superuser. */
 	readonly descriptor: PreparedZeropsDescriptor
 	/** The commit the deploy builds, uploaded the way `upload-source` uploads it; the boot version is named after `runId`. */
@@ -149,14 +221,26 @@ export async function runOwnedBootstrap(input: OwnedBootstrapRun): Promise<void>
 		input.assertRunning(signal)
 		await bounded(input, signal, (bound) => deleteBootService(input, leftover.id, hostname, bound))
 	}
-	if (!ownedBootstrapDue()) {
-		log('  the bootstrap is not due')
+	// After the sweep: a leftover may hold the superuser whether or not a bootstrap is due.
+	const gate = await readOwnedBootstrapGate({
+		api,
+		projectId,
+		deployServiceId: input.deployService.serviceId,
+		declaration: input.declaration,
+		bound: (request) => bounded(input, signal, request),
+	})
+	if (!gate.due) {
+		log(`  ${gate.reason}; skipped`)
 		return
 	}
+	const { fingerprint } = gate
+	if (fingerprint === null) throw new Error(`zerops: the bootstrap cannot run: ${gate.reason}`)
+	log(`  the bootstrap runs: ${gate.reason}`)
 	const imported: BootImport = { requested: false, serviceId: null }
 	let failure: { readonly error: unknown } | null = null
 	try {
 		await bootstrapOnce(input, hostname, imported)
+		await recordDigest(input, fingerprint)
 	} catch (error) {
 		failure = { error }
 	}
@@ -173,6 +257,29 @@ export async function runOwnedBootstrap(input: OwnedBootstrapRun): Promise<void>
 	if (removal !== null) throw removal
 	assertBeforeDeadline(input)
 	log(`  the bootstrap ran; ${hostname} is deleted`)
+}
+
+/**
+ * Record the fingerprint on the deploy service once the boot version is `ACTIVE`, plain so the next deploy can compare it.
+ * A failed write only warns: the bootstrap succeeded, and running it again on the next deploy is safe.
+ */
+const recordDigest = async (input: OwnedBootstrapRun, fingerprint: string): Promise<void> => {
+	try {
+		await input.api.putServiceEnv({
+			serviceId: input.deployService.serviceId,
+			key: OWNED_BOOTSTRAP_DIGEST,
+			value: fingerprint,
+			sensitive: false,
+			signal: within(input, followLeaseLoss(input.signal)),
+		})
+		input.log(`  ${OWNED_BOOTSTRAP_DIGEST}: ${shortDigest(fingerprint)}`)
+	} catch (error) {
+		input.log(
+			`  [warn] ${OWNED_BOOTSTRAP_DIGEST} was not written (${
+				error instanceof Error ? error.message : 'unknown error'
+			}); the next deploy runs the bootstrap again`,
+		)
+	}
 }
 
 /** The part of a service type before its version: `alpine/bun` of `alpine/bun@1.3`. */

@@ -149,7 +149,10 @@ to do it.**
      application's project, built from the deploy's commit, whose one init command runs the bootstrap with Zerops
      references to the superuser and the login passwords, deleted before the deploy service's version is reserved
      ([Zerops platform](../reference/zerops-platform.md#an-application-that-owns-its-database-adr-0098-rule-8)). The
-     bootstrap creates or updates, so it runs on every deploy, and no person runs it.
+     bootstrap runs on the first deploy and whenever its declaration changes (its command, its logins, or the
+     database service, by hostname and id), and no person runs it: the deploy service keeps the fingerprint of the
+     declaration that last ran, a deploy with the same one skips it, and deleting that variable forces a rerun. A
+     bootstrap creates or updates, so a rerun is safe.
    - **Build, migrate and start.** The provider runs the application's own build, migrate and start commands, and a
      worker process when the contract declares one, as an explicit second branch beside the generated chain. The build
      step is protocol, so the first chain is not relaxed.

@@ -14,6 +14,12 @@ export const FABRIKA_BOOTSTRAP_DATABASE_URL = 'FABRIKA_BOOTSTRAP_DATABASE_URL'
  */
 export const OWNED_BOOTSTRAP_MARKER = 'FABRIKA_OWNED_BOOTSTRAP_OF'
 
+/**
+ * The deploy service's plain variable holding the fingerprint of the bootstrap declaration that last ran to `ACTIVE`
+ * (`ownedBootstrapFingerprint`). No application may author it: one that could would skip its own bootstrap.
+ */
+export const OWNED_BOOTSTRAP_DIGEST = 'FABRIKA_OWNED_BOOTSTRAP_DIGEST'
+
 const BOOT_SUFFIX = 'boot'
 
 /** Zerops hostnames are `[a-z0-9]{1,25}`: a deploy service this long or shorter keeps its whole name before `boot`. */
@@ -42,7 +48,7 @@ export function assertOwnedBootHostnameFree(deployService: string, hostnames: re
 	const boot = ownedBootHostname(deployService)
 	if (hostnames.includes(boot)) {
 		throw new Error(
-			`zerops: the service \`${boot}\` is reserved for the bootstrap of an application that owns its database, which every deploy creates and deletes; rename it`,
+			`zerops: the service \`${boot}\` is reserved for the bootstrap of an application that owns its database, which a deploy creates and deletes; rename it`,
 		)
 	}
 }
@@ -61,11 +67,12 @@ const LOGIN_PASSWORD_FAMILY = /^FABRIKA_DATABASE_[A-Z][A-Z0-9_]*_PASSWORD$/
 
 /**
  * Whether an application that owns its database may not author `name`: the platform writes the login passwords, its
- * start script strips the whole family, the bootstrap alone receives the superuser, and the bootstrap's service alone
- * carries the marker. Other applications keep the names but the marker, which no application may author.
+ * start script strips the whole family, the bootstrap alone receives the superuser, the bootstrap's service alone
+ * carries the marker, and the step alone writes the digest. Other applications keep the names but the marker and the
+ * digest, which no application may author.
  */
 export const isOwnedDatabaseVariableName = (name: string): boolean =>
-	name === FABRIKA_BOOTSTRAP_DATABASE_URL || name === OWNED_BOOTSTRAP_MARKER || LOGIN_PASSWORD_FAMILY.test(name)
+	name === FABRIKA_BOOTSTRAP_DATABASE_URL || name === OWNED_BOOTSTRAP_MARKER || name === OWNED_BOOTSTRAP_DIGEST || LOGIN_PASSWORD_FAMILY.test(name)
 
 /** Refuse, for an application that owns its database, a configuration or secret name the platform keeps for it. */
 export function assertOwnedDatabaseNamesUnused(names: Iterable<string>): void {

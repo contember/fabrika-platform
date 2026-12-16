@@ -1,5 +1,6 @@
 // The bootstrap of an application that owns its database (ADR-0098 rule 8): the throwaway service's descriptor and
-// import, and the hostname it reserves. The step itself runs in `provider.test.ts`, against the fake platform.
+// import, the hostname it reserves, and the gate that decides whether it runs. The step itself runs in
+// `provider.test.ts`, against the fake platform.
 
 import type { JsonValue } from '@fabrika/provider-contract'
 import { contractProxyTable } from '@fabrika/proxy-core/manifest'
@@ -7,11 +8,12 @@ import { afterAll, describe, expect, test } from 'bun:test'
 import { mkdirSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import type { ZeropsServiceEnv } from '../api'
 import { parseZeropsDescriptor } from '../descriptor'
 import { ownedBootMinRam, renderOwnedBootstrapDescriptor, ZEROPS_START_MIN_RAM_GB, type ZeropsOwnedExecution } from '../execution'
 import { compileFabrikaManifest, createZeropsArtifactSourceDescriptor, zeropsArtifactCodec } from '../manifest'
-import { renderOwnedBootImportYaml } from '../owned-bootstrap'
-import { ownedBootHostname } from '../owned-database'
+import { ownedBootstrapFingerprint, readOwnedBootstrapGate, renderOwnedBootImportYaml } from '../owned-bootstrap'
+import { OWNED_BOOTSTRAP_DIGEST, ownedBootHostname } from '../owned-database'
 import type { ZeropsAppConfig, ZeropsServiceSpec } from '../types'
 import { OWNED_CONTRACT, OWNED_RUNTIME } from './fixtures/owned'
 
@@ -206,3 +208,73 @@ const arrayOf = (value: JsonValue | undefined): readonly JsonValue[] => {
 	if (!Array.isArray(value)) throw new Error('expected a list')
 	return value
 }
+
+describe("the bootstrap's gate", () => {
+	const DECLARATION = { bootstrap: OWNED_RUNTIME.bootstrap, logins: OWNED_RUNTIME.logins, database: { hostname: 'shopdb', serviceId: 'service-db' } }
+
+	test('fingerprints the declaration as sha256 of its canonical JSON, and every field moves it', async () => {
+		// Pinned: the digest a deployed environment holds must not move with a refactor, or every deploy reruns its bootstrap.
+		expect(await ownedBootstrapFingerprint(DECLARATION)).toBe('sha256:f7e04c8d31f556dbb68b47c77ef1e8a3db016a027967c311e2198521e837c3f0')
+		const variants = [
+			{ ...DECLARATION, bootstrap: `${DECLARATION.bootstrap} --again` },
+			{ ...DECLARATION, logins: { ...DECLARATION.logins, migrate: 'shop_owner' } },
+			{ ...DECLARATION, logins: { ...DECLARATION.logins, serve: 'shop_reader' } },
+			{ ...DECLARATION, database: { ...DECLARATION.database, hostname: 'shopdb2' } },
+			{ ...DECLARATION, database: { ...DECLARATION.database, serviceId: 'service-db-2' } },
+		]
+		const digests = await Promise.all([DECLARATION, ...variants].map((declaration) => ownedBootstrapFingerprint(declaration)))
+		expect(new Set(digests).size).toBe(digests.length)
+	})
+
+	/** The gate over a platform holding `database` under `shopdb` and the deploy service's `records`. */
+	const gate = (records: ZeropsServiceEnv[], database: { id: string } | null = { id: 'service-db' }) =>
+		readOwnedBootstrapGate({
+			api: {
+				findService: async ({ hostname }) =>
+					database === null || hostname !== 'shopdb' ? null : { id: database.id, name: hostname, subdomainAccess: false },
+				listServiceEnv: async () => records,
+			},
+			projectId: 'project-1',
+			deployServiceId: 'service-1',
+			declaration: { bootstrap: DECLARATION.bootstrap, logins: DECLARATION.logins, databaseHostname: 'shopdb' },
+			bound: (request) => request(new AbortController().signal),
+		})
+	const digest = async (content?: string): Promise<ZeropsServiceEnv> => ({
+		id: 'env-digest',
+		key: OWNED_BOOTSTRAP_DIGEST,
+		type: 'USER',
+		sensitive: false,
+		content: content ?? await ownedBootstrapFingerprint(DECLARATION),
+	})
+
+	test('is due on a deploy service without the digest', async () => {
+		expect(await gate([])).toEqual({
+			due: true,
+			reason: 'no bootstrap has run on this deploy service',
+			fingerprint: await ownedBootstrapFingerprint(DECLARATION),
+		})
+	})
+
+	test('skips when the stored digest is this declaration', async () => {
+		expect(await gate([await digest()])).toEqual({
+			due: false,
+			reason: 'bootstrap declaration unchanged (f7e04c8d31f5)',
+			fingerprint: await ownedBootstrapFingerprint(DECLARATION),
+		})
+	})
+
+	test('is due when the database service was recreated under the same hostname', async () => {
+		const answer = await gate([await digest()], { id: 'service-db-2' })
+		expect(answer.due).toBe(true)
+		expect(answer.reason).toMatch(/^the bootstrap declaration changed \(f7e04c8d31f5 → [0-9a-f]{12}\)$/)
+	})
+
+	test('is due when the digest reads as sensitive, whatever it holds', async () => {
+		const sensitive: ZeropsServiceEnv = { id: 'env-digest', key: OWNED_BOOTSTRAP_DIGEST, type: 'USER', sensitive: true }
+		expect(await gate([sensitive])).toMatchObject({ due: true, reason: `${OWNED_BOOTSTRAP_DIGEST} is not readable` })
+	})
+
+	test('is due, with nothing to fingerprint, while the database service does not exist yet', async () => {
+		expect(await gate([await digest()], null)).toEqual({ due: true, reason: 'the database service shopdb does not exist yet', fingerprint: null })
+	})
+})

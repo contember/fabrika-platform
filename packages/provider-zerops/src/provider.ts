@@ -93,7 +93,7 @@ import {
 	manifestServiceHostnames,
 	verifyZeropsArtifactSourceDescriptor,
 } from './manifest'
-import { runOwnedBootstrap } from './owned-bootstrap'
+import { readOwnedBootstrapGate, runOwnedBootstrap } from './owned-bootstrap'
 import {
 	assertOwnedDatabaseNamesUnused,
 	FABRIKA_BOOTSTRAP_DATABASE_URL,
@@ -985,7 +985,8 @@ export const storeTaggedBackup = async (input: {
 
 /**
  * Runs the bootstrap of a database the application owns on a throwaway service (`runOwnedBootstrap`), from the commit the
- * deploy builds. A failure fails the run before a version is reserved. The run's checkpoint stays the deploy's own: the
+ * deploy builds, on the first deploy and whenever its declaration changes (`readOwnedBootstrapGate`). A failure fails the
+ * run before a version is reserved. The run's checkpoint stays the deploy's own: the
  * boot service is deleted within the step, and a leftover by the next deploy. A bootstrap must stay compatible with the
  * release currently serving: it runs before the new release activates, and its changes stay when the build or the
  * migration then fails.
@@ -1000,9 +1001,20 @@ const bootstrapDatabase = async (env: StepEnv): Promise<void> => {
 	const deployService = artifact.target.importDocument.services.find((service) => service.hostname === hostname)
 	if (deployService === undefined) throw new Error(`zerops: \`deployService: ${hostname}\` names no declared service`)
 	const boot = ownedBootHostname(hostname)
+	const declaration = { bootstrap: owned.runtime.bootstrap, logins: owned.runtime.logins, databaseHostname: owned.databaseHostname }
 	if (dryRun) {
+		// Reads only: the database service's id and the stored digest.
+		const gate = await readOwnedBootstrapGate({
+			api: zerops.api,
+			projectId: run.target.projectId,
+			deployServiceId: run.target.serviceId,
+			declaration,
+			bound: (request) => request(signal),
+		})
 		log(
-			`  [dry-run] would delete a leftover ${boot}, import ${boot} (${deployService.type}), build the commit on it with \`${owned.runtime.bootstrap}\` as its init command, wait until it is active, and delete it`,
+			gate.due
+				? `  [dry-run] would delete a leftover ${boot}, then run the bootstrap (${gate.reason}): import ${boot} (${deployService.type}), build the commit on it with \`${owned.runtime.bootstrap}\` as its init command, wait until it is active, record its digest, and delete it`
+				: `  [dry-run] would delete a leftover ${boot}, then skip the bootstrap: ${gate.reason}`,
 		)
 		return
 	}
@@ -1015,7 +1027,13 @@ const bootstrapDatabase = async (env: StepEnv): Promise<void> => {
 		source: source.client,
 		sleep: zerops.sleep,
 		projectId: run.target.projectId,
-		deployService: { hostname, type: deployService.type, minRam: ownedBootMinRam(artifact.target.importDocument.services, hostname) },
+		deployService: {
+			hostname,
+			serviceId: run.target.serviceId,
+			type: deployService.type,
+			minRam: ownedBootMinRam(artifact.target.importDocument.services, hostname),
+		},
+		declaration,
 		descriptor: renderOwnedBootstrapDescriptor(contents, artifact.target.zeropsSetup, hostname, owned, locked.checkRelease),
 		upload: {
 			runId: source.runtime.runId,

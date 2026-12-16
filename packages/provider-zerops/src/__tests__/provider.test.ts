@@ -28,7 +28,7 @@ import { parseZeropsCheckpoint } from '../control'
 import { FABRIKA_CHECK_VERSION, PLATFORM_TYPESCRIPT_VERSION, ZEROPS_SCAN_MIN_RAM_GB, ZEROPS_START_MIN_RAM_GB } from '../execution'
 import type { ExposureAlert } from '../exposure'
 import { compileFabrikaManifest, createZeropsArtifactSourceDescriptor } from '../manifest'
-import { renderOwnedBootImportYaml } from '../owned-bootstrap'
+import { ownedBootstrapFingerprint, renderOwnedBootImportYaml } from '../owned-bootstrap'
 import {
 	createZeropsDeployer,
 	storeTaggedBackup,
@@ -2319,6 +2319,76 @@ describe('a deploy of an application that owns its database (ADR-0098 rule 8)', 
 		}
 	})
 
+	const DIGEST = 'FABRIKA_OWNED_BOOTSTRAP_DIGEST'
+	const fingerprintOf = (runtime: ZeropsOwnedRuntime): Promise<string> =>
+		ownedBootstrapFingerprint({ bootstrap: runtime.bootstrap, logins: runtime.logins, database: { hostname: 'db', serviceId: DATABASE_SERVICE_ID } })
+	const digestWrites = () => recorded.envWrites.filter((write) => write.key === DIGEST)
+	const bootRan = () => recorded.timeline.includes('boot-import')
+
+	test('the first deploy runs the bootstrap and records its digest, plain, once its version is active', async () => {
+		const serviceEnv: StoredServiceEnv[] = []
+		const result = await ownedRun(serviceEnv, OWNED_RUNTIME, { onBootVersionRead: () => recorded.timeline.push('boot-read') })
+		expect(result.status).toBe('succeeded')
+		expect(recorded.logs).toContain('  the bootstrap runs: no bootstrap has run on this deploy service')
+		expect(digestWrites()).toEqual([{ key: DIGEST, value: await fingerprintOf(OWNED_RUNTIME), sensitive: false }])
+		const timeline = recorded.timeline.filter((entry) => entry.startsWith('boot-') || entry === `put:${DIGEST}`)
+		expect(timeline.indexOf(`put:${DIGEST}`)).toBe(timeline.lastIndexOf('boot-read') + 1)
+		expect(timeline.at(-1)).toBe('boot-delete')
+		expect(serviceEnv.find((record) => record.key === DIGEST)?.sensitive).toBe(false)
+	})
+
+	test('an unchanged declaration skips the bootstrap and imports nothing, and the leftover sweep still runs', async () => {
+		const serviceEnv: StoredServiceEnv[] = []
+		expect((await ownedRun(serviceEnv)).status).toBe('succeeded')
+		const fingerprint = await fingerprintOf(OWNED_RUNTIME)
+
+		recorded = fresh()
+		const result = await ownedRun(serviceEnv, OWNED_RUNTIME, { bootLeftover: { base: 'alpine/bun@1.3' }, bootLeftoverEnv: [MARKER, ISOLATION] })
+		expect(result.status).toBe('succeeded')
+		expect(recorded.calls.filter((call) => call.startsWith('deleteService'))).toEqual(['deleteService:service-boot-leftover'])
+		expect(recorded.logs).toContain(`  bootstrap declaration unchanged (${fingerprint.slice(7, 19)}); skipped`)
+		expect(bootRan()).toBe(false)
+		expect(recorded.imports.filter((entry) => entry.yaml.includes('apiboot'))).toEqual([])
+		expect(recorded.builds.map((build) => build.appVersionId)).toEqual(['version-1'])
+		expect(digestWrites()).toEqual([])
+	})
+
+	const changes: Array<[string, ZeropsOwnedRuntime]> = [
+		['command', { ...OWNED_RUNTIME, bootstrap: 'bun run db:bootstrap --again' }],
+		['migrating login', { ...OWNED_RUNTIME, logins: { ...OWNED_RUNTIME.logins, migrate: 'shop_owner' } }],
+		['serving login', { ...OWNED_RUNTIME, logins: { ...OWNED_RUNTIME.logins, serve: 'shop_reader' } }],
+	]
+	for (const [field, changed] of changes) {
+		test(`a changed ${field} runs the bootstrap again and records the new digest`, async () => {
+			const serviceEnv: StoredServiceEnv[] = []
+			expect((await ownedRun(serviceEnv)).status).toBe('succeeded')
+
+			recorded = fresh()
+			expect((await ownedRun(serviceEnv, changed)).status).toBe('succeeded')
+			expect(bootRan()).toBe(true)
+			expect(recorded.logs.some((line) => line.startsWith('  the bootstrap runs: the bootstrap declaration changed ('))).toBe(true)
+			expect(serviceEnv.find((record) => record.key === DIGEST)?.content).toBe(await fingerprintOf(changed))
+		})
+	}
+
+	test('a sensitive digest cannot be compared, so the bootstrap runs and records a plain one', async () => {
+		const serviceEnv: StoredServiceEnv[] = [{ id: 'env-digest', key: DIGEST, content: await fingerprintOf(OWNED_RUNTIME), sensitive: true }]
+		expect((await ownedRun(serviceEnv)).status).toBe('succeeded')
+		expect(bootRan()).toBe(true)
+		expect(recorded.logs).toContain(`  the bootstrap runs: ${DIGEST} is not readable`)
+		expect(serviceEnv.filter((record) => record.key === DIGEST).map(({ sensitive }) => sensitive)).toEqual([false])
+	})
+
+	test('a digest it cannot write only warns: the run succeeds, and the next deploy runs the bootstrap again', async () => {
+		const result = await ownedRun([], OWNED_RUNTIME, { envWriteFailure: DIGEST })
+		expect(result.status).toBe('succeeded')
+		expect(recorded.logs).toContain(
+			`  [warn] ${DIGEST} was not written (zerops: create service env failed (500)); the next deploy runs the bootstrap again`,
+		)
+		expect(recorded.timeline.filter((entry) => entry.startsWith('boot-')).at(-1)).toBe('boot-delete')
+		expect(recorded.calls).toContain('createAppVersion:service-1')
+	})
+
 	test('a failed import deletes nothing: the service it may have created is left to the next deploy', async () => {
 		const result = await ownedRun([], OWNED_RUNTIME, { bootImportError: new ZeropsApiError('import failed', 500, 'internalServerError') })
 		expect(result.status).toBe('failed')
@@ -2338,6 +2408,7 @@ describe('a deploy of an application that owns its database (ADR-0098 rule 8)', 
 		expect(recorded.timeline.at(-1)).toBe('boot-delete')
 		expect(recorded.calls).not.toContain('createAppVersion:service-1')
 		expect(recorded.externalIds).toEqual([])
+		expect(digestWrites()).toEqual([])
 	})
 
 	test('a service that cannot be deleted after a bootstrap that ran fails the run', async () => {
@@ -2359,6 +2430,7 @@ describe('a deploy of an application that owns its database (ADR-0098 rule 8)', 
 		expect(recorded.calls).toContain('cancelBuild:boot-version-1')
 		expect(recorded.timeline.at(-1)).toBe('boot-delete')
 		expect(recorded.calls).not.toContain('createAppVersion:service-1')
+		expect(digestWrites()).toEqual([])
 	})
 
 	test('a lease lost after a cancel stops the deletion the cancel would have made', async () => {
@@ -2446,9 +2518,21 @@ describe('a deploy of an application that owns its database (ADR-0098 rule 8)', 
 		const result = await ownedRun([], OWNED_RUNTIME, {}, new AbortController().signal, true)
 		expect(result.status).toBe('succeeded')
 		expect(result.steps.map((step) => step.id)).toContain('bootstrap-database')
-		expect(recorded.calls.filter((call) => call !== 'findService:db' && call !== 'findService:api')).toEqual([])
+		expect(recorded.calls.filter((call) => call !== 'findService:db' && call !== 'findService:api' && call !== 'listServiceEnv')).toEqual([])
 		expect(recorded.logs.join('\n')).toContain(
-			'[dry-run] would delete a leftover apiboot, import apiboot (alpine/bun@1.3), build the commit on it with `bun run db:bootstrap` as its init command',
+			'[dry-run] would delete a leftover apiboot, then run the bootstrap (no bootstrap has run on this deploy service): import apiboot (alpine/bun@1.3), build the commit on it with `bun run db:bootstrap` as its init command',
+		)
+	})
+
+	test('a dry run with an unchanged declaration says it would skip the bootstrap', async () => {
+		const serviceEnv: StoredServiceEnv[] = [{ id: 'env-digest', key: DIGEST, content: await fingerprintOf(OWNED_RUNTIME), sensitive: false }]
+		const result = await ownedRun(serviceEnv, OWNED_RUNTIME, {}, new AbortController().signal, true)
+		expect(result.status).toBe('succeeded')
+		expect(recorded.calls.filter((call) => call !== 'findService:db' && call !== 'findService:api' && call !== 'listServiceEnv')).toEqual([])
+		expect(recorded.logs).toContain(
+			`  [dry-run] would delete a leftover apiboot, then skip the bootstrap: bootstrap declaration unchanged (${
+				(await fingerprintOf(OWNED_RUNTIME)).slice(7, 19)
+			})`,
 		)
 	})
 
