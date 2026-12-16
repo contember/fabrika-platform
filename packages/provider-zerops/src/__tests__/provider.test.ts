@@ -2254,6 +2254,8 @@ describe('a deploy of an application that owns its database (ADR-0098 rule 8)', 
 
 	/** The variable the step's import writes on its service; a sensitive one reads back with its key alone. */
 	const MARKER: ZeropsServiceEnv = { id: 'env-marker', key: 'FABRIKA_OWNED_BOOTSTRAP_OF', type: 'USER', sensitive: true }
+	// Zerops records the import's `envIsolation: service` as a USER variable of that name (verified live).
+	const ISOLATION: ZeropsServiceEnv = { id: 'env-isolation', key: 'envIsolation', type: 'USER', sensitive: false, content: 'service' }
 
 	test('deletes a leftover that looks like one a deploy left (its runtime family, the marker, boot variables only), before it imports a new one', async () => {
 		const result = await ownedRun([], OWNED_RUNTIME, {
@@ -2276,8 +2278,8 @@ describe('a deploy of an application that owns its database (ADR-0098 rule 8)', 
 		expect(recorded.logs).toContain('  deleting apiboot, the bootstrap service an interrupted deploy left')
 	})
 
-	test('deletes a leftover that holds the marker alone, as one cut off before its first build', async () => {
-		const result = await ownedRun([], OWNED_RUNTIME, { bootLeftover: { base: 'alpine/bun@1.3' }, bootLeftoverEnv: [MARKER] })
+	test('deletes a leftover that holds only what its import wrote (the marker and envIsolation), as one cut off before its first build', async () => {
+		const result = await ownedRun([], OWNED_RUNTIME, { bootLeftover: { base: 'alpine/bun@1.3' }, bootLeftoverEnv: [MARKER, ISOLATION] })
 		expect(result.status).toBe('succeeded')
 		expect(recorded.calls.filter((call) => call.startsWith('deleteService'))).toEqual([
 			'deleteService:service-boot-leftover',

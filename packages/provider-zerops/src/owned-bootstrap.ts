@@ -50,6 +50,9 @@ const BOOT_VERSION_PREFIX = 'fabrika-bootstrap-'
 /** The service variable type the platform itself sets (`zeropsSubdomain`); every other record was written for the service. */
 const SYSTEM_VARIABLE_TYPE = 'SYSTEM'
 
+/** The record Zerops writes, as a USER variable, for the import's own `envIsolation: service`. */
+const IMPORT_ISOLATION_VARIABLE = 'envIsolation'
+
 /** How long one read of the optional build-log relay may take. */
 const BOOT_LOG_TIMEOUT_MS = 10_000
 
@@ -195,7 +198,9 @@ const assertBootLeftover = async (input: OwnedBootstrapRun, hostname: string, le
 	const { api, signal } = input
 	const records = await bounded(input, signal, (bound) => api.listServiceEnv({ serviceId: leftover.id, signal: bound }))
 	if (!records.some((record) => record.key === OWNED_BOOTSTRAP_MARKER)) refuse(`it carries no ${OWNED_BOOTSTRAP_MARKER}`)
-	const foreign = records.filter((record) => record.type !== SYSTEM_VARIABLE_TYPE && !isOwnedDatabaseVariableName(record.key))
+	const foreign = records.filter((record) =>
+		record.type !== SYSTEM_VARIABLE_TYPE && record.key !== IMPORT_ISOLATION_VARIABLE && !isOwnedDatabaseVariableName(record.key)
+	)
 	if (foreign.length > 0) refuse(`it holds ${foreign.length} variable(s) the bootstrap does not write`)
 }
 
