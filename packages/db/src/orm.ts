@@ -575,7 +575,8 @@ function applicationTables(parts: DataLayerParts, site: DataSite, run: Runner, c
 	if (grant.kind !== 'app') {
 		return scopedApplicationTables(parts, site, run, capability)
 	}
-	// Every table is listed, and its handle built on its first read: a handler reads a few tables of many.
+	// Each table this site reaches is listed, its handle built on its first read: a handler reads a few tables of many.
+	const publicSite = site.public === true
 	const handle = {}
 	const tables = ownKeys(parts.models)
 	for (let index = 0; index < tables.length; index++) {
@@ -588,9 +589,9 @@ function applicationTables(parts: DataLayerParts, site: DataSite, run: Runner, c
 			defineLazy(handle, table, () => {
 				const context = parts.contextOf(table)
 				const rows = applicationRows(parts, context, site, run, capability)
-				return site.public === true ? publicApplicationRows(context, site, run, capability, rows) : freeze(rows)
+				return publicSite ? publicApplicationRows(context, site, run, capability, rows) : freeze(rows)
 			})
-		} else if (site.public !== true && (model.scope.mode === 'dimension' || model.scope.mode === 'child')) {
+		} else if (!publicSite && (model.scope.mode === 'dimension' || model.scope.mode === 'child')) {
 			defineLazy(handle, table, () => appRecordRows(parts.contextOf(table), site, run, capability))
 		}
 	}

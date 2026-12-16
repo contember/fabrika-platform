@@ -2,10 +2,11 @@
 // few tables of many. A name it does not list is still absent, the record is still frozen, and an operation the
 // capability does not reach is still refused when called.
 
-import { beforeEach, describe, expect, test } from 'bun:test'
+import { beforeEach, describe, expect, spyOn, test } from 'bun:test'
 import { CapabilityError } from '../errors'
 import { bindScopedDatabase, type DataAccess, dataAccessOf, type DataHandles, type DataSite } from '../framework'
 import type { DataKind } from '../orm-types'
+import * as policy from '../policy'
 import { defineTables } from '../policy'
 import { openSqlite } from '../sqlite'
 import { bunSqliteStorage } from '../sqlite-bun'
@@ -120,5 +121,51 @@ describe('ctx.db.app builds a table handle on its first read', () => {
 	test('an operation the capability does not reach is refused when called', async () => {
 		const refused = invoke('mutation', async (db) => await method(db.app(alice.app('desks.read')), 'entries', 'insert')({ amount: 1 }))
 		await expect(refused).rejects.toThrow(CapabilityError)
+	})
+
+	test('no table context is built before a table is read, and one per table read', async () => {
+		const built = spyOn(policy, 'pathWriters')
+		try {
+			await invoke('query', async (db) => {
+				const app = db.app(alice.app('desks.read'))
+				expect(Object.keys(app)).toHaveLength(3)
+				expect(built).toHaveBeenCalledTimes(0)
+				Reflect.get(app, 'desks')
+				const once = built.mock.calls.length
+				expect(once).toBeGreaterThan(0)
+				Reflect.get(app, 'desks')
+				expect(built.mock.calls.length).toBe(once)
+			})
+		} finally {
+			built.mockRestore()
+		}
+	})
+
+	test('a site is public or not as it was when the record was built', async () => {
+		const inherited = { public: false }
+		const transaction = data.invocation(true)
+		const site: DataSite = { kind: 'query', unscoped: {}, principal: 'user:alice', check: () => undefined, session: () => transaction.session() }
+		Object.setPrototypeOf(site, inherited)
+		const app = data.handles(site).app(alice.app('desks.read'))
+		inherited.public = true
+		try {
+			expect(await method(app, 'desks', 'all')()).toHaveLength(2)
+		} finally {
+			await transaction.rollback()
+		}
+	})
+
+	test('an inherited writable on Object.prototype neither breaks the record nor makes it writable', async () => {
+		const prototype: object = Object.prototype
+		Object.defineProperty(prototype, 'writable', { value: true, configurable: true })
+		try {
+			await invoke('query', async (db) => {
+				const app = db.app(alice.app('desks.read'))
+				expect(Reflect.set(app, 'desks', {})).toBe(false)
+				expect(Reflect.get(app, 'desks')).toBe(Reflect.get(app, 'desks'))
+			})
+		} finally {
+			Reflect.deleteProperty(prototype, 'writable')
+		}
 	})
 })

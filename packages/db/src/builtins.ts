@@ -13,6 +13,7 @@ export const prototypeOf = Object.getPrototypeOf
 export const isSafeInteger = Number.isSafeInteger
 export const OBJECT_PROTOTYPE: unknown = Object.prototype
 const define = Object.defineProperty
+const createObject = Object.create
 export const ownNames = Object.getOwnPropertyNames
 export const ownSymbols = Object.getOwnPropertySymbols
 const apply = Reflect.apply
@@ -97,16 +98,17 @@ export function defineValue(target: object, key: string, value: unknown): void {
 export function defineLazy(target: object, key: string, build: () => unknown): void {
 	let built = false
 	let value: unknown
-	define(target, key, {
-		get: () => {
-			if (!built) {
-				value = build()
-				built = true
-			}
-			return value
-		},
-		enumerable: true,
-	})
+	// A descriptor without a prototype: an inherited `writable` or `set` would refuse the getter or let a write in.
+	const descriptor: PropertyDescriptor = createObject(null)
+	descriptor.enumerable = true
+	descriptor.get = () => {
+		if (!built) {
+			value = build()
+			built = true
+		}
+		return value
+	}
+	define(target, key, descriptor)
 }
 
 /** An own property of a record, or undefined: an inherited one is never read. */
