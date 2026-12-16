@@ -142,10 +142,14 @@ to do it.**
    - **The database.** The application gets an application-owned PostgreSQL service: a `mid` or `full` namespace
      ([deployment namespaces](../reference/deployment-namespaces.md#presets)). A `cheap` namespace refuses it, because
      the framework needs cluster-level roles the shared service must not hold.
-   - **The bootstrap.** The provider runs the application's declared bootstrap command once per database with the
-     service's superuser, for example to create its roles and a `BYPASSRLS` maintenance role. The bootstrap is a provider
-     step of its own, and the superuser credential is never a variable of the application's services, so it never
-     reaches the serving process or the worker.
+   - **The bootstrap.** The provider runs the application's declared bootstrap command with the service's superuser,
+     for example to create its roles and a `BYPASSRLS` maintenance role. The bootstrap is a provider step of its own,
+     and the superuser credential is never a variable of the application's services, so it never reaches the serving
+     process or the worker. On Zerops it is the deploy step `bootstrap-database`: a throwaway service in the
+     application's project, built from the deploy's commit, whose one init command runs the bootstrap with Zerops
+     references to the superuser and the login passwords, deleted before the deploy service's version is reserved
+     ([Zerops platform](../reference/zerops-platform.md#an-application-that-owns-its-database-adr-0098-rule-8)). The
+     bootstrap creates or updates, so it runs on every deploy, and no person runs it.
    - **Build, migrate and start.** The provider runs the application's own build, migrate and start commands, and a
      worker process when the contract declares one, as an explicit second branch beside the generated chain. The build
      step is protocol, so the first chain is not relaxed.

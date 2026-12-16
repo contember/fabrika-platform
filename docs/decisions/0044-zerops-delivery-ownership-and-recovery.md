@@ -64,7 +64,7 @@ not replay steps. It settles the run in one of two ways:
   cancel request asks Zerops to cancel the build and keeps polling. If the version activates anyway,
   the run succeeds; cancellation never implies rollback.
 
-**Invariant:** a version whose build may have been submitted is settled only by polling it, never by
+**Invariant:** a candidate version whose build may have been submitted is settled only by polling it, never by
 deletion.
 
 ### A run cut off before any effect starts again
@@ -95,6 +95,17 @@ nothing, the activating call is the service update, and discarding stops the bui
 
 A cancelled source upload is best-effort cleanup. Deleting the version, not stopping the transfer, is
 what excludes the candidate from activation.
+
+### The owned-database bootstrap settles by deletion
+
+An application that owns its database runs its bootstrap on a throwaway service before its deploy service's version is
+reserved ([ADR-0098](0098-an-application-on-a-foreign-runtime-owns-its-database.md) rule 8). That service is not the
+run's candidate and is not in the checkpoint. Its version activates nothing the application serves, and the bootstrap
+creates or updates, so running it again or cutting it off is safe. So it is settled by deleting the service, even after
+its build was requested: the step deletes it on success, failure and cancellation, and the next deploy of the
+environment deletes one an interrupted run left behind, before it imports its own. A lost lease deletes nothing.
+
+**Invariant:** the deploy service's version is reserved only after the boot service is gone.
 
 ### Namespace proxy rebuilds follow the same rules
 
