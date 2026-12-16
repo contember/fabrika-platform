@@ -853,12 +853,13 @@ This drops each key's expiration and metadata; pass `--expiration` and `--metada
 Delete the old namespace once the application runs on the new one.
 
 A Cloudflare installation turns on Workers traces with `FABRIKA_CLOUDFLARE_TRACE_SAMPLING`, a variable of its GitHub
-Environment: a head sampling rate from 0 to 1 with at most six decimal places (`0` turns traces off). IAM's Worker
-writes it into its own `observability.traces`; Control carries it as a Worker var and sends it with every application
-deploy, which writes it on the application Worker (and so its Durable Object) and on its proxy, over anything the
-application authored. Unset, the platform writes no `traces`: IAM and every proxy stay off, and an application Worker
-keeps whatever `traces` it authored (off unless it authored them); `0` turns them off on every Worker. Logs are
-unchanged either way. A malformed value fails the IAM and Control stages. What a trace stores is Cloudflare's, kept seven
+Environment: a head sampling rate from 0 to 1 with at most six decimal places (`0` turns traces off). The platform's
+own Workers write it into their `observability.traces`: IAM, Operations and its proxy, Control and its proxy, and the
+runner. Control also carries it as a Worker var and sends it with every application deploy, which writes it on the
+application Worker (and so its Durable Object) and on its proxy, over anything the application authored. Unset, the
+platform writes no `traces`: the platform's Workers and every proxy stay off, and an application Worker keeps whatever
+`traces` it authored (off unless it authored them); `0` turns them off on every Worker. Logs are unchanged either way.
+A malformed value fails the IAM, Operations and Control stages. What a trace stores is Cloudflare's, kept seven
 days and counted as observability usage
 ([span attributes](https://developers.cloudflare.com/workers/observability/traces/spans-and-attributes/)): the
 request's full URL (the proxy's sign-in callback with its single-use code included), each D1 statement's text, each

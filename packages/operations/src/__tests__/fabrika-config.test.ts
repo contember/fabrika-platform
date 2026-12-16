@@ -1,6 +1,6 @@
 import { D1Database, NO_IMPORTABLE_ENV_FLAG, NO_PROCESS_ENV_FLAG, Queue, R2Bucket, ServiceReference, Worker } from '@fabrika/provider-cloudflare'
 import { describe, expect, test } from 'bun:test'
-import config, { buildOperationsWorker } from '../../fabrika.config'
+import config, { buildOperationsProxy, buildOperationsWorker } from '../../fabrika.config'
 
 const binding = (worker: Worker, name: string): unknown => worker.options.bindings?.[name]
 
@@ -110,6 +110,20 @@ describe('Operations Cloudflare composition', () => {
 		for (const origin of ['http://console.example.test', 'https://console.example.test/', 'https://console.example.test/console']) {
 			expect(() => buildOperationsWorker(ctx, { FABRIKA_CONTROL_URL: origin })).toThrow('FABRIKA_CONTROL_URL must be the https origin of the console')
 		}
+	})
+
+	test('traces the Worker and its proxy at the installation sampling rate, and neither unset or locally', () => {
+		const traces = (env: string, source: Record<string, string>) => {
+			const proxy = buildOperationsProxy({ env }, source)
+			return [proxy.options.observability?.traces, application(proxy).options.observability?.traces]
+		}
+		expect(traces('prod', {})).toEqual([undefined, undefined])
+		const traced = { enabled: true, head_sampling_rate: 0.2 }
+		expect(traces('prod', { FABRIKA_CLOUDFLARE_TRACE_SAMPLING: '0.2' })).toEqual([traced, traced])
+		expect(traces('local', { FABRIKA_CLOUDFLARE_TRACE_SAMPLING: '0.2' })).toEqual([undefined, undefined])
+		expect(() => traces('prod', { FABRIKA_CLOUDFLARE_TRACE_SAMPLING: '20%' })).toThrow(
+			'FABRIKA_CLOUDFLARE_TRACE_SAMPLING must be a decimal from 0 to 1',
+		)
 	})
 
 	test('the local composition binds IAM too and keeps no public route — there is no local auth mode', () => {

@@ -217,6 +217,22 @@ describe('defineApp(control config)', () => {
 		})
 	})
 
+	test('traces its own Worker and its proxy at the installation sampling rate, and neither unset or locally', () => {
+		const traces = (env: string) => {
+			const proxy = buildControlWorker({ env })
+			return [proxy.options.observability?.traces, application(proxy).options.observability?.traces]
+		}
+		expect(traces('prod')).toEqual([undefined, undefined])
+		withEnvironment({ FABRIKA_CLOUDFLARE_TRACE_SAMPLING: '0.2' }, () => {
+			const traced = { enabled: true, head_sampling_rate: 0.2 }
+			expect(traces('prod')).toEqual([traced, traced])
+			expect(traces('local')).toEqual([undefined, undefined])
+		})
+		withEnvironment({ FABRIKA_CLOUDFLARE_TRACE_SAMPLING: '20%' }, () => {
+			expect(() => traces('prod')).toThrow('FABRIKA_CLOUDFLARE_TRACE_SAMPLING must be a decimal from 0 to 1')
+		})
+	})
+
 	test("hands the installation's location hint to application deploys, and refuses an unknown one", () => {
 		const hint = () => application(buildControlWorker({ env: 'prod' })).options.vars?.['FABRIKA_CLOUDFLARE_LOCATION_HINT']
 		expect(hint()).toBeUndefined()

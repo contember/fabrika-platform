@@ -19,11 +19,14 @@ import {
 	defineApp,
 	NO_IMPORTABLE_ENV_FLAG,
 	NO_PROCESS_ENV_FLAG,
+	parseTraceSampling,
 	platformNames,
 	R2Bucket,
 	type ResourceContext,
 	RUNNER_ROLLOUT_GRACE_S,
+	TRACE_SAMPLING_ENV,
 	Worker,
+	workerTraces,
 } from '@fabrika/provider-cloudflare'
 
 type ContainerOptions = ConstructorParameters<typeof Container>[0]
@@ -74,6 +77,7 @@ export const buildRunnerWorker = (ctx: ResourceContext): Worker => {
 	const { env } = ctx
 	const instanceType = instanceTypeFor(env)
 	const names = platformNames(process.env)
+	const traceSampling = env === 'local' ? undefined : parseTraceSampling(process.env[TRACE_SAMPLING_ENV])
 
 	return new Worker({
 		dir: '.',
@@ -89,7 +93,8 @@ export const buildRunnerWorker = (ctx: ResourceContext): Worker => {
 		routes: [],
 		workers_dev: false,
 		preview_urls: false,
-		observability: { enabled: true },
+		// Unset, no `traces`: Cloudflare keeps them off.
+		observability: { enabled: true, ...(traceSampling === undefined ? {} : { traces: workerTraces(traceSampling) }) },
 		vars: {
 			ENVIRONMENT: env,
 		},
