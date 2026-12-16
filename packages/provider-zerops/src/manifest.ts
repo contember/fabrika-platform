@@ -288,8 +288,31 @@ const firstInValue = (value: unknown, find: (text: string) => string | null): st
 const foreignReferenceInValue = (value: unknown, allowed: ReadonlySet<string>): string | null =>
 	firstInValue(value, (text) => foreignReferenceHost(text, allowed))
 
-const platformOnlyReferenceMessage = (where: string, reference: string): string =>
-	`invalid fabrika manifest: ${where} references \`${reference}\`, the PostgreSQL superuser's password, which only the platform uses (ADR-0017)`
+/**
+ * Where in `value` a platform-only reference first stands, as `a.b[0].c`, or null. A key holding one is named by the
+ * mapping that holds it, so the refusal names the field and never repeats the reference.
+ */
+const platformOnlyField = (value: unknown, path = ''): string | null => {
+	if (typeof value === 'string') return platformOnlyServiceReference(value) === null ? null : `\`${path}\``
+	if (Array.isArray(value)) {
+		for (const [index, entry] of value.entries()) {
+			const found = platformOnlyField(entry, `${path}[${index}]`)
+			if (found !== null) return found
+		}
+		return null
+	}
+	if (typeof value === 'object' && value !== null) {
+		for (const [key, entry] of Object.entries(value)) {
+			if (platformOnlyServiceReference(key) !== null) return path === '' ? 'a top-level key' : `a key of \`${path}\``
+			const found = platformOnlyField(entry, path === '' ? key : `${path}.${key}`)
+			if (found !== null) return found
+		}
+	}
+	return null
+}
+
+const platformOnlyReferenceMessage = (where: string, field: string): string =>
+	`invalid fabrika manifest: ${field} of ${where} references the PostgreSQL superuser's password, which only the platform uses (ADR-0017)`
 
 const importDocumentSchema = z.object({ project: importProjectSchema.optional(), services: z.array(importServiceSchema).min(1) })
 	.strict()
@@ -313,7 +336,7 @@ const importDocumentSchema = z.object({ project: importProjectSchema.optional(),
 				})
 				return
 			}
-			const platformOnly = firstInValue(service, platformOnlyServiceReference)
+			const platformOnly = platformOnlyField(service)
 			if (platformOnly !== null) {
 				ctx.addIssue({ code: 'custom', message: platformOnlyReferenceMessage(`Zerops service \`${service.hostname}\``, platformOnly) })
 				return
@@ -627,7 +650,7 @@ export function parseFabrikaManifest(value: unknown, expected: ManifestExpectati
 	if (foreignInDescriptor !== null) {
 		throw new Error(`invalid fabrika manifest: zerops.yaml references service \`${foreignInDescriptor}\`, which this app does not own`)
 	}
-	const platformOnlyInDescriptor = firstInValue(executed, platformOnlyServiceReference)
+	const platformOnlyInDescriptor = platformOnlyField(executed)
 	if (platformOnlyInDescriptor !== null) throw new Error(platformOnlyReferenceMessage('zerops.yaml', platformOnlyInDescriptor))
 	if (contract === undefined && (proxy !== undefined || schema?.contract === true)) {
 		// An endpoint table without the contract would deploy a contract application with an authored run section.

@@ -2100,8 +2100,12 @@ describe('Zerops ControlProvider lifecycle', () => {
 			throw new Error('expected Zerops managed secrets')
 		}
 		const secrets = control.secrets
-		await expect(secrets.put({ environment: environment(), name: 'ROOT', value: 'sk-live-${postgres_superUserPassword}' })).rejects.toThrow(
-			"`${postgres_superUserPassword}`, the PostgreSQL superuser's password",
+		const refused = await secrets.put({ environment: environment(), name: 'ROOT', value: 'sk-live-${postgres_superUserPassword}' })
+			.then(() => null, (error: unknown) => error)
+		// The secret and the credential, never the reference itself.
+		expect(refused).toBeInstanceOf(Error)
+		expect(refused instanceof Error ? refused.message : '').toBe(
+			"zerops: secret `ROOT` references the PostgreSQL superuser's password, which only the platform uses",
 		)
 		await expect(secrets.put({ environment: environment(), name: 'ROOT', value: '${RUNTIME_postgres_superUserPassword}' })).rejects.toThrow(
 			"the PostgreSQL superuser's password",

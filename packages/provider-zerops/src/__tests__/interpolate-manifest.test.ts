@@ -101,7 +101,9 @@ describe('Zerops manifest variable substitution', () => {
 	})
 
 	test("refuses a value naming a PostgreSQL superuser's password, alone or spelled by two values together", () => {
-		expect(() => substitute({ IMAGE_TAG: '${notesdb_superUserPassword}' })).toThrow("the PostgreSQL superuser's password")
+		expect(() => substitute({ IMAGE_TAG: '${notesdb_superUserPassword}' })).toThrow(
+			"zerops: manifest variable `IMAGE_TAG` references the PostgreSQL superuser's password, which only the platform uses",
+		)
 		const document = documentWith({ zeropsSetup: '${IMAGE_TAG}${SUFFIX}', buildFromGit: 'https://github.com/acme/notes' })
 		expect(() => interpolateManifest(document, ['IMAGE_TAG', 'SUFFIX'], { IMAGE_TAG: '${postgres_superUser', SUFFIX: 'Password}' }, ['notesapi']))
 			.toThrow("the PostgreSQL superuser's password")

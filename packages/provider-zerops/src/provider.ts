@@ -287,7 +287,7 @@ export function interpolateManifest(
 			if (foreign !== null) {
 				throw new Error(`zerops: manifest variable \`${name}\` references service \`${foreign}\`, which this app does not own`)
 			}
-			assertNoPlatformOnlyReference(value)
+			assertNoPlatformOnlyReference(value, `manifest variable \`${name}\``)
 			return value
 		})
 		if (substituted === text) return substituted
@@ -296,7 +296,7 @@ export function interpolateManifest(
 		if (foreign !== null) {
 			throw new Error(`zerops: a substituted value references service \`${foreign}\`, which this app does not own`)
 		}
-		assertNoPlatformOnlyReference(substituted)
+		assertNoPlatformOnlyReference(substituted, 'a substituted value')
 		return substituted
 	}
 	const services = document.services.map((service) => substituteRecord(service, resolve))

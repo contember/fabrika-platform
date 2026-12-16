@@ -633,10 +633,20 @@ describe('cross-service variable references', () => {
 		const own = { zerops: [{ setup: 'notesapi', run: { envVariables: { ROOT: '${notesdb_superUserPassword}' } } }] }
 		const shared = { zerops: [{ setup: 'notesapi', run: { envVariables: { ROOT: 'x${postgres_superUserPassword}' } } }] }
 		for (const field of [own, shared]) {
-			expect(() => parseFabrikaManifest(withUnmodelledField(manifest, field))).toThrow("the PostgreSQL superuser's password")
+			const refusal = (() => {
+				try {
+					parseFabrikaManifest(withUnmodelledField(manifest, field))
+				} catch (error) {
+					return error instanceof Error ? error.message : ''
+				}
+				return null
+			})()
+			// The field and the credential, never the reference itself.
+			expect(refusal).toContain("references the PostgreSQL superuser's password")
+			expect(refusal).not.toContain('superUserPassword')
 		}
 		await expect(compileNotes(`${OWN_SETUP}    run:\n      envVariables:\n        ROOT: \${notesdb_superUserPassword}\n`)).rejects.toThrow(
-			"zerops.yaml references `${notesdb_superUserPassword}`, the PostgreSQL superuser's password",
+			"invalid fabrika manifest: `zerops[0].run.envVariables.ROOT` of zerops.yaml references the PostgreSQL superuser's password, which only the platform uses (ADR-0017)",
 		)
 	})
 

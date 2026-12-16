@@ -45,11 +45,13 @@ export function platformOnlyServiceReference(text: string): string | null {
 	return null
 }
 
-/** Refuse an application value that references a platform-only service variable, naming only the reference. */
-export function assertNoPlatformOnlyReference(text: string): void {
-	const reference = platformOnlyServiceReference(text)
-	if (reference !== null) {
-		throw new Error(`zerops: application configuration references \`${reference}\`, the PostgreSQL superuser's password, which only the platform uses`)
+/**
+ * Refuse an application value that references a platform-only service variable. The refusal names `field` and the
+ * credential, never the reference: a variable or secret name ends up in logs and audit rows the reference must not reach.
+ */
+export function assertNoPlatformOnlyReference(text: string, field: string): void {
+	if (platformOnlyServiceReference(text) !== null) {
+		throw new Error(`zerops: ${field} references the PostgreSQL superuser's password, which only the platform uses`)
 	}
 }
 
