@@ -7,6 +7,7 @@ import type {
 import { isProxyHost } from '@fabrika/proxy-core/manifest'
 import { type ZeropsApi, ZeropsApiError } from '../api'
 import { assertFabrikaManifestCoordinates, manifestServiceHostnames, zeropsArtifactCodec } from '../manifest'
+import { assertOwnedBootHostnameFree, ownedBootHostname } from '../owned-database'
 import { SANDBOX_HOST_HOSTNAME } from '../sandbox-host'
 import { zeropsSharedServicePrefix } from '../service-names'
 import { decodeEnvelope } from './codec'
@@ -75,7 +76,11 @@ export const registrationResourceClaims = (registration: ProviderRegistration): 
 			throw new Error(`Zerops namespace does not provide required resource \`${requirement.resourceKey}\``)
 		}
 	}
-	const hostnames = manifestServiceHostnames(manifest)
+	const declared = manifestServiceHostnames(manifest)
+	// An application that owns its database also claims its boot service, which every deploy deletes and recreates: no
+	// other registration may hold that name, and the claim stays until the operator confirms the service gone.
+	if (manifest.target.owned !== undefined) assertOwnedBootHostnameFree(manifest.target.deployService, declared)
+	const hostnames = manifest.target.owned === undefined ? declared : [...declared, ownedBootHostname(manifest.target.deployService)]
 	const shared = namespace.exclusiveAppId === undefined
 	const reserved = shared ? SHARED_RESERVED_HOSTNAMES : RESERVED_HOSTNAMES
 	for (const hostname of hostnames) {

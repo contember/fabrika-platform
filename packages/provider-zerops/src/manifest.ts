@@ -648,7 +648,6 @@ export function parseFabrikaManifest(value: unknown, expected: ManifestExpectati
 	}
 	if (owned !== undefined) {
 		ownedDatabaseHostname(importDocument.services, namespaceResources)
-		assertOwnedBootHostnameFree(deployService, serviceHostnames)
 		assertOwnedDatabaseNamesUnused([
 			...vars,
 			...secrets,
@@ -739,6 +738,7 @@ export function compileFabrikaManifest(config: ZeropsAppConfig, env: string, sou
 		}
 		// The JSON copy is the artifact's own form: authored objects lose inherited fields and undefined keys once, here.
 		const manifest = parseFabrikaManifest(jsonValue(candidate), { appId: config.id, env })
+		if (manifest.target.owned !== undefined) assertOwnedBootHostnameFree(deployService, serviceHostnames)
 		// After the parse, whose refusals are more precise (a Fabrika-managed name), and at build only: a stored manifest is
 		// never refused for it when decoded, so an application built by an older release keeps deploying.
 		assertNoAuthoredPlainCredential(

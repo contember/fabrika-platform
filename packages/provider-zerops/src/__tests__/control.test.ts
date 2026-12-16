@@ -2418,6 +2418,40 @@ describe('Zerops ControlProvider: an application that owns its database (ADR-009
 		expect(recorded.imports).toEqual([])
 	})
 
+	test('its registration claims the boot service, and refuses a stored artifact that declares it', async () => {
+		const capabilities = registrationControl(makeApi(recorded)).namespaces
+		if (capabilities === undefined) throw new Error('expected namespace capabilities')
+		const exclusive = { ...namespace(false), exclusiveAppId: 'notes' }
+		const claimsOf = (payload: JsonValue) =>
+			capabilities.registrationResourceClaims({
+				app,
+				environment: environment({ namespace: exclusive, artifact: { provider: 'zerops', version: zeropsArtifactCodec.version, payload } }),
+			})
+		const artifact = await ownedArtifact()
+		expect(claimsOf(artifact.payload)).toEqual(['service:notes', 'service:notesboot', 'service:notesdb'])
+
+		const built = zeropsArtifactCodec.decode(artifact.payload)
+		const declaring = {
+			...built,
+			target: {
+				...built.target,
+				importDocument: {
+					...built.target.importDocument,
+					services: [
+						...built.target.importDocument.services,
+						...built.target.importDocument.services.filter((service) => service.hostname === 'notes').map((service) => ({
+							...service,
+							hostname: 'notesboot',
+						})),
+					],
+				},
+			},
+		}
+		expect(() => claimsOf(zeropsArtifactCodec.encode(declaring))).toThrow(
+			'zerops: the service `notesboot` is reserved for the bootstrap of an application that owns its database',
+		)
+	})
+
 	test('its secrets take no login password name of any login, nor the bootstrap credential, before any platform call', async () => {
 		const control = createTestControlProvider({ accessToken: 'zt-secret', api: makeApi(recorded) })
 		if (control.secrets === undefined) throw new Error('missing secrets')

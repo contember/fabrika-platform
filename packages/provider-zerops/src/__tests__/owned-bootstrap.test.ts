@@ -9,7 +9,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { parseZeropsDescriptor } from '../descriptor'
 import { renderOwnedBootstrapDescriptor, type ZeropsOwnedExecution } from '../execution'
-import { compileFabrikaManifest, createZeropsArtifactSourceDescriptor } from '../manifest'
+import { compileFabrikaManifest, createZeropsArtifactSourceDescriptor, zeropsArtifactCodec } from '../manifest'
 import { renderOwnedBootImportYaml } from '../owned-bootstrap'
 import { ownedBootHostname } from '../owned-database'
 import type { ZeropsAppConfig, ZeropsServiceSpec } from '../types'
@@ -132,22 +132,39 @@ describe('the hostname the bootstrap reserves', () => {
 	const compile = async (config: ZeropsAppConfig) =>
 		compileFabrikaManifest(config, 'prod', await createZeropsArtifactSourceDescriptor(`zerops:\n  - setup: ${config.target.deployService}\n`))
 
-	test('is the deploy service with `boot`, and a deploy service of 21 characters still fits', async () => {
+	test('is the deploy service with `boot`, cut to its first 21 characters so it always is a Zerops hostname', async () => {
 		expect(ownedBootHostname('shopapi')).toBe('shopapiboot')
-		const longest = 'a'.repeat(21)
+		const longest = `${'a'.repeat(21)}bcde`
+		expect(ownedBootHostname(longest)).toBe(`${'a'.repeat(21)}boot`)
 		expect((await compile(ownedApp(longest))).target.deployService).toBe(longest)
 	})
 
-	test('refuses a longer deploy service, whose bootstrap service would not be a Zerops hostname', async () => {
-		await expect(compile(ownedApp('a'.repeat(22)))).rejects.toThrow(
-			`invalid fabrika manifest: the deploy service \`${'a'.repeat(22)}\` of an application that owns its database has at most 21 characters`,
+	test('refuses a declared service under the bootstrap hostname at build', async () => {
+		await expect(compile(ownedApp('shopapi', [{ hostname: 'shopapiboot', type: 'alpine/bun@1.3' }]))).rejects.toThrow(
+			'zerops: the service `shopapiboot` is reserved for the bootstrap of an application that owns its database',
 		)
 	})
 
-	test('refuses a declared service under the bootstrap hostname', async () => {
-		await expect(compile(ownedApp('shopapi', [{ hostname: 'shopapiboot', type: 'alpine/bun@1.3' }]))).rejects.toThrow(
-			'invalid fabrika manifest: the service `shopapiboot` is reserved for the bootstrap of the database of an application that owns it',
-		)
+	test('a stored artifact that declares it still decodes (ADR-0062): registration refuses it instead', async () => {
+		const built = await compile(ownedApp('shopapi'))
+		const stored = {
+			...built,
+			target: {
+				...built.target,
+				importDocument: {
+					...built.target.importDocument,
+					services: [
+						...built.target.importDocument.services,
+						...built.target.importDocument.services.filter((service) => service.hostname === 'shopapi').map((service) => ({
+							...service,
+							hostname: 'shopapiboot',
+						})),
+					],
+				},
+			},
+		}
+		const decoded = zeropsArtifactCodec.decode(zeropsArtifactCodec.encode(stored))
+		expect(decoded.target.importDocument.services.map((service) => service.hostname)).toContain('shopapiboot')
 	})
 })
 
