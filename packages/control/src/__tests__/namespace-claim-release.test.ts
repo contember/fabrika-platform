@@ -354,6 +354,7 @@ for (const backend of backends) {
 				const deleted = await w.call('apps.environments.delete', { appId: 'notes', env: 'dev' }, appManager)
 
 				expect(deleted.status).toBe(200)
+				expect(await deleted.json()).toEqual({ ok: true, released: [{ namespaceId: 'dev', resourceKeys: ['service:notesapi', 'service:notesfiles'] }] })
 				expect(await w.db.registry.getAppEnv('notes', 'dev')).toBeNull()
 				expect(await w.claims()).toEqual(['service:proxy'])
 				expect(w.audits.slice(-2)).toEqual([

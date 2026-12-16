@@ -1105,6 +1105,7 @@ export type {
 	AppNamedValueInput,
 	ControlRpcContract,
 	CreateAppRequest,
+	DeleteAppEnvResponse,
 	DescribeConnectorRequest,
 	GitHubSourceConnectionInput,
 	GitHubSourceConnectionRpcContract,

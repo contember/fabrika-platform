@@ -6,7 +6,7 @@ import { anonymousSourceRefusal, ownerConnectionBinding } from '../../github/con
 import { SourceFailure } from '../../github/source/failure'
 import { normalizeRepoUrl, parseGitHubRepo } from '../../github/triggers/push-event'
 import { fail } from '../domain'
-import { releaseGoneResourceClaims, type ResourceClaimOwner, syncChangedNamespaceProxies } from '../namespaces'
+import { type ReleasedResourceClaims, releaseGoneResourceClaims, type ResourceClaimOwner, syncChangedNamespaceProxies } from '../namespaces'
 import { notifyCatalogChanged, type RegistryUseCaseContext } from './context'
 import { assertAppEnvironmentPart } from './validation'
 
@@ -298,8 +298,8 @@ export async function releaseClaimsBeforeDelete(
 	c: RegistryUseCaseContext,
 	subject: string,
 	claims: readonly NamespaceResourceClaimRow[],
-): Promise<void> {
-	if (claims.length === 0) return
+): Promise<ReleasedResourceClaims[]> {
+	if (claims.length === 0) return []
 	if (c.provider.namespaces?.claimedResources === undefined) {
 		const byNamespace = new Map<string, string[]>()
 		for (const claim of claims) {
@@ -318,7 +318,7 @@ export async function releaseClaimsBeforeDelete(
 		if (claim.owner_app_id === null || claim.owner_env === null) continue
 		owners.set(`${claim.owner_app_id}/${claim.owner_env}`, { appId: claim.owner_app_id, env: claim.owner_env })
 	}
-	await releaseGoneResourceClaims(c, subject, [...owners.values()])
+	return releaseGoneResourceClaims(c, subject, [...owners.values()])
 }
 
 /**

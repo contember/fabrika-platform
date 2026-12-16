@@ -64,7 +64,15 @@ export function requireOtherThanRequester(approver: { readonly id: string }, req
 export function requireHumanForProtectedDelete(auth: AuthContext, admission: ConsoleAdmission | undefined, envs: readonly AppEnvRow[]): void {
 	const protectedEnvs = envs.filter((row) => row.protected === 1)
 	if (protectedEnvs.length === 0) return
-	requireHumanApprover(auth, admission)
+	// The approver check, worded for a delete: no approval request may name one (`requests/refused.ts`), so a key is told so.
+	if (!isConsolePerson(auth, admission)) {
+		const named = protectedEnvs.map((row) => `\`${row.env}\``).join(', ')
+		fail(
+			403,
+			`environment ${named} ${protectedEnvs.length === 1 ? 'is' : 'are'} protected: only a person signed in to the console deletes `
+				+ `${protectedEnvs.length === 1 ? 'it' : 'them'}, never a key or a device grant, and no approval request can ask for it`,
+		)
+	}
 	for (const row of protectedEnvs) {
 		if (!canAtCoordinates(auth, CONTROL_ACTIONS.ACCESS_APPROVE, row.app_id, row.env)) {
 			fail(403, `environment \`${row.env}\` is protected; deleting it takes \`access.approve\``)

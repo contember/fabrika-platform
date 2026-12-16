@@ -240,15 +240,19 @@ An operator removes an application environment from a namespace in this order:
 
 1. Delete its resources at the provider (for Zerops, the services, or the whole
    project of an exclusive namespace). Fabrika deletes none.
-2. Delete the environment (`apps.environments.delete`, the console's Delete
-   environment) or its application (`apps.delete`). A delete whose environment
+2. Delete the environment (`apps.environments.delete`: the console's Delete
+   environment, or `fabrika control apps environments delete --app=<id> --env=<name>`,
+   which prints each released name) or its application (`apps.delete`, in the
+   console). A delete whose environment
    holds claims releases them first, exactly as the release below does, and
    only then deletes. A claimed resource that still exists refuses the delete
    with **409** naming it and the namespace, a read-back that fails is **502**,
    and either releases and deletes nothing. An application's delete releases
    the claims of all its environments, or none. Every other refusal of the
    delete (a dev sandbox, a protected environment without a person) comes
-   before the release. When the release went through and the delete itself is
+   before the release. A protected environment is deleted only by a person in
+   the console: a key or a device grant is refused, and no approval request can
+   ask for a delete. When the release went through and the delete itself is
    then refused (another operation took the environment meanwhile), the
    claims stay released and a retry deletes.
 3. When the namespace is empty and no longer wanted,

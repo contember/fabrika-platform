@@ -150,6 +150,14 @@ export interface OkResponse {
 	readonly ok: boolean
 }
 
+/**
+ * A deleted environment, and the resource names it released first: per namespace, each confirmed gone at the provider.
+ * Empty when it held none; absent from an older Control.
+ */
+export interface DeleteAppEnvResponse extends OkResponse {
+	readonly released?: readonly { readonly namespaceId: string; readonly resourceKeys: readonly string[] }[]
+}
+
 export interface NamespaceIdInput {
 	readonly namespaceId: string
 }
@@ -239,7 +247,7 @@ export interface ControlRpcContract {
 		environments: {
 			list: RpcProcedure<AppIdInput, ListResponse<AppEnvDto>>
 			put: RpcProcedure<PutAppEnvironmentInput, AppEnvDto>
-			delete: RpcProcedure<AppEnvironmentInput, OkResponse>
+			delete: RpcProcedure<AppEnvironmentInput, DeleteAppEnvResponse>
 			/** Human user principals with `access.approve` only, from the console (ADR-0050 §4). */
 			protect: RpcProcedure<SetEnvironmentProtectionRequest, AppEnvDto>
 			/** A passkey challenge bound to one change that weakens a passkey on deciding; the same person and right as `protect`. */

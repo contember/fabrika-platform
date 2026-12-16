@@ -945,6 +945,35 @@ describe('control apps environments', () => {
 		expect(environmentLine(base)).toBe('notes\tprod\tzerops\tnotes.example.com\t-')
 	})
 
+	test('delete calls apps.environments.delete and prints each released name, then the deleted environment', async () => {
+		const captured = captureFetch({
+			result: { ok: true, released: [{ namespaceId: 'apps-stage', resourceKeys: ['service:notesapi', 'service:notesdb'] }] },
+		})
+		const out = await captureStdout(() => runControlCli('apps', ['environments', 'delete', '--app=notes', '--env=stage'], undefined, CONTROL_ENV))
+		expect(captured.calls[0]?.body).toEqual({ method: 'apps.environments.delete', input: { appId: 'notes', env: 'stage' } })
+		expect(out).toBe('released\tapps-stage\tservice:notesapi\nreleased\tapps-stage\tservice:notesdb\ndeleted\tnotes\tstage')
+
+		// An environment that held no claim, or an older Control that answers none, prints only the delete.
+		captureFetch({ result: { ok: true } })
+		expect(await captureStdout(() => runControlCli('apps', ['environments', 'delete', '--app=notes', '--env=stage'], undefined, CONTROL_ENV)))
+			.toBe('deleted\tnotes\tstage')
+	})
+
+	test("delete surfaces Control's refusal as it is: a live resource, and a protected environment a key may not delete", async () => {
+		const live =
+			'app env notes/stage still has service:notesdb in deployment namespace apps-stage; delete it at the provider first, fabrika deletes none'
+		sequenceFetch([{ error: { type: 'error', message: live } }])
+		await expect(runControlCli('apps', ['environments', 'delete', '--app=notes', '--env=stage'], undefined, CONTROL_ENV)).rejects.toThrow(live)
+
+		const protectedEnv = 'environment `prod` is protected: only a person signed in to the console deletes it, never a key or a device grant, '
+			+ 'and no approval request can ask for it'
+		const methods = sequenceFetch([{ error: { type: 'error', message: protectedEnv } }])
+		await expect(runControlCli('apps', ['environments', 'delete', '--app=notes', '--env=prod'], undefined, CONTROL_ENV)).rejects.toThrow(protectedEnv)
+		// It never turns into an approval request.
+		expect(methods.methods).toEqual(['apps.environments.delete'])
+		await expect(runControlCli('apps', ['environments', 'delete', '--app=notes'], undefined, CONTROL_ENV)).rejects.toThrow('--env')
+	})
+
 	test('list reaches the nested procedure and put still refuses to invent the provider', async () => {
 		const captured = captureFetch({ result: { items: [] } })
 		await captureStdout(() => runControlCli('apps', ['environments', 'list', '--app=notes'], undefined, CONTROL_ENV))

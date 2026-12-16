@@ -34,6 +34,7 @@ import type {
 	AppSecretDto,
 	ControlRpcContract,
 	CreateApprovalRequestResponse,
+	DeleteAppEnvResponse,
 	DeploymentNamespaceDetailDto,
 	DeploymentNamespaceDto,
 	JsonValue,
@@ -110,6 +111,7 @@ Usage:
                            [--cross-origin=<origin> ...] [--kind=standard|dev] [--wait]
   fabrika control apps environments suspend --app=<id> --env=<name> [--wait]
   fabrika control apps environments resume  --app=<id> --env=<name> [--wait]
+  fabrika control apps environments delete --app=<id> --env=<name>
   fabrika control apps variables list --app=<id>
   fabrika control apps variables put --app=<id> --name=<name> --value=<text> [--env=<name>] [--not-secret] [--request] [--wait]
   fabrika control apps variables delete --app=<id> --name=<name> [--env=<name>] [--request] [--wait]
@@ -158,6 +160,14 @@ minutes of a proxy build; \`namespaces get\` follows it. A namespace pinned to a
 re-pin to run first. On Cloudflare the environment's object goes into maintenance \`closed\`. \`resume\` restores the
 routing it had, or on Cloudflare the maintenance mode it was in. Neither stops the application's service, nor
 revokes a key. Repeating either is a retry.
+
+\`apps environments delete\` deletes an environment's registration: its settings, the keys and credentials the
+platform handed it, its list of backups. It deletes nothing at the provider. On Zerops the environment reserves the
+names of its services; the delete first asks the provider whether each one still exists, releases the names once every
+one is gone, then deletes, and prints one \`released\` line per name, then \`deleted\`. While any still exists it is
+refused, naming it: delete it at the provider first. A read-back that fails, or a run of the environment that is
+pending, running or waiting for approval, refuses it too, and nothing is released. A protected environment is deleted
+only by a person signed in to the console: a key or a device grant is refused, and no approval request can ask for it.
 
 A variable's value is stored and printed in clear, so \`apps variables put\` refuses one that looks like a
 credential (by its name, such as \`*_TOKEN\` or \`*_PASSWORD\`, or by its value) and names \`apps secrets put\` instead.
@@ -263,8 +273,9 @@ with until you do — and queues the reconcile that rebuilds the proxy from it; 
 
 \`namespaces release-claims\` frees the resource names one app environment holds in a placement. Delete those
 resources at the provider first: the release reads each one back and refuses, naming it, while any still exists.
-It prints one released key per line. Deleting the environment or its app does the same release by itself, under
-the delete's own permission, so this is needed only to free the names of an environment that stays.
+It prints one released key per line. \`apps environments delete\` (and deleting the app in the console) does the same
+release by itself, under the delete's own permission, so this is needed only to free the names of an environment that
+stays.
 
 ${DUMP_USAGE}
 
@@ -955,8 +966,22 @@ const runEnvironments = async (
 		emit(flags, result, () => `${result.appId}\t${result.env}\t${result.suspendedAt === undefined ? 'serving' : 'suspended'}`)
 		return
 	}
+	if (verb === 'delete') {
+		const target = { appId: required(flags, 'app'), env: required(flags, 'env') }
+		// Never a request: no approval request may name a delete, so a protected environment's refusal comes back as it is.
+		const result = await client.apps.environments.delete(target)
+		emit(flags, result, () => deletedEnvironmentLines(target, result))
+		return
+	}
 	throw new Error(`Unknown \`control apps environments\` verb: ${verb ?? '(missing)'}`)
 }
+
+/** One `released` line per resource name the delete freed (none from an older Control, which answers none), then `deleted`. */
+const deletedEnvironmentLines = (target: { readonly appId: string; readonly env: string }, result: DeleteAppEnvResponse): string =>
+	[
+		...(result.released ?? []).flatMap((entry) => entry.resourceKeys.map((key) => `released\t${entry.namespaceId}\t${key}`)),
+		`deleted\t${target.appId}\t${target.env}`,
+	].join('\n')
 
 /** `--kind`, set only when the environment is created: a `dev` environment follows one workspace (ADR-0049). */
 const environmentKind = (flags: Flags): AppEnvKind | undefined => {

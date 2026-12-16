@@ -1459,7 +1459,7 @@ describe('the namespace proxy follows the registry', () => {
 		await seedRoutedApp(deps, 'notes', ['prod', 'stage'])
 		const recording: ProxyRecording = { synced: [] }
 
-		expect(await deleteAppEnvUseCase(context(deps, recording), 'notes', 'prod')).toEqual({ ok: true })
+		expect(await deleteAppEnvUseCase(context(deps, recording), 'notes', 'prod')).toEqual({ ok: true, released: [] })
 		expect(recording.synced).toEqual(['apps-prod'])
 	})
 
@@ -1566,7 +1566,7 @@ describe('the namespace proxy follows the registry', () => {
 		await seedRoutedApp(deps, 'notes', ['prod', 'stage'])
 		const recording: ProxyRecording = { synced: [] }
 
-		expect(await deleteAppEnvUseCase(context(deps, recording), 'notes', 'prod')).toEqual({ ok: true })
+		expect(await deleteAppEnvUseCase(context(deps, recording), 'notes', 'prod')).toEqual({ ok: true, released: [] })
 		expect(await deleteAppUseCase(context(deps, recording), 'notes')).toEqual({ ok: true })
 		await expect(deleteAppUseCase(context(deps, recording), 'ghost')).rejects.toMatchObject({ httpStatus: 404 })
 	})

@@ -1,4 +1,4 @@
-import type { AppEnvDto, ListResponse, OkResponse, PutAppEnvRequest, RotateTokenKeyResponse } from '@fabrika/control-contract'
+import type { AppEnvDto, DeleteAppEnvResponse, ListResponse, PutAppEnvRequest, RotateTokenKeyResponse } from '@fabrika/control-contract'
 import type { ControlProvider, ProviderApp, ProviderDeploymentNamespace, ProviderRegistration } from '@fabrika/provider-contract'
 import {
 	requireHumanForProtectedDelete,
@@ -277,13 +277,17 @@ async function assertTriggerRefFree(c: RegistryAdmissionContext, appId: string, 
 	if (holder !== null && holder.env !== env) fail(409, new AppEnvTriggerRefConflictError(appId, env, triggerRef, holder.env).message)
 }
 
-export async function deleteAppEnvUseCase(c: RegistryUseCaseContext, appId: string, env: string): Promise<OkResponse> {
+export async function deleteAppEnvUseCase(c: RegistryUseCaseContext, appId: string, env: string): Promise<DeleteAppEnvResponse> {
 	const existing = await c.repositories.registry.getAppEnv(appId, env)
 	if (existing !== null) await assertNoDevSandboxes(c, [existing])
 	requireHumanForProtectedDelete(c.auth, c.admission, existing === null ? [] : [existing])
 	if (existing === null) fail(404, 'app env not found')
 	// After every other refusal: a delete refused for another reason must not have released the claims first.
-	await releaseClaimsBeforeDelete(c, `app env ${appId}/${env}`, await c.repositories.registry.listNamespaceResourceClaimsForApp(appId, env))
+	const released = await releaseClaimsBeforeDelete(
+		c,
+		`app env ${appId}/${env}`,
+		await c.repositories.registry.listNamespaceResourceClaimsForApp(appId, env),
+	)
 	const routed = existing.namespace_id
 	try {
 		// At the generation whose protection was checked: a protection change in between refuses the delete.
@@ -295,7 +299,7 @@ export async function deleteAppEnvUseCase(c: RegistryUseCaseContext, appId: stri
 	await c.auth.audit({ action: 'app.env.delete', resourceType: 'app_env', resourceId: `${appId}/${env}` })
 	notifyCatalogChanged(c)
 	await syncChangedNamespaceProxies(c.namespaceProxyChanged, routed === null ? [] : [routed])
-	return { ok: true }
+	return { ok: true, released: released.map((entry) => ({ namespaceId: entry.namespaceId, resourceKeys: entry.released })) }
 }
 
 /**
