@@ -163,11 +163,12 @@ revokes a key. Repeating either is a retry.
 
 \`apps environments delete\` deletes an environment's registration: its settings, the keys and credentials the
 platform handed it, its list of backups. It deletes nothing at the provider. On Zerops the environment reserves the
-names of its services; the delete first asks the provider whether each one still exists, releases the names once every
-one is gone, then deletes, and prints one \`released\` line per name, then \`deleted\`. While any still exists it is
-refused, naming it: delete it at the provider first. A read-back that fails, or a run of the environment that is
-pending, running or waiting for approval, refuses it too, and nothing is released. A protected environment is deleted
-only by a person signed in to the console: a key or a device grant is refused, and no approval request can ask for it.
+names of its services; the delete first asks the provider whether each one still exists, then releases the names and
+deletes in one step, and prints one \`released\` line per name, then \`deleted\`. While any still exists it is refused,
+naming it: delete it at the provider first. Only for an environment holding such names, a read-back that fails or a run
+of the environment that is pending, running or waiting for approval refuses it too; nothing is released or deleted then.
+A protected environment is deleted only by a person signed in to the console: a key or a device grant is refused, and no
+approval request can ask for it.
 
 A variable's value is stored and printed in clear, so \`apps variables put\` refuses one that looks like a
 credential (by its name, such as \`*_TOKEN\` or \`*_PASSWORD\`, or by its value) and names \`apps secrets put\` instead.

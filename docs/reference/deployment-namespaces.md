@@ -243,18 +243,22 @@ An operator removes an application environment from a namespace in this order:
 2. Delete the environment (`apps.environments.delete`: the console's Delete
    environment, or `fabrika control apps environments delete --app=<id> --env=<name>`,
    which prints each released name) or its application (`apps.delete`, in the
-   console). A delete whose environment
-   holds claims releases them first, exactly as the release below does, and
-   only then deletes. A claimed resource that still exists refuses the delete
-   with **409** naming it and the namespace, a read-back that fails is **502**,
-   and either releases and deletes nothing. An application's delete releases
-   the claims of all its environments, or none. Every other refusal of the
-   delete (a dev sandbox, a protected environment without a person) comes
-   before the release. A protected environment is deleted only by a person in
-   the console: a key or a device grant is refused, and no approval request can
-   ask for a delete. When the release went through and the delete itself is
-   then refused (another operation took the environment meanwhile), the
-   claims stay released and a retry deletes.
+   console). A delete whose environment holds claims reads them back as the
+   release below does, under the run leases of the environment (of every
+   environment, for an application) and the namespace leases, and then releases
+   them and deletes in ONE transaction. That transaction applies only while
+   every lease is still held, each environment is at the generation whose
+   protection was checked, no dev sandbox is bound, and no other claim was
+   taken; otherwise it changes nothing and the delete is **409** (retry). A
+   claimed resource that still exists refuses the delete with **409** naming it
+   and the namespace, and a read-back that fails is **502**; neither releases
+   or deletes anything. Every other refusal of the delete (a dev sandbox, a
+   protected environment without a person, an application's exclusive
+   namespace) comes before the read-back. A protected environment is deleted
+   only by a person in the console: a key or a device grant is refused, and no
+   approval request can ask for a delete. An application that an exclusive
+   (`full`) namespace names is refused until the namespace is removed: delete
+   its environments, remove the namespace, then delete the application.
 3. When the namespace is empty and no longer wanted,
    `fabrika control namespaces remove --namespace=<id>`.
 
@@ -272,8 +276,8 @@ meanwhile. It releases the owner's claims only when every one is confirmed
 gone; one that exists is refused with **409** naming it, and a read-back that
 fails (a forbidden project, an unknown key, an outage) is **502** and releases
 nothing. The namespace's own claims are never touched. The release is audited
-as `namespace.claims.release` with the released keys; a delete that releases
-audits the same row before its own.
+as `namespace.claims.release` with the released keys, once committed; a delete
+that releases audits the same row, with `via` naming the delete, before its own.
 
 A delete releases under the delete's own permission (`app.manage` at the
 application), not `namespace.manage`: it frees only names whose resources the
@@ -286,8 +290,10 @@ A provider without `claimedResources` releases no claim, so on it a delete of a
 claimed environment is refused with **409** naming the claims. Cloudflare has no
 deployment namespaces, so it holds no claim to release. On Zerops a claimed
 `service:<hostname>` is gone when the namespace's project reads
-`projectNotFound` (a deleted project), or when the project exists and has no
-service under that hostname. A project the token holds no grant on answers
+`projectNotFound` (a deleted project), or when the project exists and the
+hostname reads `400 serviceStackNotFound`. Any other answer, a 404 included
+(the platform never answers one there, so it is some gateway's), is no
+answer and releases nothing. A project the token holds no grant on answers
 `403 insufficientPermissions` and is never read as gone; a namespace that
 recorded no `projectId` cannot be checked
 ([zerops-platform.md](./zerops-platform.md)).

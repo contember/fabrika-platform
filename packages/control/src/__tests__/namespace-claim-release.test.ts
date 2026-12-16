@@ -32,6 +32,8 @@ interface AuditRecord {
 interface ProviderWorld {
 	live: Set<string>
 	liveIn: string | null
+	/** What happens elsewhere while the read-back is pending. */
+	during: (() => Promise<void>) | null
 	failure: Error | null
 	checked: string[][]
 }
@@ -51,8 +53,10 @@ const provider = (world: ProviderWorld, withCheck = true): ControlProvider => ({
 				claimedResources: (input) => {
 					world.checked.push([...input.resourceKeys])
 					if (world.failure !== null) return Promise.reject(world.failure)
+					const during = world.during
 					const here = world.liveIn === null || world.liveIn === input.namespace.id
-					return Promise.resolve(input.resourceKeys.map((resourceKey) => ({ resourceKey, exists: here && world.live.has(resourceKey) })))
+					const answer = input.resourceKeys.map((resourceKey) => ({ resourceKey, exists: here && world.live.has(resourceKey) }))
+					return during === null ? Promise.resolve(answer) : during().then(() => answer)
 				},
 			}
 			: {}),
@@ -61,6 +65,10 @@ const provider = (world: ProviderWorld, withCheck = true): ControlProvider => ({
 
 interface Backend {
 	repositories: ControlRepositories
+	/** One statement run directly, as another writer's would be. */
+	exec(sql: string): Promise<void>
+	/** Every delete of a claim in `namespaceId` fails from now on, as a database error inside the transaction would. */
+	failClaimDeletes(namespaceId: string): Promise<void>
 	close(): Promise<void>
 }
 
@@ -72,6 +80,15 @@ const backends: { name: string; skip: boolean; open(): Promise<Backend> }[] = [
 			const harness = createHarness()
 			return Promise.resolve({
 				repositories: harness.repositories,
+				exec: (sql: string) => {
+					harness.sqlite.exec(sql)
+					return Promise.resolve()
+				},
+				failClaimDeletes: (namespaceId: string) => {
+					harness.sqlite.exec(`CREATE TRIGGER fail_claim_delete BEFORE DELETE ON namespace_resource_claims
+						WHEN OLD.namespace_id = '${namespaceId}' BEGIN SELECT RAISE(ABORT, 'injected claim delete failure'); END`)
+					return Promise.resolve()
+				},
 				close: () => {
 					harness.sqlite.close()
 					return Promise.resolve()
@@ -84,7 +101,19 @@ const backends: { name: string; skip: boolean; open(): Promise<Backend> }[] = [
 		skip: !hasPostgres,
 		open: async () => {
 			const fixture = await createPostgres('control_claims')
-			return { repositories: createControlRepositories(fixture.db), close: () => fixture.close() }
+			const exec = async (sql: string) => {
+				await fixture.db.prepare(sql).run()
+			}
+			return {
+				repositories: createControlRepositories(fixture.db),
+				exec,
+				failClaimDeletes: async (namespaceId: string) => {
+					await exec(`CREATE FUNCTION fail_claim_delete() RETURNS trigger LANGUAGE plpgsql AS $$
+						BEGIN IF OLD.namespace_id = '${namespaceId}' THEN RAISE EXCEPTION 'injected claim delete failure'; END IF; RETURN OLD; END $$`)
+					await exec('CREATE TRIGGER fail_claim_delete BEFORE DELETE ON namespace_resource_claims FOR EACH ROW EXECUTE FUNCTION fail_claim_delete()')
+				},
+				close: () => fixture.close(),
+			}
 		},
 	},
 ]
@@ -99,9 +128,16 @@ for (const backend of backends) {
 
 		/** A ready namespace `dev` with `notes@dev` registered in it, holding `service:notesapi` and `service:notesfiles`. */
 		async function world(withCheck = true) {
-			opened = await backend.open()
-			const db = opened.repositories
-			const resources: ProviderWorld = { live: new Set(['service:notesapi', 'service:notesfiles']), liveIn: null, failure: null, checked: [] }
+			const handle = await backend.open()
+			opened = handle
+			const db = handle.repositories
+			const resources: ProviderWorld = {
+				live: new Set(['service:notesapi', 'service:notesfiles']),
+				liveIn: null,
+				during: null,
+				failure: null,
+				checked: [],
+			}
 			const audits: AuditRecord[] = []
 			const auth: AuthContext = {
 				ok: true,
@@ -147,7 +183,7 @@ for (const backend of backends) {
 			const call = (method: string, input: unknown, as: ControlRpcDeps = deps) => rpcResult(rpcRequest(method, input), as)
 			const release = (as: ControlRpcDeps = deps) => call('namespaces.releaseClaims', { namespaceId: 'dev', appId: 'notes', env: 'dev' }, as)
 			const claims = async () => (await db.registry.listNamespaceResourceClaims('dev')).map((claim) => claim.resource_key)
-			return { db, deps, resources, audits, call, release, claims }
+			return { db, deps, resources, audits, call, release, claims, backend: handle }
 		}
 
 		test('refuses while a claimed resource still exists, naming it, and releases nothing', async () => {
@@ -361,7 +397,12 @@ for (const backend of backends) {
 					expect.objectContaining({
 						action: 'namespace.claims.release',
 						resourceId: 'dev',
-						metadata: expect.objectContaining({ appId: 'notes', env: 'dev', released: ['service:notesapi', 'service:notesfiles'] }),
+						metadata: expect.objectContaining({
+							appId: 'notes',
+							env: 'dev',
+							released: ['service:notesapi', 'service:notesfiles'],
+							via: 'app.env.delete',
+						}),
 					}),
 					expect.objectContaining({ action: 'app.env.delete', resourceId: 'notes/dev' }),
 				])
@@ -442,6 +483,124 @@ for (const backend of backends) {
 				expect(w.resources.checked).toEqual([])
 				expect(await w.db.registry.getAppEnv('notes', 'dev')).not.toBeNull()
 				expect(await w.claims()).toEqual(['service:notesapi', 'service:notesfiles', 'service:proxy'])
+			}, WORLD_TEST_TIMEOUT_MS)
+
+			const untouched = async (w: Awaited<ReturnType<typeof world>>) => {
+				expect(await w.db.registry.getAppEnv('notes', 'dev')).not.toBeNull()
+				expect(await w.claims()).toEqual(['service:notesapi', 'service:notesfiles', 'service:proxy'])
+				expect(releases(w.audits)).toEqual([])
+			}
+			const changed = { error: 'app env notes/dev changed while the request ran; nothing was released or deleted, retry' }
+
+			test('protection set after the delete checked it refuses the delete, and releases nothing', async () => {
+				const w = await world()
+				w.resources.live.clear()
+				// As a protect that landed between the delete's protection check and its leases.
+				w.resources.during = () => w.backend.exec("UPDATE app_envs SET protected = 1, generation = generation + 1 WHERE app_id = 'notes' AND env = 'dev'")
+
+				const refused = await w.call('apps.environments.delete', { appId: 'notes', env: 'dev' })
+
+				expect(refused.status).toBe(409)
+				expect(await refused.json()).toEqual(changed)
+				await untouched(w)
+			}, WORLD_TEST_TIMEOUT_MS)
+
+			test('a lease lost during the read-back refuses the delete, and releases nothing', async () => {
+				const w = await world()
+				w.resources.live.clear()
+				// Another holder took the run lease over, as after this one failed to renew it.
+				w.resources.during = () => w.backend.exec("UPDATE deploy_locks SET holder = 'another' WHERE lock_key = 'notes:dev'")
+
+				const refused = await w.call('apps.environments.delete', { appId: 'notes', env: 'dev' })
+
+				expect(refused.status).toBe(409)
+				expect(await refused.json()).toEqual(changed)
+				await untouched(w)
+			}, WORLD_TEST_TIMEOUT_MS)
+
+			test('a sandbox bound during the read-back refuses the delete, and releases nothing', async () => {
+				const w = await world()
+				w.resources.live.clear()
+				w.resources.during = async () => {
+					const workspace = await w.db.workspaces.createWorkspace({
+						id: '01900000-0000-7000-8000-000000000001',
+						appId: 'notes',
+						env: 'dev',
+						ownerId: 'operator',
+						branch: 'fabrika/one',
+						baseSha: 'a'.repeat(40),
+						title: 'one',
+					})
+					await w.db.devSandboxes.insertCreating({ workspaceId: workspace.id, appId: 'notes', env: 'dev', now: 1, attempt: 'bind' })
+				}
+
+				const refused = await w.call('apps.environments.delete', { appId: 'notes', env: 'dev' })
+
+				expect(refused.status).toBe(409)
+				const body: { error: string } = await refused.json()
+				expect(body.error).toContain('sandbox')
+				await untouched(w)
+				expect(await w.db.devSandboxes.listByEnvironment('notes', 'dev')).toHaveLength(1)
+			}, WORLD_TEST_TIMEOUT_MS)
+
+			test('a namespace exclusive to the app refuses the app delete, naming the way out, before the provider is asked', async () => {
+				const w = await world()
+				w.resources.live.clear()
+				await w.db.registry.createDeploymentNamespace({
+					id: 'notes-only',
+					env: 'dev',
+					provider: 'harbor',
+					exclusiveAppId: 'notes',
+					providerTargetJson: JSON.stringify(target('project-3')),
+					state: 'ready',
+				})
+
+				const refused = await w.call('apps.delete', { appId: 'notes' })
+
+				expect(refused.status).toBe(409)
+				expect(await refused.json()).toEqual({
+					error: 'app notes has the exclusive deployment namespace notes-only; delete its environments, remove the namespace '
+						+ '(fabrika control namespaces remove --namespace=notes-only), then delete the app',
+				})
+				expect(w.resources.checked).toEqual([])
+				await untouched(w)
+			}, WORLD_TEST_TIMEOUT_MS)
+
+			test('a run in flight in an environment that holds no claim refuses the app delete before anything is released', async () => {
+				const w = await world()
+				w.resources.live.clear()
+				await w.db.registry.upsertAppEnv({
+					appId: 'notes',
+					env: 'test',
+					namespaceId: null,
+					provider: 'harbor',
+					providerTargetJson: JSON.stringify(target('project-1')),
+					providerArtifactJson: JSON.stringify({ provider: 'harbor', version: 1, payload: {} }),
+				})
+				await w.db.runs.createRun({ id: 'run-1', appId: 'notes', env: 'test', ref: 'refs/heads/main', trigger: 'manual', actor: 'user:operator' })
+
+				const refused = await w.call('apps.delete', { appId: 'notes' })
+
+				expect(refused.status).toBe(409)
+				expect(await refused.json()).toEqual({
+					error: 'app env notes/test has a run that is pending, running or waiting for approval; let it end or refuse it before releasing its claims',
+				})
+				expect(w.resources.checked).toEqual([])
+				await untouched(w)
+			}, WORLD_TEST_TIMEOUT_MS)
+
+			test('a write that fails inside the transaction releases no claim in any namespace and deletes nothing', async () => {
+				const w = await world()
+				const prodClaims = await withProd(w)
+				w.resources.live.clear()
+				await w.backend.failClaimDeletes('prod')
+
+				const failed = await w.call('apps.delete', { appId: 'notes' })
+
+				expect(failed.status).toBe(500)
+				expect(await w.db.registry.getApp('notes')).not.toBeNull()
+				expect(await prodClaims()).toEqual(['service:notesapi', 'service:notesfiles', 'service:proxy'])
+				await untouched(w)
 			}, WORLD_TEST_TIMEOUT_MS)
 
 			test('with every claimed resource gone in each namespace, the app delete releases every claim and deletes the app', async () => {

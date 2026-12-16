@@ -57,6 +57,15 @@ export async function acquireLeases(
 	clock: LeaseClock = systemClock,
 ): Promise<Lease | null> {
 	if (!keys.includes(fenceKey)) throw new Error(`the fence key ${fenceKey} is not among the keys taken`)
+	const held = await acquireEachLease(store, keys, clock)
+	if (held === null) return null
+	const fence = held.find((lease) => lease.key === fenceKey)
+	if (fence === undefined) throw new Error(`the fence key ${fenceKey} is not among the keys taken`)
+	return new LeaseSet(fence, held)
+}
+
+/** Take every key in `keys`, in sorted order, each its own lease, or none: `null` while any is live elsewhere. */
+export async function acquireEachLease(store: DeployLocks, keys: readonly string[], clock: LeaseClock = systemClock): Promise<Lease[] | null> {
 	const held: Lease[] = []
 	for (const key of [...new Set(keys)].sort()) {
 		const lease = await acquireLease(store, key, clock)
@@ -66,9 +75,7 @@ export async function acquireLeases(
 		}
 		held.push(lease)
 	}
-	const fence = held.find((lease) => lease.key === fenceKey)
-	if (fence === undefined) throw new Error(`the fence key ${fenceKey} is not among the keys taken`)
-	return new LeaseSet(fence, held)
+	return held
 }
 
 class LeaseSet implements Lease {

@@ -19,8 +19,8 @@ import {
 	NamespaceResourceClaimConflictError,
 } from '../../db'
 import { fail } from '../domain'
-import { assertNamespaceHostsFree, namespaceMemberRouting, syncChangedNamespaceProxies } from '../namespaces'
-import { assertNoDevSandboxes, releaseClaimsBeforeDelete, requireApp } from './apps'
+import { assertNamespaceHostsFree, namespaceMemberRouting, type ReleasedResourceClaims, syncChangedNamespaceProxies } from '../namespaces'
+import { assertNoDevSandboxes, releaseClaimsAndDelete, requireApp } from './apps'
 import { notifyCatalogChanged, type RegistryUseCaseContext } from './context'
 import { assertDomainAvailable } from './domain-ownership'
 import {
@@ -278,23 +278,37 @@ async function assertTriggerRefFree(c: RegistryAdmissionContext, appId: string, 
 }
 
 export async function deleteAppEnvUseCase(c: RegistryUseCaseContext, appId: string, env: string): Promise<DeleteAppEnvResponse> {
-	const existing = await c.repositories.registry.getAppEnv(appId, env)
+	const registry = c.repositories.registry
+	const existing = await registry.getAppEnv(appId, env)
 	if (existing !== null) await assertNoDevSandboxes(c, [existing])
 	requireHumanForProtectedDelete(c.auth, c.admission, existing === null ? [] : [existing])
 	if (existing === null) fail(404, 'app env not found')
-	// After every other refusal: a delete refused for another reason must not have released the claims first.
-	const released = await releaseClaimsBeforeDelete(
-		c,
-		`app env ${appId}/${env}`,
-		await c.repositories.registry.listNamespaceResourceClaimsForApp(appId, env),
-	)
 	const routed = existing.namespace_id
-	try {
-		// At the generation whose protection was checked: a protection change in between refuses the delete.
-		if (!(await c.repositories.registry.deleteAppEnv(appId, env, existing.generation))) fail(404, 'app env not found')
-	} catch (cause) {
-		if (cause instanceof AppEnvChangedError) fail(409, `${cause.message}; retry`)
-		throw cause
+	let released: readonly ReleasedResourceClaims[] = []
+	if ((await registry.listNamespaceResourceClaimsForApp(appId, env)).length === 0) {
+		try {
+			// At the generation whose protection was checked: a protection change in between refuses the delete.
+			if (!(await registry.deleteAppEnv(appId, env, existing.generation))) fail(404, 'app env not found')
+		} catch (cause) {
+			if (cause instanceof AppEnvChangedError) fail(409, `${cause.message}; retry`)
+			throw cause
+		}
+	} else {
+		// One transaction releases the claims and deletes, at the generation whose protection was checked.
+		const done = await releaseClaimsAndDelete(
+			c,
+			`app env ${appId}/${env}`,
+			[{ appId, env }],
+			'app.env.delete',
+			(fence) => registry.deleteAppEnvReleasingClaims(appId, env, existing.generation, fence),
+		)
+		if (done === null) {
+			const now = await registry.getAppEnv(appId, env)
+			if (now === null) fail(404, 'app env not found')
+			await assertNoDevSandboxes(c, [now])
+			fail(409, `app env ${appId}/${env} changed while the request ran; nothing was released or deleted, retry`)
+		}
+		released = done
 	}
 	await c.auth.audit({ action: 'app.env.delete', resourceType: 'app_env', resourceId: `${appId}/${env}` })
 	notifyCatalogChanged(c)

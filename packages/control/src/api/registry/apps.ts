@@ -1,7 +1,14 @@
 import type { AppDto, AppOptionalFields, CreateAppRequest, ListResponse, OkResponse, UpdateAppRequest } from '@fabrika/control-contract'
 import { CONTROL_ACTIONS } from '@fabrika/control-contract'
 import { gatePasses, isConsolePerson, requireHumanForProtectedDelete, requirePersonToRedirect } from '../../approval/human'
-import { AppEnvChangedError, AppEnvLeaseHeldError, type AppEnvRow, type AppRow, type NamespaceResourceClaimRow } from '../../db'
+import {
+	AppEnvChangedError,
+	AppEnvLeaseHeldError,
+	type AppEnvRow,
+	type AppRow,
+	type ClaimReleaseFence,
+	type NamespaceResourceClaimRow,
+} from '../../db'
 import { anonymousSourceRefusal, ownerConnectionBinding } from '../../github/connections/owner-source'
 import { SourceFailure } from '../../github/source/failure'
 import { normalizeRepoUrl, parseGitHubRepo } from '../../github/triggers/push-event'
@@ -97,20 +104,41 @@ export async function updateAppUseCase(c: RegistryUseCaseContext, id: string, in
 }
 
 export async function deleteAppUseCase(c: RegistryUseCaseContext, id: string): Promise<OkResponse> {
-	const envs = await c.repositories.registry.listAppEnvs(id)
+	const registry = c.repositories.registry
+	const envs = await registry.listAppEnvs(id)
 	await assertNoDevSandboxes(c, envs)
 	requireHumanForProtectedDelete(c.auth, c.admission, envs)
-	await releaseClaimsBeforeDelete(c, `app ${id}`, await c.repositories.registry.listNamespaceResourceClaimsForApp(id))
+	await assertNoExclusiveNamespace(c, id)
 	// Read the routed namespaces BEFORE the delete: afterwards the rows that name them are gone.
 	const namespaceIds = routedNamespaceIds(envs)
-	try {
-		// Only the environments whose protection was checked, at those generations.
-		const expected = envs.map((row) => ({ env: row.env, generation: row.generation }))
-		if (!(await c.repositories.registry.deleteApp(id, expected))) fail(404, 'app not found')
-	} catch (cause) {
-		if (cause instanceof AppEnvLeaseHeldError) fail(409, `${cause.message}; retry`)
-		if (cause instanceof AppEnvChangedError) fail(409, `app ${id} changed while the request ran; retry`)
-		throw cause
+	// Only the environments whose protection was checked, at those generations.
+	const expected = envs.map((row) => ({ env: row.env, generation: row.generation }))
+	const claims = await registry.listNamespaceResourceClaimsForApp(id)
+	if (claims.length === 0) {
+		try {
+			if (!(await registry.deleteApp(id, expected))) fail(404, 'app not found')
+		} catch (cause) {
+			if (cause instanceof AppEnvLeaseHeldError) fail(409, `${cause.message}; retry`)
+			if (cause instanceof AppEnvChangedError) fail(409, `app ${id} changed while the request ran; retry`)
+			throw cause
+		}
+	} else {
+		// Every environment's run lease, not only the claimed ones': the delete takes them all.
+		const leased = envs.map((row) => ({ appId: row.app_id, env: row.env }))
+		const released = await releaseClaimsAndDelete(
+			c,
+			`app ${id}`,
+			leased,
+			'app.delete',
+			(fence) => registry.deleteAppReleasingClaims(id, expected, fence),
+		)
+		if (released === null) {
+			const now = await registry.listAppEnvs(id)
+			if ((await registry.getApp(id)) === null) fail(404, 'app not found')
+			await assertNoDevSandboxes(c, now)
+			await assertNoExclusiveNamespace(c, id)
+			fail(409, `app ${id} changed while the request ran; nothing was released or deleted, retry`)
+		}
 	}
 	await c.auth.audit({ action: 'app.delete', resourceType: 'app', resourceId: id })
 	notifyCatalogChanged(c)
@@ -288,19 +316,18 @@ function repoOwnerChanged(currentRepoUrl: string, nextRepoUrl: string): boolean 
 }
 
 /**
- * Release the resource claims a delete would otherwise be refused over (`ON DELETE RESTRICT`), but only once the provider
- * confirms every claimed resource gone; a resource that still exists, or a provider that cannot tell, refuses the delete
- * and releases nothing. Fabrika deletes no provider resource (ADR-0034), so a freed name over a live service would make
- * it adoptable by the next app with its old secrets; a name whose resource is gone frees nothing anyone could adopt,
- * which is why the delete's own `app.manage` suffices here and `namespace.manage` guards only the standalone release.
+ * Release a delete's claims in its own transaction (`write`) once the provider confirms each resource gone; null when it
+ * did not apply. A name freed over a gone resource makes nothing adoptable (ADR-0034), so `app.manage` suffices.
  */
-export async function releaseClaimsBeforeDelete(
+export async function releaseClaimsAndDelete(
 	c: RegistryUseCaseContext,
 	subject: string,
-	claims: readonly NamespaceResourceClaimRow[],
-): Promise<ReleasedResourceClaims[]> {
-	if (claims.length === 0) return []
+	leased: readonly ResourceClaimOwner[],
+	via: 'app.env.delete' | 'app.delete',
+	write: (fence: ClaimReleaseFence) => Promise<readonly NamespaceResourceClaimRow[] | null>,
+): Promise<ReleasedResourceClaims[] | null> {
 	if (c.provider.namespaces?.claimedResources === undefined) {
+		const claims = (await Promise.all(leased.map((owner) => c.repositories.registry.listNamespaceResourceClaimsForApp(owner.appId, owner.env)))).flat()
 		const byNamespace = new Map<string, string[]>()
 		for (const claim of claims) {
 			const keys = byNamespace.get(claim.namespace_id) ?? []
@@ -313,12 +340,18 @@ export async function releaseClaimsBeforeDelete(
 			`${subject} still holds deployment namespace resource claims: ${held}; provider ${c.provider.id} cannot confirm that a claimed resource is gone, so it releases no claim`,
 		)
 	}
-	const owners = new Map<string, ResourceClaimOwner>()
-	for (const claim of claims) {
-		if (claim.owner_app_id === null || claim.owner_env === null) continue
-		owners.set(`${claim.owner_app_id}/${claim.owner_env}`, { appId: claim.owner_app_id, env: claim.owner_env })
-	}
-	return releaseGoneResourceClaims(c, subject, [...owners.values()])
+	return releaseGoneResourceClaims(c, subject, leased, { via, write })
+}
+
+/** A namespace exclusive to the app names it (`ON DELETE RESTRICT`), so the app outlives the namespace's removal. */
+async function assertNoExclusiveNamespace(c: RegistryUseCaseContext, id: string): Promise<void> {
+	const exclusive = (await c.repositories.registry.listDeploymentNamespaces()).filter((row) => row.exclusive_app_id === id).map((row) => row.id)
+	if (exclusive.length === 0) return
+	fail(
+		409,
+		`app ${id} has the exclusive deployment namespace ${exclusive.join(', ')}; delete its environments, remove the namespace `
+			+ `(fabrika control namespaces remove --namespace=${exclusive[0]}), then delete the app`,
+	)
 }
 
 /**
