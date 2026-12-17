@@ -13,6 +13,7 @@ export const prototypeOf = Object.getPrototypeOf
 export const isSafeInteger = Number.isSafeInteger
 export const OBJECT_PROTOTYPE: unknown = Object.prototype
 const define = Object.defineProperty
+const createObject = Object.create
 export const ownNames = Object.getOwnPropertyNames
 export const ownSymbols = Object.getOwnPropertySymbols
 const apply = Reflect.apply
@@ -88,6 +89,26 @@ export function setOwn<V>(record: Record<string, V>, key: string, value: V): voi
 /** Redefines an own data property of any object, as `setOwn` does for a record. */
 export function defineValue(target: object, key: string, value: unknown): void {
 	define(target, key, { value, enumerable: true, writable: true, configurable: true })
+}
+
+/**
+ * Defines an enumerable, non-configurable own getter that builds its value on the first read and answers that same
+ * value after: a frozen record of many entries of which a caller reads few.
+ */
+export function defineLazy(target: object, key: string, build: () => unknown): void {
+	let built = false
+	let value: unknown
+	// A descriptor without a prototype: an inherited `writable` or `set` would refuse the getter or let a write in.
+	const descriptor: PropertyDescriptor = createObject(null)
+	descriptor.enumerable = true
+	descriptor.get = () => {
+		if (!built) {
+			value = build()
+			built = true
+		}
+		return value
+	}
+	define(target, key, descriptor)
 }
 
 /** An own property of a record, or undefined: an inherited one is never read. */
