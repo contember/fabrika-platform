@@ -66,6 +66,24 @@ describe('defineApp(runner config)', () => {
 		}
 	})
 
+	test('traces at the installation sampling rate, keeps its logs, and not unset or locally', () => {
+		const traced = (env: string, rate: string | undefined) => {
+			const before = process.env['FABRIKA_CLOUDFLARE_TRACE_SAMPLING']
+			if (rate === undefined) delete process.env['FABRIKA_CLOUDFLARE_TRACE_SAMPLING']
+			else process.env['FABRIKA_CLOUDFLARE_TRACE_SAMPLING'] = rate
+			try {
+				return buildRunnerWorker({ env }).options.observability
+			} finally {
+				if (before === undefined) delete process.env['FABRIKA_CLOUDFLARE_TRACE_SAMPLING']
+				else process.env['FABRIKA_CLOUDFLARE_TRACE_SAMPLING'] = before
+			}
+		}
+		expect(traced('prod', undefined)).toEqual({ enabled: true })
+		expect(traced('prod', '0.2')).toEqual({ enabled: true, traces: { enabled: true, head_sampling_rate: 0.2 } })
+		expect(traced('local', '0.2')).toEqual({ enabled: true })
+		expect(() => traced('prod', '20%')).toThrow('FABRIKA_CLOUDFLARE_TRACE_SAMPLING must be a decimal from 0 to 1')
+	})
+
 	test.each(['local', 'stage', 'prod'])('%s builds the account-owned image from this checkout', (env) => {
 		const container = binding(buildRunnerWorker({ env }), 'RUNNER')
 		if (!(container instanceof Container)) throw new Error(`${env}: RUNNER must be a Container`)

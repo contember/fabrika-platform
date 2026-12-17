@@ -50,7 +50,7 @@ jobs:
       # The resource-name prefix of an installation that shares its account with another (such as `stg-`; unset: none).
       # Every Worker, database, bucket, queue and state namespace it creates carries it; init records it once.
       FABRIKA_CLOUDFLARE_NAME_PREFIX: ${{ vars.FABRIKA_CLOUDFLARE_NAME_PREFIX }}
-      # Workers trace head sampling, 0 to 1, for IAM and every application's Worker and proxy (unset: traces off).
+      # Workers trace head sampling, 0 to 1, for every platform Worker and every application's Worker and proxy (unset: traces off).
       FABRIKA_CLOUDFLARE_TRACE_SAMPLING: ${{ vars.FABRIKA_CLOUDFLARE_TRACE_SAMPLING }}
       # R2 location hint (wnam, enam, weur, eeur, apac, oc) for every application files bucket a deploy creates
       # (unset: R2 places it). An existing bucket stays where it is.

@@ -853,18 +853,21 @@ This drops each key's expiration and metadata; pass `--expiration` and `--metada
 Delete the old namespace once the application runs on the new one.
 
 A Cloudflare installation turns on Workers traces with `FABRIKA_CLOUDFLARE_TRACE_SAMPLING`, a variable of its GitHub
-Environment: a head sampling rate from 0 to 1 with at most six decimal places (`0` turns traces off). IAM's Worker
-writes it into its own `observability.traces`; Control carries it as a Worker var and sends it with every application
-deploy, which writes it on the application Worker (and so its Durable Object) and on its proxy, over anything the
-application authored. Unset, the platform writes no `traces`: IAM and every proxy stay off, and an application Worker
-keeps whatever `traces` it authored (off unless it authored them); `0` turns them off on every Worker. Logs are
-unchanged either way. A malformed value fails the IAM and Control stages. What a trace stores is Cloudflare's, kept seven
+Environment: a head sampling rate from 0 to 1 with at most six decimal places (`0` turns traces off). The platform's
+own Workers write it into their `observability.traces`: IAM, Operations and its proxy, Control and its proxy, and the
+runner. Control also carries it as a Worker var and sends it with every application deploy, which writes it on the
+application Worker (and so its Durable Object) and on its proxy, over anything the application authored. Unset, the
+platform writes no `traces`: the platform's Workers and every proxy stay off, and an application Worker keeps whatever
+`traces` it authored (off unless it authored them); `0` turns them off on every Worker. Logs are unchanged either way.
+A malformed value fails the IAM, Operations and Control stages. What a trace stores is Cloudflare's, kept seven
 days and counted as observability usage
 ([span attributes](https://developers.cloudflare.com/workers/observability/traces/spans-and-attributes/)): the
 request's full URL (the proxy's sign-in callback with its single-use code included), each D1 statement's text, each
 object SQL statement with its bound values (`cloudflare.durable_object.query.bindings`), so the application's data, and
 every outbound request's URL with its query, storage keys (KV, the object's key-value API, the Cache API), R2 object keys
-and metadata, and the caller's location and user agent. An existing installation picks the variable up after `init` is re-run (the workflow passes it)
+and metadata, and the caller's location and user agent. On Control that includes the GitHub App manifest code, in the
+callback's URL and in the conversion request's: until Control redeems it, the code converts into the App's private key
+and webhook secret. An existing installation picks the variable up after `init` is re-run (the workflow passes it)
 and an application deploy after the Control stage that follows.
 
 `FABRIKA_CLOUDFLARE_LOCATION_HINT`, another variable of the GitHub Environment, names where an application's files

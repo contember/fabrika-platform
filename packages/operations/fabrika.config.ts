@@ -8,13 +8,16 @@ import {
 	NO_IMPORTABLE_ENV_FLAG,
 	NO_PROCESS_ENV_FLAG,
 	parseNamePrefix,
+	parseTraceSampling,
 	platformNames,
 	Queue,
 	R2Bucket,
 	remoteEnvironment,
 	type ResourceContext,
 	ServiceReference,
+	TRACE_SAMPLING_ENV,
 	Worker,
+	workerTraces,
 } from '@fabrika/provider-cloudflare'
 import { serviceProxyTable } from '@fabrika/proxy-core/manifest'
 import { OPERATIONS_PUBLIC_SERVICE } from './src/service'
@@ -28,12 +31,18 @@ const LOCAL_IAM_URL = 'http://localhost:18191'
 
 const resolveIamUrl = (isLocal: boolean): string => process.env['FABRIKA_IAM_ISSUER'] ?? (isLocal ? LOCAL_IAM_URL : '')
 
+type EnvironmentSource = Readonly<Record<string, string | undefined>>
+
+/** The installation's trace sampling rate; none locally. A malformed rate fails the deploy. */
+const traceSamplingOf = (isLocal: boolean, source: EnvironmentSource): number | undefined =>
+	isLocal ? undefined : parseTraceSampling(source[TRACE_SAMPLING_ENV])
+
 /**
  * The command-line client's Operations resource: the console's path that its gateway forwards here unchanged, on the
  * console's origin (`FABRIKA_CONTROL_URL`, ADR-0049). Without that origin, or locally, Operations accepts no resource
  * token. IAM's deploy derives the same URI from the same origin.
  */
-const operationsOAuthResource = (isLocal: boolean, source: Readonly<Record<string, string | undefined>>): string | undefined => {
+const operationsOAuthResource = (isLocal: boolean, source: EnvironmentSource): string | undefined => {
 	const control = source['FABRIKA_CONTROL_URL']
 	if (isLocal || control === undefined || control === '') return undefined
 	if (!control.startsWith('https://') || URL.parse(control)?.origin !== control) {
@@ -42,13 +51,14 @@ const operationsOAuthResource = (isLocal: boolean, source: Readonly<Record<strin
 	return `${control}${CONTROL_OPERATIONS_RPC_PATH}`
 }
 
-export const buildOperationsWorker = (ctx: ResourceContext, source: Readonly<Record<string, string | undefined>> = process.env): Worker => {
+export const buildOperationsWorker = (ctx: ResourceContext, source: EnvironmentSource = process.env): Worker => {
 	const isLocal = ctx.env === 'local'
 	const publicHost = ctx.domain ?? ''
 	const names = platformNames(process.env)
 	const deadLetterQueue = `${remoteEnvironment(parseNamePrefix(source[NAME_PREFIX_ENV]), ctx.env)}-${names.operationsIngestDlq}`
 	const iamUrl = resolveIamUrl(isLocal)
 	const oauthResource = operationsOAuthResource(isLocal, source)
+	const traceSampling = traceSamplingOf(isLocal, source)
 	return new Worker({
 		dir: '.',
 		name: names.operationsWorker,
@@ -61,7 +71,8 @@ export const buildOperationsWorker = (ctx: ResourceContext, source: Readonly<Rec
 		workers_dev: false,
 		// Public routing belongs to the proxy Worker. Operations is reached through its APP service binding.
 		routes: [],
-		observability: { enabled: true },
+		// Unset, no `traces`: Cloudflare keeps them off.
+		observability: { enabled: true, ...(traceSampling === undefined ? {} : { traces: workerTraces(traceSampling) }) },
 		triggers: { crons: ['* * * * *'] },
 		vars: {
 			ENVIRONMENT: ctx.env,
@@ -95,25 +106,28 @@ export const buildOperationsWorker = (ctx: ResourceContext, source: Readonly<Rec
 	})
 }
 
-export const buildOperationsProxy = (ctx: ResourceContext): Worker => {
+export const buildOperationsProxy = (ctx: ResourceContext, source: EnvironmentSource = process.env): Worker => {
 	const publicHost = ctx.domain ?? ''
-	const iamUrl = resolveIamUrl(ctx.env === 'local')
+	const isLocal = ctx.env === 'local'
+	const iamUrl = resolveIamUrl(isLocal)
 	const names = platformNames(process.env)
+	const traceSampling = traceSamplingOf(isLocal, source)
 	return createCloudflareProxyWorker({
 		name: names.operationsProxy,
-		app: buildOperationsWorker(ctx),
+		app: buildOperationsWorker(ctx, source),
 		appId: OPERATIONS_APP_ID,
 		appHost: publicHost === '' ? 'localhost' : publicHost,
 		domain: ctx.domain,
 		installation: serviceProxyTable(OPERATIONS_PUBLIC_SERVICE, { oauth: false }),
 		iamService: names.iamWorker,
 		iamUrl,
+		...(traceSampling === undefined ? {} : { traceSampling }),
 	})
 }
 
 export default defineApp({
 	id: OPERATIONS_APP_ID,
-	resources: buildOperationsProxy,
+	resources: (ctx) => buildOperationsProxy(ctx),
 	pipeline: {
 		workerDir: '.',
 		secrets: ['OPERATIONS_SYNC_KEY'],

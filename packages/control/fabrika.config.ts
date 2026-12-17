@@ -39,6 +39,7 @@ import {
 	ServiceReference,
 	TRACE_SAMPLING_ENV,
 	Worker,
+	workerTraces,
 } from '@fabrika/provider-cloudflare'
 import { cloudflareMcpAuthoring, MCP_AUTHORING_VARIABLE } from '@fabrika/provider-cloudflare/installation'
 import { serviceProxyTable } from '@fabrika/proxy-core/manifest'
@@ -210,7 +211,8 @@ export const buildControlApplicationWorker = (ctx: ResourceContext, options: Con
 		workers_dev: false,
 		// Public routing belongs to the proxy Worker. The application is reached through its APP service binding.
 		routes: [],
-		observability: { enabled: true },
+		// Unset, no `traces`: Cloudflare keeps them off.
+		observability: { enabled: true, ...(traceSampling === undefined ? {} : { traces: workerTraces(traceSampling) }) },
 		// Cron trigger driving `scheduled` (src/index.ts): poll PUBLIC repos (no GitHub App install)
 		// for new commits every 5 minutes — the pull-based deploy trigger alongside the push webhook.
 		triggers: { crons: ['*/5 * * * *'] },
@@ -303,10 +305,12 @@ export const buildControlApplicationWorker = (ctx: ResourceContext, options: Con
 }
 
 export const buildControlWorker = (ctx: ResourceContext, options: ControlCompositionOptions = {}): Worker => {
-	const iamUrl = resolveIamUrl(ctx.env === 'local')
+	const isLocal = ctx.env === 'local'
+	const iamUrl = resolveIamUrl(isLocal)
 	const names = platformNames(process.env)
 	// Decided once: the Worker serves the table its proxy publishes, so both read this one value.
 	const table = controlTable(ctx, options)
+	const traceSampling = isLocal ? undefined : parseTraceSampling(process.env[TRACE_SAMPLING_ENV])
 	return createCloudflareProxyWorker({
 		name: names.controlProxy,
 		app: buildControlApplicationWorker(ctx, { mcpAuthoring: table.mcp }),
@@ -316,6 +320,7 @@ export const buildControlWorker = (ctx: ResourceContext, options: ControlComposi
 		domain: ctx.domain,
 		iamService: names.iamWorker,
 		iamUrl,
+		...(traceSampling === undefined ? {} : { traceSampling }),
 	})
 }
 
