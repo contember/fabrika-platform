@@ -40,8 +40,8 @@ describe('no secret material reaches the log', () => {
 			logger,
 		})
 
-		await verify(verifyRequest({ path: '/dashboard', cookie: `__Host-px_session=${SESSION}` })) // allow (human)
-		await verify(verifyRequest({ path: '/api/x', bearer: API_KEY })) // allow (machine)
+		await verify(verifyRequest({ path: '/dashboard', cookie: `__Host-px_session=${SESSION}` })) // allow (human): writes no line, but must not leak through a later one
+		await verify(verifyRequest({ path: '/api/x', bearer: API_KEY })) // allow (machine): likewise
 		await verify(verifyRequest({ path: '/dashboard', bearer: API_KEY })) // deny (a machine key on a human row)
 		await verify(verifyRequest({ path: `/share/${SHARE}?pxt=${QUERY_TOKEN}` })) // login bounce, a key in the path and the query
 		await verify(verifyRequest({ path: '/nowhere', app: 'unknown-app' })) // deny
