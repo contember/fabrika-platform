@@ -123,7 +123,9 @@ IAM's sign-out (`POST /auth/logout`, and "Use another account") continues to IAM
 console's sign-out, the proxy's account switch and the account question all return there. That sign-in carries
 `prompt=select_account`, which IAM passes on to the IdP's authorization request, its own and the password form's single
 sign-on link: an IdP that still holds the person's session would otherwise sign the same account in again without
-asking.
+asking. The IdP gets `select_account` (OIDC Core; Google and Entra show their account choice), or `login` where its
+discovery document lists `prompt_values_supported` without `select_account` but with `login` (Keycloak, which ignores
+`select_account`).
 
 Where that sign-in redirects off IAM at once, the POST answers a "Signed out" page with a "Continue" link to it instead
 of a 302: a browser applies the submitting form's `form-action 'self'` to every redirect of the submission, and Chromium

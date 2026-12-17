@@ -641,7 +641,8 @@ fails if that stops being true — it is the guard, not documentation of one.
 - **A mutating auth route requires `sameOrigin`, `/auth/logout` included.** The session cookie is
   `SameSite=Lax`, so a cross-site top-level GET carried it; GET renders a confirm form, POST acts.
   A sign-out (and "Use another account") whose return is IAM's `/auth/login` continues there with
-  `prompt=select_account`, which the sign-in passes to the IdP (`signedOutAnswer`, `selectsAccount`), and answers a page
+  `prompt=select_account`, which the sign-in passes to the IdP as `accountChoicePrompt` of its published prompt values
+  (`signedOutAnswer`, `selectsAccount`), and answers a page
   with a link to it (`signedOutPage`), not a 302, wherever that sign-in redirects off IAM at once (`signInLeavesIam`:
   OIDC only, the local bypass, a handoff on a terminal's browser): the browser applies the form's `form-action 'self'`
   to every redirect of the submission. A new redirecting branch of `handleLogin` belongs in `signInLeavesIam` too.

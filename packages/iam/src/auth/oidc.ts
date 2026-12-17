@@ -1,7 +1,7 @@
 import { AUTH_HANDOFF_CHALLENGE_PARAM, AUTH_HANDOFF_STATE_PARAM } from '@fabrika/auth-core'
 import { type RequestContext } from '../env'
 import { admitted } from '../human-admission'
-import { generatePkce, randomToken, SELECT_ACCOUNT_PROMPT } from '../oidc'
+import { generatePkce, randomToken } from '../oidc'
 import type { RequestClient } from '../repositories/audit'
 import { resolveUserPrincipal } from '../resolve'
 import { type Services } from '../services'
@@ -50,7 +50,7 @@ export async function startOidc(
 	const location = await services.oidc.authorizationUrl({
 		state,
 		codeChallenge: challenge,
-		...(selectAccount ? { prompt: SELECT_ACCOUNT_PROMPT } : {}),
+		chooseAccount: selectAccount,
 	})
 
 	const flight = await encodeFlight(env, {

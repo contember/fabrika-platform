@@ -104,8 +104,20 @@ describe('authorizationUrl', () => {
 	})
 
 	test('asks the provider which account only when told to', async () => {
-		const url = new URL(await oidc().authorizationUrl({ state: 's', codeChallenge: 'c', prompt: 'select_account' }))
+		const url = new URL(await oidc().authorizationUrl({ state: 's', codeChallenge: 'c', chooseAccount: true }))
 		expect(url.searchParams.get('prompt')).toBe('select_account')
+	})
+
+	test.each([
+		[undefined, 'select_account'],
+		[['none', 'login', 'select_account'], 'select_account'],
+		// Keycloak's list: it ignores `select_account` and signs its own session in again, so it is asked to log in anew.
+		[['none', 'login', 'consent'], 'login'],
+		[['none', 'consent'], 'select_account'],
+	])('with prompt values %p published, the account choice is %p', async (supported, prompt) => {
+		const metadata = supported === undefined ? METADATA : { ...METADATA, promptValuesSupported: supported }
+		const client = new OidcClient(CONFIG, { metadata, jwks: localJwks })
+		expect(new URL(await client.authorizationUrl({ state: 's', codeChallenge: 'c', chooseAccount: true })).searchParams.get('prompt')).toBe(prompt)
 	})
 
 	test('honors custom scopes', async () => {
@@ -210,6 +222,30 @@ describe('discovery', () => {
 			expect(idp.arrivals).toEqual([])
 		} finally {
 			await idp.stop()
+		}
+	})
+
+	test('reads the published prompt values, and a malformed list as none', async () => {
+		const server = Bun.serve({
+			port: 0,
+			hostname: '127.0.0.1',
+			fetch: (request) => {
+				const issuer = new URL(request.url).pathname.replace('/.well-known/openid-configuration', '')
+				const prompts = issuer.endsWith('/listed') ? ['none', 'login'] : 'login'
+				return Response.json({
+					issuer: `${server.url.origin}${issuer}`,
+					authorization_endpoint: '',
+					token_endpoint: '',
+					jwks_uri: '',
+					prompt_values_supported: prompts,
+				})
+			},
+		})
+		try {
+			expect((await new OidcClient({ ...CONFIG, issuer: `${server.url.origin}/listed` }).metadata()).promptValuesSupported).toEqual(['none', 'login'])
+			expect((await new OidcClient({ ...CONFIG, issuer: `${server.url.origin}/malformed` }).metadata()).promptValuesSupported).toBeUndefined()
+		} finally {
+			await server.stop(true)
 		}
 	})
 
