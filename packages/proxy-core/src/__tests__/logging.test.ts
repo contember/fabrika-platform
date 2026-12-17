@@ -56,6 +56,16 @@ describe('no secret material reaches the log', () => {
 		expect(dumped).not.toContain('__Host-px_session=')
 	})
 
+	test('an allowed request writes no line; a denial still does', async () => {
+		const logger = new CapturingLogger()
+		const iam = new FakeIam({ mintFromKey: { ok: true, token: await signToken({ type: 'service' }), expiresAt: future() } })
+		const verify = createVerifyService({ manifest: manifestWith(ROWS), iam, issuer: ISSUER, logger })
+		expect((await verify(verifyRequest({ path: '/api/x', bearer: API_KEY }))).status).toBe(204)
+		expect(logger.lines).toEqual([])
+		expect((await verify(verifyRequest({ path: '/dashboard', bearer: API_KEY }))).status).toBe(403)
+		expect(logger.lines.map(({ level, message }) => `${level} ${message}`)).toEqual(['warn deny'])
+	})
+
 	test('the login bounce is logged without the redirect URL, in either shape', async () => {
 		const logger = new CapturingLogger()
 		const verify = createVerifyService({ manifest: manifestWith(ROWS), iam: new FakeIam({}), issuer: ISSUER, logger })

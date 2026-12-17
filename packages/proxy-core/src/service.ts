@@ -212,7 +212,7 @@ export function createVerifyService(config: VerifyServiceConfig): VerifyService 
 				path: redactPath(forwarded.url.pathname),
 			}
 			if (decision.outcome === 'allow') {
-				logger.info('allow', { ...fields, subject: decision.subject, endpoint: decision.endpoint })
+				// No line per allowed request: it would be most of a busy app's log volume; deny, login and handoff still log.
 				const headers = new Headers({ 'cache-control': 'no-store', [REQUEST_ID_HEADER]: requestId })
 				if (decision.token !== null) {
 					headers.set(PROXY_TOKEN_HEADER, decision.token)
