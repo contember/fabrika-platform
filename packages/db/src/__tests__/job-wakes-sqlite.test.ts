@@ -255,6 +255,35 @@ describe('a finish tells the wakes what its run did with them', () => {
 		])
 	})
 
+	test("completed: the run's own cron wake moves to the next fire in place, with its attempts cleared, and the other owned wakes go", async () => {
+		const key = 'cron:digest:0 * * * *'
+		await wakes.schedule({ job: 'digest', reason: 'cron', dueAt: at(-2 * MINUTE), dedupe: key })
+		await wakes.schedule({ job: 'digest', reason: 'kick', dueAt: at(-MINUTE) })
+		const failed = await lease('digest')
+		expect(await leases.finish(failed, 'failed', { kind: 'retry', at: at(-MINUTE) })).toBe(true)
+		const [cron] = (await wakes.pending('digest')).filter((wake) => wake.dedupe === key)
+		if (cron === undefined) throw new Error('no cron wake')
+		expect(cron.attempt).toBe(1)
+		const nextFire = at(HOUR)
+		expect(
+			await leases.finish(await lease('digest', 'second'), 'succeeded', { kind: 'completed', nextCron: { expression: '0 * * * *', dueAt: nextFire } }),
+		)
+			.toBe(true)
+		expect(await wakes.pending('digest')).toEqual([
+			{ id: cron.id, job: 'digest', reason: 'cron', dueAt: nextFire, attempt: 0, dedupe: key, owned: false },
+		])
+	})
+
+	test('completed by a run that took no cron wake: the next fire merges into the pending one at the earlier time', async () => {
+		const key = 'cron:digest:0 * * * *'
+		const pending = at(10 * MINUTE)
+		await wakes.schedule({ job: 'digest', reason: 'cron', dueAt: pending, dedupe: key })
+		await wakes.schedule({ job: 'digest', reason: 'kick', dueAt: at(-MINUTE) })
+		expect(await leases.finish(await lease('digest'), 'succeeded', { kind: 'completed', nextCron: { expression: '0 * * * *', dueAt: at(HOUR) } }))
+			.toBe(true)
+		expect(await dues('digest')).toEqual([pending.getTime()])
+	})
+
 	test('completed after the last retry failed: a failed outcome consumes them too', async () => {
 		await wakes.schedule({ job: 'digest', reason: 'kick', dueAt: at(-MINUTE) })
 		expect(await leases.finish(await lease('digest'), 'failed', { kind: 'completed' })).toBe(true)
