@@ -278,7 +278,7 @@ for (const backend of backends) {
 			expect(await b.db.prepare('SELECT holder FROM deploy_locks WHERE lock_key = ?').bind(KEY).first()).toBeNull()
 		})
 
-		test("a migration's backup is rehearsed although a daily backup of the same schema passed", async () => {
+		test("a migration's backup is rehearsed although a daily backup's rehearsal just passed", async () => {
 			const { b, fake, state, deps, run, deployFirst, backups } = await open()
 			await deployFirst()
 			const daily = { repositories: b.repositories, lock: new SqlDeployLocks(b.db), ops: fake, provider: deps().provider }
@@ -292,7 +292,7 @@ for (const backend of backends) {
 			expect(await executeDeploy(deps(), { runId: second })).toEqual({ runId: second, status: 'succeeded' })
 			expect(fake.requests().filter((request) => request.startsWith('import'))).toHaveLength(8)
 			const [migration] = await backups()
-			expect(migration).toMatchObject({ pre_migration: 1, rehearsal: 'passed', rehearsal_basis: null, schema_digest: basis?.schema_digest })
+			expect(migration).toMatchObject({ pre_migration: 1, rehearsal: 'passed', rehearsal_basis: null })
 		})
 
 		test('a failed rehearsal reopens the object and fails the run without deploying', async () => {

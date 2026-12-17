@@ -59,9 +59,8 @@ opens it. It needs \`data.manage\`.
 \`backups\` lists the environment's consistent backups, newest first, one row each:
 <id> <object> <state> <created at> <size bytes> <parts> <tables> <rehearsal> <rehearsal code> <error code> <expired>
 <origin> <rehearsal passed at> <stale>.
-A backup counts as \`succeeded\` only once its rehearsal, an import into a scratch object, passed. A daily backup whose
-dump has the schema and migration ledger of a rehearsal that passed within 30 days is \`skipped\` and relies on that
-one; \`rehearsal passed at\` names when the rehearsal its dump relies on passed, and \`stale\` marks one older than 30
+A backup counts as \`succeeded\` only once its rehearsal, an import into a scratch object, passed. A daily backup taken
+within 30 days of the last passed rehearsal is \`skipped\` and relies on that one; \`rehearsal passed at\` names when the rehearsal its dump relies on passed, and \`stale\` marks one older than 30
 days. One older than 30 days is \`expired\` and never offered for a restore. \`origin\` is \`pre-migration\` for the
 backup a migration takes before its deploy, \`rewound\` for the backup a restore takes of its original once rewound,
 which holds the rows as they were at the restore's time, and \`-\` for any other, such as a daily backup or the one a

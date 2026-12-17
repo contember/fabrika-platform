@@ -123,7 +123,7 @@ export class FakeEnvironments implements OpsTransport {
 	/** The migration ledger and a column of each table's DDL a dump's manifest states; a change is a changed schema. */
 	dumpLedger: OpsMigration[] = []
 	dumpColumn = 'id'
-	/** The release and contract digest a dump's manifest states, which leave its schema unchanged. */
+	/** The release and contract digest a dump's manifest states. */
 	dumpRelease = GATED
 	dumpContract = 'contract'
 	/** The application migrations the deployed release bundles: `migrate` applies the ones the ledger lacks. */

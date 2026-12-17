@@ -1231,8 +1231,7 @@ export function BackupsSection(
 				? (
 					<p className="section-note">
 						The platform backs up this environment's data before each migration and, unless turned off, once a day. A backup counts once a trial import of
-						it passed, or, while the schema is unchanged, the last one did within 30 days. Each is kept for {RESTORE_WINDOW_DAYS}{' '}
-						days, as far back as a restore reaches.
+						it passed, or the last one did within 30 days. Each is kept for {RESTORE_WINDOW_DAYS} days, as far back as a restore reaches.
 					</p>
 				)
 				: (
@@ -1341,7 +1340,7 @@ function BackupsTable({ page, daily, reachable }: { page: CursorList<DataBackupD
 								? <Status lamp={rehearsalLamp(backup.rehearsal)}>{backup.rehearsal}</Status>
 								: <Status lamp="ok">skipped</Status>}
 							{backup.rehearsalBasis !== null && backup.rehearsalPassedAt !== null && (
-								<div className="muted small">schema unchanged since the rehearsal of {fmtDate(backup.rehearsalPassedAt)}</div>
+								<div className="muted small">relies on the rehearsal of {fmtDate(backup.rehearsalPassedAt)}</div>
 							)}
 							{backup.rehearsalStale && (
 								<div>

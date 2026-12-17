@@ -759,7 +759,7 @@ describe('backups', () => {
 		const fresh = backup('bk-2', { rehearsal: 'pending', rehearsalBasis: 'bk-1', rehearsalPassedAt: 1_790_000_060 })
 		const html = markup(holding(['data.read']), undefined, undefined, backupPage([fresh]))
 		expect(html).toContain('skipped')
-		expect(html).toContain(`schema unchanged since the rehearsal of ${fmtDate(1_790_000_060)}`)
+		expect(html).toContain(`relies on the rehearsal of ${fmtDate(1_790_000_060)}`)
 		expect(html).not.toContain('rehearsal over 30 days old')
 		const stale = markup(holding(['data.read']), undefined, undefined, backupPage([{ ...fresh, rehearsalStale: true }]))
 		expect(stale).toContain('rehearsal over 30 days old')

@@ -236,7 +236,7 @@ for (const backend of backends) {
 			expect(await recordedMaintenance(b, TARGET)).toBe('open')
 		})
 
-		describe('a daily backup of an unchanged schema', () => {
+		describe('a daily backup within 30 days of a passed rehearsal', () => {
 			const DAY = 24 * 60 * 60
 			/** The requests of the newest backup only, and whether it sent anything to `rehearsal`. */
 			function rehearsed(fake: FakeEnvironments): boolean {
@@ -270,7 +270,6 @@ for (const backend of backends) {
 					rehearsal: 'pending',
 					rehearsal_basis: first?.id,
 					rehearsal_passed_at: T0,
-					schema_digest: first?.schema_digest,
 				})
 				expect(await recordedMaintenance(b, TARGET)).toBe('open')
 
@@ -310,23 +309,6 @@ for (const backend of backends) {
 				expect((await backupsOf(b))[0]).toMatchObject({ rehearsal_basis: newest?.id, rehearsal_passed_at: T0 + 30 * DAY })
 			})
 
-			test('a changed DDL or migration ledger rehearses at once', async () => {
-				const { b, fake, deps } = await open()
-				await backupOn(0, fake, deps)
-				fake.dumpColumn = 'id, title'
-				await backupOn(1, fake, deps)
-				expect(rehearsed(fake)).toBe(true)
-				fake.dumpLedger = [{ bundle: 'application', name: '0002_title.sql', checksum: digest('0002'), appliedAt: '2027-01-16T00:00:00.000Z' }]
-				await backupOn(2, fake, deps)
-				expect(rehearsed(fake)).toBe(true)
-				// The same schema the next day relies on the rehearsal that saw it.
-				await backupOn(3, fake, deps)
-				expect(rehearsed(fake)).toBe(false)
-				const [newest, basis] = await backupsOf(b)
-				expect(newest).toMatchObject({ rehearsal_basis: basis?.id })
-				expect(basis).toMatchObject({ rehearsal: 'passed' })
-			})
-
 			test('a failed rehearsal is rehearsed again until one passes', async () => {
 				const { b, fake, deps } = await open()
 				await backupOn(0, fake, deps)
@@ -343,20 +325,23 @@ for (const backend of backends) {
 				expect((await backupsOf(b))[0]).toMatchObject({ rehearsal: 'passed', rehearsal_basis: null })
 			})
 
-			test('changed rows, another release or another contract leave the schema, and the skip, as they were', async () => {
+			test('nothing in the dump decides it: rows, schema, ledger, release and contract wait for the interval', async () => {
 				const { b, fake, deps } = await open()
 				await backupOn(0, fake, deps)
 				const [basis] = await backupsOf(b)
-				fake.rows.set('application', 5)
-				await backupOn(1, fake, deps)
-				expect(rehearsed(fake)).toBe(false)
-				fake.dumpRelease = '0.9.1'
-				await backupOn(2, fake, deps)
-				expect(rehearsed(fake)).toBe(false)
-				fake.dumpContract = 'another contract'
-				await backupOn(3, fake, deps)
-				expect(rehearsed(fake)).toBe(false)
-				expect((await backupsOf(b)).slice(0, 3).map((backup) => backup.rehearsal_basis)).toEqual([basis?.id, basis?.id, basis?.id])
+				const changes = [
+					() => fake.rows.set('application', 5),
+					() => (fake.dumpColumn = 'id, title'),
+					() => (fake.dumpLedger = [{ bundle: 'application', name: '0002_title.sql', checksum: digest('0002'), appliedAt: '2027-01-16T00:00:00.000Z' }]),
+					() => (fake.dumpRelease = '0.9.1'),
+					() => (fake.dumpContract = 'another contract'),
+				]
+				for (const [index, change] of changes.entries()) {
+					change()
+					await backupOn(index + 1, fake, deps)
+					expect(rehearsed(fake)).toBe(false)
+				}
+				expect((await backupsOf(b)).slice(0, changes.length).map((backup) => backup.rehearsal_basis)).toEqual(changes.map(() => basis?.id))
 			})
 
 			test('a rehearsal under way finishes, even once a basis would let it skip', async () => {
@@ -384,36 +369,15 @@ for (const backend of backends) {
 				expect((await backupsOf(b))[0]).toMatchObject({ state: 'succeeded', rehearsal: 'passed', rehearsal_basis: null })
 			})
 
-			test('a backup recorded without a schema digest is no basis', async () => {
-				const { b, fake, deps } = await open()
-				await backupOn(0, fake, deps)
-				await b.db.prepare('UPDATE app_env_backups SET schema_digest = NULL').run()
-				await backupOn(1, fake, deps)
-				expect(rehearsed(fake)).toBe(true)
-			})
-
-			test('a newer passed rehearsal without a digest hides an older one of the same schema', async () => {
-				const { b, fake, deps } = await open()
-				await backupOn(0, fake, deps)
-				fake.dumpColumn = 'id, title'
-				await backupOn(1, fake, deps)
-				expect(rehearsed(fake)).toBe(true)
-				const [newer] = await backupsOf(b)
-				await b.db.prepare('UPDATE app_env_backups SET schema_digest = NULL WHERE id = ?').bind(newer?.id).run()
-				fake.dumpColumn = 'id'
-				await backupOn(2, fake, deps)
-				expect(rehearsed(fake)).toBe(true)
-			})
-
 			test('a rehearsal abandoned after it began counts as one that did not pass', async () => {
 				const { b, fake, deps } = await open()
 				await backupOn(0, fake, deps)
-				fake.dumpColumn = 'id, title'
 				await backupOn(1, fake, deps)
+				// The day-1 backup reads as one whose rehearsal began and was left behind by a recovery.
 				const [abandoned] = await backupsOf(b)
-				await b.db.prepare(`UPDATE app_env_backups SET state = 'failed', rehearsal = 'pending', rehearsal_step = 'part' WHERE id = ?`).bind(abandoned?.id)
-					.run()
-				fake.dumpColumn = 'id'
+				await b.db.prepare(
+					`UPDATE app_env_backups SET state = 'failed', rehearsal_basis = NULL, rehearsal_passed_at = NULL, rehearsal_step = 'part' WHERE id = ?`,
+				).bind(abandoned?.id).run()
 				await backupOn(2, fake, deps)
 				expect(rehearsed(fake)).toBe(true)
 			})

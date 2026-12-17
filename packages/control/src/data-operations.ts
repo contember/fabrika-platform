@@ -69,7 +69,6 @@ import {
 	parseOpsStaleRefusal,
 	parseOpsStateAck,
 	parseOpsView,
-	sha256Hex,
 } from '@fabrika/auth-core'
 import type { DataOperationDto } from '@fabrika/control-contract'
 import { type DeployLocks, uuidv7 } from '@fabrika/platform'
@@ -283,7 +282,7 @@ export type DriveResult = 'succeeded' | 'failed' | 'interrupted' | 'paused' | 'l
 export const BACKUP_FAILED_CODE = 'backup_failed'
 export const REHEARSAL_FAILED_CODE = 'rehearsal_failed'
 
-/** A daily backup of an unchanged schema relies on a passed rehearsal at most this old. */
+/** A daily backup relies on a passed rehearsal at most this old instead of rehearsing itself. */
 export const REHEARSAL_INTERVAL_S = 30 * 24 * 60 * 60
 /**
  * A migration's run ended before any provider accepted it, or the provider reported that it stopped before its first
@@ -1544,7 +1543,7 @@ class OperationDriver {
 			case 'verify': {
 				if (backup.state === 'failed') return await this.failed(row, backup.rehearsal === 'failed' ? REHEARSAL_FAILED_CODE : BACKUP_FAILED_CODE)
 				if (backup.state === 'running') {
-					const basis = await this.unchangedSchemaBasis(backup)
+					const basis = await this.recentRehearsal(backup)
 					if (basis !== null) {
 						await this.finish(row, { backupId: backup.id, outcome: 'skipped', basis })
 						return { kind: 'done', result: 'succeeded' }
@@ -2963,25 +2962,22 @@ class OperationDriver {
 		if (completed.kind !== 'ok') return completed
 		if (completed.value.step !== 'complete' || !describes(completed.value.manifest, backup, bookmark, uploaded, tables)) return invalidAnswer()
 		const sizeBytes = uploaded.reduce((sum, part) => sum + part.size, 0)
-		const schemaDigest = dumpSchemaDigest(completed.value.manifest)
 		this.lease.assertWritten(
-			await this.backups.completed(backup.id, { sizeBytes, parts: uploaded.length, tables, schemaDigest }, this.lease.fence()),
+			await this.backups.completed(backup.id, { sizeBytes, parts: uploaded.length, tables }, this.lease.fence()),
 		)
 		return { kind: 'ok', value: null }
 	}
 
 	/**
 	 * The passed rehearsal a daily backup may rely on instead of rehearsing: the environment's newest, with no rehearsal
-	 * after it that failed or began and did not pass, of a dump with the same DDL and migration ledger, passed within
-	 * `REHEARSAL_INTERVAL_S`. A changed schema is what can break an import of the same importer, so it is rehearsed at
-	 * once; changed rows are rehearsed at the next interval. `null` once the rehearsal began, or when the backup recorded
-	 * no digest.
+	 * after it that failed or began and did not pass, passed within `REHEARSAL_INTERVAL_S`, whatever changed in the dump
+	 * since. `null` once the rehearsal began.
 	 */
-	private async unchangedSchemaBasis(backup: BackupRow): Promise<RehearsalBasis | null> {
-		if (backup.rehearsal_step !== null || backup.schema_digest === null) return null
+	private async recentRehearsal(backup: BackupRow): Promise<RehearsalBasis | null> {
+		if (backup.rehearsal_step !== null) return null
 		const basis = await this.backups.rehearsalBasis(backup.app_id, backup.env)
 		this.lease.assertHeld()
-		if (basis === null || basis.id === backup.id || basis.schemaDigest !== backup.schema_digest) return null
+		if (basis === null || basis.id === backup.id) return null
 		return basis.passedAt > Math.floor(this.now() / 1000) - REHEARSAL_INTERVAL_S ? basis : null
 	}
 
@@ -3498,11 +3494,6 @@ function describes(
 	})
 	return manifest.dump === backup.dump_id && manifest.object === backup.object && manifest.consistent && manifest.bookmark === bookmark && sameParts
 		&& sameTables
-}
-
-/** What decides whether a dump needs a rehearsal of its own: its DDL and its migration ledger, both bundles. */
-export function dumpSchemaDigest(manifest: OpsDumpManifest): string {
-	return sha256Hex(JSON.stringify([manifest.ddl, manifest.migrations]))
 }
 
 /** A recorded part's answer, read again with the wire's parser: Control wrote it, so one that does not parse is a fault. */

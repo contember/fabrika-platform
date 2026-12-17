@@ -582,9 +582,8 @@ other environment, before the provider prepares anything, and the write maps a r
   steps are `restrict` (`read-only`), `backup` (the export's steps), `open` at a new generation, then `verify`, the
   rehearsal into the object `rehearsal`. Every step and part is recorded fenced on the lease (`app_env_backups`,
   `app_env_backup_parts`), so a successor resumes where the record stops; a pass is bounded and leaves the rest to the
-  next. A daily backup whose dump has the DDL and migration ledger (`schema_digest`, `dumpSchemaDigest`) of the
-  environment's newest passed rehearsal, with no failed rehearsal after it, passed within `REHEARSAL_INTERVAL_S` (30
-  days), skips its own: `rehearsal` stays `pending` (SQLite cannot widen its CHECK) and `rehearsal_basis` /
+  next. A daily backup taken while the environment's newest passed rehearsal, with no rehearsal after it that failed or
+  began and did not pass, passed within `REHEARSAL_INTERVAL_S` (30 days) skips its own, whatever its dump holds: `rehearsal` stays `pending` (SQLite cannot widen its CHECK) and `rehearsal_basis` /
   `rehearsal_passed_at` name that rehearsal, which the DTO carries as `rehearsalBasis` and `rehearsalPassedAt`, beside
   `rehearsalStale` (ADR-0070 §7); the CLI and the console read a basis as skipped. Only a rehearsal that never began is skipped; a migration's and a restore's backups
   always rehearse. Only an environment whose approved release the provider's `dataOperations` serves gets one, and a provider
