@@ -672,11 +672,24 @@ const withoutProcessEnvironment = (authored: Worker): Worker => {
 	return replaceApplicationWorker(authored, new Worker({ ...application.options, compatibility_flags: [...flags, ...missing] }))
 }
 
-/** The application Worker's traces at the installation's rate, its object's included; its other observability stays. */
-const withTraces = (authored: Worker, rate: number | undefined): Worker => {
-	if (rate === undefined) return authored
+/**
+ * The head sampling rate of an application Worker's logs when its config names none. Cloudflare's default of 1 writes an
+ * invocation log per request; errors reach Operations through the framework, not through Workers logs.
+ */
+export const DEFAULT_LOG_SAMPLING = 0.1
+
+/**
+ * The application Worker's observability: traces at the installation's rate, its object's included, and logs sampled at
+ * `DEFAULT_LOG_SAMPLING` unless the config sets a rate of its own. A Worker that authors no observability keeps none.
+ */
+const withObservability = (authored: Worker, traceRate: number | undefined): Worker => {
 	const application = applicationWorker(authored)
-	const observability = { ...application.options.observability, traces: workerTraces(rate) }
+	const own = application.options.observability
+	const sampled = own === undefined || own.head_sampling_rate !== undefined || own.logs?.head_sampling_rate !== undefined
+		? own
+		: { ...own, logs: { ...own.logs, head_sampling_rate: DEFAULT_LOG_SAMPLING } }
+	const observability = traceRate === undefined ? sampled : { ...sampled, traces: workerTraces(traceRate) }
+	if (observability === own) return authored
 	return replaceApplicationWorker(authored, new Worker({ ...application.options, observability }))
 }
 
@@ -1432,7 +1445,7 @@ export const createCloudflareDeployer = (options: CloudflareDeployerOptions) => 
 	const mounts = runtime !== null && contract !== null ? assetMounts(contract) : []
 	const spaAssets = mounts.length > 0 && applicationWorker(connected).options.assets === undefined ? { mounts, root: loaded.cwd } : null
 	const composed = runtime === null ? connected : withApplicationRuntime(connected, run, runtime, opsRelease, spaAssets !== null)
-	const worker = platformResources === 'refuse' ? withTraces(withoutProcessEnvironment(composed), run.traceSampling) : composed
+	const worker = platformResources === 'refuse' ? withObservability(withoutProcessEnvironment(composed), run.traceSampling) : composed
 	const dir = workerDir(loaded.config, loaded.cwd)
 	const bounds: DeploymentBounds = {
 		env: run.env,

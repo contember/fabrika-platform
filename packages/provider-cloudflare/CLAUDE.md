@@ -494,10 +494,15 @@ this one import.
   `parseTraceSampling` and `workerTraces` in `src/runner-protocol.ts`). Control sends the rate as
   `CloudflareRunnerJob.traceSampling`, the runner hands it to the executor under the same name, and the deployer writes
   `observability.traces` on the proxy (`createCloudflareProxyWorker`'s `traceSampling`) and on the application Worker
-  (`withTraces`), replacing an authored `traces`. Without a rate the platform writes none: the proxy carries no `traces`
+  (`withObservability`), replacing an authored `traces`. Without a rate the platform writes none: the proxy carries no `traces`
   (Cloudflare reads that as off) and the application Worker keeps what it authored; `0` turns them off. A trace records `url.full`, so an installation that turns traces on stores the callback's code there: it is
   single-use and redeemed only with the browser's verifier cookie. It also stores every object SQL statement's bound
   values; `docs/reference/provider-bundles.md` lists what an operator accepts.
+- **An application Worker's logs are sampled at `DEFAULT_LOG_SAMPLING` (0.1)** unless its config names a rate
+  (`observability.head_sampling_rate` or `observability.logs.head_sampling_rate`); `withObservability` writes
+  `logs.head_sampling_rate` and leaves `logs.enabled` to inherit `observability.enabled`. A Worker that authors no
+  `observability` gets none. Sampling drops whole invocations, `console.error` lines included; errors reach Operations
+  through the framework, so the sampled logs are for diagnosis only. The proxy and platform components are not sampled.
 - **The files bucket is created near the installation's location hint** (`FABRIKA_CLOUDFLARE_LOCATION_HINT`,
   `parseLocationHint` in `src/runner-protocol.ts`), plumbed as the trace rate is: Control's var,
   `CloudflareRunnerJob.locationHint`, the executor's copy, then `withApplicationRuntime` passes it to the bucket's
