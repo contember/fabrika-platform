@@ -125,7 +125,7 @@ console's sign-out, the proxy's account switch and the account question all retu
 sign-on link: an IdP that still holds the person's session would otherwise sign the same account in again without
 asking. The IdP gets `select_account` (OIDC Core; Google and Entra show their account choice), or `login` where its
 discovery document lists `prompt_values_supported` without `select_account` but with `login` (Keycloak, which ignores
-`select_account`).
+`select_account`). A provider whose list names neither gets no `prompt`, since it may refuse a value it does not list.
 
 Where that sign-in redirects off IAM at once, the POST answers a "Signed out" page with a "Continue" link to it instead
 of a 302: a browser applies the submitting form's `form-action 'self'` to every redirect of the submission, and Chromium
