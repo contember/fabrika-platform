@@ -2299,6 +2299,11 @@ describe('the cron trigger of a release that serves alarms (servesAlarms)', () =
 		expect(await crons('prod')).toEqual({ crons: ['56 * * * *'] })
 	})
 
+	test('0.9.0-cloudflare.3, cut from main at dev.8, gets the hourly repair tick, not the minute tick', async () => {
+		await deploy(rec, config(), { contract: notesArtifact, framework: '0.9.0-cloudflare.3' })
+		expect(await crons('stage')).toEqual({ crons: [STAGE_DEMO_REPAIR_TICK] })
+	})
+
 	test('a published 0.9.0 prerelease keeps the minute tick: its object runs jobs only from it and has no alarm (ADR-0062)', async () => {
 		for (const framework of PUBLISHED_PRERELEASES) {
 			await deploy(rec, config(), { contract: notesArtifact, framework })

@@ -17,7 +17,9 @@ The Cloudflare release floors (`releaseFrom` in `packages/provider-cloudflare/sr
 `0.9.0-dev.5`. SemVer orders prerelease identifiers by ASCII, so every `0.9.0-cloudflare.<n>` and `0.9.0-alpha.<n>`
 sorts below `0.9.0-dev.5`. The floors are right for the channel releases already published (`cloudflare.1`–`cloudflare.2`
 predate those features), but a channel release cut from a `main` that has them is still read as the older behaviour:
-the deploy refuses `sql`, the Worker keeps the minute tick, and Control's data operations are refused. The minor gates
+the deploy refuses `sql`, the Worker keeps the minute tick, and Control's data operations are refused.
+`0.9.0-cloudflare.3`, published from `main` at `dev.8`, is mapped by hand (`CHANNEL_OBJECT_RELEASES`) for the alarm, the
+segment cap and the data operations; raw SQL and the schema check still read it as older. The minor gates
 (`releaseAtLeast`) do not have this problem; they count every 0.9.0 prerelease alike
 ([release-process.md](../reference/release-process.md#release-channels)).
 
