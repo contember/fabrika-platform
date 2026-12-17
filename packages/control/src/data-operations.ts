@@ -106,6 +106,7 @@ import type {
 	DataOperationRow,
 	DataOperationStep,
 	ImportRefusal,
+	RehearsalBasis,
 	RelocationRow,
 	RestoreDeploy,
 	RestoreRow,
@@ -280,6 +281,9 @@ export type DriveResult = 'succeeded' | 'failed' | 'interrupted' | 'paused' | 'l
  */
 export const BACKUP_FAILED_CODE = 'backup_failed'
 export const REHEARSAL_FAILED_CODE = 'rehearsal_failed'
+
+/** A daily backup relies on a passed rehearsal at most this old instead of rehearsing itself. */
+export const REHEARSAL_INTERVAL_S = 30 * 24 * 60 * 60
 /**
  * A migration's run ended before any provider accepted it, or the provider reported that it stopped before its first
  * migration or deploy (`untouched`), so nothing was deployed and the object was opened again.
@@ -1539,6 +1543,11 @@ class OperationDriver {
 			case 'verify': {
 				if (backup.state === 'failed') return await this.failed(row, backup.rehearsal === 'failed' ? REHEARSAL_FAILED_CODE : BACKUP_FAILED_CODE)
 				if (backup.state === 'running') {
+					const basis = await this.recentRehearsal(backup)
+					if (basis !== null) {
+						await this.finish(row, { backupId: backup.id, outcome: 'skipped', basis })
+						return { kind: 'done', result: 'succeeded' }
+					}
 					const rehearsed = await this.rehearse(row, backup)
 					if (rehearsed.kind === 'paused' || rehearsed.kind === 'interrupted') return { kind: 'done', result: rehearsed.kind }
 					if (rehearsed.kind === 'failed') {
@@ -2957,6 +2966,19 @@ class OperationDriver {
 			await this.backups.completed(backup.id, { sizeBytes, parts: uploaded.length, tables }, this.lease.fence()),
 		)
 		return { kind: 'ok', value: null }
+	}
+
+	/**
+	 * The passed rehearsal a daily backup may rely on instead of rehearsing: the environment's newest, with no rehearsal
+	 * after it that failed or began and did not pass, passed within `REHEARSAL_INTERVAL_S`, whatever changed in the dump
+	 * since. `null` once the rehearsal began.
+	 */
+	private async recentRehearsal(backup: BackupRow): Promise<RehearsalBasis | null> {
+		if (backup.rehearsal_step !== null) return null
+		const basis = await this.backups.rehearsalBasis(backup.app_id, backup.env)
+		this.lease.assertHeld()
+		if (basis === null || basis.id === backup.id) return null
+		return basis.passedAt > Math.floor(this.now() / 1000) - REHEARSAL_INTERVAL_S ? basis : null
 	}
 
 	/**

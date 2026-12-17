@@ -120,6 +120,12 @@ export class FakeEnvironments implements OpsTransport {
 	rehearsal: { marker: Marker | null; tables: boolean } = { marker: null, tables: false }
 	/** The application object's migration ledger, which `inspect` reports and `migrate` extends. */
 	ledger: OpsMigration[] = []
+	/** The migration ledger and a column of each table's DDL a dump's manifest states; a change is a changed schema. */
+	dumpLedger: OpsMigration[] = []
+	dumpColumn = 'id'
+	/** The release and contract digest a dump's manifest states. */
+	dumpRelease = GATED
+	dumpContract = 'contract'
 	/** The application migrations the deployed release bundles: `migrate` applies the ones the ledger lacks. */
 	bundled: string[] = []
 	/** The checksum each bundled file's ledger row records, as the object hashes the file's text; `digest(name)` by default. */
@@ -336,10 +342,15 @@ export class FakeEnvironments implements OpsTransport {
 					consistent: request.consistent,
 					createdAt: '2027-01-15T08:00:00.000Z',
 					bookmark: request.bookmark,
-					release: GATED,
-					contractDigest: `sha256:${digest('contract')}`,
-					ddl: request.tables.map((dumped) => ({ type: 'table', name: dumped.name, table: dumped.name, sql: `CREATE TABLE ${dumped.name} (id)` })),
-					migrations: [],
+					release: this.dumpRelease,
+					contractDigest: `sha256:${digest(this.dumpContract)}`,
+					ddl: request.tables.map((dumped) => ({
+						type: 'table',
+						name: dumped.name,
+						table: dumped.name,
+						sql: `CREATE TABLE ${dumped.name} (${this.dumpColumn})`,
+					})),
+					migrations: this.dumpLedger,
 					tables: request.tables.map(({ name, rows: count, hash }) => ({ name, rows: count, hash })),
 					parts: request.parts.map(({ part, size, sha256 }) => ({ part, size, sha256 })),
 				})

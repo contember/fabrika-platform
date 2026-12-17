@@ -1231,7 +1231,7 @@ export function BackupsSection(
 				? (
 					<p className="section-note">
 						The platform backs up this environment's data before each migration and, unless turned off, once a day. A backup counts once a trial import of
-						it passed. Each is kept for {RESTORE_WINDOW_DAYS} days, as far back as a restore reaches.
+						it passed, or the last one did within 30 days. Each is kept for {RESTORE_WINDOW_DAYS} days, as far back as a restore reaches.
 					</p>
 				)
 				: (
@@ -1336,7 +1336,17 @@ function BackupsTable({ page, daily, reachable }: { page: CursorList<DataBackupD
 						<td className="numeric">{backup.sizeBytes === null ? <span className="muted">none yet</span> : fmtBytes(backup.sizeBytes)}</td>
 						<td className="numeric">{backup.parts === null ? <span className="muted">none yet</span> : backup.parts}</td>
 						<td>
-							<Status lamp={rehearsalLamp(backup.rehearsal)}>{backup.rehearsal}</Status>
+							{backup.rehearsalBasis === null
+								? <Status lamp={rehearsalLamp(backup.rehearsal)}>{backup.rehearsal}</Status>
+								: <Status lamp="ok">skipped</Status>}
+							{backup.rehearsalBasis !== null && backup.rehearsalPassedAt !== null && (
+								<div className="muted small">relies on the rehearsal of {fmtDate(backup.rehearsalPassedAt)}</div>
+							)}
+							{backup.rehearsalStale && (
+								<div>
+									<Chip accent title="The rehearsal this dump relies on passed more than 30 days ago">rehearsal over 30 days old</Chip>
+								</div>
+							)}
 							{backup.rehearsalCode !== null && (
 								<div className="muted small">
 									<code>{backup.rehearsalCode}</code>

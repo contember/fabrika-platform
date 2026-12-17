@@ -24,7 +24,7 @@ export interface BackupRow {
 	object: string
 	/** The dump id: a UUIDv7 Control generates, which keys the dump in the environment's bucket; a restarted dump gets a new one. */
 	dump_id: string
-	/** `succeeded` only once the rehearsal passed. */
+	/** `succeeded` only once the rehearsal passed, or relies on an earlier one (`rehearsal_basis`). */
 	state: BackupState
 	/** A code once failed; never free text. */
 	error_code: string | null
@@ -50,6 +50,10 @@ export interface BackupRow {
 	rehearsal_parts: number | null
 	/** The last verify answer, as the object gave it; read again with the wire's parser. */
 	rehearsal_cursor: string | null
+	/** The backup whose passed rehearsal this one relies on, when it was not rehearsed itself (`rehearsal` stays `pending`). */
+	rehearsal_basis: string | null
+	/** When that rehearsal passed: the basis's `finished_at`. */
+	rehearsal_passed_at: number | null
 }
 
 export interface BackupPartRow {
@@ -113,6 +117,13 @@ export interface BackupCompletion {
 	tables: readonly BackupTableRows[]
 }
 
+/** A backup whose rehearsal passed, which a later daily backup may rely on instead of rehearsing. */
+export interface RehearsalBasis {
+	readonly id: string
+	/** When its rehearsal passed. */
+	readonly passedAt: number
+}
+
 export interface RehearsalProgress {
 	step: RehearsalStep
 	parts?: number
@@ -139,6 +150,7 @@ export type BackupCheckpoint =
 	| { readonly backupId: string; readonly outcome: 'failed'; readonly code: string }
 	| { readonly backupId: string; readonly outcome: 'rehearsal_failed'; readonly code: string }
 	| { readonly backupId: string; readonly outcome: 'succeeded' }
+	| { readonly backupId: string; readonly outcome: 'skipped'; readonly basis: RehearsalBasis }
 
 /**
  * The fenced statement that records `checkpoint` on a running backup, and the condition that holds once it is recorded,
@@ -171,6 +183,14 @@ export function backupCheckpoint(
 			return {
 				write: d1.prepare(`UPDATE app_env_backups SET state = 'succeeded', rehearsal = 'passed', finished_at = ? WHERE id = ? AND state = 'running'
 					AND ${backupLease} RETURNING id`).bind(now, backupId, fence.holder, fence.nowMs),
+				recorded: { sql: `EXISTS (SELECT 1 FROM app_env_backups WHERE id = ? AND state = 'succeeded')`, values: [backupId] },
+			}
+		case 'skipped':
+			// Only a rehearsal that never began is skipped: one under way finishes.
+			return {
+				write: d1.prepare(`UPDATE app_env_backups SET state = 'succeeded', rehearsal_basis = ?, rehearsal_passed_at = ?, finished_at = ?
+					WHERE id = ? AND state = 'running' AND rehearsal = 'pending' AND rehearsal_step IS NULL AND ${backupLease} RETURNING id`)
+					.bind(checkpoint.basis.id, checkpoint.basis.passedAt, now, backupId, fence.holder, fence.nowMs),
 				recorded: { sql: `EXISTS (SELECT 1 FROM app_env_backups WHERE id = ? AND state = 'succeeded')`, values: [backupId] },
 			}
 	}
@@ -253,6 +273,24 @@ export class BackupRepository {
 				.bind(appId, env),
 		)
 		return { lastSucceeded: row.last_succeeded, lastFailed: row.last_failed }
+	}
+
+	/**
+	 * The environment's newest backup whose rehearsal passed, unless a later rehearsal failed, or began and never passed
+	 * (a recovery retired its operation): such a dump is rehearsed again until one passes. `null` when there is none.
+	 */
+	async rehearsalBasis(appId: string, env: string): Promise<RehearsalBasis | null> {
+		const row = await this.d1
+			.prepare(`SELECT id, finished_at FROM app_env_backups passed
+				WHERE app_id = ? AND env = ? AND rehearsal = 'passed'
+					AND NOT EXISTS (SELECT 1 FROM app_env_backups failed
+						WHERE failed.app_id = passed.app_id AND failed.env = passed.env AND failed.id > passed.id
+							AND (failed.rehearsal = 'failed' OR (failed.rehearsal_step IS NOT NULL AND failed.rehearsal <> 'passed')))
+				ORDER BY id DESC LIMIT 1`)
+			.bind(appId, env)
+			.first<{ id: string; finished_at: number | null }>()
+		if (row === null || row.finished_at === null) return null
+		return { id: row.id, passedAt: row.finished_at }
 	}
 
 	/** Every part recorded so far, in order. */

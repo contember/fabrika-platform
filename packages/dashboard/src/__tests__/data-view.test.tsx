@@ -117,6 +117,9 @@ const backup = (id: string, overrides: Partial<DataBackupDto> = {}): DataBackupD
 	tables: 12,
 	rehearsal: 'passed',
 	rehearsalCode: null,
+	rehearsalBasis: null,
+	rehearsalPassedAt: 1_790_000_060,
+	rehearsalStale: false,
 	expired: false,
 	...overrides,
 })
@@ -730,6 +733,7 @@ describe('backups', () => {
 					parts: null,
 					rehearsal: 'failed',
 					rehearsalCode: 'hash_mismatch',
+					rehearsalPassedAt: null,
 					createdAt: 1_780_000_000,
 					expired: true,
 				}),
@@ -749,6 +753,16 @@ describe('backups', () => {
 		expect(html).toContain('<code>application-0192f1dd</code>')
 		expect(html.split('rewound by a restore')).toHaveLength(2)
 		expect(html).toContain('The newest 4 backups')
+	})
+
+	test('a skipped rehearsal reads with the date of the rehearsal it relies on, and an old one is flagged', () => {
+		const fresh = backup('bk-2', { rehearsal: 'pending', rehearsalBasis: 'bk-1', rehearsalPassedAt: 1_790_000_060 })
+		const html = markup(holding(['data.read']), undefined, undefined, backupPage([fresh]))
+		expect(html).toContain('skipped')
+		expect(html).toContain(`relies on the rehearsal of ${fmtDate(1_790_000_060)}`)
+		expect(html).not.toContain('rehearsal over 30 days old')
+		const stale = markup(holding(['data.read']), undefined, undefined, backupPage([{ ...fresh, rehearsalStale: true }]))
+		expect(stale).toContain('rehearsal over 30 days old')
 	})
 
 	test('no backups reads as none, and a refused list as not allowed', () => {

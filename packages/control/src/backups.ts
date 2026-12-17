@@ -5,7 +5,7 @@
 import type { DataBackupDto, DataBackupScheduleDto } from '@fabrika/control-contract'
 import type { ControlProvider } from '@fabrika/provider-contract'
 import { approvedProviderAccess } from './approval/snapshot'
-import { advanceDataOperation, type DataOperationDeps, type DataOperationOutcome, startBackup } from './data-operations'
+import { advanceDataOperation, type DataOperationDeps, type DataOperationOutcome, REHEARSAL_INTERVAL_S, startBackup } from './data-operations'
 import { type AppEnvRow, type BackupRow, type BackupScheduleRow, type ControlRepositories, readTableRows } from './db'
 
 /** A backup counts for a day: an environment with a succeeded one younger than this is not due. */
@@ -173,9 +173,23 @@ export function toBackupDto(row: BackupRow, now: number): DataBackupDto {
 		parts: row.parts,
 		tables: row.tables,
 		tableRows: readTableRows(row.table_rows),
-		rehearsal: row.rehearsal,
+		...rehearsalOf(row, now),
 		rehearsalCode: row.rehearsal_code,
 		expired: row.created_at <= now - BACKUP_RETENTION_S,
+	}
+}
+
+/** The rehearsal a backup's dump was proven by, its own or its basis's; stale once older than the interval, unless expired. */
+function rehearsalOf(
+	row: BackupRow,
+	now: number,
+): Pick<DataBackupDto, 'rehearsal' | 'rehearsalBasis' | 'rehearsalPassedAt' | 'rehearsalStale'> {
+	const passedAt = row.rehearsal_basis !== null ? row.rehearsal_passed_at : row.rehearsal === 'passed' ? row.finished_at : null
+	return {
+		rehearsal: row.rehearsal,
+		rehearsalBasis: row.rehearsal_basis,
+		rehearsalPassedAt: passedAt,
+		rehearsalStale: passedAt !== null && passedAt <= now - REHEARSAL_INTERVAL_S && row.created_at > now - BACKUP_RETENTION_S,
 	}
 }
 

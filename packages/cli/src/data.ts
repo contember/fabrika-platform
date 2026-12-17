@@ -58,12 +58,14 @@ opens it. It needs \`data.manage\`.
 
 \`backups\` lists the environment's consistent backups, newest first, one row each:
 <id> <object> <state> <created at> <size bytes> <parts> <tables> <rehearsal> <rehearsal code> <error code> <expired>
-<origin>.
-A backup counts as \`succeeded\` only once its rehearsal, an import into a scratch object, passed. One older than 30
-days is \`expired\` and never offered for a restore. The last column is \`pre-migration\` for the backup a migration
-takes before its deploy, \`rewound\` for the backup a restore takes of its original once rewound, which holds the rows
-as they were at the restore's time, and \`-\` for any other, such as a daily backup or the one a restore takes before
-it freezes. \`--json\` also lists each table's exact row count (\`tableRows\`). It needs \`data.read\`.
+<origin> <rehearsal passed at> <stale>.
+A backup counts as \`succeeded\` only once its rehearsal, an import into a scratch object, passed. A daily backup taken
+within 30 days of the last passed rehearsal, with no failed rehearsal after it, is \`skipped\` and relies on that one;
+\`rehearsal passed at\` names when the rehearsal its dump relies on passed, and \`stale\` marks one older than 30
+days. One older than 30 days is \`expired\` and never offered for a restore. \`origin\` is \`pre-migration\` for the
+backup a migration takes before its deploy, \`rewound\` for the backup a restore takes of its original once rewound,
+which holds the rows as they were at the restore's time, and \`-\` for any other, such as a daily backup or the one a
+restore takes before it freezes. \`--json\` also lists each table's exact row count (\`tableRows\`). It needs \`data.read\`.
 
 \`backups schedule\` prints whether the environment takes a daily backup; \`on\` or \`off\` sets it, which needs
 \`data.manage\`. Turning it off stops the daily backup only: the backup before a migration still runs.
@@ -270,6 +272,10 @@ const dataBackupSchema: z.ZodType<DataBackupDto, z.ZodTypeDef, unknown> = z.obje
 	tableRows: z.array(z.object({ name: z.string(), rows: z.number().int().nonnegative() })).nullable().default(null),
 	rehearsal: z.enum(['pending', 'passed', 'failed']),
 	rehearsalCode: z.string().regex(ERROR_CODE).nullable(),
+	// Absent from a Control before a daily backup could skip its rehearsal.
+	rehearsalBasis: z.string().uuid().nullable().default(null),
+	rehearsalPassedAt: z.number().int().nonnegative().nullable().default(null),
+	rehearsalStale: z.boolean().default(false),
 	expired: z.boolean(),
 })
 
@@ -325,11 +331,13 @@ const backupLine = (backup: DataBackupDto): string =>
 		backup.sizeBytes === null ? '-' : String(backup.sizeBytes),
 		backup.parts === null ? '-' : String(backup.parts),
 		backup.tables === null ? '-' : String(backup.tables),
-		backup.rehearsal,
+		backup.rehearsalBasis === null ? backup.rehearsal : 'skipped',
 		backup.rehearsalCode ?? '-',
 		backup.errorCode ?? '-',
 		backup.expired ? 'expired' : '-',
 		backup.preMigration ? 'pre-migration' : backup.rewound ? 'rewound' : '-',
+		backup.rehearsalPassedAt === null ? '-' : isoSeconds(backup.rehearsalPassedAt),
+		backup.rehearsalStale ? 'stale' : '-',
 	].join('\t')
 
 const scheduleLines = (schedule: DataBackupScheduleDto): string =>

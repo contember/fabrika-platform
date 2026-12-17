@@ -639,9 +639,10 @@ export const dataDumpInputSchema = z.discriminatedUnion('kind', [
 
 export type DataDumpInput = z.infer<typeof dataDumpInputSchema>
 
-/** `succeeded` only once its rehearsal passed. */
+/** `succeeded` only once its rehearsal passed, or was skipped for an earlier passed one. */
 export type DataBackupState = 'running' | 'succeeded' | 'failed'
 
+/** A backup that relies on an earlier passed rehearsal (`DataBackupDto.rehearsalBasis`) stays `pending`. */
 export type DataRehearsalOutcome = 'pending' | 'passed' | 'failed'
 
 /**
@@ -686,6 +687,16 @@ export interface DataBackupDto {
 	readonly rehearsal: DataRehearsalOutcome
 	/** The code the rehearsal failed with. */
 	readonly rehearsalCode: string | null
+	/**
+	 * The backup whose passed rehearsal this one relies on instead of its own: a daily backup whose dump has the DDL and
+	 * migration ledger of a rehearsal that passed within 30 days. Its own `rehearsal` stays `pending`, which an older
+	 * client reads; a newer one shows it as skipped. Absent from a Control before it.
+	 */
+	readonly rehearsalBasis: string | null
+	/** When the rehearsal this backup's dump was proven by passed: its own, or its basis's. */
+	readonly rehearsalPassedAt: number | null
+	/** That rehearsal passed more than 30 days ago. */
+	readonly rehearsalStale: boolean
 	/** Past its 30-day retention: never offered for a restore. */
 	readonly expired: boolean
 }
