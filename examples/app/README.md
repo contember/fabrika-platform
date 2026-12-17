@@ -33,7 +33,7 @@ The application runs in one Durable Object per environment, over its SQLite
 ([ADR-0065](../../docs/decisions/0065-an-application-on-cloudflare-runs-in-one-durable-object-per-environment.md)). The
 `/api` endpoints answer from the caller's own grants (`member: true` for the caller's identity, `over` for the values it
 may read in). The `/notes` endpoints write and read the `notes` table through `ctx.db`; a note may carry one file of
-the `attachments` kind, stored in the environment's R2 bucket; the `review` job runs every minute on the object's
+the `attachments` kind, stored in the environment's R2 bucket; the `review` job runs hourly on the object's
 alarm and stamps `reviewed_at` on every note it has not reviewed yet.
 
 ## How it deploys

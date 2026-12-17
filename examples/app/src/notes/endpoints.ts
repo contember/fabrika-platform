@@ -29,7 +29,7 @@ export const notes = app.group({ callers: ['human', 'machine', 'agent'] }, (r) =
 		}),
 }))
 
-export const review = app.cron('* * * * *', { actions: ['example.read', 'example.write'] })
+export const review = app.cron('0 * * * *', { actions: ['example.read', 'example.write'] })
 	.handle(async ({ ctx }) => {
 		const all = ctx.db.over(ctx.within('example.read', 'project')).notes
 		let after: string | undefined
