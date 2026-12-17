@@ -40,8 +40,8 @@ describe('no secret material reaches the log', () => {
 			logger,
 		})
 
-		await verify(verifyRequest({ path: '/dashboard', cookie: `__Host-px_session=${SESSION}` })) // allow (human)
-		await verify(verifyRequest({ path: '/api/x', bearer: API_KEY })) // allow (machine)
+		await verify(verifyRequest({ path: '/dashboard', cookie: `__Host-px_session=${SESSION}` })) // allow (human): writes no line, but must not leak through a later one
+		await verify(verifyRequest({ path: '/api/x', bearer: API_KEY })) // allow (machine): likewise
 		await verify(verifyRequest({ path: '/dashboard', bearer: API_KEY })) // deny (a machine key on a human row)
 		await verify(verifyRequest({ path: `/share/${SHARE}?pxt=${QUERY_TOKEN}` })) // login bounce, a key in the path and the query
 		await verify(verifyRequest({ path: '/nowhere', app: 'unknown-app' })) // deny
@@ -54,6 +54,16 @@ describe('no secret material reaches the log', () => {
 		// Nor any of the header names' values, in whole or in part.
 		expect(dumped).not.toContain('Bearer')
 		expect(dumped).not.toContain('__Host-px_session=')
+	})
+
+	test('an allowed request writes no line; a denial still does', async () => {
+		const logger = new CapturingLogger()
+		const iam = new FakeIam({ mintFromKey: { ok: true, token: await signToken({ type: 'service' }), expiresAt: future() } })
+		const verify = createVerifyService({ manifest: manifestWith(ROWS), iam, issuer: ISSUER, logger })
+		expect((await verify(verifyRequest({ path: '/api/x', bearer: API_KEY }))).status).toBe(204)
+		expect(logger.lines).toEqual([])
+		expect((await verify(verifyRequest({ path: '/dashboard', bearer: API_KEY }))).status).toBe(403)
+		expect(logger.lines.map(({ level, message }) => `${level} ${message}`)).toEqual(['warn deny'])
 	})
 
 	test('the login bounce is logged without the redirect URL, in either shape', async () => {

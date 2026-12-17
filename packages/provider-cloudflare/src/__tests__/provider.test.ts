@@ -40,7 +40,7 @@ import { SCHEMA_CHECK_CONFIG_SINCE } from '../contract-support'
 import { deployOrder } from '../deploy-order'
 import { MIGRATION_BOOKMARK_SINCE } from '../migration-bookmark-gate'
 import { changedNothing } from '../plan'
-import type { PlatformIamTarget } from '../provider'
+import { DEFAULT_LOG_SAMPLING, type PlatformIamTarget } from '../provider'
 import {
 	CLOUDFLARE_PROXY_WORKER_DIR,
 	IMPORTABLE_ENV_FLAG,
@@ -884,16 +884,40 @@ describe('Cloudflare provider', () => {
 			observability: { enabled: true, traces: { enabled: true, head_sampling_rate: 1, destinations: ['elsewhere'] } },
 		})
 		expect(await observabilityOf(authored, 0)).toEqual([
-			{ enabled: true, traces: { enabled: false, head_sampling_rate: 0 } },
+			{ enabled: true, logs: { head_sampling_rate: DEFAULT_LOG_SAMPLING }, traces: { enabled: false, head_sampling_rate: 0 } },
 			{ logs: proxyLogs, traces: { enabled: false, head_sampling_rate: 0 } },
 		])
 		// Without a rate the platform writes none: the proxy has no `traces`, the application keeps what it authored.
 		expect(await observabilityOf(bindingIam(iamServiceReference()))).toEqual([undefined, { logs: proxyLogs }])
 		const ownTraces = { enabled: true, traces: { enabled: true, head_sampling_rate: 1 } }
 		expect(await observabilityOf(withRawOptions(bindingIam(iamServiceReference()), { observability: ownTraces }))).toEqual([
-			ownTraces,
+			{ ...ownTraces, logs: { head_sampling_rate: DEFAULT_LOG_SAMPLING } },
 			{ logs: proxyLogs },
 		])
+	})
+
+	test("samples the application Worker's logs unless its config names a rate", async () => {
+		const observabilityOf = async (observability: Worker['options']['observability']) => {
+			rec = { commands: [], provisions: [], outcomes: [], reconciled: [], logs: [], provisionedVars: [], applicationVars: [], uploads: [] }
+			const worker = withRawOptions(bindingIam(iamServiceReference()), { observability })
+			expect((await deploy(rec, config({ resources: () => worker }))).status).toBe('succeeded')
+			const configs = (await generateWranglerConfigs(provisioned().root, 'stage')).configs.map((item) => item.config)
+			return configs.find((generated) => generated.name === 'stage-demo')?.observability
+		}
+
+		expect(DEFAULT_LOG_SAMPLING).toBe(0.1)
+		expect(await observabilityOf({ enabled: true })).toEqual({ enabled: true, logs: { head_sampling_rate: 0.1 } })
+		// The authored logs settings stay beside the default rate.
+		expect(await observabilityOf({ enabled: true, logs: { invocation_logs: false } })).toEqual({
+			enabled: true,
+			logs: { invocation_logs: false, head_sampling_rate: 0.1 },
+		})
+		// An authored rate, in either place, is the application's: the platform writes none.
+		const own = { enabled: true, logs: { enabled: true, head_sampling_rate: 1 } }
+		expect(await observabilityOf(own)).toEqual(own)
+		expect(await observabilityOf({ enabled: true, head_sampling_rate: 0.5 })).toEqual({ enabled: true, head_sampling_rate: 0.5 })
+		// No authored observability: the platform turns nothing on.
+		expect(await observabilityOf(undefined)).toBeUndefined()
 	})
 
 	test('with an IAM Worker named, a binding to the env-prefixed one is a binding to a platform resource', async () => {

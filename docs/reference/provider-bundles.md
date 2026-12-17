@@ -870,6 +870,12 @@ callback's URL and in the conversion request's: until Control redeems it, the co
 and webhook secret. An existing installation picks the variable up after `init` is re-run (the workflow passes it)
 and an application deploy after the Control stage that follows.
 
+An application Worker's Workers logs are sampled at 0.1 (`DEFAULT_LOG_SAMPLING`) unless its config names a rate of its
+own in `observability.head_sampling_rate` or `observability.logs.head_sampling_rate`; a Worker that authors no
+`observability` gets none. Sampling keeps one invocation in ten whole, its `console.error` lines included; errors reach
+Operations through the framework regardless. The proxy writes no invocation logs, and the platform's own Workers are not
+sampled. An existing application picks the rate up on its next deploy after the runner is upgraded.
+
 `FABRIKA_CLOUDFLARE_LOCATION_HINT`, another variable of the GitHub Environment, names where an application's files
 bucket is created: one of R2's location hints, `wnam`, `enam`, `weur`, `eeur`, `apac` or `oc`. Control carries it as a
 Worker var and sends it with every application deploy, whose oblaka `R2Bucket` passes it when it creates
