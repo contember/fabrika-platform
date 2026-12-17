@@ -359,7 +359,12 @@ export const buildIamWorker = (ctx: ResourceContext, source: EnvironmentSource =
 		// This is the public auth surface. Control reaches admin APIs over a service binding.
 		routes: domain === undefined ? [] : [{ pattern: domain, custom_domain: true }],
 		// Unset, no `traces`: Cloudflare keeps them off. A trace records each D1 statement's text; Cloudflare lists no bound values.
-		observability: { enabled: true, ...(traceSampling === undefined ? {} : { traces: workerTraces(traceSampling) }) },
+		// No invocation logs: they are the whole volume, while IAM's own lines (warnings, errors, period summaries) stay unsampled.
+		observability: {
+			enabled: true,
+			logs: { invocation_logs: false },
+			...(traceSampling === undefined ? {} : { traces: workerTraces(traceSampling) }),
+		},
 		// Daily prune of auth_log; see scheduled() in src/index.ts.
 		triggers: { crons: ['0 3 * * *'] },
 		bindings: {
