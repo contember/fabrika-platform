@@ -640,10 +640,12 @@ fails if that stops being true — it is the guard, not documentation of one.
   with a warning. The principal fields are still the caller's word.
 - **A mutating auth route requires `sameOrigin`, `/auth/logout` included.** The session cookie is
   `SameSite=Lax`, so a cross-site top-level GET carried it; GET renders a confirm form, POST acts.
-  A POST whose return is IAM's `/auth/login` of a handoff (`?app=`) answers a page with a link to it (`signedOutPage`),
-  not a 302: the sign-in
-  may redirect off IAM at once (the IdP, a terminal's identification), and the browser applies the form's
-  `form-action 'self'` to every redirect of the submission.
+  A sign-out (and "Use another account") whose return is IAM's `/auth/login` continues there with
+  `prompt=select_account`, which the sign-in passes to the IdP as `accountChoicePrompt` of its published prompt values
+  (`signedOutAnswer`, `selectsAccount`), and answers a page
+  with a link to it (`signedOutPage`), not a 302, wherever that sign-in redirects off IAM at once (`signInLeavesIam`:
+  OIDC only, the local bypass, a handoff on a terminal's browser): the browser applies the form's `form-action 'self'`
+  to every redirect of the submission. A new redirecting branch of `handleLogin` belongs in `signInLeavesIam` too.
   Every 302 out of `src/auth/**` carries `cache-control: no-store` — those are the responses holding
   the session cookie and the single-use handoff code.
 - **EVERY IAM-OWNED CHANGE WRITES ITS `audit_events` ROW IN THE CHANGE'S OWN TRANSACTION** (`repositories/audit.ts`).
@@ -861,7 +863,8 @@ fails if that stops being true — it is the guard, not documentation of one.
   `sessions.hasActiveChild(login, app)` or the login is younger than `JUST_SIGNED_IN_SECONDS`. Otherwise it answers
   `chooseAccountPage` and issues NO code. `POST /auth/login/account` is `sameOrigin`, reads the handoff
   (`readHandoff`) and the login (`currentLogin`) again, then issues the code (`continue`) or ends the login through
-  `endLogin`, the same revocation as `/auth/logout`, and 302s to IAM's sign-in page of the same handoff (`another`).
+  `endLogin`, the same revocation as `/auth/logout`, and continues to IAM's sign-in page of the same handoff
+  (`another`) through `signedOutAnswer`, as a `continue` whose login has ended does.
   Never issue a code from the GET, and never act on a posted session or label. The page's `form-action` admits the
   handoff's registered origin, below. Token renewal never reaches this: the proxy re-mints from its app session.
 - **`readHandoff` has TWO outcomes once `?app=` is named**: the return address is in that app's

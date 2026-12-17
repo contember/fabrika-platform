@@ -13,7 +13,7 @@ import type { AuthFailure } from './failure'
 import { type Handoff, handoffOf, handoffRedirectOr, readHandoff } from './handoff'
 import { redirectHeaders, safeRedirect } from './http'
 import { type AuthEnv, authFailureEndingFlight, decodeFlight, encodeFlight, OIDC_COOKIE, OIDC_TTL_SECONDS } from './oidc-flight'
-import { issueSession, type LoginRefusal, refuseLogin } from './sessions'
+import { issueSession, type LoginRefusal, refuseLogin, selectsAccount } from './sessions'
 
 export async function handleOidcStart(request: Request, services: Services, env: AuthEnv): Promise<Response> {
 	const url = new URL(request.url)
@@ -30,7 +30,7 @@ export async function handleOidcStart(request: Request, services: Services, env:
 		return authFailurePage(linked, reading.failure, 400)
 	}
 	const handoff = handoffOf(reading)
-	return startOidc(request, services, env, handoffRedirectOr(handoff, url.searchParams.get('redirect'), services), handoff)
+	return startOidc(request, services, env, handoffRedirectOr(handoff, url.searchParams.get('redirect'), services), handoff, selectsAccount(url))
 }
 
 export async function startOidc(
@@ -39,13 +39,19 @@ export async function startOidc(
 	env: AuthEnv,
 	redirect: string | null,
 	handoff: Handoff | null = null,
+	/** After a sign-out: the IdP asks which account, instead of signing its current one in again. */
+	selectAccount = false,
 ): Promise<Response> {
 	if (!services.config.authentication.oidc.enabled || services.oidc === null) {
 		return authFailurePage(await presentationFor(services, handoff?.app ?? null, { request }), { kind: 'oidc_disabled' }, 404)
 	}
 	const { verifier, challenge } = await generatePkce()
 	const state = randomToken(16)
-	const location = await services.oidc.authorizationUrl({ state, codeChallenge: challenge })
+	const location = await services.oidc.authorizationUrl({
+		state,
+		codeChallenge: challenge,
+		chooseAccount: selectAccount,
+	})
 
 	const flight = await encodeFlight(env, {
 		state,

@@ -28,12 +28,26 @@ const metadataSchema = z.object({
 	authorization_endpoint: z.string(),
 	token_endpoint: z.string(),
 	jwks_uri: z.string(),
+	prompt_values_supported: z.array(z.string()).optional().catch(undefined),
 }).transform((value) => ({
 	issuer: value.issuer,
 	authorizationEndpoint: value.authorization_endpoint,
 	tokenEndpoint: value.token_endpoint,
 	jwksUri: value.jwks_uri,
+	...(value.prompt_values_supported === undefined ? {} : { promptValuesSupported: value.prompt_values_supported }),
 }))
+
+/** OIDC Core's `prompt` that asks the provider which account to sign in; IAM's sign-in takes it after a sign-out. */
+export const SELECT_ACCOUNT_PROMPT = 'select_account'
+
+/**
+ * The `prompt` that lets the person choose the account at the provider: `select_account`, or `login` where the provider's
+ * discovery lists it without `select_account` (Keycloak ignores `select_account`); none where the list names neither.
+ */
+export function accountChoicePrompt(supported: readonly string[] | undefined): string | null {
+	if (supported === undefined || supported.includes(SELECT_ACCOUNT_PROMPT)) return SELECT_ACCOUNT_PROMPT
+	return supported.includes('login') ? 'login' : null
+}
 
 export interface OidcConfig {
 	/** The provider's issuer URL — the discovery base AND the `iss` an id_token must carry. */
@@ -61,6 +75,8 @@ export interface OidcMetadata {
 	authorizationEndpoint: string
 	tokenEndpoint: string
 	jwksUri: string
+	/** `prompt_values_supported`, when the provider publishes it. */
+	promptValuesSupported?: readonly string[]
 }
 
 /** Injectable seams for tests: a fixed discovery doc and/or a local JWKS resolver (no network). */
@@ -107,8 +123,11 @@ export class OidcClient {
 		private readonly deps: OidcDeps = {},
 	) {}
 
-	/** Where to send the browser to log in. `state` is the CSRF token; `codeChallenge` is the PKCE S256. */
-	async authorizationUrl(params: { state: string; codeChallenge: string }): Promise<string> {
+	/**
+	 * Where to send the browser to log in. `state` is the CSRF token; `codeChallenge` is the PKCE S256; `chooseAccount`
+	 * asks the provider which account, not to sign its current session in again.
+	 */
+	async authorizationUrl(params: { state: string; codeChallenge: string; chooseAccount?: boolean }): Promise<string> {
 		const meta = await this.metadata()
 		const url = new URL(meta.authorizationEndpoint)
 		url.searchParams.set('client_id', this.config.clientId)
@@ -118,6 +137,8 @@ export class OidcClient {
 		url.searchParams.set('state', params.state)
 		url.searchParams.set('code_challenge', params.codeChallenge)
 		url.searchParams.set('code_challenge_method', 'S256')
+		const prompt = params.chooseAccount === true ? accountChoicePrompt(meta.promptValuesSupported) : null
+		if (prompt !== null) url.searchParams.set('prompt', prompt)
 		return url.toString()
 	}
 

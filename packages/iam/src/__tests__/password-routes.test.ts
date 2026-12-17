@@ -486,14 +486,14 @@ describe('a flow that names no destination', () => {
 			new TestContext(),
 		)
 		expect(formAction(asked)).toBe(`'self'`)
-		expect((await signOut(services, `${ISSUER}/auth/login`)).headers.get('Location')).toBe(`${ISSUER}/auth/login`)
+		expect((await signOut(services, `${ISSUER}/auth/login`)).headers.get('Location')).toBe(`${ISSUER}/auth/login?prompt=select_account`)
 	})
 
 	test("a sign-out lands on IAM's sign-in page without a registered console", async () => {
 		const { services } = passwordServices()
 		const page = await handleAuth(new Request(`${ISSUER}/auth/logout`), services, AUTH_ENV, new TestContext())
 		expect(formAction(page)).toBe(`'self'`)
-		expect((await signOut(services)).headers.get('Location')).toBe(`${ISSUER}/auth/login`)
+		expect((await signOut(services)).headers.get('Location')).toBe(`${ISSUER}/auth/login?prompt=select_account`)
 	})
 
 	test('a password action of no application lands on the console, whose origin its page admits', async () => {

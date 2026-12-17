@@ -522,7 +522,8 @@ describe('/auth/logout', () => {
 			AUTH_ENV,
 			ctx(),
 		)
-		expect(res.status).toBe(302)
+		// The harness signs in through OIDC only, so the sign-in it lands on leaves IAM at once: a page with a link to it.
+		expect(res.status).toBe(200)
 		// Cookie cleared (Max-Age=0) and the session no longer resolves.
 		expect(res.headers.getSetCookie().some((c) => c.startsWith(`${SESSION_COOKIE}=`) && c.includes('Max-Age=0'))).toBe(true)
 		expect(res.headers.get('cache-control')).toBe('no-store')
@@ -576,7 +577,7 @@ describe('/auth/logout', () => {
 			AUTH_ENV,
 			ctx(),
 		)
-		expect(res.status).toBe(302)
+		expect(res.status).toBe(200)
 		expect(await h.repositories.sessions.getActiveSessionByHash(await hashToken(sessionToken))).toBeNull()
 	})
 

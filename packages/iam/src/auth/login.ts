@@ -15,7 +15,7 @@ import { endingLoginArrivalCookie, loginCookieLost } from './login-arrival'
 
 import { startOidc } from './oidc'
 import { type AuthEnv } from './oidc-flight'
-import { currentLogin, endLogin, issueSession, refuseLogin, signedOutRedirect } from './sessions'
+import { currentLogin, endLogin, issueSession, refuseLogin, selectsAccount, signedOutAnswer } from './sessions'
 import { identificationRedirect } from './terminals'
 
 export async function handleLogin(
@@ -88,10 +88,11 @@ export async function handleLogin(
 			redirect,
 			oidcEnabled: services.config.authentication.oidc.enabled,
 			forgotEnabled: services.email !== null,
+			selectAccount: selectsAccount(url),
 			...await loginDestinationFields(services, handoff, redirect),
 		})
 	}
-	return startOidc(request, services, env, redirect, handoff)
+	return startOidc(request, services, env, redirect, handoff, selectsAccount(url))
 }
 
 /**
@@ -134,14 +135,16 @@ export async function handleAccountChoice(request: Request, services: Services, 
 	const handoff = handoffOf(reading)
 	const decision = form.get('decision')
 	if (handoff === null || (decision !== 'continue' && decision !== 'another')) return authFailurePage(presentation, { kind: 'malformed_form' }, 400)
+	const login = await currentLogin(request, services)
+	// The question spoke the signed-in person's language, and the page after it does too.
+	const words = login === null ? presentation : withPersonLocale(presentation, parseLocale(login.principal.locale))
 	if (decision === 'another') {
 		if (!await endLogin(request, services, requestId, client)) return authFailurePage(presentation, { kind: 'logout_unavailable' }, 503)
-		return signedOutRedirect(handoffLoginUrl(services, handoff))
+		return signedOutAnswer(request, services, handoffLoginUrl(services, handoff), words)
 	}
-	const login = await currentLogin(request, services)
 	// The login ended after the page was rendered: sign in again, and the handoff continues from there.
-	const location = login === null ? handoffLoginUrl(services, handoff) : await handoffLocation(services, handoff, login.session.id)
-	return new Response(null, { status: 302, headers: redirectHeaders(location) })
+	if (login === null) return signedOutAnswer(request, services, handoffLoginUrl(services, handoff), words)
+	return new Response(null, { status: 302, headers: redirectHeaders(await handoffLocation(services, handoff, login.session.id)) })
 }
 
 async function handleLocalLogin(

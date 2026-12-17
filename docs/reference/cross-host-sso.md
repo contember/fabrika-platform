@@ -78,6 +78,7 @@ the login again:
 - **Use another account** ends the login like a sign-out, and with it every app session made from it;
   the page says so. It then returns to IAM's sign-in page with the same `app`, `redirect`, `state` and
   `code_challenge`, so the new sign-in completes the same handoff while the proxy's verifier cookie lives.
+  It continues there as every sign-out does ([after a sign-out](#the-sign-in-after-a-sign-out)).
 
 The page widens `form-action` by the handoff's registered origin, like the login page (below).
 
@@ -101,26 +102,37 @@ whose live app session makes the next handoff issue a code for the same account 
 For a personal login the action is `/__fabrika/auth/switch-account?redirect=<the refused path and query>`. The proxy
 clears the app session and its cached token, starts a handoff (step 1, with its verifier cookie), and 302s to IAM's
 `/auth/logout?redirect=<that handoff's /auth/login URL>`. IAM's sign-out admits a return on its own origin only, and
-the sign-in is one. The person confirms, and IAM ends the login and every app session made from it. Because the return
-is IAM's sign-in of a handoff, the confirmation's POST answers a page with a "Continue" link to it instead of a 302: the sign-in may
-redirect off IAM at once (to the IdP, or to a terminal's identification page), and a browser applies the form's
-`form-action 'self'` to every redirect of the submission, while a followed link is a navigation of its own. The sign-in
-then asks for credentials, and the new login completes the same handoff and returns to the refused page. The cookie is
-cleared on the app's host rather than left to the revocation: a cached token of the old session is served until the
-revocation feed's next read, up to five seconds.
+the sign-in is one. The person confirms, and IAM ends the login and every app session made from it, then continues to that sign-in
+([after a sign-out](#the-sign-in-after-a-sign-out)), and the new login completes the same handoff and returns to the
+refused page. The cookie is cleared on the app's host rather than left to the revocation: a cached token of the old
+session is served until the revocation feed's next read, up to five seconds.
 
 For a session asserted at a terminal the action is the sign-out, `/__fabrika/auth/signout`, with the same return: there
 is no IAM login to end, and the release ends the terminal's sessions and moves it to its next generation, so the next
 person identifies (ADR-0067 §5).
-
-An installation that signs in through OIDC only sends the person to its IdP, which may sign the same account in again
-without asking; fabrika does not ask the IdP to prompt.
 
 **Versions.** The page and the switch ship with the proxy, the link page with IAM. A proxy upgraded before IAM works
 wherever the sign-in stays on IAM (the password form): the older IAM's 302 lands there. Where the sign-in leaves IAM at
 once (OIDC only, or a personal login on a browser enrolled as a terminal), an older IAM's 302 is blocked after the
 login has ended; the person is signed out, and opening the application again signs them in. An IAM upgraded first
 changes nothing until the proxy offers the switch.
+
+### The sign-in after a sign-out
+
+IAM's sign-out (`POST /auth/logout`, and "Use another account") continues to IAM's sign-in when its return is one: the
+console's sign-out, the proxy's account switch and the account question all return there. That sign-in carries
+`prompt=select_account`, which IAM passes on to the IdP's authorization request, its own and the password form's single
+sign-on link: an IdP that still holds the person's session would otherwise sign the same account in again without
+asking. The IdP gets `select_account` (OIDC Core; Google and Entra show their account choice), or `login` where its
+discovery document lists `prompt_values_supported` without `select_account` but with `login` (Keycloak, which ignores
+`select_account`). A provider whose list names neither gets no `prompt`, since it may refuse a value it does not list.
+
+Where that sign-in redirects off IAM at once, the POST answers a "Signed out" page with a "Continue" link to it instead
+of a 302: a browser applies the submitting form's `form-action 'self'` to every redirect of the submission, and Chromium
+blocks the hop to the IdP after the login has already ended, leaving the person on the confirmation. A followed link is
+a navigation of its own. The sign-in redirects at once on an installation without the password form (OIDC only), under
+the local bypass, and for a handoff on a browser holding a terminal's cookie (its identification page). Where the
+sign-in is the password form, the 302 lands on it.
 
 ## The cookies
 
