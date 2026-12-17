@@ -764,8 +764,9 @@ function durableAuditSuite(backend: () => Backend): void {
 			expect(await b.repositories.sessions.getActiveSessionByHash(await hashToken(token))).not.toBeNull()
 
 			const requestId = unique('req')
-			expect((await logout(requestId)).status).toBe(302)
-			expect(await logout(unique('req'))).toHaveProperty('status', 302)
+			// The fixture signs in through OIDC only and has no console: the answer is the page with a link to the sign-in.
+			expect((await logout(requestId)).status).toBe(200)
+			expect(await logout(unique('req'))).toHaveProperty('status', 200)
 			expect(await authLogOf(b, requestId)).toEqual([{ kind: 'logout', decision: 'allow', reason: 'logout', privileged: 0 }])
 			expect(await b.repositories.sessions.getActiveSessionByHash(await hashToken(token))).toBeNull()
 		})

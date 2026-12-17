@@ -1,7 +1,7 @@
 import { SESSION_COOKIE } from '@fabrika/auth-core'
 import { iamAdministrationScope } from '@fabrika/iam-contract'
 import { IAM_APP } from '../admin/router'
-import { installationLanding, installationPresentation } from '../app-presentation'
+import { type AppPresentation, installationLanding, installationPresentation } from '../app-presentation'
 import { sessionUsable } from '../auth'
 import { type AuthenticationMethod, type PrincipalRow, principalStatus, type SessionRow } from '../db'
 import { type RequestContext } from '../env'
@@ -271,12 +271,22 @@ export function selectsAccount(url: URL): boolean {
  * choice, and where that sign-in redirects off IAM at once, it is a page with a link to it, not a 302: the browser
  * applies the submitting form's `form-action 'self'` to every redirect, and a followed link is a navigation of its own.
  */
-export async function signedOutAnswer(request: Request, services: Services, location: string): Promise<Response> {
+export async function signedOutAnswer(
+	request: Request,
+	services: Services,
+	location: string,
+	/** The application the sign-out came from, whose language the page speaks; else the reader's (`readerLocale`). */
+	presentation?: Pick<AppPresentation, 'locale' | 'brand'>,
+): Promise<Response> {
 	const signIn = new URL(location)
 	if (signIn.origin !== new URL(services.config.issuer).origin || signIn.pathname !== '/auth/login') return signedOutRedirect(location)
 	signIn.searchParams.set('prompt', SELECT_ACCOUNT_PROMPT)
 	if (!signInLeavesIam(request, signIn, services.config)) return signedOutRedirect(signIn.toString())
-	const page = signedOutPage({ signIn: signIn.toString(), brand: await installationBrand(services), locale: readerLocale(request) })
+	const page = signedOutPage({
+		signIn: signIn.toString(),
+		brand: presentation === undefined ? await installationBrand(services) : presentation.brand,
+		locale: presentation?.locale ?? readerLocale(request),
+	})
 	endLoginCookies(page.headers)
 	return page
 }

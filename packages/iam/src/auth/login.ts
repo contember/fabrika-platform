@@ -137,7 +137,7 @@ export async function handleAccountChoice(request: Request, services: Services, 
 	if (handoff === null || (decision !== 'continue' && decision !== 'another')) return authFailurePage(presentation, { kind: 'malformed_form' }, 400)
 	if (decision === 'another') {
 		if (!await endLogin(request, services, requestId, client)) return authFailurePage(presentation, { kind: 'logout_unavailable' }, 503)
-		return signedOutAnswer(request, services, handoffLoginUrl(services, handoff))
+		return signedOutAnswer(request, services, handoffLoginUrl(services, handoff), presentation)
 	}
 	const login = await currentLogin(request, services)
 	// The login ended after the page was rendered: sign in again, and the handoff continues from there.

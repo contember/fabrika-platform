@@ -635,8 +635,11 @@ describe('a handoff for a browser already signed in to IAM', () => {
 	test('"another" on an installation that signs in through OIDC only gets the link, and the IdP asks which account', async () => {
 		const { harness, sessionToken, sessionId } = await scenario()
 		const services = oidcOnly(harness)
+		harness.sqlite.run("INSERT INTO app_presentation (app, locale, display_name) VALUES ('notes', 'cs', 'Poznámky')")
 		ageLogin(harness, sessionId)
 		const response = await handleAuth(accountChoice('another', { cookie: sessionToken }), services, AUTH_ENV, new TestContext())
+		// The question spoke the application's language, and so does the page after it.
+		expect(await response.clone().text()).toContain('<html lang="cs">')
 		const link = await expectSignedOutPage(response, handoffLoginUrl(`${APP_ORIGIN}/private`))
 		expect(await services.repositories.sessions.getActiveSessionById(sessionId)).toBeNull()
 		expectIdpChoosingAccount(await handleAuth(new Request(link), services, AUTH_ENV, new TestContext()))

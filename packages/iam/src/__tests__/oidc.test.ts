@@ -226,10 +226,10 @@ describe('discovery', () => {
 	})
 
 	test('reads the published prompt values, and a malformed list as none', async () => {
-		const server = Bun.serve({
+		const server: Bun.Server<undefined> = Bun.serve({
 			port: 0,
 			hostname: '127.0.0.1',
-			fetch: (request) => {
+			fetch: (request): Response => {
 				const issuer = new URL(request.url).pathname.replace('/.well-known/openid-configuration', '')
 				const prompts = issuer.endsWith('/listed') ? ['none', 'login'] : 'login'
 				return Response.json({
