@@ -177,12 +177,13 @@ describe('IAM resource graph', () => {
 		expect(flags).toContain(NO_IMPORTABLE_ENV_FLAG)
 	})
 
-	test('traces at the installation sampling rate, keeps its logs, and refuses a malformed rate', () => {
+	test('traces at the installation sampling rate, writes no invocation logs, and refuses a malformed rate', () => {
 		const traced = (source: Record<string, string>) =>
 			buildIamWorker({ env: 'stage', domain: REMOTE_DOMAIN }, { ...REMOTE_SOURCE, ...source }).options.observability
-		expect(traced({})).toEqual({ enabled: true })
-		expect(traced({ FABRIKA_CLOUDFLARE_TRACE_SAMPLING: '0.2' })).toEqual({ enabled: true, traces: { enabled: true, head_sampling_rate: 0.2 } })
-		expect(traced({ FABRIKA_CLOUDFLARE_TRACE_SAMPLING: '0' })).toEqual({ enabled: true, traces: { enabled: false, head_sampling_rate: 0 } })
+		const logs = { invocation_logs: false }
+		expect(traced({})).toEqual({ enabled: true, logs })
+		expect(traced({ FABRIKA_CLOUDFLARE_TRACE_SAMPLING: '0.2' })).toEqual({ enabled: true, logs, traces: { enabled: true, head_sampling_rate: 0.2 } })
+		expect(traced({ FABRIKA_CLOUDFLARE_TRACE_SAMPLING: '0' })).toEqual({ enabled: true, logs, traces: { enabled: false, head_sampling_rate: 0 } })
 		expect(() => traced({ FABRIKA_CLOUDFLARE_TRACE_SAMPLING: '20%' })).toThrow('FABRIKA_CLOUDFLARE_TRACE_SAMPLING must be a decimal from 0 to 1')
 	})
 

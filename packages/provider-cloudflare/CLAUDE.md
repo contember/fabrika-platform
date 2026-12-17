@@ -506,7 +506,8 @@ this one import.
   (`observability.head_sampling_rate` or `observability.logs.head_sampling_rate`); `withObservability` writes
   `logs.head_sampling_rate` and leaves `logs.enabled` to inherit `observability.enabled`. A Worker that authors no
   `observability` gets none. Sampling drops whole invocations, `console.error` lines included; errors reach Operations
-  through the framework, so the sampled logs are for diagnosis only. The proxy and platform components are not sampled.
+  through the framework, so the sampled logs are for diagnosis only. The proxy and platform components are not sampled;
+  the proxy and IAM (`packages/iam/fabrika.config.ts`) write no invocation logs instead.
 - **The files bucket is created near the installation's location hint** (`FABRIKA_CLOUDFLARE_LOCATION_HINT`,
   `parseLocationHint` in `src/runner-protocol.ts`), plumbed as the trace rate is: Control's var,
   `CloudflareRunnerJob.locationHint`, the executor's copy, then `withApplicationRuntime` passes it to the bucket's

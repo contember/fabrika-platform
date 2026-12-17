@@ -873,8 +873,9 @@ and an application deploy after the Control stage that follows.
 An application Worker's Workers logs are sampled at 0.1 (`DEFAULT_LOG_SAMPLING`) unless its config names a rate of its
 own in `observability.head_sampling_rate` or `observability.logs.head_sampling_rate`; a Worker that authors no
 `observability` gets none. Sampling keeps one invocation in ten whole, its `console.error` lines included; errors reach
-Operations through the framework regardless. The proxy writes no invocation logs, and the platform's own Workers are not
-sampled. An existing application picks the rate up on its next deploy after the runner is upgraded.
+Operations through the framework regardless. The platform's own Workers are not sampled. The proxy and IAM write no
+invocation logs, which were the whole of IAM's log volume; every line IAM logs itself is kept, its warnings, errors and
+period summaries included. An existing application picks the rate up on its next deploy after the runner is upgraded.
 
 `FABRIKA_CLOUDFLARE_LOCATION_HINT`, another variable of the GitHub Environment, names where an application's files
 bucket is created: one of R2's location hints, `wnam`, `enam`, `weur`, `eeur`, `apac` or `oc`. Control carries it as a
