@@ -307,7 +307,7 @@ describe('dev sandboxes', () => {
 		expect(w.host.calls.filter((call) => call.startsWith('remove'))).toEqual([])
 
 		await abandonWorkspaceUseCase(w.dev(), { workspaceId })
-		expect(await deleteAppEnvUseCase(registry, 'shop', 'dev')).toEqual({ ok: true })
+		expect(await deleteAppEnvUseCase(registry, 'shop', 'dev')).toEqual({ ok: true, released: [] })
 		expect(await w.repositories.registry.getAppEnv('shop', 'dev')).toBeNull()
 	})
 
@@ -772,7 +772,7 @@ describe('dev sandboxes', () => {
 		expect(await w.repositories.registry.getAppEnv('shop', 'stage')).not.toBeNull()
 
 		await abandonWorkspaceUseCase(w.dev(), { workspaceId })
-		expect(await deleteAppEnvUseCase(registry, 'shop', 'stage')).toEqual({ ok: true })
+		expect(await deleteAppEnvUseCase(registry, 'shop', 'stage')).toEqual({ ok: true, released: [] })
 		expect(await w.repositories.registry.getAppEnv('shop', 'stage')).toBeNull()
 	})
 

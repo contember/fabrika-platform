@@ -65,7 +65,7 @@ const CONTROL: Readonly<Record<string, Judged>> = {
 	'namespaces.update': { exempt: NAMESPACE },
 	'namespaces.remove': { exempt: 'never requested (ADR-0034 frees resources); keeps its rule' },
 	'namespaces.republishAll': { exempt: 'republishes stored state; changes no choice' },
-	'namespaces.releaseClaims': { exempt: 'never requested (ADR-0034 frees resources); keeps its rule' },
+	'namespaces.releaseClaims': { exempt: 'never requested (ADR-0014: frees the names of an environment that stays); keeps its rule' },
 	'runs.cancel': { exempt: 'stops a run; deploys nothing' },
 	'approvals.complete': { exempt: `deciding a pending item: ${ALWAYS_A_PERSON}` },
 	'approvals.challenge': { exempt: `a passkey challenge for deciding a pending item, which IAM issues and nothing else changes: ${ALWAYS_A_PERSON}` },

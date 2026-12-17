@@ -807,13 +807,18 @@ other environment, before the provider prepares anything, and the write maps a r
   place (the row is already the truth); a namespace whose proxy is busy is no failure, since the busy republish already
   queued its reconcile, and `reconcile` still queues the provider mutation when its own
   republish fails. Never log the IAM key or the manifest.
-  **A CLAIMED environment is refused, not deleted**: `namespace_resource_claims (owner_app_id, owner_env)`
-  is `ON DELETE RESTRICT` and every Zerops app env acquires claims, so `deleteApp` / `deleteAppEnv` READ the
-  held claims first and answer 409 naming each namespace and its resource keys — before the row is touched,
-  audited, or the hook runs. The republish is therefore reachable only for an environment holding no claims
-  until claim release is decided — releasing them is a USER decision, not a fix: fabrika deletes no provider
-  resource (ADR-0034), so a freed name makes an orphaned service adoptable by the next app, carrying its old
-  secrets.
+  **A CLAIMED environment is deleted only once its claimed resources are gone**: `namespace_resource_claims
+  (owner_app_id, owner_env)` is `ON DELETE RESTRICT` and every Zerops app env acquires claims, so `deleteApp` /
+  `deleteAppEnv` run every other refusal first (an app's exclusive namespace included), then `releaseClaimsAndDelete`
+  (`api/registry/apps.ts`) over the core of `namespaces.releaseClaims` (`releaseGoneResourceClaims`: run leases of every
+  environment the write touches, no run in flight, namespace leases, the provider's `claimedResources` under a signal
+  any lost lease aborts). Its write is ONE batch (`deleteAppEnvReleasingClaims` / `deleteAppReleasingClaims`): it locks
+  the lease rows, takes the coordinate lock, then hands the run leases to the deletion only while every lease is held,
+  the generations are the ones whose protection was checked, no sandbox is bound and no other claim exists; every later
+  statement reads that handover, so a refused one changes nothing (409 retry). Audits follow what committed, each
+  attempted on its own: a failed one is logged under a reference and answered as `warning`, never as an error. It needs
+  only the delete's `app.manage`: a name freed only over a resource the provider confirmed gone makes nothing adoptable
+  (ADR-0034). Never release a claim the provider did not confirm gone: it hands a live service to the next app.
 - **Every namespace mutation hands the provider the installation's client logo** (ADR-0066,
   `src/installation-brand.ts`). IAM keeps it; Control reads it with the provisioning key (`iamBrandSource`, wired by
   `installationBrandDeps` when `FABRIKA_IAM_ISSUER` and `FABRIKA_IAM_PROVISIONING_KEY` are set) inside each provider

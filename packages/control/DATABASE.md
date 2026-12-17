@@ -70,7 +70,8 @@ lifecycle stay in `CLAUDE.md`.
   `app_env_protection` row (`INSERT … ON CONFLICT DO NOTHING`), locks it (`UPDATE … SET generation = generation`,
   the portable row lock), and only then reads the tombstone or `app_envs`. That covers registry put, delete and
   protection change and both publication writes in `runs.ts`. A write that may create an environment, and
-  `deleteApp`, lock the `apps` row before it. Keep the order: `deploy_locks` lease row, `apps` row, protection rows,
+  `deleteApp`, lock the `apps` row before it; so does a dev sandbox insertion, which locks its hosting and authoring
+  environments in order. Keep the order: `deploy_locks` lease row, `apps` row, protection rows,
   `app_envs` rows. A new writer of `app_envs` takes the same lock.
 - **A registry write is conditional on what it read** (`AppEnvExpectation`). A lost expectation fails the whole
   batch, so nothing of the write commits, its namespace claims included: an absent-expected put is a plain insert

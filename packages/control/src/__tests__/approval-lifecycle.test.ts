@@ -1204,7 +1204,7 @@ describe('protection survives the registry', () => {
 		await protectAsConsole(approvals(w, human), { appId: 'notes', env: 'prod', protected: false }, 'p-ada')
 
 		for (const env of ['stage', 'prod']) {
-			expect(await deleteAppEnvUseCase(registry(w, human), 'notes', env)).toEqual({ ok: true })
+			expect(await deleteAppEnvUseCase(registry(w, human), 'notes', env)).toEqual({ ok: true, released: [] })
 			await recreate(w, env)
 		}
 		expect([await protectionOf(w, 'stage'), await protectionOf(w, 'prod')]).toEqual([1, 0])
@@ -1231,10 +1231,15 @@ describe('protection survives the registry', () => {
 		expect(await status(deleteAppEnvUseCase(registry(w, auth(), consoleRequest({ Authorization: 'Bearer px_key' })), 'notes', 'prod'))).toBe(403)
 		expect(await status(deleteAppEnvUseCase({ ...registry(w, auth()), admission: undefined }, 'notes', 'prod'))).toBe(403)
 		expect(await status(deleteAppUseCase(registry(w, service), 'notes'))).toBe(403)
+		// A key is told it can never delete one, not to seek an approval it cannot get.
+		await expect(deleteAppEnvUseCase(registry(w, service), 'notes', 'prod')).rejects.toMatchObject({
+			message: 'environment `prod` is protected: only a person signed in to the console deletes it, never a key or a device grant, '
+				+ 'and no approval request can ask for it',
+		})
 		expect(await protectionOf(w, 'prod')).toBe(1)
 
 		// An unprotected environment needs only the caller's own action.
-		expect(await deleteAppEnvUseCase(registry(w, service), 'notes', 'stage')).toEqual({ ok: true })
+		expect(await deleteAppEnvUseCase(registry(w, service), 'notes', 'stage')).toEqual({ ok: true, released: [] })
 		expect(await deleteAppUseCase(registry(w, auth()), 'notes')).toEqual({ ok: true })
 	})
 })

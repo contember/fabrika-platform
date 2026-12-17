@@ -1459,7 +1459,7 @@ describe('the namespace proxy follows the registry', () => {
 		await seedRoutedApp(deps, 'notes', ['prod', 'stage'])
 		const recording: ProxyRecording = { synced: [] }
 
-		expect(await deleteAppEnvUseCase(context(deps, recording), 'notes', 'prod')).toEqual({ ok: true })
+		expect(await deleteAppEnvUseCase(context(deps, recording), 'notes', 'prod')).toEqual({ ok: true, released: [] })
 		expect(recording.synced).toEqual(['apps-prod'])
 	})
 
@@ -1525,7 +1525,7 @@ describe('the namespace proxy follows the registry', () => {
 		expect(recording.synced.sort()).toEqual(['apps-prod', 'apps-stage'])
 	})
 
-	test('deleting an app its resource claims hold is refused, naming every namespace and key', async () => {
+	test('deleting an app its resource claims hold, on a provider that cannot read them back, is refused naming every namespace and key', async () => {
 		const { deps } = makeDeps({ provider: namespacedProvider })
 		await seedNamespaces(deps)
 		await seedClaimedApp(deps, 'notes', ['prod', 'stage'])
@@ -1535,14 +1535,15 @@ describe('the namespace proxy follows the registry', () => {
 		await expect(deleteAppUseCase(auditing(context(deps, recording), audited), 'notes')).rejects.toMatchObject({
 			httpStatus: 409,
 			message: 'app notes still holds deployment namespace resource claims: '
-				+ 'apps-prod (service:notes, service:notes-db), apps-stage (service:notes, service:notes-db)',
+				+ 'apps-prod (service:notes, service:notes-db), apps-stage (service:notes, service:notes-db); '
+				+ 'provider harbor cannot confirm that a claimed resource is gone, so it releases no claim',
 		})
 		expect(await deps.repositories.registry.getApp('notes')).not.toBeNull()
 		expect(recording.synced).toEqual([])
 		expect(audited).toEqual([])
 	})
 
-	test('deleting one environment its resource claims hold is refused, naming only that namespace', async () => {
+	test('deleting one environment its resource claims hold, on a provider that cannot read them back, is refused naming only that namespace', async () => {
 		const { deps } = makeDeps({ provider: namespacedProvider })
 		await seedNamespaces(deps)
 		await seedClaimedApp(deps, 'notes', ['prod', 'stage'])
@@ -1551,7 +1552,8 @@ describe('the namespace proxy follows the registry', () => {
 
 		await expect(deleteAppEnvUseCase(auditing(context(deps, recording), audited), 'notes', 'prod')).rejects.toMatchObject({
 			httpStatus: 409,
-			message: 'app env notes/prod still holds deployment namespace resource claims: apps-prod (service:notes, service:notes-db)',
+			message: 'app env notes/prod still holds deployment namespace resource claims: apps-prod (service:notes, service:notes-db); '
+				+ 'provider harbor cannot confirm that a claimed resource is gone, so it releases no claim',
 		})
 		expect(await deps.repositories.registry.getAppEnv('notes', 'prod')).not.toBeNull()
 		expect(recording.synced).toEqual([])
@@ -1564,7 +1566,7 @@ describe('the namespace proxy follows the registry', () => {
 		await seedRoutedApp(deps, 'notes', ['prod', 'stage'])
 		const recording: ProxyRecording = { synced: [] }
 
-		expect(await deleteAppEnvUseCase(context(deps, recording), 'notes', 'prod')).toEqual({ ok: true })
+		expect(await deleteAppEnvUseCase(context(deps, recording), 'notes', 'prod')).toEqual({ ok: true, released: [] })
 		expect(await deleteAppUseCase(context(deps, recording), 'notes')).toEqual({ ok: true })
 		await expect(deleteAppUseCase(context(deps, recording), 'ghost')).rejects.toMatchObject({ httpStatus: 404 })
 	})

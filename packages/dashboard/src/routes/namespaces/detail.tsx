@@ -2,6 +2,7 @@ import { createPage, Link, useNavigate } from '@buzola/router'
 import { useEffect, useState } from 'react'
 import { ConfirmDialog } from '../../components/ConfirmDialog'
 import { Icon } from '../../components/Icon'
+import { NamespaceClaimsSection } from '../../components/NamespaceClaims'
 import { NamespaceSignature } from '../../components/NamespaceSignature'
 import { Table } from '../../components/Table'
 import { api, ApiError } from '../../lib/api'
@@ -231,6 +232,8 @@ export default createPage()
 						{updateError && <p className="error-text" role="alert">{updateError}</p>}
 					</section>
 				)}
+
+				<NamespaceClaimsSection client={api} namespaceId={namespace.id} claims={namespace.claims ?? []} onReleased={invalidate} />
 
 				<div className="danger-zone">
 					<div className="danger-zone-copy">

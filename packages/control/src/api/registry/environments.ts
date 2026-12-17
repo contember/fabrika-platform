@@ -1,4 +1,4 @@
-import type { AppEnvDto, ListResponse, OkResponse, PutAppEnvRequest, RotateTokenKeyResponse } from '@fabrika/control-contract'
+import type { AppEnvDto, DeleteAppEnvResponse, ListResponse, PutAppEnvRequest, RotateTokenKeyResponse } from '@fabrika/control-contract'
 import type { ControlProvider, ProviderApp, ProviderDeploymentNamespace, ProviderRegistration } from '@fabrika/provider-contract'
 import {
 	requireHumanForProtectedDelete,
@@ -18,9 +18,10 @@ import {
 	type AppRow,
 	NamespaceResourceClaimConflictError,
 } from '../../db'
+import { auditCommitted, committedAuditWarning } from '../committed-audit'
 import { fail } from '../domain'
-import { assertNamespaceHostsFree, namespaceMemberRouting, syncChangedNamespaceProxies } from '../namespaces'
-import { assertNoDevSandboxes, assertNoHeldResourceClaims, requireApp } from './apps'
+import { assertNamespaceHostsFree, type CommittedClaimRelease, namespaceMemberRouting, syncChangedNamespaceProxies } from '../namespaces'
+import { assertNoDevSandboxes, releaseClaimsAndDelete, requireApp } from './apps'
 import { notifyCatalogChanged, type RegistryUseCaseContext } from './context'
 import { assertDomainAvailable } from './domain-ownership'
 import {
@@ -277,24 +278,51 @@ async function assertTriggerRefFree(c: RegistryAdmissionContext, appId: string, 
 	if (holder !== null && holder.env !== env) fail(409, new AppEnvTriggerRefConflictError(appId, env, triggerRef, holder.env).message)
 }
 
-export async function deleteAppEnvUseCase(c: RegistryUseCaseContext, appId: string, env: string): Promise<OkResponse> {
-	assertNoHeldResourceClaims(`app env ${appId}/${env}`, await c.repositories.registry.listNamespaceResourceClaimsForApp(appId, env))
-	const existing = await c.repositories.registry.getAppEnv(appId, env)
+export async function deleteAppEnvUseCase(c: RegistryUseCaseContext, appId: string, env: string): Promise<DeleteAppEnvResponse> {
+	const registry = c.repositories.registry
+	const existing = await registry.getAppEnv(appId, env)
 	if (existing !== null) await assertNoDevSandboxes(c, [existing])
 	requireHumanForProtectedDelete(c.auth, c.admission, existing === null ? [] : [existing])
 	if (existing === null) fail(404, 'app env not found')
 	const routed = existing.namespace_id
-	try {
-		// At the generation whose protection was checked: a protection change in between refuses the delete.
-		if (!(await c.repositories.registry.deleteAppEnv(appId, env, existing.generation))) fail(404, 'app env not found')
-	} catch (cause) {
-		if (cause instanceof AppEnvChangedError) fail(409, `${cause.message}; retry`)
-		throw cause
+	let committed: CommittedClaimRelease = { released: [], auditFailures: [] }
+	if ((await registry.listNamespaceResourceClaimsForApp(appId, env)).length === 0) {
+		try {
+			// At the generation whose protection was checked: a protection change in between refuses the delete.
+			if (!(await registry.deleteAppEnv(appId, env, existing.generation))) fail(404, 'app env not found')
+		} catch (cause) {
+			if (cause instanceof AppEnvChangedError) fail(409, `${cause.message}; retry`)
+			throw cause
+		}
+	} else {
+		// One transaction releases the claims and deletes, at the generation whose protection was checked.
+		const done = await releaseClaimsAndDelete(
+			c,
+			`app env ${appId}/${env}`,
+			[{ appId, env }],
+			'app.env.delete',
+			(fence) => registry.deleteAppEnvReleasingClaims(appId, env, existing.generation, fence),
+		)
+		if (done === null) {
+			const now = await registry.getAppEnv(appId, env)
+			if (now === null) fail(404, 'app env not found')
+			await assertNoDevSandboxes(c, [now])
+			fail(409, `app env ${appId}/${env} changed while the request ran; nothing was released or deleted, retry`)
+		}
+		committed = done
 	}
-	await c.auth.audit({ action: 'app.env.delete', resourceType: 'app_env', resourceId: `${appId}/${env}` })
+	// Committed: every audit entry and hook runs whatever the others do; only a republish failure answers an error.
+	const deleteAuditFailure = await auditCommitted(
+		'app.env.delete',
+		() => c.auth.audit({ action: 'app.env.delete', resourceType: 'app_env', resourceId: `${appId}/${env}` }),
+	)
 	notifyCatalogChanged(c)
 	await syncChangedNamespaceProxies(c.namespaceProxyChanged, routed === null ? [] : [routed])
-	return { ok: true }
+	return {
+		ok: true,
+		released: committed.released.map((entry) => ({ namespaceId: entry.namespaceId, resourceKeys: entry.released })),
+		...committedAuditWarning('The delete', [...committed.auditFailures, deleteAuditFailure]),
+	}
 }
 
 /**

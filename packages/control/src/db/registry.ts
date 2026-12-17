@@ -22,9 +22,11 @@ import {
 	type AppRow,
 	type AppSecretRow,
 	type AppVarRow,
+	type ClaimReleaseFence,
 	type DeploymentNamespaceInput,
 	type DeploymentNamespaceRow,
 	type DeploymentNamespaceState,
+	type HeldLeaseFence,
 	NamespaceResourceClaimConflictError,
 	type NamespaceResourceClaimOwner,
 	type NamespaceResourceClaimRow,
@@ -102,6 +104,44 @@ const APP_ENV_TOMBSTONE_CONFLICT = `ON CONFLICT (app_id, env) DO UPDATE SET
 	protected = excluded.protected, generation = excluded.generation, protection_revision = excluded.protection_revision,
 	approval_categories = excluded.approval_categories, approval_policy = excluded.approval_policy,
 	approval_settings = excluded.approval_settings`
+
+/** A SQL fragment and the values it binds. */
+interface SqlPart {
+	readonly sql: string
+	readonly values: readonly (string | number)[]
+}
+
+/** Matches exactly the given lease rows; no lease matches none, never every row. */
+const leasePairs = (leases: readonly HeldLeaseFence[]): SqlPart => ({
+	sql: leases.length === 0 ? '1 = 0' : leases.map(() => '(lock_key = ? AND holder = ?)').join(' OR '),
+	values: leases.flatMap((lease) => [lease.key, lease.holder]),
+})
+
+const fenceLeases = (fence: ClaimReleaseFence): HeldLeaseFence[] => [...fence.runLeases, ...fence.namespaceLeases]
+
+/** Locks every lease row of the fence (the portable row lock), so no takeover lands inside the write's transaction. */
+const leaseRowLockStatement = (d1: SqlDatabase, fence: ClaimReleaseFence): SqlStatement => {
+	const pairs = leasePairs(fenceLeases(fence))
+	return d1.prepare(`UPDATE deploy_locks SET holder = holder WHERE (${pairs.sql}) AND expires_at > ?`).bind(...pairs.values, fence.nowMs)
+}
+
+/** True while every lease of the fence is still the caller's and unexpired. */
+const fenceHeld = (fence: ClaimReleaseFence): SqlPart => {
+	const leases = fenceLeases(fence)
+	const pairs = leasePairs(leases)
+	return {
+		sql: `(SELECT COUNT(*) FROM deploy_locks WHERE (${pairs.sql}) AND expires_at > ?) = ?`,
+		values: [...pairs.values, fence.nowMs, leases.length],
+	}
+}
+
+/** Exactly the claims the fence releases, as a predicate on `namespace_resource_claims`. */
+const fenceClaims = (fence: ClaimReleaseFence): SqlPart => ({
+	sql: fence.claims.length === 0 ? '1 = 0' : fence.claims
+		.map((set) => `(namespace_id = ? AND owner_app_id = ? AND owner_env = ? AND resource_key IN (${set.resourceKeys.map(() => '?').join(', ')}))`)
+		.join(' OR '),
+	values: fence.claims.flatMap((set) => [set.namespaceId, set.ownerAppId, set.ownerEnv, ...set.resourceKeys]),
+})
 
 const claimRows = (
 	results: readonly { readonly results: readonly (AppRow | AppEnvRow | NamespaceResourceClaimRow)[] }[],
@@ -293,6 +333,31 @@ export class ControlRegistryRepository {
 	 * `AppEnvChangedError`. False when the app does not exist.
 	 */
 	async deleteApp(id: string, expected?: readonly { readonly env: string; readonly generation: number }[]): Promise<boolean> {
+		if ((await this.deleteAppBatch(id, expected, undefined)).deleted) return true
+		if ((await this.getApp(id)) === null) return false
+		if (await this.anyLeaseHeld(id)) throw new AppEnvLeaseHeldError(id, '*')
+		if (expected !== undefined) throw new AppEnvChangedError(id, '*')
+		return false
+	}
+
+	/**
+	 * `deleteApp` releasing the fence's claims in the same transaction, under the caller's run leases of every environment
+	 * (handed to the deletion): only at `expected`, with no sandbox, exclusive namespace or claim beyond the fence's.
+	 */
+	async deleteAppReleasingClaims(
+		id: string,
+		expected: readonly { readonly env: string; readonly generation: number }[],
+		release: ClaimReleaseFence,
+	): Promise<NamespaceResourceClaimRow[] | null> {
+		const result = await this.deleteAppBatch(id, expected, release)
+		return result.deleted ? result.released : null
+	}
+
+	private async deleteAppBatch(
+		id: string,
+		expected: readonly { readonly env: string; readonly generation: number }[] | undefined,
+		release: ClaimReleaseFence | undefined,
+	): Promise<{ deleted: boolean; released: NamespaceResourceClaimRow[] }> {
 		const unchanged = expected === undefined
 			? { sql: '', values: [] }
 			: {
@@ -307,16 +372,43 @@ export class ControlRegistryRepository {
 		const nowMs = Date.now()
 		const held = `(SELECT COUNT(*) FROM deploy_locks WHERE holder = ?) = (SELECT COUNT(*) FROM app_envs WHERE app_id = ?)`
 		const lock = appCoordinateLockStatements(this.d1, id)
-		const leading = [
-			this.d1
-				.prepare(`INSERT INTO deploy_locks (lock_key, holder, expires_at) SELECT app_id || ':' || env, ?, ? FROM app_envs WHERE app_id = ?
-					ON CONFLICT (lock_key) DO UPDATE SET holder = excluded.holder, expires_at = excluded.expires_at
-					WHERE deploy_locks.expires_at <= ?`)
-				.bind(holder, nowMs + DELETION_LEASE_MS, id, nowMs),
-			...lock,
-		]
-		const results = await this.d1.batch([
+		let leading: SqlStatement[]
+		let releasing: SqlStatement[] = []
+		if (release === undefined) {
+			leading = [
+				this.d1
+					.prepare(`INSERT INTO deploy_locks (lock_key, holder, expires_at) SELECT app_id || ':' || env, ?, ? FROM app_envs WHERE app_id = ?
+						ON CONFLICT (lock_key) DO UPDATE SET holder = excluded.holder, expires_at = excluded.expires_at
+						WHERE deploy_locks.expires_at <= ?`)
+					.bind(holder, nowMs + DELETION_LEASE_MS, id, nowMs),
+				...lock,
+			]
+		} else {
+			// The caller's run leases pass to the deletion only under the fence, after the coordinate locks, so every
+			// statement below sees the state the conditions were read in, and a refused handover leaves all of them no-ops.
+			const runs = leasePairs(release.runLeases)
+			const fenced = fenceHeld(release)
+			const claims = fenceClaims(release)
+			leading = [
+				leaseRowLockStatement(this.d1, release),
+				...lock,
+				this.d1
+					.prepare(`UPDATE deploy_locks SET holder = ? WHERE (${runs.sql}) AND ${fenced.sql}${unchanged.sql}
+						AND NOT EXISTS (SELECT 1 FROM dev_sandboxes WHERE app_id = ?)
+						AND NOT EXISTS (SELECT 1 FROM dev_sandboxes JOIN workspaces ON workspaces.id = dev_sandboxes.workspace_id WHERE workspaces.app_id = ?)
+						AND NOT EXISTS (SELECT 1 FROM deployment_namespaces WHERE exclusive_app_id = ?)
+						AND NOT EXISTS (SELECT 1 FROM namespace_resource_claims WHERE owner_app_id = ? AND NOT (${claims.sql}))`)
+					.bind(holder, ...runs.values, ...fenced.values, ...unchanged.values, id, id, id, id, ...claims.values),
+			]
+			releasing = [
+				this.d1
+					.prepare(`DELETE FROM namespace_resource_claims WHERE (${claims.sql}) AND ${held} RETURNING *`)
+					.bind(...claims.values, holder, id),
+			]
+		}
+		const results = await this.d1.batch<NamespaceResourceClaimRow>([
 			...leading,
+			...releasing,
 			this.d1.prepare(`${appEnvTombstoneSql} WHERE app_id = ? AND ${held} ${APP_ENV_TOMBSTONE_CONFLICT}`).bind(id, holder, id),
 			...queueKeyRevocations.map((sql) =>
 				this.d1
@@ -326,11 +418,8 @@ export class ControlRegistryRepository {
 			this.d1.prepare(`DELETE FROM apps WHERE id = ? AND ${held}${unchanged.sql} RETURNING id`).bind(id, holder, id, ...unchanged.values),
 			this.d1.prepare('DELETE FROM deploy_locks WHERE holder = ?').bind(holder),
 		])
-		if ((results[leading.length + 1 + queueKeyRevocations.length]?.results.length ?? 0) > 0) return true
-		if ((await this.getApp(id)) === null) return false
-		if (await this.anyLeaseHeld(id)) throw new AppEnvLeaseHeldError(id, '*')
-		if (expected !== undefined) throw new AppEnvChangedError(id, '*')
-		return false
+		const deleted = (results[leading.length + releasing.length + 1 + queueKeyRevocations.length]?.results.length ?? 0) > 0
+		return { deleted, released: releasing.length === 0 ? [] : (results[leading.length]?.results ?? []) }
 	}
 
 	// ── Deployment namespaces ─────────────────────────────────────────────────
@@ -626,16 +715,20 @@ export class ControlRegistryRepository {
 			.run()
 	}
 
-	/** Release exactly these keys of one owner and answer the ones released: a key claimed meanwhile by another owner stays. */
-	async releaseNamespaceResourceClaims(namespaceId: string, ownerAppId: string, ownerEnv: string, resourceKeys: readonly string[]): Promise<string[]> {
-		if (resourceKeys.length === 0) return []
-		const { results } = await this.d1
-			.prepare(`DELETE FROM namespace_resource_claims
-				WHERE namespace_id = ? AND owner_app_id = ? AND owner_env = ? AND resource_key IN (${resourceKeys.map(() => '?').join(', ')})
-				RETURNING resource_key`)
-			.bind(namespaceId, ownerAppId, ownerEnv, ...resourceKeys)
-			.all<{ resource_key: string }>()
-		return results.map((row) => row.resource_key).sort()
+	/**
+	 * Release exactly the fence's claims in one transaction, while every lease of the fence is still the caller's; the rows
+	 * released, none when a lease was not.
+	 */
+	async releaseNamespaceResourceClaimsFenced(fence: ClaimReleaseFence): Promise<NamespaceResourceClaimRow[]> {
+		const fenced = fenceHeld(fence)
+		const claims = fenceClaims(fence)
+		const results = await this.d1.batch<NamespaceResourceClaimRow>([
+			leaseRowLockStatement(this.d1, fence),
+			this.d1
+				.prepare(`DELETE FROM namespace_resource_claims WHERE (${claims.sql}) AND ${fenced.sql} RETURNING *`)
+				.bind(...claims.values, ...fenced.values),
+		])
+		return results[1]?.results ?? []
 	}
 
 	// ── App environments ──────────────────────────────────────────────────────
@@ -1162,6 +1255,33 @@ export class ControlRegistryRepository {
 	 * at the generation the caller read, whose protection it checked; otherwise it throws `AppEnvChangedError`.
 	 */
 	async deleteAppEnv(appId: string, env: string, expected?: number): Promise<boolean> {
+		if ((await this.deleteAppEnvBatch(appId, env, expected, undefined)).deleted) return true
+		if ((await this.getAppEnv(appId, env)) === null) return false
+		if (await this.anyLeaseHeld(appId, env)) throw new AppEnvLeaseHeldError(appId, env)
+		if (expected !== undefined) throw new AppEnvChangedError(appId, env)
+		return false
+	}
+
+	/**
+	 * `deleteAppEnv` releasing the fence's claims in the same transaction, under the caller's run lease (handed to the
+	 * deletion): only at `expected`, with no sandbox or claim beyond the fence's. Null when it did not apply.
+	 */
+	async deleteAppEnvReleasingClaims(
+		appId: string,
+		env: string,
+		expected: number,
+		release: ClaimReleaseFence,
+	): Promise<NamespaceResourceClaimRow[] | null> {
+		const result = await this.deleteAppEnvBatch(appId, env, expected, release)
+		return result.deleted ? result.released : null
+	}
+
+	private async deleteAppEnvBatch(
+		appId: string,
+		env: string,
+		expected: number | undefined,
+		release: ClaimReleaseFence | undefined,
+	): Promise<{ deleted: boolean; released: NamespaceResourceClaimRow[] }> {
 		const at = expected === undefined ? { sql: '', values: [] } : { sql: ' AND generation = ?', values: [expected] }
 		// The environment's lease, claimed and released in this batch: no run or renewal is issuing a key it would miss.
 		const key = runLeaseKey(appId, env)
@@ -1169,16 +1289,43 @@ export class ControlRegistryRepository {
 		const nowMs = Date.now()
 		const held = 'EXISTS (SELECT 1 FROM deploy_locks WHERE lock_key = ? AND holder = ?)'
 		const lock = coordinateLockStatements(this.d1, appId, env)
-		const leading = [
-			this.d1
-				.prepare(`INSERT INTO deploy_locks (lock_key, holder, expires_at) VALUES (?, ?, ?)
-					ON CONFLICT (lock_key) DO UPDATE SET holder = excluded.holder, expires_at = excluded.expires_at
-					WHERE deploy_locks.expires_at <= ?`)
-				.bind(key, holder, nowMs + DELETION_LEASE_MS, nowMs),
-			...lock,
-		]
-		const results = await this.d1.batch([
+		let leading: SqlStatement[]
+		let releasing: SqlStatement[] = []
+		if (release === undefined) {
+			leading = [
+				this.d1
+					.prepare(`INSERT INTO deploy_locks (lock_key, holder, expires_at) VALUES (?, ?, ?)
+						ON CONFLICT (lock_key) DO UPDATE SET holder = excluded.holder, expires_at = excluded.expires_at
+						WHERE deploy_locks.expires_at <= ?`)
+					.bind(key, holder, nowMs + DELETION_LEASE_MS, nowMs),
+				...lock,
+			]
+		} else {
+			// As in `deleteAppBatch`: the handover, after the coordinate lock, is the one condition every later statement reads.
+			const runs = leasePairs(release.runLeases.filter((lease) => lease.key === key))
+			const fenced = fenceHeld(release)
+			const claims = fenceClaims(release)
+			leading = [
+				leaseRowLockStatement(this.d1, release),
+				...lock,
+				this.d1
+					.prepare(`UPDATE deploy_locks SET holder = ? WHERE (${runs.sql}) AND ${fenced.sql}
+						AND EXISTS (SELECT 1 FROM app_envs WHERE app_id = ? AND env = ?${at.sql})
+						AND NOT EXISTS (SELECT 1 FROM dev_sandboxes WHERE app_id = ? AND env = ?)
+						AND NOT EXISTS (SELECT 1 FROM dev_sandboxes JOIN workspaces ON workspaces.id = dev_sandboxes.workspace_id
+							WHERE workspaces.app_id = ? AND workspaces.env = ?)
+						AND NOT EXISTS (SELECT 1 FROM namespace_resource_claims WHERE owner_app_id = ? AND owner_env = ? AND NOT (${claims.sql}))`)
+					.bind(holder, ...runs.values, ...fenced.values, appId, env, ...at.values, appId, env, appId, env, appId, env, ...claims.values),
+			]
+			releasing = [
+				this.d1
+					.prepare(`DELETE FROM namespace_resource_claims WHERE (${claims.sql}) AND ${held} RETURNING *`)
+					.bind(...claims.values, key, holder),
+			]
+		}
+		const results = await this.d1.batch<NamespaceResourceClaimRow>([
 			...leading,
+			...releasing,
 			this.d1
 				.prepare(`${appEnvTombstoneSql} WHERE app_id = ? AND env = ?${at.sql} AND ${held} ${APP_ENV_TOMBSTONE_CONFLICT}`)
 				.bind(appId, env, ...at.values, key, holder),
@@ -1193,11 +1340,8 @@ export class ControlRegistryRepository {
 				.bind(appId, env, ...at.values, key, holder),
 			this.d1.prepare('DELETE FROM deploy_locks WHERE lock_key = ? AND holder = ?').bind(key, holder),
 		])
-		if ((results[leading.length + 1 + queueKeyRevocations.length]?.results.length ?? 0) > 0) return true
-		if ((await this.getAppEnv(appId, env)) === null) return false
-		if (await this.anyLeaseHeld(appId, env)) throw new AppEnvLeaseHeldError(appId, env)
-		if (expected !== undefined) throw new AppEnvChangedError(appId, env)
-		return false
+		const deleted = (results[leading.length + releasing.length + 1 + queueKeyRevocations.length]?.results.length ?? 0) > 0
+		return { deleted, released: releasing.length === 0 ? [] : (results[leading.length]?.results ?? []) }
 	}
 
 	/** Whether a live lease holds the environment, or with `env` omitted any environment of the app. */

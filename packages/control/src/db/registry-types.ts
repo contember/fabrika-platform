@@ -107,6 +107,32 @@ export interface NamespaceResourceClaimRow {
 	created_at: number
 }
 
+/** A lease the caller holds, by its key and holder. */
+export interface HeldLeaseFence {
+	readonly key: string
+	readonly holder: string
+}
+
+/** One owner's keys in one namespace, each confirmed gone at the provider. */
+export interface ReleasedClaimSet {
+	readonly namespaceId: string
+	readonly ownerAppId: string
+	readonly ownerEnv: string
+	readonly resourceKeys: readonly string[]
+}
+
+/**
+ * A claim release the caller confirmed under these leases: the write locks every lease row first and applies only while
+ * each is still the caller's and unexpired at `nowMs`, all in one transaction.
+ */
+export interface ClaimReleaseFence {
+	/** The run leases of the environments the write touches; a deletion takes them over and removes them. */
+	readonly runLeases: readonly HeldLeaseFence[]
+	readonly namespaceLeases: readonly HeldLeaseFence[]
+	readonly nowMs: number
+	readonly claims: readonly ReleasedClaimSet[]
+}
+
 export interface AppEnvInput {
 	appId: string
 	env: string

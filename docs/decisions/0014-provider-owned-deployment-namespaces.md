@@ -59,8 +59,8 @@ that app. A successful deployment fixes the assignment. Moving deployed
 services or data requires an explicit migration workflow and cannot be expressed
 as an ordinary namespace update. Deleting the environment ends its assignment,
 and an environment created again under the name assigns a namespace afresh.
-Deletion takes its resource claims released, which the provider allows only once
-the claimed services are gone. A `cheap` namespace's shared `postgres` is the
+Deleting it releases its resource claims, which the provider allows only once
+the claimed services are gone; while any still exists, the deletion is refused. A `cheap` namespace's shared `postgres` is the
 namespace's, not the environment's, so the application's schema stays in it: an
 environment created again in another namespace starts on an empty database, and
 one created again in the same namespace finds the old schema. Carrying that data
@@ -81,12 +81,15 @@ not a closed enum in the provider-neutral contract:
 The namespace owns its proxy and every shared infrastructure service. App
 manifests may reference namespace-owned services but may not declare, mutate, or
 delete them. Each app environment owns claims for its provider resources.
-Claims survive removal from a later manifest and the deletion of their owner.
-Releasing one is an explicit operator operation that the provider must verify:
-Control releases an app environment's claims only when the provider's read-only
-`claimedResources` check confirms every claimed resource gone, because a freed
-name over a live service would let the next application adopt it with its old
-secrets. Deleting the resources stays with the operator
+Claims survive removal from a later manifest. Control releases an app
+environment's claims only when the provider's read-only `claimedResources`
+check confirms every claimed resource gone, because a freed name over a live
+service would let the next application adopt it with its old secrets. Deleting
+the environment or its application does that release first and is refused when
+it cannot; `namespaces.releaseClaims` does it alone for an environment that
+stays. A release that frees only confirmed-gone names makes nothing adoptable,
+so the delete needs only its own `app.manage`; the standalone release keeps
+`namespace.manage`. Deleting the resources stays with the operator
 ([ADR-0034](0034-the-control-plane-creates-the-projects-it-owns.md)); the
 procedure is in `docs/reference/deployment-namespaces.md`. Shared namespaces require deterministic app
 prefixes so ownership can be validated before any provider mutation.

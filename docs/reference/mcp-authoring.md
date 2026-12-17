@@ -357,9 +357,9 @@ app secrets included, stay until it is deleted. After `fabrika platform upgrade`
 1. Re-pin each namespace that will hold a dev environment:
    `fabrika control namespaces update --namespace=<id> --proxy-source=current`. Its proxy then reads sandbox entries.
 2. Remove the old dev environment as any environment is removed
-   ([deployment namespaces](deployment-namespaces.md#releasing-a-claim)): delete its Zerops service, release its
-   namespace resource claims (`fabrika control namespaces release-claims --namespace=<id> --app=<id> --env=<name>`),
-   then delete the environment (`apps.environments.delete`).
+   ([deployment namespaces](deployment-namespaces.md#releasing-a-claim)): delete its Zerops service, then delete the
+   environment (`apps.environments.delete`), which releases its namespace resource claims once Zerops confirms the
+   service gone.
 3. Register it again with `--kind=dev` and a wildcard domain (step 5 above), and set up DNS for `*.<base>`.
 4. Set the environment's app secrets again (`fabrika control apps secrets put --app=<id> --name=<name> --env=<name>`).
    They now live in Control's vault; a secret row that still names a Zerops variable fails the bootstrap with "set its

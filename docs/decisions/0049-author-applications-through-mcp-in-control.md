@@ -311,7 +311,7 @@ was built can be; `deploy_stage` to such a target is refused until an operator c
   imports the `zbox` service once a `dev` member has a workspace sandbox record, keys it and restarts it. Migration 0027
   drops `dev_environments`: the bound workspace, target head and launcher report of a pinned dev service are discarded.
   A `dev` environment registered for the one-service design is not migrated, and `bind_dev` and a dev deploy refuse it.
-  The operator deletes its Zerops service, releases its claims, deletes the environment, registers it again with a
+  The operator deletes its Zerops service, deletes the environment (which releases its claims), registers it again with a
   wildcard domain whose DNS points at the namespace proxy, and sets its app secrets again: a secret row that still
   names a Zerops variable fails the bootstrap with "set its value again". Until then its old domain stays routed. No
   deploy writes to the old service again, so its variables stay until it is deleted

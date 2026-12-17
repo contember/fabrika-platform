@@ -79,13 +79,22 @@ class TestD1PreparedStatement implements D1PreparedStatement {
 }
 
 class TestD1Database implements D1Database {
+	/** D1 runs one batch at a time; each statement is awaited, so a second batch would otherwise BEGIN inside this one. */
+	private batches: Promise<unknown> = Promise.resolve()
+
 	constructor(private readonly db: Database) {}
 
 	prepare(query: string): D1PreparedStatement {
 		return new TestD1PreparedStatement(this.db, query)
 	}
 
-	async batch<T = unknown>(statements: D1PreparedStatement[]): Promise<D1Result<T>[]> {
+	batch<T = unknown>(statements: D1PreparedStatement[]): Promise<D1Result<T>[]> {
+		const run = this.batches.then(() => this.runBatch<T>(statements))
+		this.batches = run.catch(() => undefined)
+		return run
+	}
+
+	private async runBatch<T>(statements: D1PreparedStatement[]): Promise<D1Result<T>[]> {
 		const out: D1Result<T>[] = []
 		this.db.run('BEGIN')
 		try {

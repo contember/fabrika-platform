@@ -108,6 +108,7 @@ export {
 	type AppRow,
 	type AppSecretRow,
 	type AppVarRow,
+	type ClaimReleaseFence,
 	crossOriginsField,
 	type DeploymentNamespaceInput,
 	type DeploymentNamespaceRow,
@@ -115,6 +116,7 @@ export {
 	NamespaceResourceClaimConflictError,
 	type NamespaceResourceClaimOwner,
 	type NamespaceResourceClaimRow,
+	type ReleasedClaimSet,
 	SourceBindingError,
 } from './db/registry-types'
 export { RelocationRepository, type RelocationRow } from './db/relocations'

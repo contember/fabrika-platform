@@ -4,6 +4,7 @@ import { API_KEY_PREFIX } from '@fabrika/auth-core'
 import type {
 	AdoptDeploymentNamespaceRequest,
 	CreateDeploymentNamespaceRequest,
+	DeploymentNamespaceClaimsDto,
 	DeploymentNamespaceDetailDto,
 	DeploymentNamespaceDto,
 	DeploymentNamespaceHostDto,
@@ -42,6 +43,7 @@ import type { InstallationBrand } from '@fabrika/proxy-core/brand'
 import { approvedProviderAccess } from '../approval/snapshot'
 import {
 	type AppEnvRow,
+	type ClaimReleaseFence,
 	type ControlRepositories,
 	crossOriginsField,
 	type DeploymentNamespaceRow,
@@ -49,14 +51,17 @@ import {
 	type DevSandboxRow,
 	isUnconfirmedNamespaceUpdate,
 	NamespaceResourceClaimConflictError,
+	type NamespaceResourceClaimRow,
+	type ReleasedClaimSet,
 } from '../db'
 import { devSandboxHost, openDevSandboxProxySecret, requireVault, sandboxHostKey, workspacePublication } from '../dev/sandbox-keys'
 import type { InstallationBrandSource } from '../installation-brand'
-import { acquireLease, type Lease, type LeaseClock, namespaceLeaseKey, runLeaseKey } from '../lease'
+import { acquireEachLease, acquireLease, type Lease, type LeaseClock, namespaceLeaseKey, runLeaseKey } from '../lease'
 import { ingestOrigin } from '../operations-catalog'
 import type { ProxySecrets } from '../proxy-secret'
 import type { ControlJobMessage, NamespaceJobMessage, NamespaceJobMutation } from '../run-lifecycle'
 import type { Vault } from '../vault'
+import { auditCommitted, committedAuditWarning } from './committed-audit'
 import { fail } from './domain'
 import { parseStoredEnvelope } from './provider-envelope'
 
@@ -781,7 +786,7 @@ async function enqueueNamespaceJob(c: NamespaceUseCaseContext, row: DeploymentNa
 }
 
 async function auditMutation(
-	c: NamespaceUseCaseContext,
+	c: Pick<NamespaceUseCaseContext, 'auth'>,
 	action:
 		| 'namespace.create'
 		| 'namespace.adopt'
@@ -872,7 +877,21 @@ export async function getNamespaceUseCase(c: NamespaceUseCaseContext, id: string
 		...toNamespaceDto(row),
 		presentation: presentation === null ? null : toPresentationDto(presentation),
 		...(hosts === undefined ? {} : { hosts }),
+		claims: await environmentClaims(c, row.id),
 	}
+}
+
+/** The claims the namespace's application environments hold, one entry per environment; the namespace's own are left out. */
+async function environmentClaims(c: NamespaceUseCaseContext, namespaceId: string): Promise<DeploymentNamespaceClaimsDto[]> {
+	const byOwner = new Map<string, { appId: string; env: string; resourceKeys: string[] }>()
+	for (const claim of await c.repositories.registry.listNamespaceResourceClaims(namespaceId)) {
+		if (claim.owner_app_id === null || claim.owner_env === null) continue
+		const key = `${claim.owner_app_id}/${claim.owner_env}`
+		const entry = byOwner.get(key) ?? { appId: claim.owner_app_id, env: claim.owner_env, resourceKeys: [] }
+		entry.resourceKeys.push(claim.resource_key)
+		byOwner.set(key, entry)
+	}
+	return [...byOwner.values()].sort((a, b) => a.appId.localeCompare(b.appId) || a.env.localeCompare(b.env))
 }
 
 export async function planNamespaceUseCase(
@@ -1242,77 +1261,203 @@ export async function removeNamespaceUseCase(c: NamespaceUseCaseContext, id: str
 /**
  * Release one app environment's resource claims in a namespace, only when the provider confirms every claimed resource
  * gone: a freed name over a live service would let the next application adopt it with its old secrets. The operator
- * deletes the resources first; fabrika deletes none (ADR-0034). Held under the environment's run lease with no run in
- * flight, then the namespace lease: a deploy releases the namespace lease before its provider deploy, so only the run
- * lease keeps a service from being recreated between the read-back and the release.
+ * deletes the resources first; fabrika deletes none (ADR-0034).
  */
 export async function releaseNamespaceClaimsUseCase(
 	c: NamespaceUseCaseContext,
 	input: { readonly namespaceId: string; readonly appId: string; readonly env: string },
 ): Promise<ReleaseNamespaceClaimsResponse> {
-	const registry = c.repositories.registry
-	const row = await registry.getDeploymentNamespace(input.namespaceId)
+	const row = await c.repositories.registry.getDeploymentNamespace(input.namespaceId)
 	if (row === null) fail(404, 'deployment namespace not found')
 	if (row.provider !== c.provider.id) fail(409, `deployment namespace belongs to provider ${row.provider}`)
-	const check = c.provider.namespaces?.claimedResources
-	if (check === undefined) fail(409, `provider ${c.provider.id} cannot confirm that a claimed resource is gone, so it releases no claim`)
 	const owner = `app env ${input.appId}/${input.env}`
-	// A run inside its provider deploy has released the namespace lease and may still create the services the claims
-	// name, so the environment's run lease comes first (lock order app/env → namespace), and no run may be in flight.
-	const runLease = await acquireLease(registry.namespaceLocks(), runLeaseKey(input.appId, input.env))
-	if (runLease === null) fail(409, `another operation holds app env ${input.appId}/${input.env}; retry when it finishes`)
-	try {
-		return await releaseClaimsUnderRunLease(c, row, input, owner, check)
-	} finally {
-		await runLease.release()
+	const released = await releaseGoneResourceClaims(c, owner, [{ appId: input.appId, env: input.env }], {
+		namespaceId: row.id,
+		write: async (fence) => {
+			if (fence.claims.length === 0) fail(404, `${owner} holds no resource claim in deployment namespace ${row.id}`)
+			const rows = await c.repositories.registry.releaseNamespaceResourceClaimsFenced(fence)
+			return rows.length === 0 ? null : rows
+		},
+	})
+	if (released === null) fail(409, `${owner} changed while its claims were released; nothing was released, retry`)
+	return {
+		released: released.released.flatMap((entry) => entry.released),
+		...committedAuditWarning('The release', released.auditFailures),
 	}
 }
 
-async function releaseClaimsUnderRunLease(
-	c: NamespaceUseCaseContext,
-	row: DeploymentNamespaceRow,
-	input: { readonly namespaceId: string; readonly appId: string; readonly env: string },
-	owner: string,
-	check: NonNullable<NonNullable<ControlProvider['namespaces']>['claimedResources']>,
-): Promise<ReleaseNamespaceClaimsResponse> {
+/** An app environment whose run lease a claim release takes. */
+export interface ResourceClaimOwner {
+	readonly appId: string
+	readonly env: string
+}
+
+/** The keys one owner held in one namespace: each confirmed gone at the provider, then released. */
+export interface ReleasedResourceClaims extends ResourceClaimOwner {
+	readonly namespaceId: string
+	readonly released: readonly string[]
+}
+
+/** What one claim release committed, and the log references of its audit entries that failed. */
+export interface CommittedClaimRelease {
+	readonly released: readonly ReleasedResourceClaims[]
+	readonly auditFailures: readonly string[]
+}
+
+interface ClaimReleaseOptions {
+	/** Only the claims in this namespace. */
+	readonly namespaceId?: string
+	/** The delete that released them, recorded on the audit row. */
+	readonly via?: 'app.env.delete' | 'app.delete'
+	/** The one write that releases the fence's claims (a delete included): the rows it released, or null when it did not apply. */
+	readonly write: (fence: ClaimReleaseFence) => Promise<readonly NamespaceResourceClaimRow[] | null>
+}
+
+/**
+ * Under the run leases of `leased` (no run in flight) and then their namespaces' leases, ask the provider whether each
+ * claim those environments hold still exists, and hand `write` the fence of the ones confirmed gone: all of them, or a
+ * 409 naming what still exists. Audits what `write` released, each entry attempted on its own; null when `write` did not
+ * apply.
+ */
+export async function releaseGoneResourceClaims(
+	c: Pick<NamespaceUseCaseContext, 'repositories' | 'provider' | 'signal' | 'auth'>,
+	subject: string,
+	leased: readonly ResourceClaimOwner[],
+	options: ClaimReleaseOptions,
+): Promise<CommittedClaimRelease | null> {
+	const check = c.provider.namespaces?.claimedResources
+	if (check === undefined) fail(409, `provider ${c.provider.id} cannot confirm that a claimed resource is gone, so it releases no claim`)
 	const registry = c.repositories.registry
-	const inFlight = await c.repositories.runs.listRuns({
-		appId: input.appId,
-		env: input.env,
-		statuses: ['pending', 'running', 'awaiting_approval'],
-		limit: 1,
-	})
-	if (inFlight.length > 0) {
-		fail(409, `${owner} has a run that is pending, running or waiting for approval; let it end or refuse it before releasing its claims`)
-	}
-	const lease = await acquireLease(registry.namespaceLocks(), namespaceLeaseKey(row.id))
-	if (lease === null) fail(409, `deployment namespace ${row.id} is being changed by another operation; retry when it finishes`)
+	const named = leased.map((owner) => `app env ${owner.appId}/${owner.env}`)
+	// A run inside its provider deploy has released the namespace lease and may still create the services the claims
+	// name, so the environments' run leases come first (lock order app/env → namespace), and no run may be in flight.
+	const runLeases = await acquireEachLease(registry.namespaceLocks(), leased.map((owner) => runLeaseKey(owner.appId, owner.env)))
+	if (runLeases === null) fail(409, `another operation holds ${oneOf(named)}; retry when it finishes`)
 	try {
-		const keys = (await registry.listNamespaceResourceClaims(row.id))
-			.filter((claim) => claim.owner_app_id === input.appId && claim.owner_env === input.env)
-			.map((claim) => claim.resource_key)
-		if (keys.length === 0) fail(404, `${owner} holds no resource claim in deployment namespace ${row.id}`)
-		let observed: readonly ProviderClaimedResource[]
-		try {
-			observed = await check({ namespace: toProviderNamespace(row), resourceKeys: keys, signal: c.signal })
-		} catch (cause) {
-			fail(502, `provider ${c.provider.id} could not confirm that the claimed resources are gone: ${namespaceFailure(cause, 'claim check').message}`)
+		for (const [index, owner] of leased.entries()) {
+			const inFlight = await c.repositories.runs.listRuns({
+				appId: owner.appId,
+				env: owner.env,
+				statuses: ['pending', 'running', 'awaiting_approval'],
+				limit: 1,
+			})
+			if (inFlight.length > 0) {
+				fail(409, `${named[index]} has a run that is pending, running or waiting for approval; let it end or refuse it before releasing its claims`)
+			}
 		}
-		const gone = new Set(observed.filter((resource) => !resource.exists).map((resource) => resource.resourceKey))
-		const live = keys.filter((key) => !gone.has(key))
-		if (live.length > 0) {
-			fail(409, `${owner} still has ${live.join(', ')} in deployment namespace ${row.id}; delete it at the provider first, fabrika deletes none`)
+		const namespaceIds = new Set<string>()
+		for (const owner of leased) {
+			for (const claim of await registry.listNamespaceResourceClaimsForApp(owner.appId, owner.env)) {
+				if (options.namespaceId === undefined || claim.namespace_id === options.namespaceId) namespaceIds.add(claim.namespace_id)
+			}
 		}
-		lease.assertHeld()
-		const released = await registry.releaseNamespaceResourceClaims(row.id, input.appId, input.env, keys)
-		await auditMutation(c, 'namespace.claims.release', row, { appId: input.appId, env: input.env, released })
-		return { released }
+		return await releaseUnderNamespaceLeases(c, check, subject, leased, [...namespaceIds].sort(), runLeases, options)
 	} catch (cause) {
-		if (isLeaseLoss(cause)) fail(409, `deployment namespace ${row.id} lost its lease while its claims were checked; retry`)
+		if (isLeaseLoss(cause)) fail(409, `${subject} lost a lease while its claims were checked; nothing was released, retry`)
 		throw cause
 	} finally {
-		await lease.release()
+		await Promise.all(runLeases.map((lease) => lease.release()))
 	}
+}
+
+async function releaseUnderNamespaceLeases(
+	c: Pick<NamespaceUseCaseContext, 'repositories' | 'provider' | 'signal' | 'auth'>,
+	check: NonNullable<ProviderNamespaceCapabilities['claimedResources']>,
+	subject: string,
+	leased: readonly ResourceClaimOwner[],
+	namespaceIds: readonly string[],
+	runLeases: readonly Lease[],
+	options: ClaimReleaseOptions,
+): Promise<CommittedClaimRelease | null> {
+	const registry = c.repositories.registry
+	const namespaceLeases = await acquireEachLease(registry.namespaceLocks(), namespaceIds.map(namespaceLeaseKey))
+	if (namespaceLeases === null) {
+		fail(409, `${oneOf(namespaceIds.map((id) => `deployment namespace ${id}`))} is being changed by another operation; retry when it finishes`)
+	}
+	try {
+		const leases = [...runLeases, ...namespaceLeases]
+		// A lease lost during the read-back stops it: what it read may no longer hold once another holder runs.
+		const signal = AbortSignal.any([c.signal, ...leases.map((lease) => lease.signal)])
+		const owned = (claim: NamespaceResourceClaimRow) => leased.some((owner) => claim.owner_app_id === owner.appId && claim.owner_env === owner.env)
+		const rows = new Map<string, DeploymentNamespaceRow>()
+		const sets: ReleasedClaimSet[] = []
+		const live: string[] = []
+		let liveCount = 0
+		for (const namespaceId of namespaceIds) {
+			const row = await registry.getDeploymentNamespace(namespaceId)
+			if (row === null) continue
+			const claims = (await registry.listNamespaceResourceClaims(row.id)).filter(owned)
+			if (claims.length === 0) continue
+			if (row.provider !== c.provider.id) fail(409, `deployment namespace ${row.id} belongs to provider ${row.provider}`)
+			const keys = claims.map((claim) => claim.resource_key)
+			let observed: readonly ProviderClaimedResource[]
+			try {
+				observed = await check({ namespace: toProviderNamespace(row), resourceKeys: keys, signal })
+			} catch (cause) {
+				for (const lease of leases) lease.assertHeld()
+				fail(502, `provider ${c.provider.id} could not confirm that the claimed resources are gone: ${namespaceFailure(cause, 'claim check').message}`)
+			}
+			const gone = new Set(observed.filter((resource) => !resource.exists).map((resource) => resource.resourceKey))
+			const remaining = keys.filter((key) => !gone.has(key))
+			if (remaining.length > 0) live.push(`${remaining.join(', ')} in deployment namespace ${row.id}`)
+			liveCount += remaining.length
+			rows.set(row.id, row)
+			for (const owner of leased) {
+				const ownerKeys = claims.filter((claim) => claim.owner_app_id === owner.appId && claim.owner_env === owner.env).map((claim) => claim.resource_key)
+				if (ownerKeys.length > 0) sets.push({ namespaceId: row.id, ownerAppId: owner.appId, ownerEnv: owner.env, resourceKeys: ownerKeys })
+			}
+		}
+		if (live.length > 0) {
+			fail(409, `${subject} still has ${live.join(', ')}; delete ${liveCount === 1 ? 'it' : 'them'} at the provider first, fabrika deletes none`)
+		}
+		const fence = (): ClaimReleaseFence => {
+			for (const lease of leases) lease.assertHeld()
+			const held = (lease: Lease) => ({ key: lease.key, holder: lease.fence().holder })
+			return { runLeases: runLeases.map(held), namespaceLeases: namespaceLeases.map(held), nowMs: Date.now(), claims: sets }
+		}
+		const written = await options.write(fence())
+		if (written === null) return null
+		return await auditReleased(c, rows, written, options.via)
+	} finally {
+		await Promise.all(namespaceLeases.map((lease) => lease.release()))
+	}
+}
+
+/** One audit row per namespace and owner of what a write released, as it committed; a failed one stops no other. */
+async function auditReleased(
+	c: Pick<NamespaceUseCaseContext, 'auth'>,
+	namespaces: ReadonlyMap<string, DeploymentNamespaceRow>,
+	written: readonly NamespaceResourceClaimRow[],
+	via: 'app.env.delete' | 'app.delete' | undefined,
+): Promise<CommittedClaimRelease> {
+	const grouped = new Map<string, { namespaceId: string; appId: string; env: string; released: string[] }>()
+	for (const claim of written) {
+		if (claim.owner_app_id === null || claim.owner_env === null) continue
+		const key = `${claim.namespace_id}\n${claim.owner_app_id}\n${claim.owner_env}`
+		const entry = grouped.get(key) ?? { namespaceId: claim.namespace_id, appId: claim.owner_app_id, env: claim.owner_env, released: [] }
+		entry.released.push(claim.resource_key)
+		grouped.set(key, entry)
+	}
+	const released = [...grouped.values()].map((entry) => ({ ...entry, released: entry.released.sort() }))
+	const auditFailures: string[] = []
+	for (const entry of released) {
+		const row = namespaces.get(entry.namespaceId)
+		if (row === undefined) continue
+		const failed = await auditCommitted('namespace.claims.release', () =>
+			auditMutation(c, 'namespace.claims.release', row, {
+				appId: entry.appId,
+				env: entry.env,
+				released: entry.released,
+				...(via === undefined ? {} : { via }),
+			}))
+		if (failed !== null) auditFailures.push(failed)
+	}
+	return { released, auditFailures }
+}
+
+/** `a`, or `one of a, b`: what a refusal names when any one of several held it. */
+function oneOf(names: readonly string[]): string {
+	return names.length === 1 ? (names[0] ?? '') : `one of ${names.join(', ')}`
 }
 
 async function refuseNamespaceRemoval(c: NamespaceUseCaseContext, row: DeploymentNamespaceRow | null): Promise<void> {

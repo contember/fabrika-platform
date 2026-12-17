@@ -9,6 +9,8 @@ const SOURCE = 'source connections are a browser flow with GitHub, which a perso
 const PAIRING = 'builder pairing is a browser flow, which a person completes'
 const INSTALLATION = "installation administration in IAM keeps its own rule: a person's session, or a key a person gave `iam.admin`"
 const FREES_RESOURCES = 'it frees resources the next application could adopt with their old secrets (ADR-0034), so it keeps its own rule'
+const RELEASES_NAMES = 'it frees the resource names of an environment that stays, once the provider confirms them gone (ADR-0014): '
+	+ "the installation's namespace.manage decides that, so it keeps its own rule"
 const CONTENT = "an approval would deliver the environment's data content to the agent"
 const RETURNS_SECRET = 'it would return a secret to the agent in a form Control could read'
 
@@ -49,7 +51,7 @@ const REFUSED: Readonly<Record<string, string>> = {
 	'iam.scim.rotateToken': INSTALLATION,
 	'iam.scim.revokeToken': INSTALLATION,
 	'namespaces.remove': FREES_RESOURCES,
-	'namespaces.releaseClaims': FREES_RESOURCES,
+	'namespaces.releaseClaims': RELEASES_NAMES,
 	'data.content': CONTENT,
 	'iam.workloads.issueKey': RETURNS_SECRET,
 	'iam.membershipKeys.issue': RETURNS_SECRET,
