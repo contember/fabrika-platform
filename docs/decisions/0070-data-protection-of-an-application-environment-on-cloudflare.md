@@ -337,8 +337,9 @@ less than 30 days ago is recorded succeeded with no rehearsal of its own, naming
 passed; the CLI and the console read it as `skipped`. Nothing in the dump decides it: changed rows, a changed schema or
 ledger, a new release or contract are rehearsed at the next interval, so a daily dump is rehearsed at least once in 30
 days and a failed rehearsal is retried every day until one passes. A migration's backup in the read-only phase
-(ADR-0069 §3) and a restore's backups are always rehearsed, so a migration that phase runs is rehearsed at once. The backup
-list shows when the rehearsal a dump relies on passed and flags one older than 30 days.
+(ADR-0069 §3) and a restore's backups are always rehearsed, so the schema a migration starts from is rehearsed before it
+applies; the migrated schema waits for the next interval. The backup list shows when the rehearsal a dump relies on
+passed and flags one older than 30 days.
 
 ### 8. Schedule
 
