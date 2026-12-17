@@ -22,8 +22,8 @@ SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 
 # Toolchain: git (clone), ca-certificates (HTTPS), curl + unzip (bun installer), bash, iproute2 (the loopback of the
 # build's network namespace), tini (collects the build's killed processes, which the runner as PID 1 would not).
-# util-linux (setpriv, unshare) is part of the base image. Plain `apt-get update` exits 0 when an archive is unreachable
-# or mid-sync and installs from what it got; `--error-on=any` fails the step there.
+# util-linux (setpriv, unshare) is part of the base image.
+# Plain `apt-get update` can exit 0 after a failed fetch; `--error-on=any` fails the step instead.
 RUN { apt-get update --error-on=any || { echo "apt-get update failed: an Ubuntu archive is unreachable or mid-sync" >&2; exit 1; }; } \
 	&& apt-get install -y --no-install-recommends \
 		git \
@@ -55,7 +55,7 @@ ENV FABRIKA_RUNNER_BUILD_NETWORK=auto
 # Bun, whose TLS is BoringSSL, not this OpenSSL: the check does not cover them.
 #
 # The NodeSource repository is configured here, not by its setup script: that script exits 0 when its own apt update
-# fails, and apt then installed Ubuntu's Node 18. `nodejs=24.*` refuses any other major.
+# fails, leaving only Ubuntu's Node 18 to install. `nodejs=24.*` refuses any other major.
 RUN curl -fsSL https://deb.nodesource.com/gpgkey/nodesource-repo.gpg.key -o /usr/share/keyrings/nodesource.asc \
 	&& printf 'Types: deb\nURIs: https://deb.nodesource.com/node_24.x\nSuites: nodistro\nComponents: main\nSigned-By: /usr/share/keyrings/nodesource.asc\n' \
 		> /etc/apt/sources.list.d/nodesource.sources \
