@@ -159,6 +159,8 @@ describe('Cloudflare control provider', () => {
 			expect(provider.dataOperations?.({ ...APPROVED, framework })).toBe(false)
 		}
 		expect(provider.dataOperations?.({ ...APPROVED, framework: '0.9.0-dev.5' })).toBe(true)
+		// Cut from main at dev.8, whatever its name sorts as.
+		expect(provider.dataOperations?.({ ...APPROVED, framework: '0.9.0-cloudflare.3' })).toBe(true)
 		// An access approved before Control recorded the pin is the oldest release of its reader's minor.
 		const { framework: _pin, ...unpinned } = APPROVED
 		expect(provider.opsChannel?.(unpinned)).toBe(true)
@@ -796,6 +798,7 @@ describe('Cloudflare control provider', () => {
 		await expect(deployWith(14 * 60_000 + 1, '0.9.0')).rejects.toThrow(
 			'cloudflare: job `purgeDeleted` runs up to 840001 ms, and a job segment on Cloudflare runs at most 840000 ms',
 		)
+		await expect(deployWith(14 * 60_000 + 1, '0.9.0-cloudflare.3')).rejects.toThrow('a job segment on Cloudflare runs at most 840000 ms')
 		expect(jobs).toEqual([])
 		await deployWith(14 * 60_000, '0.9.0')
 		await deployWith(14 * 60_000 + 1, '0.8.1')
