@@ -135,14 +135,16 @@ export async function handleAccountChoice(request: Request, services: Services, 
 	const handoff = handoffOf(reading)
 	const decision = form.get('decision')
 	if (handoff === null || (decision !== 'continue' && decision !== 'another')) return authFailurePage(presentation, { kind: 'malformed_form' }, 400)
+	const login = await currentLogin(request, services)
+	// The question spoke the signed-in person's language, and the page after it does too.
+	const words = login === null ? presentation : withPersonLocale(presentation, parseLocale(login.principal.locale))
 	if (decision === 'another') {
 		if (!await endLogin(request, services, requestId, client)) return authFailurePage(presentation, { kind: 'logout_unavailable' }, 503)
-		return signedOutAnswer(request, services, handoffLoginUrl(services, handoff), presentation)
+		return signedOutAnswer(request, services, handoffLoginUrl(services, handoff), words)
 	}
-	const login = await currentLogin(request, services)
 	// The login ended after the page was rendered: sign in again, and the handoff continues from there.
-	const location = login === null ? handoffLoginUrl(services, handoff) : await handoffLocation(services, handoff, login.session.id)
-	return new Response(null, { status: 302, headers: redirectHeaders(location) })
+	if (login === null) return signedOutAnswer(request, services, handoffLoginUrl(services, handoff), words)
+	return new Response(null, { status: 302, headers: redirectHeaders(await handoffLocation(services, handoff, login.session.id)) })
 }
 
 async function handleLocalLogin(

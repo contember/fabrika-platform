@@ -42,10 +42,11 @@ export const SELECT_ACCOUNT_PROMPT = 'select_account'
 
 /**
  * The `prompt` that lets the person choose the account at the provider: `select_account`, or `login` where the provider's
- * discovery lists its prompt values without it (Keycloak ignores `select_account` and signs its session in again).
+ * discovery lists it without `select_account` (Keycloak ignores `select_account`); none where the list names neither.
  */
-export function accountChoicePrompt(supported: readonly string[] | undefined): string {
-	return supported !== undefined && !supported.includes(SELECT_ACCOUNT_PROMPT) && supported.includes('login') ? 'login' : SELECT_ACCOUNT_PROMPT
+export function accountChoicePrompt(supported: readonly string[] | undefined): string | null {
+	if (supported === undefined || supported.includes(SELECT_ACCOUNT_PROMPT)) return SELECT_ACCOUNT_PROMPT
+	return supported.includes('login') ? 'login' : null
 }
 
 export interface OidcConfig {
@@ -136,7 +137,8 @@ export class OidcClient {
 		url.searchParams.set('state', params.state)
 		url.searchParams.set('code_challenge', params.codeChallenge)
 		url.searchParams.set('code_challenge_method', 'S256')
-		if (params.chooseAccount === true) url.searchParams.set('prompt', accountChoicePrompt(meta.promptValuesSupported))
+		const prompt = params.chooseAccount === true ? accountChoicePrompt(meta.promptValuesSupported) : null
+		if (prompt !== null) url.searchParams.set('prompt', prompt)
 		return url.toString()
 	}
 

@@ -18,7 +18,7 @@ import { handoffOf, handoffRedirectOr, loginDestinationFields, readHandoff } fro
 import { methodNotAllowed, readForm, sameOrigin, stringValue } from './http'
 import { readKnownDevice } from './known-device'
 import type { AuthEnv } from './oidc-flight'
-import { issueSession, type LoginRefusal, refuseLogin } from './sessions'
+import { issueSession, type LoginRefusal, refuseLogin, selectsAccount } from './sessions'
 
 const LOGIN_WINDOW_SECONDS = 15 * 60
 
@@ -140,6 +140,7 @@ export async function handlePasswordLogin(
 		redirect,
 		oidcEnabled: services.config.authentication.oidc.enabled,
 		forgotEnabled: services.email !== null,
+		selectAccount: selectsAccount(new URL(request.url)),
 		...await loginDestinationFields(services, handoff, redirect),
 	}
 	if (!login.success) {

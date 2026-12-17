@@ -113,7 +113,8 @@ describe('authorizationUrl', () => {
 		[['none', 'login', 'select_account'], 'select_account'],
 		// Keycloak's list: it ignores `select_account` and signs its own session in again, so it is asked to log in anew.
 		[['none', 'login', 'consent'], 'login'],
-		[['none', 'consent'], 'select_account'],
+		// A provider may refuse a value it does not list: none is sent.
+		[['none', 'consent'], null],
 	])('with prompt values %p published, the account choice is %p', async (supported, prompt) => {
 		const metadata = supported === undefined ? METADATA : { ...METADATA, promptValuesSupported: supported }
 		const client = new OidcClient(CONFIG, { metadata, jwks: localJwks })

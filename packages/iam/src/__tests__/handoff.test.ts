@@ -646,6 +646,55 @@ describe('a handoff for a browser already signed in to IAM', () => {
 		expect(issuedCodes(harness)).toBe(0)
 	})
 
+	test('the page after "another" speaks the signed-in person\'s language, as the question did', async () => {
+		const { harness, sessionToken, sessionId, principalId } = await scenario()
+		const services = oidcOnly(harness)
+		harness.sqlite.run("INSERT INTO app_presentation (app, locale, display_name) VALUES ('notes', 'cs', 'Poznámky')")
+		harness.sqlite.run("UPDATE principals SET locale = 'uk' WHERE id = ?", [principalId])
+		ageLogin(harness, sessionId)
+		const response = await handleAuth(accountChoice('another', { cookie: sessionToken }), services, AUTH_ENV, new TestContext())
+		expect(await response.text()).toContain('<html lang="uk">')
+	})
+
+	test('"continue" after the login ended elsewhere gets the link where the sign-in leaves IAM', async () => {
+		const { harness, sessionToken } = await scenario()
+		const services = oidcOnly(harness)
+		await services.repositories.sessions.revokeSessionByHash(await hashToken(sessionToken))
+		const response = await handleAuth(accountChoice('continue', { cookie: sessionToken }), services, AUTH_ENV, new TestContext())
+		const link = await expectSignedOutPage(response, handoffLoginUrl(`${APP_ORIGIN}/private`))
+		expectIdpChoosingAccount(await handleAuth(new Request(link), services, AUTH_ENV, new TestContext()))
+		expect(issuedCodes(harness)).toBe(0)
+	})
+
+	test('a refused password keeps the account choice for the single sign-on link', async () => {
+		const { services } = await scenario()
+		const signIn = new URL(choosingAccount(handoffLoginUrl(`${APP_ORIGIN}/private`)))
+		const form = await handleAuth(new Request(signIn), services, AUTH_ENV, new TestContext())
+		const action = /<form method="post" action="([^"]*)"/.exec(await form.text())?.[1]?.replaceAll('&amp;', '&') ?? ''
+		expect(new URL(action, ISSUER).searchParams.get('prompt')).toBe('select_account')
+		const refused = await handleAuth(
+			new Request(new URL(action, ISSUER), {
+				method: 'POST',
+				headers: { 'Content-Type': 'application/x-www-form-urlencoded', Origin: 'null', 'Sec-Fetch-Site': 'same-origin' },
+				body: new URLSearchParams({
+					email: 'nobody@contember.com',
+					password: 'not-the-password',
+					app: 'notes',
+					redirect: `${APP_ORIGIN}/private`,
+					[AUTH_HANDOFF_STATE_PARAM]: HANDOFF_STATE,
+					[AUTH_HANDOFF_CHALLENGE_PARAM]: HANDOFF_CHALLENGE,
+				}),
+			}),
+			services,
+			AUTH_ENV,
+			new TestContext(),
+		)
+		expect(refused.status).toBe(401)
+		const html = (await refused.text()).replaceAll('&amp;', '&')
+		const singleSignOn = /<a class="button" href="([^"]*)"/.exec(html)?.[1] ?? ''
+		expectIdpChoosingAccount(await handleAuth(new Request(new URL(singleSignOn, ISSUER)), services, AUTH_ENV, new TestContext()))
+	})
+
 	test('the question answers only POST', async () => {
 		const { services } = await scenario()
 		expect((await handleAuth(new Request(`${ISSUER}/auth/login/account`), services, AUTH_ENV, new TestContext())).status).toBe(405)

@@ -43,16 +43,19 @@ export function loginPage(input: {
 		}`
 	// The reader's own language rides both too, so a refused password and a refused SSO start keep speaking it.
 	const locale = localeQuery(input.presentation)
+	// So does the account choice after a sign-out: a refused password keeps it for the single sign-on link.
+	const prompt = input.selectAccount === true ? `prompt=${SELECT_ACCOUNT_PROMPT}` : ''
 	const oidcUrl = `/auth/oidc/start?redirect=${encodeURIComponent(input.redirect ?? '')}${appQueryPart}${locale.replace('?', '&')}${
-		input.selectAccount === true ? `&prompt=${SELECT_ACCOUNT_PROMPT}` : ''
+		prompt === '' ? '' : `&${prompt}`
 	}`
+	const action = `/auth/login${locale}${prompt === '' ? '' : `${locale === '' ? '?' : '&'}${prompt}`}`
 	const title = text.signIn.title(input.presentation.displayName)
 	return htmlPage({
 		locale: input.presentation.locale,
 		brand: input.presentation.brand,
 		title,
 		content: `<h1>${escapeHtml(title)}</h1>${message(input.invalidCredentials === true ? text.signIn.invalidCredentials : undefined)}
-		<form method="post" action="${escapeHtml(`/auth/login${locale}`)}">
+		<form method="post" action="${escapeHtml(action)}">
 			<input type="hidden" name="redirect" value="${escapeHtml(input.redirect ?? '')}">
 			${input.app === undefined ? '' : `<input type="hidden" name="app" value="${escapeHtml(input.app)}">`}
 			${input.handoffState === undefined ? '' : `<input type="hidden" name="state" value="${escapeHtml(input.handoffState)}">`}

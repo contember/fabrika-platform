@@ -863,7 +863,8 @@ fails if that stops being true — it is the guard, not documentation of one.
   `sessions.hasActiveChild(login, app)` or the login is younger than `JUST_SIGNED_IN_SECONDS`. Otherwise it answers
   `chooseAccountPage` and issues NO code. `POST /auth/login/account` is `sameOrigin`, reads the handoff
   (`readHandoff`) and the login (`currentLogin`) again, then issues the code (`continue`) or ends the login through
-  `endLogin`, the same revocation as `/auth/logout`, and 302s to IAM's sign-in page of the same handoff (`another`).
+  `endLogin`, the same revocation as `/auth/logout`, and continues to IAM's sign-in page of the same handoff
+  (`another`) through `signedOutAnswer`, as a `continue` whose login has ended does.
   Never issue a code from the GET, and never act on a posted session or label. The page's `form-action` admits the
   handoff's registered origin, below. Token renewal never reaches this: the proxy re-mints from its app session.
 - **`readHandoff` has TWO outcomes once `?app=` is named**: the return address is in that app's
