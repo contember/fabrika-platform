@@ -17,10 +17,14 @@
 
 FROM ubuntu:24.04
 
+# A failed curl in a pipe fails its step instead of feeding an empty script to bash.
+SHELL ["/bin/bash", "-o", "pipefail", "-c"]
+
 # Toolchain: git (clone), ca-certificates (HTTPS), curl + unzip (bun installer), bash, iproute2 (the loopback of the
 # build's network namespace), tini (collects the build's killed processes, which the runner as PID 1 would not).
 # util-linux (setpriv, unshare) is part of the base image.
-RUN apt-get update \
+# Plain `apt-get update` can exit 0 after a failed fetch; `--error-on=any` fails the step instead.
+RUN { apt-get update --error-on=any || { echo "apt-get update failed: an Ubuntu archive is unreachable or mid-sync" >&2; exit 1; }; } \
 	&& apt-get install -y --no-install-recommends \
 		git \
 		ca-certificates \
@@ -49,8 +53,14 @@ ENV FABRIKA_RUNNER_BUILD_NETWORK=auto
 # from 24.5.0 (and 22.20.0). The check below refuses an image whose Node is linked to an older OpenSSL (Ubuntu
 # 24.04's own is 3.0), which would offer classical groups only. The executor's own calls to Cloudflare's API run on
 # Bun, whose TLS is BoringSSL, not this OpenSSL: the check does not cover them.
-RUN curl -fsSL https://deb.nodesource.com/setup_24.x | bash - \
-	&& apt-get install -y --no-install-recommends nodejs \
+#
+# The NodeSource repository is configured here, not by its setup script: that script exits 0 when its own apt update
+# fails, leaving only Ubuntu's Node 18 to install. `nodejs=24.*` refuses any other major.
+RUN curl -fsSL https://deb.nodesource.com/gpgkey/nodesource-repo.gpg.key -o /usr/share/keyrings/nodesource.asc \
+	&& printf 'Types: deb\nURIs: https://deb.nodesource.com/node_24.x\nSuites: nodistro\nComponents: main\nSigned-By: /usr/share/keyrings/nodesource.asc\n' \
+		> /etc/apt/sources.list.d/nodesource.sources \
+	&& { apt-get update --error-on=any || { echo "apt-get update failed: the Ubuntu or NodeSource archive is unreachable or mid-sync" >&2; exit 1; }; } \
+	&& apt-get install -y --no-install-recommends 'nodejs=24.*' \
 	&& rm -rf /var/lib/apt/lists/*
 RUN node -p 'process.versions.openssl' | grep -Eq '^(3\.([5-9]|[1-9][0-9])|[4-9]|[1-9][0-9])\.' \
 	|| { echo "node is linked to OpenSSL $(node -p 'process.versions.openssl'); the runner needs 3.5 or later" >&2; exit 1; }
