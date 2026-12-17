@@ -278,6 +278,13 @@ const SQL_CONSUME: DialectTexts = {
 	sqlite: `delete from ${W} where job = ?1 and owned = 1`,
 }
 
+// A finished run's own cron wake moves to the next fire in place: on SQLite a delete and an insert write every index
+// entry twice, where the move writes the row and its due index.
+const SQL_ADVANCE: DialectTexts = {
+	postgres: `update ${W} set due_at = $3::bigint, attempt = 0, owned = false where job = $1 and dedupe = $2 and owned returning id::text as id`,
+	sqlite: `update ${W} set due_at = cast(?3 as integer), attempt = 0, owned = 0 where job = ?1 and dedupe = ?2 and owned = 1 returning id`,
+}
+
 const SQL_RETRY: DialectTexts = {
 	postgres: `update ${W} set due_at = $2::bigint, attempt = attempt + 1, owned = false where job = $1 and owned`,
 	sqlite: `update ${W} set due_at = cast(?2 as integer), attempt = attempt + 1, owned = 0 where job = ?1 and owned = 1`,
@@ -447,9 +454,15 @@ export function leaseProjection(runtime: () => DataLayerRuntime): LeaseProjectio
 				// The schedule row before the wakes, the order `keepSchedule` takes them in: a seed that holds the row waits
 				// for no delete of this finish, so the two never wait on each other.
 				const declared = next?.scheduled === true && key !== null ? await scheduleDeclares(transaction, key) : true
+				const following = next !== undefined && key !== null && declared ? { key, dueAt: next.dueAt } : null
+				// The run's own cron wake moves before the consume, which then deletes only the other wakes it owned; without
+				// one (the run took no cron wake), the next fire is merged in as before.
+				const moved = following === null
+					? []
+					: await rows(transaction, SQL_ADVANCE, [job, following.key, String(epochOf(following.dueAt, "a wake's due time"))])
 				await rows(transaction, SQL_CONSUME, [job])
-				if (next !== undefined && key !== null && declared) {
-					await insert(transaction, newWake({ job, reason: 'cron', dueAt: next.dueAt, dedupe: key }), job)
+				if (following !== null && moved.length === 0) {
+					await insert(transaction, newWake({ job, reason: 'cron', dueAt: following.dueAt, dedupe: following.key }), job)
 				}
 			}
 		}

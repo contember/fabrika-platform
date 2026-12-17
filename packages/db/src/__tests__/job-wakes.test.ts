@@ -415,6 +415,22 @@ describe.skipIf(!hasPostgres)('a finish tells the wakes what its run did with th
 		])
 	})
 
+	test("completed: the run's own cron wake moves to the next fire in place, with its attempts cleared, and the other owned wakes go", async () => {
+		const key = 'cron:digest:0 * * * *'
+		await on.wakes.schedule({ job: 'digest', reason: 'cron', dueAt: at(-2 * MINUTE), dedupe: key })
+		await on.wakes.schedule({ job: 'digest', reason: 'kick', dueAt: at(-MINUTE) })
+		expect(await on.leases.finish(await taken(on, 'digest', 'run-1'), 'failed', { kind: 'retry', at: at(-MINUTE) })).toBe(true)
+		const [cron] = (await on.wakes.pending('digest')).filter((wake) => wake.dedupe === key)
+		if (cron === undefined) throw new Error('no cron wake')
+		expect(cron.attempt).toBe(1)
+		const nextFire = at(HOUR)
+		const second = await taken(on, 'digest', 'run-2')
+		expect(await on.leases.finish(second, 'succeeded', { kind: 'completed', nextCron: { expression: '0 * * * *', dueAt: nextFire } })).toBe(true)
+		expect(await on.wakes.pending('digest')).toEqual([
+			{ id: cron.id, job: 'digest', reason: 'cron', dueAt: nextFire, attempt: 0, dedupe: key, owned: false },
+		])
+	})
+
 	test('retry: the owned wakes move to its time and count an attempt; a wake due after the start does not move', async () => {
 		await on.wakes.schedule({ job: 'sync', reason: 'cron', dueAt: at(-MINUTE), dedupe: 'cron:sync:* * * * *' })
 		const first = await taken(on, 'sync', 'run-1')
