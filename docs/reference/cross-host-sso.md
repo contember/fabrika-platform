@@ -90,6 +90,38 @@ application sends the browser to. Only the terminal's own browser completes ther
 302s to the callback. The proxy redeems it with the verifier from step 1, so the handoff is unchanged, and the
 application never holds a code ([Human authentication](human-authentication.md#terminals)).
 
+### Another account after a refusal
+
+A person signed in with an account that holds no grant for a page reads a 403 page whose action is "Sign in with a
+different account". Only a `GET` navigation refused `insufficient_permission` for a session gets it; a key's refusal, a
+path no endpoint serves, a refused form post (a sign-in returns by `GET`, never to the post) and every request that is
+not a navigation keep the 403 they had. Without it the person had no way out: the app's sign-out leaves the IAM login,
+whose live app session makes the next handoff issue a code for the same account at once.
+
+For a personal login the action is `/__fabrika/auth/switch-account?redirect=<the refused path and query>`. The proxy
+clears the app session and its cached token, starts a handoff (step 1, with its verifier cookie), and 302s to IAM's
+`/auth/logout?redirect=<that handoff's /auth/login URL>`. IAM's sign-out admits a return on its own origin only, and
+the sign-in is one. The person confirms, and IAM ends the login and every app session made from it. Because the return
+is IAM's sign-in of a handoff, the confirmation's POST answers a page with a "Continue" link to it instead of a 302: the sign-in may
+redirect off IAM at once (to the IdP, or to a terminal's identification page), and a browser applies the form's
+`form-action 'self'` to every redirect of the submission, while a followed link is a navigation of its own. The sign-in
+then asks for credentials, and the new login completes the same handoff and returns to the refused page. The cookie is
+cleared on the app's host rather than left to the revocation: a cached token of the old session is served until the
+revocation feed's next read, up to five seconds.
+
+For a session asserted at a terminal the action is the sign-out, `/__fabrika/auth/signout`, with the same return: there
+is no IAM login to end, and the release ends the terminal's sessions and moves it to its next generation, so the next
+person identifies (ADR-0067 §5).
+
+An installation that signs in through OIDC only sends the person to its IdP, which may sign the same account in again
+without asking; fabrika does not ask the IdP to prompt.
+
+**Versions.** The page and the switch ship with the proxy, the link page with IAM. A proxy upgraded before IAM works
+wherever the sign-in stays on IAM (the password form): the older IAM's 302 lands there. Where the sign-in leaves IAM at
+once (OIDC only, or a personal login on a browser enrolled as a terminal), an older IAM's 302 is blocked after the
+login has ended; the person is signed out, and opening the application again signs them in. An IAM upgraded first
+changes nothing until the proxy offers the switch.
+
 ## The cookies
 
 | Cookie                      | Host                | Purpose                                                    |
@@ -153,11 +185,13 @@ on a public hostname cannot hold a session at all.
   cookie for its state did not start that sign-in. The proxy still redeems the code, with a
   verifier made for no challenge, so IAM consumes it, and refuses the request. Whoever
   started the sign-in elsewhere cannot redeem a code read off this browser.
-- **The proxy clears it on one path**: `/__fabrika/auth/signout?redirect=<path>`, answered,
-  like the callback, before endpoint selection. It accepts only a same-origin `GET` with a
-  path on the app's own origin, clears the app session cookie and drops its cached token, and
-  302s to IAM's `/auth/terminals/release`, which ends a terminal's sessions and returns to
-  that path. It does not revoke a personal login on IAM.
+- **The proxy clears it on two paths**, answered like the callback before endpoint selection. Each accepts only a
+  same-origin `GET` with a `redirect` that is a path on the app's own origin, clears the app session cookie and drops
+  its cached token:
+  - `/__fabrika/auth/signout?redirect=<path>` 302s to IAM's `/auth/terminals/release`, which ends a terminal's
+    sessions and returns to that path. It does not revoke a personal login on IAM.
+  - `/__fabrika/auth/switch-account?redirect=<path>` ends the IAM login too
+    ([another account after a refusal](#another-account-after-a-refusal)).
 - **Fabrika cookies never reach the upstream application.** Both proxy runtimes strip
   every `__Host-px_*` cookie on the upstream hop while preserving application-owned
   cookies. The application reads only the proxy-injected JWT header.

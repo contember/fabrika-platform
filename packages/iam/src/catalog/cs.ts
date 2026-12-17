@@ -110,6 +110,9 @@ export const cs: Catalog = {
 			title: 'Odhlášení',
 			text: 'Tím ukončíte přihlášení ve všech aplikacích, do kterých jste přihlášeni.',
 			submit: 'Odhlásit se',
+			signedOutTitle: 'Odhlášeno',
+			signedOutText: 'Jste odhlášeni. Pokračujte k přihlášení účtem, který chcete použít.',
+			continue: 'Pokračovat',
 		},
 		terminal: {
 			enrolTitle: 'Registrovat tento počítač jako terminál',

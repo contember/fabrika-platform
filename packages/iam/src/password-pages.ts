@@ -194,6 +194,27 @@ export function logoutPage(input: {
 	})
 }
 
+/**
+ * What a sign-out whose return is IAM's sign-in for an application answers: a link to it, not a 302. The sign-in may leave IAM at once (to
+ * the IdP, or a terminal's identification page), and a browser applies the sign-out form's `form-action 'self'` to every
+ * redirect its submission follows; a link the person follows is a new navigation.
+ */
+export function signedOutPage(input: {
+	/** IAM's sign-in, on IAM's own origin (`safeRedirect`). */
+	readonly signIn: string
+	readonly brand: InstallationBrand | null
+	readonly locale: Locale
+}): Response {
+	const text = catalogFor(input.locale).pages.logout
+	return htmlPage({
+		locale: input.locale,
+		brand: input.brand,
+		title: text.signedOutTitle,
+		content: `<h1>${escapeHtml(text.signedOutTitle)}</h1><p>${escapeHtml(text.signedOutText)}</p>
+		<p><a class="button" href="${escapeHtml(input.signIn)}">${escapeHtml(text.continue)}</a></p>`,
+	})
+}
+
 /** Where an administrator enrols the browser it uses as a terminal (ADR-0067). */
 export const TERMINAL_ENROL_PATH = '/auth/terminals/enroll'
 

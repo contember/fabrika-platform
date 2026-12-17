@@ -42,6 +42,7 @@ import type { TokenCache } from './cache'
 import {
 	APP_QUERY_PARAM,
 	AUTH_SIGNOUT_PATH,
+	AUTH_SWITCH_ACCOUNT_PATH,
 	DEFAULT_HEALTH_PATH,
 	DEFAULT_VERIFY_PATH,
 	FORWARD_AUTHORIZATION_HEADER,
@@ -70,7 +71,7 @@ import type { DelegationIssuer, IamGateway } from './iam'
 import { type LogFields, type ProxyLogger, redactPath, silentLogger } from './log'
 import { formatOAuthBearerChallenge, isApplicationEntry, type ManifestEndpointRow, type ProxyApp, type ProxyManifest } from './manifest'
 import { admitsAgent, AGENT_METADATA_PATH, findOAuthMetadata, OAUTH_METADATA_VERIFY_PATH, oauthMetadataResponse } from './oauth'
-import { errorAnswer, isPageNavigation, type PageContent, pageResponse, renderPage } from './pages'
+import { accountRefusalPage, errorAnswer, isPageNavigation, type PageContent, pageResponse, renderPage } from './pages'
 
 export interface VerifyServiceConfig {
 	manifest: ProxyManifest
@@ -193,12 +194,15 @@ export function createVerifyService(config: VerifyServiceConfig): VerifyService 
 			// The handoff callback is checked BEFORE the endpoint table: it is how a browser obtains a
 			// session, so it cannot itself be behind an endpoint. Because Caddy returns a non-2xx auth
 			// response verbatim, answering 302 + Set-Cookie here reaches the client and never the app.
-			// The sign-out is answered here for the same reason: a browser whose session is gone must still reach it.
+			// The sign-out and the account switch are answered here for the same reason: a browser whose session is gone, or
+			// whose account the endpoint refuses, must still reach them.
 			const isCallback = forwarded.url.pathname === AUTH_CALLBACK_PATH
 			const decision = isCallback
 				? await authorizer.authorizeCallback(resolved, forwarded)
 				: forwarded.url.pathname === AUTH_SIGNOUT_PATH
 				? authorizer.signOut(resolved, forwarded)
+				: forwarded.url.pathname === AUTH_SWITCH_ACCOUNT_PATH
+				? await authorizer.switchAccount(resolved, forwarded)
 				: await authorizer.authorize(resolved, forwarded)
 			const fields: LogFields = {
 				requestId,
@@ -242,7 +246,13 @@ export function createVerifyService(config: VerifyServiceConfig): VerifyService 
 				? handoff(logger, fields, decision)
 				: decision.outcome === 'signout'
 				? signedOut(logger, fields, decision)
-				: denied(logger, fields, decision, { isCallback, asPage: asPage && !download, brand })
+				: denied(logger, fields, decision, {
+					isCallback,
+					asPage: asPage && !download,
+					brand,
+					// A sign-in returns by GET, so only a GET's page offers one: a refused form post would come back to a GET of its path.
+					returnPath: forwarded.method === 'GET' ? `${forwarded.rawPath}${forwarded.url.search}` : null,
+				})
 			const treated = download ? withFileTreatment(answer, appFileTreatment(resolved.app)) : withPolicy(answer, policy)
 			if (decision.outcome === 'deny' && decision.crossOrigin !== undefined) {
 				applyCrossOriginHeaders(treated.headers, crossOriginHeaders(decision.crossOrigin))
@@ -280,12 +290,16 @@ function handoff(logger: ProxyLogger, fields: LogFields, decision: Extract<Decis
 
 /**
  * Clear the app session with the attributes it was set with, so the browser matches and drops it. The cookie is
- * cleared whether or not the request carried one: the answer is the same for a browser already signed out.
+ * cleared whether or not the request carried one: the answer is the same for a browser already signed out. The account
+ * switch also sets the verifier of the sign-in it starts.
  */
 function signedOut(logger: ProxyLogger, fields: LogFields, decision: Extract<Decision, { outcome: 'signout' }>): Response {
-	logger.info('signout', fields)
+	logger.info(decision.handoff === undefined ? 'signout' : 'switch account', fields)
 	const headers = new Headers({ location: decision.location, 'cache-control': 'no-store' })
 	headers.append('set-cookie', secureCookie(SESSION_COOKIE, '', 0))
+	if (decision.handoff !== undefined) {
+		headers.append('set-cookie', handoffCookie(decision.handoff))
+	}
 	return new Response(null, { status: 302, headers })
 }
 
@@ -337,13 +351,19 @@ function handoffResponse(decision: Extract<Decision, { outcome: 'handoff' }>): R
 
 /**
  * Emit the log line for a refusal and render its response. The reason is logged, never returned. `asPage` is a
- * navigation that is not a download (`./pages`), which reads the status's page in place of its text.
+ * navigation that is not a download (`./pages`), which reads the status's page in place of its text; a signed-in
+ * person's refusal of a `GET` reads the page that offers another account, returning to `returnPath`.
  */
 function denied(
 	logger: ProxyLogger,
 	fields: LogFields,
 	decision: Extract<Decision, { outcome: 'deny' | 'login' }>,
-	{ isCallback = false, asPage, brand }: { isCallback?: boolean; asPage: boolean; brand: InstallationBrand | null },
+	{ isCallback = false, asPage, brand, returnPath = null }: {
+		isCallback?: boolean
+		asPage: boolean
+		brand: InstallationBrand | null
+		returnPath?: string | null
+	},
 ): Response {
 	const reason: DenyReason = decision.reason
 	if (decision.outcome === 'login') {
@@ -353,7 +373,11 @@ function denied(
 			: loginRequired(decision.location, decision.handoff)
 	}
 	logger.warn('deny', { ...fields, reason, status: decision.status })
-	const response = isCallback ? callbackFailure(decision.status, brand) : errorAnswer(decision.status, DENY_TEXT[decision.status], asPage, brand)
+	const response = isCallback
+		? callbackFailure(decision.status, brand)
+		: asPage && decision.signedIn !== undefined && returnPath !== null
+		? pageResponse(decision.status, accountRefusalPage(returnPath, decision.signedIn, brand))
+		: errorAnswer(decision.status, DENY_TEXT[decision.status], asPage, brand)
 	if (decision.clearHandoffState !== undefined) {
 		response.headers.append('set-cookie', clearHandoffCookie(decision.clearHandoffState))
 	}

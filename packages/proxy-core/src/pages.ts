@@ -1,4 +1,5 @@
 import type { InstallationBrand } from './brand'
+import { AUTH_SIGNOUT_PATH, AUTH_SWITCH_ACCOUNT_PATH, LOGIN_REDIRECT_PARAM } from './constants'
 import { PAGE_STYLE, pageBody } from './page-style'
 
 /**
@@ -8,7 +9,8 @@ import { PAGE_STYLE, pageBody } from './page-style'
  *
  * A page is only for a top-level navigation (`isPageNavigation`). An XHR, a `fetch`, a key-carrying program or a client
  * that sends no `Sec-Fetch-Mode` gets the short text it always got, which is what each of them parses. The text of a
- * page is fixed per status and names no deny reason: the reasons stay coarse and stay in the log.
+ * page is fixed per status and names no deny reason: the reasons stay coarse and stay in the log. The one exception is
+ * the 403 of a person signed in whose account lacks the permission (`accountRefusalPage`), which offers another account.
  *
  * They look like IAM's pages because they carry the same stylesheet and frame (`./page-style`). No script and no external
  * reference: a page is served on the application's own origin under its header policy, whose CSP admits inline styles
@@ -36,12 +38,16 @@ export interface PageAction {
 	readonly label: string
 	/** Draws the console's refresh glyph before the label, as its Retry does. */
 	readonly retry?: boolean
+	/** Draws it in the brand fill as the page's step, in an `.actions` row also when it stands alone. */
+	readonly primary?: boolean
 }
 
 export interface PageContent {
 	readonly title: string
 	readonly detail: string
 	readonly action?: PageAction
+	/** A second link after `action`, outlined, in one `.actions` row with it. */
+	readonly secondaryAction?: PageAction
 }
 
 /**
@@ -108,6 +114,31 @@ export function errorPage(status: ErrorPageStatus, options: ErrorPageOptions = {
 	return renderPage(STATUS_PAGES[status], options.shownStatus ?? String(status), options.brand ?? null)
 }
 
+/**
+ * The 403 page of a person signed in whose account lacks the permission, returning to `returnPath`, the refused path and
+ * query on this origin. A login's action is the account switch; a terminal's is the sign-out, whose release lets the
+ * next person identify (ADR-0067 §5).
+ */
+export function accountRefusalPage(returnPath: string, signedIn: 'login' | 'terminal', brand: InstallationBrand | null = null): string {
+	const path = signedIn === 'login' ? AUTH_SWITCH_ACCOUNT_PATH : AUTH_SIGNOUT_PATH
+	return renderPage(
+		{
+			title: 'Your account has no access to this page',
+			detail:
+				'You are signed in, but this account has no access here. Sign in with a different account, or ask whoever runs this application for access.',
+			action: {
+				// `encodeURIComponent` leaves nothing HTML reads inside a double-quoted attribute, so the path needs no escaping.
+				href: `${path}?${LOGIN_REDIRECT_PARAM}=${encodeURIComponent(returnPath)}`,
+				label: 'Sign in with a different account',
+				primary: true,
+			},
+			...(returnPath === '/' ? {} : { secondaryAction: START_PAGE }),
+		},
+		'403',
+		brand,
+	)
+}
+
 /** The answer of a status: its page when `asPage`, `text` as plain text otherwise. The caller applies the header policy. */
 export function errorAnswer(status: ErrorPageStatus, text: string, asPage: boolean, brand: InstallationBrand | null = null): Response {
 	return asPage ? pageResponse(status, errorPage(status, { brand })) : textAnswer(status, text)
@@ -127,12 +158,12 @@ function textAnswer(status: number, body: string): Response {
 /**
  * The page in the shared stylesheet and frame (`./page-style`): a heading, one sentence and an outlined button in the
  * panel, the status in the footer for whoever reports it. Every string that reaches the markup is a constant of this
- * module or a status code; nothing of the request is printed, so nothing is escaped.
+ * module or a status code, but for `accountRefusalPage`'s percent-encoded return; so nothing is escaped.
  */
 export function renderPage(content: PageContent, shownStatus: string, brand: InstallationBrand | null = null): string {
-	const action = content.action === undefined
-		? ''
-		: `\n<a class="button" href="${content.action.href}">${content.action.retry === true ? REFRESH : ''}${content.action.label}</a>`
+	const links = [content.action, content.secondaryAction].flatMap((action) => action === undefined ? [] : [link(action)])
+	const row = links.length > 1 || content.action?.primary === true
+	const action = links.length === 0 ? '' : row ? `\n<div class="actions">${links.join('')}</div>` : `\n${links[0]}`
 	return `<!doctype html>
 <html lang="en">
 <head>
@@ -147,4 +178,8 @@ ${pageBody(`<h1>${content.title}</h1>\n<p>${content.detail}</p>${action}`, { run
 </body>
 </html>
 `
+}
+
+function link(action: PageAction): string {
+	return `<a class="button" href="${action.href}">${action.retry === true ? REFRESH : ''}${action.label}</a>`
 }
