@@ -35,6 +35,9 @@ const metadataSchema = z.object({
 	jwksUri: value.jwks_uri,
 }))
 
+/** The OIDC `prompt` that asks the provider which account to sign in, after a sign-out here: not its current one again. */
+export const SELECT_ACCOUNT_PROMPT = 'select_account'
+
 export interface OidcConfig {
 	/** The provider's issuer URL — the discovery base AND the `iss` an id_token must carry. */
 	issuer: string
@@ -108,7 +111,7 @@ export class OidcClient {
 	) {}
 
 	/** Where to send the browser to log in. `state` is the CSRF token; `codeChallenge` is the PKCE S256. */
-	async authorizationUrl(params: { state: string; codeChallenge: string }): Promise<string> {
+	async authorizationUrl(params: { state: string; codeChallenge: string; prompt?: typeof SELECT_ACCOUNT_PROMPT }): Promise<string> {
 		const meta = await this.metadata()
 		const url = new URL(meta.authorizationEndpoint)
 		url.searchParams.set('client_id', this.config.clientId)
@@ -118,6 +121,7 @@ export class OidcClient {
 		url.searchParams.set('state', params.state)
 		url.searchParams.set('code_challenge', params.codeChallenge)
 		url.searchParams.set('code_challenge_method', 'S256')
+		if (params.prompt !== undefined) url.searchParams.set('prompt', params.prompt)
 		return url.toString()
 	}
 

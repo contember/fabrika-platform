@@ -10,6 +10,7 @@ import { describe, expect, test } from 'bun:test'
 import { createIamApp } from '../app'
 import { LOCAL_DEV_ADMIN_ID } from '../auth'
 import { handleAuth } from '../auth/routes'
+import { TERMINAL_COOKIE } from '../auth/terminals'
 import type { Env, RequestContext } from '../env'
 import { exchangeAuthCode, issueAuthCode, normalizeOrigin, resolveReturnUrl } from '../handoff'
 import { prop } from '../json'
@@ -482,6 +483,8 @@ describe('a handoff for a browser already signed in to IAM', () => {
 		if (!child.result.ok) throw new Error('exchange failed')
 		const response = await handleAuth(accountChoice('another', { cookie: sessionToken }), services, AUTH_ENV, new TestContext())
 		expectSignIn(response)
+		// The password form stays on IAM, so a 302 reaches it, and its single sign-on asks the IdP which account.
+		expect(new URL(response.headers.get('location') ?? '').searchParams.get('prompt')).toBe('select_account')
 		expect(response.headers.get('set-cookie')).toContain(`${SESSION_COOKIE}=; Path=/; Max-Age=0`)
 		expect(await services.repositories.sessions.getActiveSessionById(sessionId)).toBeNull()
 		expect(await services.repositories.sessions.getActiveSessionByHash(await hashToken(child.result.session))).toBeNull()
@@ -493,12 +496,38 @@ describe('a handoff for a browser already signed in to IAM', () => {
 		expect(await page.text()).toContain('name="password"')
 	})
 
-	// The proxy's account switch (`/__fabrika/auth/switch-account`) relies on this: IAM's sign-out admits a return on
-	// IAM's own origin only, and a sign-in that carries the handoff is one.
+	// The proxy's account switch (`/__fabrika/auth/switch-account`) and the console's sign-out rely on this: IAM's sign-out
+	// admits a return on IAM's own origin only, and its sign-in, with or without a handoff, is one.
+	function signOutPost(sessionToken: string, target: string, cookies: Record<string, string> = {}): Request {
+		const cookie = Object.entries({ [SESSION_COOKIE]: sessionToken, ...cookies }).map(([name, value]) => `${name}=${value}`).join('; ')
+		return new Request(`${ISSUER}/auth/logout?redirect=${encodeURIComponent(target)}`, {
+			method: 'POST',
+			headers: { Cookie: cookie, Origin: 'null', 'Sec-Fetch-Site': 'same-origin' },
+		})
+	}
+
+	/** `signIn` as the sign-out continues to it: asking the IdP which account. */
+	function choosingAccount(signIn: string): string {
+		const url = new URL(signIn)
+		url.searchParams.set('prompt', 'select_account')
+		return url.toString()
+	}
+
+	/** The signed-out page, and the sign-in its link leads to. */
+	async function expectSignedOutPage(response: Response, signIn: string): Promise<string> {
+		// A page with a link, not a 302: the sign-in redirects off IAM at once, and `form-action 'self'` would block that
+		// redirect of the form's submission. A followed link is a navigation of its own.
+		expect(response.status).toBe(200)
+		expect(response.headers.get('location')).toBeNull()
+		expect(response.headers.get('set-cookie')).toContain(`${SESSION_COOKIE}=; Path=/; Max-Age=0`)
+		const link = /<a class="button" href="([^"]*)"/.exec(await response.text())?.[1]?.replaceAll('&amp;', '&') ?? ''
+		expect(link).toBe(choosingAccount(signIn))
+		return link
+	}
+
 	async function signOutToSignIn(services: Services, sessionToken: string, signIn: string): Promise<string> {
-		const cookie = { Cookie: `${SESSION_COOKIE}=${sessionToken}` }
 		const confirmation = await handleAuth(
-			new Request(`${ISSUER}/auth/logout?redirect=${encodeURIComponent(signIn)}`, { headers: cookie }),
+			new Request(`${ISSUER}/auth/logout?redirect=${encodeURIComponent(signIn)}`, { headers: { Cookie: `${SESSION_COOKIE}=${sessionToken}` } }),
 			services,
 			AUTH_ENV,
 			new TestContext(),
@@ -507,21 +536,19 @@ describe('a handoff for a browser already signed in to IAM', () => {
 		expect(confirmation.headers.get('content-security-policy')).toContain(`form-action 'self';`)
 		const action = /<form method="post" action="([^"]*)"/.exec(await confirmation.text())?.[1]?.replaceAll('&amp;', '&') ?? ''
 		expect(action).toBe(`/auth/logout?redirect=${encodeURIComponent(signIn)}`)
+		return expectSignedOutPage(await handleAuth(signOutPost(sessionToken, signIn), services, AUTH_ENV, new TestContext()), signIn)
+	}
 
-		const response = await handleAuth(
-			new Request(new URL(action, ISSUER), { method: 'POST', headers: { ...cookie, Origin: 'null', 'Sec-Fetch-Site': 'same-origin' } }),
-			services,
-			AUTH_ENV,
-			new TestContext(),
-		)
-		// A page with a link, not a 302: the sign-in may redirect off IAM at once, and `form-action 'self'` would block
-		// that redirect of the form's submission. A followed link is a navigation of its own.
-		expect(response.status).toBe(200)
-		expect(response.headers.get('location')).toBeNull()
-		expect(response.headers.get('set-cookie')).toContain(`${SESSION_COOKIE}=; Path=/; Max-Age=0`)
-		const link = /<a class="button" href="([^"]*)"/.exec(await response.text())?.[1]?.replaceAll('&amp;', '&') ?? ''
-		expect(link).toBe(signIn)
-		return link
+	/** The IdP's authorization request a sign-in answered, which asks which account. */
+	function expectIdpChoosingAccount(signIn: Response): void {
+		expect(signIn.status).toBe(302)
+		const location = new URL(signIn.headers.get('location') ?? '')
+		expect(location.origin).not.toBe(ISSUER)
+		expect(location.searchParams.get('prompt')).toBe('select_account')
+	}
+
+	function oidcOnly(harness: Harness): Services {
+		return harness.makeServices({ issuer: ISSUER, environment: 'stage', authentication: { oidc: true, password: false } })
 	}
 
 	async function liveChild(services: Services, sessionId: string): Promise<string> {
@@ -539,45 +566,81 @@ describe('a handoff for a browser already signed in to IAM', () => {
 		const { harness, services, sessionToken, sessionId } = await scenario()
 		ageLogin(harness, sessionId)
 		const child = await liveChild(services, sessionId)
-		const link = await signOutToSignIn(services, sessionToken, handoffLoginUrl(`${APP_ORIGIN}/private?x=1`))
+		const signIn = handoffLoginUrl(`${APP_ORIGIN}/private?x=1`)
+		// The password form stays on IAM, so a 302 reaches it; the form's own single sign-on asks the IdP which account.
+		const response = await handleAuth(signOutPost(sessionToken, signIn), services, AUTH_ENV, new TestContext())
+		expect(response.status).toBe(302)
+		expect(response.headers.get('location')).toBe(choosingAccount(signIn))
 		expect(await services.repositories.sessions.getActiveSessionById(sessionId)).toBeNull()
 		expect(await services.repositories.sessions.getActiveSessionByHash(await hashToken(child))).toBeNull()
 
-		const page = await handleAuth(new Request(link), services, AUTH_ENV, new TestContext())
+		const page = await handleAuth(new Request(choosingAccount(signIn)), services, AUTH_ENV, new TestContext())
 		expect(page.status).toBe(200)
 		expect(issuedCodes(harness)).toBe(1)
-		const html = await page.text()
+		const html = (await page.text()).replaceAll('&amp;', '&')
 		expect(html).toContain('name="password"')
 		expect(html).toContain(`name="redirect" value="${APP_ORIGIN}/private?x=1"`)
+		const singleSignOn = /<a class="button" href="([^"]*)"/.exec(html)?.[1] ?? ''
+		expect(new URL(singleSignOn, ISSUER).searchParams.get('prompt')).toBe('select_account')
+		expectIdpChoosingAccount(await handleAuth(new Request(new URL(singleSignOn, ISSUER)), services, AUTH_ENV, new TestContext()))
 	})
 
-	test("on an installation that signs in through OIDC only, the link leads to the IdP, off IAM's origin", async () => {
+	test("on an installation that signs in through OIDC only, the link leads to the IdP, off IAM's origin, which asks which account", async () => {
 		const { harness, sessionToken, sessionId } = await scenario()
-		const services = harness.makeServices({ issuer: ISSUER, environment: 'stage', authentication: { oidc: true, password: false } })
+		const services = oidcOnly(harness)
 		await liveChild(services, sessionId)
 		const link = await signOutToSignIn(services, sessionToken, handoffLoginUrl(`${APP_ORIGIN}/private`))
-		const signIn = await handleAuth(new Request(link), services, AUTH_ENV, new TestContext())
-		expect(signIn.status).toBe(302)
-		expect(new URL(signIn.headers.get('location') ?? '').origin).not.toBe(ISSUER)
+		expectIdpChoosingAccount(await handleAuth(new Request(link), services, AUTH_ENV, new TestContext()))
 		expect(issuedCodes(harness)).toBe(1)
 	})
 
-	test('a sign-out to any other return keeps the 302, the plain sign-in included', async () => {
+	test("the console's sign-out on an installation that signs in through OIDC only gets the link too", async () => {
+		const { harness, sessionToken, sessionId } = await scenario()
+		const services = oidcOnly(harness)
+		const link = await signOutToSignIn(services, sessionToken, `${ISSUER}/auth/login`)
+		expect(await services.repositories.sessions.getActiveSessionById(sessionId)).toBeNull()
+		expectIdpChoosingAccount(await handleAuth(new Request(link), services, AUTH_ENV, new TestContext()))
+	})
+
+	test("a terminal's browser gets the link for a handoff's sign-in, which goes on to the application's identification", async () => {
 		const { services, sessionToken } = await scenario()
+		const signIn = handoffLoginUrl(`${APP_ORIGIN}/private`)
+		const response = await handleAuth(
+			signOutPost(sessionToken, signIn, { [TERMINAL_COOKIE]: 'terminal-cookie' }),
+			services,
+			AUTH_ENV,
+			new TestContext(),
+		)
+		await expectSignedOutPage(response, signIn)
+	})
+
+	test('a sign-out to any other return keeps the 302; a sign-in that stays on IAM asks the IdP which account', async () => {
+		const { services, sessionToken } = await scenario()
+		const account = await handleAuth(signOutPost(sessionToken, `${ISSUER}/auth/account`), services, AUTH_ENV, new TestContext())
+		expect(account.status).toBe(302)
+		expect(account.headers.get('location')).toBe(`${ISSUER}/auth/account`)
 		// An empty `app` names no application (`readHandoff`), so that sign-in is an ordinary one too.
-		for (const target of [`${ISSUER}/auth/account`, `${ISSUER}/auth/login`, `${ISSUER}/auth/login?app=`, `${ISSUER}/auth/login?app=&app=notes`]) {
+		for (const target of [`${ISSUER}/auth/login`, `${ISSUER}/auth/login?app=`, `${ISSUER}/auth/login?app=&app=notes`]) {
 			const response = await handleAuth(
-				new Request(`${ISSUER}/auth/logout?redirect=${encodeURIComponent(target)}`, {
-					method: 'POST',
-					headers: { Cookie: `${SESSION_COOKIE}=${sessionToken}`, Origin: 'null', 'Sec-Fetch-Site': 'same-origin' },
-				}),
+				signOutPost(sessionToken, target, { [TERMINAL_COOKIE]: 'terminal-cookie' }),
 				services,
 				AUTH_ENV,
 				new TestContext(),
 			)
 			expect(response.status).toBe(302)
-			expect(response.headers.get('location')).toBe(target)
+			expect(response.headers.get('location')).toBe(choosingAccount(target))
 		}
+	})
+
+	test('"another" on an installation that signs in through OIDC only gets the link, and the IdP asks which account', async () => {
+		const { harness, sessionToken, sessionId } = await scenario()
+		const services = oidcOnly(harness)
+		ageLogin(harness, sessionId)
+		const response = await handleAuth(accountChoice('another', { cookie: sessionToken }), services, AUTH_ENV, new TestContext())
+		const link = await expectSignedOutPage(response, handoffLoginUrl(`${APP_ORIGIN}/private`))
+		expect(await services.repositories.sessions.getActiveSessionById(sessionId)).toBeNull()
+		expectIdpChoosingAccount(await handleAuth(new Request(link), services, AUTH_ENV, new TestContext()))
+		expect(issuedCodes(harness)).toBe(0)
 	})
 
 	test('the question answers only POST', async () => {

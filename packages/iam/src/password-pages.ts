@@ -6,6 +6,7 @@ import type { AuthFailure } from './auth/failure'
 import type { Handoff } from './auth/handoff'
 import { catalogFor, type PageText } from './catalog'
 import { escapeHtml } from './html'
+import { SELECT_ACCOUNT_PROMPT } from './oidc'
 import { PASSWORD_MAX_CODE_POINTS, type PasswordProblem } from './password-policy'
 import { MAX_TERMINAL_LABEL_LENGTH } from './terminals'
 
@@ -15,6 +16,8 @@ export function loginPage(input: {
 	readonly redirect: string | null
 	readonly oidcEnabled: boolean
 	readonly forgotEnabled: boolean
+	/** After a sign-out: the single sign-on link asks the IdP which account (`selectsAccount`). */
+	readonly selectAccount?: boolean
 	/** The app this login is a handoff for (ADR-0022); absent for a plain IAM login. */
 	readonly app?: string
 	readonly handoffState?: string
@@ -40,7 +43,9 @@ export function loginPage(input: {
 		}`
 	// The reader's own language rides both too, so a refused password and a refused SSO start keep speaking it.
 	const locale = localeQuery(input.presentation)
-	const oidcUrl = `/auth/oidc/start?redirect=${encodeURIComponent(input.redirect ?? '')}${appQueryPart}${locale.replace('?', '&')}`
+	const oidcUrl = `/auth/oidc/start?redirect=${encodeURIComponent(input.redirect ?? '')}${appQueryPart}${locale.replace('?', '&')}${
+		input.selectAccount === true ? `&prompt=${SELECT_ACCOUNT_PROMPT}` : ''
+	}`
 	const title = text.signIn.title(input.presentation.displayName)
 	return htmlPage({
 		locale: input.presentation.locale,

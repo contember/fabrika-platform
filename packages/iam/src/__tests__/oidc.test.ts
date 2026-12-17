@@ -100,6 +100,12 @@ describe('authorizationUrl', () => {
 		expect(url.searchParams.get('state')).toBe('st-1')
 		expect(url.searchParams.get('code_challenge')).toBe('ch-1')
 		expect(url.searchParams.get('code_challenge_method')).toBe('S256')
+		expect(url.searchParams.has('prompt')).toBe(false)
+	})
+
+	test('asks the provider which account only when told to', async () => {
+		const url = new URL(await oidc().authorizationUrl({ state: 's', codeChallenge: 'c', prompt: 'select_account' }))
+		expect(url.searchParams.get('prompt')).toBe('select_account')
 	})
 
 	test('honors custom scopes', async () => {

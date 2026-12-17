@@ -7,12 +7,12 @@ import { type AuthenticationMethod, type PrincipalRow, principalStatus, type Ses
 import { type RequestContext } from '../env'
 import { installationBrand } from '../installation-brand'
 import { logError } from '../log'
-import { randomToken } from '../oidc'
+import { randomToken, SELECT_ACCOUNT_PROMPT } from '../oidc'
 import { parseLocale, readerLocale, signInLocaleCookie } from '../person-locale'
 import type { RequestClient } from '../repositories/audit'
 import { resolvePermissionsAt } from '../resolve'
 import { hashToken } from '../secret'
-import { type Services } from '../services'
+import { type Config, type Services } from '../services'
 import { clearCookie, readCookie, serializeCookie } from './cookies'
 import { type Handoff, handoffLocation } from './handoff'
 
@@ -23,6 +23,7 @@ import { knownDeviceCookie } from './known-device'
 import { endingLoginArrivalCookie, loginArrivalCookie } from './login-arrival'
 import { type AuthEnv, endingFlightCookies } from './oidc-flight'
 import { challengeSecondFactor, endingChallengeCookie } from './second-factor-challenge'
+import { TERMINAL_COOKIE } from './terminals'
 
 /** SSO session lifetime — the long-lived credential a browser carries (30 days). */
 const SESSION_TTL_SECONDS = 30 * 24 * 60 * 60
@@ -257,19 +258,38 @@ export async function handleLogout(request: Request, services: Services, request
 		return authFailurePage(await installationPresentation(services, { request }), { kind: 'logout_unavailable' }, 503)
 	}
 	const url = new URL(request.url)
-	const redirect = safeRedirect(url.searchParams.get('redirect'), services.config)
-	if (redirect !== null && isHandoffSignIn(new URL(redirect))) {
-		const page = signedOutPage({ signIn: redirect, brand: await installationBrand(services), locale: readerLocale(request) })
-		endLoginCookies(page.headers)
-		return page
-	}
-	return signedOutRedirect(redirect ?? await installationLanding(services))
+	return signedOutAnswer(request, services, safeRedirect(url.searchParams.get('redirect'), services.config) ?? await installationLanding(services))
 }
 
-/** IAM's sign-in for an application, which a proxy's account switch returns to; it may leave IAM at once. */
-function isHandoffSignIn(url: URL): boolean {
+/** Whether IAM's sign-in at `url` was opened after a sign-out, to let the person choose the account at the IdP. */
+export function selectsAccount(url: URL): boolean {
+	return url.searchParams.get('prompt') === SELECT_ACCOUNT_PROMPT
+}
+
+/**
+ * The answer to an ended login that goes on to `location`. Where that is IAM's sign-in, it asks the IdP for the account
+ * choice, and where that sign-in redirects off IAM at once, it is a page with a link to it, not a 302: the browser
+ * applies the submitting form's `form-action 'self'` to every redirect, and a followed link is a navigation of its own.
+ */
+export async function signedOutAnswer(request: Request, services: Services, location: string): Promise<Response> {
+	const signIn = new URL(location)
+	if (signIn.origin !== new URL(services.config.issuer).origin || signIn.pathname !== '/auth/login') return signedOutRedirect(location)
+	signIn.searchParams.set('prompt', SELECT_ACCOUNT_PROMPT)
+	if (!signInLeavesIam(request, signIn, services.config)) return signedOutRedirect(signIn.toString())
+	const page = signedOutPage({ signIn: signIn.toString(), brand: await installationBrand(services), locale: readerLocale(request) })
+	endLoginCookies(page.headers)
+	return page
+}
+
+/**
+ * Whether `handleLogin` answers this sign-in with a redirect, for a browser with no login: a terminal's identification
+ * for a handoff (a terminal cookie is enough here), the local bypass, or OIDC when the installation has no password form.
+ */
+function signInLeavesIam(request: Request, signIn: URL, config: Config): boolean {
 	// As `readHandoff` reads it: an empty `app` names no application, and that sign-in is an ordinary one.
-	return url.pathname === '/auth/login' && (url.searchParams.get('app') ?? '') !== ''
+	const handoff = (signIn.searchParams.get('app') ?? '') !== ''
+	if (handoff && readCookie(request.headers.get('Cookie'), TERMINAL_COOKIE) !== null) return true
+	return config.localDevLogin || !config.authentication.password.enabled
 }
 
 /**
@@ -289,7 +309,7 @@ export async function endLogin(request: Request, services: Services, requestId: 
 }
 
 /** The 302 out of an ended login, which clears its cookie. */
-export function signedOutRedirect(location: string): Response {
+function signedOutRedirect(location: string): Response {
 	const headers = redirectHeaders(location)
 	endLoginCookies(headers)
 	return new Response(null, { status: 302, headers })
