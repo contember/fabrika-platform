@@ -120,27 +120,37 @@ export const servesOps = (release: string): boolean => releaseAtLeast(release, S
  * the data operations, runs its jobs from its alarm, and whose deploy caps a job at one segment. The 0.9.0 prereleases
  * published before it (`dev.0`–`dev.4`, `cloudflare.1`–`cloudflare.2`) run in the object without any of that and answer
  * `state` and `migrate` 501, so these gates compare the whole version where `releaseAtLeast` counts a prerelease as
- * its minor. A prerelease of another channel sorts by its name: every `cloudflare.<n>` keeps the older behaviour.
+ * its minor. A prerelease of another channel sorts by its name, below every `dev.<n>`, so one built on a dev release
+ * is read as that release (`objectRelease`).
  */
 const OBJECT_OPERATIONS_SINCE = '0.9.0-dev.5'
+
+/**
+ * The channel releases on npm whose object is a dev release's, by that release: `0.9.0-cloudflare.3` merged main at
+ * `0.9.0-dev.8` (both tags are its ancestors, `dev.9` is not). `cloudflare.1` and `cloudflare.2` predate `dev.5`.
+ */
+const CHANNEL_OBJECT_RELEASES: ReadonlyMap<string, string> = new Map([['0.9.0-cloudflare.3', '0.9.0-dev.8']])
+
+/** The release whose object `release` runs, for the gates on `OBJECT_OPERATIONS_SINCE`. */
+const objectRelease = (release: string): string => CHANNEL_OBJECT_RELEASES.get(release) ?? release
 
 /**
  * Whether the object of release `release` holds the maintenance barrier and serves Control's data operations: the
  * backups, the migration phase and the side restore (ADR-0069 §3, ADR-0070).
  */
-export const servesDataOperations = (release: string): boolean => releaseFrom(release, OBJECT_OPERATIONS_SINCE)
+export const servesDataOperations = (release: string): boolean => releaseFrom(objectRelease(release), OBJECT_OPERATIONS_SINCE)
 
 /**
  * Whether the Worker of release `release` gets the hourly repair tick instead of the minute tick: an older object runs
  * its jobs only from the minute tick and has no alarm.
  */
-export const servesAlarms = (release: string): boolean => releaseFrom(release, OBJECT_OPERATIONS_SINCE)
+export const servesAlarms = (release: string): boolean => releaseFrom(objectRelease(release), OBJECT_OPERATIONS_SINCE)
 
 /**
  * Whether the Cloudflare deploy of release `release` refuses a job whose `timeoutMs` exceeds one segment
  * (`CLOUDFLARE_MAX_JOB_SEGMENT_MS`). An older release deploys as it did (ADR-0062).
  */
-export const capsJobSegments = (release: string): boolean => releaseFrom(release, OBJECT_OPERATIONS_SINCE)
+export const capsJobSegments = (release: string): boolean => releaseFrom(objectRelease(release), OBJECT_OPERATIONS_SINCE)
 
 /**
  * The first framework release whose object runs `ctx.sql` on its SQLite (ADR-0065 decision 7). An older one refuses a

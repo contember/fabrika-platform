@@ -88,6 +88,21 @@ describe('the release gates', () => {
 			expect(servesRawSql(release)).toBe(false)
 		})
 	}
+	// Cut from main at dev.8: its object has the alarm, the segment cap and the data operations, whatever its name sorts as.
+	test('published 0.9.0-cloudflare.3 gets the alarm, the segment cap and the data operations, and still no raw SQL', () => {
+		const release = applicationRelease({ checker: '0.9.0', framework: '0.9.0-cloudflare.3' })
+		expect(capsJobSegments(release)).toBe(true)
+		expect(servesAlarms(release)).toBe(true)
+		expect(servesDataOperations(release)).toBe(true)
+		expect(servesRawSql(release)).toBe(false)
+		expect(recordsMigrationBookmark(release)).toBe(false)
+		expect(servesServices(release)).toBe(false)
+	})
+
+	// Only the published release is mapped: a later channel release waits for backlog 240.
+	test('another cloudflare release keeps the older behaviour', () => {
+		expect([capsJobSegments, servesAlarms, servesDataOperations].map((gate) => gate('0.9.0-cloudflare.4'))).toEqual([false, false, false])
+	})
 })
 
 describe('recordsMigrationBookmark (ADR-0069 §3)', () => {

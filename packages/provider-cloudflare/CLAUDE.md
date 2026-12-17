@@ -128,8 +128,12 @@ this one import.
   version in semver precedence: `servesDataOperations` (the barrier's `state` and `migrate`, the backups, the migration
   phase, the side restore), `servesAlarms`, `capsJobSegments` and `servesRawSql` hold from `0.9.0-dev.5`, because the prereleases on
   npm before it (`dev.0`–`dev.4`, `cloudflare.1`–`cloudflare.2`) run in the object without any of them, and a platform
-  upgrade keeps deploying them as they ran (ADR-0062). Every `cloudflare.<n>` sorts below `dev.5` and keeps the older
-  behaviour. A new gate on something those prereleases lack uses `releaseFrom`; `published-prereleases.ts` lists them
+  upgrade keeps deploying them as they ran (ADR-0062). Every `cloudflare.<n>` sorts below `dev.5`. `0.9.0-cloudflare.3`
+  was cut from `main` at `dev.8`, so the three gates on `OBJECT_OPERATIONS_SINCE` read it as `dev.8`
+  (`CHANNEL_OBJECT_RELEASES`). `servesRawSql` and `checksSqliteSchema` still read it as older: its deploy still refuses
+  `sql` and still skips the SQLite schema check, though its CLI could run it (backlog 240). The first deploy after
+  `servesDataOperations` turns on records the barrier, so a migration that may change stored data is refused on that
+  deploy and passes on the next. A new gate on something those prereleases lack uses `releaseFrom`; `published-prereleases.ts` lists them
   for the tests. Every gate reads the application's pin (`applicationRelease`: `ProviderApprovedAccess.framework`),
   never `checker`, which is this platform's patch of the pin's minor and would pass every `releaseFrom` gate for a
   prerelease pin. An access approved before Control recorded the pin reads as `<major>.<minor>.0-0` of its reader:
