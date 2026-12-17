@@ -3397,12 +3397,24 @@ export function scoped<DB, P>(tables: Tables<DB, P>): ScopedDatabase<DB, P> {
 	const layer = layerReach(models)
 	const { relations, members, subqueries } = layer
 
+	// A context depends on the layer's tables alone, and `ctx.db` asks for every table's on each request: build each once.
+	const contexts: Record<string, TableContext> = {}
+	function tableContextOf(model: TableModel): TableContext {
+		const known = ownEntry(contexts, model.name)
+		if (known !== undefined) {
+			return known
+		}
+		const context = contextOf(model)
+		setOwn(contexts, model.name, context)
+		return context
+	}
+
 	function contextFor(table: string, mode: 'dimension' | 'child' | 'app'): TableContext {
 		const model = typeof table === 'string' ? modelOf(models, table) : undefined
 		if (model === undefined || model.scope.mode !== mode) {
 			throw new QueryRefusedError('unknown_table', `${String(table)} is not a ${mode} table`)
 		}
-		return contextOf(model)
+		return tableContextOf(model)
 	}
 
 	function contextOf(model: TableModel): TableContext {
@@ -3521,7 +3533,7 @@ export function scoped<DB, P>(tables: Tables<DB, P>): ScopedDatabase<DB, P> {
 				if (model === undefined) {
 					throw new QueryRefusedError('unknown_table', `${String(table)} is not a table of src/db/tables.ts`)
 				}
-				return contextOf(model)
+				return tableContextOf(model)
 			},
 			runtime: () => runtimeOf(connection),
 			newSession: (runtime) => sessionOf(runtime),
