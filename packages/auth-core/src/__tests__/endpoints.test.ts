@@ -297,3 +297,70 @@ describe('assertNoAmbiguity', () => {
 		expect(() => compileEndpointTable(table([row('a', 'GET', '/x/:a'), row('b', 'GET', '/x/:b')]))).toThrow(EndpointTableError)
 	})
 })
+
+describe('selection by method and first segment chooses among every endpoint that could serve', () => {
+	const any = (id: string, path: string): EndpointPattern => ({ id, method: '*', path })
+	const pattern = (id: string, method: 'GET' | 'POST', path: string): EndpointPattern => ({ id, method, path })
+	const mixed = compileEndpointTable({
+		endpoints: [
+			pattern('literal', 'GET', '/api/x'),
+			pattern('param-first', 'GET', '/:scope/x'),
+			pattern('wildcard', 'GET', '/*'),
+			pattern('index', 'GET', '/'),
+			any('any-literal', '/api/:id'),
+			pattern('post', 'POST', '/api/x'),
+		],
+		reservedPrefixes: [],
+	})
+	const select = (method: string, path: string): string => {
+		const result = planEndpoint(mixed, method, path)
+		return result.outcome === 'endpoint' ? result.endpoint.id : result.outcome
+	}
+
+	test.each([
+		['GET', '/api/x', 'literal'],
+		['GET', '/other/x', 'param-first'],
+		['GET', '/api/y', 'any-literal'],
+		['DELETE', '/api/y', 'any-literal'],
+		['POST', '/api/x', 'post'],
+		['POST', '/other/x', 'no-endpoint'],
+		['GET', '/', 'index'],
+		['GET', '/api', 'wildcard'],
+		['GET', '/__proto__/x', 'param-first'],
+		['GET', '/constructor', 'wildcard'],
+		['PATCH', '/other/x', 'no-endpoint'],
+		['*', '/api/y', 'any-literal'],
+		['*', '/other/x', 'no-endpoint'],
+	])('%s %s → %s', (method, path, id) => {
+		expect(select(method, path)).toBe(id)
+	})
+
+	test('an exact path beats both, and a literal first segment beats a parameter first whatever follows', () => {
+		const crossed = compileEndpointTable({
+			endpoints: [pattern('param', 'GET', '/:a/b'), any('wild', '/a/*'), any('lit', '/a/b')],
+			reservedPrefixes: [],
+		})
+		const plans = (path: string) => {
+			const result = planEndpoint(crossed, 'GET', path)
+			return result.outcome === 'endpoint' ? result.endpoint.id : result.outcome
+		}
+		expect(plans('/a/b')).toBe('lit')
+		expect(plans('/z/b')).toBe('param')
+		expect(plans('/a/c')).toBe('wild')
+		const pair = compileEndpointTable({ endpoints: [pattern('param', 'GET', '/:a/b'), any('wild', '/a/*')], reservedPrefixes: [] })
+		const selected = planEndpoint(pair, 'GET', '/a/b')
+		expect(selected.outcome === 'endpoint' ? selected.endpoint.id : selected.outcome).toBe('wild')
+	})
+
+	test('a row changed after compilation selects as it was compiled', () => {
+		const rows: { id: string; method: 'GET' | 'POST'; path: string }[] = [{ id: 'read', method: 'GET', path: '/a/b' }, {
+			id: 'list',
+			method: 'GET',
+			path: '/a/:id',
+		}]
+		const compiled = compileEndpointTable({ endpoints: rows, reservedPrefixes: [] })
+		Object.assign(rows[0] ?? {}, { method: 'POST', path: '/z/b' })
+		const selected = planEndpoint(compiled, 'GET', '/a/b')
+		expect(selected.outcome === 'endpoint' ? selected.endpoint.id : selected.outcome).toBe('read')
+	})
+})

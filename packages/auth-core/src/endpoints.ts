@@ -28,24 +28,91 @@ export interface EndpointPatternTable<Row extends EndpointPattern> {
 	readonly reservedPrefixes: readonly string[]
 }
 
+/** A row as compiled: its method and path are read once, so a later change to the row selects nothing differently. */
 interface CompiledEndpoint<Row extends EndpointPattern> {
 	readonly row: Row
+	readonly method: string
+	readonly path: string
 	readonly segments: readonly Segment[]
+}
+
+/**
+ * The endpoints of one declared method. A path of literals alone is matched by the request path itself, and no other
+ * pattern that matches is more specific. Of the others, one whose first segment is a literal matches only a request
+ * path that starts with it; the rest start with a parameter or a wildcard.
+ */
+interface MethodIndex<Row extends EndpointPattern> {
+	readonly exact: ReadonlyMap<string, CompiledEndpoint<Row>>
+	readonly byFirst: ReadonlyMap<string, readonly CompiledEndpoint<Row>[]>
+	readonly rest: readonly CompiledEndpoint<Row>[]
 }
 
 /** An endpoint table that `assertNoAmbiguity` accepted, ready for `planEndpoint`. Only `compileEndpointTable` makes one. */
 class CompiledEndpointTable<Row extends EndpointPattern = EndpointRow> {
-	readonly #endpoints: readonly CompiledEndpoint<Row>[]
+	readonly #index: ReadonlyMap<string, MethodIndex<Row>>
 	readonly #reservedPrefixes: readonly string[]
 
 	constructor(endpoints: readonly CompiledEndpoint<Row>[], reservedPrefixes: readonly string[]) {
-		this.#endpoints = endpoints
+		this.#index = indexOf(endpoints)
 		this.#reservedPrefixes = reservedPrefixes
 	}
 
 	plan(method: string, rawPath: string): EndpointPlan<Row> {
-		return select(this.#endpoints, this.#reservedPrefixes, method, rawPath)
+		if (!isCanonicalPath(rawPath)) {
+			return { outcome: 'non-canonical' }
+		}
+		const declaredMethods = method === ANY_METHOD ? [ANY_METHOD] : [method, ANY_METHOD]
+		for (const declared of declaredMethods) {
+			// A reserved prefix never refuses it: the endpoint's path is the request's.
+			const exact = this.#index.get(declared)?.exact.get(rawPath)
+			if (exact !== undefined) {
+				return { outcome: 'endpoint', endpoint: exact.row, params: {} }
+			}
+		}
+		const path = splitPath(rawPath)
+		const first = path[0]
+		const candidates: (readonly CompiledEndpoint<Row>[])[] = []
+		for (const declared of declaredMethods) {
+			const index = this.#index.get(declared)
+			if (index === undefined) {
+				continue
+			}
+			const literal = first === undefined ? undefined : index.byFirst.get(first)
+			if (literal !== undefined) {
+				candidates.push(literal)
+			}
+			candidates.push(index.rest)
+		}
+		return select(candidates, this.#reservedPrefixes, method, rawPath, path)
 	}
+}
+
+function indexOf<Row extends EndpointPattern>(endpoints: readonly CompiledEndpoint<Row>[]): ReadonlyMap<string, MethodIndex<Row>> {
+	const index = new Map<
+		string,
+		{ exact: Map<string, CompiledEndpoint<Row>>; byFirst: Map<string, CompiledEndpoint<Row>[]>; rest: CompiledEndpoint<Row>[] }
+	>()
+	for (const endpoint of endpoints) {
+		let entry = index.get(endpoint.method)
+		if (entry === undefined) {
+			entry = { exact: new Map(), byFirst: new Map(), rest: [] }
+			index.set(endpoint.method, entry)
+		}
+		const first = endpoint.segments[0]
+		if (endpoint.segments.every((segment) => segment.kind === 'literal')) {
+			entry.exact.set(endpoint.path, endpoint)
+		} else if (first?.kind === 'literal') {
+			const bucket = entry.byFirst.get(first.value)
+			if (bucket === undefined) {
+				entry.byFirst.set(first.value, [endpoint])
+			} else {
+				bucket.push(endpoint)
+			}
+		} else {
+			entry.rest.push(endpoint)
+		}
+	}
+	return index
 }
 
 export type { CompiledEndpointTable }
@@ -115,7 +182,7 @@ function analyse<Row extends EndpointPattern>(table: EndpointPatternTable<Row>):
 			problems.push(`'${row.id}' and '${previous.id}' both serve ${row.method} ${row.path}`)
 		}
 		shapes.set(shape, [...sameShape, row])
-		endpoints.push({ row, segments: pattern.segments })
+		endpoints.push({ row, method: row.method, path: row.path, segments: pattern.segments })
 	}
 	const prefixes = new Set<string>()
 	for (const prefix of table.reservedPrefixes) {
@@ -132,33 +199,33 @@ function analyse<Row extends EndpointPattern>(table: EndpointPatternTable<Row>):
 	return endpoints
 }
 
+/** The most specific of `candidates` (the index's lists for the request) that serves the request. */
 function select<Row extends EndpointPattern>(
-	endpoints: readonly CompiledEndpoint<Row>[],
+	candidates: readonly (readonly CompiledEndpoint<Row>[])[],
 	reservedPrefixes: readonly string[],
 	method: string,
 	rawPath: string,
+	path: readonly string[],
 ): EndpointPlan<Row> {
-	if (!isCanonicalPath(rawPath)) {
-		return { outcome: 'non-canonical' }
-	}
-	const path = splitPath(rawPath)
 	const reserved = longestPrefixOf(rawPath, reservedPrefixes)
 	let best: { readonly endpoint: CompiledEndpoint<Row>; readonly params: Record<string, string> } | null = null
 	let tied = false
-	for (const endpoint of endpoints) {
-		if (!servesMethod(endpoint.row.method, method) || (reserved !== null && !isUnder(endpoint.row.path, reserved))) {
-			continue
-		}
-		const params = matchSegments(endpoint.segments, path)
-		if (params === null) {
-			continue
-		}
-		const order = best === null ? -1 : compareSpecificity(endpoint.segments, best.endpoint.segments)
-		if (order < 0) {
-			best = { endpoint, params }
-			tied = false
-		} else if (order === 0) {
-			tied = true
+	for (const endpoints of candidates) {
+		for (const endpoint of endpoints) {
+			if (!servesMethod(endpoint.method, method) || (reserved !== null && !isUnder(endpoint.path, reserved))) {
+				continue
+			}
+			const params = matchSegments(endpoint.segments, path)
+			if (params === null) {
+				continue
+			}
+			const order = best === null ? -1 : compareSpecificity(endpoint.segments, best.endpoint.segments)
+			if (order < 0) {
+				best = { endpoint, params }
+				tied = false
+			} else if (order === 0) {
+				tied = true
+			}
 		}
 	}
 	// A tie cannot survive `assertNoAmbiguity`; if one ever appears, nothing is selected.
