@@ -116,13 +116,46 @@ describe('RevocationFeed', () => {
 		expect(await feed.admits('user-1', clock.value)).toBe(false)
 	})
 
-	test('an incomplete answer refuses every token issued up to its time', async () => {
+	test('an incomplete answer admits nothing until a complete read, which still refuses every token issued up to it', async () => {
 		const clock = new Clock()
 		const source = new FakeFeed({ ok: true, now: 1000, complete: false, subjects: [] })
 		const feed = new RevocationFeed(source, clock.now)
-		expect(await feed.admits('anyone', 1000)).toBe(false)
+		expect(await feed.admits('anyone', 1011)).toBe(false)
+		source.answer = { ok: true, now: 1005, complete: true, subjects: [] }
+		clock.value += REVOCATION_FEED_READ_SECONDS - 1
+		expect(await feed.admits('anyone', 1011)).toBe(false)
+		expect(source.seen).toHaveLength(1)
+		clock.value += 1
 		expect(await feed.admits('anyone', 1010)).toBe(false)
 		expect(await feed.admits('anyone', 1011)).toBe(true)
+		expect(source.seen).toStrictEqual([{ since: null }, { since: 990 }])
+	})
+
+	test('a read left behind that succeeds after a newer read failed does not reopen the cache', async () => {
+		const clock = new Clock()
+		let settleFirst = (_: RevocationsResult) => {}
+		let calls = 0
+		const source: IamRevocationRpc = {
+			revocations: () => {
+				calls++
+				if (calls === 1) {
+					return new Promise((resolve) => {
+						settleFirst = resolve
+					})
+				}
+				return Promise.resolve({ ok: false, reason: 'not_allowed' })
+			},
+		}
+		const feed = new RevocationFeed(source, clock.now, undefined, 10)
+		expect(await feed.admits('a', clock.value)).toBe(false)
+		clock.value += REVOCATION_FEED_READ_SECONDS
+		expect(await feed.admits('a', clock.value)).toBe(false)
+		expect(calls).toBe(2)
+		settleFirst({ ok: true, now: clock.value, complete: true, subjects: [] })
+		await Promise.resolve()
+		clock.value += 1
+		expect(await feed.admits('a', clock.value)).toBe(false)
+		expect(calls).toBe(2)
 	})
 
 	test('concurrent requests share one read', async () => {

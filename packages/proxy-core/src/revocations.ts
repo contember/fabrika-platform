@@ -121,6 +121,11 @@ export class RevocationFeed {
 		}
 		// A read left behind may settle after a newer one: it never moves the state back.
 		this.answeredAt = Math.max(this.answeredAt ?? answer.now, answer.now)
+		// Only a complete answer of a read no newer read has failed after reopens the cache; its revocations count anyway.
+		if (!answer.complete || (this.failedAt !== null && this.failedAt > started)) {
+			this.failedAt = Math.max(this.failedAt ?? started, started)
+			return false
+		}
 		this.syncedAt = Math.max(this.syncedAt ?? started, started)
 		this.failedAt = null
 		if (this.failing) {

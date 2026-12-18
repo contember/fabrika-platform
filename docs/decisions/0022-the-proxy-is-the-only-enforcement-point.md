@@ -859,14 +859,15 @@ still refuses any `Authorization` header, as authorization.
   already set, so no writer has to remember the feed. SCIM deprovisioning, a console disable and a sign-out all reach
   it the same way.
   - **Fail closed.** No feed, a failed or refused read, a stale read and an answer that lists more than
-    `REVOCATION_FEED_MAX_SUBJECTS` (5 000) subjects each turn the cache off: every request mints until a read
-    succeeds. The last one also refuses every cached token issued up to that answer. A failed read is retried
+    `REVOCATION_FEED_MAX_SUBJECTS` (5 000) subjects each turn the cache off: every request mints until a complete
+    read succeeds. The last one also refuses every cached token issued up to that answer. A read left behind that
+    succeeds after a newer read failed adds its revocations but does not reopen the cache. A failed read is retried
     `REVOCATION_FEED_READ_SECONDS` (5 s) later, not per request. Each request waits for a read at most that long, and a
     read that has not settled by then is left behind, so a runtime that never settles one cannot hang the cache.
   - **Why 30 s.** The feed is read per process (per isolate on Cloudflare) and the read sits on the path of the request
     that finds it stale. At 5 s it was most of the proxy's IAM calls: on a test installation under load, 490–920 reads a
-    minute against 7–162 mints, and a sporadic user's every request paid one (77–168 ms). At 30 s a process reads it at
-    most twice a minute. The cost is that a revoked session, key or disabled principal keeps a cached token for up to
+    minute against 7–162 mints, and a sporadic user's every request paid one (77–168 ms). At 30 s a process with a healthy
+    feed reads it at most twice a minute; a failing feed is still asked every 5 s. The cost is that a revoked session, key or disabled principal keeps a cached token for up to
     30 s instead of 5 s; IAM's own surfaces and every new mint refuse it at once.
   - **IAM keeps what the feed reads for a token lifetime.** The cron keeps a revoked session row, and with it its OAuth
     grants, for `REVOCATION_FEED_WINDOW_SECONDS` after its revocation.
