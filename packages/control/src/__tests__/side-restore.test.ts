@@ -556,6 +556,35 @@ for (const backend of backends) {
 			expect(await recordedMaintenance(f.b, TARGET)).toBe('open')
 		})
 
+		test('a recovery that resumes a restore across passes never opens the frozen original before the restore fences it', async () => {
+			const f = await open()
+			await f.deployFirst()
+			const id = await f.start()
+			const clone = restoreClone(id)
+			const recovered = await startRecovery(f.deps(), { ...TARGET, operationId: id, resolution: 'resume', actor: 'user:ops' })
+			expect(recovered).toMatchObject({ kind: 'started' })
+			// The first pass ends once the original is frozen, so the restore stops at its backup and the recovery at `resume`,
+			// holding the mode it copied from the restore at `list`.
+			const frozen = () => f.fake.requests().some((request) => request.startsWith('state application read-only'))
+			const first = await runBackupSchedule({ ...f.deps(), repositories: f.b.repositories, provider: f.provider, passSpent: frozen })
+			expect(first).toMatchObject({ unfinished: 1, errored: 0 })
+			expect(await f.operations()).toMatchObject([
+				{ kind: 'recovery', state: 'running', step: 'resume', target_mode: 'open' },
+				{ id, state: 'running', step: 'backup', target_mode: 'read-only' },
+			])
+			const sent = f.fake.requests().length
+
+			const second = await runBackupSchedule({ ...f.deps(), repositories: f.b.repositories, provider: f.provider })
+			expect(second).toMatchObject({ succeeded: 1, errored: 0 })
+			const requests = f.fake.requests().slice(sent)
+			// The restore's own fence goes first, in the mode its step holds; nothing opens the original on the way.
+			expect(requests[0]).toStartWith('state application read-only')
+			expect(requests.filter((request) => request.startsWith('state application open'))).toEqual([])
+			expect((await f.operations())[0]).toMatchObject({ kind: 'recovery', state: 'succeeded' })
+			expect(f.mode(clone)?.mode).toBe('open')
+			expect(f.mode('application')?.mode).toBe('inspect')
+		})
+
 		test('the pass carries on a recovery its request left running, which the restore under it no longer is the newest to', async () => {
 			const f = await open()
 			await f.deployFirst()

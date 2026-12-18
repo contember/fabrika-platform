@@ -184,3 +184,4 @@ rest of custom domains, a client address on a dedicated IPv4, a release and reco
 - [320](320-private-service-follow-ups.md): The private service has no local run (Lopata ignores `enableInternet`), a retried call can run twice, a platform refusal reads as the service's answer, and two Cloudflare API shapes are unprobed.
 - [321](321-data-import-follow-ups.md): An import's upload is never deleted, the clone keeps the developer's framework bookkeeping, a link may outlive its window by seconds, and no test follows an import request to its execution.
 - [322](322-the-run-log-relay-has-no-size-cap.md): The runner Worker keeps and rewrites a run's whole log on each flush with no byte cap; a very chatty build could press its memory.
+- [323](323-the-console-offers-recovery-on-an-operation-the-pass-has-not-taken.md): A restore, and a recovery that resumes one, wait for the maintenance pass, yet the console shows them stuck with both recovery buttons at once.

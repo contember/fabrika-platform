@@ -1402,8 +1402,11 @@ class OperationDriver {
 			let fenced: Published
 			if (row.kind === 'restore') {
 				fenced = await this.restoreFence(row)
-			} else if (row.kind === 'recovery' && row.step === 'restrict') {
+			} else if (row.kind === 'recovery' && (row.step === 'restrict' || row.step === 'resume')) {
 				// Its step publishes every mode it needs at the new generation, where one fenced in another mode would be refused.
+				// At `resume` that is the resumed operation's own successor fence, in the modes its step holds; the mode the
+				// recovery copied when it entered `resume` may be one that operation left since (`open` before a restore froze
+				// the original), and publishing it would open what that step keeps frozen.
 				fenced = { kind: 'acked', row }
 			} else {
 				fenced = await this.publish(row, row.target_mode)
