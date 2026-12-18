@@ -754,12 +754,20 @@ export function createControlRpcRouter(
 					controlCall(() => dataImportUploadUseCase({ ...dataContext(ctx), signal: ctx.request.signal }, input))
 				),
 			}),
-			// The installation's and every application's databases, for a copy outside the account: a global grant, never a
-			// preset's, and no approval gate, so a scheduled copy under a key holding only `data.dump` runs unattended.
+			// The installation's and every application's databases, and an environment's consistent backups by id, for a copy
+			// outside the account: a global grant, never a preset's, and no approval gate, so a scheduled copy under a key
+			// holding only `data.dump` runs unattended.
 			dump: rpc.procedure.input(dataDumpInputSchema).require(CONTROL_ACTIONS.DATA_DUMP).mutation(({ ctx, input }) =>
 				controlCall(() => {
 					const deps = buildDeps(ctx.env, ctx.provider, ctx.auth)
-					return dataDumpUseCase({ repositories: deps.repositories, provider: deps.provider, auth: ctx.auth, signal: ctx.request.signal }, input)
+					return dataDumpUseCase({
+						repositories: deps.repositories,
+						provider: deps.provider,
+						auth: ctx.auth,
+						signal: ctx.request.signal,
+						...(ctx.provider.filesRelocation === undefined ? {} : { files: ctx.provider.filesRelocation }),
+						...(ctx.provider.dumpUploads === undefined ? {} : { dumpUploads: ctx.provider.dumpUploads }),
+					}, input)
 				})
 			),
 			backups: rpc.router({

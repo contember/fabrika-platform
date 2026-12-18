@@ -630,11 +630,14 @@ export type RecoverDataOperationInput = z.infer<typeof recoverDataOperationInput
 
 /**
  * A database dump: one of the installation's own databases by its provider name (`db`, `operationsdb` on Zerops), or an
- * application environment's. `fresh` takes a backup first; without it the newest stored one is handed out.
+ * application environment's. `fresh` takes a backup first; without it the newest stored one is handed out. `backup`
+ * names one of the environment's consistent backups (`DataBackupDto.id`, ADR-0070 §5) instead, the rewound one a
+ * restore took included; it takes no `fresh`.
  */
 export const dataDumpInputSchema = z.discriminatedUnion('kind', [
 	z.object({ kind: z.literal('installation'), store: z.string().regex(/^[a-z0-9][a-z0-9-]{0,62}$/), fresh: z.boolean().optional() }).strict(),
-	z.object({ kind: z.literal('environment'), appId: nonEmpty, env: nonEmpty, fresh: z.boolean().optional() }).strict(),
+	z.object({ kind: z.literal('environment'), appId: nonEmpty, env: nonEmpty, fresh: z.boolean().optional(), backup: z.string().uuid().optional() })
+		.strict(),
 ])
 
 export type DataDumpInput = z.infer<typeof dataDumpInputSchema>
@@ -647,7 +650,7 @@ export type DataRehearsalOutcome = 'pending' | 'passed' | 'failed'
 
 /**
  * One consistent backup as `data.read` shows it: identifiers, states, codes, sizes and timestamps. It carries no free
- * text and no content; downloading a dump is `data.content.read`.
+ * text and no content; downloading its dump is `data.dump` with `backup`.
  */
 export interface DataBackupDto {
 	/** The backup's record. */

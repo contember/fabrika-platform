@@ -601,6 +601,10 @@ other environment, before the provider prepares anything, and the write maps a r
   The provider's optional `backups.download` (Zerops) answers a single-use link to the newest backup of one of the
   installation's databases (`kind: 'installation'`, by name) or of an environment's (`providerEnvironment`), or, with
   `fresh`, of a backup it takes first, waited for `DATA_DUMP_FRESH_WAIT_MS` (50 s, inside nginx's default 60 s read timeout).
+  With `backup` it names one of an environment's own consistent backups instead (a `rewound` one included; Cloudflare,
+  through `filesRelocation.bucketName` and `dumpUploads.downloadUrl`): the dump must be complete (`size_bytes`) and its
+  manifest still in the environment's files bucket, else a 409, and the answer is two presigned `GET` links (`url`,
+  `manifestUrl`) valid `BACKUP_LINK_SECONDS`; `fresh` beside it is a 400.
   `data.dump` is checked as a global grant only, no device preset carries it, and no approval gate judges it, so a key
   holding only it runs a scheduled copy. The hand-out is audited (`data.dump`) before the answer leaves, and a failed
   audit hands out nothing. The link is a credential: it is in the answer and nowhere else, never in the audit row, a

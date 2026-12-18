@@ -85,9 +85,22 @@ export async function readBackupTables(
 	backup: OpsDumpSource,
 	signal: AbortSignal,
 ): Promise<readonly OpsDumpTable[] | null> {
+	return (await readBackupManifest(uploads, bucket, backup, signal))?.tables ?? null
+}
+
+/**
+ * The manifest of a consistent backup in `bucket`; `null` when it is missing, does not parse or names another dump. A
+ * storage error is thrown.
+ */
+export async function readBackupManifest(
+	uploads: ProviderDumpUploads,
+	bucket: string,
+	backup: OpsDumpSource,
+	signal: AbortSignal,
+): Promise<OpsDumpManifest | null> {
 	const manifest = await readManifest(uploads, bucket, OPS_DUMP_KEY({ ...backup, consistent: true }, 'manifest'), signal)
 	if (manifest === 'absent' || manifest === 'invalid') return null
-	return manifest.object === backup.object && manifest.dump === backup.dump && manifest.consistent ? manifest.tables : null
+	return manifest.object === backup.object && manifest.dump === backup.dump && manifest.consistent ? manifest : null
 }
 
 async function readManifest(

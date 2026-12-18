@@ -860,13 +860,16 @@ export interface ProviderFilesRelocation {
 }
 
 /**
- * How a dump made outside the environment reaches its files bucket, for an import (ADR-0099): Control issues a write URL
- * for one key, and reads back what was written. A URL is a credential; no method logs or throws one, and every request
- * that carries a credential follows no redirect.
+ * How a dump crosses the environment's files bucket: Control issues a write URL for one key, for an import (ADR-0099), a
+ * read URL for one key, for an operator's download of a consistent backup (`data.dump`), and reads back what was
+ * written. A URL is a credential; no method logs or throws one, and every request that carries a credential follows no
+ * redirect.
  */
 export interface ProviderDumpUploads {
 	/** A URL that takes one `PUT` of the object `key` in `bucket` until `expiresInSeconds` from now. */
 	uploadUrl(bucket: string, key: string, expiresInSeconds: number, signal: AbortSignal): Promise<string>
+	/** A URL that answers a `GET` of the object `key` in `bucket` until `expiresInSeconds` from now. */
+	downloadUrl(bucket: string, key: string, expiresInSeconds: number, signal: AbortSignal): Promise<string>
 	/** The object's bytes; null when there is none of that key. Throws past `maxBytes`, reading no more than that. */
 	read(bucket: string, key: string, maxBytes: number, signal: AbortSignal): Promise<Uint8Array | null>
 }

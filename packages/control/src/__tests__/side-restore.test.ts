@@ -266,6 +266,7 @@ for (const backend of backends) {
 			const files = namingFiles()
 			const uploads: ProviderDumpUploads = {
 				uploadUrl: (bucket, key, seconds) => Promise.resolve(`https://storage.test/${bucket}/${key}?expires=${seconds}`),
+				downloadUrl: () => Promise.reject(new Error('a side restore downloads nothing')),
 				read: (bucket, key) => {
 					// A backup's manifest is the one its export wrote beside its parts, in the environment's bucket.
 					const written = [...fake.manifests.values()].find((manifest) => OPS_DUMP_KEY(manifest, 'manifest') === key)

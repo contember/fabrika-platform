@@ -79,7 +79,7 @@ import {
 	parseDeviceLifetime,
 } from './control-oauth.js'
 import { credentialOrigin, type OriginSource } from './credential-origin.js'
-import { downloadDump, DUMP_USAGE, dumpInput, dumpJson, dumpLine } from './dump.js'
+import { downloadBackupAsSqlite, downloadDump, DUMP_USAGE, dumpInput, dumpJson, dumpLine } from './dump.js'
 
 const jsonValueSchema: z.ZodType<JsonValue> = z.lazy(() =>
 	z.union([z.null(), z.string(), z.number(), z.boolean(), z.array(jsonValueSchema), z.record(jsonValueSchema)])
@@ -141,7 +141,7 @@ Usage:
                            --expires-in=<seconds> --wait
   fabrika control external-apps list | get <app> | put --file=<app.json> | delete <app>   [--iam-url=<origin>]
   fabrika control oauth-clients list | put --file=<client.json> | delete <client id>   [--iam-url=<origin>]
-  fabrika control dump --store=<name> | --app=<id> --env=<name>  --out=<file> [--fresh]
+  fabrika control dump --store=<name> | --app=<id> --env=<name> [--backup=<id>]  --out=<file> [--fresh]
 
 \`register\` CREATES an app and refuses a second one with the same id. Re-registering a changed
 manifest — a new import document, or a new \`zerops.yaml\` of an app without a contract — is
@@ -1586,13 +1586,23 @@ const runDump = async (flags: Flags, env: Readonly<Record<string, string | undef
 	const store = optional(flags, 'store')
 	const app = optional(flags, 'app')
 	const environment = optional(flags, 'env')
+	const backup = optional(flags, 'backup')
 	const input = dumpInput({
 		fresh: flags.fresh,
 		...(store === undefined ? {} : { store }),
 		...(app === undefined ? {} : { app }),
 		...(environment === undefined ? {} : { env: environment }),
+		...(backup === undefined ? {} : { backup }),
 	})
 	const client = controlClient(flags, env)
+	if (backup !== undefined) {
+		const { writeDumpSqliteFile } = await import('@fabrika/app/dump')
+		const { dump: dto, written } = await downloadBackupAsSqlite(out, () => client.data.dump(input), fetch, writeDumpSqliteFile)
+		const rows = written.tables.reduce((total, table) => total + table.rows, 0)
+		console.warn(`${written.tables.length} tables, ${rows} rows, each table checked against the backup's manifest`)
+		emit(flags, dumpJson(dto, written), () => dumpLine(dto, written))
+		return
+	}
 	const { dump: dto, written } = await downloadDump(out, () => client.data.dump(input), fetch)
 	if (dto.shared) console.warn(`${dto.store} is the namespace's shared database: the file holds every application that shares it`)
 	emit(flags, dumpJson(dto, written), () => dumpLine(dto, written))

@@ -92,6 +92,9 @@ label the envelope a registration carries.
 - `control dump` (`src/dump.ts`) is one `data.dump` call and a download of the link it answers: into a new `0600` file
   (refused before the link is spent when the path exists), under `<file>.partial` until the body is whole, with no
   redirect followed. The link reaches no output and no error; a transport error is reported as the fact only.
+  With `--backup=<id>` it reads the manifest link first, downloads the data under the same rules and writes a new
+  SQLite file with `@fabrika/app/dump`'s `writeDumpSqliteFile` (imported only by this form), which checks each part's
+  digest, each table's count and hash and the foreign keys, and leaves no file when any check fails.
 - **Do not add source-connection verbs.** Creating a GitHub App connection needs a
   human principal (ADR-0029); the console owns it.
 

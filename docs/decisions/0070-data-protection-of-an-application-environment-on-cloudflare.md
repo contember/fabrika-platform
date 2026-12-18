@@ -260,7 +260,11 @@ refuses another format.
   and the sweep deletes the bytes only once the key is past the window. A restored row keeps its file's original key,
   so the bytes are still there for any backup within its retention, and a restore cancels the queued deletion of every
   key its rows reference before the object opens.
-- **Access** follows ADR-0069 §2: `data.read` lists backups; only `data.content.read` downloads a dump.
+- **Access** follows ADR-0069 §2: `data.read` lists backups. Downloading a backup's dump is `data.dump` naming the
+  backup (a global grant only, in no device preset, audited before the links leave, as for a provider's backup):
+  Control hands two short-lived presigned links, the data and the manifest, and `fabrika control dump --backup`
+  writes the dump into a new SQLite file, each part and table checked against the manifest. A `rewound` backup is the
+  one way to read the rows a side restore put back to its time.
 
 ### 6. The importer
 

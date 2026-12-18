@@ -5,7 +5,7 @@
 // quotes one, nor a response body that could echo one.
 
 import { OPS_STATE_KEY } from '@fabrika/auth-core'
-import { presignPut, sha256Hex, type SignableRequest, type SigningCredentials, signRequest } from '@fabrika/aws-signing'
+import { presignGet, presignPut, sha256Hex, type SignableRequest, type SigningCredentials, signRequest } from '@fabrika/aws-signing'
 import {
 	isRefusalForGood,
 	type ProviderFilesObject,
@@ -66,6 +66,8 @@ export interface R2S3Client {
 	send(request: R2S3Request, signal: AbortSignal): Promise<Response>
 	/** A presigned `PUT` of `key` in `bucket`, valid `expiresInSeconds` from now. The URL is a credential. */
 	presignPut(bucket: string, key: string, expiresInSeconds: number, signal: AbortSignal): Promise<string>
+	/** A presigned `GET` of `key` in `bucket`, valid `expiresInSeconds` from now. The URL is a credential. */
+	presignGet(bucket: string, key: string, expiresInSeconds: number, signal: AbortSignal): Promise<string>
 }
 
 /**
@@ -114,19 +116,25 @@ function assertBucket(bucket: string): void {
 export function createR2S3Client(options: WorkerSecretsOptions): R2S3Client {
 	let credentials: SigningCredentials | null = null
 	const origin = () => `https://${options.accountId}.r2.cloudflarestorage.com`
+	const presignObject = async (
+		presign: typeof presignGet,
+		bucket: string,
+		key: string,
+		expiresInSeconds: number,
+		signal: AbortSignal,
+	): Promise<string> => {
+		if (!ACCOUNT_ID.test(options.accountId)) throw new Error('cloudflare: the account id is not one')
+		assertBucket(bucket)
+		assertSignableKey(key)
+		credentials ??= await deriveCredentials(options, signal)
+		return await presign({ origin: origin(), path: `/${bucket}/${key}` }, credentials, { region: 'auto', service: 's3' }, new Date(), expiresInSeconds)
+	}
 	return {
 		async presignPut(bucket, key, expiresInSeconds, signal) {
-			if (!ACCOUNT_ID.test(options.accountId)) throw new Error('cloudflare: the account id is not one')
-			assertBucket(bucket)
-			assertSignableKey(key)
-			credentials ??= await deriveCredentials(options, signal)
-			return await presignPut(
-				{ origin: origin(), path: `/${bucket}/${key}` },
-				credentials,
-				{ region: 'auto', service: 's3' },
-				new Date(),
-				expiresInSeconds,
-			)
+			return await presignObject(presignPut, bucket, key, expiresInSeconds, signal)
+		},
+		async presignGet(bucket, key, expiresInSeconds, signal) {
+			return await presignObject(presignGet, bucket, key, expiresInSeconds, signal)
 		},
 		async send(request, signal) {
 			if (!ACCOUNT_ID.test(options.accountId)) throw new Error('cloudflare: the account id is not one')

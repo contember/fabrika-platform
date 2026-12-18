@@ -1,4 +1,6 @@
+import { dumpSqliteFile } from '@fabrika/app/dump'
 import type { DataDumpDto } from '@fabrika/control-contract'
+import { Database } from 'bun:sqlite'
 import { afterEach, describe, expect, test } from 'bun:test'
 import { mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -8,6 +10,9 @@ import { downloadDump, dumpInput } from '../dump.js'
 
 const LINK = 'https://proxy.app-prg1.zerops.io/api/rest/public/backup/download?token=link-secret'
 const BODY = new TextEncoder().encode('PK\u0003\u0004 a zip of pg_dump files')
+const BACKUP_ID = '01a2513b-5ed7-70f6-b9f8-f7a6f2d2aa05'
+const DATA_LINK = 'https://acct.r2.cloudflarestorage.com/bucket/data?X-Amz-Signature=data-secret'
+const MANIFEST_LINK = 'https://acct.r2.cloudflarestorage.com/bucket/manifest?X-Amz-Signature=manifest-secret'
 const CONTROL_ENV = { FABRIKA_CONTROL_URL: 'https://control.example', FABRIKA_CONTROL_KEY: 'px_test' } as const
 
 const dto = (overrides: Partial<DataDumpDto> = {}): DataDumpDto => ({
@@ -44,6 +49,14 @@ describe('dumpInput', () => {
 		expect(dumpInput({ app: 'crm', env: 'prod', fresh: true })).toEqual({ kind: 'environment', appId: 'crm', env: 'prod', fresh: true })
 		expect(() => dumpInput({ store: 'db', app: 'crm', fresh: false })).toThrow('takes no --app or --env')
 		expect(() => dumpInput({ app: 'crm', fresh: false })).toThrow('dump needs --store=<name>, or --app=<id> with --env=<name>')
+		expect(dumpInput({ app: 'crm', env: 'prod', backup: BACKUP_ID, fresh: false })).toEqual({
+			kind: 'environment',
+			appId: 'crm',
+			env: 'prod',
+			backup: BACKUP_ID,
+		})
+		expect(() => dumpInput({ app: 'crm', env: 'prod', backup: BACKUP_ID, fresh: true })).toThrow('takes no --fresh')
+		expect(() => dumpInput({ store: 'db', backup: BACKUP_ID, fresh: false })).toThrow('not --store')
 	})
 })
 
@@ -132,5 +145,82 @@ describe('fabrika control dump', () => {
 		expect(lines).toEqual([`${out}\t${BODY.byteLength}\tpostgres\t2026-12-05 09:00:06\t2026-12-05T09:00:06.000Z`])
 		expect(warnings.join('\n')).toContain("postgres is the namespace's shared database")
 		expect([...lines, ...warnings].join('\n')).not.toContain('link-secret')
+	})
+})
+
+describe('fabrika control dump --backup', () => {
+	/** A consistent dump of a small SQLite file, as an object's export writes it. */
+	const backupOf = async (directory: string) => {
+		const source = join(directory, 'source.sqlite')
+		const database = new Database(source, { create: true })
+		database.run('CREATE TABLE notes (id INTEGER PRIMARY KEY, body TEXT NOT NULL)')
+		database.run(`INSERT INTO notes (id, body) VALUES (1, 'kept at T'), (7, 'also kept')`)
+		database.close()
+		return await dumpSqliteFile(source, `sha256:${'b'.repeat(64)}`)
+	}
+
+	test('writes the backup as a 0600 SQLite file, removes the downloaded data and prints neither link', async () => {
+		const directory = await scratch()
+		const dumped = await backupOf(directory)
+		const out = join(directory, 'at-t.sqlite')
+		const sent: unknown[] = []
+		globalThis.fetch = asFetch(async (input, init) => {
+			const url = String(input)
+			if (url === DATA_LINK || url === MANIFEST_LINK) {
+				expect(init?.redirect).toBe('manual')
+				return new Response(url === DATA_LINK ? dumped.data : JSON.stringify(dumped.manifest))
+			}
+			sent.push(JSON.parse(String(init?.body)))
+			return Response.json({
+				result: dto({ url: DATA_LINK, manifestUrl: MANIFEST_LINK, store: 'application', backup: BACKUP_ID, bytes: dumped.data.byteLength }),
+			})
+		})
+		const lines: string[] = []
+		const warnings: string[] = []
+		const info = console.info
+		const warn = console.warn
+		console.info = (...args: unknown[]) => void lines.push(args.join(' '))
+		console.warn = (...args: unknown[]) => void warnings.push(args.join(' '))
+		try {
+			await runControlCli('dump', ['--app=notes', '--env=prod', `--backup=${BACKUP_ID}`, `--out=${out}`, '--json'], undefined, CONTROL_ENV)
+		} finally {
+			console.info = info
+			console.warn = warn
+		}
+		expect(sent).toEqual([{ method: 'data.dump', input: { kind: 'environment', appId: 'notes', env: 'prod', backup: BACKUP_ID } }])
+		const restored = new Database(out, { readonly: true })
+		expect(restored.query('SELECT id, body FROM notes ORDER BY id').all()).toEqual([{ id: 1, body: 'kept at T' }, { id: 7, body: 'also kept' }])
+		restored.close()
+		expect((await stat(out)).mode & 0o777).toBe(0o600)
+		expect((await readdir(directory)).sort()).toEqual(['at-t.sqlite', 'source.sqlite'])
+		expect(JSON.parse(lines.join('\n'))).toMatchObject({ path: out, backup: BACKUP_ID, tables: [{ name: 'notes', rows: 2 }] })
+		expect(warnings.join('\n')).toContain('1 tables, 2 rows')
+		expect([...lines, ...warnings].join('\n')).not.toMatch(/data-secret|manifest-secret/)
+	})
+
+	test('a backup whose data differs from its manifest leaves no file', async () => {
+		const directory = await scratch()
+		const dumped = await backupOf(directory)
+		const out = join(directory, 'at-t.sqlite')
+		const tampered = dumped.data.slice()
+		tampered[tampered.length - 9] = (tampered[tampered.length - 9] ?? 0) ^ 0xff
+		globalThis.fetch = asFetch(async (input) => {
+			const url = String(input)
+			if (url === DATA_LINK) return new Response(tampered)
+			if (url === MANIFEST_LINK) return new Response(JSON.stringify(dumped.manifest))
+			return Response.json({ result: dto({ url: DATA_LINK, manifestUrl: MANIFEST_LINK, backup: BACKUP_ID }) })
+		})
+		await expect(runControlCli('dump', ['--app=notes', '--env=prod', `--backup=${BACKUP_ID}`, `--out=${out}`], undefined, CONTROL_ENV)).rejects
+			.toThrow('is not the one its manifest lists')
+		expect(await readdir(directory)).toEqual(['source.sqlite'])
+	})
+
+	test('a Control that hands no manifest link is refused before anything is written', async () => {
+		const directory = await scratch()
+		const out = join(directory, 'at-t.sqlite')
+		globalThis.fetch = asFetch(async () => Response.json({ result: dto({ backup: BACKUP_ID }) }))
+		await expect(runControlCli('dump', ['--app=notes', '--env=prod', `--backup=${BACKUP_ID}`, `--out=${out}`], undefined, CONTROL_ENV)).rejects
+			.toThrow('handed no manifest link')
+		expect(await readdir(directory)).toEqual([])
 	})
 })

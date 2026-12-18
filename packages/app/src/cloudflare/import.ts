@@ -391,8 +391,8 @@ async function loadPart(target: ImportTarget, source: OpsDumpSource, manifest: O
 	return jsonResponse(ack, 'refused' in ack ? OPS_DATA_REFUSED_STATUS : 200)
 }
 
-/** Writes one row; answers whether it has a deferred key for the link pass to set. */
-function insertRow(storage: SqliteStorage, table: OpsDumpTablePlan, row: readonly OpsDumpValue[]): boolean {
+/** Writes one row; answers whether it has a deferred key for the link pass to set. A SQLite file's writer shares it. */
+export function insertRow(storage: SqliteStorage, table: OpsDumpTablePlan, row: readonly OpsDumpValue[]): boolean {
 	const [rowid, ...values] = row
 	// Inline, so a row of a table at workerd's column limit binds no more parameters than its columns.
 	const key = opsDumpRowidSql(rowid ?? null)
@@ -561,7 +561,7 @@ function cursorKey(cursor: OpsDumpCursor): string {
 }
 
 /** One keyset page of `table` after the rowid `after`: each row its rowid, then its columns, as the producer reads them. */
-function readPage(storage: SqliteStorage, table: OpsDumpTablePlan, after: string | null): (readonly OpsDumpValue[])[] {
+export function readPage(storage: SqliteStorage, table: OpsDumpTablePlan, after: string | null): (readonly OpsDumpValue[])[] {
 	const condition = after === null ? '' : `WHERE ${quote(table.keyset)} > CAST(? AS INTEGER)`
 	const query = (sql: string) => after === null ? storage.sql.exec(sql).toArray() : storage.sql.exec(sql, after).toArray()
 	return readOpsDumpPage(query, table, condition, OPS_DUMP_PAGE_ROWS).map((row) => row.values)
@@ -690,7 +690,7 @@ async function readPart(
 }
 
 /** `bytes` as one gzip member, or `null` when it does not decompress, decompresses past `bound`, or is not UTF-8. */
-async function gunzipWithin(bytes: Uint8Array, bound: number): Promise<string | null> {
+export async function gunzipWithin(bytes: Uint8Array, bound: number): Promise<string | null> {
 	const reader = new Blob([bytes.slice()]).stream().pipeThrough(new DecompressionStream('gzip')).getReader()
 	const chunks: Uint8Array[] = []
 	let total = 0
