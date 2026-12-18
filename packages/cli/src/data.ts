@@ -38,6 +38,7 @@ Usage:
   fabrika env backups <app> <env> [--json]
   fabrika env backups schedule <app> <env> [on|off] [--wait] [--json]
   fabrika env restore <app> <env> --at=<time> [--wait] [--json]
+  fabrika env restore <app> <env> --backup=<id> [--wait] [--json]
   fabrika env relocate-files <app> <env> [--wait] [--json]
   fabrika env import <app> <env> <file.sqlite> [--files-from=<env>] [--wait] [--json]
 
@@ -81,6 +82,17 @@ object, ordinary traffic is pointed at the clone, which serves the current data 
 rewound to that time and kept in \`inspect\`, serving nothing. The restore then backs the rewound original up: that
 backup, \`rewound\` in \`backups\`, holds the rows as they were at that time; \`fabrika control dump --backup\`
 downloads it. It starts a data operation and prints it; \`operations\` follows it. It needs \`data.manage\`.
+
+\`restore --backup\` serves one of the environment's recorded backups again, such as the \`rewound\` one a restore to a
+time took: the environment is put back to the data that backup holds. It is a side restore too: the serving object is
+frozen read-only and backed up, the chosen backup, not that one, is imported into a new clone object, and ordinary traffic
+is pointed at the clone. Nothing is rewound: the original is kept in \`inspect\`, serving nothing, with the data as it
+was frozen, and the backup taken at the freeze holds it too; what was written since the chosen backup no longer serves.
+The backup must be the environment's, succeeded and not expired, and hold the migrations the environment's object
+applied: one taken before a migration applied since is refused, and deploying older code does not change that. Its
+operation names the backup
+(\`restoreBackup\` in \`--json\`). It needs \`data.manage\`, as \`--at\` does, and on a protected environment a key's
+waits for a person in the same way.
 
 \`relocate-files\` moves the environment's files bucket to the installation's location hint, on a provider that can:
 a new bucket is created there, every object of the old one is copied into it and verified, and the environment is
@@ -141,6 +153,8 @@ interface EnvArgs {
 	readonly url: string | undefined
 	/** \`''\` when \`--at\` closes the arguments with no time after it. */
 	readonly at: string | undefined
+	/** The recorded backup a restore serves again; \`''\` when \`--backup\` closes the arguments. */
+	readonly backup: string | undefined
 	/** The environment an import copies its stored files from. */
 	readonly filesFrom: string | undefined
 }
@@ -152,7 +166,7 @@ const COMMAND_FORMS: Readonly<Record<string, string>> = {
 	recover: '<app> <env> <operationId> <resume|open|rollback> [--wait] [--json]',
 	backups: '<app> <env> [--json]',
 	'backups schedule': '<app> <env> [on|off] [--wait] [--json]',
-	restore: '<app> <env> --at=<time> [--wait] [--json]',
+	restore: '<app> <env> --at=<time> | --backup=<id> [--wait] [--json]',
 	'relocate-files': '<app> <env> [--wait] [--json]',
 	import: '<app> <env> <file.sqlite> [--files-from=<env>] [--wait] [--json]',
 }
@@ -164,6 +178,7 @@ const parseEnvArgs = (argv: readonly string[]): EnvArgs => {
 	let wait = false
 	let url: string | undefined
 	let at: string | undefined
+	let backup: string | undefined
 	let filesFrom: string | undefined
 	for (let index = 0; index < argv.length; index++) {
 		const arg = argv[index] ?? ''
@@ -173,12 +188,14 @@ const parseEnvArgs = (argv: readonly string[]): EnvArgs => {
 		else if (arg.startsWith('--url=')) url = arg.slice('--url='.length)
 		else if (arg.startsWith('--at=')) at = arg.slice('--at='.length)
 		else if (arg === '--at') at = argv[++index] ?? ''
+		else if (arg.startsWith('--backup=')) backup = arg.slice('--backup='.length)
+		else if (arg === '--backup') backup = argv[++index] ?? ''
 		else if (arg.startsWith('--files-from=')) filesFrom = arg.slice('--files-from='.length)
 		else if (arg === '--files-from') filesFrom = argv[++index] ?? ''
 		else if (arg.startsWith('-')) throw new Error(`Unknown option: ${arg}`)
 		else positional.push(arg)
 	}
-	return { positional, json, content, wait, url, at, filesFrom }
+	return { positional, json, content, wait, url, at, backup, filesFrom }
 }
 
 /** The positional words of `command`, exactly `count` of them. */
@@ -198,11 +215,12 @@ const ERROR_CODE = /^[a-z][a-z0-9_]{0,63}$/
 const OPERATION_WORD = /^[a-z][a-z0-9_-]{0,31}$/
 
 /** An operation as the CLI prints it: its kind and step are words, since a newer Control adds to both. */
-interface DataOperationLine extends Omit<DataOperationDto, 'kind' | 'step' | 'importRefusal' | 'filesFrom'> {
+interface DataOperationLine extends Omit<DataOperationDto, 'kind' | 'step' | 'importRefusal' | 'filesFrom' | 'restoreBackup'> {
 	readonly kind: string
 	readonly step: string
 	readonly importRefusal: NonNullable<DataOperationDto['importRefusal']> | null
 	readonly filesFrom: NonNullable<DataOperationDto['filesFrom']> | null
+	readonly restoreBackup: string | null
 }
 
 /** The known fields of an operation, validated; a field a newer Control adds is dropped, never printed. */
@@ -251,6 +269,8 @@ const dataOperationSchema: z.ZodType<DataOperationLine, z.ZodTypeDef, unknown> =
 		copied: z.number().int().nonnegative(),
 		missing: z.number().int().nonnegative(),
 	}).nullable().default(null),
+	// Absent from a Control before a restore could serve a recorded backup.
+	restoreBackup: z.string().uuid().nullable().default(null),
 })
 
 interface Target {
@@ -431,6 +451,7 @@ const emitOperation = (args: EnvArgs, operation: DataOperationLine): void => {
 	if (refused !== null) note(refused)
 	const missing = missingFilesNote(operation)
 	if (missing !== null) note(missing)
+	if (operation.restoreBackup !== null) note(`it serves backup ${operation.restoreBackup} again`)
 	if (operation.state === 'failed') note(`open the environment past it: fabrika env recover ${coordinates} ${operation.id} open`)
 	emit(args, operation, () => operationLine(operation))
 }
@@ -522,6 +543,11 @@ const runBackupSchedule = async (args: EnvArgs, env: Environment): Promise<void>
 
 const runRestore = async (args: EnvArgs, env: Environment): Promise<void> => {
 	const [appId = '', environment = ''] = words('restore', args, 2)
+	if (args.at !== undefined && args.backup !== undefined) throw new Error('--at and --backup exclude each other: name a time or a backup')
+	if (args.backup !== undefined) {
+		await runRestoreBackup(args, env, { appId, env: environment }, args.backup)
+		return
+	}
 	if (args.at === undefined || args.at === '') throw usage('restore')
 	// The contract's own rule for `at`, checked before anything is sent; whether it lies in the past is Control's to decide.
 	const input = startDataOperationInputSchema.safeParse({ appId, env: environment, kind: 'restore', at: args.at })
@@ -530,6 +556,34 @@ const runRestore = async (args: EnvArgs, env: Environment): Promise<void> => {
 	const result = await directWrite(client, args, () => client.data.start(input.data))
 	if (result === null) return
 	emitOperation(args, parseOperation(result, { appId, env: environment }))
+}
+
+/** One issue of a validation refusal, as Control's RPC answers it; the rest of it is not read. */
+const validationIssues = z.array(z.object({ code: z.string(), message: z.string() }))
+
+/** An older Control's strict start schema refuses \`backup\` as an unknown key of a restore. */
+const refusesBackup = (error: unknown): boolean => {
+	if (!(error instanceof RpcError) || error.httpStatus !== 400) return false
+	const issues = validationIssues.safeParse(error.issues)
+	return issues.success && issues.data.some((issue) => issue.code === 'unrecognized_keys' && issue.message.includes("'backup'"))
+}
+
+const runRestoreBackup = async (args: EnvArgs, env: Environment, target: Target, backup: string): Promise<void> => {
+	if (backup === '') throw usage('restore')
+	const input = startDataOperationInputSchema.safeParse({ ...target, kind: 'restore', backup })
+	if (!input.success) throw new Error(`A backup is named by its id as \`fabrika env backups\` lists it, not "${backup}"`)
+	const client = controlClient(args, env)
+	let result: unknown
+	try {
+		result = await directWrite(client, args, () => client.data.start(input.data))
+	} catch (error) {
+		if (refusesBackup(error)) {
+			throw new Error('this release of the control plane does not offer --backup: it restores only to a time (--at); retrying will not change that')
+		}
+		throw error
+	}
+	if (result === null) return
+	emitOperation(args, parseOperation(result, target))
 }
 
 const runRelocateFiles = async (args: EnvArgs, env: Environment): Promise<void> => {
@@ -680,6 +734,7 @@ export const runEnvCli = async (command: string | undefined, argv: readonly stri
 		const args = parseEnvArgs(argv)
 		if (args.content && command !== 'inspect') throw new Error('--content applies to `env inspect` only')
 		if (args.at !== undefined && command !== 'restore') throw new Error('--at applies to `env restore` only')
+		if (args.backup !== undefined && command !== 'restore') throw new Error('--backup applies to `env restore` only')
 		if (args.filesFrom !== undefined && command !== 'import') throw new Error('--files-from applies to `env import` only')
 		if (args.wait && (command === 'inspect' || command === 'operations')) throw new Error('--wait applies to a write only')
 		await run(args, env)
