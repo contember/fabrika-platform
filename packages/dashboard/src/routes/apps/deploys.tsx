@@ -1,6 +1,7 @@
 import { createPage, Link } from '@buzola/router'
 import { AppFrame, loadAppFrame, useEnvironmentStates } from '../../components/app/AppFrame'
 import { DeployButton } from '../../components/app/DeployButton'
+import { Clip } from '../../components/Clip'
 import { Icon } from '../../components/Icon'
 import { RunDuration, RunReview } from '../../components/RunDuration'
 import { RunStatus } from '../../components/Status'
@@ -77,7 +78,7 @@ export default createPage()
 							</td>
 							<td>{run.env}</td>
 							<td>
-								<code>{shortRef(run.ref)}</code>
+								<Clip code value={shortRef(run.ref)} />
 							</td>
 							<td>
 								<code>{shortSha(run.commitSha)}</code>

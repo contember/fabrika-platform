@@ -2,6 +2,7 @@ import { createPage, Link } from '@buzola/router'
 import { OPERATIONS_ACTIONS } from '@fabrika/operations-contract/access'
 import type { OperationsHealthCheckUpsertRequestDto } from '@fabrika/operations-contract/operator-api'
 import { useState } from 'react'
+import { Clip } from '../../../components/Clip'
 import { Status } from '../../../components/Status'
 import { mayDo } from '../../../lib/console-access'
 import { fmtDate } from '../../../lib/format'
@@ -105,7 +106,7 @@ export default createPage()
 										return (
 											<tr key={check.id}>
 												<td>
-													<code>{check.path}</code>
+													<Clip code value={check.path} />
 												</td>
 												<td>
 													<Status lamp={healthLamp(state)}>{state}</Status>

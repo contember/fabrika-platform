@@ -1,6 +1,7 @@
 import { Link } from '@buzola/router'
 import type { RunDto } from '../../lib/api'
 import { fmtAgo, fmtDate, shortRef, shortSha } from '../../lib/format'
+import { Clip } from '../Clip'
 import { Icon } from '../Icon'
 import { RunStatus } from '../Status'
 import { EmptyState, Table } from '../Table'
@@ -40,7 +41,7 @@ export function RecentRunsSection({ appId, runs }: { appId: string; runs: readon
 						</td>
 						<td>{run.env}</td>
 						<td>
-							<code>{shortRef(run.ref)}</code>
+							<Clip code value={shortRef(run.ref)} />
 						</td>
 						<td>
 							<code>{shortSha(run.commitSha)}</code>

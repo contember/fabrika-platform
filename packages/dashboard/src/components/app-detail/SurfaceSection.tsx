@@ -164,7 +164,7 @@ function SurfaceRow({ endpoint }: { endpoint: SurfaceEndpointDto }) {
 				</code>{' '}
 				<span className="muted small">{endpoint.kind}</span>
 			</td>
-			<td>
+			<td className="wrap">
 				{endpoint.requirement === null ? <span className="muted">nothing</span> : (
 					<>
 						<span className="muted small">{endpoint.callers.join(', ')}</span> <Words text={endpoint.requirement} />

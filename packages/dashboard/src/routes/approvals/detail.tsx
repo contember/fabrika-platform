@@ -473,12 +473,12 @@ function GroupRow(
 			<td>
 				<SubjectName row={row} />
 			</td>
-			{callers && <td>{requirement === null ? <span className="muted">nothing</span> : <Words text={requirement} />}</td>}
+			{callers && <td className="wrap">{requirement === null ? <span className="muted">nothing</span> : <Words text={requirement} />}</td>}
 			<td>
 				<ChangeLines changes={row.changes} crossOrigins={crossOrigins} inRow={callers} />
 			</td>
 			{callers && endpoints !== null && (
-				<td>
+				<td className="wrap">
 					<InFrontOf surface={surface} changes={row.changes} />
 				</td>
 			)}
