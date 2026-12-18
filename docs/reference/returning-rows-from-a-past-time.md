@@ -146,14 +146,31 @@ the stored files its rows reference included. The original environment keeps ser
    fabrika env import <app> <copy> at-time.sqlite --files-from=<env> --wait
    ```
 
-   The CLI uploads the object keys the file's `fabrika_files` rows name beside the dump. Once a person approved it and
-   the upload links expired, the import copies each object from `<env>`'s files bucket into `<copy>`'s, before it
-   freezes `<copy>`, then imports the rows. `fabrika env operations <app> <copy> --json` shows the copy's progress
-   (`filesFrom`: the keys, how many were copied and how many were missing).
+   The CLI uploads the object keys the file's `fabrika_files` rows name beside the dump, read in the same snapshot as
+   the rows (at most 4 MiB of keys, about 100,000 stored files). Once a person approved it and the upload links
+   expired, the import copies each object from `<env>`'s files bucket into `<copy>`'s, before it freezes `<copy>`, then
+   imports the rows. `fabrika env operations <app> <copy> --json` shows the copy's progress in `filesFrom`: the source,
+   the SHA-256 of the keys file and the number of its keys, how many were copied and how many were missing. The keys
+   themselves are in the uploaded file only, never in the operation, a log or the audit.
 
-The import needs `data.manage` at `<copy>`, `data.read` at `<env>` and `data.content.write` granted globally. The person
-who approves it runs it, so needs the same, and `data.content.read` granted globally too, because it moves `<env>`'s
-content. It is refused on a protected `<copy>`, and on one whose object holds rows its migrations did not write.
+Who may ask for it, and who runs it:
+
+- **Asking.** `fabrika env import` signs in with a key or a device login, so it only asks: the import waits for a
+  person's approval. Asking needs `data.manage` at `<copy>` and `data.read` at `<env>`, and no content grant. Without
+  `data.read` at `<env>` the request answers as if `<env>` did not exist. A person whose console session calls
+  `data.start` itself starts the import at once, and needs what an approver needs.
+- **Approving and running.** The person who approves it runs it as themselves, so needs `data.manage` at `<copy>`,
+  `data.read` at `<env>`, and both `data.content.write` and `data.content.read` granted globally, because it moves
+  `<env>`'s content.
+
+It is refused on a protected `<copy>`, on one whose object holds rows its migrations did not write, and when `<env>` was
+never deployed (`files_source_not_deployed`) or has no files bucket (`no_source_files`).
+
+If the import fails after the copy began, the objects it copied stay in `<copy>`'s files bucket: the failed operation's
+`filesFrom.copied` says how many, and no row names them. Run the import again with the same file: each object already
+there with the source's bytes counts as copied without a second write. An object under one of the keys with other
+bytes fails the import with `files_target_exists` and is left as it is; that environment is not one nobody used, so
+delete and recreate `<copy>` and start again.
 
 `--files-from` cannot bring back a file whose bytes the source's sweep already deleted: one whose record was removed
 from `<env>` longer ago than the file retention (60 days by default). Its key is counted missing, the import goes on,

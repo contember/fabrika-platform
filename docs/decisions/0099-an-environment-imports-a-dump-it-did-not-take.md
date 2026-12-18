@@ -88,37 +88,47 @@ We will import a dump that the environment did not take, as a side restore whose
    key in the files bucket of the environment the rows came from, which the target's bucket lacks. `data.start` kind
    `import` may name `filesFrom`: another environment of the same application, and the SHA-256 and the number of a keys
    file. There is no application field, so no other application's bucket can be named. `fabrika env import --files-from`
-   reads the object keys of the file's `fabrika_files` rows (read-only, distinct, ascending), writes them one per line,
-   and uploads them through a third link of `data.imports.upload`, `__fabrika/backups/import/<dump>/files.txt`. A file
-   without stored files is refused by the CLI.
-   - **At the start** Control refuses an import whose provider has no files primitives (`no_relocation`), whose source
-     environment has no files bucket (`no_source_files`), or whose keys file is absent or not the approved digest and
-     count (`files_keys_mismatch`), or names a key under `__fabrika/` or out of ascending order (`files_keys_invalid`):
-     a copy of such a key would replace the target's own state.
+   reads the object keys of the file's `fabrika_files` rows (read-only, distinct, ascending) inside the dump's own read
+   transaction, so the keys and the rows are one snapshot of the file, writes them one per line, and uploads them through
+   a third link of `data.imports.upload`, `__fabrika/backups/import/<dump>/files.txt`. A file without stored files is
+   refused by the CLI.
+   - **At the start** Control refuses an import whose provider has no files primitives (`no_relocation`); whose source
+     environment has no succeeded deploy on record (`files_source_not_deployed`: the newest succeeded run that deployed a
+     commit, the record a restore redeploys from, since a bucket of the source's name alone proves nothing), whose files
+     bucket is the target's (`files_same_bucket`) or does not exist (`no_source_files`); or whose keys file is absent,
+     past its byte bound, or not the approved digest and count (`files_keys_mismatch`), or names a key under
+     `__fabrika/`, out of ascending order, or one the provider cannot name in a request (`files_keys_invalid`): a copy of
+     such a key would replace the target's own state or never be sent. Nothing is recorded.
    - **The step `copy`** runs after `list`, so after the upload window closed, and before `restrict`: nothing is frozen
-     and the clone has loaded nothing. It reads the keys file again at each pass and holds it to the approved digest and
-     count. For each key after the recorded one it asks the source bucket for the object (`head`): an absent one is
-     counted missing and the import goes on; one `copy` cannot take fails `object_too_large` or
-     `object_key_unaddressable`; any other is copied under the same key, replacing an earlier copy of it. A files request
-     refused for good fails `files_refused` with its status and storage code recorded, as a relocation's (ADR-0070 §12).
-     Every such failure leaves the environment open.
+     and the clone has loaded nothing. It checks the source's deploy record and bucket again, then reads the keys file
+     again at each pass and holds it to the approved digest and count. For each key after the recorded one it asks the
+     source bucket for the object (`head`): an absent one is counted missing and the import goes on, as is one the
+     source deletes between its `head` and its copy (404 `NoSuchKey`); one `copy` cannot take fails `object_too_large`.
+     It then asks the target bucket for the key. An absent one is copied under the same key. A present one that equals
+     the source's (size, metadata, the etag of a single-part object, the bytes of a multipart one, as a relocation
+     compares them) is counted copied without a write; any other fails `files_target_exists`, and nothing replaces it.
+     A files request refused for good fails `files_refused` with its status and storage code recorded, as a
+     relocation's (ADR-0070 §12). Every such failure leaves the environment open.
    - **Bounds.** As a relocation's copy, it records its progress after each key (the last key, the counts copied and
      missing, migration `0065`) and checks the pass's time before each, so a large set takes several maintenance passes
-     and a resumed one copies no recorded key again. The keys file is at most 16 MiB (`IMPORT_FILES_KEYS_MAX_BYTES`),
-     which bounds what one pass reads. The DTO's `filesFrom` carries the source, the digest, the count, and the copied
-     and missing counts.
-   - **Authorization**, in Control. The starter needs, beside the import's own checks, `data.read` at the source
-     environment, which is not the target; one the caller may not see answers as an absent environment. The approver
-     runs the import, so holds the same, and also `data.content.read` granted globally beside `data.content.write`, since
-     the approval moves another environment's content. The request shows the source environment and the number of keys.
-     Each import's start is audited (`data.start`: the dump, its digest, and the source and the count) before anything
-     is recorded. No key list is logged.
+     and a resumed one copies no recorded key again. The keys file is at most 4 MiB (`IMPORT_FILES_KEYS_MAX_BYTES`), which
+     bounds what one pass reads and holds: about 100,000 framework keys (`<kind>/<uuid>`). The approved count is bounded
+     only by what fits in those bytes. The DTO's `filesFrom` carries the source, the digest, the count, and the copied
+     and missing counts; never the keys.
+   - **Authorization**, in Control. Whoever asks for the import, a person who starts it directly or an agent's request
+     (`data.start` routed to a request, or `approvals.requests.create`, checked with the requester's own token), needs
+     `data.read` at the source environment, which is not the target; one the caller may not see answers as an absent
+     environment. A person who starts it directly also holds `data.content.read` granted globally beside
+     `data.content.write`; an agent that asks needs neither content grant. The approver runs the import, so holds the
+     source's `data.read` and both content grants, since the approval moves another environment's content. The request
+     shows the source environment and the number of keys. Each import's start is audited (`data.start`: the dump, its
+     digest, and the source and the count) before anything is recorded. No key list is logged.
 
 **Invariant:** an import never runs on a protected environment, never replaces rows its object's migrations did not
 write, never loads a manifest other than the approved one, and never starts without a person who holds
-`data.content.write`. It copies stored files only from an environment of the same application that the person who
-starts it may read, only the approved keys, never one under the platform's own prefix, and only once a person who holds
-`data.content.read` approved it.
+`data.content.write`. It copies stored files only from a deployed environment of the same application that whoever
+asked for it may read, only the approved keys, never one under the platform's own prefix, never over another object in
+the target's bucket, and only once a person who holds `data.content.read` started or approved it.
 
 ## Consequences
 
@@ -136,6 +146,14 @@ starts it may read, only the approved keys, never one under the platform's own p
   that file into a new environment with `--files-from` the restored one
   ([runbook](../reference/returning-rows-from-a-past-time.md#copy-the-environment-as-it-was-at-the-time)). The copy
   happens while the target is open and unused, so it lengthens no freeze.
+- Objects copied before a later failure (of the copy itself, or of any step after it) stay in the target's bucket:
+  nothing deletes them, and no row names them until an import succeeds. The failed operation's `filesFrom.copied` says
+  how many there are, and its `files_after` the last key the copy reached. They are the source's bytes under the same
+  keys, so a retried import of the same file counts each one copied without writing it again; a different file whose
+  keys name one of them with other bytes fails `files_target_exists`.
+- Two applications whose environment and application names join to one bucket name (`<env>-<app>-files`) share a
+  bucket; `files_same_bucket` refuses the copy only when the source's bucket is the target's own
+  ([backlog](../backlog/324-two-environments-can-name-one-files-bucket.md)).
 - An environment that was used cannot take an import. Its operator deletes and recreates it first.
 - The original object is kept in `inspect`, as after a restore. Nothing deletes it.
 - Protection is read when the import starts. Protecting the environment while an import runs does not stop it.

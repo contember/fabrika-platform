@@ -961,8 +961,9 @@ value itself writes different rows on every run and fails every import `holds_ro
 instead.
 `fabrika env operations` names the first table that differs. Stored file objects are not imported, unless
 `--files-from=<env>` names another environment of the same application whose files bucket holds them: then the import
-copies each object the file's `fabrika_files` rows name from there first, counts one that bucket lacks as missing, and
-needs `data.read` at that environment and an approver who also holds `data.content.read` granted globally
+copies each object the file's `fabrika_files` rows name from there first, counts one that bucket lacks as missing,
+refuses an environment never deployed, and never writes over another object in the target's bucket. Asking for it
+needs `data.read` at that environment; the approver who runs it also needs `data.content.read` granted globally
 ([runbook](returning-rows-from-a-past-time.md#copy-the-environment-as-it-was-at-the-time)).
 
 The CLI maps the official `cloudflare` and `zerops` ids to
