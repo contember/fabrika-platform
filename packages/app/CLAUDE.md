@@ -1314,7 +1314,9 @@ object directly over `bunSqliteStorage` (the IAM binding, the assets, the crash 
   for every other request removes `X-Fabrika-Tick` (`TICK_HEADER`), sets the proxy secret and forwards the request
   to the object `FABRIKA_APPLICATION_OBJECT` names in `FABRIKA_APPLICATION` (`application` without the object
   variables, an older deploy); its `scheduled` sends the repair tick there with the `scheduledTime`. Without
-  `FABRIKA_PROXY_SECRET` or the binding it forwards nothing.
+  `FABRIKA_PROXY_SECRET` or the binding it forwards nothing. Every stub it asks for, ops included, carries
+  `FABRIKA_APPLICATION_LOCATION_HINT` as `locationHint` when it names a hint `parseApplicationLocationHint` knows, and
+  none otherwise; Cloudflare reads it only when it creates the object.
 - **An ops request reaches only framework code and never boots the application** (ADR-0069, `cloudflare/ops.ts`). The
   Worker first runs `opsAuthenticated` (the ops row's method and `X-Fabrika-Endpoint` from `opsProxyRow()`, the key's
   digest against `FABRIKA_OPS_KEY_DIGESTS` in constant time), then sends the request to the object its body's `object`

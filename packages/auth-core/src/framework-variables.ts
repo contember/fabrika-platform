@@ -33,6 +33,23 @@ export const FABRIKA_EGRESS_REFUSED_HOSTS = 'FABRIKA_EGRESS_REFUSED_HOSTS'
 export const FABRIKA_APPLICATION_OBJECT = 'FABRIKA_APPLICATION_OBJECT'
 /** The object names an ops request may target, all in the environment's own namespace (`parseApplicationObjects`). */
 export const FABRIKA_APPLICATION_OBJECTS = 'FABRIKA_APPLICATION_OBJECTS'
+/**
+ * Where the environment's files bucket lies on Cloudflare (`parseApplicationLocationHint`), which the Worker passes
+ * whenever it asks for one of the environment's objects. Cloudflare applies it only when it creates the object.
+ */
+export const FABRIKA_APPLICATION_LOCATION_HINT = 'FABRIKA_APPLICATION_LOCATION_HINT'
+
+/** The location hints a Durable Object takes (`locationHint`), a superset of R2's. */
+export const APPLICATION_LOCATION_HINTS = ['wnam', 'enam', 'sam', 'weur', 'eeur', 'apac', 'oc', 'afr', 'me'] as const
+
+export type ApplicationLocationHint = (typeof APPLICATION_LOCATION_HINTS)[number]
+
+const isApplicationLocationHint = (value: string): value is ApplicationLocationHint => APPLICATION_LOCATION_HINTS.some((hint) => hint === value)
+
+/** `FABRIKA_APPLICATION_LOCATION_HINT`, or `null` when it is absent or names no hint this release knows. */
+export function parseApplicationLocationHint(value: unknown): ApplicationLocationHint | null {
+	return typeof value === 'string' && isApplicationLocationHint(value) ? value : null
+}
 
 /**
  * The environment names only the platform writes into an application
@@ -77,6 +94,7 @@ export const FRAMEWORK_VARIABLE_NAMES = [
 	FABRIKA_EGRESS_REFUSED_HOSTS,
 	FABRIKA_APPLICATION_OBJECT,
 	FABRIKA_APPLICATION_OBJECTS,
+	FABRIKA_APPLICATION_LOCATION_HINT,
 ] as const
 
 export type FrameworkVariableName = (typeof FRAMEWORK_VARIABLE_NAMES)[number]

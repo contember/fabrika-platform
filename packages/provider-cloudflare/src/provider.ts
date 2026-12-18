@@ -23,6 +23,7 @@ import {
 	type ContractArtifact,
 	contractDigest,
 	DEFAULT_APPLICATION_OBJECT,
+	FABRIKA_APPLICATION_LOCATION_HINT,
 	FABRIKA_APPLICATION_OBJECT,
 	FABRIKA_APPLICATION_OBJECTS,
 	FABRIKA_CONTRACT_DIGEST,
@@ -614,7 +615,8 @@ const objectVariables = (objects: ApplicationObjects): Readonly<Record<string, s
 
 /**
  * Bind the application's Durable Object, which runs the application over its SQLite, the environment's files bucket,
- * and its cron trigger (ADR-0065), and on a release that serves ops name its objects. The object is bound first, so
+ * and its cron trigger (ADR-0065), and on a release that serves ops name its objects. With the files bucket's location (a
+ * relocation's, else the installation's hint), the Worker asks for its objects there (`FABRIKA_APPLICATION_LOCATION_HINT`). The object is bound first, so
  * oblaka numbers its migration `v0001` whatever else the application binds, and the tag never moves. With `assets`,
  * the Worker also gets the Workers Assets the deploy stages the mounts' files into (`SPA_ASSETS`). A release that
  * records a migration bookmark gets its version metadata, which names the version in the record (ADR-0069 §3).
@@ -628,9 +630,15 @@ const withApplicationRuntime = (
 ): Worker => {
 	const application = applicationWorker(authored)
 	const flags = application.options.compatibility_flags ?? []
+	// Where the files bucket lies, so a new object is created beside the bucket it reads at every cold start.
+	const objectLocation = run.filesLocation ?? run.locationHint
+	const vars = {
+		...(ops ? objectVariables(run.applicationObjects ?? DEFAULT_OBJECTS) : {}),
+		...(objectLocation === undefined ? {} : { [FABRIKA_APPLICATION_LOCATION_HINT]: objectLocation }),
+	}
 	const configured = new Worker({
 		...application.options,
-		...(ops ? { vars: { ...application.options.vars, ...objectVariables(run.applicationObjects ?? DEFAULT_OBJECTS) } } : {}),
+		...(Object.keys(vars).length === 0 ? {} : { vars: { ...application.options.vars, ...vars } }),
 		...(assets ? { assets: { ...SPA_ASSETS } } : {}),
 		...(runtime.service !== null && !flags.includes(CTX_EXPORTS_FLAG) && !ctxExportsByDate(application.options.compatibility_date)
 			? { compatibility_flags: [...flags, CTX_EXPORTS_FLAG] }

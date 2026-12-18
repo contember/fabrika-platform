@@ -887,7 +887,11 @@ only when a bucket is created: oblaka adopts an existing bucket by its name wher
 an environment created before the variable was set keeps its bucket where it is (moving one is below). Unset, R2
 places a new bucket itself, as before. A bucket that a runner container of the older release, still running right after an upgrade,
 creates gets no hint, and nothing records which buckets got one: the location R2 reports for a bucket (`GET` on the
-bucket in Cloudflare's API) shows it. An unknown value fails the Control stage. An existing installation picks the
+bucket in Cloudflare's API) shows it. The deploy also writes the bucket's location (a relocated bucket's, else the
+hint) on the application Worker as the plain var `FABRIKA_APPLICATION_LOCATION_HINT`, and the framework passes it whenever it asks for one of the environment's Durable
+Objects (`get(id, { locationHint })`). Cloudflare applies it only when it creates an object, so it places a new
+environment's object, a rehearsal object and a side restore's clone, and never moves an existing one; a framework
+release that does not read the var ignores it. An unknown value fails the Control stage. An existing installation picks the
 variable up after `init` is re-run (the workflow passes it); new environments get the hint on their first deploy after
 the Control stage that follows.
 
