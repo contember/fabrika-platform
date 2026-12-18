@@ -295,7 +295,7 @@ async function verifiedAccount(input: InitInput, { prompts, effects }: InitColla
 		ok('Token verified (status active).')
 	} else {
 		warn('Could not pre-verify the token via the Cloudflare API.')
-		detail('Expected for some account-owned tokens (invisible to /user/tokens/verify); the deploy validates it for real.')
+		detail(`Neither account ${cfAccount.id} nor the user endpoint reports the token active. The deploy validates it for real.`)
 		if (!(await prompts.confirm('Proceed anyway?', true))) {
 			action('OPERATOR ACTION — nothing was written; check CLOUDFLARE_API_TOKEN, then run init again', [rerunCommand(input, cfAccount.id)])
 			return undefined

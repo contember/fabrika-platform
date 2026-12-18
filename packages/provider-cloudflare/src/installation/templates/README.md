@@ -37,7 +37,10 @@ a safe redeploy.
 
 ## First bring-up
 
-Run init with the Cloudflare API token in `CLOUDFLARE_API_TOKEN`:
+Run init with the Cloudflare API token in `CLOUDFLARE_API_TOKEN`. Make it an account-owned token (**Account API tokens**
+in the account's settings), not a personal one, so the installation keeps working when the person who created it
+leaves the account. Such a token usually cannot list its own account: pass `--account-id=<id>` or set
+`CLOUDFLARE_ACCOUNT_ID`.
 
 ```sh
 fabrika platform init --provider=cloudflare {{ACCOUNT}} \

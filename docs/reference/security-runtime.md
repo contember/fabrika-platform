@@ -67,9 +67,9 @@ flowchart LR
   with it is bounded: an application deploy takes over no existing Worker without this installation's
   `FABRIKA_IAM_ISSUER`, and with a resource-name prefix every name it binds carries that prefix
   ([`provider-bundles.md`](provider-bundles.md#installation-commands)). The credential is not: only a Cloudflare
-  account of its own narrows it. Give an installation's token only the permission groups the deploy uses (Workers
-  Scripts, KV, D1, R2, Queues, Containers, Workers Routes, Zone and DNS read) and an expiry, and never share it with
-  another tool.
+  account of its own narrows it. Give an installation an account-owned token, not a person's, with only the permission
+  groups the deploy uses (Workers Scripts, KV, D1, R2, Queues, Containers, Workers Routes, Zone and DNS read) and an
+  expiry, and never share it with another tool.
 
 ## 2. The endpoint contract, checked at the proxy
 

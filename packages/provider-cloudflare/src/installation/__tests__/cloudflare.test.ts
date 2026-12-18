@@ -48,6 +48,20 @@ describe('Cloudflare response boundaries', () => {
 		expect(await verifyToken('token')).toBe(false)
 	})
 
+	test('an account-owned token verifies on its account alone, and the user endpoint that refuses it is never asked', async () => {
+		const cloudflare = (input: string | URL | Request): Promise<Response> =>
+			Promise.resolve(
+				(input instanceof Request ? input.url : String(input)).includes('/accounts/')
+					? Response.json({ success: true, result: { status: 'active' } })
+					: Response.json({ success: false, errors: [{ message: 'Invalid API Token' }] }, { status: 401 }),
+			)
+		fetchMock.mockImplementation(Object.assign(cloudflare, { preconnect: realFetch.preconnect }))
+		expect(await verifyToken('token', 'account')).toBe(true)
+		expect(fetchMock.mock.calls.map(([url]) => url)).toEqual(['https://api.cloudflare.com/client/v4/accounts/account/tokens/verify'])
+		// Without the account id only the user endpoint is left, which does not see an account-owned token.
+		expect(await verifyToken('token')).toBe(false)
+	})
+
 	test.each([307, 308])('a %d from the API is not followed, so the token stays put and the envelope check fails', async (status) => {
 		const arrivals: string[] = []
 		const target = Bun.serve({
