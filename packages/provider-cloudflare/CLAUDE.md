@@ -522,7 +522,8 @@ this one import.
   days from 30 to 365, unset the default 60, anything else fails the Control stage. Control always sends it
   (`CloudflareRunnerJob.fileRetentionDays`), and `withApplicationRuntime` writes it as the plain var
   `FABRIKA_FILE_RETENTION_DAYS` on every object-runtime release; the object sweeps a removed file's bytes by it
-  (ADR-0070 §5). An older runner strips the field, and its deploy writes no var: the object then reads 60.
+  (ADR-0070 §5). An older runner strips the field, and its deploy writes no var: the object then reads 60. The 365-day
+  cap is the platform's own: the object accepts any whole number of at least 30, so a later release may widen it.
 - **Control moves a files bucket through `filesRelocation`** (`src/files-relocation.ts`, ADR-0070 §12): R2's REST API
   locates and creates buckets (`<env>-<app>-files-<hint>`, `src/files-bucket.ts`); its S3 API (path-style, region
   `auto`) lists, copies (`CopyObject`, metadata `COPY`), heads, digests ranges and seals, signed by

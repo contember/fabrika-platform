@@ -61,22 +61,22 @@ export const FABRIKA_FILE_RETENTION_DAYS = 'FABRIKA_FILE_RETENTION_DAYS'
 export const FILE_RETENTION_DEFAULT_DAYS = 60
 /** Cloudflare's point-in-time recovery window: an in-place rewind reaches this far back and must still find its files. */
 export const FILE_RETENTION_MIN_DAYS = 30
-export const FILE_RETENTION_MAX_DAYS = 365
 
 /**
- * A file retention in whole days: `FILE_RETENTION_DEFAULT_DAYS` when unset or empty, `null` when it is no integer from
- * `FILE_RETENTION_MIN_DAYS` to `FILE_RETENTION_MAX_DAYS` (`fileRetentionProblem` says why).
+ * A file retention in whole days as the application reads it: `FILE_RETENTION_DEFAULT_DAYS` when unset or empty, `null`
+ * when it is no integer of at least `FILE_RETENTION_MIN_DAYS`. No upper bound: that is the platform's to set and widen,
+ * and a reader that refused a wider value would stop an older framework's object from booting (ADR-0062).
  */
 export function parseFileRetentionDays(raw: string | undefined): number | null {
 	const value = raw?.trim() ?? ''
 	if (value === '') return FILE_RETENTION_DEFAULT_DAYS
-	const days = /^\d{1,4}$/.test(value) ? Number(value) : Number.NaN
-	return days >= FILE_RETENTION_MIN_DAYS && days <= FILE_RETENTION_MAX_DAYS ? days : null
+	const days = /^\d{1,6}$/.test(value) ? Number(value) : Number.NaN
+	return days >= FILE_RETENTION_MIN_DAYS ? days : null
 }
 
 /** Why `parseFileRetentionDays` refused the value of `name`. */
 export function fileRetentionProblem(name: string): string {
-	return `${name} must be a whole number of days from ${FILE_RETENTION_MIN_DAYS} to ${FILE_RETENTION_MAX_DAYS}: an in-place rewind reaches ${FILE_RETENTION_MIN_DAYS} days back and must still find the files its rows reference`
+	return `${name} must be a whole number of days, at least ${FILE_RETENTION_MIN_DAYS}: an in-place rewind reaches ${FILE_RETENTION_MIN_DAYS} days back and must still find the files its rows reference`
 }
 
 /**

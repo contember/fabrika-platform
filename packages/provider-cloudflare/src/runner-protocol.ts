@@ -1,7 +1,7 @@
 import { contractArtifactSchema } from '@fabrika/app/contract'
 import {
 	type ContractArtifact,
-	fileRetentionProblem,
+	FILE_RETENTION_MIN_DAYS,
 	isDigest,
 	isManagedCredential,
 	parseApplicationObjects,
@@ -104,14 +104,22 @@ export const parseLocationHint = (raw: string | undefined): LocationHint | undef
  */
 export const FILE_RETENTION_ENV = 'FABRIKA_CLOUDFLARE_FILE_RETENTION_DAYS'
 
+/** The longest retention an installation may set; the application's reader has no upper bound, so this may widen. */
+export const FILE_RETENTION_MAX_DAYS = 365
+
 /** Decode the file retention in days: `FILE_RETENTION_DEFAULT_DAYS` when unset or empty; out of bounds or no integer fails. */
 export const parseFileRetention = (raw: string | undefined): number => {
 	const days = parseFileRetentionDays(raw)
-	if (days === null) throw new Error(fileRetentionProblem(FILE_RETENTION_ENV))
+	if (days === null || days > FILE_RETENTION_MAX_DAYS) {
+		throw new Error(
+			`${FILE_RETENTION_ENV} must be a whole number of days from ${FILE_RETENTION_MIN_DAYS} to ${FILE_RETENTION_MAX_DAYS}: an in-place rewind reaches ${FILE_RETENTION_MIN_DAYS} days back and must still find the files its rows reference`,
+		)
+	}
 	return days
 }
 
-export const isFileRetentionDays = (days: number): boolean => parseFileRetentionDays(String(days)) === days
+export const isFileRetentionDays = (days: number): boolean =>
+	Number.isInteger(days) && days >= FILE_RETENTION_MIN_DAYS && days <= FILE_RETENTION_MAX_DAYS
 
 /** A Worker's remote name as Cloudflare accepts one: lowercase letters, digits and dashes, at most 63, no leading dash. */
 export const isWorkerName = (value: string): boolean => /^[a-z0-9][a-z0-9-]{0,62}$/.test(value)

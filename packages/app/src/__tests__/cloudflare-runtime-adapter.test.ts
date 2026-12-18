@@ -409,6 +409,10 @@ describe('the file retention the environment object sweeps by', () => {
 		expect(await sweptAfter({}, [45, 59, 61])).toEqual(['queued-61'])
 	})
 
+	test('a retention above what the platform allows today still boots, so a later platform may widen it', async () => {
+		expect(await sweptAfter({ FABRIKA_FILE_RETENTION_DAYS: '400' }, [390, 410])).toEqual(['queued-410'])
+	})
+
 	test('a retention below the 30-day floor or no number fails the boot, naming the variable', async () => {
 		for (const value of ['29', 'abc']) {
 			await keepingProcessEnvironment(async () => {
@@ -417,7 +421,7 @@ describe('the file retention the environment object sweeps by', () => {
 				const log = spyOn(console, 'error').mockImplementation(() => {})
 				try {
 					const { object } = sqliteObject(implementation, bunSqliteStorage(), { FABRIKA_FILE_RETENTION_DAYS: value })
-					await expect(object.fetch(forwarded('/healthz'))).rejects.toThrow('FABRIKA_FILE_RETENTION_DAYS must be a whole number of days from 30 to 365')
+					await expect(object.fetch(forwarded('/healthz'))).rejects.toThrow('FABRIKA_FILE_RETENTION_DAYS must be a whole number of days, at least 30')
 				} finally {
 					log.mockRestore()
 				}
