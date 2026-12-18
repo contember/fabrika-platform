@@ -762,17 +762,23 @@ other environment, before the provider prepares anything, and the write maps a r
   clone boots; the original stays `inspect`, with no rewind or check.
 - **An import with `filesFrom` copies the stored files its rows name from another environment of the same app first**
   (ADR-0099 rule 6; `files_from_*`, `files_after`, `files_copied`, `files_missing`, migration `0065`). `requireFilesSource`
-  (`src/api/data-operations.ts`) wants `data.read` at the source, not the target, as a 404, in the RPC before the gate
-  (the requester) and in the use case (whoever executes); `refuseApprover` also wants global `data.content.read`. The use
-  case audits `data.start` with the source and the count before `startImport`, which refuses without `files`
-  (`no_relocation`), a source bucket that `location` does not find (`no_source_files`), or a keys file
-  (`readImportFilesKeys`, `__fabrika/backups/import/<dump>/files.txt`) that is not the approved SHA-256 and count
-  (`files_keys_mismatch`) or names a `__fabrika/` key or another order (`files_keys_invalid`). `list` then advances to
-  `copy` instead of `restrict` (the step CHECK admits `copy`, so no rebuild; `restoreModes` holds the original `open`
-  there): `copyFiles` reads and checks the keys file again, then per key after `files_after` checks the pass's time,
-  `head`s the source (absent, or a copy answered 404 `NoSuchKey`: missing), fails on `refusal()` with the relocation's
-  codes, `copy`s into the target and records the progress. A refusal for good fails `files_refused`; every failure there
-  leaves the environment open (`REOPENED_CODES`).
+  (`src/api/data-operations.ts`) wants `data.read` at the source, not the target, as a 404: in the kind's `admit`, with
+  the requester's own token (`hold` hands it over; a routed `data.start` and `approvals.requests.create` both reach it),
+  and in the use case (whoever executes). The use case also wants global `data.content.read` (403) of whoever starts or
+  executes it, as `refuseApprover` does of the approver; an agent that only asks needs no content grant. The use case
+  audits `data.start` with the source and the count before `startImport`, which refuses without `files`
+  (`no_relocation`); a source with no succeeded deploy on record (`files_source_not_deployed`, `redeployable`) or whose
+  bucket is the target's (`files_same_bucket`); a source bucket that `location` does not find (`no_source_files`); a
+  keys file (`readImportFilesKeys`, `__fabrika/backups/import/<dump>/files.txt`) that is absent, past
+  `IMPORT_FILES_KEYS_MAX_BYTES` (`read` answers `too_large`) or not the approved SHA-256 and count
+  (`files_keys_mismatch`); or one naming a `__fabrika/` key, another order, or a key `refusal()` finds unaddressable
+  (`files_keys_invalid`). `list` then advances to `copy` instead of `restrict` (the step CHECK admits `copy`, so no
+  rebuild; `restoreModes` holds the original `open` there): `copyFiles` checks the source and reads the keys file again,
+  then per key after `files_after` checks the pass's time, `head`s the source (absent, or a copy answered 404
+  `NoSuchKey`: missing), fails `object_too_large` on `refusal()`, `head`s the target (`importFile`): absent, it
+  `copy`s; present and equal by `sameObject` (the relocation's comparison), it counts copied unwritten; otherwise it
+  fails `files_target_exists`. Progress is recorded after each key. A refusal for good fails `files_refused`; every
+  failure there leaves the environment open (`REOPENED_CODES`).
 - **A files bucket relocation is a `relocate` data operation (`startRelocation`, `data.start` kind `relocate`;
   ADR-0070 §12).** It needs the provider's `filesRelocation` (`DataOperationDeps.files`, composed in the RPC, the
   approval kind and both crons) and is recorded and driven as a restore is, its progress in `app_env_relocations`

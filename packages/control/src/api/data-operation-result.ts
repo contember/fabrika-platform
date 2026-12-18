@@ -36,11 +36,15 @@ export function dataOperationResult(outcome: DataOperationOutcome): DataOperatio
 		)
 	}
 	if (outcome.reason === 'no_source_files') fail(409, 'the environment the stored files are copied from has no files bucket')
+	if (outcome.reason === 'files_source_not_deployed') {
+		fail(409, 'the environment the stored files are copied from was never deployed, so it holds no stored files of the application')
+	}
+	if (outcome.reason === 'files_same_bucket') fail(409, 'the environment the stored files are copied from has the same files bucket as this one')
 	if (outcome.reason === 'files_keys_mismatch') {
 		fail(409, 'the uploaded keys file of the stored files is not the one the import names: upload it again with the dump')
 	}
 	if (outcome.reason === 'files_keys_invalid') {
-		fail(409, 'the uploaded keys file names a key that is no stored file, or is not one ascending key per line')
+		fail(409, 'the uploaded keys file names a key that is no stored file or one the provider cannot name, or is not one ascending key per line')
 	}
 	if (outcome.reason === 'not_uploaded') fail(409, 'no manifest was uploaded for that dump: upload the data, then the manifest')
 	if (outcome.reason === 'invalid_manifest') fail(409, 'the uploaded manifest does not parse as a dump manifest')

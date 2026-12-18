@@ -598,11 +598,15 @@ export const IMPORT_DUMP_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab]
 export const IMPORT_DIGEST_PATTERN = /^[0-9a-f]{64}$/
 /**
  * The most bytes an import's keys file holds: the object keys of the stored files it copies, one per line. Control reads
- * the whole file at each pass of the copy, so it is bounded as an import step's memory is.
+ * the whole file, and holds its keys, at each pass of the copy. A framework key (`<kind>/<uuid>`, 38 bytes and more)
+ * puts about 100,000 stored files within it.
  */
-export const IMPORT_FILES_KEYS_MAX_BYTES = 16 * 1024 * 1024
-/** The most keys one keys file names: each key is at least two bytes and a line break. */
-export const IMPORT_FILES_MAX_KEYS = Math.floor(IMPORT_FILES_KEYS_MAX_BYTES / 3)
+export const IMPORT_FILES_KEYS_MAX_BYTES = 4 * 1024 * 1024
+/**
+ * The most keys a keys file within the byte bound can name, the bound on the approved count: a key is at least one byte,
+ * and every key but the last ends in a line feed. It adds no bound of its own.
+ */
+export const IMPORT_FILES_MAX_KEYS = Math.floor((IMPORT_FILES_KEYS_MAX_BYTES + 1) / 2)
 
 export const startDataOperationInputSchema = z.discriminatedUnion('kind', [
 	z.object({ appId: nonEmpty, env: nonEmpty, kind: z.literal('maintenance'), mode: maintenanceMode }).strict(),

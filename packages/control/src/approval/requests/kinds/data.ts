@@ -17,7 +17,7 @@ import type { JsonValue } from '@fabrika/provider-contract'
 import { z } from 'zod'
 import { setBackupScheduleUseCase } from '../../../api/backup-schedule'
 import { NO_DEPLOYS } from '../../../api/data-operation-result'
-import { type DataUseCaseContext, recoverDataOperationUseCase, startDataOperationUseCase } from '../../../api/data-operations'
+import { type DataUseCaseContext, recoverDataOperationUseCase, requireFilesSource, startDataOperationUseCase } from '../../../api/data-operations'
 import { fail } from '../../../api/domain'
 import { resumeAppEnvUseCase, suspendAppEnvUseCase, type SuspensionUseCaseContext } from '../../../api/registry/suspension'
 import { dailyBackups } from '../../../backups'
@@ -279,7 +279,7 @@ export const startDataOperationKind = requestKind<StartInput, OperationBefore>({
 	before: operationBefore,
 	coordinates: (input) => ({ appId: input.appId, env: input.env }),
 	requesterAction: CONTROL_ACTIONS.DATA_MANAGE,
-	admit: (c, input) => {
+	admit: async (c, input, requester) => {
 		if (input.kind === 'backup') fail(501, 'backups are not available in this release')
 		requireOperations(c)
 		if (input.kind === 'restore' || input.kind === 'relocate' || input.kind === 'import') {
@@ -292,7 +292,8 @@ export const startDataOperationKind = requestKind<StartInput, OperationBefore>({
 		if (input.kind === 'import' && (c.provider.filesRelocation === undefined || c.provider.dumpUploads === undefined)) {
 			fail(409, "this installation's provider takes no upload of a dump")
 		}
-		return Promise.resolve()
+		// The requester asks to copy the environment's stored files, so they must see it, as whoever executes it must.
+		if (input.kind === 'import') await requireFilesSource({ repositories: c.repositories, auth: requester }, input)
 	},
 	// An import writes rows no agent or key wrote unseen: its approver holds the content grant no preset carries. One that
 	// copies stored files moves another environment's content too, so its approver may read content as well.

@@ -18,7 +18,7 @@ import {
 	startRestore,
 } from '../data-operations'
 import type { ControlRepositories } from '../db'
-import { requireDataEnvironment } from './backup-schedule'
+import { type DataEnvironmentContext, requireDataEnvironment } from './backup-schedule'
 import { dataOperationResult, NO_DEPLOYS } from './data-operation-result'
 import { fail } from './domain'
 import { runActor } from './runs'
@@ -60,6 +60,10 @@ export async function startDataOperationUseCase(c: DataUseCaseContext, input: St
 			fail(403, `not authorized: an import needs global ${CONTROL_ACTIONS.DATA_CONTENT_WRITE}`)
 		}
 		await requireFilesSource(c, input)
+		// Copying stored files moves another environment's content: its starter, and the approver who executes it, may read it.
+		if (input.filesFrom !== undefined && !c.auth.can(CONTROL_ACTIONS.DATA_CONTENT_READ)) {
+			fail(403, `not authorized: an import that copies stored files needs global ${CONTROL_ACTIONS.DATA_CONTENT_READ} too`)
+		}
 		const deps = await deployingDeps(c)
 		const { appId, env, filesFrom } = input
 		// Audited before anything is recorded, so no import, and no copy of another environment's files, runs unaudited.
@@ -98,11 +102,15 @@ export async function startDataOperationUseCase(c: DataUseCaseContext, input: St
 }
 
 /**
- * An import that copies stored files reads them from another environment of the same application: whoever starts it, and
- * an approver who executes it, needs `data.read` there, and an environment they may not see answers as an absent one.
+ * An import that copies stored files reads them from another environment of the same application: whoever starts it,
+ * whoever requests it (the request kind's `admit`, with the requester's token) and an approver who executes it, needs
+ * `data.read` there, and an environment they may not see answers as an absent one.
  */
-export async function requireFilesSource(c: DataUseCaseContext, input: StartDataOperationInput): Promise<void> {
-	if (input.kind !== 'import' || input.filesFrom === undefined) return
+export async function requireFilesSource(
+	c: DataEnvironmentContext,
+	input: { readonly appId: string; readonly env: string; readonly filesFrom?: { readonly env: string } },
+): Promise<void> {
+	if (input.filesFrom === undefined) return
 	if (input.filesFrom.env === input.env) fail(400, 'the stored files are copied from another environment than the one importing')
 	await requireDataEnvironment(c, CONTROL_ACTIONS.DATA_READ, input.appId, input.filesFrom.env)
 }

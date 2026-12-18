@@ -45,7 +45,7 @@ import {
 import { dataDumpUseCase } from './api/data-dump'
 import { dataImportUploadUseCase } from './api/data-import'
 import { failUnavailable } from './api/data-operation-result'
-import { type DataUseCaseContext, recoverDataOperationUseCase, requireFilesSource, startDataOperationUseCase } from './api/data-operations'
+import { type DataUseCaseContext, recoverDataOperationUseCase, startDataOperationUseCase } from './api/data-operations'
 import { fail } from './api/domain'
 import {
 	adoptNamespaceUseCase,
@@ -725,8 +725,6 @@ export function createControlRpcRouter(
 			start: rpc.procedure.input(startDataOperationInputSchema).mutation(({ ctx, input }) =>
 				controlCall(async () => {
 					await requireDataEnvironment(dataContext(ctx), CONTROL_ACTIONS.DATA_MANAGE, input.appId, input.env)
-					// Checked before a request waits too: its requester must see the environment the files come from.
-					await requireFilesSource(dataContext(ctx), input)
 					return gated(
 						ctx,
 						{
