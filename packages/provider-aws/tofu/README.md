@@ -53,6 +53,15 @@ tofu apply -var-file=installation.tfvars
 have no default, because only the operator knows whether the account keeps a trail already. Every operation stops
 when the credentials are another account's than `account_id` (`allowed_account_ids`).
 
+The deployer's trust compares a customized OIDC subject (`repository_owner_id`, `repository_id`, `context`), which
+`fabrika platform init` sets on the CloudFormation path and nothing here sets. Customize the repository's subject the
+same way once, or the role can never be assumed:
+
+```bash
+echo '{"use_default":false,"include_claim_keys":["repository_owner_id","repository_id","context"]}' \
+  | gh api -X PUT repos/<owner>/<repository>/actions/oidc/customization/sub --input -
+```
+
 The platform's ceiling names the deployer, the GitHub provider and both ceilings by ARN and denies every platform role
 any change to them, so the names and paths here are fixed.
 
