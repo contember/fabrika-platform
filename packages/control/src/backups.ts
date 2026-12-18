@@ -5,15 +5,20 @@
 import type { DataBackupDto, DataBackupScheduleDto } from '@fabrika/control-contract'
 import type { ControlProvider } from '@fabrika/provider-contract'
 import { approvedProviderAccess } from './approval/snapshot'
-import { advanceDataOperation, type DataOperationDeps, type DataOperationOutcome, REHEARSAL_INTERVAL_S, startBackup } from './data-operations'
+import {
+	advanceDataOperation,
+	backupExpired,
+	type DataOperationDeps,
+	type DataOperationOutcome,
+	REHEARSAL_INTERVAL_S,
+	startBackup,
+} from './data-operations'
 import { type AppEnvRow, type BackupRow, type BackupScheduleRow, type ControlRepositories, readTableRows } from './db'
 
 /** A backup counts for a day: an environment with a succeeded one younger than this is not due. */
 export const BACKUP_INTERVAL_S = 24 * 60 * 60
 /** A backup that failed is tried again no sooner than this after it ended, so a failing one never loops. */
 export const BACKUP_RETRY_S = 60 * 60
-/** A dump is kept 30 days (ADR-0070 §5); an older one is expired and never offered for a restore. */
-export const BACKUP_RETENTION_S = 30 * 24 * 60 * 60
 /** The actor a scheduled backup records. */
 export const BACKUP_SCHEDULE_ACTOR = 'schedule'
 
@@ -178,7 +183,7 @@ export function toBackupDto(row: BackupRow, now: number): DataBackupDto {
 		tableRows: readTableRows(row.table_rows),
 		...rehearsalOf(row, now),
 		rehearsalCode: row.rehearsal_code,
-		expired: row.created_at <= now - BACKUP_RETENTION_S,
+		expired: backupExpired(row, now),
 	}
 }
 
@@ -192,7 +197,7 @@ function rehearsalOf(
 		rehearsal: row.rehearsal,
 		rehearsalBasis: row.rehearsal_basis,
 		rehearsalPassedAt: passedAt,
-		rehearsalStale: passedAt !== null && passedAt <= now - REHEARSAL_INTERVAL_S && row.created_at > now - BACKUP_RETENTION_S,
+		rehearsalStale: passedAt !== null && passedAt <= now - REHEARSAL_INTERVAL_S && !backupExpired(row, now),
 	}
 }
 

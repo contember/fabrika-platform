@@ -32,6 +32,7 @@ import { IMPORT_UPLOAD_WINDOW_MS, importDumpKeys } from '../data-import'
 import {
 	advanceDataOperation,
 	BACKUP_FAILED_CODE,
+	BACKUP_RETENTION_S,
 	BOOKMARK_UNAVAILABLE_CODE,
 	type DataOperationDeps,
 	EXPORT_FAILED_CODE,
@@ -486,12 +487,17 @@ for (const backend of backends) {
 
 		/** Writes under the environment's lease, as a holder Control's records accept. */
 		async function asHolder<T>(b: Backend, write: (fence: LeaseFence) => Promise<T>): Promise<T> {
+			return await asHolderOf(b, ENV, write)
+		}
+
+		/** Writes under the lease of the application's environment `env`. */
+		async function asHolderOf<T>(b: Backend, env: string, write: (fence: LeaseFence) => Promise<T>): Promise<T> {
 			const locks = new SqlDeployLocks(b.db)
-			expect(await locks.acquire(runLeaseKey(APP, ENV), 'operator', 60_000)).toBe(true)
+			expect(await locks.acquire(runLeaseKey(APP, env), 'operator', 60_000)).toBe(true)
 			try {
 				return await write({ holder: 'operator', nowMs: Date.now() })
 			} finally {
-				await locks.release(runLeaseKey(APP, ENV), 'operator')
+				await locks.release(runLeaseKey(APP, env), 'operator')
 			}
 		}
 
@@ -2170,6 +2176,259 @@ for (const backend of backends) {
 				auditFails = false
 				await fixtureProtect(f.b.repositories.registry, f.locks, TARGET, true)
 				expect((await call()).status).toBe(409)
+			})
+		})
+
+		describe('a restore of a recorded backup', () => {
+			type Opened = Awaited<ReturnType<typeof open>>
+
+			/**
+			 * A restore to `AT` whose rewind takes each table to one row: its `rewound` backup holds those rows, while the
+			 * freeze backup of the restore after it holds the three rows each table has since.
+			 */
+			async function restoredToTime(f: Opened) {
+				await f.deployFirst()
+				f.fake.dumpLedger = [APPLIED]
+				f.fake.rewoundRows = 1
+				expect(await f.restore()).toMatchObject({ result: 'succeeded' })
+				const [rewound] = await f.backups()
+				if (rewound?.rewound !== 1) throw new Error('the restore to the time took no rewound backup')
+				const previous = (await recordedObjects(f.b, TARGET)).object
+				f.fake.sent.length = 0
+				f.state.deploys.length = 0
+				return { rewound, previous }
+			}
+
+			const startFrom = (f: Opened, backup: string) => startRestore(f.deps(), { ...TARGET, backup, actor: 'user:test' })
+
+			async function started(f: Opened, backup: string): Promise<string> {
+				const outcome = await startFrom(f, backup)
+				if (outcome.kind !== 'started') throw new Error(`the restore did not start: ${JSON.stringify(outcome)}`)
+				return outcome.operation.id
+			}
+
+			/** What the restore sent to rewind anything: `prepare` alone proves the pointer moved, `arm` and `verify` rewind. */
+			const rewinds = (f: Opened) => f.fake.requests().filter((request) => /^restore \S+ (arm|verify)/.test(request))
+
+			/** The object's requests that start with `prefix`, without the generation each names. */
+			const sentAs = (f: Opened, prefix: string) =>
+				f.fake.requests().filter((request) => request.startsWith(prefix)).map((request) => request.replace(/ @\d+$/, ''))
+
+			test('the clone loads the chosen backup instead of the freeze backup, and the restore ends once it serves, rewinding nothing', async () => {
+				const f = await open()
+				const { rewound, previous } = await restoredToTime(f)
+				const outcome = await startFrom(f, rewound.id)
+				if (outcome.kind !== 'started') throw new Error(`the restore did not start: ${JSON.stringify(outcome)}`)
+				const id = outcome.operation.id
+				const clone = restoreClone(id)
+				expect(outcome.operation).toMatchObject({ kind: 'restore', step: 'list', restore_backup: rewound.id, import_dump: null })
+				expect(toDataOperationDto(outcome.operation)).toMatchObject({ kind: 'restore', restoreBackup: rewound.id })
+
+				expect(await f.drive(id)).toMatchObject({ result: 'succeeded', operation: { state: 'succeeded', step: 'serve', target_mode: 'open' } })
+				// The clone loaded the chosen dump, and holds its rows: one a table, as at the earlier restore's time.
+				expect(f.fake.imports.get(clone)?.completed).toBe(rewound.dump_id)
+				expect(f.fake.rows.get(clone)).toBe(1)
+				// The serving object was frozen and backed up first: that backup holds the three rows a table written since.
+				const [frozen] = await f.backups()
+				expect(frozen).toMatchObject({ operation_id: id, object: previous, rewound: 0, state: 'succeeded', rehearsal: 'passed' })
+				expect(readTableRows(frozen?.table_rows ?? null)?.map((table) => table.rows)).toEqual([3, 3, 3])
+				expect(f.fake.imports.get(clone)?.completed).not.toBe(frozen?.dump_id)
+				expect(await f.b.repositories.backups.getRewoundForOperation(id)).toBeNull()
+				// Nothing is armed or verified; the original keeps the data as frozen, `inspect`.
+				expect(rewinds(f)).toEqual([])
+				expect(sentAs(f, 'restore ')).toEqual([`restore ${previous} prepare`])
+				expect(f.mode(previous)?.mode).toBe('inspect')
+				expect(f.mode(clone)?.mode).toBe('open')
+				expect(f.state.deploys.map((deploy) => deploy.objects?.object)).toEqual([previous, clone])
+				expect(await recordedObjects(f.b, TARGET)).toEqual({ object: clone, objects: ['application', 'rehearsal', previous, clone] })
+				expect(await recordedMaintenance(f.b, TARGET)).toBe('open')
+			})
+
+			test("a backup that is not the environment's, not succeeded, expired, no longer described by its manifest, or at other migrations starts nothing", async () => {
+				const f = await open()
+				const { rewound } = await restoredToTime(f)
+				const recorded = await f.operations()
+				const set = async (column: 'state' | 'created_at', value: string | number) => {
+					await f.b.db.prepare(`UPDATE app_env_backups SET ${column} = ? WHERE id = ?`).bind(value, rewound.id).run()
+				}
+				expect(await startFrom(f, uuidv7())).toEqual({ kind: 'refused', reason: 'backup_not_found' })
+				await f.b.repositories.registry.upsertAppEnv(providerEnvironment(APP, SOURCE, { domain: 'staging.crm.example.com' }))
+				const elsewhere = await asHolderOf(f.b, SOURCE, async (fence) => {
+					const operation = await f.b.repositories.dataOperations.create({
+						id: uuidv7(),
+						appId: APP,
+						env: SOURCE,
+						kind: 'backup',
+						step: 'restrict',
+						targetMode: 'read-only',
+						generation: 1,
+						actor: 'user:test',
+					}, fence)
+					if (operation === null) throw new Error('no operation of the other environment')
+					const input = { id: uuidv7(), appId: APP, env: SOURCE, operationId: operation.id, object: 'application', preMigration: false, rewound: false }
+					return await f.b.repositories.backups.create(input, fence)
+				})
+				expect(await startFrom(f, elsewhere?.id ?? '')).toEqual({ kind: 'refused', reason: 'backup_not_found' })
+
+				for (const state of ['running', 'failed']) {
+					await set('state', state)
+					expect(await startFrom(f, rewound.id)).toEqual({ kind: 'refused', reason: 'backup_not_succeeded' })
+				}
+				await set('state', 'succeeded')
+				await set('created_at', Math.floor(Date.now() / 1000) - BACKUP_RETENTION_S)
+				expect(await startFrom(f, rewound.id)).toEqual({ kind: 'refused', reason: 'backup_expired' })
+				await set('created_at', rewound.created_at)
+
+				const key = `${rewound.object}/${rewound.dump_id}`
+				const manifest = f.fake.manifests.get(key)
+				if (manifest === undefined) throw new Error('the rewound backup wrote no manifest')
+				// A manifest that states another table than the export answered describes another dump.
+				f.fake.manifests.set(key, { ...manifest, tables: manifest.tables.map((table, index) => (index === 0 ? { ...table, rows: 2 } : table)) })
+				expect(await startFrom(f, rewound.id)).toEqual({ kind: 'refused', reason: 'backup_not_described' })
+				f.fake.manifests.delete(key)
+				expect(await startFrom(f, rewound.id)).toEqual({ kind: 'refused', reason: 'backup_not_described' })
+				f.fake.manifests.set(key, manifest)
+
+				// The serving object applied a migration since: the deployed version's clone could not load the backup.
+				f.fake.ledger = [APPLIED, { ...APPLIED, name: PURGE }]
+				expect(await startFrom(f, rewound.id)).toEqual({ kind: 'refused', reason: 'ledger_mismatch' })
+				f.fake.ledger = [APPLIED]
+
+				expect(await f.operations()).toEqual(recorded)
+				expect(f.state.deploys).toEqual([])
+				expect(await startFrom(f, rewound.id)).toMatchObject({ kind: 'started' })
+			})
+
+			test('a chosen backup whose manifest changed after the start fails the import, discards the clone and opens the original again', async () => {
+				const f = await open()
+				const { rewound, previous } = await restoredToTime(f)
+				const id = await started(f, rewound.id)
+				f.fake.manifests.delete(`${rewound.object}/${rewound.dump_id}`)
+				expect(await f.drive(id)).toMatchObject({ result: 'failed', operation: { state: 'failed', step: 'open', error_code: IMPORT_FAILED_CODE } })
+				// Nothing was loaded: the discard of a clone without an import marker is refused, and changes nothing.
+				expect(sentAs(f, `import ${restoreClone(id)}`)).toEqual([`import ${restoreClone(id)} discard`])
+				expect(f.mode(previous)?.mode).toBe('open')
+				expect(await recordedObjects(f.b, TARGET)).toMatchObject({ object: previous })
+				expect(await recordedMaintenance(f.b, TARGET)).toBe('open')
+			})
+
+			test('data.start takes it under data.manage, audited with the backup; a key on a protected environment asks a person', async () => {
+				const f = await open()
+				const { rewound } = await restoredToTime(f)
+				const recorded = await f.operations()
+				const audited: unknown[] = []
+				const call = async (permissions: { action: string; scope: { type: 'app'; value: string } }[], bearer: boolean, input: unknown) => {
+					const auth = authWithPermissions(permissions)
+					const deps: ControlRpcDeps = {
+						repositories: f.b.repositories,
+						auth: { ...auth, audit: (event) => Promise.resolve(void audited.push(event)) },
+						queue: { send: () => Promise.resolve() },
+						logs: { get: () => Promise.resolve(null) },
+						provider: f.provider,
+						lock: f.locks,
+						cancelRun: () => Promise.resolve(),
+						opsTransport: f.fake,
+						runDeps: () => Promise.resolve(f.runDeps()),
+					}
+					const request = rpcRequest('data.start', input)
+					if (bearer) request.headers.set('authorization', 'Bearer px_test')
+					const response = await rpcResult(request, deps, { consoleOrigin: 'https://console.test' })
+					return { status: response.status, body: await response.json() }
+				}
+				const grant = (action: string) => ({ action, scope: { type: 'app' as const, value: APP } })
+				const input = { ...TARGET, kind: 'restore', backup: rewound.id }
+				expect((await call([grant('data.read')], false, input)).status).toBe(404)
+				// Exactly one of a time and a backup.
+				expect((await call([grant('data.manage')], false, { ...input, at: AT })).status).toBe(400)
+				expect((await call([grant('data.manage')], false, { ...TARGET, kind: 'restore' })).status).toBe(400)
+				expect(await f.operations()).toEqual(recorded)
+				expect(audited).toEqual([])
+
+				await fixtureProtect(f.b.repositories.registry, f.locks, TARGET, true)
+				const asked = await call([grant('data.manage')], true, input)
+				expect(asked.status).toBe(409)
+				expect(JSON.stringify(asked.body)).toContain('https://console.test/approvals/requests/')
+				const [pending] = await f.b.repositories.approvalRequests.listPending(10)
+				expect(pending?.kind).toBe('data.start')
+				expect(JSON.parse(pending?.input_json ?? 'null')).toEqual(input)
+				expect(await f.operations()).toEqual(recorded)
+				const action = startDataOperationKind.action(input)
+				if (!action.ok) throw new Error(action.error)
+				expect(JSON.stringify(action.action.describe('null', false))).toContain(rewound.id)
+				expect(audited).toEqual([])
+
+				const person = await call([grant('data.manage')], false, input)
+				expect(person).toMatchObject({ status: 200, body: { kind: 'restore', state: 'running', step: 'list', restoreBackup: rewound.id } })
+				expect(audited).toEqual([
+					expect.objectContaining({
+						action: 'data.start',
+						resourceId: `${APP}/${ENV}`,
+						metadata: { appId: APP, env: ENV, kind: 'restore', backup: rewound.id },
+					}),
+				])
+				// A backup of no environment, or of another, is answered as the 404 an absent environment is.
+				expect((await call([grant('data.manage')], false, { ...input, backup: uuidv7() })).status).toBe(404)
+			})
+
+			const STEPS: readonly DataOperationStep[] = ['list', 'restrict', 'backup', 'verify', 'import', 'promote', 'point', 'serve']
+			for (const step of STEPS) {
+				test(`a successor resumes a restore of a backup whose holder died at ${step}, to the clone serving it`, async () => {
+					const f = await open()
+					const { rewound, previous } = await restoredToTime(f)
+					const id = await started(f, rewound.id)
+					if (step === 'list' || step === 'point') {
+						f.setCrash(step)
+					} else {
+						let crashed = false
+						f.fake.fault = async (sent) => {
+							if (crashed || sent.op === 'inspect' && sent.object === previous) return undefined
+							if ((await f.operations())[0]?.step !== step) return undefined
+							crashed = true
+							throw new Crash()
+						}
+					}
+					await expect(f.drive(id)).rejects.toBeInstanceOf(Crash)
+					expect((await f.operations())[0]).toMatchObject({ id, state: 'running', step })
+					f.fake.fault = () => undefined
+					expect(await f.drive(id)).toMatchObject({ result: 'succeeded', operation: { state: 'succeeded', step: 'serve' } })
+					const clone = restoreClone(id)
+					expect(f.fake.imports.get(clone)?.completed).toBe(rewound.dump_id)
+					expect(f.state.deploys.map((deploy) => deploy.objects?.object)).toEqual([previous, clone])
+					expect(f.mode(clone)?.mode).toBe('open')
+					expect(f.mode(previous)?.mode).toBe('inspect')
+					expect(rewinds(f)).toEqual([])
+					expect(await recordedMaintenance(f.b, TARGET)).toBe('open')
+				})
+			}
+
+			test('a recovery that opens past its pointer deploy keeps the clone; one that resumes ends with the clone serving', async () => {
+				const f = await open()
+				const { rewound, previous } = await restoredToTime(f)
+				const id = await started(f, rewound.id)
+				const clone = restoreClone(id)
+				f.setCrash('point')
+				await expect(f.drive(id)).rejects.toBeInstanceOf(Crash)
+				const opened = await startRecovery(f.deps(), { ...TARGET, operationId: id, resolution: 'open', actor: 'user:ops' })
+				expect(opened).toMatchObject({ kind: 'driven', result: 'succeeded', operation: { kind: 'recovery', state: 'succeeded' } })
+				expect(await recordedObjects(f.b, TARGET)).toMatchObject({ object: clone })
+				expect(f.mode(clone)?.mode).toBe('open')
+				expect(f.mode(previous)?.mode).toBe('inspect')
+				expect(await f.b.repositories.dataOperations.get(id)).toMatchObject({ state: 'failed', error_code: 'recovered_open' })
+
+				const next = await started(f, rewound.id)
+				f.setCrash('point')
+				await expect(f.drive(next)).rejects.toBeInstanceOf(Crash)
+				const resumed = await startRecovery(f.deps(), { ...TARGET, operationId: next, resolution: 'resume', actor: 'user:ops' })
+				expect(resumed).toMatchObject({ kind: 'started', operation: { kind: 'recovery', step: 'reconcile' } })
+				expect(await runBackupSchedule({ ...f.deps(), repositories: f.b.repositories, provider: f.provider })).toMatchObject({
+					succeeded: 1,
+					errored: 0,
+				})
+				expect(await f.b.repositories.dataOperations.get(next)).toMatchObject({ state: 'succeeded', step: 'serve' })
+				expect(f.fake.imports.get(restoreClone(next))?.completed).toBe(rewound.dump_id)
+				expect(f.mode(restoreClone(next))?.mode).toBe('open')
+				expect(f.mode(clone)?.mode).toBe('inspect')
+				expect(rewinds(f)).toEqual([])
 			})
 		})
 

@@ -210,7 +210,7 @@ export function withStableHashes(manifest: readonly OpsDumpTable[], recorded: re
 }
 
 /** The same migrations, bundle, name and checksum, in any order. */
-function sameLedger(a: readonly OpsMigration[], b: readonly OpsMigration[]): boolean {
+export function sameLedger(a: readonly OpsMigration[], b: readonly OpsMigration[]): boolean {
 	const key = (row: OpsMigration): string => JSON.stringify([row.bundle, row.name, row.checksum])
 	const left = new Set(a.map(key))
 	const right = new Set(b.map(key))

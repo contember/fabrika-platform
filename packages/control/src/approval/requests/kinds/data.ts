@@ -189,11 +189,21 @@ function suspensionKind(kind: 'apps.environments.suspend' | 'apps.environments.r
 export const suspendAppEnvKind = suspensionKind('apps.environments.suspend')
 export const resumeAppEnvKind = suspensionKind('apps.environments.resume')
 
-/** `data.start` as its procedure takes it, read without `.strict()` so a stored row parses again. */
+/**
+ * `data.start` as its procedure takes it, read without `.strict()` so a stored row parses again; a restore names exactly
+ * one of `at` and `backup`. A release before `backup` reads a stored restore of a backup as one without its time, which
+ * it refuses, so it never executes one.
+ */
 const startInput = z.discriminatedUnion('kind', [
 	z.object({ appId: appIdField, env: envField, kind: z.literal('maintenance'), mode: z.enum(['open', 'read-only', 'closed', 'inspect']) }),
 	z.object({ appId: appIdField, env: envField, kind: z.literal('backup') }),
-	z.object({ appId: appIdField, env: envField, kind: z.literal('restore'), at: z.string().datetime({ offset: true }) }),
+	z.object({
+		appId: appIdField,
+		env: envField,
+		kind: z.literal('restore'),
+		at: z.string().datetime({ offset: true }).optional(),
+		backup: z.string().uuid().optional(),
+	}),
 	z.object({ appId: appIdField, env: envField, kind: z.literal('relocate') }),
 	z.object({
 		appId: appIdField,
@@ -204,7 +214,14 @@ const startInput = z.discriminatedUnion('kind', [
 		filesFrom: z.object({ env: envField, digest: z.string().regex(IMPORT_DIGEST_PATTERN), count: z.number().int().min(1).max(IMPORT_FILES_MAX_KEYS) })
 			.optional(),
 	}),
-])
+]).transform((input, ctx) => {
+	if (input.kind !== 'restore') return input
+	const { at, backup, ...target } = input
+	if (at !== undefined && backup === undefined) return { ...target, at }
+	if (backup !== undefined && at === undefined) return { ...target, backup }
+	ctx.addIssue({ code: z.ZodIssueCode.custom, message: 'a restore names exactly one of at and backup' })
+	return z.NEVER
+})
 type StartInput = z.infer<typeof startInput>
 
 const recoverInput = z.object({ appId: appIdField, env: envField, operationId: z.string().min(1), resolution: z.enum(DATA_OPERATION_RESOLUTIONS) })
@@ -285,7 +302,7 @@ export const startDataOperationKind = requestKind<StartInput, OperationBefore>({
 		if (input.kind === 'restore' || input.kind === 'relocate' || input.kind === 'import') {
 			if (c.deploys === undefined) fail(503, NO_DEPLOYS)
 		}
-		if (input.kind === 'restore' && !(Date.parse(input.at) < Date.now())) fail(400, 'the restore time must lie in the past')
+		if (input.kind === 'restore' && 'at' in input && !(Date.parse(input.at) < Date.now())) fail(400, 'the restore time must lie in the past')
 		if (input.kind === 'relocate' && c.provider.filesRelocation === undefined) {
 			fail(409, "this installation's provider has no files bucket Control can move")
 		}
@@ -322,6 +339,25 @@ export const startDataOperationKind = requestKind<StartInput, OperationBefore>({
 		}),
 	follow: (c, _input, execution) => followOperation(c, execution),
 	describe: (input, before) => {
+		if (input.kind === 'restore' && 'backup' in input) {
+			return {
+				summary: [ownText(`Serve the data of ${input.appId}@${input.env} from its backup ${input.backup}, beside the original`)],
+				facts: [
+					{ label: 'Backup', value: ownText(input.backup) },
+					...objectFacts(before),
+					{
+						label: 'Refused',
+						value: ownText("when the backup is not this environment's, did not succeed, expired, or was taken at other migrations"),
+					},
+					{
+						label: 'Kept',
+						value: ownText(
+							'the original is frozen and kept for an operator to read, with what was written since the backup; ordinary traffic moves to the restored copy',
+						),
+					},
+				],
+			}
+		}
 		if (input.kind === 'restore') {
 			return {
 				summary: [ownText(`Restore the data of ${input.appId}@${input.env} as of ${input.at}, beside the original`)],

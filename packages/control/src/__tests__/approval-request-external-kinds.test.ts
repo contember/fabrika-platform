@@ -799,6 +799,22 @@ for (const backend of backends) {
 				expect(decided).toMatchObject({ state: 'executed', result: { id: decided.operationId, kind: 'restore', state: 'running' } })
 			})
 
+			test('a restore of a recorded backup names it and no time, and is held to that backup when it executes', async () => {
+				const w = await world('object')
+				await succeededRun(w)
+				const backup = uuidv7()
+				const both = await status(ask(w, 'data.start', { appId: 'notes', env: 'prod', kind: 'restore', at: '2026-01-01T00:00:00.000Z', backup }))
+				expect(both).toMatchObject({ status: 400, message: expect.stringContaining('exactly one of at and backup') })
+				expect((await status(ask(w, 'data.start', { appId: 'notes', env: 'prod', kind: 'restore' }))).status).toBe(400)
+				const { id } = await ask(w, 'data.start', { appId: 'notes', env: 'prod', kind: 'restore', backup })
+				const page = await getApprovalRequestUseCase(context(w, BOB), id)
+				expect(page.description.facts).toContainEqual({ label: 'Backup', value: { text: backup, agent: false } })
+				// The approved path runs the same start: a backup that is not the environment's records nothing.
+				const decided = await decide(w, id, 'approve')
+				expect(decided).toMatchObject({ state: 'failed', error: expect.stringContaining('not one of this environment') })
+				expect(await operations(w)).toEqual([])
+			})
+
 			test('a change of the serving object since the request closes a restore stale', async () => {
 				const w = await world('object')
 				await succeededRun(w)

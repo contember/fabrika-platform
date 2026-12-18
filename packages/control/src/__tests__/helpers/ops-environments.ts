@@ -158,7 +158,10 @@ export class FakeEnvironments implements OpsTransport {
 	/** Whether an `arm` resets the object, rewinding its KV (so its sentinel) and its ledger to `rewoundLedger`. */
 	resets = true
 	rewoundLedger: OpsMigration[] | null = null
-	/** The rows each table of an object dumps, 3 unless set; a reset sets the rewound object's to `rewoundRows`. */
+	/**
+	 * The rows each table of an object dumps, 3 unless set; a reset sets the rewound object's to `rewoundRows`, and a clone's
+	 * completed import of a dump this fake exported sets the clone's to that dump's.
+	 */
 	readonly rows = new Map<string, number>()
 	rewoundRows: number | null = null
 	/** The bookmark a failed migration's record names; `null` where the runtime has none. */
@@ -467,10 +470,13 @@ export class FakeEnvironments implements OpsTransport {
 					return { kind: 'ok', value: { step: 'verify', tables: verified, next: { ...cursorAt(this.parts), after: '7', rows: 1, hash: digest('x') } } }
 				}
 				return { kind: 'ok', value: { step: 'verify', tables: [table(this.parts)], next: null } }
-			case 'complete':
+			case 'complete': {
 				if (marker.loaded.size !== this.parts) return refusal('part_mismatch')
 				this.imports.set(request.object, { marker: null, tables: true, completed: request.source.dump })
+				const loaded = this.manifests.get(`${request.source.object}/${request.source.dump}`)
+				if (loaded !== undefined) this.rows.set(request.object, loaded.tables[0]?.rows ?? 0)
 				return { kind: 'ok', value: { step: 'complete', source: request.source } }
+			}
 		}
 	}
 
