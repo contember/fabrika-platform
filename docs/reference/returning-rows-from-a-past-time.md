@@ -159,9 +159,9 @@ Who may ask for it, and who runs it:
   person's approval. Asking needs `data.manage` at `<copy>` and `data.read` at `<env>`, and no content grant. Without
   `data.read` at `<env>` the request answers as if `<env>` did not exist. A person whose console session calls
   `data.start` itself starts the import at once, and needs what an approver needs.
-- **Approving and running.** The person who approves it runs it as themselves, so needs `data.manage` at `<copy>`,
-  `data.read` at `<env>`, and both `data.content.write` and `data.content.read` granted globally, because it moves
-  `<env>`'s content.
+- **Approving and running.** The person who approves it needs `access.approve` at `<copy>` to decide it, and runs it
+  as themselves, so also needs `data.manage` at `<copy>`, `data.read` at `<env>`, and both `data.content.write` and
+  `data.content.read` granted globally, because it moves `<env>`'s content.
 
 It is refused on a protected `<copy>`, on one whose object holds rows its migrations did not write, and when `<env>` was
 never deployed (`files_source_not_deployed`) or has no files bucket (`no_source_files`).
@@ -169,8 +169,9 @@ never deployed (`files_source_not_deployed`) or has no files bucket (`no_source_
 If the import fails after the copy began, the objects it copied stay in `<copy>`'s files bucket: the failed operation's
 `filesFrom.copied` says how many, and no row names them. Run the import again with the same file: each object already
 there with the source's bytes counts as copied without a second write. An object under one of the keys with other
-bytes fails the import with `files_target_exists` and is left as it is; that environment is not one nobody used, so
-delete and recreate `<copy>` and start again.
+bytes, or under a key whose file `<env>` no longer holds, fails the import with `files_target_exists` and is left as it
+is. Recreating `<copy>` under the same name does not help: the same application and environment name the same files
+bucket, which still holds the object. Create an environment of a fresh name and import into that.
 
 `--files-from` cannot bring back a file whose bytes the source's sweep already deleted: one whose record was removed
 from `<env>` longer ago than the file retention (60 days by default). Its key is counted missing, the import goes on,

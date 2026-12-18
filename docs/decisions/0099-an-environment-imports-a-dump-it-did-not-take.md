@@ -100,10 +100,14 @@ We will import a dump that the environment did not take, as a side restore whose
      `__fabrika/`, out of ascending order, or one the provider cannot name in a request (`files_keys_invalid`): a copy of
      such a key would replace the target's own state or never be sent. Nothing is recorded.
    - **The step `copy`** runs after `list`, so after the upload window closed, and before `restrict`: nothing is frozen
-     and the clone has loaded nothing. It checks the source's deploy record and bucket again, then reads the keys file
+     and the clone has loaded nothing. At each pass it checks the source's deploy record and bucket name again, and that
+     the source's bucket still exists (`no_source_files`: a deleted bucket would answer every key as absent), then reads
+     the keys file
      again at each pass and holds it to the approved digest and count. For each key after the recorded one it asks the
      source bucket for the object (`head`): an absent one is counted missing and the import goes on, as is one the
-     source deletes between its `head` and its copy (404 `NoSuchKey`); one `copy` cannot take fails `object_too_large`.
+     source deletes between its `head` and its copy (404 `NoSuchKey`), unless the target bucket holds an object of that
+     key, which the imported row would then name (one an earlier failed import left): that fails `files_target_exists`.
+     One `copy` cannot take fails `object_too_large`.
      It then asks the target bucket for the key. An absent one is copied under the same key. A present one that equals
      the source's (size, metadata, the etag of a single-part object, the bytes of a multipart one, as a relocation
      compares them) is counted copied without a write; any other fails `files_target_exists`, and nothing replaces it.
@@ -169,7 +173,11 @@ the target's bucket, and only once a person who holds `data.content.read` starte
   and the Cloudflare provider's existing files primitives do the copy. An older CLI ignores the third upload link and
   never sends `filesFrom`. A newer CLI against an older Control gets no third link and refuses `--files-from` before it
   uploads anything; an older Control's strict start schema refuses `filesFrom` as well. A Control rolled back below this
-  release has no step `copy` in a restore and does not drive an import standing there; rolled forward, it resumes.
+  release has no step `copy` in a restore and does not drive an import standing there; rolled forward, it resumes. It
+  also reads no `files_from_*` column, so an import still at `list` would go from `list` to `restrict` and import rows
+  that name files never copied. Before rolling Control back, an operator therefore lets every import that copies files
+  end (`fabrika env operations <app> <env>` shows `filesFrom`), including one still waiting at `list` for its upload
+  window, and refuses or lets expire every pending `data.start` approval request whose input names `filesFrom`.
 
 ## Alternatives considered
 
