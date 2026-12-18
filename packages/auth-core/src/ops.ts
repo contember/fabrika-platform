@@ -105,18 +105,6 @@ export function parseApplicationObjects(object: string | undefined, objects: str
 	return valid && new Set(names).size === names.length && names.includes(object) ? { object, objects: names } : null
 }
 
-/** The location hints a Durable Object takes (`locationHint`), a superset of R2's. */
-export const APPLICATION_LOCATION_HINTS = ['wnam', 'enam', 'sam', 'weur', 'eeur', 'apac', 'oc', 'afr', 'me'] as const
-
-export type ApplicationLocationHint = (typeof APPLICATION_LOCATION_HINTS)[number]
-
-const isApplicationLocationHint = (value: string): value is ApplicationLocationHint => APPLICATION_LOCATION_HINTS.some((hint) => hint === value)
-
-/** `FABRIKA_APPLICATION_LOCATION_HINT`, or `null` when it is absent or names no hint this release knows. */
-export function parseApplicationLocationHint(value: unknown): ApplicationLocationHint | null {
-	return typeof value === 'string' && isApplicationLocationHint(value) ? value : null
-}
-
 /** The R2 key, in the environment's bucket, of the maintenance state of `object`. */
 export function OPS_STATE_KEY(object: string): string {
 	if (parseApplicationObjectName(object) === null) throw new Error('an ops state key needs a valid object name')

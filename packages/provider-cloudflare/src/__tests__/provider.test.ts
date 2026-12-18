@@ -2125,9 +2125,13 @@ describe('a full contract application on Cloudflare (ADR-0065)', () => {
 		expect(filesBucket().options).toEqual({ name: 'demo-files' })
 	})
 
-	test("the application Worker carries the installation's location hint for its objects, and none without one", async () => {
+	test("the application Worker carries the files bucket's location for its objects, and none without one", async () => {
 		await deploy(rec, config(), { contract: notesArtifact, locationHint: 'eeur' })
 		expect((await generatedConfig('stage-demo')).vars).toMatchObject({ FABRIKA_APPLICATION_LOCATION_HINT: 'eeur' })
+		// A relocated bucket wins over the installation's hint, as it does for the bucket itself (ADR-0070 §12).
+		rec.provisions.length = 0
+		await deploy(rec, config(), { contract: notesArtifact, filesLocation: 'weur', locationHint: 'eeur' })
+		expect((await generatedConfig('stage-demo')).vars).toMatchObject({ FABRIKA_APPLICATION_LOCATION_HINT: 'weur' })
 		// A plain var: a deploy without a hint drops it with the version's vars, and a moved hint never moves an object.
 		expect(rec.commands.some((command) => command.args.includes('FABRIKA_APPLICATION_LOCATION_HINT'))).toBe(false)
 		rec.provisions.length = 0

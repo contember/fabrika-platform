@@ -615,8 +615,8 @@ const objectVariables = (objects: ApplicationObjects): Readonly<Record<string, s
 
 /**
  * Bind the application's Durable Object, which runs the application over its SQLite, the environment's files bucket,
- * and its cron trigger (ADR-0065), and on a release that serves ops name its objects. With the installation's location
- * hint, the Worker asks for its objects near it (`FABRIKA_APPLICATION_LOCATION_HINT`). The object is bound first, so
+ * and its cron trigger (ADR-0065), and on a release that serves ops name its objects. With the files bucket's location (a
+ * relocation's, else the installation's hint), the Worker asks for its objects there (`FABRIKA_APPLICATION_LOCATION_HINT`). The object is bound first, so
  * oblaka numbers its migration `v0001` whatever else the application binds, and the tag never moves. With `assets`,
  * the Worker also gets the Workers Assets the deploy stages the mounts' files into (`SPA_ASSETS`). A release that
  * records a migration bookmark gets its version metadata, which names the version in the record (ADR-0069 §3).
@@ -630,9 +630,11 @@ const withApplicationRuntime = (
 ): Worker => {
 	const application = applicationWorker(authored)
 	const flags = application.options.compatibility_flags ?? []
+	// Where the files bucket lies, so a new object is created beside the bucket it reads at every cold start.
+	const objectLocation = run.filesLocation ?? run.locationHint
 	const vars = {
 		...(ops ? objectVariables(run.applicationObjects ?? DEFAULT_OBJECTS) : {}),
-		...(run.locationHint === undefined ? {} : { [FABRIKA_APPLICATION_LOCATION_HINT]: run.locationHint }),
+		...(objectLocation === undefined ? {} : { [FABRIKA_APPLICATION_LOCATION_HINT]: objectLocation }),
 	}
 	const configured = new Worker({
 		...application.options,

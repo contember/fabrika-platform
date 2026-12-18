@@ -512,9 +512,9 @@ this one import.
   `parseLocationHint` in `src/runner-protocol.ts`), plumbed as the trace rate is: Control's var,
   `CloudflareRunnerJob.locationHint`, the executor's copy, then `withApplicationRuntime` passes it to the bucket's
   `R2Bucket`. oblaka sends it only when it creates the bucket and adopts an existing one by name wherever it is, so
-  the hint never moves a bucket or changes its name or binding. Unset, or a local run, creates without one. The same
-  hint goes on the application Worker as the plain var `FABRIKA_APPLICATION_LOCATION_HINT` on every object-runtime
-  release (an older framework ignores it), and `@fabrika/app` passes it on `get(id, { locationHint })`; a deploy
+  the hint never moves a bucket or changes its name or binding. Unset, or a local run, creates without one. The
+  bucket's location (`filesLocation`, else the hint) goes on the application Worker as the plain var
+  `FABRIKA_APPLICATION_LOCATION_HINT` on every object-runtime release (an older framework ignores it), and `@fabrika/app` passes it on `get(id, { locationHint })`; a deploy
   without it drops the var with the version's vars.
 - **Control moves a files bucket through `filesRelocation`** (`src/files-relocation.ts`, ADR-0070 §12): R2's REST API
   locates and creates buckets (`<env>-<app>-files-<hint>`, `src/files-bucket.ts`); its S3 API (path-style, region

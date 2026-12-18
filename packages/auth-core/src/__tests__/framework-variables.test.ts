@@ -14,6 +14,7 @@ import {
 	isFrameworkVariableName,
 	isPlatformTransportVariable,
 	isWorkloadKeyVariable,
+	parseApplicationLocationHint,
 	PLATFORM_RECEIVERS,
 	platformTransportVariables,
 	workloadKeyVariable,
@@ -164,6 +165,16 @@ describe('frameworkVariableReference', () => {
 	test('leaves application references, plain text and look-alikes alone', () => {
 		for (const text of ['${db_connectionString}', '${RUNTIME_IMAGE}', '${FABRIKA_PUBLIC_API_ORIGIN}', 'FABRIKA_PROXY_SECRET', '$FABRIKA_RELEASE', '']) {
 			expect(frameworkVariableReference(text)).toBeNull()
+		}
+	})
+})
+
+describe('the location hint', () => {
+	test('a hint a Durable Object takes passes; anything else reads as no hint', () => {
+		expect(parseApplicationLocationHint('weur')).toBe('weur')
+		expect(parseApplicationLocationHint('me')).toBe('me')
+		for (const value of [undefined, '', 'WEUR', ' weur', 'eu', 'mars', 3]) {
+			expect(parseApplicationLocationHint(value)).toBeNull()
 		}
 	})
 })
