@@ -14,10 +14,12 @@ files only for that window. Cloudflare only; found in review, not observed on an
 
 The sweep runs in the object that serves, over the tombstones of its own history (ADR-0070 §5). A restore of a
 recorded backup B (§9) keeps the previous history A frozen `inspect`. Serving A's freeze backup again, to undo it,
-serves A's tombstones: the files A removed after B was taken, which the B state, now kept `inspect`, still names. The
-new clone sweeps them once the file retention after their removal has passed, which may be soon after the restore,
-since the removals predate it. A backup itself stays covered for its 30 days (the retention is at least 30 and the
-removal is after the backup), but the kept object is not, and "nothing is lost" holds only for its rows.
+serves A's tombstones: the files A removed after the time B's rows hold, which the B state, now kept `inspect`, still
+names. The new clone sweeps them once the file retention after their removal has passed, which may be soon after the
+restore, since the removals predate it. The backup B itself is covered only as ADR-0070 §9 states: with the default 60
+days for its whole 30-day retention, also when B is a `rewound` backup, whose rows can be nearly 30 days older than its
+export; with a shorter retention, down to the floor of 30, a file removed soon after that time can go before B expires.
+The kept object is covered by nothing past the retention, so "nothing is lost" holds only for its rows.
 The tombstone queue and its sweep are in `packages/db/src/stored-files.ts`; nothing in Control or the import knows which keys another kept state names.
 
 ## Approach / acceptance
