@@ -256,10 +256,19 @@ refuses another format.
   expires it. Control lists only the backups its record holds, and never offers one older than 30 days for a restore.
   The deploy does not write the rule yet: oblaka's bucket resource has no lifecycle option, so until it has, a dump
   outlives its retention in the bucket (backlog 237).
-- **Backup retention never exceeds the file tombstone window,** which is 30 days too. Removing a file queues its key,
-  and the sweep deletes the bytes only once the key is past the window. A restored row keeps its file's original key,
-  so the bytes are still there for any backup within its retention, and a restore cancels the queued deletion of every
-  key its rows reference before the object opens.
+- **A removed file's bytes outlive its row by the installation's file retention,** `FABRIKA_CLOUDFLARE_FILE_RETENTION_DAYS`:
+  60 days by default, 30 at least, 365 at most. Removing a file queues its key (a tombstone), and the sweep deletes the
+  bytes only once the key is past the window. The sweep runs only in the object that serves, in `open`, and that
+  object's file rows and tombstones always come from one consistent point: its own history, an in-place rewind, or the
+  import of a consistent dump, which carries both tables. So the sweep never deletes a file its own rows reference, and
+  a restored row keeps its file's original key. The window protects the states that do not serve. A backup's files
+  outlive the backup: a file deleted after the backup was taken stays at least 30 days, which is as long as a backup is kept.
+  A side restore to T (§9) leaves the rewound original and its `rewound` backup with rows that reference files the
+  clone deleted after T, and the clone tombstones and sweeps those, so their bytes stay until the retention after their
+  deletion. T is at most 30 days back and the backup is kept 30 days after the restore, so the default 60 covers the
+  backup's whole retention; a shorter one loses such files before the backup expires, once the shorter window from
+  their deletion has passed. The floor is the point-in-time recovery window: an in-place rewind reaches 30 days back
+  and must find every file its rows reference. No flow takes a key out of the queue (`cancelDeletions` is unused).
 - **Access** follows ADR-0069 §2: `data.read` lists backups. Downloading a backup's dump is `data.dump` naming the
   backup (a global grant only, in no device preset, audited before the links leave, as for a provider's backup):
   Control hands two short-lived presigned links, the data and the manifest, and `fabrika control dump --backup`
@@ -652,16 +661,22 @@ above that size at the scan, before anything is frozen.
   header comment (backlog 293).
 - Moving a files bucket (§12) closes the environment for the copy, the verification, the deploy and up to six
   minutes after it, and leaves the old bucket, billed, until a person deletes it.
+- A removed file's bytes are billed for the file retention after its removal: 60 days by default, at least 30 (§5).
 - On Zerops an application has no object, and nothing changes.
 - **Rollout.** Backups, the migration phase and the side restore ship in framework 0.9.0, gated by
   `servesDataOperations`, which holds from `0.9.0-dev.5`: the 0.9.0 prereleases published before it serve the channel's
   `inspect` but not `state` or `migrate`, so their environments keep plain deploys and get no backup (ADR-0062). A
   migrating deploy without a backup, and the in-place rewind, follow ADR-0069's `recordsMigrationBookmark` gate on the
   candidate's release; a candidate before it keeps the read-only phase.
-  - **Generated files.** No installation file changes. The environment's next deploy at a gated release writes the R2
-    lifecycle rule and lists `rehearsal`; `platform upgrade` alone changes no application.
+  - **Generated files.** The sidecar's `platform.yml` passes `FABRIKA_CLOUDFLARE_FILE_RETENTION_DAYS`; an existing
+    installation gets that line when `init` is re-run, and until then Control reads it unset, the default 60. The
+    environment's next deploy at a gated release writes the R2 lifecycle rule and lists `rehearsal`; `platform upgrade`
+    alone changes no application.
   - **Environment variables.** That deploy writes `FABRIKA_APPLICATION_OBJECTS` with `rehearsal`; a side restore's
-    deploys add the clone. An environment on an older pin gets neither.
+    deploys add the clone. An environment on an older pin gets neither. Every deploy of an object release after the
+    Control stage writes `FABRIKA_FILE_RETENTION_DAYS`, Control's value, 60 by default, 30 at least; an object that
+    finds none reads 60, and one that cannot read it does not boot. An application pinned to a framework that does not
+    read it ignores it and keeps 30 days.
   - **Provider state.** An existing environment has no backup until its first daily run after that deploy, and its
     bucket gets the lifecycle rule on the same deploy. Control's schedule state arrives through its own migrations on
     upgrade and starts empty. The relocation's record and the files pointer (§12) arrive the same way; the pointer is

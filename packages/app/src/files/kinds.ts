@@ -348,8 +348,8 @@ export class StoredFileKinds {
 	}
 
 	/**
-	 * Cancels the tombstones of `objectKeys`, so their objects stay: a restore cancels every key its restored rows
-	 * reference. Once it resolves, no deletion of this sweep is in flight. Answers how many it cancelled.
+	 * Cancels the tombstones of `objectKeys`, so their objects stay; no flow calls it (ADR-0070 §5). Once it resolves,
+	 * no deletion of this sweep is in flight. Answers how many it cancelled.
 	 */
 	cancelDeletions(objectKeys: readonly string[]): Promise<number> {
 		return this.#serialized(() => this.#files.cancelDeletions(objectKeys))

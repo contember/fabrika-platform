@@ -518,6 +518,11 @@ this one import.
   bucket's location (`filesLocation`, else the hint) goes on the application Worker as the plain var
   `FABRIKA_APPLICATION_LOCATION_HINT` on every object-runtime release (an older framework ignores it), and `@fabrika/app` passes it on `get(id, { locationHint })`; a deploy
   without it drops the var with the version's vars.
+- **The file retention takes the same path** (`FABRIKA_CLOUDFLARE_FILE_RETENTION_DAYS`, `parseFileRetention`): whole
+  days from 30 to 365, unset the default 60, anything else fails the Control stage. Control always sends it
+  (`CloudflareRunnerJob.fileRetentionDays`), and `withApplicationRuntime` writes it as the plain var
+  `FABRIKA_FILE_RETENTION_DAYS` on every object-runtime release; the object sweeps a removed file's bytes by it
+  (ADR-0070 §5). An older runner strips the field, and its deploy writes no var: the object then reads 60.
 - **Control moves a files bucket through `filesRelocation`** (`src/files-relocation.ts`, ADR-0070 §12): R2's REST API
   locates and creates buckets (`<env>-<app>-files-<hint>`, `src/files-bucket.ts`); its S3 API (path-style, region
   `auto`) lists, copies (`CopyObject`, metadata `COPY`), heads, digests ranges and seals, signed by

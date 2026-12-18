@@ -105,7 +105,7 @@ export interface StoredFiles {
 	/** Takes a due key out of the queue before its object is deleted; `false` when a cancel or a requeue got there first. */
 	claimDeletion(objectKey: string, cutoff: Date): Promise<boolean>
 	forgetDeletion(objectKey: string): Promise<void>
-	/** Takes `objectKeys` out of the queue, so their objects stay: a restore's rows reference them again. The number taken. */
+	/** Takes `objectKeys` out of the queue, so their objects stay; no flow calls it (ADR-0070 §5). The number taken. */
 	cancelDeletions(objectKeys: readonly string[]): Promise<number>
 	/** Clears the legacy marker of every migrated file that one of `columns` references: it is an ordinary file now. */
 	adoptReferenced(columns: readonly FileColumnRef[]): Promise<number>

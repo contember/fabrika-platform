@@ -904,6 +904,18 @@ release that does not read the var ignores it. An unknown value fails the Contro
 variable up after `init` is re-run (the workflow passes it); new environments get the hint on their first deploy after
 the Control stage that follows.
 
+`FABRIKA_CLOUDFLARE_FILE_RETENTION_DAYS`, another variable of the GitHub Environment, is how many days a deleted
+application file's bytes outlive its row: a whole number from 30 to 365, 60 when unset. Control carries it as a Worker
+var and sends it with every application deploy, which writes it on the application Worker as the plain var
+`FABRIKA_FILE_RETENTION_DAYS`; the environment's object sweeps by it (ADR-0070 §5). The floor is Cloudflare's 30-day
+point-in-time recovery window: an in-place rewind reaches that far back and must find its files. The default is that
+window plus a backup's 30-day retention, so the `rewound` backup of a side restore to a point up to 30 days back keeps
+its files until it expires. A value below 60 loses those files earlier than the backup expires, once the shorter window
+from their deletion has passed; a value above 60 bills deleted bytes longer. An invalid value fails the Control stage,
+and an object that finds one it cannot read does not boot. An existing installation picks the variable up after `init`
+is re-run (the workflow passes it); without it Control sends 60. Applications get it at their next deploy after the
+Control stage; an application pinned to a framework release that does not read it ignores it and keeps 30 days.
+
 **Moving an existing files bucket** to the location hint is a data operation a person starts, one environment at a
 time (ADR-0070 §12). It needs `data.manage`, an environment at a release that serves the data operations, with a
 domain, and the hint set on Control:
