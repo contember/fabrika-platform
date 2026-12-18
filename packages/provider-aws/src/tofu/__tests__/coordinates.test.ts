@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'bun:test'
 import { OUTPUTS, platformState } from '../../installation/__tests__/platform-fixture'
 import { AWS_BALANCERS_STACK } from '../../installation/balancers'
-import { AWS_DATABASE_STACK } from '../../installation/database'
+import { AWS_DATABASE_ADMIN_PASSWORD_PARAMETER, AWS_DATABASE_STACK } from '../../installation/database'
 import { AWS_NETWORK_STACKS } from '../../installation/network'
 import { AWS_RUNTIME_STACK } from '../../installation/runtime'
 import { parseAwsCoordinates, readTofuCoordinates } from '../coordinates'
@@ -21,7 +21,7 @@ const envelope = () => ({
 			database: { ...stack(AWS_DATABASE_STACK) },
 			runtime: { ...stack(AWS_RUNTIME_STACK) },
 		},
-		databaseAdmin: { user: 'fabrika_admin', passwordParameter: '/operator/database/master' },
+		databaseAdmin: { user: 'fabrika_admin' },
 	},
 })
 
@@ -40,7 +40,7 @@ describe('the AWS coordinates', () => {
 			networks: { apps: state.apps, platform: state.platform },
 			balancers: state.balancers,
 			database: state.database,
-			databaseAdmin: { user: 'fabrika_admin', passwordParameter: '/operator/database/master' },
+			databaseAdmin: { user: 'fabrika_admin' },
 			runtime: state.runtime,
 		})
 	})
@@ -104,12 +104,15 @@ describe('the AWS coordinates', () => {
 		expect(() => readTofuCoordinates(JSON.stringify({ fabrika_coordinates: untyped }))).toThrow(/not one tofu printed/)
 	})
 
-	test('refuse a database admin that is not a name, or a parameter that is not a path', () => {
+	test('refuse a database admin that is not a name, and any parameter for its password', () => {
 		const user = envelope()
 		user.payload.databaseAdmin = { ...user.payload.databaseAdmin, user: 'admin; drop' }
 		expect(() => parseAwsCoordinates(user)).toThrow(/databaseAdmin\.user/)
-		const parameter = envelope()
-		parameter.payload.databaseAdmin = { ...parameter.payload.databaseAdmin, passwordParameter: 'plain-password' }
-		expect(() => parseAwsCoordinates(parameter)).toThrow(/databaseAdmin\.passwordParameter/)
+		// An application's execution role reads `/fabrika/apps/*/env/`, and Control writes under `/fabrika/apps/`.
+		for (const passwordParameter of ['/fabrika/apps/notes/prod/env/DATABASE_PASSWORD', AWS_DATABASE_ADMIN_PASSWORD_PARAMETER]) {
+			const parameter = envelope()
+			expect(() => parseAwsCoordinates({ ...parameter, payload: { ...parameter.payload, databaseAdmin: { user: 'fabrika_admin', passwordParameter } } }))
+				.toThrow(/payload\.databaseAdmin/)
+		}
 	})
 })

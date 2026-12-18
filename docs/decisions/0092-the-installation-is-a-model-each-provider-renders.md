@@ -172,7 +172,8 @@ hand fabrika the coordinates instead, and fabrika applies only the release onto 
   renderer's invariant below holds for the release too. The reader refuses an output marked `sensitive`, because
   `terraform output -json` prints a sensitive output's value in clear. A credential fabrika needs and did not create
   (on AWS, the database's master user, whose password the install generates into Parameter Store today) is named by
-  reference in the coordinates.
+  reference in the coordinates. On AWS, version 1 names the master user and fixes its password's parameter at the
+  CloudFormation path's name, the only one the setup reads and Control cannot reach.
 - The applier checks the coordinates against the cloud before it uses them (the resources exist and fit together, for
   example the subnets are in the VPC and the database answers from them) and changes nothing it did not render.
 - The installation records where its coordinates came from, in the record it already keeps of the operator's choices

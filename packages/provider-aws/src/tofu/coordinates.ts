@@ -1,9 +1,10 @@
 // The coordinates of infrastructure the operator owns (ADR-0092 §3): where the networks, the balancers, the database and
 // the runtime's groups are, which fabrika's own stacks answer as their outputs today. Version 1 carries each stack's
 // outputs under the keys those stacks use, read by the same parsers, so an operator's module hands the applier exactly
-// what a CloudFormation installation does. It also names, never holds, the database's master credential. What the
-// stacks do not answer (the buckets, the cluster, the roles) keeps fabrika's own names, as on the CloudFormation path;
-// a module that names them otherwise needs a later version.
+// what a CloudFormation installation does. It also names the database's master user, never its password: version 1 reads
+// that from `AWS_DATABASE_ADMIN_PASSWORD_PARAMETER`, as the CloudFormation path does. What the stacks do not answer (the
+// buckets, the cluster, the roles, that parameter) keeps fabrika's own names, as on the CloudFormation path; a module
+// that names them otherwise needs a later version.
 //
 // Not wired into `platform install` yet: nothing reads an operator's coordinates until the install takes them.
 
@@ -23,8 +24,11 @@ export interface AwsCoordinates {
 	readonly networks: { readonly apps: AwsNetworkOutputs; readonly platform: AwsNetworkOutputs }
 	readonly balancers: AwsBalancersOutputs
 	readonly database: AwsDatabaseOutputs
-	/** The database's master user, which the setup connects as, and the SecureString parameter its password is read from. */
-	readonly databaseAdmin: { readonly user: string; readonly passwordParameter: string }
+	/**
+	 * The database's master user, which the setup connects as. Its password is the SecureString at
+	 * `AWS_DATABASE_ADMIN_PASSWORD_PARAMETER`, the only path the setup's role reads and no grant of Control's names.
+	 */
+	readonly databaseAdmin: { readonly user: string }
 	readonly runtime: AwsRuntimeOutputs
 }
 
@@ -58,8 +62,6 @@ const outputs = (keys: readonly string[]) =>
 
 /** A Postgres role name, as RDS takes a master user's. */
 const DATABASE_USER = /^[A-Za-z][A-Za-z0-9_]{0,62}$/
-/** A Parameter Store name: a path of letters, digits and `_.-/`, at most 1011 characters with its leading slash. */
-const PARAMETER_NAME = /^\/[A-Za-z0-9_.\-/]{1,1010}$/
 
 const envelopeSchema = z.object({
 	provider: z.literal('aws'),
@@ -74,7 +76,7 @@ const envelopeSchema = z.object({
 			database: outputs(OUTPUT_KEYS.database),
 			runtime: outputs(OUTPUT_KEYS.runtime),
 		}).strict(),
-		databaseAdmin: z.object({ user: z.string().regex(DATABASE_USER), passwordParameter: z.string().regex(PARAMETER_NAME) }).strict(),
+		databaseAdmin: z.object({ user: z.string().regex(DATABASE_USER) }).strict(),
 	}).strict(),
 }).strict()
 
