@@ -140,18 +140,25 @@ function fixture(
 	}
 	/**
 	 * A backup row of `crm/<env>`: the rewound one a restore took, its upload completed unless `completed` is false, with
-	 * the size, the part and the rows `backupManifest` states unless `rows` says otherwise.
+	 * the bookmark and the part answer `backupManifest` states, the part's digest `partSha256` when given.
 	 */
-	const backup = (id: string, options: { env?: string; completed?: boolean; dump?: string; rows?: number } = {}): void => {
+	const backup = (id: string, options: { env?: string; completed?: boolean; dump?: string; partSha256?: string } = {}): void => {
 		const env = options.env ?? 'prod'
 		harness.sqlite.exec(
 			`INSERT INTO app_env_data_operations (id, app_id, env, kind, step, target_mode, generation, state, actor, created_at, updated_at)
 			VALUES ('op-${id}', 'crm', '${env}', 'restore', 'check', 'open', 1, 'succeeded', 'user:test', 1, 1)`,
 		)
 		harness.sqlite.exec(`INSERT INTO app_env_backups
-			(id, app_id, env, operation_id, object, dump_id, state, created_at, rehearsal, pre_migration, rewound, size_bytes, parts, tables, table_rows)
+			(id, app_id, env, operation_id, object, dump_id, state, created_at, rehearsal, pre_migration, rewound, bookmark, size_bytes, parts, tables, table_rows)
 			VALUES ('${id}', 'crm', '${env}', 'op-${id}', 'application', '${options.dump ?? DUMP}', 'succeeded', ${Date.UTC(2026, 11, 18, 10)}, 'passed', 0, 1,
-			${options.completed === false ? 'NULL, NULL, NULL, NULL' : `512, 1, 1, '[{"name":"notes","rows":${options.rows ?? 2}}]'`})`)
+			'bookmark-1', ${options.completed === false ? 'NULL, NULL, NULL, NULL' : `512, 1, 1, '[{"name":"notes","rows":2}]'`})`)
+		const ack = {
+			step: 'part',
+			uploaded: { part: 1, size: 512, sha256: options.partSha256 ?? sha256Hex('part 1'), etag: '"part-1"' },
+			tables: [{ name: 'notes', rows: 2, hash: sha256Hex('rows') }],
+			next: null,
+		}
+		harness.sqlite.query('INSERT INTO app_env_backup_parts (backup_id, part, ack, linked) VALUES (?, 1, ?, 0)').run(id, JSON.stringify(ack))
 	}
 	return { call, seed, asked, audited, backup }
 }
@@ -316,7 +323,7 @@ describe('data.dump of a named consistent backup', () => {
 		expect(JSON.stringify(wrongDump.body)).toContain("is not its consistent dump's")
 		const edited = fixture(undefined, bucketOf(stored()))
 		await edited.seed()
-		edited.backup(BACKUP, { rows: 3 })
+		edited.backup(BACKUP, { partSha256: sha256Hex('another part of the same size') })
 		const differs = await edited.call(operator, { kind: 'environment', appId: 'crm', env: 'prod', backup: BACKUP })
 		expect(differs.status).toBe(409)
 		expect(JSON.stringify(differs.body)).toContain('does not match what Control recorded')

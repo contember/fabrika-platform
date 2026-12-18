@@ -3489,7 +3489,7 @@ function invalidAnswer(): DataStop {
 }
 
 /** Whether a complete answer's manifest is the dump Control recorded: its id, source, bookmark, parts and tables. */
-function describes(
+export function describes(
 	manifest: OpsDumpManifest,
 	backup: BackupRow,
 	bookmark: string,
@@ -3506,6 +3506,19 @@ function describes(
 	})
 	return manifest.dump === backup.dump_id && manifest.object === backup.object && manifest.consistent && manifest.bookmark === bookmark && sameParts
 		&& sameTables
+}
+
+/**
+ * What Control recorded of a completed export, from its part answers: the parts and tables a manifest must state. `null`
+ * for a backup with no bookmark, whose export never began. A record that does not parse throws.
+ */
+export function recordedExport(
+	backup: Pick<BackupRow, 'bookmark'>,
+	partRows: readonly BackupPartRow[],
+): { readonly bookmark: string; readonly parts: readonly OpsUploadedPart[]; readonly tables: readonly OpsDumpTable[] } | null {
+	if (backup.bookmark === null) return null
+	const parts = partRows.map(recordedPart)
+	return { bookmark: backup.bookmark, parts: parts.map((part) => part.uploaded), tables: parts.flatMap((part) => part.tables) }
 }
 
 /** A recorded part's answer, read again with the wire's parser: Control wrote it, so one that does not parse is a fault. */

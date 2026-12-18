@@ -4,7 +4,8 @@
 
 import { OPS_DUMP_MANIFEST_MAX_BYTES, type OpsDumpManifest, readOpsDumpManifest, sha256Hex } from '@fabrika/auth-core'
 import type { DataDumpDto, DataDumpInput } from '@fabrika/control-contract'
-import { chmod, link, lstat, mkdtemp, open, rm, stat, unlink } from 'node:fs/promises'
+import { constants } from 'node:fs'
+import { chmod, copyFile, link, lstat, mkdtemp, open, rm, stat, unlink } from 'node:fs/promises'
 import { basename, dirname, join } from 'node:path'
 
 export const DUMP_USAGE = `\`dump\` downloads a database backup the provider stored, to a new file, for a copy outside the installation's
@@ -28,7 +29,8 @@ neither prints the link, which works once and only for minutes.
 Cloudflare), the one a restore took of its rewound original (\`rewound\`) included: it holds the rows as they were at
 the restore's time. It is written as a SQLite file, each part checked against the backup's manifest and each table's
 rows against its count and hash, so \`sqlite3 <file>\` reads it. The backup's data and the file being written stay in
-a private directory beside it, removed whatever happens. A backup whose rehearsal failed is handed out too: the
+a private directory beside it, \`.<file>.<random>\`, removed when the command ends; a killed run leaves it, holding the
+backup's data, for you to remove. A backup whose rehearsal failed is handed out too: the
 checks above are the file's own.
 
 It needs \`data.dump\` granted globally, which no \`auth device\` preset carries: issue a key holding only it
@@ -131,15 +133,34 @@ export const downloadDump = async <T extends Pick<DataDumpDto, 'url'>>(
 	return { dump, written: { path, bytes: written } }
 }
 
-/** Give `staged` the name `path` unless something holds it already, then drop the staged name: never a replacement. */
+/** Filesystems that take no hard link (FAT, exFAT, many network and FUSE mounts) answer one of these. */
+const NO_HARD_LINKS = new Set(['EPERM', 'ENOTSUP', 'EOPNOTSUPP', 'ENOSYS'])
+
+/**
+ * Give `staged` the name `path` unless something holds it already, then drop the staged name: never a replacement.
+ * Where the filesystem takes no hard link, the bytes are copied to a name created exclusively instead.
+ */
 const publish = async (staged: string, path: string): Promise<void> => {
 	try {
 		await link(staged, path)
 	} catch (error) {
-		if (error instanceof Error && 'code' in error && error.code === 'EEXIST') throw new Error(`${path} exists; a copy is never overwritten`)
-		throw error
+		const code = error instanceof Error && 'code' in error ? error.code : undefined
+		if (code === 'EEXIST') throw new Error(`${path} exists; a copy is never overwritten`)
+		if (typeof code !== 'string' || !NO_HARD_LINKS.has(code)) throw error
+		await copyExclusive(staged, path)
 	}
 	await unlink(staged)
+}
+
+const copyExclusive = async (staged: string, path: string): Promise<void> => {
+	try {
+		await copyFile(staged, path, constants.COPYFILE_EXCL)
+	} catch (error) {
+		if (error instanceof Error && 'code' in error && error.code === 'EEXIST') throw new Error(`${path} exists; a copy is never overwritten`)
+		// The name was ours from the exclusive create on; a copy that broke off leaves nothing behind.
+		await unlink(path).catch(() => {})
+		throw error
+	}
 }
 
 /** The row stdout prints; never the link. */
@@ -184,8 +205,9 @@ export const downloadBackupAsSqlite = async (
 		await downloadDump(data, () => Promise.resolve(dto), fetchImpl)
 		const { tables } = await write(manifest, data, sqlite)
 		await chmod(sqlite, 0o600)
+		const bytes = (await stat(sqlite)).size
 		await publish(sqlite, path)
-		return { dump: dto, written: { path, bytes: (await stat(path)).size, tables } }
+		return { dump: dto, written: { path, bytes, tables } }
 	} finally {
 		await rm(staging, { recursive: true, force: true })
 	}
