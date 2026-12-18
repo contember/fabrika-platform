@@ -947,7 +947,7 @@ It needs a non-protected environment at a release that serves the data operation
 1. Run the application locally at the commit the environment runs and write the data set into it. The local object's
    SQLite file must hold exactly the migrations the environment has applied.
 2. `fabrika env import <app> <env> <file.sqlite>` dumps the file, uploads it to the environment's files bucket through
-   two links Control issues (valid for 10 minutes), and starts the import. Its approval link goes to stdout. The person
+   links Control issues (valid for 10 minutes), and starts the import. Its approval link goes to stdout. The person
    who approves it needs `data.content.write` granted globally.
 3. Once the links have expired and the import is approved, Control freezes the serving object read-only, backs it up,
    loads the dump into a new clone with every key kept and each table's count and hash checked, and points traffic at
@@ -959,7 +959,11 @@ environment's. Either reopens the original. A column whose declared `DEFAULT` re
 not count, so a seed row that leaves its `created_at` to the default imports. A migration or a trigger that writes such a
 value itself writes different rows on every run and fails every import `holds_rows`: put such rows in the data set
 instead.
-`fabrika env operations` names the first table that differs. Stored file objects are not imported.
+`fabrika env operations` names the first table that differs. Stored file objects are not imported, unless
+`--files-from=<env>` names another environment of the same application whose files bucket holds them: then the import
+copies each object the file's `fabrika_files` rows name from there first, counts one that bucket lacks as missing, and
+needs `data.read` at that environment and an approver who also holds `data.content.read` granted globally
+([runbook](returning-rows-from-a-past-time.md#copy-the-environment-as-it-was-at-the-time)).
 
 The CLI maps the official `cloudflare` and `zerops` ids to
 `@fabrika/provider-<cloud>/installation` and treats any other provider value as an importable package

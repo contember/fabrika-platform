@@ -21,7 +21,8 @@ code that writes them back. The restore is
 So the application keeps today's data, and the rows at `--at` are in the backup whose `origin` is `rewound`. Nothing
 merges them back by itself: which of the lost rows should return, and how they meet the rows written since, is the
 application's decision. `fabrika env import` does not do it either: it replaces only an environment nobody used yet
-(`holds_rows`).
+(`holds_rows`). It does make a separate environment that holds the data as it was at `--at`, stored files included
+([Copy the environment as it was at the time](#copy-the-environment-as-it-was-at-the-time)).
 
 ## Before you start
 
@@ -114,8 +115,49 @@ result, then remove the procedure and its action in the next deploy. A migration
 into every environment that deploys the commit.
 
 A row that references a stored file whose file record was deleted after the time cannot return this way: the file's
-record is gone, though its bytes stay in the bucket for 30 days after the deletion
-([Stored files](application-runtime.md#stored-files)).
+record is gone, though its bytes stay in the bucket for the installation's file retention after the deletion
+(`FABRIKA_CLOUDFLARE_FILE_RETENTION_DAYS`, 60 days by default; [Stored files](application-runtime.md#stored-files)). A
+backup is kept 30 days, so by default the files a rewound backup's rows reference outlive the backup.
+
+## Copy the environment as it was at the time
+
+Instead of writing rows back, make a new environment of the same application that holds the data as it was at `--at`,
+the stored files its rows reference included. The original environment keeps serving; nothing of it changes.
+
+1. Restore and find the rewound backup ([1](#1-restore-to-the-time-before-the-loss),
+   [2](#2-find-the-restores-backups)), then download it:
+
+   ```bash
+   fabrika control dump --app=<app> --env=<env> --backup=<rewound backup id> --out=at-time.sqlite
+   ```
+
+2. Create a new environment of the application and deploy it. The import needs a succeeded deploy, and the file must
+   hold exactly the migrations the new environment applied: deploy a commit whose migrations are those the original
+   had applied at `--at` (`fabrika control dump` writes the ledger as `fabrika_migrations`).
+
+   ```bash
+   fabrika control apps environments put --provider=cloudflare --app=<app> --env=<copy> --manifest=<path> --domain=<host>
+   fabrika control deploy --app=<app> --env=<copy> --ref=<commit> --wait
+   ```
+
+3. Import the file into it, copying the stored files from the environment that was restored:
+
+   ```bash
+   fabrika env import <app> <copy> at-time.sqlite --files-from=<env> --wait
+   ```
+
+   The CLI uploads the object keys the file's `fabrika_files` rows name beside the dump. Once a person approved it and
+   the upload links expired, the import copies each object from `<env>`'s files bucket into `<copy>`'s, before it
+   freezes `<copy>`, then imports the rows. `fabrika env operations <app> <copy> --json` shows the copy's progress
+   (`filesFrom`: the keys, how many were copied and how many were missing).
+
+The import needs `data.manage` at `<copy>`, `data.read` at `<env>` and `data.content.write` granted globally. The person
+who approves it runs it, so needs the same, and `data.content.read` granted globally too, because it moves `<env>`'s
+content. It is refused on a protected `<copy>`, and on one whose object holds rows its migrations did not write.
+
+`--files-from` cannot bring back a file whose bytes the source's sweep already deleted: one whose record was removed
+from `<env>` longer ago than the file retention (60 days by default). Its key is counted missing, the import goes on,
+and the row in `<copy>` names a file that is absent. A file removed after `--at` and within the retention is copied.
 
 ## Clean up
 

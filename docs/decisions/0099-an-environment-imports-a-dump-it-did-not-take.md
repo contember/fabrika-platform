@@ -34,11 +34,12 @@ We will import a dump that the environment did not take, as a side restore whose
    The result is the ADR-0070 format, consistent, under the object `import` (`OPS_IMPORT_OBJECT`). The bookmark is
    `file`. The contract digest is recorded, not checked; the migration ledger is checked (rule 4).
 2. **The upload.** `data.imports.upload` (`data.manage` at the coordinates, refused on a protected environment)
-   assigns a dump id (UUIDv7) and answers two presigned `PUT` links into the environment's files bucket, at
-   `__fabrika/backups/import/<dump>/data.ndjson.gz` and `manifest.json`. The links are valid until 10 minutes after the
-   id's time (`IMPORT_UPLOAD_WINDOW_MS`). The provider issues them (`ProviderDumpUploads`, Cloudflare only). The links
-   are credentials: Control hands them to the caller and puts them nowhere else, and the CLI prints neither. The
-   upload is not an approval-gated write, because the environment reads nothing from it until an import is approved.
+   assigns a dump id (UUIDv7) and answers three presigned `PUT` links into the environment's files bucket, at
+   `__fabrika/backups/import/<dump>/data.ndjson.gz`, `manifest.json` and `files.txt` (the keys of rule 6). The links
+   are valid until 10 minutes after the id's time (`IMPORT_UPLOAD_WINDOW_MS`). The provider issues them
+   (`ProviderDumpUploads`, Cloudflare only). The links are credentials: Control hands them to the caller and puts them
+   nowhere else, and the CLI prints none. The upload is not an approval-gated write, because the environment reads
+   nothing from it until an import is approved.
 3. **The approval.** `data.start` kind `import` names the dump and its digest: `opsImportDigest`, the SHA-256 of the
    parsed manifest with `object` and `dump` blanked. The manifest holds each table's count and hash and each part's
    size and SHA-256, so the digest binds the rows. From any caller but a person in the console, the start is always an
@@ -76,16 +77,48 @@ We will import a dump that the environment did not take, as a side restore whose
      `seeded`, or a backup whose manifest is not its own, fails the import.
 5. **The operation.** It is a `restore` data operation that records `import_dump` and `import_digest` (migration
    `0061`). Its DTO reads as kind `import`. Its steps are the side restore's (ADR-0070 §9) up to `serve`: `list`,
-   `restrict`, `backup`, `verify`, `import` (from the uploaded dump, with the guard), `promote`, `point`, `serve`. It
+   `copy` (only with the stored files of rule 6), `restrict`, `backup`, `verify`, `import` (from the uploaded dump, with
+   the guard), `promote`, `point`, `serve`. It
    succeeds once the clone boots. The original stays in `inspect` with its rows, and there is no rewind or check. A
    refused import discards the clone and reopens the original. The refusal code and the table it named are recorded
    on the operation (`import_refusal`, `import_refusal_table`, migration `0063`; the DTO's `importRefusal`), for an
    upload's import and a restore's alike: the clone's, or the guard's `holds_rows` with the first table, by name, that
    differs. Recovery is the restore's.
+6. **The stored files, copied from another environment.** A dump carries rows; a `fabrika_files` row names an object
+   key in the files bucket of the environment the rows came from, which the target's bucket lacks. `data.start` kind
+   `import` may name `filesFrom`: another environment of the same application, and the SHA-256 and the number of a keys
+   file. There is no application field, so no other application's bucket can be named. `fabrika env import --files-from`
+   reads the object keys of the file's `fabrika_files` rows (read-only, distinct, ascending), writes them one per line,
+   and uploads them through a third link of `data.imports.upload`, `__fabrika/backups/import/<dump>/files.txt`. A file
+   without stored files is refused by the CLI.
+   - **At the start** Control refuses an import whose provider has no files primitives (`no_relocation`), whose source
+     environment has no files bucket (`no_source_files`), or whose keys file is absent or not the approved digest and
+     count (`files_keys_mismatch`), or names a key under `__fabrika/` or out of ascending order (`files_keys_invalid`):
+     a copy of such a key would replace the target's own state.
+   - **The step `copy`** runs after `list`, so after the upload window closed, and before `restrict`: nothing is frozen
+     and the clone has loaded nothing. It reads the keys file again at each pass and holds it to the approved digest and
+     count. For each key after the recorded one it asks the source bucket for the object (`head`): an absent one is
+     counted missing and the import goes on; one `copy` cannot take fails `object_too_large` or
+     `object_key_unaddressable`; any other is copied under the same key, replacing an earlier copy of it. A files request
+     refused for good fails `files_refused` with its status and storage code recorded, as a relocation's (ADR-0070 §12).
+     Every such failure leaves the environment open.
+   - **Bounds.** As a relocation's copy, it records its progress after each key (the last key, the counts copied and
+     missing, migration `0065`) and checks the pass's time before each, so a large set takes several maintenance passes
+     and a resumed one copies no recorded key again. The keys file is at most 16 MiB (`IMPORT_FILES_KEYS_MAX_BYTES`),
+     which bounds what one pass reads. The DTO's `filesFrom` carries the source, the digest, the count, and the copied
+     and missing counts.
+   - **Authorization**, in Control. The starter needs, beside the import's own checks, `data.read` at the source
+     environment, which is not the target; one the caller may not see answers as an absent environment. The approver
+     runs the import, so holds the same, and also `data.content.read` granted globally beside `data.content.write`, since
+     the approval moves another environment's content. The request shows the source environment and the number of keys.
+     Each import's start is audited (`data.start`: the dump, its digest, and the source and the count) before anything
+     is recorded. No key list is logged.
 
 **Invariant:** an import never runs on a protected environment, never replaces rows its object's migrations did not
 write, never loads a manifest other than the approved one, and never starts without a person who holds
-`data.content.write`.
+`data.content.write`. It copies stored files only from an environment of the same application that the person who
+starts it may read, only the approved keys, never one under the platform's own prefix, and only once a person who holds
+`data.content.read` approved it.
 
 ## Consequences
 
@@ -96,7 +129,13 @@ write, never loads a manifest other than the approved one, and never starts with
 - A migration or a trigger that writes a random value or the time itself makes every import fail `holds_rows`, since
   the clone's rows never equal the original's. Such seed data belongs in the dump instead. A column that takes such a
   value only through its declared `DEFAULT` does not count.
-- Only rows are imported. Stored file objects are not copied, so a row that names a file names one that is absent.
+- Rows are imported, and stored files only with `--files-from`, from another environment of the same application. A
+  file whose bytes that environment no longer holds is counted missing, and the row names a file that is absent; so does
+  every row that names a file in an import without the flag.
+- An environment as it was at a time is copied by a side restore, a download of its `rewound` backup and an import of
+  that file into a new environment with `--files-from` the restored one
+  ([runbook](../reference/returning-rows-from-a-past-time.md#copy-the-environment-as-it-was-at-the-time)). The copy
+  happens while the target is open and unused, so it lengthens no freeze.
 - An environment that was used cannot take an import. Its operator deletes and recreates it first.
 - The original object is kept in `inspect`, as after a restore. Nothing deletes it.
 - Protection is read when the import starts. Protecting the environment while an import runs does not stop it.
@@ -106,6 +145,13 @@ write, never loads a manifest other than the approved one, and never starts with
   `data.content.write`, which `fabrika platform upgrade` sends to IAM; until then no one holds it, so every import is
   refused. No environment variable or provider state changes. A Control rolled back below this release drives a running
   import as a restore to the time it started, from the backup it took, which changes no rows.
+- **Rollout of the stored files' copy.** Migration `0065` adds nullable columns and two counters defaulting to 0 to
+  `app_env_data_operations`; the step `copy` is one the step CHECK already admits, so no table is rebuilt. An existing
+  installation gets them with its Control upgrade; no environment variable, generated file or provider state changes,
+  and the Cloudflare provider's existing files primitives do the copy. An older CLI ignores the third upload link and
+  never sends `filesFrom`. A newer CLI against an older Control gets no third link and refuses `--files-from` before it
+  uploads anything; an older Control's strict start schema refuses `filesFrom` as well. A Control rolled back below this
+  release has no step `copy` in a restore and does not drive an import standing there; rolled forward, it resumes.
 
 ## Alternatives considered
 
