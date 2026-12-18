@@ -39,9 +39,10 @@ describe('Cloudflare response boundaries', () => {
 	test('token verification falls back from account to user and never throws', async () => {
 		fetchMock.mockResolvedValueOnce(Response.json({ success: true, result: { status: 1 } }))
 		fetchMock.mockResolvedValueOnce(Response.json({ success: true, result: { status: 'active', extra: true } }))
-		expect(await verifyToken('token', 'account')).toBe(true)
+		// The account id stays one path segment, whatever it holds.
+		expect(await verifyToken('token', 'acc/ount?x')).toBe(true)
 		expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([
-			'https://api.cloudflare.com/client/v4/accounts/account/tokens/verify',
+			'https://api.cloudflare.com/client/v4/accounts/acc%2Fount%3Fx/tokens/verify',
 			'https://api.cloudflare.com/client/v4/user/tokens/verify',
 		])
 		fetchMock.mockRejectedValueOnce(new Error('offline'))
