@@ -1,8 +1,9 @@
 // The sweep's retention window over a bun:sqlite stand-in for a Durable Object's storage: a removed file's object
-// outlives its row by the window, so a restored backup's rows still find it, and a cancelled tombstone keeps its object,
+// outlives its row by the window, so a rewound state's rows still find it, and a cancelled tombstone keeps its object,
 // even one the sweep already read as due. With no window, as on Bun, the sweep deletes the object in the run that
 // removes the row. A sweep over more files than one window walks them all and yields between windows.
 
+import { FILE_RETENTION_DEFAULT_DAYS } from '@fabrika/auth-core'
 import { SQLITE_FRAMEWORK_MIGRATIONS } from '@fabrika/db/migrations-sqlite'
 import { openSqlite } from '@fabrika/db/sqlite'
 import { migrateSqlite } from '@fabrika/db/sqlite-migrate'
@@ -10,10 +11,13 @@ import { MemoryFileObjects } from '@fabrika/platform/testing'
 import { describe, expect, test } from 'bun:test'
 import { bunSqliteStorage } from '../../../db/src/sqlite-bun'
 import { type FileColumnRef, type StoredFiles, storedFiles } from '../../../db/src/stored-files'
-import { FILE_TOMBSTONE_RETENTION_MS, StoredFileKinds } from '../files/kinds'
+import { StoredFileKinds } from '../files/kinds'
 import { createCapabilityIssuer } from '../implement/capability'
 
 const KIND = { name: 'attachments', artifact: { types: ['application/pdf'], maxBytes: 1024 } }
+
+const days = (count: number): number => count * 86_400_000
+const MONTH = days(30)
 
 /** An object store whose deletion of one key waits until the test lets it finish. */
 class GatedObjects extends MemoryFileObjects {
@@ -77,7 +81,7 @@ function backdateDeletion({ exec }: World, key: string, days: number): void {
 
 describe('the sweep with a retention window', () => {
 	test('removes the row and keeps the object inside the window; past it, it deletes the object', async () => {
-		const at = await world(FILE_TOMBSTONE_RETENTION_MS)
+		const at = await world(MONTH)
 		const key = await orphan(at)
 		await at.kinds.sweep(new AbortController().signal)
 		expect(at.store.objects.has(key)).toBe(true)
@@ -92,7 +96,7 @@ describe('the sweep with a retention window', () => {
 	})
 
 	test('keeps the object of a cancelled tombstone past the window', async () => {
-		const at = await world(FILE_TOMBSTONE_RETENTION_MS)
+		const at = await world(MONTH)
 		const cancelled = await orphan(at)
 		const deleted = await orphan(at)
 		await at.kinds.sweep(new AbortController().signal)
@@ -121,7 +125,7 @@ describe('the sweep with a retention window', () => {
 		const released = new Promise<void>((resolve) => {
 			release = resolve
 		})
-		const at = await world(FILE_TOMBSTONE_RETENTION_MS, new GatedObjects({ key: 'attachments/first', reached: () => reached(), release: released }))
+		const at = await world(MONTH, new GatedObjects({ key: 'attachments/first', reached: () => reached(), release: released }))
 		const first = await orphan(at, 'attachments/first')
 		const second = await orphan(at)
 		await at.kinds.sweep(new AbortController().signal)
@@ -157,6 +161,33 @@ describe('the sweep with a retention window', () => {
 		await at.kinds.sweep(new AbortController().signal)
 		expect(at.store.objects.has(key)).toBe(false)
 		expect(await queued(at)).toEqual([])
+	})
+})
+
+describe("the sweep under the installation's retention", () => {
+	test('with 45 days, keeps the object of a key queued 40 days ago and deletes the one queued 50 days ago', async () => {
+		const at = await world(days(45))
+		const recent = await orphan(at)
+		const old = await orphan(at)
+		await at.kinds.sweep(new AbortController().signal)
+		backdateDeletion(at, recent, 40)
+		backdateDeletion(at, old, 50)
+		await at.kinds.sweep(new AbortController().signal)
+		expect(at.store.objects.has(recent)).toBe(true)
+		expect(at.store.objects.has(old)).toBe(false)
+		expect(await queued(at)).toEqual([recent])
+	})
+
+	test('with the default, keeps the object of a key queued 45 days ago, past the 30 days a backup is kept', async () => {
+		const at = await world(days(FILE_RETENTION_DEFAULT_DAYS))
+		const key = await orphan(at)
+		await at.kinds.sweep(new AbortController().signal)
+		backdateDeletion(at, key, 45)
+		await at.kinds.sweep(new AbortController().signal)
+		expect(at.store.objects.has(key)).toBe(true)
+		backdateDeletion(at, key, 61)
+		await at.kinds.sweep(new AbortController().signal)
+		expect(at.store.objects.has(key)).toBe(false)
 	})
 })
 

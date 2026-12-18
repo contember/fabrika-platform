@@ -47,6 +47,7 @@ import { createCloudflareFilesRelocation } from './files-relocation'
 import { isNamePrefix } from './platform-names'
 import {
 	applicationObjectsSchema,
+	isFileRetentionDays,
 	isLocationHint,
 	isTraceSampling,
 	isWorkerName,
@@ -110,6 +111,8 @@ export interface CloudflareRunnerJob {
 	readonly traceSampling?: number
 	/** The installation's R2 location hint, for a bucket the deploy creates; absent, R2 places it. */
 	readonly locationHint?: LocationHint
+	/** The installation's file retention in days, written on the application; absent, the deployer's default. */
+	readonly fileRetentionDays?: number
 	/** What the deployed proxy enforces and the application starts as; every run but a dry one carries it. */
 	readonly approvedAccess?: RunnerApprovedAccess
 	/** The serving object and the listed objects Control records (ADR-0070 §9); absent, the deployer's defaults. */
@@ -209,6 +212,7 @@ export const cloudflareRunnerJobSchema = z.object({
 	iamService: z.string().refine(isWorkerName).optional(),
 	traceSampling: z.number().refine(isTraceSampling).optional(),
 	locationHint: z.string().refine(isLocationHint).optional(),
+	fileRetentionDays: z.number().refine(isFileRetentionDays).optional(),
 	approvedAccess: runnerApprovedAccessSchema.optional(),
 	applicationObjects: applicationObjectsSchema.optional(),
 	filesLocation: z.string().refine(isLocationHint).optional(),
@@ -272,6 +276,8 @@ export interface CloudflareControlOptions {
 	readonly traceSampling?: number
 	/** The installation's R2 location hint (`FABRIKA_CLOUDFLARE_LOCATION_HINT`), sent with each job. */
 	readonly locationHint?: LocationHint
+	/** The installation's file retention in days (`FABRIKA_CLOUDFLARE_FILE_RETENTION_DAYS`), sent with each job. */
+	readonly fileRetentionDays?: number
 	/** Every Cloudflare deployment in Control's registry, sent with each job so another application's names are refused. */
 	installationApps?(signal: AbortSignal): Promise<readonly InstallationDeployment[]>
 	resolveSource(input: ProviderSourceResolutionInput): Promise<ProviderSourceResolution>
@@ -428,6 +434,7 @@ const buildJob = async (options: CloudflareControlOptions, input: ProviderDeploy
 		...(options.iamService === undefined || options.iamService === '' ? {} : { iamService: options.iamService }),
 		...(options.traceSampling === undefined ? {} : { traceSampling: options.traceSampling }),
 		...(options.locationHint === undefined ? {} : { locationHint: options.locationHint }),
+		...(options.fileRetentionDays === undefined ? {} : { fileRetentionDays: options.fileRetentionDays }),
 		...(approvedAccess === undefined ? {} : { approvedAccess }),
 		...(input.applicationObjects === undefined ? {} : { applicationObjects: input.applicationObjects }),
 		...(filesLocation === undefined ? {} : { filesLocation }),

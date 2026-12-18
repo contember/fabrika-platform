@@ -263,6 +263,8 @@ const deploy = (
 		readonly traceSampling?: number
 		/** The installation's R2 location hint, as Control names it; none by default. */
 		readonly locationHint?: LocationHint
+		/** The installation's file retention in days, as Control names it; none by default. */
+		readonly fileRetentionDays?: number
 		readonly platformIam?: PlatformIamTarget
 		/** A platform component's deferred code update, as the runner's deploy passes it; none by default. */
 		readonly codeUpdateDelay?: number
@@ -334,6 +336,7 @@ const deploy = (
 		...(options.iamService === undefined ? {} : { iamService: options.iamService }),
 		...(options.traceSampling === undefined ? {} : { traceSampling: options.traceSampling }),
 		...(options.locationHint === undefined ? {} : { locationHint: options.locationHint }),
+		...(options.fileRetentionDays === undefined ? {} : { fileRetentionDays: options.fileRetentionDays }),
 		...(options.applicationObjects === undefined ? {} : { applicationObjects: options.applicationObjects }),
 		...(options.filesLocation === undefined ? {} : { filesLocation: options.filesLocation }),
 		dryRun: options.dryRun ?? false,
@@ -2137,6 +2140,15 @@ describe('a full contract application on Cloudflare (ADR-0065)', () => {
 		rec.provisions.length = 0
 		await deploy(rec, config(), { contract: notesArtifact })
 		expect((await generatedConfig('stage-demo')).vars ?? {}).not.toHaveProperty('FABRIKA_APPLICATION_LOCATION_HINT')
+	})
+
+	test("the object carries the installation's file retention as a plain var; an older pin's stateless Worker does not", async () => {
+		await deploy(rec, config(), { contract: notesArtifact, framework: '0.9.0', fileRetentionDays: 45 })
+		expect((await generatedConfig('stage-demo')).vars).toMatchObject({ FABRIKA_FILE_RETENTION_DAYS: '45' })
+		expect(rec.commands.some((command) => command.args.includes('FABRIKA_FILE_RETENTION_DAYS'))).toBe(false)
+		rec.provisions.length = 0
+		await deploy(rec, config(), { contract: notesArtifact, framework: '0.8.1', fileRetentionDays: 45 })
+		expect((await generatedConfig('stage-demo')).vars ?? {}).not.toHaveProperty('FABRIKA_FILE_RETENTION_DAYS')
 	})
 
 	test('a relocated files bucket is bound by its own name and created at its location; a run without one binds the original (ADR-0070 §12)', async () => {

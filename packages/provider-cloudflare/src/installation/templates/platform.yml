@@ -55,6 +55,9 @@ jobs:
       # R2 location hint (wnam, enam, weur, eeur, apac, oc) for every application files bucket a deploy creates
       # (unset: R2 places it). An existing bucket stays where it is.
       FABRIKA_CLOUDFLARE_LOCATION_HINT: ${{ vars.FABRIKA_CLOUDFLARE_LOCATION_HINT }}
+      # Days a deleted application file's bytes outlive its row, 30 to 365 (unset: 60). Below 60, a side restore's
+      # rewound backup can lose files before it expires; 30 is the floor an in-place rewind needs.
+      FABRIKA_CLOUDFLARE_FILE_RETENTION_DAYS: ${{ vars.FABRIKA_CLOUDFLARE_FILE_RETENTION_DAYS }}
     steps:
       - name: Checkout this repo (base config + pinned refs)
         uses: actions/checkout@v5

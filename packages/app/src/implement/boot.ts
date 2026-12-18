@@ -134,8 +134,8 @@ export interface BootOptions {
 	/** The object storage of the stored files, which the Bun adapter opens. Without it, a contract with file kinds does not boot. */
 	readonly files?: FileObjectStore
 	/**
-	 * How long a removed file's object outlives its row, so a restored backup's rows find their files:
-	 * `FILE_TOMBSTONE_RETENTION_MS` on Cloudflare. Zero when omitted, as on Bun.
+	 * How long a removed file's object outlives its row, so a rewound or restored state's rows find their files: on
+	 * Cloudflare `FABRIKA_FILE_RETENTION_DAYS`. Zero when omitted, as on Bun.
 	 */
 	readonly fileRetentionMs?: number
 	/**

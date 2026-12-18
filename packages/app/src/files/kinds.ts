@@ -37,11 +37,6 @@ export { FILE_SWEEP_JOB, FILE_SWEEP_SCHEDULE } from './job-names'
 export const FILE_SWEEP_TIMEOUT_MS = 10 * 60_000
 /** How long a staged file waits for its first reference before the sweep may delete it. */
 export const FILE_PENDING_GRACE_MS = 60 * 60 * 1000
-/**
- * How long a removed file's object outlives its row on Cloudflare, so the rows of a restored backup still find their
- * files: the 30 days backups are kept, which never exceeds this window.
- */
-export const FILE_TOMBSTONE_RETENTION_MS = 30 * 24 * 60 * 60 * 1000
 /** How many files one sweep batch handles; the next batch, or the next run, takes the rest. */
 const SWEEP_BATCH = 20
 /**

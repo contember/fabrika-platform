@@ -1,5 +1,12 @@
 import { contractArtifactSchema } from '@fabrika/app/contract'
-import { type ContractArtifact, isDigest, isManagedCredential, parseApplicationObjects } from '@fabrika/auth-core'
+import {
+	type ContractArtifact,
+	fileRetentionProblem,
+	isDigest,
+	isManagedCredential,
+	parseApplicationObjects,
+	parseFileRetentionDays,
+} from '@fabrika/auth-core'
 import { FRAMEWORK_RELEASE_PATTERN } from '@fabrika/provider-contract'
 import { z } from 'zod'
 import { isNamePrefix } from './platform-names'
@@ -89,6 +96,22 @@ export const parseLocationHint = (raw: string | undefined): LocationHint | undef
 	if (!isLocationHint(value)) throw new Error(`${LOCATION_HINT_ENV} must be one of ${LOCATION_HINTS.join(', ')}`)
 	return value
 }
+
+/**
+ * How many days a removed file's object outlives its row: a variable of the installation's GitHub Environment, Control's
+ * Worker var, and the executor's copy of `CloudflareRunnerJob.fileRetentionDays`. A deploy writes it on the application
+ * as `FABRIKA_FILE_RETENTION_DAYS`.
+ */
+export const FILE_RETENTION_ENV = 'FABRIKA_CLOUDFLARE_FILE_RETENTION_DAYS'
+
+/** Decode the file retention in days: `FILE_RETENTION_DEFAULT_DAYS` when unset or empty; out of bounds or no integer fails. */
+export const parseFileRetention = (raw: string | undefined): number => {
+	const days = parseFileRetentionDays(raw)
+	if (days === null) throw new Error(fileRetentionProblem(FILE_RETENTION_ENV))
+	return days
+}
+
+export const isFileRetentionDays = (days: number): boolean => parseFileRetentionDays(String(days)) === days
 
 /** A Worker's remote name as Cloudflare accepts one: lowercase letters, digits and dashes, at most 63, no leading dash. */
 export const isWorkerName = (value: string): boolean => /^[a-z0-9][a-z0-9-]{0,62}$/.test(value)

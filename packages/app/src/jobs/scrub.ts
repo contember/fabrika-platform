@@ -6,6 +6,7 @@ import {
 	FABRIKA_APPLICATION_OBJECT,
 	FABRIKA_APPLICATION_OBJECTS,
 	FABRIKA_CONTRACT_DIGEST,
+	FABRIKA_FILE_RETENTION_DAYS,
 	FABRIKA_IAM_APP_ID,
 	FABRIKA_IAM_ISSUER,
 	FABRIKA_OPS_KEY_DIGESTS,
@@ -44,6 +45,8 @@ const PUBLIC_FRAMEWORK_VARIABLES: ReadonlySet<string> = new Set([
 	FABRIKA_APPLICATION_OBJECTS,
 	// A placement word (`weur`), no credential.
 	FABRIKA_APPLICATION_LOCATION_HINT,
+	// A number of days, no credential.
+	FABRIKA_FILE_RETENTION_DAYS,
 	...PLATFORM_RECEIVERS.map((receiver) => platformTransportVariables(receiver).url),
 ])
 

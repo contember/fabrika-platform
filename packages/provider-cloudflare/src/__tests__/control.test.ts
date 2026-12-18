@@ -1028,6 +1028,38 @@ describe('Cloudflare control provider', () => {
 		}
 	})
 
+	test("sends the installation's file retention with each job, none when it has none, and the schema takes only 30 to 365 whole days", async () => {
+		const jobsWith = async (fileRetentionDays: number | undefined): Promise<CloudflareRunnerJob[]> => {
+			const jobs: CloudflareRunnerJob[] = []
+			const provider = createCloudflareControlProvider({
+				accountId: 'account-1',
+				apiToken: 'token-1',
+				runnerKey: 'test-runner-key',
+				...(fileRetentionDays === undefined ? {} : { fileRetentionDays }),
+				...sourceOptions,
+				prepareClone: async (source) => ({ repoUrl: source.repoUrl }),
+				startRun: async (job) => {
+					jobs.push(job)
+					return { state: 'succeeded' }
+				},
+				cancelRun: async () => {},
+			})
+			await provider.deploy(deployInput())
+			return jobs
+		}
+		const [retained] = await jobsWith(90)
+		expect(retained?.fileRetentionDays).toBe(90)
+		expect(cloudflareRunnerJobSchema.safeParse(retained).success).toBe(true)
+		// A job of a Control older than this field still parses: the executor then writes the default.
+		expect((await jobsWith(undefined)).map((job) => ['fileRetentionDays' in job, cloudflareRunnerJobSchema.safeParse(job).success])).toEqual([[
+			false,
+			true,
+		]])
+		for (const fileRetentionDays of [29, 366, 45.5, '60']) {
+			expect(cloudflareRunnerJobSchema.safeParse({ ...retained, fileRetentionDays }).success).toBe(false)
+		}
+	})
+
 	test('rejects another provider before registration is stored', () => {
 		const provider = createCloudflareControlProvider({
 			accountId: 'account-1',

@@ -6,13 +6,16 @@ import {
 	FABRIKA_APPLICATION_OBJECT,
 	FABRIKA_APPLICATION_OBJECTS,
 	FABRIKA_CONTRACT_DIGEST,
+	FABRIKA_FILE_RETENTION_DAYS,
 	FABRIKA_PROXY_SECRET,
+	fileRetentionProblem,
 	OPS_PREFIX,
 	type OpsBootFailureContent,
 	type OpsMigrationFailure,
 	type OpsMigrationRecord,
 	type OpsMode,
 	parseApplicationObjects,
+	parseFileRetentionDays,
 	PROXY_SECRET_HEADER,
 } from '@fabrika/auth-core'
 import { isScopedDatabase, type LeaseFence, type Session } from '@fabrika/db/framework'
@@ -22,7 +25,6 @@ import type { SqliteMigrationBundle, SqliteMigrationTarget } from '@fabrika/db/s
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { timingSafeEqual } from 'node:crypto'
 import type { RequestExecutionContext } from '../fetch.js'
-import { FILE_TOMBSTONE_RETENTION_MS } from '../files/kinds.js'
 import { boot, BootError, type ContractApp } from '../implement/boot.js'
 import { type CrashEvents, environmentCrashReporter, reportSurvivedCrashes } from '../implement/crashes.js'
 import { MaintenanceFenceError, maintenanceRefusal, runGated } from '../implement/dispatch.js'
@@ -93,6 +95,9 @@ export const TICK_HEADER = 'X-Fabrika-Tick'
 export const ALARM_SLACK_MS = 50
 /** After an internal error the alarm is armed again this far ahead; the repair tick covers a re-arm that failed. */
 export const ALARM_RETRY_MS = 30_000
+
+const DAY_MS = 86_400_000
+
 /**
  * The object's KV key that holds the name of the object it is, recorded at its first verified event: an alarm names no
  * object, and the one ordinary traffic reaches may since have changed. Outside the SQLite, so no dump carries it.
@@ -386,6 +391,11 @@ async function bootApplication(
 	environment: CapturedEnvironment,
 	crashes: CrashReporter | null,
 ): Promise<Booted> {
+	// Absent on an older platform, which reads as the default; a value it cannot read is no silent shorter window.
+	const retentionDays = parseFileRetentionDays(environment.framework[FABRIKA_FILE_RETENTION_DAYS])
+	if (retentionDays === null) {
+		throw new BootError([fileRetentionProblem(FABRIKA_FILE_RETENTION_DAYS)])
+	}
 	const { default: implementation } = await setup.load()
 	const keys = bindingKeySource(env['IAM'])
 	const migrates = isScopedDatabase(implementation.database)
@@ -402,8 +412,8 @@ async function bootApplication(
 		...servicesOf(env),
 		database,
 		files: r2FileObjectStore(env[CLOUDFLARE_FILES_BINDING]),
-		// A removed file's object outlives its row for the window, so a side restore finds its bytes (ADR-0070).
-		fileRetentionMs: FILE_TOMBSTONE_RETENTION_MS,
+		// A removed file's object outlives its row for the window, so a rewound state finds its bytes (ADR-0070 §5).
+		fileRetentionMs: retentionDays * DAY_MS,
 		// The Worker forwards only with the proxy secret, which the object checked; `boot` checks it again.
 		requireProxySecret: true,
 		// The proxy Worker sets `X-Fabrika-Client-Ip` from `CF-Connecting-IP`, the visitor Cloudflare saw.

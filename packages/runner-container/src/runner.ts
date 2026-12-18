@@ -22,6 +22,7 @@ import {
 	type CloudflareRunnerJob,
 	CROSS_ORIGINS_ENV,
 	DEPLOY_VALUES_FILE_ENV,
+	FILE_RETENTION_ENV,
 	FILES_LOCATION_ENV,
 	IAM_SERVICE_ENV,
 	INSTALLATION_APPS_ENV,
@@ -593,6 +594,8 @@ export class Runner {
 		else env[TRACE_SAMPLING_ENV] = String(this.job.traceSampling)
 		if (this.job.locationHint === undefined) delete env[LOCATION_HINT_ENV]
 		else env[LOCATION_HINT_ENV] = this.job.locationHint
+		if (this.job.fileRetentionDays === undefined) delete env[FILE_RETENTION_ENV]
+		else env[FILE_RETENTION_ENV] = String(this.job.fileRetentionDays)
 		if (this.job.crossOrigins === undefined) delete env[CROSS_ORIGINS_ENV]
 		else env[CROSS_ORIGINS_ENV] = JSON.stringify(this.job.crossOrigins)
 		if (this.job.applicationObjects === undefined) delete env[APPLICATION_OBJECTS_ENV]

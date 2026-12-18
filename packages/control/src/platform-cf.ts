@@ -22,6 +22,7 @@ import {
 	type CloudflareRunRecovery,
 	createCloudflareControlProvider,
 	type InstallationDeployment,
+	parseFileRetention,
 	parseLocationHint,
 	parseNamePrefix,
 	parseTraceSampling,
@@ -78,6 +79,8 @@ export interface WorkerBindings
 	FABRIKA_CLOUDFLARE_TRACE_SAMPLING?: string
 	/** The installation's R2 location hint, sent with every application deploy (`fabrika.config.ts` writes it). */
 	FABRIKA_CLOUDFLARE_LOCATION_HINT?: string
+	/** The installation's file retention in days, sent with every application deploy (`fabrika.config.ts` writes it). */
+	FABRIKA_CLOUDFLARE_FILE_RETENTION_DAYS?: string
 	/** The digest of the console table the proxy in front publishes (`fabrika.config.ts` writes it beside the proxy's table). */
 	FABRIKA_SERVICE_TABLE_DIGEST?: string
 	/**
@@ -365,15 +368,17 @@ export async function cloudflareDeployments(repositories: Pick<ControlRepositori
 /** The installation's settings every application deploy carries, read from the Worker's vars. */
 export function installationDeploySettings(
 	bindings: WorkerBindings,
-): Pick<CloudflareControlOptions, 'iamService' | 'traceSampling' | 'locationHint' | 'namePrefix'> {
+): Pick<CloudflareControlOptions, 'iamService' | 'traceSampling' | 'locationHint' | 'fileRetentionDays' | 'namePrefix'> {
 	const traceSampling = parseTraceSampling(bindings.FABRIKA_CLOUDFLARE_TRACE_SAMPLING)
 	const locationHint = parseLocationHint(bindings.FABRIKA_CLOUDFLARE_LOCATION_HINT)
+	const fileRetentionDays = parseFileRetention(bindings.FABRIKA_CLOUDFLARE_FILE_RETENTION_DAYS)
 	const namePrefix = parseNamePrefix(bindings.FABRIKA_CLOUDFLARE_NAME_PREFIX)
 	return {
 		...(namePrefix === '' ? {} : { namePrefix }),
 		...(bindings.FABRIKA_IAM_SERVICE === undefined ? {} : { iamService: bindings.FABRIKA_IAM_SERVICE }),
 		...(traceSampling === undefined ? {} : { traceSampling }),
 		...(locationHint === undefined ? {} : { locationHint }),
+		fileRetentionDays,
 	}
 }
 

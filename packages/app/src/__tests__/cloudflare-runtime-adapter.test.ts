@@ -43,9 +43,9 @@ const DSN = 'https://0123456789abcdef0123456789abcdef@operations.test/42'
 
 /**
  * The environment's bucket holding no maintenance state, so every object reads `open`; only the migration record is
- * written, and no file call is expected.
+ * written, and no file call is expected but a deletion into `deleted`, when given.
  */
-function filesBucket() {
+function filesBucket(deleted?: string[]) {
 	const unused = () => Promise.reject(new Error('not called'))
 	const records = new RecordObjects()
 	return {
@@ -53,7 +53,7 @@ function filesBucket() {
 		get: (key: string) => isMigrationRecordKey(key) ? records.get(key) : key.startsWith('__fabrika/ops/') ? Promise.resolve(null) : unused(),
 		put: (key: string, body: unknown, options: { readonly onlyIf: { readonly etagMatches?: string; readonly etagDoesNotMatch?: string } }) =>
 			isMigrationRecordKey(key) ? records.put(key, body, options) : unused(),
-		delete: unused,
+		delete: deleted === undefined ? unused : (key: string) => Promise.resolve(void deleted.push(key)),
 	}
 }
 
@@ -364,6 +364,65 @@ describe('the repair tick and the alarm of the environment object', () => {
 			// Both completed: their next fires are scheduled, and the other two jobs' wakes did not move.
 			expect(wakes().every((wake) => wake.due_at > before)).toBe(true)
 		})
+	})
+})
+
+describe('the file retention the environment object sweeps by', () => {
+	/** The keys the file sweep of an object booted with `env` deletes, of keys queued `ages` days ago (`queued-<age>`). */
+	async function sweptAfter(env: Readonly<Record<string, string>>, ages: readonly number[]): Promise<readonly string[]> {
+		return await keepingProcessEnvironment(async () => {
+			const served = sqliteNotesApp({ runs: [] })
+			createContractWorker(() => Promise.resolve({ default: served.implementation }), { migrations: await applicationMigrations(FIXTURE_ROOT) })
+			const tokens = workloadTokensFor(served.implementation)
+			const database = new BunDatabase(':memory:')
+			const pending: Promise<unknown>[] = []
+			const state: ApplicationState = {
+				storage: { ...bunSqliteStorage(database), setAlarm: () => Promise.resolve(), deleteAlarm: () => Promise.resolve() },
+				blockConcurrencyWhile: (callback) => callback(),
+				waitUntil: (promise) => void pending.push(promise),
+			}
+			const deleted: string[] = []
+			const object = new FabrikaApplication(state, {
+				...frameworkEnvFor(served.implementation),
+				...served.variables,
+				FABRIKA_PROXY_SECRET: PROXY_SECRET,
+				[CLOUDFLARE_FILES_BINDING]: filesBucket(deleted),
+				IAM: { getJwks: () => keySource.getJwks(), mintFromKey: (input: { app: string; key: string }) => tokens.exchange(input) },
+				...env,
+			})
+			const tick = await object.fetch(forwarded('/', { method: 'POST', headers: { [TICK_HEADER]: String(Date.now()) } }))
+			expect(tick.status).toBe(204)
+			for (const age of ages) {
+				database
+					.query(`insert into fabrika_file_deletions (object_key, recorded_at) values (?, strftime('%Y-%m-%dT%H:%M:%fZ', 'now', ?))`)
+					.run(`queued-${age}`, `-${age} days`)
+			}
+			database.query('update fabrika_wakes set due_at = ? where job = ?').run(Date.now() - 1_000, FILE_SWEEP_JOB)
+			await object.alarm()
+			await Promise.all(pending.splice(0))
+			return deleted.sort()
+		})
+	}
+
+	test('sweeps by FABRIKA_FILE_RETENTION_DAYS, and by the 60-day default without it', async () => {
+		expect(await sweptAfter({ FABRIKA_FILE_RETENTION_DAYS: '45' }, [40, 50])).toEqual(['queued-50'])
+		expect(await sweptAfter({}, [45, 59, 61])).toEqual(['queued-61'])
+	})
+
+	test('a retention below the 30-day floor or no number fails the boot, naming the variable', async () => {
+		for (const value of ['29', 'abc']) {
+			await keepingProcessEnvironment(async () => {
+				const { implementation } = sqliteNotesApp({ runs: [] })
+				createContractWorker(() => Promise.resolve({ default: implementation }), { migrations: await applicationMigrations(FIXTURE_ROOT) })
+				const log = spyOn(console, 'error').mockImplementation(() => {})
+				try {
+					const { object } = sqliteObject(implementation, bunSqliteStorage(), { FABRIKA_FILE_RETENTION_DAYS: value })
+					await expect(object.fetch(forwarded('/healthz'))).rejects.toThrow('FABRIKA_FILE_RETENTION_DAYS must be a whole number of days from 30 to 365')
+				} finally {
+					log.mockRestore()
+				}
+			})
+		}
 	})
 })
 
