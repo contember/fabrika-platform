@@ -117,10 +117,13 @@ procedure but `import`, which is two. It resolves no provider.
   A command that prints one operation names its `filesRefusal` (a files request refused for good) on stderr.
 - Human output and every diagnostic have control characters removed but tab and line feed: the content view's boot
   failure text is the application's own. `--json` prints the parsed value.
-- `import` asks `data.imports.upload` for two presigned links, dumps the file with `@fabrika/app/dump` (imported only
+- `import` asks `data.imports.upload` for its presigned links, dumps the file with `@fabrika/app/dump` (imported only
   by this command), `PUT`s the data and then the manifest under Control's dump id, and starts the import with
-  `opsImportDigest` of that manifest. The links are credentials: no output or error names one, a transport error is
-  reported as the fact only, and a link that is not https (or http to loopback) is refused before anything is sent.
+  `opsImportDigest` of that manifest. With `--files-from=<env>` it first reads the file's stored-file keys
+  (`storedFileKeys`, refused when there are none), `PUT`s them as one line each to the third link, and names their
+  SHA-256 and count in the start's `filesFrom`; a Control that hands no third link refuses the flag before any upload.
+  The links are credentials: no output or error names one, a transport error is reported as the fact only, and a link
+  that is not https (or http to loopback) is refused before anything is sent.
 - A 501 means the control plane's release does not offer the procedure: the command exits 1 and says retrying will not
   help. A failed or running operation is an answer: exit 0, and stderr names the follow-up command.
 

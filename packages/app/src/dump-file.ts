@@ -1,7 +1,8 @@
 // A consistent dump of a SQLite file, an application object's database a local run left on disk, in the format the
 // object's own export writes (ADR-0070 §2, ADR-0099): the export's steps run over the file, read inside one read
 // transaction, and its parts are collected in memory instead of the environment's bucket. And the way back: a
-// consistent backup downloaded from the bucket written into a new SQLite file, checked as the importer checks it. Bun only.
+// consistent backup downloaded from the bucket written into a new SQLite file, checked as the importer checks it. And
+// the object keys of the stored files a file's rows record, which an import copies from another environment. Bun only.
 
 import {
 	decodeOpsDumpLine,
@@ -28,6 +29,7 @@ import {
 	parseOpsExportPartAck,
 	planOpsDump,
 } from '@fabrika/auth-core'
+import { FILES_TABLE } from '@fabrika/db/migrations'
 import type { SqliteCursor, SqliteStorage, SqliteValue } from '@fabrika/db/sqlite'
 import { Database, type SQLQueryBindings } from 'bun:sqlite'
 import { unlink } from 'node:fs/promises'
@@ -55,6 +57,23 @@ export async function dumpSqliteFile(path: string, contractDigest: string): Prom
 		} finally {
 			database.run('ROLLBACK')
 		}
+	} finally {
+		database.close()
+	}
+}
+
+/**
+ * The object keys of the stored files the SQLite database at `path` records (`fabrika_files.object_key`), distinct and in
+ * ascending order; `null` when it has no such table. Opened read-only.
+ */
+export function storedFileKeys(path: string): string[] | null {
+	const database = new Database(path, { readonly: true, strict: true })
+	try {
+		const table = database.query('SELECT 1 AS found FROM sqlite_schema WHERE type = ? AND name = ?').get('table', FILES_TABLE)
+		if (table === null) return null
+		const rows = database.query(`SELECT DISTINCT object_key AS key FROM ${FILES_TABLE}`).all()
+		// Sorted here, not by SQLite's collation, so the order is the one Control holds the keys to.
+		return rows.flatMap((row) => (typeof row === 'object' && row !== null && 'key' in row && typeof row.key === 'string' ? [row.key] : [])).sort()
 	} finally {
 		database.close()
 	}

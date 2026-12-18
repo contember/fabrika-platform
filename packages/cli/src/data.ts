@@ -11,6 +11,7 @@ import {
 	parseApplicationObjectName,
 	parseOpsContentView,
 	parseOpsView,
+	sha256Hex,
 } from '@fabrika/auth-core'
 import {
 	DATA_OPERATION_RESOLUTIONS,
@@ -18,6 +19,8 @@ import {
 	type DataBackupScheduleDto,
 	type DataImportUploadDto,
 	type DataOperationDto,
+	IMPORT_FILES_KEYS_MAX_BYTES,
+	IMPORT_FILES_MAX_KEYS,
 	startDataOperationInputSchema,
 } from '@fabrika/control-contract'
 import { stat } from 'node:fs/promises'
@@ -36,7 +39,7 @@ Usage:
   fabrika env backups schedule <app> <env> [on|off] [--wait] [--json]
   fabrika env restore <app> <env> --at=<time> [--wait] [--json]
   fabrika env relocate-files <app> <env> [--wait] [--json]
-  fabrika env import <app> <env> <file.sqlite> [--wait] [--json]
+  fabrika env import <app> <env> <file.sqlite> [--files-from=<env>] [--wait] [--json]
 
 \`inspect\` prints the environment's data view: the object's maintenance mode and generation, the database size and
 each table's row count (a count at ${OPS_ROW_COUNT_CAP} reads \`${OPS_ROW_COUNT_CAP}+\`: it is capped), the applied migrations,
@@ -99,6 +102,14 @@ who needs \`data.content.write\` granted globally; the link goes to stdout and t
 it). The upload links work for 10 minutes, and the import starts only once they expired, so nothing replaces the dump
 approved. It needs \`data.manage\`.
 
+Only rows are imported unless \`--files-from\` names another environment of the same application: then the object keys
+of the stored files the file's rows record (\`fabrika_files\`) are uploaded beside the dump, and before anything is
+frozen the import copies each object from that environment's files bucket into this one's. A key that environment's
+bucket no longer holds is counted missing, not copied, and \`operations\` names the count. A file without
+stored files is refused. It needs \`data.read\` at that environment, and its approver also \`data.content.read\`
+granted globally. \`restore\`, \`fabrika control dump --backup\` of its \`rewound\` backup, then \`import\` of that
+file into a new environment with \`--files-from\` the restored one copies the environment as it was at a time.
+
 On a protected environment whose \`data\` category waits for a person (ADR-0083), a write by a key or an agent does not
 apply: Control stores it as an approval request, the request's \`<id> <state> <url>\` goes to stdout, and the command
 exits 75. Hand the person the link. \`--wait\` follows the request to its end instead and succeeds only when it executed.
@@ -130,6 +141,8 @@ interface EnvArgs {
 	readonly url: string | undefined
 	/** \`''\` when \`--at\` closes the arguments with no time after it. */
 	readonly at: string | undefined
+	/** The environment an import copies its stored files from. */
+	readonly filesFrom: string | undefined
 }
 
 const COMMAND_FORMS: Readonly<Record<string, string>> = {
@@ -141,7 +154,7 @@ const COMMAND_FORMS: Readonly<Record<string, string>> = {
 	'backups schedule': '<app> <env> [on|off] [--wait] [--json]',
 	restore: '<app> <env> --at=<time> [--wait] [--json]',
 	'relocate-files': '<app> <env> [--wait] [--json]',
-	import: '<app> <env> <file.sqlite> [--wait] [--json]',
+	import: '<app> <env> <file.sqlite> [--files-from=<env>] [--wait] [--json]',
 }
 
 const parseEnvArgs = (argv: readonly string[]): EnvArgs => {
@@ -151,6 +164,7 @@ const parseEnvArgs = (argv: readonly string[]): EnvArgs => {
 	let wait = false
 	let url: string | undefined
 	let at: string | undefined
+	let filesFrom: string | undefined
 	for (let index = 0; index < argv.length; index++) {
 		const arg = argv[index] ?? ''
 		if (arg === '--json') json = true
@@ -159,10 +173,12 @@ const parseEnvArgs = (argv: readonly string[]): EnvArgs => {
 		else if (arg.startsWith('--url=')) url = arg.slice('--url='.length)
 		else if (arg.startsWith('--at=')) at = arg.slice('--at='.length)
 		else if (arg === '--at') at = argv[++index] ?? ''
+		else if (arg.startsWith('--files-from=')) filesFrom = arg.slice('--files-from='.length)
+		else if (arg === '--files-from') filesFrom = argv[++index] ?? ''
 		else if (arg.startsWith('-')) throw new Error(`Unknown option: ${arg}`)
 		else positional.push(arg)
 	}
-	return { positional, json, content, wait, url, at }
+	return { positional, json, content, wait, url, at, filesFrom }
 }
 
 /** The positional words of `command`, exactly `count` of them. */
@@ -182,10 +198,11 @@ const ERROR_CODE = /^[a-z][a-z0-9_]{0,63}$/
 const OPERATION_WORD = /^[a-z][a-z0-9_-]{0,31}$/
 
 /** An operation as the CLI prints it: its kind and step are words, since a newer Control adds to both. */
-interface DataOperationLine extends Omit<DataOperationDto, 'kind' | 'step' | 'importRefusal'> {
+interface DataOperationLine extends Omit<DataOperationDto, 'kind' | 'step' | 'importRefusal' | 'filesFrom'> {
 	readonly kind: string
 	readonly step: string
 	readonly importRefusal: NonNullable<DataOperationDto['importRefusal']> | null
+	readonly filesFrom: NonNullable<DataOperationDto['filesFrom']> | null
 }
 
 /** The known fields of an operation, validated; a field a newer Control adds is dropped, never printed. */
@@ -226,6 +243,14 @@ const dataOperationSchema: z.ZodType<DataOperationLine, z.ZodTypeDef, unknown> =
 	// Absent from a Control before the files bucket relocation.
 	filesRefusal: z.object({ status: z.number().int().min(400).max(499), code: z.string().regex(/^[A-Za-z]{1,64}$/).nullable() }).nullable()
 		.default(null),
+	// Absent from a Control before an import copied stored files.
+	filesFrom: z.object({
+		env: z.string(),
+		digest: z.string().regex(/^[0-9a-f]{64}$/),
+		count: z.number().int().positive(),
+		copied: z.number().int().nonnegative(),
+		missing: z.number().int().nonnegative(),
+	}).nullable().default(null),
 })
 
 interface Target {
@@ -387,6 +412,13 @@ const importRefusalNote = (operation: DataOperationLine): string | null => {
 	return `the import was refused: ${code}${table === null ? '' : ` (table ${table})`}`
 }
 
+/** The stored files an import's copy did not find in the source environment's bucket; none is no note. */
+const missingFilesNote = (operation: DataOperationLine): string | null => {
+	const copy = operation.filesFrom
+	if (copy === null || copy.missing === 0) return null
+	return `${copy.missing} of ${copy.count} stored files were missing from ${copy.env}'s files bucket and were not copied`
+}
+
 /** An operation is an answer whatever its state; stderr names what follows it. */
 const emitOperation = (args: EnvArgs, operation: DataOperationLine): void => {
 	const coordinates = `${operation.appId} ${operation.env}`
@@ -397,6 +429,8 @@ const emitOperation = (args: EnvArgs, operation: DataOperationLine): void => {
 	}
 	const refused = importRefusalNote(operation)
 	if (refused !== null) note(refused)
+	const missing = missingFilesNote(operation)
+	if (missing !== null) note(missing)
 	if (operation.state === 'failed') note(`open the environment past it: fabrika env recover ${coordinates} ${operation.id} open`)
 	emit(args, operation, () => operationLine(operation))
 }
@@ -436,6 +470,8 @@ const runOperations = async (args: EnvArgs, env: Environment): Promise<void> => 
 	for (const operation of page.items) {
 		const refused = importRefusalNote(operation)
 		if (refused !== null) note(`${operation.id}: ${refused}`)
+		const missing = missingFilesNote(operation)
+		if (missing !== null) note(`${operation.id}: ${missing}`)
 	}
 	emit(args, page, () => page.items.map(operationLine).join('\n'))
 }
@@ -517,6 +553,8 @@ const dataImportUploadSchema: z.ZodType<DataImportUploadDto, z.ZodTypeDef, unkno
 	dump: z.string().uuid(),
 	dataUrl: uploadUrl,
 	manifestUrl: uploadUrl,
+	// Absent from a Control that copies no stored files.
+	filesUrl: uploadUrl.optional(),
 	expiresAt: z.number().int().nonnegative(),
 	contractDigest: z.string().min(1),
 })
@@ -536,16 +574,41 @@ const putUpload = async (what: string, url: string, body: Uint8Array<ArrayBuffer
 	if (response.status !== 200) throw new Error(`the upload of the dump's ${what} answered ${response.status}`)
 }
 
+/**
+ * The keys file of the stored files `file` records, one object key per line, distinct and ascending, as Control reads it;
+ * refused when the file records none, or a key the file cannot carry.
+ */
+const storedFilesKeys = async (file: string): Promise<string> => {
+	const { storedFileKeys } = await import('@fabrika/app/dump')
+	const keys = storedFileKeys(file)
+	if (keys === null) throw new Error(`${file} has no stored files table (fabrika_files): --files-from has nothing to copy`)
+	if (keys.length === 0) throw new Error(`${file} records no stored files: --files-from has nothing to copy`)
+	if (keys.some((key) => key === '' || /[\r\n]/.test(key))) throw new Error(`${file} records a stored file whose key is empty or holds a line break`)
+	const text = keys.join('\n')
+	if (keys.length > IMPORT_FILES_MAX_KEYS || new TextEncoder().encode(text).byteLength > IMPORT_FILES_KEYS_MAX_BYTES) {
+		throw new Error(`${file} records more stored files than one import copies`)
+	}
+	return text
+}
+
 const runImport = async (args: EnvArgs, env: Environment): Promise<void> => {
 	const [appId = '', environment = '', file = ''] = words('import', args, 3)
 	const target = { appId, env: environment }
+	const source = args.filesFrom
+	if (source !== undefined && source.trim() === '') throw usage('import')
+	if (source === environment) throw new Error('--files-from names another environment than the one importing')
 	// Checked before Control mints the links, which a missing file would waste.
 	const found = await stat(file).catch(() => null)
 	if (found === null || !found.isFile()) throw new Error(`${file} is not a file`)
+	const keys = source === undefined ? null : await storedFilesKeys(file)
 	const client = controlClient(args, env)
 	const parsed = dataImportUploadSchema.safeParse(await client.data.imports.upload(target))
 	if (!parsed.success) throw new Error('Control returned unreadable upload links')
 	const upload = parsed.data
+	const filesUrl = upload.filesUrl
+	if (keys !== null && filesUrl === undefined) {
+		throw new Error('this release of the control plane copies no stored files: --files-from is not available')
+	}
 	const { dumpSqliteFile } = await import('@fabrika/app/dump')
 	const dumped = await dumpSqliteFile(file, upload.contractDigest)
 	// The file's dump is named \`import\` already; the id is Control's, which its links and its approval name.
@@ -553,11 +616,18 @@ const runImport = async (args: EnvArgs, env: Environment): Promise<void> => {
 	if (Date.now() >= upload.expiresAt) throw new Error('the upload links expired while the file was dumped; run again')
 	await putUpload('data', upload.dataUrl, dumped.data)
 	await putUpload('manifest', upload.manifestUrl, JSON.stringify(manifest))
+	let filesFrom: { env: string; digest: string; count: number } | undefined
+	if (keys !== null && source !== undefined && filesUrl !== undefined) {
+		await putUpload('stored-file keys', filesUrl, keys)
+		filesFrom = { env: source, digest: sha256Hex(keys), count: keys.split('\n').length }
+	}
 	const digest = opsImportDigest(manifest)
 	const rows = manifest.tables.reduce((sum, table) => sum + table.rows, 0)
 	note(`uploaded ${manifest.tables.length} tables, ${rows} rows, as dump ${upload.dump}; its digest is ${digest}`)
+	if (filesFrom !== undefined) note(`the import copies ${filesFrom.count} stored files from ${filesFrom.env} first`)
 	note(`the import starts once the upload links expire, at ${new Date(upload.expiresAt).toISOString()}`)
-	const result = await directWrite(client, args, () => client.data.start({ ...target, kind: 'import', dump: upload.dump, digest }))
+	const input = { ...target, kind: 'import' as const, dump: upload.dump, digest, ...(filesFrom === undefined ? {} : { filesFrom }) }
+	const result = await directWrite(client, args, () => client.data.start(input))
 	if (result === null) return
 	emitOperation(args, parseOperation(result, target))
 }
@@ -604,6 +674,7 @@ export const runEnvCli = async (command: string | undefined, argv: readonly stri
 		const args = parseEnvArgs(argv)
 		if (args.content && command !== 'inspect') throw new Error('--content applies to `env inspect` only')
 		if (args.at !== undefined && command !== 'restore') throw new Error('--at applies to `env restore` only')
+		if (args.filesFrom !== undefined && command !== 'import') throw new Error('--files-from applies to `env import` only')
 		if (args.wait && (command === 'inspect' || command === 'operations')) throw new Error('--wait applies to a write only')
 		await run(args, env)
 	} catch (error) {
