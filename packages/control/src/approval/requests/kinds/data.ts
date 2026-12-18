@@ -22,7 +22,7 @@ import { fail } from '../../../api/domain'
 import { resumeAppEnvUseCase, suspendAppEnvUseCase, type SuspensionUseCaseContext } from '../../../api/registry/suspension'
 import { dailyBackups } from '../../../backups'
 import { recordedMaintenance, recordedObjects, toDataOperationDto } from '../../../data-operations'
-import type { DataOperationRow } from '../../../db'
+import type { BackupRow, DataOperationRow } from '../../../db'
 import {
 	type RequestActionContext,
 	type RequestExecution,
@@ -236,8 +236,19 @@ const RESOLUTION_TEXT: Readonly<Record<RecoverInput['resolution'], string>> = {
 
 const objectsField = z.object({ serving: z.string(), listed: z.array(z.string()) })
 
-/** What a data operation binds: the environment, and the object serving it with the object list (a restore adds a clone). */
-const operationBefore = z.object({ generation: z.number(), objects: objectsField })
+/**
+ * The backup a restore of a recorded backup names, as the page shows it: the object it was taken from, when, and by
+ * what (`daily`, `pre-migration`, `freeze` for a restore's backup before it freezes, `rewound`); `null` when it is not
+ * the environment's.
+ */
+const backupField = z.object({ object: z.string(), createdAt: z.number(), origin: z.enum(['daily', 'pre-migration', 'freeze', 'rewound']) })
+type BackupBefore = z.infer<typeof backupField>
+
+/**
+ * What a data operation binds: the environment, and the object serving it with the object list (a restore adds a clone);
+ * a restore of a recorded backup also the backup.
+ */
+const operationBefore = z.object({ generation: z.number(), objects: objectsField, backup: backupField.nullable().optional() })
 type OperationBefore = z.infer<typeof operationBefore>
 
 /** A recovery binds the state of the operation it recovers too. */
@@ -250,6 +261,41 @@ function objectsOf(objects: ApplicationObjects): z.infer<typeof objectsField> {
 
 async function operationBeforeOf(c: RequestKindContext, input: { readonly appId: string; readonly env: string }): Promise<OperationBefore> {
 	return { generation: await generationOf(c, input.appId, input.env), objects: objectsOf(await recordedObjects(c, input)) }
+}
+
+async function backupBeforeOf(
+	c: RequestKindContext,
+	input: { readonly appId: string; readonly env: string },
+	id: string,
+): Promise<BackupBefore | null> {
+	const backup = await c.repositories.backups.get(id)
+	if (backup === null || backup.app_id !== input.appId || backup.env !== input.env) return null
+	const taking = await c.repositories.dataOperations.get(backup.operation_id)
+	return { object: backup.object, createdAt: backup.created_at, origin: backupOrigin(backup, taking?.kind) }
+}
+
+function backupOrigin(backup: Pick<BackupRow, 'pre_migration' | 'rewound'>, taking: DataOperationRow['kind'] | undefined): BackupBefore['origin'] {
+	if (backup.pre_migration === 1) return 'pre-migration'
+	if (backup.rewound === 1) return 'rewound'
+	// Only the schedule starts a `backup` operation; a restore's other backup is the one it takes before it freezes.
+	return taking === 'restore' ? 'freeze' : 'daily'
+}
+
+async function startBeforeOf(c: RequestKindContext, input: StartInput): Promise<OperationBefore> {
+	const before = await operationBeforeOf(c, input)
+	return input.kind === 'restore' && 'backup' in input ? { ...before, backup: await backupBeforeOf(c, input, input.backup) } : before
+}
+
+/** The facts of the backup a restore serves again, and what stops serving: the writes since it was taken. */
+function backupFacts(before: OperationBefore | null): ApprovalRequestDescription['facts'] {
+	const backup = before?.backup
+	if (backup === undefined) return []
+	if (backup === null) return [{ label: 'Taken', value: ownText('not a backup of this environment: the start refuses it') }]
+	const taken = new Date(backup.createdAt * 1000).toISOString()
+	return [
+		{ label: 'Taken', value: ownText(`${taken}, a ${backup.origin} backup of object ${backup.object}`) },
+		{ label: 'Stops serving', value: ownText(`every write since ${taken}`) },
+	]
 }
 
 function dataContext(c: RequestExecutionContext, execution: RequestExecution): DataUseCaseContext {
@@ -324,7 +370,7 @@ export const startDataOperationKind = requestKind<StartInput, OperationBefore>({
 		}
 		return null
 	},
-	captureBefore: operationBeforeOf,
+	captureBefore: startBeforeOf,
 	execute: (c, input, execution) =>
 		outcomeOf(async () => {
 			const started = await startDataOperationUseCase(dataContext(c, execution), input)
@@ -344,15 +390,24 @@ export const startDataOperationKind = requestKind<StartInput, OperationBefore>({
 				summary: [ownText(`Serve the data of ${input.appId}@${input.env} from its backup ${input.backup}, beside the original`)],
 				facts: [
 					{ label: 'Backup', value: ownText(input.backup) },
+					...backupFacts(before),
 					...objectFacts(before),
 					{
 						label: 'Refused',
-						value: ownText("when the backup is not this environment's, did not succeed, expired, or was taken at other migrations"),
+						value: ownText(
+							"when the backup is not this environment's, did not succeed, expired, has a manifest that no longer describes it, or was taken at other migrations",
+						),
+					},
+					{
+						label: 'Jobs',
+						value: ownText(
+							'work pending in the backup is pending again and the scheduler runs it, also work that completed after the backup, whose external effects (emails, payments, calls) already happened: reconcile it before restoring',
+						),
 					},
 					{
 						label: 'Kept',
 						value: ownText(
-							'the original is frozen and kept for an operator to read, with what was written since the backup; ordinary traffic moves to the restored copy',
+							"the original is frozen and kept for an operator to read, with its rows. Stored files only its rows name keep their bytes for the installation's file retention after the backup's history removed them, which may be before this restore, not as long as the original is kept",
 						),
 					},
 				],

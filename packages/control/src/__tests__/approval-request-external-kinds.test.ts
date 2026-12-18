@@ -809,10 +809,53 @@ for (const backend of backends) {
 				const { id } = await ask(w, 'data.start', { appId: 'notes', env: 'prod', kind: 'restore', backup })
 				const page = await getApprovalRequestUseCase(context(w, BOB), id)
 				expect(page.description.facts).toContainEqual({ label: 'Backup', value: { text: backup, agent: false } })
+				expect(page.description.facts).toContainEqual({
+					label: 'Taken',
+					value: { text: 'not a backup of this environment: the start refuses it', agent: false },
+				})
 				// The approved path runs the same start: a backup that is not the environment's records nothing.
 				const decided = await decide(w, id, 'approve')
 				expect(decided).toMatchObject({ state: 'failed', error: expect.stringContaining('not one of this environment') })
 				expect(await operations(w)).toEqual([])
+			})
+
+			test('a restore of a recorded backup shows when and by what it was taken, what stops serving, and what is not kept', async () => {
+				const w = await world('object')
+				await succeededRun(w)
+				const holder = uuidv7()
+				expect(await w.locks.acquire(runLeaseKey('notes', 'prod'), holder, LEASE_TTL_MS)).toBe(true)
+				const fence = () => ({ holder, nowMs: Date.now() })
+				const daily = await w.db.dataOperations.create({
+					id: uuidv7(),
+					appId: 'notes',
+					env: 'prod',
+					kind: 'backup',
+					step: 'restrict',
+					targetMode: 'read-only',
+					generation: 1,
+					actor: 'user:test',
+				}, fence())
+				const backup = await w.db.backups.create({
+					id: uuidv7(),
+					appId: 'notes',
+					env: 'prod',
+					operationId: daily?.id ?? '',
+					object: 'application',
+					preMigration: false,
+					rewound: false,
+				}, fence())
+				await w.locks.release(runLeaseKey('notes', 'prod'), holder)
+				if (backup === null) throw new Error('no backup recorded')
+				const taken = new Date(backup.created_at * 1000).toISOString()
+
+				const { id } = await ask(w, 'data.start', { appId: 'notes', env: 'prod', kind: 'restore', backup: backup.id })
+				const facts = (await getApprovalRequestUseCase(context(w, BOB), id)).description.facts
+				expect(facts).toContainEqual({ label: 'Taken', value: { text: `${taken}, a daily backup of object application`, agent: false } })
+				expect(facts).toContainEqual({ label: 'Stops serving', value: { text: `every write since ${taken}`, agent: false } })
+				const text = (label: string) => facts.find((fact) => fact.label === label)?.value.text ?? ''
+				expect(text('Refused')).toContain('a manifest that no longer describes it')
+				expect(text('Jobs')).toContain('reconcile it before restoring')
+				expect(text('Kept')).toContain("the installation's file retention")
 			})
 
 			test('a change of the serving object since the request closes a restore stale', async () => {
