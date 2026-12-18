@@ -434,8 +434,38 @@ write; Control's maintenance pass owns it and drives it a bounded stretch at a t
    operation `export_failed` with the clone serving and the original `inspect`, holding the rows at T; no verb takes
    that backup again yet (backlog 318). An author-written job or migration applies what is needed to the clone; that step is
    application-specific.
-8. **The clone stays authoritative.** Going back is a new side restore in the other direction, never a pointer flip.
+8. **The clone stays authoritative.** Going back is a new side restore in the other direction, never a pointer flip:
+   `fabrika env restore <app> <env> --backup=<id>` serves a recorded backup again, the `rewound` one included (below).
    The original is deleted after the retention period.
+
+**Serving a recorded backup again.** A restore names `backup`, one of the environment's recorded backups, instead of
+`at`; exactly one of the two. Steps 1 to 5 run as above, except the import source of step 4: the clone loads the chosen
+backup's dump, not the freeze backup. Right before it loads, Control reads the backup's manifest again and holds it to
+what it recorded of the export (`describes`: the dump, the object, the bookmark, each part's size and SHA-256, each
+table's count and hash); the importer holds every part and table to that manifest, so the clone holds what the
+backup's export answered. A manifest that no longer describes it fails the import, as a refused load does. Steps 6 and 7
+do not run: the operation ends once the clone serves. Step 5's `prepare` still goes out, since it is what proves the
+pointer moved, but nothing is armed and no `rewound` backup is taken. The original stays `inspect` with the data as it
+was frozen, which the freeze backup holds too: what was written since the chosen backup no longer serves, and is kept
+there for an operator to read, as the rows at T are after a restore to T. The operation records the backup
+(`restoreBackup`), and a recovery treats it as a restore to T up to step 5.
+
+The start, directly and when an approved request executes, refuses a backup that is not the environment's (answered as
+an absent one), not `succeeded`, expired, or whose manifest is gone or no longer describes it, and one whose migration
+ledger is not the serving object's (`ledger_mismatch`): the clone runs the deployed version, whose importer applies
+exactly the manifest's ledger. Deploying older code does not change the serving object's ledger, since the runner
+tolerates a database ahead of the code, so a backup taken before a migration the object applied since is not served
+this way. It is a `data` operation under `data.manage`, as a restore to T is, and on a protected environment a key's
+start waits for a person in the same way. It takes no grant of its own: the rows are the environment's own, and nothing
+is lost, since the writes since stay in the freeze backup and the original. The start is audited as `data.start` with
+the backup's id.
+
+The chosen backup's rows name keys in the environment's own files bucket. A file removed after those rows were current
+keeps its bytes for the file retention after its removal (§5). With the default 60 days that outlasts the backup's
+30-day retention, also for a `rewound` backup, whose rows are up to 30 days older than the backup; a shorter retention
+can leave such a row naming a file whose bytes the sweep already deleted. The clone's file rows and tombstones come from
+the backup, so its own sweep never deletes a file its rows name. A file stored after the backup is named by no row of
+the clone and swept by no object, so its bytes stay with the writes since.
 
 **The pointer lives in Control.** Control records each environment's serving object and object list
 (`app_env_application_objects`), and every deploy of a release that serves the ops channel writes them as
@@ -459,13 +489,14 @@ committed and never booted.** The object refuses `prepare` and `arm` as `serving
 | The listing deploy fails                         | Nothing is frozen; the operation fails and the environment is as before                                                                     |
 | The backup or its rehearsal fails                | The original reopens at a new generation; the operation fails                                                                               |
 | The import into the clone fails                  | The clone is discarded and the original reopens; the operation fails: a retry of that backup would too                                      |
+| A chosen backup no longer describes its parts    | Refused at the start; found at step 4, it fails the import as above                                                                         |
 | The pointer deploy fails                         | Not accepted: the original opens again, the clone `inspect`. Accepted: the confirmation decides                                             |
 | The clone does not boot after the pointer deploy | Traffic stays, nothing is rewound; an `open` recovery settles on the clone, a fixed deploy repairs it                                       |
 | Traffic did not move after the pointer deploy    | `prepare` is refused as `serving_object` past the deadline, the original `inspect` until then; the same deploy back, and the original opens |
-| T lies outside the recovery window               | `prepare` is refused as `bookmark_unavailable`; the clone keeps serving; nothing is lost                                                    |
-| The answer to `arm` is lost                      | `verify` decides: an absent sentinel is a restore; a present one arms again                                                                 |
+| T lies outside the recovery window               | `prepare` is refused as `bookmark_unavailable`; the clone keeps serving; nothing is lost. A restore of a backup names now as its T          |
+| The answer to `arm` is lost                      | `verify` decides: an absent sentinel is a restore; a present one arms again. A restore of a backup arms nothing                             |
 | The object did not reset after `arm`             | `verify` finds the sentinel; the operation arms again, three times at most, then fails; the clone serves                                    |
-| The rewound original shows an unexpected schema  | It stays `inspect`; the clone keeps serving; an operator investigates                                                                       |
+| The rewound original shows an unexpected schema  | It stays `inspect`; the clone keeps serving; an operator investigates. A restore of a backup rewinds nothing                                |
 | A write arrives during the window                | Fenced by generation (ADR-0069 §3); a webhook gets 503 and retries                                                                          |
 | Two objects in one isolate                       | Per-object runtime state keeps them apart; the original is `inspect` and never boots                                                        |
 | The files bucket is shared                       | The original runs no sweep; the tombstones keep the bytes its rows at T reference, for the window                                           |
@@ -506,8 +537,9 @@ the `arm`; an absent one is a rewound object, which opens, by any path, only onc
 wait after it passed, as the automatic path requires, or as a recovery that rolls back and opens requires
 (ADR-0069 §3), which is the way out of a stopped rewind. No usable answer keeps it shut.
 
-**Not built: an in-place restore of an object that served, and a whole-environment rollback.** Rewinding an object
-that served writes discards them, and restoring forward rests on the forward restore succeeding, which is unprobed.
+**Not built: an in-place restore of an object that served.** Rewinding an object that served writes discards them,
+and restoring forward rests on the forward restore succeeding, which is unprobed. The whole environment goes back as a
+side restore of a recorded backup instead (above).
 
 ### 10. The timers view
 
@@ -659,6 +691,10 @@ above that size at the scan, before anything is frozen.
   yet back the rewound original up, §9 step 7). Still built against the probes' dry runs and unconfirmed: its failure
   boundaries, R2's multipart limits for a dump of more than one part, and workerd decompressing a member with a large
   header comment (backlog 293).
+- Serving a recorded backup again (§9) takes everything written since that backup off the serving data. It stays in
+  the freeze backup and the original, which only an operator reads, so bringing any of it back is the application's
+  work, as with rows at T. The restore lists one more object and has the restore's downtime, and the files stored after
+  the backup stay in the bucket, billed, named by no row that serves.
 - Moving a files bucket (§12) closes the environment for the copy, the verification, the deploy and up to six
   minutes after it, and leaves the old bucket, billed, until a person deletes it.
 - A removed file's bytes are billed for the file retention after its removal: 60 days by default, at least 30 (§5).
@@ -684,7 +720,13 @@ above that size at the scan, before anything is frozen.
     person runs the operation. A CLI older than the operation reads only the kinds and steps it knows, so its
     `env operations` refuses an environment's list while a relocation is among its newest 100 operations; every other
     command reads as before. The CLI reads a kind or step it does not know as a word since, so the next one does not.
-    The operation's `filesRefusal` is a field an older CLI drops.
+    The operation's `filesRefusal` is a field an older CLI drops. A restore of a recorded backup records its backup in
+    a nullable column (`0066_restore_backup.sql`), which arrives through Control's migrations as well and is null for
+    every existing operation. An older CLI drops `restoreBackup` and never sends `backup`; a newer one against an older
+    Control, whose strict start schema refuses `backup`, says that release does not offer `--backup`. A Control rolled
+    back below that release reads no such column, so a restore of a backup still running would load the freeze backup
+    and rewind the original: before the rollback an operator lets every operation whose `restoreBackup` is set end. A
+    pending `data.start` request naming `backup` does not parse there, so it is never executed.
   - **Floating pins.** None.
 
 ## Alternatives considered

@@ -10,7 +10,8 @@ code that writes them back. The restore is
 
 ## What a side restore leaves
 
-`fabrika env restore` does not put the serving environment back to the past time. When it succeeds:
+`fabrika env restore --at` does not put the serving environment back to the past time (`--backup` does:
+[Put the whole environment back to the time](#put-the-whole-environment-back-to-the-time)). When it succeeds:
 
 | Object                    | Holds                                              | Serves                                   |
 | ------------------------- | -------------------------------------------------- | ---------------------------------------- |
@@ -177,10 +178,45 @@ bucket, which still holds the object. Create an environment of a fresh name and 
 from `<env>` longer ago than the file retention (60 days by default). Its key is counted missing, the import goes on,
 and the row in `<copy>` names a file that is absent. A file removed after `--at` and within the retention is copied.
 
+## Put the whole environment back to the time
+
+When the environment should serve the data as it was at `--at` again, and what was written since may stop serving,
+serve the restore's `rewound` backup:
+
+1. Restore to the time and find the rewound backup ([1](#1-restore-to-the-time-before-the-loss),
+   [2](#2-find-the-restores-backups)).
+2. Serve it:
+
+   ```bash
+   fabrika env restore <app> <env> --backup=<rewound backup id> --wait
+   ```
+
+   This is a second side restore, and costs what the first did: the environment freezes read-only, the object serving
+   it (the first restore's clone) is backed up, the rewound backup, not that freeze backup, is imported into a new
+   clone, and traffic moves to it. Nothing is rewound. `fabrika env operations <app> <env> --json` names the backup in
+   the operation's `restoreBackup`, and a stopped one is recovered as any restore is.
+
+What leaves the serving data is everything written after `--at`, up to the second restore's freeze. It is kept in the
+object that served until then, now `inspect`, and in the second restore's freeze backup, which
+`fabrika control dump --backup` downloads ([3](#3-download-them-as-sqlite-files)); bringing any of it back is the
+application's, as in [5](#5-write-them-back-through-the-application). Any other backup that `fabrika env backups` lists
+as `succeeded` and not `expired` is served the same way, a daily one included.
+
+The backup must hold the migrations the serving object applied, no more and no fewer; otherwise the start is refused
+(`ledger_mismatch`). Deploying older code does not help: the serving object keeps the migrations it applied, since the
+runner tolerates a database ahead of the code. So a backup taken before a migration the environment applied since is
+not served this way; read its rows from a copy ([Copy the environment as it was at the time](#copy-the-environment-as-it-was-at-the-time)).
+It needs `data.manage` at the environment, as `--at` does; on a protected environment a key's start waits for a person.
+
+The backup's rows name stored files in the environment's own bucket. A file removed after `--at` keeps its bytes for
+the file retention after its removal: with the default 60 days that outlasts the rewound backup's 30 days, but a
+shorter `FABRIKA_CLOUDFLARE_FILE_RETENTION_DAYS` can leave a served row naming a file whose bytes are gone. Files
+stored after `--at` stay in the bucket, named by no row that serves.
+
 ## Clean up
 
 - Delete `at-time.sqlite`, `at-freeze.sqlite`, `rows.json` and any `.<file>.<random>` directory a killed download left.
 - The original object stays in `inspect`, serving nothing.
-- After 30 days Control marks the two backups `expired` and offers them for no restore, but nothing deletes them from
+- After 30 days Control marks the backups `expired` and serves none of them again, but nothing deletes them from
   the files bucket yet ([backlog 237](../backlog/237-application-object-waves-4-7-follow-ups.md)), and
   `fabrika control dump --backup` still downloads one while its bytes remain.
