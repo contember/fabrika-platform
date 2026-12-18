@@ -57,33 +57,35 @@ export function OwnBuilderConnections() {
 			{busy && <p role="status">Loading or updating connections…</p>}
 			{loaded && items.length === 0 && <p className="empty">No issued builder connections.</p>}
 			{items.length > 0 && (
-				<table>
-					<thead>
-						<tr>
-							<th className="grow">Application / credential</th>
-							<th>Expires</th>
-							<th>Status</th>
-						</tr>
-					</thead>
-					<tbody>
-						{items.map((item) => (
-							<tr key={item.credentialId}>
-								<td>
-									<strong>{item.consent.scope.value}</strong>
-									<div className="muted small">
-										Credential ID: <code>{item.credentialId}</code>
-									</div>
-								</td>
-								<td>{new Date(item.consent.keyExpiresAt * 1000).toLocaleString()}</td>
-								<td>
-									<Status lamp={item.revokedAt !== null ? 'stop' : item.consent.keyExpiresAt * 1000 <= Date.now() ? 'idle' : 'ok'}>
-										{item.revokedAt !== null ? 'Revoked' : item.consent.keyExpiresAt * 1000 <= Date.now() ? 'Expired' : 'Active'}
-									</Status>
-								</td>
+				<div className="table-wrap">
+					<table>
+						<thead>
+							<tr>
+								<th className="grow">Application / credential</th>
+								<th>Expires</th>
+								<th>Status</th>
 							</tr>
-						))}
-					</tbody>
-				</table>
+						</thead>
+						<tbody>
+							{items.map((item) => (
+								<tr key={item.credentialId}>
+									<td>
+										<strong>{item.consent.scope.value}</strong>
+										<div className="muted small">
+											Credential ID: <code>{item.credentialId}</code>
+										</div>
+									</td>
+									<td>{new Date(item.consent.keyExpiresAt * 1000).toLocaleString()}</td>
+									<td>
+										<Status lamp={item.revokedAt !== null ? 'stop' : item.consent.keyExpiresAt * 1000 <= Date.now() ? 'idle' : 'ok'}>
+											{item.revokedAt !== null ? 'Revoked' : item.consent.keyExpiresAt * 1000 <= Date.now() ? 'Expired' : 'Active'}
+										</Status>
+									</td>
+								</tr>
+							))}
+						</tbody>
+					</table>
+				</div>
 			)}
 			{cursor && <button type="button" disabled={busy} onClick={() => void load(cursor)}>Load more</button>}
 			{items.some((item) => item.revokedAt === null) && (

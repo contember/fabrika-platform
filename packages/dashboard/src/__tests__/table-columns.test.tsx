@@ -48,6 +48,14 @@ describe('table columns', () => {
 			expect({ rule, shared: rule === 'th.grow {' || rule.startsWith('.table-wrap > table:has(') }).toEqual({ rule, shared: true })
 		}
 		expect(styles).toMatch(/\.ov-app-table \{[^}]*white-space: nowrap;/)
+		// Every other table with a grow column is a shared one, so the rules reach it.
+		const ownLayout = new Set([join(SRC, 'components/overview/Applications.tsx')])
+		for (const file of new Set(growHeadings().map(({ file }) => file))) {
+			if (ownLayout.has(file)) continue
+			const source = readFileSync(file, 'utf8')
+			const shared = source.includes('<Table') || source.includes('className="table-wrap"') || source.includes('export function GrantTableHead')
+			expect({ file, shared }).toEqual({ file, shared: true })
+		}
 		const overview = readFileSync(join(SRC, 'components/overview/Applications.tsx'), 'utf8')
 		expect(overview).toContain('className="ov-table-scroll"')
 		expect(overview).not.toContain('table-wrap')
