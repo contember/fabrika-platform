@@ -24,9 +24,23 @@ whenever a release changes it:
   by one repository's workflow in one GitHub Environment, compared by GitHub's numeric ids.
 
 `bootstrap/` is a root module. Copy it, at the release tag the installation runs, into the operator's own
-infrastructure repository and add a backend block there, for example `backend.tf` with `terraform { backend "s3" {} }`.
-Without one, `-backend-config` only warns and the state stays local. Keep the state where the deployer cannot write it,
-in another account: the platform's ceiling does not protect a state bucket.
+infrastructure repository and add a backend block there, for example `backend.tf`:
+
+```hcl
+terraform {
+  backend "s3" {
+    encrypt      = true
+    use_lockfile = true
+  }
+}
+```
+
+Without a backend block, `-backend-config` only warns and the state stays local. Keep the state where the deployer
+cannot write it, in another account: the platform's ceiling does not protect a state bucket. Turn versioning on for
+that bucket, so an overwritten state can be restored. `use_lockfile` (S3-native locking, OpenTofu 1.10 and later)
+matters: without it, or a DynamoDB table, the S3 backend takes no lock and two applies can race. `encrypt` keeps the
+state encrypted at rest; it holds no secret today, but a later module may add one. `backend.hcl` names the `bucket`,
+`key` and `region`.
 
 ```bash
 tofu init -backend-config=backend.hcl
@@ -38,6 +52,15 @@ tofu apply -var-file=installation.tfvars
 `environment`, `cloudtrail` and `audit_bucket_days` (a number of days, or `null`); `cloudtrail` and `audit_bucket_days`
 have no default, because only the operator knows whether the account keeps a trail already. Every operation stops
 when the credentials are another account's than `account_id` (`allowed_account_ids`).
+
+The deployer's trust compares a customized OIDC subject (`repository_owner_id`, `repository_id`, `context`), which
+`fabrika platform init` sets on the CloudFormation path and nothing here sets. Customize the repository's subject the
+same way once, or the role can never be assumed:
+
+```bash
+echo '{"use_default":false,"include_claim_keys":["repository_owner_id","repository_id","context"]}' \
+  | gh api -X PUT repos/<owner>/<repository>/actions/oidc/customization/sub --input -
+```
 
 The platform's ceiling names the deployer, the GitHub provider and both ceilings by ARN and denies every platform role
 any change to them, so the names and paths here are fixed.
