@@ -186,3 +186,4 @@ rest of custom domains, a client address on a dedicated IPv4, a release and reco
 - [322](322-the-run-log-relay-has-no-size-cap.md): The runner Worker keeps and rewrites a run's whole log on each flush with no byte cap; a very chatty build could press its memory.
 - [323](323-the-console-offers-recovery-on-an-operation-the-pass-has-not-taken.md): A restore, and a recovery that resumes one, wait for the maintenance pass, yet the console shows them stuck with both recovery buttons at once.
 - [324](324-two-environments-can-name-one-files-bucket.md): A files bucket is `<env>-<app>-files`, so environments of two applications whose names join alike share one bucket.
+- [325](325-switching-histories-sweeps-files-a-kept-state-names.md): Serving another history again after `env restore --backup` sweeps stored files the kept state's rows still name, after the file retention.

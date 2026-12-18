@@ -89,8 +89,10 @@ frozen read-only and backed up, the chosen backup, not that one, is imported int
 is pointed at the clone. Nothing is rewound: the original is kept in \`inspect\`, serving nothing, with the data as it
 was frozen, and the backup taken at the freeze holds it too; what was written since the chosen backup no longer serves.
 The backup must be the environment's, succeeded and not expired, and hold the migrations the environment's object
-applied: one taken before a migration applied since is refused, and deploying older code does not change that. Its
-operation names the backup
+applied: one taken before a migration applied since is refused, and deploying older code does not change that. Jobs
+pending in the backup run again, also ones that completed after it and whose effects already happened: reconcile them
+first. Stored files that only the left state names are kept for the file retention after the served history removed
+them, not as long as that state is kept. Its operation names the backup
 (\`restoreBackup\` in \`--json\`). It needs \`data.manage\`, as \`--at\` does, and on a protected environment a key's
 waits for a person in the same way.
 

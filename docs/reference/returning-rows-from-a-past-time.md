@@ -183,9 +183,13 @@ and the row in `<copy>` names a file that is absent. A file removed after `--at`
 When the environment should serve the data as it was at `--at` again, and what was written since may stop serving,
 serve the restore's `rewound` backup:
 
-1. Restore to the time and find the rewound backup ([1](#1-restore-to-the-time-before-the-loss),
+1. Reconcile the application's work first. Jobs that were pending at `--at` are pending again in the served data, and
+   the scheduler runs them, also the ones that completed after `--at`: their external effects (emails, payments,
+   calls to other services) already happened and would happen again. Find them through the application and settle
+   them before step 3.
+2. Restore to the time and find the rewound backup ([1](#1-restore-to-the-time-before-the-loss),
    [2](#2-find-the-restores-backups)).
-2. Serve it:
+3. Serve it:
 
    ```bash
    fabrika env restore <app> <env> --backup=<rewound backup id> --wait
@@ -203,15 +207,27 @@ application's, as in [5](#5-write-them-back-through-the-application). Any other 
 as `succeeded` and not `expired` is served the same way, a daily one included.
 
 The backup must hold the migrations the serving object applied, no more and no fewer; otherwise the start is refused
-(`ledger_mismatch`). Deploying older code does not help: the serving object keeps the migrations it applied, since the
+(`ledger_mismatch`). That is the mismatch the start can see. When the deployed code is older than the database, its
+bundle may lack a migration the ledger names; that surfaces only at the import, after the freeze, as for `--at`: the
+import fails and the environment opens again as it was. Deploying older code does not help: the serving object keeps the migrations it applied, since the
 runner tolerates a database ahead of the code. So a backup taken before a migration the environment applied since is
 not served this way; read its rows from a copy ([Copy the environment as it was at the time](#copy-the-environment-as-it-was-at-the-time)).
-It needs `data.manage` at the environment, as `--at` does; on a protected environment a key's start waits for a person.
+It needs `data.manage` at the environment, as `--at` does; on a protected environment a key's start waits for a person,
+whose approval page shows when the backup was taken and that every write since stops serving. The application must pin
+a framework release from 0.9.0-dev.96 on, whose importer holds every step to the manifest Control verified; an older one
+is refused (`framework_too_old`). A backup that expires, or whose manifest changes, between the start and the import
+fails the import, and the environment opens again as it was.
 
 The backup's rows name stored files in the environment's own bucket. A file removed after `--at` keeps its bytes for
 the file retention after its removal: with the default 60 days that outlasts the rewound backup's 30 days, but a
 shorter `FABRIKA_CLOUDFLARE_FILE_RETENTION_DAYS` can leave a served row naming a file whose bytes are gone. Files
 stored after `--at` stay in the bucket, named by no row that serves.
+
+Going back the other way does not keep the files of the state it leaves. Serving the second restore's freeze backup to
+undo this serves its history's removals again, and the new clone sweeps a removed file once the file retention after its
+removal has passed, which may be soon. The state it leaves, kept `inspect`, then names files whose bytes are gone: its
+rows are kept, its files only for the retention after the other history removed them
+([backlog 325](../backlog/325-switching-histories-sweeps-files-a-kept-state-names.md)).
 
 ## Clean up
 

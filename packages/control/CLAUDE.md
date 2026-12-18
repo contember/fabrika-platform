@@ -743,11 +743,14 @@ other environment, before the provider prepares anything, and the write maps a r
 - **A restore of a recorded backup is a side restore whose clone loads that backup (`data.start` kind `restore` with
   `backup`, exclusive of `at`; ADR-0070 §9).** The start (`restorableBackup`, `describedBackup`, on the direct and the
   approved path) refuses a backup of another environment as absent (404), one not `succeeded`, expired (`backupExpired`),
-  whose manifest no longer `describes` its recorded export, or whose ledger is not the serving object's
-  (`ledger_mismatch`); it is audited as `data.start` with the backup. It records `restore_backup` (migration `0066`;
-  `restoreBackup` in the DTO, kind still `restore`). `import` reads the manifest again (`importChosen`) and loads the
-  chosen dump instead of the freeze backup; a manifest that no longer describes it is `import_failed`. `serve` ends
-  it as it ends an import: `prepare` proves the pointer moved, nothing is armed, no `rewound` backup is taken.
+  whose manifest no longer `describes` its recorded export, on a framework before `DATA_IMPORT_SINCE`
+  (`framework_too_old`), or whose ledger is not the serving object's (`ledger_mismatch`); it is audited as `data.start`
+  with the backup. It records `restore_backup` and the manifest's `opsImportDigest` as `restore_backup_digest`
+  (migration `0066`; `restoreBackup` in the DTO, kind still `restore`). `import` (`importChosen`) checks the expiry
+  again (`backup_expired`), reads the manifest again, which must describe the backup (`import_failed` otherwise) and
+  have the digest (`import_mismatch`), and loads the chosen dump instead of the freeze backup with every importer step
+  naming the digest. `serve` ends it as it ends an import (`rewindsNothing`): `prepare` proves the pointer moved, and
+  so does its `bookmark_unavailable`; nothing is armed, no `rewound` backup is taken.
 - **An import is a side restore from an uploaded dump (`startImport`, `data.start` kind `import`; `src/data-import.ts`,
   ADR-0099).** `data.imports.upload` (`src/api/data-import.ts`, `data.manage`) assigns the dump id and answers three
   presigned `PUT` links (data, manifest, stored-file keys) into the files bucket from the provider's `dumpUploads`;
