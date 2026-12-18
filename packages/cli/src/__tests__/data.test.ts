@@ -945,6 +945,30 @@ describe('env import', () => {
 		])
 	})
 
+	test('--files-from uploads the keys of the stored files the dump holds, though the file is written after its first check', async () => {
+		const late = 'doc/0192c4a0-0000-7000-8000-000000000204'
+		await withFile(async (path) => {
+			const seen = fakeImport([{ result: upload() }, waiting])
+			const answer = globalThis.fetch
+			// Between the check before the links and the dump, a local run records another stored file.
+			globalThis.fetch = asFetch((input, init) => {
+				if (init?.method !== 'PUT' && seen.rpc.length === 0) {
+					const writer = new Database(path)
+					writer.run('INSERT INTO fabrika_files (object_key) VALUES (?)', [late])
+					writer.close()
+				}
+				return answer(input, init)
+			})
+			const { failure } = await failureOf(() => runEnvCli('import', ['notes', 'stage', path, '--files-from=prod'], CONTROL_ENV))
+			expect(failure).toBeInstanceOf(ApprovalPendingError)
+			const keys = new TextDecoder().decode(seen.puts[2]?.body)
+			expect(keys).toBe(`avatar/0192c4a0-0000-7000-8000-000000000201\n${late}`)
+			const manifest = readOpsDumpManifest(new TextDecoder().decode(seen.puts[1]?.body))
+			expect(manifest?.tables.find((table) => table.name === 'fabrika_files')?.rows).toBe(2)
+			expect(seen.rpc[1]?.input).toMatchObject({ filesFrom: { env: 'prod', digest: sha256Hex(keys), count: 2 } })
+		}, ['avatar/0192c4a0-0000-7000-8000-000000000201'])
+	})
+
 	test('--files-from on a file without stored files is refused before Control is asked for links', async () => {
 		for (const storedFiles of [undefined, []]) {
 			await withFile(async (path) => {

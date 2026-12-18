@@ -2,6 +2,7 @@
 // one `data.*` procedure of `ControlRpcContract`, reached through the client `fabrika control` uses (`connectControl`).
 
 import { RpcError } from '@fabrika/app'
+import type { DumpedFile } from '@fabrika/app/dump'
 import {
 	OPS_MIGRATION_FAILURES,
 	OPS_ROW_COUNT_CAP,
@@ -20,7 +21,6 @@ import {
 	type DataImportUploadDto,
 	type DataOperationDto,
 	IMPORT_FILES_KEYS_MAX_BYTES,
-	IMPORT_FILES_MAX_KEYS,
 	startDataOperationInputSchema,
 } from '@fabrika/control-contract'
 import { stat } from 'node:fs/promises'
@@ -575,20 +575,26 @@ const putUpload = async (what: string, url: string, body: Uint8Array<ArrayBuffer
 }
 
 /**
- * The keys file of the stored files `file` records, one object key per line, distinct and ascending, as Control reads it;
- * refused when the file records none, or a key the file cannot carry.
+ * The keys file of the stored files `file` records (`keys`, distinct and ascending), one object key per line, as Control
+ * reads it; refused when the file records none, or a key the file cannot carry. The byte bound bounds the count too.
  */
-const storedFilesKeys = async (file: string): Promise<string> => {
-	const { storedFileKeys } = await import('@fabrika/app/dump')
-	const keys = storedFileKeys(file)
+const keysFile = (file: string, keys: readonly string[] | null): string => {
 	if (keys === null) throw new Error(`${file} has no stored files table (fabrika_files): --files-from has nothing to copy`)
 	if (keys.length === 0) throw new Error(`${file} records no stored files: --files-from has nothing to copy`)
 	if (keys.some((key) => key === '' || /[\r\n]/.test(key))) throw new Error(`${file} records a stored file whose key is empty or holds a line break`)
 	const text = keys.join('\n')
-	if (keys.length > IMPORT_FILES_MAX_KEYS || new TextEncoder().encode(text).byteLength > IMPORT_FILES_KEYS_MAX_BYTES) {
-		throw new Error(`${file} records more stored files than one import copies`)
+	if (new TextEncoder().encode(text).byteLength > IMPORT_FILES_KEYS_MAX_BYTES) {
+		throw new Error(`${file} records more stored files than one import copies: their keys exceed ${IMPORT_FILES_KEYS_MAX_BYTES} bytes`)
 	}
 	return text
+}
+
+/** The file's dump, and with `--files-from` the keys file of the stored files its rows record, both read as one snapshot. */
+const dumpWithKeys = async (file: string, contractDigest: string, copiesFiles: boolean): Promise<{ dumped: DumpedFile; keys: string | null }> => {
+	const dump = await import('@fabrika/app/dump')
+	if (!copiesFiles) return { dumped: await dump.dumpSqliteFile(file, contractDigest), keys: null }
+	const read = await dump.dumpSqliteFileWithStoredFiles(file, contractDigest)
+	return { dumped: read.dumped, keys: keysFile(file, read.storedFileKeys) }
 }
 
 const runImport = async (args: EnvArgs, env: Environment): Promise<void> => {
@@ -600,17 +606,17 @@ const runImport = async (args: EnvArgs, env: Environment): Promise<void> => {
 	// Checked before Control mints the links, which a missing file would waste.
 	const found = await stat(file).catch(() => null)
 	if (found === null || !found.isFile()) throw new Error(`${file} is not a file`)
-	const keys = source === undefined ? null : await storedFilesKeys(file)
+	// Refused before Control mints links too; the keys uploaded are the dump's own snapshot of them.
+	if (source !== undefined) keysFile(file, (await import('@fabrika/app/dump')).storedFileKeys(file))
 	const client = controlClient(args, env)
 	const parsed = dataImportUploadSchema.safeParse(await client.data.imports.upload(target))
 	if (!parsed.success) throw new Error('Control returned unreadable upload links')
 	const upload = parsed.data
 	const filesUrl = upload.filesUrl
-	if (keys !== null && filesUrl === undefined) {
+	if (source !== undefined && filesUrl === undefined) {
 		throw new Error('this release of the control plane copies no stored files: --files-from is not available')
 	}
-	const { dumpSqliteFile } = await import('@fabrika/app/dump')
-	const dumped = await dumpSqliteFile(file, upload.contractDigest)
+	const { dumped, keys } = await dumpWithKeys(file, upload.contractDigest, source !== undefined)
 	// The file's dump is named \`import\` already; the id is Control's, which its links and its approval name.
 	const manifest = { ...dumped.manifest, dump: upload.dump }
 	if (Date.now() >= upload.expiresAt) throw new Error('the upload links expired while the file was dumped; run again')

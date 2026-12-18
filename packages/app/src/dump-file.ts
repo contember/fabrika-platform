@@ -49,17 +49,21 @@ export interface DumpedFile {
  * holds: it is consistent whatever runs beside it.
  */
 export async function dumpSqliteFile(path: string, contractDigest: string): Promise<DumpedFile> {
-	const database = new Database(path, { readonly: true, strict: true })
-	try {
-		database.run('BEGIN')
-		try {
-			return await dumpOpen(database, contractDigest)
-		} finally {
-			database.run('ROLLBACK')
-		}
-	} finally {
-		database.close()
-	}
+	return await inReadTransaction(path, (database) => dumpOpen(database, contractDigest))
+}
+
+/**
+ * The dump of `dumpSqliteFile` and the object keys of the stored files its rows record, as `storedFileKeys` reads them,
+ * inside the same read transaction: both are one snapshot of the file, whatever writes it meanwhile.
+ */
+export async function dumpSqliteFileWithStoredFiles(
+	path: string,
+	contractDigest: string,
+): Promise<{ readonly dumped: DumpedFile; readonly storedFileKeys: string[] | null }> {
+	return await inReadTransaction(path, async (database) => {
+		const keys = storedFileKeysOf(database)
+		return { dumped: await dumpOpen(database, contractDigest), storedFileKeys: keys }
+	})
 }
 
 /**
@@ -69,14 +73,33 @@ export async function dumpSqliteFile(path: string, contractDigest: string): Prom
 export function storedFileKeys(path: string): string[] | null {
 	const database = new Database(path, { readonly: true, strict: true })
 	try {
-		const table = database.query('SELECT 1 AS found FROM sqlite_schema WHERE type = ? AND name = ?').get('table', FILES_TABLE)
-		if (table === null) return null
-		const rows = database.query(`SELECT DISTINCT object_key AS key FROM ${FILES_TABLE}`).all()
-		// Sorted here, not by SQLite's collation, so the order is the one Control holds the keys to.
-		return rows.flatMap((row) => (typeof row === 'object' && row !== null && 'key' in row && typeof row.key === 'string' ? [row.key] : [])).sort()
+		return storedFileKeysOf(database)
 	} finally {
 		database.close()
 	}
+}
+
+/** Run `read` over the database at `path`, opened read-only, inside one read transaction. */
+async function inReadTransaction<T>(path: string, read: (database: Database) => Promise<T>): Promise<T> {
+	const database = new Database(path, { readonly: true, strict: true })
+	try {
+		database.run('BEGIN')
+		try {
+			return await read(database)
+		} finally {
+			database.run('ROLLBACK')
+		}
+	} finally {
+		database.close()
+	}
+}
+
+function storedFileKeysOf(database: Database): string[] | null {
+	const table = database.query('SELECT 1 AS found FROM sqlite_schema WHERE type = ? AND name = ?').get('table', FILES_TABLE)
+	if (table === null) return null
+	const rows = database.query(`SELECT DISTINCT object_key AS key FROM ${FILES_TABLE}`).all()
+	// Sorted here, not by SQLite's collation, so the order is the one Control holds the keys to.
+	return rows.flatMap((row) => (typeof row === 'object' && row !== null && 'key' in row && typeof row.key === 'string' ? [row.key] : [])).sort()
 }
 
 /** The bookmark a dump of a file records in the manifest's place of the object's. */
