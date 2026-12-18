@@ -1,10 +1,17 @@
 import { describe, expect, test } from 'bun:test'
-import { OUTPUTS, platformState } from '../../installation/__tests__/platform-fixture'
-import { AWS_BALANCERS_STACK } from '../../installation/balancers'
-import { AWS_DATABASE_ADMIN_PASSWORD_PARAMETER, AWS_DATABASE_STACK } from '../../installation/database'
-import { AWS_NETWORK_STACKS } from '../../installation/network'
-import { AWS_RUNTIME_STACK } from '../../installation/runtime'
-import { parseAwsCoordinates, readTofuCoordinates } from '../coordinates'
+import { z } from 'zod'
+import { OUTPUTS, PLAN, platformState } from '../../installation/__tests__/platform-fixture'
+import { AWS_BALANCERS_STACK, AWS_PLATFORM_BALANCERS, awsBalancersStack, type AwsPlatformBalancer } from '../../installation/balancers'
+import {
+	AWS_DATABASE_ADMIN_PASSWORD_PARAMETER,
+	AWS_DATABASE_STACK,
+	AWS_DEFAULT_DATABASE_SETTINGS,
+	awsDatabaseStack,
+} from '../../installation/database'
+import { AWS_NETWORK_STACKS, awsNetworkLayout, awsNetworkStack } from '../../installation/network'
+import { AWS_RUNTIME_STACK, awsRuntimeStack } from '../../installation/runtime'
+import type { AwsStack } from '../../stack'
+import { AWS_COORDINATES_BALANCER_GROUPS, AWS_COORDINATES_OUTPUT_KEYS, parseAwsCoordinates, readTofuCoordinates } from '../coordinates'
 
 const stack = (name: string): Readonly<Record<string, string>> => OUTPUTS[name] ?? {}
 
@@ -113,6 +120,52 @@ describe('the AWS coordinates', () => {
 			const parameter = envelope()
 			expect(() => parseAwsCoordinates({ ...parameter, payload: { ...parameter.payload, databaseAdmin: { user: 'fabrika_admin', passwordParameter } } }))
 				.toThrow(/payload\.databaseAdmin/)
+		}
+	})
+
+	test("take exactly the output keys each stack's renderer answers, the balancers' optional ones included", () => {
+		const keys = (stack: AwsStack): string[] => {
+			const template: unknown = JSON.parse(JSON.stringify(stack.template))
+			const outputs = z.object({ Outputs: z.record(z.unknown()) }).parse(template).Outputs
+			return Object.keys(outputs).sort()
+		}
+		const sorted = (list: readonly string[]) => [...list].sort()
+		const state = platformState()
+		for (const side of ['apps', 'platform'] as const) {
+			expect(keys(awsNetworkStack(awsNetworkLayout(PLAN.vpcCidrs[side]), side))).toEqual(sorted(AWS_COORDINATES_OUTPUT_KEYS.network))
+		}
+		const where = { accountId: PLAN.accountId, region: PLAN.region }
+		expect(keys(awsDatabaseStack(state.platform, where, AWS_DEFAULT_DATABASE_SETTINGS))).toEqual(sorted(AWS_COORDINATES_OUTPUT_KEYS.database))
+		const runtime = awsRuntimeStack({
+			...where,
+			platform: state.platform,
+			balancers: { platformBalancerGroupId: state.balancers.platformBalancerGroupId },
+			logRetentionDays: PLAN.logRetentionDays,
+			bucketVersioning: 'off',
+			noncurrentVersionDays: 7,
+			auditBucket: false,
+		})
+		expect(keys(runtime)).toEqual(sorted(AWS_COORDINATES_OUTPUT_KEYS.runtime))
+
+		const balancers = (platformBalancer: AwsPlatformBalancer) =>
+			keys(
+				awsBalancersStack({
+					apps: state.apps,
+					platform: state.platform,
+					hosts: PLAN.hosts,
+					certificates: PLAN.certificates,
+					appsDefault: PLAN.appsDefault,
+					platformBalancer,
+				}),
+			)
+		const each = AWS_PLATFORM_BALANCERS.map(balancers)
+		expect([...new Set(each.flat())].sort()).toEqual(sorted(AWS_COORDINATES_OUTPUT_KEYS.balancers))
+		// A key some renderings leave out is one of a group that comes together, and every group's keys come and go as one.
+		const always = AWS_COORDINATES_OUTPUT_KEYS.balancers.filter((key) => each.every((rendered) => rendered.includes(key)))
+		const optional = AWS_COORDINATES_OUTPUT_KEYS.balancers.filter((key) => !always.includes(key))
+		expect(sorted(optional)).toEqual(sorted(AWS_COORDINATES_BALANCER_GROUPS.flat()))
+		for (const group of AWS_COORDINATES_BALANCER_GROUPS) {
+			for (const rendered of each) expect(group.filter((key) => rendered.includes(key)).length % group.length).toBe(0)
 		}
 	})
 })
