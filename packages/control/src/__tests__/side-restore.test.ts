@@ -44,6 +44,7 @@ import {
 	IMPORT_MISMATCH_CODE,
 	LIST_FAILED_CODE,
 	NEW_VERSION_DEADLINE_S,
+	NO_SOURCE_FILES_CODE,
 	OBJECT_TOO_LARGE_CODE,
 	OBJECTS_NOT_DEPLOYED_CODE,
 	type OpsTarget,
@@ -1512,6 +1513,7 @@ for (const backend of backends) {
 					f.clock.ms = Date.now() + IMPORT_UPLOAD_WINDOW_MS
 					await f.drive(started.operation.id)
 					expect(await f.operations()).toMatchObject([{ state: 'failed', step: 'copy', error_code: OBJECT_TOO_LARGE_CODE }])
+					expect(await f.backups()).toMatchObject([{ state: 'failed', error_code: OBJECT_TOO_LARGE_CODE }])
 					expect(f.stored.copies.map((copy) => copy.key)).toEqual(['avatar/a'])
 					expect(f.fake.requests().filter((request) => request.startsWith('state application read-only'))).toEqual([])
 					expect(f.mode('application')).toMatchObject({ mode: 'open' })
@@ -1529,6 +1531,7 @@ for (const backend of backends) {
 					f.clock.ms = Date.now() + IMPORT_UPLOAD_WINDOW_MS
 					await f.drive(started.operation.id)
 					expect(await f.operations()).toMatchObject([{ state: 'failed', step: 'copy', error_code: FILES_KEYS_MISMATCH_CODE }])
+					expect(await f.backups()).toMatchObject([{ state: 'failed', error_code: FILES_KEYS_MISMATCH_CODE }])
 					expect(f.stored.copies).toEqual([])
 					expect(f.mode('application')).toMatchObject({ mode: 'open' })
 					expect(await recordedMaintenance(f.b, TARGET)).toBe('open')
@@ -1664,10 +1667,13 @@ for (const backend of backends) {
 
 					// A key that asks directly is held to the source as a routed write is; it needs no content grant to ask.
 					const asked = { kind: 'data.start', input }
-					expect((await call([manage, write], true, asked, 'approvals.requests.create')).status).toBe(404)
+					expect((await call([manage], true, asked, 'approvals.requests.create')).status).toBe(404)
 					expect(await f.b.repositories.approvalRequests.listPending(10)).toEqual([])
-					expect(await call([manage, write, readSource], true, asked, 'approvals.requests.create')).toMatchObject({ status: 200 })
-					expect((await f.b.repositories.approvalRequests.listPending(10)).map((row) => row.kind)).toEqual(['data.start'])
+					expect(await call([manage, readSource], true, asked, 'approvals.requests.create')).toMatchObject({ status: 200 })
+					const routed = await call([manage, readSource], true)
+					expect(routed.status).toBe(409)
+					expect(JSON.stringify(routed.body)).toContain('it waits for a person')
+					expect((await f.b.repositories.approvalRequests.listPending(10)).map((row) => row.kind)).toEqual(['data.start', 'data.start'])
 					expect(await f.operations()).toEqual([])
 					audited.length = 0
 
@@ -1718,6 +1724,7 @@ for (const backend of backends) {
 					const started = await startCopying(other, ['avatar/a', 'avatar/b'])
 					await other.drive(started.id)
 					expect(await other.operations()).toMatchObject([{ state: 'failed', step: 'copy', error_code: FILES_TARGET_EXISTS_CODE }])
+					expect(await other.backups()).toMatchObject([{ state: 'failed', error_code: FILES_TARGET_EXISTS_CODE }])
 					expect(other.stored.copies.map((copy) => copy.key)).toEqual(['avatar/a'])
 					expect(other.stored.etags.get(`${IMPORT_BUCKET}/avatar/b`)).toBe('another')
 					expect(other.fake.requests().filter((request) => request.startsWith('state application read-only'))).toEqual([])
@@ -1731,6 +1738,7 @@ for (const backend of backends) {
 					f.uploaded.set(`${IMPORT_BUCKET}/${importDumpKeys(dump).files}`, 'a'.repeat(IMPORT_FILES_KEYS_MAX_BYTES + 1))
 					await f.drive(id)
 					expect(await f.operations()).toMatchObject([{ state: 'failed', step: 'copy', error_code: FILES_KEYS_MISMATCH_CODE }])
+					expect(await f.backups()).toMatchObject([{ state: 'failed', error_code: FILES_KEYS_MISMATCH_CODE }])
 					expect(f.stored.copies).toEqual([])
 					expect(await recordedMaintenance(f.b, TARGET)).toBe('open')
 				})
@@ -1741,6 +1749,31 @@ for (const backend of backends) {
 					await f.b.db.prepare('DELETE FROM runs WHERE app_id = ? AND env = ?').bind(APP, SOURCE).run()
 					await f.drive(id)
 					expect(await f.operations()).toMatchObject([{ state: 'failed', step: 'copy', error_code: FILES_SOURCE_NOT_DEPLOYED_CODE }])
+					expect(await f.backups()).toMatchObject([{ state: 'failed', error_code: FILES_SOURCE_NOT_DEPLOYED_CODE }])
+					expect(f.stored.copies).toEqual([])
+					expect(await recordedMaintenance(f.b, TARGET)).toBe('open')
+				})
+
+				test("a key the source lacks fails the import when the environment's bucket holds an object of it, writing nothing", async () => {
+					const f = await open()
+					// An earlier failed import left this object; the imported row would name it.
+					f.stored.buckets.set(IMPORT_BUCKET, new Set(['avatar/b']))
+					const { id } = await startCopying(f, ['avatar/a'], ['avatar/a', 'avatar/b'])
+					await f.drive(id)
+					expect(await f.operations()).toMatchObject([{ state: 'failed', step: 'copy', error_code: FILES_TARGET_EXISTS_CODE, files_missing: 0 }])
+					expect(await f.backups()).toMatchObject([{ state: 'failed', error_code: FILES_TARGET_EXISTS_CODE }])
+					expect(f.stored.copies.map((copy) => copy.key)).toEqual(['avatar/a'])
+					expect(f.fake.requests().filter((request) => request.startsWith('state application read-only'))).toEqual([])
+					expect(await recordedMaintenance(f.b, TARGET)).toBe('open')
+				})
+
+				test('a source bucket deleted after the start fails the copy, not every key missing', async () => {
+					const f = await open()
+					const { id } = await startCopying(f, ['avatar/a', 'avatar/b'])
+					f.stored.buckets.delete(SOURCE_BUCKET)
+					await f.drive(id)
+					expect(await f.operations()).toMatchObject([{ state: 'failed', step: 'copy', error_code: NO_SOURCE_FILES_CODE, files_missing: 0 }])
+					expect(await f.backups()).toMatchObject([{ state: 'failed', error_code: NO_SOURCE_FILES_CODE }])
 					expect(f.stored.copies).toEqual([])
 					expect(await recordedMaintenance(f.b, TARGET)).toBe('open')
 				})

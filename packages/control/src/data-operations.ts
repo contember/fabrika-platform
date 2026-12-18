@@ -270,7 +270,7 @@ export type DataOperationRefusal =
 	| 'no_uploads'
 	| 'protected'
 	| 'framework_too_old'
-	| 'no_source_files'
+	| typeof NO_SOURCE_FILES_CODE
 	| typeof FILES_KEYS_MISMATCH_CODE
 	| typeof FILES_KEYS_INVALID_CODE
 	| typeof FILES_SOURCE_NOT_DEPLOYED_CODE
@@ -368,6 +368,8 @@ export const FILES_KEYS_MISMATCH_CODE = 'files_keys_mismatch'
  * or is not in ascending order.
  */
 export const FILES_KEYS_INVALID_CODE = 'files_keys_invalid'
+/** The source environment's files bucket does not exist: at the start a refusal, at a copy pass a failure. */
+export const NO_SOURCE_FILES_CODE = 'no_source_files'
 /** The source environment has no succeeded deploy on record, so nothing says its files bucket holds stored files. */
 export const FILES_SOURCE_NOT_DEPLOYED_CODE = 'files_source_not_deployed'
 /** The source environment's files bucket is the environment's own: copying would read and write one bucket. */
@@ -411,6 +413,7 @@ const REOPENED_CODES: ReadonlySet<string | null> = new Set([
 	FILES_SOURCE_NOT_DEPLOYED_CODE,
 	FILES_SAME_BUCKET_CODE,
 	FILES_TARGET_EXISTS_CODE,
+	NO_SOURCE_FILES_CODE,
 	PROMOTE_FAILED_CODE,
 	POINT_FAILED_CODE,
 	POINTER_NOT_DEPLOYED_CODE,
@@ -1356,7 +1359,7 @@ class OperationDriver {
 		if (usable !== null) return usable
 		const located = await this.files((signal) => files.location(buckets.source, signal))
 		if (located.kind !== 'ok') return 'files_unavailable'
-		if (located.value === null) return 'no_source_files'
+		if (located.value === null) return NO_SOURCE_FILES_CODE
 		const read = await this.files((signal) => readImportFilesKeys(uploads, buckets.target, dump, from, signal))
 		if (read.kind !== 'ok') return 'files_unavailable'
 		if (read.value.kind === 'mismatch') return FILES_KEYS_MISMATCH_CODE
@@ -1390,9 +1393,10 @@ class OperationDriver {
 
 	/**
 	 * The copy of an import's stored files from another environment of the application (ADR-0099), before anything is
-	 * frozen. The source is held to the start's checks again, and the keys file is read again at each pass and held to the
-	 * approved digest and count, so a replaced one fails. For each key after the recorded one: absent from the source
-	 * bucket is counted missing, an object `copy` cannot take fails with its code, and any other is copied under the same
+	 * frozen. The source is held to the start's checks again, its bucket must still exist, and the keys file is read again
+	 * at each pass and held to the approved digest and count, so a replaced one fails. For each key after the recorded one:
+	 * absent from the source bucket is counted missing unless the environment's bucket holds an object of that key, which
+	 * fails `files_target_exists`; an object `copy` cannot take fails with its code; and any other is copied under the same
 	 * key into the environment's bucket (`importFile`). Progress is recorded after each key and the pass's time checked
 	 * before each.
 	 */
@@ -1406,6 +1410,10 @@ class OperationDriver {
 		if (buckets === null) return { kind: 'interrupted' }
 		const usable = await this.filesSourceRefusal(env, buckets)
 		if (usable !== null) return { kind: 'failed', code: usable }
+		// A deleted bucket answers every head with none, which would count each key missing.
+		const located = await this.files((signal) => files.location(buckets.source, signal))
+		if (located.kind !== 'ok') return located
+		if (located.value === null) return { kind: 'failed', code: NO_SOURCE_FILES_CODE }
 		const read = await this.files((signal) => readImportFilesKeys(uploads, buckets.target, dump, { digest, count }, signal))
 		if (read.kind !== 'ok') return read
 		if (read.value.kind === 'mismatch') return { kind: 'failed', code: FILES_KEYS_MISMATCH_CODE }
@@ -1420,6 +1428,10 @@ class OperationDriver {
 			const head = await this.files((signal) => files.head(buckets.source, key, signal))
 			if (head.kind !== 'ok') return head
 			if (head.value === null) {
+				// The row would name whatever the environment's bucket holds under that key: an earlier failed import's object.
+				const held = await this.files((signal) => files.head(buckets.target, key, signal))
+				if (held.kind !== 'ok') return held
+				if (held.value !== null) return { kind: 'failed', code: FILES_TARGET_EXISTS_CODE }
 				missing += 1
 			} else {
 				const refused = files.refusal(head.value)
@@ -2099,10 +2111,10 @@ class OperationDriver {
 				const copied = await this.copyFiles(row)
 				if (copied.kind === 'refused') {
 					await this.recordRefusal(row, copied.refusal)
-					return await this.failed(row, FILES_REFUSED_CODE)
+					return await this.failed(row, FILES_REFUSED_CODE, failedBackup(backup, FILES_REFUSED_CODE))
 				}
 				// Nothing is frozen: the original stays open, and the clone it listed never loads.
-				if (copied.kind === 'failed') return await this.failed(row, copied.code)
+				if (copied.kind === 'failed') return await this.failed(row, copied.code, failedBackup(backup, copied.code))
 				if (copied.kind !== 'ok') return { kind: 'done', result: copied.kind }
 				return {
 					kind: 'next',
