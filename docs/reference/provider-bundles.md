@@ -870,6 +870,15 @@ callback's URL and in the conversion request's: until Control redeems it, the co
 and webhook secret. An existing installation picks the variable up after `init` is re-run (the workflow passes it)
 and an application deploy after the Control stage that follows.
 
+One request makes two traces: the proxy's service binding `fetch` to the application Worker carries no trace context,
+while the Worker's stub `fetch` to its Durable Object does, so the object's invocation shares the application Worker's
+trace id. Both root spans carry the proxy's request id as the attribute `fabrika.request_id` (`recordRequestId` of
+`@fabrika/auth-core`), the same `X-Request-Id` IAM's audit rows and the framework's failure reports carry, so a query on
+that attribute finds both halves. The proxy records it only for a request it forwards to the application (not a
+refusal, nor an admitted preflight it answers itself), and the application Worker only from a framework release that
+records it. Each invocation is sampled on its own, the object's too: at a rate `r`, the proxy's and the application's
+halves of one request are both kept about `r²` of the time.
+
 An application Worker's Workers logs are sampled at 0.1 (`DEFAULT_LOG_SAMPLING`) unless its config names a rate of its
 own in `observability.head_sampling_rate` or `observability.logs.head_sampling_rate`; a Worker that authors no
 `observability` gets none. Sampling keeps one invocation in ten whole, its `console.error` lines included; errors reach

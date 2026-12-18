@@ -6,6 +6,7 @@ import {
 	type IamRevocationRpc,
 	parseEndpointHeader,
 	rawRequestTarget,
+	recordRequestId,
 } from '@fabrika/auth-core'
 import type { DelegationIssuer, IamGateway, ProxyLogger, VerifyService } from '@fabrika/proxy-core'
 import {
@@ -73,7 +74,8 @@ interface WorkerService {
 	fetch(request: Request): Promise<Response>
 }
 
-type ProxyFetch = (request: Request) => Promise<Response>
+/** `context` is the invocation's execution context, read only for its tracing (`recordRequestId`). */
+type ProxyFetch = (request: Request, context?: unknown) => Promise<Response>
 
 /**
  * A failure the Worker answers itself: the status's page to a navigation that does not select a download endpoint
@@ -157,7 +159,7 @@ function proxyHandler(env: CloudflareProxyEnv, manifest: ProxyManifest, verify: 
 	for (const app of manifest.apps) {
 		if (isApplicationEntry(app)) answerHeaders.set(app.id, contractAnswerHeaders(app))
 	}
-	return async (request) => {
+	return async (request, context) => {
 		const url = new URL(request.url)
 		const app = findApp(manifest, url)
 		const isMetadata = app !== null && isOAuthMetadataPath(app, url)
@@ -183,6 +185,8 @@ function proxyHandler(env: CloudflareProxyEnv, manifest: ProxyManifest, verify: 
 			}),
 		)
 		if (!verification.ok || isMetadata) return verification
+		// The application's trace records the same id: the hop below carries no trace context.
+		recordRequestId(context, verification.headers.get(REQUEST_ID_HEADER))
 		// An admitted preflight: the decision's 2xx is the whole answer, and the application never sees the request.
 		if (verification.headers.get(PREFLIGHT_HEADER) === '1') return withResponseHeaders(verification, (headers) => headers.delete(PREFLIGHT_HEADER))
 
@@ -350,7 +354,7 @@ export const proxyWorkerEnv = (env: CloudflareProxyEnv, baked: string | undefine
 	baked === undefined ? env : { ...env, FABRIKA_PROXY_MANIFEST_JSON: baked }
 
 export default {
-	fetch(request: Request, env: CloudflareProxyEnv): Promise<Response> {
-		return createCloudflareProxyHandler(proxyWorkerEnv(env, BAKED_MANIFEST_JSON))(request)
+	fetch(request: Request, env: CloudflareProxyEnv, context?: unknown): Promise<Response> {
+		return createCloudflareProxyHandler(proxyWorkerEnv(env, BAKED_MANIFEST_JSON))(request, context)
 	},
 }

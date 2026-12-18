@@ -12,6 +12,7 @@ import {
 	type MintFromGrantInput,
 	type MintFromGrantResult,
 	PROXY_SECRET_HEADER,
+	REQUEST_ID_SPAN_ATTRIBUTE,
 	requirementDigest,
 	RESOURCE_ACCESS_TOKEN_TYP,
 } from '@fabrika/auth-core'
@@ -173,6 +174,27 @@ describe('Cloudflare proxy Worker', () => {
 		expect(seen?.headers.get('Cookie')).toBe('app-cookie=kept')
 		expect(await seen?.text()).toBe('payload')
 		expect(await response.text()).toBe('streamed')
+	})
+
+	test("the proxy's trace records the request id the application receives, which joins the two traces", async () => {
+		let seen: Request | undefined
+		const env = environment([protocolRow('/public/*')], {
+			fetch: (request: Request) => {
+				seen = request
+				return Promise.resolve(new Response('ok'))
+			},
+		})
+		const attributes: (readonly [string, unknown])[] = []
+		const span = { setAttribute: (key: string, value: unknown) => void attributes.push([key, value]) }
+		const context = { waitUntil: () => {}, passThroughOnException: () => {}, tracing: { getActiveSpan: () => span } }
+		const response = await createCloudflareProxyHandler(env)(
+			new Request(`https://${HOST}/public/page`, { headers: { 'X-Request-Id': 'forged' } }),
+			context,
+		)
+		expect(response.status).toBe(200)
+		const requestId = seen?.headers.get('X-Request-Id')
+		expect(requestId).toMatch(/^[0-9a-f-]{36}$/)
+		expect(attributes).toEqual([[REQUEST_ID_SPAN_ATTRIBUTE, requestId]])
 	})
 
 	// The spoofing test for THIS composition. `CF-Connecting-IP` is written by Cloudflare's edge and
