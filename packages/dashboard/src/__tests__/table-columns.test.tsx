@@ -34,9 +34,23 @@ describe('table columns', () => {
 		const found = growHeadings()
 		expect(found.length).toBeGreaterThan(20)
 		for (const { file, position } of found) {
-			const selector = `table:has(> thead > tr > th.grow:nth-child(${position})) > tbody > tr > td:nth-child(${position})`
+			const selector = `.table-wrap > table:has(> thead > tr > th.grow:nth-child(${position})) > tbody > tr > td:nth-child(${position})`
 			expect({ file, position, covered: styles.includes(selector) }).toEqual({ file, position, covered: true })
 		}
+	})
+
+	test('a table with a layout of its own keeps its own white-space', () => {
+		// Every rule about grow columns is the shared table's: the Overview's applications table marks a grow column too,
+		// and its identifiers stay on one line inside its own scroller.
+		const growRules = styles.match(/^(?=[^\s`])[^\n{}`]*th\.grow[^\n}`]*$/gm) ?? []
+		expect(growRules.length).toBe(13)
+		for (const rule of growRules) {
+			expect({ rule, shared: rule === 'th.grow {' || rule.startsWith('.table-wrap > table:has(') }).toEqual({ rule, shared: true })
+		}
+		expect(styles).toMatch(/\.ov-app-table \{[^}]*white-space: nowrap;/)
+		const overview = readFileSync(join(SRC, 'components/overview/Applications.tsx'), 'utf8')
+		expect(overview).toContain('className="ov-table-scroll"')
+		expect(overview).not.toContain('table-wrap')
 	})
 
 	test('a clipped value keeps its whole text in the tooltip', () => {

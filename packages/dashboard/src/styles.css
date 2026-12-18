@@ -3272,22 +3272,24 @@ th.grow {
    holds its value on one line, at its natural width; only the grow columns wrap (a sentence) or cut a long value
    short (`Clip`). A cell spanning columns (an editor row, the empty line) is no column's value and wraps, and so does
    a cell marked `wrap`: a sentence that has to stand beside its row's value, not in the grow column. The selectors pair
-   a grow heading with the body cells under it by position, so a table needs no class on its cells. */
-table:has(> thead > tr > th.grow) > tbody > tr > td {
+   a grow heading with the body cells under it by position, so a table needs no class on its cells. They hold for the
+   shared table (`Table`, `.table-wrap`) only: a table with a layout of its own, such as the Overview's applications
+   (`.ov-app-table`, all one line), keeps its own white-space. */
+.table-wrap > table:has(> thead > tr > th.grow) > tbody > tr > td {
 	white-space: nowrap;
 }
 
-table:has(> thead > tr > th.grow:nth-child(1)) > tbody > tr > td:nth-child(1),
-table:has(> thead > tr > th.grow:nth-child(2)) > tbody > tr > td:nth-child(2),
-table:has(> thead > tr > th.grow:nth-child(3)) > tbody > tr > td:nth-child(3),
-table:has(> thead > tr > th.grow:nth-child(4)) > tbody > tr > td:nth-child(4),
-table:has(> thead > tr > th.grow:nth-child(5)) > tbody > tr > td:nth-child(5),
-table:has(> thead > tr > th.grow:nth-child(6)) > tbody > tr > td:nth-child(6),
-table:has(> thead > tr > th.grow:nth-child(7)) > tbody > tr > td:nth-child(7),
-table:has(> thead > tr > th.grow:nth-child(8)) > tbody > tr > td:nth-child(8),
-table:has(> thead > tr > th.grow:nth-child(9)) > tbody > tr > td:nth-child(9),
-table:has(> thead > tr > th.grow:nth-child(10)) > tbody > tr > td:nth-child(10),
-table:has(> thead > tr > th.grow) > tbody > tr > td:is([colspan], .wrap) {
+.table-wrap > table:has(> thead > tr > th.grow:nth-child(1)) > tbody > tr > td:nth-child(1),
+.table-wrap > table:has(> thead > tr > th.grow:nth-child(2)) > tbody > tr > td:nth-child(2),
+.table-wrap > table:has(> thead > tr > th.grow:nth-child(3)) > tbody > tr > td:nth-child(3),
+.table-wrap > table:has(> thead > tr > th.grow:nth-child(4)) > tbody > tr > td:nth-child(4),
+.table-wrap > table:has(> thead > tr > th.grow:nth-child(5)) > tbody > tr > td:nth-child(5),
+.table-wrap > table:has(> thead > tr > th.grow:nth-child(6)) > tbody > tr > td:nth-child(6),
+.table-wrap > table:has(> thead > tr > th.grow:nth-child(7)) > tbody > tr > td:nth-child(7),
+.table-wrap > table:has(> thead > tr > th.grow:nth-child(8)) > tbody > tr > td:nth-child(8),
+.table-wrap > table:has(> thead > tr > th.grow:nth-child(9)) > tbody > tr > td:nth-child(9),
+.table-wrap > table:has(> thead > tr > th.grow:nth-child(10)) > tbody > tr > td:nth-child(10),
+.table-wrap > table:has(> thead > tr > th.grow) > tbody > tr > td:is([colspan], .wrap) {
 	white-space: normal;
 }
 

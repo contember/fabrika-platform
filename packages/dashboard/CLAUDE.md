@@ -173,7 +173,8 @@ brief): its personas and tasks are approved by a person, and a screen is judged 
   repairing are outline or ghost; irreversible acts live in a `.danger-zone` at the foot of the page.
 - **A page head is: back link, title, one line of purpose.** Every list filters through one `.filters`
   bar; every table marks the column(s) that should absorb slack with `className="grow"` on the `<th>`.
-- **In a table with a grow column, only the grow column wraps.** Every other cell keeps its value on one line at its
+- **In a shared table (`Table`, `.table-wrap`) with a grow column, only the grow column wraps.** A table with a layout
+  of its own (the Overview's `.ov-app-table`) keeps its own white-space. Every other cell keeps its value on one line at its
   natural width, so an id, a branch or an environment never breaks at a hyphen (`styles.css` pairs each `th.grow` with
   the body cells under it by position, up to the tenth column, `table-columns.test.tsx` holds that). Put a sentence in
   the grow column, or under the name in one cell. A long identifier there (a repository, a ref, a path, a host) is a
