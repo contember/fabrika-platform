@@ -1,7 +1,8 @@
 /**
  * IAM's revocation feed gates the token cache (ADR-0022, "Revocation reaches a cached token"). The properties under
- * test: a cached token outlives a revocation by at most `REVOCATION_FEED_INTERVAL_SECONDS`, and every way the feed can
- * be missing, stale or broken turns the cache off, so the proxy mints and IAM decides.
+ * test: a cached token outlives a revocation by at most `REVOCATION_FEED_INTERVAL_SECONDS`, every way the feed can be
+ * missing, stale or broken turns the cache off, so the proxy mints and IAM decides, and a failed or hung read costs at
+ * most `REVOCATION_FEED_READ_SECONDS` before the next try.
  */
 
 import type { IamRevocationRpc, RevocationsInput, RevocationsResult } from '@fabrika/auth-core'
@@ -10,7 +11,7 @@ import { MemoryTokenCache } from '../cache'
 import { PROXY_TOKEN_HEADER } from '../constants'
 import { type FetchLike, HttpIamGateway, IamUnavailableError } from '../iam'
 import type { LogFields } from '../log'
-import { REVOCATION_FEED_INTERVAL_SECONDS, RevocationFeed } from '../revocations'
+import { REVOCATION_FEED_INTERVAL_SECONDS, REVOCATION_FEED_READ_SECONDS, RevocationFeed } from '../revocations'
 import { createVerifyService } from '../service'
 import { FakeIam, ISSUER, manifestWith, serviceRow, signToken, signUserToken, verifyRequest } from './helpers'
 
@@ -85,15 +86,17 @@ describe('RevocationFeed', () => {
 		expect(await feed.admits('user-1', 999)).toBe(false)
 	})
 
-	test('a failed read admits nothing, and the feed is asked again an interval later, not per request', async () => {
+	test('a failed read admits nothing, and the feed is asked again a read period later, not per request', async () => {
 		const clock = new Clock()
 		const source = new FakeFeed(new Error('connect ECONNREFUSED'))
 		const feed = new RevocationFeed(source, clock.now)
 		expect(await feed.admits('user-1', clock.value)).toBe(false)
 		source.answer = { ok: true, now: clock.value, complete: true, subjects: [] }
+		clock.value += REVOCATION_FEED_READ_SECONDS - 1
 		expect(await feed.admits('user-1', clock.value)).toBe(false)
 		expect(source.seen).toHaveLength(1)
-		clock.value += REVOCATION_FEED_INTERVAL_SECONDS
+		// Well inside the interval: a blip turns the cache off for the read period, not for the whole interval.
+		clock.value += 1
 		expect(await feed.admits('user-1', clock.value)).toBe(true)
 		expect(source.seen).toHaveLength(2)
 	})
@@ -113,13 +116,46 @@ describe('RevocationFeed', () => {
 		expect(await feed.admits('user-1', clock.value)).toBe(false)
 	})
 
-	test('an incomplete answer refuses every token issued up to its time', async () => {
+	test('an incomplete answer admits nothing until a complete read, which still refuses every token issued up to it', async () => {
 		const clock = new Clock()
 		const source = new FakeFeed({ ok: true, now: 1000, complete: false, subjects: [] })
 		const feed = new RevocationFeed(source, clock.now)
-		expect(await feed.admits('anyone', 1000)).toBe(false)
+		expect(await feed.admits('anyone', 1011)).toBe(false)
+		source.answer = { ok: true, now: 1005, complete: true, subjects: [] }
+		clock.value += REVOCATION_FEED_READ_SECONDS - 1
+		expect(await feed.admits('anyone', 1011)).toBe(false)
+		expect(source.seen).toHaveLength(1)
+		clock.value += 1
 		expect(await feed.admits('anyone', 1010)).toBe(false)
 		expect(await feed.admits('anyone', 1011)).toBe(true)
+		expect(source.seen).toStrictEqual([{ since: null }, { since: 990 }])
+	})
+
+	test('a read left behind that succeeds after a newer read failed does not reopen the cache', async () => {
+		const clock = new Clock()
+		let settleFirst = (_: RevocationsResult) => {}
+		let calls = 0
+		const source: IamRevocationRpc = {
+			revocations: () => {
+				calls++
+				if (calls === 1) {
+					return new Promise((resolve) => {
+						settleFirst = resolve
+					})
+				}
+				return Promise.resolve({ ok: false, reason: 'not_allowed' })
+			},
+		}
+		const feed = new RevocationFeed(source, clock.now, undefined, 10)
+		expect(await feed.admits('a', clock.value)).toBe(false)
+		clock.value += REVOCATION_FEED_READ_SECONDS
+		expect(await feed.admits('a', clock.value)).toBe(false)
+		expect(calls).toBe(2)
+		settleFirst({ ok: true, now: clock.value, complete: true, subjects: [] })
+		await Promise.resolve()
+		clock.value += 1
+		expect(await feed.admits('a', clock.value)).toBe(false)
+		expect(calls).toBe(2)
 	})
 
 	test('concurrent requests share one read', async () => {
@@ -141,7 +177,7 @@ describe('RevocationFeed', () => {
 		expect(calls).toBe(1)
 	})
 
-	test('a read that never settles admits nothing past the deadline, and is left behind after the interval', async () => {
+	test('a read that never settles admits nothing past the deadline, and is left behind after the read period', async () => {
 		const clock = new Clock()
 		let calls = 0
 		const source: IamRevocationRpc = {
@@ -155,7 +191,7 @@ describe('RevocationFeed', () => {
 		expect(await feed.admits('a', clock.value)).toBe(false)
 		expect(await feed.admits('a', clock.value)).toBe(false)
 		expect(calls).toBe(1)
-		clock.value += REVOCATION_FEED_INTERVAL_SECONDS
+		clock.value += REVOCATION_FEED_READ_SECONDS
 		expect(await feed.admits('a', clock.value)).toBe(true)
 		expect(calls).toBe(2)
 	})

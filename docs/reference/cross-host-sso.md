@@ -105,7 +105,7 @@ clears the app session and its cached token, starts a handoff (step 1, with its 
 the sign-in is one. The person confirms, and IAM ends the login and every app session made from it, then continues to that sign-in
 ([after a sign-out](#the-sign-in-after-a-sign-out)), and the new login completes the same handoff and returns to the
 refused page. The cookie is cleared on the app's host rather than left to the revocation: a cached token of the old
-session is served until the revocation feed's next read, up to five seconds.
+session is served until the revocation feed's next read, up to 30 seconds.
 
 For a session asserted at a terminal the action is the sign-out, `/__fabrika/auth/signout`, with the same return: there
 is no IAM login to end, and the release ends the terminal's sessions and moves it to its next generation, so the next

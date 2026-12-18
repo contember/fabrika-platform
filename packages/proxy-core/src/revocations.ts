@@ -6,7 +6,13 @@ import { type ProxyLogger, silentLogger } from './log'
  * How long a read of IAM's revocation feed lets the proxy serve cached tokens, in seconds of the proxy's clock: the
  * bound on how long a cached token outlives a revocation (ADR-0022, "Revocation reaches a cached token").
  */
-export const REVOCATION_FEED_INTERVAL_SECONDS = 5
+export const REVOCATION_FEED_INTERVAL_SECONDS = 30
+
+/**
+ * How long a request waits for a read, and how long a failed read keeps the cache off before the next try, in seconds.
+ * Apart from the interval, so a slow or failing IAM costs a request at most this long and recovers this soon.
+ */
+export const REVOCATION_FEED_READ_SECONDS = 5
 
 /**
  * The slack between IAM's clocks, in seconds. A revocation is stamped before it commits, and a mint that read the
@@ -44,7 +50,7 @@ export class RevocationFeed {
 	private answeredAt: number | null = null
 	/** The proxy's clock when the newest good read started. */
 	private syncedAt: number | null = null
-	/** The proxy's clock when the last read failed: an IAM without the feed is asked once an interval, not per request. */
+	/** The proxy's clock when the last read failed: an IAM without the feed is asked once a read period, not per request. */
 	private failedAt: number | null = null
 	/** Whether the last read failed, so a change of state is logged once, not per request. */
 	private failing = false
@@ -55,7 +61,7 @@ export class RevocationFeed {
 		private readonly now: () => number,
 		private readonly logger: ProxyLogger = silentLogger,
 		/** How long a request waits for a read, in milliseconds of real time. */
-		private readonly deadlineMs = REVOCATION_FEED_INTERVAL_SECONDS * 1000,
+		private readonly deadlineMs = REVOCATION_FEED_READ_SECONDS * 1000,
 	) {}
 
 	/** Whether a cached token of `subject`, issued at `issuedAt` (IAM's clock), may still be served. */
@@ -70,10 +76,10 @@ export class RevocationFeed {
 		if (this.source === null) return false
 		const now = this.now()
 		if (this.syncedAt !== null && now - this.syncedAt < REVOCATION_FEED_INTERVAL_SECONDS) return true
-		if (this.failedAt !== null && now - this.failedAt < REVOCATION_FEED_INTERVAL_SECONDS) return false
-		// One read at a time: concurrent requests wait for the same answer. A read older than the interval is left behind,
-		// because a runtime may never settle it (a Worker cancels the I/O of the request that started it).
-		if (this.reading === null || now - this.reading.startedAt >= REVOCATION_FEED_INTERVAL_SECONDS) {
+		if (this.failedAt !== null && now - this.failedAt < REVOCATION_FEED_READ_SECONDS) return false
+		// One read at a time: concurrent requests wait for the same answer. A read older than the read period is left
+		// behind, because a runtime may never settle it (a Worker cancels the I/O of the request that started it).
+		if (this.reading === null || now - this.reading.startedAt >= REVOCATION_FEED_READ_SECONDS) {
 			const promise = this.read(this.source, now).finally(() => {
 				if (this.reading?.promise === promise) this.reading = null
 			})
@@ -115,6 +121,11 @@ export class RevocationFeed {
 		}
 		// A read left behind may settle after a newer one: it never moves the state back.
 		this.answeredAt = Math.max(this.answeredAt ?? answer.now, answer.now)
+		// Only a complete answer of a read no newer read has failed after reopens the cache; its revocations count anyway.
+		if (!answer.complete || (this.failedAt !== null && this.failedAt > started)) {
+			this.failedAt = Math.max(this.failedAt ?? started, started)
+			return false
+		}
 		this.syncedAt = Math.max(this.syncedAt ?? started, started)
 		this.failedAt = null
 		if (this.failing) {

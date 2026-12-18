@@ -846,7 +846,7 @@ still refuses any `Authorization` header, as authorization.
   across an upgrade are ordinary entries tokens, which every release reads, and they expire within
   `DEFAULT_TOKEN_TTL_SECONDS` (300 s). An action a job declares stays in an administrator's token: it is an ordinary
   catalog action, which a procedure's requirement, a table policy or `can()` may read, and IAM sees none of them.
-- **Revocation reaches a cached token within `REVOCATION_FEED_INTERVAL_SECONDS` (5 s).** IAM's mint refuses a
+- **Revocation reaches a cached token within `REVOCATION_FEED_INTERVAL_SECONDS` (30 s).** IAM's mint refuses a
   revoked session or key at once; the proxy's token cache would still serve the token it minted earlier for up to
   `DEFAULT_TOKEN_TTL_SECONDS` (300 s). So the proxy reads IAM's revocation feed (`IamRevocationRpc.revocations`, on
   Cloudflare the `IAM` binding, on Zerops `POST /auth/mint/revocations` with the proxy key) at most once an interval,
@@ -859,10 +859,16 @@ still refuses any `Authorization` header, as authorization.
   already set, so no writer has to remember the feed. SCIM deprovisioning, a console disable and a sign-out all reach
   it the same way.
   - **Fail closed.** No feed, a failed or refused read, a stale read and an answer that lists more than
-    `REVOCATION_FEED_MAX_SUBJECTS` (5 000) subjects each turn the cache off: every request mints until a read
-    succeeds. The last one also refuses every cached token issued up to that answer. A failed read is retried an
-    interval later, not per request. Each request waits for a read at most an interval, and a read that has not settled
-    by then is left behind, so a runtime that never settles one cannot hang the cache.
+    `REVOCATION_FEED_MAX_SUBJECTS` (5 000) subjects each turn the cache off: every request mints until a complete
+    read succeeds. The last one also refuses every cached token issued up to that answer. A read left behind that
+    succeeds after a newer read failed adds its revocations but does not reopen the cache. A failed read is retried
+    `REVOCATION_FEED_READ_SECONDS` (5 s) later, not per request. Each request waits for a read at most that long, and a
+    read that has not settled by then is left behind, so a runtime that never settles one cannot hang the cache.
+  - **Why 30 s.** The feed is read per process (per isolate on Cloudflare) and the read sits on the path of the request
+    that finds it stale. At 5 s it was most of the proxy's IAM calls: on a test installation under load, 490–920 reads a
+    minute against 7–162 mints, and a sporadic user's every request paid one (77–168 ms). At 30 s a process with a healthy
+    feed reads it at most twice a minute; a failing feed is still asked every 5 s. The cost is that a revoked session, key or disabled principal keeps a cached token for up to
+    30 s instead of 5 s; IAM's own surfaces and every new mint refuse it at once.
   - **IAM keeps what the feed reads for a token lifetime.** The cron keeps a revoked session row, and with it its OAuth
     grants, for `REVOCATION_FEED_WINDOW_SECONDS` after its revocation.
   - The feed lists principal ids. Only the proxy reads it: IAM refuses it over a binding marked
@@ -956,7 +962,8 @@ nothing. The surface serves no `requestDelegation`: only the proxy obtains a gra
   parses. **Rollout:** a fresh install and `fabrika platform upgrade` publish the row in the generated Zerops platform
   manifest; IAM's migration `0045_revocation_feed` adds only partial indexes; no environment variable changes. A
   namespace proxy reads the feed from the release its source pin names, and on Cloudflare from the next deploy of an
-  application environment.
+  application environment. The bound (30 s, formerly 5 s) is the proxy's own constant: a proxy keeps the bound of its
+  release until it is redeployed, and no protocol, variable or IAM state changes with it.
 - **A new row form needs a proxy that reads it.** A `public` row, a `capabilities` requirement, an `anyOf`
   requirement, a file-response profile, a `cache` field and a webhook's `authorization: 'forward'` are each refused by an older proxy's strict parser, so a manifest that holds one never
   reaches a proxy that would serve it without its rule. **Rollout:** a contract without them keeps every digest byte
@@ -1064,6 +1071,11 @@ nothing. The surface serves no `requestDelegation`: only the proxy obtains a gra
 - **Let the application answer the preflight, or Caddy from its configuration.** Rejected: the first is a second
   enforcement decision inside the process an agent edits, the second compiles part of the table into a matcher,
   which this ADR rejects for the reasons in its Context.
+- **Keep the revocation bound at 5 s and cut the feed's calls another way.** A feed shared per Cloudflare location
+  (the Cache API) would make the proxy keep state across requests and processes, which this ADR rules out. Skipping
+  the feed for a token the proxy itself minted under 5 s ago saves at most about a fifth of the reads under many
+  connections and nothing for a sporadic user. A faster IAM read lowers the latency, not the count. Rejected for
+  raising the bound to 30 s.
 - **A shared parent-domain session cookie, or every app on one hostname.** The first fails on
   `*.zerops.app` and forces apps under a platform domain. The second breaks routing by `Host` and loses
   cookie and CORS isolation between apps.
