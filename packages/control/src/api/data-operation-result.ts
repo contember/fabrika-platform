@@ -18,7 +18,7 @@ export function dataOperationResult(outcome: DataOperationOutcome): DataOperatio
 	if (outcome.reason === 'nothing_deployed') fail(409, 'the environment has no succeeded deploy to redeploy')
 	if (outcome.reason === 'no_deploys') fail(503, NO_DEPLOYS)
 	if (outcome.reason === 'not_past') fail(400, 'the restore time must lie in the past')
-	if (outcome.reason === 'no_relocation') fail(409, "this installation's provider has no files bucket Control can move")
+	if (outcome.reason === 'no_relocation') fail(409, "this installation's provider has no files bucket Control can move or copy files between")
 	if (outcome.reason === 'no_location_hint') fail(409, 'the installation names no location hint: there is nowhere to move the files bucket to')
 	if (outcome.reason === 'already_at_location') fail(409, "the environment's files bucket already sits at the installation's location hint")
 	if (outcome.reason === 'invalid_bucket_name') fail(409, 'the files bucket at the location hint would not have a valid bucket name')
@@ -34,6 +34,13 @@ export function dataOperationResult(outcome: DataOperationOutcome): DataOperatio
 			409,
 			`the environment's application pins a framework release before ${DATA_IMPORT_SINCE.text}, whose importer this needs: raise its pin and deploy`,
 		)
+	}
+	if (outcome.reason === 'no_source_files') fail(409, 'the environment the stored files are copied from has no files bucket')
+	if (outcome.reason === 'files_keys_mismatch') {
+		fail(409, 'the uploaded keys file of the stored files is not the one the import names: upload it again with the dump')
+	}
+	if (outcome.reason === 'files_keys_invalid') {
+		fail(409, 'the uploaded keys file names a key that is no stored file, or is not one ascending key per line')
 	}
 	if (outcome.reason === 'not_uploaded') fail(409, 'no manifest was uploaded for that dump: upload the data, then the manifest')
 	if (outcome.reason === 'invalid_manifest') fail(409, 'the uploaded manifest does not parse as a dump manifest')

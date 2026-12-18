@@ -91,6 +91,7 @@ import {
 	importsDumps,
 	importUploadEnds,
 	readBackupTables,
+	readImportFilesKeys,
 	rowsBeyondMigrations,
 	verifyUploadedImport,
 	withStableHashes,
@@ -107,6 +108,7 @@ import type {
 	DataOperationRow,
 	DataOperationStep,
 	ImportRefusal,
+	OperationFilesFrom,
 	RehearsalBasis,
 	RelocationRow,
 	RestoreDeploy,
@@ -245,7 +247,8 @@ export interface DataOperationDeps {
  * backup ends by opening it), or the channel. A restore also needs a free name in the object list, a succeeded deploy
  * to redeploy, a composition that deploys, and a target time before now. A relocation also needs the provider's files
  * primitives and its location hint, a files bucket that exists elsewhere than the hint, and a free, valid name there; the
- * provider may give no answer about the buckets.
+ * provider may give no answer about the buckets. An import that copies stored files needs the files primitives, a source
+ * environment whose files bucket exists, and the approved keys file uploaded.
  */
 export type DataOperationRefusal =
 	| 'operation_running'
@@ -266,6 +269,9 @@ export type DataOperationRefusal =
 	| 'no_uploads'
 	| 'protected'
 	| 'framework_too_old'
+	| 'no_source_files'
+	| typeof FILES_KEYS_MISMATCH_CODE
+	| typeof FILES_KEYS_INVALID_CODE
 	| ImportMismatch
 	| OpsUnavailable
 
@@ -349,6 +355,13 @@ export const IMPORT_MISMATCH_CODE = 'import_mismatch'
  * import would replace data: the clone is wiped and the original opens again.
  */
 export const HOLDS_ROWS_CODE = 'holds_rows'
+/**
+ * An import's keys file of the stored files it copies is absent, or not the digest or the number of keys a person
+ * approved; found before anything was frozen, the environment stays open.
+ */
+export const FILES_KEYS_MISMATCH_CODE = 'files_keys_mismatch'
+/** That keys file is the approved one, but names a key that is no stored file's, or not in ascending order. */
+export const FILES_KEYS_INVALID_CODE = 'files_keys_invalid'
 
 /** The steps of a files bucket relocation, in order. */
 export const RELOCATION_STEPS = [
@@ -381,6 +394,8 @@ const REOPENED_CODES: ReadonlySet<string | null> = new Set([
 	IMPORT_MISMATCH_CODE,
 	IMPORT_FAILED_CODE,
 	HOLDS_ROWS_CODE,
+	FILES_KEYS_MISMATCH_CODE,
+	FILES_KEYS_INVALID_CODE,
 	PROMOTE_FAILED_CODE,
 	POINT_FAILED_CODE,
 	POINTER_NOT_DEPLOYED_CODE,
@@ -706,6 +721,8 @@ export interface StartImportInput {
 	/** The dump id Control assigned at the upload (a UUIDv7), and the digest of its manifest a person approved. */
 	readonly dump: string
 	readonly digest: string
+	/** The stored files the dump's rows name, copied from another environment of the application before anything freezes. */
+	readonly filesFrom?: OperationFilesFrom
 	/** An opaque principal id (`runActor`). */
 	readonly actor: string
 	/** Whether the environment is protected now; read again under the lease, since an import never reaches one. */
@@ -720,13 +737,16 @@ export interface StartImportInput {
  * traffic to it, and end once it serves. The original stays `inspect`, holding what it held. It starts only on an open,
  * unprotected environment whose release serves the data operations, whose uploaded manifest carries the approved digest
  * and the serving object's ledger. The maintenance pass drives it, as a restore's, and verifies the manifest again once
- * the upload window closed.
+ * the upload window closed. With `filesFrom` it first copies the stored files the keys file names from that environment's
+ * bucket, which must exist, and the keys file must be the approved one.
  */
 export async function startImport(deps: DataOperationDeps, input: StartImportInput): Promise<DataOperationOutcome> {
 	const deploys = deps.deploys
 	if (deploys === undefined) return { kind: 'refused', reason: 'no_deploys' }
 	const files = deps.files
 	const uploads = deps.dumpUploads
+	// Copying stored files takes the provider's files primitives, as moving a bucket does.
+	if (input.filesFrom !== undefined && files === undefined) return { kind: 'refused', reason: 'no_relocation' }
 	if (files === undefined || uploads === undefined) return { kind: 'refused', reason: 'no_uploads' }
 	return await underLease(deps, input, async (driver) => {
 		if (await input.isProtected()) return { kind: 'refused', reason: 'protected' }
@@ -743,6 +763,10 @@ export async function startImport(deps: DataOperationDeps, input: StartImportInp
 		const verdict = await driver.verifyImport(input, probe.value.view.migrations)
 		if (verdict.kind === 'interrupted') return { kind: 'refused', reason: 'files_unavailable' }
 		if (verdict.kind === 'mismatch') return { kind: 'refused', reason: verdict.reason }
+		if (input.filesFrom !== undefined) {
+			const refused = await driver.filesFromRefusal(input.dump, input.filesFrom)
+			if (refused !== null) return { kind: 'refused', reason: refused }
+		}
 		const generation = await deps.repositories.dataOperations.allocateGeneration(input.appId, input.env)
 		const id = input.held?.id ?? uuidv7()
 		const created = await driver.create({
@@ -756,7 +780,7 @@ export async function startImport(deps: DataOperationDeps, input: StartImportInp
 			actor: input.actor,
 			// `at` is only `prepare`'s target, which proves the pointer moved; an import never arms a rewind.
 			restore: { at: new Date().toISOString(), original: objects.object, clone: restoreClone(id) },
-			import: { dump: input.dump, digest: input.digest },
+			import: { dump: input.dump, digest: input.digest, ...(input.filesFrom === undefined ? {} : { filesFrom: input.filesFrom }) },
 		})
 		return { kind: 'started', operation: created }
 	})
@@ -1042,6 +1066,13 @@ export function toDataOperationDto(row: DataOperationRow): DataOperationDto {
 		rollbackAndOpen: rollbackOf(row) !== 'ineligible',
 		importDump: row.import_dump === null || row.import_digest === null ? null : { dump: row.import_dump, digest: row.import_digest },
 		importRefusal: row.import_refusal === null ? null : { code: row.import_refusal, table: row.import_refusal_table },
+		filesFrom: row.files_from_env === null || row.files_from_digest === null || row.files_from_count === null ? null : {
+			env: row.files_from_env,
+			digest: row.files_from_digest,
+			count: row.files_from_count,
+			copied: row.files_copied,
+			missing: row.files_missing,
+		},
 	}
 }
 
@@ -1118,7 +1149,7 @@ type FilesAnswer<T> =
 	| { readonly kind: 'refused'; readonly refusal: FilesRefusal }
 	| { readonly kind: 'interrupted' }
 
-/** How a stretch of a relocation ends: as a data operation's, or on a files request refused for good. */
+/** How a stretch of a relocation, or of an import's copy of stored files, ends: as a data operation's, or on a files request refused for good. */
 type RelocationResult = DataResult<null> | { readonly kind: 'refused'; readonly refusal: FilesRefusal }
 
 /** How one copied object compares with its original. */
@@ -1293,6 +1324,80 @@ class OperationDriver {
 		const read = await this.files((signal) => verifyUploadedImport(uploads, bucket, { ...expected, ledger }, signal))
 		if (read.kind !== 'ok') return { kind: 'interrupted' }
 		return read.value.kind === 'ok' ? { kind: 'ok' } : read.value
+	}
+
+	/**
+	 * Why an import cannot copy its stored files from `from` (ADR-0099), or null: the environment's bucket and the source's
+	 * must have valid names, the source's must exist, and the keys file uploaded beside `dump` must be the approved one.
+	 */
+	async filesFromRefusal(dump: string, from: OperationFilesFrom): Promise<DataOperationRefusal | null> {
+		const files = this.deps.files
+		const uploads = this.deps.dumpUploads
+		if (files === undefined || uploads === undefined) return 'no_relocation'
+		const buckets = await this.importBuckets(files, from.env)
+		if (buckets === null) return 'invalid_bucket_name'
+		const located = await this.files((signal) => files.location(buckets.source, signal))
+		if (located.kind !== 'ok') return 'files_unavailable'
+		if (located.value === null) return 'no_source_files'
+		const read = await this.files((signal) => readImportFilesKeys(uploads, buckets.target, dump, from, signal))
+		if (read.kind !== 'ok') return 'files_unavailable'
+		if (read.value.kind === 'mismatch') return FILES_KEYS_MISMATCH_CODE
+		if (read.value.kind === 'invalid') return FILES_KEYS_INVALID_CODE
+		return null
+	}
+
+	/** The environment's files bucket and that of `source`, another environment of the same application; null when either has no valid name. */
+	private async importBuckets(files: ProviderFilesRelocation, source: string): Promise<{ readonly target: string; readonly source: string } | null> {
+		const from = { appId: this.target.appId, env: source }
+		const target = files.bucketName(this.target, await recordedFilesLocation(this.deps, this.target))
+		const sourceBucket = files.bucketName(from, await recordedFilesLocation(this.deps, from))
+		return target === null || sourceBucket === null ? null : { target, source: sourceBucket }
+	}
+
+	/**
+	 * The copy of an import's stored files from another environment of the application (ADR-0099), before anything is
+	 * frozen. The keys file is read again at each pass and held to the approved digest and count, so a replaced one fails.
+	 * For each key after the recorded one: absent from the source bucket is counted missing, an object `copy` cannot take
+	 * fails with its code, and any other is copied under the same key into the environment's bucket, replacing an earlier
+	 * copy of it. Progress is recorded after each key and the pass's time checked before each.
+	 */
+	private async copyFiles(row: DataOperationRow): Promise<RelocationResult> {
+		const files = this.deps.files
+		const uploads = this.deps.dumpUploads
+		if (files === undefined || uploads === undefined) return { kind: 'interrupted' }
+		const { import_dump: dump, files_from_env: env, files_from_digest: digest, files_from_count: count } = row
+		if (dump === null || env === null || digest === null || count === null) throw new Error('an import that copies files records no approved keys file')
+		const buckets = await this.importBuckets(files, env)
+		if (buckets === null) return { kind: 'interrupted' }
+		const read = await this.files((signal) => readImportFilesKeys(uploads, buckets.target, dump, { digest, count }, signal))
+		if (read.kind !== 'ok') return read
+		if (read.value.kind === 'mismatch') return { kind: 'failed', code: FILES_KEYS_MISMATCH_CODE }
+		if (read.value.kind === 'invalid') return { kind: 'failed', code: FILES_KEYS_INVALID_CODE }
+		const keys = read.value.keys
+		let copied = row.files_copied
+		let missing = row.files_missing
+		for (const key of keys.slice(row.files_after === null ? 0 : firstAfter(keys, row.files_after))) {
+			if (this.deps.passSpent?.() === true) return { kind: 'paused' }
+			// A key the provider cannot name in a request is refused before `head` would send one.
+			if (files.refusal({ key, size: 0, etag: '', multipart: false }) === 'unaddressable') {
+				return { kind: 'failed', code: OBJECT_KEY_UNADDRESSABLE_CODE }
+			}
+			const head = await this.files((signal) => files.head(buckets.source, key, signal))
+			if (head.kind !== 'ok') return head
+			if (head.value === null) {
+				missing += 1
+			} else {
+				const refused = files.refusal(head.value)
+				if (refused !== null) return { kind: 'failed', code: refused === 'too_large' ? OBJECT_TOO_LARGE_CODE : OBJECT_KEY_UNADDRESSABLE_CODE }
+				const done = await this.files((signal) => files.copy(buckets.source, buckets.target, key, signal))
+				// The source's sweep may delete the object between its head and its copy.
+				if (done.kind === 'refused' && done.refusal.status === 404 && done.refusal.code === 'NoSuchKey') missing += 1
+				else if (done.kind !== 'ok') return done
+				else copied += 1
+			}
+			this.lease.assertWritten(await this.records.filesCopied(row.id, { after: key, copied, missing }, this.lease.fence()))
+		}
+		return { kind: 'ok', value: null }
 	}
 
 	/**
@@ -1889,8 +1994,9 @@ class OperationDriver {
 
 	/**
 	 * A side restore (ADR-0070 §9). `list` deploys the clone into the object list and confirms the ops channel reaches it;
-	 * `restrict` publishes the original `read-only`; `backup` and `verify` take and rehearse the dump at that generation;
-	 * `import` loads it into the clone, published `inspect`; `promote` publishes the clone `open` and the original
+	 * an import that copies stored files does so at `copy`, with nothing frozen (ADR-0099); `restrict` publishes the
+	 * original `read-only`; `backup` and `verify` take and rehearse the dump at that generation; `import` loads it into the
+	 * clone, published `inspect`; `promote` publishes the clone `open` and the original
 	 * `inspect` at a new generation; `point` deploys the clone as the serving object; `serve` confirms it booted and that
 	 * the original no longer serves, and records `prepare`'s bookmarks; `rewind` restores the original to the target time;
 	 * `check` compares its ledger with the clone's, then takes and rehearses a backup of the rewound original, which holds
@@ -1928,10 +2034,26 @@ class OperationDriver {
 				const probe = await this.inspectAnswer(restore.clone)
 				if (probe.kind === 'unavailable' && probe.reason === 'channel_refused') return await this.failed(row, OBJECTS_NOT_DEPLOYED_CODE)
 				if (probe.kind !== 'ok') return { kind: 'done', result: 'interrupted' }
+				// An import's stored files are copied while nothing is frozen yet.
+				if (row.files_from_env !== null) return { kind: 'next', row: await this.advance(row, { step: 'copy', objects: listed }) }
 				// A successor's fence published `open` at the record's generation, so `read-only` goes out at a new one.
 				return {
 					kind: 'next',
 					row: await this.advance(row, { step: 'restrict', targetMode: 'read-only', generation: await this.allocate(), objects: listed }),
+				}
+			}
+			case 'copy': {
+				const copied = await this.copyFiles(row)
+				if (copied.kind === 'refused') {
+					await this.recordRefusal(row, copied.refusal)
+					return await this.failed(row, FILES_REFUSED_CODE)
+				}
+				// Nothing is frozen: the original stays open, and the clone it listed never loads.
+				if (copied.kind === 'failed') return await this.failed(row, copied.code)
+				if (copied.kind !== 'ok') return { kind: 'done', result: copied.kind }
+				return {
+					kind: 'next',
+					row: await this.advance(await this.require(row.id), { step: 'restrict', targetMode: 'read-only', generation: await this.allocate() }),
 				}
 			}
 			case 'restrict': {
@@ -3382,6 +3504,18 @@ function parseRelocationCursor(text: string | null): RelocationCursor | null {
 }
 
 /** Where the scan or the copy carries on: after the last key a recorded page ended at, or from the start. */
+/** The index of the first of `keys`, in ascending order, past `after`; their length when none is. */
+function firstAfter(keys: readonly string[], after: string): number {
+	let low = 0
+	let high = keys.length
+	while (low < high) {
+		const middle = (low + high) >>> 1
+		if ((keys[middle] ?? '') <= after) low = middle + 1
+		else high = middle
+	}
+	return low
+}
+
 function listedAfter(text: string | null, step: 'scan' | 'copy'): string | null {
 	const cursor = parseRelocationCursor(text)
 	return cursor?.step === step ? cursor.after : null
@@ -3424,6 +3558,7 @@ function restoreRun(restore: RestoreRow, deploy: RestoreDeploy): string | null {
 function restoreModes(step: DataOperationStep, restore: RestoreRow, objects: ApplicationObjects): readonly (readonly [string, OpsMode])[] {
 	switch (step) {
 		case 'list':
+		case 'copy':
 			return [[restore.original, 'open']]
 		case 'restrict':
 		case 'backup':

@@ -1163,6 +1163,8 @@ export {
 	dataOperationListInputSchema,
 	IMPORT_DIGEST_PATTERN,
 	IMPORT_DUMP_PATTERN,
+	IMPORT_FILES_KEYS_MAX_BYTES,
+	IMPORT_FILES_MAX_KEYS,
 	recoverDataOperationInputSchema,
 	startDataOperationInputSchema,
 } from './rpc.js'
