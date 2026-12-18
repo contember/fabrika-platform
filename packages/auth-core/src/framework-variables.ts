@@ -52,6 +52,34 @@ export function parseApplicationLocationHint(value: unknown): ApplicationLocatio
 }
 
 /**
+ * How many days a removed file's object outlives its row on Cloudflare (`parseFileRetentionDays`): the installation's
+ * setting, which the deploy writes on every release that runs in the Durable Object.
+ */
+export const FABRIKA_FILE_RETENTION_DAYS = 'FABRIKA_FILE_RETENTION_DAYS'
+
+/** Cloudflare's point-in-time recovery window plus a backup's retention, so a rewound backup's files outlive the backup. */
+export const FILE_RETENTION_DEFAULT_DAYS = 60
+/** Cloudflare's point-in-time recovery window: an in-place rewind reaches this far back and must still find its files. */
+export const FILE_RETENTION_MIN_DAYS = 30
+
+/**
+ * A file retention in whole days as the application reads it: `FILE_RETENTION_DEFAULT_DAYS` when unset or empty, `null`
+ * when it is no integer of at least `FILE_RETENTION_MIN_DAYS`. No upper bound: that is the platform's to set and widen,
+ * and a reader that refused a wider value would stop an older framework's object from booting (ADR-0062).
+ */
+export function parseFileRetentionDays(raw: string | undefined): number | null {
+	const value = raw?.trim() ?? ''
+	if (value === '') return FILE_RETENTION_DEFAULT_DAYS
+	const days = /^\d{1,6}$/.test(value) ? Number(value) : Number.NaN
+	return days >= FILE_RETENTION_MIN_DAYS ? days : null
+}
+
+/** Why `parseFileRetentionDays` refused the value of `name`. */
+export function fileRetentionProblem(name: string): string {
+	return `${name} must be a whole number of days, at least ${FILE_RETENTION_MIN_DAYS}: an in-place rewind reaches ${FILE_RETENTION_MIN_DAYS} days back and must still find the files its rows reference`
+}
+
+/**
  * The environment names only the platform writes into an application
  * ([ADR-0043](../../../docs/decisions/0043-validate-and-render-one-zerops-descriptor-meaning.md)). Control refuses an
  * application variable or secret under one of them, and so does every provider, for every surface that writes one.
@@ -95,6 +123,7 @@ export const FRAMEWORK_VARIABLE_NAMES = [
 	FABRIKA_APPLICATION_OBJECT,
 	FABRIKA_APPLICATION_OBJECTS,
 	FABRIKA_APPLICATION_LOCATION_HINT,
+	FABRIKA_FILE_RETENTION_DAYS,
 ] as const
 
 export type FrameworkVariableName = (typeof FRAMEWORK_VARIABLE_NAMES)[number]

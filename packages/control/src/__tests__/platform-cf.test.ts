@@ -210,22 +210,27 @@ describe("the Cloudflare composition's registry", () => {
 })
 
 describe("the installation's deploy settings", () => {
-	test("hand every application deploy the location hint, the trace rate, IAM's Worker and the name prefix from the Worker's vars", () => {
+	test("hand every application deploy the location hint, the trace rate, the file retention, IAM's Worker and the name prefix from the Worker's vars", () => {
 		const harness = createHarness()
 		try {
 			const bindings = workerBindings(harness)
-			expect(installationDeploySettings(bindings)).toEqual({})
+			// The file retention is always sent: the 60-day default when the var is unset.
+			expect(installationDeploySettings(bindings)).toEqual({ fileRetentionDays: 60 })
 			expect(installationDeploySettings({
 				...bindings,
 				FABRIKA_CLOUDFLARE_LOCATION_HINT: 'EEUR',
 				FABRIKA_CLOUDFLARE_TRACE_SAMPLING: '0.5',
+				FABRIKA_CLOUDFLARE_FILE_RETENTION_DAYS: '90',
 				FABRIKA_IAM_SERVICE: 'prod-fabrika-iam',
-			})).toEqual({ locationHint: 'eeur', traceSampling: 0.5, iamService: 'prod-fabrika-iam' })
+			})).toEqual({ locationHint: 'eeur', traceSampling: 0.5, fileRetentionDays: 90, iamService: 'prod-fabrika-iam' })
 			expect(() => installationDeploySettings({ ...bindings, FABRIKA_CLOUDFLARE_LOCATION_HINT: 'europe' })).toThrow(
 				'FABRIKA_CLOUDFLARE_LOCATION_HINT must be one of',
 			)
-			expect(installationDeploySettings({ ...bindings, FABRIKA_CLOUDFLARE_NAME_PREFIX: 'stg-' })).toEqual({ namePrefix: 'stg-' })
-			expect(installationDeploySettings({ ...bindings, FABRIKA_CLOUDFLARE_NAME_PREFIX: '' })).toEqual({})
+			expect(() => installationDeploySettings({ ...bindings, FABRIKA_CLOUDFLARE_FILE_RETENTION_DAYS: '29' })).toThrow(
+				'FABRIKA_CLOUDFLARE_FILE_RETENTION_DAYS must be a whole number of days from 30 to 365',
+			)
+			expect(installationDeploySettings({ ...bindings, FABRIKA_CLOUDFLARE_NAME_PREFIX: 'stg-' })).toEqual({ namePrefix: 'stg-', fileRetentionDays: 60 })
+			expect(installationDeploySettings({ ...bindings, FABRIKA_CLOUDFLARE_NAME_PREFIX: '' })).toEqual({ fileRetentionDays: 60 })
 			expect(() => installationDeploySettings({ ...bindings, FABRIKA_CLOUDFLARE_NAME_PREFIX: 'Staging' })).toThrow('resource-name prefix')
 		} finally {
 			harness.sqlite.close()

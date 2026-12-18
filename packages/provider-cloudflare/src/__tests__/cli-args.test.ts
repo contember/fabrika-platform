@@ -40,6 +40,21 @@ describe('controlValues', () => {
 		}
 	})
 
+	test("the executor hands the deploy the file retention Control's job carried, the 60-day default when unset, and refuses one out of bounds", () => {
+		const saved = process.env['FABRIKA_CLOUDFLARE_FILE_RETENTION_DAYS']
+		try {
+			delete process.env['FABRIKA_CLOUDFLARE_FILE_RETENTION_DAYS']
+			expect(controlValues().fileRetentionDays).toBe(60)
+			process.env['FABRIKA_CLOUDFLARE_FILE_RETENTION_DAYS'] = '90'
+			expect(controlValues().fileRetentionDays).toBe(90)
+			process.env['FABRIKA_CLOUDFLARE_FILE_RETENTION_DAYS'] = '29'
+			expect(() => controlValues()).toThrow('FABRIKA_CLOUDFLARE_FILE_RETENTION_DAYS must be a whole number of days from 30 to 365')
+		} finally {
+			if (saved === undefined) delete process.env['FABRIKA_CLOUDFLARE_FILE_RETENTION_DAYS']
+			else process.env['FABRIKA_CLOUDFLARE_FILE_RETENTION_DAYS'] = saved
+		}
+	})
+
 	test('the executor hands the deploy where a relocation moved the files bucket, nothing when unset, and refuses anything else', () => {
 		const saved = process.env['FABRIKA_RUNNER_FILES_LOCATION']
 		try {

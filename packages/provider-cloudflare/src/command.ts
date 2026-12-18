@@ -14,6 +14,7 @@ import {
 	APPROVED_ACCESS_FILE_ENV,
 	CROSS_ORIGINS_ENV,
 	DEPLOY_VALUES_FILE_ENV,
+	FILE_RETENTION_ENV,
 	FILES_LOCATION_ENV,
 	IAM_SERVICE_ENV,
 	INSTALLATION_APPS_ENV,
@@ -22,6 +23,7 @@ import {
 	LOCATION_HINT_ENV,
 	type LocationHint,
 	OPERATIONS_ORIGIN_ENV,
+	parseFileRetention,
 	parseLocationHint,
 	parseTraceSampling,
 	type RunnerApprovedAccess,
@@ -272,6 +274,7 @@ type ControlValues = Pick<
 	| 'iamService'
 	| 'traceSampling'
 	| 'locationHint'
+	| 'fileRetentionDays'
 	| 'filesLocation'
 >
 
@@ -287,6 +290,7 @@ export const controlValues = (): ControlValues => {
 	const iamService = parseIamService(environmentValue(IAM_SERVICE_ENV))
 	const traceSampling = parseTraceSampling(environmentValue(TRACE_SAMPLING_ENV))
 	const locationHint = parseLocationHint(environmentValue(LOCATION_HINT_ENV))
+	const fileRetentionDays = parseFileRetention(environmentValue(FILE_RETENTION_ENV))
 	const filesLocation = parseFilesLocationEnvironment(environmentValue(FILES_LOCATION_ENV))
 	return {
 		...(domain === undefined ? {} : { domain }),
@@ -299,6 +303,7 @@ export const controlValues = (): ControlValues => {
 		...(iamService === undefined ? {} : { iamService }),
 		...(traceSampling === undefined ? {} : { traceSampling }),
 		...(locationHint === undefined ? {} : { locationHint }),
+		fileRetentionDays,
 		...(filesLocation === undefined ? {} : { filesLocation }),
 	}
 }

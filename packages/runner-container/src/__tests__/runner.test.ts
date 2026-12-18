@@ -630,6 +630,22 @@ describe('Runner pipeline', () => {
 		expect(absent).not.toHaveProperty('FABRIKA_CLOUDFLARE_LOCATION_HINT')
 	})
 
+	test('the file retention reaches the executor as Control sent it, and no job-supplied name replaces or plants it', async () => {
+		const rec: RecordedSpawn[] = []
+		const spawn = makeSpawner(rec, () => ({ exitCode: 0 }))
+		const executorEnv = async (job: CloudflareRunnerJob) => {
+			rec.length = 0
+			await new Runner(job, makeEnv(spawn)).run()
+			return rec.find((r) => isDeploy(r.spec))?.spec.env
+		}
+
+		const sent = await executorEnv(baseJob({ fileRetentionDays: 90, secrets: { FABRIKA_CLOUDFLARE_FILE_RETENTION_DAYS: '30' } }))
+		expect(sent?.['FABRIKA_CLOUDFLARE_FILE_RETENTION_DAYS']).toBe('90')
+
+		const absent = await executorEnv(baseJob({ vars: { FABRIKA_CLOUDFLARE_FILE_RETENTION_DAYS: '30' } }))
+		expect(absent).not.toHaveProperty('FABRIKA_CLOUDFLARE_FILE_RETENTION_DAYS')
+	})
+
 	test("IAM's Worker reaches the executor by the name Control sent, and no job-supplied name replaces or plants it", async () => {
 		const rec: RecordedSpawn[] = []
 		const spawn = makeSpawner(rec, () => ({ exitCode: 0 }))

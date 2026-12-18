@@ -245,6 +245,19 @@ describe('defineApp(control config)', () => {
 		})
 	})
 
+	test("hands the installation's file retention to application deploys, the 60-day default when unset, and refuses one below 30 days", () => {
+		const retention = (env: 'prod' | 'local' = 'prod') =>
+			application(buildControlWorker({ env })).options.vars?.['FABRIKA_CLOUDFLARE_FILE_RETENTION_DAYS']
+		expect(retention()).toBe('60')
+		expect(retention('local')).toBeUndefined()
+		withEnvironment({ FABRIKA_CLOUDFLARE_FILE_RETENTION_DAYS: ' 90 ' }, () => {
+			expect(retention()).toBe('90')
+		})
+		withEnvironment({ FABRIKA_CLOUDFLARE_FILE_RETENTION_DAYS: '29' }, () => {
+			expect(retention).toThrow('FABRIKA_CLOUDFLARE_FILE_RETENTION_DAYS must be a whole number of days from 30 to 365')
+		})
+	})
+
 	test('a local Worker names no IAM service for application deploys', () => {
 		expect(application(buildControlWorker({ env: 'local' })).options.vars?.['FABRIKA_IAM_SERVICE']).toBeUndefined()
 	})

@@ -68,5 +68,13 @@ export {
 	proxyManifestJson,
 } from './proxy'
 export type { CloudflareInstallationProxyTable, CloudflareProxyWorkerOptions } from './proxy'
-export { LOCATION_HINT_ENV, parseLocationHint, parseTraceSampling, TRACE_SAMPLING_ENV, workerTraces } from './runner-protocol'
+export {
+	FILE_RETENTION_ENV,
+	LOCATION_HINT_ENV,
+	parseFileRetention,
+	parseLocationHint,
+	parseTraceSampling,
+	TRACE_SAMPLING_ENV,
+	workerTraces,
+} from './runner-protocol'
 export { type AppSchemaParse, parseAppSchema } from './schema'

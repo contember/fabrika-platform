@@ -27,6 +27,7 @@ import {
 	FABRIKA_APPLICATION_OBJECT,
 	FABRIKA_APPLICATION_OBJECTS,
 	FABRIKA_CONTRACT_DIGEST,
+	FABRIKA_FILE_RETENTION_DAYS,
 	FABRIKA_IAM_APP_ID,
 	FABRIKA_IAM_ISSUER,
 	FABRIKA_PROXY_SECRET,
@@ -181,6 +182,7 @@ type ApplicationTarget = Pick<
 	| 'iamService'
 	| 'traceSampling'
 	| 'locationHint'
+	| 'fileRetentionDays'
 	| 'filesLocation'
 	| 'managedEnvironment'
 	| 'vars'
@@ -635,6 +637,7 @@ const withApplicationRuntime = (
 	const vars = {
 		...(ops ? objectVariables(run.applicationObjects ?? DEFAULT_OBJECTS) : {}),
 		...(objectLocation === undefined ? {} : { [FABRIKA_APPLICATION_LOCATION_HINT]: objectLocation }),
+		...(run.fileRetentionDays === undefined ? {} : { [FABRIKA_FILE_RETENTION_DAYS]: String(run.fileRetentionDays) }),
 	}
 	const configured = new Worker({
 		...application.options,
@@ -1359,6 +1362,11 @@ export interface CloudflareDeployRun {
 	 * the variable unset), R2 places a new bucket itself.
 	 */
 	readonly locationHint?: LocationHint
+	/**
+	 * The installation's file retention in days, as Control names it: written on a release that runs in the object as
+	 * `FABRIKA_FILE_RETENTION_DAYS`. Absent (a local deploy), the framework's default.
+	 */
+	readonly fileRetentionDays?: number
 	/** The serving object and the listed objects Control records (ADR-0070 §9); absent, `application` and `rehearsal`. */
 	readonly applicationObjects?: ApplicationObjects
 	/**

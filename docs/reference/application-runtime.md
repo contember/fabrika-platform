@@ -903,10 +903,12 @@ deal_attachments: {
   pending grace that no declared column references. One transaction deletes the file's row and records its object key
   in `fabrika_file_deletions` (the foreign key refuses the delete while a reference exists, and a write that holds the
   row `FOR SHARE` makes it wait). The record is a tombstone: the object is deleted only once its key has been queued
-  longer than the runtime's retention window (none on Bun; 30 days on Cloudflare, the backups' retention, so a restored
-  backup's rows still find their files), by claiming the record first, then deleting the object. A restore cancels the
-  tombstones of the keys its rows reference. A failed sweep fails the run (`file_sweep_failed`), and the next run
-  finishes it. The grace counts from the file's creation. On
+  longer than the runtime's retention window, by claiming the record first, then deleting the object. On Bun there is
+  none. On Cloudflare it is the installation's file retention, `FABRIKA_FILE_RETENTION_DAYS` (60 days by default, 30 at
+  least; ADR-0070 §5), so a backup's or a rewound state's rows still find their files; an application on a framework
+  that does not read it keeps 30 days. The sweep runs only in the object that serves, whose file rows and tombstones
+  come from one consistent point, so it never deletes a file that object's rows reference. A failed sweep fails the run
+  (`file_sweep_failed`), and the next run finishes it. The grace counts from the file's creation. On
   Zerops the crontab runs the sweep when the contract declares a file kind; on Cloudflare the object's alarm runs it.
 - **Legacy files.** `0008_files.sql` copies the held files of every file collection of framework 0.6 and earlier into
   `fabrika_files` with their ids, marked `legacy`; the old `fabrika_files_<collection>` tables stay. The sweep never

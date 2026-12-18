@@ -24,10 +24,12 @@ import {
 	createCloudflareProxyWorker,
 	D1Database,
 	defineApp,
+	FILE_RETENTION_ENV,
 	LOCATION_HINT_ENV,
 	NAME_PREFIX_ENV,
 	NO_IMPORTABLE_ENV_FLAG,
 	NO_PROCESS_ENV_FLAG,
+	parseFileRetention,
 	parseLocationHint,
 	parseNamePrefix,
 	parseTraceSampling,
@@ -194,9 +196,10 @@ export const buildControlApplicationWorker = (ctx: ResourceContext, options: Con
 	const bootstrapAdmins = process.env['FABRIKA_CONTROL_BOOTSTRAP_ADMINS'] ?? '[]'
 	const iamUrl = resolveIamUrl(isLocal)
 	const names = platformNames(process.env)
-	// Parsed here, so a malformed rate or hint fails the deploy instead of every application deploy after it.
+	// Parsed here, so a malformed rate, hint or retention fails the deploy instead of every application deploy after it.
 	const traceSampling = isLocal ? undefined : parseTraceSampling(process.env[TRACE_SAMPLING_ENV])
 	const locationHint = isLocal ? undefined : parseLocationHint(process.env[LOCATION_HINT_ENV])
+	const fileRetentionDays = isLocal ? undefined : parseFileRetention(process.env[FILE_RETENTION_ENV])
 	const namePrefix = isLocal ? '' : parseNamePrefix(process.env[NAME_PREFIX_ENV])
 
 	return new Worker({
@@ -251,6 +254,8 @@ export const buildControlApplicationWorker = (ctx: ResourceContext, options: Con
 			...(traceSampling === undefined ? {} : { [TRACE_SAMPLING_ENV]: String(traceSampling) }),
 			// The installation's R2 location hint, which every application deploy creates its files bucket near.
 			...(locationHint === undefined ? {} : { [LOCATION_HINT_ENV]: locationHint }),
+			// The installation's file retention, unset read as the default, which every application deploy writes on its object.
+			...(fileRetentionDays === undefined ? {} : { [FILE_RETENTION_ENV]: String(fileRetentionDays) }),
 			...(operationsArtifactOrigin === undefined || operationsArtifactOrigin === ''
 				? {}
 				: { OPERATIONS_ARTIFACT_ORIGIN: operationsArtifactOrigin }),

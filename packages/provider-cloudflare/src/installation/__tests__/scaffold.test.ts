@@ -149,6 +149,10 @@ describe('platform scaffold', () => {
 			expect(files['.github/workflows/platform.yml']).toContain(
 				'FABRIKA_CLOUDFLARE_LOCATION_HINT: ${{ vars.FABRIKA_CLOUDFLARE_LOCATION_HINT }}',
 			)
+			// Control sends the installation's file retention with each deploy; the object sweeps a removed file's bytes by it.
+			expect(files['.github/workflows/platform.yml']).toContain(
+				'FABRIKA_CLOUDFLARE_FILE_RETENTION_DAYS: ${{ vars.FABRIKA_CLOUDFLARE_FILE_RETENTION_DAYS }}',
+			)
 			expect(files['.github/workflows/platform.yml']).toContain('working-directory: fabrika-platform/packages/operations')
 			// Every stage names a platform resource, so none of them may go through `app deploy`.
 			expect(files['.github/workflows/platform.yml']).not.toContain('fabrika app deploy')
