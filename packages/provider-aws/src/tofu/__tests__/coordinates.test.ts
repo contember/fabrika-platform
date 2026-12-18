@@ -8,7 +8,7 @@ import {
 	AWS_DEFAULT_DATABASE_SETTINGS,
 	awsDatabaseStack,
 } from '../../installation/database'
-import { AWS_NETWORK_STACKS, awsNetworkLayout, awsNetworkStack } from '../../installation/network'
+import { AWS_NETWORK_STACKS, awsNetworkLayout, type AwsNetworkSide, awsNetworkStack } from '../../installation/network'
 import { AWS_RUNTIME_STACK, awsRuntimeStack } from '../../installation/runtime'
 import type { AwsStack } from '../../stack'
 import { AWS_COORDINATES_BALANCER_GROUPS, AWS_COORDINATES_OUTPUT_KEYS, parseAwsCoordinates, readTofuCoordinates } from '../coordinates'
@@ -131,7 +131,8 @@ describe('the AWS coordinates', () => {
 		}
 		const sorted = (list: readonly string[]) => [...list].sort()
 		const state = platformState()
-		for (const side of ['apps', 'platform'] as const) {
+		const sides: readonly AwsNetworkSide[] = ['apps', 'platform']
+		for (const side of sides) {
 			expect(keys(awsNetworkStack(awsNetworkLayout(PLAN.vpcCidrs[side]), side))).toEqual(sorted(AWS_COORDINATES_OUTPUT_KEYS.network))
 		}
 		const where = { accountId: PLAN.accountId, region: PLAN.region }
@@ -160,12 +161,14 @@ describe('the AWS coordinates', () => {
 			)
 		const each = AWS_PLATFORM_BALANCERS.map(balancers)
 		expect([...new Set(each.flat())].sort()).toEqual(sorted(AWS_COORDINATES_OUTPUT_KEYS.balancers))
-		// A key some renderings leave out is one of a group that comes together, and every group's keys come and go as one.
-		const always = AWS_COORDINATES_OUTPUT_KEYS.balancers.filter((key) => each.every((rendered) => rendered.includes(key)))
-		const optional = AWS_COORDINATES_OUTPUT_KEYS.balancers.filter((key) => !always.includes(key))
-		expect(sorted(optional)).toEqual(sorted(AWS_COORDINATES_BALANCER_GROUPS.flat()))
-		for (const group of AWS_COORDINATES_BALANCER_GROUPS) {
-			for (const rendered of each) expect(group.filter((key) => rendered.includes(key)).length % group.length).toBe(0)
+		// The keys some renderings leave out, grouped by the renderings that answer them, are exactly the groups that come together.
+		const optional = AWS_COORDINATES_OUTPUT_KEYS.balancers.filter((key) => !each.every((rendered) => rendered.includes(key)))
+		const byRenderings = new Map<string, string[]>()
+		for (const key of optional) {
+			const renderings = each.map((rendered) => rendered.includes(key)).join()
+			byRenderings.set(renderings, [...(byRenderings.get(renderings) ?? []), key])
 		}
+		const groups = (list: readonly (readonly string[])[]) => list.map(sorted).map((group) => group.join()).sort()
+		expect(groups([...byRenderings.values()])).toEqual(groups(AWS_COORDINATES_BALANCER_GROUPS))
 	})
 })

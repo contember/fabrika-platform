@@ -26,7 +26,8 @@ export interface AwsCoordinates {
 	readonly database: AwsDatabaseOutputs
 	/**
 	 * The database's master user, which the setup connects as. Its password is the SecureString at
-	 * `AWS_DATABASE_ADMIN_PASSWORD_PARAMETER`, the only path the setup's role reads and no grant of Control's names.
+	 * `AWS_DATABASE_ADMIN_PASSWORD_PARAMETER`, the one parameter the setup's task definition takes it from, under a
+	 * path no grant of Control's names.
 	 */
 	readonly databaseAdmin: { readonly user: string }
 	readonly runtime: AwsRuntimeOutputs
