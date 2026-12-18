@@ -451,7 +451,9 @@ const emitOperation = (args: EnvArgs, operation: DataOperationLine): void => {
 	if (refused !== null) note(refused)
 	const missing = missingFilesNote(operation)
 	if (missing !== null) note(missing)
-	if (operation.restoreBackup !== null) note(`it serves backup ${operation.restoreBackup} again`)
+	if (operation.restoreBackup !== null) {
+		note(operation.state === 'succeeded' ? `it serves backup ${operation.restoreBackup} again` : `requested backup ${operation.restoreBackup}`)
+	}
 	if (operation.state === 'failed') note(`open the environment past it: fabrika env recover ${coordinates} ${operation.id} open`)
 	emit(args, operation, () => operationLine(operation))
 }
@@ -571,7 +573,8 @@ const refusesBackup = (error: unknown): boolean => {
 const runRestoreBackup = async (args: EnvArgs, env: Environment, target: Target, backup: string): Promise<void> => {
 	if (backup === '') throw usage('restore')
 	const input = startDataOperationInputSchema.safeParse({ ...target, kind: 'restore', backup })
-	if (!input.success) throw new Error(`A backup is named by its id as \`fabrika env backups\` lists it, not "${backup}"`)
+	// The value is not echoed: a mistyped flag may hold anything, a secret pasted into the wrong place included.
+	if (!input.success) throw new Error('--backup takes a backup id, a UUID as `fabrika env backups` lists it')
 	const client = controlClient(args, env)
 	let result: unknown
 	try {

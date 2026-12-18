@@ -683,8 +683,11 @@ describe('env restore', () => {
 			const { out, err } = await captureOutput(() => runEnvCli('restore', ['notes', 'prod', ...flags], CONTROL_ENV))
 			expect(control.calls[0]?.body).toEqual({ method: 'data.start', input: { appId: 'notes', env: 'prod', kind: 'restore', backup } })
 			expect(out).toBe(`${OPERATION.id}\trestore\trunning\tlist\topen\t8\t-\t2025-10-24T12:00:00.000Z`)
-			expect(err).toBe(`follow it: fabrika env operations notes prod\nit serves backup ${backup} again`)
+			expect(err).toBe(`follow it: fabrika env operations notes prod\nrequested backup ${backup}`)
 		}
+		fakeControl({ result: { ...RESTORE, state: 'succeeded', step: 'serve', restoreBackup: backup } })
+		const served = await captureOutput(() => runEnvCli('restore', ['notes', 'prod', `--backup=${backup}`], CONTROL_ENV))
+		expect(served.err).toBe(`it serves backup ${backup} again`)
 		fakeControl({ result: { ...RESTORE, restoreBackup: backup } })
 		const json = await captureOutput(() => runEnvCli('restore', ['notes', 'prod', `--backup=${backup}`, '--json'], CONTROL_ENV))
 		expect(JSON.parse(json.out)).toMatchObject({ kind: 'restore', restoreBackup: backup })
@@ -697,7 +700,9 @@ describe('env restore', () => {
 			'--at and --backup exclude each other',
 		)
 		await expect(runEnvCli('restore', ['notes', 'prod', '--backup'], CONTROL_ENV)).rejects.toThrow('Usage: fabrika env restore')
-		await expect(runEnvCli('restore', ['notes', 'prod', '--backup=latest'], CONTROL_ENV)).rejects.toThrow('not "latest"')
+		const invalid = runEnvCli('restore', ['notes', 'prod', '--backup=latest-secret'], CONTROL_ENV)
+		await expect(invalid).rejects.toThrow('--backup takes a backup id, a UUID as `fabrika env backups` lists it')
+		await expect(runEnvCli('restore', ['notes', 'prod', '--backup=latest-secret'], CONTROL_ENV)).rejects.not.toThrow('latest-secret')
 		await expect(runEnvCli('relocate-files', ['notes', 'prod', `--backup=${backup}`], CONTROL_ENV)).rejects.toThrow(
 			'--backup applies to `env restore` only',
 		)
