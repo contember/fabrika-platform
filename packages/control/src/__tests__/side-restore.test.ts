@@ -534,6 +534,82 @@ for (const backend of backends) {
 			expect(await pass()).toMatchObject({ resumed: 1, succeeded: 1 })
 		})
 
+		test('a recovery that resumes a restore is only recorded, and the pass drives it with the restore under it to the end', async () => {
+			const f = await open()
+			await f.deployFirst()
+			const id = await f.start()
+			const clone = restoreClone(id)
+			// Resumed before any pass took the restore: the request that asks sends nothing and deploys nothing, since a
+			// restore's deploys and dumps outlast it.
+			const recovered = await startRecovery(f.deps(), { ...TARGET, operationId: id, resolution: 'resume', actor: 'user:ops' })
+			expect(recovered).toMatchObject({ kind: 'started', operation: { kind: 'recovery', state: 'running', step: 'reconcile' } })
+			expect(f.fake.requests()).toEqual(['inspect'])
+			expect(f.state.deploys).toEqual([])
+
+			const pass = await runBackupSchedule({ ...f.deps(), repositories: f.b.repositories, provider: f.provider })
+			expect(pass).toMatchObject({ succeeded: 1, errored: 0 })
+			expect(await f.operations()).toMatchObject([{ kind: 'recovery', state: 'succeeded', target_mode: 'open' }, { id, kind: 'restore' }])
+			expect(f.state.deploys.map((deploy) => deploy.objects?.object)).toEqual(['application', clone])
+			expect(await recordedObjects(f.b, TARGET)).toEqual({ object: clone, objects: ['application', 'rehearsal', clone] })
+			expect(f.mode(clone)?.mode).toBe('open')
+			expect(f.mode('application')?.mode).toBe('inspect')
+			expect(await recordedMaintenance(f.b, TARGET)).toBe('open')
+		})
+
+		test('a recovery that resumes a restore across passes never opens the frozen original before the restore fences it', async () => {
+			const f = await open()
+			await f.deployFirst()
+			const id = await f.start()
+			const clone = restoreClone(id)
+			const recovered = await startRecovery(f.deps(), { ...TARGET, operationId: id, resolution: 'resume', actor: 'user:ops' })
+			expect(recovered).toMatchObject({ kind: 'started' })
+			// The first pass ends once the original is frozen, so the restore stops at its backup and the recovery at `resume`,
+			// holding the mode it copied from the restore at `list`.
+			const frozen = () => f.fake.requests().some((request) => request.startsWith('state application read-only'))
+			const first = await runBackupSchedule({ ...f.deps(), repositories: f.b.repositories, provider: f.provider, passSpent: frozen })
+			expect(first).toMatchObject({ unfinished: 1, errored: 0 })
+			expect(await f.operations()).toMatchObject([
+				{ kind: 'recovery', state: 'running', step: 'resume', target_mode: 'open' },
+				{ id, state: 'running', step: 'backup', target_mode: 'read-only' },
+			])
+			const sent = f.fake.requests().length
+
+			const second = await runBackupSchedule({ ...f.deps(), repositories: f.b.repositories, provider: f.provider })
+			expect(second).toMatchObject({ succeeded: 1, errored: 0 })
+			const requests = f.fake.requests().slice(sent)
+			// The restore's own fence goes first, in the mode its step holds; nothing opens the original on the way.
+			expect(requests[0]).toStartWith('state application read-only')
+			expect(requests.filter((request) => request.startsWith('state application open'))).toEqual([])
+			expect((await f.operations())[0]).toMatchObject({ kind: 'recovery', state: 'succeeded' })
+			expect(f.mode(clone)?.mode).toBe('open')
+			expect(f.mode('application')?.mode).toBe('inspect')
+		})
+
+		test('the pass carries on a recovery its request left running, which the restore under it no longer is the newest to', async () => {
+			const f = await open()
+			await f.deployFirst()
+			const id = await f.start()
+			const clone = restoreClone(id)
+			f.setCrash('point')
+			await expect(f.drive(id)).rejects.toBeInstanceOf(Crash)
+			// The request's recovery gets no answer to where traffic goes, and ends with the recovery running.
+			f.fake.fault = (sent) => sent.op === 'restore' && sent.step === 'prepare' ? 'down' : undefined
+			const first = await startRecovery(f.deps(), { ...TARGET, operationId: id, resolution: 'open', actor: 'user:ops' })
+			expect(first).toMatchObject({ result: 'interrupted', operation: { kind: 'recovery', state: 'running' } })
+			f.fake.fault = () => undefined
+
+			const pass = await runBackupSchedule({ ...f.deps(), repositories: f.b.repositories, provider: f.provider })
+			expect(pass).toMatchObject({ succeeded: 1, errored: 0 })
+			expect(await f.operations()).toMatchObject([{ kind: 'recovery', state: 'succeeded', target_mode: 'open' }, {
+				id,
+				state: 'failed',
+				error_code: 'recovered_open',
+			}])
+			expect(await recordedObjects(f.b, TARGET)).toEqual({ object: clone, objects: ['application', 'rehearsal', clone] })
+			expect(f.mode(clone)?.mode).toBe('open')
+			expect(await recordedMaintenance(f.b, TARGET)).toBe('open')
+		})
+
 		test('an environment without a recorded pointer deploys the defaults', async () => {
 			const f = await open()
 			await f.deployFirst()
@@ -1106,9 +1182,16 @@ for (const backend of backends) {
 				expect(first).toMatchObject({ result: 'interrupted', operation: { kind: 'recovery', state: 'running' } })
 				f.fake.fault = () => undefined
 				const firstId = first.kind === 'driven' ? first.operation.id : ''
-				expect(await startRecovery(f.deps(), { ...TARGET, operationId: firstId, resolution, actor: 'user:ops' })).toMatchObject({
-					result: 'succeeded',
-				})
+				const second = await startRecovery(f.deps(), { ...TARGET, operationId: firstId, resolution, actor: 'user:ops' })
+				if (resolution === 'open') {
+					expect(second).toMatchObject({ result: 'succeeded' })
+				} else {
+					// Resuming what goes on to a restore is the maintenance pass's, as the restore itself is.
+					expect(second).toMatchObject({ kind: 'started', operation: { kind: 'recovery', state: 'running', step: 'reconcile' } })
+					const pass = await runBackupSchedule({ ...f.deps(), repositories: f.b.repositories, provider: f.provider })
+					expect(pass).toMatchObject({ succeeded: 1, errored: 0 })
+					expect((await f.operations())[0]).toMatchObject({ kind: 'recovery', state: 'succeeded' })
+				}
 				expect(await recordedObjects(f.b, TARGET)).toEqual({ object: clone, objects: ['application', 'rehearsal', clone] })
 				expect(f.mode(clone)?.mode).toBe('open')
 				expect(f.mode('application')?.mode).toBe('inspect')

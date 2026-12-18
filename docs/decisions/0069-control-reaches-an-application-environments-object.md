@@ -372,7 +372,11 @@ that arrives later carries a lower generation and is refused.
 **Recovery.** An operator with `data.manage` starts a recovery operation for an environment whose operation is stuck.
 It takes a fresh lease, reads the record and the object's published state, publishes a fresh generation in `closed`,
 and then, as the operator chooses, resumes the interrupted operation from its recorded step or opens the object at a
-new generation. Only a running operation resumes; a failed one is opened past.
+new generation. Only a running operation resumes; a failed one is opened past. The request that asks drives the
+recovery, except one that resumes a restore or a relocation: their deploys and dumps outlast a request, so that one is
+only recorded, and the maintenance pass drives it, as it drives the operation itself. The pass also carries on a
+recovery whose request ended before it did, from its recorded step, under the lease it acquires; nothing else would,
+since the operation under it is no longer the environment's newest.
 
 **Roll back and open** is the third choice, and the one way out of a failed bookmark migration whose data holds
 nothing of it: the object is rewound, its migration rolled back in its own transaction or never wrote its record, or
