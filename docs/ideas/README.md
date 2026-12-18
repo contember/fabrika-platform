@@ -9,6 +9,8 @@ decided work or status.
 
 <!-- index the ideas here, one line each -->
 
+- [Where an environment's Durable Object runs](durable-object-placement.md) — measured placement of today's objects,
+  the location hint for new ones (backlog 311), and moving an existing one with a side restore.
 - [Operations plane](operations-plane.md) — broad target for runtime feedback,
   observability, alerting, and response beyond the initial Errors capability.
 - [One authorization model](authorization-model.md) — concepts and twelve guarantees the platform and any runtime
