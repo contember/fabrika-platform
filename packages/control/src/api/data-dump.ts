@@ -1,8 +1,12 @@
 // A one-time link to a database backup the provider stored, so an operator can keep a copy outside the installation's
 // account. Control resolves the subject, the provider takes the backup or picks the newest and makes the
-// link, and Control audits the hand-out. The link is a credential: it never reaches a log, an error or the audit row.
+// link, and Control audits the hand-out. Named by `backup`, it is one of the environment's own consistent backups in its
+// files bucket instead (ADR-0070 §5), a restore's rewound one included: Control finds it, checks its manifest is there
+// and hands two read links, its data and its manifest. A link is a credential: it never reaches a log, an error or the
+// audit row.
 
 import type { AuthContext } from '@fabrika/auth'
+import { OPS_DUMP_KEY } from '@fabrika/auth-core'
 import type { DataDumpDto, DataDumpInput } from '@fabrika/control-contract'
 import { uuidv7 } from '@fabrika/platform'
 import {
@@ -12,9 +16,12 @@ import {
 	type ProviderBackupSubject,
 	type ProviderEnvironment,
 } from '@fabrika/provider-contract'
+import type { ProviderDumpUploads, ProviderFilesRelocation } from '@fabrika/provider-contract'
+import { readBackupManifest } from '../data-import'
+import { describes, recordedExport, recordedFilesLocation } from '../data-operations'
 import type { ControlRepositories } from '../db'
 import { providerEnvironment } from '../run-lifecycle'
-import { fail } from './domain'
+import { ControlApiError, fail } from './domain'
 
 /**
  * How long a fresh backup is waited for. The answer must leave before a hop in front of Control gives up on a silent
@@ -25,9 +32,22 @@ export const DATA_DUMP_FRESH_WAIT_MS = 50_000
 /** A call without `fresh` reads the list and makes the link: two platform calls. */
 const DATA_DUMP_TIMEOUT_MS = 30_000
 
+/**
+ * How long a consistent backup's links take a `GET`. A download that started goes on past it; one link per file, so
+ * the data's link must outlast the manifest's read and the start of the data's.
+ */
+export const BACKUP_LINK_SECONDS = 600
+
+/** What a named backup's file is, for the operator. */
+export const CONSISTENT_DUMP_FORMAT =
+	"fabrika's consistent dump: gzipped NDJSON, one gzip member per part, and a JSON manifest; `fabrika control dump --backup` writes it as a SQLite file"
+
 export interface DataDumpContext {
-	readonly repositories: Pick<ControlRepositories, 'registry' | 'runs'>
+	readonly repositories: Pick<ControlRepositories, 'registry' | 'runs' | 'backups' | 'applicationObjects'>
 	readonly provider: ControlProvider
+	/** The environment's files bucket (ADR-0070 §12) and its links; absent, a named backup is a 501. */
+	readonly files?: Pick<ProviderFilesRelocation, 'bucketName'>
+	readonly dumpUploads?: ProviderDumpUploads
 	readonly auth: Pick<AuthContext, 'audit'>
 	readonly signal: AbortSignal
 	readonly now?: () => number
@@ -44,6 +64,10 @@ const REFUSAL_STATUS: Record<ProviderBackupDownloadError['code'], number> = {
 
 /** The caller holds `data.dump` globally; the RPC checked it. */
 export async function dataDumpUseCase(c: DataDumpContext, input: DataDumpInput): Promise<DataDumpDto> {
+	if (input.kind === 'environment' && input.backup !== undefined) {
+		if (input.fresh === true) fail(400, 'a named backup is handed out as it is: it takes no fresh')
+		return await consistentBackupDump(c, { appId: input.appId, env: input.env, backup: input.backup })
+	}
 	const download = c.provider.backups?.download
 	if (download === undefined) fail(501, `the ${c.provider.id} provider hands out no database backup`)
 
@@ -96,5 +120,69 @@ export async function dataDumpUseCase(c: DataDumpContext, input: DataDumpInput):
 		bytes: link.bytes,
 		fresh: link.fresh,
 		format: link.format,
+	}
+}
+
+/** Links to one of the environment's consistent backups, audited before they leave. */
+async function consistentBackupDump(
+	c: DataDumpContext,
+	input: { readonly appId: string; readonly env: string; readonly backup: string },
+): Promise<DataDumpDto> {
+	const files = c.files
+	const uploads = c.dumpUploads
+	if (files === undefined || uploads === undefined) fail(501, `the ${c.provider.id} provider keeps no consistent backup to hand out`)
+	const row = await c.repositories.registry.getAppEnv(input.appId, input.env)
+	if (row === null) fail(404, `${input.appId}/${input.env} not found`)
+	const backup = await c.repositories.backups.get(input.backup)
+	// Another environment's backup is answered as an absent one.
+	if (backup === null || backup.app_id !== input.appId || backup.env !== input.env) fail(404, `backup ${input.backup} not found`)
+	if (backup.size_bytes === null) fail(409, `backup ${input.backup} never completed its upload: there is nothing to download`)
+	const target = { appId: input.appId, env: input.env }
+	const bucket = files.bucketName(target, await recordedFilesLocation(c, target))
+	if (bucket === null) fail(409, "the environment's files bucket has no valid name")
+	const source = { object: backup.object, dump: backup.dump_id }
+	// The record is Control's own: one that does not parse is a fault, a 500, not the provider's 502.
+	const recorded = recordedExport(backup, await c.repositories.backups.parts(backup.id))
+	if (recorded === null) fail(409, `backup ${input.backup} never began its export: there is nothing to download`)
+	const signal = AbortSignal.any([c.signal, AbortSignal.timeout(DATA_DUMP_TIMEOUT_MS)])
+	let links: readonly [string, string]
+	let manifestSha256: string
+	try {
+		const read = await readBackupManifest(uploads, bucket, source, signal)
+		if (read === 'absent') fail(409, `backup ${input.backup} is no longer in the files bucket`)
+		if (read === 'invalid') fail(409, `backup ${input.backup} has a manifest that is not its consistent dump's`)
+		if (!describes(read.manifest, backup, recorded.bookmark, recorded.parts, recorded.tables)) {
+			fail(409, `backup ${input.backup} has a manifest that does not match what Control recorded of it`)
+		}
+		manifestSha256 = read.sha256
+		links = await Promise.all([
+			uploads.downloadUrl(bucket, OPS_DUMP_KEY({ ...source, consistent: true }, 'data'), BACKUP_LINK_SECONDS, signal),
+			uploads.downloadUrl(bucket, OPS_DUMP_KEY({ ...source, consistent: true }, 'manifest'), BACKUP_LINK_SECONDS, signal),
+		])
+	} catch (error) {
+		if (error instanceof ControlApiError) throw error
+		// The storage's error may quote what it signed with; only the fact leaves.
+		fail(502, "the provider could not read the environment's files bucket")
+	}
+	// Audited before the links leave, without them: links the audit did not record are never handed out, and die unused.
+	await c.auth.audit({
+		action: 'data.dump',
+		resourceType: 'app_env',
+		resourceId: `${input.appId}/${input.env}`,
+		metadata: { backup: backup.id, object: backup.object, dump: backup.dump_id, rewound: backup.rewound === 1 },
+	})
+	const [url, manifestUrl] = links
+	return {
+		url,
+		manifestUrl,
+		manifestSha256,
+		store: backup.object,
+		namespaceId: row.namespace_id,
+		shared: false,
+		backup: backup.id,
+		takenAt: new Date(backup.created_at).toISOString(),
+		bytes: backup.size_bytes,
+		fresh: false,
+		format: CONSISTENT_DUMP_FORMAT,
 	}
 }

@@ -1,23 +1,38 @@
 // A consistent dump of a SQLite file, an application object's database a local run left on disk, in the format the
 // object's own export writes (ADR-0070 §2, ADR-0099): the export's steps run over the file, read inside one read
-// transaction, and its parts are collected in memory instead of the environment's bucket. Bun only.
+// transaction, and its parts are collected in memory instead of the environment's bucket. And the way back: a
+// consistent backup downloaded from the bucket written into a new SQLite file, checked as the importer checks it. Bun only.
 
 import {
+	decodeOpsDumpLine,
+	describeOpsDumpSchema,
+	encodeOpsDumpRow,
+	foldOpsTableHash,
 	OPS_DUMP_KEY,
+	OPS_DUMP_PAGE_ROWS,
+	OPS_DUMP_PART_MAX_RAW_BYTES,
+	OPS_DUMP_PART_MAX_ROWS,
+	OPS_DUMP_PART_SIZE,
+	OPS_EMPTY_TABLE_HASH,
 	OPS_IMPORT_OBJECT,
 	type OpsDumpCursor,
 	type OpsDumpManifest,
+	type OpsDumpSchemaEntry,
 	type OpsDumpTable,
+	type OpsDumpTablePlan,
 	type OpsExportScope,
 	type OpsUploadedPart,
 	parseOpsDumpManifest,
 	parseOpsExportBeginAck,
 	parseOpsExportCompleteAck,
 	parseOpsExportPartAck,
+	planOpsDump,
 } from '@fabrika/auth-core'
-import type { SqliteCursor, SqliteValue } from '@fabrika/db/sqlite'
+import type { SqliteCursor, SqliteStorage, SqliteValue } from '@fabrika/db/sqlite'
 import { Database, type SQLQueryBindings } from 'bun:sqlite'
+import { unlink } from 'node:fs/promises'
 import { diagnosticExportStep } from './cloudflare/export.js'
+import { gunzipWithin, insertRow, readPage } from './cloudflare/import.js'
 
 /** A dump of a file: its manifest, consistent, and its data, the bytes `data.ndjson.gz` holds. */
 export interface DumpedFile {
@@ -109,15 +124,20 @@ async function answered(response: Response): Promise<unknown> {
 	return body
 }
 
-/** The storage the export reads: `sql.exec` over the open transaction; it writes nothing and opens no transaction of its own. */
-function readOnlyStorage(database: Database) {
-	function exec(query: string, ...bindings: SqliteValue[]): SqliteCursor {
+/** `sql.exec` over `database`, answering values as a Durable Object answers them. */
+function fileExec(database: Database) {
+	return (query: string, ...bindings: SqliteValue[]): SqliteCursor => {
 		const rows = database
 			.query<Record<string, unknown>, SQLQueryBindings[]>(query)
 			.all(...bindings.map((value) => (value instanceof ArrayBuffer ? new Uint8Array(value) : value)))
 			.map((row) => Object.fromEntries(Object.entries(row).map(([name, value]) => [name, storedValue(value)])))
 		return { toArray: () => rows, rowsWritten: 0 }
 	}
+}
+
+/** The storage the export reads: `sql.exec` over the open transaction; it writes nothing and opens no transaction of its own. */
+function readOnlyStorage(database: Database) {
+	const exec = fileExec(database)
 	return {
 		sql: { exec },
 		transaction<T>(): Promise<T> {
@@ -193,4 +213,166 @@ function concat(chunks: readonly Uint8Array[]): Uint8Array<ArrayBuffer> {
 		offset += chunk.byteLength
 	}
 	return joined
+}
+
+/** What a SQLite file written from a consistent dump holds: each table and its row count, verified against the manifest. */
+export interface WrittenDumpFile {
+	readonly tables: readonly { readonly name: string; readonly rows: number }[]
+}
+
+/**
+ * Writes a consistent backup into a new SQLite file at `path`: `manifest` and its data, the bytes of `data.ndjson.gz`
+ * at `dataPath`. Every part is checked against the manifest's size and SHA-256 before it is read, as the importer checks
+ * it, the tables are created from the manifest's DDL and loaded with the importer's own row writer, the indexes, views
+ * and triggers follow the rows, and each table's count and hash, then every foreign key, are checked before the file is
+ * committed. Throws, deleting the file, on any difference. `path` must not exist.
+ */
+export async function writeDumpSqliteFile(manifest: OpsDumpManifest, dataPath: string, path: string): Promise<WrittenDumpFile> {
+	if (!manifest.consistent) {
+		throw new Error('the dump is not a consistent backup')
+	}
+	if (await Bun.file(path).exists()) {
+		throw new Error(`${path} exists; a written dump never replaces a file`)
+	}
+	const database = new Database(path, { create: true, strict: true })
+	try {
+		// Deferred keys (a cycle) are written as they are: the check after the load covers them.
+		database.run('PRAGMA foreign_keys = OFF')
+		// A view or trigger of the dump may call no function with side effects.
+		database.run('PRAGMA trusted_schema = OFF')
+		database.run('BEGIN')
+		const tables = await loadInto(database, manifest, dataPath)
+		database.run('COMMIT')
+		database.close()
+		return { tables }
+	} catch (error) {
+		database.close()
+		await unlink(path).catch(() => {})
+		throw error
+	}
+}
+
+/** `sqlite_sequence` is SQLite's own: the first `AUTOINCREMENT` table creates it, and its DDL cannot be run. */
+const SQLITE_SEQUENCE = 'sqlite_sequence'
+const SEQUENCE_HELPER = 'fabrika_dump_sequence_helper'
+
+/** The statement each kind of schema entry is, as SQLite stores it (keywords upper case, `IF NOT EXISTS` dropped). */
+const SCHEMA_STATEMENT: Readonly<Record<OpsDumpSchemaEntry['type'], RegExp>> = {
+	table: /^CREATE TABLE /,
+	index: /^CREATE (UNIQUE )?INDEX /,
+	view: /^CREATE VIEW /,
+	trigger: /^CREATE TRIGGER /,
+}
+
+/**
+ * Run one schema entry of the dump. The text is the application's, and here no authorizer stands between it and the
+ * operator's machine: only one statement of the entry's kind runs (`prepare` compiles the first), and SQLite must then
+ * store exactly that text under the entry's name, so a second statement or another object is refused.
+ */
+function createSchemaEntry(database: Database, entry: OpsDumpSchemaEntry): void {
+	if (!SCHEMA_STATEMENT[entry.type].test(entry.sql)) {
+		throw new Error(`the dump's DDL for ${entry.type} ${entry.name} is not a CREATE ${entry.type.toUpperCase()} statement`)
+	}
+	database.prepare(entry.sql).run()
+	const stored = database.query<{ sql: string | null }, [string, string]>('SELECT sql FROM sqlite_schema WHERE type = ? AND name = ?').get(
+		entry.type,
+		entry.name,
+	)
+	if (stored?.sql !== entry.sql) {
+		throw new Error(`the dump's DDL for ${entry.type} ${entry.name} is not the one statement that creates it`)
+	}
+}
+
+function schemaHolds(database: Database, type: OpsDumpSchemaEntry['type'], name: string): boolean {
+	return database.query<{ found: number }, [string, string]>('SELECT 1 AS found FROM sqlite_schema WHERE type = ? AND name = ?').get(type, name)
+		!== null
+}
+
+async function loadInto(database: Database, manifest: OpsDumpManifest, dataPath: string): Promise<WrittenDumpFile['tables']> {
+	const exec = fileExec(database)
+	const storage: SqliteStorage = {
+		sql: { exec },
+		transaction: () => Promise.reject(new Error('the file is written in one transaction')),
+		transactionSync: () => {
+			throw new Error('the file is written in one transaction')
+		},
+	}
+	for (const entry of manifest.ddl) {
+		if (entry.type === 'table' && entry.name !== SQLITE_SEQUENCE) {
+			createSchemaEntry(database, entry)
+		}
+	}
+	// It outlives the last `AUTOINCREMENT` table, so a dump may list it with no table that creates it.
+	if (manifest.tables.some((table) => table.name === SQLITE_SEQUENCE) && !schemaHolds(database, 'table', SQLITE_SEQUENCE)) {
+		database.run(`CREATE TABLE ${SEQUENCE_HELPER} (id INTEGER PRIMARY KEY AUTOINCREMENT)`)
+		database.run(`DROP TABLE ${SEQUENCE_HELPER}`)
+	}
+	const plan = planOpsDump(describeOpsDumpSchema((query, ...bindings) => exec(query, ...bindings).toArray()))
+	if ('refused' in plan) {
+		throw new Error(`the dump's schema is not one a dump loads (${plan.refused}${plan.table === null ? '' : `, table ${plan.table}`})`)
+	}
+	const names = plan.tables.map((table) => table.name).sort()
+	if (names.join('\n') !== manifest.tables.map((table) => table.name).sort().join('\n')) {
+		throw new Error("the tables the dump's DDL creates are not the tables its manifest lists")
+	}
+	// Every value is written as it is; nothing waits for a link pass.
+	const tables = new Map(plan.tables.map((table) => [table.name, { ...table, deferred: [] }]))
+	const data = Bun.file(dataPath)
+	if (data.size !== manifest.parts.reduce((total, part) => total + part.size, 0)) {
+		throw new Error("the dump's data is not the size its manifest lists")
+	}
+	for (const part of manifest.parts) {
+		const offset = (part.part - 1) * OPS_DUMP_PART_SIZE
+		const bytes = new Uint8Array(await data.slice(offset, offset + part.size).arrayBuffer())
+		if (bytes.length !== part.size || new Bun.CryptoHasher('sha256').update(bytes).digest('hex') !== part.sha256) {
+			throw new Error(`part ${part.part} of the dump is not the one its manifest lists`)
+		}
+		const text = await gunzipWithin(bytes, OPS_DUMP_PART_MAX_RAW_BYTES)
+		const lines = text?.split('\n')
+		if (lines === undefined || lines.pop() !== '' || lines.length > OPS_DUMP_PART_MAX_ROWS) {
+			throw new Error(`part ${part.part} of the dump does not decompress into its lines`)
+		}
+		for (const encoded of lines) {
+			const line = decodeOpsDumpLine(encoded)
+			const table = line === null ? undefined : tables.get(line.table)
+			if (line === null || table === undefined || line.row.length !== table.columns.length + 1 || line.row[0]?.type !== 'integer') {
+				throw new Error(`part ${part.part} of the dump holds a line its schema does not`)
+			}
+			insertRow(storage, table, line.row)
+		}
+	}
+	for (const type of ['index', 'view', 'trigger'] as const) {
+		for (const entry of manifest.ddl) {
+			if (entry.type === type) {
+				createSchemaEntry(database, entry)
+			}
+		}
+	}
+	const written = plan.tables.map((table) => verifyTable(storage, table, manifest.tables))
+	if (database.query('PRAGMA foreign_key_check').all().length > 0) {
+		throw new Error('a row of the dump references a row it does not hold')
+	}
+	return written
+}
+
+/** The table's rows, read back as the importer's verification reads them, against the manifest's count and hash. */
+function verifyTable(storage: SqliteStorage, table: OpsDumpTablePlan, listed: readonly OpsDumpTable[]): { name: string; rows: number } {
+	let rows = 0
+	let hash = OPS_EMPTY_TABLE_HASH
+	let after: string | null = null
+	for (;;) {
+		const page = readPage(storage, table, after)
+		rows += page.length
+		hash = foldOpsTableHash(hash, page.map((row) => encodeOpsDumpRow(row)))
+		const last = page.at(-1)?.[0]
+		if (page.length < OPS_DUMP_PAGE_ROWS || last === undefined || last === null || last.type !== 'integer') {
+			break
+		}
+		after = last.value
+	}
+	const expected = listed.find((entry) => entry.name === table.name)
+	if (expected === undefined || expected.rows !== rows || expected.hash !== hash) {
+		throw new Error(`table ${table.name} does not hold the rows the dump's manifest lists`)
+	}
+	return { name: table.name, rows }
 }

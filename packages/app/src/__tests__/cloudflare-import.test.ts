@@ -56,7 +56,7 @@ import { migrateSqlite, type SqliteMigrationBundle } from '@fabrika/db/sqlite-mi
 import { Database as BunDatabase } from 'bun:sqlite'
 import { afterEach, describe, expect, test } from 'bun:test'
 import { createTestEnv, type TestEnv } from 'lopata/testing'
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { bunSqliteStorage } from '../../../db/src/sqlite-bun'
@@ -68,7 +68,7 @@ import { describeDumpSchema, IMPORT_MARKER_KEY, importStep, type ImportStorage, 
 import { MaintenanceBarrier } from '../cloudflare/maintenance'
 import { CLOUDFLARE_FILES_BINDING } from '../cloudflare/names'
 import { OPS_ENDPOINT, type OpsTarget } from '../cloudflare/ops'
-import { dumpSqliteFile, FILE_BOOKMARK } from '../dump-file'
+import { dumpSqliteFile, FILE_BOOKMARK, writeDumpSqliteFile } from '../dump-file'
 import { notesApp as fixtureApp } from './cloudflare-fixture/src/app'
 import type { NotesWorld } from './cloudflare-fixture/src/world'
 import { frameworkEnvFor, keepingProcessEnvironment, keySource, ORIGIN, PROXY_SECRET, workloadTokensFor } from './fixtures/implement/harness'
@@ -562,6 +562,138 @@ describe('a consistent backup', () => {
 				{ id: 2, manager_id: 1 },
 				{ id: 3, manager_id: 2 },
 			])
+		} finally {
+			rmSync(directory, { recursive: true, force: true })
+		}
+	})
+})
+
+describe('a consistent backup written into a SQLite file', () => {
+	/** The source dumped as its object's export writes it, the data on disk beside where the file goes. */
+	async function dumpedSource(directory: string) {
+		const source = await sourceDatabase()
+		const sourcePath = join(directory, 'object.sqlite')
+		writeFileSync(sourcePath, source.database.serialize())
+		const dumped = await dumpSqliteFile(sourcePath, `sha256:${'b'.repeat(64)}`)
+		const dataPath = join(directory, 'data.ndjson.gz')
+		writeFileSync(dataPath, dumped.data)
+		return { source, manifest: dumped.manifest, data: dumped.data, dataPath, path: join(directory, 'restored.sqlite') }
+	}
+
+	test("holds the source's rows, counters, indexes and triggers, checked against the manifest", async () => {
+		const directory = mkdtempSync(join(tmpdir(), 'fabrika-undump-'))
+		try {
+			const { source, manifest, dataPath, path } = await dumpedSource(directory)
+
+			const written = await writeDumpSqliteFile(manifest, dataPath, path)
+
+			expect(written.tables).toEqual(manifest.tables.map(({ name, rows }) => ({ name, rows })).sort((a, b) => a.name < b.name ? -1 : 1))
+			const restored = bunSqliteStorage(new BunDatabase(path))
+			expect(tablesOf(restored)).toEqual(tablesOf(source.storage))
+			expect(ddlOf(restored)).toEqual(ddlOf(source.storage))
+			expect(one(restored, `SELECT CAST(big AS TEXT) FROM notes WHERE id = 4`)).toBe(BEYOND_DOUBLE)
+			expect(one(restored, `SELECT typeof(body) || hex(body) FROM notes WHERE id = 4`)).toBe('text80')
+			// The counter is the source's, past the deleted row, and the trigger fired for no loaded row.
+			expect(one(restored, `SELECT seq FROM sqlite_sequence WHERE name = 'notes'`)).toBe(12)
+			expect(one(restored, `SELECT count(*) FROM audit`)).toBe(one(source.storage, `SELECT count(*) FROM audit`))
+		} finally {
+			rmSync(directory, { recursive: true, force: true })
+		}
+	})
+
+	test('is refused, leaving no file, when a byte of the data differs from the manifest', async () => {
+		const directory = mkdtempSync(join(tmpdir(), 'fabrika-undump-'))
+		try {
+			const { manifest, data, dataPath, path } = await dumpedSource(directory)
+			const tampered = data.slice()
+			tampered[tampered.length - 9] = (tampered[tampered.length - 9] ?? 0) ^ 0xff
+			writeFileSync(dataPath, tampered)
+
+			await expect(writeDumpSqliteFile(manifest, dataPath, path)).rejects.toThrow('part 1 of the dump is not the one its manifest lists')
+			expect(existsSync(path)).toBe(false)
+		} finally {
+			rmSync(directory, { recursive: true, force: true })
+		}
+	})
+
+	test("is refused, leaving no file, when a table's rows are not the manifest's", async () => {
+		const directory = mkdtempSync(join(tmpdir(), 'fabrika-undump-'))
+		try {
+			const { manifest, dataPath, path } = await dumpedSource(directory)
+			const edited = { ...manifest, tables: manifest.tables.map((table) => table.name === 'notes' ? { ...table, rows: table.rows + 1 } : table) }
+
+			await expect(writeDumpSqliteFile(edited, dataPath, path)).rejects.toThrow("table notes does not hold the rows the dump's manifest lists")
+			expect(existsSync(path)).toBe(false)
+		} finally {
+			rmSync(directory, { recursive: true, force: true })
+		}
+	})
+
+	test('runs no statement of the DDL beyond the one that creates each entry', async () => {
+		const directory = mkdtempSync(join(tmpdir(), 'fabrika-undump-'))
+		try {
+			const { manifest, dataPath, path } = await dumpedSource(directory)
+			const planted = join(directory, 'planted.sqlite')
+			const attaching = {
+				...manifest,
+				ddl: manifest.ddl.map((entry) =>
+					entry.type === 'table' && entry.name === 'notes'
+						? { ...entry, sql: `${entry.sql}; ATTACH DATABASE '${planted}' AS p; CREATE TABLE p.x (a)` }
+						: entry
+				),
+			}
+
+			await expect(writeDumpSqliteFile(attaching, dataPath, path)).rejects.toThrow(
+				"the dump's DDL for table notes is not the one statement that creates it",
+			)
+			expect(existsSync(planted)).toBe(false)
+			expect(existsSync(path)).toBe(false)
+
+			const dropping = {
+				...manifest,
+				ddl: manifest.ddl.map((entry) => entry.type === 'index' ? { ...entry, sql: `DROP TABLE notes` } : entry),
+			}
+			await expect(writeDumpSqliteFile(dropping, dataPath, path)).rejects.toThrow('is not a CREATE INDEX statement')
+			expect(existsSync(path)).toBe(false)
+		} finally {
+			rmSync(directory, { recursive: true, force: true })
+		}
+	})
+
+	test('keeps a sequence table that outlived the last table counting in it', async () => {
+		const directory = mkdtempSync(join(tmpdir(), 'fabrika-undump-'))
+		try {
+			const sourcePath = join(directory, 'object.sqlite')
+			const source = new BunDatabase(sourcePath, { create: true })
+			source.run('CREATE TABLE counted (id INTEGER PRIMARY KEY AUTOINCREMENT)')
+			source.run('INSERT INTO counted DEFAULT VALUES')
+			source.run('DROP TABLE counted')
+			source.run('CREATE TABLE kept (id INTEGER PRIMARY KEY, body TEXT)')
+			source.run(`INSERT INTO kept VALUES (1, 'row')`)
+			source.close()
+			const dumped = await dumpSqliteFile(sourcePath, `sha256:${'b'.repeat(64)}`)
+			const dataPath = join(directory, 'data.ndjson.gz')
+			writeFileSync(dataPath, dumped.data)
+			const path = join(directory, 'restored.sqlite')
+
+			const written = await writeDumpSqliteFile(dumped.manifest, dataPath, path)
+
+			expect(written.tables).toEqual([{ name: 'kept', rows: 1 }, { name: 'sqlite_sequence', rows: 0 }])
+			const restored = bunSqliteStorage(new BunDatabase(path))
+			expect(tablesOf(restored).map((table) => table.name).sort()).toEqual(['kept', 'sqlite_sequence'])
+		} finally {
+			rmSync(directory, { recursive: true, force: true })
+		}
+	})
+
+	test('never replaces a file', async () => {
+		const directory = mkdtempSync(join(tmpdir(), 'fabrika-undump-'))
+		try {
+			const { manifest, dataPath, path } = await dumpedSource(directory)
+			writeFileSync(path, 'kept')
+
+			await expect(writeDumpSqliteFile(manifest, dataPath, path)).rejects.toThrow('exists')
+			expect(readFileSync(path, 'utf8')).toBe('kept')
 		} finally {
 			rmSync(directory, { recursive: true, force: true })
 		}

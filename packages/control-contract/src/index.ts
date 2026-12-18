@@ -679,10 +679,20 @@ export interface ProviderBackupsResponse {
 	readonly stores: readonly ProviderBackupStoreDto[] | null
 }
 
-/** `data.dump`: a one-time link to one database backup the provider stored. */
+/**
+ * `data.dump`: a one-time link to one database backup the provider stored, or, for an input naming `backup`, links to
+ * one of the environment's consistent backups in its files bucket (ADR-0070 §5): `url` its data, `manifestUrl` its manifest.
+ */
 export interface DataDumpDto {
 	/** Works once and dies within minutes. A credential: download it at once; never print, log or store it. */
 	readonly url: string
+	/**
+	 * The consistent backup's manifest, a credential as `url` is; absent for a provider's backup and from a Control before
+	 * the field.
+	 */
+	readonly manifestUrl?: string
+	/** The SHA-256 of the manifest's text as Control read and checked it, beside `manifestUrl`; a reader holds its copy to it. */
+	readonly manifestSha256?: string
 	/** The provider's name of the database. */
 	readonly store: string
 	/** The namespace of an application environment's database; null for one of the installation's own. */

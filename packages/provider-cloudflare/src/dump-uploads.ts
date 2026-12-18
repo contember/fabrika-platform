@@ -1,5 +1,5 @@
-// How a dump made outside an environment reaches its files bucket for an import (`ProviderDumpUploads`, ADR-0099): a
-// presigned `PUT` of one key over R2's S3 API, and a bounded read of what was written. Part of the oblaka-free `./runner`
+// How a dump crosses an environment's files bucket (`ProviderDumpUploads`): a presigned `PUT` of one key over R2's S3 API
+// for an import (ADR-0099), a presigned `GET` for an operator's download of a backup, and a bounded read of what was written. Part of the oblaka-free `./runner`
 // entry, as the files relocation is. A presigned URL is a credential: no error quotes one.
 
 import type { ProviderDumpUploads } from '@fabrika/provider-contract'
@@ -10,6 +10,7 @@ export function createCloudflareDumpUploads(options: WorkerSecretsOptions): Prov
 	const s3 = createR2S3Client(options)
 	return {
 		uploadUrl: (bucket, key, expiresInSeconds, signal) => s3.presignPut(bucket, key, expiresInSeconds, signal),
+		downloadUrl: (bucket, key, expiresInSeconds, signal) => s3.presignGet(bucket, key, expiresInSeconds, signal),
 		async read(bucket, key, maxBytes, signal) {
 			const what = `GetObject of ${key} in ${bucket}`
 			const response = await s3.send({ what, method: 'GET', bucket, key }, signal)

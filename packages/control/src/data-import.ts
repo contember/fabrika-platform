@@ -15,6 +15,7 @@ import {
 	type OpsMigration,
 	type OpsSeededTable,
 	readOpsDumpManifest,
+	sha256Hex,
 } from '@fabrika/auth-core'
 import type { ProviderDumpUploads } from '@fabrika/provider-contract'
 import { DATA_IMPORT_SINCE } from './approval/floors'
@@ -65,9 +66,10 @@ export async function verifyUploadedImport(
 	expected: { readonly dump: string; readonly digest: string; readonly ledger: readonly OpsMigration[] },
 	signal: AbortSignal,
 ): Promise<ImportVerdict> {
-	const manifest = await readManifest(uploads, bucket, importDumpKeys(expected.dump).manifest, signal)
-	if (manifest === 'absent') return { kind: 'mismatch', reason: 'not_uploaded' }
-	if (manifest === 'invalid') return { kind: 'mismatch', reason: 'invalid_manifest' }
+	const read = await readManifest(uploads, bucket, importDumpKeys(expected.dump).manifest, signal)
+	if (read === 'absent') return { kind: 'mismatch', reason: 'not_uploaded' }
+	if (read === 'invalid') return { kind: 'mismatch', reason: 'invalid_manifest' }
+	const { manifest } = read
 	if (manifest.object !== OPS_IMPORT_OBJECT || manifest.dump !== expected.dump) return { kind: 'mismatch', reason: 'wrong_dump' }
 	if (!manifest.consistent) return { kind: 'mismatch', reason: 'not_consistent' }
 	if (opsImportDigest(manifest) !== expected.digest) return { kind: 'mismatch', reason: 'digest_mismatch' }
@@ -85,9 +87,30 @@ export async function readBackupTables(
 	backup: OpsDumpSource,
 	signal: AbortSignal,
 ): Promise<readonly OpsDumpTable[] | null> {
-	const manifest = await readManifest(uploads, bucket, OPS_DUMP_KEY({ ...backup, consistent: true }, 'manifest'), signal)
-	if (manifest === 'absent' || manifest === 'invalid') return null
-	return manifest.object === backup.object && manifest.dump === backup.dump && manifest.consistent ? manifest.tables : null
+	const read = await readBackupManifest(uploads, bucket, backup, signal)
+	return typeof read === 'string' ? null : read.manifest.tables
+}
+
+/**
+ * The manifest of a consistent backup in `bucket` and the SHA-256 of its text; `invalid` when it does not parse or names
+ * another dump. A storage error is thrown.
+ */
+export async function readBackupManifest(
+	uploads: ProviderDumpUploads,
+	bucket: string,
+	backup: OpsDumpSource,
+	signal: AbortSignal,
+): Promise<ReadManifest | 'absent' | 'invalid'> {
+	const read = await readManifest(uploads, bucket, OPS_DUMP_KEY({ ...backup, consistent: true }, 'manifest'), signal)
+	if (typeof read === 'string') return read
+	const { manifest } = read
+	return manifest.object === backup.object && manifest.dump === backup.dump && manifest.consistent ? read : 'invalid'
+}
+
+/** A manifest as read, and the SHA-256 of its text, which a reader elsewhere holds its own copy to. */
+interface ReadManifest {
+	readonly manifest: OpsDumpManifest
+	readonly sha256: string
 }
 
 async function readManifest(
@@ -95,7 +118,7 @@ async function readManifest(
 	bucket: string,
 	key: string,
 	signal: AbortSignal,
-): Promise<OpsDumpManifest | 'absent' | 'invalid'> {
+): Promise<ReadManifest | 'absent' | 'invalid'> {
 	const bytes = await uploads.read(bucket, key, OPS_DUMP_MANIFEST_MAX_BYTES, signal)
 	if (bytes === null) return 'absent'
 	let text: string
@@ -104,7 +127,8 @@ async function readManifest(
 	} catch {
 		return 'invalid'
 	}
-	return readOpsDumpManifest(text) ?? 'invalid'
+	const manifest = readOpsDumpManifest(text)
+	return manifest === null ? 'invalid' : { manifest, sha256: sha256Hex(text) }
 }
 
 /**
