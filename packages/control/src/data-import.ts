@@ -76,8 +76,8 @@ export type FilesKeysVerdict =
 	| { readonly kind: 'invalid' }
 
 /**
- * Read the keys file of `dump` from `bucket` and hold it to the approved SHA-256 of its text and number of keys. A storage
- * error, and a file past `IMPORT_FILES_KEYS_MAX_BYTES`, are thrown.
+ * Read the keys file of `dump` from `bucket` and hold it to the approved SHA-256 of its text and number of keys. A file
+ * past `IMPORT_FILES_KEYS_MAX_BYTES` is a mismatch; a storage error is thrown.
  */
 export async function readImportFilesKeys(
 	uploads: ProviderDumpUploads,
@@ -87,7 +87,8 @@ export async function readImportFilesKeys(
 	signal: AbortSignal,
 ): Promise<FilesKeysVerdict> {
 	const bytes = await uploads.read(bucket, importDumpKeys(dump).files, IMPORT_FILES_KEYS_MAX_BYTES, signal)
-	if (bytes === null) return { kind: 'mismatch' }
+	// One past the cap is not the file the CLI wrote and its digest named: the CLI refuses to write one.
+	if (bytes === null || bytes === 'too_large') return { kind: 'mismatch' }
 	let text: string
 	try {
 		// A leading byte-order mark is part of the first key, as the digest counted it.
@@ -183,6 +184,7 @@ async function readManifest(
 ): Promise<ReadManifest | 'absent' | 'invalid'> {
 	const bytes = await uploads.read(bucket, key, OPS_DUMP_MANIFEST_MAX_BYTES, signal)
 	if (bytes === null) return 'absent'
+	if (bytes === 'too_large') return 'invalid'
 	let text: string
 	try {
 		text = new TextDecoder('utf-8', { fatal: true }).decode(bytes)

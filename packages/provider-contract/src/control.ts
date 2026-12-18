@@ -870,8 +870,11 @@ export interface ProviderDumpUploads {
 	uploadUrl(bucket: string, key: string, expiresInSeconds: number, signal: AbortSignal): Promise<string>
 	/** A URL that answers a `GET` of the object `key` in `bucket` until `expiresInSeconds` from now. */
 	downloadUrl(bucket: string, key: string, expiresInSeconds: number, signal: AbortSignal): Promise<string>
-	/** The object's bytes; null when there is none of that key. Throws past `maxBytes`, reading no more than that. */
-	read(bucket: string, key: string, maxBytes: number, signal: AbortSignal): Promise<Uint8Array | null>
+	/**
+	 * The object's bytes; null when there is none of that key, and `too_large` when it holds more than `maxBytes`, reading
+	 * no more than that. A storage error throws.
+	 */
+	read(bucket: string, key: string, maxBytes: number, signal: AbortSignal): Promise<Uint8Array | null | 'too_large'>
 }
 
 /** Where a data store lives: beside the installation's own services, or in a deployment namespace. */

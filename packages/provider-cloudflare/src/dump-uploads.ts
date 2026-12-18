@@ -29,7 +29,7 @@ export function createCloudflareDumpUploads(options: WorkerSecretsOptions): Prov
 				read += chunk.value.byteLength
 				if (read > maxBytes) {
 					await reader.cancel()
-					throw new Error(`cloudflare: R2 ${what} holds more than ${maxBytes} bytes`)
+					return 'too_large'
 				}
 				chunks.push(chunk.value)
 			}
