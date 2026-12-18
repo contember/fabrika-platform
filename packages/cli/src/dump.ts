@@ -2,9 +2,10 @@
 // installation's account. Control hands a one-time link (`data.dump`); this downloads it at once and never prints it.
 // With `--backup`, one of an environment's consistent backups, written as a SQLite file.
 
-import { OPS_DUMP_MANIFEST_MAX_BYTES, type OpsDumpManifest, readOpsDumpManifest } from '@fabrika/auth-core'
+import { OPS_DUMP_MANIFEST_MAX_BYTES, type OpsDumpManifest, readOpsDumpManifest, sha256Hex } from '@fabrika/auth-core'
 import type { DataDumpDto, DataDumpInput } from '@fabrika/control-contract'
-import { chmod, lstat, open, rename, stat, unlink } from 'node:fs/promises'
+import { chmod, link, lstat, mkdtemp, open, rm, stat, unlink } from 'node:fs/promises'
+import { basename, dirname, join } from 'node:path'
 
 export const DUMP_USAGE = `\`dump\` downloads a database backup the provider stored, to a new file, for a copy outside the installation's
 account:
@@ -26,8 +27,9 @@ neither prints the link, which works once and only for minutes.
 \`--backup\` names one of the environment's consistent backups instead, the id \`fabrika env backups\` lists (on
 Cloudflare), the one a restore took of its rewound original (\`rewound\`) included: it holds the rows as they were at
 the restore's time. It is written as a SQLite file, each part checked against the backup's manifest and each table's
-rows against its count and hash, so \`sqlite3 <file>\` reads it and \`fabrika env import\` loads it. The backup's data is
-downloaded beside it under <file>.dump.partial and removed once the file is written.
+rows against its count and hash, so \`sqlite3 <file>\` reads it. The backup's data and the file being written stay in
+a private directory beside it, removed whatever happens. A backup whose rehearsal failed is handed out too: the
+checks above are the file's own.
 
 It needs \`data.dump\` granted globally, which no \`auth device\` preset carries: issue a key holding only it
 (\`key issue --permissions=data.dump\`) and pass it as FABRIKA_CONTROL_KEY.`
@@ -66,7 +68,7 @@ const refuseExisting = async (name: string, why: string): Promise<void> => {
 
 /**
  * Ask Control for the link (`ask`) and download it into `path`: a new file with mode 0600, written under
- * `<path>.partial`, synced, and renamed only once the whole body arrived (its `Content-Length`, when sent). Both names
+ * `<path>.partial`, synced, and given its name only once the whole body arrived (its `Content-Length`, when sent). Both names
  * are refused before Control is asked, because asking takes a fresh backup, writes the audit row and mints the link.
  * The provider's listed size is not the body's: Zerops lists the stored, encrypted file. No redirect is followed: the
  * link is the whole credential, and a redirect would hand it on. No error carries the link: a transport error's own
@@ -121,13 +123,23 @@ export const downloadDump = async <T extends Pick<DataDumpDto, 'url'>>(
 		} finally {
 			await file.close()
 		}
-		await refuseExisting(path, 'a copy is never overwritten')
-		await rename(partial, path)
+		await publish(partial, path)
 	} catch (error) {
 		await unlink(partial).catch(() => {})
 		throw error
 	}
 	return { dump, written: { path, bytes: written } }
+}
+
+/** Give `staged` the name `path` unless something holds it already, then drop the staged name: never a replacement. */
+const publish = async (staged: string, path: string): Promise<void> => {
+	try {
+		await link(staged, path)
+	} catch (error) {
+		if (error instanceof Error && 'code' in error && error.code === 'EEXIST') throw new Error(`${path} exists; a copy is never overwritten`)
+		throw error
+	}
+	await unlink(staged)
 }
 
 /** The row stdout prints; never the link. */
@@ -146,10 +158,10 @@ export interface SqliteDumpWritten extends DumpWritten {
 }
 
 /**
- * Ask Control for a consistent backup's links (`ask`), read its manifest, download its data under `<path>.dump`, and
- * write both as a new SQLite file at `path`, through `<path>.partial`, with mode 0600 (the process's umask is 077 while
- * it is written, journal included). Every name is refused before Control is asked. No redirect is followed and no
- * error carries a link; the downloaded data is removed whatever happens.
+ * Ask Control for a consistent backup's links (`ask`), read its manifest and hold it to the digest Control checked,
+ * download its data and write both as a SQLite file with mode 0600, in a new private directory beside `path`, then give
+ * it the name `path` unless something took that name meanwhile. `path` is refused before Control is asked. No redirect
+ * is followed and no error carries a link; the directory is removed whatever happens.
  */
 export const downloadBackupAsSqlite = async (
 	path: string,
@@ -157,35 +169,34 @@ export const downloadBackupAsSqlite = async (
 	fetchImpl: (url: string, init: RequestInit) => Promise<Response>,
 	write: (manifest: OpsDumpManifest, dataPath: string, path: string) => Promise<{ readonly tables: SqliteDumpWritten['tables'] }>,
 ): Promise<{ dump: DataDumpDto; written: SqliteDumpWritten }> => {
-	const partial = `${path}.partial`
-	const data = `${path}.dump`
 	await refuseExisting(path, 'a copy is never overwritten')
-	await refuseExisting(partial, 'an earlier write into it broke off: remove it and run again')
-	await refuseExisting(data, 'an earlier download broke off: remove it and run again')
-	await refuseExisting(`${data}.partial`, 'an earlier download broke off: remove it and run again')
-	const dto = await ask()
-	const manifestUrl = dto.manifestUrl
-	if (manifestUrl === undefined) throw new Error('the control plane handed no manifest link: its release does not hand out a consistent backup')
-	const manifest = await readManifest(manifestUrl, fetchImpl)
-	const previous = process.umask(0o077)
+	// mkdtemp makes the directory 0700 under a fresh name, so no other process's file is ever in it.
+	const staging = await mkdtemp(join(dirname(path), `.${basename(path)}.`))
 	try {
+		const dto = await ask()
+		const { manifestUrl, manifestSha256 } = dto
+		if (manifestUrl === undefined || manifestSha256 === undefined) {
+			throw new Error('the control plane handed no manifest link: its release does not hand out a consistent backup')
+		}
+		const manifest = await readManifest(manifestUrl, manifestSha256, fetchImpl)
+		const data = join(staging, 'data.ndjson.gz')
+		const sqlite = join(staging, 'backup.sqlite')
 		await downloadDump(data, () => Promise.resolve(dto), fetchImpl)
-		const { tables } = await write(manifest, data, partial)
-		await chmod(partial, 0o600)
-		await refuseExisting(path, 'a copy is never overwritten')
-		await rename(partial, path)
+		const { tables } = await write(manifest, data, sqlite)
+		await chmod(sqlite, 0o600)
+		await publish(sqlite, path)
 		return { dump: dto, written: { path, bytes: (await stat(path)).size, tables } }
-	} catch (error) {
-		await unlink(partial).catch(() => {})
-		throw error
 	} finally {
-		process.umask(previous)
-		await unlink(data).catch(() => {})
+		await rm(staging, { recursive: true, force: true })
 	}
 }
 
-/** The manifest at `url`: no redirect, at most the wire's bound, parsed by the wire's reader. */
-const readManifest = async (url: string, fetchImpl: (url: string, init: RequestInit) => Promise<Response>): Promise<OpsDumpManifest> => {
+/** The manifest at `url`: no redirect, read up to the wire's bound, the text Control checked (`sha256`), parsed by the wire's reader. */
+const readManifest = async (
+	url: string,
+	sha256: string,
+	fetchImpl: (url: string, init: RequestInit) => Promise<Response>,
+): Promise<OpsDumpManifest> => {
 	let response: Response
 	try {
 		response = await fetchImpl(url, { redirect: 'manual' })
@@ -196,18 +207,45 @@ const readManifest = async (url: string, fetchImpl: (url: string, init: RequestI
 		await response.body?.cancel().catch(() => {})
 		throw new Error(`the backup's manifest answered ${response.status}; the link works only for minutes, so ask for another`)
 	}
-	const declared = Number(response.headers.get('content-length') ?? '0')
-	if (declared > OPS_DUMP_MANIFEST_MAX_BYTES) {
-		await response.body?.cancel().catch(() => {})
-		throw new Error("the backup's manifest is larger than a manifest may be")
-	}
+	const bytes = await readBounded(response, OPS_DUMP_MANIFEST_MAX_BYTES)
 	let text: string
 	try {
-		text = await response.text()
+		text = new TextDecoder('utf-8', { fatal: true }).decode(bytes)
 	} catch {
-		throw new Error("the backup's manifest broke off")
+		throw new Error("the backup's manifest is not UTF-8 text")
 	}
+	if (sha256Hex(text) !== sha256) throw new Error("the backup's manifest is not the one the control plane checked")
 	const manifest = readOpsDumpManifest(text)
 	if (manifest === null || !manifest.consistent) throw new Error("the backup's manifest is not a consistent backup's")
 	return manifest
+}
+
+/** The body of `response`, refused once it passes `limit` bytes, whatever its headers say. */
+const readBounded = async (response: Response, limit: number): Promise<Uint8Array> => {
+	if (response.body === null) return new Uint8Array()
+	const reader = response.body.getReader()
+	const chunks: Uint8Array[] = []
+	let size = 0
+	for (;;) {
+		let chunk: Awaited<ReturnType<typeof reader.read>>
+		try {
+			chunk = await reader.read()
+		} catch {
+			throw new Error("the backup's manifest broke off")
+		}
+		if (chunk.done) break
+		size += chunk.value.byteLength
+		if (size > limit) {
+			await reader.cancel().catch(() => {})
+			throw new Error("the backup's manifest is larger than a manifest may be")
+		}
+		chunks.push(chunk.value)
+	}
+	const bytes = new Uint8Array(size)
+	let offset = 0
+	for (const chunk of chunks) {
+		bytes.set(chunk, offset)
+		offset += chunk.byteLength
+	}
+	return bytes
 }

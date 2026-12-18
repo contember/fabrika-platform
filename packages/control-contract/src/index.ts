@@ -691,6 +691,8 @@ export interface DataDumpDto {
 	 * the field.
 	 */
 	readonly manifestUrl?: string
+	/** The SHA-256 of the manifest's text as Control read and checked it, beside `manifestUrl`; a reader holds its copy to it. */
+	readonly manifestSha256?: string
 	/** The provider's name of the database. */
 	readonly store: string
 	/** The namespace of an application environment's database; null for one of the installation's own. */

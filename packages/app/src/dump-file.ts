@@ -17,6 +17,7 @@ import {
 	OPS_IMPORT_OBJECT,
 	type OpsDumpCursor,
 	type OpsDumpManifest,
+	type OpsDumpSchemaEntry,
 	type OpsDumpTable,
 	type OpsDumpTablePlan,
 	type OpsExportScope,
@@ -237,6 +238,8 @@ export async function writeDumpSqliteFile(manifest: OpsDumpManifest, dataPath: s
 	try {
 		// Deferred keys (a cycle) are written as they are: the check after the load covers them.
 		database.run('PRAGMA foreign_keys = OFF')
+		// A view or trigger of the dump may call no function with side effects.
+		database.run('PRAGMA trusted_schema = OFF')
 		database.run('BEGIN')
 		const tables = await loadInto(database, manifest, dataPath)
 		database.run('COMMIT')
@@ -251,6 +254,39 @@ export async function writeDumpSqliteFile(manifest: OpsDumpManifest, dataPath: s
 
 /** `sqlite_sequence` is SQLite's own: the first `AUTOINCREMENT` table creates it, and its DDL cannot be run. */
 const SQLITE_SEQUENCE = 'sqlite_sequence'
+const SEQUENCE_HELPER = 'fabrika_dump_sequence_helper'
+
+/** The statement each kind of schema entry is, as SQLite stores it (keywords upper case, `IF NOT EXISTS` dropped). */
+const SCHEMA_STATEMENT: Readonly<Record<OpsDumpSchemaEntry['type'], RegExp>> = {
+	table: /^CREATE TABLE /,
+	index: /^CREATE (UNIQUE )?INDEX /,
+	view: /^CREATE VIEW /,
+	trigger: /^CREATE TRIGGER /,
+}
+
+/**
+ * Run one schema entry of the dump. The text is the application's, and here no authorizer stands between it and the
+ * operator's machine: only one statement of the entry's kind runs (`prepare` compiles the first), and SQLite must then
+ * store exactly that text under the entry's name, so a second statement or another object is refused.
+ */
+function createSchemaEntry(database: Database, entry: OpsDumpSchemaEntry): void {
+	if (!SCHEMA_STATEMENT[entry.type].test(entry.sql)) {
+		throw new Error(`the dump's DDL for ${entry.type} ${entry.name} is not a CREATE ${entry.type.toUpperCase()} statement`)
+	}
+	database.prepare(entry.sql).run()
+	const stored = database.query<{ sql: string | null }, [string, string]>('SELECT sql FROM sqlite_schema WHERE type = ? AND name = ?').get(
+		entry.type,
+		entry.name,
+	)
+	if (stored?.sql !== entry.sql) {
+		throw new Error(`the dump's DDL for ${entry.type} ${entry.name} is not the one statement that creates it`)
+	}
+}
+
+function schemaHolds(database: Database, type: OpsDumpSchemaEntry['type'], name: string): boolean {
+	return database.query<{ found: number }, [string, string]>('SELECT 1 AS found FROM sqlite_schema WHERE type = ? AND name = ?').get(type, name)
+		!== null
+}
 
 async function loadInto(database: Database, manifest: OpsDumpManifest, dataPath: string): Promise<WrittenDumpFile['tables']> {
 	const exec = fileExec(database)
@@ -263,8 +299,13 @@ async function loadInto(database: Database, manifest: OpsDumpManifest, dataPath:
 	}
 	for (const entry of manifest.ddl) {
 		if (entry.type === 'table' && entry.name !== SQLITE_SEQUENCE) {
-			database.run(entry.sql)
+			createSchemaEntry(database, entry)
 		}
+	}
+	// It outlives the last `AUTOINCREMENT` table, so a dump may list it with no table that creates it.
+	if (manifest.tables.some((table) => table.name === SQLITE_SEQUENCE) && !schemaHolds(database, 'table', SQLITE_SEQUENCE)) {
+		database.run(`CREATE TABLE ${SEQUENCE_HELPER} (id INTEGER PRIMARY KEY AUTOINCREMENT)`)
+		database.run(`DROP TABLE ${SEQUENCE_HELPER}`)
 	}
 	const plan = planOpsDump(describeOpsDumpSchema((query, ...bindings) => exec(query, ...bindings).toArray()))
 	if ('refused' in plan) {
@@ -303,7 +344,7 @@ async function loadInto(database: Database, manifest: OpsDumpManifest, dataPath:
 	for (const type of ['index', 'view', 'trigger'] as const) {
 		for (const entry of manifest.ddl) {
 			if (entry.type === type) {
-				database.run(entry.sql)
+				createSchemaEntry(database, entry)
 			}
 		}
 	}

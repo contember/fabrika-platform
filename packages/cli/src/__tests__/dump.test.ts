@@ -1,4 +1,5 @@
 import { dumpSqliteFile } from '@fabrika/app/dump'
+import { sha256Hex } from '@fabrika/auth-core'
 import type { DataDumpDto } from '@fabrika/control-contract'
 import { Database } from 'bun:sqlite'
 import { afterEach, describe, expect, test } from 'bun:test'
@@ -156,8 +157,19 @@ describe('fabrika control dump --backup', () => {
 		database.run('CREATE TABLE notes (id INTEGER PRIMARY KEY, body TEXT NOT NULL)')
 		database.run(`INSERT INTO notes (id, body) VALUES (1, 'kept at T'), (7, 'also kept')`)
 		database.close()
-		return await dumpSqliteFile(source, `sha256:${'b'.repeat(64)}`)
+		const dumped = await dumpSqliteFile(source, `sha256:${'b'.repeat(64)}`)
+		const manifestText = JSON.stringify(dumped.manifest)
+		return { ...dumped, manifestText, manifestSha256: sha256Hex(manifestText) }
 	}
+
+	/** Control's answer and the two links, the data and the manifest served as given. */
+	const serve = (dumped: Awaited<ReturnType<typeof backupOf>>, served: { data?: Uint8Array<ArrayBuffer>; manifest?: string } = {}) =>
+		asFetch(async (input) => {
+			const url = String(input)
+			if (url === DATA_LINK) return new Response(served.data ?? dumped.data.slice())
+			if (url === MANIFEST_LINK) return new Response(served.manifest ?? dumped.manifestText)
+			return Response.json({ result: dto({ url: DATA_LINK, manifestUrl: MANIFEST_LINK, manifestSha256: dumped.manifestSha256, backup: BACKUP_ID }) })
+		})
 
 	test('writes the backup as a 0600 SQLite file, removes the downloaded data and prints neither link', async () => {
 		const directory = await scratch()
@@ -168,11 +180,18 @@ describe('fabrika control dump --backup', () => {
 			const url = String(input)
 			if (url === DATA_LINK || url === MANIFEST_LINK) {
 				expect(init?.redirect).toBe('manual')
-				return new Response(url === DATA_LINK ? dumped.data : JSON.stringify(dumped.manifest))
+				return new Response(url === DATA_LINK ? dumped.data : dumped.manifestText)
 			}
 			sent.push(JSON.parse(String(init?.body)))
 			return Response.json({
-				result: dto({ url: DATA_LINK, manifestUrl: MANIFEST_LINK, store: 'application', backup: BACKUP_ID, bytes: dumped.data.byteLength }),
+				result: dto({
+					url: DATA_LINK,
+					manifestUrl: MANIFEST_LINK,
+					manifestSha256: dumped.manifestSha256,
+					store: 'application',
+					backup: BACKUP_ID,
+					bytes: dumped.data.byteLength,
+				}),
 			})
 		})
 		const lines: string[] = []
@@ -204,15 +223,60 @@ describe('fabrika control dump --backup', () => {
 		const out = join(directory, 'at-t.sqlite')
 		const tampered = dumped.data.slice()
 		tampered[tampered.length - 9] = (tampered[tampered.length - 9] ?? 0) ^ 0xff
-		globalThis.fetch = asFetch(async (input) => {
-			const url = String(input)
-			if (url === DATA_LINK) return new Response(tampered)
-			if (url === MANIFEST_LINK) return new Response(JSON.stringify(dumped.manifest))
-			return Response.json({ result: dto({ url: DATA_LINK, manifestUrl: MANIFEST_LINK, backup: BACKUP_ID }) })
-		})
+		globalThis.fetch = serve(dumped, { data: tampered })
 		await expect(runControlCli('dump', ['--app=notes', '--env=prod', `--backup=${BACKUP_ID}`, `--out=${out}`], undefined, CONTROL_ENV)).rejects
 			.toThrow('is not the one its manifest lists')
 		expect(await readdir(directory)).toEqual(['source.sqlite'])
+	})
+
+	test('a manifest other than the one Control checked is refused before the data is fetched', async () => {
+		const directory = await scratch()
+		const dumped = await backupOf(directory)
+		const out = join(directory, 'at-t.sqlite')
+		globalThis.fetch = serve(dumped, { manifest: JSON.stringify({ ...dumped.manifest, createdAt: dumped.manifest.createdAt + 1 }) })
+		await expect(runControlCli('dump', ['--app=notes', '--env=prod', `--backup=${BACKUP_ID}`, `--out=${out}`], undefined, CONTROL_ENV)).rejects
+			.toThrow('not the one the control plane checked')
+		expect(await readdir(directory)).toEqual(['source.sqlite'])
+	})
+
+	test('a manifest larger than a manifest may be is cut off however it is sent', async () => {
+		const directory = await scratch()
+		const dumped = await backupOf(directory)
+		const out = join(directory, 'at-t.sqlite')
+		// A stream carries no Content-Length, so only the count of what arrives bounds it.
+		const endless = new ReadableStream<Uint8Array>({ pull: (controller) => controller.enqueue(new Uint8Array(1024 * 1024)) })
+		globalThis.fetch = asFetch(async (input) => {
+			if (String(input) === MANIFEST_LINK) return new Response(endless)
+			return Response.json({ result: dto({ url: DATA_LINK, manifestUrl: MANIFEST_LINK, manifestSha256: dumped.manifestSha256, backup: BACKUP_ID }) })
+		})
+		await expect(runControlCli('dump', ['--app=notes', '--env=prod', `--backup=${BACKUP_ID}`, `--out=${out}`], undefined, CONTROL_ENV)).rejects
+			.toThrow('larger than a manifest may be')
+		expect(await readdir(directory)).toEqual(['source.sqlite'])
+	})
+
+	test('a file that takes the name meanwhile is kept, and the copy is not written over it', async () => {
+		const directory = await scratch()
+		const dumped = await backupOf(directory)
+		const out = join(directory, 'at-t.sqlite')
+		const fetchBackup = serve(dumped)
+		globalThis.fetch = asFetch(async (input, init) => {
+			// Another process takes the name while the data downloads.
+			if (String(input) === DATA_LINK) await writeFile(out, 'someone else')
+			return await fetchBackup(input, init)
+		})
+		await expect(runControlCli('dump', ['--app=notes', '--env=prod', `--backup=${BACKUP_ID}`, `--out=${out}`], undefined, CONTROL_ENV)).rejects
+			.toThrow('exists; a copy is never overwritten')
+		expect(await readFile(out, 'utf8')).toBe('someone else')
+		expect((await readdir(directory)).sort()).toEqual(['at-t.sqlite', 'source.sqlite'])
+	})
+
+	test('an empty --backup= is refused rather than read as no backup', async () => {
+		const directory = await scratch()
+		globalThis.fetch = asFetch(async () => {
+			throw new Error('nothing is asked')
+		})
+		await expect(runControlCli('dump', ['--app=notes', '--env=prod', '--backup=', `--out=${join(directory, 'x')}`], undefined, CONTROL_ENV)).rejects
+			.toThrow('--backup= names no backup')
 	})
 
 	test('a Control that hands no manifest link is refused before anything is written', async () => {

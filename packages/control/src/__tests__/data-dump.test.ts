@@ -90,7 +90,11 @@ function backupManifest(object: string, dump: string): string {
 	return JSON.stringify(manifest)
 }
 
-function fixture(download: ProviderBackups['download'], bucket?: { files: ProviderFilesRelocation; dumpUploads: ProviderDumpUploads }) {
+function fixture(
+	download: ProviderBackups['download'],
+	bucket?: { files: ProviderFilesRelocation; dumpUploads: ProviderDumpUploads },
+	options: { auditFails?: boolean } = {},
+) {
 	const harness = createHarness()
 	const repositories = harness.repositories
 	const asked: { subject: ProviderBackupSubject; fresh: { id: string; waitUntilMs: number } | null }[] = []
@@ -116,6 +120,7 @@ function fixture(download: ProviderBackups['download'], bucket?: { files: Provid
 			auth: {
 				...auth,
 				audit: async (event) => {
+					if (options.auditFails === true) throw new Error('the audit store is down')
 					audited.push(event)
 				},
 			},
@@ -133,17 +138,20 @@ function fixture(download: ProviderBackups['download'], bucket?: { files: Provid
 		await repositories.registry.upsertAppEnv(providerEnvironment('crm', 'prod', { domain: 'crm.example.com' }))
 		for (const env of more) await repositories.registry.upsertAppEnv(providerEnvironment('crm', env, { domain: `crm-${env}.example.com` }))
 	}
-	/** A backup row of `crm/<env>`: the rewound one a restore took, its upload completed unless `completed` is false. */
-	const backup = (id: string, options: { env?: string; completed?: boolean; dump?: string } = {}): void => {
+	/**
+	 * A backup row of `crm/<env>`: the rewound one a restore took, its upload completed unless `completed` is false, with
+	 * the size, the part and the rows `backupManifest` states unless `rows` says otherwise.
+	 */
+	const backup = (id: string, options: { env?: string; completed?: boolean; dump?: string; rows?: number } = {}): void => {
 		const env = options.env ?? 'prod'
 		harness.sqlite.exec(
 			`INSERT INTO app_env_data_operations (id, app_id, env, kind, step, target_mode, generation, state, actor, created_at, updated_at)
 			VALUES ('op-${id}', 'crm', '${env}', 'restore', 'check', 'open', 1, 'succeeded', 'user:test', 1, 1)`,
 		)
 		harness.sqlite.exec(`INSERT INTO app_env_backups
-			(id, app_id, env, operation_id, object, dump_id, state, created_at, rehearsal, pre_migration, rewound, size_bytes)
+			(id, app_id, env, operation_id, object, dump_id, state, created_at, rehearsal, pre_migration, rewound, size_bytes, parts, tables, table_rows)
 			VALUES ('${id}', 'crm', '${env}', 'op-${id}', 'application', '${options.dump ?? DUMP}', 'succeeded', ${Date.UTC(2026, 11, 18, 10)}, 'passed', 0, 1,
-			${options.completed === false ? 'NULL' : 512})`)
+			${options.completed === false ? 'NULL, NULL, NULL, NULL' : `512, 1, 1, '[{"name":"notes","rows":${options.rows ?? 2}}]'`})`)
 	}
 	return { call, seed, asked, audited, backup }
 }
@@ -250,6 +258,7 @@ describe('data.dump of a named consistent backup', () => {
 		const dto: DataDumpDto = {
 			url: `https://r2.test/prod-crm-files/${dataKey}?method=GET&expires=${BACKUP_LINK_SECONDS}&X-Amz-Signature=link-secret`,
 			manifestUrl: `https://r2.test/prod-crm-files/${manifestKey}?method=GET&expires=${BACKUP_LINK_SECONDS}&X-Amz-Signature=link-secret`,
+			manifestSha256: sha256Hex(backupManifest('application', DUMP)),
 			store: 'application',
 			namespaceId: null,
 			shared: false,
@@ -296,6 +305,35 @@ describe('data.dump of a named consistent backup', () => {
 		expect(refused.status).toBe(502)
 		expect(JSON.stringify(refused.body)).not.toContain('secret')
 		expect([...gone.audited, ...failing.audited]).toEqual([])
+	})
+
+	test("a manifest that is not the dump's or not what Control recorded of it is a 409, not audited", async () => {
+		const other = fixture(undefined, bucketOf(new Map([[`prod-crm-files/${manifestKey}`, backupManifest('application', BACKUP)]])))
+		await other.seed()
+		other.backup(BACKUP)
+		const wrongDump = await other.call(operator, { kind: 'environment', appId: 'crm', env: 'prod', backup: BACKUP })
+		expect(wrongDump.status).toBe(409)
+		expect(JSON.stringify(wrongDump.body)).toContain("is not its consistent dump's")
+		const edited = fixture(undefined, bucketOf(stored()))
+		await edited.seed()
+		edited.backup(BACKUP, { rows: 3 })
+		const differs = await edited.call(operator, { kind: 'environment', appId: 'crm', env: 'prod', backup: BACKUP })
+		expect(differs.status).toBe(409)
+		expect(JSON.stringify(differs.body)).toContain('does not match what Control recorded')
+		expect([...other.audited, ...edited.audited]).toEqual([])
+	})
+
+	test("a failed audit hands out no link, of a consistent backup or a provider's", async () => {
+		const f = fixture(undefined, bucketOf(stored()), { auditFails: true })
+		await f.seed()
+		f.backup(BACKUP)
+		const answer = await f.call(operator, { kind: 'environment', appId: 'crm', env: 'prod', backup: BACKUP })
+		expect(answer.status).toBe(500)
+		expect(JSON.stringify(answer.body)).not.toContain('link-secret')
+		const provider = fixture(async ({ fresh }) => link('db', fresh !== null), undefined, { auditFails: true })
+		const refused = await provider.call(operator, { kind: 'installation', store: 'db' })
+		expect(refused.status).toBe(500)
+		expect(JSON.stringify(refused.body)).not.toContain(LINK)
 	})
 
 	test('needs a global data.dump; takes no fresh; a provider without a files bucket is a 501; a malformed id a 400', async () => {

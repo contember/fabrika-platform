@@ -1586,7 +1586,9 @@ const runDump = async (flags: Flags, env: Readonly<Record<string, string | undef
 	const store = optional(flags, 'store')
 	const app = optional(flags, 'app')
 	const environment = optional(flags, 'env')
-	const backup = optional(flags, 'backup')
+	const backup = flags.values.get('backup')
+	// An empty `--backup=` (an unset shell variable) must not fall back to the newest provider backup.
+	if (backup === '') throw new Error('--backup= names no backup; pass the id `fabrika env backups` lists')
 	const input = dumpInput({
 		fresh: flags.fresh,
 		...(store === undefined ? {} : { store }),

@@ -6,7 +6,7 @@
 // audit row.
 
 import type { AuthContext } from '@fabrika/auth'
-import { OPS_DUMP_KEY } from '@fabrika/auth-core'
+import { OPS_DUMP_KEY, type OpsDumpManifest } from '@fabrika/auth-core'
 import type { DataDumpDto, DataDumpInput } from '@fabrika/control-contract'
 import { uuidv7 } from '@fabrika/platform'
 import {
@@ -20,6 +20,7 @@ import type { ProviderDumpUploads, ProviderFilesRelocation } from '@fabrika/prov
 import { readBackupManifest } from '../data-import'
 import { recordedFilesLocation } from '../data-operations'
 import type { ControlRepositories } from '../db'
+import { type BackupRow, type BackupTableRows, readTableRows } from '../db/backups'
 import { providerEnvironment } from '../run-lifecycle'
 import { ControlApiError, fail } from './domain'
 
@@ -123,6 +124,20 @@ export async function dataDumpUseCase(c: DataDumpContext, input: DataDumpInput):
 	}
 }
 
+/** The manifest states the size, the parts and each table's rows Control recorded when the export ended. */
+function manifestMatchesRecord(
+	manifest: OpsDumpManifest,
+	backup: Pick<BackupRow, 'size_bytes' | 'parts'>,
+	recorded: readonly BackupTableRows[] | null,
+): boolean {
+	if (manifest.parts.reduce((sum, part) => sum + part.size, 0) !== backup.size_bytes) return false
+	if (backup.parts !== null && manifest.parts.length !== backup.parts) return false
+	if (recorded === null) return true
+	if (recorded.length !== manifest.tables.length) return false
+	const rows = new Map(manifest.tables.map((table) => [table.name, table.rows]))
+	return recorded.every((table) => rows.get(table.name) === table.rows)
+}
+
 /** Links to one of the environment's consistent backups, audited before they leave. */
 async function consistentBackupDump(
 	c: DataDumpContext,
@@ -141,12 +156,18 @@ async function consistentBackupDump(
 	const bucket = files.bucketName(target, await recordedFilesLocation(c, target))
 	if (bucket === null) fail(409, "the environment's files bucket has no valid name")
 	const source = { object: backup.object, dump: backup.dump_id }
+	const recordedRows = readTableRows(backup.table_rows)
 	const signal = AbortSignal.any([c.signal, AbortSignal.timeout(DATA_DUMP_TIMEOUT_MS)])
 	let links: readonly [string, string]
+	let manifestSha256: string
 	try {
-		if ((await readBackupManifest(uploads, bucket, source, signal)) === null) {
-			fail(409, `backup ${input.backup} is no longer in the files bucket`)
+		const read = await readBackupManifest(uploads, bucket, source, signal)
+		if (read === 'absent') fail(409, `backup ${input.backup} is no longer in the files bucket`)
+		if (read === 'invalid') fail(409, `backup ${input.backup} has a manifest that is not its consistent dump's`)
+		if (!manifestMatchesRecord(read.manifest, backup, recordedRows)) {
+			fail(409, `backup ${input.backup} has a manifest that does not match what Control recorded of it`)
 		}
+		manifestSha256 = read.sha256
 		links = await Promise.all([
 			uploads.downloadUrl(bucket, OPS_DUMP_KEY({ ...source, consistent: true }, 'data'), BACKUP_LINK_SECONDS, signal),
 			uploads.downloadUrl(bucket, OPS_DUMP_KEY({ ...source, consistent: true }, 'manifest'), BACKUP_LINK_SECONDS, signal),
@@ -167,6 +188,7 @@ async function consistentBackupDump(
 	return {
 		url,
 		manifestUrl,
+		manifestSha256,
 		store: backup.object,
 		namespaceId: row.namespace_id,
 		shared: false,
