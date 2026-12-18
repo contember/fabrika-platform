@@ -88,9 +88,13 @@ const RESTORE_STEPS: readonly { readonly step: DataOperationStep; readonly effec
 	},
 ]
 
-/** An import (ADR-0099) is a side restore that loads an uploaded dump and ends once the clone serves. */
+/**
+ * An import (ADR-0099) is a side restore that loads an uploaded dump and ends once the clone serves; `copy` only for one
+ * that copies stored files from another environment.
+ */
 const IMPORT_STEPS: readonly { readonly step: DataOperationStep; readonly effect: string }[] = [
 	{ step: 'list', effect: 'The upload window closes and the uploaded dump is checked against the approved one; a deploy lists the clone object.' },
+	{ step: 'copy', effect: "The stored files the dump's rows name are copied from the other environment, before anything is frozen." },
 	{ step: 'restrict', effect: 'The serving object is frozen read-only.' },
 	{ step: 'backup', effect: 'A consistent backup of it is taken.' },
 	{ step: 'verify', effect: 'The backup is rehearsed.' },
@@ -1004,16 +1008,35 @@ export function OperationProgress({ operation }: { operation: DataOperationDto }
 					)}
 				</Field>
 			</div>
+			<StoredFilesCopy operation={operation} />
 			{(operation.kind === 'restore' || operation.kind === 'import') && <RestoreSteps operation={operation} />}
 			{operation.kind === 'migrate' && operation.recordsBookmark && <MigrationSteps operation={operation} />}
 		</>
 	)
 }
 
+/** Where an import's stored files come from, and how many of the keys file's the copy has copied or found missing so far. */
+function StoredFilesCopy({ operation }: { operation: DataOperationDto }) {
+	const filesFrom = operation.filesFrom ?? null
+	if (filesFrom === null) return null
+	return (
+		<div className="detail-grid">
+			<Field label="Stored files from">
+				<code>{filesFrom.env}</code>
+			</Field>
+			<Field label="Stored files">
+				{filesFrom.copied} copied, {filesFrom.missing} missing, of {filesFrom.count}
+			</Field>
+		</div>
+	)
+}
+
 function RestoreSteps({ operation }: { operation: DataOperationDto }) {
 	const back = RESTORE_BACK_STEPS.some((entry) => entry.step === operation.step)
 	if (back) return <StepsTable operation={operation} steps={RESTORE_BACK_STEPS} />
-	return <StepsTable operation={operation} steps={operation.kind === 'import' ? IMPORT_STEPS : RESTORE_STEPS} />
+	if (operation.kind !== 'import') return <StepsTable operation={operation} steps={RESTORE_STEPS} />
+	const copies = (operation.filesFrom ?? null) !== null
+	return <StepsTable operation={operation} steps={IMPORT_STEPS.filter((entry) => copies || entry.step !== 'copy')} />
 }
 
 function MigrationSteps({ operation }: { operation: DataOperationDto }) {
