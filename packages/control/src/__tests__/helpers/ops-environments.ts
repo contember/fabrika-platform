@@ -11,6 +11,7 @@ import {
 	type OpsDumpManifest,
 	type OpsDumpTable,
 	type OpsExportRequest,
+	opsImportDigest,
 	type OpsImportRequest,
 	type OpsInspectRequest,
 	type OpsMigrateRequest,
@@ -432,6 +433,11 @@ export class FakeEnvironments implements OpsTransport {
 			return { kind: 'ok', value: { step: 'discard' } }
 		}
 		if (this.importDigest !== null && request.digest !== this.importDigest) {
+			return refusal('digest_mismatch')
+		}
+		// Like the importer, every step that names a digest holds the manifest it reads now to it.
+		const read = this.manifests.get(`${request.source.object}/${request.source.dump}`)
+		if (request.digest !== undefined && read !== undefined && opsImportDigest(read) !== request.digest) {
 			return refusal('digest_mismatch')
 		}
 		if (request.step === 'begin') {

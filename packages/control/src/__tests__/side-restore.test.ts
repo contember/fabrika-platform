@@ -54,6 +54,7 @@ import {
 	recordedMaintenance,
 	recordedObjects,
 	REHEARSAL_FAILED_CODE,
+	RESTORE_BACKUP_EXPIRED_CODE,
 	restoreClone,
 	REWIND_FAILED_CODE,
 	startImport,
@@ -2210,6 +2211,13 @@ for (const backend of backends) {
 			/** What the restore sent to rewind anything: `prepare` alone proves the pointer moved, `arm` and `verify` rewind. */
 			const rewinds = (f: Opened) => f.fake.requests().filter((request) => /^restore \S+ (arm|verify)/.test(request))
 
+			/** The manifest `backup`'s export wrote beside its parts. */
+			function manifestOf(f: Opened, backup: { readonly object: string; readonly dump_id: string }): OpsDumpManifest {
+				const manifest = f.fake.manifests.get(`${backup.object}/${backup.dump_id}`)
+				if (manifest === undefined) throw new Error('the backup wrote no manifest')
+				return manifest
+			}
+
 			/** The object's requests that start with `prefix`, without the generation each names. */
 			const sentAs = (f: Opened, prefix: string) =>
 				f.fake.requests().filter((request) => request.startsWith(prefix)).map((request) => request.replace(/ @\d+$/, ''))
@@ -2221,8 +2229,12 @@ for (const backend of backends) {
 				if (outcome.kind !== 'started') throw new Error(`the restore did not start: ${JSON.stringify(outcome)}`)
 				const id = outcome.operation.id
 				const clone = restoreClone(id)
-				expect(outcome.operation).toMatchObject({ kind: 'restore', step: 'list', restore_backup: rewound.id, import_dump: null })
+				const digest = opsImportDigest(manifestOf(f, rewound))
+				expect(outcome.operation).toMatchObject({ kind: 'restore', step: 'list', restore_backup: rewound.id, restore_backup_digest: digest })
+				expect(outcome.operation.import_dump).toBeNull()
 				expect(toDataOperationDto(outcome.operation)).toMatchObject({ kind: 'restore', restoreBackup: rewound.id })
+				// Every import step but the discard names the digest Control verified, or the clone refuses it.
+				f.fake.importDigest = digest
 
 				expect(await f.drive(id)).toMatchObject({ result: 'succeeded', operation: { state: 'succeeded', step: 'serve', target_mode: 'open' } })
 				// The clone loaded the chosen dump, and holds its rows: one a table, as at the earlier restore's time.
@@ -2312,6 +2324,68 @@ for (const backend of backends) {
 				expect(await recordedMaintenance(f.b, TARGET)).toBe('open')
 			})
 
+			test('a manifest that still describes the backup but is not the one verified at the start fails the import before the clone loads it', async () => {
+				const f = await open()
+				const { rewound, previous } = await restoredToTime(f)
+				const id = await started(f, rewound.id)
+				const manifest = manifestOf(f, rewound)
+				// Another ledger is outside what `describes` compares, and inside the digest.
+				f.fake.manifests.set(`${rewound.object}/${rewound.dump_id}`, { ...manifest, migrations: [] })
+				expect(await f.drive(id)).toMatchObject({ result: 'failed', operation: { state: 'failed', step: 'open', error_code: IMPORT_MISMATCH_CODE } })
+				expect(sentAs(f, `import ${restoreClone(id)}`)).toEqual([`import ${restoreClone(id)} discard`])
+				expect(f.mode(previous)?.mode).toBe('open')
+				expect(await recordedMaintenance(f.b, TARGET)).toBe('open')
+			})
+
+			test('a manifest and parts replaced after Control verified them and before the importer reads them load nothing: the clone refuses the digest', async () => {
+				const f = await open()
+				const { rewound, previous } = await restoredToTime(f)
+				const id = await started(f, rewound.id)
+				const clone = restoreClone(id)
+				const manifest = manifestOf(f, rewound)
+				const replaced: OpsDumpManifest = {
+					...manifest,
+					tables: manifest.tables.map((table) => ({ ...table, rows: 2 })),
+					parts: manifest.parts.map((part) => ({ ...part, sha256: 'e'.repeat(64) })),
+				}
+				f.fake.fault = (sent) => {
+					if (sent.op === 'import' && sent.object === clone && sent.step === 'begin') {
+						f.fake.manifests.set(`${rewound.object}/${rewound.dump_id}`, replaced)
+					}
+					return undefined
+				}
+				expect(await f.drive(id)).toMatchObject({ result: 'failed', operation: { state: 'failed', step: 'open', error_code: IMPORT_MISMATCH_CODE } })
+				expect(sentAs(f, `import ${clone}`)).toEqual([`import ${clone} begin`, `import ${clone} discard`])
+				expect(f.fake.imports.get(clone)?.completed ?? null).toBeNull()
+				expect(f.mode(previous)?.mode).toBe('open')
+				expect(await recordedObjects(f.b, TARGET)).toMatchObject({ object: previous })
+				expect(await recordedMaintenance(f.b, TARGET)).toBe('open')
+			})
+
+			test('a backup that expires before the import step loads nothing, and the original opens again', async () => {
+				const f = await open()
+				const { rewound, previous } = await restoredToTime(f)
+				const id = await started(f, rewound.id)
+				f.clock.ms = (rewound.created_at + BACKUP_RETENTION_S) * 1000
+				expect(await f.drive(id)).toMatchObject({
+					result: 'failed',
+					operation: { state: 'failed', step: 'open', error_code: RESTORE_BACKUP_EXPIRED_CODE },
+				})
+				expect(sentAs(f, `import ${restoreClone(id)}`)).toEqual([`import ${restoreClone(id)} discard`])
+				expect(f.mode(previous)?.mode).toBe('open')
+				expect(await recordedMaintenance(f.b, TARGET)).toBe('open')
+			})
+
+			test('an application whose running commit pins a release before the importer that takes the digest is refused, as an import is', async () => {
+				const f = await open()
+				f.state.framework = '0.9.0-dev.95'
+				const { rewound } = await restoredToTime(f)
+				const recorded = await f.operations()
+				expect(await startFrom(f, rewound.id)).toEqual({ kind: 'refused', reason: 'framework_too_old' })
+				expect(await f.operations()).toEqual(recorded)
+				expect(f.state.deploys).toEqual([])
+			})
+
 			test('data.start takes it under data.manage, audited with the backup; a key on a protected environment asks a person', async () => {
 				const f = await open()
 				const { rewound } = await restoredToTime(f)
@@ -2376,6 +2450,7 @@ for (const backend of backends) {
 					const f = await open()
 					const { rewound, previous } = await restoredToTime(f)
 					const id = await started(f, rewound.id)
+					f.fake.importDigest = opsImportDigest(manifestOf(f, rewound))
 					if (step === 'list' || step === 'point') {
 						f.setCrash(step)
 					} else {
