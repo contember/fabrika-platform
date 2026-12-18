@@ -415,6 +415,11 @@ export const RELOCATION_STEPS = [
 /** How much of a multipart object one verify `digest` compares: a range, recorded once both sides agree. */
 export const VERIFY_RANGE_BYTES = 64 * 1024 * 1024
 
+/** Whether a restore ends once its clone serves, rewinding nothing: an import, or a restore of a recorded backup. */
+function rewindsNothing(row: DataOperationRow): boolean {
+	return row.import_dump !== null || row.restore_backup !== null
+}
+
 /**
  * What an import's refused load records: the guard's refusal, a manifest no longer the approved one, a restored backup
  * expired since the start, or a failure.
@@ -2300,10 +2305,15 @@ class OperationDriver {
 					if (pointer.kind !== 'ok') return { kind: 'done', result: pointer.kind }
 					// Traffic still reaches the original, so the clone served no ordinary request and the original takes it back.
 					if (pointer.value.kind === 'original') return await abandon(POINTER_NOT_DEPLOYED_CODE, 'revert')
-					if (pointer.value.kind === 'refused') {
-						return await this.failed(row, pointer.value.code === 'bookmark_unavailable' ? BOOKMARK_UNAVAILABLE_CODE : REWIND_FAILED_CODE)
+					if (pointer.value.kind === 'prepared') {
+						this.lease.assertWritten(await this.deps.repositories.restores.prepared(restore.operation_id, pointer.value.bookmarks, this.lease.fence()))
+					} else if (pointer.value.code !== 'bookmark_unavailable') {
+						return await this.failed(row, REWIND_FAILED_CODE)
+					} else if (!rewindsNothing(row)) {
+						return await this.failed(row, BOOKMARK_UNAVAILABLE_CODE)
 					}
-					this.lease.assertWritten(await this.deps.repositories.restores.prepared(restore.operation_id, pointer.value.bookmarks, this.lease.fence()))
+					// The object refuses `prepare` for its bookmark only past its `serving_object` check, so the refusal proves the
+					// pointer moved as well; a restore that rewinds nothing needs no bookmark, and asks again on a resume.
 				}
 				// Traffic reaches the clone, so it may hold writes: only its boot answer goes on, and no other answer reverts it,
 				// since an earlier instance may have booted and served whatever the current one reports.
@@ -2311,7 +2321,7 @@ class OperationDriver {
 				if (booted.kind !== 'ok') return { kind: 'done', result: 'interrupted' }
 				// An import, or a restore of a recorded backup, ends once its clone serves: the original keeps what it held, frozen,
 				// and nothing is rewound.
-				if (row.import_dump !== null || row.restore_backup !== null) {
+				if (rewindsNothing(row)) {
 					await this.finish(await this.require(row.id))
 					return { kind: 'done', result: 'succeeded' }
 				}

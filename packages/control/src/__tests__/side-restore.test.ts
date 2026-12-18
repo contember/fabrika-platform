@@ -1880,6 +1880,22 @@ for (const backend of backends) {
 				expect(await recordedMaintenance(f.b, TARGET)).toBe('open')
 			})
 
+			test("a prepare refused for the original's bookmark still proves the pointer moved: the import ends once the clone serves", async () => {
+				const f = await open()
+				await f.deployFirst()
+				const { dump, started } = await startUploaded(f)
+				if (started.kind !== 'started') throw new Error(`the import did not start: ${JSON.stringify(started)}`)
+				f.clock.ms = Date.now() + IMPORT_UPLOAD_WINDOW_MS
+				f.fake.bookmarkUnavailable = true
+				const clone = restoreClone(started.operation.id)
+				expect(await f.drive(started.operation.id)).toMatchObject({ result: 'succeeded' })
+				expect(f.timeline().slice(-2)).toEqual(['restore application prepare @4', `migrate ${clone} @4`])
+				expect(await f.operations()).toMatchObject([{ state: 'succeeded', step: 'serve', import_dump: dump, error_code: null }])
+				expect(await f.b.repositories.restores.get(started.operation.id)).toMatchObject({ target_bookmark: null })
+				expect(f.mode(clone)).toMatchObject({ mode: 'open' })
+				expect(f.mode('application')).toMatchObject({ mode: 'inspect' })
+			})
+
 			test('an object holding rows its migrations did not write is refused: the clone is wiped and the original opens again', async () => {
 				const f = await open()
 				await f.deployFirst()
@@ -2384,6 +2400,20 @@ for (const backend of backends) {
 				expect(await startFrom(f, rewound.id)).toEqual({ kind: 'refused', reason: 'framework_too_old' })
 				expect(await f.operations()).toEqual(recorded)
 				expect(f.state.deploys).toEqual([])
+			})
+
+			test("a prepare refused for the original's bookmark still proves the pointer moved: the restore ends once the clone serves", async () => {
+				const f = await open()
+				const { rewound, previous } = await restoredToTime(f)
+				const id = await started(f, rewound.id)
+				f.fake.bookmarkUnavailable = true
+				expect(await f.drive(id)).toMatchObject({ result: 'succeeded', operation: { state: 'succeeded', step: 'serve', error_code: null } })
+				const clone = restoreClone(id)
+				expect(sentAs(f, 'restore ')).toEqual([`restore ${previous} prepare`])
+				expect(sentAs(f, `migrate ${clone}`)).toEqual([`migrate ${clone}`])
+				expect(await f.b.repositories.restores.get(id)).toMatchObject({ target_bookmark: null })
+				expect(f.mode(clone)?.mode).toBe('open')
+				expect(f.mode(previous)?.mode).toBe('inspect')
 			})
 
 			test('data.start takes it under data.manage, audited with the backup; a key on a protected environment asks a person', async () => {
