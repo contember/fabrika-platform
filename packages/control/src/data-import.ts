@@ -1,6 +1,7 @@
 // An import of a dump the environment did not take (ADR-0099): where it is uploaded, when its upload window closes, how
 // Control verifies what was uploaded against what a person approved, and the guard that keeps it off an object holding
-// rows of its own. The operation itself is a side restore (`startImport` in `data-operations.ts`).
+// rows of its own, and the keys file of the stored files it copies from another environment. The operation itself is a
+// side restore (`startImport` in `data-operations.ts`).
 
 import {
 	OPS_DUMP_KEY,
@@ -17,6 +18,7 @@ import {
 	readOpsDumpManifest,
 	sha256Hex,
 } from '@fabrika/auth-core'
+import { IMPORT_FILES_KEYS_MAX_BYTES } from '@fabrika/control-contract'
 import type { ProviderDumpUploads } from '@fabrika/provider-contract'
 import { DATA_IMPORT_SINCE } from './approval/floors'
 import { comparePrecedence, parseRelease } from './approval/readers'
@@ -33,10 +35,71 @@ export function importsDumps(framework: string | undefined): boolean {
  */
 export const IMPORT_UPLOAD_WINDOW_MS = 10 * 60_000
 
-/** The keys of an uploaded dump in the environment's files bucket: `__fabrika/backups/import/<dump>/`. */
-export function importDumpKeys(dump: string): { readonly data: string; readonly manifest: string } {
+/**
+ * The keys of an uploaded dump in the environment's files bucket: `__fabrika/backups/import/<dump>/`, and `files.txt`
+ * beside them, the object keys of the stored files the import copies from another environment.
+ */
+export function importDumpKeys(dump: string): { readonly data: string; readonly manifest: string; readonly files: string } {
 	const ref = { object: OPS_IMPORT_OBJECT, dump, consistent: true }
-	return { data: OPS_DUMP_KEY(ref, 'data'), manifest: OPS_DUMP_KEY(ref, 'manifest') }
+	return {
+		data: OPS_DUMP_KEY(ref, 'data'),
+		manifest: OPS_DUMP_KEY(ref, 'manifest'),
+		files: `__fabrika/backups/${OPS_IMPORT_OBJECT}/${dump}/files.txt`,
+	}
+}
+
+/** Where the platform keeps its own objects in a files bucket (ADR-0069); no stored file of an application lies there. */
+const RESERVED_PREFIX = '__fabrika/'
+
+/**
+ * The stored-file keys an import's keys file names: one per line, separated by a line feed, distinct and in ascending
+ * order, none under the platform's own prefix. `null` for any other text: a copy that wrote such a key into the target
+ * bucket would replace the environment's own state.
+ */
+export function parseImportFilesKeys(text: string): string[] | null {
+	const keys = text.split('\n')
+	for (const [index, key] of keys.entries()) {
+		if (key === '' || key.includes('\r') || key.startsWith(RESERVED_PREFIX)) return null
+		const previous = keys[index - 1]
+		if (previous !== undefined && !(previous < key)) return null
+	}
+	return keys
+}
+
+/**
+ * Why an import's keys file is not the one approved: absent, or another digest or count (`files_keys_mismatch`); or one
+ * that is, but does not read as keys (`files_keys_invalid`).
+ */
+export type FilesKeysVerdict =
+	| { readonly kind: 'ok'; readonly keys: readonly string[] }
+	| { readonly kind: 'mismatch' }
+	| { readonly kind: 'invalid' }
+
+/**
+ * Read the keys file of `dump` from `bucket` and hold it to the approved SHA-256 of its text and number of keys. A file
+ * past `IMPORT_FILES_KEYS_MAX_BYTES` is a mismatch; a storage error is thrown.
+ */
+export async function readImportFilesKeys(
+	uploads: ProviderDumpUploads,
+	bucket: string,
+	dump: string,
+	expected: { readonly digest: string; readonly count: number },
+	signal: AbortSignal,
+): Promise<FilesKeysVerdict> {
+	const bytes = await uploads.read(bucket, importDumpKeys(dump).files, IMPORT_FILES_KEYS_MAX_BYTES, signal)
+	// One past the cap is not the file the CLI wrote and its digest named: the CLI refuses to write one.
+	if (bytes === null || bytes === 'too_large') return { kind: 'mismatch' }
+	let text: string
+	try {
+		// A leading byte-order mark is part of the first key, as the digest counted it.
+		text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes)
+	} catch {
+		return { kind: 'mismatch' }
+	}
+	if (sha256Hex(text) !== expected.digest) return { kind: 'mismatch' }
+	const keys = parseImportFilesKeys(text)
+	if (keys === null) return { kind: 'invalid' }
+	return keys.length === expected.count ? { kind: 'ok', keys } : { kind: 'mismatch' }
 }
 
 /** Milliseconds: when the upload window of `dump`, a UUIDv7 Control assigned, closes. */
@@ -121,6 +184,7 @@ async function readManifest(
 ): Promise<ReadManifest | 'absent' | 'invalid'> {
 	const bytes = await uploads.read(bucket, key, OPS_DUMP_MANIFEST_MAX_BYTES, signal)
 	if (bytes === null) return 'absent'
+	if (bytes === 'too_large') return 'invalid'
 	let text: string
 	try {
 		text = new TextDecoder('utf-8', { fatal: true }).decode(bytes)

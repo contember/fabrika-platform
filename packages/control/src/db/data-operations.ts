@@ -17,7 +17,8 @@ export type DataOperationKind = 'maintenance' | 'backup' | 'migrate' | 'recovery
  * migration `rewind`s a committed, never-booted migration in place, `revert` is its rollback deploy, `check` waits for
  * its `ok`, and `restrict` publishes `closed`. A files bucket relocation (ADR-0070 §12) `create`s the new bucket, `scan`s
  * the old one, `restrict`s, `copy`s and `verify`s, `point`s the deploy at the new bucket, `confirm`s the binding, `seal`s
- * the old bucket and `open`s.
+ * the old bucket and `open`s. An import that copies stored files from another environment `copy`s them between `list`
+ * and `restrict` (ADR-0099).
  */
 export type DataOperationStep =
 	| 'reconcile'
@@ -135,6 +136,18 @@ export interface DataOperationRow {
 	import_refusal: string | null
 	/** The table that refusal named; `null` when it named none. */
 	import_refusal_table: string | null
+	/**
+	 * An import that copies the stored files its rows name from another environment of the application (ADR-0099): that
+	 * environment, and the SHA-256 and the number of the keys file a person approved. `null` for every other operation.
+	 */
+	files_from_env: string | null
+	files_from_digest: string | null
+	files_from_count: number | null
+	/** The last key of the keys file the copy handled, copied or found missing; `null` before the first. */
+	files_after: string | null
+	/** How many keys the copy copied, and how many the source bucket did not hold. */
+	files_copied: number
+	files_missing: number
 }
 
 export interface DataOperationFields {
@@ -163,6 +176,22 @@ export type DataOperationInput =
 export interface OperationImport {
 	readonly dump: string
 	readonly digest: string
+	/** The stored files it copies from another environment of the application first. */
+	readonly filesFrom?: OperationFilesFrom
+}
+
+/** Where an import's stored files come from (ADR-0099): an environment of the same application, and the approved keys file. */
+export interface OperationFilesFrom {
+	readonly env: string
+	readonly digest: string
+	readonly count: number
+}
+
+/** How far an import's copy of stored files went: the last key it handled, and its counts. */
+export interface FilesCopyProgress {
+	readonly after: string
+	readonly copied: number
+	readonly missing: number
 }
 
 /** The buckets a relocation moves between: the source at its recorded location (`null`: as created), the target at the hint. */
@@ -276,8 +305,9 @@ export class DataOperationRepository {
 			this.d1
 				.prepare(`INSERT INTO app_env_data_operations
 					(id, app_id, env, kind, step, target_mode, generation, state, error_code, actor, created_at, updated_at, finished_at,
-						recovers_operation_id, resolution, run_id, records_bookmark, data_loss, recovery_rollback, import_dump, import_digest)
-				SELECT ?, ?, ?, ?, ?, ?, ?, 'running', NULL, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?
+						recovers_operation_id, resolution, run_id, records_bookmark, data_loss, recovery_rollback, import_dump, import_digest,
+						files_from_env, files_from_digest, files_from_count)
+				SELECT ?, ?, ?, ?, ?, ?, ?, 'running', NULL, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
 				WHERE EXISTS (SELECT 1 FROM deploy_locks WHERE lock_key = ? AND holder = ? AND expires_at > ?)
 				RETURNING *`)
 				.bind(
@@ -299,6 +329,9 @@ export class DataOperationRepository {
 					input.kind === 'recovery' && input.recovers.resolution === 'rollback' ? 1 : 0,
 					input.kind === 'restore' ? input.import?.dump ?? null : null,
 					input.kind === 'restore' ? input.import?.digest ?? null : null,
+					input.kind === 'restore' ? input.import?.filesFrom?.env ?? null : null,
+					input.kind === 'restore' ? input.import?.filesFrom?.digest ?? null : null,
+					input.kind === 'restore' ? input.import?.filesFrom?.count ?? null : null,
 					key,
 					fence.holder,
 					fence.nowMs,
@@ -592,6 +625,20 @@ export class DataOperationRepository {
 					import_refusal = COALESCE(import_refusal, ?)
 				WHERE id = ? AND state = 'running'`,
 			[...table.values, refusal.code, id],
+			fence,
+		)
+	}
+
+	/**
+	 * Records how far a running import's copy of stored files went (ADR-0099), at its `copy` step. A later pass resumes after
+	 * `after`; the counts are written with it, so a key handled again after a lost write is counted once.
+	 */
+	async filesCopied(id: string, progress: FilesCopyProgress, fence: LeaseFence): Promise<boolean> {
+		return await this.mutate(
+			id,
+			`UPDATE app_env_data_operations SET files_after = ?, files_copied = ?, files_missing = ?, updated_at = ?
+				WHERE id = ? AND state = 'running' AND step = 'copy' AND files_from_env IS NOT NULL`,
+			[progress.after, progress.copied, progress.missing, this.now(), id],
 			fence,
 		)
 	}

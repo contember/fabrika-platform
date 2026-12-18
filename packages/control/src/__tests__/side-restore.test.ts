@@ -15,14 +15,16 @@ import {
 	parseOpsDumpManifest,
 	sha256Hex,
 } from '@fabrika/auth-core'
+import { IMPORT_FILES_KEYS_MAX_BYTES } from '@fabrika/control-contract'
 import { type BlobStore, type SqlDatabase, SqlDeployLocks, uuidv7 } from '@fabrika/platform'
 import { checkoutRelativeDirectory } from '@fabrika/provider-cloudflare/runner'
-import type { ControlProvider, ProviderDumpUploads, ProviderFilesRelocation } from '@fabrika/provider-contract'
+import { type ControlProvider, type ProviderDumpUploads, ProviderFilesRefusedError, type ProviderFilesRelocation } from '@fabrika/provider-contract'
 import { Database } from 'bun:sqlite'
 import { afterEach, describe, expect, test } from 'bun:test'
 import { readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { DATA_IMPORT_SINCE } from '../approval/floors'
+import type { RequestExecutionContext } from '../approval/requests/kind'
 import { startDataOperationKind } from '../approval/requests/kinds/data'
 import { approvedSnapshot } from '../approval/snapshot'
 import { runBackupSchedule } from '../backups'
@@ -33,11 +35,17 @@ import {
 	BOOKMARK_UNAVAILABLE_CODE,
 	type DataOperationDeps,
 	EXPORT_FAILED_CODE,
+	FILES_KEYS_INVALID_CODE,
+	FILES_KEYS_MISMATCH_CODE,
+	FILES_SOURCE_NOT_DEPLOYED_CODE,
+	FILES_TARGET_EXISTS_CODE,
 	HOLDS_ROWS_CODE,
 	IMPORT_FAILED_CODE,
 	IMPORT_MISMATCH_CODE,
 	LIST_FAILED_CODE,
 	NEW_VERSION_DEADLINE_S,
+	NO_SOURCE_FILES_CODE,
+	OBJECT_TOO_LARGE_CODE,
 	OBJECTS_NOT_DEPLOYED_CODE,
 	type OpsTarget,
 	POINT_FAILED_CODE,
@@ -54,7 +62,7 @@ import {
 	UNEXPECTED_SCHEMA_CODE,
 } from '../data-operations'
 import { type ControlRepositories, createControlRepositories, type DataOperationStep, readTableRows, type RestoreDeploy } from '../db'
-import { type LeaseFence, runLeaseKey } from '../lease'
+import { acquireLease, type LeaseFence, runLeaseKey } from '../lease'
 import { VaultOpsKeys } from '../ops-key'
 import { executeDeploy, operationDeploys, type RunDeps } from '../run-lifecycle'
 import { VaultSecretResolver } from '../secret-resolver'
@@ -127,18 +135,58 @@ function importInto(clone: string, g: number): string[] {
 
 /** The files bucket of every environment, which only names its bucket here: an import reads its upload from it. */
 const IMPORT_BUCKET = `${ENV}-${APP}-files`
+/** The environment of the same application an import copies its stored files from, and its files bucket. */
+const SOURCE = 'staging'
+const SOURCE_BUCKET = `${SOURCE}-${APP}-files`
 
-function namingFiles(): ProviderFilesRelocation {
+/**
+ * The stored files of every files bucket, by bucket then key, as an import's copy reads and writes them; each copy with
+ * where it happened among the object's requests. An object's etag is `e` unless `etags` names another by `<bucket>/<key>`,
+ * and a copy carries it. A key in `tooLarge` is one `copy` cannot take, one in `unaddressable` one the provider cannot
+ * name; a copy of a key in `vanished` finds it deleted after its head (404 `NoSuchKey`); `failCopy` throws an error that
+ * is no refusal (an outage) for the next copy of that key, once.
+ */
+interface FilesStore {
+	readonly buckets: Map<string, Set<string>>
+	readonly copies: { readonly at: number; readonly key: string; readonly from: string; readonly to: string }[]
+	readonly etags: Map<string, string>
+	readonly tooLarge: Set<string>
+	readonly unaddressable: Set<string>
+	readonly vanished: Set<string>
+	failCopy: string | null
+}
+
+function namingFiles(store: FilesStore, at: () => number): ProviderFilesRelocation {
 	const unused = () => Promise.reject(new Error('an import moves no files bucket'))
 	return {
 		locationHint: null,
-		refusal: () => null,
+		refusal: (object) => (store.unaddressable.has(object.key) ? 'unaddressable' : store.tooLarge.has(object.key) ? 'too_large' : null),
 		bucketName: (target, location) => (location === null ? `${target.env}-${target.appId}-files` : null),
-		location: unused,
+		location: (bucket) => Promise.resolve(store.buckets.has(bucket) ? 'weur' : null),
 		create: unused,
 		list: unused,
-		copy: unused,
-		head: unused,
+		copy: (source, target, key) => {
+			if (store.failCopy === key) {
+				store.failCopy = null
+				return Promise.reject(new Error('the storage gave no answer'))
+			}
+			if (store.vanished.has(key)) return Promise.reject(new ProviderFilesRefusedError('the object is gone', 404, 'NoSuchKey'))
+			store.copies.push({ at: at(), key, from: source, to: target })
+			if (!store.buckets.get(source)?.has(key)) return Promise.reject(new Error('the test copied an object the source does not hold'))
+			const into = store.buckets.get(target) ?? new Set<string>()
+			into.add(key)
+			store.buckets.set(target, into)
+			const etag = store.etags.get(`${source}/${key}`)
+			if (etag === undefined) store.etags.delete(`${target}/${key}`)
+			else store.etags.set(`${target}/${key}`, etag)
+			return Promise.resolve()
+		},
+		head: (bucket, key) =>
+			Promise.resolve(
+				store.buckets.get(bucket)?.has(key)
+					? { key, size: 10, etag: store.etags.get(`${bucket}/${key}`) ?? 'e', multipart: false, httpMetadata: {}, customMetadata: {} }
+					: null,
+			),
 		digest: unused,
 		seal: unused,
 		bound: unused,
@@ -263,15 +311,26 @@ for (const backend of backends) {
 			}
 			/** What was uploaded into the files bucket, by `<bucket>/<key>`; the URLs it hands out name the key. */
 			const uploaded = new Map<string, string>()
-			const files = namingFiles()
+			const stored: FilesStore = {
+				buckets: new Map([[IMPORT_BUCKET, new Set()]]),
+				copies: [],
+				etags: new Map(),
+				tooLarge: new Set(),
+				unaddressable: new Set(),
+				vanished: new Set(),
+				failCopy: null,
+			}
+			const files = namingFiles(stored, () => fake.requests().length)
 			const uploads: ProviderDumpUploads = {
 				uploadUrl: (bucket, key, seconds) => Promise.resolve(`https://storage.test/${bucket}/${key}?expires=${seconds}`),
 				downloadUrl: () => Promise.reject(new Error('a side restore downloads nothing')),
-				read: (bucket, key) => {
+				read: (bucket, key, maxBytes) => {
 					// A backup's manifest is the one its export wrote beside its parts, in the environment's bucket.
 					const written = [...fake.manifests.values()].find((manifest) => OPS_DUMP_KEY(manifest, 'manifest') === key)
 					const text = uploaded.get(`${bucket}/${key}`) ?? (written === undefined ? undefined : JSON.stringify(written))
-					return Promise.resolve(text === undefined ? null : new TextEncoder().encode(text))
+					if (text === undefined) return Promise.resolve(null)
+					const bytes = new TextEncoder().encode(text)
+					return Promise.resolve(bytes.byteLength > maxBytes ? 'too_large' : bytes)
 				},
 			}
 			const provider: ControlProvider = {
@@ -416,6 +475,7 @@ for (const backend of backends) {
 				logs,
 				clock,
 				uploaded,
+				stored,
 			}
 		}
 
@@ -1333,20 +1393,443 @@ for (const backend of backends) {
 		})
 
 		describe('an import of an uploaded dump (ADR-0099)', () => {
-			/** Records the import as `data.start` does, the upload already made; the clock past the upload window or not. */
-			async function startUploaded(f: Awaited<ReturnType<typeof open>>, options: { isProtected?: boolean; digest?: string } = {}) {
+			/**
+			 * Records the import as `data.start` does, the upload already made; the clock past the upload window or not. With
+			 * `keys`, the keys file of the stored files it copies from `SOURCE` is uploaded too.
+			 */
+			async function startUploaded(
+				f: Awaited<ReturnType<typeof open>>,
+				options: { isProtected?: boolean; digest?: string; keys?: readonly string[] } = {},
+			) {
 				const dump = uuidv7()
 				const manifest = importManifest(dump)
 				upload(f, manifest)
+				const filesFrom = options.keys === undefined ? undefined : uploadKeys(f, dump, options.keys)
 				const started = await startImport(f.deps(), {
 					...TARGET,
 					dump,
 					digest: options.digest ?? opsImportDigest(manifest),
+					...(filesFrom === undefined ? {} : { filesFrom }),
 					actor: 'user:test',
 					isProtected: () => Promise.resolve(options.isProtected ?? false),
 				})
 				return { dump, manifest, started }
 			}
+
+			/** Uploads the keys file of `keys` beside `dump`, as the CLI does: one per line; answers the `filesFrom` naming it. */
+			function uploadKeys(f: { uploaded: Map<string, string> }, dump: string, keys: readonly string[]) {
+				const text = keys.join('\n')
+				f.uploaded.set(`${IMPORT_BUCKET}/${importDumpKeys(dump).files}`, text)
+				return { env: SOURCE, digest: sha256Hex(text), count: keys.length }
+			}
+
+			describe('that copies stored files from another environment', () => {
+				/** Records a succeeded deploy of `SOURCE`, as its own deploy would; the copy reads only a deployed environment's files. */
+				async function deploySource(f: Awaited<ReturnType<typeof open>>): Promise<string> {
+					const id = uuidv7()
+					await f.b.repositories.runs.createRun({ id, appId: APP, env: SOURCE, ref: 'main', trigger: 'manual', actor: 'user:test' })
+					await f.b.db.prepare("UPDATE runs SET status = 'succeeded', commit_sha = ?, migration_barrier = 1, finished_at = created_at WHERE id = ?")
+						.bind('c'.repeat(40), id).run()
+					return id
+				}
+
+				/** Starts an import that copies `keys` from `SOURCE`, which holds `held`, and moves the clock past the upload window. */
+				async function startCopying(f: Awaited<ReturnType<typeof open>>, held: readonly string[], keys: readonly string[] = held) {
+					await f.deployFirst()
+					await deploySource(f)
+					f.stored.buckets.set(SOURCE_BUCKET, new Set(held))
+					const uploaded = await startUploaded(f, { keys })
+					if (uploaded.started.kind !== 'started') throw new Error(`the import did not start: ${JSON.stringify(uploaded.started)}`)
+					f.fake.importDigest = opsImportDigest(uploaded.manifest)
+					f.clock.ms = Date.now() + IMPORT_UPLOAD_WINDOW_MS
+					return { ...uploaded, id: uploaded.started.operation.id }
+				}
+
+				test('copies each key from its bucket after the clone is listed and before anything freezes; a key it lacks counts missing', async () => {
+					const f = await open()
+					await f.deployFirst()
+					await deploySource(f)
+					f.stored.buckets.set(SOURCE_BUCKET, new Set(['avatar/a', 'avatar/c', 'avatar/unnamed']))
+					const { manifest, started } = await startUploaded(f, { keys: ['avatar/a', 'avatar/b', 'avatar/c'] })
+					if (started.kind !== 'started') throw new Error(`the import did not start: ${JSON.stringify(started)}`)
+					f.fake.importDigest = opsImportDigest(manifest)
+					const id = started.operation.id
+					const clone = restoreClone(id)
+
+					// Nothing is copied while the upload links still take a PUT.
+					await f.drive(id)
+					expect(f.stored.copies).toEqual([])
+					f.clock.ms = Date.now() + IMPORT_UPLOAD_WINDOW_MS
+					await f.drive(id)
+
+					expect(f.stored.copies.map((copy) => [copy.from, copy.to, copy.key])).toEqual([
+						[SOURCE_BUCKET, IMPORT_BUCKET, 'avatar/a'],
+						[SOURCE_BUCKET, IMPORT_BUCKET, 'avatar/c'],
+					])
+					expect(f.stored.buckets.get(IMPORT_BUCKET)).toEqual(new Set(['avatar/a', 'avatar/c']))
+					const requests = f.fake.requests()
+					const listed = requests.indexOf(`inspect ${clone}`)
+					const frozen = requests.findIndex((request) => request.startsWith('state application read-only'))
+					const loaded = requests.findIndex((request) => request.startsWith(`import ${clone} begin`))
+					expect(listed).toBeGreaterThan(-1)
+					expect(frozen).toBeGreaterThan(listed)
+					expect(loaded).toBeGreaterThan(frozen)
+					expect(f.stored.copies.every((copy) => copy.at > listed && copy.at <= frozen)).toBe(true)
+					expect(await f.operations()).toMatchObject([{ id, state: 'succeeded', step: 'serve', files_copied: 2, files_missing: 1 }])
+					const [done] = await f.operations()
+					if (done === undefined) throw new Error('no operation')
+					expect(toDataOperationDto(done)).toMatchObject({ kind: 'import', filesFrom: { env: SOURCE, count: 3, copied: 2, missing: 1 } })
+				})
+
+				test('a copy the storage interrupts resumes after the last copied key, copying none of them again', async () => {
+					const f = await open()
+					await f.deployFirst()
+					await deploySource(f)
+					f.stored.buckets.set(SOURCE_BUCKET, new Set(['avatar/a', 'avatar/b', 'avatar/c']))
+					const { manifest, started } = await startUploaded(f, { keys: ['avatar/a', 'avatar/b', 'avatar/c'] })
+					if (started.kind !== 'started') throw new Error('the import did not start')
+					f.fake.importDigest = opsImportDigest(manifest)
+					const id = started.operation.id
+					f.stored.failCopy = 'avatar/b'
+					f.clock.ms = Date.now() + IMPORT_UPLOAD_WINDOW_MS
+
+					expect(await f.drive(id)).toMatchObject({ kind: 'driven', result: 'interrupted' })
+					expect(await f.operations()).toMatchObject([{ state: 'running', step: 'copy', files_after: 'avatar/a', files_copied: 1 }])
+					expect(f.mode('application')).toMatchObject({ mode: 'open' })
+
+					expect(await f.drive(id)).toMatchObject({ kind: 'driven', result: 'succeeded' })
+					expect(f.stored.copies.map((copy) => copy.key)).toEqual(['avatar/a', 'avatar/b', 'avatar/c'])
+					expect(await f.operations()).toMatchObject([{ state: 'succeeded', files_copied: 3, files_missing: 0 }])
+				})
+
+				test('an object the copy cannot take fails the import with its code, nothing frozen', async () => {
+					const f = await open()
+					await f.deployFirst()
+					await deploySource(f)
+					f.stored.buckets.set(SOURCE_BUCKET, new Set(['avatar/a', 'avatar/b']))
+					f.stored.tooLarge.add('avatar/b')
+					const { started } = await startUploaded(f, { keys: ['avatar/a', 'avatar/b'] })
+					if (started.kind !== 'started') throw new Error('the import did not start')
+					f.clock.ms = Date.now() + IMPORT_UPLOAD_WINDOW_MS
+					await f.drive(started.operation.id)
+					expect(await f.operations()).toMatchObject([{ state: 'failed', step: 'copy', error_code: OBJECT_TOO_LARGE_CODE }])
+					expect(await f.backups()).toMatchObject([{ state: 'failed', error_code: OBJECT_TOO_LARGE_CODE }])
+					expect(f.stored.copies.map((copy) => copy.key)).toEqual(['avatar/a'])
+					expect(f.fake.requests().filter((request) => request.startsWith('state application read-only'))).toEqual([])
+					expect(f.mode('application')).toMatchObject({ mode: 'open' })
+					expect(await recordedMaintenance(f.b, TARGET)).toBe('open')
+				})
+
+				test('a keys file replaced after the start fails the import with nothing copied or frozen', async () => {
+					const f = await open()
+					await f.deployFirst()
+					await deploySource(f)
+					f.stored.buckets.set(SOURCE_BUCKET, new Set(['avatar/a', 'avatar/b']))
+					const { dump, started } = await startUploaded(f, { keys: ['avatar/a'] })
+					if (started.kind !== 'started') throw new Error('the import did not start')
+					uploadKeys(f, dump, ['avatar/a', 'avatar/b'])
+					f.clock.ms = Date.now() + IMPORT_UPLOAD_WINDOW_MS
+					await f.drive(started.operation.id)
+					expect(await f.operations()).toMatchObject([{ state: 'failed', step: 'copy', error_code: FILES_KEYS_MISMATCH_CODE }])
+					expect(await f.backups()).toMatchObject([{ state: 'failed', error_code: FILES_KEYS_MISMATCH_CODE }])
+					expect(f.stored.copies).toEqual([])
+					expect(f.mode('application')).toMatchObject({ mode: 'open' })
+					expect(await recordedMaintenance(f.b, TARGET)).toBe('open')
+				})
+
+				test('is refused at the start without a source bucket, or a keys file of another count, a reserved key or another order', async () => {
+					const f = await open()
+					await f.deployFirst()
+					// A bucket of the source's name proves nothing while no deploy of the source is on record.
+					f.stored.buckets.set(SOURCE_BUCKET, new Set(['avatar/a']))
+					expect((await startUploaded(f, { keys: ['avatar/a'] })).started).toEqual({ kind: 'refused', reason: FILES_SOURCE_NOT_DEPLOYED_CODE })
+					await deploySource(f)
+					f.stored.buckets.delete(SOURCE_BUCKET)
+					expect((await startUploaded(f, { keys: ['avatar/a'] })).started).toEqual({ kind: 'refused', reason: 'no_source_files' })
+					f.stored.buckets.set(SOURCE_BUCKET, new Set(['avatar/a', 'avatar/b']))
+					// Every key is one the provider can name before anything is recorded; the copy does not ask again.
+					f.stored.unaddressable.add('avatar/b')
+					expect((await startUploaded(f, { keys: ['avatar/a', 'avatar/b'] })).started).toEqual({ kind: 'refused', reason: FILES_KEYS_INVALID_CODE })
+					f.stored.unaddressable.clear()
+					// One past the byte bound is no keys file the CLI writes: a mismatch, answered, not an outage.
+					expect((await startUploaded(f, { keys: ['a'.repeat(IMPORT_FILES_KEYS_MAX_BYTES + 1)] })).started).toEqual({
+						kind: 'refused',
+						reason: FILES_KEYS_MISMATCH_CODE,
+					})
+					// A copy of a platform key would replace the environment's own state in its bucket.
+					expect((await startUploaded(f, { keys: ['__fabrika/ops/application.json'] })).started).toEqual({
+						kind: 'refused',
+						reason: FILES_KEYS_INVALID_CODE,
+					})
+					expect((await startUploaded(f, { keys: ['avatar/b', 'avatar/a'] })).started).toEqual({ kind: 'refused', reason: FILES_KEYS_INVALID_CODE })
+					expect(f.stored.copies).toEqual([])
+					const dump = uuidv7()
+					const manifest = importManifest(dump)
+					upload(f, manifest)
+					const filesFrom = uploadKeys(f, dump, ['avatar/a'])
+					const miscounted = await startImport(f.deps(), {
+						...TARGET,
+						dump,
+						digest: opsImportDigest(manifest),
+						filesFrom: { ...filesFrom, count: 2 },
+						actor: 'user:test',
+						isProtected: () => Promise.resolve(false),
+					})
+					expect(miscounted).toEqual({ kind: 'refused', reason: FILES_KEYS_MISMATCH_CODE })
+					expect(await f.operations()).toEqual([])
+					// A provider without the files primitives copies nothing.
+					const { files: _files, ...withoutFiles } = f.deps()
+					expect(
+						await startImport(withoutFiles, {
+							...TARGET,
+							dump,
+							digest: opsImportDigest(manifest),
+							filesFrom,
+							actor: 'user:test',
+							isProtected: () => Promise.resolve(false),
+						}),
+					).toEqual({ kind: 'refused', reason: 'no_relocation' })
+				})
+
+				test('its starter and requester need data.read at the source, a starting person and the approver global data.content.read too', async () => {
+					const f = await open()
+					await f.deployFirst()
+					await deploySource(f)
+					await f.b.repositories.registry.upsertAppEnv(providerEnvironment(APP, SOURCE, { domain: 'staging.crm.example.com' }))
+					f.stored.buckets.set(SOURCE_BUCKET, new Set(['avatar/a']))
+					const dump = uuidv7()
+					const manifest = importManifest(dump)
+					upload(f, manifest)
+					const filesFrom = uploadKeys(f, dump, ['avatar/a'])
+					const input = { ...TARGET, kind: 'import', dump, digest: opsImportDigest(manifest), filesFrom }
+					const audited: unknown[] = []
+					const call = async (
+						permissions: { action: string; scope: { type: string; value: string } | null }[],
+						bearer: boolean,
+						body: unknown = input,
+						method = 'data.start',
+					) => {
+						const auth = authWithPermissions(permissions)
+						const deps: ControlRpcDeps = {
+							repositories: f.b.repositories,
+							auth: { ...auth, audit: (event) => Promise.resolve(void audited.push(event)) },
+							queue: { send: () => Promise.resolve() },
+							logs: { get: () => Promise.resolve(null) },
+							provider: f.provider,
+							lock: f.locks,
+							cancelRun: () => Promise.resolve(),
+							opsTransport: f.fake,
+							runDeps: () => Promise.resolve(f.runDeps()),
+						}
+						const request = rpcRequest(method, body)
+						if (bearer) request.headers.set('authorization', 'Bearer px_test')
+						const response = await rpcResult(request, deps, { consoleOrigin: 'https://console.test' })
+						return { status: response.status, body: await response.json() }
+					}
+					const manage = { action: 'data.manage', scope: { type: 'app', value: APP } }
+					const write = { action: 'data.content.write', scope: null }
+					// Neither a person nor a key that cannot see the source learns whether it exists, and no request waits.
+					expect((await call([manage, write], false)).status).toBe(404)
+					expect((await call([manage, write], true)).status).toBe(404)
+					expect((await call([manage, write, { action: 'data.read', scope: { type: 'environment', value: ENV } }], true)).status).toBe(404)
+					expect(
+						(await call([manage, write, { action: 'data.read', scope: { type: 'app', value: APP } }], false, {
+							...input,
+							filesFrom: { ...filesFrom, env: ENV },
+						})).status,
+					)
+						.toBe(400)
+					expect(await f.operations()).toEqual([])
+					expect(audited).toEqual([])
+
+					// The approver of such a request needs the content read grant beside the write one; without `filesFrom` it does not.
+					const refusal = (body: unknown, permissions: { action: string; scope: null }[]) => {
+						const action = startDataOperationKind.action(body)
+						if (!action.ok) throw new Error(action.error)
+						return action.action.refuseApprover(authWithPermissions(permissions))
+					}
+					expect(refusal(input, [write])).toContain('data.content.read')
+					expect(refusal(input, [write, { action: 'data.content.read', scope: null }])).toBeNull()
+					expect(refusal({ ...TARGET, kind: 'import', dump, digest: opsImportDigest(manifest) }, [write])).toBeNull()
+					const action = startDataOperationKind.action(input)
+					if (!action.ok) throw new Error(action.error)
+					expect(JSON.stringify(action.action.describe('null', false))).toContain(`${APP}@${SOURCE}`)
+					expect(JSON.stringify(action.action.describe('null', false))).toContain('1, by the keys file')
+
+					const readSource = { action: 'data.read', scope: { type: 'environment', value: SOURCE } }
+					const readContent = { action: 'data.content.read', scope: null }
+					// A person who sees the source but may not read content does not start it.
+					const unread = await call([manage, write, readSource], false)
+					expect(unread.status).toBe(403)
+					expect(JSON.stringify(unread.body)).toContain('data.content.read')
+					expect(await f.operations()).toEqual([])
+					expect(audited).toEqual([])
+
+					// A key that asks directly is held to the source as a routed write is; it needs no content grant to ask.
+					const asked = { kind: 'data.start', input }
+					expect((await call([manage], true, asked, 'approvals.requests.create')).status).toBe(404)
+					expect(await f.b.repositories.approvalRequests.listPending(10)).toEqual([])
+					expect(await call([manage, readSource], true, asked, 'approvals.requests.create')).toMatchObject({ status: 200 })
+					const routed = await call([manage, readSource], true)
+					expect(routed.status).toBe(409)
+					expect(JSON.stringify(routed.body)).toContain('it waits for a person')
+					expect((await f.b.repositories.approvalRequests.listPending(10)).map((row) => row.kind)).toEqual(['data.start', 'data.start'])
+					expect(await f.operations()).toEqual([])
+					audited.length = 0
+
+					// A person who sees the source and may read content starts it, audited with the source and the count.
+					const person = await call([manage, write, readSource, readContent], false)
+					expect(person).toMatchObject({
+						status: 200,
+						body: { kind: 'import', step: 'list', filesFrom: { env: SOURCE, count: 1, copied: 0, missing: 0 } },
+					})
+					expect(audited).toEqual([
+						expect.objectContaining({ action: 'data.start', metadata: expect.objectContaining({ dump, filesFrom: { env: SOURCE, count: 1 } }) }),
+					])
+				})
+
+				test('a pass out of time mid-copy pauses after the last recorded key, and the next copies on from there', async () => {
+					const f = await open()
+					const { id } = await startCopying(f, ['avatar/a', 'avatar/b', 'avatar/c'])
+					const spent = { ...f.deps(), passSpent: () => f.stored.copies.length >= 1 }
+					expect(await advanceDataOperation(spent, id)).toMatchObject({ kind: 'driven', result: 'paused' })
+					expect(await f.operations()).toMatchObject([{ state: 'running', step: 'copy', files_after: 'avatar/a', files_copied: 1 }])
+					expect(f.mode('application')).toMatchObject({ mode: 'open' })
+
+					expect(await f.drive(id)).toMatchObject({ kind: 'driven', result: 'succeeded' })
+					expect(f.stored.copies.map((copy) => copy.key)).toEqual(['avatar/a', 'avatar/b', 'avatar/c'])
+					expect(await f.operations()).toMatchObject([{ state: 'succeeded', files_copied: 3, files_missing: 0 }])
+				})
+
+				test('an object the source deletes between its head and its copy counts missing', async () => {
+					const f = await open()
+					const { id } = await startCopying(f, ['avatar/a', 'avatar/b'])
+					f.stored.vanished.add('avatar/a')
+					expect(await f.drive(id)).toMatchObject({ kind: 'driven', result: 'succeeded' })
+					expect(f.stored.copies.map((copy) => copy.key)).toEqual(['avatar/b'])
+					expect(await f.operations()).toMatchObject([{ state: 'succeeded', files_copied: 1, files_missing: 1 }])
+				})
+
+				test("an object already in the environment's bucket: the same one counts copied unwritten, another fails the import untouched", async () => {
+					const same = await open()
+					same.stored.buckets.set(IMPORT_BUCKET, new Set(['avatar/a']))
+					const { id } = await startCopying(same, ['avatar/a', 'avatar/b'])
+					expect(await same.drive(id)).toMatchObject({ kind: 'driven', result: 'succeeded' })
+					expect(same.stored.copies.map((copy) => copy.key)).toEqual(['avatar/b'])
+					expect(await same.operations()).toMatchObject([{ state: 'succeeded', files_copied: 2, files_missing: 0 }])
+
+					const other = await open()
+					other.stored.buckets.set(IMPORT_BUCKET, new Set(['avatar/b']))
+					other.stored.etags.set(`${IMPORT_BUCKET}/avatar/b`, 'another')
+					const started = await startCopying(other, ['avatar/a', 'avatar/b'])
+					await other.drive(started.id)
+					expect(await other.operations()).toMatchObject([{ state: 'failed', step: 'copy', error_code: FILES_TARGET_EXISTS_CODE }])
+					expect(await other.backups()).toMatchObject([{ state: 'failed', error_code: FILES_TARGET_EXISTS_CODE }])
+					expect(other.stored.copies.map((copy) => copy.key)).toEqual(['avatar/a'])
+					expect(other.stored.etags.get(`${IMPORT_BUCKET}/avatar/b`)).toBe('another')
+					expect(other.fake.requests().filter((request) => request.startsWith('state application read-only'))).toEqual([])
+					expect(other.mode('application')).toMatchObject({ mode: 'open' })
+					expect(await recordedMaintenance(other.b, TARGET)).toBe('open')
+				})
+
+				test('a keys file replaced by one past the byte bound fails the copy as a mismatch, not as an outage', async () => {
+					const f = await open()
+					const { dump, id } = await startCopying(f, ['avatar/a'])
+					f.uploaded.set(`${IMPORT_BUCKET}/${importDumpKeys(dump).files}`, 'a'.repeat(IMPORT_FILES_KEYS_MAX_BYTES + 1))
+					await f.drive(id)
+					expect(await f.operations()).toMatchObject([{ state: 'failed', step: 'copy', error_code: FILES_KEYS_MISMATCH_CODE }])
+					expect(await f.backups()).toMatchObject([{ state: 'failed', error_code: FILES_KEYS_MISMATCH_CODE }])
+					expect(f.stored.copies).toEqual([])
+					expect(await recordedMaintenance(f.b, TARGET)).toBe('open')
+				})
+
+				test('a source whose deploy record is gone by the copy fails it with nothing copied or frozen', async () => {
+					const f = await open()
+					const { id } = await startCopying(f, ['avatar/a'])
+					await f.b.db.prepare('DELETE FROM runs WHERE app_id = ? AND env = ?').bind(APP, SOURCE).run()
+					await f.drive(id)
+					expect(await f.operations()).toMatchObject([{ state: 'failed', step: 'copy', error_code: FILES_SOURCE_NOT_DEPLOYED_CODE }])
+					expect(await f.backups()).toMatchObject([{ state: 'failed', error_code: FILES_SOURCE_NOT_DEPLOYED_CODE }])
+					expect(f.stored.copies).toEqual([])
+					expect(await recordedMaintenance(f.b, TARGET)).toBe('open')
+				})
+
+				test("a key the source lacks fails the import when the environment's bucket holds an object of it, writing nothing", async () => {
+					const f = await open()
+					// An earlier failed import left this object; the imported row would name it.
+					f.stored.buckets.set(IMPORT_BUCKET, new Set(['avatar/b']))
+					const { id } = await startCopying(f, ['avatar/a'], ['avatar/a', 'avatar/b'])
+					await f.drive(id)
+					expect(await f.operations()).toMatchObject([{ state: 'failed', step: 'copy', error_code: FILES_TARGET_EXISTS_CODE, files_missing: 0 }])
+					expect(await f.backups()).toMatchObject([{ state: 'failed', error_code: FILES_TARGET_EXISTS_CODE }])
+					expect(f.stored.copies.map((copy) => copy.key)).toEqual(['avatar/a'])
+					expect(f.fake.requests().filter((request) => request.startsWith('state application read-only'))).toEqual([])
+					expect(await recordedMaintenance(f.b, TARGET)).toBe('open')
+				})
+
+				test('a source bucket deleted after the start fails the copy, not every key missing', async () => {
+					const f = await open()
+					const { id } = await startCopying(f, ['avatar/a', 'avatar/b'])
+					f.stored.buckets.delete(SOURCE_BUCKET)
+					await f.drive(id)
+					expect(await f.operations()).toMatchObject([{ state: 'failed', step: 'copy', error_code: NO_SOURCE_FILES_CODE, files_missing: 0 }])
+					expect(await f.backups()).toMatchObject([{ state: 'failed', error_code: NO_SOURCE_FILES_CODE }])
+					expect(f.stored.copies).toEqual([])
+					expect(await recordedMaintenance(f.b, TARGET)).toBe('open')
+				})
+
+				test('an approved request executes as its approver, who needs data.read at the source too', async () => {
+					const f = await open()
+					await f.deployFirst()
+					await deploySource(f)
+					await f.b.repositories.registry.upsertAppEnv(providerEnvironment(APP, SOURCE, { domain: 'staging.crm.example.com' }))
+					f.stored.buckets.set(SOURCE_BUCKET, new Set(['avatar/a']))
+					const dump = uuidv7()
+					const manifest = importManifest(dump)
+					upload(f, manifest)
+					const action = startDataOperationKind.action({
+						...TARGET,
+						kind: 'import',
+						dump,
+						digest: opsImportDigest(manifest),
+						filesFrom: uploadKeys(f, dump, ['avatar/a']),
+					})
+					if (!action.ok) throw new Error(action.error)
+					const execute = async (permissions: { action: string; scope: { type: string; value: string } | null }[]) => {
+						const lease = await acquireLease(f.locks, runLeaseKey(APP, ENV))
+						if (lease === null) throw new Error("the environment's lease is held")
+						try {
+							const c: RequestExecutionContext = {
+								repositories: f.b.repositories,
+								provider: f.provider,
+								maintenance: { lock: f.locks, ops: f.fake },
+								deploys: () => Promise.resolve(operationDeploys(f.runDeps())),
+								auth: authWithPermissions(permissions),
+								admission: { request: new Request('https://console.test/') },
+								reservedHosts: [],
+							}
+							const execution = { requestId: uuidv7(), operationId: uuidv7(), signal: lease.signal, lease }
+							return await action.action.execute(c, execution, await action.action.captureBefore(c))
+						} finally {
+							await lease.release()
+						}
+					}
+					const approver = [
+						{ action: 'data.manage', scope: { type: 'app', value: APP } },
+						{ action: 'data.content.write', scope: null },
+						{ action: 'data.content.read', scope: null },
+					]
+					expect(await execute([...approver, { action: 'data.read', scope: { type: 'environment', value: ENV } }])).toEqual({
+						state: 'failed',
+						error: 'app env not found',
+					})
+					expect(await f.operations()).toEqual([])
+					expect(await execute([...approver, { action: 'data.read', scope: { type: 'environment', value: SOURCE } }])).toMatchObject({
+						state: 'executed',
+						result: { kind: 'import', state: 'running', step: 'list' },
+					})
+				})
+			})
 
 			test('waits out the upload window, loads the dump into a clone it asks what the migrations wrote, and ends once the clone serves', async () => {
 				const f = await open()
@@ -1641,7 +2124,7 @@ for (const backend of backends) {
 				expect(person).toMatchObject({ status: 200, body: { kind: 'import', state: 'running', step: 'list', importDump: { dump } } })
 			})
 
-			test('data.imports.upload hands two URLs into the files bucket under the dump Control assigns, never on a protected environment', async () => {
+			test('data.imports.upload hands three URLs into the files bucket under the dump Control assigns, never on a protected environment', async () => {
 				const f = await open()
 				await f.deployFirst()
 				const audited: unknown[] = []
@@ -1672,6 +2155,7 @@ for (const backend of backends) {
 				expect(answer.body).toMatchObject({
 					dataUrl: expect.stringContaining(`${IMPORT_BUCKET}/${keys.data}`),
 					manifestUrl: expect.stringContaining(`${IMPORT_BUCKET}/${keys.manifest}`),
+					filesUrl: expect.stringContaining(`${IMPORT_BUCKET}/${keys.files}`),
 					contractDigest: expect.stringMatching(/^sha256:/),
 				})
 				expect(keys.manifest).toBe(`__fabrika/backups/import/${dump}/manifest.json`)

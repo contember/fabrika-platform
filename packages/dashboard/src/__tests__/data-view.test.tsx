@@ -1006,6 +1006,16 @@ describe('following a running operation', () => {
 		])
 	})
 
+	test('an import that copies stored files shows the copy step, its source and its counts', () => {
+		const filesFrom = { env: 'staging', digest: 'a'.repeat(64), count: 40, copied: 12, missing: 3 }
+		const html = renderToStaticMarkup(<OperationProgress operation={restore({ kind: 'import', step: 'copy', filesFrom })} />)
+		expect(stepRows(html).slice(0, 3)).toEqual([['list', 'done'], ['copy', 'current'], ['restrict', 'pending']])
+		expect(html).toContain('<code>staging</code>')
+		expect(html).toContain('12 copied, 3 missing, of 40')
+		// The keys themselves are no part of the operation.
+		expect(renderToStaticMarkup(<OperationProgress operation={restore({ kind: 'import', step: 'import' })} />)).not.toContain('Stored files')
+	})
+
 	test('a restore that failed before the clone served shows the way back to the original', () => {
 		const back = restore({ step: 'revert', state: 'running', errorCode: null })
 		expect(renderToStaticMarkup(<RestoreSituation operation={back} />)).toContain('putting the original back')

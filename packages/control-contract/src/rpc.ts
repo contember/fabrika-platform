@@ -456,7 +456,8 @@ export type DataOperationKind = 'maintenance' | 'backup' | 'migrate' | 'recovery
  * and on a failure `revert` (the rollback deploy), `check` (its `ok`) or `restrict` (`closed`, for an operator). A files
  * bucket relocation (ADR-0070 §12) `create`s the new bucket at the installation's location hint, `scan`s the old one,
  * `restrict`s (`closed`), `copy`s and `verify`s every object, `point`s the deploy at the new bucket, `confirm`s the
- * binding, `seal`s the old bucket and `open`s.
+ * binding, `seal`s the old bucket and `open`s. An import that copies stored files from another environment (ADR-0099)
+ * `copy`s them between `list` and `restrict`.
  */
 export type DataOperationStep =
 	| 'reconcile'
@@ -557,6 +558,18 @@ export interface DataOperationDto {
 	 * absent from an older Control.
 	 */
 	readonly importRefusal?: { readonly code: string; readonly table: string | null } | null
+	/**
+	 * The stored files an import copies from another environment of the application (ADR-0099): that environment, the
+	 * SHA-256 and the number of the object keys a person approved, and how many it has copied and found missing in the
+	 * source bucket so far. `null` for every other operation; absent from an older Control.
+	 */
+	readonly filesFrom?: {
+		readonly env: string
+		readonly digest: string
+		readonly count: number
+		readonly copied: number
+		readonly missing: number
+	} | null
 }
 
 export const DATA_OPERATION_MAX_PAGE_SIZE = 100
@@ -583,6 +596,17 @@ export type DataOperationListInput = z.infer<typeof dataOperationListInputSchema
 export const IMPORT_DUMP_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
 /** The digest of an import's manifest a person approves: SHA-256 hex (ADR-0099). */
 export const IMPORT_DIGEST_PATTERN = /^[0-9a-f]{64}$/
+/**
+ * The most bytes an import's keys file holds: the object keys of the stored files it copies, one per line. Control reads
+ * the whole file, and holds its keys, at each pass of the copy. A framework key (`<kind>/<uuid>`, 38 bytes and more)
+ * puts about 100,000 stored files within it.
+ */
+export const IMPORT_FILES_KEYS_MAX_BYTES = 4 * 1024 * 1024
+/**
+ * The most keys a keys file within the byte bound can name, the bound on the approved count: a key is at least one byte,
+ * and every key but the last ends in a line feed. It adds no bound of its own.
+ */
+export const IMPORT_FILES_MAX_KEYS = Math.floor((IMPORT_FILES_KEYS_MAX_BYTES + 1) / 2)
 
 export const startDataOperationInputSchema = z.discriminatedUnion('kind', [
 	z.object({ appId: nonEmpty, env: nonEmpty, kind: z.literal('maintenance'), mode: maintenanceMode }).strict(),
@@ -595,21 +619,30 @@ export const startDataOperationInputSchema = z.discriminatedUnion('kind', [
 		kind: z.literal('import'),
 		dump: z.string().regex(IMPORT_DUMP_PATTERN),
 		digest: z.string().regex(IMPORT_DIGEST_PATTERN),
+		// The stored files the rows name, copied from another environment of the same application: the SHA-256 and the
+		// number of the keys file uploaded beside the dump.
+		filesFrom: z.object({
+			env: nonEmpty,
+			digest: z.string().regex(IMPORT_DIGEST_PATTERN),
+			count: z.number().int().min(1).max(IMPORT_FILES_MAX_KEYS),
+		}).strict().optional(),
 	}).strict(),
 ])
 
 export type StartDataOperationInput = z.infer<typeof startDataOperationInputSchema>
 
 /**
- * Where an import's dump is uploaded (ADR-0099): the dump id Control assigned, a write URL for its data and one for its
- * manifest, both credentials valid until `expiresAt` (ms), and the digest of the contract the environment runs, which a
- * dump made from a file records. The manifest names the object `import` and this dump; an import of it starts once
- * `expiresAt` passed, so nothing replaces what was approved.
+ * Where an import's dump is uploaded (ADR-0099): the dump id Control assigned, a write URL for its data, one for its
+ * manifest and one for the keys file of the stored files it copies, all credentials valid until `expiresAt` (ms), and
+ * the digest of the contract the environment runs, which a dump made from a file records. The manifest names the object
+ * `import` and this dump; an import of it starts once `expiresAt` passed, so nothing replaces what was approved.
  */
 export interface DataImportUploadDto {
 	readonly dump: string
 	readonly dataUrl: string
 	readonly manifestUrl: string
+	/** Absent from a Control that copies no stored files. */
+	readonly filesUrl?: string
 	readonly expiresAt: number
 	readonly contractDigest: string
 }

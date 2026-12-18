@@ -11,12 +11,13 @@ import {
 	DATA_OPERATION_RESOLUTIONS,
 	IMPORT_DIGEST_PATTERN,
 	IMPORT_DUMP_PATTERN,
+	IMPORT_FILES_MAX_KEYS,
 } from '@fabrika/control-contract'
 import type { JsonValue } from '@fabrika/provider-contract'
 import { z } from 'zod'
 import { setBackupScheduleUseCase } from '../../../api/backup-schedule'
 import { NO_DEPLOYS } from '../../../api/data-operation-result'
-import { type DataUseCaseContext, recoverDataOperationUseCase, startDataOperationUseCase } from '../../../api/data-operations'
+import { type DataUseCaseContext, recoverDataOperationUseCase, requireFilesSource, startDataOperationUseCase } from '../../../api/data-operations'
 import { fail } from '../../../api/domain'
 import { resumeAppEnvUseCase, suspendAppEnvUseCase, type SuspensionUseCaseContext } from '../../../api/registry/suspension'
 import { dailyBackups } from '../../../backups'
@@ -200,6 +201,8 @@ const startInput = z.discriminatedUnion('kind', [
 		kind: z.literal('import'),
 		dump: z.string().regex(IMPORT_DUMP_PATTERN),
 		digest: z.string().regex(IMPORT_DIGEST_PATTERN),
+		filesFrom: z.object({ env: envField, digest: z.string().regex(IMPORT_DIGEST_PATTERN), count: z.number().int().min(1).max(IMPORT_FILES_MAX_KEYS) })
+			.optional(),
 	}),
 ])
 type StartInput = z.infer<typeof startInput>
@@ -276,7 +279,7 @@ export const startDataOperationKind = requestKind<StartInput, OperationBefore>({
 	before: operationBefore,
 	coordinates: (input) => ({ appId: input.appId, env: input.env }),
 	requesterAction: CONTROL_ACTIONS.DATA_MANAGE,
-	admit: (c, input) => {
+	admit: async (c, input, requester) => {
 		if (input.kind === 'backup') fail(501, 'backups are not available in this release')
 		requireOperations(c)
 		if (input.kind === 'restore' || input.kind === 'relocate' || input.kind === 'import') {
@@ -289,13 +292,21 @@ export const startDataOperationKind = requestKind<StartInput, OperationBefore>({
 		if (input.kind === 'import' && (c.provider.filesRelocation === undefined || c.provider.dumpUploads === undefined)) {
 			fail(409, "this installation's provider takes no upload of a dump")
 		}
-		return Promise.resolve()
+		// The requester asks to copy the environment's stored files, so they must see it, as whoever executes it must.
+		if (input.kind === 'import') await requireFilesSource({ repositories: c.repositories, auth: requester }, input)
 	},
-	// An import writes rows no agent or key wrote unseen: its approver holds the content grant no preset carries.
-	refuseApprover: (approver, input) =>
-		input.kind !== 'import' || approver.can(CONTROL_ACTIONS.DATA_CONTENT_WRITE)
-			? null
-			: `approving runs the import as you, and you do not hold global ${CONTROL_ACTIONS.DATA_CONTENT_WRITE}; another person decides it`,
+	// An import writes rows no agent or key wrote unseen: its approver holds the content grant no preset carries. One that
+	// copies stored files moves another environment's content too, so its approver may read content as well.
+	refuseApprover: (approver, input) => {
+		if (input.kind !== 'import') return null
+		if (!approver.can(CONTROL_ACTIONS.DATA_CONTENT_WRITE)) {
+			return `approving runs the import as you, and you do not hold global ${CONTROL_ACTIONS.DATA_CONTENT_WRITE}; another person decides it`
+		}
+		if (input.filesFrom !== undefined && !approver.can(CONTROL_ACTIONS.DATA_CONTENT_READ)) {
+			return `approving copies the stored files of ${input.appId}@${input.filesFrom.env} as you, and you do not hold global ${CONTROL_ACTIONS.DATA_CONTENT_READ}; another person decides it`
+		}
+		return null
+	},
 	captureBefore: operationBeforeOf,
 	execute: (c, input, execution) =>
 		outcomeOf(async () => {
@@ -327,6 +338,10 @@ export const startDataOperationKind = requestKind<StartInput, OperationBefore>({
 				facts: [
 					{ label: 'Dump', value: ownText(input.dump) },
 					{ label: 'Manifest digest', value: ownText(input.digest) },
+					...(input.filesFrom === undefined ? [] : [
+						{ label: 'Stored files from', value: ownText(`${input.appId}@${input.filesFrom.env}`) },
+						{ label: 'Stored files copied', value: ownText(`${input.filesFrom.count}, by the keys file of SHA-256 ${input.filesFrom.digest}`) },
+					]),
 					...objectFacts(before),
 					{
 						label: 'Refused',

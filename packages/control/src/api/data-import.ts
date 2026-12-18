@@ -1,5 +1,6 @@
 // `data.imports.upload` (ADR-0099): where a dump the environment did not take is uploaded before an import of it. Control
-// assigns the dump id and hands two presigned PUT URLs into the environment's files bucket, under a key no deploy lists.
+// assigns the dump id and hands three presigned PUT URLs into the environment's files bucket, under a key no deploy
+// lists: the dump's data, its manifest, and the keys file of the stored files an import copies from another environment.
 // The URLs are credentials: they go to the caller in the answer and nowhere else, never the audit row.
 
 import { CONTROL_ACTIONS, type DataImportUploadDto } from '@fabrika/control-contract'
@@ -31,9 +32,13 @@ export async function dataImportUploadUseCase(
 	const seconds = Math.floor((expiresAt - (c.now ?? Date.now)()) / 1000)
 	if (seconds <= 0) fail(500, 'the upload window closed before it was issued')
 	const keys = importDumpKeys(dump)
-	let urls: readonly [string, string]
+	let urls: readonly [string, string, string]
 	try {
-		urls = await Promise.all([uploads.uploadUrl(bucket, keys.data, seconds, c.signal), uploads.uploadUrl(bucket, keys.manifest, seconds, c.signal)])
+		urls = await Promise.all([
+			uploads.uploadUrl(bucket, keys.data, seconds, c.signal),
+			uploads.uploadUrl(bucket, keys.manifest, seconds, c.signal),
+			uploads.uploadUrl(bucket, keys.files, seconds, c.signal),
+		])
 	} catch {
 		// The provider's error may quote what it signed with; only the fact leaves.
 		fail(502, "the provider could not issue an upload into the environment's files bucket")
@@ -45,6 +50,6 @@ export async function dataImportUploadUseCase(
 		resourceId: `${input.appId}/${input.env}`,
 		metadata: { appId: input.appId, env: input.env, dump, expiresAt },
 	})
-	const [dataUrl, manifestUrl] = urls
-	return { dump, dataUrl, manifestUrl, expiresAt, contractDigest: access.contractDigest }
+	const [dataUrl, manifestUrl, filesUrl] = urls
+	return { dump, dataUrl, manifestUrl, filesUrl, expiresAt, contractDigest: access.contractDigest }
 }

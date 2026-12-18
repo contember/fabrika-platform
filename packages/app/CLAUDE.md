@@ -133,7 +133,8 @@ src/
                       foreignHost checks the digest and variables at start, admit runs the hop checks of
                       implement/hop.ts and request-checks.ts. PLATFORM PROTOCOL: change it only additively
   dump-file.ts        @fabrika/app/dump — dumpSqliteFile: a SQLite file's consistent dump under the object `import`,
-                      the export's own steps in one read transaction, its parts in memory (ADR-0099); Bun only
+                      the export's own steps in one read transaction, its parts in memory (ADR-0099); Bun only.
+                      dumpSqliteFileWithStoredFiles adds its stored files' keys from the same transaction
   bun.ts              Bun handler, background-task tracking, graceful drain; serveContract; the local `directory`
                       mail provider, which boot honours only under a loopback issuer
   disk-assets.ts      diskAssets: the SPA mounts from their build directories, as the Bun deploy and the test kit serve them

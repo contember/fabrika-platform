@@ -56,15 +56,16 @@ describe('a dump upload', () => {
 		expect(sent).toEqual([])
 	})
 
-	test('reads back what was written, null for none, and refuses more than the bound', async () => {
+	test('reads back what was written, null for none, and too_large past the bound', async () => {
 		const objects = new Map([[`${S3}/${BUCKET}/${KEY}`, new TextEncoder().encode('{"a":1}')]])
 		const { uploads, sent } = cloudflare((url) => {
 			const bytes = objects.get(url)
 			return bytes === undefined ? new Response('<Error><Code>NoSuchKey</Code></Error>', { status: 404 }) : new Response(bytes)
 		})
-		expect(new TextDecoder().decode((await uploads.read(BUCKET, KEY, 100, signal)) ?? new Uint8Array())).toBe('{"a":1}')
+		expect(await uploads.read(BUCKET, KEY, 100, signal)).toEqual(new TextEncoder().encode('{"a":1}'))
+		expect(await uploads.read(BUCKET, KEY, 7, signal)).toEqual(new TextEncoder().encode('{"a":1}'))
 		expect(await uploads.read(BUCKET, `${KEY}.missing`, 100, signal)).toBeNull()
-		expect(String(await failure(() => uploads.read(BUCKET, KEY, 3, signal)))).toContain('more than 3 bytes')
+		expect(await uploads.read(BUCKET, KEY, 6, signal)).toBe('too_large')
 		expect(sent.every((request) => request.redirect === 'manual')).toBe(true)
 	})
 

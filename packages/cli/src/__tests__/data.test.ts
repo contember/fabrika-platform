@@ -1,4 +1,4 @@
-import { OPS_ROW_COUNT_CAP, type OpsContentView, opsImportDigest, type OpsView, readOpsDumpManifest } from '@fabrika/auth-core'
+import { OPS_ROW_COUNT_CAP, type OpsContentView, opsImportDigest, type OpsView, readOpsDumpManifest, sha256Hex } from '@fabrika/auth-core'
 import type { DataBackupDto, DataOperationDto } from '@fabrika/control-contract'
 import { Database } from 'bun:sqlite'
 import { afterEach, describe, expect, test } from 'bun:test'
@@ -52,6 +52,7 @@ const OPERATION: DataOperationDto = {
 	rollbackAndOpen: false,
 	importDump: null,
 	importRefusal: null,
+	filesFrom: null,
 }
 const STUCK_ID = '0192c4a0-0000-7000-8000-0000000000aa'
 const OPERATION_LINE = `${OPERATION.id}\tmaintenance\trunning\trestrict\tread-only\t8\t-\t2025-10-24T12:00:00.000Z`
@@ -294,6 +295,24 @@ describe('env maintenance', () => {
 				'Control returned an unreadable data operation',
 			)
 		}
+	})
+
+	test("names on stderr the stored files an import's copy found missing in the source bucket, and nothing when none was", async () => {
+		const copied = {
+			...OPERATION,
+			kind: 'import',
+			state: 'succeeded',
+			filesFrom: { env: 'stage', digest: 'c'.repeat(64), count: 5, copied: 3, missing: 2 },
+		}
+		fakeControl({ result: copied })
+		const { err } = await captureOutput(() => runEnvCli('maintenance', ['notes', 'prod', 'read-only'], CONTROL_ENV))
+		expect(err).toBe("2 of 5 stored files were missing from stage's files bucket and were not copied")
+		fakeControl({ result: { items: [copied], nextCursor: null } })
+		expect((await captureOutput(() => runEnvCli('operations', ['notes', 'prod'], CONTROL_ENV))).err).toBe(
+			`${OPERATION.id}: 2 of 5 stored files were missing from stage's files bucket and were not copied`,
+		)
+		fakeControl({ result: { ...copied, filesFrom: { ...copied.filesFrom, copied: 5, missing: 0 } } })
+		expect((await captureOutput(() => runEnvCli('maintenance', ['notes', 'prod', 'read-only'], CONTROL_ENV))).err).toBe('')
 	})
 
 	test('--json prints the operation as JSON', async () => {
@@ -775,6 +794,7 @@ describe('env import', () => {
 		dump: DUMP,
 		dataUrl: linkOf('data.ndjson.gz'),
 		manifestUrl: linkOf('manifest.json'),
+		filesUrl: linkOf('files.txt'),
 		expiresAt: Date.now() + 600_000,
 		contractDigest: `sha256:${'b'.repeat(64)}`,
 		...overrides,
@@ -816,14 +836,21 @@ describe('env import', () => {
 		return seen
 	}
 
-	/** A SQLite file of one table and two rows, in a directory of its own; `use` gets its path. */
-	const withFile = async (use: (path: string) => Promise<void>): Promise<void> => {
+	/**
+	 * A SQLite file of one table and two rows, in a directory of its own; `use` gets its path. With `storedFiles`, it has a
+	 * stored files table too, one row per key given, in that order.
+	 */
+	const withFile = async (use: (path: string) => Promise<void>, storedFiles?: readonly string[]): Promise<void> => {
 		const directory = mkdtempSync(join(tmpdir(), 'fabrika-env-import-'))
 		try {
 			const path = join(directory, 'local.sqlite')
 			const database = new Database(path, { create: true })
 			database.run('CREATE TABLE notes (id TEXT PRIMARY KEY, body TEXT NOT NULL)')
 			database.run("INSERT INTO notes VALUES ('0192c4a0-0000-7000-8000-000000000101', 'one'), ('0192c4a0-0000-7000-8000-000000000102', 'two')")
+			if (storedFiles !== undefined) {
+				database.run('CREATE TABLE fabrika_files (id INTEGER PRIMARY KEY, object_key TEXT NOT NULL)')
+				for (const key of storedFiles) database.run('INSERT INTO fabrika_files (object_key) VALUES (?)', [key])
+			}
 			database.close()
 			await use(path)
 		} finally {
@@ -850,6 +877,7 @@ describe('env import', () => {
 
 			expect(seen.rpc.map((call) => call.method)).toEqual(['data.imports.upload', 'data.start'])
 			expect(seen.rpc[0]?.input).toEqual({ appId: 'notes', env: 'stage' })
+			// Without --files-from no keys file goes up, though Control handed a link for one.
 			expect(seen.puts.map((put) => put.url)).toEqual([linkOf('data.ndjson.gz'), linkOf('manifest.json')])
 			expect(seen.puts.every((put) => put.redirect === 'manual')).toBe(true)
 			const manifest = readOpsDumpManifest(new TextDecoder().decode(seen.puts[1]?.body))
@@ -888,6 +916,83 @@ describe('env import', () => {
 				expect(seen.rpc.map((call) => call.method)).toEqual(['data.imports.upload'])
 			}
 		})
+	})
+
+	test('--files-from uploads the distinct, sorted keys of the stored files beside the dump and names their digest and count', async () => {
+		await withFile(async (path) => {
+			const seen = fakeImport([{ result: upload() }, waiting])
+			const { failure, err } = await failureOf(() => runEnvCli('import', ['notes', 'stage', path, '--files-from=prod'], CONTROL_ENV))
+			expect(failure).toBeInstanceOf(ApprovalPendingError)
+			expect(seen.puts.map((put) => put.url)).toEqual([linkOf('data.ndjson.gz'), linkOf('manifest.json'), linkOf('files.txt')])
+			const keys = 'avatar/0192c4a0-0000-7000-8000-000000000201\navatar/0192c4a0-0000-7000-8000-000000000202\ndoc/0192c4a0-0000-7000-8000-000000000203'
+			expect(new TextDecoder().decode(seen.puts[2]?.body)).toBe(keys)
+			const manifest = readOpsDumpManifest(new TextDecoder().decode(seen.puts[1]?.body))
+			expect(seen.rpc[1]?.input).toEqual({
+				appId: 'notes',
+				env: 'stage',
+				kind: 'import',
+				dump: DUMP,
+				digest: manifest === null ? '' : opsImportDigest(manifest),
+				filesFrom: { env: 'prod', digest: sha256Hex(keys), count: 3 },
+			})
+			expect(err).toContain('the import copies 3 stored files from prod first')
+			expect(err).not.toContain(SIGNATURE)
+		}, [
+			'doc/0192c4a0-0000-7000-8000-000000000203',
+			'avatar/0192c4a0-0000-7000-8000-000000000202',
+			'avatar/0192c4a0-0000-7000-8000-000000000201',
+			'avatar/0192c4a0-0000-7000-8000-000000000202',
+		])
+	})
+
+	test('--files-from uploads the keys of the stored files the dump holds, though the file is written after its first check', async () => {
+		const late = 'doc/0192c4a0-0000-7000-8000-000000000204'
+		await withFile(async (path) => {
+			const seen = fakeImport([{ result: upload() }, waiting])
+			const answer = globalThis.fetch
+			// Between the check before the links and the dump, a local run records another stored file.
+			globalThis.fetch = asFetch((input, init) => {
+				if (init?.method !== 'PUT' && seen.rpc.length === 0) {
+					const writer = new Database(path)
+					writer.run('INSERT INTO fabrika_files (object_key) VALUES (?)', [late])
+					writer.close()
+				}
+				return answer(input, init)
+			})
+			const { failure } = await failureOf(() => runEnvCli('import', ['notes', 'stage', path, '--files-from=prod'], CONTROL_ENV))
+			expect(failure).toBeInstanceOf(ApprovalPendingError)
+			const keys = new TextDecoder().decode(seen.puts[2]?.body)
+			expect(keys).toBe(`avatar/0192c4a0-0000-7000-8000-000000000201\n${late}`)
+			const manifest = readOpsDumpManifest(new TextDecoder().decode(seen.puts[1]?.body))
+			expect(manifest?.tables.find((table) => table.name === 'fabrika_files')?.rows).toBe(2)
+			expect(seen.rpc[1]?.input).toMatchObject({ filesFrom: { env: 'prod', digest: sha256Hex(keys), count: 2 } })
+		}, ['avatar/0192c4a0-0000-7000-8000-000000000201'])
+	})
+
+	test('--files-from on a file without stored files is refused before Control is asked for links', async () => {
+		for (const storedFiles of [undefined, []]) {
+			await withFile(async (path) => {
+				const seen = fakeImport([])
+				const { failure } = await failureOf(() => runEnvCli('import', ['notes', 'stage', path, '--files-from', 'prod'], CONTROL_ENV))
+				expect(failure instanceof Error ? failure.message : '').toContain('--files-from has nothing to copy')
+				expect(seen.rpc).toEqual([])
+			}, storedFiles)
+		}
+		await expect(runEnvCli('import', ['notes', 'stage', '/x.sqlite', '--files-from=stage'], CONTROL_ENV)).rejects.toThrow('another environment')
+		await expect(runEnvCli('restore', ['notes', 'stage', '--at=2026-01-01T00:00:00Z', '--files-from=prod'], CONTROL_ENV)).rejects.toThrow(
+			'--files-from applies to `env import` only',
+		)
+	})
+
+	test('--files-from against a Control that hands no keys link uploads nothing', async () => {
+		await withFile(async (path) => {
+			const { filesUrl: _filesUrl, ...older } = upload()
+			const seen = fakeImport([{ result: older }])
+			const { failure } = await failureOf(() => runEnvCli('import', ['notes', 'stage', path, '--files-from=prod'], CONTROL_ENV))
+			expect(failure instanceof Error ? failure.message : '').toContain('copies no stored files')
+			expect(seen.puts).toEqual([])
+			expect(seen.rpc.map((call) => call.method)).toEqual(['data.imports.upload'])
+		}, ['avatar/0192c4a0-0000-7000-8000-000000000201'])
 	})
 
 	test('a missing file is refused before Control is asked for links', async () => {

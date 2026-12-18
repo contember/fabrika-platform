@@ -143,9 +143,10 @@ export interface RequestKindDefinition<Input, Before, Asked = never> {
 	readonly asked?: AskedInput<Asked, Input>
 	/**
 	 * Refuse, when the request is created, what this release cannot execute as a request or what would only fail (`fail`
-	 * with the status to answer). A kind with `asked` checks in `hold` instead.
+	 * with the status to answer), and what the requester's own token may not ask beyond `requesterAction` (`requester`).
+	 * A kind with `asked` checks in `hold` instead.
 	 */
-	readonly admit?: (c: RequestActionContext, input: Input) => Promise<void>
+	readonly admit?: (c: RequestActionContext, input: Input, requester: AuthContext) => Promise<void>
 	/**
 	 * Why the approver may not approve it beyond `approverMayDecide`, or null: a key holds only actions its approver holds
 	 * in Control. Checked before the approval is recorded or a passkey challenge spent on it.
@@ -350,8 +351,8 @@ export function requestKind<Input, Before, Asked = never>(definition: RequestKin
 				asked: {
 					coordinates: definition.coordinates(input),
 					...requesterAtOf(input),
-					hold: async (c) => {
-						if (admit !== undefined) await admit(c, input)
+					hold: async (c, _requestId, requester) => {
+						if (admit !== undefined) await admit(c, input, requester)
 						return { action: actionOf(input), release: () => Promise.resolve() }
 					},
 				},

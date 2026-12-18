@@ -59,9 +59,11 @@ function bucketOf(stored: Map<string, string>, failing = false): { files: Provid
 		dumpUploads: {
 			uploadUrl: signed('PUT'),
 			downloadUrl: signed('GET'),
-			read: (bucket, key) => {
+			read: (bucket, key, maxBytes) => {
 				const text = stored.get(`${bucket}/${key}`)
-				return Promise.resolve(text === undefined ? null : new TextEncoder().encode(text))
+				if (text === undefined) return Promise.resolve(null)
+				const bytes = new TextEncoder().encode(text)
+				return Promise.resolve(bytes.byteLength > maxBytes ? 'too_large' : bytes)
 			},
 		},
 	}
