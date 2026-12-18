@@ -49,9 +49,18 @@ export async function startDataOperationUseCase(c: DataUseCaseContext, input: St
 	const held = c.held === undefined ? {} : { held: c.held }
 	if (input.kind === 'restore') {
 		const deps = await deployingDeps(c)
-		return dataOperationResult(
-			await startRestore(deps, { appId: input.appId, env: input.env, at: new Date(input.at).toISOString(), actor: runActor(c.auth), ...held }),
-		)
+		const { appId, env } = input
+		if ('backup' in input) {
+			// Audited before anything is recorded, so no restore of a recorded backup runs unaudited.
+			await c.auth.audit({
+				action: 'data.start',
+				resourceType: 'app_env',
+				resourceId: `${appId}/${env}`,
+				metadata: { appId, env, kind: 'restore', backup: input.backup },
+			})
+			return dataOperationResult(await startRestore(deps, { appId, env, backup: input.backup, actor: runActor(c.auth), ...held }))
+		}
+		return dataOperationResult(await startRestore(deps, { appId, env, at: new Date(input.at).toISOString(), actor: runActor(c.auth), ...held }))
 	}
 	if (input.kind === 'import') {
 		// The rows an import writes are content: only a holder of the global grant, which no preset carries, starts one, and an

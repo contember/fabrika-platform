@@ -711,8 +711,8 @@ other environment, before the provider prepares anything, and the write maps a r
   them only through the migration phase: without an installed barrier the run is refused before any provider effect,
   naming the cause. Any other provider is handed `backupBeforeMigrations` and backs up itself. A restore's deploy that
   would bring one is refused; which run is a restore's comes from its record (`RestoreRepository.namesRun`). A dry run and a dev bootstrap are handed nothing.
-- **A side restore is a `restore` data operation (`startRestore`, `data.start` kind `restore` with a past `at`;
-  ADR-0070 §9).** `data.start` only records it, the operation and its `app_env_restores` row in one lease-fenced batch,
+- **A side restore is a `restore` data operation (`startRestore`, `data.start` kind `restore` with a past `at`, or
+  with `backup` instead; ADR-0070 §9).** `data.start` only records it, the operation and its `app_env_restores` row in one lease-fenced batch,
   and returns it at `list`; the maintenance pass (`runBackupSchedule`, both hosts) owns it and drives it under the lease
   as a successor, bounded per pass. Control records the pointer per environment (`app_env_application_objects`: the
   serving object and the listed ones, at most 16), and every deploy (`deployUnder` →
@@ -740,6 +740,17 @@ other environment, before the provider prepares anything, and the write maps a r
   else the original, pointed back first. It settles with the clone `open` and the original `inspect` without the
   clone's boot, so a clone that never boots is a broken deploy an ordinary deploy repairs; only the rewind needs
   `serve`'s boot answer. A restore deploy without an outcome or an unclear answer leaves the recovery interrupted.
+- **A restore of a recorded backup is a side restore whose clone loads that backup (`data.start` kind `restore` with
+  `backup`, exclusive of `at`; ADR-0070 §9).** The start (`restorableBackup`, `describedBackup`, on the direct and the
+  approved path) refuses a backup of another environment as absent (404), one not `succeeded`, expired (`backupExpired`),
+  whose manifest no longer `describes` its recorded export, on a framework before `DATA_IMPORT_SINCE`
+  (`framework_too_old`), or whose ledger is not the serving object's (`ledger_mismatch`); it is audited as `data.start`
+  with the backup. It records `restore_backup` and the manifest's `opsImportDigest` as `restore_backup_digest`
+  (migration `0066`; `restoreBackup` in the DTO, kind still `restore`). `import` (`importChosen`) checks the expiry
+  again (`backup_expired`), reads the manifest again, which must describe the backup (`import_failed` otherwise) and
+  have the digest (`import_mismatch`), and loads the chosen dump instead of the freeze backup with every importer step
+  naming the digest. `serve` ends it as it ends an import (`rewindsNothing`): `prepare` proves the pointer moved, and
+  so does its `bookmark_unavailable`; nothing is armed, no `rewound` backup is taken.
 - **An import is a side restore from an uploaded dump (`startImport`, `data.start` kind `import`; `src/data-import.ts`,
   ADR-0099).** `data.imports.upload` (`src/api/data-import.ts`, `data.manage`) assigns the dump id and answers three
   presigned `PUT` links (data, manifest, stored-file keys) into the files bucket from the provider's `dumpUploads`;

@@ -799,6 +799,107 @@ for (const backend of backends) {
 				expect(decided).toMatchObject({ state: 'executed', result: { id: decided.operationId, kind: 'restore', state: 'running' } })
 			})
 
+			test('a restore of a recorded backup names it and no time, and is held to that backup when it executes', async () => {
+				const w = await world('object')
+				await succeededRun(w)
+				const backup = uuidv7()
+				const both = await status(ask(w, 'data.start', { appId: 'notes', env: 'prod', kind: 'restore', at: '2026-01-01T00:00:00.000Z', backup }))
+				expect(both).toMatchObject({ status: 400, message: expect.stringContaining('exactly one of at and backup') })
+				expect((await status(ask(w, 'data.start', { appId: 'notes', env: 'prod', kind: 'restore' }))).status).toBe(400)
+				const { id } = await ask(w, 'data.start', { appId: 'notes', env: 'prod', kind: 'restore', backup })
+				const page = await getApprovalRequestUseCase(context(w, BOB), id)
+				expect(page.description.facts).toContainEqual({ label: 'Backup', value: { text: backup, agent: false } })
+				expect(page.description.facts).toContainEqual({
+					label: 'Taken',
+					value: { text: 'not a backup of this environment: the start refuses it', agent: false },
+				})
+				// The approved path runs the same start: a backup that is not the environment's records nothing.
+				const decided = await decide(w, id, 'approve')
+				expect(decided).toMatchObject({ state: 'failed', error: expect.stringContaining('not one of this environment') })
+				expect(await operations(w)).toEqual([])
+			})
+
+			/**
+			 * Records a backup of notes@prod taken by a daily `backup` operation, or the `rewound` one of a restore to `at`,
+			 * settled `succeeded` unless `running`.
+			 */
+			async function recordBackup(w: World, options: { rewoundAt?: string; running?: boolean } = {}) {
+				const holder = uuidv7()
+				expect(await w.locks.acquire(runLeaseKey('notes', 'prod'), holder, LEASE_TTL_MS)).toBe(true)
+				const fence = () => ({ holder, nowMs: Date.now() })
+				const operation = { id: uuidv7(), appId: 'notes', env: 'prod', targetMode: 'read-only' as const, generation: 1, actor: 'user:test' }
+				const taking = await w.db.dataOperations.create(
+					options.rewoundAt === undefined
+						? { ...operation, kind: 'backup', step: 'restrict' }
+						: {
+							...operation,
+							kind: 'restore',
+							step: 'check',
+							restore: { at: options.rewoundAt, original: 'application', clone: 'application-clone' },
+						},
+					fence(),
+				)
+				const backup = await w.db.backups.create({
+					id: uuidv7(),
+					appId: 'notes',
+					env: 'prod',
+					operationId: taking?.id ?? '',
+					object: 'application',
+					preMigration: false,
+					rewound: options.rewoundAt !== undefined,
+				}, fence())
+				if (backup === null) throw new Error('no backup recorded')
+				if (options.running !== true) expect(await w.db.backups.settle({ backupId: backup.id, outcome: 'succeeded' }, fence())).toBe(true)
+				await w.locks.release(runLeaseKey('notes', 'prod'), holder)
+				return backup
+			}
+
+			test('a restore of a recorded backup shows when and by what it was taken, what stops serving, and what is not kept', async () => {
+				const w = await world('object')
+				await succeededRun(w)
+				const backup = await recordBackup(w)
+				const taken = new Date(backup.created_at * 1000).toISOString()
+
+				const { id } = await ask(w, 'data.start', { appId: 'notes', env: 'prod', kind: 'restore', backup: backup.id })
+				const facts = (await getApprovalRequestUseCase(context(w, BOB), id)).description.facts
+				expect(facts).toContainEqual({ label: 'Taken', value: { text: `${taken}, a daily backup of object application`, agent: false } })
+				expect(facts).toContainEqual({ label: 'Stops serving', value: { text: `every write since ${taken}`, agent: false } })
+				expect(facts.map((fact) => fact.label)).not.toContain('Rows as of')
+				const text = (label: string) => facts.find((fact) => fact.label === label)?.value.text ?? ''
+				expect(text('Refused')).toContain('a manifest that no longer describes it')
+				expect(text('Jobs')).toContain('reconcile it before restoring')
+				expect(text('Kept')).toContain("the installation's file retention")
+			})
+
+			test("a rewound backup's writes stop serving from its restore's target time, not from when it was exported", async () => {
+				const w = await world('object')
+				await succeededRun(w)
+				const at = '2026-01-01T00:00:00.000Z'
+				const backup = await recordBackup(w, { rewoundAt: at })
+				const taken = new Date(backup.created_at * 1000).toISOString()
+
+				const { id } = await ask(w, 'data.start', { appId: 'notes', env: 'prod', kind: 'restore', backup: backup.id })
+				const facts = (await getApprovalRequestUseCase(context(w, BOB), id)).description.facts
+				expect(facts).toContainEqual({ label: 'Taken', value: { text: `${taken}, a rewound backup of object application`, agent: false } })
+				expect(facts).toContainEqual({
+					label: 'Rows as of',
+					value: { text: `${at}, the target time of the restore that took it; the rewind may land up to about a minute earlier`, agent: false },
+				})
+				expect(facts).toContainEqual({
+					label: 'Stops serving',
+					value: { text: `every write since ${at}, and up to about a minute before it`, agent: false },
+				})
+			})
+
+			test('a request for a backup that has not succeeded is refused before it is recorded, as the start refuses it', async () => {
+				const w = await world('object')
+				await succeededRun(w)
+				const backup = await recordBackup(w, { running: true })
+				const asked = await status(ask(w, 'data.start', { appId: 'notes', env: 'prod', kind: 'restore', backup: backup.id }))
+				expect(asked).toMatchObject({ status: 409, message: expect.stringContaining('that backup did not succeed') })
+				expect(await w.db.approvalRequests.listPending(10)).toEqual([])
+			})
+
 			test('a change of the serving object since the request closes a restore stale', async () => {
 				const w = await world('object')
 				await succeededRun(w)

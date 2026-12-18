@@ -148,6 +148,13 @@ export interface DataOperationRow {
 	/** How many keys the copy copied, and how many the source bucket did not hold. */
 	files_copied: number
 	files_missing: number
+	/**
+	 * A `restore` whose clone loads one of the environment's recorded backups instead of the freeze backup (ADR-0070 §9):
+	 * that backup's id. It ends once the clone serves, and nothing is rewound. `null` for every other operation.
+	 */
+	restore_backup: string | null
+	/** The digest of that backup's manifest Control verified at the start, which every importer step names; `null` with it. */
+	restore_backup_digest: string | null
 }
 
 export interface DataOperationFields {
@@ -168,7 +175,7 @@ export type DataOperationInput =
 		| { kind: Exclude<DataOperationKind, 'recovery' | 'migrate' | 'restore' | 'relocate'> }
 		| { kind: 'recovery'; recovers: { operationId: string; resolution: DataOperationResolution } }
 		| { kind: 'migrate'; runId: string; recordsBookmark: boolean; dataLoss: boolean }
-		| { kind: 'restore'; restore: { at: string; original: string; clone: string }; import?: OperationImport }
+		| { kind: 'restore'; restore: { at: string; original: string; clone: string }; import?: OperationImport; backup?: { id: string; digest: string } }
 		| { kind: 'relocate'; relocation: RelocationBuckets }
 	)
 
@@ -306,8 +313,8 @@ export class DataOperationRepository {
 				.prepare(`INSERT INTO app_env_data_operations
 					(id, app_id, env, kind, step, target_mode, generation, state, error_code, actor, created_at, updated_at, finished_at,
 						recovers_operation_id, resolution, run_id, records_bookmark, data_loss, recovery_rollback, import_dump, import_digest,
-						files_from_env, files_from_digest, files_from_count)
-				SELECT ?, ?, ?, ?, ?, ?, ?, 'running', NULL, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+						files_from_env, files_from_digest, files_from_count, restore_backup, restore_backup_digest)
+				SELECT ?, ?, ?, ?, ?, ?, ?, 'running', NULL, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
 				WHERE EXISTS (SELECT 1 FROM deploy_locks WHERE lock_key = ? AND holder = ? AND expires_at > ?)
 				RETURNING *`)
 				.bind(
@@ -332,6 +339,8 @@ export class DataOperationRepository {
 					input.kind === 'restore' ? input.import?.filesFrom?.env ?? null : null,
 					input.kind === 'restore' ? input.import?.filesFrom?.digest ?? null : null,
 					input.kind === 'restore' ? input.import?.filesFrom?.count ?? null : null,
+					input.kind === 'restore' ? input.backup?.id ?? null : null,
+					input.kind === 'restore' ? input.backup?.digest ?? null : null,
 					key,
 					fence.holder,
 					fence.nowMs,

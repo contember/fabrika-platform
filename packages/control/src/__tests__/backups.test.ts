@@ -8,10 +8,11 @@ import { type SqlDatabase, SqlDeployLocks, uuidv7 } from '@fabrika/platform'
 import type { ControlProvider, ProviderApprovedAccess } from '@fabrika/provider-contract'
 import { afterEach, describe, expect, test } from 'bun:test'
 import { notesArtifact } from '../../../auth-core/src/__tests__/fixtures/notes-artifact'
-import { BACKUP_INTERVAL_S, BACKUP_RETENTION_S, BACKUP_RETRY_S, type BackupScheduleDeps, listBackups, runBackupSchedule } from '../backups'
+import { BACKUP_INTERVAL_S, BACKUP_RETRY_S, type BackupScheduleDeps, listBackups, runBackupSchedule } from '../backups'
 import {
 	advanceDataOperation,
 	BACKUP_FAILED_CODE,
+	BACKUP_RETENTION_S,
 	type DataOperationDeps,
 	httpOpsTransport,
 	type OpsTarget,

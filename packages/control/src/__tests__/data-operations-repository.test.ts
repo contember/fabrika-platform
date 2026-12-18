@@ -165,6 +165,8 @@ for (const backend of backends) {
 				files_after: null,
 				files_copied: 0,
 				files_missing: 0,
+				restore_backup: null,
+				restore_backup_digest: null,
 			})
 			expect(await operations.get(refused.id)).toEqual(created)
 		})

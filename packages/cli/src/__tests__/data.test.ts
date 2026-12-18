@@ -53,6 +53,7 @@ const OPERATION: DataOperationDto = {
 	importDump: null,
 	importRefusal: null,
 	filesFrom: null,
+	restoreBackup: null,
 }
 const STUCK_ID = '0192c4a0-0000-7000-8000-0000000000aa'
 const OPERATION_LINE = `${OPERATION.id}\tmaintenance\trunning\trestrict\tread-only\t8\t-\t2025-10-24T12:00:00.000Z`
@@ -673,6 +674,61 @@ describe('env restore', () => {
 		)
 		fakeControl({ error: { type: 'conflict', message: "the environment's object list is full (16 names): no clone can be listed" } }, 409)
 		await expect(runEnvCli('restore', ['notes', 'prod', `--at=${AT}`], CONTROL_ENV)).rejects.toThrow('conflict: ')
+	})
+
+	test('--backup serves a recorded backup again: it sends the backup, and the operation names it', async () => {
+		const backup = '0192c4a0-0000-7000-8000-00000000b4c0'
+		for (const flags of [[`--backup=${backup}`], ['--backup', backup]]) {
+			const control = fakeControl({ result: { ...RESTORE, restoreBackup: backup } })
+			const { out, err } = await captureOutput(() => runEnvCli('restore', ['notes', 'prod', ...flags], CONTROL_ENV))
+			expect(control.calls[0]?.body).toEqual({ method: 'data.start', input: { appId: 'notes', env: 'prod', kind: 'restore', backup } })
+			expect(out).toBe(`${OPERATION.id}\trestore\trunning\tlist\topen\t8\t-\t2025-10-24T12:00:00.000Z`)
+			expect(err).toBe(`follow it: fabrika env operations notes prod\nrequested backup ${backup}`)
+		}
+		fakeControl({ result: { ...RESTORE, state: 'succeeded', step: 'serve', restoreBackup: backup } })
+		const served = await captureOutput(() => runEnvCli('restore', ['notes', 'prod', `--backup=${backup}`], CONTROL_ENV))
+		expect(served.err).toBe(`it serves backup ${backup} again`)
+		fakeControl({ result: { ...RESTORE, restoreBackup: backup } })
+		const json = await captureOutput(() => runEnvCli('restore', ['notes', 'prod', `--backup=${backup}`, '--json'], CONTROL_ENV))
+		expect(JSON.parse(json.out)).toMatchObject({ kind: 'restore', restoreBackup: backup })
+	})
+
+	test('--backup is refused with --at, without an id, with an id that is none, and on another command, before anything is sent', async () => {
+		const control = fakeControl({ result: RESTORE })
+		const backup = '0192c4a0-0000-7000-8000-00000000b4c0'
+		await expect(runEnvCli('restore', ['notes', 'prod', `--at=${AT}`, `--backup=${backup}`], CONTROL_ENV)).rejects.toThrow(
+			'--at and --backup exclude each other',
+		)
+		await expect(runEnvCli('restore', ['notes', 'prod', '--backup'], CONTROL_ENV)).rejects.toThrow('Usage: fabrika env restore')
+		const invalid = runEnvCli('restore', ['notes', 'prod', '--backup=latest-secret'], CONTROL_ENV)
+		await expect(invalid).rejects.toThrow('--backup takes a backup id, a UUID as `fabrika env backups` lists it')
+		await expect(runEnvCli('restore', ['notes', 'prod', '--backup=latest-secret'], CONTROL_ENV)).rejects.not.toThrow('latest-secret')
+		await expect(runEnvCli('relocate-files', ['notes', 'prod', `--backup=${backup}`], CONTROL_ENV)).rejects.toThrow(
+			'--backup applies to `env restore` only',
+		)
+		expect(control.calls).toEqual([])
+	})
+
+	test("an older Control's refusal of --backup says the release does not offer it; another refusal prints as its code", async () => {
+		const backup = '0192c4a0-0000-7000-8000-00000000b4c0'
+		// What an older Control's strict start schema answers: the restore lacks \`at\` and holds a key it does not know.
+		fakeControl({
+			error: {
+				type: 'validation',
+				message: 'at: Required',
+				issues: [
+					{ path: 'at', code: 'invalid_type', message: 'Required' },
+					{ path: '', code: 'unrecognized_keys', message: "Unrecognized key(s) in object: 'backup'" },
+				],
+			},
+		}, 400)
+		await expect(runEnvCli('restore', ['notes', 'prod', `--backup=${backup}`], CONTROL_ENV)).rejects.toThrow(
+			'this release of the control plane does not offer --backup',
+		)
+		fakeControl({ error: { type: 'conflict', message: 'that backup is past its 30-day retention: it is never restored' } }, 409)
+		await expect(runEnvCli('restore', ['notes', 'prod', `--backup=${backup}`], CONTROL_ENV)).rejects.toThrow(
+			'conflict: that backup is past its 30-day retention',
+		)
 	})
 
 	test('a failed restore is an answer: it prints with its code and names the recovery on stderr', async () => {

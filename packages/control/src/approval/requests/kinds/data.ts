@@ -16,13 +16,13 @@ import {
 import type { JsonValue } from '@fabrika/provider-contract'
 import { z } from 'zod'
 import { setBackupScheduleUseCase } from '../../../api/backup-schedule'
-import { NO_DEPLOYS } from '../../../api/data-operation-result'
+import { BACKUP_NOT_SUCCEEDED, NO_DEPLOYS } from '../../../api/data-operation-result'
 import { type DataUseCaseContext, recoverDataOperationUseCase, requireFilesSource, startDataOperationUseCase } from '../../../api/data-operations'
 import { fail } from '../../../api/domain'
 import { resumeAppEnvUseCase, suspendAppEnvUseCase, type SuspensionUseCaseContext } from '../../../api/registry/suspension'
 import { dailyBackups } from '../../../backups'
 import { recordedMaintenance, recordedObjects, toDataOperationDto } from '../../../data-operations'
-import type { DataOperationRow } from '../../../db'
+import type { BackupRow, DataOperationRow } from '../../../db'
 import {
 	type RequestActionContext,
 	type RequestExecution,
@@ -189,11 +189,21 @@ function suspensionKind(kind: 'apps.environments.suspend' | 'apps.environments.r
 export const suspendAppEnvKind = suspensionKind('apps.environments.suspend')
 export const resumeAppEnvKind = suspensionKind('apps.environments.resume')
 
-/** `data.start` as its procedure takes it, read without `.strict()` so a stored row parses again. */
+/**
+ * `data.start` as its procedure takes it, read without `.strict()` so a stored row parses again; a restore names exactly
+ * one of `at` and `backup`. A release before `backup` reads a stored restore of a backup as one without its time, which
+ * it refuses, so it never executes one.
+ */
 const startInput = z.discriminatedUnion('kind', [
 	z.object({ appId: appIdField, env: envField, kind: z.literal('maintenance'), mode: z.enum(['open', 'read-only', 'closed', 'inspect']) }),
 	z.object({ appId: appIdField, env: envField, kind: z.literal('backup') }),
-	z.object({ appId: appIdField, env: envField, kind: z.literal('restore'), at: z.string().datetime({ offset: true }) }),
+	z.object({
+		appId: appIdField,
+		env: envField,
+		kind: z.literal('restore'),
+		at: z.string().datetime({ offset: true }).optional(),
+		backup: z.string().uuid().optional(),
+	}),
 	z.object({ appId: appIdField, env: envField, kind: z.literal('relocate') }),
 	z.object({
 		appId: appIdField,
@@ -204,7 +214,14 @@ const startInput = z.discriminatedUnion('kind', [
 		filesFrom: z.object({ env: envField, digest: z.string().regex(IMPORT_DIGEST_PATTERN), count: z.number().int().min(1).max(IMPORT_FILES_MAX_KEYS) })
 			.optional(),
 	}),
-])
+]).transform((input, ctx) => {
+	if (input.kind !== 'restore') return input
+	const { at, backup, ...target } = input
+	if (at !== undefined && backup === undefined) return { ...target, at }
+	if (backup !== undefined && at === undefined) return { ...target, backup }
+	ctx.addIssue({ code: z.ZodIssueCode.custom, message: 'a restore names exactly one of at and backup' })
+	return z.NEVER
+})
 type StartInput = z.infer<typeof startInput>
 
 const recoverInput = z.object({ appId: appIdField, env: envField, operationId: z.string().min(1), resolution: z.enum(DATA_OPERATION_RESOLUTIONS) })
@@ -219,8 +236,24 @@ const RESOLUTION_TEXT: Readonly<Record<RecoverInput['resolution'], string>> = {
 
 const objectsField = z.object({ serving: z.string(), listed: z.array(z.string()) })
 
-/** What a data operation binds: the environment, and the object serving it with the object list (a restore adds a clone). */
-const operationBefore = z.object({ generation: z.number(), objects: objectsField })
+/**
+ * The backup a restore of a recorded backup names, as the page shows it: the object it was taken from, when, and by
+ * what (`daily`, `pre-migration`, `freeze` for a restore's backup before it freezes, `rewound`), and for a `rewound` one
+ * the target time of the restore that took it, which its rows hold; `null` when it is not the environment's.
+ */
+const backupField = z.object({
+	object: z.string(),
+	createdAt: z.number(),
+	origin: z.enum(['daily', 'pre-migration', 'freeze', 'rewound']),
+	rowsAt: z.string().optional(),
+})
+type BackupBefore = z.infer<typeof backupField>
+
+/**
+ * What a data operation binds: the environment, and the object serving it with the object list (a restore adds a clone);
+ * a restore of a recorded backup also the backup.
+ */
+const operationBefore = z.object({ generation: z.number(), objects: objectsField, backup: backupField.nullable().optional() })
 type OperationBefore = z.infer<typeof operationBefore>
 
 /** A recovery binds the state of the operation it recovers too. */
@@ -233,6 +266,53 @@ function objectsOf(objects: ApplicationObjects): z.infer<typeof objectsField> {
 
 async function operationBeforeOf(c: RequestKindContext, input: { readonly appId: string; readonly env: string }): Promise<OperationBefore> {
 	return { generation: await generationOf(c, input.appId, input.env), objects: objectsOf(await recordedObjects(c, input)) }
+}
+
+async function backupBeforeOf(
+	c: RequestKindContext,
+	input: { readonly appId: string; readonly env: string },
+	id: string,
+): Promise<BackupBefore | null> {
+	const backup = await c.repositories.backups.get(id)
+	if (backup === null || backup.app_id !== input.appId || backup.env !== input.env) return null
+	// A running backup's export may start again under another dump, which no approval would then have seen.
+	if (backup.state !== 'succeeded') fail(409, BACKUP_NOT_SUCCEEDED)
+	const taking = await c.repositories.dataOperations.get(backup.operation_id)
+	const origin = backupOrigin(backup, taking?.kind)
+	const before = { object: backup.object, createdAt: backup.created_at, origin }
+	if (origin !== 'rewound') return before
+	const restore = await c.repositories.restores.get(backup.operation_id)
+	return restore === null ? before : { ...before, rowsAt: restore.at }
+}
+
+function backupOrigin(backup: Pick<BackupRow, 'pre_migration' | 'rewound'>, taking: DataOperationRow['kind'] | undefined): BackupBefore['origin'] {
+	if (backup.pre_migration === 1) return 'pre-migration'
+	if (backup.rewound === 1) return 'rewound'
+	// Only the schedule starts a `backup` operation; a restore's other backup is the one it takes before it freezes.
+	return taking === 'restore' ? 'freeze' : 'daily'
+}
+
+async function startBeforeOf(c: RequestKindContext, input: StartInput): Promise<OperationBefore> {
+	const before = await operationBeforeOf(c, input)
+	return input.kind === 'restore' && 'backup' in input ? { ...before, backup: await backupBeforeOf(c, input, input.backup) } : before
+}
+
+/** The facts of the backup a restore serves again, and what stops serving: the writes since it was taken. */
+function backupFacts(before: OperationBefore | null): ApprovalRequestDescription['facts'] {
+	const backup = before?.backup
+	if (backup === undefined) return []
+	if (backup === null) return [{ label: 'Taken', value: ownText('not a backup of this environment: the start refuses it') }]
+	const taken = new Date(backup.createdAt * 1000).toISOString()
+	return [
+		{ label: 'Taken', value: ownText(`${taken}, a ${backup.origin} backup of object ${backup.object}`) },
+		...(backup.rowsAt === undefined ? [{ label: 'Stops serving', value: ownText(`every write since ${taken}`) }] : [
+			{
+				label: 'Rows as of',
+				value: ownText(`${backup.rowsAt}, the target time of the restore that took it; the rewind may land up to about a minute earlier`),
+			},
+			{ label: 'Stops serving', value: ownText(`every write since ${backup.rowsAt}, and up to about a minute before it`) },
+		]),
+	]
 }
 
 function dataContext(c: RequestExecutionContext, execution: RequestExecution): DataUseCaseContext {
@@ -285,7 +365,7 @@ export const startDataOperationKind = requestKind<StartInput, OperationBefore>({
 		if (input.kind === 'restore' || input.kind === 'relocate' || input.kind === 'import') {
 			if (c.deploys === undefined) fail(503, NO_DEPLOYS)
 		}
-		if (input.kind === 'restore' && !(Date.parse(input.at) < Date.now())) fail(400, 'the restore time must lie in the past')
+		if (input.kind === 'restore' && 'at' in input && !(Date.parse(input.at) < Date.now())) fail(400, 'the restore time must lie in the past')
 		if (input.kind === 'relocate' && c.provider.filesRelocation === undefined) {
 			fail(409, "this installation's provider has no files bucket Control can move")
 		}
@@ -307,7 +387,7 @@ export const startDataOperationKind = requestKind<StartInput, OperationBefore>({
 		}
 		return null
 	},
-	captureBefore: operationBeforeOf,
+	captureBefore: startBeforeOf,
 	execute: (c, input, execution) =>
 		outcomeOf(async () => {
 			const started = await startDataOperationUseCase(dataContext(c, execution), input)
@@ -322,6 +402,34 @@ export const startDataOperationKind = requestKind<StartInput, OperationBefore>({
 		}),
 	follow: (c, _input, execution) => followOperation(c, execution),
 	describe: (input, before) => {
+		if (input.kind === 'restore' && 'backup' in input) {
+			return {
+				summary: [ownText(`Serve the data of ${input.appId}@${input.env} from its backup ${input.backup}, beside the original`)],
+				facts: [
+					{ label: 'Backup', value: ownText(input.backup) },
+					...backupFacts(before),
+					...objectFacts(before),
+					{
+						label: 'Refused',
+						value: ownText(
+							"when the backup is not this environment's, did not succeed, expired, has a manifest that no longer describes it, or was taken at other migrations",
+						),
+					},
+					{
+						label: 'Jobs',
+						value: ownText(
+							'work pending in the backup is pending again and the scheduler runs it, also work that completed after the backup, whose external effects (emails, payments, calls) already happened: reconcile it before restoring',
+						),
+					},
+					{
+						label: 'Kept',
+						value: ownText(
+							"the original is frozen and kept for an operator to read, with its rows. Stored files only its rows name keep their bytes for the installation's file retention after the backup's history removed them, which may be before this restore, not as long as the original is kept",
+						),
+					},
+				],
+			}
+		}
 		if (input.kind === 'restore') {
 			return {
 				summary: [ownText(`Restore the data of ${input.appId}@${input.env} as of ${input.at}, beside the original`)],

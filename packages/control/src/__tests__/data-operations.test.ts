@@ -847,6 +847,7 @@ describe('data RPC', () => {
 			'recordsBookmark',
 			'recoversOperationId',
 			'resolution',
+			'restoreBackup',
 			'revertRunId',
 			'rewindRefusal',
 			'rewound',

@@ -45,6 +45,25 @@ describe('the data operation requests (ADR-0069 §2, §3)', () => {
 		}
 	})
 
+	test('a restore names exactly one of a time and a recorded backup', () => {
+		const at = '2027-01-15T07:00:00.000Z'
+		const backup = '0192c4a0-0000-7000-8000-00000000b4c0'
+		expect(startDataOperationInputSchema.parse({ ...environment, kind: 'restore', at })).toEqual({ ...environment, kind: 'restore', at })
+		expect(startDataOperationInputSchema.parse({ ...environment, kind: 'restore', backup })).toEqual({ ...environment, kind: 'restore', backup })
+		const both = startDataOperationInputSchema.safeParse({ ...environment, kind: 'restore', at, backup })
+		expect(both.success ? null : both.error.issues.map((issue) => issue.message)).toEqual(['a restore names exactly one of at and backup'])
+		for (
+			const value of [
+				{ ...environment, kind: 'restore' },
+				{ ...environment, kind: 'restore', backup: 'latest' },
+				{ ...environment, kind: 'restore', at: 'yesterday' },
+				{ ...environment, kind: 'restore', backup, generation: 7 },
+			]
+		) {
+			expect(startDataOperationInputSchema.safeParse(value).success).toBe(false)
+		}
+	})
+
 	test('a recovery names the stuck operation and what follows the fence', () => {
 		for (const resolution of ['resume', 'open'] as const) {
 			const value = { ...environment, operationId: 'op-1', resolution }

@@ -26,6 +26,7 @@ import {
 	type OpsExportRequest,
 	type OpsImportBeginAck,
 	type OpsImportCompleteAck,
+	opsImportDigest,
 	type OpsImportDiscardAck,
 	type OpsImportLinkAck,
 	type OpsImportPartAck,
@@ -90,9 +91,11 @@ import {
 	type ImportMismatch,
 	importsDumps,
 	importUploadEnds,
+	readBackupManifest,
 	readBackupTables,
 	readImportFilesKeys,
 	rowsBeyondMigrations,
+	sameLedger,
 	verifyUploadedImport,
 	withStableHashes,
 } from './data-import'
@@ -249,7 +252,9 @@ export interface DataOperationDeps {
  * primitives and its location hint, a files bucket that exists elsewhere than the hint, and a free, valid name there; the
  * provider may give no answer about the buckets. An import that copies stored files needs the files primitives, a source
  * environment that was deployed and whose files bucket exists and is not the environment's own, and the approved keys
- * file uploaded, each of its keys one the provider can name.
+ * file uploaded, each of its keys one the provider can name. A restore of a recorded backup needs that backup to be the
+ * environment's, succeeded and not expired, its manifest still in the files bucket and describing what Control recorded
+ * of it, and its migration ledger the serving object's.
  */
 export type DataOperationRefusal =
 	| 'operation_running'
@@ -270,6 +275,11 @@ export type DataOperationRefusal =
 	| 'no_uploads'
 	| 'protected'
 	| 'framework_too_old'
+	| 'backup_not_found'
+	| 'backup_not_succeeded'
+	| 'backup_expired'
+	| 'backup_not_described'
+	| 'backups_unreadable'
 	| typeof NO_SOURCE_FILES_CODE
 	| typeof FILES_KEYS_MISMATCH_CODE
 	| typeof FILES_KEYS_INVALID_CODE
@@ -294,6 +304,15 @@ export const REHEARSAL_FAILED_CODE = 'rehearsal_failed'
 
 /** A daily backup relies on a passed rehearsal at most this old instead of rehearsing itself. */
 export const REHEARSAL_INTERVAL_S = 30 * 24 * 60 * 60
+
+/** A dump is kept 30 days (ADR-0070 §5); an older one is expired and never offered for a restore. */
+export const BACKUP_RETENTION_S = 30 * 24 * 60 * 60
+
+/** Whether `backup` is past its retention at `now`, unix seconds. */
+export function backupExpired(backup: Pick<BackupRow, 'created_at'>, now: number): boolean {
+	return backup.created_at <= now - BACKUP_RETENTION_S
+}
+
 /**
  * A migration's run ended before any provider accepted it, or the provider reported that it stopped before its first
  * migration or deploy (`untouched`), so nothing was deployed and the object was opened again.
@@ -349,10 +368,13 @@ export const FILES_REFUSED_CLOSED_CODE = 'files_refused_closed'
 export const SEAL_REFUSED_CODE = 'seal_refused'
 
 /**
- * An import's uploaded dump is not the one approved, or cannot load into the environment (ADR-0099): found before
- * anything was frozen, the environment stays open; found by the importer (`digest_mismatch`), it opens again.
+ * An import's uploaded dump, or a restored backup's manifest, is not the one approved or verified at the start, or cannot
+ * load into the environment (ADR-0099): found before anything was frozen, the environment stays open; found by Control
+ * at the import step or by the importer (`digest_mismatch`), it opens again.
  */
 export const IMPORT_MISMATCH_CODE = 'import_mismatch'
+/** The backup a restore loads expired between the start and the import step: nothing loads, and the original opens again. */
+export const RESTORE_BACKUP_EXPIRED_CODE = 'backup_expired'
 /**
  * The serving object holds other rows than its migrations wrote, or its release did not say what they wrote, so the
  * import would replace data: the clone is wiped and the original opens again.
@@ -393,9 +415,17 @@ export const RELOCATION_STEPS = [
 /** How much of a multipart object one verify `digest` compares: a range, recorded once both sides agree. */
 export const VERIFY_RANGE_BYTES = 64 * 1024 * 1024
 
-/** What an import's refused load records: the guard's refusal, a manifest no longer the approved one, or a failure. */
+/** Whether a restore ends once its clone serves, rewinding nothing: an import, or a restore of a recorded backup. */
+function rewindsNothing(row: DataOperationRow): boolean {
+	return row.import_dump !== null || row.restore_backup !== null
+}
+
+/**
+ * What an import's refused load records: the guard's refusal, a manifest no longer the approved one, a restored backup
+ * expired since the start, or a failure.
+ */
 function importFailure(code: string): string {
-	if (code === HOLDS_ROWS_CODE) return HOLDS_ROWS_CODE
+	if (code === HOLDS_ROWS_CODE || code === IMPORT_MISMATCH_CODE || code === RESTORE_BACKUP_EXPIRED_CODE) return code
 	return code === 'digest_mismatch' ? IMPORT_MISMATCH_CODE : IMPORT_FAILED_CODE
 }
 
@@ -407,6 +437,7 @@ const REOPENED_CODES: ReadonlySet<string | null> = new Set([
 	OBJECTS_NOT_DEPLOYED_CODE,
 	IMPORT_MISMATCH_CODE,
 	IMPORT_FAILED_CODE,
+	RESTORE_BACKUP_EXPIRED_CODE,
 	HOLDS_ROWS_CODE,
 	FILES_KEYS_MISMATCH_CODE,
 	FILES_KEYS_INVALID_CODE,
@@ -683,39 +714,60 @@ export async function startMigration(deps: DataOperationDeps, lease: Lease, inpu
 	return await driver.run(created.id, false)
 }
 
-export interface StartRestoreInput {
+interface StartRestoreFields {
 	readonly appId: string
 	readonly env: string
-	/** The time the data is recovered as of, ISO 8601 in UTC with milliseconds. */
-	readonly at: string
 	/** An opaque principal id (`runActor`). */
 	readonly actor: string
-	/** The current time in milliseconds; the target time must lie before it. */
+	/** The current time in milliseconds; the target time must lie before it, and the backup must not be expired at it. */
 	readonly now?: number
 	readonly held?: HeldOperation
 }
 
 /**
+ * What the clone loads: the data as of `at`, ISO 8601 in UTC with milliseconds, which the frozen original is rewound to
+ * once the clone serves; or `backup`, one of the environment's recorded backups, loaded instead of the freeze backup.
+ */
+export type StartRestoreInput = StartRestoreFields & ({ readonly at: string } | { readonly backup: string })
+
+/**
  * Record a side restore of the environment's data as of `at` (ADR-0070 §9): list a clone with a deploy, freeze and back
  * up the serving object, import the backup into the clone, move ordinary traffic to it with a deploy, and only then
- * rewind the frozen original to `at`, which stays `inspect`. It starts only on an open environment whose release serves
- * the ops channel, with a free name in its object list and a succeeded deploy to redeploy. Nothing is driven here: the
- * maintenance pass owns the operation (`runBackupSchedule`), so no request's lifetime bounds it.
+ * rewind the frozen original to `at`, which stays `inspect`. Named by `backup` instead, the clone loads that recorded
+ * backup of the environment, not the freeze backup, and the restore ends once the clone serves: the original keeps the
+ * data as frozen, `inspect`, and nothing is rewound. It starts only on an open environment whose release serves the ops
+ * channel, with a free name in its object list and a succeeded deploy to redeploy; a backup must be the environment's,
+ * succeeded and not expired, with a manifest that still describes it and the serving object's migration ledger. Nothing
+ * is driven here: the maintenance pass owns the operation (`runBackupSchedule`), so no request's lifetime bounds it.
  */
 export async function startRestore(deps: DataOperationDeps, input: StartRestoreInput): Promise<DataOperationOutcome> {
 	const deploys = deps.deploys
 	if (deploys === undefined) return { kind: 'refused', reason: 'no_deploys' }
-	if (!(Date.parse(input.at) < (input.now ?? Date.now()))) return { kind: 'refused', reason: 'not_past' }
+	const now = input.now ?? Date.now()
+	if ('at' in input && !(Date.parse(input.at) < now)) return { kind: 'refused', reason: 'not_past' }
 	return await underLease(deps, input, async (driver) => {
+		const chosen = 'backup' in input ? await driver.restorableBackup(input.backup, now) : null
+		if (typeof chosen === 'string') return { kind: 'refused', reason: chosen }
 		const latest = await latestOperation(deps, input)
 		if (latest?.state === 'running') return { kind: 'refused', reason: 'operation_running' }
 		if ((await recordedMaintenance(deps, input)) !== 'open') return { kind: 'refused', reason: 'not_open' }
 		if ((await redeployable(deps, input)) === null) return { kind: 'refused', reason: 'nothing_deployed' }
 		if (!(await deploys.servesDataOperations(input))) return { kind: 'refused', reason: 'not_served' }
+		// The clone's importer holds every step to the verified manifest's digest only from this release on.
+		if (chosen !== null && !importsDumps(await deploys.redeployedFramework(input))) return { kind: 'refused', reason: 'framework_too_old' }
 		const objects = await recordedObjects(deps, input)
 		if (objects.objects.length >= MAX_APPLICATION_OBJECTS) return { kind: 'refused', reason: 'too_many_objects' }
 		const probe = await driver.inspect()
 		if (probe.kind !== 'ok') return { kind: 'refused', reason: probe.reason }
+		let verified: { readonly id: string; readonly digest: string } | null = null
+		if (chosen !== null) {
+			const described = await driver.describedBackup(chosen)
+			if (described.kind === 'interrupted') return { kind: 'refused', reason: 'files_unavailable' }
+			if (described.manifest === null) return { kind: 'refused', reason: 'backup_not_described' }
+			// The clone runs the deployed version, whose importer applies its migrations up to the manifest's ledger and no further.
+			if (!sameLedger(described.manifest.migrations, probe.value.view.migrations)) return { kind: 'refused', reason: 'ledger_mismatch' }
+			verified = { id: chosen.id, digest: opsImportDigest(described.manifest) }
+		}
 		const generation = await deps.repositories.dataOperations.allocateGeneration(input.appId, input.env)
 		const id = input.held?.id ?? uuidv7()
 		const created = await driver.create({
@@ -727,7 +779,9 @@ export async function startRestore(deps: DataOperationDeps, input: StartRestoreI
 			targetMode: 'open',
 			generation,
 			actor: input.actor,
-			restore: { at: input.at, original: objects.object, clone: restoreClone(id) },
+			// A backup's `at` is only `prepare`'s target, which proves the pointer moved; such a restore never arms a rewind.
+			restore: { at: 'at' in input ? input.at : new Date(now).toISOString(), original: objects.object, clone: restoreClone(id) },
+			...(verified === null ? {} : { backup: verified }),
 		})
 		return { kind: 'started', operation: created }
 	})
@@ -1091,6 +1145,7 @@ export function toDataOperationDto(row: DataOperationRow): DataOperationDto {
 			copied: row.files_copied,
 			missing: row.files_missing,
 		},
+		restoreBackup: row.restore_backup,
 	}
 }
 
@@ -1499,6 +1554,46 @@ class OperationDriver {
 		if (read.value === null) return { kind: 'ok', tables: null }
 		const recorded = (await this.backups.parts(backup.id)).flatMap((part) => recordedPart(part).tables)
 		return { kind: 'ok', tables: withStableHashes(read.value, recorded) }
+	}
+
+	/**
+	 * The recorded backup `id` a restore may load into its clone at `now` (ms): the environment's own, succeeded, and not
+	 * expired, with the files primitives to read it; otherwise why not. Another environment's backup is answered as an
+	 * absent one.
+	 */
+	async restorableBackup(
+		id: string,
+		now: number,
+	): Promise<BackupRow | 'backup_not_found' | 'backup_not_succeeded' | 'backup_expired' | 'backups_unreadable'> {
+		const backup = await this.backups.get(id)
+		this.lease.assertHeld()
+		if (backup === null || backup.app_id !== this.target.appId || backup.env !== this.target.env) return 'backup_not_found'
+		if (backup.state !== 'succeeded') return 'backup_not_succeeded'
+		if (backupExpired(backup, Math.floor(now / 1000))) return 'backup_expired'
+		return this.deps.files === undefined || this.deps.dumpUploads === undefined ? 'backups_unreadable' : backup
+	}
+
+	/**
+	 * The manifest of a recorded backup, read from the environment's files bucket, while it describes what Control recorded
+	 * of the export: its id, source, bookmark, parts and tables (`describes`); `null` when it is gone, does not parse or
+	 * describes another dump. `interrupted` when the storage gave no answer to act on, or the bucket cannot be named.
+	 */
+	async describedBackup(
+		backup: BackupRow,
+	): Promise<{ readonly kind: 'ok'; readonly manifest: OpsDumpManifest | null } | { readonly kind: 'interrupted' }> {
+		const files = this.deps.files
+		const uploads = this.deps.dumpUploads
+		if (files === undefined || uploads === undefined) return { kind: 'interrupted' }
+		const recorded = recordedExport(backup, await this.backups.parts(backup.id))
+		this.lease.assertHeld()
+		if (recorded === null) return { kind: 'ok', manifest: null }
+		const bucket = files.bucketName(this.target, await recordedFilesLocation(this.deps, this.target))
+		if (bucket === null) return { kind: 'interrupted' }
+		const read = await this.files((signal) => readBackupManifest(uploads, bucket, { object: backup.object, dump: backup.dump_id }, signal))
+		if (read.kind !== 'ok') return { kind: 'interrupted' }
+		if (typeof read.value === 'string') return { kind: 'ok', manifest: null }
+		const { manifest } = read.value
+		return { kind: 'ok', manifest: describes(manifest, backup, recorded.bookmark, recorded.parts, recorded.tables) ? manifest : null }
 	}
 
 	/**
@@ -2148,7 +2243,9 @@ class OperationDriver {
 			case 'import': {
 				if (restore.failure !== null) return await reopen()
 				let imported: DataResult<null>
-				if (row.import_dump === null) {
+				if (row.restore_backup !== null) {
+					imported = await this.importChosen(row, restore, row.restore_backup)
+				} else if (row.import_dump === null) {
 					imported = await this.importClone(row, restore, { object: backup.object, dump: backup.dump_id }, backup.parts)
 				} else {
 					if (row.import_digest === null) throw new Error('an import records no approved digest')
@@ -2208,17 +2305,23 @@ class OperationDriver {
 					if (pointer.kind !== 'ok') return { kind: 'done', result: pointer.kind }
 					// Traffic still reaches the original, so the clone served no ordinary request and the original takes it back.
 					if (pointer.value.kind === 'original') return await abandon(POINTER_NOT_DEPLOYED_CODE, 'revert')
-					if (pointer.value.kind === 'refused') {
-						return await this.failed(row, pointer.value.code === 'bookmark_unavailable' ? BOOKMARK_UNAVAILABLE_CODE : REWIND_FAILED_CODE)
+					if (pointer.value.kind === 'prepared') {
+						this.lease.assertWritten(await this.deps.repositories.restores.prepared(restore.operation_id, pointer.value.bookmarks, this.lease.fence()))
+					} else if (pointer.value.code !== 'bookmark_unavailable') {
+						return await this.failed(row, REWIND_FAILED_CODE)
+					} else if (!rewindsNothing(row)) {
+						return await this.failed(row, BOOKMARK_UNAVAILABLE_CODE)
 					}
-					this.lease.assertWritten(await this.deps.repositories.restores.prepared(restore.operation_id, pointer.value.bookmarks, this.lease.fence()))
+					// The object refuses `prepare` for its bookmark only past its `serving_object` check, so the refusal proves the
+					// pointer moved as well; a restore that rewinds nothing needs no bookmark, and asks again on a resume.
 				}
 				// Traffic reaches the clone, so it may hold writes: only its boot answer goes on, and no other answer reverts it,
 				// since an earlier instance may have booted and served whatever the current one reports.
 				const booted = await this.migrate(row, restore.clone)
 				if (booted.kind !== 'ok') return { kind: 'done', result: 'interrupted' }
-				// An import ends once its clone serves: the original keeps what it held, frozen, and nothing is rewound.
-				if (row.import_dump !== null) {
+				// An import, or a restore of a recorded backup, ends once its clone serves: the original keeps what it held, frozen,
+				// and nothing is rewound.
+				if (rewindsNothing(row)) {
 					await this.finish(await this.require(row.id))
 					return { kind: 'done', result: 'succeeded' }
 				}
@@ -2412,9 +2515,27 @@ class OperationDriver {
 	}
 
 	/**
-	 * Load a dump into the clone (ADR-0070 §6): the original's backup, holding `parts` parts, or an import's `upload`
-	 * (ADR-0099), whose manifest Control verified, every step naming its approved digest, and whose `begin` asks what the
-	 * migrations wrote, held to `guard` before any part loads. Fenced `inspect` at the record's generation. Every step is replayed from `begin`, which the importer
+	 * Load the recorded backup a restore names into the clone instead of the freeze backup (ADR-0070 §9), while it is not
+	 * expired: its manifest is read again and held to what Control recorded of the export and to the digest verified at
+	 * the start, which every importer step names, so the importer loads that manifest or nothing. One that no longer
+	 * describes its backup, or another digest, fails the import as a refused load would.
+	 */
+	private async importChosen(row: DataOperationRow, restore: RestoreRow, id: string): Promise<DataResult<null>> {
+		const digest = row.restore_backup_digest
+		if (digest === null) throw new Error('a restore of a backup records no verified digest')
+		const chosen = await this.requireBackup(id)
+		if (backupExpired(chosen, Math.floor(this.now() / 1000))) return { kind: 'failed', code: RESTORE_BACKUP_EXPIRED_CODE }
+		const described = await this.describedBackup(chosen)
+		if (described.kind === 'interrupted') return described
+		if (described.manifest === null) return { kind: 'failed', code: IMPORT_FAILED_CODE }
+		if (opsImportDigest(described.manifest) !== digest) return { kind: 'failed', code: IMPORT_MISMATCH_CODE }
+		return await this.importClone(row, restore, { object: chosen.object, dump: chosen.dump_id }, chosen.parts, { digest })
+	}
+
+	/**
+	 * Load a dump into the clone (ADR-0070 §6): the original's backup, holding `parts` parts, or a dump whose manifest
+	 * Control verified, every step naming its `digest`: an import's upload (ADR-0099), whose `begin` asks what the
+	 * migrations wrote, held to `guard` before any part loads, or a restored backup. Fenced `inspect` at the record's generation. Every step is replayed from `begin`, which the importer
 	 * resumes from its marker, and a loaded part or a set link answers its receipt again. A `begin` refused as `not_fresh`
 	 * after a `complete` whose answer was lost is answered by the completion receipt.
 	 */
@@ -2423,19 +2544,20 @@ class OperationDriver {
 		restore: RestoreRow,
 		source: { readonly object: string; readonly dump: string },
 		parts: number | null,
-		upload?: { readonly digest: string; readonly guard: (seeded: readonly OpsSeededTable[] | undefined) => ImportRefusal | null },
+		verified?: { readonly digest: string; readonly guard?: (seeded: readonly OpsSeededTable[] | undefined) => ImportRefusal | null },
 	): Promise<DataResult<null>> {
 		const fenced = await this.publish(row, 'inspect', restore.clone)
 		if (fenced.kind === 'refused') return { kind: 'failed', code: fenced.code }
 		if (fenced.kind !== 'acked') return fenced
-		const scope = { object: restore.clone, generation: fenced.row.generation, source, ...(upload === undefined ? {} : { digest: upload.digest }) }
+		const scope = { object: restore.clone, generation: fenced.row.generation, source, ...(verified === undefined ? {} : { digest: verified.digest }) }
 		const complete = async (): Promise<DataResult<null>> => {
 			const completed = await this.importStep({ ...scope, step: 'complete' })
 			if (completed.kind !== 'ok') return completed
 			if (completed.value.step !== 'complete' || completed.value.source.dump !== source.dump) return invalidAnswer()
 			return { kind: 'ok', value: null }
 		}
-		const begun = await this.importStep({ ...scope, step: 'begin', ...(upload === undefined ? {} : { seeded: true }) })
+		const guard = verified?.guard
+		const begun = await this.importStep({ ...scope, step: 'begin', ...(guard === undefined ? {} : { seeded: true }) })
 		if (begun.kind === 'failed' && begun.code === 'not_fresh') {
 			const completed = await complete()
 			// No completion receipt: the clone holds tables an import did not load, which is `begin`'s refusal.
@@ -2443,7 +2565,7 @@ class OperationDriver {
 		}
 		if (begun.kind !== 'ok') return begun
 		if (begun.value.step !== 'begin' || (parts !== null && begun.value.parts !== parts)) return invalidAnswer()
-		const refused = upload?.guard(begun.value.seeded) ?? null
+		const refused = guard?.(begun.value.seeded) ?? null
 		if (refused !== null) return { kind: 'failed', code: refused.code, refusal: refused }
 		const deferred: number[] = []
 		for (let part = 1; part <= begun.value.parts; part++) {

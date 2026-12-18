@@ -570,6 +570,11 @@ export interface DataOperationDto {
 		readonly copied: number
 		readonly missing: number
 	} | null
+	/**
+	 * A restore whose clone loads one of the environment's recorded backups (`DataBackupDto.id`) instead of the freeze
+	 * backup, and ends once the clone serves (ADR-0070 §9). `null` for every other operation; absent from an older Control.
+	 */
+	readonly restoreBackup?: string | null
 }
 
 export const DATA_OPERATION_MAX_PAGE_SIZE = 100
@@ -589,7 +594,8 @@ export type DataOperationListInput = z.infer<typeof dataOperationListInputSchema
 
 /**
  * An operation a person starts. A migration starts inside a deploy and a recovery has its own request, so neither is
- * started here. A restore names the time `at` (ISO 8601 with an offset) its environment's data is recovered as of. A
+ * started here. A restore names either the time `at` (ISO 8601 with an offset) its environment's data is recovered as
+ * of, or `backup`, one of the environment's recorded backups (`DataBackupDto.id`) the environment serves again. A
  * relocation moves the environment's files bucket to the installation's location hint and names nothing else.
  */
 /** A dump id Control assigned to an import's upload: a UUIDv7 (ADR-0099). */
@@ -611,7 +617,14 @@ export const IMPORT_FILES_MAX_KEYS = Math.floor((IMPORT_FILES_KEYS_MAX_BYTES + 1
 export const startDataOperationInputSchema = z.discriminatedUnion('kind', [
 	z.object({ appId: nonEmpty, env: nonEmpty, kind: z.literal('maintenance'), mode: maintenanceMode }).strict(),
 	z.object({ appId: nonEmpty, env: nonEmpty, kind: z.literal('backup') }).strict(),
-	z.object({ appId: nonEmpty, env: nonEmpty, kind: z.literal('restore'), at: z.string().datetime({ offset: true }) }).strict(),
+	// Exactly one of the two, which the transform below holds it to. An older Control refuses `backup` as an unknown key.
+	z.object({
+		appId: nonEmpty,
+		env: nonEmpty,
+		kind: z.literal('restore'),
+		at: z.string().datetime({ offset: true }).optional(),
+		backup: z.string().uuid().optional(),
+	}).strict(),
 	z.object({ appId: nonEmpty, env: nonEmpty, kind: z.literal('relocate') }).strict(),
 	z.object({
 		appId: nonEmpty,
@@ -627,7 +640,14 @@ export const startDataOperationInputSchema = z.discriminatedUnion('kind', [
 			count: z.number().int().min(1).max(IMPORT_FILES_MAX_KEYS),
 		}).strict().optional(),
 	}).strict(),
-])
+]).transform((input, ctx) => {
+	if (input.kind !== 'restore') return input
+	const { at, backup, ...target } = input
+	if (at !== undefined && backup === undefined) return { ...target, at }
+	if (backup !== undefined && at === undefined) return { ...target, backup }
+	ctx.addIssue({ code: z.ZodIssueCode.custom, message: 'a restore names exactly one of at and backup' })
+	return z.NEVER
+})
 
 export type StartDataOperationInput = z.infer<typeof startDataOperationInputSchema>
 

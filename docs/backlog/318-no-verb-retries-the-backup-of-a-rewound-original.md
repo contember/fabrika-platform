@@ -16,6 +16,9 @@ A side restore's `check` backs the rewound original up and rehearses it (ADR-007
 the clone serves, and the original stays `inspect`, holding the rows at T. A recovery resumes only a running operation,
 `data.start` kind `backup` answers 501 and would back up the serving object, so nothing takes the backup again.
 
+`fabrika env restore --backup` (ADR-0070 §9) does not close it: it serves a recorded backup again, and here there is
+no backup to serve. It takes no backup of a non-serving object either; its own freeze backup is of the serving one.
+
 Two smaller gaps sit beside it. A recovery that retires a restore during that export (`retireChain`) leaves the
 rewound backup `running` in the listing for good, as it does for any backup a retired operation started. And while
 `check` exports, the restore is running, so every deploy of the environment is refused for about one backup's length.
