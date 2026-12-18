@@ -146,7 +146,7 @@ export function ConnectedConnections(
 								<code>{connection.installation.id}</code>
 								<div className="muted small">{connection.installation.accountLogin}</div>
 							</td>
-							<td>
+							<td className="wrap">
 								{connection.installation.repositorySelection === 'all' ? 'All repositories' : 'Selected repositories'}
 								<div className="muted small">{verifiedRepositoryCopy(connection)}</div>
 							</td>

@@ -2994,6 +2994,32 @@ button.icon-btn:hover:not(:disabled) {
 	overflow-x: auto;
 }
 
+/* A table wider than the screen scrolls sideways, and a shade on its cut edge shows that more lies beyond it. The
+   shade follows the scroll: none on a side already reached, none at all when the table fits (the scroll timeline is
+   inactive then). It is an inset shadow, not a mask: a mask would also cut off a dialog a row opens in its cell, and a
+   cover in the ground's colour would show wherever the table stands on another ground. Without scroll-driven
+   animations the table still scrolls, only unmarked. */
+@keyframes table-scroll-edges {
+	0% {
+		box-shadow: inset 0 0 0 0 transparent, inset -2rem 0 1.5rem -1.5rem var(--table-edge);
+	}
+	6%,
+	94% {
+		box-shadow: inset 2rem 0 1.5rem -1.5rem var(--table-edge), inset -2rem 0 1.5rem -1.5rem var(--table-edge);
+	}
+	100% {
+		box-shadow: inset 2rem 0 1.5rem -1.5rem var(--table-edge), inset 0 0 0 0 transparent;
+	}
+}
+
+@supports (animation-timeline: scroll()) {
+	.table-wrap {
+		--table-edge: light-dark(rgba(14, 20, 32, 0.2), rgba(255, 255, 255, 0.16));
+		animation: table-scroll-edges linear both;
+		animation-timeline: scroll(self inline);
+	}
+}
+
 .card-body.flush > .table-wrap,
 .table-wrap.bare {
 	border: none;
@@ -3234,9 +3260,57 @@ table:has(> tbody > tr > td.empty) > thead {
 
 /* Without this, a table wider than its content spreads the slack across EVERY column and four short
    columns end up floating in dead space. The columns marked `grow` absorb it instead. Mark more than
-   one and they share it, which is what a table with two long fields wants. */
+   one and they share it, which is what a table with two long fields wants. The floor keeps a grow column
+   readable on a phone, where the table scrolls sideways rather than crushing it. */
 th.grow {
 	width: 100%;
+	min-width: 10rem;
+}
+
+/* A grow column takes the slack by squeezing every other column to its narrowest content, and at its narrowest
+   a cell breaks at every hyphen and slash: `hello-` over `world`. So in a table with a grow column every other cell
+   holds its value on one line, at its natural width; only the grow columns wrap (a sentence) or cut a long value
+   short (`Clip`). A cell spanning columns (an editor row, the empty line) is no column's value and wraps, and so does
+   a cell marked `wrap`: a sentence that has to stand beside its row's value, not in the grow column. The selectors pair
+   a grow heading with the body cells under it by position, so a table needs no class on its cells. They hold for the
+   shared table (`Table`, `.table-wrap`) only: a table with a layout of its own, such as the Overview's applications
+   (`.ov-app-table`, all one line), keeps its own white-space. */
+.table-wrap > table:has(> thead > tr > th.grow) > tbody > tr > td {
+	white-space: nowrap;
+}
+
+.table-wrap > table:has(> thead > tr > th.grow:nth-child(1)) > tbody > tr > td:nth-child(1),
+.table-wrap > table:has(> thead > tr > th.grow:nth-child(2)) > tbody > tr > td:nth-child(2),
+.table-wrap > table:has(> thead > tr > th.grow:nth-child(3)) > tbody > tr > td:nth-child(3),
+.table-wrap > table:has(> thead > tr > th.grow:nth-child(4)) > tbody > tr > td:nth-child(4),
+.table-wrap > table:has(> thead > tr > th.grow:nth-child(5)) > tbody > tr > td:nth-child(5),
+.table-wrap > table:has(> thead > tr > th.grow:nth-child(6)) > tbody > tr > td:nth-child(6),
+.table-wrap > table:has(> thead > tr > th.grow:nth-child(7)) > tbody > tr > td:nth-child(7),
+.table-wrap > table:has(> thead > tr > th.grow:nth-child(8)) > tbody > tr > td:nth-child(8),
+.table-wrap > table:has(> thead > tr > th.grow:nth-child(9)) > tbody > tr > td:nth-child(9),
+.table-wrap > table:has(> thead > tr > th.grow:nth-child(10)) > tbody > tr > td:nth-child(10),
+.table-wrap > table:has(> thead > tr > th.grow) > tbody > tr > td:is([colspan], .wrap) {
+	white-space: normal;
+}
+
+/* Outside the grow column a sentence gets the column's narrowest width, one word a line, unless it asks for more. */
+td.wrap {
+	min-width: 16rem;
+}
+
+/* A long value cut short with an ellipsis, its whole text in the tooltip (`components/Clip.tsx`). The grid lets the
+   value ask for its full width while there is room and give it up when there is not: its narrowest is nothing, so a
+   long repository or ref never widens the table past the screen. */
+.clip {
+	display: grid;
+	grid-template-columns: minmax(0, max-content);
+	max-width: 100%;
+}
+
+.clip > * {
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
 }
 
 /* Column headings are labels, not a band: small mono capitals on the plate itself. */
@@ -4708,6 +4782,8 @@ th.numeric {
 	padding: var(--s-4);
 	background: light-dark(rgba(16, 27, 40, 0.34), rgba(4, 6, 9, 0.62));
 	backdrop-filter: blur(2px);
+	/* A row opens its dialog inside its own cell, whose value keeps to one line; the dialog's sentences wrap. */
+	white-space: normal;
 }
 
 .modal {

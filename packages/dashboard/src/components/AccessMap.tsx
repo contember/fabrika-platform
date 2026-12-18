@@ -88,7 +88,7 @@ function ActionRow({ held, action }: { held: HeldAction; action: AccessMapAction
 	const lines = [...(action?.files ?? []), ...(action?.members ?? []), ...(action?.links ?? [])]
 	return (
 		<tr>
-			<td>
+			<td className="wrap">
 				<code>{held.action}</code>
 				{action !== undefined && action.description !== '' && <div className="muted small">{action.description}</div>}
 				{held.through !== null && <div className="muted small">through relation {held.through}, where its row names them</div>}

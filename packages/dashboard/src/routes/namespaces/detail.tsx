@@ -1,5 +1,6 @@
 import { createPage, Link, useNavigate } from '@buzola/router'
 import { useEffect, useState } from 'react'
+import { Clip } from '../../components/Clip'
 import { ConfirmDialog } from '../../components/ConfirmDialog'
 import { Icon } from '../../components/Icon'
 import { NamespaceClaimsSection } from '../../components/NamespaceClaims'
@@ -133,7 +134,7 @@ export default createPage()
 							{hosts.map((entry) => (
 								<tr key={entry.host}>
 									<td>
-										<code>{entry.host}</code>
+										<Clip code value={entry.host} />
 									</td>
 									<td>{entry.port}</td>
 									<td>

@@ -2,6 +2,7 @@ import { createPage, Link } from '@buzola/router'
 import { CONTROL_ACTIONS } from '@fabrika/control-contract'
 import { useEffect, useMemo, useState } from 'react'
 import { environmentStateOf, EnvironmentStates, readableEnvironments, useEnvironmentStatesAcross } from '../../components/app/AppFrame'
+import { Clip } from '../../components/Clip'
 import { Icon } from '../../components/Icon'
 import { SearchField } from '../../components/SearchField'
 import { Chip } from '../../components/Status'
@@ -109,7 +110,7 @@ export default createPage()
 								/>
 							</td>
 							<td>
-								<code className="small">{app.repoUrl.replace(/^https?:\/\//, '')}</code>
+								<Clip code className="small" value={app.repoUrl.replace(/^https?:\/\//, '')} />
 							</td>
 							<td>
 								<Chip>

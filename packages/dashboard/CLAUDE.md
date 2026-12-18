@@ -119,7 +119,7 @@ brief): its personas and tasks are approved by a person, and a screen is judged 
   table, button or badge rules there. The one kit component is `NavDrawer` from `@fabrika/ui`, the rail's navigation
   below 860px (`_layout.tsx`): `main.tsx` loads the kit's styles for it (every rule `.fui-` scoped), and `styles.css`
   dresses it as the rail (`.console-drawer`).
-- **One copy of each shared piece.** `components/` (`Icon`, `Modal`, `Table`, `ConfirmDialog`, `Status`,
+- **One copy of each shared piece.** `components/` (`Icon`, `Modal`, `Table`, `Clip`, `ConfirmDialog`, `Status`,
   `RouteError`, `Reading`, `FilterGroup`) and `lib/format.ts` serve all three planes. Formatters take epoch **seconds**;
   Operations timestamps are milliseconds, so divide by 1000 at the call site.
 - The console Overview reads independent planes through `lib/overview.ts`. Control and Operations use their shared
@@ -173,6 +173,14 @@ brief): its personas and tasks are approved by a person, and a screen is judged 
   repairing are outline or ghost; irreversible acts live in a `.danger-zone` at the foot of the page.
 - **A page head is: back link, title, one line of purpose.** Every list filters through one `.filters`
   bar; every table marks the column(s) that should absorb slack with `className="grow"` on the `<th>`.
+- **In a shared table (`Table`, `.table-wrap`) with a grow column, only the grow column wraps.** A table with a layout
+  of its own (the Overview's `.ov-app-table`) keeps its own white-space. Every other cell keeps its value on one line at its
+  natural width, so an id, a branch or an environment never breaks at a hyphen (`styles.css` pairs each `th.grow` with
+  the body cells under it by position, up to the tenth column, `table-columns.test.tsx` holds that). Put a sentence in
+  the grow column, or under the name in one cell. A long identifier there (a repository, a ref, a path, a host) is a
+  `Clip`: one line, an ellipsis where the column ends, the whole value in its tooltip. A cell with `colSpan` wraps, and
+  so does a `td` marked `wrap` (16rem at least): a sentence that has to stand beside its row's value in another column.
+  A table wider than the screen scrolls inside `.table-wrap`, with a shade on the cut edge.
 - **A list its service filters by fixed fields searches through `QuerySearch`** (`components/QuerySearch.tsx`,
   `lib/query-search.ts`): one GitHub-style field (`app:notes env:prod`), its qualifiers declared by the page, a closed
   set's values listed so the field refuses others, and bare words a text search only where the service has one. The

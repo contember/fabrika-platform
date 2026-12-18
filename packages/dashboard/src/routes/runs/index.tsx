@@ -1,6 +1,7 @@
 import { createPage, Link, useNavigate } from '@buzola/router'
 import { CONTROL_ACTIONS } from '@fabrika/control-contract'
 import { useEffect, useRef, useState } from 'react'
+import { Clip } from '../../components/Clip'
 import { Icon } from '../../components/Icon'
 import { QuerySearch } from '../../components/QuerySearch'
 import { RunDuration, RunReview } from '../../components/RunDuration'
@@ -175,7 +176,7 @@ export default createPage()
 								</Link>
 							</td>
 							<td>
-								<code>{shortRef(run.ref)}</code>
+								<Clip code value={shortRef(run.ref)} />
 							</td>
 							<td>
 								<code>{shortSha(run.commitSha)}</code>

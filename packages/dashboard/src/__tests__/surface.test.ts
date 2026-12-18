@@ -93,8 +93,10 @@ describe('the surface in the console', () => {
 				+ '<span>1 for anyone · 1 for machines and signed-in people, published by <a href="/runs/01a144a6-prod">its deploy</a></span></p>',
 		)
 		expect(markup).toContain('<span class="chip chip-accent">anyone</span>')
-		expect(markup).toContain('<td><span class="muted">nothing</span></td><td><span>no rate limit and no challenge</span></td>')
-		expect(markup).toContain('<td><span class="muted small">human, machine</span> with <code>notes.read</code> (on <code>note</code>)</td>')
+		expect(markup).toContain('<td class="wrap"><span class="muted">nothing</span></td><td><span>no rate limit and no challenge</span></td>')
+		expect(markup).toContain(
+			'<td class="wrap"><span class="muted small">human, machine</span> with <code>notes.read</code> (on <code>note</code>)</td>',
+		)
 	})
 
 	test('the deploy that published the endpoints is named by its commit, not by a run id', () => {
