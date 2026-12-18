@@ -33,6 +33,11 @@ export const FABRIKA_EGRESS_REFUSED_HOSTS = 'FABRIKA_EGRESS_REFUSED_HOSTS'
 export const FABRIKA_APPLICATION_OBJECT = 'FABRIKA_APPLICATION_OBJECT'
 /** The object names an ops request may target, all in the environment's own namespace (`parseApplicationObjects`). */
 export const FABRIKA_APPLICATION_OBJECTS = 'FABRIKA_APPLICATION_OBJECTS'
+/**
+ * The installation's location hint on Cloudflare (`parseApplicationLocationHint`), which the Worker passes whenever it
+ * asks for one of the environment's objects. Cloudflare applies it only when it creates the object.
+ */
+export const FABRIKA_APPLICATION_LOCATION_HINT = 'FABRIKA_APPLICATION_LOCATION_HINT'
 
 /**
  * The environment names only the platform writes into an application
@@ -77,6 +82,7 @@ export const FRAMEWORK_VARIABLE_NAMES = [
 	FABRIKA_EGRESS_REFUSED_HOSTS,
 	FABRIKA_APPLICATION_OBJECT,
 	FABRIKA_APPLICATION_OBJECTS,
+	FABRIKA_APPLICATION_LOCATION_HINT,
 ] as const
 
 export type FrameworkVariableName = (typeof FRAMEWORK_VARIABLE_NAMES)[number]

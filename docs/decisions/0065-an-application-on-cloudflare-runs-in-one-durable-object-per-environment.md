@@ -41,7 +41,9 @@ SQLite database. The Worker serves the SPA and link mounts' files itself (§9) a
 1. **One object per `<app>@<env>`.** The application's Worker exports the object class; its `fetch` forwards every
    request but a static one (§9) to the object named by the environment, and its `scheduled` handler forwards the repair tick (§5). The object
    boots the application once and runs every handler, job and webhook delivery itself, so a transaction never crosses
-   a network hop.
+   a network hop. The Worker asks for the object with the installation's location hint
+   (`FABRIKA_APPLICATION_LOCATION_HINT`, written by the deploy when the installation sets one), so a new object is
+   created near the bucket instead of near its first caller; an existing object stays where it is.
 2. **The invocation transaction is `ctx.storage.transaction`.** `@fabrika/db` runs on a `DatabaseEngine` of its
    dialect; the SQLite engine compiles with a SQLite compiler and opens each transaction through the object's storage.
    A row lock is not needed: the object serves no other event while a transaction is open. The handler runs inside the

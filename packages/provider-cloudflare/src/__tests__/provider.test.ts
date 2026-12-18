@@ -2125,6 +2125,16 @@ describe('a full contract application on Cloudflare (ADR-0065)', () => {
 		expect(filesBucket().options).toEqual({ name: 'demo-files' })
 	})
 
+	test("the application Worker carries the installation's location hint for its objects, and none without one", async () => {
+		await deploy(rec, config(), { contract: notesArtifact, locationHint: 'eeur' })
+		expect((await generatedConfig('stage-demo')).vars).toMatchObject({ FABRIKA_APPLICATION_LOCATION_HINT: 'eeur' })
+		// A plain var: a deploy without a hint drops it with the version's vars, and a moved hint never moves an object.
+		expect(rec.commands.some((command) => command.args.includes('FABRIKA_APPLICATION_LOCATION_HINT'))).toBe(false)
+		rec.provisions.length = 0
+		await deploy(rec, config(), { contract: notesArtifact })
+		expect((await generatedConfig('stage-demo')).vars ?? {}).not.toHaveProperty('FABRIKA_APPLICATION_LOCATION_HINT')
+	})
+
 	test('a relocated files bucket is bound by its own name and created at its location; a run without one binds the original (ADR-0070 §12)', async () => {
 		const filesBucket = (): R2Bucket => {
 			const bucket = provisioned().app.options.bindings?.['FABRIKA_FILES']

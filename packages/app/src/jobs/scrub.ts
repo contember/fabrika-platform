@@ -2,6 +2,7 @@
 // credential — a JWT, an `Authorization` scheme or header, a URL's userinfo, a sensitive query parameter.
 
 import {
+	FABRIKA_APPLICATION_LOCATION_HINT,
 	FABRIKA_APPLICATION_OBJECT,
 	FABRIKA_APPLICATION_OBJECTS,
 	FABRIKA_CONTRACT_DIGEST,
@@ -41,6 +42,8 @@ const PUBLIC_FRAMEWORK_VARIABLES: ReadonlySet<string> = new Set([
 	FABRIKA_OPS_KEY_DIGESTS,
 	FABRIKA_APPLICATION_OBJECT,
 	FABRIKA_APPLICATION_OBJECTS,
+	// A placement word (`weur`), no credential.
+	FABRIKA_APPLICATION_LOCATION_HINT,
 	...PLATFORM_RECEIVERS.map((receiver) => platformTransportVariables(receiver).url),
 ])
 

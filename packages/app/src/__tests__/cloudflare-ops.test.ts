@@ -457,6 +457,31 @@ describe('the Worker authenticates an ops request before it selects an object', 
 			expect(lookups).toEqual(['clone'])
 		})
 	})
+
+	test("every object is asked for with the installation's location hint, and with none when it names no known hint", async () => {
+		await keepingProcessEnvironment(async () => {
+			const { worker, env } = await start()
+			const cases: ReadonlyArray<readonly [string | undefined, readonly unknown[]]> = [['weur', [{ locationHint: 'weur' }]], [undefined, []], [
+				'mars',
+				[],
+			]]
+			for (const [hint, expected] of cases) {
+				const asked: (readonly unknown[])[] = []
+				const namespace = {
+					idFromName: (name: string) => name,
+					get: (...args: unknown[]) => {
+						asked.push(args.slice(1))
+						return { fetch: () => Promise.resolve(new Response('object')) }
+					},
+				}
+				const workerEnv = { ...env, [CLOUDFLARE_APPLICATION_BINDING]: namespace, FABRIKA_APPLICATION_LOCATION_HINT: hint }
+				await worker.fetch(new Request(`${ORIGIN}/rpc/notes.list`, { method: 'POST' }), workerEnv, exec)
+				await worker.fetch(fromProxy('inspect', { object: 'clone', content: false }), workerEnv, exec)
+				await worker.scheduled({ scheduledTime: Date.UTC(2026, 9, 24, 12, 7), cron: '7 * * * *', noRetry: () => {} }, workerEnv, exec)
+				expect(asked).toEqual([expected, expected, expected])
+			}
+		})
+	})
 })
 
 describe('a transition of an object that holds an import marker', () => {

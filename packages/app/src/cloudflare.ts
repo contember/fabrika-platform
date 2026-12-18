@@ -2,11 +2,13 @@
 
 import {
 	type ApplicationObjects,
+	FABRIKA_APPLICATION_LOCATION_HINT,
 	FABRIKA_APPLICATION_OBJECT,
 	FABRIKA_APPLICATION_OBJECTS,
 	FABRIKA_PROXY_SECRET,
 	OPS_PREFIX,
 	opsRefusal,
+	parseApplicationLocationHint,
 	parseApplicationObjects,
 	parseOpsOperation,
 	PROXY_SECRET_HEADER,
@@ -112,7 +114,10 @@ function applicationObject(env: Readonly<Record<string, unknown>>, name: string)
 	if (idFromName === null || get === null) {
 		throw new Error(`the ${CLOUDFLARE_APPLICATION_BINDING} binding is missing; the provider binds the application's Durable Object to its Worker`)
 	}
-	const stub: unknown = get(idFromName(name))
+	// Cloudflare places an object near its first caller unless told; the hint counts only when the object is created.
+	const locationHint = parseApplicationLocationHint(env[FABRIKA_APPLICATION_LOCATION_HINT])
+	const id = idFromName(name)
+	const stub: unknown = locationHint === null ? get(id) : get(id, { locationHint })
 	// Read, not tested with `in`: a stub answers `fetch` without owning the property.
 	const fetchObject: unknown = typeof stub === 'object' && stub !== null ? Reflect.get(stub, 'fetch') : undefined
 	if (typeof fetchObject !== 'function') {

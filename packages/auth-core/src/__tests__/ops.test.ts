@@ -81,6 +81,7 @@ import {
 	opsTransitionRefused,
 	type OpsUploadedPart,
 	type OpsView,
+	parseApplicationLocationHint,
 	parseApplicationObjectName,
 	parseApplicationObjects,
 	parseOpsContentView,
@@ -534,6 +535,16 @@ describe('timestamps', () => {
 			]
 		) {
 			expect(at(alarm)).toBeNull()
+		}
+	})
+})
+
+describe('the location hint', () => {
+	test('a hint a Durable Object takes passes; anything else reads as no hint', () => {
+		expect(parseApplicationLocationHint('weur')).toBe('weur')
+		expect(parseApplicationLocationHint('me')).toBe('me')
+		for (const value of [undefined, '', 'WEUR', ' weur', 'eu', 'mars', 3]) {
+			expect(parseApplicationLocationHint(value)).toBeNull()
 		}
 	})
 })
