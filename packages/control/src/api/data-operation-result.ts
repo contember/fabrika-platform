@@ -6,6 +6,9 @@ import { fail } from './domain'
 /** Why a restore or a relocation is refused where Control cannot run an operation's own deploy. */
 export const NO_DEPLOYS = 'restores and relocations are unavailable: this composition does not deploy from a data operation'
 
+/** The refusal of a backup restore whose backup is not `succeeded`, at the start and when a request captures it. */
+export const BACKUP_NOT_SUCCEEDED = 'that backup did not succeed: only a succeeded backup is restored'
+
 /** The record as the operation left it: one the object left unanswered is still `running`, at its step. */
 export function dataOperationResult(outcome: DataOperationOutcome): DataOperationDto {
 	if (outcome.kind === 'busy') fail(409, 'a deploy or another data operation holds this environment')
@@ -58,7 +61,7 @@ export function dataOperationResult(outcome: DataOperationOutcome): DataOperatio
 		)
 	}
 	if (outcome.reason === 'backup_not_found') fail(404, 'that backup is not one of this environment')
-	if (outcome.reason === 'backup_not_succeeded') fail(409, 'that backup did not succeed: only a succeeded backup is restored')
+	if (outcome.reason === 'backup_not_succeeded') fail(409, BACKUP_NOT_SUCCEEDED)
 	if (outcome.reason === 'backup_expired') fail(409, 'that backup is past its 30-day retention: it is never restored')
 	if (outcome.reason === 'backup_not_described') {
 		fail(409, 'that backup is no longer in the files bucket as Control recorded it: its manifest is gone or does not describe it')

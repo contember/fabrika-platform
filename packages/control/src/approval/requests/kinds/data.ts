@@ -16,7 +16,7 @@ import {
 import type { JsonValue } from '@fabrika/provider-contract'
 import { z } from 'zod'
 import { setBackupScheduleUseCase } from '../../../api/backup-schedule'
-import { NO_DEPLOYS } from '../../../api/data-operation-result'
+import { BACKUP_NOT_SUCCEEDED, NO_DEPLOYS } from '../../../api/data-operation-result'
 import { type DataUseCaseContext, recoverDataOperationUseCase, requireFilesSource, startDataOperationUseCase } from '../../../api/data-operations'
 import { fail } from '../../../api/domain'
 import { resumeAppEnvUseCase, suspendAppEnvUseCase, type SuspensionUseCaseContext } from '../../../api/registry/suspension'
@@ -238,10 +238,15 @@ const objectsField = z.object({ serving: z.string(), listed: z.array(z.string())
 
 /**
  * The backup a restore of a recorded backup names, as the page shows it: the object it was taken from, when, and by
- * what (`daily`, `pre-migration`, `freeze` for a restore's backup before it freezes, `rewound`); `null` when it is not
- * the environment's.
+ * what (`daily`, `pre-migration`, `freeze` for a restore's backup before it freezes, `rewound`), and for a `rewound` one
+ * the target time of the restore that took it, which its rows hold; `null` when it is not the environment's.
  */
-const backupField = z.object({ object: z.string(), createdAt: z.number(), origin: z.enum(['daily', 'pre-migration', 'freeze', 'rewound']) })
+const backupField = z.object({
+	object: z.string(),
+	createdAt: z.number(),
+	origin: z.enum(['daily', 'pre-migration', 'freeze', 'rewound']),
+	rowsAt: z.string().optional(),
+})
 type BackupBefore = z.infer<typeof backupField>
 
 /**
@@ -270,8 +275,14 @@ async function backupBeforeOf(
 ): Promise<BackupBefore | null> {
 	const backup = await c.repositories.backups.get(id)
 	if (backup === null || backup.app_id !== input.appId || backup.env !== input.env) return null
+	// A running backup's export may start again under another dump, which no approval would then have seen.
+	if (backup.state !== 'succeeded') fail(409, BACKUP_NOT_SUCCEEDED)
 	const taking = await c.repositories.dataOperations.get(backup.operation_id)
-	return { object: backup.object, createdAt: backup.created_at, origin: backupOrigin(backup, taking?.kind) }
+	const origin = backupOrigin(backup, taking?.kind)
+	const before = { object: backup.object, createdAt: backup.created_at, origin }
+	if (origin !== 'rewound') return before
+	const restore = await c.repositories.restores.get(backup.operation_id)
+	return restore === null ? before : { ...before, rowsAt: restore.at }
 }
 
 function backupOrigin(backup: Pick<BackupRow, 'pre_migration' | 'rewound'>, taking: DataOperationRow['kind'] | undefined): BackupBefore['origin'] {
@@ -294,7 +305,13 @@ function backupFacts(before: OperationBefore | null): ApprovalRequestDescription
 	const taken = new Date(backup.createdAt * 1000).toISOString()
 	return [
 		{ label: 'Taken', value: ownText(`${taken}, a ${backup.origin} backup of object ${backup.object}`) },
-		{ label: 'Stops serving', value: ownText(`every write since ${taken}`) },
+		...(backup.rowsAt === undefined ? [{ label: 'Stops serving', value: ownText(`every write since ${taken}`) }] : [
+			{
+				label: 'Rows as of',
+				value: ownText(`${backup.rowsAt}, the target time of the restore that took it; the rewind may land up to about a minute earlier`),
+			},
+			{ label: 'Stops serving', value: ownText(`every write since ${backup.rowsAt}, and up to about a minute before it`) },
+		]),
 	]
 }
 
