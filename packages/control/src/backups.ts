@@ -38,7 +38,7 @@ export interface BackupScheduleDeps extends Omit<DataOperationDeps, 'repositorie
 
 /** What one pass did, in counts only. */
 export interface BackupScheduleSummary {
-	/** Running restores, relocations and migrations the pass took over: their lease was free, so nothing else drove them. */
+	/** Running recoveries, restores, relocations and migrations the pass took over: their lease was free, so nothing else drove them. */
 	resumed: number
 	/** Running backups the pass carried on. */
 	continued: number
@@ -55,7 +55,7 @@ export interface BackupScheduleSummary {
 }
 
 /**
- * One maintenance pass of the data operations Control owns: running restores, relocations and migrations nobody drives, running
+ * One maintenance pass of the data operations Control owns: running recoveries, restores, relocations and migrations nobody drives, running
  * backups, then the daily backups due. A provider without the data operations (Zerops) drives nothing.
  */
 export async function runBackupSchedule(deps: BackupScheduleDeps): Promise<BackupScheduleSummary> {
@@ -67,8 +67,11 @@ export async function runBackupSchedule(deps: BackupScheduleDeps): Promise<Backu
 	const driving: DataOperationDeps = { ...deps, passSpent }
 	// A restore and a relocation are owned by this pass alone. A migration is driven by its run's invocation, which holds the environment's
 	// lease from its start to its settlement; a free lease means that holder died, and `advanceDataOperation`, which drives
-	// only under the lease it acquires, answers busy for every operation whose driver is alive.
-	for (const kind of ['restore', 'relocate', 'migrate'] as const) {
+	// only under the lease it acquires, answers busy for every operation whose driver is alive. A recovery runs in the
+	// request that started it, or only here when it resumes a restore or a relocation (`startRecovery`); one whose request
+	// ended before it did is carried on from its recorded step, since nothing else would drive it, and the operation it
+	// recovers is not the environment's newest any more, so the pass would refuse that one.
+	for (const kind of ['recovery', 'restore', 'relocate', 'migrate'] as const) {
 		for (const operation of await deps.repositories.dataOperations.listRunning(kind, BACKUP_PASS_CONTINUES)) {
 			if (passSpent()) return summary
 			summary.resumed++

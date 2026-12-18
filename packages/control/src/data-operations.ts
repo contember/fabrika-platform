@@ -102,6 +102,7 @@ import type {
 	ControlRepositories,
 	DataOperationAdvance,
 	DataOperationInput,
+	DataOperationKind,
 	DataOperationResolution,
 	DataOperationRow,
 	DataOperationStep,
@@ -887,6 +888,8 @@ export interface StartRecoveryInput {
  * fresh generation, then resume the interrupted operation from its recorded step, open the object, or roll back and
  * open. Only a running operation resumes; a failed one can be opened past. A roll back and open recovers the bookmark
  * migration under the chain of recoveries that stopped on it, the environment's newest, once `rollbackOf` allows it.
+ * A recovery that resumes a restore or a relocation is only recorded here, and the maintenance pass drives it; every
+ * other one is driven in this call, and the pass carries on one this call left running.
  */
 export async function startRecovery(deps: DataOperationDeps, input: StartRecoveryInput): Promise<DataOperationOutcome> {
 	return await underLease(deps, input, async (driver) => {
@@ -913,9 +916,15 @@ export async function startRecovery(deps: DataOperationDeps, input: StartRecover
 			actor: input.actor,
 			recovers: { operationId: interrupted.id, resolution: input.resolution },
 		})
+		// Resuming a restore or a relocation runs its deploys, each up to the runner's deadline, and the rest of it: the
+		// maintenance pass owns that, as it owns the operation itself (`startRestore`), so no request's lifetime bounds it.
+		if (input.resolution === 'resume' && PASS_OWNED.has((await driver.recovered(created.id)).kind)) return { kind: 'started', operation: created }
 		return await driver.run(created.id, false)
 	})
 }
+
+/** The kinds only the maintenance pass drives, since their steps deploy (`runBackupSchedule`). */
+const PASS_OWNED: ReadonlySet<DataOperationKind> = new Set(['restore', 'relocate'])
 
 /**
  * Continue a running operation after its holder died (a Control restart): take the lease, fence the object at a
