@@ -501,8 +501,8 @@ this one import.
   (`withObservability`), replacing an authored `traces`. Without a rate the platform writes none: the proxy carries no `traces`
   (Cloudflare reads that as off) and the application Worker keeps what it authored; `0` turns them off. A trace records `url.full`, so an installation that turns traces on stores the callback's code there: it is
   single-use and redeemed only with the browser's verifier cookie. It also stores every object SQL statement's bound
-  values; `docs/reference/provider-bundles.md` lists what an operator accepts. The proxy Worker records the admitted
-  request's `X-Request-Id` on its root span (`recordRequestId`, attribute `fabrika.request_id`), as the application
+  values; `docs/reference/provider-bundles.md` lists what an operator accepts. The proxy Worker records the
+  `X-Request-Id` of a request it forwards on its root span (`recordRequestId`, attribute `fabrika.request_id`), as the application
   Worker does, because its service binding `fetch` carries no trace context: the attribute is what joins the two traces.
 - **An application Worker's logs are sampled at `DEFAULT_LOG_SAMPLING` (0.1)** unless its config names a rate
   (`observability.head_sampling_rate` or `observability.logs.head_sampling_rate`); `withObservability` writes

@@ -4,7 +4,7 @@
 /** The span attribute under which the proxy and the application Worker record the proxy's request id. */
 export const REQUEST_ID_SPAN_ATTRIBUTE = 'fabrika.request_id'
 
-/** The proxy's request id is a UUID; anything else is not recorded rather than echoed into a trace. */
+/** A bounded token, as the proxy's UUID is; anything else is not recorded rather than echoed into a trace. */
 const REQUEST_ID = /^[0-9A-Za-z-]{1,64}$/
 
 /**

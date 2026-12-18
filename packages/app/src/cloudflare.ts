@@ -226,7 +226,7 @@ export function createContractWorker(load: ImplementationLoader, options: Contra
 	const warnings = staticWarnings()
 	return {
 		async fetch(request, env, exec) {
-			// The object's spans join this trace through the stub; the proxy's trace is joined by the id alone.
+			// The object's invocation shares this trace id through the stub; the proxy's trace is joined by the id alone.
 			recordRequestId(exec, request.headers.get(REQUEST_ID_HEADER))
 			const ops = new URL(request.url).pathname.startsWith(OPS_PREFIX)
 			// Built on an environment's first GET or HEAD, whatever it asks for; a POST never waits for the artifact's parse.
