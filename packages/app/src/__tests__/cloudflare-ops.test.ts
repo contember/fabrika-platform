@@ -17,6 +17,7 @@ import {
 	parseOpsDataRefusal,
 	parseOpsView,
 	PROXY_SECRET_HEADER,
+	REQUEST_ID_SPAN_ATTRIBUTE,
 	requirementDigest,
 } from '@fabrika/auth-core'
 import { Database as BunDatabase } from 'bun:sqlite'
@@ -480,6 +481,32 @@ describe('the Worker authenticates an ops request before it selects an object', 
 				await worker.scheduled({ scheduledTime: Date.UTC(2026, 9, 24, 12, 7), cron: '7 * * * *', noRetry: () => {} }, workerEnv, exec)
 				expect(asked).toEqual([expected, expected, expected])
 			}
+		})
+	})
+})
+
+describe("the Worker's trace", () => {
+	test("records the proxy's request id, which the request reaches the object with", async () => {
+		await keepingProcessEnvironment(async () => {
+			const { worker, env } = await start()
+			let seen: Request | undefined
+			const namespace = {
+				idFromName: (name: string) => name,
+				get: () => ({
+					fetch: (request: Request) => {
+						seen = request
+						return Promise.resolve(new Response('object'))
+					},
+				}),
+			}
+			const attributes: (readonly [string, unknown])[] = []
+			const span = { setAttribute: (key: string, value: unknown) => void attributes.push([key, value]) }
+			const exec = { waitUntil: () => {}, passThroughOnException: () => {}, tracing: { getActiveSpan: () => span } }
+			const requestId = '01a17337-44ab-7010-bf80-0ec571cf4049'
+			const request = new Request(`${ORIGIN}/rpc/notes.list`, { method: 'POST', headers: { 'X-Request-Id': requestId } })
+			await worker.fetch(request, { ...env, [CLOUDFLARE_APPLICATION_BINDING]: namespace }, exec)
+			expect(attributes).toEqual([[REQUEST_ID_SPAN_ATTRIBUTE, requestId]])
+			expect(seen?.headers.get('X-Request-Id')).toBe(requestId)
 		})
 	})
 })
