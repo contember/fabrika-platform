@@ -19,6 +19,9 @@ behaviour.
   approves an access change, and what is decided but not built.
 - [`security-guarantees.md`](security-guarantees.md) — for whoever chooses or audits an installation: what the design
   guarantees, what can go wrong scenario by scenario, and what stays with the organization.
+- [`returning-rows-from-a-past-time.md`](returning-rows-from-a-past-time.md) — get back rows an application
+  environment on Cloudflare lost while it keeps serving: a side restore, the rewound backup as a SQLite file, the
+  query, and the application's own write.
 - [`restoring-on-aws.md`](restoring-on-aws.md) — bring an AWS installation's platform database back to a past time:
   `fabrika platform restore --provider=aws`, its steps, the check, the clean-up and the same steps by hand.
 - [`azure-platform.md`](azure-platform.md): what the Azure provider (under construction) assumes of Azure, by client.

@@ -1,0 +1,126 @@
+# Returning rows from a past time on Cloudflare
+
+The operator's procedure that gets back rows an application environment on Cloudflare lost (deleted or overwritten
+by mistake) while the environment keeps serving what was written since: a side restore to the time before the loss,
+a download of the restore's rewound backup as a SQLite file, a query that finds the rows, and the application's own
+code that writes them back. The restore is
+[ADR-0070 §9](../decisions/0070-data-protection-of-an-application-environment-on-cloudflare.md); the commands are
+`fabrika env` ([`data.ts`](../../packages/cli/src/data.ts)) and `fabrika control dump`
+([`dump.ts`](../../packages/cli/src/dump.ts)).
+
+## What a side restore leaves
+
+`fabrika env restore` does not put the serving environment back to the past time. When it succeeds:
+
+| Object                    | Holds                                              | Serves                                   |
+| ------------------------- | -------------------------------------------------- | ---------------------------------------- |
+| the clone                 | the data as it was when the restore froze the env  | all ordinary traffic, from then on       |
+| the original              | the data as it was at `--at`                       | nothing; kept in `inspect`               |
+| the restore's two backups | the data at the freeze, and the original at `--at` | nothing; listed by `fabrika env backups` |
+
+So the application keeps today's data, and the rows at `--at` are in the backup whose `origin` is `rewound`. Nothing
+merges them back by itself: which of the lost rows should return, and how they meet the rows written since, is the
+application's decision. `fabrika env import` does not do it either: it replaces only an environment nobody used yet
+(`holds_rows`).
+
+## Before you start
+
+- The time must be within the last 30 days and before the loss. The restore may land up to about a minute earlier
+  than asked ([Cloudflare facts](cloudflare-platform.md#a-durable-objects-sqlite)): ask for a time at least a minute after the
+  last write you need and before the first wrong one.
+- Once the clone is listed, the restore freezes the environment read-only: a writing endpoint answers 503 with
+  `Retry-After`, reads are served. From when the original turns `inspect` until the deploy that points traffic at the
+  clone completes (about a minute), every request answers 503. Plan it for a quiet moment.
+- Each restore lists one more object for the environment; an environment lists at most 16, and nothing removes one, so
+  a restore past that is refused.
+- The restore needs `data.manage` at the environment. The download needs `data.dump` granted globally, which no
+  `auth device` preset carries: issue a key holding only it and pass it as `FABRIKA_CONTROL_KEY`
+  (`fabrika control key issue --label=<name> --permissions=data.dump --expires-in=<seconds>`).
+- The downloaded file holds the environment's data, personal data included. Keep it on an encrypted disk and delete
+  it when you are done.
+
+## 1. Restore to the time before the loss
+
+```bash
+fabrika env restore <app> <env> --at=2026-12-18T09:40:00+01:00 --wait
+```
+
+It prints the data operation; `fabrika env operations <app> <env>` follows it. Note its id. `--wait` waits only for a
+person's approval on a protected environment, not for the restore itself. A restore that stops names its error code;
+`fabrika env recover` acts on it.
+
+## 2. Find the restore's backups
+
+```bash
+fabrika env backups <app> <env> --json \
+  | jq -r '.items[] | select(.operationId == "<restore operation id>") | [.id, .rewound, .state] | @tsv'
+```
+
+The restore records two backups: `rewound: true` holds the rows at `--at`; the other holds the data when the restore
+froze the environment, which is what the clone serves from. A backup whose rehearsal failed can still be downloaded
+once its upload completed: the download checks the data itself. After `export_failed` there is no rewound backup, and
+no command takes one later.
+
+## 3. Download them as SQLite files
+
+```bash
+fabrika control dump --app=<app> --env=<env> --backup=<rewound backup id> --out=at-time.sqlite
+fabrika control dump --app=<app> --env=<env> --backup=<freeze backup id> --out=at-freeze.sqlite
+```
+
+Each writes a new `0600` file and refuses an existing path. It checks every part's digest, every table's row count
+and hash, and the foreign keys against the backup's manifest, and leaves no file when any check fails. The links
+Control hands out live 10 minutes and are never printed. A killed download leaves its staging directory,
+`.<file>.<random>`, holding the backup's data. The file holds the application's tables and the framework's
+own (`fabrika_*`, the migration ledger among them); only the application's tables matter here.
+
+## 4. Find the rows
+
+Open both in one SQLite session and compare by primary key (`deals` and `id` stand for the application's table and
+key):
+
+```sql
+-- sqlite3 at-time.sqlite
+ATTACH 'at-freeze.sqlite' AS now;
+
+-- rows that existed at the time and were deleted since
+SELECT t.* FROM main.deals AS t
+WHERE NOT EXISTS (SELECT 1 FROM now.deals AS n WHERE n.id = t.id);
+
+-- rows that still exist but changed since: their values at the time
+SELECT t.* FROM main.deals AS t
+WHERE EXISTS (SELECT 1 FROM now.deals AS n WHERE n.id = t.id)
+EXCEPT
+SELECT * FROM now.deals;
+```
+
+`EXCEPT` needs the same columns on both sides: when a migration changed the table between the time and the freeze,
+list the columns both have instead of `*`. A deletion or change after the freeze is not reflected in
+`at-freeze.sqlite`; compare with a newer backup (`fabrika env backups` lists the clone's daily ones) when the gap
+matters. Write the chosen rows out as JSON:
+
+```bash
+sqlite3 -json at-time.sqlite "SELECT * FROM deals WHERE id IN (...)" > rows.json
+```
+
+## 5. Write them back through the application
+
+Only the application writes its data while it serves: the platform has no verb that writes rows into a serving
+environment, and an `inspect` object refuses writes. Add a mutation to the application that takes the rows and writes
+them, under an action only the operator holds ([Application runtime](application-runtime.md#contracts)), keyed by
+each row's primary key so that a repeated call changes nothing. A request is one transaction within the procedure's
+time limit (on Cloudflare at most 25 s), so send a large set in batches. Deploy it, call it with `rows.json`, check the
+result, then remove the procedure and its action in the next deploy. A migration would carry the rows into git and
+into every environment that deploys the commit.
+
+A row that references a stored file whose file record was deleted after the time cannot return this way: the file's
+record is gone, though its bytes stay in the bucket for 30 days after the deletion
+([Stored files](application-runtime.md#stored-files)).
+
+## Clean up
+
+- Delete `at-time.sqlite`, `at-freeze.sqlite`, `rows.json` and any `.<file>.<random>` directory a killed download left.
+- The original object stays in `inspect`, serving nothing.
+- After 30 days Control marks the two backups `expired` and offers them for no restore, but nothing deletes them from
+  the files bucket yet ([backlog 237](../backlog/237-application-object-waves-4-7-follow-ups.md)), and
+  `fabrika control dump --backup` still downloads one while its bytes remain.
