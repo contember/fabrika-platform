@@ -39,12 +39,27 @@ describe('Cloudflare response boundaries', () => {
 	test('token verification falls back from account to user and never throws', async () => {
 		fetchMock.mockResolvedValueOnce(Response.json({ success: true, result: { status: 1 } }))
 		fetchMock.mockResolvedValueOnce(Response.json({ success: true, result: { status: 'active', extra: true } }))
-		expect(await verifyToken('token', 'account')).toBe(true)
+		// The account id stays one path segment, whatever it holds.
+		expect(await verifyToken('token', 'acc/ount?x')).toBe(true)
 		expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([
-			'https://api.cloudflare.com/client/v4/accounts/account/tokens/verify',
+			'https://api.cloudflare.com/client/v4/accounts/acc%2Fount%3Fx/tokens/verify',
 			'https://api.cloudflare.com/client/v4/user/tokens/verify',
 		])
 		fetchMock.mockRejectedValueOnce(new Error('offline'))
+		expect(await verifyToken('token')).toBe(false)
+	})
+
+	test('an account-owned token verifies on its account alone, and the user endpoint that refuses it is never asked', async () => {
+		const cloudflare = (input: string | URL | Request): Promise<Response> =>
+			Promise.resolve(
+				(input instanceof Request ? input.url : String(input)).includes('/accounts/')
+					? Response.json({ success: true, result: { status: 'active' } })
+					: Response.json({ success: false, errors: [{ message: 'Invalid API Token' }] }, { status: 401 }),
+			)
+		fetchMock.mockImplementation(Object.assign(cloudflare, { preconnect: realFetch.preconnect }))
+		expect(await verifyToken('token', 'account')).toBe(true)
+		expect(fetchMock.mock.calls.map(([url]) => url)).toEqual(['https://api.cloudflare.com/client/v4/accounts/account/tokens/verify'])
+		// Without the account id only the user endpoint is left, which does not see an account-owned token.
 		expect(await verifyToken('token')).toBe(false)
 	})
 

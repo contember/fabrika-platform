@@ -85,7 +85,7 @@ function authorized(token: string): RequestInit {
  */
 export async function verifyToken(token: string, accountId?: string): Promise<boolean> {
 	const endpoints = accountId !== undefined && accountId !== ''
-		? [`${CF_API}/accounts/${accountId}/tokens/verify`, `${CF_API}/user/tokens/verify`]
+		? [`${CF_API}/accounts/${encodeURIComponent(accountId)}/tokens/verify`, `${CF_API}/user/tokens/verify`]
 		: [`${CF_API}/user/tokens/verify`]
 	for (const endpoint of endpoints) {
 		try {

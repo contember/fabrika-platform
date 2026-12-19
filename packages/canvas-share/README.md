@@ -79,12 +79,12 @@ Both call the reusable `canvas-share-deploy.yml`, which:
 
 ### Required GitHub secrets
 
-| Secret                   | Purpose                                                        |
-| ------------------------ | -------------------------------------------------------------- |
-| `CLOUDFLARE_API_TOKEN`   | Token with Workers + R2 + KV permissions on the target account |
-| `CLOUDFLARE_ACCOUNT_ID`  | Account id the worker deploys to                               |
-| `SHARE_AUTH_TOKEN_STAGE` | Bearer token daemons must use to POST to stage (optional)      |
-| `SHARE_AUTH_TOKEN_PROD`  | Bearer token daemons must use to POST to prod (optional)       |
+| Secret                   | Purpose                                                                      |
+| ------------------------ | ---------------------------------------------------------------------------- |
+| `CLOUDFLARE_API_TOKEN`   | Account-owned token with Workers + R2 + KV permissions on the target account |
+| `CLOUDFLARE_ACCOUNT_ID`  | Account id the worker deploys to                                             |
+| `SHARE_AUTH_TOKEN_STAGE` | Bearer token daemons must use to POST to stage (optional)                    |
+| `SHARE_AUTH_TOKEN_PROD`  | Bearer token daemons must use to POST to prod (optional)                     |
 
 Both stage and prod use the same Cloudflare account; oblaka auto-prefixes resource names so stage and prod get separate `stage-canvas-share-blobs` and `prod-canvas-share-blobs` buckets (same for KV).
 
