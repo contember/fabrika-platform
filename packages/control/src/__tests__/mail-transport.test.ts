@@ -1,4 +1,5 @@
 import { CONTRACT_FORMAT, type ContractArtifact, type DeclaredReach } from '@fabrika/auth-core'
+import { cloudflareBindingEmailProviders } from '@fabrika/email/cloudflare-binding'
 import { builtinEmailProviders, builtinEmailProviderSince } from '@fabrika/email/providers'
 import { describe, expect, test } from 'bun:test'
 import { z } from 'zod'
@@ -273,6 +274,38 @@ describe("the platform's relay for a job that sends through the installation", (
 		expect(() => platformMailOrigin(undefined)).toThrow(
 			'Control names no public origin for the application to reach it on (it needs FABRIKA_CONTROL_DOMAIN)',
 		)
+	})
+})
+
+describe('an installation that sends through the send_email binding', () => {
+	const needs = artifact({ 'job:digest': { ...REACH, mailer: 'installation' } })
+	const binding = { send: async () => ({ messageId: 'cf-1' }) }
+	const mail = readInstallationMail(
+		{ FABRIKA_EMAIL_PROVIDER: 'cloudflare-binding', FABRIKA_EMAIL_FROM: 'mail@example.test' },
+		{ ...builtinEmailProviders, ...cloudflareBindingEmailProviders(binding) },
+		CLOUDFLARE_MAIL_REMEDY,
+	)
+
+	test('holds no credential to hand on', () => {
+		expect(mail).toEqual({
+			kind: 'transport',
+			transport: { variables: { FABRIKA_EMAIL_PROVIDER: 'cloudflare-binding', FABRIKA_EMAIL_FROM: 'mail@example.test' }, secretNames: new Set() },
+		})
+	})
+
+	test('refuses the deploy of an application that predates the relay, naming the pin to raise', () => {
+		for (const framework of ['0.6.3', undefined]) {
+			expect(() => installationMailEnvironment(mail, needs, framework)).toThrow(
+				"Raise the application's @fabrika/* pin to 0.7.0 or newer",
+			)
+		}
+		expect(() => installationMailEnvironment(mail, needs, '0.6.3')).toThrow("the installation's provider `cloudflare-binding` sends only")
+	})
+
+	test('still relays an application from 0.7.0 on, and refuses to copy the transport where no relay runs', () => {
+		expect(relaysInstallationMail(needs, '0.7.0')).toBe(true)
+		expect(() => installationMailEnvironment(mail, needs, '0.8.0')).toThrow('this Control runs no mail relay')
+		expect(installationMailEnvironment(mail, artifact({ 'job:own': { ...REACH, mailer: 'own' } }), '0.6.3')).toEqual({})
 	})
 })
 

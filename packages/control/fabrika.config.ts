@@ -16,10 +16,10 @@
 import { readAppAgentSkill } from '@fabrika/app/agent-skill'
 import { FABRIKA_SERVICE_TABLE_DIGEST } from '@fabrika/auth-core'
 import { CONTROL_APP_ID, CONTROL_CLI_RESOURCES } from '@fabrika/control-contract'
-import { EMAIL_PROVIDER_VARIABLE, NO_EMAIL_PROVIDER, pickEmailEnvironment } from '@fabrika/email'
+import { EMAIL_PROVIDER_VARIABLE, NO_EMAIL_PROVIDER, pickEmailEnvironment, readEmailTransportConfig } from '@fabrika/email'
 import { isHttpOrigin } from '@fabrika/email/platform'
-import { builtinEmailProviders } from '@fabrika/email/providers'
 import {
+	cloudflareEmailProviders,
 	type CloudflareInstallationProxyTable,
 	createCloudflareProxyWorker,
 	D1Database,
@@ -38,6 +38,7 @@ import {
 	R2Bucket,
 	remoteEnvironment,
 	type ResourceContext,
+	sendEmailBindings,
 	ServiceReference,
 	TRACE_SAMPLING_ENV,
 	Worker,
@@ -129,7 +130,13 @@ const appAgentSkillDefine = (table: ControlServiceOptions): { define?: Record<st
 
 /** The installation's mail transport, from the same `FABRIKA_EMAIL_*` the workflow hands IAM. */
 const installationMail = (source: EnvironmentSource): InstallationMail =>
-	readInstallationMail(pickEmailEnvironment(source), builtinEmailProviders, CLOUDFLARE_MAIL_REMEDY)
+	readInstallationMail(pickEmailEnvironment(source), cloudflareEmailProviders, CLOUDFLARE_MAIL_REMEDY)
+
+/** The `send_email` binding of a `cloudflare-binding` transport; locally none, as no transport is handed there. */
+export const controlEmailBindings = (isLocal: boolean, source: EnvironmentSource = process.env): ReturnType<typeof sendEmailBindings> => {
+	if (isLocal || installationMail(source).kind !== 'transport') return {}
+	return sendEmailBindings(readEmailTransportConfig(pickEmailEnvironment(source), cloudflareEmailProviders))
+}
 
 /**
  * The transport's plain Worker vars: the provider, the sender and the provider's non-secret variables, or
@@ -298,6 +305,7 @@ export const buildControlApplicationWorker = (ctx: ResourceContext, options: Con
 			// binds the same service unconditionally. Local dev therefore wants `packages/iam`'s
 			// `bun run dev` running alongside, exactly as `examples/app` does.
 			IAM: new ServiceReference(names.iamWorker),
+			...controlEmailBindings(isLocal),
 			// Off-local only: Operations, and the runner Worker — the deploy executor the queue consumer hands
 			// each run to (RUNNER_SVC.startRun). The runner is its OWN Worker so a deploy of fabrika
 			// never resets the container running it — deployed out-of-band (packages/runner-cloudflare bootstrap).

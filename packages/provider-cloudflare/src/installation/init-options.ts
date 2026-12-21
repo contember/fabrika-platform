@@ -6,7 +6,6 @@
 // prompts — a missing required value is an error naming both the flag and the variable — so a
 // pipeline or an agent drives init end to end. Its confirmations stay, answered by `--yes`.
 
-import { builtinEmailProviders } from '@fabrika/email/providers'
 import {
 	checkedOidcIssuer,
 	CHECKOUT_FLAG,
@@ -30,6 +29,7 @@ import {
 	UNATTENDED_FLAG,
 } from '@fabrika/installation-init'
 import { z } from 'zod'
+import { cloudflareEmailProviders } from '../email'
 import { NAME_PREFIX_ENV, parseNamePrefix } from '../platform-names'
 
 /** The flag beside `NAME_PREFIX_ENV`. */
@@ -239,7 +239,7 @@ export const parseInitArgs = (argv: readonly string[], env: CommandEnv, cwd: str
 		},
 		namePrefix: parseNamePrefix(setting(argv, env, NAME_PREFIX_FLAG, NAME_PREFIX_ENV)),
 		passwordEnabled: methods.passwordEnabled,
-		email: readInstallationEmail(argv, env, { registry: builtinEmailProviders, required: true }),
+		email: readInstallationEmail(argv, env, { registry: cloudflareEmailProviders, required: true }),
 		bootstrapAdmins: parseList(
 			setting(argv, env, '--admins', 'FABRIKA_CONTROL_BOOTSTRAP_ADMINS'),
 			'--admins',

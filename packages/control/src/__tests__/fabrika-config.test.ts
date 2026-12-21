@@ -4,6 +4,7 @@ import { OPERATIONS_ACTIONS } from '@fabrika/operations-contract/access'
 import {
 	type CloudflareAppConfig,
 	D1Database,
+	EmailService,
 	NO_IMPORTABLE_ENV_FLAG,
 	NO_PROCESS_ENV_FLAG,
 	proxyManifestJson,
@@ -461,6 +462,30 @@ describe("the installation's mail transport", () => {
 		})
 		withEnvironment({ FABRIKA_EMAIL_PROVIDER: 'none' }, () => {
 			expect(application(buildControlWorker({ env: 'stage' })).options.vars?.['FABRIKA_EMAIL_PROVIDER']).toBe('none')
+		})
+	})
+
+	test('cloudflare-binding declares the send_email binding for the sender alone, and hands no secret', () => {
+		const viaBinding = { FABRIKA_EMAIL_PROVIDER: 'cloudflare-binding', FABRIKA_EMAIL_FROM: 'Fabrika <mail@example.test>' }
+		withEnvironment(viaBinding, () => {
+			const worker = application(buildControlWorker({ env: 'stage' }))
+			expect(worker.options.vars).toMatchObject(viaBinding)
+			const declared = binding(worker, 'FABRIKA_EMAIL')
+			if (!(declared instanceof EmailService)) throw new Error('expected a send_email binding')
+			expect(declared.configureBinding({ config: {}, binding: 'FABRIKA_EMAIL', env: 'stage' }).send_email).toEqual([
+				{
+					name: 'FABRIKA_EMAIL',
+					destination_address: undefined,
+					allowed_destination_addresses: undefined,
+					allowed_sender_addresses: ['mail@example.test'],
+					remote: undefined,
+				},
+			])
+			expect(binding(application(buildControlWorker({ env: 'local' })), 'FABRIKA_EMAIL')).toBeUndefined()
+		})
+		expect(controlEmailSecrets(viaBinding)).toEqual([])
+		withEnvironment(resend, () => {
+			expect(binding(application(buildControlWorker({ env: 'stage' })), 'FABRIKA_EMAIL')).toBeUndefined()
 		})
 	})
 })

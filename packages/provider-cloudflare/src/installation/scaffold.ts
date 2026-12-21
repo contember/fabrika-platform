@@ -7,7 +7,7 @@
  * base); `platform.yml` / `README.md` / `.gitignore` are CLI-owned and refreshed every run.
  */
 
-import { builtinEmailProviders, builtinEmailProviderVariables } from '@fabrika/email/providers'
+import { builtinEmailProviderVariables } from '@fabrika/email/providers'
 import {
 	INITIAL_SCAFFOLD_COMMIT_MESSAGE,
 	type ProtectionOutcome,
@@ -16,6 +16,7 @@ import {
 } from '@fabrika/installation-init'
 import { existsSync } from 'node:fs'
 import { resolve } from 'node:path'
+import { cloudflareEmailProviders } from '../email'
 
 const TEMPLATES = resolve(import.meta.dir, 'templates')
 
@@ -52,12 +53,12 @@ async function renderTemplate(name: string, account: string): Promise<string> {
 	const raw = await Bun.file(resolve(TEMPLATES, name)).text()
 	return raw
 		.replaceAll('{{ACCOUNT}}', () => account)
-		.replaceAll('{{EMAIL_PROVIDER_NAMES}}', () => Object.keys(builtinEmailProviders).join('|'))
+		.replaceAll('{{EMAIL_PROVIDER_NAMES}}', () => Object.keys(cloudflareEmailProviders).join('|'))
 		.replaceAll(/^\{\{EMAIL_PROVIDER_VARIABLES\}\}$/gm, () => emailProviderVariablesList())
 		.replaceAll(/^( *)# \{\{EMAIL_PROVIDER_ENV\}\}$/gm, (_line, indent: string) => emailProviderEnv(indent))
 }
 
-/** Each provider's variables, a credential from the Environment's secrets and the rest from its variables. */
+/** Each provider's variables, a credential from the Environment's secrets and the rest from its variables; `cloudflare-binding` has none. */
 function emailProviderEnv(indent: string): string {
 	return builtinEmailProviderVariables
 		.map((variable) => `${indent}${variable.name}: \${{ ${variable.secret ? 'secrets' : 'vars'}.${variable.name} }}`)
@@ -66,8 +67,9 @@ function emailProviderEnv(indent: string): string {
 
 /** The README's list: one line per provider, naming its variables and how each is stored. */
 function emailProviderVariablesList(): string {
-	return Object.entries(builtinEmailProviders)
+	return Object.entries(cloudflareEmailProviders)
 		.map(([name, provider]) => {
+			if (provider.variables.length === 0) return `- \`${name}\`: none; the deploy declares the Workers' \`send_email\` binding instead`
 			const variables = provider.variables.map((variable) =>
 				`\`${variable.name}\` (${variable.secret ? 'secret' : 'variable'}${variable.required ? '' : ', optional'})`
 			)

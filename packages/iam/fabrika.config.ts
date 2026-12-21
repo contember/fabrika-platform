@@ -10,9 +10,9 @@ import { isLoopbackHost } from '@fabrika/auth-core'
 import { CONTROL_APP_ID, CONTROL_CLI_RESOURCES, CONTROL_MCP_RESOURCE } from '@fabrika/control-contract'
 import { type EmailTransportConfig, readEmailTransportConfig } from '@fabrika/email'
 import { isHttpOrigin } from '@fabrika/email/platform'
-import { builtinEmailProviders } from '@fabrika/email/providers'
 import type { OAuthResourceDto } from '@fabrika/iam-contract'
 import {
+	cloudflareEmailProviders,
 	D1Database,
 	defineApp,
 	NO_IMPORTABLE_ENV_FLAG,
@@ -20,6 +20,7 @@ import {
 	parseTraceSampling,
 	platformNames,
 	type ResourceContext,
+	sendEmailBindings,
 	TRACE_SAMPLING_ENV,
 	Worker,
 	workerTraces,
@@ -93,7 +94,7 @@ const authenticationConfig = (source: EnvironmentSource): AuthenticationConfig =
 }
 
 /** Refuses an unknown provider and lists every missing or invalid `FABRIKA_EMAIL_*` variable, never a value. */
-const emailConfig = (source: EnvironmentSource): EmailTransportConfig => readEmailTransportConfig(source, builtinEmailProviders)
+const emailConfig = (source: EnvironmentSource): EmailTransportConfig => readEmailTransportConfig(source, cloudflareEmailProviders)
 
 /** The transport as plaintext Worker vars: the sender split into address and name, and the provider's non-secret variables. */
 const emailVars = (email: EmailTransportConfig, source: EnvironmentSource): Record<string, string> => {
@@ -369,6 +370,7 @@ export const buildIamWorker = (ctx: ResourceContext, source: EnvironmentSource =
 		triggers: { crons: ['0 3 * * *'] },
 		bindings: {
 			DB: new D1Database({ name: names.iamDatabase, migrationsDir: './migrations', locationHint: 'weur' }),
+			...(runtimeConfig === 'local' ? {} : sendEmailBindings(runtimeConfig.email)),
 		},
 		vars: {
 			ENVIRONMENT: env,

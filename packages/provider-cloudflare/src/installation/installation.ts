@@ -1,10 +1,11 @@
-import { builtinEmailProviders, builtinEmailProviderVariables } from '@fabrika/email/providers'
+import { builtinEmailProviderVariables } from '@fabrika/email/providers'
 import { IAM_APP_ID, IAM_APP_SCHEMA } from '@fabrika/iam-contract'
 import { MCP_CLIENTS_VARIABLE, refuseMcpClientsVariable } from '@fabrika/installation-init'
 import type { InstallationCli, InstallationCommand } from '@fabrika/provider-contract/installation'
 import { resolve } from 'node:path'
 import { parseCloudflareArgs, platformComponents } from '../cli-args'
 import { deployCloudflareConfig } from '../command'
+import { cloudflareEmailProviders } from '../email'
 import { NAME_PREFIX_ENV, parseNamePrefix, platformNames } from '../platform-names'
 import type { PlatformIamTarget } from '../provider'
 import { defaultReconcileSchema } from '../schema'
@@ -12,7 +13,7 @@ import { adminCommand } from './admin'
 import { initCommand } from './init'
 import { cloudflareMcpAuthoring } from './mcp-authoring'
 
-const EMAIL_PROVIDERS = Object.keys(builtinEmailProviders).join(', ')
+const EMAIL_PROVIDERS = Object.keys(cloudflareEmailProviders).join(', ')
 const EMAIL_PROVIDER_VARIABLES = builtinEmailProviderVariables.map((variable) => variable.name).join(', ')
 
 const USAGE = `Cloudflare installation

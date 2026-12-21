@@ -323,8 +323,9 @@ from addresses that change, so turn the restriction off for the key's account, o
 `CloudflareEmailSender` (`@fabrika/email/cloudflare`) calls Cloudflare Email Service's Email Sending REST API,
 `POST https://api.cloudflare.com/client/v4/accounts/{account}/email/sending/send`, with a bearer API token. Create
 the token on the account with the Email Sending Write permission and nothing else; the account needs Workers Paid and
-an onboarded sending domain to send to any recipient. It sends the REST API, not the Workers `send_email` binding, so
-IAM's Worker, Control on either cloud and an application read one set of `FABRIKA_EMAIL_*`. The sender is
+an onboarded sending domain to send to any recipient. It sends the REST API, so IAM's Worker, Control on either cloud
+and an application read one set of `FABRIKA_EMAIL_*`; only the Cloudflare compositions may send through the Workers
+binding instead (below). The sender is
 `from: {address, name}`, the reply-to `reply_to`, the unsubscribe URL the two message headers, and an attachment
 `content` (base64), `filename`, `type` and `disposition: attachment`.
 
@@ -349,6 +350,42 @@ to Email Sending, or sending disabled or paused a 403, `provider_unauthorized`; 
 `provider_unauthorized`; a 429 `rate_limited`; a 500 or 503 `provider_unavailable`. A repeated request is delivered
 again. Only the accepted answer is checked live; the refusals follow the documentation
 ([backlog 241](../backlog/241-verify-the-cloudflare-email-adapter-on-a-live-account.md)).
+
+### The `send_email` binding on a Cloudflare installation
+
+`FABRIKA_EMAIL_PROVIDER=cloudflare-binding` sends through Cloudflare Email Service's Workers binding
+(`CloudflareBindingEmailSender`, `@fabrika/email/cloudflare-binding`), so the platform Workers hold no API token
+([ADR-0019](../decisions/0019-portable-outbound-email.md), amended 2026-12-21). It needs only `FABRIKA_EMAIL_FROM`
+(and optionally `FABRIKA_EMAIL_FROM_NAME`) and the same onboarded sending domain as the REST API. Control's and IAM's
+deploys declare the binding `FABRIKA_EMAIL` with `allowed_sender_addresses` set to the sender's address, only for this
+provider, so an installation on another provider deploys exactly as before. Only those two Workers register it, and
+only while they hold the binding; every other composition, and a Worker without the binding, refuses the name as an
+unknown provider. An application reaches it through Control's relay alone: Control refuses a deploy that would get the
+installation's transport copied in (a job with `mailer: 'installation'` pinned before 0.7.0), naming the pin to raise.
+
+The sender maps the message onto the binding's builder: `from` (the address, or `{email, name}` with a display name),
+`to`, `subject`, `text`, `html`, `replyTo`, the unsubscribe URL as the two allowlisted headers, and each attachment as
+base64 `content`, `filename`, `type` and `disposition: attachment`. The binding takes no idempotency key and no signal:
+an abort answers `aborted` with an unknown outcome and the call is left to finish. Capabilities: not idempotent,
+`sync`, `listUnsubscribe`, and `maxAttachmentBytes` of 18 MiB: the binding bounds a message at 25 MiB, and 18 MiB of
+files are 24 MiB as base64, which leaves a mebibyte for the bodies and the headers. An unsubscribe URL over the 2,048-byte
+header bound is `invalid_message` before the call. A `{ messageId }` answer is accepted; any other answer is
+`malformed_response`. A thrown `Error` is classified by its `code`, and the refusal names the code, never the message:
+
+| Binding error                                                                                                              | Code                                       |
+| -------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------ |
+| `E_VALIDATION_ERROR`, `E_FIELD_MISSING`, `E_TOO_MANY_*`, `E_CONTENT_TOO_LARGE`, `E_HEADER_*`, a `TypeError` without a code | `invalid_message`                          |
+| `E_SENDER_NOT_VERIFIED`, `E_SENDER_DOMAIN_*`, `E_EMAIL_SENDING_NOT_READY`                                                  | `invalid_configuration`                    |
+| `E_RECIPIENT_*`                                                                                                            | `provider_rejected`                        |
+| `E_ACCOUNT_SUSPENDED`                                                                                                      | `provider_unauthorized`                    |
+| `E_RATE_LIMIT_EXCEEDED`                                                                                                    | `rate_limited`                             |
+| `E_DAILY_LIMIT_EXCEEDED`                                                                                                   | `quota_exceeded`                           |
+| `E_DELIVERY_FAILED`, `E_INTERNAL_SERVER_ERROR`, any other code or error                                                    | `provider_unavailable` (outcome `unknown`) |
+
+Switching an existing installation: set `FABRIKA_EMAIL_PROVIDER=cloudflare-binding` in its GitHub Environment, keep
+`FABRIKA_EMAIL_FROM` and `FABRIKA_EMAIL_FROM_NAME`, and re-run the platform workflow. A deploy does not remove an
+existing Worker secret, so the operator then deletes `FABRIKA_EMAIL_CLOUDFLARE_API_TOKEN` from the IAM and Control
+Workers and from the GitHub Environment, and revokes the token.
 
 ## SES adapter
 

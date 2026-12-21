@@ -11,6 +11,7 @@ import {
 	NO_EMAIL_PROVIDER,
 	readEmailTransportConfig,
 } from '@fabrika/email'
+import { CLOUDFLARE_BINDING_EMAIL_PROVIDER } from '@fabrika/email/cloudflare-binding'
 import { PLATFORM_EMAIL_PROVIDER } from '@fabrika/email/platform'
 import { builtinEmailProviderSince } from '@fabrika/email/providers'
 import { comparePrecedence, compareReleases, parseRelease, type Release } from './approval/readers'
@@ -102,6 +103,17 @@ export function installationMailEnvironment(
 		throw new Error(`${subject}, and Control's mail transport is invalid: ${mail.reason}; ${mail.remedy}`)
 	}
 	const provider = mail.transport.variables[EMAIL_PROVIDER_VARIABLE] ?? ''
+	if (provider === CLOUDFLARE_BINDING_EMAIL_PROVIDER) {
+		// The binding belongs to the platform's Workers: there is no credential to copy into the application's deploy.
+		const reason = predatesRelay(framework)
+			? `${
+				framework === undefined ? 'the framework release this version was read with' : `framework ${framework}, which this version pins,`
+			} predates the platform's mail relay. Raise the application's @fabrika/* pin to ${PLATFORM_MAIL_SINCE.text} or newer`
+			: 'this Control runs no mail relay. Deploy Control with its mail queue and content bucket, or choose another provider for the installation'
+		throw new Error(
+			`${subject}, and the installation's provider \`${provider}\` sends only from the platform's Workers, so an application reaches it through the relay alone; ${reason}`,
+		)
+	}
 	const since = providerSince(provider)
 	if (since !== undefined && !holdsRelease(framework, since)) {
 		const pinned = framework === undefined ? 'the framework release this version was read with' : `framework ${framework}, which this version pins`

@@ -191,6 +191,8 @@ describe('platform scaffold', () => {
 				expect(files['README.md']).toContain(`- \`${name}\`: `)
 				for (const variable of provider.variables) expect(files['README.md']).toContain(`\`${variable.name}\``)
 			}
+			expect(files['README.md']).toContain("- `cloudflare-binding`: none; the deploy declares the Workers' `send_email` binding instead")
+			expect(files['README.md']).toContain('--email-provider=<none|ahasend|brevo|cloudflare|cloudflare-binding|')
 			expect(`${workflow}${files['README.md']}`).not.toContain('{{EMAIL_')
 			const operationsStep = workflow.slice(
 				workflow.indexOf('name: Deploy Operations'),
