@@ -1083,11 +1083,11 @@ vocabulary (`packages/db/CLAUDE.md`).
   runtime the relay gets the parsed-back value, whose text (`StepOutcome.body`) is the answer, serialized once. The
   commit passes the step's absolute deadline (`Deadline.at`, `Invocation.commit`'s optional `deadlineAt`), so a step
   whose synchronous work kept its abort timer from firing rolls back (`request_cancelled`); ordinary procedures pass
-  none yet. That closes Bun, where a failed or late step never commits. On Cloudflare a deployed Worker's clock moves
-  only on I/O, so `timeoutMs` bounds a step's waits, not its synchronous CPU (the platform's CPU limit does), and a step
-  can commit while the relay sees a failure (a lost answer, a deadline the Worker saw pass): a step that writes must be
-  safe to run again, its write keyed on something the caller repeats (an id in its input), as a webhook keys on its
-  delivery (ADR-0100). It answers a `StepOutcome`: a 4xx
+  none yet. The check runs before the commit is requested, so past it the outcome can still be unknown on every
+  runtime (a lost commit acknowledgement; on Cloudflare a lost answer, or a deadline the object's frozen clock could
+  not see, since a deployed Worker's clock moves only on I/O). `ctx.run` makes one attempt and never retries; a step
+  that writes must be safe to run again, its write keyed on something the caller repeats (an id in its input), as a
+  webhook keys on its delivery (ADR-0100). It answers a `StepOutcome`: a 4xx
   keeps its status, type and message; maintenance is the 503 `unavailable`, unreported, which `ctx.run` rejects with a
   `RelayStepError` the dispatcher answers as `maintenanceRefusal()` (`isMaintenanceStepRefusal`); anything else is the
   fixed 500, reported. The relay's own handler gets no `deps` (its steps do). `encodeStepCall`/`decodeStepCall` and

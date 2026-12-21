@@ -409,10 +409,10 @@ export const contract = app.contract((c) => ({
   with `ctx.app('<action>')` and `ctx.db.app('<action>')` over application tables (`scope: { app }`) whose policy names
   the relay's actions, as a public procedure has them; it makes no network call. Check the caller or record what was
   forwarded there; this example's step decides from its input only. A credential the upstream needs comes back from a
-  step as a value: never log it. `limits.timeoutMs` of a step is 10 s by default, at most 25 s. On Cloudflare it bounds
-  the step's waits, not its synchronous work, and a step can commit while `ctx.run` fails (its answer lost on the way
-  back): make a step that writes safe to run again, keyed on something the caller repeats (an id in its input), as a
-  webhook keys on its delivery.
+  step as a value: never log it. `limits.timeoutMs` of a step is 10 s by default, at most 25 s; on Cloudflare it bounds
+  the step's waits, not its synchronous work. A failed `ctx.run` does not prove the step rolled back: its commit or
+  its answer can be lost on any runtime, and `ctx.run` never retries. Make a step that writes safe to run again, keyed
+  on something the caller repeats (an id in its input), as a webhook keys on its delivery.
 - A step that throws a 4xx (`ConflictError`, `HttpError(403, …)`) rejects `ctx.run` with a `RelayStepError`
   (`@fabrika/app/implement`) of that `status`, `type` and `message`. A step that maintenance refuses rejects it with
   the 503 `unavailable`; let that one go, and the relay answers the maintenance 503 with `Retry-After`. Any other
