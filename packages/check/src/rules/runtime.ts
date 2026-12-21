@@ -447,6 +447,8 @@ const checkUndeclaredSql = (node: AstNode, ancestors: readonly AstNode[], contex
 	for (let index = ancestors.length - 1; index >= 0; index--) {
 		const site = handledProcedure(ancestors[index] ?? node)
 		if (site === undefined) continue
+		// A relay's handler and its steps have no ctx.sql to declare: their types refuse it.
+		if (site.builder === 'relay' || site.builder === 'step') return
 		const options = procedureOptions(site.procedure)
 		if (options === undefined || declaresSql(options)) return
 		const holder = ancestors[index - 1]

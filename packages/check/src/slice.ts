@@ -23,8 +23,8 @@ import {
 } from './ast'
 import type { Finding } from './finding'
 
-/** Builders whose result takes `.handle(handler)`: an endpoint of a group, a link or an export, a job and a webhook. */
-const HANDLED_BUILDERS = new Set(['query', 'mutation', 'cron', 'webhook'])
+/** Builders whose result takes `.handle(handler)`: an endpoint of a group, a link or an export, a job, a webhook, a relay and its step. */
+const HANDLED_BUILDERS = new Set(['query', 'mutation', 'cron', 'webhook', 'relay', 'step'])
 
 export interface Range {
 	readonly start: number
@@ -52,7 +52,7 @@ export interface SliceRefusal {
 }
 
 const HANDLER_ALLOWED =
-	'.handle(async ({ input, ctx }) => …) written inline on r.query, r.mutation, app.cron or app.webhook; call a named function from inside it'
+	'.handle(async ({ input, ctx }) => …) written inline on r.query, r.mutation, app.cron, app.webhook, app.relay or app.step; call a named function from inside it'
 
 /** Wrappers that leave which member is called unchanged: `x.handle!`, `x.handle as F`, `x satisfies T`, `<F>x.handle`. */
 const EXPRESSION_WRAPPERS = new Set([
@@ -132,7 +132,9 @@ function handleSite(node: AstNode): HandleSite | undefined {
 		return refused('.handle spelled other than a plain `.handle(…)` called directly on its builder')
 	}
 	const builder = receiver.type === 'CallExpression' ? memberName(child(receiver, 'callee')) : undefined
-	if (builder === undefined || !HANDLED_BUILDERS.has(builder)) return refused('.handle(…) on something other than an endpoint, job or webhook builder')
+	if (builder === undefined || !HANDLED_BUILDERS.has(builder)) {
+		return refused('.handle(…) on something other than an endpoint, job, webhook, relay or step builder')
+	}
 	const handler = children(node, 'arguments')
 	if (node['optional'] === true || member['optional'] === true || handler.length !== 1 || !isFunction(handler[0])) {
 		return refused('a handler other than one inline function beside its builder')

@@ -53,7 +53,7 @@ const SERVER_ENTRY_OF: Readonly<Record<string, string>> = { '@fabrika/db': '@fab
 
 const SURFACE_BUILDERS = new Set(['rpc', 'query', 'mutation', 'link', 'spa', 'health', 'webhook', 'files', 'cron', 'export'])
 /** The methods of the kit `defineApp` returns. */
-export const KIT_BUILDERS: ReadonlySet<string> = new Set(['group', 'contract', 'cron', 'webhook', 'link', 'export'])
+export const KIT_BUILDERS: ReadonlySet<string> = new Set(['group', 'contract', 'cron', 'webhook', 'relay', 'step', 'link', 'export'])
 /** The builders of `app.contract`'s callback: the mounts that take no handler, and `rpc`, which mounts groups. */
 export const SHELL_BUILDERS: ReadonlySet<string> = new Set(['rpc', 'spa', 'health', 'files'])
 /** The builders of a group's, a link's and an export's callback. */
