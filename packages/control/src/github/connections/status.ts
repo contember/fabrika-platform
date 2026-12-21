@@ -162,6 +162,7 @@ export function connectionDto(provider: string, connection: GitHubSourceConnecti
 			accountLogin: connection.installationAccountLogin,
 			repositorySelection: connection.installationSelection,
 			verifiedRepositories: connection.verifiedRepositories.map(splitRepository),
+			state: connection.installationState,
 		},
 		checkRuns: connection.checkRuns,
 	}

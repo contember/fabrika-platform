@@ -210,6 +210,7 @@ describe.skipIf(!hasPostgres)('migrations-postgres — the runner', () => {
 			{ bundle: 'control', name: '0064_rehearsal_skip.sql' },
 			{ bundle: 'control', name: '0065_import_files.sql' },
 			{ bundle: 'control', name: '0066_restore_backup.sql' },
+			{ bundle: 'control', name: '0067_github_installation_state.sql' },
 		])
 	})
 
@@ -1540,6 +1541,7 @@ describe.skipIf(!hasPostgres)('GitHub source connection persistence on Postgres'
 				verifiedRepositories: ['acme/app'],
 				verifiedAt: now(),
 				checkRuns: 'off',
+				installationState: 'active',
 			}
 			const outcomes = await Promise.allSettled([left.publishConnection(input), right.publishConnection(input)])
 			expect(outcomes.filter((outcome) => outcome.status === 'fulfilled')).toHaveLength(1)
@@ -1550,6 +1552,20 @@ describe.skipIf(!hasPostgres)('GitHub source connection persistence on Postgres'
 					.first<{ app_credential_ref: string }>(),
 			).toEqual({ app_credential_ref: credential.ref })
 			expect((await store.getAttempt(started.id))?.status).toBe('completed')
+
+			// The installation state: a suspension, its lift, and an uninstall no later notice undoes.
+			const installationState = async () => (await store.getConnectionById(started.id))?.installationState
+			expect(await installationState()).toBe('active')
+			expect(await store.recordInstallationState(started.id, 45, 'suspended')).toBe(true)
+			expect(await installationState()).toBe('suspended')
+			expect(await store.recordInstallationState(started.id, 45, 'active')).toBe(true)
+			expect(await store.recordInstallationState(started.id, 46, 'deleted')).toBe(false)
+			expect(await store.recordInstallationState(started.id, 45, 'deleted')).toBe(true)
+			expect(await store.recordInstallationState(started.id, 45, 'active')).toBe(false)
+			expect(await installationState()).toBe('deleted')
+			await expect(
+				raw.prepare(`UPDATE github_source_connections_keyed SET installation_state = 'gone' WHERE connection_id = ?`).bind(started.id).run(),
+			).rejects.toThrow()
 		} finally {
 			await secondRaw.close()
 		}

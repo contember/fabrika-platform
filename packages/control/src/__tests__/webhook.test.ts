@@ -695,5 +695,36 @@ describe('handleWebhook (HMAC + ref→env)', () => {
 			).toBe(true)
 			expect((await connections.getConnectionById(CONNECTION_ID))?.checkRuns).toBe('on')
 		})
+
+		test('an uninstall or a suspension marks the installation; an unsuspend lifts only a suspension', async () => {
+			const { harness, deps } = await withApp('on')
+			const state = async () => (await harness.db.githubConnections.getConnectionById(CONNECTION_ID))?.installationState
+			const deliver = async (action: string, installationId = 42) =>
+				(await handleWebhook(await signed('installation', { action, installation: { id: installationId } }), deps)).status
+
+			expect(await state()).toBe('active')
+			expect(await deliver('suspend', 43)).toBe(204)
+			expect(await state()).toBe('active')
+			expect(await deliver('suspend')).toBe(204)
+			expect(await state()).toBe('suspended')
+			expect(await deliver('unsuspend')).toBe(204)
+			expect(await state()).toBe('active')
+			expect(await deliver('deleted', 43)).toBe(204)
+			expect(await state()).toBe('active')
+			expect(await deliver('deleted')).toBe(204)
+			expect(await state()).toBe('deleted')
+			// No installation that replaces a deleted one is this connection's: neither notice brings it back.
+			expect(await deliver('unsuspend')).toBe(204)
+			expect(await deliver('suspend')).toBe(204)
+			expect(await state()).toBe('deleted')
+		})
+
+		test('an installation notice without its installation id does not verify', async () => {
+			const { harness, deps } = await withApp('on')
+			for (const action of ['deleted', 'suspend', 'unsuspend']) {
+				expect((await handleWebhook(await signed('installation', { action }), deps)).status).toBe(401)
+			}
+			expect((await harness.db.githubConnections.getConnectionById(CONNECTION_ID))?.installationState).toBe('active')
+		})
 	})
 })

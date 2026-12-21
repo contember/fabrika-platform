@@ -2,6 +2,7 @@
 // payloads, and the repository URL normalization both the webhook and the registry match on. Public repositories have
 // no webhook; their trigger is pulled by `src/github/triggers/poll.ts`.
 
+import type { GitHubInstallationState } from '@fabrika/control-contract'
 import { z } from 'zod'
 
 export const GITHUB_WEBHOOK_MAX_BYTES = 1024 * 1024
@@ -58,9 +59,16 @@ export interface InstallationAcceptance {
 	readonly events: readonly string[]
 }
 
+/** The App was uninstalled (`deleted`), suspended, or unsuspended (`active`) on the installation the delivery names. */
+export interface InstallationStateChange {
+	readonly installationId: number
+	readonly state: GitHubInstallationState
+}
+
 /**
  * A verified delivery: a push, a pull request whose head Control checks or that was closed, a re-run of an access check,
- * an installation that accepted new permissions, or another event (a `ping`, a label) that Control acknowledges and ignores.
+ * an installation that accepted new permissions or changed state, or another event (a `ping`, a label) that Control
+ * acknowledges and ignores.
  */
 export type VerifiedDelivery =
 	| { readonly kind: 'push'; readonly push: PushEvent }
@@ -68,6 +76,7 @@ export type VerifiedDelivery =
 	| { readonly kind: 'pull_request_closed'; readonly closed: PullRequestClosed }
 	| { readonly kind: 'check_run'; readonly rerequest: CheckRunRerequest }
 	| { readonly kind: 'installation'; readonly acceptance: InstallationAcceptance }
+	| { readonly kind: 'installation_state'; readonly change: InstallationStateChange }
 	| { readonly kind: 'ignored' }
 
 export interface PushWebhookVerifier {
@@ -308,6 +317,19 @@ const checkRunPayloadSchema = z.object({
 	installation: z.object({ id: z.number().int().safe().positive() }).optional().catch(undefined),
 })
 
+const INSTALLATION_STATES: Readonly<Record<string, GitHubInstallationState>> = { deleted: 'deleted', suspend: 'suspended', unsuspend: 'active' }
+
+/** Decode a verified `installation` payload that changes the installation's state; any other action is `'ignored'`. */
+export function decodeInstallationStateChange(body: unknown): InstallationStateChange | 'ignored' | null {
+	const action = actionOf(body)
+	const state = action === null ? undefined : INSTALLATION_STATES[action]
+	if (state === undefined) return 'ignored'
+	const parsed = installationIdSchema.safeParse(body)
+	return parsed.success ? { installationId: parsed.data.installation.id, state } : null
+}
+
+const installationIdSchema = z.object({ installation: z.object({ id: z.number().int().safe().positive() }) })
+
 /** Decode a verified `installation` payload; only `new_permissions_accepted` changes what Control records. */
 export function decodeInstallationAcceptance(body: unknown): InstallationAcceptance | 'ignored' | null {
 	if (actionOf(body) !== 'new_permissions_accepted') return 'ignored'
@@ -354,6 +376,8 @@ const verifyPushWebhook = async (request: Request, secret: string): Promise<Veri
 		return rerequest === null ? null : { kind: 'check_run', rerequest }
 	}
 	if (event === 'installation') {
+		const change = decodeInstallationStateChange(body)
+		if (change !== 'ignored') return change === null ? null : { kind: 'installation_state', change }
 		const acceptance = decodeInstallationAcceptance(body)
 		if (acceptance === 'ignored') return { kind: 'ignored' }
 		return acceptance === null ? null : { kind: 'installation', acceptance }

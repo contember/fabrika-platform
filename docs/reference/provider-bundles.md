@@ -438,6 +438,14 @@ installation holds, so a connection `awaiting_acceptance` turns `on` without a r
 connection still records the App it was computed from. The console's Source
 connections page shows the state on each connected account.
 
+An `installation` `suspend` or `deleted` delivery for the connection's own installation records
+`installation_state` `suspended` or `deleted`, and Settings → Source shows the connection as repair required instead
+of letting its deploys fail later at GitHub; the onboarding repository list names the same repair without asking
+GitHub. An `unsuspend` lifts only a suspension, and a reconcile records what it reads (active, suspended, or missing,
+which is `deleted`). A deleted installation is final for the connection: reinstalling the App creates another
+installation, which this connection never adopts, so its only repair is removing the connection and connecting the
+account again.
+
 **Linking a person's GitHub account** ([ADR-0083](../decisions/0083-an-environment-chooses-what-waits-for-approval.md)).
 A person links their GitHub account on the console's **Account → GitHub account** page, so that their approving review
 of a pull request can count as plan evidence on an environment that accepts GitHub reviews. The link goes through a

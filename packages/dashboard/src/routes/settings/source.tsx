@@ -156,10 +156,7 @@ export function ConnectedConnections(
 										{connection.installation.repositorySelection === 'all' ? 'All repositories' : 'Selected repositories'}
 										<div className="muted small">{verifiedRepositoryCopy(connection)}</div>
 									</td>
-									<td className="nowrap">
-										<Status lamp="ok">Connected</Status>
-										<div className="muted small">{checkRunsCopy(connection.checkRuns)}</div>
-									</td>
+									<ConnectionStatusCell connection={connection} />
 									<td className="row-actions">
 										<ConnectionMutation
 											label="Reconcile"
@@ -178,6 +175,34 @@ export function ConnectedConnections(
 			{connected.length > 0 && <AccountLinking connections={connected} invalidate={invalidate} />}
 		</>
 	)
+}
+
+/** A connection whose installation GitHub reported suspended or uninstalled needs repair, though Control can describe it. */
+function ConnectionStatusCell({ connection }: { connection: GitHubSourceConnectionConnectedDto }) {
+	const state = connection.installation.state ?? 'active'
+	if (state === 'active') {
+		return (
+			<td className="nowrap">
+				<Status lamp="ok">Connected</Status>
+				<div className="muted small">{checkRunsCopy(connection.checkRuns)}</div>
+			</td>
+		)
+	}
+	return (
+		<td className="wrap">
+			<Status lamp="stop">Repair required</Status>
+			<div className="muted small">{installationStateCopy(state)}</div>
+		</td>
+	)
+}
+
+function installationStateCopy(state: 'suspended' | 'deleted'): string {
+	if (state === 'suspended') {
+		return "GitHub reports the App's installation suspended, so deploys from this connection fail. Unsuspend it in the account's GitHub settings; "
+			+ 'GitHub then notifies Control, or Reconcile reads it again.'
+	}
+	return 'GitHub reports the App uninstalled, so deploys from this connection fail. Neither Reconcile nor installing the App again repairs it: '
+		+ 'a new installation is not this connection. The only repair is to remove the connection and connect the account again.'
 }
 
 /** A connection Control cannot describe; no console action repairs it, so the row only says so. */

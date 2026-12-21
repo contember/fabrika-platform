@@ -128,6 +128,13 @@ export type GitHubSourceAppEvent = (typeof GITHUB_SOURCE_APP_EVENTS)[number]
  */
 export type GitHubCheckRunsState = 'on' | 'off' | 'awaiting_acceptance'
 
+/**
+ * What GitHub last told Control of a connection's installation: `active`; `suspended`, its account's owner suspended it
+ * and GitHub mints no token until it is unsuspended; `deleted`, the App was uninstalled, and no installation that
+ * replaces it is this connection's. Either of the two needs repair, since every deploy of the connection fails.
+ */
+export type GitHubInstallationState = 'active' | 'suspended' | 'deleted'
+
 export interface GitHubSourceConnectionAppDto {
 	readonly id: number
 	readonly slug: string
@@ -151,6 +158,8 @@ export interface GitHubSourceConnectionInstallationDto {
 	readonly accountLogin: string
 	readonly repositorySelection: 'all' | 'selected'
 	readonly verifiedRepositories: readonly GitHubSourceRepositoryDto[]
+	/** Absent from a Control older than the installation state, which reads as `active`. */
+	readonly state?: GitHubInstallationState
 }
 
 interface GitHubSourceConnectionBaseDto {

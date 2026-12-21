@@ -406,6 +406,7 @@ export class GitHubAppClient {
 			repository_selection: repositorySelection,
 			permissions,
 			events,
+			suspended_at: suspendedAt,
 		} = result.data
 		if (
 			String(appId) !== this.appId || accountType !== targetType
@@ -414,7 +415,15 @@ export class GitHubAppClient {
 		) {
 			throw responseError()
 		}
-		return { id, accountLogin: login, accountType: targetType, repositorySelection, checksWrite: permissions?.checks === 'write', events: events ?? [] }
+		return {
+			id,
+			accountLogin: login,
+			accountType: targetType,
+			repositorySelection,
+			checksWrite: permissions?.checks === 'write',
+			events: events ?? [],
+			suspended: typeof suspendedAt === 'string',
+		}
 	}
 
 	private now(): number {

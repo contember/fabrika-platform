@@ -74,6 +74,7 @@ class FakeSourceConnection implements SourceConnectionPort {
 	readonly provider = 'zerops'
 	installation: SourceInstallationVerification = {
 		status: 'installed',
+		suspended: false,
 		installationId: 456,
 		accountLogin: 'acme',
 		repositorySelection: 'selected',
@@ -548,6 +549,7 @@ describe('GitHub source connection workflow', () => {
 		source.githubOwnerType = 'User'
 		source.installation = {
 			status: 'installed',
+			suspended: false,
 			installationId: 789,
 			accountLogin: 'Octocat',
 			repositorySelection: 'all',
@@ -712,6 +714,7 @@ describe('GitHub source connection workflow', () => {
 		})
 		source.installation = {
 			status: 'installed',
+			suspended: false,
 			installationId: 456,
 			accountLogin: 'other',
 			repositorySelection: 'all',
@@ -738,6 +741,7 @@ describe('GitHub source connection workflow', () => {
 		source.githubAppSlug = 'fabrika-beta'
 		source.installation = {
 			status: 'installed',
+			suspended: false,
 			installationId: 789,
 			accountLogin: 'beta',
 			repositorySelection: 'selected',
@@ -903,6 +907,7 @@ describe('GitHub source connection workflow', () => {
 		source.appEvents = ['push', 'pull_request', 'check_run']
 		source.installation = {
 			status: 'installed',
+			suspended: false,
 			installationId: 456,
 			accountLogin: 'acme',
 			repositorySelection: 'selected',
@@ -940,6 +945,7 @@ describe('GitHub source connection workflow', () => {
 
 		source.installation = {
 			status: 'installed',
+			suspended: false,
 			installationId: 456,
 			accountLogin: 'acme',
 			repositorySelection: 'selected',
@@ -952,6 +958,43 @@ describe('GitHub source connection workflow', () => {
 		// An operator who opts out removes Checks write from the App again.
 		source.appChecks = false
 		expect(await reconcile()).toMatchObject({ checkRuns: 'off' })
+	})
+
+	test('a reconcile records the installation as GitHub reads it: active clears a suspension, missing is uninstalled', async () => {
+		const env = environment()
+		const source = new FakeSourceConnection()
+		const connectionId = await connectKeyed(env, source)
+		const connections = env.REPOSITORIES.githubConnections
+		const reconcile = () => reconcileSourceConnection(deps(env, source, mutationRequest('/api/rpc')), connectionId)
+		const installed = source.installation
+		if (installed.status !== 'installed') throw new Error('the fake connects an installed App')
+
+		expect(await connections.recordInstallationState(connectionId, installed.installationId, 'suspended')).toBe(true)
+		source.installation = { ...installed, suspended: true }
+		expect(await reconcile()).toMatchObject({ installation: { state: 'suspended' } })
+
+		source.installation = installed
+		expect(await reconcile()).toMatchObject({ installation: { state: 'active' } })
+		expect(await connections.getConnectionById(connectionId)).toMatchObject({ installationState: 'active' })
+
+		source.installation = { status: 'missing' }
+		expect(await reconcile()).toMatchObject({ installation: { state: 'deleted' } })
+		expect(await connections.getConnectionById(connectionId)).toMatchObject({ installationState: 'deleted' })
+
+		// An unreadable installation records nothing new.
+		source.installation = installed
+		source.readInstallationFails = true
+		expect(await reconcile()).toMatchObject({ installation: { state: 'deleted' } })
+	})
+
+	test('a connection to a suspended installation is recorded suspended', async () => {
+		const env = environment()
+		const source = new FakeSourceConnection()
+		const installed = source.installation
+		if (installed.status !== 'installed') throw new Error('the fake connects an installed App')
+		source.installation = { ...installed, suspended: true }
+		const connectionId = await connectKeyed(env, source)
+		expect(await env.REPOSITORIES.githubConnections.getConnectionById(connectionId)).toMatchObject({ installationState: 'suspended' })
 	})
 
 	test('an unreadable installation keeps the check-run state and still repairs the webhook', async () => {
@@ -1108,6 +1151,7 @@ describe("GitHub's return to the App's setup URL", () => {
 		)
 		source.installation = {
 			status: 'installed',
+			suspended: false,
 			installationId: 456,
 			accountLogin: 'other',
 			repositorySelection: 'all',
@@ -1467,6 +1511,7 @@ describe('a handoff link for an organization owner', () => {
 		source.githubOwnerType = 'User'
 		source.installation = {
 			status: 'installed',
+			suspended: false,
 			installationId: 789,
 			accountLogin: 'octocat',
 			repositorySelection: 'all',

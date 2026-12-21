@@ -47,6 +47,8 @@ export interface GitHubAppInstallation {
 	readonly checksWrite: boolean
 	/** The events the installation accepted, which lag the App's own until its owner accepts a change. */
 	readonly events: readonly string[]
+	/** The account's owner suspended the installation: GitHub mints no token for it until it is unsuspended. */
+	readonly suspended: boolean
 }
 
 export interface GitHubAppIdentity {

@@ -14,6 +14,7 @@ import { checkRunsState } from '../connections/port'
 import {
 	type CheckRunRerequest,
 	type InstallationAcceptance,
+	type InstallationStateChange,
 	normalizeRepoUrl,
 	parseGitHubRepo,
 	type PullRequestClosed,
@@ -54,6 +55,7 @@ export async function handleWebhook(request: Request, deps: WebhookDeps): Promis
 	if (delivery.kind === 'pull_request_closed') return forgetPullRequest(delivery.closed, deps)
 	if (delivery.kind === 'check_run') return rerunAccessCheck(delivery.rerequest, deps)
 	if (delivery.kind === 'installation') return recordAcceptance(delivery.acceptance, deps)
+	if (delivery.kind === 'installation_state') return recordInstallationState(delivery.change, deps)
 	const push = delivery.push
 	if (push.deleted || push.installationId === null) return new Response(null, { status: 204 })
 
@@ -166,6 +168,15 @@ async function recordAcceptance(acceptance: InstallationAcceptance, deps: Webhoo
 		connection,
 		checkRunsState(connection, { status: 'installed', checksWrite: acceptance.checksWrite, events: acceptance.events }),
 	)
+	return new Response(null, { status: 204 })
+}
+
+/**
+ * The App was uninstalled, suspended or unsuspended: Settings → Source shows the connection's repair from the recorded
+ * state instead of letting its deploys fail later at GitHub. A delivery for another installation changes nothing.
+ */
+async function recordInstallationState(change: InstallationStateChange, deps: WebhookDeps): Promise<Response> {
+	await deps.repositories.githubConnections.recordInstallationState(deps.connectionId, change.installationId, change.state)
 	return new Response(null, { status: 204 })
 }
 

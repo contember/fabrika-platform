@@ -6,7 +6,13 @@ import { advanceWithDeadline, CONFIGURATION_DEADLINE_MS, matchesConnectionIdenti
 import { audit, linkedDeadline, requireHuman, type SourceConnectionRequestDeps, type SourceConnectionWorkflowDeps, throwIfAborted } from './context'
 import { appOwnerFailed, reconcileUnavailable, repairFailed, SourceConnectionWorkflowError, sourceUnavailable } from './errors'
 import { type GitHubSetupAttempt, type GitHubSetupPhase, type GitHubSourceConnection } from './model'
-import { checkRunsState, type SourceGitHubAppIdentity, type SourceInstallationScope, type SourceInstallationVerification } from './port'
+import {
+	checkRunsState,
+	type SourceGitHubAppIdentity,
+	type SourceInstallationScope,
+	type SourceInstallationVerification,
+	verifiedInstallationState,
+} from './port'
 import { githubWebhookSecretLabel } from './secrets'
 import { connectionDto, splitRepository, workflowDto } from './status'
 
@@ -133,6 +139,7 @@ async function publishVerifiedInstallation(
 		verifiedRepositories: attempt.requestedRepositories,
 		verifiedAt: deps.now?.() ?? Math.floor(Date.now() / 1000),
 		checkRuns: checkRunsState({ appChecks: attempt.appChecks, appEvents: attempt.appEvents }, verification),
+		installationState: verifiedInstallationState(verification),
 	})
 	if (published === null) throw new SourceConnectionWorkflowError(409)
 	if (caller !== null) await audit(caller, 'source.connection.connected', attempt.id)
@@ -207,6 +214,7 @@ export async function reconcileSourceConnection(deps: SourceConnectionWorkflowDe
 				appEvents: app.events,
 				appChecks,
 				checkRuns: checkRunsState({ appChecks, appEvents: app.events }, installation),
+				installationState: verifiedInstallationState(installation),
 			}) ?? connection
 		}
 		const secretVault = await vault(deps.env)

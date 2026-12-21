@@ -3,6 +3,7 @@ import {
 	GITHUB_SOURCE_CONNECTION_MAX_PAGE_SIZE,
 	GITHUB_SOURCE_CONNECTION_PAGE_CURSOR_MAX_LENGTH,
 	type GitHubCheckRunsState,
+	type GitHubInstallationState,
 } from '@fabrika/control-contract'
 import { type SqlDatabase, uuidv7 } from '@fabrika/platform'
 import { type PreparedVaultSecret, vaultRef } from '../../vault'
@@ -577,13 +578,13 @@ export class GitHubConnectionStore {
 		// When the attempt did not complete, the sentinel row breaks the `app_credential_ref` CHECK and rolls the batch back.
 		const connectionInsert = this.db.prepare(`INSERT INTO github_source_connections_keyed (
 			connection_id, app_id, app_slug, app_html_url, app_owner, app_owner_type, app_name, app_public,
-			app_events_json, app_checks, check_runs,
+			app_events_json, app_checks, check_runs, installation_state,
 			app_credential_ref, webhook_url, webhook_secret_ref, installation_id,
 			installation_account_login, installation_selection, verified_repositories_json,
 			requested_repositories_json, connected_by, connected_at, verified_at, version
 		) SELECT id,
 			app_id, app_slug, app_html_url, desired_owner, desired_owner_type, desired_app_name, desired_public,
-			app_events_json, app_checks, ?,
+			app_events_json, app_checks, ?, ?,
 			app_credential_ref, ?, webhook_secret_ref, ?, ?, ?, ?, requested_repositories_json,
 			initiated_by, ?, ?, 1 FROM github_source_setup_attempts
 			WHERE id = ? AND version = ? AND status = 'completed' AND phase = 'connected'
@@ -592,7 +593,7 @@ export class GitHubConnectionStore {
 				AND EXISTS (SELECT 1 FROM vault WHERE id = ? AND scope = 'platform' AND label = ?)
 			UNION ALL SELECT
 				'invalid', '1', 'invalid', 'https://github.com/apps/invalid', 'invalid', 'Organization', 'invalid', 0,
-				'["push"]', 0, 'off',
+				'["push"]', 0, 'off', 'active',
 				'invalid', 'https://invalid.example/webhooks/github', 'vault:invalid', 1, 'invalid', 'selected', '[]', '[]', 'invalid', 0, 0, 1
 			WHERE (
 				SELECT COUNT(*) FROM github_source_setup_attempts
@@ -603,6 +604,7 @@ export class GitHubConnectionStore {
 			RETURNING *`)
 			.bind(
 				input.checkRuns,
+				input.installationState,
 				input.webhookUrl,
 				input.installationId,
 				input.installationAccountLogin,
@@ -633,9 +635,9 @@ export class GitHubConnectionStore {
 	async recordAppAccess(connectionId: string, access: GitHubConnectionAppAccess): Promise<GitHubSourceConnection | null> {
 		if (!access.appEvents.includes('push')) throw new Error('a connection App always subscribes to push')
 		const row = await this.db.prepare(`UPDATE github_source_connections_keyed SET
-			app_events_json = ?, app_checks = ?, check_runs = ?
+			app_events_json = ?, app_checks = ?, check_runs = ?, installation_state = ?
 			WHERE connection_id = ? RETURNING *`)
-			.bind(JSON.stringify(access.appEvents), access.appChecks ? 1 : 0, access.checkRuns, connectionId)
+			.bind(JSON.stringify(access.appEvents), access.appChecks ? 1 : 0, access.checkRuns, access.installationState, connectionId)
 			.first<GitHubSourceConnectionRow>()
 		return row === null ? null : decodeConnection(row)
 	}
@@ -652,6 +654,20 @@ export class GitHubConnectionStore {
 		const row = await this.db.prepare(`UPDATE github_source_connections_keyed SET check_runs = ?
 			WHERE connection_id = ? AND app_events_json = ? AND app_checks = ? RETURNING connection_id`)
 			.bind(state, connectionId, JSON.stringify(app.appEvents), app.appChecks ? 1 : 0)
+			.first<{ connection_id: string }>()
+		return row !== null
+	}
+
+	/**
+	 * What an `installation` delivery said of the connection's installation, only while the connection is still bound to
+	 * it. `deleted` is final for the installation; `suspended` never overwrites it, and `active` (an unsuspend) only
+	 * lifts a suspension. Answers whether a row changed.
+	 */
+	async recordInstallationState(connectionId: string, installationId: number, state: GitHubInstallationState): Promise<boolean> {
+		const from = state === 'deleted' ? ['active', 'suspended'] : state === 'suspended' ? ['active'] : ['suspended']
+		const row = await this.db.prepare(`UPDATE github_source_connections_keyed SET installation_state = ?
+			WHERE connection_id = ? AND installation_id = ? AND installation_state IN (?, ?) RETURNING connection_id`)
+			.bind(state, connectionId, installationId, from[0], from[1] ?? from[0])
 			.first<{ connection_id: string }>()
 		return row !== null
 	}
