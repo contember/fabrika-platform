@@ -122,8 +122,8 @@ describe('the generated Zerops sidecar repository', () => {
 			expect(workflow).toContain('group: platform-deploy')
 			expect(workflow).toContain('cancel-in-progress: false')
 			expect(workflow).toContain("paths: ['fabrika.ref', '.github/workflows/platform.yml']")
-			// The client list stays through the release that refuses it, so the refusal sees it; the authoring switch beside it (ADR-0089).
-			expect(workflow).toContain('FABRIKA_PLATFORM_MCP_CLIENTS_JSON: ${{ vars.FABRIKA_PLATFORM_MCP_CLIENTS_JSON }}')
+			// The former client list is no longer passed: the release that refused it is behind; the authoring switch stays (ADR-0089).
+			expect(workflow).not.toContain('FABRIKA_PLATFORM_MCP_CLIENTS_JSON')
 			expect(workflow).toContain('FABRIKA_PLATFORM_MCP_AUTHORING: ${{ vars.FABRIKA_PLATFORM_MCP_AUTHORING }}')
 		})
 	})

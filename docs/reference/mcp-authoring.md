@@ -528,7 +528,8 @@ Releases v0.9.0-dev.46 and v0.9.0-dev.47 were the last that read `FABRIKA_PLATFO
 deploys imported the list into IAM's registry once, and their IAM served the list's clients until then. On Cloudflare
 dev.46's import failed with nothing written, so a Cloudflare installation imports with dev.47. From the next release on IAM serves the
 registry alone, and a deploy that still sets the variable (on Zerops also `--mcp-clients`) is refused before it deploys
-anything, naming the ways out:
+anything, naming the ways out. The workflows generated since stop passing it, so there a repository variable left set
+is ignored; a deploy run with it in its own environment is still refused:
 
 - **Keep the clients:** upgrade through v0.9.0-dev.47 first. Its deploy imports the list; the deploy log says
   `IAM imported the OAuth client list`, or that an earlier deploy did. Then delete the variable from the GitHub
