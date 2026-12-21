@@ -133,13 +133,14 @@ async function untilAborted(send: () => Promise<unknown>, signal: AbortSignal): 
 	let onAbort: (() => void) | undefined
 	const abortion = new Promise<never>((_resolve, reject) => {
 		onAbort = () => reject(aborted())
-		// The binding may have been called after the signal fired, which an `abort` listener no longer sees.
-		if (signal.aborted) onAbort()
-		else signal.addEventListener('abort', onAbort, { once: true })
+		signal.addEventListener('abort', onAbort, { once: true })
 	})
 	try {
 		// A binding may throw before it returns a promise (a builder it refuses); that is classified the same way.
-		const sending = Promise.resolve().then(send).catch((error: unknown) => Promise.reject(refusal(error)))
+		// The call runs a microtask later, so a signal that fired meanwhile sends nothing.
+		const sending = Promise.resolve()
+			.then(() => (signal.aborted ? Promise.reject(aborted()) : send()))
+			.catch((error: unknown) => Promise.reject(refusal(error)))
 		return await Promise.race([sending, abortion])
 	} finally {
 		if (onAbort !== undefined) signal.removeEventListener('abort', onAbort)
