@@ -85,8 +85,8 @@ with the fixed 500.
   that JSON would not carry unchanged (`NaN`, an `undefined` field, a `Date`), is never sent. Either is the fixed 500,
   reported. On every runtime a step serializes its `{ result }` before it commits, as the wire carries it, and its
   parsed-back result must meet the output schema again; that parsed-back value is what `ctx.run` answers, so an output
-  JSON would lose rolls back on Bun as on Cloudflare. A step commits only before its own deadline, measured at the
-  commit, not only by its abort timer, which synchronous work can delay.
+  JSON would lose rolls back on Bun as on Cloudflare. Before it requests the commit, the runtime checks the step's
+  cancellation and its deadline against the clock it has, not only its abort timer, which synchronous work can delay.
   **What a failed `ctx.run` means.** A step that fails, or whose deadline passed, before its commit is requested rolls
   back. Past that point the outcome can be unknown on every runtime: a database can commit and lose its
   acknowledgement, a commit requested just before the deadline can finish after it, and on Cloudflare the answer can
