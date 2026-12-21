@@ -2,8 +2,8 @@
 // `--parallel` worker runs them): the files of `kit-isolation-fixture/` each boot the same application's kit over a
 // fresh database, check that they start clean (no other file's rows, deps, clock, module state or mock), and
 // leave state behind; a generated policy isolation file and a generated endpoint access file run among them. They pass
-// in randomized orders on two workers, and a file that leaks a clock, a module's value or a mock fails the file after it
-// in one process.
+// in randomized orders on two workers, and a file that leaks a module's value fails the file after it in one process.
+// Bun 1.5 restores the system clock and module mocks after each file, so a file can no longer leak those.
 
 import { describe, expect, test } from 'bun:test'
 import { fileURLToPath } from 'node:url'
@@ -34,13 +34,9 @@ describe('test files of one application in one process', () => {
 		expect(code, output).toBe(0)
 	}, 60_000)
 
-	test.each([
-		['clock', 'a file left the clock set'],
-		['module', 'a file changed or mocked a module'],
-		['mock', 'a file changed or mocked a module'],
-	])('a file that leaks a %s fails the next one', async (kind, message) => {
-		const { code, output } = await runWithoutIsolation([fixture(`leaks-${kind}`), fixture('one')])
-		expect(output).toContain(message)
+	test("a file that leaks a module's value fails the next one", async () => {
+		const { code, output } = await runWithoutIsolation([fixture('leaks-module'), fixture('one')])
+		expect(output).toContain('a file changed or mocked a module')
 		expect(code).not.toBe(0)
 	}, 60_000)
 })
