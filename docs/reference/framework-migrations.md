@@ -165,7 +165,9 @@ rolled-back version serves ([ADR-0070](../decisions/0070-data-protection-of-an-a
 operator, who opens it with a recovery and deploys a fix. A failed migration whose data holds nothing of it (rewound,
 rolled back, or never deployed) is left by a recovery that rolls back and opens (`fabrika env recover … rollback`, or
 the console's **Roll back and open**): a fresh deploy of the last succeeded commit, the same wait in `inspect`, then the
-open. An earlier pin keeps the
+open. No read-only window does not mean no failed request: a request that arrives while traffic switches to the
+migrating instance can wait up to about 2.5 s and then get a 503 (a demo measured 13 of 1938 writes refused this way,
+12 of them at the switch), so a client retries a 503 as it would any transient failure. An earlier pin keeps the
 read-only migration phase. An application that stays on 0.8 keeps its stateless Worker: Control
 names the release it read the application with, and the deployer gives that Worker no object, bucket, tick or proxy
 secret, and refuses its jobs, webhooks, public procedures, installation mail and token purposes as before.
