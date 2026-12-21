@@ -53,6 +53,8 @@ export async function sourceConnectionList(
 			: described
 	})
 	for (const connectionId of page.unreadable) items.push(storedStateInvalid(provider, connectionId))
+	// The page's order (connection id), with each unreadable row back in its place.
+	items.sort((a, b) => a.connectionId < b.connectionId ? -1 : a.connectionId > b.connectionId ? 1 : 0)
 	return {
 		items,
 		nextCursor: page.nextCursor,

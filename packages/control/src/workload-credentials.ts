@@ -134,7 +134,10 @@ export interface KeyReconcileOptions {
 export interface WorkloadKeyReconcileOptions extends KeyReconcileOptions {
 	/** The run's lease: every record write is fenced on it. */
 	readonly fence: () => LeaseFence
-	/** The lease's signal: an issuance still waiting on IAM when the lease is lost is aborted, so no key outlives it. */
+	/**
+	 * The lease's signal: an issuance whose lease is lost never reaches IAM, and one still waiting is abandoned. A key IAM
+	 * already issued stays an orphan, which the next issuance that keeps the recorded key revokes.
+	 */
 	readonly signal: AbortSignal
 }
 

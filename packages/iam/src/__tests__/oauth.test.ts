@@ -371,6 +371,17 @@ describe('token endpoint', () => {
 		expect((await f.refresh(second.refresh_token ?? '')).status).toBe(400)
 	})
 
+	test('concurrent presentations of one refresh token: exactly one is answered, and the family is revoked', async () => {
+		const f = await fixture()
+		const first = await tokenBody(await f.exchange(await f.approve()))
+		const answers = await Promise.all(Array.from({ length: 8 }, () => f.refresh(first.refresh_token ?? '')))
+		const answered = answers.filter((answer) => answer.status === 200)
+		expect(answered).toHaveLength(1)
+		const [winner] = answered
+		if (winner === undefined) throw new Error('one presentation is answered')
+		expect((await f.refresh((await tokenBody(winner)).refresh_token ?? '')).status).toBe(400)
+	})
+
 	test('reusing a rotated refresh token revokes the whole family', async () => {
 		const f = await fixture()
 		const first = await tokenBody(await f.exchange(await f.approve()))

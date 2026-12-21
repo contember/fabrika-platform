@@ -7,7 +7,7 @@ export function isChunkLoadError(error: Error): boolean {
 	return /dynamically imported module|Importing a module script failed|Unable to preload CSS/i.test(error.message)
 }
 
-const RETRY_KEY = 'fabrika:chunk-retry'
+const RETRY_KEY_PREFIX = 'fabrika:chunk-retry:'
 /** A retry this recent already ran for the page: its failure is not retried again, so a dead network shows the error. */
 const RETRY_WINDOW_MS = 60_000
 
@@ -16,15 +16,12 @@ const RETRY_WINDOW_MS = 60_000
  * Answers whether it reloads; false when a reload of the same page already ran within the window, or nothing is stored.
  */
 export function retryChunkLoadOnce(storage: () => Storage, page: string, now: number, reload: () => void): boolean {
-	let store: Storage
 	try {
-		store = storage()
-		// `<epoch ms> <page>`: the page may hold spaces, the time never does.
-		const last = store.getItem(RETRY_KEY) ?? ''
-		const space = last.indexOf(' ')
-		const at = Number(last.slice(0, space))
-		if (space > 0 && last.slice(space + 1) === page && Number.isFinite(at) && now - at < RETRY_WINDOW_MS) return false
-		store.setItem(RETRY_KEY, `${now} ${page}`)
+		const store = storage()
+		const key = `${RETRY_KEY_PREFIX}${page}`
+		const at = Number(store.getItem(key))
+		if (at > 0 && now - at < RETRY_WINDOW_MS) return false
+		store.setItem(key, String(now))
 	} catch {
 		// Storage refused (private mode, quota): without a record a reload could repeat forever, so none runs.
 		return false

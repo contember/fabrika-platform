@@ -186,10 +186,11 @@ describe('Operations is warned before a workload key the running version holds e
 
 		// The maintenance renewal issued new keys that no write handed: the replaced ones run out at day 50.
 		w.clock.now = START + 36 * DAY
-		expect((await w.credentials.renew('notes', 'prod', handedWorkloadSlots('notes', 'prod', contract), w.fence, w.signal)).map((key) => key.name)).toEqual([
-			'purgeDeleted',
-			'github',
-		])
+		expect((await w.credentials.renew('notes', 'prod', handedWorkloadSlots('notes', 'prod', contract), w.fence, w.signal)).map((key) => key.name))
+			.toEqual([
+				'purgeDeleted',
+				'github',
+			])
 		w.clock.now = START + 44 * DAY
 		expect(await w.pass()).toEqual({ warned: 1, failed: 0 })
 		expect(w.sent.at(-1)?.event).toMatchObject({ level: 'warning' })

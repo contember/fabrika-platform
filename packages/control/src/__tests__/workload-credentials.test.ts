@@ -88,7 +88,18 @@ async function setup() {
 	const lease = await acquireLease(locks, 'notes:prod')
 	if (lease === null) throw new Error('the environment lease is free')
 	const fence = () => lease.fence()
-	return { harness, issuer, clock, credentials, vault, locks, lease, fence, held: { fence, signal: lease.signal }, additive: { additive: true, fence, signal: lease.signal } }
+	return {
+		harness,
+		issuer,
+		clock,
+		credentials,
+		vault,
+		locks,
+		lease,
+		fence,
+		held: { fence, signal: lease.signal },
+		additive: { additive: true, fence, signal: lease.signal },
+	}
 }
 
 describe('VaultWorkloadCredentials', () => {

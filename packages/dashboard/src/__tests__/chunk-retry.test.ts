@@ -48,6 +48,8 @@ describe('chunk load failure', () => {
 		expect(reloads).toBe(1)
 		// Another page, or the same one a minute later, gets its own retry.
 		expect(retryChunkLoadOnce(() => storage, '/runs', 3_000, reload)).toBe(true)
+		// Back on the first page, whose retry already ran: no second reload, whatever another page did meanwhile.
+		expect(retryChunkLoadOnce(() => storage, '/settings/source', 4_000, reload)).toBe(false)
 		expect(retryChunkLoadOnce(() => storage, '/settings/source', 70_000, reload)).toBe(true)
 		expect(reloads).toBe(3)
 	})
