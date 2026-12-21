@@ -62,17 +62,30 @@ const hourly = app.cron(HOURLY_CRON, { actions: ['notes.read'] }).handle(async (
 const contract = app.contract((c) => ({ health: c.health('/healthz'), jobs: { steady, hourly } }))
 /** The contract of a deploy that removed `hourly`. */
 const withoutHourly = app.contract((c) => ({ health: c.health('/healthz'), jobs: { steady } }))
+/** Ten more jobs beside the two, none of which comes due while the file runs: an alarm takes each one. */
+const quiet = Object.fromEntries(
+	Array.from(
+		{ length: 10 },
+		(_, index) => [`quiet${index}`, app.cron(`${index} ${(STEADY_HOUR + 6) % 24} * * *`, { actions: ['notes.read'] }).handle(() => {})],
+	),
+)
+/** The contract of a deploy with twelve jobs, as many as a real application declares. */
+const twelveJobs = app.contract((c) => ({ health: c.health('/healthz'), jobs: { steady, hourly, ...quiet } }))
+type Deployed = typeof contract | typeof withoutHourly | typeof twelveJobs
 
 /** The object's alarm as workerd keeps it: set inside a storage transaction, it commits or rolls back with it. */
 class Alarm {
 	scheduled: number | null = null
 	/** Every committed set, `null` for a delete. */
 	readonly armed: (number | null)[] = []
+	/** Every call to set or delete, committed or not: each one is a row Cloudflare bills. */
+	calls = 0
 	/** How many of the next sets or deletes throw. */
 	failures = 0
 	readonly #open = new AsyncLocalStorage<{ value: number | null | undefined }>()
 
 	set(value: number | null): Promise<void> {
+		this.calls++
 		if (this.failures > 0) {
 			this.failures--
 			return Promise.reject(new Error('the alarm could not be set'))
@@ -144,18 +157,20 @@ interface Started {
 	readonly pending: Promise<unknown>[]
 	/** IAM's token exchange for the jobs' keys waits while held; `free` lets later exchanges through and leaves held ones waiting. */
 	readonly iam: { hold(): () => void; free(): void }
+	/** The rows every statement on the object's storage has written so far. */
+	written(): number
 	readonly instance: Instance
 	/**
 	 * Another instance, in a fresh isolate, over the same database, KV, alarm and bucket, as after an eviction; after a
 	 * deploy, with the object ordinary traffic now reaches (`pointer`) or another contract.
 	 */
-	restart(options?: { readonly pointer?: string; readonly contract?: typeof contract | typeof withoutHourly }): Instance
+	restart(options?: { readonly pointer?: string; readonly contract?: Deployed }): Instance
 }
 
-async function start(options: { readonly clock?: JobClock } = {}): Promise<Started> {
+async function start(options: { readonly clock?: JobClock; readonly contract?: Deployed } = {}): Promise<Started> {
 	const migrations = await applicationMigrations(FIXTURE_ROOT)
 	// A fresh isolate: an instance boots the implementation registered when it is constructed, with its own credentials.
-	const isolate = (deployed: typeof contract | typeof withoutHourly = contract) => {
+	const isolate = (deployed: Deployed = contract) => {
 		const implementation = serve(deployed, { database: scoped(tables) })
 		createContractWorker(() => Promise.resolve({ default: implementation }), {
 			migrations,
@@ -168,6 +183,7 @@ async function start(options: { readonly clock?: JobClock } = {}): Promise<Start
 	const alarm = new Alarm()
 	const states = new Map<string, OpsPublishedState>()
 	const pending: Promise<unknown>[] = []
+	const cursors: { readonly rowsWritten: number }[] = []
 	let held: Promise<void> = Promise.resolve()
 	const iam = {
 		hold() {
@@ -197,7 +213,13 @@ async function start(options: { readonly clock?: JobClock } = {}): Promise<Start
 		}
 		const inner = bunSqliteStorage(database)
 		const storage: ApplicationStorage = {
-			sql: inner.sql,
+			sql: {
+				exec: (query, ...bindings) => {
+					const cursor = inner.sql.exec(query, ...bindings)
+					cursors.push(cursor)
+					return cursor
+				},
+			},
 			transactionSync: inner.transactionSync,
 			transaction: (closure) => alarm.within((run) => inner.transaction(run), closure),
 			getAlarm: () => Promise.resolve(alarm.scheduled),
@@ -227,7 +249,8 @@ async function start(options: { readonly clock?: JobClock } = {}): Promise<Start
 		kv,
 		pending,
 		iam,
-		instance: instanceOf(isolate(), 'application'),
+		written: () => cursors.reduce((sum, cursor) => sum + cursor.rowsWritten, 0),
+		instance: instanceOf(isolate(options.contract), 'application'),
 		restart: (options = {}) => instanceOf(isolate(options.contract), options.pointer ?? 'application'),
 	}
 }
@@ -289,7 +312,7 @@ function insertKick(database: BunDatabase, job: string, at: number): void {
 }
 
 /** A repaired object: the repair tick has run, so every job has its lease row and its cron wake. */
-async function repaired(options: { readonly clock?: JobClock } = {}): Promise<Started> {
+async function repaired(options: { readonly clock?: JobClock; readonly contract?: Deployed } = {}): Promise<Started> {
 	const started = await start(options)
 	expect((await started.instance.tick()).status).toBe(204)
 	return started
@@ -639,24 +662,137 @@ describe('a crash at every boundary leaves the wakes or a held lease whose expir
 		})
 	})
 
-	test('a failed setAlarm in the alarm rolls its transaction back, re-arms in 30 s and is reported', async () => {
+	test('a failed setAlarm at the end of the alarm re-arms in 30 s and is reported; the run it took goes on and arms the next wake', async () => {
 		await keepingProcessEnvironment(async () => {
 			const started = await repaired()
 			const { database, alarm, instance } = started
 			makeDue(database, 'steady')
+			const release = Promise.withResolvers<void>()
+			hooks.steady = () => release.promise
 			alarm.failures = 1
 			const before = Date.now()
 			await instance.fire()
-			await settle(started)
-			expect(runs).toEqual([])
-			expect(leaseOf(database, 'steady')).toMatchObject({ holder: null })
-			expect(wakesOf(database, 'steady')[0]?.due_at).toBeLessThan(before)
+			expect(leaseOf(database, 'steady')?.holder).not.toBeNull()
 			expect(alarm.scheduled).toBeGreaterThanOrEqual(before + ALARM_RETRY_MS)
 			expect(alarm.scheduled).toBeLessThanOrEqual(Date.now() + ALARM_RETRY_MS)
-			expect(reported('AlarmFailed')).toEqual(["fabrika: AlarmFailed: the job scheduler's alarm failed"])
-			await instance.fire()
+			release.resolve()
 			await settle(started)
+			expect(reported('AlarmFailed')).toEqual(["fabrika: AlarmFailed: the job scheduler's alarm failed"])
 			expect(runs).toEqual([{ job: 'steady', attempt: 1 }])
+			expect(leaseOf(database, 'steady')).toMatchObject({ holder: null, last_status: 'succeeded' })
+			expect(wakesOf(database, 'steady')[0]?.due_at).toBeGreaterThan(Date.now())
+			expect(alarm.scheduled).toBe(earliestWake(database))
+		})
+	})
+
+	test('after a take, before the alarm armed: the retried alarm arms the taken lease expiry, and its reap runs the job again', async () => {
+		await keepingProcessEnvironment(async () => {
+			const started = await repaired()
+			const { database, alarm, instance, restart, iam } = started
+			makeDue(database, 'steady')
+			laterThanAnyLease(database, 'hourly')
+			const fired = Date.now() - 1_000
+			alarm.scheduled = fired
+			// The run waits for IAM; the arm and its retry both fail, so the handler ends having armed nothing, as one the
+			// isolate's eviction ended right after the take. workerd keeps an alarm whose handler did not finish and retries it.
+			iam.hold()
+			alarm.failures = 2
+			await instance.object.alarm()
+			expect(leaseOf(database, 'steady')?.holder).not.toBeNull()
+			expect(alarm.scheduled).toBe(fired)
+			started.pending.splice(0)
+			iam.free()
+			const retried = restart()
+			await retried.fire()
+			await settle(started)
+			expect(runs).toEqual([])
+			expect(alarm.scheduled).toBe(Date.parse(leaseOf(database, 'steady')?.expires_at ?? ''))
+			await recoverAfterExpiry(started, retried)
+		})
+	})
+})
+
+describe('one arm per alarm', () => {
+	interface OwnedWake {
+		readonly reason: string
+		readonly owned: number
+	}
+
+	function ownedOf(database: BunDatabase, job: string): OwnedWake[] {
+		return database.query<OwnedWake, [string]>('select reason, owned from fabrika_wakes where job = ? order by due_at, id').all(job)
+	}
+
+	/** Where the alarm must be: the earliest wake of a job whose lease is free, or the earliest held lease's expiry. */
+	function nextWake(database: BunDatabase): number | null {
+		const held = database.query<{ job: string; expires_at: string }, []>('select job, expires_at from fabrika_job_leases where holder is not null')
+			.all()
+		const holders = held.map(({ job }) => job)
+		const wakes = database.query<{ job: string; due_at: number }, []>('select job, due_at from fabrika_wakes').all()
+		const candidates = [
+			...wakes.filter(({ job }) => !holders.includes(job)).map(({ due_at }) => due_at),
+			...held.map(({ expires_at }) => Date.parse(expires_at)),
+		]
+		return candidates.length === 0 ? null : Math.min(...candidates)
+	}
+
+	test('with twelve jobs, it sets the alarm once whether none, one or two are due, and writes only the leases it takes and their due wakes', async () => {
+		await keepingProcessEnvironment(async () => {
+			const started = await repaired({ contract: twelveJobs })
+			const { database, alarm, instance } = started
+			// The runs it takes wait until the measurement has ended: a run's own finish arms the alarm, after the alarm.
+			let release = Promise.withResolvers<void>()
+			hooks.steady = () => release.promise
+			hooks.hourly = () => release.promise
+			const measured = async () => {
+				const [calls, written] = [alarm.calls, started.written()]
+				await instance.fire()
+				return { calls: alarm.calls - calls, written: started.written() - written }
+			}
+
+			expect(await measured()).toEqual({ calls: 1, written: 0 })
+			expect(alarm.scheduled).toBe(nextWake(database))
+
+			// `steady` also holds a kick an hour ahead: taking the lease marks the due wake and leaves the kick's row alone.
+			insertKick(database, 'steady', Date.now() + 60 * MINUTE)
+			database.query("update fabrika_wakes set due_at = ? where job = 'steady' and reason = 'cron'").run(Date.now() - 1_000)
+			expect(await measured()).toEqual({ calls: 1, written: 2 })
+			expect(ownedOf(database, 'steady')).toEqual([{ reason: 'cron', owned: 1 }, { reason: 'kick', owned: 0 }])
+			expect(alarm.scheduled).toBe(nextWake(database))
+			release.resolve()
+			await settle(started)
+
+			release = Promise.withResolvers<void>()
+			database.query("update fabrika_wakes set due_at = ? where job = 'steady' and reason = 'cron'").run(Date.now() - 1_000)
+			makeDue(database, 'hourly')
+			expect(await measured()).toEqual({ calls: 1, written: 4 })
+			expect(leaseOf(database, 'steady')?.holder).not.toBeNull()
+			expect(leaseOf(database, 'hourly')?.holder).not.toBeNull()
+			expect(alarm.scheduled).toBe(nextWake(database))
+			release.resolve()
+			await settle(started)
+			expect(runs).toEqual([{ job: 'steady', attempt: 1 }, { job: 'steady', attempt: 1 }, { job: 'hourly', attempt: 1 }])
+			expect(alarm.scheduled).toBe(nextWake(database))
+		})
+	})
+
+	test('a job a deploy adds gets its wake from the first alarm after the deploy, and runs at it', async () => {
+		await keepingProcessEnvironment(async () => {
+			const started = await repaired({ contract: withoutHourly })
+			const { database, alarm, restart } = started
+			expect(wakesOf(database, 'hourly')).toEqual([])
+			const deployed = restart({ contract })
+			await deployed.fire()
+			await settle(started)
+			expect(wakesOf(database, 'hourly')).toEqual([
+				{ job: 'hourly', reason: 'cron', due_at: expect.any(Number), attempt: 0, dedupe: `cron:hourly:${HOURLY_CRON}` },
+			])
+			expect(alarm.scheduled).toBe(earliestWake(database))
+			makeDue(database, 'hourly')
+			await deployed.fire()
+			await settle(started)
+			expect(runs).toEqual([{ job: 'hourly', attempt: 1 }])
+			expect(wakesOf(database, 'hourly')[0]?.due_at).toBeGreaterThan(Date.now())
+			expect(alarm.scheduled).toBe(earliestWake(database))
 		})
 	})
 })

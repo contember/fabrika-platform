@@ -202,6 +202,8 @@ interface ObjectScope {
 	readonly event: BarrierEvent
 	/** IAM's key set as this object instance asks for it. */
 	readonly keys: () => IamKeySource
+	/** Set only around the alarm's takes: the alarm arms once after its last take, so their changes arm nothing. */
+	readonly alarmArmsAfter?: true
 }
 
 const objectScope = new AsyncLocalStorage<ObjectScope>()
@@ -556,11 +558,15 @@ async function armAlarm(storage: ApplicationStorage, next: Date | null): Promise
  * every change, and it arms the alarm of the object whose event runs from `next`. A throw rolls the change back.
  */
 async function projectWakes(setup: ApplicationSetup, transaction: Session): Promise<void> {
+	const scope = eventScope()
+	if (scope.alarmArmsAfter === true) {
+		return
+	}
 	// A wake or lease changes only once the application booted.
 	const booted = setup.booted === null ? null : await setup.booted
 	const scheduler = booted?.app.jobs.scheduler ?? null
 	if (scheduler !== null) {
-		await armAlarm(eventScope().storage, await scheduler.next(transaction))
+		await armAlarm(scope.storage, await scheduler.next(transaction))
 	}
 }
 
@@ -986,9 +992,11 @@ export class FabrikaApplication {
 	}
 
 	/**
-	 * One alarm: per job, in one transaction, a crashed holder reaped, the lease taken for a due wake (or the pending flag
-	 * set for the run holding it) and the alarm armed from the projection. The runs go to `waitUntil`: one alarm runs at a
-	 * time, and awaiting a long job would hold back every other wake. No wake is consumed here, only by its run's finish.
+	 * One alarm: per job, in one transaction, a crashed holder reaped and the lease taken for a due wake (or the pending
+	 * flag set for the run holding it); then the alarm armed once, at the next wake. A take arms nothing: an alarm that
+	 * ends before its arm (a crash, a throw) is retried by workerd or re-armed by `alarm()`, and finds the taken lease's
+	 * expiry among the wakes. The runs go to `waitUntil`: one alarm runs at a time, and awaiting a long job would hold back
+	 * every other wake. No wake is consumed here, only by its run's finish.
 	 */
 	async #wake(scheduler: JobScheduler, event: BarrierEvent): Promise<void> {
 		await this.#repairOnce(scheduler)
@@ -997,24 +1005,29 @@ export class FabrikaApplication {
 			await this.#clock.wait(early, new AbortController().signal)
 		}
 		const storage = fencedStorage()
+		const takes: ObjectScope = { ...eventScope(), alarmArmsAfter: true }
 		// A job whose lease is held past its expiry but which the contract no longer declares is reaped too.
 		for (const job of [...scheduler.jobs, ...(await scheduler.orphans())]) {
 			if (!event.writable()) {
 				// A transition restricted the object since the alarm was admitted; reopening arms it again.
 				return
 			}
-			const taken = await storage.transaction(async () => {
-				const taken = await scheduler.take(job)
-				await armAlarm(eventScope().storage, await scheduler.next())
-				return taken
-			})
+			const taken = await objectScope.run(takes, () => storage.transaction(() => scheduler.take(job)))
 			if (taken.reaped) {
 				this.#state.waitUntil(scheduler.crashed(job))
 			}
 			if (taken.fence !== null) {
+				// Outside the takes' scope: the run's own changes arm the alarm.
 				this.#state.waitUntil(runScheduled(scheduler, job, taken.fence, this.#clock))
 			}
 		}
+		if (!event.writable()) {
+			return
+		}
+		// In a transaction, so no run's finish commits between the read and the arm.
+		await storage.transaction(async () => {
+			await armAlarm(eventScope().storage, await scheduler.next())
+		})
 	}
 
 	/** The startup repair once per instance, at its first open event; a failure is reported and the next event repairs. */
