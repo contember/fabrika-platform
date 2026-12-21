@@ -217,30 +217,28 @@ async function rotateRefreshToken(
 	const repository = services.repositories.oauth
 	const now = unixNow()
 	const hash = await hashToken(input.refresh_token)
-	// RFC 8707: a live token asking for a resource its grant does not cover is refused unspent, so the client keeps it.
 	const unspent = await repository.refreshToken(hash)
-	if (unspent !== null && unspent.used_at === null) {
-		const covering = await repository.grant(unspent.grant_id)
-		if (covering !== null && covering.client_id === input.client_id && !grantResources(covering).includes(input.resource)) {
-			return { ok: false, error: 'invalid_target' }
-		}
-	}
-	const presented = await repository.consumeRefreshToken(hash, now)
-	if (presented === null) {
-		const spent = await repository.refreshToken(hash)
-		// A rotated token presented again: one of the two holders is not the client. The grant is the family.
-		if (spent !== null) await revokeReplayed(services, spent.grant_id, now, requestId, 'refresh_replay')
-		return { ok: false, error: 'invalid_grant' }
-	}
-	const grant = await repository.grant(presented.grant_id)
-	if (presented.expires_at <= now || grant === null || grant.client_id !== input.client_id || !grantResources(grant).includes(input.resource)) {
-		return { ok: false, error: 'invalid_grant' }
-	}
+	if (unspent === null || unspent.used_at !== null) return refuseRefresh(services, hash, now, requestId)
+	const grant = await repository.grant(unspent.grant_id)
+	if (unspent.expires_at <= now || grant === null || grant.client_id !== input.client_id) return { ok: false, error: 'invalid_grant' }
+	// RFC 8707: a live token asking for a resource its grant does not cover is refused unspent, so the client keeps it.
+	if (!grantResources(grant).includes(input.resource)) return { ok: false, error: 'invalid_target' }
+	// Minted before the token is spent, so a mint that fails or throws leaves the client its token to try again.
 	const access = await mintForGrant(services, env, grant, input.resource, now)
 	if (access === null) return { ok: false, error: 'invalid_grant' }
+	// The consumption still decides: of two presentations racing past the read above, only one is answered.
+	if ((await repository.consumeRefreshToken(hash, now)) === null) return refuseRefresh(services, hash, now, requestId)
 	const next = generateToken()
 	await repository.insertRefreshToken({ token_hash: await hashToken(next), grant_id: grant.id, expires_at: grant.expires_at })
 	return { ok: true, body: { ...access, refresh_token: next } }
+}
+
+/** A refresh token that is unknown, or spent: a rotated token presented again means one of its holders is not the client. */
+async function refuseRefresh(services: Services, hash: string, now: number, requestId: string): Promise<OAuthTokenOutcome> {
+	const spent = await services.repositories.oauth.refreshToken(hash)
+	// The grant is the family.
+	if (spent !== null) await revokeReplayed(services, spent.grant_id, now, requestId, 'refresh_replay')
+	return { ok: false, error: 'invalid_grant' }
 }
 
 /** RFC 7009: revoking either token kind revokes its grant. An unknown or foreign token is a silent no-op. */
