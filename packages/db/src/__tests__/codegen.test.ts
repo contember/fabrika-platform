@@ -260,8 +260,10 @@ describe('generated names', () => {
 		expect(source).toContain('export interface T123Table {')
 		expect(source).toContain('export interface T9LivesTable {')
 		expect(typeErrors(source)).toEqual([])
-		expect(typeErrors('export interface 123Table {}\n')).not.toEqual([])
-	})
+		// The witness that such a name needs the prefix is a syntax error, which the parser alone reports: a second program
+		// of the package doubles the test's time.
+		expect(ts.transpileModule('export interface 123Table {}\n', { reportDiagnostics: true }).diagnostics).not.toEqual([])
+	}, 20_000)
 
 	test('a prefixed name that collides with another table is refused', () => {
 		expect(() => renderSchema([column('_123', 'id', 'text'), column('t123', 'id', 'text')])).toThrow(
