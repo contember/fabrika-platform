@@ -71,11 +71,16 @@ SQLite database. The Worker serves the SPA and link mounts' files itself (§9) a
    alarm is a projection, never state of its own: the earliest due wake of a job whose lease is free or expired, or the
    earliest expiry of a held lease (the deadman). Every transaction that changes a wake or a lease recomputes it and
    calls `setAlarm` or `deleteAlarm` there; on a SQLite-backed object the alarm commits and rolls back with the
-   transaction. An alarm names no object, so each object records in its KV (`fabrika:object`, outside the SQLite a dump
+   transaction. The alarm's own work is the one exception: its startup repair on a cold instance and its takes arm
+   nothing, and it arms once, after the last of them. An alarm names no object, so each object records in its KV (`fabrika:object`, outside the SQLite a dump
    carries) the name its first verified event reached it under; `alarm()` runs jobs only in the object whose recorded
    name is the one ordinary traffic reaches, and only in its `open` maintenance mode, and otherwise returns without
-   re-arming. Then, per job with a due wake and in one transaction, it reaps an expired holder, takes the lease without waiting (or marks the job pending)
-   and re-arms, then hands each taken lease to `waitUntil`. It consumes no wake. A run owns the wakes due when it took
+   re-arming. Then, per job with a due wake and in one transaction, it reaps an expired holder and takes the lease
+   without waiting (or marks the job pending), and hands each taken lease to `waitUntil`; after the last job it arms
+   the alarm once, at the next wake, in a transaction of its own, however it ends while the object is still `open`. Cloudflare bills each `setAlarm` as a row written, so
+   an alarm sets it once, not once per declared job. A take arms nothing: an alarm that ends before its arm (an
+   eviction) is retried by the platform, and one whose arm fails re-arms as below; either finds the taken lease's
+   expiry among the wakes. It consumes no wake. A run owns the wakes due when it took
    its lease, marked in that transaction (`owned`); a wake written or merged into afterwards is not its, except a cron
    wake scheduled again, whose next fire its finish schedules. Only the transaction of that run's fenced finish consumes
    or retries what it owns, and a finish or a reap leaves none owned, so a crash at any point leaves the wakes or a held
