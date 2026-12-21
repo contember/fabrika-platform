@@ -202,7 +202,8 @@ function installationStateCopy(state: 'suspended' | 'deleted'): string {
 			+ 'GitHub then notifies Control, or Reconcile reads it again.'
 	}
 	return 'GitHub reports the App uninstalled, so deploys from this connection fail. Neither Reconcile nor installing the App again repairs it: '
-		+ 'a new installation is not this connection. The only repair is to remove the connection and connect the account again.'
+		+ 'a new installation is not this connection. The only repair is to remove the connection and connect the account again, '
+		+ 'which the console does not offer yet.'
 }
 
 /** A connection Control cannot describe; no console action repairs it, so the row only says so. */

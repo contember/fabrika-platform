@@ -711,12 +711,22 @@ describe('handleWebhook (HMAC + ref→env)', () => {
 			expect(await state()).toBe('active')
 			expect(await deliver('deleted', 43)).toBe(204)
 			expect(await state()).toBe('active')
+			expect(await deliver('suspend')).toBe(204)
+			expect(await state()).toBe('suspended')
 			expect(await deliver('deleted')).toBe(204)
 			expect(await state()).toBe('deleted')
 			// No installation that replaces a deleted one is this connection's: neither notice brings it back.
 			expect(await deliver('unsuspend')).toBe(204)
 			expect(await deliver('suspend')).toBe(204)
 			expect(await state()).toBe('deleted')
+		})
+
+		test('an installation action Control does not act on is ignored, an inherited name included', async () => {
+			const { harness, deps } = await withApp('on')
+			for (const action of ['created', 'constructor', 'toString', '__proto__']) {
+				expect((await handleWebhook(await signed('installation', { action, installation: { id: 42 } }), deps)).status).toBe(204)
+			}
+			expect((await harness.db.githubConnections.getConnectionById(CONNECTION_ID))?.installationState).toBe('active')
 		})
 
 		test('an installation notice without its installation id does not verify', async () => {

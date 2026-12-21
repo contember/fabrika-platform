@@ -987,6 +987,35 @@ describe('GitHub source connection workflow', () => {
 		expect(await reconcile()).toMatchObject({ installation: { state: 'deleted' } })
 	})
 
+	test('a delivery recorded while a reconcile asks GitHub stands, and nothing brings back a deleted installation', async () => {
+		const env = environment()
+		const source = new FakeSourceConnection()
+		const connectionId = await connectKeyed(env, source)
+		const connections = env.REPOSITORIES.githubConnections
+		const installed = source.installation
+		if (installed.status !== 'installed') throw new Error('the fake connects an installed App')
+		const reconcile = () => reconcileSourceConnection(deps(env, source, mutationRequest('/api/rpc')), connectionId)
+		const deliverWhileReading = (state: 'suspended' | 'deleted') => {
+			const read = source.readInstallation.bind(source)
+			source.readInstallation = async (input) => {
+				const answer = await read(input)
+				await connections.recordInstallationState(connectionId, installed.installationId, state)
+				return answer
+			}
+		}
+
+		// The reconcile read active; the suspension that landed meanwhile is kept.
+		deliverWhileReading('suspended')
+		expect(await reconcile()).toMatchObject({ installation: { state: 'suspended' } })
+
+		// The uninstall that landed meanwhile is kept, and a later reconcile that still reads the installation keeps it.
+		deliverWhileReading('deleted')
+		expect(await reconcile()).toMatchObject({ installation: { state: 'deleted' } })
+		source.readInstallation = FakeSourceConnection.prototype.readInstallation.bind(source)
+		expect(await reconcile()).toMatchObject({ installation: { state: 'deleted' } })
+		expect(await connections.getConnectionById(connectionId)).toMatchObject({ installationState: 'deleted' })
+	})
+
 	test('a connection to a suspended installation is recorded suspended', async () => {
 		const env = environment()
 		const source = new FakeSourceConnection()

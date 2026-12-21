@@ -1886,7 +1886,8 @@ describe('onboarding from a repository', () => {
 				owner: 'gone',
 				repositories: [],
 				truncated: false,
-				error: 'The App was uninstalled from this account: remove the connection and connect the account again (Settings → Source)',
+				error:
+					'The App was uninstalled from this account: the connection has to be removed and the account connected again, which the console does not offer yet',
 			},
 			{
 				connectionId: 'connection-held',

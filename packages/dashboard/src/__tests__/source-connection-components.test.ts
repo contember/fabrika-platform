@@ -105,7 +105,7 @@ describe('source connection collection components', () => {
 		expect(markup).toContain('installation suspended')
 		expect(markup).toContain('Unsuspend it in the account&#x27;s GitHub settings')
 		expect(markup).toContain('GitHub reports the App uninstalled')
-		expect(markup).toContain('The only repair is to remove the connection and connect the account again.')
+		expect(markup).toContain('The only repair is to remove the connection and connect the account again, which the console does not offer yet.')
 		// Reconcile stays offered: it is how a lifted suspension is read again.
 		expect(markup).toContain('Reconcile GitHub source connection acme')
 

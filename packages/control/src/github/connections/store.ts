@@ -631,13 +631,25 @@ export class GitHubConnectionStore {
 		return decodeConnection(row)
 	}
 
-	/** Record what a reconcile verified of the connection's App and installation; null when the connection is gone. */
+	/**
+	 * Record what a reconcile verified of the connection's App and installation; null when the connection is gone. The
+	 * installation state changes only from the one the reconcile read before asking GitHub, so a delivery recorded
+	 * meanwhile stands, and never from `deleted`.
+	 */
 	async recordAppAccess(connectionId: string, access: GitHubConnectionAppAccess): Promise<GitHubSourceConnection | null> {
 		if (!access.appEvents.includes('push')) throw new Error('a connection App always subscribes to push')
 		const row = await this.db.prepare(`UPDATE github_source_connections_keyed SET
-			app_events_json = ?, app_checks = ?, check_runs = ?, installation_state = ?
+			app_events_json = ?, app_checks = ?, check_runs = ?,
+			installation_state = CASE WHEN installation_state = ? AND installation_state <> 'deleted' THEN ? ELSE installation_state END
 			WHERE connection_id = ? RETURNING *`)
-			.bind(JSON.stringify(access.appEvents), access.appChecks ? 1 : 0, access.checkRuns, access.installationState, connectionId)
+			.bind(
+				JSON.stringify(access.appEvents),
+				access.appChecks ? 1 : 0,
+				access.checkRuns,
+				access.installationState.from,
+				access.installationState.to,
+				connectionId,
+			)
 			.first<GitHubSourceConnectionRow>()
 		return row === null ? null : decodeConnection(row)
 	}

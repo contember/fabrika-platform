@@ -317,12 +317,16 @@ const checkRunPayloadSchema = z.object({
 	installation: z.object({ id: z.number().int().safe().positive() }).optional().catch(undefined),
 })
 
-const INSTALLATION_STATES: Readonly<Record<string, GitHubInstallationState>> = { deleted: 'deleted', suspend: 'suspended', unsuspend: 'active' }
+const INSTALLATION_STATES: ReadonlyMap<string, GitHubInstallationState> = new Map([
+	['deleted', 'deleted'],
+	['suspend', 'suspended'],
+	['unsuspend', 'active'],
+])
 
 /** Decode a verified `installation` payload that changes the installation's state; any other action is `'ignored'`. */
 export function decodeInstallationStateChange(body: unknown): InstallationStateChange | 'ignored' | null {
 	const action = actionOf(body)
-	const state = action === null ? undefined : INSTALLATION_STATES[action]
+	const state = action === null ? undefined : INSTALLATION_STATES.get(action)
 	if (state === undefined) return 'ignored'
 	const parsed = installationIdSchema.safeParse(body)
 	return parsed.success ? { installationId: parsed.data.installation.id, state } : null
