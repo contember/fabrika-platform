@@ -333,6 +333,47 @@ describe('an owner deploy', () => {
 	})
 })
 
+/** The same catalog, owning its database (ADR-0098). */
+const ownedDatabase = (source: string): string => {
+	const owned = source.replace("\tapp: 'catalog',\n", "\tapp: 'catalog',\n\tdatabase: 'owned',\n")
+	if (owned === source) throw new Error('the catalog source names its app on a line of its own')
+	return owned
+}
+
+/** The catalog's published contract owns its database: the owned export's digest alone cannot tell. */
+async function publishedOwned(w: World): Promise<boolean> {
+	const row = await w.db.registry.getAppEnv('catalog', ENV)
+	return row !== null && approvedSnapshot(row).snapshot.contract?.database === 'owned'
+}
+
+describe('an owner that owns its database', () => {
+	test("serves its approved export to a consumer: one app key at <owner>@<env> and the owner's origin", async () => {
+		const w = await world()
+		const owner = ownedDatabase(CATALOG)
+		expect(await deploy(w, 'catalog', owner)).toBe('succeeded')
+		expect(await publishedOwned(w)).toBe(true)
+		expect(await deploy(w, 'shop', shopSource(digestOf(owner)))).toBe('succeeded')
+		expect(w.issued).toEqual(['catalog@stage/app:shop'])
+		expect(w.deploys.at(-1)?.managedEnvironment['FABRIKA_CONNECT_CATALOG_URL']?.value).toBe('https://stage.catalog.example.test')
+	})
+
+	test('cannot deploy a change that breaks an approved import; one that adds a procedure deploys', async () => {
+		const w = await world()
+		const owner = ownedDatabase(CATALOG)
+		expect(await deploy(w, 'catalog', owner)).toBe('succeeded')
+		expect(await publishedOwned(w)).toBe(true)
+		expect(await deploy(w, 'shop', shopSource(digestOf(owner)))).toBe('succeeded')
+		const deploys = w.deploys.length
+		expect(await deploy(w, 'catalog', ownedDatabase(CATALOG_WITHOUT_NAME))).toBe('failed')
+		expect(runLog(w)).toContain("shop@stage imports products@1 (import 'catalog'), and this deploy 'get' answers another output than before")
+		expect(await deploy(w, 'catalog', ownedDatabase(CATALOG.replace("consumers: ['shop']", "consumers: ['crm']")))).toBe('failed')
+		expect(runLog(w)).toContain('and this deploy no longer names shop as a consumer')
+		expect(w.deploys).toHaveLength(deploys)
+		expect(await approvedDigest(w, 'catalog')).toBe(digestOf(owner))
+		expect(await deploy(w, 'catalog', ownedDatabase(CATALOG_WITH_LIST))).toBe('succeeded')
+	})
+})
+
 /** The partner API of the CRM: one procedure for integrations, under a mount that promises backward compatibility. */
 const partnerSource = (output: string, promise = ", { compatibility: 'backward' }") =>
 	`import { defineApp, defineVocabulary } from '@fabrika/app/contract'
