@@ -4,7 +4,7 @@ import { join, relative } from 'node:path'
 import { scratchDir } from './scratch'
 
 if (process.env['FABRIKA_CANVAS_CUSTODY_CHILD'] !== '1') {
-	test('canvas custody with the real kernel in a process without the fake preload', async () => {
+	test('canvas custody with the real kernel in a child process', async () => {
 		const child = Bun.spawn([process.execPath, 'test', import.meta.path], {
 			env: { ...process.env, NODE_ENV: 'test', FABRIKA_CANVAS_CUSTODY_CHILD: '1' },
 			stdout: 'pipe',

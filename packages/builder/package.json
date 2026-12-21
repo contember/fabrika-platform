@@ -46,7 +46,7 @@
 		"build": "bun ui/build.ts",
 		"release:prepare": "bun run build",
 		"typecheck": "tsrs --build tsconfig.test.json",
-		"test": "bun test --isolate --preload ./daemon/test/preload.ts cli/test daemon/test ui/test shared"
+		"test": "bun test --isolate cli/test daemon/test ui/test shared"
 	},
 	"dependencies": {
 		"zod": "^3.25.76",
