@@ -154,11 +154,13 @@ const SQL_PENDING: DialectTexts = {
 }
 
 // A taking run marks every wake of its job, due by its start or not. A row a write still holds (`skip locked`) is being
-// written, and that write leaves it unowned: the lease is taken without waiting for it.
+// written, and that write leaves it unowned: the lease is taken without waiting for it. On SQLite a row whose mark stays
+// is not written: a Durable Object pays for every row an update touches.
 const SQL_OWN: DialectTexts = {
 	postgres: `update ${W} set owned = coalesce(${W}.due_at <= ${PG_RUN_START}, false)
 		where id in (select id from ${W} where job = $1 for update skip locked)`,
-	sqlite: `update ${W} set owned = coalesce(due_at <= ${SQLITE_RUN_START}, 0) where job = ?1`,
+	sqlite: `update ${W} set owned = coalesce(due_at <= ${SQLITE_RUN_START}, 0)
+		where job = ?1 and owned is not coalesce(due_at <= ${SQLITE_RUN_START}, 0)`,
 }
 
 const SQL_DISOWN: DialectTexts = {
