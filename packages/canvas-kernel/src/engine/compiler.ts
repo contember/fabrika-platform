@@ -87,7 +87,7 @@ interface StubProps {
 	[key: string]: unknown
 }
 
-/** jsxDEV(type, props, key, isStaticChildren, source, self) → VNode */
+/** jsx/jsxs(type, props, key) and jsxDEV(type, props, key, isStaticChildren, source, self) → VNode */
 function mockJsxDEV(type: ComponentType<StubProps> | string, props: StubProps | null, key?: Key) {
 	const { children, ...rest } = props ?? {}
 	return h(type, { ...rest, key }, children)
@@ -204,8 +204,9 @@ async function validateCompiledPlan(js: string, stubs: Record<string, unknown>):
 
 	try {
 		collectedMermaidSources = []
-		const fn = new Function('React', 'C', 'jsxDEV', 'jsx', 'Fragment', code + callDefault)
-		const rendered: unknown = fn(MOCK_REACT, stubs, mockJsxDEV, mockJsxDEV, Fragment)
+		// Bun up to 1.4.5 emits jsxDEV from react/jsx-dev-runtime, Bun 1.5 jsx and jsxs from react/jsx-runtime.
+		const fn = new Function('React', 'C', 'jsxDEV', 'jsx', 'jsxs', 'Fragment', code + callDefault)
+		const rendered: unknown = fn(MOCK_REACT, stubs, mockJsxDEV, mockJsxDEV, mockJsxDEV, Fragment)
 		const tree = Array.isArray(rendered) ? h(Fragment, null, rendered) : rendered
 		if (isValidElement(tree)) renderToString(tree)
 	} catch (e) {
