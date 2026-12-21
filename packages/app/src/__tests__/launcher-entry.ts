@@ -52,6 +52,7 @@ await serveContract(async () => {
 			holders: holdersOfSecret(),
 		}),
 	)
-	if (mode === 'wait') await new Promise(() => {})
+	// A timer keeps the process alive until SIGTERM: on Bun 1.5 an unsettled top-level await alone exits 13.
+	if (mode === 'wait') await new Promise(() => setInterval(() => {}, 60_000))
 	process.exit(Number(mode))
 }, process.env)
