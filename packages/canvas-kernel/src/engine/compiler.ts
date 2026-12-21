@@ -313,10 +313,10 @@ function manifestMayRemap(manifest: string): boolean {
 }
 
 /**
- * Resolves an absolute or relative import of an existing file from the disk. Bun 1.4.4 resolves a build queued behind
- * another with that build's directory listings, which miss a file created in between (oven-sh/bun#49710). Imports
- * inside `node_modules` or a package scope that may remap them, and every other specifier, stay with Bun's resolver.
- * Admission is `onLoad`'s.
+ * Resolves an absolute or relative import of an existing file from the disk. Bun up to 1.4.5 resolved a build queued
+ * behind another with that build's directory listings, which miss a file created in between (oven-sh/bun#49710, fixed in
+ * 1.5.0). Imports inside `node_modules` or a package scope that may remap them, and every other specifier, stay with
+ * Bun's resolver. Admission is `onLoad`'s.
  */
 function fileResolution(): Bun.BunPlugin {
 	return {
