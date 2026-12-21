@@ -528,19 +528,25 @@ Releases v0.9.0-dev.46 and v0.9.0-dev.47 were the last that read `FABRIKA_PLATFO
 deploys imported the list into IAM's registry once, and their IAM served the list's clients until then. On Cloudflare
 dev.46's import failed with nothing written, so a Cloudflare installation imports with dev.47. From the next release on IAM serves the
 registry alone, and a deploy that still sets the variable (on Zerops also `--mcp-clients`) is refused before it deploys
-anything, naming the ways out:
+anything, naming the ways out. The workflows generated since stop passing it, so there a repository variable left set
+is ignored; a deploy run with it in its own environment is still refused:
 
-- **Keep the clients:** upgrade through v0.9.0-dev.47 first. Its deploy imports the list; the deploy log says
-  `IAM imported the OAuth client list`, or that an earlier deploy did. Then delete the variable from the GitHub
-  Environment and upgrade further. Only an installation that passes through v0.9.0-dev.47 keeps its clients without
-  registering them again.
+- **Keep the clients:** upgrade through v0.9.0-dev.47 first, with that release's own CLI and provider package: the
+  workflow comes from the CLI that runs the roll, and only a workflow of v0.9.0-dev.47 or earlier passes the list. On
+  Zerops run `bunx -p @fabrika/cli@0.9.0-dev.47 -p @fabrika/provider-zerops@0.9.0-dev.47 fabrika platform upgrade
+  --provider=zerops --to=v0.9.0-dev.47 <installation>` (or `--sidecar=<dir>`). On Cloudflare set `fabrika.ref` to
+  `v0.9.0-dev.47` first, then re-run `platform init` with its original flags under
+  `bunx -p @fabrika/cli@0.9.0-dev.47 -p @fabrika/provider-cloudflare@0.9.0-dev.47 fabrika`, whose dispatch deploys it.
+  A newer CLI's workflow passes no list, and the import then records an empty one that no later deploy repeats. Before
+  anything else, check that the deploy log says `FABRIKA_PLATFORM_MCP_CLIENTS_JSON imported`, or that
+  `IAM imported the OAuth client list` counts the applications and clients the list holds: a count of 0 means no list
+  reached the deploy. Then delete the variable from the GitHub Environment and upgrade further. Only an installation
+  that passes through v0.9.0-dev.47 keeps its clients without registering them again.
 - **Register them again:** delete the variable, deploy, and register the applications in the console or with
   `fabrika control external-apps` and `fabrika control oauth-clients` ([below](#registering-an-external-application)).
   Registering an id adopts the roles an earlier deploy reconciled under it, with every grant of them. Sign-ins through
   an application fail until it is registered.
 - Where MCP authoring was on, set `FABRIKA_PLATFORM_MCP_AUTHORING=on`: unset is off, and nothing infers it from a list.
-
-The generated workflows still pass the variable to the deploy, so the refusal sees it; a later release drops that line.
 
 `FABRIKA_IAM_OAUTH_CONFIG` (Cloudflare: IAM's `OAUTH_CONFIG`) carries `hosts` and no `clients`. An IAM of
 v0.9.0-dev.47 or earlier requires `clients`, and one from before the registry also refuses `hosts`, so an older IAM
