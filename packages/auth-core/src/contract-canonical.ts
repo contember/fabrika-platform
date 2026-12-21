@@ -134,6 +134,8 @@ function canonicalMount(mount: MountArtifact): MountArtifact {
 			return { ...mount, grants: sorted(mount.grants) }
 		case 'webhook':
 			return { ...mount, actions: sorted(mount.actions) }
+		case 'relay':
+			return { ...mount, methods: sorted(mount.methods) }
 		case 'spa':
 			return mount.public === undefined ? mount : { ...mount, public: sorted(mount.public) }
 		default:
