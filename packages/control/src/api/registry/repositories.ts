@@ -48,7 +48,8 @@ export async function listOnboardingRepositoriesUseCase(c: OnboardingRepositorie
 		truncated: false,
 		error: 'Control cannot read this connection: repair it in Settings → Source',
 	}))
-	return { connections: [...listed, ...broken] }
+	// The store's order (connection id), with each unreadable connection in its place.
+	return { connections: [...listed, ...broken].sort((a, b) => a.connectionId < b.connectionId ? -1 : a.connectionId > b.connectionId ? 1 : 0) }
 }
 
 async function connectionRepositories(
