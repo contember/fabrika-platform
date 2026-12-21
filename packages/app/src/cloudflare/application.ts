@@ -17,6 +17,7 @@ import {
 	parseApplicationObjects,
 	parseFileRetentionDays,
 	PROXY_SECRET_HEADER,
+	RELAY_STEP_HEADER,
 } from '@fabrika/auth-core'
 import { isScopedDatabase, type LeaseFence, type Session } from '@fabrika/db/framework'
 import { SQLITE_FRAMEWORK_MIGRATIONS } from '@fabrika/db/migrations-sqlite'
@@ -60,6 +61,7 @@ import {
 import { CLOUDFLARE_ASSETS_BINDING, CLOUDFLARE_FILES_BINDING, CLOUDFLARE_VERSION_BINDING } from './names.js'
 import { type OpsAccess, opsAccess, type OpsMigrated, type OpsRecovery, type OpsStorage, serveOps } from './ops.js'
 import { r2FileObjectStore } from './r2-files.js'
+import { serveStep } from './relay.js'
 import { bindingServices } from './service.js'
 import { trackPending } from './tracker.js'
 
@@ -929,6 +931,10 @@ export class FabrikaApplication {
 			this.#state.waitUntil(this.#repairOnce(scheduler))
 		}
 		const exec: RequestExecutionContext = { waitUntil: (promise) => this.#state.waitUntil(promise) }
+		// Only the Worker sets it (ADR-0100), and `fetch` checked the proxy secret before this event was served.
+		if (request.headers.has(RELAY_STEP_HEADER)) {
+			return serveStep(booted.app, request, exec)
+		}
 		return booted.app.fetch(request, exec)
 	}
 

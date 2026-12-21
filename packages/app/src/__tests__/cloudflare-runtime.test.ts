@@ -14,6 +14,7 @@ import {
 	opsKeyDigest,
 	parseOpsView,
 	PROXY_SECRET_HEADER,
+	RELAY_STEP_HEADER,
 } from '@fabrika/auth-core'
 import { scoped } from '@fabrika/db'
 import { openSqlite } from '@fabrika/db/sqlite'
@@ -21,7 +22,7 @@ import { ObjectExistsError, ObjectTooLargeError } from '@fabrika/platform'
 import { Database as BunDatabase } from 'bun:sqlite'
 import { afterEach, describe, expect, test } from 'bun:test'
 import { createTestEnv, TestClock, type TestEnv } from 'lopata/testing'
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { bunSqliteStorage } from '../../../db/src/sqlite-bun'
@@ -39,10 +40,13 @@ import { r2MaintenanceStore } from '../cloudflare/maintenance'
 import { r2MigrationRecordStore } from '../cloudflare/migration-record'
 import { OPS_ENDPOINT } from '../cloudflare/ops'
 import { R2_PART_BYTES, r2FileObjectStore } from '../cloudflare/r2-files'
+import { RELAY_STEP_PATH } from '../cloudflare/relay'
+import { encodeStepCall } from '../implement/relay'
 import { type NotesApp, notesApp } from './cloudflare-fixture/src/app'
 import { app as notesKit } from './cloudflare-fixture/src/app-kit'
 import { tables } from './cloudflare-fixture/src/db/tables'
 import type { NotesWorld } from './cloudflare-fixture/src/world'
+import { relayApp, seen as relaySeen, stepsSeen, tables as relayTables } from './cloudflare-relay-fixture/app'
 import {
 	endpointHeaderFor,
 	environment,
@@ -588,5 +592,155 @@ describe("the migration record in the environment's bucket", () => {
 		if (typeof put !== 'function') throw new Error('no bucket')
 		await Reflect.apply(put, bucket, ['__fabrika/ops/application.migration.json', '{"id":"r1"}'])
 		await expect(r2MigrationRecordStore(bucket, 'application').read()).rejects.toThrow('does not parse')
+	})
+})
+
+describe('a relay on Cloudflare (ADR-0100)', () => {
+	const RELAY_MIGRATIONS = join(import.meta.dir, 'relay-fixture', 'db', 'sqlite')
+
+	/** The relay fixture as the provider deploys it: the Worker runs the relay, the object its steps. */
+	async function deployRelay(): Promise<{ readonly testEnv: TestEnv; readonly implementation: ReturnType<typeof relayApp> }> {
+		const implementation = relayApp()
+		const migrations = readdirSync(RELAY_MIGRATIONS).filter((name) => name.endsWith('.sql')).sort().map((name) => ({
+			name,
+			sql: readFileSync(join(RELAY_MIGRATIONS, name), 'utf8'),
+		}))
+		const approvedContract = encodedArtifactJson(compileContract(implementation.contract, relayTables))
+		const worker = createContractWorker(() => Promise.resolve({ default: implementation }), { migrations, approvedContract })
+		const testEnv = await createTestEnv({
+			clock: new TestClock(Date.now() - 60 * 60_000),
+			worker: { default: worker, [CLOUDFLARE_APPLICATION_CLASS]: FabrikaApplication },
+			bindings: {
+				[CLOUDFLARE_APPLICATION_BINDING]: { type: 'durable-object', className: CLOUDFLARE_APPLICATION_CLASS },
+				[CLOUDFLARE_FILES_BINDING]: 'r2',
+			},
+			vars: { ...frameworkEnvFor(implementation), FABRIKA_PROXY_SECRET: PROXY_SECRET },
+		})
+		deployed.push(testEnv)
+		const tokens = workloadTokensFor(implementation)
+		testEnv.env['IAM'] = { getJwks: () => keySource.getJwks(), mintFromKey: (input: { app: string; key: string }) => tokens.exchange(input) }
+		return { testEnv, implementation }
+	}
+
+	/** A relay request as the proxy forwards it: the row's endpoint decision, the client's own headers and body. */
+	function relayRequest(implementation: ReturnType<typeof relayApp>, method: string, target: string, init: RequestInit = {}): Request {
+		const headers = new Headers(init.headers)
+		headers.set(ENDPOINT_HEADER, endpointHeaderFor(implementation, method, new URL(target, ORIGIN).pathname) ?? '')
+		return new Request(new URL(target, ORIGIN), { ...init, method, headers })
+	}
+
+	function forwards(testEnv: TestEnv): unknown[] {
+		return testEnv.durableObject(CLOUDFLARE_APPLICATION_BINDING).get('application').sql.exec('select path, status from forwards order by path')
+			.toArray()
+	}
+
+	test('the Worker runs the handler; a step writes in the object, under the relay request id every step shares', async () => {
+		await keepingProcessEnvironment(async () => {
+			const { testEnv, implementation } = await deployRelay()
+			const recorded = await testEnv.fetch(
+				relayRequest(implementation, 'POST', '/upstream/record', { body: JSON.stringify({ path: '/a', status: 201, fail: false }) }),
+			)
+			expect(recorded.status).toBe(200)
+			expect(await recorded.json()).toMatchObject({ result: { id: expect.any(String) } })
+			expect(forwards(testEnv)).toEqual([{ path: '/a', status: 201 }])
+			// A step that throws after its insert keeps nothing.
+			const failed = await testEnv.fetch(
+				relayRequest(implementation, 'POST', '/upstream/record', { body: JSON.stringify({ path: '/b', status: 201, fail: true }) }),
+			)
+			expect(await failed.json()).toEqual({ refused: { status: 500, type: 'internal', message: 'Internal error' } })
+			expect(forwards(testEnv)).toEqual([{ path: '/a', status: 201 }])
+			// A step's refusal keeps its status; `authorize` and `refuse` each record the relay request's id.
+			stepsSeen.requestIds.clear()
+			const refused = await testEnv.fetch(relayRequest(implementation, 'GET', '/upstream/authorized', { headers: { authorization: 'Bearer good' } }))
+			expect(refused.status).toBe(409)
+			expect(await refused.json()).toEqual({ error: { type: 'taken', message: 'The key is taken' } })
+			expect(stepsSeen.requestIds.size).toBe(1)
+			// The handler gets no deps; its step does, in the object.
+			expect(await (await testEnv.fetch(relayRequest(implementation, 'GET', '/upstream/deps'))).json()).toEqual({
+				relay: 'refused',
+				step: 'hello from deps',
+			})
+		})
+	})
+
+	test('the handler streams the body: it gets it whole within the bound and never past it, without the hop headers', async () => {
+		await keepingProcessEnvironment(async () => {
+			const { testEnv, implementation } = await deployRelay()
+			const streamed = (size: number) =>
+				new ReadableStream<Uint8Array>({
+					start(controller) {
+						for (let sent = 0; sent < size; sent += 100) {
+							controller.enqueue(new TextEncoder().encode('x'.repeat(Math.min(100, size - sent))))
+						}
+						controller.close()
+					},
+				})
+			const echoed = await testEnv.fetch(
+				relayRequest(implementation, 'PUT', '/upstream/echo?q=1', {
+					headers: { authorization: 'Bearer the-callers-own', [RELAY_STEP_HEADER]: 'upstream.record' },
+					body: streamed(1024),
+				}),
+			)
+			expect(echoed.status).toBe(200)
+			const answer: { readonly headers: readonly string[]; readonly body: string } = await echoed.json()
+			expect(answer).toMatchObject({ method: 'PUT', target: '/upstream/echo?q=1', authorization: 'Bearer the-callers-own' })
+			expect(answer.body).toBe('x'.repeat(1024))
+			expect(answer.headers.filter((name) => name.startsWith('x-fabrika-'))).toEqual([])
+			const over = await testEnv.fetch(relayRequest(implementation, 'PUT', '/upstream/echo', { body: streamed(1025) }))
+			expect(over.status).toBe(413)
+		})
+	})
+
+	test("the Worker's egress guard keeps the handler to its declared egress", async () => {
+		await keepingProcessEnvironment(async () => {
+			const { testEnv, implementation } = await deployRelay()
+			const refused = await testEnv.fetch(relayRequest(implementation, 'GET', '/upstream/forward?host=elsewhere.example'))
+			expect(refused.status).toBe(500)
+			expect(await refused.json()).toEqual({ error: { type: 'internal', message: 'Internal error' } })
+		})
+	})
+
+	test("a client's step header never runs a step: the Worker removes it from what it forwards", async () => {
+		await keepingProcessEnvironment(async () => {
+			const { testEnv } = await deployRelay()
+			const sent = await testEnv.fetch(
+				new Request(`${ORIGIN}${RELAY_STEP_PATH}`, {
+					method: 'POST',
+					headers: { [RELAY_STEP_HEADER]: 'upstream.record', 'Content-Type': 'application/json' },
+					body: encodeStepCall({ path: '/client', status: 200, fail: false }, crypto.randomUUID()),
+				}),
+			)
+			expect(sent.status).toBe(404)
+			expect(forwards(testEnv)).toEqual([])
+		})
+	})
+
+	test('a relay row sent straight to the object is the 503 relay_elsewhere; the object runs a step only for its Worker', async () => {
+		await keepingProcessEnvironment(async () => {
+			const { testEnv, implementation } = await deployRelay()
+			const before = relaySeen.handled
+			const direct = await fetchObject(
+				testEnv,
+				relayRequest(implementation, 'GET', '/upstream/echo', { headers: { [PROXY_SECRET_HEADER]: PROXY_SECRET } }),
+			)
+			expect(direct.status).toBe(503)
+			expect(relaySeen.handled).toBe(before)
+			const step = (headers: Record<string, string>, body: string, path = RELAY_STEP_PATH) =>
+				fetchObject(testEnv, new Request(`${ORIGIN}${path}`, { method: 'POST', headers, body }))
+			const call = encodeStepCall({ path: '/direct', status: 200, fail: false }, crypto.randomUUID())
+			// Without the proxy secret the object answers nothing, the step header included.
+			expect((await step({ [RELAY_STEP_HEADER]: 'upstream.record' }, call)).status).toBe(404)
+			const own = { [PROXY_SECRET_HEADER]: PROXY_SECRET, [RELAY_STEP_HEADER]: 'upstream.record' }
+			expect((await step(own, call, '/upstream/echo')).status).toBe(400)
+			expect((await step(own, JSON.stringify({ input: { path: '/direct', status: 200, fail: false } }))).status).toBe(400)
+			expect((await step(own, '{"input":{},"requestId":"not-a-uuid"}')).status).toBe(400)
+			expect((await step({ ...own, [RELAY_STEP_HEADER]: 'upstream.missing' }, call)).status).toBe(404)
+			expect((await step({ ...own, [RELAY_STEP_HEADER]: 'upstream' }, call)).status).toBe(400)
+			expect(forwards(testEnv)).toEqual([])
+			const ran = await step(own, call)
+			expect(ran.status).toBe(200)
+			expect(await ran.json()).toMatchObject({ result: { id: expect.any(String) } })
+			expect(forwards(testEnv)).toEqual([{ path: '/direct', status: 200 }])
+		})
 	})
 })

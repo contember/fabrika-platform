@@ -20,10 +20,20 @@ import { testDatabase } from '@fabrika/db/testing-sqlite'
 import { afterAll, describe, expect, test } from 'bun:test'
 import { join } from 'node:path'
 import { z } from 'zod/v4'
+import { compileContract } from '../contract/compile'
 import { boot, type BootOptions } from '../implement/boot'
 import { type InvocationAdmission, type InvocationKind, runGated } from '../implement/dispatch'
 import { ServerFault } from '../implement/faults'
-import { decodeStepCall, decodeStepOutcome, encodeStepCall, type StepOutcome, stepOutcomeResponse } from '../implement/relay'
+import {
+	answerRelay,
+	decodeStepCall,
+	decodeStepOutcome,
+	encodeStepCall,
+	INTERNAL_STEP_OUTCOME,
+	type RelayHandler,
+	type StepOutcome,
+	stepOutcomeResponse,
+} from '../implement/relay'
 import {
 	bootApp,
 	endpointHeaderFor,
@@ -52,6 +62,11 @@ function booted(options: Partial<BootOptions> = {}) {
 }
 
 const STEP_CONTEXT = { signal: null, requestId: 'relay-runtime', proxyRequestId: null }
+const REQUEST_ID = '0190f0a0-0000-7000-8000-000000000001'
+
+function stepResultOf(outcome: StepOutcome): unknown {
+	return outcome.ok ? outcome.result : outcome
+}
 
 /** A barrier in `read-only`: it admits reads and refuses every other invocation, as the Cloudflare object's does. */
 const readOnly = {
@@ -91,12 +106,16 @@ describe('a relay request at the runtime', () => {
 					authorization: 'Bearer the-callers-own',
 					'content-type': 'application/json',
 				},
-				body: encodeStepCall({ token: 'Bearer good' }),
+				body: encodeStepCall({ token: 'Bearer good' }, REQUEST_ID),
 			}),
 		)
 		expect(answer.status).toBe(200)
 		const echoed: { readonly headers: readonly string[] } = await answer.json()
-		expect(echoed).toMatchObject({ method: 'POST', authorization: 'Bearer the-callers-own', body: '{"input":{"token":"Bearer good"}}' })
+		expect(echoed).toMatchObject({
+			method: 'POST',
+			authorization: 'Bearer the-callers-own',
+			body: `{"input":{"token":"Bearer good"},"requestId":"${REQUEST_ID}"}`,
+		})
 		expect(echoed.headers.filter((name) => name.startsWith('x-fabrika-'))).toEqual([])
 	})
 
@@ -210,9 +229,52 @@ describe('runStep', () => {
 		expect(await runtime.runStep('upstream', 'count', {}, STEP_CONTEXT)).toMatchObject({ ok: true })
 	})
 
+	test('an output past maxOutputBytes rolls the step back before its commit: the fixed 500, nothing kept', async () => {
+		const runtime = booted()
+		const counted = async (): Promise<unknown> => stepResultOf(await runtime.runStep('upstream', 'count', {}, STEP_CONTEXT))
+		const before = await counted()
+		const input = { path: '/too-large', status: 200, fail: false }
+		expect(await runtime.runStep('upstream', 'record', input, { ...STEP_CONTEXT, maxOutputBytes: 20 })).toEqual({
+			ok: false,
+			status: 500,
+			type: 'internal',
+			message: 'Internal error',
+		})
+		expect(await counted()).toEqual(before)
+		expect(await runtime.runStep('upstream', 'record', input, { ...STEP_CONTEXT, maxOutputBytes: 1024 })).toMatchObject({ ok: true })
+	})
+
 	test('a step maintenance refuses is the 503 outcome', async () => {
 		const runtime = booted()
 		expect(await runGated(readOnly, () => runtime.runStep('upstream', 'authorize', { token: 'Bearer good' }, STEP_CONTEXT))).toEqual(MAINTENANCE)
+	})
+})
+
+describe("a relay's answer", () => {
+	test("the relay's timeoutMs bounds its streaming: the body fails once it passed; a declared Content-Length is kept", async () => {
+		const row = compileContract(contract, tables).endpoints.find((endpoint) => endpoint.kind === 'relay')
+		if (row === undefined) {
+			throw new Error('the fixture declares no relay row')
+		}
+		// An answer whose body never ends: only the budget ends it.
+		const relay: RelayHandler = {
+			mount: 'upstream',
+			timeoutMs: 50,
+			egress: Object.freeze([]),
+			stepNames: [],
+			handler: () =>
+				new Response(new ReadableStream<Uint8Array>({ start: (controller) => controller.enqueue(new TextEncoder().encode('12345')) }), {
+					headers: { 'content-length': '10' },
+				}),
+		}
+		const answer = await answerRelay(relay, row, new Request(`${ORIGIN}/upstream/echo`), async () => INTERNAL_STEP_OUTCOME)
+		expect(answer.headers.get('content-length')).toBe('10')
+		if (answer.body === null) {
+			throw new Error('the answer lost its body')
+		}
+		const reader = answer.body.getReader()
+		expect(await reader.read()).toMatchObject({ done: false })
+		await expect(reader.read()).rejects.toMatchObject({ name: 'TimeoutError' })
 	})
 })
 
@@ -235,9 +297,12 @@ describe("a step's wire", () => {
 		expect(decodeStepOutcome(503, '{"error":{"type":"other","message":"Service unavailable"}}')).toEqual(internal)
 	})
 
-	test('a call carries exactly its input', () => {
-		expect(decodeStepCall(encodeStepCall({ token: 'x' }))).toEqual({ input: { token: 'x' } })
-		expect(decodeStepCall('{"input":{},"step":"other"}')).toBeNull()
+	test('a call carries exactly its input and the relay request id', () => {
+		expect(decodeStepCall(encodeStepCall({ token: 'x' }, REQUEST_ID))).toEqual({ input: { token: 'x' }, requestId: REQUEST_ID })
+		expect(decodeStepCall('{"input":{"token":"x"}}')).toBeNull()
+		expect(decodeStepCall(JSON.stringify({ requestId: REQUEST_ID }))).toBeNull()
+		expect(decodeStepCall(JSON.stringify({ input: {}, requestId: 'not-a-uuid' }))).toBeNull()
+		expect(decodeStepCall(JSON.stringify({ input: {}, requestId: REQUEST_ID, step: 'other' }))).toBeNull()
 		expect(decodeStepCall('[]')).toBeNull()
 	})
 })

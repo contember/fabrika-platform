@@ -6,9 +6,10 @@
 
 import { type EndpointRow, FABRIKA_HOP_HEADERS, type RelayStepArtifact } from '@fabrika/auth-core'
 import { z } from 'zod/v4'
+import { PROCEDURE_LIMITS } from '../contract/defaults'
 import type { Schema } from '../contract/define'
 import { HttpError, jsonResponse } from '../errors'
-import { boundedStream } from './bounded'
+import { boundedStream, type Deadline, deadline } from './bounded'
 import { runAsSite, type SiteEgress } from './egress'
 import { ServerFault } from './faults'
 import type { WorkloadCredential } from './workload'
@@ -23,14 +24,23 @@ export interface ServedStep {
 	readonly handler: (args: { readonly input: Readonly<Record<string, unknown>>; readonly ctx: object }) => unknown
 }
 
-/** A relay as `boot` bound it from the approved artifact: one per mount, shared by the rows of its methods. */
-export interface ServedRelay {
+/**
+ * What runs a relay's handler: its mount, time, handler, egress and the names of its steps. The Cloudflare Worker binds
+ * only this, so it holds no step's handler, no workload credential and no `deps`.
+ */
+export interface RelayHandler {
 	readonly mount: string
 	/** How long the handler runs, the body's streaming included. */
 	readonly timeoutMs: number
 	readonly handler: (args: { readonly request: Request; readonly ctx: object }) => unknown
 	/** What the global `fetch` reaches while the handler runs: the relay's declared egress. */
 	readonly egress: SiteEgress
+	/** The step names `ctx.run` holds. */
+	readonly stepNames: readonly string[]
+}
+
+/** A relay as `boot` bound it from the approved artifact: one per mount, shared by the rows of its methods. */
+export interface ServedRelay extends RelayHandler {
 	readonly steps: ReadonlyMap<string, ServedStep>
 	/** The workload's declared actions: a step mints only these, and only those its token carries. */
 	readonly actions: readonly string[]
@@ -114,18 +124,34 @@ const refusalEnvelope = z.object({ error: z.object({ type: z.string().min(1), me
 
 // ─── The wire of a step's call (the Cloudflare Worker to its object) ─────
 
-/** The body of a step's call: `{ input }`. */
-export function encodeStepCall(input: unknown): string {
-	return JSON.stringify({ input })
+/** The most a step's call or its answer carries across the wire: a procedure's largest body. */
+export const STEP_WIRE_MAX_BYTES = PROCEDURE_LIMITS.maxMaxBytes
+
+/** The relay request's id, as `answerRelay` makes it: a UUID. */
+const STEP_REQUEST_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
+
+/** A step's call across to the object: its input and the relay request's id, the step's `ctx.requestId`. */
+export interface StepCallBody {
+	readonly input: unknown
+	readonly requestId: string
 }
 
-/** A step call's body, strictly: a JSON object holding `input` and nothing else; `null` for anything else. */
-export function decodeStepCall(text: string): { readonly input: unknown } | null {
+/** The body of a step's call: `{ input, requestId }`. Throws when JSON cannot represent `input` (a bigint, a cycle). */
+export function encodeStepCall(input: unknown, requestId: string): string {
+	return JSON.stringify({ input, requestId })
+}
+
+/** A step call's body, strictly: a JSON object holding exactly `input` and a `requestId` that is a UUID; `null` for anything else. */
+export function decodeStepCall(text: string): StepCallBody | null {
 	const value = parseJson(text)
-	if (!isRecord(value) || Object.keys(value).length !== 1 || !Object.hasOwn(value, 'input')) {
+	if (
+		!isRecord(value) || !Object.hasOwn(value, 'input') || !Object.hasOwn(value, 'requestId')
+		|| !Object.keys(value).every((key) => key === 'input' || key === 'requestId')
+	) {
 		return null
 	}
-	return { input: value['input'] }
+	const requestId = value['requestId']
+	return typeof requestId === 'string' && STEP_REQUEST_ID.test(requestId) ? { input: value['input'], requestId } : null
 }
 
 /** A step's outcome as its call's answer: `200 { result }`, or the refusal's status and `{ error: { type, message } }`. */
@@ -191,32 +217,96 @@ function tooLarge(maxBytes: number): HttpError {
  * relay's egress, with `ctx.run` calling each step through `call`. A handler that failed while its body passed the
  * bound is the 413; any other throw goes to the dispatcher's envelope. It answers the handler's `Response` as it is.
  */
-export async function answerRelay(relay: ServedRelay, row: EndpointRow, request: Request, call: StepCall): Promise<Response> {
+export async function answerRelay(relay: RelayHandler, row: EndpointRow, request: Request, call: StepCall): Promise<Response> {
 	const maxBytes = row.admission?.maxBytes
 	if (maxBytes === null || maxBytes === undefined) {
 		throw new ServerFault('contract_inconsistent', `'${row.id}' declares no body limit`)
 	}
 	const bounded = relayRequest(request, maxBytes)
-	// Never cleared: the answer may stream past the handler's return, and the relay's time covers it too.
-	const signal = AbortSignal.any([request.signal, AbortSignal.timeout(relay.timeoutMs)])
+	// The relay's time covers the answer's streaming too, so its timer is cleared only once the answer's body ended.
+	const budget = deadline(relay.timeoutMs, request.signal)
+	const { signal } = budget
 	const requestId = crypto.randomUUID()
 	const run = Object.freeze(Object.fromEntries(
-		[...relay.steps.keys()].map((step) => [step, async (input: unknown) => stepResult(await call(step, input, { signal, requestId }))]),
+		relay.stepNames.map((step) => [step, async (input: unknown) => stepResult(await call(step, input, { signal, requestId }))]),
 	))
 	const ctx = Object.freeze({ run, signal, requestId })
 	let answer: unknown
 	try {
 		answer = await runAsSite(`relay '${relay.mount}'`, relay.egress, async () => await relay.handler({ request: bounded.request, ctx }))
 	} catch (error) {
+		budget.clear()
 		if (bounded.exceeded()) {
 			throw tooLarge(maxBytes)
 		}
 		throw error
 	}
 	if (!(answer instanceof Response)) {
+		budget.clear()
 		throw new ServerFault('relay_answer', `relay '${relay.mount}' answered something other than a Response`)
 	}
-	return answer
+	return clearingAtEnd(answer, budget)
+}
+
+/**
+ * `answer` with the budget cleared once its body ended, failed or was cancelled, and its body failed when the budget
+ * aborts first, so the relay's time bounds the answer's streaming. Its headers are kept, a known `Content-Length` included.
+ */
+function clearingAtEnd(answer: Response, budget: Deadline): Response {
+	const body = answer.body
+	if (body === null) {
+		budget.clear()
+		return answer
+	}
+	const reader = body.getReader()
+	let ended = false
+	let abort = (): void => {}
+	const end = (): void => {
+		ended = true
+		budget.signal.removeEventListener('abort', abort)
+		budget.clear()
+	}
+	const stream = new ReadableStream<Uint8Array>({
+		start(controller) {
+			abort = () => {
+				if (ended) {
+					return
+				}
+				end()
+				controller.error(budget.signal.reason)
+				reader.cancel(budget.signal.reason).catch(() => {})
+			}
+			if (budget.signal.aborted) {
+				abort()
+			} else {
+				budget.signal.addEventListener('abort', abort, { once: true })
+			}
+		},
+		async pull(controller) {
+			try {
+				const { done, value } = await reader.read()
+				if (ended) {
+					return
+				}
+				if (done) {
+					end()
+					controller.close()
+				} else {
+					controller.enqueue(value)
+				}
+			} catch (error) {
+				if (!ended) {
+					end()
+					controller.error(error)
+				}
+			}
+		},
+		async cancel(reason) {
+			end()
+			await reader.cancel(reason)
+		},
+	})
+	return new Response(stream, { status: answer.status, statusText: answer.statusText, headers: answer.headers })
 }
 
 function parseJson(text: string): unknown {

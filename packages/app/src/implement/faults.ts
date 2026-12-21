@@ -47,6 +47,9 @@ export const SERVER_FAULTS = {
 		'ctx.url named no procedure of the contract, passed a parameter its HTTP shape does not read, or the environment has no public origin',
 	relay_elsewhere: 'a request selected a relay row on a runtime that does not serve relays (on Cloudflare the application Worker serves them)',
 	relay_answer: 'a relay handler answered something other than a Response',
+	step_output_too_large: "a relay step's output is larger than its answer may carry back to the relay's Worker; nothing it wrote is kept",
+	step_wire:
+		"a relay step's call between the Worker and the environment's object failed: its input could not be encoded or was too large, the call failed, or its answer was too large or unreadable",
 } as const
 
 export type ServerFaultReason = keyof typeof SERVER_FAULTS

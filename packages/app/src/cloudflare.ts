@@ -13,6 +13,7 @@ import {
 	parseOpsOperation,
 	PROXY_SECRET_HEADER,
 	recordRequestId,
+	RELAY_STEP_HEADER,
 } from '@fabrika/auth-core'
 import {
 	applicationEnvironment,
@@ -24,8 +25,9 @@ import {
 import { bindingAssets, bindingKeySource, method } from './cloudflare/bindings.js'
 import { CLOUDFLARE_APPLICATION_BINDING, CLOUDFLARE_ASSETS_BINDING } from './cloudflare/names.js'
 import { jsonBody, objectNamed, opsAccess, opsAuthenticated } from './cloudflare/ops.js'
+import { relayWorker } from './cloudflare/relay.js'
 import type { FetchService, RequestExecutionContext } from './fetch.js'
-import { bootStatics } from './implement/boot.js'
+import { bootStatics, mayDeclareRelay, type WorkerSelection, workerSelection } from './implement/boot.js'
 import { REQUEST_ID_HEADER } from './implement/dispatch.js'
 import { answerStatic, maybeStatic, type StaticRuntime } from './implement/statics.js'
 
@@ -154,30 +156,46 @@ async function forwardOps(request: Request, env: Readonly<Record<string, unknown
 }
 
 /**
- * The Worker's static answers for `env`, built once per environment object from the bundled artifact; `null` without an
- * artifact or with any problem in it, so every request goes to the object, whose boot reports the problem.
+ * The Worker's selection for `env`, built once per environment object from the bundled artifact and shared by its
+ * static answers and its relays; `null` without an artifact or with any problem in it, so every request goes to the
+ * object, whose boot reports the problem.
  */
+function selectionOf(
+	built: WeakMap<object, WorkerSelection | null>,
+	env: Readonly<Record<string, unknown>>,
+	approvedContract: string | undefined,
+): WorkerSelection | null {
+	const cached = built.get(env)
+	if (cached !== undefined) {
+		return cached
+	}
+	let selection: WorkerSelection | null = null
+	if (approvedContract !== undefined) {
+		try {
+			selection = workerSelection({ approvedContract, environment: applicationEnvironment(env) })
+		} catch {
+			selection = null
+		}
+	}
+	built.set(env, selection)
+	return selection
+}
+
+/** The Worker's static answers for `env`, built once per environment object from its selection; `null` with any problem. */
 function staticsOf(
 	built: WeakMap<object, StaticRuntime | null>,
 	env: Readonly<Record<string, unknown>>,
-	approvedContract: string | undefined,
+	selection: WorkerSelection,
 ): StaticRuntime | null {
 	const cached = built.get(env)
 	if (cached !== undefined) {
 		return cached
 	}
 	let statics: StaticRuntime | null = null
-	if (approvedContract !== undefined) {
-		try {
-			statics = bootStatics({
-				approvedContract,
-				environment: applicationEnvironment(env),
-				iam: bindingKeySource(env['IAM']),
-				assets: bindingAssets(env[CLOUDFLARE_ASSETS_BINDING]),
-			})
-		} catch {
-			statics = null
-		}
+	try {
+		statics = bootStatics(selection, { iam: bindingKeySource(env['IAM']), assets: bindingAssets(env[CLOUDFLARE_ASSETS_BINDING]) })
+	} catch {
+		statics = null
 	}
 	built.set(env, statics)
 	return statics
@@ -216,22 +234,28 @@ export interface ContractWorker {
  * `FabrikaApplication`. The application runs in the environment's Durable Object (ADR-0065): `fetch` serves the SPA
  * and link mounts' files itself, with the object's checks and code (ADR-0065 §9), and forwards every other request,
  * and every static one a check refuses, to the object with the proxy secret, the proxy's own headers unchanged.
+ * A request that selects a relay row it answers itself (ADR-0100, `cloudflare/relay.ts`), each step a call to the object.
  * `scheduled` forwards the repair tick: the object's alarm runs the jobs, and the tick repairs its wakes and arms an
  * alarm nothing armed yet. An ops request goes to the object its body names instead (ADR-0069). The object captures
  * the environment, imports the application and boots it.
  */
 export function createContractWorker(load: ImplementationLoader, options: ContractWorkerOptions = {}): ContractWorker {
 	registerApplication(load, options)
+	const selections = new WeakMap<object, WorkerSelection | null>()
 	const statics = new WeakMap<object, StaticRuntime | null>()
 	const warnings = staticWarnings()
+	const relays = relayWorker(load, options)
+	// Read once, without decoding the artifact: a Worker without a relay parses it only for a request a static endpoint may answer.
+	const relayCandidates = options.approvedContract !== undefined && mayDeclareRelay(options.approvedContract)
 	return {
 		async fetch(request, env, exec) {
 			// The object's invocation shares this trace id through the stub; the proxy's trace is joined by the id alone.
 			recordRequestId(exec, request.headers.get(REQUEST_ID_HEADER))
 			const ops = new URL(request.url).pathname.startsWith(OPS_PREFIX)
-			// Built on an environment's first GET or HEAD, whatever it asks for; a POST never waits for the artifact's parse.
+			// Built on an environment's first GET or HEAD, or its first request when the artifact may declare a relay.
 			const candidate = !ops && maybeStatic(request)
-			const runtime = candidate ? staticsOf(statics, env, options.approvedContract) : null
+			const selection = candidate || (!ops && relayCandidates) ? selectionOf(selections, env, options.approvedContract) : null
+			const runtime = candidate && selection !== null ? staticsOf(statics, env, selection) : null
 			if (candidate && runtime === null) {
 				warnings.unbuilt()
 			}
@@ -239,10 +263,26 @@ export function createContractWorker(load: ImplementationLoader, options: Contra
 			if (served !== null) {
 				return served
 			}
+			const relayed = selection === null ? null : await relays.answer(request, selection, env, exec, () => ({
+				send: applicationObject(env, applicationObjects(env).object),
+				secret: proxySecretOf(env),
+			}))
+			if (relayed !== null) {
+				return relayed
+			}
 			const headers = new Headers(request.headers)
 			headers.delete(TICK_HEADER)
+			// Only the Worker's own step call carries it, which the object honours after the proxy secret this request gains.
+			headers.delete(RELAY_STEP_HEADER)
 			headers.set(PROXY_SECRET_HEADER, proxySecretOf(env))
-			const forwarded = new Request(request, { headers })
+			// From its parts: a runtime that merges `new Request(request, { headers })` (Lopata) would keep a deleted header.
+			const forwarded = new Request(request.url, {
+				method: request.method,
+				headers,
+				body: request.body,
+				signal: request.signal,
+				redirect: 'manual',
+			})
 			if (ops) {
 				return await forwardOps(forwarded, env)
 			}

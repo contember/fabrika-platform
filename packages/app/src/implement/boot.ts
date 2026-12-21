@@ -52,7 +52,7 @@ import {
 } from '../contract/declaration'
 import { challengeRowId, exportBase, PUSH_INBOX_ROW_ID, PUSH_SUBSCRIPTION_ROW_ID, PUSH_WORKER_ROW_ID, spaPrefixRowId } from '../contract/defaults'
 import type { AnyContract, Schema } from '../contract/define'
-import { kitOriginOf } from '../contract/handled'
+import { handlerOf, kitOriginOf } from '../contract/handled'
 import { schemaFromShape } from '../contract/schema-from-shape'
 import type { RequestExecutionContext } from '../fetch'
 import { FILE_SWEEP_JOB, FILE_SWEEP_SCHEDULE, FILE_SWEEP_TIMEOUT_MS, storedFileKinds } from '../files/kinds'
@@ -101,12 +101,12 @@ import { FailureReports, type HandlerErrorSink } from './failures'
 import { applicationPolicy, type HeaderPolicy } from './headers'
 import { checkContractDigest, type FrameworkVariables, type IamKeySource, isCredentialed, readFramework, readProxySecret } from './hop'
 import type { ContractDatabase, ContractImplementation, ImplementationDatabase } from './implement'
-import { approvedDeclaration, approvedReach, isSiteHandler, type SiteDeclaration } from './invocation'
+import { approvedDeclaration, approvedReach, isSiteHandler, type SiteDeclaration, siteHandler } from './invocation'
 import type { ReadDirectory } from './membership'
 import type { NotifyRules } from './notify'
 import { type AdmissionOptions, InFlightShare, type ProcedureAdmission, procedureAdmission, publicShareOf } from './public'
 import { isVapidPublicKey, readPushKeys } from './push-subscription'
-import type { ServedRelay, ServedStep, StepOutcome } from './relay'
+import type { RelayHandler, ServedRelay, ServedStep, StepOutcome } from './relay'
 import type { ServiceBinding, ServiceTransport } from './services'
 import { staticEndpoints, type StaticRuntime } from './statics'
 import { readTokenKeys, type RuntimePurpose, SignedTokens } from './tokens'
@@ -731,9 +731,46 @@ function publicEndpoint(
 }
 
 /**
- * A relay (ADR-0100), bound from the approved artifact: its mount (prefix, methods, steps, time), its handler and its
- * egress (`declared['<mount>.relay']`), each step's handler, and its workload's credential. The handler tree holds
- * `<mount>.relay` and `<mount>.steps.<step>`. Without the credential `workloadCredentials` already reported why.
+ * A relay's handler (ADR-0100), bound from the approved artifact: its mount (prefix, methods, step names, time), its
+ * handler leaf and its egress (`declared['<mount>.relay']`). The object binds its steps beside it (`relayEndpoint`); the
+ * Cloudflare Worker binds only this (`bindWorkerRelays`).
+ */
+function relayHandlerOf(
+	name: string,
+	mount: RelayMountDeclaration<Schema>,
+	leaf: unknown,
+	artifact: ContractArtifact,
+	certificates: CertificateVariables,
+	problems: string[],
+): RelayHandler | null {
+	const where = `relay '${name}'`
+	const approved = Object.hasOwn(artifact.mounts, name) ? artifact.mounts[name] : undefined
+	if (approved?.kind !== 'relay' || approved.prefix !== mount.prefix || !sameActions(approved.methods, mount.methods)) {
+		problems.push(unapproved(where, 'prefix or methods'))
+		return null
+	}
+	if (!sameActions(Object.keys(approved.steps), Object.keys(mount.steps))) {
+		problems.push(unapproved(where, 'steps'))
+		return null
+	}
+	if (!isSiteHandler(leaf)) {
+		problems.push(`${where} has no handler of the staged kit; declare it with .handle(…) beside its declaration`)
+		return null
+	}
+	const declaration = approvedDeclaration(where, relaySite(name), leaf.declared, 'mutation', artifact, problems)
+	return {
+		mount: name,
+		timeoutMs: approved.timeoutMs,
+		handler: (args) => Reflect.apply(leaf.handler, undefined, [args]),
+		egress: siteEgress(declaration, null, certificates),
+		stepNames: Object.keys(mount.steps),
+	}
+}
+
+/**
+ * A relay (ADR-0100), bound from the approved artifact: its handler (`relayHandlerOf`), each step's handler, and its
+ * workload's credential. The handler tree holds `<mount>.relay` and `<mount>.steps.<step>`. Without the credential
+ * `workloadCredentials` already reported why.
  */
 function relayEndpoint(
 	name: string,
@@ -745,22 +782,11 @@ function relayEndpoint(
 	problems: string[],
 ): ServedRelay | null {
 	const where = `relay '${name}'`
-	const site = relaySite(name)
+	const relay = relayHandlerOf(name, mount, childAt(node, 'relay'), artifact, certificates, problems)
 	const approved = Object.hasOwn(artifact.mounts, name) ? artifact.mounts[name] : undefined
-	if (approved?.kind !== 'relay' || approved.prefix !== mount.prefix || !sameActions(approved.methods, mount.methods)) {
-		problems.push(unapproved(where, 'prefix or methods'))
+	if (relay === null || approved?.kind !== 'relay') {
 		return null
 	}
-	if (!sameActions(Object.keys(approved.steps), Object.keys(mount.steps))) {
-		problems.push(unapproved(where, 'steps'))
-		return null
-	}
-	const leaf = childAt(node, 'relay')
-	if (!isSiteHandler(leaf)) {
-		problems.push(`${where} has no handler of the staged kit; declare it with .handle(…) beside its declaration`)
-		return null
-	}
-	const declaration = approvedDeclaration(where, site, leaf.declared, 'mutation', artifact, problems)
 	const steps = new Map<string, ServedStep>()
 	for (const [step, declared] of Object.entries(mount.steps)) {
 		const at = `${name}.steps.${step}`
@@ -772,19 +798,11 @@ function relayEndpoint(
 		}
 		steps.set(step, { name: step, input: declared.input, output: declared.output, approved: approvedStep, handler: bound.handler })
 	}
-	const credential = workloads.get(workloadSite('public', site))
+	const credential = workloads.get(workloadSite('public', relaySite(name)))
 	if (credential === undefined || steps.size !== Object.keys(mount.steps).length) {
 		return null
 	}
-	return {
-		mount: name,
-		timeoutMs: approved.timeoutMs,
-		handler: (args) => Reflect.apply(leaf.handler, undefined, [args]),
-		egress: siteEgress(declaration, null, certificates),
-		steps,
-		actions: artifact.declared?.[site]?.actions ?? [],
-		credential,
-	}
+	return { ...relay, steps, actions: artifact.declared?.[relaySite(name)]?.actions ?? [], credential }
 }
 
 /** The webhook a procedure binds (`binds`), as the approved artifact declares it. */
@@ -891,41 +909,64 @@ function mountConfigs(
  * What every request is selected, checked and answered with, from the artifact and the framework variables: one
  * construction for the object's runtime and the Worker's static answers, so the two cannot drift apart.
  */
-interface RequestFoundation {
-	readonly table: CompiledEndpointTable
-	readonly digests: ReadonlyMap<string, string>
-	readonly policy: HeaderPolicy
+interface RequestFoundation extends RequestSelection {
 	readonly verifier: TokenVerifier
 	readonly audience: string
 	/** The contract's actions, sorted: what a caller document lists a pattern grant as. */
 	readonly actions: readonly string[]
 }
 
-function requestFoundation(artifact: ContractArtifact, variables: FrameworkVariables, iam: IamKeySource): RequestFoundation {
+/** What selects a request's endpoint, checks the proxy's decision for it and applies the header policy to its answer. */
+interface RequestSelection {
+	readonly table: CompiledEndpointTable
+	readonly digests: ReadonlyMap<string, string>
+	readonly policy: HeaderPolicy
+}
+
+function requestSelection(artifact: ContractArtifact, variables: FrameworkVariables): RequestSelection {
 	return {
 		table: compileEndpointTable(artifact),
 		digests: new Map(artifact.endpoints.map((row) => [row.id, endpointDigest(artifact, row)])),
 		policy: applicationPolicy(artifact.csp, variables.operationsOrigin),
-		verifier: new TokenVerifier({ getJwks: () => platformCall(() => iam.getJwks()), issuer: variables.issuer }),
-		audience: variables.iamAppId,
-		actions: Object.freeze(Object.keys(artifact.actions).sort()),
 	}
 }
 
-export interface StaticsOptions {
+function requestFoundation(artifact: ContractArtifact, variables: FrameworkVariables, iam: IamKeySource): RequestFoundation {
+	return { ...requestSelection(artifact, variables), ...callerVerification(artifact, variables, iam), actions: sortedActions(artifact) }
+}
+
+function callerVerification(
+	artifact: ContractArtifact,
+	variables: FrameworkVariables,
+	iam: IamKeySource,
+): { readonly verifier: TokenVerifier; readonly audience: string } {
+	return { verifier: new TokenVerifier({ getJwks: () => platformCall(() => iam.getJwks()), issuer: variables.issuer }), audience: variables.iamAppId }
+}
+
+function sortedActions(artifact: ContractArtifact): readonly string[] {
+	return Object.freeze(Object.keys(artifact.actions).sort())
+}
+
+export interface WorkerSelectionOptions {
 	/** The contract artifact the build compiled, in its shared encoding (`BootOptions.approvedContract`). */
 	readonly approvedContract: string
 	readonly environment: CapturedEnvironment
-	readonly iam: IamKeySource
-	readonly assets: SpaAssets | undefined
 }
 
 /**
- * What the Cloudflare Worker serves the SPA and link mounts with, from the bundled artifact and the environment alone:
- * no application module, no database, no object. `null` when any of it has a problem: the object's boot reports it,
- * and the Worker hands every request to the object.
+ * What the Cloudflare Worker selects a request with, built once per environment from the bundled artifact and the
+ * environment alone: the decoded artifact, the compiled table, the rows' digests and the header policy, shared by its
+ * static answers (`bootStatics`) and its relays (`bindWorkerRelays`). `relays` says whether the artifact declares one.
  */
-export function bootStatics(options: StaticsOptions): StaticRuntime | null {
+export interface WorkerSelection extends RequestSelection {
+	readonly artifact: ContractArtifact
+	readonly environment: CapturedEnvironment
+	readonly variables: FrameworkVariables
+	readonly relays: boolean
+}
+
+/** `null` when the artifact or the framework variables have a problem: the Worker hands every request to the object, whose boot reports it. */
+export function workerSelection(options: WorkerSelectionOptions): WorkerSelection | null {
 	const problems: string[] = []
 	let artifact: ContractArtifact
 	try {
@@ -934,18 +975,121 @@ export function bootStatics(options: StaticsOptions): StaticRuntime | null {
 		return null
 	}
 	const variables = readFramework(options.environment.framework, artifact.app, problems)
-	const configs = mountConfigs(artifact, options.environment, operationsSettings(options.environment.framework, problems), problems)
 	if (problems.length > 0) {
 		return null
 	}
-	const { table, digests, policy, verifier, audience, actions } = requestFoundation(artifact, variables, options.iam)
+	return {
+		...requestSelection(artifact, variables),
+		artifact,
+		environment: options.environment,
+		variables,
+		relays: Object.values(artifact.mounts).some((mount) => mount.kind === 'relay'),
+	}
+}
+
+/**
+ * Whether the encoded artifact may declare a relay, read without decoding it, so a Worker without one never parses the
+ * artifact for a request no static endpoint may answer. Sound for the shared encoding: it is `JSON.stringify` without
+ * whitespace, so every relay mount and row holds `"kind":"relay"`, and a string value escapes each of its quotes.
+ */
+export function mayDeclareRelay(approvedContract: string): boolean {
+	return approvedContract.includes('"kind":"relay"')
+}
+
+/**
+ * What the Cloudflare Worker serves the SPA and link mounts with, from its selection: no application module, no
+ * database, no object. `null` when a mount's browser config has a problem: the object's boot reports it, and the Worker
+ * hands every static request to the object.
+ */
+export function bootStatics(
+	selection: WorkerSelection,
+	options: { readonly iam: IamKeySource; readonly assets: SpaAssets | undefined },
+): StaticRuntime | null {
+	const problems: string[] = []
+	const { artifact, environment, variables, table, digests, policy } = selection
+	const configs = mountConfigs(artifact, environment, operationsSettings(environment.framework, problems), problems)
+	if (problems.length > 0) {
+		return null
+	}
 	return {
 		table,
 		digests,
 		endpoints: staticEndpoints(artifact, configs),
 		policy,
-		parts: { verification: { verifier, audience }, assets: options.assets ?? null, actions },
+		parts: { verification: callerVerification(artifact, variables, options.iam), assets: options.assets ?? null, actions: sortedActions(artifact) },
 	}
+}
+
+/**
+ * Where the Worker's relay requests report a 5xx: the server log, and Operations when the environment has a valid DSN.
+ * Built from the selection, so a request refused before the application loads is reported too.
+ */
+export function relayFailures(
+	selection: WorkerSelection,
+	options: { readonly operationsFetch?: (request: Request) => Promise<Response> } = {},
+): FailureReports {
+	const operations = operationsSettings(selection.environment.framework, [])
+	const reporter = operations === null ? null : operationsReporter({
+		...operations,
+		source: 'fabrika.requests',
+		scrubber: environmentScrubber(selection.environment),
+		...(options.operationsFetch === undefined ? {} : { fetch: options.operationsFetch }),
+	})
+	return new FailureReports(reporter, { reveal: null })
+}
+
+/** A relay row the Worker answers, with its relay's handler. */
+export interface WorkerRelay {
+	readonly row: EndpointRow
+	readonly relay: RelayHandler
+}
+
+/** What the Cloudflare Worker answers relay rows with: their handlers by row id. */
+export type WorkerRelays = ReadonlyMap<string, WorkerRelay>
+
+/**
+ * The relays the Cloudflare Worker runs (ADR-0100): each relay's handler and egress, bound from the approved artifact
+ * and the application's own leaf, read off its contract. It never builds the handler tree, so no `deps` are built and
+ * no step's handler is bound; it binds no database, no workload credential and no IAM. The egress guard goes on the
+ * isolate's global `fetch`, and a client certificate is refused, since a Worker's `fetch` presents none. Throws
+ * `BootError` with every problem.
+ */
+export function bindWorkerRelays(app: ContractImplementation, selection: WorkerSelection): WorkerRelays {
+	const problems: string[] = []
+	installEgressGuard()
+	const { artifact, environment } = selection
+	const relays = Object.entries(app.contract.surface).flatMap(([name, mount]) =>
+		SURFACE_SECTIONS.some((section) => section === name) || typeof mount !== 'object' || !('kind' in mount) || mount.kind !== 'relay'
+			? []
+			: [{ name, mount }]
+	)
+	const certificates = readCertificateVariables(
+		Object.fromEntries(relays.map(({ name }) => [relaySite(name), approvedReach(relaySite(name), artifact)])),
+		environment.application,
+		{ presentsClientCertificates: false },
+		problems,
+	)
+	const rows = new Map<string, WorkerRelay>()
+	for (const { name, mount } of relays) {
+		// The leaf `serve` puts in the tree, without its dependencies (ADR-0100): read off the contract itself.
+		const handler = handlerOf(mount)
+		const leaf = typeof handler === 'function' ? siteHandler((args) => Reflect.apply(handler, undefined, [args]), mount.declared ?? {}) : undefined
+		const relay = relayHandlerOf(name, mount, leaf, artifact, certificates, problems)
+		for (const row of relay === null ? [] : artifact.endpoints) {
+			if (relay !== null && row.kind === 'relay' && row.source.kind === 'mount' && row.source.name === name) {
+				rows.set(row.id, { row, relay })
+			}
+		}
+	}
+	const approved = Object.entries(artifact.mounts).filter(([, mount]) => mount.kind === 'relay').map(([name]) => name)
+	const missing = approved.find((name) => !relays.some((relay) => relay.name === name))
+	if (missing !== undefined) {
+		problems.push(`relay '${missing}' is in the approved contract, and the application declares no relay of that name`)
+	}
+	if (problems.length > 0) {
+		throw new BootError(problems)
+	}
+	return rows
 }
 
 export function boot(app: ContractImplementation, options: BootOptions): ContractApp {

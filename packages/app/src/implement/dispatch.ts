@@ -449,6 +449,8 @@ export interface StepRunContext {
 	readonly proxyRequestId: string | null
 	/** Keeps a failure's report alive past the answer. */
 	readonly exec?: RequestExecutionContext
+	/** The most the encoded `{ result }` may hold, checked before the commit: the wire's bound when the answer crosses one. */
+	readonly maxOutputBytes?: number
 }
 
 /** A step makes no network call: its site declares no egress. */
@@ -676,6 +678,9 @@ export class ContractRuntime {
 					frame.end()
 				}
 				const output = validatedResult(`'${where}'`, approvedStepSchema(step.approved, 'output', step.output, `'${where}'`), result)
+				if (context.maxOutputBytes !== undefined && encodedLength({ result: output }) > context.maxOutputBytes) {
+					throw new ServerFault('step_output_too_large', `the output of '${where}' is larger than ${context.maxOutputBytes} bytes`)
+				}
 				await invocation.commit(signal)
 				return output
 			})
@@ -2542,4 +2547,13 @@ export function errorResponse(error: unknown, where: string): Response {
 		)
 	}
 	return frameworkErrorResponse(error)
+}
+
+/** The bytes of `value` as JSON, or `Infinity` when JSON cannot represent it. */
+function encodedLength(value: unknown): number {
+	try {
+		return new TextEncoder().encode(JSON.stringify(value)).byteLength
+	} catch {
+		return Number.POSITIVE_INFINITY
+	}
 }
