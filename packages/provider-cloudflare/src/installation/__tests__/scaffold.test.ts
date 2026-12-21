@@ -205,7 +205,7 @@ describe('platform scaffold', () => {
 			expect(platformStep).toContain('FABRIKA_RUNNER_KEY: ${{ secrets.FABRIKA_RUNNER_KEY }}')
 			expect(platformStep).toContain('--runner-config=packages/runner-cloudflare/fabrika-runner.config.ts')
 			expect(platformStep).toContain('--worker-config=packages/control/fabrika.config.ts')
-			// Both stages get the MCP authoring switch, which they refuse `on`; the former client list is no longer passed (ADR-0089).
+			// Both stages get the MCP authoring switch; the former client list is no longer passed (ADR-0089).
 			for (const step of [iamStep, platformStep]) {
 				expect(step).not.toContain('FABRIKA_PLATFORM_MCP_CLIENTS_JSON')
 				expect(step).toContain('FABRIKA_PLATFORM_MCP_AUTHORING: ${{ vars.FABRIKA_PLATFORM_MCP_AUTHORING }}')

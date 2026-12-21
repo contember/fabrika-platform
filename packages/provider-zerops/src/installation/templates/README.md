@@ -100,10 +100,10 @@ deploy publishes no subdomain, because that would add a second public address no
 
 `FABRIKA_PLATFORM_MCP_AUTHORING=on` turns on MCP authoring (ADR-0049, ADR-0089). OAuth clients live in IAM's
 registry: an IAM administrator registers external applications in the console, and the operator registers authoring
-clients with `fabrika control oauth-clients`. `FABRIKA_PLATFORM_MCP_CLIENTS_JSON` is the list earlier releases read; this
-workflow no longer passes it, so delete the repository variable. Release v0.9.0-dev.47 imports it into the registry: upgrade through that release
-first to keep the clients, then delete the variable. Otherwise delete it, deploy, and register the applications again
-(registering adopts their existing roles). A workflow generated before the switch existed does not forward the switch.
+clients with `fabrika control oauth-clients`. `FABRIKA_PLATFORM_MCP_CLIENTS_JSON` is the list earlier releases read, and
+this workflow no longer passes it. To keep the clients, roll to v0.9.0-dev.47 with that release's own CLI first (its
+workflow passes the list and its deploy imports it, see `docs/reference/mcp-authoring.md`), then delete the variable.
+Otherwise delete it, deploy, and register the applications again (registering adopts their existing roles). A workflow generated before the switch existed does not forward the switch.
 `platform upgrade` rewrites such a workflow at its next roll; to forward it sooner, add this line to the `env:` of the
 _Deploy the platform_ step in `.github/workflows/platform.yml`:
 
