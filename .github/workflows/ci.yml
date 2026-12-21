@@ -20,8 +20,41 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # Nightly only: a push run of main that already passed this commit ran every job but the extra PostgreSQL majors, so
+  # the nightly run then runs only those. An unanswered query counts as not passed: the nightly run then runs everything.
+  nightly-gate:
+    name: Nightly gate
+    if: github.event_name == 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+    outputs:
+      tested: ${{ steps.gate.outputs.tested }}
+    steps:
+      # A re-run keeps its run id, so the highest id is the commit's newest push run.
+      - name: Check whether main's push run passed this commit
+        id: gate
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ github.sha }}
+        run: |
+          if ! tested=$(gh api "repos/$REPO/actions/workflows/ci.yml/runs?branch=main&event=push&head_sha=$SHA&per_page=100" --jq '
+            [.workflow_runs[] | select(.head_sha == env.SHA and .head_branch == "main" and .event == "push")]
+            | max_by(.id)
+            | if . != null and .status == "completed" and .conclusion == "success" then "true" else "false" end
+          '); then
+            echo "::warning::Could not read the push runs of $SHA; running every job"
+            tested=false
+          fi
+          echo "Push run of $SHA passed: $tested"
+          echo "tested=$tested" >> "$GITHUB_OUTPUT"
+
   quality:
     name: Quality
+    needs: nightly-gate
+    if: ${{ !cancelled() && needs.nightly-gate.outputs.tested != 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -51,6 +84,8 @@ jobs:
 
   test:
     name: Test shard ${{ matrix.shard }}/4 with PostgreSQL ${{ matrix.postgres }} and S3
+    needs: nightly-gate
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     strategy:
@@ -58,7 +93,8 @@ jobs:
       matrix:
         # The gate (pull requests, pushes, release tags) runs the major Zerops runs. The nightly run adds 17, the local
         # stack's major; `pg-catalog-names.ts` is the union of both.
-        postgres: ${{ fromJSON(github.event_name == 'schedule' && '["17","18"]' || '["18"]') }}
+        # When main's push run already passed the commit, the nightly run tests 17 alone.
+        postgres: ${{ fromJSON(github.event_name == 'schedule' && (needs.nightly-gate.outputs.tested == 'true' && '["17"]' || '["17","18"]') || '["18"]') }}
         # The serial main suite takes 10–16 minutes on one runner; `--shard` with `--timings` splits its files by measured time.
         shard: [1, 2, 3, 4]
     services:
@@ -146,6 +182,8 @@ jobs:
 
   build:
     name: Build deployable artifacts
+    needs: nightly-gate
+    if: ${{ !cancelled() && needs.nightly-gate.outputs.tested != 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -168,6 +206,8 @@ jobs:
   # `packages/proxy/Dockerfile` for linux/amd64 and started once. Nothing is pushed and no registry is logged in to.
   proxy-image:
     name: Build the proxy image
+    needs: nightly-gate
+    if: ${{ !cancelled() && needs.nightly-gate.outputs.tested != 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -185,6 +225,8 @@ jobs:
 
   platform-image:
     name: Build the AWS platform services' image
+    needs: nightly-gate
+    if: ${{ !cancelled() && needs.nightly-gate.outputs.tested != 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -206,6 +248,8 @@ jobs:
   # registry is logged in to.
   runner-image:
     name: Build the Cloudflare runner image
+    needs: nightly-gate
+    if: ${{ !cancelled() && needs.nightly-gate.outputs.tested != 'true' }}
     runs-on: ubuntu-latest
     # Measured over 36 runs up to 2026-12-04: median 109 s, 31 within 1–2.5 min, the slowest 7.3 min.
     timeout-minutes: 10
@@ -224,6 +268,8 @@ jobs:
 
   release-artifacts:
     name: Verify release artifacts
+    needs: nightly-gate
+    if: ${{ !cancelled() && needs.nightly-gate.outputs.tested != 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -254,6 +300,8 @@ jobs:
   # `packages/provider-aws/tofu/.opentofu-version`'s, which the check compares; no AWS account is reached.
   tofu:
     name: Check the OpenTofu modules
+    needs: nightly-gate
+    if: ${{ !cancelled() && needs.nightly-gate.outputs.tested != 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
