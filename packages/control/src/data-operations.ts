@@ -1730,6 +1730,13 @@ class OperationDriver {
 				if (stopped !== null) return stopped.result
 			}
 			row = await this.advance(row, { step: row.step, generation: await this.allocate() })
+			// A roll back and open an older release recorded at `open` never read the ledger: it is read under `inspect` first.
+			const interruptedId = row.recovers_operation_id
+			if (row.kind === 'recovery' && row.step === 'open' && recoveryResolution(row) === 'rollback' && interruptedId !== null) {
+				const checked = await this.rollbackOpenable(row, interruptedId)
+				if (checked.kind === 'done') return checked.result
+				return await this.driveFrom(checked.row)
+			}
 			let fenced: Published
 			if (row.kind === 'restore') {
 				fenced = await this.restoreFence(row)
@@ -1746,6 +1753,12 @@ class OperationDriver {
 			if (fenced.kind !== 'acked') return fenced.kind
 			row = fenced.row
 		}
+		return await this.driveFrom(row)
+	}
+
+	/** Step `start` on until a step ends the drive. */
+	private async driveFrom(start: DataOperationRow): Promise<Exclude<DriveResult, 'lease_lost'>> {
+		let row = start
 		for (;;) {
 			const step = await this.step(row)
 			if (step.kind === 'done') return step.result
@@ -1813,18 +1826,7 @@ class OperationDriver {
 			}
 			case 'check': {
 				if ((await this.until(row.deadline_at)) === 'paused') return { kind: 'done', result: 'paused' }
-				let fenced = row
-				const migration = await this.recovered(interruptedId)
-				// A run that never deployed migrated nothing; any other failed version may have committed unseen before the fence.
-				if (claimsNothingMigrated(migration)) {
-					const absence = await this.migrationAbsence(row, migration, row.revert_run_id)
-					if (absence.kind === 'refused') return await this.failed(row, absence.code)
-					if (absence.kind !== 'fenced') return { kind: 'done', result: absence.kind }
-					if (absence.ledger === 'applied') this.lease.assertWritten(await this.records.migrationLanded(migration.id, this.lease.fence()))
-					if (absence.ledger !== 'absent') return await this.failed(absence.row, NOT_REWOUND_CODE)
-					fenced = absence.row
-				}
-				return { kind: 'next', row: await this.advance(fenced, { step: 'open', targetMode: 'open', generation: await this.allocate() }) }
+				return await this.rollbackOpenable(row, interruptedId)
 			}
 			case 'open': {
 				if (await this.checksBinding(row)) {
@@ -2010,8 +2012,8 @@ class OperationDriver {
 	 * record says nothing of it stays opens, its absence is established under an `inspect` fence (`migrationAbsence`):
 	 * a rewound one's at the end of its wait in `inspect`, any other's at `verify`, after the rollback's `ok`. A committed
 	 * `dataLoss` migration that is not rewound, a rollback that does not answer, a failed version that answers `ok` after
-	 * all, and a migration found in the ledger or whose ledger gave no answer, go to `restrict`, which publishes `closed`
-	 * and fails the operation for an operator. The operation's run ends with it: succeeded only when it did.
+	 * all, and a migration found in the ledger or whose run holds no snapshot, go to `restrict`, which publishes `closed`
+	 * and fails the operation for an operator; a ledger that gives no answer leaves the step to the next pass in `inspect`. The operation's run ends with it: succeeded only when it did.
 	 */
 	private async bookmarkMigrateStep(row: DataOperationRow): Promise<Step> {
 		const close = async (from: DataOperationRow, change: Pick<DataOperationAdvance, 'candidateRecovered'> = {}): Promise<Step> => ({
@@ -3634,18 +3636,41 @@ class OperationDriver {
 	}
 
 	/**
+	 * A roll back and open's last check before its `open`, under an `inspect` fence at `row`'s generation: the migration
+	 * it recovers is absent from the ledger. A run that never deployed migrated nothing; any other failed version may have
+	 * committed unseen before the fence. A file found records the migration landed; it or a run without its snapshot fails
+	 * `not_rewound`, leaving the object `inspect`; no answer leaves the step for the next pass. Absent, it goes to `open`
+	 * at a new generation.
+	 */
+	private async rollbackOpenable(row: DataOperationRow, interruptedId: string): Promise<Step> {
+		let fenced = row
+		const migration = await this.recovered(interruptedId)
+		if (claimsNothingMigrated(migration)) {
+			const absence = await this.migrationAbsence(row, migration, row.revert_run_id)
+			if (absence.kind === 'refused') return await this.failed(row, absence.code)
+			if (absence.kind !== 'fenced') return { kind: 'done', result: absence.kind }
+			if (absence.ledger === 'applied') this.lease.assertWritten(await this.records.migrationLanded(migration.id, this.lease.fence()))
+			if (absence.ledger !== 'absent') return await this.failed(absence.row, NOT_REWOUND_CODE)
+			fenced = absence.row
+		}
+		return { kind: 'next', row: await this.advance(fenced, { step: 'open', targetMode: 'open', generation: await this.allocate() }) }
+	}
+
+	/**
 	 * Whether the object's ledger holds a file the failed bookmark `migration` brought (one its run bundles and the
 	 * rollback's run does not), read under an `inspect` fence at `row`'s generation. The failed version retries its boot
 	 * and may commit its migration without Control seeing the `ok`; the fence stops every later migrating boot, so a file
-	 * absent now stays absent. `unknown` when the object gave no ledger or either run holds no snapshot.
+	 * absent now stays absent. `unknown` when either run holds no snapshot, which no later read changes; an object that
+	 * gave no ledger is `interrupted`, and the step stays under the fence for the next pass.
 	 */
 	private async migrationAbsence(row: DataOperationRow, migration: DataOperationRow, rollbackRunId: string | null): Promise<MigrationAbsence> {
 		const fenced = await this.publish(row, 'inspect')
 		if (fenced.kind !== 'acked') return fenced
 		const brought = await this.bundledMigrations(migration.run_id)
 		const kept = await this.bundledMigrations(rollbackRunId)
+		if (brought === null || kept === null) return { kind: 'fenced', row: fenced.row, ledger: 'unknown' }
 		const view = await this.inspectWithRetry(await this.serving())
-		if (brought === null || kept === null || view === null) return { kind: 'fenced', row: fenced.row, ledger: 'unknown' }
+		if (view === null) return { kind: 'interrupted' }
 		const applied = new Set(view.migrations.filter((entry) => entry.bundle === APPLICATION_BUNDLE).map((entry) => entry.name))
 		const landed = brought.some((name) => !kept.includes(name) && applied.has(name))
 		return { kind: 'fenced', row: fenced.row, ledger: landed ? 'applied' : 'absent' }

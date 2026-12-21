@@ -673,7 +673,10 @@ other environment, before the provider prepares anything, and the write maps a r
   afresh (a failed rollback run is never resumed; a failure is `rollback_failed`, object `inspect`); `check` waits in
   `inspect` to the deadline counted from that deploy's success, then establishes the migration's absence under that fence
   (`migrationAbsence`, below; not for a run that never deployed): a file found records `candidate_recovered` on the
-  migration, and it or an unanswered read fails `not_rewound` with the object `inspect`; `open` publishes `open` through the gate, which this
+  migration, and it or a run without its snapshot fails `not_rewound` with the object `inspect`; an object that gives no
+  ledger leaves `check` to the next pass under the fence. A successor that finds a roll back and open at `open`, as an
+  older release recorded it with no ledger read, reads it under `inspect` at its fresh generation first
+  (`rollbackOpenable`), never fencing with `open`; `open` publishes `open` through the gate, which this
   recovery's settled rollback passes, and retires the chain. It never sends an `arm`. Nothing else resumes a failed
   migration. The deploy-request exemption and `rollbackReturn` read the recovery's record as they read a migration's.
   `migration-recovery-exits.test.ts` generates every terminal state from `BOOKMARK_MIGRATION_STEPS`, the failure reasons,
@@ -703,8 +706,9 @@ other environment, before the provider prepares anything, and the write maps a r
   migrating boot, and reads the ledger (`migrationAbsence`: a file the migration's run bundles and the rollback's run does
   not). Absent, it publishes `open` at a new generation and fails `migration_reverted`. A 200 of the
   failed version itself (its boot retried and succeeded) records `candidate_recovered` and goes to `restrict`, and so does
-  a file found in the ledger. So do a ledger that gives no answer, or a run without its snapshot (without
-  `candidate_recovered`, so a roll back and open may try again), a committed `dataLoss` migration that is not rewound, a
+  a file found in the ledger. So do a run without its snapshot (without `candidate_recovered`, so a roll back and open
+  may try again; an object that gives no ledger instead leaves the step in `inspect` for the next pass), a committed
+  `dataLoss` migration that is not rewound, a
   rollback that fails or is not accepted, and one
   that does not answer by the deadline: `restrict` publishes `closed` at a new generation and fails `migration_failed`.
   `recordedMaintenance` reads a failed bookmark migration as `open` only when its target is still `open`. The maintenance pass

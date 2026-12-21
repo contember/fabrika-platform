@@ -328,8 +328,9 @@ deadline and does the same. The run's status is the migration's: it succeeds onl
   boots over the schema it knows. The failed version retries its boot until it is replaced, and a retry may commit
   while the object is open, its `ok` lost. So once the redeployed commit answers, Control publishes the object `inspect`,
   which stops every later migrating boot, and reads its ledger: only when it holds none of the files the failed run
-  brought does Control open the object again. A file found is the failed version recovering; a ledger that does not
-  answer proves nothing. Both close the object for an operator.
+  brought does Control open the object again. A file found is the failed version recovering, and closes the object for
+  an operator; a ledger that does not answer proves nothing, and the object waits in `inspect` for the next pass to read
+  it again.
 - **`committed`, never `booted`.** Control publishes the object `inspect` and rewinds it in place to the record's
   bookmark (ADR-0070 §9), so the old code meets exactly its own schema. It then redeploys the last succeeded run's
   commit, keeps the object `inspect` to the deadline counted from that deploy, since the failed version's instance
@@ -391,7 +392,9 @@ migration, and the recovery fails for an `open` recovery instead. It then makes 
 succeeded run, never resuming one that failed, under the same deploy-request and approval exception as the
 operation's own rollback; keeps the object `inspect` to the deadline counted from that deploy's success (30 s when
 the provider confirmed the replacement, as above); reads the ledger under that fence, as above, and fails for an `open`
-recovery when it holds a file of the migration, which then has no roll back and open any more, or does not answer; and
+recovery when it holds a file of the migration, which then has no roll back and open any more (a ledger that does not
+answer leaves it to the next pass, still `inspect`; a successor finding it recorded at `open` by an older release reads
+the ledger under `inspect` before it opens); and
 opens it at a new generation. It never sends an `arm`. Its settled rollback lets a rewound object open, by any path, as the
 operation's own does. A committed migration that is not rewound, and a failed version that answered `ok` after all or whose migration was
 found in the ledger, have no such recovery:
