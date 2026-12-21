@@ -98,7 +98,8 @@ export class CloudflareBindingEmailSender implements EmailSender {
 		validateEmailBroadcast(message, this.capabilities, LABEL)
 		if (signal.aborted) throw aborted()
 
-		const answer = await untilAborted(this.#binding.send(this.#builder(message)), signal)
+		const builder = this.#builder(message)
+		const answer = await untilAborted(() => this.#binding.send(builder), signal)
 		const messageId = resultSchema.safeParse(answer).data?.messageId
 		if (messageId === undefined) throw new EmailDeliveryError(`${LABEL} returned an invalid success response`, { code: 'malformed_response' })
 		return { status: 'accepted', provider: CLOUDFLARE_BINDING_EMAIL_PROVIDER, messageId }
@@ -128,7 +129,7 @@ export class CloudflareBindingEmailSender implements EmailSender {
 }
 
 /** The binding's answer, or `aborted` once the caller's signal fires: the binding itself cannot be cancelled. */
-async function untilAborted(sending: Promise<unknown>, signal: AbortSignal): Promise<unknown> {
+async function untilAborted(send: () => Promise<unknown>, signal: AbortSignal): Promise<unknown> {
 	let onAbort: (() => void) | undefined
 	const abortion = new Promise<never>((_resolve, reject) => {
 		onAbort = () => reject(aborted())
@@ -137,7 +138,9 @@ async function untilAborted(sending: Promise<unknown>, signal: AbortSignal): Pro
 		else signal.addEventListener('abort', onAbort, { once: true })
 	})
 	try {
-		return await Promise.race([sending.catch((error: unknown) => Promise.reject(refusal(error))), abortion])
+		// A binding may throw before it returns a promise (a builder it refuses); that is classified the same way.
+		const sending = Promise.resolve().then(send).catch((error: unknown) => Promise.reject(refusal(error)))
+		return await Promise.race([sending, abortion])
 	} finally {
 		if (onAbort !== undefined) signal.removeEventListener('abort', onAbort)
 	}

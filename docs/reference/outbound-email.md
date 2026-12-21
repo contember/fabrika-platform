@@ -354,8 +354,8 @@ again. Only the accepted answer is checked live; the refusals follow the documen
 ### The `send_email` binding on a Cloudflare installation
 
 `FABRIKA_EMAIL_PROVIDER=cloudflare-binding` sends through Cloudflare Email Service's Workers binding
-(`CloudflareBindingEmailSender`, `@fabrika/email/cloudflare-binding`), so the platform Workers hold no API token
-([ADR-0019](../decisions/0019-portable-outbound-email.md), amended 2026-12-21). It needs only `FABRIKA_EMAIL_FROM`
+(`CloudflareBindingEmailSender`, `@fabrika/email/cloudflare-binding`), so the platform Workers hold no Email Sending
+token (Control keeps its deploy credentials) ([ADR-0019](../decisions/0019-portable-outbound-email.md), amended 2026-12-21). It needs only `FABRIKA_EMAIL_FROM`
 (and optionally `FABRIKA_EMAIL_FROM_NAME`) and the same onboarded sending domain as the REST API. Control's and IAM's
 deploys declare the binding `FABRIKA_EMAIL` with `allowed_sender_addresses` set to the sender's address, only for this
 provider, so an installation on another provider deploys exactly as before. Only those two Workers register it, and
@@ -385,7 +385,9 @@ header bound is `invalid_message` before the call. A `{ messageId }` answer is a
 Switching an existing installation: set `FABRIKA_EMAIL_PROVIDER=cloudflare-binding` in its GitHub Environment, keep
 `FABRIKA_EMAIL_FROM` and `FABRIKA_EMAIL_FROM_NAME`, and re-run the platform workflow. A deploy does not remove an
 existing Worker secret, so the operator then deletes `FABRIKA_EMAIL_CLOUDFLARE_API_TOKEN` from the IAM and Control
-Workers and from the GitHub Environment, and revokes the token.
+Workers and from the GitHub Environment, and revokes the token. Before revoking it, check that no application on the
+installation is pinned before 0.7.0 with a `mailer: 'installation'` job: such a deploy holds a copy of the token, and
+its mail stops when the token is revoked, until the application raises its `@fabrika/*` pin and deploys.
 
 ## SES adapter
 

@@ -135,6 +135,24 @@ describe('CloudflareBindingEmailSender', () => {
 		expect(error.message).not.toContain('recipient@example.test')
 	})
 
+	test('a binding that throws before it returns a promise is classified like a rejection', async () => {
+		const throwing = (error: Error): SendEmailBinding => ({
+			send() {
+				throw error
+			},
+		})
+		const cases: [Error, EmailDeliveryErrorCode][] = [
+			[new TypeError('bad builder for recipient@example.test'), 'invalid_message'],
+			[coded('E_SENDER_NOT_VERIFIED'), 'invalid_configuration'],
+		]
+		for (const [thrown, code] of cases) {
+			const sender = new CloudflareBindingEmailSender({ binding: throwing(thrown), from: { address: 'auth@example.test' } })
+			const error = await rejection(() => sender.send(MESSAGE, new AbortController().signal))
+			expect(error.code).toBe(code)
+			expect(error.message).not.toContain('recipient@example.test')
+		}
+	})
+
 	test('an error without a code is provider_unavailable, and a code outside the vocabulary is not quoted', async () => {
 		const plain = recording(() => Promise.reject(new Error('socket closed')))
 		const odd = recording(() => Promise.reject(coded('recipient@example.test')))

@@ -483,7 +483,7 @@ a composition input of a Worker-only composition, the way Directory is one.
 The two Cloudflare compositions, Control's Worker and IAM's Worker, may select `FABRIKA_EMAIL_PROVIDER=cloudflare-binding`
 (`@fabrika/email/cloudflare-binding`). Each adds the provider to its registry only while its Worker holds the
 `send_email` binding `FABRIKA_EMAIL`, which the deploy declares, restricted to the `FABRIKA_EMAIL_FROM` address, only
-for that provider. The provider has no variables beyond the sender. Why: it removes a long-lived Cloudflare API token
+for that provider. The provider has no variables beyond the sender. Why: it removes the long-lived Email Sending API token
 from the platform Workers. The cost: one more provider name that exists on one runtime only. It is in no other
 registry, so every other composition refuses it as an unknown provider, and Control refuses to copy it into a deploy
 that does not reach the relay (an application pinned before 0.7.0), because there is no credential to copy.
