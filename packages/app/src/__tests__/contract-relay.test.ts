@@ -561,6 +561,37 @@ describe('the artifact parser admits exactly what buildArtifact writes of a rela
 		expect(issuesOf(value)).toContainEqual(expected)
 	})
 
+	/** The relay moved to `prefix` whole: its mount, its rows and its reservation, so only where it lies is new. */
+	const atPrefix = (prefix: string) => ({
+		...artifact,
+		mounts: { ...artifact.mounts, upstream: { ...relayMount(artifact), prefix } },
+		endpoints: artifact.endpoints.map((row) => (row.kind === 'relay' ? { ...row, path: `${prefix}/*` } : row)),
+		reservedPrefixes: [...new Set(artifact.reservedPrefixes.map((reserved) => (reserved === '/upstream' ? prefix : reserved)))],
+	})
+
+	test('the relay moved whole to a prefix of its own parses', () => {
+		expect(issuesOf(atPrefix('/elsewhere'))).toEqual([])
+	})
+
+	test('refuses a relay whose prefix is not reserved: a method it does not name would reach a root SPA there', () => {
+		const reservedPrefixes = artifact.reservedPrefixes.filter((reserved) => reserved !== '/upstream')
+		expect(issuesOf({ ...artifact, reservedPrefixes })).toEqual([{
+			path: 'reservedPrefixes',
+			message: "relay 'upstream' reserves its prefix '/upstream'",
+		}])
+	})
+
+	test.each<[string, string, string]>([
+		['the prefix of an RPC mount', '/api', "takes the path of mount 'api' ('/api')"],
+		['a path under an RPC mount', '/api/deals', "lies under mount 'api' ('/api')"],
+		['the prefix of a link mount', '/s', "takes the path of mount 'shared' ('/s')"],
+		['the path of a webhook', '/hooks/github', "takes the path of mount 'github' ('/hooks/github')"],
+		['a prefix above a webhook', '/hooks', "holds mount 'github' ('/hooks/github')"],
+		['the path of a health mount', '/healthz', "takes the path of mount 'health' ('/healthz')"],
+	])('refuses a relay at %s', (_, prefix, relation) => {
+		expect(issuesOf(atPrefix(prefix))).toContainEqual({ path: 'mounts.upstream', message: `relay 'upstream' at '${prefix}' ${relation}` })
+	})
+
 	const publicArtifact = compileContract(publicContract, publicTables)
 	const publicRow = publicArtifact.endpoints.find((row) => row.kind === 'public' && row.source.kind === 'mount')
 
@@ -569,5 +600,20 @@ describe('the artifact parser admits exactly what buildArtifact writes of a rela
 		expect(issuesOf(publicArtifact)).toEqual([])
 		const endpoints = publicArtifact.endpoints.map((row) => (row.id === publicRow.id ? { ...row, method } : row))
 		expect(issuesOf({ ...publicArtifact, endpoints })).toContainEqual(refusedRow(publicRow.id, publicArtifact))
+	})
+
+	test.each<[string, string, string, string]>([
+		['the path of a public procedure', '/upstream', '/upstream', 'takes the path of'],
+		['a prefix above a public procedure', '/upstream', '/upstream/register', 'holds'],
+		['a prefix under a public procedure', '/upstream/inner', '/upstream', 'lies under'],
+	])('refuses a relay at %s', (_, prefix, publicPath, relation) => {
+		if (publicRow === undefined) throw new Error('the public fixture has a public procedure')
+		const moved = atPrefix(prefix)
+		// A public procedure's own http.path: the row form is the fixture's, only its path is the relay's neighbour.
+		const register = { ...publicRow, id: 'register', path: publicPath }
+		expect(issuesOf({ ...moved, endpoints: [...moved.endpoints, register] })).toContainEqual({
+			path: 'mounts.upstream',
+			message: `relay 'upstream' at '${prefix}' ${relation} the public row 'register' ('${publicPath}')`,
+		})
 	})
 })

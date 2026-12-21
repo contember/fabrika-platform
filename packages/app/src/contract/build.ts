@@ -91,7 +91,7 @@ import { inlineFileTypes, isPolicyOrigin, MAX_CSP_ORIGINS, WORKER_BLOB_SOURCE } 
 import { z } from 'zod/v4'
 import { isSecretVariableName } from '../jobs/scrub'
 import { CONTRACT_APP_ID_PATTERN as APP_ID } from './app-id'
-import { contractArtifactSchema, RESERVED_FILE_KIND_PREFIX } from './artifact-schema'
+import { contractArtifactSchema, relayNesting, RESERVED_FILE_KIND_PREFIX } from './artifact-schema'
 import {
 	type AccessDeclaration,
 	type Builder,
@@ -1604,7 +1604,7 @@ class ArtifactBuilder {
 			}
 			for (const [other, mount] of mounts) {
 				const path = mountPath(mount)
-				const relation = other === name || path === '/' ? null : nesting(relay.prefix, path)
+				const relation = other === name || path === '/' ? null : relayNesting(relay.prefix, path)
 				if (relation !== null) {
 					this.#problem(
 						`mount '${name}'`,
@@ -3412,17 +3412,6 @@ type DeclaringSite =
 /** The prefix a mount serves under, or a health or webhook mount's own path. */
 function mountPath(mount: MountDeclaration<SchemaShape>): string {
 	return mount.kind === 'health' || mount.kind === 'webhook' ? mount.path : mount.prefix
-}
-
-/** How a relay's `prefix` meets another mount's `path`: the same, under it, above it, or apart (`null`). */
-function nesting(prefix: string, path: string): string | null {
-	if (prefix === path) {
-		return 'takes the path of'
-	}
-	if (prefix.startsWith(`${path}/`)) {
-		return 'lies under'
-	}
-	return path.startsWith(`${prefix}/`) ? 'holds' : null
 }
 
 const isRecord = (value: unknown): value is Readonly<Record<string, unknown>> => typeof value === 'object' && value !== null && !Array.isArray(value)

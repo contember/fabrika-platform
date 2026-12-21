@@ -801,6 +801,19 @@ function relayIssues(
 	if (!exact) {
 		issue(`relay '${name}' has exactly one row per method, '${name}.<method>' at '${path}', each with the same body bound`, ['mounts', name])
 	}
+	// A method the relay does not declare is refused under its prefix, never served by the root SPA.
+	if (!artifact.reservedPrefixes.includes(mount.prefix)) {
+		issue(`relay '${name}' reserves its prefix '${mount.prefix}'`, ['reservedPrefixes'])
+	}
+	for (const [other, otherMount] of Object.entries(artifact.mounts)) {
+		const otherPath = 'prefix' in otherMount ? otherMount.prefix : otherMount.path
+		const relation = other === name || otherPath === '/' ? null : relayNesting(mount.prefix, otherPath)
+		if (relation !== null) issue(`relay '${name}' at '${mount.prefix}' ${relation} mount '${other}' ('${otherPath}')`, ['mounts', name])
+	}
+	for (const row of artifact.endpoints) {
+		const relation = row.kind === 'public' ? relayNesting(mount.prefix, row.path) : null
+		if (relation !== null) issue(`relay '${name}' at '${mount.prefix}' ${relation} the public row '${row.id}' ('${row.path}')`, ['mounts', name])
+	}
 	const site = relaySite(name)
 	const reach = artifact.declared?.[site]
 	if (!isOwnWorkloadName('public', site) || reach?.actions === undefined) {
@@ -812,6 +825,20 @@ function relayIssues(
 	) {
 		issue(`relay '${name}' declares only its actions and its egress`, ['declared', site])
 	}
+}
+
+/**
+ * How a relay's `prefix` meets another path: the same, under it, above it, or apart (`null`). A relay serves every path
+ * under its prefix, so the build and this reader refuse any relation to another mount's path or a public row's.
+ */
+export function relayNesting(prefix: string, path: string): string | null {
+	if (prefix === path) {
+		return 'takes the path of'
+	}
+	if (prefix.startsWith(`${path}/`)) {
+		return 'lies under'
+	}
+	return path.startsWith(`${prefix}/`) ? 'holds' : null
 }
 
 /** Whether a schema holds a signed token anywhere: a relay step's schemas never do, as the build refuses one there. */
