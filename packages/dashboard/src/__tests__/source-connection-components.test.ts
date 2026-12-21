@@ -94,6 +94,24 @@ describe('source connection collection components', () => {
 		expect(markup).not.toContain('Account linking through connection-2')
 	})
 
+	test('a suspended or uninstalled installation reads as repair required, with how to repair each', () => {
+		const withState = (id: string, owner: string, state: 'active' | 'suspended' | 'deleted') => {
+			const base = connection(id, owner)
+			return { ...base, installation: { ...base.installation, state } }
+		}
+		const markup = connectedMarkup([withState('connection-1', 'acme', 'suspended'), withState('connection-2', 'beta', 'deleted')])
+		expect(markup.match(/Repair required/g)).toHaveLength(2)
+		expect(markup).not.toContain('>Connected<')
+		expect(markup).toContain('installation suspended')
+		expect(markup).toContain('Unsuspend it in the account&#x27;s GitHub settings')
+		expect(markup).toContain('GitHub reports the App uninstalled')
+		expect(markup).toContain('The only repair is to remove the connection and connect the account again, which the console does not offer yet.')
+		// Reconcile stays offered: it is how a lifted suspension is read again.
+		expect(markup).toContain('Reconcile GitHub source connection acme')
+
+		expect(connectedMarkup([withState('connection-3', 'gamma', 'active')])).toContain('Connected')
+	})
+
 	test('keeps a migrated connection readable, including legacy public state', () => {
 		const markup = connectedMarkup([connection('legacy-1', 'Acme', true)])
 		expect(markup).toContain('GitHub source connection for Acme')

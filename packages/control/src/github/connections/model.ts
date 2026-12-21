@@ -1,4 +1,4 @@
-import type { GitHubCheckRunsState, GitHubSourceAppEvent, GitHubSourceOwnerType } from '@fabrika/control-contract'
+import type { GitHubCheckRunsState, GitHubInstallationState, GitHubSourceAppEvent, GitHubSourceOwnerType } from '@fabrika/control-contract'
 
 export type GitHubSetupStatus = 'active' | 'repair_required' | 'completed' | 'failed'
 
@@ -78,6 +78,8 @@ export interface GitHubSourceConnection {
 	webhookUrl: string
 	webhookSecretRef: string
 	installationId: number
+	/** What GitHub last told Control of the installation: a delivery, the connection's own verification, or a reconcile. */
+	installationState: GitHubInstallationState
 	installationAccountLogin: string
 	installationSelection: 'all' | 'selected'
 	verifiedRepositories: string[]
@@ -134,6 +136,7 @@ export interface GitHubSourceConnectionRow {
 	app_events_json: string
 	app_checks: number
 	check_runs: string
+	installation_state: string
 	app_credential_ref: string
 	webhook_url: string
 	webhook_secret_ref: string
@@ -192,6 +195,7 @@ export interface PublishGitHubConnectionInput {
 	verifiedRepositories: readonly string[]
 	verifiedAt: number
 	checkRuns: GitHubCheckRunsState
+	installationState: GitHubInstallationState
 }
 
 /** What a reconcile learned of a connection's App and installation. */
@@ -199,6 +203,8 @@ export interface GitHubConnectionAppAccess {
 	appEvents: readonly GitHubSourceAppEvent[]
 	appChecks: boolean
 	checkRuns: GitHubCheckRunsState
+	/** The state the reconcile read before asking GitHub, and the one GitHub's answer implies. */
+	installationState: { readonly from: GitHubInstallationState; readonly to: GitHubInstallationState }
 }
 
 export type GitHubSetupSecretKind = 'app-credential' | 'webhook'

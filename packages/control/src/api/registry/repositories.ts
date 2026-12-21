@@ -58,6 +58,9 @@ async function connectionRepositories(
 	registered: ReadonlyMap<string, readonly string[]>,
 ): Promise<OnboardingConnectionRepositoriesDto> {
 	const entry = { connectionId: connection.connectionId, owner: connection.installationAccountLogin }
+	if (connection.installationState !== 'active') {
+		return { ...entry, repositories: [], truncated: false, error: INSTALLATION_STATE_FAILURES[connection.installationState] }
+	}
 	try {
 		const listed = await c.source.listRepositories({
 			credentialRef: connection.appCredentialRef,
@@ -84,6 +87,13 @@ async function connectionRepositories(
 		return { ...entry, repositories: [], truncated: false, error: listingFailure(cause) }
 	}
 }
+
+/** GitHub told Control the installation is gone or suspended, so asking it for repositories would only fail. */
+const INSTALLATION_STATE_FAILURES = {
+	suspended: 'GitHub reports this installation suspended: unsuspend the App on GitHub, then reconcile the connection in Settings → Source',
+	deleted:
+		'The App was uninstalled from this account: the connection has to be removed and the account connected again, which the console does not offer yet',
+} as const
 
 function listingFailure(cause: unknown): string {
 	if (cause instanceof SourceFailure && cause.code === 'rate_limited') return 'GitHub is rate-limiting this installation; retry in a minute'

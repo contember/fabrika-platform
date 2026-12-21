@@ -182,6 +182,7 @@ describe('GitHubAppClient requests', () => {
 			repositorySelection: 'selected',
 			checksWrite: false,
 			events: [],
+			suspended: false,
 		})
 		expect(await github.mintRepositoryToken(tokenInput())).toEqual({ token: SECRET_TOKEN, expiresAt: Date.parse(EXPIRES_AT) })
 	})
@@ -203,12 +204,25 @@ describe('GitHubAppClient requests', () => {
 			repositorySelection: 'selected',
 			checksWrite: true,
 			events: ['push', 'pull_request'],
+			suspended: false,
 		})
 		expect(requestAt(capture.requests, 0).url).toBe('https://github.example/api/v3/app/installations/77')
 		expect((await github.getInstallation(77, 'contember'))?.checksWrite).toBe(false)
 		expect(await github.getInstallation(77, 'contember')).toBeNull()
 		expect((await errorOf(github.getInstallation(77, 'contember'))).message).not.toContain(SECRET_BODY)
 		expect(await errorOf(github.getInstallation(77, 'contember'))).toBeInstanceOf(Error)
+	})
+
+	test('reads a suspended installation as suspended, and refuses a malformed suspension', async () => {
+		const capture = capturingFetch([
+			Response.json({ ...installation(77), suspended_at: '2026-12-20T10:00:00Z' }),
+			Response.json({ ...installation(77), suspended_at: null }),
+			Response.json({ ...installation(77), suspended_at: 1 }),
+		])
+		const github = await client(capture.fetch)
+		expect((await github.getInstallation(77, 'contember'))?.suspended).toBe(true)
+		expect((await github.getInstallation(77, 'contember'))?.suspended).toBe(false)
+		await expect(github.getInstallation(77, 'contember')).rejects.toThrow('GitHub App response is invalid')
 	})
 
 	test('uses exact lookup path and a repository-scoped read-only token request', async () => {
@@ -426,6 +440,7 @@ describe('GitHubAppClient operator verification', () => {
 			repositorySelection: 'selected',
 			checksWrite: false,
 			events: [],
+			suspended: false,
 		})
 		expect(await github.resolveInstallationId('contember', 'fabrika')).toBe(72)
 		expect(await github.resolveRepositoryInstallation('contember', 'fabrika')).toEqual({
@@ -435,6 +450,7 @@ describe('GitHubAppClient operator verification', () => {
 			repositorySelection: 'selected',
 			checksWrite: false,
 			events: [],
+			suspended: false,
 		})
 		expect(capture.requests.map((request) => request.url)).toEqual([
 			'https://github.example/api/v3/orgs/contember/installation',
@@ -459,6 +475,7 @@ describe('GitHubAppClient operator verification', () => {
 			repositorySelection: 'selected',
 			checksWrite: false,
 			events: [],
+			suspended: false,
 		})
 		await expect(github.resolveUserInstallation('octocat')).rejects.toThrow('GitHub App response is invalid')
 		expect(await github.resolveUserInstallation('octocat')).toBeNull()

@@ -1866,6 +1866,39 @@ describe('onboarding from a repository', () => {
 		}])
 	})
 
+	test('a suspended or uninstalled installation is listed with its repair, without asking GitHub', async () => {
+		const { deps, sqlite } = makeDeps({ provider: zeropsProvider })
+		insertSourceConnection(sqlite, 'connection-gone', 'Gone', 404)
+		insertSourceConnection(sqlite, 'connection-held', 'Held', 405)
+		sqlite.query("UPDATE github_source_connections_keyed SET installation_state = 'deleted' WHERE connection_id = 'connection-gone'").run()
+		sqlite.query("UPDATE github_source_connections_keyed SET installation_state = 'suspended' WHERE connection_id = 'connection-held'").run()
+		const listed = await listOnboardingRepositoriesUseCase({
+			repositories: deps.repositories,
+			reservedHosts: [],
+			provider: deps.provider,
+			auth: deps.auth,
+			signal: new AbortController().signal,
+			source: unusedSourceConnection('zerops'),
+		})
+		expect(listed.connections).toEqual([
+			{
+				connectionId: 'connection-gone',
+				owner: 'gone',
+				repositories: [],
+				truncated: false,
+				error:
+					'The App was uninstalled from this account: the connection has to be removed and the account connected again, which the console does not offer yet',
+			},
+			{
+				connectionId: 'connection-held',
+				owner: 'held',
+				repositories: [],
+				truncated: false,
+				error: 'GitHub reports this installation suspended: unsuspend the App on GitHub, then reconcile the connection in Settings → Source',
+			},
+		])
+	})
+
 	test("inspects a repository through its owner's connection: default branch and config paths, root first", async () => {
 		const { deps, sqlite } = makeDeps({ provider: zeropsProvider })
 		insertSourceConnection(sqlite, 'connection-acme', 'Acme', 101)

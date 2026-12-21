@@ -495,6 +495,7 @@ describe('GitHubConnectionStore', () => {
 			verifiedRepositories: ['acme/a', 'acme/z'],
 			verifiedAt: 1_000,
 			checkRuns: 'off',
+			installationState: 'active',
 		})
 		expect(connection).toMatchObject({ appOwner: 'acme', appCredentialRef: flow.credential.ref })
 		expect(await flow.store.getAttempt(flow.started.id)).toMatchObject({ status: 'completed', appCredentialRef: flow.credential.ref })
@@ -578,6 +579,7 @@ describe('GitHubConnectionStore', () => {
 			verifiedRepositories: ['acme/a', 'acme/z'],
 			verifiedAt: 1_000,
 			checkRuns: 'off',
+			installationState: 'active',
 		}
 		expect(await flow.store.publishConnection({ ...base, webhookUrl: 'https://evil.example/webhooks/github' })).toBeNull()
 		expect(await flow.store.publishConnection({ ...base, installationAccountLogin: 'other' })).toBeNull()
@@ -650,6 +652,7 @@ describe('GitHubConnectionStore', () => {
 			verifiedRepositories: ['acme/a', 'acme/z'],
 			verifiedAt: 1_000,
 			checkRuns: 'off',
+			installationState: 'active',
 		}
 		const outcomes = await Promise.allSettled([left.publishConnection(input), right.publishConnection(input)])
 		expect(outcomes.filter((outcome) => outcome.status === 'fulfilled')).toHaveLength(1)
@@ -688,6 +691,7 @@ describe('GitHubConnectionStore', () => {
 			verifiedRepositories: ['acme/a', 'acme/z'],
 			verifiedAt: 1_000,
 			checkRuns: 'off',
+			installationState: 'active',
 		})
 		gate.release()
 		await expect(start).rejects.toThrow('could not be started')
@@ -711,6 +715,7 @@ describe('GitHubConnectionStore', () => {
 			verifiedRepositories: ['acme/a', 'acme/z'],
 			verifiedAt: 1_000,
 			checkRuns: 'off',
+			installationState: 'active',
 		})).rejects.toBeInstanceOf(GitHubConnectionCasError)
 		expect((await flow.store.getAttempt(flow.started.id))?.phase).toBe('installation_required')
 		expect((await flow.store.listConnections({ limit: 1 })).items).toEqual([])
@@ -737,6 +742,7 @@ describe('GitHubConnectionStore', () => {
 			verifiedRepositories: ['acme/a', 'acme/z'],
 			verifiedAt: 1_000,
 			checkRuns: 'off',
+			installationState: 'active',
 		})
 		const controller = new AbortController()
 		controller.abort()
@@ -759,6 +765,7 @@ describe('GitHubConnectionStore', () => {
 			verifiedRepositories: ['acme/a', 'acme/z'],
 			verifiedAt: 1_000,
 			checkRuns: 'off',
+			installationState: 'active',
 		})
 		expect(await provider.getSecret()).toBe('webhook-value')
 	})
@@ -776,6 +783,7 @@ describe('GitHubConnectionStore', () => {
 			verifiedRepositories: ['acme/a', 'acme/z'],
 			verifiedAt: 1_000,
 			checkRuns: 'off',
+			installationState: 'active',
 		})
 		await flow.vault.delete(flow.webhook.ref)
 		const connected = new GitHubConnectionWebhookSecretProvider(flow.store, flow.vault, flow.started.id)

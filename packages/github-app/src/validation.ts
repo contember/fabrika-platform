@@ -44,6 +44,8 @@ export const installationSchema = z.object({
 	// What the installation accepted, which lags the App's own permissions until its owner accepts a change.
 	permissions: z.object({ checks: z.string().optional().catch(undefined) }).optional().catch(undefined),
 	events: z.array(z.string().max(100)).max(100).optional().catch(undefined),
+	// Set while the account's owner has the installation suspended; GitHub mints no token for it then.
+	suspended_at: z.string().nullable().optional(),
 })
 
 export const installationRepositoriesSchema = z.object({

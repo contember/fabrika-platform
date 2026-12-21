@@ -4,7 +4,7 @@ import { createHarness } from '../../../__tests__/helpers/harness'
 import { Vault } from '../../../vault'
 import { SourceRateLimited } from '../../source/failure'
 import { encodeGitHubAppCredential, type GitHubAppCredential, type SourceGitHubClient } from '../credentials'
-import { checkRunsState, createSourceConnections, type SourceConnectionPort } from '../port'
+import { checkRunsState, createSourceConnections, type SourceConnectionPort, verifiedInstallationState } from '../port'
 import { githubAppCredentialSecretLabel } from '../secrets'
 
 const PEM = '-----BEGIN PRIVATE KEY-----\nMAMCAQE=\n-----END PRIVATE KEY-----\n'
@@ -33,6 +33,7 @@ const installation = (id: number, accountLogin = 'contember'): GitHubAppInstalla
 	accountLogin,
 	accountType: 'Organization',
 	repositorySelection: 'selected',
+	suspended: false,
 	checksWrite: false,
 	events: ['push'],
 })
@@ -218,6 +219,7 @@ describe('GitHub App administration over vault-held keys', () => {
 			repositorySelection: 'selected',
 			checksWrite: false,
 			events: ['push'],
+			suspended: false,
 		})
 		expect(await verify(f.port, { kind: 'repositories', repositories: [{ owner: 'contember', name: 'one' }, { owner: 'contember', name: 'two' }] }))
 			.toMatchObject({ status: 'installed', installationId: 42 })
@@ -267,6 +269,7 @@ describe('GitHub App administration over vault-held keys', () => {
 			repositorySelection: 'selected',
 			checksWrite: false,
 			events: ['push'],
+			suspended: false,
 		})
 		expect(users).toEqual(['octocat'])
 	})
@@ -290,6 +293,23 @@ describe('GitHub App administration over vault-held keys', () => {
 		expect(await read(41)).toMatchObject({ status: 'installed', installationId: 41, checksWrite: true })
 		expect(await read(99)).toEqual({ status: 'missing' })
 		expect(asked).toEqual([[41, 'contember'], [99, 'contember']])
+	})
+
+	test('reads a suspended installation as suspended, and a missing one as uninstalled', async () => {
+		const f = await fixture(client({
+			getInstallation: async (id) => id === 41 ? { ...installation(41), suspended: true } : id === 42 ? installation(42) : null,
+		}))
+		const read = (installationId: number) =>
+			f.port.readInstallation({
+				credentialRef: f.credentialRef,
+				connectionId: 'connection-1',
+				installationId,
+				accountLogin: 'contember',
+				signal: signal(),
+			})
+		expect(verifiedInstallationState(await read(41))).toBe('suspended')
+		expect(verifiedInstallationState(await read(42))).toBe('active')
+		expect(verifiedInstallationState(await read(99))).toBe('deleted')
 	})
 })
 

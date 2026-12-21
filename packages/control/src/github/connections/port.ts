@@ -1,4 +1,10 @@
-import { GITHUB_SOURCE_APP_EVENTS, type GitHubCheckRunsState, type GitHubSourceAppEvent, type GitHubSourceOwnerType } from '@fabrika/control-contract'
+import {
+	GITHUB_SOURCE_APP_EVENTS,
+	type GitHubCheckRunsState,
+	type GitHubInstallationState,
+	type GitHubSourceAppEvent,
+	type GitHubSourceOwnerType,
+} from '@fabrika/control-contract'
 import { type GitHubAppIdentity, type GitHubAppInstallation, type GitHubInstallationRepositories, GitHubRateLimitError } from '@fabrika/github-app'
 import type { Vault } from '../../vault'
 import { cancelled, SourceFailure, SourceRateLimited, throwIfAborted } from '../source/failure'
@@ -32,6 +38,8 @@ export type SourceInstallationVerification =
 		/** What the installation accepted, which lags the App until its owner accepts a change. */
 		readonly checksWrite: boolean
 		readonly events: readonly string[]
+		/** The account's owner suspended the installation: GitHub mints no token for it. */
+		readonly suspended: boolean
 	}
 
 /** One connection's vault-held App credential, named by its ref and the connection it was sealed for. */
@@ -141,7 +149,14 @@ function installationVerification(installation: GitHubAppInstallation | null): S
 		repositorySelection: installation.repositorySelection,
 		checksWrite: installation.checksWrite,
 		events: installation.events,
+		suspended: installation.suspended,
 	}
+}
+
+/** The installation state a verification read: a missing installation was uninstalled. */
+export function verifiedInstallationState(installation: SourceInstallationVerification): GitHubInstallationState {
+	if (installation.status === 'missing') return 'deleted'
+	return installation.suspended ? 'suspended' : 'active'
 }
 
 /**
