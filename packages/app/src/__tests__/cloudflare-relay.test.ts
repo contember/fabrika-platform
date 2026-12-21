@@ -170,7 +170,7 @@ describe("the Worker's relay", () => {
 
 	test('an input past the wire bound, or one JSON cannot carry unchanged, is never sent: the fixed 500, reported as step_wire', async () => {
 		await keepingProcessEnvironment(async () => {
-			for (const input of ['oversized', 'bigint', 'nan', 'undefined']) {
+			for (const input of ['oversized', 'bigint', 'nan', 'negativeZero', 'undefined']) {
 				const target = deploy(ok({ id: 'r1' }))
 				const response = await target.fetch(relayRequest('GET', `/upstream/wire?input=${input}`))
 				expect(await response.json()).toEqual(INTERNAL_REFUSED)

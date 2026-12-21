@@ -86,7 +86,13 @@ with the fixed 500.
   reported. On every runtime a step serializes its `{ result }` before it commits, as the wire carries it, and its
   parsed-back result must meet the output schema again; that parsed-back value is what `ctx.run` answers, so an output
   JSON would lose rolls back on Bun as on Cloudflare. A step commits only before its own deadline, measured at the
-  commit, not only by its abort timer, which synchronous work can delay. The Worker removes that header from
+  commit, not only by its abort timer, which synchronous work can delay.
+  **The commit contract differs by runtime.** On Bun a step that fails or passes its deadline never commits. On
+  Cloudflare a deployed Worker's clock advances only on I/O, so `timeoutMs` bounds a step's waits, not its synchronous
+  CPU (the platform's CPU limit bounds that), and a step can commit while the relay sees a failure: its answer lost on
+  the wire, or a deadline the Worker saw pass. No clock closes that. A step that writes must therefore be safe to run
+  again: key its write on something the caller repeats (an id in its input), as a webhook keys on its delivery. The
+  Worker removes that header from
   every request it forwards, as it removes `X-Fabrika-Tick`, so only the Worker's own call carries it, and the object
   honours it only after the proxy secret. A step is admitted by the maintenance barrier as a write. **On Bun**
   `ctx.run` calls the step in process.

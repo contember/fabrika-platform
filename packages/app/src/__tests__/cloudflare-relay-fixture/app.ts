@@ -79,6 +79,7 @@ const upstream = app.relay('/upstream', {
 			const inputs: Readonly<Record<string, unknown>> = {
 				bigint: { path: '/a', status: 10n, fail: false },
 				nan: { path: '/a', status: Number.NaN, fail: false },
+				negativeZero: { path: '/a', status: -0, fail: false },
 				undefined: { path: '/a', status: 200, fail: undefined },
 			}
 			const input = inputs[url.searchParams.get('input') ?? ''] ?? { path: 'x'.repeat(STEP_WIRE_MAX_BYTES), status: 200, fail: false }

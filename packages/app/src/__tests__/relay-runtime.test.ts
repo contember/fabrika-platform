@@ -365,6 +365,7 @@ describe("a step's wire", () => {
 		sparse[2] = 3
 		const changed: readonly unknown[] = [
 			{ amount: Number.NaN },
+			{ amount: -0 },
 			{ amount: Number.POSITIVE_INFINITY },
 			{ note: undefined },
 			undefined,
@@ -392,7 +393,7 @@ describe("a step's wire", () => {
 		const error = console.error
 		console.error = (line: unknown) => void logged.push(String(line))
 		try {
-			for (const input of ['bigint', 'nan', 'undefined']) {
+			for (const input of ['bigint', 'nan', 'negativeZero', 'undefined']) {
 				logged.length = 0
 				const answer = await runtime.fetch(new Request(`${ORIGIN}/upstream/wire?input=${input}`))
 				expect(await answer.json()).toEqual({ refused: { status: 500, type: 'internal', message: 'Internal error' } })

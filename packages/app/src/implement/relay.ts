@@ -156,7 +156,7 @@ export function encodeStepCall(input: unknown, requestId: string): string {
 }
 
 /**
- * Whether JSON carries `value` unchanged: a string, a finite number, a boolean, `null`, a dense array of such values,
+ * Whether JSON carries `value` unchanged: a string, a finite number other than -0, a boolean, `null`, a dense array of such values,
  * or a plain object whose own properties are all enumerable string-keyed data properties holding such values. Not
  * `undefined`, a `toJSON` method, a `Date`, a `Map`, a class instance, a bigint or a cycle.
  */
@@ -171,7 +171,8 @@ function plainJson(value: unknown, ancestors: Set<object>): boolean {
 		return true
 	}
 	if (typeof value === 'number') {
-		return Number.isFinite(value)
+		// JSON writes -0 as 0.
+		return Number.isFinite(value) && !Object.is(value, -0)
 	}
 	if (typeof value !== 'object' || ancestors.has(value)) {
 		return false

@@ -1558,7 +1558,12 @@ each request and forwards it upstream, with a credential the client never holds 
   its steps have them) and no stored file. The global `fetch`
   reaches only the relay's `egress` while it runs. The answer is the handler's `Response` as it is. The maintenance
   barrier counts the handler a read.
-- **A step** runs in one invocation's transaction, commit on return and rollback on a throw, admitted as a write. Its
+- **A step** runs in one invocation's transaction, commit on return and rollback on a throw, admitted as a write. On
+  Bun a step that fails or passes its `timeoutMs` never commits. On Cloudflare a deployed Worker's clock advances only
+  on I/O, so `timeoutMs` bounds a step's waits, not its synchronous CPU (the platform's CPU limit bounds that), and a
+  step can commit while the relay sees a failure (its answer lost, or a deadline the Worker saw pass): a step that
+  writes must be safe to run again, its write keyed on something the caller repeats (an id in its input), as a
+  webhook keys on its delivery (ADR-0100). Its
   input is validated by the approved schema before it runs and its output before the commit. It holds `ctx.app(action)`
   and `ctx.db.app(action)` (insert and read on application tables whose policy names the action), `ctx.signal` and
   `ctx.requestId`, as a public procedure's handler has them, and makes no network call. An action outside the relay's
