@@ -78,6 +78,12 @@ export const IAM_PROXY_SECRET_VARIABLE = 'FABRIKA_INSTALLATION_PROXY_SECRET_IAM'
 export const IAM_CLIENT_ADDRESS_HEADER_VARIABLE = 'FABRIKA_IAM_CLIENT_ADDRESS_HEADER'
 
 /**
+ * The header of a relay step's call from an application's Worker to its environment's object (ADR-0100). Only that
+ * Worker sets it; every proxy hop deletes it from the client's request, so no client calls a step.
+ */
+export const RELAY_STEP_HEADER = 'X-Fabrika-Relay-Step'
+
+/**
  * Every `X-Fabrika-*` name a proxy hop carries to an application. Caddy's first step and the Cloudflare proxy Worker
  * delete each of them from the client's request before anything else, then set only what the decision asserts. A new
  * header the proxy sets joins this list in the same change. The Operations upload headers are not hop headers: a
@@ -89,4 +95,5 @@ export const FABRIKA_HOP_HEADERS: readonly string[] = [
 	ENDPOINT_HEADER,
 	DELEGATION_HEADER,
 	PROXY_SECRET_HEADER,
+	RELAY_STEP_HEADER,
 ]
