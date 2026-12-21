@@ -69,6 +69,27 @@ test('a canvas that imports a local module compiles: the bundle places its own i
 	}
 })
 
+test('an import Bun renames, because the canvas declares its name, keeps its runtime binding', async () => {
+	const dir = mkdtempSync(join(tmpdir(), 'canvas-compile-'))
+	try {
+		const names = join(dir, 'names.js')
+		// Top-level names of a bundled module share the bundle's scope, so Bun renames the injected React and C imports too.
+		writeFileSync(
+			names,
+			'const React = "d"; const C = "e"; export const jsx = "a"; export const jsxs = "b"; export const jsxDEV = "c"; export const rc = React + C',
+		)
+		const result = await compileJsx(
+			`import { jsx, jsxs, jsxDEV, rc } from ${JSON.stringify(names)}
+export default function Plan() { return <Section title="names"><p>{jsx} {jsxs} {jsxDEV} {rc}</p><p>two</p></Section> }`,
+			{ tempDir: dir },
+		)
+		expect(result).toMatchObject({ ok: true })
+		if (result.ok) expect(result.js).toMatch(/import React\d+ from "react"/)
+	} finally {
+		rmSync(dir, { recursive: true, force: true })
+	}
+})
+
 test('a host component is unknown until the host declares it', async () => {
 	const jsx = `<SecretInput id="service-token" label="Service token" env="SERVICE_TOKEN" required />`
 	const components = { SecretInput: { requiredProps: { id: 'string', label: 'string', env: 'string' } } } as const
