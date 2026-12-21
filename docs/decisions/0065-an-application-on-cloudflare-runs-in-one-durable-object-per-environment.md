@@ -36,11 +36,12 @@ to the object for every statement pays that latency per statement, and cannot ho
 ## Decision
 
 **On Cloudflare, an application environment runs in one Durable Object, which boots the application and owns its
-SQLite database. The Worker serves the SPA and link mounts' files itself (§9) and forwards every other request to it.**
+SQLite database. The Worker serves the SPA and link mounts' files and runs relay handlers itself (§9), and forwards
+every other request to it.**
 
 1. **One object per `<app>@<env>`.** The application's Worker exports the object class; its `fetch` forwards every
-   request but a static one (§9) to the object named by the environment, and its `scheduled` handler forwards the repair tick (§5). The object
-   boots the application once and runs every handler, job and webhook delivery itself, so a transaction never crosses
+   request but a static or a relay one (§9) to the object named by the environment, and its `scheduled` handler forwards the repair tick (§5). The object
+   boots the application once and runs every handler but a relay's (§9), job and webhook delivery itself, so a transaction never crosses
    a network hop. The Worker asks for the object with the files bucket's location (`FABRIKA_APPLICATION_LOCATION_HINT`:
    a relocated bucket's, else the installation's hint, written by the deploy when either is set), so Cloudflare is
    asked, best effort, to create a new object in that region instead of near its first caller; an existing object stays
@@ -150,9 +151,23 @@ SQLite database. The Worker serves the SPA and link mounts' files itself (§9) a
    about 0.5 s of each page's HTML and 0.7 s of a 1 MB chunk in the hop to the object and its Assets pass-through, and
    a static request that met a booting object waited for its boot.
 
+   **The Worker answers a relay request itself, and the object runs only its steps**
+   ([ADR-0100](0100-an-application-relays-a-streamed-request-outside-its-transaction.md)). A request whose selected
+   endpoint is a relay row streams a large body and waits on an upstream, which in the object would hold every other
+   request's storage and put the body in the one object's memory. The Worker plans the request over the bundled
+   artifact, checks the proxy's `X-Fabrika-Endpoint` against the selected row and runs the relay's handler outside any
+   transaction; the object never sees the body. Each `ctx.run.<step>` is a `POST` from the Worker to the environment's
+   object with the proxy secret and `X-Fabrika-Relay-Step: <mount>.<step>`, carrying `{ input }` and answered
+   `{ result }` or the error envelope. The Worker removes that header from every request it forwards, as it removes
+   `X-Fabrika-Tick`, so only its own call carries it, and the object honours it only after the proxy secret. The
+   maintenance barrier admits a step as a write. A step runs within the object's handler limit (at most 25 s).
+
 ## Consequences
 
-- The paved road runs on Cloudflare: `ctx.db`, jobs, kicks, webhooks, public procedures, files and signed tokens.
+- The paved road runs on Cloudflare: `ctx.db`, jobs, kicks, webhooks, public procedures, relays, files and signed
+  tokens. Cloudflare refuses a request body above the zone plan's limit before the Worker runs: 100 MB on the Free and
+  Pro plans, no more than a relay's largest `maxBytes` (100 MiB), so there a relay receives at most what the plan
+  admits.
 - `@fabrika/db` has two dialects. Every framework statement has a SQLite text beside its Postgres one, and its tests
   run on both; the guard and the scoped query surface are shared.
 - An application environment's throughput is one object's: one thread, about a thousand small requests a second.

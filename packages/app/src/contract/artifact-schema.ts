@@ -21,6 +21,7 @@ import {
 	fileKindsIn,
 	isAnyOfList,
 	isOwnWorkloadName,
+	isRelayPath,
 	JOB_MAILERS,
 	JOB_SITE_PREFIX,
 	LOCALES,
@@ -32,8 +33,14 @@ import {
 	type NumberShape,
 	type OutputShape,
 	parseEgressEntry,
+	PLATFORM_PATH_PREFIX,
 	PUBLIC_EGRESS,
 	type RecordShape,
+	RELAY_CONTENT_TYPE,
+	RELAY_MAX_BYTES,
+	RELAY_METHODS,
+	type RelayMountArtifact,
+	relaySite,
 	type RowsTestArtifact,
 	type SchemaShape,
 	serviceProblem,
@@ -53,6 +60,7 @@ import {
 	challengePath,
 	challengeRowId,
 	JOB_LIMITS,
+	joinPath,
 	PROCEDURE_LIMITS,
 	PUSH_INBOX_LIMITS,
 	PUSH_INBOX_PATH,
@@ -63,6 +71,8 @@ import {
 	PUSH_SUBSCRIPTION_ROW_ID,
 	PUSH_WORKER_PATH,
 	PUSH_WORKER_ROW_ID,
+	RELAY_LIMITS,
+	RELAY_STEP_NAME,
 } from './defaults'
 import { TOKEN_MAX_DAYS } from './token'
 import { webhookSchemeSchema } from './webhook-scheme'
@@ -214,13 +224,19 @@ const endpointCacheSchema = z.union([
 	z.strictObject({ maxAgeSeconds: z.int().min(1).max(MAX_CACHE_AGE_SECONDS) }),
 ])
 
+const RELAY_PATH_RULE = `a relay serves <prefix>/* below a literal prefix of its own, outside ${PLATFORM_PATH_PREFIX}`
+
+/** A content type of every row but a relay's, which alone admits any media type (ADR-0100). */
+const contentType = name.refine((type) => type !== RELAY_CONTENT_TYPE, 'only a relay row admits any media type')
+
 function rowBaseOf(shape: z.ZodType<SchemaShape>, output: z.ZodType<OutputShape>) {
 	return {
 		id: name,
 		source: z.strictObject({ kind: z.enum(['mount', 'export', 'files', 'push']), name }),
+		// `PUT`, `PATCH` and `DELETE` are a relay row's only.
 		method: z.enum(['GET', 'POST']),
 		path: z.string().startsWith('/'),
-		admission: z.strictObject({ contentTypes: z.tuple([name], name), maxBytes: z.int().positive().nullable() }).nullable(),
+		admission: z.strictObject({ contentTypes: z.tuple([contentType], contentType), maxBytes: z.int().positive().nullable() }).nullable(),
 		input: shape.nullable(),
 		output: output.nullable(),
 		response: z.enum(['file', 'inline-file']).optional(),
@@ -282,6 +298,20 @@ function endpointRowOf(shape: z.ZodType<SchemaShape>): z.ZodType<EndpointRow> {
 			callers: z.tuple([]),
 			requirement: z.null(),
 		}),
+		// A relay's row (ADR-0100): one method below its prefix, any media type up to its bound, its own Authorization forwarded.
+		z.strictObject({
+			...rowBase,
+			kind: z.literal('relay'),
+			source: z.strictObject({ kind: z.literal('mount'), name }),
+			method: z.enum(RELAY_METHODS),
+			path: z.string().refine(isRelayPath, RELAY_PATH_RULE),
+			admission: z.strictObject({ contentTypes: z.tuple([z.literal(RELAY_CONTENT_TYPE)]), maxBytes: z.int().positive().max(RELAY_MAX_BYTES) }),
+			input: z.null(),
+			output: z.null(),
+			callers: z.tuple([]),
+			requirement: z.null(),
+			authorization: z.literal('forward'),
+		}),
 	]).refine(
 		// Only a procedure answers a stored file, and exactly when its output is one.
 		(row) => (row.response !== undefined) === (row.output?.type === 'file') && (row.response === undefined || FILE_RESPONSE_KINDS.includes(row.kind)),
@@ -317,38 +347,55 @@ const procedureChallenge = z.discriminatedUnion('provider', [
 	}).refine((challenge) => altchaSolvable(challenge.cost, challenge.maxAgeMs), 'a slow phone does not solve this challenge in time'),
 ])
 
-const mount = z.discriminatedUnion('kind', [
-	z.strictObject({ kind: z.literal('rpc'), prefix: name, callers: z.array(rpcCaller), compatibility: z.literal('backward').optional() }),
-	z.strictObject({
-		kind: z.literal('link'),
-		prefix: name,
-		spa: name,
-		dimension: name,
-		grants: actions,
-		issuedBy: action,
-		maxDays: z.int().positive(),
-	}),
-	z.strictObject({ kind: z.literal('spa'), prefix: name, dir: name, public: z.array(applicationVariable).nonempty().optional() }),
-	z.strictObject({ kind: z.literal('health'), path: name }),
-	z.strictObject({
-		kind: z.literal('form'),
-		path: name,
-		appendTo: name,
-		rate: z.strictObject({ perClient: formRate.optional(), perForm: formRate.optional(), bytesPerHour: z.int().positive().optional() }).optional(),
-		honeypot: name.optional(),
-		challenge: challenge.optional(),
-		then: name.optional(),
-		files: z.record(name, z.strictObject({ collection: name, required: z.boolean() })).optional(),
-	}),
-	z.strictObject({
-		kind: z.literal('webhook'),
-		path: name,
-		scheme: webhookSchemeSchema,
-		boundTo: scopeBinding,
-		actions,
-		timeoutMs: z.int().positive().max(PROCEDURE_LIMITS.maxTimeoutMs),
-	}),
-])
+/** The mounts, whose relay steps' schemas `shape` parses. */
+const mountOf = (shape: z.ZodType<SchemaShape>) =>
+	z.discriminatedUnion('kind', [
+		z.strictObject({ kind: z.literal('rpc'), prefix: name, callers: z.array(rpcCaller), compatibility: z.literal('backward').optional() }),
+		z.strictObject({
+			kind: z.literal('link'),
+			prefix: name,
+			spa: name,
+			dimension: name,
+			grants: actions,
+			issuedBy: action,
+			maxDays: z.int().positive(),
+		}),
+		z.strictObject({ kind: z.literal('spa'), prefix: name, dir: name, public: z.array(applicationVariable).nonempty().optional() }),
+		z.strictObject({ kind: z.literal('health'), path: name }),
+		z.strictObject({
+			kind: z.literal('form'),
+			path: name,
+			appendTo: name,
+			rate: z.strictObject({ perClient: formRate.optional(), perForm: formRate.optional(), bytesPerHour: z.int().positive().optional() }).optional(),
+			honeypot: name.optional(),
+			challenge: challenge.optional(),
+			then: name.optional(),
+			files: z.record(name, z.strictObject({ collection: name, required: z.boolean() })).optional(),
+		}),
+		z.strictObject({
+			kind: z.literal('webhook'),
+			path: name,
+			scheme: webhookSchemeSchema,
+			boundTo: scopeBinding,
+			actions,
+			timeoutMs: z.int().positive().max(PROCEDURE_LIMITS.maxTimeoutMs),
+		}),
+		z.strictObject({
+			kind: z.literal('relay'),
+			prefix: z.string().refine((prefix) => isRelayPath(joinPath(prefix, '*')), RELAY_PATH_RULE),
+			methods: z.array(z.enum(RELAY_METHODS)).nonempty().refine((methods) => new Set(methods).size === methods.length, 'a relay names each method once'),
+			timeoutMs: z.int().positive().max(RELAY_LIMITS.maxTimeoutMs),
+			steps: z.record(
+				z.string().regex(RELAY_STEP_NAME),
+				z.strictObject({ input: shape, output: shape, timeoutMs: z.int().positive().max(RELAY_LIMITS.step.maxTimeoutMs) })
+					.refine((step) => step.input.type === 'object', "a step's input is an object")
+					.refine(
+						(step) => [step.input, step.output].every((schema) => fileKindsIn(schema).length === 0 && !holdsToken(schema)),
+						"a step's input and output hold no file and no signed token",
+					),
+			).refine((steps) => Object.keys(steps).length > 0, 'a relay has at least one step'),
+		}),
+	])
 
 const cspSource = z.strictObject({ origin: name, purpose: name })
 
@@ -488,7 +535,7 @@ function artifactSchemaOf(shape: z.ZodType<SchemaShape>): z.ZodType<ContractArti
 			}),
 		),
 		relations: record(z.strictObject({ dimension: name })).optional(),
-		mounts: record(mount),
+		mounts: record(mountOf(shape)),
 		files: record(z.strictObject({
 			owner: name,
 			read: action,
@@ -652,6 +699,16 @@ function artifactSchemaOf(shape: z.ZodType<SchemaShape>): z.ZodType<ContractArti
 			if (row.kind === 'public' && row.source.kind !== 'challenge' && artifact.declared?.[row.id]?.actions === undefined) {
 				context.addIssue({ code: 'custom', path: ['declared', row.id], message: 'a public procedure declares its workload actions' })
 			}
+			if (row.kind === 'relay' && artifact.mounts[row.source.name]?.kind !== 'relay') {
+				context.addIssue({
+					code: 'custom',
+					path: ['endpoints', artifact.endpoints.indexOf(row)],
+					message: `'${row.id}' is a relay row of no relay mount`,
+				})
+			}
+		}
+		for (const [name, mount] of Object.entries(artifact.mounts)) {
+			if (mount.kind === 'relay') relayIssues(artifact, name, mount, (message, path) => context.addIssue({ code: 'custom', path, message }))
 		}
 		// Every ALTCHA challenge has exactly its own issuer, under its action, from the procedure's origins, with its own buckets.
 		const rows = new Map(artifact.endpoints.map((row) => [row.id, row]))
@@ -722,6 +779,89 @@ function artifactSchemaOf(shape: z.ZodType<SchemaShape>): z.ZodType<ContractArti
 			context.addIssue({ code: 'custom', path: ['csp', 'workerSrc'], message: 'workerSrc admits the workers of an ALTCHA challenge, and only those' })
 		}
 	})
+}
+
+/**
+ * A relay mount has exactly its rows, as `buildArtifact` writes them: one per method, `<mount>.<method>` at
+ * `<prefix>/*`, each with one body bound; and its site `<mount>.relay`, its workload, holds its actions and declares
+ * nothing but its egress.
+ */
+function relayIssues(
+	artifact: ContractArtifact,
+	name: string,
+	mount: RelayMountArtifact,
+	issue: (message: string, path: PropertyKey[]) => void,
+): void {
+	const rows = artifact.endpoints.filter((row) => row.source.kind === 'mount' && row.source.name === name)
+	const path = joinPath(mount.prefix, '*')
+	const expected = new Map(mount.methods.map((method) => [`${name}.${method.toLowerCase()}`, method]))
+	const exact = rows.length === expected.size && new Set(rows.map((row) => row.id)).size === expected.size
+		&& rows.every((row) => row.kind === 'relay' && expected.get(row.id) === row.method && row.path === path)
+		&& new Set(rows.map((row) => row.admission?.maxBytes)).size === 1
+	if (!exact) {
+		issue(`relay '${name}' has exactly one row per method, '${name}.<method>' at '${path}', each with the same body bound`, ['mounts', name])
+	}
+	// A method the relay does not declare is refused under its prefix, never served by the root SPA.
+	if (!artifact.reservedPrefixes.includes(mount.prefix)) {
+		issue(`relay '${name}' reserves its prefix '${mount.prefix}'`, ['reservedPrefixes'])
+	}
+	for (const [other, otherMount] of Object.entries(artifact.mounts)) {
+		const otherPath = 'prefix' in otherMount ? otherMount.prefix : otherMount.path
+		const relation = other === name || otherPath === '/' ? null : relayNesting(mount.prefix, otherPath)
+		if (relation !== null) issue(`relay '${name}' at '${mount.prefix}' ${relation} mount '${other}' ('${otherPath}')`, ['mounts', name])
+	}
+	for (const row of artifact.endpoints) {
+		const relation = row.kind === 'public' ? relayNesting(mount.prefix, row.path) : null
+		if (relation !== null) issue(`relay '${name}' at '${mount.prefix}' ${relation} the public row '${row.id}' ('${row.path}')`, ['mounts', name])
+	}
+	const site = relaySite(name)
+	const reach = artifact.declared?.[site]
+	if (!isOwnWorkloadName('public', site) || reach?.actions === undefined) {
+		issue(`relay '${name}' declares its workload actions under '${site}'`, ['declared', site])
+	} else if (
+		reach.sql !== null || Object.keys(reach.unscoped).length > 0 || reach.connect.length > 0 || reach.issues !== null || reach.then !== undefined
+		|| reach.mailer !== undefined || reach.kicks !== undefined || reach.binds !== undefined || reach.signs !== undefined || reach.services !== undefined
+		|| reach.egress === PUBLIC_EGRESS
+	) {
+		issue(`relay '${name}' declares only its actions and its egress`, ['declared', site])
+	}
+}
+
+/**
+ * How a relay's `prefix` meets another path: the same, under it, above it, or apart (`null`). A relay serves every path
+ * under its prefix, so the build and this reader refuse any relation to another mount's path or a public row's.
+ */
+export function relayNesting(prefix: string, path: string): string | null {
+	if (prefix === path) {
+		return 'takes the path of'
+	}
+	if (prefix.startsWith(`${path}/`)) {
+		return 'lies under'
+	}
+	return path.startsWith(`${prefix}/`) ? 'holds' : null
+}
+
+/** Whether a schema holds a signed token anywhere: a relay step's schemas never do, as the build refuses one there. */
+function holdsToken(shape: SchemaShape): boolean {
+	switch (shape.type) {
+		case 'token':
+			return true
+		case 'array':
+			return holdsToken(shape.items)
+		case 'tuple':
+			return shape.items.some(holdsToken) || (shape.rest !== null && holdsToken(shape.rest))
+		case 'record':
+			return holdsToken(shape.value)
+		case 'object':
+			return Object.values(shape.fields).some(holdsToken)
+		case 'optional':
+		case 'nullable':
+			return holdsToken(shape.inner)
+		case 'union':
+			return shape.options.some(holdsToken)
+		default:
+			return false
+	}
 }
 
 /** The service worker's row (ADR-0088), field for field as `buildArtifact` writes it. */

@@ -134,6 +134,12 @@ function canonicalMount(mount: MountArtifact): MountArtifact {
 			return { ...mount, grants: sorted(mount.grants) }
 		case 'webhook':
 			return { ...mount, actions: sorted(mount.actions) }
+		case 'relay':
+			return {
+				...mount,
+				methods: sorted(mount.methods),
+				steps: mapValues(mount.steps, (step) => ({ ...step, input: canonicalShape(step.input), output: canonicalShape(step.output) })),
+			}
 		case 'spa':
 			return mount.public === undefined ? mount : { ...mount, public: sorted(mount.public) }
 		default:

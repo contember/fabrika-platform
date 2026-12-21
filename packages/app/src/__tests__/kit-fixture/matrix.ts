@@ -5,6 +5,7 @@
 import type { AttachmentProcedure, createClient, download, DownloadedFile, fetchFile } from '@fabrika/app/client'
 import type {
 	AnyContract,
+	AnyMount,
 	App,
 	Declared,
 	Endpoint,
@@ -16,11 +17,14 @@ import type {
 	NotifyAbout,
 	NotifyContext,
 	NotifyOf,
+	RelayContext,
+	RelayStepContext,
 	SqlTag,
 	Unavailable,
 	WebhookKitContext,
 } from '@fabrika/app/contract'
 import type {
+	AppCapability,
 	ConnectResult,
 	DirectoryMember,
 	HandlerInput,
@@ -39,6 +43,7 @@ import type { app } from './src/app-kit'
 import type { DB } from './src/db/schema.generated'
 import type { tables } from './src/db/tables'
 import type { deals } from './src/deals/endpoints'
+import type { upstream } from './src/relay'
 import type { ById, CopyDeal, Deal, OrgInput } from './src/schemas'
 
 type Equal<A, B> = (<X>() => X extends A ? 1 : 2) extends <X>() => X extends B ? 1 : 2 ? true : false
@@ -359,6 +364,31 @@ export type Sites = [
 	>,
 	Expect<Equal<HandlerInput<typeof CopyDeal, OverQueryAccess>, { id: string; companyId: string; title: string; note?: string | undefined }>>,
 	Expect<Equal<HandlerInput<typeof CopyDeal, UntypedAccess>, { id: string; companyId: string; title: string; note?: string | undefined }>>,
+]
+
+type Relay = typeof upstream
+type RelayCtx = RelayContext<Relay['steps']>
+type StepCtx = RelayStepContext<K, 'crm.read' | 'crm.write'>
+
+/**
+ * A relay's handler reaches the data only through its steps, each typed by its schemas; a step acts application-wide
+ * under an action, like a public procedure.
+ */
+export type Relays = [
+	Expect<Equal<keyof RelayCtx['run'], 'authorize' | 'record'>>,
+	Expect<Equal<Parameters<RelayCtx['run']['authorize']>, [{ token: string; method: string; path: string }]>>,
+	Expect<Equal<Awaited<ReturnType<RelayCtx['run']['authorize']>>, { allowed: boolean; key: string | null }>>,
+	Expect<Equal<RelayCtx['signal'], AbortSignal>>,
+	Expect<
+		Equal<RelayCtx['db'], Unavailable<'a relay handler runs outside any transaction: read and write the data in a step, ctx.run.<step>(input)'>>
+	>,
+	Expect<Equal<Relay['methods'], readonly ('PUT' | 'GET' | 'DELETE')[]>>,
+	Expect<Equal<Relay['actions'], readonly ('crm.read' | 'crm.write')[]>>,
+	Expect<Equal<Relay extends AnyMount ? true : false, true>>,
+	Expect<Equal<Parameters<StepCtx['app']>[0], 'crm.read' | 'crm.write'>>,
+	Expect<Equal<ReturnType<StepCtx['app']>, AppCapability<'crm.read' | 'crm.write'>>>,
+	Expect<Equal<Parameters<StepCtx['db']['app']>[0], 'crm.read' | 'crm.write'>>,
+	Expect<Equal<StepCtx['requestId'], string>>,
 ]
 
 type Get = typeof deals.endpoints.get

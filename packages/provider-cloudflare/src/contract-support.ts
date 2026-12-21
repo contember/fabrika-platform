@@ -16,8 +16,9 @@ import { SERVICES_SINCE } from './service-gate'
 // Imported by `./control` (the `./runner` entry), so it stays clear of `oblaka-iac`.
 
 /**
- * The longest a procedure's or a webhook's handler may run on Cloudflare. It runs inside the object's transaction, and
- * workerd resets an object whose transaction runs about 30 s (docs/reference/cloudflare-platform.md).
+ * The longest a procedure's, a webhook's or a relay step's handler may run on Cloudflare. It runs inside the object's
+ * transaction, and workerd resets an object whose transaction runs about 30 s (docs/reference/cloudflare-platform.md).
+ * A relay's own handler runs in the Worker, outside any transaction, and is not capped here (ADR-0100).
  */
 export const CLOUDFLARE_MAX_HANDLER_MS = 25_000
 
@@ -33,15 +34,17 @@ export interface CloudflareContractGates {
 
 /**
  * Refuse what a contract declares that an application on Cloudflare cannot run yet (ADR-0065): a file kind that scans
- * its uploads, a handler allowed to outlive the object's transaction limit, and, by the release it runs as, a job longer
+ * its uploads, a handler (a relay's step included) allowed to outlive the object's transaction limit, and, by the release it runs as, a job longer
  * than one segment, raw SQL (`ctx.sql`) and a private service.
  */
 export const assertCloudflareContract = (contract: ContractArtifact, { capsSegments, servesSql, servesServices }: CloudflareContractGates): void => {
 	const handlers: [string, number][] = [
 		...Object.entries(contract.procedures ?? {}).map(([id, procedure]): [string, number] => [`procedure \`${id}\``, procedure.timeoutMs]),
-		...Object.entries(contract.mounts).flatMap(([name, mount]): [string, number][] =>
-			mount.kind === 'webhook' ? [[`webhook \`${name}\``, mount.timeoutMs]] : []
-		),
+		...Object.entries(contract.mounts).flatMap(([name, mount]): [string, number][] => {
+			if (mount.kind === 'webhook') return [[`webhook \`${name}\``, mount.timeoutMs]]
+			if (mount.kind !== 'relay') return []
+			return Object.entries(mount.steps).map(([step, { timeoutMs }]): [string, number] => [`relay \`${name}\` step \`${step}\``, timeoutMs])
+		}),
 	]
 	for (const [subject, timeoutMs] of handlers) {
 		if (timeoutMs > CLOUDFLARE_MAX_HANDLER_MS) {

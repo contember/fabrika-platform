@@ -5,6 +5,7 @@
 // also verify for that application, but its audience alone proves nothing.
 
 import { isCanonicalPath } from './canonical-path'
+import { PLATFORM_PATH_PREFIX } from './contract'
 import type { MembershipCaller } from './membership'
 
 /** The terminal declaration of a contract: the page on the application's own origin that identifies a person. */
@@ -17,9 +18,6 @@ export const MAX_TERMINAL_IDENTIFY_PATH_LENGTH = 200
 
 /** The query parameter IAM appends to the identification page: the identification's id. */
 export const IDENTIFICATION_QUERY_PARAMETER = 'identification'
-
-/** The path prefix the platform owns on every application host. */
-const PLATFORM_PATH = '/__fabrika'
 
 /**
  * Why `path` is not an identification page, or `null`: an absolute, canonical path on the application's own origin,
@@ -38,8 +36,8 @@ export function terminalIdentifyProblem(path: string): string | null {
 	if (!isCanonicalPath(path)) {
 		return 'is not a canonical path: no empty, `.` or `..` segment, no `\\` and no encoded separator'
 	}
-	if (path === PLATFORM_PATH || path.startsWith(`${PLATFORM_PATH}/`)) {
-		return `lies under ${PLATFORM_PATH}, which the platform owns`
+	if (path === PLATFORM_PATH_PREFIX || path.startsWith(`${PLATFORM_PATH_PREFIX}/`)) {
+		return `lies under ${PLATFORM_PATH_PREFIX}, which the platform owns`
 	}
 	return null
 }

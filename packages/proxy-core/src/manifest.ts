@@ -18,6 +18,7 @@ import {
 	type InstallationEndpointTable,
 	isAnyOfList,
 	isDigest,
+	isRelayPath,
 	MAX_ANY_OF,
 	MAX_CACHE_AGE_SECONDS,
 	OPS_CONTENT_TYPE,
@@ -26,6 +27,9 @@ import {
 	OPS_ROW_ID,
 	OPS_ROW_PATH,
 	parseAppEnvironmentId,
+	RELAY_CONTENT_TYPE,
+	RELAY_MAX_BYTES,
+	RELAY_METHODS,
 	requirementDigest,
 } from '@fabrika/auth-core'
 import { z } from 'zod'
@@ -290,10 +294,12 @@ const requirementSchema = z.discriminatedUnion('kind', [
 		capabilities: z.record(nameSchema, capabilitySchema).refine((capabilities) => Object.keys(capabilities).length >= 2, 'at least two capabilities'),
 	}).strict(),
 ])
+// `*/*` admits any media type, so only a relay row's own admission may name it.
 const admissionSchema = z.object({
-	contentTypes: z.array(nameSchema).nonempty(),
+	contentTypes: z.array(nameSchema.refine((type) => type !== RELAY_CONTENT_TYPE)).nonempty(),
 	maxBytes: z.number().int().positive().nullable(),
 }).strict()
+
 const endpointRuleFields = {
 	id: nameSchema,
 	method: z.enum(['GET', 'POST']),
@@ -326,6 +332,22 @@ export const proxyEndpointRowSchema = z.union([
 		cache: z.union([z.literal('immutable'), z.object({ maxAgeSeconds: z.number().int().min(1).max(MAX_CACHE_AGE_SECONDS) }).strict()]).optional(),
 		authorization: z.literal('forward').optional(),
 	}).strict(),
+	// A relay row (ADR-0100): any media type up to its bound, below a terminal wildcard, the caller's own Authorization
+	// forwarded; the only row of the methods PUT, PATCH and DELETE.
+	z.object({
+		...endpointRuleFields,
+		kind: z.literal('relay'),
+		method: z.enum(RELAY_METHODS),
+		path: endpointRuleFields.path.refine(isRelayPath),
+		admission: z.object({
+			contentTypes: z.tuple([z.literal(RELAY_CONTENT_TYPE)]),
+			maxBytes: z.number().int().positive().max(RELAY_MAX_BYTES),
+		}).strict(),
+		callers: z.tuple([]),
+		requirement: z.null(),
+		delegation: z.null(),
+		authorization: z.literal('forward'),
+	}).strict(),
 	// A public SPA is a fixed static row: it serves GET only and admits no body.
 	z.object({
 		...endpointRuleFields,
@@ -346,8 +368,8 @@ export const proxyEndpointRowSchema = z.union([
 	(row) => !('cache' in row) || row.cache === undefined || (row.kind === 'public' && row.method === 'GET'),
 	'only a public GET query caches its answer',
 ).refine(
-	(row) => !('authorization' in row) || row.authorization === undefined || row.kind === 'webhook',
-	"only a webhook forwards the request's Authorization",
+	(row) => !('authorization' in row) || row.authorization === undefined || row.kind === 'webhook' || row.kind === 'relay',
+	"only a webhook or a relay forwards the request's Authorization",
 ).refine(
 	(row) => row.digest === requirementDigest(row),
 	'endpoint digest does not match its rules',
@@ -423,6 +445,10 @@ export const contractProxyAppSchema = z.object({
 	// Only the ops row lies under the ops prefix: another row there would be an application route at a platform path.
 	if (app.endpoints.some((row) => row.path.startsWith(OPS_PREFIX) && row.kind !== 'protocol')) {
 		ctx.addIssue({ code: 'custom', message: 'only the ops row serves the ops prefix' })
+	}
+	// A method the relay does not declare is refused under its prefix, never served by a root SPA (ADR-0100).
+	if (app.endpoints.some((row) => row.kind === 'relay' && !app.reservedPrefixes.includes(row.path.slice(0, -'/*'.length)))) {
+		ctx.addIssue({ code: 'custom', path: ['reservedPrefixes'], message: 'a relay row reserves its prefix' })
 	}
 	checkEndpointTable(app, ctx)
 }) satisfies z.ZodType<ContractProxyApp, z.ZodTypeDef, unknown>

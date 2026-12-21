@@ -36,14 +36,14 @@ bun src/cli.ts <app-root>   # what an application's build runs as `fabrika-check
   too shallow for the merge base) and checks the rest; outside a git work tree it compares nothing and says nothing,
   as in a deploy build. A `--base` it cannot read is a usage error (exit 2).
 - **The shell slice** (`slice.ts`): every module the reader, the literal rule, `contractReaderInputs` and the SPA
-  bundle read is read as its slice: each `<x>.query|mutation|cron|webhook(…).handle(<inline function>)` loses its
+  bundle read is read as its slice: each `<x>.query|mutation|cron|webhook|relay|step(…).handle(<inline function>)` loses its
   `.handle(…)`, and so does every import specifier, function, const of an inline function and type that only those
   handlers used (followed until nothing more goes; an exported declaration, and one nobody uses, stays). Removed text
   becomes spaces, so every finding keeps its line and column. An import or re-export left with `type` specifiers alone
   is erased, as Bun erases it, so neither the reader nor `contractReaderInputs` follows it (`importedSpecifiers`).
   Control therefore never fetches, parses or runs a module only a handler imports; `boot`'s contract digest backs what the slice cannot see. Any other call of a member
   statically named `handle` (a named or wrapped function; `['handle'](…)`, `.handle!(…)`, a parenthesised, `as`,
-  `satisfies` or `<T>` wrapped callee or receiver; a receiver that is no endpoint, job or webhook builder) is refused at
+  `satisfies` or `<T>` wrapped callee or receiver; a receiver that is no endpoint, job, webhook, relay or step builder) is refused at
   its `handle` (rule `literal`), and its arguments, type arguments and wrapping types are removed all the same, so what
   it names is never requested either; its receiver stays and is sliced in turn. The checker runs the contract rules
   over the slices, reports their refusals for the modules of the shell graph, and runs every other rule over the whole
@@ -161,7 +161,8 @@ reads stale module state across plugin builds in one process. `vite.test.ts` bui
 (`fixtures/vite-build.ts`, with and without the plugin, and with a wrong root), reads the modules the bundle holds,
 runs the page in happy-dom (`fixtures/vite-page.ts`) and sees its one call go to the contract's path and its answer
 pass the output schema; it also serves a shell module from a Vite dev server, watched outside its root, before and
-after an edit. `colocated-scale.test.ts` reads 200 colocated endpoints in 10 group modules.
+after an edit. `colocated-scale.test.ts` reads 200 colocated endpoints in 10 group modules. `relay.test.ts` reads a relay and its steps (in place,
+a const, an import) into the evaluated artifact, and holds its refusals.
 
 ## The rules
 
@@ -217,9 +218,9 @@ The hints (severity `hint`; the architecture's not in test files, the generated 
 | `logic-data-access`    | `src/<slice>/logic.ts` that value-loads `@fabrika/db`, a slice's `queries.ts` or a module of `src/db/`, or uses `ctx.db`/`ctx.sql`                                                                                                                                                                                                                                                                                                                                                                          |
 | `cross-slice-queries`  | a module of the slice `src/<a>/` that value-loads `src/<b>/queries.ts`                                                                                                                                                                                                                                                                                                                                                                                                                                      |
 | `single-slice-queries` | at its export: a named-export function of `src/<a>/queries.ts` that the non-test modules of exactly one other slice `src/<b>/` use by a named import or re-export (a barrel that re-exports it is the user; one function under two names is one function); a use within `src/<a>/queries.ts` outside the function itself counts for `src/<a>/`, and a module outside every slice (`tools/`, `src/app.ts`) or a whole-module load (`import *`, `export *`) from another slice keeps the function where it is |
-| `handler-location`     | `.handle(…)` on `<x>.query`/`mutation`/`cron`/`webhook`/`export(…)` outside `src/<slice>/endpoints.ts`                                                                                                                                                                                                                                                                                                                                                                                                      |
+| `handler-location`     | `.handle(…)` on `<x>.query`/`mutation`/`cron`/`webhook`/`export`/`relay`/`step(…)` outside `src/<slice>/endpoints.ts`                                                                                                                                                                                                                                                                                                                                                                                       |
 | `data-access-location` | `ctx.db` or `ctx.sql` outside a slice's `endpoints.ts`, `queries.ts` and `logic.ts`                                                                                                                                                                                                                                                                                                                                                                                                                         |
-| `sql-undeclared`       | `ctx.sql` or `tx.sql` in a `.handle(…)` whose procedure options (an object literal, no spread) declare no `sql`; names the site                                                                                                                                                                                                                                                                                                                                                                             |
+| `sql-undeclared`       | `ctx.sql` or `tx.sql` in a `.handle(…)` whose procedure options (an object literal, no spread) declare no `sql`; names the site; never in a relay or a step, whose `ctx` has no `sql`                                                                                                                                                                                                                                                                                                                       |
 | `cloudflare-held-call` | for an application on Cloudflare: a mutation of the compiled contract that declares `egress`, `connect` or `services`; it waits for that call inside the object's transaction, which holds the whole environment                                                                                                                                                                                                                                                                                            |
 
 **Generated modules** (`isGeneratedModule` in `layout.ts`): a source file named `<name>.gen.<ext>` or
@@ -253,8 +254,9 @@ where the types refuse too (see below). Change the rule, `reader/value.ts` and `
   import it stands for, under the same rules, through any number of barrels; a re-export from a package is refused.
 - **Builders:** `z` (named, renamed or namespace) from `zod/v4` or `@fabrika/app/schema` (the same subset, read alike), its members written with a dot (`z['string']` is
   refused); `defineApp` from `@fabrika/app/contract`, called once as `defineApp(vocabulary, tables, { imports }?)` in a
-  const (the kit; `src/app-kit.ts`), whose `app.<builder>(…)` calls are `group`, `contract`, `cron`, `webhook`, `link`
-  and `export`, in any module (`app` used as a value is refused); `defineContract` from `@fabrika/app/contract`, called once
+  const (the kit; `src/app-kit.ts`), whose `app.<builder>(…)` calls are `group`, `contract`, `cron`, `webhook`, `relay`,
+  `step`, `link` and `export`, in any module (`app` used as a value is refused); a relay's `steps` hold `app.step(…)`
+  calls, in place or as consts of its module or an imported one (ADR-0100); `defineContract` from `@fabrika/app/contract`, called once
   as `defineContract(vocabulary, (c) => ({ … }))`; `attachment` from `@fabrika/app/contract`, called once as
   `attachment({ format, filename, row, maxBytes, maxRows? })` where an output stands or in a const one names (the
   reader builds it with the runtime's `attachmentOutput`, so a method on it is refused as on any non-schema);
@@ -301,7 +303,9 @@ nobody has type-checked. It refuses with the `contract` rule:
 
 - a mount, procedure, file kind, job or export that is not its builder call (a hand-written
   `{ kind: 'rpc', … }` is refused even where the types accept it), `l.<builder>` other than `query` and `mutation`, a
-  mutation in an export;
+  mutation in an export, a relay's step that is not an `app.step(…)` call;
+- a relay method other than `DELETE`, `GET`, `PATCH`, `POST` and `PUT`, and a step's input that is not an object
+  schema; `buildArtifact` checks the rest of a relay (an empty or repeated method, its limits, its steps' names);
 - a field of the wrong type, a missing required field, an unknown key in the vocabulary, a dimension, a role, an
   access, an import or the CSP, and a builder called with the wrong number of arguments. Unknown builder options are
   recorded in `unknownOptions`, as the kit does, so `buildArtifact` refuses them in the runtime's words: `c.files`

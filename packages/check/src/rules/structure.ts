@@ -401,7 +401,7 @@ export const checkStructureReferences = (graph: StructureGraph, place: Structure
 }
 
 /** The builders whose procedure takes a handler: `r.query(…).handle(…)`. */
-const PROCEDURE_BUILDERS: ReadonlySet<string> = new Set(['query', 'mutation', 'cron', 'webhook', 'export'])
+const PROCEDURE_BUILDERS: ReadonlySet<string> = new Set(['query', 'mutation', 'cron', 'webhook', 'export', 'relay', 'step'])
 
 /** A `<x>.<builder>(…).handle(…)` call: the builder's name, its call (whose arguments hold the options) and `.handle`. */
 export interface HandledProcedure {

@@ -18,6 +18,7 @@ import {
 	type ExportAccessDeclaration,
 	type FileKind,
 	type ImportDeclaration,
+	type InputSchema,
 	isPath,
 	type KitImportDeclaration,
 	kitImportsSection,
@@ -27,6 +28,9 @@ import {
 	type ProcedureType,
 	type QueryTree,
 	redirect,
+	type RelayMount,
+	type RelayStep,
+	type RelaySteps,
 	type RoleDef,
 	type Schema,
 	type ServiceOptions,
@@ -53,6 +57,8 @@ import {
 	type MailTemplates,
 	MESSAGE_KINDS,
 	type MessageKind,
+	RELAY_METHODS,
+	type RelayMethod,
 	type RpcCaller,
 } from '@fabrika/auth-core'
 import { z } from 'zod/v4'
@@ -79,7 +85,9 @@ const MAIL_ALLOWED =
 
 const MOUNT_BUILDERS = ['rpc', 'link', 'spa', 'health', 'webhook'] as const
 const MOUNT_ALLOWED = `one of c.${MOUNT_BUILDERS.join(', c.')}(…)`
-const KIT_MOUNT_ALLOWED = 'one of c.rpc, c.spa, c.health(…), or a const of app.link(…) or app.webhook(…)'
+const KIT_MOUNT_ALLOWED = 'one of c.rpc, c.spa, c.health(…), or a const of app.link(…), app.webhook(…) or app.relay(…)'
+const STEP_ALLOWED = 'app.step({ input, output }).handle(…), in place or as a const'
+const RELAY_METHODS_ALLOWED = `methods: ['GET', 'POST'], of ${RELAY_METHODS.join(', ')}`
 const CONTRACT_ALLOWED = 'export const contract = app.contract((c) => ({ … })), or defineContract(vocabulary, (c) => ({ … }))'
 
 /** Which builders a surface is written with: `defineContract`'s `c`, or the staged kit's (`app.*` and its `c`). */
@@ -440,7 +448,7 @@ class SurfaceReader {
 		}
 	}
 
-	/** A mount of the kit contract: `c.rpc(prefix, groups)`, a shell mount, or an `app.link` or `app.webhook` const. */
+	/** A mount of the kit contract: `c.rpc(prefix, groups)`, a shell mount, or an `app.link`, `app.webhook` or `app.relay` const. */
 	#kitMount(value: LiteralValue): AnyMount {
 		const builder = value.kind === 'builder' ? { name: value.name, kit: value.kit, args: value.args, at: value.at } : undefined
 		if (builder?.kit === 'shell' && builder.name === 'rpc') {
@@ -513,7 +521,46 @@ class SurfaceReader {
 			const options = builderOptions(builder.args[1], builder, 'app.webhook')
 			return { ...mount, declared: declared(options), unknownOptions: kitOptionKeys(options, 'webhook') }
 		}
+		if (builder?.kit === 'app' && builder.name === 'relay') {
+			return this.#relay(builder)
+		}
 		throw new Refused(value.at, `a ${describeKind(value)} where a mount of the kit stands`, KIT_MOUNT_ALLOWED)
+	}
+
+	/** `app.relay(prefix, { methods, actions, steps, limits? })`, whose `.handle(…)` the slice removed, as the kit copies it. */
+	#relay(builder: BuilderValue): RelayMount<RelayMethod, string, RelaySteps> {
+		const [prefix, optionsValue] = args(builder, 'app.relay', 2, 2)
+		const options = builderOptions(optionsValue, builder, 'app.relay')
+		return {
+			kind: 'relay',
+			prefix: text(prefix, builder, 'the prefix'),
+			methods: relayMethods(options.get('methods'), builder),
+			actions: texts(options.get('actions'), builder, 'actions'),
+			steps: this.#each(entries(options.get('steps'), builder, 'steps'), (name, step) => this.#step(name, step)),
+			...limitsOption(options),
+			declared: declared(options),
+			unknownOptions: kitOptionKeys(options, 'relay'),
+		}
+	}
+
+	/** A relay's step: `app.step({ input, output, limits? })`; every other key is unknown, a declared field included. */
+	#step(name: string, value: LiteralValue): RelayStep<InputSchema, Schema> {
+		if (value.kind !== 'builder' || value.kit !== 'app' || value.name !== 'step') {
+			throw new Refused(value.at, `step '${name}' is a ${describeKind(value)}`, STEP_ALLOWED)
+		}
+		const at = { name: value.name, kit: value.kit, args: value.args, at: value.at }
+		const [definition] = args(at, 'app.step', 1, 1)
+		const options = builderOptions(definition, at, 'app.step')
+		const input = this.#schema(options.get('input'), at, 'input')
+		if (!(input instanceof z.ZodObject || input instanceof DataObject)) {
+			throw new Refused(options.get('input')?.at ?? at.at, `the input of step '${name}' is not an object schema`, 'input: z.strictObject({ … })')
+		}
+		return {
+			input,
+			output: this.#schema(options.get('output'), at, 'output'),
+			...limitsOption(options),
+			unknownOptions: optionKeys(options, 'step'),
+		}
 	}
 
 	/** The groups `c.rpc` mounts: one `app.group(…)`, or groups by name, nested; the procedures nest by the same names. */
@@ -788,7 +835,19 @@ function declared(options: Entries): DeclaredDeclaration {
 	})
 }
 
-/** A webhook's or a job's `limits` as the plain value the builder copies, only when written. */
+/** A relay's methods; one no relay serves is refused here, as the types refuse it. `buildArtifact` checks the list. */
+function relayMethods(value: LiteralValue | undefined, owner: Owner): RelayMethod[] {
+	const items = value?.kind === 'array' ? value.items : []
+	return texts(value, owner, 'methods').map((method, index) => {
+		const known = RELAY_METHODS.find((allowed) => allowed === method)
+		if (known === undefined) {
+			throw new Refused(items[index]?.at ?? owner.at, `'${method}' is not a relay method`, RELAY_METHODS_ALLOWED)
+		}
+		return known
+	})
+}
+
+/** A webhook's, a job's, a relay's or a step's `limits` as the plain value the builder copies, only when written. */
 function limitsOption(options: Entries): { readonly limits?: unknown } {
 	const limits = options.get('limits')
 	return limits === undefined ? {} : { limits: plain(limits) }

@@ -29,7 +29,7 @@ import type { AgentContext, CapabilityOf, ConnectCall, RequestContext } from '..
 import type { WebhookDelivery, WebhookPrincipal } from '../implement/webhook'
 import type { AppMail, JobContext } from '../jobs/types'
 import type { ConnectSnapshot } from './connect'
-import type { MemberAccess, Schema, SchemaOutput } from './define'
+import type { MemberAccess, RelayStep, RelaySteps, Schema, SchemaInput, SchemaOutput } from './define'
 import type { App } from './kit'
 import type { TokenPurposes, TokenSigning } from './token'
 import type { WebhookBindings } from './webhook-binding'
@@ -461,6 +461,34 @@ export type PublicContext<K extends KitTypes, Kind extends DataKind, Acts extend
 		>
 	}
 	& NoMail
+
+/**
+ * What a relay's handler receives (ADR-0100): its steps, which reach the data, each in a transaction of its own; the
+ * signal of the request's end or the relay's `timeoutMs`; and the request's id. It runs outside any transaction.
+ */
+export interface RelayContext<St extends RelaySteps> {
+	readonly run: RelayRun<St>
+	readonly signal: AbortSignal
+	readonly requestId: string
+	readonly db: Unavailable<'a relay handler runs outside any transaction: read and write the data in a step, ctx.run.<step>(input)'>
+}
+
+/** `ctx.run.<step>(input)`: the step's input validated, the step run, its validated output. */
+export type RelayRun<St extends RelaySteps> = {
+	readonly [N in keyof St]: St[N] extends RelayStep<infer I, infer O> ? (input: SchemaInput<I>) => Promise<SchemaOutput<O>> : never
+}
+
+/**
+ * What a relay step's handler receives: it runs in one transaction as the relay's workload, application-wide, like a
+ * public procedure: `ctx.app('<action>')` mints, and `ctx.db.app('<action>')` inserts and reads under it.
+ */
+export type RelayStepContext<K extends KitTypes, Acts extends string> = {
+	/** A capability of one of the relay's actions, application-wide, bound to this step. */
+	app<const A extends Acts>(action: A): AppCapability<A>
+	readonly db: DataOf<K['index'], { app<const A extends Acts>(action: A): PublicApplicationTables<K['index'], A, 'mutation'> }>
+	readonly signal: AbortSignal
+	readonly requestId: string
+}
 
 /**
  * `ctx.kick('<job>')` of a site that declares `kicks`: the job runs in the background after the site's transaction

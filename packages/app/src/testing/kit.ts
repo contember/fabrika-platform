@@ -612,6 +612,8 @@ export function bootTestKit<C extends AnyContract>(
 		mailStandIn: options.mail === 'none' ? 'none' : mail,
 		// The kit's proxy sets `X-Fabrika-Client-Ip` from the request it was handed, as the Worker sets it from Cloudflare's.
 		clientAddress: 'vouched',
+		// The kit serves a relay's rows itself, as the Bun adapter does (ADR-0100).
+		servesRelays: true,
 	})
 
 	let issued = 0

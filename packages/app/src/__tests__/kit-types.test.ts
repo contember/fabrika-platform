@@ -61,6 +61,12 @@ const EXPECTED: Readonly<Record<string, string>> = {
 	'62-caller-opt-out-without-declaration.ts': 'the kit declares no caller: defineApp(vocabulary, tables, { caller })',
 	'63-notify-without-notifications.ts': 'the vocabulary declares no notifications: add notifications: true to defineVocabulary',
 	'64-notify-in-a-query.ts': 'a query writes nothing, so it notifies no one: notify from a mutation',
+	'65-relay-step-input-of-another-type.ts':
+		"Argument of type 'string' is not assignable to parameter of type '{ token: string; method: string; path: string; }'",
+	'66-relay-run-of-an-undeclared-step.ts': "Property 'record' does not exist on type",
+	'67-data-in-a-relay-handler.ts': 'a relay handler runs outside any transaction: read and write the data in a step, ctx.run.<step>(input)',
+	'68-relay-method-no-relay-serves.ts': `Type '"HEAD"' is not assignable to type '"GET" | "POST" | "PUT" | "PATCH" | "DELETE"'`,
+	'69-relay-without-steps.ts': 'a relay reaches the data only through its steps: declare at least one',
 }
 
 /**
@@ -76,6 +82,7 @@ const ELABORATED = [
 	'30-attachment-handler-returns-no-rows.ts',
 	'39-unscoped-union-mode-of-a-reference-table.ts',
 	'59-input-field-removed-by-capabilities.ts',
+	'66-relay-run-of-an-undeclared-step.ts',
 ]
 
 describe('the staged kit', () => {

@@ -629,7 +629,7 @@ describe("the contract's endpoint table is enforced by the proxy, and survives t
 		// ADR-0022: `copy_headers` cannot delete, so without the delete a client-supplied token would survive to the
 		// app; the request id, the endpoint, the proxy secret and the client address are the proxy's to assert too.
 		expect(serialized).toContain(
-			`"delete":["${PROXY_TOKEN_HEADER}","X-Fabrika-Client-Ip","X-Fabrika-Endpoint","X-Fabrika-Delegation","X-Fabrika-Proxy-Secret","X-Request-Id","X-Forwarded-For","CF-Connecting-IP"]`,
+			`"delete":["${PROXY_TOKEN_HEADER}","X-Fabrika-Client-Ip","X-Fabrika-Endpoint","X-Fabrika-Delegation","X-Fabrika-Proxy-Secret","X-Fabrika-Relay-Step","X-Request-Id","X-Forwarded-For","CF-Connecting-IP"]`,
 		)
 		expect(serialized).toContain('"set":{"X-Fabrika-Client-Ip":["{http.vars.client_ip}"]}')
 		expect(config.admin.disabled).toBe(true)

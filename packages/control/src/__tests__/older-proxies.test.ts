@@ -3,7 +3,7 @@
 // 0.6.0: every row form, caller and CSP directive 0.7 or a later release added is refused, and every entry a 0.4, 0.5 or 0.6 application
 // compiles to deploys.
 
-import { type BodyAdmission, type ContractArtifact, contractDigest, type EndpointRow } from '@fabrika/auth-core'
+import { type BodyAdmission, type ContractArtifact, contractDigest, type EndpointRow, RELAY_CONTENT_TYPE, type RelayMethod } from '@fabrika/auth-core'
 import type { ProviderApprovedAccess } from '@fabrika/provider-contract'
 import { entriesNeedingCurrentProxy } from '@fabrika/provider-zerops'
 import { contractProxyAppSchema as contractProxyAppSchema04 } from '@fabrika/proxy-core-0.4/manifest'
@@ -34,6 +34,21 @@ const access = (endpoints: readonly EndpointRow[]): ProviderApprovedAccess => {
 const mount: EndpointRow['source'] = { kind: 'mount', name: 'api' }
 const empty: EndpointRow['input'] = { type: 'object', fields: {} }
 const json: BodyAdmission = { contentTypes: ['application/json'], maxBytes: 1024 }
+
+/** A relay's row as `buildArtifact` writes it: any media type up to its bound, the caller's Authorization forwarded. */
+const relayRow = (method: RelayMethod): EndpointRow => ({
+	id: `upstream.${method.toLowerCase()}`,
+	source: { kind: 'mount', name: 'upstream' },
+	kind: 'relay',
+	method,
+	path: '/upstream/*',
+	callers: [],
+	requirement: null,
+	admission: { contentTypes: [RELAY_CONTENT_TYPE], maxBytes: 1024 * 1024 },
+	input: null,
+	output: null,
+	authorization: 'forward',
+})
 
 describe('the rows 0.7 added, for a namespace proxy pinned to an older source', () => {
 	test.each<[string, EndpointRow]>([
@@ -143,6 +158,8 @@ describe('the rows 0.7 added, for a namespace proxy pinned to an older source', 
 			output: null,
 			authorization: 'forward',
 		}],
+		['a relay row (ADR-0100)', relayRow('GET')],
+		['a relay row of a method only a relay serves (ADR-0100)', relayRow('PUT')],
 	])('refuses %s, which a namespace pinned to 0.4, 0.5 or 0.6 cannot parse', (_name, row) => {
 		expect(entriesNeedingCurrentProxy(access([row]), OLDER_PROXY_READERS)).toEqual([row.id])
 	})
@@ -161,6 +178,13 @@ describe('the rows 0.7 added, for a namespace proxy pinned to an older source', 
 			output: empty,
 		}
 		expect(entriesNeedingCurrentProxy(access([row]), OLDER_PROXY_READERS)).toEqual([])
+	})
+
+	test("a relay's rows are a form the current proxy parses", () => {
+		const table = contractProxyTable(access([relayRow('GET'), relayRow('PUT')]).contract)
+		const rows = table.endpoints.filter((row) => row.kind === 'relay')
+		expect(rows.map((row) => row.id)).toEqual(['upstream.get', 'upstream.put'])
+		for (const row of rows) expect(proxyEndpointRowSchema.safeParse(row).success).toBe(true)
 	})
 
 	test('deploys an application of this release that uses none of them', () => {

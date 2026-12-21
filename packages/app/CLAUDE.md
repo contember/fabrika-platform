@@ -70,6 +70,7 @@ bun test src/__tests__/connect-hardening.test.ts # captured connect methods, a h
 bun test src/__tests__/export-read-only.test.ts # an export handler cannot write (needs FABRIKA_TEST_POSTGRES_URL)
 bun test src/__tests__/cloudflare-runtime.test.ts          # the environment's Durable Object in Lopata: hop, migrations, ctx.db, alarm, R2
 bun test src/__tests__/cloudflare-runtime-adapter.test.ts  # the object's bindings and crash reports, over bun:sqlite
+bun test src/__tests__/cloudflare-relay.test.ts    # the Worker's relay against an object double: the step call, its wire and bounds, the stripped header
 bun test src/__tests__/cloudflare-alarm.test.ts            # the object's alarm and repair tick: crash points, durable retries, the segment deadline
 bun test src/__tests__/cloudflare-ops.test.ts       # the ops channel at the object: authentication, the uniform refusal, inspect
 bun test src/__tests__/cloudflare-maintenance.test.ts  # the barrier: transitions published to R2, the drain, the write fence, cold starts
@@ -111,6 +112,8 @@ src/
                       over the entry's bundled contract, and bindingServices, the object's call to one of its instances
     migration-record.ts  the migrating boot (ADR-0069 §3): the record in the bucket, its reconciliation, every
                       pending file in one transaction, `booted`
+    relay.ts          a relay at the Worker (ADR-0100): relayWorker answers a relay row before the object, each step a POST to
+                      it at RELAY_STEP_PATH; serveStep, the object's answer to that call after the proxy secret
     ops.ts            Control's ops channel at the object (ADR-0069): authentication, the uniform refusal, the
                       inspect view read from storage alone, `state` and `migrate` over the barrier; routes `export`,
                       `import`, `restore` and `timers` (ADR-0070) to their modules
@@ -239,8 +242,9 @@ src/
     serve.ts          serve(contract, { database, deps }) and defineDeps: serving a kit contract
     types.ts          the handler types: HandlersOf, ExactHandlers, AccessContext
     invocation.ts     siteHandler (serve's tree leaf), the declaration's parse, Invocation, ctx.db by access form
-    boot.ts           boot: framework variables, refusals, handler binding; each runtime's issuer; bootStatics, the
-                      Cloudflare Worker's static endpoints from the bundled artifact alone
+    boot.ts           boot: framework variables, refusals, handler binding; each runtime's issuer; workerSelection, the
+                      Cloudflare Worker's one parse of the bundled artifact per env, which bootStatics (its static
+                      endpoints) and bindWorkerRelays (its relays, from the relay leaves read off the contract) share
     dispatch.ts       ContractRuntime: the per-request pipeline and the error envelope
     hop.ts            the start and hop checks dispatch, the adapters and @fabrika/app/foreign share: the framework
                       variables, the contract digest, the proxy secret, the endpoint selection, the 5xx envelope
@@ -1058,6 +1062,43 @@ vocabulary (`packages/db/CLAUDE.md`).
   `@fabrika/proxy-core/headers`; `headers.ts` and `files/treatment.ts` only apply them, and the
   proxy applies the same definition. Never restate a header value here. A public GET query's `http.cache` turns its
   200's `Cache-Control` into its lifetime (`applyAnswerCache`), in-process and in the proxy; the row carries it.
+- **A relay (ADR-0100) is served only where `BootOptions.servesRelays` says so** (`implement/relay.ts`): `serveContract`
+  and the kit set it; elsewhere a relay row is the 503 `relay_elsewhere`. `serve` binds the relay and each step
+  (`<mount>.steps.<step>`) and refuses one without `.handle`; `boot` refuses a relay without its `public`
+  `<mount>.relay` key or without a `scoped(tables)` layer. The handler gets the request with every `FABRIKA_HOP_HEADERS`
+  name removed (`Authorization` kept), its body a stream bounded by the row's `maxBytes` (a larger declared length is a
+  413 before it runs), `ctx` `{ run, signal, requestId }` and no transaction, under its `egress`; the gate counts it a
+  `read`. The relay's `timeoutMs` bounds the answer's streaming too: once it passes, the answer's body fails
+  (`clearingAtEnd`, which keeps the handler's headers, a `Content-Length` included). On Bun the request's idle timeout is
+  extended past the relay's `timeoutMs` (`RequestExecutionContext.idleTimeout`), which Bun caps at 255 s: hence
+  `RELAY_LIMITS.maxTimeoutMs` of 240 s. **Maintenance differs by runtime:** on Bun `closed` and `inspect` refuse the
+  handler before it runs; on Cloudflare the Worker, which has no barrier, runs it in every mode and only its steps are
+  refused. A relay that must not reach its upstream during maintenance runs a recording or authorizing step before the
+  upstream side effect, so a refused step ends the request before anything leaves (ADR-0100).
+- **A step runs through `ContractRuntime.runStep`, never through a header** (the step header is a hop header): a
+  `write`, its input validated by the approved shape, as the relay's workload with the relay's actions (insert and read
+  only), no egress, within its `timeoutMs`, its output validated before the commit. Before the commit it also
+  serializes `{ result }` as the wire carries it (`wireResult`) and validates the parsed-back result again: an output
+  JSON loses or changes into one the schema refuses (`undefined`) is the `step_output_unencodable` fault, and on every
+  runtime the relay gets the parsed-back value, whose text (`StepOutcome.body`) is the answer, serialized once. The
+  commit passes the step's absolute deadline (`Deadline.at`, `Invocation.commit`'s optional `deadlineAt`), so a step
+  whose synchronous work kept its abort timer from firing rolls back (`request_cancelled`); ordinary procedures pass
+  none yet. The check runs before the commit is requested, so past it the outcome can still be unknown on every
+  runtime (a lost commit acknowledgement; on Cloudflare a lost answer, or a deadline the object's frozen clock could
+  not see, since a deployed Worker's clock moves only on I/O). `ctx.run` makes one attempt and never retries; a step
+  that writes must be safe to run again, its write keyed on something the caller repeats (an id in its input), as a
+  webhook keys on its delivery (ADR-0100). It answers a `StepOutcome`: a 4xx
+  keeps its status, type and message; maintenance is the 503 `unavailable`, unreported, which `ctx.run` rejects with a
+  `RelayStepError` the dispatcher answers as `maintenanceRefusal()` (`isMaintenanceStepRefusal`); anything else is the
+  fixed 500, reported. The relay's own handler gets no `deps` (its steps do). `encodeStepCall`/`decodeStepCall` and
+  `stepOutcomeResponse`/`decodeStepOutcome` are its wire for another isolate: `{ input, requestId }` (the relay request's
+  id, a UUID, required) and the outcome, each at most `STEP_WIRE_MAX_BYTES` (a procedure's largest body).
+  `encodeStepCall` sends only a plain JSON value (`isPlainJson`: no `NaN`, infinity, `undefined`, `toJSON`, `Date`,
+  `Map`, class instance, bigint, sparse array or cycle), so JSON never changes what the step validates; `answerRelay`'s
+  `ctx.run` applies the same rule on every runtime, a refused input being the fixed 500 reported as `step_wire` and
+  never reaching the step. A caller whose
+  answer crosses that wire passes `StepRunContext.maxOutputBytes`: an encoded `{ result }` above it is the
+  `step_output_too_large` fault before the commit, so nothing it wrote is kept. On Cloudflare see "The Cloudflare runtime".
 
 ## Stored files
 
@@ -1311,8 +1352,8 @@ object directly over `bunSqliteStorage` (the IAM binding, the assets, the crash 
   and checks its digest instead of compiling the contract, which would not fit a large contract's evaluated schemas
   and its compile in the isolate's 128 MB.
   `createContractWorker(load, { migrations, approvedContract })` registers the loader; the Worker's `fetch` answers a
-  GET or HEAD a static endpoint serves itself (`answerStatic` over `bootStatics`, built once per env from the bundled
-  artifact, with the object's endpoint check, authorization and header policy; any refusal goes to the object), and
+  GET or HEAD a static endpoint serves itself (`answerStatic` over `bootStatics`, built once per env from the Worker's
+  selection, with the object's endpoint check, authorization and header policy; any refusal goes to the object), and
   for every other request removes `X-Fabrika-Tick` (`TICK_HEADER`), sets the proxy secret and forwards the request
   to the object `FABRIKA_APPLICATION_OBJECT` names in `FABRIKA_APPLICATION` (`application` without the object
   variables, an older deploy); its `scheduled` sends the repair tick there with the `scheduledTime`. Without
@@ -1321,6 +1362,33 @@ object directly over `bunSqliteStorage` (the IAM binding, the assets, the crash 
   none otherwise; Cloudflare reads it only when it creates the object. Its `fetch` first records the proxy's
   `X-Request-Id` on its trace (`recordRequestId`), which the proxy records on its own, so the two traces of one request
   share the attribute.
+- **The Worker answers a relay row itself; the object only runs its steps** (ADR-0100, `cloudflare/relay.ts`). On a
+  non-ops request no static answer took, the Worker plans over its selection (`workerSelection`: the decoded artifact,
+  the compiled table, the rows' digests and the header policy, built once per env and shared with the static answers).
+  A Worker whose artifact holds no `"kind":"relay"` (`mayDeclareRelay`, one scan of the bundled text per isolate) builds
+  it only for a GET or HEAD, as before relays, so its other requests never wait for the parse. A relay row's request
+  gets the endpoint check against the artifact's row first, so an unfronted request never loads the application, then
+  the relay bound by `bindWorkerRelays` (once per env, after the environment's capture and `load()`): the relay leaf read off the
+  contract (`handlerOf`), never the handler tree, so no `deps` are built, no step handler, database, workload credential
+  or IAM is bound; the egress guard on the isolate's `fetch`; a relay that declares `clientCertificates` refused. A
+  relay that did not bind answers the fixed 503 (`relay_unbound`, logged once) and never reaches the object. Errors take
+  `errorResponse` and the header policy, a step's maintenance refusal is `maintenanceRefusal()`, and another 5xx is
+  reported through `FABRIKA_OPERATIONS_DSN` (`relayFailures`, built from the selection). `ctx.run.<step>` is a `POST` to `RELAY_STEP_PATH` (`/__fabrika/relay-step`,
+  which no row serves) on the object ordinary traffic reaches, with the proxy secret, `RELAY_STEP_HEADER`
+  `<mount>.<step>`, the proxy's `X-Request-Id` and `redirect: 'manual'`, its answer read within `STEP_WIRE_MAX_BYTES`
+  under the relay's signal. An input JSON cannot represent or whose call passes the bound is never sent; it, a failed or
+  aborted transport, and an answer past the bound or off the wire are the fixed 500, as a step the signal cancelled in
+  process is, each reported once as the `step_wire` fault under `<mount>.steps.<step>` with no request data. The
+  object's own fixed 500 of a failed step is not reported again: the object reported it where the step ran. The Worker deletes `RELAY_STEP_HEADER` beside `X-Fabrika-Tick` from
+  every request it forwards, and builds the forwarded request from its parts (Lopata merges the headers of
+  `new Request(request, { headers })`, keeping a deleted one). The object takes the header only after its proxy secret,
+  in `#serve` under the event's barrier: anything but a `POST` to `RELAY_STEP_PATH` naming `<mount>.<step>` with a
+  strict `{ input, requestId }` body is a 400, an unknown step the 404 outcome, else `ContractApp.runStep` (a `write`)
+  with `maxOutputBytes` `STEP_WIRE_MAX_BYTES`, so an output its answer could not carry rolls back instead of committing.
+  The object boots with `servesRelays` unset, so a relay row that reaches it is still the 503 `relay_elsewhere`. Lopata
+  shows neither workerd's request body limits, streaming back-pressure, a Worker's CPU limit nor the stub's abort
+  propagation; and its global `Response` is a subclass of which `Response.json(…)` makes no instance, so a relay that
+  answers `Response.json` fails `relay_answer` there (`cloudflare-relay-fixture/` builds its answers with `new Response`).
 - **An ops request reaches only framework code and never boots the application** (ADR-0069, `cloudflare/ops.ts`). The
   Worker first runs `opsAuthenticated` (the ops row's method and `X-Fabrika-Endpoint` from `opsProxyRow()`, the key's
   digest against `FABRIKA_OPS_KEY_DIGESTS` in constant time), then sends the request to the object its body's `object`

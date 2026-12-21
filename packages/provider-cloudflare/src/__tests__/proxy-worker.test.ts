@@ -12,6 +12,7 @@ import {
 	type MintFromGrantInput,
 	type MintFromGrantResult,
 	PROXY_SECRET_HEADER,
+	RELAY_CONTENT_TYPE,
 	REQUEST_ID_SPAN_ATTRIBUTE,
 	requirementDigest,
 	RESOURCE_ACCESS_TOKEN_TYP,
@@ -690,6 +691,18 @@ describe('Cloudflare proxy Worker — a contract app', () => {
 		delegation: null,
 		authorization: 'forward',
 	} satisfies EndpointRules & { id: string }
+	/** A relay mount's rows (ADR-0100): any media type, the caller's own `Authorization` forwarded. */
+	const relays = (['PUT', 'PATCH', 'DELETE'] as const).map((method) => ({
+		id: `cli.${method.toLowerCase()}`,
+		kind: 'relay',
+		method,
+		path: '/cli/*',
+		callers: [],
+		requirement: null,
+		admission: { contentTypes: [RELAY_CONTENT_TYPE], maxBytes: 104_857_600 },
+		delegation: null,
+		authorization: 'forward',
+	} satisfies EndpointRules & { id: string }))
 	const csp = { connectSrc: ['https://api.maps.example'], imgSrc: [], frameAncestors: [], scriptSrc: [], frameSrc: [], styleSrc: [], fontSrc: [] }
 	/** The application's own headers per path: a weaker policy than the proxy's, and downloads it labels itself. */
 	const answers: Record<string, Record<string, string>> = {
@@ -722,8 +735,9 @@ describe('Cloudflare proxy Worker — a contract app', () => {
 					{ ...feed, digest: requirementDigest(feed) },
 					{ ...dump, digest: requirementDigest(dump) },
 					{ ...billing, digest: requirementDigest(billing) },
+					...relays.map((relay) => ({ ...relay, digest: requirementDigest(relay) })),
 				],
-				reservedPrefixes: ['/api'],
+				reservedPrefixes: ['/api', '/cli'],
 				snapshot: `sha256:${'0'.repeat(64)}`,
 				csp,
 				operationsOrigin: 'https://operations.example.com',
@@ -991,6 +1005,42 @@ describe('Cloudflare proxy Worker — a contract app', () => {
 		expect(seen[0]?.headers.get(FORWARD_AUTHORIZATION_HEADER)).toBeNull()
 		expect(seen[0]?.headers.get('X-Fabrika-Token')).toBeNull()
 		expect(iam.mintFromKeyCalls).toBe(0)
+	})
+
+	test("a relay reaches the app with its method, its streamed body and the caller's own Authorization, never a platform key", async () => {
+		const seen: Request[] = []
+		const iam = new FakeIam()
+		const handler = createCloudflareProxyHandler(contractEnvironment(iam, seen))
+		const relay = (method: string, authorization: string) =>
+			handler(
+				new Request(`https://${HOST}/cli/v1/apps/a1?force=1`, {
+					method,
+					body: new ReadableStream<Uint8Array>({
+						start(controller) {
+							controller.enqueue(new TextEncoder().encode('chunk-1;'))
+							controller.enqueue(new TextEncoder().encode('chunk-2'))
+							controller.close()
+						},
+					}),
+					headers: { Authorization: authorization, 'Content-Type': 'application/x-tar' },
+				}),
+			)
+		for (const row of relays) {
+			expect((await relay(row.method, 'Bearer client-token')).status).toBe(200)
+			const forwarded = seen.at(-1)
+			expect(forwarded?.method).toBe(row.method)
+			expect(forwarded?.url).toBe(`https://${HOST}/cli/v1/apps/a1?force=1`)
+			expect(await forwarded?.text()).toBe('chunk-1;chunk-2')
+			expect(forwarded?.headers.get('Authorization')).toBe('Bearer client-token')
+			expect(forwarded?.headers.get(ENDPOINT_HEADER)).toBe(formatEndpointHeader(row.id, requirementDigest(row)))
+			expect(forwarded?.headers.get('X-Fabrika-Token')).toBeNull()
+			expect(forwarded?.headers.get(FORWARD_AUTHORIZATION_HEADER)).toBeNull()
+
+			expect((await relay(row.method, 'Bearer px_key')).status).toBe(200)
+			expect(seen.at(-1)?.headers.get('Authorization')).toBeNull()
+			expect(await seen.at(-1)?.text()).toBe('chunk-1;chunk-2')
+		}
+		expect(iam.mintTokenCalls + iam.mintFromKeyCalls + iam.jwksCalls).toBe(0)
 	})
 
 	test('a key request reaches the app with the token, the endpoint, and the minted token as its Authorization, never the key', async () => {

@@ -9,7 +9,14 @@
  *     make the Caddy layer itself fail-closed.
  */
 
-import { FABRIKA_HOP_HEADERS, IAM_PROXY_SECRET_VARIABLE, LOCALE_COOKIE, PROXY_SECRET_HEADER, proxySecretVariable } from '@fabrika/auth-core'
+import {
+	FABRIKA_HOP_HEADERS,
+	IAM_PROXY_SECRET_VARIABLE,
+	LOCALE_COOKIE,
+	PROXY_SECRET_HEADER,
+	proxySecretVariable,
+	RELAY_STEP_HEADER,
+} from '@fabrika/auth-core'
 import {
 	CLIENT_ADDRESS_HEADER,
 	DELEGATION_HEADER,
@@ -281,6 +288,7 @@ describe('the per-app chain is fail-closed by construction', () => {
 							ENDPOINT_HEADER,
 							DELEGATION_HEADER,
 							PROXY_SECRET_HEADER,
+							RELAY_STEP_HEADER,
 							REQUEST_ID_HEADER,
 							...UNTRUSTED_FORWARD_HEADERS,
 						],

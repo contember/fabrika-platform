@@ -398,9 +398,12 @@ export class Invocation {
 		return this.#transaction.enclose(work, { site, held })
 	}
 
-	/** Commits; a request the caller abandoned meanwhile rolls back instead. */
-	async commit(signal: AbortSignal | null): Promise<void> {
-		if (signal?.aborted === true) {
+	/**
+	 * Commits; a request the caller abandoned meanwhile rolls back instead, and so does one past `deadlineAt` (a
+	 * `performance.now()` time), whose abort timer synchronous work may have kept from firing.
+	 */
+	async commit(signal: AbortSignal | null, deadlineAt?: number): Promise<void> {
+		if (signal?.aborted === true || (deadlineAt !== undefined && performance.now() >= deadlineAt)) {
 			await this.#transaction.rollback()
 			throw new ServerFault(
 				'request_cancelled',

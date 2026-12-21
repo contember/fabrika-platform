@@ -9,24 +9,41 @@ export function readBearer(header: string | null): string | null {
 	return match ? (match[1]?.trim() ?? null) : null
 }
 
+// One credential (RFC 9110 §11.4): an auth-scheme, whitespace, and a token68. A comma-joined list never matches.
+const SINGLE_CREDENTIAL = /^([!#$%&'*+.^_`|~0-9A-Za-z-]+)[ \t]+([A-Za-z0-9._~+/-]+=*)$/
+const BASE64 = /^[A-Za-z0-9+/]+=*$/
+
 /**
- * Whether an `Authorization` value carries a platform key anywhere: the header itself, or the user or password of Basic
- * credentials. Such a value is never forwarded to an application, whatever its row says: a key sent to a webhook URL
- * by mistake must not reach application code.
+ * Whether an `Authorization` value may carry a platform key: a credential (or its scheme) that starts with the key
+ * prefix, a Basic user or password that does, or a value this check cannot read as exactly one credential. Such a value
+ * is never forwarded to an application, whatever its row says: a key sent to a webhook URL by mistake must not reach
+ * application code. A key is read only from the start (IAM, `readBearer`), so a long bearer that holds the prefix
+ * elsewhere still passes.
  */
 export function carriesPlatformKey(header: string, keyPrefix: string): boolean {
-	if (header.includes(keyPrefix)) {
+	const credential = SINGLE_CREDENTIAL.exec(header.trim())
+	const scheme = credential?.[1]
+	const payload = credential?.[2]
+	if (scheme === undefined || payload === undefined) {
+		// Several credentials, or none readable: a lenient reader downstream may still find a key in one.
 		return true
 	}
-	const basic = /^Basic\s+([A-Za-z0-9+/=]+)$/i.exec(header.trim())
-	if (basic?.[1] === undefined) {
+	if (scheme.startsWith(keyPrefix) || payload.startsWith(keyPrefix)) {
+		return true
+	}
+	if (scheme.toLowerCase() !== 'basic') {
 		return false
 	}
+	if (!BASE64.test(payload)) {
+		return true
+	}
 	try {
-		return atob(basic[1]).includes(keyPrefix)
+		const decoded = atob(payload)
+		const separator = decoded.indexOf(':')
+		return separator < 0 || decoded.startsWith(keyPrefix) || decoded.slice(separator + 1).startsWith(keyPrefix)
 	} catch {
-		// Not base64: the application refuses it as a verifier would, and it holds no readable key.
-		return false
+		// Not canonical base64: a lenient decoder downstream may still read a key out of it.
+		return true
 	}
 }
 

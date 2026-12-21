@@ -74,11 +74,11 @@ crm/
 A **slice** is a directory `src/<slice>/` that owns one part of the domain. Every directory under `src/` is a slice
 except `src/db/`, `src/schemas/`, `src/shared/` and `src/__tests__/`. A slice has up to three modules, each optional:
 
-| Module                     | Holds                                                                                                     | Reaches data               |
-| -------------------------- | --------------------------------------------------------------------------------------------------------- | -------------------------- |
-| `src/<slice>/endpoints.ts` | the slice's group: procedures, each with its `.handle(…)`; its jobs, webhooks, link and export procedures | through `ctx`              |
-| `src/<slice>/logic.ts`     | business rules: pure functions over plain values; no `ctx`, no data, no I/O                               | no                         |
-| `src/<slice>/queries.ts`   | reusable data access: functions over the handle a handler passes in                                       | only through its parameter |
+| Module                     | Holds                                                                                                                             | Reaches data               |
+| -------------------------- | --------------------------------------------------------------------------------------------------------------------------------- | -------------------------- |
+| `src/<slice>/endpoints.ts` | the slice's group: procedures, each with its `.handle(…)`; its jobs, webhooks, relays and their steps, link and export procedures | through `ctx`              |
+| `src/<slice>/logic.ts`     | business rules: pure functions over plain values; no `ctx`, no data, no I/O                                                       | no                         |
+| `src/<slice>/queries.ts`   | reusable data access: functions over the handle a handler passes in                                                               | only through its parameter |
 
 Another module in a slice (`src/deals/format.ts`) is plain code of that slice. It does not reach data and holds no
 handler. A slice that outgrows one `endpoints.ts` becomes two slices.
@@ -247,6 +247,9 @@ An import is judged by the file or package Bun loads for it:
   are claimed by a job (`claim`).
 - **A webhook** is declared and handled the same way; it keys idempotency on `ctx.delivery.key` or writes with
   `insert(…, { onConflict })`.
+- **A relay** (`app.relay`, [ADR-0100](../decisions/0100-an-application-relays-a-streamed-request-outside-its-transaction.md))
+  and its steps (`app.step`) are declared with their `.handle(…)` in the slice's `endpoints.ts`; the contract mounts the
+  relay by name. The relay's handler has no `ctx.db`: each step reaches data in a transaction of its own.
 - **A public procedure** is a procedure of a group like any other, with `access: { public: true }` and its `actions`;
   a group of public procedures only is `app.group({}, …)`. Its slice holds its handler and the table it inserts into.
 - **A link mount's procedures** and **an export's procedures** (the owner's side of a connector) carry their
@@ -296,7 +299,7 @@ An import is judged by the file or package Bun loads for it:
 | `logic-data-access`    | hint     | `logic.ts` that loads `@fabrika/db`, a `queries.ts` or a module of `src/db/`, or uses `ctx.db` or `ctx.sql`                                                                                                                                                                                                                              |
 | `cross-slice-queries`  | hint     | a module of one slice that loads another slice's `queries.ts`                                                                                                                                                                                                                                                                            |
 | `single-slice-queries` | hint     | a function of a slice's `queries.ts` that exactly one other slice uses (tests aside): it belongs in that slice's `queries.ts`; a function two slices use, or one a module outside every slice uses, stays                                                                                                                                |
-| `handler-location`     | hint     | `.handle(…)` on a `query`, `mutation`, `cron`, `webhook` or `export` procedure outside `src/<slice>/endpoints.ts`                                                                                                                                                                                                                        |
+| `handler-location`     | hint     | `.handle(…)` on a `query`, `mutation`, `cron`, `webhook`, `export`, `relay` or `step` outside `src/<slice>/endpoints.ts`                                                                                                                                                                                                                 |
 | `data-access-location` | hint     | `ctx.db` or `ctx.sql` outside `src/<slice>/endpoints.ts` and `queries.ts` (`logic.ts` reports `logic-data-access`)                                                                                                                                                                                                                       |
 
 - Hints do not apply to test files, the generated entrypoint or a generated module (named `*.gen.<ext>` or `*.generated.<ext>`,

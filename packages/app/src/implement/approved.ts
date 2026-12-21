@@ -9,6 +9,7 @@ import {
 	isAttachmentShape,
 	isFileShape,
 	isRedirectShape,
+	type RelayStepArtifact,
 	type SchemaShape,
 } from '@fabrika/auth-core'
 import type { Schema } from '../contract/define'
@@ -18,11 +19,17 @@ import { ServerFault } from './faults'
 
 type Slot = 'input' | 'output'
 
-const approved = new WeakMap<EndpointRow, Map<Slot, Schema>>()
+/** By the approved object the shape was read from: an endpoint row, or a relay step's artifact. */
+const approved = new WeakMap<object, Map<Slot, Schema>>()
 
 /** `schema`, the endpoint's input, once its shape is the row's. */
 export function approvedInput(row: EndpointRow, schema: Schema): Schema {
-	return approvedIn(row, 'input', row.input, schema)
+	return approvedIn(row, 'input', row.input, schema, `'${row.id}'`)
+}
+
+/** `schema`, a relay step's input or output, once its shape is the one the approved mount holds for the step. */
+export function approvedStepSchema(step: RelayStepArtifact, slot: Slot, schema: Schema, where: string): Schema {
+	return approvedIn(step, slot, step[slot], schema, where)
 }
 
 /**
@@ -34,18 +41,18 @@ export function approvedOutput(row: EndpointRow, schema: Schema): Schema {
 	if (output === null || isRedirectShape(output) || isAttachmentShape(output) || isFileShape(output)) {
 		return schema
 	}
-	return approvedIn(row, 'output', output, schema)
+	return approvedIn(row, 'output', output, schema, `'${row.id}'`)
 }
 
-function approvedIn(row: EndpointRow, slot: Slot, expected: SchemaShape | null, schema: Schema): Schema {
-	const checked = approved.get(row)
+function approvedIn(key: object, slot: Slot, expected: SchemaShape | null, schema: Schema, where: string): Schema {
+	const checked = approved.get(key)
 	if (checked?.get(slot) === schema) {
 		return schema
 	}
-	if (expected === null || !hasShape(schema, expected, `'${row.id}' ${slot}`)) {
-		throw new ServerFault('schema_unapproved', `'${row.id}': the ${slot} schema the application evaluated is not the one its approved contract holds`)
+	if (expected === null || !hasShape(schema, expected, `${where} ${slot}`)) {
+		throw new ServerFault('schema_unapproved', `${where}: the ${slot} schema the application evaluated is not the one its approved contract holds`)
 	}
-	approved.set(row, (checked ?? new Map<Slot, Schema>()).set(slot, schema))
+	approved.set(key, (checked ?? new Map<Slot, Schema>()).set(slot, schema))
 	return schema
 }
 

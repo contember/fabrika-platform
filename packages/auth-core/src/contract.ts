@@ -165,7 +165,35 @@ export const CONNECT_PREFIX = '/__fabrika/connect'
 /** An RPC mount's callers: a link holder reaches only its own link mount, and an `app:<id>` only an export. */
 export type RpcCaller = 'human' | 'machine' | 'agent'
 
-export type EndpointMethod = 'GET' | 'POST'
+/** An application row's method. `PUT`, `PATCH` and `DELETE` exist only on a relay row (ADR-0100). */
+export type EndpointMethod = 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE'
+
+/** The path prefix the platform owns on every application host: no authored path lies at or under it. */
+export const PLATFORM_PATH_PREFIX = '/__fabrika'
+
+/** The methods a relay mount may declare, each its own row (ADR-0100). */
+export const RELAY_METHODS = ['DELETE', 'GET', 'PATCH', 'POST', 'PUT'] as const satisfies readonly EndpointMethod[]
+
+export type RelayMethod = (typeof RELAY_METHODS)[number]
+
+/** The one content type of a relay row's admission: any media type (ADR-0100). No other row names it. */
+export const RELAY_CONTENT_TYPE = '*/*'
+
+/** The largest body a relay row admits: the bound the contract build, the artifact parser and the proxy share. */
+export const RELAY_MAX_BYTES = 100 * 1024 * 1024
+
+/** A literal path: non-empty segments of unreserved characters, none starting with `.`, so no `:param` and no `*`. */
+const RELAY_PREFIX = /^(?:\/[A-Za-z0-9_~-][A-Za-z0-9._~-]*)+$/
+
+/**
+ * A relay row's path, the one rule the contract build, the artifact parser and the proxy share (ADR-0100):
+ * `<prefix>/*` below a literal prefix of its own, never the whole host, never at or under the platform's prefix.
+ */
+export function isRelayPath(path: string): boolean {
+	if (!path.endsWith('/*')) return false
+	const prefix = path.slice(0, -'/*'.length)
+	return RELAY_PREFIX.test(prefix) && prefix !== PLATFORM_PATH_PREFIX && !prefix.startsWith(`${PLATFORM_PATH_PREFIX}/`)
+}
 
 /** Kinds that verify a credential, check the caller kind and the requirement. */
 export type CredentialedEndpointKind = 'query' | 'mutation' | 'spa' | 'upload' | 'download'
@@ -174,9 +202,10 @@ export type CredentialedEndpointKind = 'query' | 'mutation' | 'spa' | 'upload' |
  * Fixed anonymous kinds: no caller, no requirement, no token. `link-spa` is the shell of a link mount's SPA;
  * `public-spa` is an SPA anyone opens (`access: { public: true }`); `public` is a procedure anyone calls, whose handler
  * runs as the endpoint's own workload. A proxy that does not know `public` refuses the manifest that holds one, so no
- * proxy serves a public procedure without its admission rules.
+ * proxy serves a public procedure without its admission rules. `relay` is a relay mount's row (ADR-0100): any media
+ * type, the caller's own `Authorization` forwarded, its handler outside the invocation's transaction.
  */
-export type AnonymousEndpointKind = 'health' | 'form' | 'webhook' | 'link-spa' | 'public-spa' | 'public'
+export type AnonymousEndpointKind = 'health' | 'form' | 'webhook' | 'link-spa' | 'public-spa' | 'public' | 'relay'
 
 export type EndpointKind = CredentialedEndpointKind | AnonymousEndpointKind
 
@@ -223,7 +252,8 @@ interface EndpointRowBase {
 	readonly cache?: EndpointCache
 	/**
 	 * `forward`: the proxy passes the request's own `Authorization` to the application, never reading it as a platform
-	 * credential: a webhook row whose verifier (`basic`, `bearer`) compares it with the binding's secret. A value that
+	 * credential: a webhook row whose verifier (`basic`, `bearer`) compares it with the binding's secret, and every relay
+	 * row (ADR-0100). A value that
 	 * carries a `px_` key is still removed, and every other anonymous row loses the header (ADR-0022 rule 3). Absent
 	 * otherwise, so every other row keeps its digest.
 	 */
@@ -553,6 +583,7 @@ export type MountArtifact =
 	| HealthMountArtifact
 	| FormMountArtifact
 	| WebhookMountArtifact
+	| RelayMountArtifact
 
 export interface RpcMountArtifact {
 	readonly kind: 'rpc'
@@ -687,6 +718,33 @@ export interface WebhookMountArtifact {
 	readonly actions: readonly string[]
 	/** How long a delivery's handler may run after the last body byte, in ms; its body limit is its row's `admission`. */
 	readonly timeoutMs: number
+}
+
+/**
+ * A relay mount (ADR-0100): one row per method at `<prefix>/*`, whose handler runs outside any transaction and reaches
+ * the data only through its steps, each in a transaction of its own under the relay's workload `<mount>.relay`. Its
+ * body limit is its rows' `admission`.
+ */
+export interface RelayMountArtifact {
+	readonly kind: 'relay'
+	readonly prefix: string
+	/** Sorted; each is one row. */
+	readonly methods: readonly RelayMethod[]
+	/** How long the handler may run, in ms, the body's streaming included. */
+	readonly timeoutMs: number
+	readonly steps: Readonly<Record<string, RelayStepArtifact>>
+}
+
+/** One step of a relay: strict input and output, and how long it may run in its transaction. */
+export interface RelayStepArtifact {
+	readonly input: SchemaShape
+	readonly output: SchemaShape
+	readonly timeoutMs: number
+}
+
+/** A relay's site in `declared` and the name of its workload (of the kind `public`): `<mount>.relay`. */
+export function relaySite(mount: string): string {
+	return `${mount}.relay`
 }
 
 /**

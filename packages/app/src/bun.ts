@@ -117,6 +117,9 @@ async function loadDataLayer(): Promise<DataLayerOpeners> {
 	return { postgres: openPostgres, applicationSchema }
 }
 
+/** The largest request body the server reads at all: Bun's default. */
+const MAX_REQUEST_BODY_BYTES = 128 * 1024 * 1024
+
 /** How long a stopping process waits for the work its requests left running; a kicked run aborts at once. */
 const SHUTDOWN_DRAIN_MS = 10_000
 
@@ -579,6 +582,7 @@ async function startContractServer(
 		resolveHost,
 		presentsClientCertificates: true,
 		requireProxySecret: true,
+		servesRelays: true,
 		localEmailProviders: LOCAL_EMAIL_PROVIDERS,
 		connections: databaseConnections(environment.framework[DATABASE_CONNECTIONS]) ?? DEFAULT_DATABASE_CONNECTIONS,
 		projectWakes: wakes.project,
@@ -587,10 +591,25 @@ async function startContractServer(
 	})
 	wakes.attach(served.jobs)
 	// The work a request leaves running (a failure's report, a kicked run) is drained, within a bound, before the database closes.
-	const handler = createBunHandler({ fetch: (request, _env: undefined, exec) => served.fetch(request, exec) }, undefined, {
-		onBackgroundError: () => console.error('fabrika: a background task of a request failed'),
+	// Each request's own `server.timeout`, which a relay request lifts to its time (ADR-0100); Bun's default is 10 s.
+	const idleTimeouts = new WeakMap<Request, (seconds: number) => void>()
+	const handler = createBunHandler(
+		{ fetch: (request, _env: undefined, exec) => served.fetch(request, withIdleTimeout(exec, idleTimeouts.get(request))) },
+		undefined,
+		{
+			onBackgroundError: () => console.error('fabrika: a background task of a request failed'),
+		},
+	)
+	const server = Bun.serve({
+		port,
+		hostname: '0.0.0.0',
+		// Bun's default, pinned: it admits the largest relay body (RELAY_MAX_BYTES, 100 MiB), which each relay row bounds itself.
+		maxRequestBodySize: MAX_REQUEST_BODY_BYTES,
+		fetch: (request, server) => {
+			idleTimeouts.set(request, (seconds) => server.timeout(request, seconds))
+			return handler.fetch(request)
+		},
 	})
-	const server = Bun.serve({ port, hostname: '0.0.0.0', fetch: (request) => handler.fetch(request) })
 	// The crontab may never fire; the serving process notices a job that stopped succeeding without being invoked, and a
 	// wake another container wrote.
 	const check = () => {
@@ -614,6 +633,11 @@ async function startContractServer(
 	}
 	process.once('SIGTERM', () => void stop().then(() => process.exit(0)))
 	return { port: server.port ?? port, stop }
+}
+
+/** `exec` of one request, with its connection's idle timeout when the server handed one. */
+function withIdleTimeout(exec: RequestExecutionContext, idleTimeout: ((seconds: number) => void) | undefined): RequestExecutionContext {
+	return idleTimeout === undefined ? exec : { waitUntil: (promise) => exec.waitUntil(promise), idleTimeout }
 }
 
 /**

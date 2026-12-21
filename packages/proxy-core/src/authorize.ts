@@ -140,8 +140,8 @@ export type Decision =
 		/** The `Access-Control-Allow-Origin` the answer carries: the request's admitted origin, `*`, or none. */
 		crossOrigin: string | null
 		/**
-		 * Whether the request's own `Authorization` reaches the application: on the ops row, and on a webhook row that
-		 * forwards it unless it carries a platform key. Every other anonymous request loses it (ADR-0022 rule 3).
+		 * Whether the request's own `Authorization` reaches the application: on the ops row, and on a webhook or relay row
+		 * that forwards it unless it carries a platform key. Every other anonymous request loses it (ADR-0022 rule 3).
 		 */
 		forwardsAuthorization: boolean
 	}
@@ -935,9 +935,10 @@ const PREFLIGHTLESS_TYPES: readonly string[] = [FORM_MULTIPART_TYPE, FORM_URLENC
 
 /**
  * An anonymous body a browser sends without a preflight is admitted only from the application's own origin or one the
- * row admits (ADR-0022 "Cross-origin endpoints", the browser admission matrix): a multipart form, and a public
- * procedure's multipart or urlencoded body. The proxy refuses at the request what it refuses at the preflight of a JSON
- * body. A request without `Origin` is no browser's cross-origin request; `Origin: null` names no origin and is refused.
+ * row admits (ADR-0022 "Cross-origin endpoints", the browser admission matrix): a multipart form, a public
+ * procedure's multipart or urlencoded body, and every relay request (ADR-0100). The proxy refuses at the request what
+ * it refuses at the preflight of a JSON body. A request without `Origin` is no browser's cross-origin request; `Origin:
+ * null` names no origin and is refused.
  */
 function admitFormOrigin(app: ProxyApp, row: ManifestEndpointRow, request: ForwardedRequest, crossOrigin: string | null): Denial | null {
 	const origin = request.headers.get(ORIGIN_HEADER)
@@ -947,8 +948,14 @@ function admitFormOrigin(app: ProxyApp, row: ManifestEndpointRow, request: Forwa
 	return origin === `${app.scheme}://${request.url.host}` ? null : { outcome: 'deny', status: 403, reason: 'cross_origin' }
 }
 
-/** A form that takes files (whatever this request sends), or a public procedure's request of a preflightless type. */
+/**
+ * A form that takes files (whatever this request sends), a public procedure's request of a preflightless type, or any
+ * relay request: a relay admits every media type and has no cross-origin form, so its own origin is the only browser one.
+ */
 function preflightless(row: ManifestEndpointRow, headers: Headers): boolean {
+	if (row.kind === 'relay') {
+		return true
+	}
 	if (row.kind === 'form') {
 		return row.admission?.contentTypes.includes(FORM_MULTIPART_TYPE) ?? false
 	}
@@ -959,9 +966,12 @@ function mediaTypeOf(headers: Headers): string {
 	return headers.get('Content-Type')?.split(';')[0]?.trim().toLowerCase() ?? ''
 }
 
-/** An endpoint that admits a body admits only its declared media types (ADR-0022 rule 3, admission). */
+/**
+ * An endpoint that admits a body admits only its declared media types (ADR-0022 rule 3, admission); a relay row admits
+ * any, an absent `Content-Type` included (ADR-0100). Keyed on the kind, never on the admission, so it fails closed.
+ */
 function admitBody(row: ManifestEndpointRow, headers: Headers): Denial | null {
-	if (row.admission === null) {
+	if (row.admission === null || row.kind === 'relay') {
 		return null
 	}
 	return row.admission.contentTypes.includes(mediaTypeOf(headers)) ? null : { outcome: 'deny', status: 400, reason: 'content_type' }
@@ -993,7 +1003,7 @@ function isDocumentNavigation(headers: Headers): boolean {
 
 /**
  * The `Authorization` of an anonymous request goes on only on a `protocol` row, whose receiver authenticates the caller
- * itself (ADR-0069: the ops key reaches framework code only), and on a webhook row that forwards it, never with a
+ * itself (ADR-0069: the ops key reaches framework code only), and on a webhook or relay row that forwards it, never with a
  * platform key. The proxy reads no credential from it either way: no key lookup, no session.
  */
 function forwardsAuthorization(row: ManifestEndpointRow, request: ForwardedRequest): boolean {

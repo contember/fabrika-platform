@@ -129,18 +129,23 @@ function sortedJson(value: unknown): string {
 
 /** The output, projected and validated whole, as `outputResponse` answers it. */
 export function validatedOutput(row: EndpointRow, schema: Schema, result: unknown): unknown {
+	return validatedResult(`'${row.id}'`, schema, result)
+}
+
+/** `result` projected and validated by `schema`, the output of the site `where` names; a refusal is `output_refused`. */
+export function validatedResult(where: string, schema: Schema, result: unknown): unknown {
 	let projected: unknown
 	try {
 		projected = project(schema, result)
 	} catch (error) {
 		if (error instanceof ProjectionRefusedError) {
-			throw new ServerFault('output_refused', `'${row.id}' returned a value no branch of its output union accepts`)
+			throw new ServerFault('output_refused', `${where} returned a value no branch of its output union accepts`)
 		}
 		throw error
 	}
 	const output = z.safeParse(zodSchemaOf(schema), projected)
 	if (!output.success) {
-		throw new ServerFault('output_refused', `'${row.id}' returned a value its output schema refuses`)
+		throw new ServerFault('output_refused', `${where} returned a value its output schema refuses`)
 	}
 	return output.data
 }

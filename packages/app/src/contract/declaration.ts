@@ -51,7 +51,7 @@ export type SurfaceSection = (typeof SURFACE_SECTIONS)[number]
  * records every other key of its options in `unknownOptions`, so an option can never replace what the builder set;
  * `buildArtifact` refuses a non-empty `unknownOptions`. A reader of source fills it the same way.
  */
-export type Builder = 'procedure' | 'rpc' | 'link' | 'spa' | 'webhook' | 'fileKind' | 'cron' | 'export' | 'attachment'
+export type Builder = 'procedure' | 'rpc' | 'link' | 'spa' | 'webhook' | 'relay' | 'step' | 'fileKind' | 'cron' | 'export' | 'attachment'
 
 export interface BuilderFields {
 	readonly options: readonly string[]
@@ -64,6 +64,8 @@ export const BUILDER_FIELDS: Readonly<Record<Builder, BuilderFields>> = {
 	link: { options: ['spa', 'dimension', 'grants', 'issuedBy', 'maxDays', 'procedures'], owned: ['kind', 'prefix'] },
 	spa: { options: ['dir', 'access', 'browserConfig'], owned: ['kind', 'prefix'] },
 	webhook: { options: ['scheme', 'boundTo', 'actions', 'input', 'limits'], owned: ['kind', 'path'] },
+	relay: { options: ['methods', 'actions', 'steps', 'limits'], owned: ['kind', 'prefix'] },
+	step: { options: ['input', 'output', 'limits'], owned: [] },
 	fileKind: { options: ['types', 'maxBytes', 'scan', 'inline'], owned: ['kind'] },
 	cron: { options: ['actions', 'limits', 'retries'], owned: ['kind', 'schedule'] },
 	export: { options: ['version', 'consumers', 'audience', 'procedures'], owned: ['kind'] },
@@ -272,6 +274,7 @@ export type MountDeclaration<S> =
 	| SpaMountDeclaration
 	| HealthMountDeclaration
 	| WebhookMountDeclaration<S>
+	| RelayMountDeclaration<S>
 
 export interface RpcMountDeclaration<S> extends OptionsRecord {
 	readonly kind: 'rpc'
@@ -321,6 +324,32 @@ export interface WebhookMountDeclaration<S> extends OptionsRecord {
 	readonly limits?: unknown
 	/** What a webhook of the staged kit declares off the paved road. */
 	readonly declared?: unknown
+}
+
+/**
+ * A relay (`app.relay(prefix, …)`, ADR-0100): every request below `prefix` by one of `methods`, served by a handler
+ * outside any transaction that reaches the data only through `steps`, under the workload `<mount>.relay` holding
+ * `actions`.
+ */
+export interface RelayMountDeclaration<S> extends OptionsRecord {
+	readonly kind: 'relay'
+	readonly prefix: string
+	/** As written; `buildArtifact` checks each is a relay method, once. */
+	readonly methods: readonly string[]
+	readonly actions: readonly string[]
+	readonly steps: Readonly<Record<string, RelayStepDeclaration<S>>>
+	/** `{ maxBytes?, timeoutMs? }`, as written; `buildArtifact` checks each against its ceiling. */
+	readonly limits?: unknown
+	/** What a relay of the staged kit declares off the paved road: its `egress` only. */
+	readonly declared?: unknown
+}
+
+/** One step of a relay (`app.step({ input, output, limits? })`): it runs in a transaction of its own. */
+export interface RelayStepDeclaration<S> extends OptionsRecord {
+	readonly input: S
+	readonly output: S
+	/** `{ timeoutMs? }`, as written; `buildArtifact` checks it against its ceiling. */
+	readonly limits?: unknown
 }
 
 /**

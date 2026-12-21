@@ -3,8 +3,8 @@ name: fabrika-app
 version: 0.9.0-dev.106
 description: >
   How to write and change a Fabrika application: src/vocabulary.ts, db/migrations/, src/db/tables.ts, the
-  slices' endpoints.ts with their handlers, fabrika.contract.ts, jobs, files, webhooks, share links, connectors
-  and the tests. Use whenever the repository has a fabrika.contract.ts, or the task adds an endpoint,
+  slices' endpoints.ts with their handlers, fabrika.contract.ts, jobs, files, webhooks, share links, connectors,
+  relays and the tests. Use whenever the repository has a fabrika.contract.ts, or the task adds an endpoint,
   a table, a migration, an action or a role.
 ---
 
@@ -274,7 +274,7 @@ Which promise the types, the checker, boot, the runtime or the approver keeps, a
 - A 401 or a 403 a test did not expect: never loosen the contract, a role, a policy or a test to pass. Tell the
   human which action or role the caller lacks.
 - When the task does not already ask for it, before you add a role, a grant, an action, a declared deviation, an
-  anonymous endpoint (a public procedure, its file field, a webhook, a link), an export or an import, or a job, or before you drop or rename a
+  anonymous endpoint (a public procedure, its file field, a webhook, a link, a relay), an export or an import, or a job, or before you drop or rename a
   column: say in one sentence what it lets someone do, and wait for a yes. A data repair goes to the operator, not
   into a job.
 - A file refused as protected: stop and ask. Do not move the change elsewhere.
@@ -306,7 +306,8 @@ bunx fabrika-check .                                        # once, after tsc; r
 `references/app-setup.md` shows) the application runs in one Durable Object over SQLite. Its `db/migrations/*.sql` are SQLite (`references/table-and-migration.md`), and the
 object applies them when it boots, so there is no `migrate` and no command needs a database URL or `FABRIKA_APP_ID`.
 The tests run on `@fabrika/db/testing-sqlite` (`references/tests.md`), in memory, and never skip. A handler holds the
-object's transaction, so its `limits.timeoutMs` is at most 25 s. A job's is at most 14 minutes, its default: longer
+object's transaction, so its `limits.timeoutMs` is at most 25 s; a relay's handler holds none, because the Worker runs it
+(`references/webhooks-links-connectors.md`). A job's is at most 14 minutes, its default: longer
 work claims a bounded batch per run, and the next run takes the rest (`references/jobs.md`). `ctx.sql` is SQLite there
 (`references/endpoint.md`). No `scan: true`: the checker, the deploy and the boot refuse it. A migration names no
 `fabrika_*` table but `REFERENCES fabrika_files (id)`. The deploy serves each SPA mount's
@@ -361,7 +362,8 @@ their errors, the caller, the components, routing, theming, screen tests), `tabl
 `ctx.url`, a mount's `compatibility`, another origin, members and labels), `tests.md` (`testKit`, a reused scope, a caller's label, confirming a file ran),
 `errors.md` (checker findings, type errors, runtime answers), `dev.md` (the seed and the preview), `jobs.md` (which dimension `ctx.within` names, the UTC
 day, queue tables and `claim`, e-mail through `ctx.mail` with attachments and unsubscribe, the outbox and `kicks`),
-`files.md` and `webhooks-links-connectors.md`, all under `references/`. Three are applications of their own:
+`files.md` and `webhooks-links-connectors.md` (also private services, and relays in front of another HTTP API), all
+under `references/`. Three are applications of their own:
 `start.md`, a new application before its first table (its first test, adding the first table, installing and updating
 this skill), `public-intake.md`, a public page, public procedures, a job that claims their rows, issues links and
 e-mails them, a link holder's files, HR's review with its history, and `relations.md`, access that rows of the

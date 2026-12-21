@@ -17,6 +17,9 @@ import {
 	OPS_METHOD,
 	OPS_ROW_ID,
 	OPS_ROW_PATH,
+	RELAY_CONTENT_TYPE,
+	RELAY_MAX_BYTES,
+	RELAY_METHODS,
 	requirementDigest,
 	sha256Hex,
 } from '@fabrika/auth-core'
@@ -548,6 +551,220 @@ describe('contract apps — an anyOf requirement', () => {
 		expect(digestOf(two.requirement)).toBe(two.digest)
 		const requirement = { kind: 'anyOf', actions: ['cash.audit'], access: { form: 'app' } }
 		expect(parsedWith({ ...two, requirement, digest: digestOf(requirement) })).toBeNull()
+	})
+})
+
+describe('contract apps — a relay row (ADR-0100)', () => {
+	const RELAY_BODY = { contentTypes: [RELAY_CONTENT_TYPE], maxBytes: 10_485_760 } as const
+	const rules = { id: 'cli.put', kind: 'relay', method: 'PUT', path: '/cli/*', admission: RELAY_BODY, authorization: 'forward' } as const
+	const relay = anonymousRow(rules)
+	// The table reserves the row's own prefix, so a refusal below is the row's.
+	const reservedOf = (row: unknown): string[] => {
+		const path = typeof row === 'object' && row !== null && 'path' in row ? row.path : undefined
+		return typeof path === 'string' && path.endsWith('/*') ? [path.slice(0, -'/*'.length)] : []
+	}
+	const parses = (row: unknown): boolean => parseProxyManifest({ apps: [{ ...contractAppWith([], reservedOf(row)), endpoints: [row] }] }) !== null
+
+	test('parses unchanged for every relay method, up to the largest body', () => {
+		const rows = RELAY_METHODS.map((method) => anonymousRow({ ...rules, id: `cli.${method.toLowerCase()}`, method }))
+		const app = contractAppWith(rows, ['/cli'])
+		expect(parseProxyManifest({ apps: [app] })).toEqual({ apps: [app] })
+		expect(RELAY_MAX_BYTES).toBe(104_857_600)
+		expect(parses(anonymousRow({ ...rules, admission: { contentTypes: [RELAY_CONTENT_TYPE], maxBytes: RELAY_MAX_BYTES } }))).toBe(true)
+	})
+
+	// Each refused row carries its true digest, so only the relay's form refuses it.
+	test.each<[string, Parameters<typeof anonymousRow>[0]]>([
+		["no forwarding of the caller's Authorization", { id: rules.id, kind: rules.kind, method: rules.method, path: rules.path, admission: RELAY_BODY }],
+		['no admission', { ...rules, admission: null }],
+		['no body limit', { ...rules, admission: { contentTypes: [RELAY_CONTENT_TYPE], maxBytes: null } }],
+		['a body limit above 100 MiB', { ...rules, admission: { contentTypes: [RELAY_CONTENT_TYPE], maxBytes: RELAY_MAX_BYTES + 1 } }],
+		['an empty body limit', { ...rules, admission: { contentTypes: [RELAY_CONTENT_TYPE], maxBytes: 0 } }],
+		['a fractional body limit', { ...rules, admission: { contentTypes: [RELAY_CONTENT_TYPE], maxBytes: 1.5 } }],
+		['a named media type', { ...rules, admission: { contentTypes: ['application/octet-stream'], maxBytes: 1024 } }],
+		['a named media type beside any', { ...rules, admission: { contentTypes: [RELAY_CONTENT_TYPE, 'application/json'], maxBytes: 1024 } }],
+		['a literal path', { ...rules, path: '/cli' }],
+		['a literal path below the prefix', { ...rules, path: '/cli/upload' }],
+		['a parameter for its last segment', { ...rules, path: '/cli/:rest' }],
+		['the whole host', { ...rules, path: '/*' }],
+		["the framework's own prefix", { ...rules, path: '/__fabrika/*' }],
+		["a path under the framework's own prefix", { ...rules, path: '/__fabrika/push/*' }],
+		['a parameter in its prefix', { ...rules, path: '/cli/:x/*' }],
+		['a cross-origin form for the environment', { ...rules, crossOrigin: 'environment' }],
+		['a cross-origin form for any origin', { ...rules, crossOrigin: 'any' }],
+		['a file answer', { ...rules, response: 'file' }],
+		['a cached answer', { ...rules, method: 'GET', cache: { maxAgeSeconds: 60 } }],
+	])('refuses a relay row with %s', (_name, fields) => {
+		expect(parses(anonymousRow(fields))).toBe(false)
+	})
+
+	test('refuses a table that does not reserve the prefix of each relay row', () => {
+		const spa = anonymousRow({ id: 'site', kind: 'public-spa', method: 'GET', path: '/*', admission: null })
+		const other = anonymousRow({ ...rules, id: 'up.put', path: '/upstream/*' })
+		const accepted = contractAppWith([relay, other, spa], ['/cli', '/upstream'])
+		expect(parseProxyManifest({ apps: [accepted] })).toEqual({ apps: [accepted] })
+		for (const reservedPrefixes of [[], ['/upstream'], ['/cli/'], ['/cli/*'], ['/cl'], ['/cli/x'], ['/CLI']]) {
+			expect(parseProxyManifest({ apps: [{ ...accepted, reservedPrefixes }] })).toBeNull()
+		}
+		const table = { endpoints: [relay, spa], reservedPrefixes: [], snapshot: accepted.snapshot, csp: accepted.csp }
+		expect(() => contractProxyEntry({ id: 'notes@prod', hosts: ['notes.example.com'], upstream: 'notes:3000', scheme: 'https', table })).toThrow(
+			'(reservedPrefixes)',
+		)
+	})
+
+	test('refuses a caller, a requirement or a delegation, under their true digest', () => {
+		for (
+			const fields of [
+				{ callers: ['human'] as const, requirement: null, delegation: null },
+				{ callers: [] as const, requirement: { kind: 'member' } as const, delegation: null },
+				{ callers: [] as const, requirement: null, delegation: 'members' as const },
+			]
+		) {
+			const row = { ...rules, ...fields }
+			expect(parses({ ...row, digest: requirementDigest(row) })).toBe(false)
+		}
+	})
+
+	test('refuses a method no relay declares, under its true digest', () => {
+		// The digest of a row the types cannot express, computed as requirementDigest computes it; the first line proves the recipe.
+		const digestOf = (method: string) =>
+			`sha256:${
+				sha256Hex(
+					canonicalJson({
+						kind: rules.kind,
+						method,
+						path: rules.path,
+						callers: [],
+						requirement: null,
+						admission: RELAY_BODY,
+						delegation: null,
+						authorization: rules.authorization,
+					}),
+				)
+			}`
+		expect(digestOf(rules.method)).toBe(relay.digest)
+		for (const method of ['*', 'HEAD', 'OPTIONS', 'put', 'TRACE']) {
+			expect(parses({ ...relay, method, digest: digestOf(method) })).toBe(false)
+		}
+	})
+
+	test('refuses a digest that does not describe it', () => {
+		expect(parses({ ...relay, method: 'PATCH' })).toBe(false)
+		expect(parses({ ...relay, admission: { ...RELAY_BODY, maxBytes: 1024 } })).toBe(false)
+	})
+
+	test.each(
+		[
+			['health', '/healthz'],
+			['form', '/contact'],
+			['webhook', '/hooks/mail/:bindingId'],
+			['link-spa', '/s/*'],
+			['public', '/api/notes.archive'],
+			['public-spa', '/site/*'],
+		] as const,
+	)('refuses PUT, PATCH and DELETE on a %s row', (kind, path) => {
+		expect(parses(anonymousRow({ id: 'x', kind, method: 'GET', path, admission: null }))).toBe(true)
+		for (const method of ['PUT', 'PATCH', 'DELETE'] as const) {
+			expect(parses(anonymousRow({ id: 'x', kind, method, path, admission: null }))).toBe(false)
+		}
+	})
+
+	test.each(['query', 'mutation', 'spa', 'upload', 'download'] as const)('refuses PUT, PATCH and DELETE on a %s row', (kind) => {
+		const row = (method: 'GET' | 'PUT' | 'PATCH' | 'DELETE') =>
+			endpointRow({ id: 'x', kind, method, path: '/x', callers: ['human'], requirement: { kind: 'member' }, admission: null })
+		expect(parses(row('GET'))).toBe(true)
+		for (const method of ['PUT', 'PATCH', 'DELETE'] as const) {
+			expect(parses(row(method))).toBe(false)
+		}
+	})
+
+	test('refuses any media type on every other row, an installation row included', () => {
+		const any = { contentTypes: [RELAY_CONTENT_TYPE], maxBytes: 1024 } as const
+		expect(parses(anonymousRow({ id: 'x', kind: 'public', method: 'POST', path: '/x', admission: { ...any, contentTypes: ['text/plain'] } }))).toBe(
+			true,
+		)
+		expect(parses(anonymousRow({ id: 'x', kind: 'public', method: 'POST', path: '/x', admission: any }))).toBe(false)
+		expect(parses(anonymousRow({ id: 'x', kind: 'form', method: 'POST', path: '/x', admission: any }))).toBe(false)
+		expect(parses(anonymousRow({ id: 'x', kind: 'webhook', method: 'POST', path: '/x/:bindingId', admission: any, authorization: 'forward' }))).toBe(
+			false,
+		)
+		const upload = endpointRow({
+			id: 'x',
+			kind: 'upload',
+			method: 'POST',
+			path: '/x',
+			callers: ['human'],
+			requirement: { kind: 'member' },
+			admission: any,
+		})
+		expect(parses(upload)).toBe(false)
+		const protocol: InstallationAnonymousEndpoint = {
+			id: 'x',
+			kind: 'protocol',
+			method: 'POST',
+			path: '/x',
+			callers: [],
+			requirement: null,
+			admission: any,
+			oauth: null,
+		}
+		expect(parseProxyManifest({ apps: [installationAppWith([installationRow(protocol)])] })).toBeNull()
+		const named = installationRow({ ...protocol, admission: { ...any, contentTypes: ['text/plain'] } })
+		expect(parseProxyManifest({ apps: [installationAppWith([named])] })).not.toBeNull()
+	})
+
+	test("refuses the forwarding of Authorization on every anonymous row but a webhook's and a relay's", () => {
+		const forwarding = {
+			method: 'POST',
+			path: '/x',
+			admission: { contentTypes: ['application/json'], maxBytes: 1024 },
+			authorization: 'forward',
+		} as const
+		for (const kind of ['form', 'public', 'health', 'link-spa'] as const) {
+			expect(parses(anonymousRow({ ...forwarding, id: 'x', kind }))).toBe(false)
+		}
+		expect(parses(anonymousRow({ ...forwarding, id: 'x', kind: 'webhook', path: '/x/:bindingId' }))).toBe(true)
+	})
+
+	test('an installation row refuses PUT, PATCH and DELETE: its method * serves every method', () => {
+		const rules: InstallationAnonymousEndpoint = {
+			id: 'x',
+			kind: 'protocol',
+			method: 'POST',
+			path: '/x/*',
+			callers: [],
+			requirement: null,
+			admission: null,
+			oauth: null,
+		}
+		expect(parseProxyManifest({ apps: [installationAppWith([installationRow(rules)])] })).not.toBeNull()
+		for (const method of ['PUT', 'PATCH', 'DELETE'] as const) {
+			expect(parseProxyManifest({ apps: [installationAppWith([installationRow({ ...rules, method })])] })).toBeNull()
+		}
+	})
+
+	test('an installation entry has no relay row: its own forms serve every method', () => {
+		expect(parseProxyManifest({ apps: [{ ...installationAppWith([]), endpoints: [{ ...relay, oauth: null }] }] })).toBeNull()
+		expect(parseProxyManifest({ apps: [{ ...installationAppWith([]), endpoints: [relay] }] })).toBeNull()
+	})
+
+	test('contractProxyTable carries the forwarding onto the relay row, and the entry parses', () => {
+		const endpoint = {
+			...rules,
+			source: { kind: 'mount', name: 'cli' },
+			callers: [],
+			requirement: null,
+			input: null,
+			output: null,
+		} satisfies EndpointRow
+		const table = contractProxyTable({
+			...notesArtifact,
+			endpoints: [...notesArtifact.endpoints, endpoint],
+			reservedPrefixes: [...notesArtifact.reservedPrefixes, '/cli'],
+		})
+		expect(table.endpoints.find((row) => row.id === rules.id)).toEqual(relay)
+		const entry = contractProxyEntry({ id: 'notes@prod', hosts: ['notes.example.com'], upstream: 'notes:3000', scheme: 'https', table })
+		expect(parseProxyManifest({ apps: [entry] })).toEqual({ apps: [entry] })
 	})
 })
 
