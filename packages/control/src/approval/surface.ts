@@ -8,7 +8,18 @@ import {
 	type SchemaShape,
 } from '@fabrika/auth-core'
 import { SURFACE_REACHES, type SurfaceEndpointDto, type SurfaceNoteDto, type SurfaceNoteTopic, type SurfaceReach } from '@fabrika/control-contract'
-import { attachmentName, bucketBounds, crossOriginReach, endpointReach, opaqueRoots, requirementPhrase, runPhrase, storedFileName } from './diff'
+import {
+	attachmentName,
+	bucketBounds,
+	crossOriginReach,
+	endpointReach,
+	opaqueRoots,
+	relayAdmission,
+	requirementPhrase,
+	runPhrase,
+	seconds,
+	storedFileName,
+} from './diff'
 import { type AccessSnapshot, compareText } from './snapshot'
 
 /**
@@ -58,6 +69,10 @@ function notesOf(contract: ContractArtifact, roots: ReadonlySet<string>, row: En
 	const rules = contract.procedures?.[row.id]
 	if (rules !== undefined) notes.push(...procedureProtection(row, rules, taken.length > 0))
 	if (mount?.kind === 'webhook') note('signature', `verifies a ${mount.scheme} signature`)
+	if (mount?.kind === 'relay') {
+		note('body-limit', `admits ${relayAdmission(row)}`)
+		note('limits', `runs at most ${seconds(mount.timeoutMs)} outside any transaction, below \`${mount.prefix}\``)
+	}
 	return notes
 }
 

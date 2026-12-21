@@ -1113,6 +1113,14 @@ other environment, before the provider prepares anything, and the write maps a r
   `verify`). The record can be ahead of the database (one reset outside a run, a Cloudflare object not yet booted on the
   version without the barrier): there Control refuses an edit the runner would take. The approval diff's "Migration … changes" line remains for a file published but
   never run.
+- **A relay (ADR-0100) is shown in three places of the diff** (`approval-relays.test.ts`): each method's row as an
+  endpoint anyone calls (closer review; its body bound is the row's admission), the mount (prefix, methods, handler
+  time, each step's input, output and time, `relayChanges`), and its site `<mount>.relay` (actions, egress), named
+  `` Relay `<mount>` `` but kept an `endpoint` subject, because a plan's endpoint fragment holds `declared[<site>]`. Any
+  row whose requirement becomes `null`, a relay's included, is `endpoint.public` with closer review (`anyone-calls`); only
+  a public SPA's is a plain widening. A removed reserved prefix widens only when an endpoint declared outside it now
+  answers one of its paths. A line's subject leaves out `method` for `PUT`, `PATCH` and `DELETE`, so a Control released
+  before relays still reads a stored classification after a rollback.
 - **An opaque root is derived from the artifact, never a field of it (`opaqueRoots`, `diff.ts`).** A root dimension
   (`in: null`) that no `dimension`-mode table owns has no row to check a value against: an application-wide grant admits
   any well-formed value, as `boot` derives it from the same `tables`. The diff shows one becoming opaque as a widening

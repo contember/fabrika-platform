@@ -1,9 +1,10 @@
-import { applicationRelease, type ContractArtifact, releaseFrom } from '@fabrika/auth-core'
+import { applicationRelease, type ContractArtifact, releaseFrom, type SchemaShape } from '@fabrika/auth-core'
 import { describe, expect, test } from 'bun:test'
 import { notesArtifact } from '../../../auth-core/src/__tests__/fixtures/notes-artifact'
 import {
 	assertCloudflareContract,
 	capsJobSegments,
+	CLOUDFLARE_MAX_HANDLER_MS,
 	needsMinuteTick,
 	pinsGeneratedEntry,
 	recordsMigrationBookmark,
@@ -180,6 +181,37 @@ describe('servesServices (ADR-0097)', () => {
 		)
 		expect(() => assertCloudflareContract(serving, { ...gates, servesServices: true })).not.toThrow()
 		expect(() => assertCloudflareContract(notesArtifact, { ...gates, servesServices: false })).not.toThrow()
+	})
+})
+
+describe('a relay on Cloudflare (ADR-0100)', () => {
+	const gates = { capsSegments: true, servesSql: true, servesServices: true }
+	const shape: SchemaShape = { type: 'object', fields: {} }
+	const relaying = (stepMs: number, relayMs: number): ContractArtifact => ({
+		...notesArtifact,
+		mounts: {
+			...notesArtifact.mounts,
+			upstream: {
+				kind: 'relay',
+				prefix: '/upstream',
+				methods: ['GET'],
+				timeoutMs: relayMs,
+				steps: { authorize: { input: shape, output: shape, timeoutMs: stepMs } },
+			},
+		},
+	})
+
+	test("a step runs in the object's transaction, so one longer than a handler may run is refused", () => {
+		expect(() => assertCloudflareContract(relaying(CLOUDFLARE_MAX_HANDLER_MS + 1, 60_000), gates)).toThrow(
+			`cloudflare: relay \`upstream\` step \`authorize\` runs up to ${
+				CLOUDFLARE_MAX_HANDLER_MS + 1
+			} ms, and a handler on Cloudflare runs at most ${CLOUDFLARE_MAX_HANDLER_MS} ms: it holds its Durable Object's transaction`,
+		)
+		expect(() => assertCloudflareContract(relaying(CLOUDFLARE_MAX_HANDLER_MS, 60_000), gates)).not.toThrow()
+	})
+
+	test("the relay's own handler runs in the Worker, outside any transaction, so its time is not capped", () => {
+		expect(() => assertCloudflareContract(relaying(10_000, 300_000), gates)).not.toThrow()
 	})
 })
 

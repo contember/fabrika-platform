@@ -51,6 +51,8 @@ import {
 	PUBLIC_EGRESS,
 	READ_ANY,
 	type RedirectShape,
+	type RelayMountArtifact,
+	relaySite,
 	type RevealsArtifact,
 	type RoleArtifact,
 	type SchemaShape,
@@ -197,7 +199,9 @@ function withAudience(change: AccessChange, reaching: ChangeAudienceDto | undefi
 	const placed = reaching === undefined ? change : { ...change, audience: reaching }
 	const row = change.subject.kind === 'endpoint' ? rows.get(change.subject.name) : undefined
 	if (row === undefined) return placed
-	return { ...placed, subject: { ...change.subject, method: row.method, path: row.path }, audience: reaching ?? audienceOf(row) }
+	// A relay's `PUT`, `PATCH` and `DELETE` stay out: a Control released before them could not read the stored line.
+	const method = row.method === 'GET' || row.method === 'POST' ? { method: row.method } : {}
+	return { ...placed, subject: { ...change.subject, ...method, path: row.path }, audience: reaching ?? audienceOf(row) }
 }
 
 /** Words that follow a subject, as a sentence of their own: `gains caller \`machine\`` → `Gains caller \`machine\``. */
@@ -283,9 +287,12 @@ function compareContracts(changes: Changes, before: ContractArtifact | null, aft
 		...ruled(
 			'application.reserved-prefix',
 			setLines(baseline.reservedPrefixes, candidate.reservedPrefixes, {
-				// A reserved prefix restricts which endpoints compete under it, so losing one widens.
+				// A reserved prefix restricts which endpoints compete under it, so losing one widens where another takes its paths.
 				added: (prefix) => narrowing(`Reserved prefix \`${prefix}\` is added`),
-				removed: (prefix) => widening(`Reserved prefix \`${prefix}\` is removed`),
+				removed: (prefix) =>
+					takesReservedPaths(prefix, candidate)
+						? widening(`Reserved prefix \`${prefix}\` is removed`)
+						: neutral(`Reserved prefix \`${prefix}\` is removed; no endpoint declared outside it answers its paths`),
 			}),
 		),
 	)
@@ -323,7 +330,7 @@ function compareContracts(changes: Changes, before: ContractArtifact | null, aft
 	}
 	changes.add(application, ...relationChanges(baseline.relations, candidate.relations))
 	compareKeyed(changes, 'mount', record(baseline.mounts), record(candidate.mounts), {
-		added: (name, mount) => `New ${mount.kind} mount \`${name}\`${servedVariables(mount)}${takenFiles(mount)}${webhookPhrase(mount)}`,
+		added: (name, mount) => `New ${mount.kind} mount \`${name}\`${mountPhrase(mount)}`,
 		removed: (name) => (mountsShown.has(name) ? [] : `Mount \`${name}\` is removed`),
 		changed: mountChanges,
 	})
@@ -436,7 +443,7 @@ function compareContracts(changes: Changes, before: ContractArtifact | null, aft
 		],
 	})
 	compareServices(changes, baseline.services ?? {}, candidate.services ?? {})
-	compareDeclared(changes, application, baseline.declared, candidate.declared)
+	compareDeclared(changes, application, baseline.declared, candidate.declared, new Set([...relaySites(baseline), ...relaySites(candidate)]))
 	compareProcedures(changes, baseline, candidate)
 	compareDirectories(changes, baseline, candidate)
 }
@@ -599,7 +606,7 @@ export function runPhrase(row: EndpointRow | undefined, timeoutMs: number): stri
 	return limit === null ? runs : `waits at most ${seconds(bodyDeadlineMs(limit))} for a body of at most ${bytes(limit)}, then ${runs}`
 }
 
-function seconds(ms: number): string {
+export function seconds(ms: number): string {
 	return ms % 1000 === 0 ? `${ms / 1000} s` : `${ms} ms`
 }
 
@@ -757,6 +764,7 @@ function compareDeclared(
 	application: ChangeSubjectDto,
 	before: Readonly<Record<string, DeclaredReach>> | undefined,
 	after: Readonly<Record<string, DeclaredReach>> | undefined,
+	relays: ReadonlySet<string>,
 ): void {
 	if (before !== undefined && after === undefined) {
 		// A `defineContract` contract records no reach: its sites reach what the handlers say, unreviewed.
@@ -777,17 +785,18 @@ function compareDeclared(
 	}
 	const sites = before ?? {}
 	for (const site of union(Object.keys(sites), Object.keys(after))) {
+		const name = siteName(site, relays)
 		changes.add(
 			siteSubject(site),
-			...named(siteName(site), [
-				...reachChanges(site, sites[site] ?? NO_REACH, after[site] ?? NO_REACH),
-				...endpointKickChange(site, sites[site]?.then, after[site]?.then),
-				...kicksChanges(site, sites[site]?.kicks ?? [], after[site] ?? NO_REACH),
-				...workloadActionChanges(site, sites[site]?.actions ?? [], after[site]?.actions ?? []),
-				...bindsChange(site, sites[site]?.binds, after[site]?.binds),
-				...signsChanges(site, sites[site]?.signs ?? [], after[site]?.signs ?? []),
-				...egressChanges(site, sites[site]?.egress ?? [], after[site]?.egress ?? []),
-				...clientCertificateChanges(site, sites[site]?.clientCertificates ?? {}, after[site]?.clientCertificates ?? {}),
+			...named(name, [
+				...reachChanges(name, sites[site] ?? NO_REACH, after[site] ?? NO_REACH),
+				...endpointKickChange(name, sites[site]?.then, after[site]?.then),
+				...kicksChanges(name, sites[site]?.kicks ?? [], after[site] ?? NO_REACH),
+				...workloadActionChanges(name, sites[site]?.actions ?? [], after[site]?.actions ?? []),
+				...bindsChange(name, sites[site]?.binds, after[site]?.binds),
+				...signsChanges(name, sites[site]?.signs ?? [], after[site]?.signs ?? []),
+				...egressChanges(name, sites[site]?.egress ?? [], after[site]?.egress ?? []),
+				...clientCertificateChanges(name, sites[site]?.clientCertificates ?? {}, after[site]?.clientCertificates ?? {}),
 			]),
 		)
 	}
@@ -801,11 +810,10 @@ function compareDeclared(
  * origin: the origin guard admits what public egress refuses (an IP address, a port, the installation's hosts, a name
  * that resolves privately), so no listed origin is provably within it.
  */
-function egressChanges(site: string, before: DeclaredEgress, after: DeclaredEgress): RuledLine[] {
+function egressChanges(name: string, before: DeclaredEgress, after: DeclaredEgress): RuledLine[] {
 	if (after === PUBLIC_EGRESS) return []
 	const from: readonly string[] = before === PUBLIC_EGRESS ? [] : before
 	const to: readonly string[] = after
-	const name = siteName(site)
 	return ruled(
 		'reach.egress',
 		union(from, to).flatMap((origin) => {
@@ -822,11 +830,10 @@ function egressChanges(site: string, before: DeclaredEgress, after: DeclaredEgre
  * certificate, so a new one, or one read from other variables, widens with closer review. A dropped one narrows.
  */
 function clientCertificateChanges(
-	site: string,
+	name: string,
 	before: Readonly<Record<string, ClientCertificateVariables>>,
 	after: Readonly<Record<string, ClientCertificateVariables>>,
 ): RuledLine[] {
-	const name = siteName(site)
 	return ruled(
 		'reach.client-certificate',
 		union(Object.keys(before), Object.keys(after)).flatMap((origin) => {
@@ -866,8 +873,7 @@ function egressReach(value: string): string {
  * The token purposes a site signs (`signs`): whoever holds a token it signs may call what verifies one, a public
  * procedure included, so a new purpose widens; a dropped one narrows, while the tokens already signed stay valid.
  */
-function signsChanges(site: string, from: readonly string[], to: readonly string[]): RuledLine[] {
-	const name = siteName(site)
+function signsChanges(name: string, from: readonly string[], to: readonly string[]): RuledLine[] {
 	return ruled(
 		'reach.signs',
 		union(from, to).flatMap((purpose) => {
@@ -883,9 +889,8 @@ function signsChanges(site: string, from: readonly string[], to: readonly string
  * deliveries, which run as the webhook's workload, and the mutation sees the binding's secret once or sets the one the
  * provider issued.
  */
-function bindsChange(site: string, before: string | undefined, after: string | undefined): RuledLine[] {
+function bindsChange(name: string, before: string | undefined, after: string | undefined): RuledLine[] {
 	if (before === after) return []
-	const name = siteName(site)
 	return ruled('reach.binds', [
 		...(after === undefined
 			? []
@@ -904,8 +909,7 @@ function bindsChange(site: string, before: string | undefined, after: string | u
  * anyone who calls it. A gained action widens with closer review; a lost one narrows. They are no step off the paved
  * road, so `snapshotDeviations` does not list them.
  */
-function workloadActionChanges(site: string, from: readonly string[], to: readonly string[]): RuledLine[] {
-	const name = siteName(site)
+function workloadActionChanges(name: string, from: readonly string[], to: readonly string[]): RuledLine[] {
 	return ruled(
 		'reach.actions',
 		union(from, to).flatMap((action) => {
@@ -918,8 +922,7 @@ function workloadActionChanges(site: string, from: readonly string[], to: readon
 
 const NO_REACH: DeclaredReach = { sql: null, unscoped: {}, connect: [], issues: null }
 
-function reachChanges(site: string, from: DeclaredReach, to: DeclaredReach): RuledLine[] {
-	const name = siteName(site)
+function reachChanges(name: string, from: DeclaredReach, to: DeclaredReach): RuledLine[] {
 	return reachSteps(from, to).map((step) => ({ ...step, line: `${name} ${step.line}` }))
 }
 
@@ -981,9 +984,8 @@ function mailerChange(from: JobMailer | undefined, to: JobMailer | undefined): L
 }
 
 /** A kick starts a job the contract already schedules, so it widens nothing, like a form's `then`. */
-function endpointKickChange(site: string, before: string | undefined, after: string | undefined): RuledLine[] {
+function endpointKickChange(name: string, before: string | undefined, after: string | undefined): RuledLine[] {
 	if (before === after) return []
-	const name = siteName(site)
 	return ruled('reach.then', [
 		after === undefined
 			? neutral(`${name} no longer starts job \`${before}\` after a call`)
@@ -1000,8 +1002,7 @@ function startsJob(line: Line, job: string): Line {
  * The jobs a site kicks after its commit (`kicks`). A job runs under its own approved actions, so a kick widens nothing,
  * except from a public procedure: anyone who calls it then decides when the job runs, which widens with closer review.
  */
-function kicksChanges(site: string, from: readonly string[], to: DeclaredReach): RuledLine[] {
-	const name = siteName(site)
+function kicksChanges(name: string, from: readonly string[], to: DeclaredReach): RuledLine[] {
 	const kicks = to.kicks ?? []
 	return ruled(
 		'reach.kicks',
@@ -1034,11 +1035,23 @@ function modeChange(reach: string, from: 'read' | 'write' | null, to: 'read' | '
 	]
 }
 
-function siteName(site: string): string {
-	return site.startsWith(JOB_SITE_PREFIX) ? `Job \`${site.slice(JOB_SITE_PREFIX.length)}\`` : `Endpoint \`${site}\``
+/** A site as the approver reads it: a job, a relay by its mount (its site is `<mount>.relay`), or an endpoint. */
+function siteName(site: string, relays: ReadonlySet<string>): string {
+	if (site.startsWith(JOB_SITE_PREFIX)) return `Job \`${site.slice(JOB_SITE_PREFIX.length)}\``
+	return relays.has(site) ? `Relay \`${site.slice(0, -RELAY_SITE_SUFFIX.length)}\`` : `Endpoint \`${site}\``
 }
 
-/** A site is an endpoint by its id, or a job (`job:<name>`). */
+const RELAY_SITE_SUFFIX = relaySite('')
+
+/** The sites of an artifact's relays in `declared`. */
+function relaySites(artifact: ContractArtifact | null): string[] {
+	return Object.entries(artifact?.mounts ?? {}).flatMap(([name, mount]) => (mount.kind === 'relay' ? [relaySite(name)] : []))
+}
+
+/**
+ * A site is an endpoint by its id, or a job (`job:<name>`). A relay's site stays an endpoint subject: an approval plan
+ * binds it by the endpoint fragment, which holds `declared[<site>]`.
+ */
 function siteSubject(site: string): ChangeSubjectDto {
 	return site.startsWith(JOB_SITE_PREFIX) ? subjectOf('job', site.slice(JOB_SITE_PREFIX.length)) : subjectOf('endpoint', site)
 }
@@ -1266,8 +1279,9 @@ function databaseObject(deviation: MigrationDeviation): string {
  */
 export function snapshotDeviations(snapshot: AccessSnapshot): DeviationSubjectDto[] {
 	const sites = Object.entries(snapshot.contract?.declared ?? {}).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+	const relays = new Set(relaySites(snapshot.contract))
 	const declared = sites.map(([site, reach]) => ({
-		subject: siteName(site),
+		subject: siteName(site, relays),
 		steps: reachSteps(NO_REACH, reach).map((change) => change.line),
 	}))
 	const migrations = new Map<string, string[]>()
@@ -1289,15 +1303,16 @@ export function snapshotDeviations(snapshot: AccessSnapshot): DeviationSubjectDt
 function compareEndpoints(changes: Changes, baseline: ContractArtifact, candidate: ContractArtifact): ReadonlySet<string> {
 	compareKeyed(changes, 'endpoint', endpointMap(baseline.endpoints), endpointMap(candidate.endpoints), {
 		added: (id, row) => {
-			const details = `${answersFile(row)}${callableFrom(row)}${reusedFor(row.cache)}`
+			const details = `${answersFile(row)}${callableFrom(row)}${reusedFor(row.cache)}${row.kind === 'relay' ? `, admitting ${relayAdmission(row)}` : ''}`
 			const line = `New endpoint \`${id}\` (${route(row)}) ${audience(row)}${details}`
 			// Code anyone can call gets a closer review than code a signed-in caller reaches.
-			const words = row.kind === 'public' ? closer('anyone-calls', line) : widening(line)
+			const words = row.kind === 'public' || row.kind === 'relay' ? closer('anyone-calls', line) : widening(line)
 			// Its row names the endpoint, its route and its audience; the file it answers and the origins it opens to are
 			// said here, so the row's notes leave them out.
 			const states: SurfaceNoteTopic[] = []
 			if (row.output !== null && (isFileShape(row.output) || isAttachmentShape(row.output))) states.push('answers-file')
 			if (row.crossOrigin !== undefined) states.push('cross-origin')
+			if (row.kind === 'relay') states.push('body-limit')
 			const change = { ...words, inRow: `New endpoint${details}`, ...(states.length === 0 ? {} : { states }) }
 			return row.crossOrigin === 'environment' ? { ...change, environmentOrigins: true } : change
 		},
@@ -1431,6 +1446,24 @@ function fallThrough(row: EndpointRow, baseline: ContractArtifact, candidate: Co
 		environmentOrigins,
 		answering,
 	}
+}
+
+/**
+ * Whether an endpoint declared outside a removed reserved prefix now answers a path below it, by any method: the
+ * reservation kept such an endpoint from competing there. The endpoints declared under it competed before as well.
+ */
+function takesReservedPaths(prefix: string, candidate: ContractArtifact): boolean {
+	const table = compiledTable(candidate)
+	const under = `${prefix}/`
+	const methods = [...new Set(candidate.endpoints.map((row) => row.method))]
+	return probePaths(`${prefix}/*`, candidate.endpoints.map((row) => row.path))
+		.filter((path) => path.startsWith(under))
+		.some((path) =>
+			methods.some((method) => {
+				const plan = planEndpoint(table, method, path)
+				return plan.outcome === 'endpoint' && !plan.endpoint.path.startsWith(under)
+			})
+		)
 }
 
 const COMPILED = new WeakMap<ContractArtifact, CompiledEndpointTable>()
@@ -1602,13 +1635,14 @@ function andList(values: readonly string[]): string {
 
 function endpointChanges(id: string, from: EndpointRow, to: EndpointRow): RuledLine[] {
 	const name = `Endpoint \`${id}\``
-	const becomesPublic = from.requirement !== null && (to.kind === 'public-spa' || to.kind === 'public')
+	// Any anonymous kind but a public SPA runs code for whoever asks (a relay's row among them), so it is reviewed closer.
+	const becomesPublic = from.requirement !== null && to.requirement === null
 	return named(name, [
 		...ruled(
 			'endpoint.public',
-			!becomesPublic ? [] : to.kind === 'public'
-				? [closer('anyone-calls', `${name} becomes public: anyone calls it without signing in`)]
-				: [widening(`${name} becomes public: anyone opens it without signing in`)],
+			!becomesPublic ? [] : to.kind === 'public-spa'
+				? [widening(`${name} becomes public: anyone opens it without signing in`)]
+				: [closer('anyone-calls', `${name} becomes public: anyone calls it without signing in`)],
 		),
 		...ruled('endpoint.kind', valueChange(`${name} kind`, from.kind, to.kind)),
 		...ruled('endpoint.route', valueChange(`${name} route`, `${from.method} ${from.path}`, `${to.method} ${to.path}`)),
@@ -1690,6 +1724,14 @@ function authorizationChange(name: string, from: EndpointAuthorization | undefin
 	return to === undefined
 		? [narrowing(`${name} no longer receives the sender's own Authorization header`)]
 		: [widening(`${name} receives the sender's own Authorization header, unless it carries a platform key`)]
+}
+
+/**
+ * What a relay's row lets reach its handler (ADR-0100): whatever a client sends up to its bound, with the client's own
+ * `Authorization`.
+ */
+export function relayAdmission(row: EndpointRow): string {
+	return `a body of any media type of at most ${bytes(row.admission?.maxBytes ?? null)} and the caller's own Authorization header`
 }
 
 /** `, answering the file …` for an endpoint whose output is an attachment: the approver sees that data leaves as a file. */
@@ -2764,6 +2806,25 @@ function webhookPhrase(mount: MountArtifact): string {
 	return `, verified by ${schemeName(mount.scheme)}, its bindings ${bound}, running at most ${seconds(mount.timeoutMs)}`
 }
 
+/**
+ * Where a new relay serves, how long its handler runs outside any transaction, and its steps, each the only way it
+ * reaches the data, each in a transaction of its own (ADR-0100).
+ */
+/** What a mount of its kind hands anyone, as a new mount's line says it. */
+function mountPhrase(mount: MountArtifact): string {
+	return `${servedVariables(mount)}${takenFiles(mount)}${webhookPhrase(mount)}${relayPhrase(mount)}`
+}
+
+function relayPhrase(mount: MountArtifact): string {
+	if (mount.kind !== 'relay') return ''
+	const steps = Object.entries(mount.steps)
+		.sort(([a], [b]) => compareText(a, b))
+		.map(([step, { timeoutMs }]) => `\`${step}\` (at most ${seconds(timeoutMs)})`)
+	return `, serving ${andList([...mount.methods])} below \`${mount.prefix}\` with a handler that runs outside any transaction for at most ${
+		seconds(mount.timeoutMs)
+	} and reaches the data only through its step${steps.length === 1 ? '' : 's'} ${andList(steps)}`
+}
+
 function schemeName(scheme: WebhookScheme): string {
 	if (typeof scheme === 'string') return `the \`${scheme}\` preset`
 	if ('hmac' in scheme) return `an HMAC-${scheme.hmac.algorithm.toUpperCase()} in \`${scheme.hmac.header}\``
@@ -2788,6 +2849,18 @@ function servedNames(mount: MountArtifact): readonly string[] {
  */
 function mountChanges(name: string, from: MountArtifact, to: MountArtifact): RuledLine[] {
 	const declaration = (before: unknown, after: unknown) => ruled('mount.declaration', valueChange(`Mount \`${name}\``, before, after))
+	if (from.kind !== to.kind && (from.kind === 'relay' || to.kind === 'relay')) {
+		return ruled('mount.kind', [
+			narrowing(
+				from.kind === 'relay'
+					? `Mount \`${name}\` is no longer a relay: its handler and its step${Object.keys(from.steps).length === 1 ? '' : 's'} ${
+						listOf(Object.keys(from.steps).sort(compareText), 'none')
+					} no longer run`
+					: `Mount \`${name}\` is no longer a ${from.kind} mount`,
+			),
+			widening(`Mount \`${name}\` becomes a ${to.kind} mount${mountPhrase(to)}`),
+		])
+	}
 	if (from.kind === 'rpc' && to.kind === 'rpc') {
 		const { compatibility: before, ...fromRest } = from
 		const { compatibility: after, ...toRest } = to
@@ -2798,6 +2871,7 @@ function mountChanges(name: string, from: MountArtifact, to: MountArtifact): Rul
 		const { timeoutMs: after, ...toRest } = to
 		return [...declaration(fromRest, toRest), ...ruled('mount.time-limit', timeLimitChange(`Webhook \`${name}\``, before, after))]
 	}
+	if (from.kind === 'relay' && to.kind === 'relay') return relayChanges(name, from, to)
 	if (from.kind === 'spa' && to.kind === 'spa') {
 		const { public: before = [], ...fromRest } = from
 		const { public: after = [], ...toRest } = to
@@ -2826,6 +2900,42 @@ function mountChanges(name: string, from: MountArtifact, to: MountArtifact): Rul
 			),
 		),
 		...ruled('mount.then', kickChange(name, before, after)),
+	]
+}
+
+/**
+ * A relay's prefix, methods, time limit and steps. Its body bound is each row's admission, its actions and egress its
+ * site's, which the endpoint and site comparisons show. A step reaches the data under the relay's actions for anyone who
+ * calls the relay: a new one, a wider input or output and a longer time limit widen; a removed one narrows.
+ */
+function relayChanges(name: string, from: RelayMountArtifact, to: RelayMountArtifact): RuledLine[] {
+	const relay = `Relay \`${name}\``
+	const steps: RuledLine[] = []
+	for (const step of union(Object.keys(from.steps), Object.keys(to.steps))) {
+		const before = Object.hasOwn(from.steps, step) ? from.steps[step] : undefined
+		const after = Object.hasOwn(to.steps, step) ? to.steps[step] : undefined
+		const subject = `${relay} step \`${step}\``
+		if (after === undefined) {
+			steps.push(...ruled('mount.relay-step', [narrowing(`${relay} no longer has step \`${step}\``)]))
+		} else if (before === undefined) {
+			steps.push(
+				...ruled('mount.relay-step', [
+					widening(`${relay} gains step \`${step}\`, which reaches the data under its actions for at most ${seconds(after.timeoutMs)}`),
+				]),
+			)
+		} else {
+			steps.push(
+				...ruled('mount.relay-step-input', schemaChanges({ endpoint: subject, side: 'input', path: '' }, before.input, after.input)),
+				...ruled('mount.relay-step-output', schemaChanges({ endpoint: subject, side: 'output', path: '' }, before.output, after.output)),
+				...ruled('mount.relay-step-time-limit', timeLimitChange(subject, before.timeoutMs, after.timeoutMs)),
+			)
+		}
+	}
+	return [
+		...ruled('mount.relay-prefix', valueChange(`${relay} prefix`, from.prefix, to.prefix)),
+		...ruled('mount.relay-methods', setChanges(relay, from.methods, to.methods, 'serves', 'no longer serves')),
+		...ruled('mount.time-limit', timeLimitChange(relay, from.timeoutMs, to.timeoutMs)),
+		...steps,
 	]
 }
 
