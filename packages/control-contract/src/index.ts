@@ -1154,6 +1154,7 @@ export type {
 	DataOperationResolution,
 	DataOperationState,
 	DataOperationStep,
+	DataRecoveryDto,
 	DataRehearsalOutcome,
 	MaintenanceMode,
 	RecoverDataOperationInput,

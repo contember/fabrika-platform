@@ -492,9 +492,10 @@ export const REWIND_UNRESOLVED_CODE = 'rewind_unresolved'
 export const REWOUND_BEFORE_ROLLBACK_CODE = 'rewound_before_rollback'
 
 /**
- * The codes a recovery that rolls back and opens fails with, leaving the object `inspect`: the `verify` of an
- * outstanding `arm` found the sentinel, so the object still holds the migration (an `open` recovery opens it as it is),
- * or its rollback deploy failed or was not accepted (another one may be tried).
+ * The codes a recovery that rolls back and opens fails with, leaving the object `inspect`: the object holds the migration
+ * (the `verify` of an outstanding `arm` found the sentinel, or the ledger holds a file the migration brought), or its
+ * ledger could not be read before the open (an `open` recovery opens it as it is, a fix-forward deploy replaces it), or
+ * its rollback deploy failed or was not accepted (another one may be tried).
  */
 export const NOT_REWOUND_CODE = 'not_rewound'
 export const ROLLBACK_FAILED_CODE = 'rollback_failed'
@@ -505,7 +506,15 @@ export const ROLLBACK_RECOVERY_STEPS = ['reconcile', 'restrict', 'revert', 'chec
 export type RollbackRecoveryStep = (typeof ROLLBACK_RECOVERY_STEPS)[number]
 
 /** The steps of a bookmark migration (ADR-0069 §3), in order. */
-export const BOOKMARK_MIGRATION_STEPS = ['deploy', 'migrate', 'rewind', 'revert', 'check', 'restrict'] as const satisfies readonly DataOperationStep[]
+export const BOOKMARK_MIGRATION_STEPS = [
+	'deploy',
+	'migrate',
+	'rewind',
+	'revert',
+	'check',
+	'verify',
+	'restrict',
+] as const satisfies readonly DataOperationStep[]
 
 export type BookmarkMigrationStep = (typeof BOOKMARK_MIGRATION_STEPS)[number]
 
@@ -1149,6 +1158,57 @@ export function toDataOperationDto(row: DataOperationRow): DataOperationDto {
 	}
 }
 
+/** The codes an open is refused with because of a rewound migration under it, which the refused open records no link to. */
+const REWIND_GATE_CODES: ReadonlySet<string | null> = new Set([REWIND_UNRESOLVED_CODE, REWOUND_BEFORE_ROLLBACK_CODE])
+
+/** The operation a recovery of an environment acts on, what `startRecovery` accepts for it, and the newest one when another. */
+export interface RecoveryTarget {
+	readonly operation: DataOperationRow
+	readonly resolutions: readonly DataOperationResolution[]
+	readonly stoppedBy: DataOperationRow | null
+}
+
+/**
+ * What a recovery of the environment acts on, over every record: the newest operation while it runs or once it failed;
+ * under a failed recovery, the operation its chain recovers, through every recovery that stopped on it; under an open
+ * refused because of a rewound migration, the environment's newest bookmark migration. A running one resumes or opens;
+ * a failed one opens, and rolls back and opens first when `startRecovery` would accept that. `null` while nothing is stuck.
+ */
+export async function recoveryTarget(
+	deps: { repositories: Pick<ControlRepositories, 'dataOperations'> },
+	target: OpsTarget,
+): Promise<RecoveryTarget | null> {
+	const records = deps.repositories.dataOperations
+	const newest = await latestOperation(deps, target)
+	if (newest === null || newest.state === 'succeeded') return null
+	let operation = newest
+	// A refusal by the rewind gate anywhere in the chain names the migration under it, whatever the chain recovers.
+	let gated = gateRefused(operation)
+	const seen = new Set<string>()
+	while (operation.kind === 'recovery' && operation.state === 'failed' && operation.recovers_operation_id !== null && !seen.has(operation.id)) {
+		seen.add(operation.id)
+		const recovered = await records.get(operation.recovers_operation_id)
+		if (recovered === null) break
+		operation = recovered
+		gated ||= gateRefused(operation)
+	}
+	const migration = await records.latestBookmarkMigration(target.appId, target.env)
+	if (gated && operation.kind !== 'migrate' && migration !== null) operation = migration
+	const stoppedBy = operation.id === newest.id ? null : newest
+	if (operation.state === 'running') return { operation, resolutions: ['resume', 'open'], stoppedBy }
+	if (operation.state === 'failed') {
+		const rollback = rollbackOf(operation) !== 'ineligible' && migration?.id === operation.id
+		return { operation, resolutions: rollback ? ['rollback', 'open'] : ['open'], stoppedBy }
+	}
+	// A failed recovery of an operation that ended since: the recovery itself is what an open recovers.
+	return { operation: newest, resolutions: ['open'], stoppedBy: null }
+}
+
+/** An operation other than a migration that the rewind gate refused, which records no link to the migration under it. */
+function gateRefused(operation: DataOperationRow): boolean {
+	return operation.kind !== 'migrate' && operation.state === 'failed' && REWIND_GATE_CODES.has(operation.error_code)
+}
+
 async function latestOperation(
 	deps: { repositories: Pick<ControlRepositories, 'dataOperations'> },
 	target: OpsTarget,
@@ -1191,6 +1251,12 @@ async function underLease(
 
 type Published =
 	| { readonly kind: 'acked'; readonly row: DataOperationRow }
+	| { readonly kind: 'refused'; readonly code: string }
+	| { readonly kind: 'interrupted' }
+
+/** A failed migration's absence from the object's ledger, read under an `inspect` fence (`migrationAbsence`). */
+type MigrationAbsence =
+	| { readonly kind: 'fenced'; readonly row: DataOperationRow; readonly ledger: 'absent' | 'applied' | 'unknown' }
 	| { readonly kind: 'refused'; readonly code: string }
 	| { readonly kind: 'interrupted' }
 
@@ -1664,6 +1730,13 @@ class OperationDriver {
 				if (stopped !== null) return stopped.result
 			}
 			row = await this.advance(row, { step: row.step, generation: await this.allocate() })
+			// A roll back and open an older release recorded at `open` never read the ledger: it is read under `inspect` first.
+			const interruptedId = row.recovers_operation_id
+			if (row.kind === 'recovery' && row.step === 'open' && recoveryResolution(row) === 'rollback' && interruptedId !== null) {
+				const checked = await this.rollbackOpenable(row, interruptedId)
+				if (checked.kind === 'done') return checked.result
+				return await this.driveFrom(checked.row)
+			}
 			let fenced: Published
 			if (row.kind === 'restore') {
 				fenced = await this.restoreFence(row)
@@ -1680,6 +1753,12 @@ class OperationDriver {
 			if (fenced.kind !== 'acked') return fenced.kind
 			row = fenced.row
 		}
+		return await this.driveFrom(row)
+	}
+
+	/** Step `start` on until a step ends the drive. */
+	private async driveFrom(start: DataOperationRow): Promise<Exclude<DriveResult, 'lease_lost'>> {
+		let row = start
 		for (;;) {
 			const step = await this.step(row)
 			if (step.kind === 'done') return step.result
@@ -1747,7 +1826,7 @@ class OperationDriver {
 			}
 			case 'check': {
 				if ((await this.until(row.deadline_at)) === 'paused') return { kind: 'done', result: 'paused' }
-				return { kind: 'next', row: await this.advance(row, { step: 'open', targetMode: 'open', generation: await this.allocate() }) }
+				return await this.rollbackOpenable(row, interruptedId)
 			}
 			case 'open': {
 				if (await this.checksBinding(row)) {
@@ -1929,10 +2008,12 @@ class OperationDriver {
 	 * and the object stays `inspect` through the rollback deploy and until the failed version's instance is gone. A failed
 	 * migration that nothing committed (`rolled_back`, `record_unwritable`), a rewound one, or a committed one the object
 	 * refuses to rewind and without a `dataLoss` line, gets the rollback deploy of the last succeeded commit (`revert`),
-	 * and `check` waits to the same deadline for an `ok` of another version than the failed one. A committed `dataLoss`
-	 * migration that is not rewound, a rollback that does not answer, and a failed version that answers `ok` after all,
-	 * go to `restrict`, which publishes `closed` and fails the operation for an operator. The operation's run ends with
-	 * it: succeeded only when it did.
+	 * and `check` waits to the same deadline for an `ok` of another version than the failed one. Before a migration whose
+	 * record says nothing of it stays opens, its absence is established under an `inspect` fence (`migrationAbsence`):
+	 * a rewound one's at the end of its wait in `inspect`, any other's at `verify`, after the rollback's `ok`. A committed
+	 * `dataLoss` migration that is not rewound, a rollback that does not answer, a failed version that answers `ok` after
+	 * all, and a migration found in the ledger or whose run holds no snapshot, go to `restrict`, which publishes `closed`
+	 * and fails the operation for an operator; a ledger that gives no answer leaves the step to the next pass in `inspect`. The operation's run ends with it: succeeded only when it did.
 	 */
 	private async bookmarkMigrateStep(row: DataOperationRow): Promise<Step> {
 		const close = async (from: DataOperationRow, change: Pick<DataOperationAdvance, 'candidateRecovered'> = {}): Promise<Step> => ({
@@ -2014,9 +2095,17 @@ class OperationDriver {
 				// A rewound object stays `inspect` until the failed version's instance is gone, whose next boot would migrate again.
 				if (row.target_mode === 'inspect') {
 					if ((await this.until(row.deadline_at)) === 'paused') return { kind: 'done', result: 'paused' }
+					let fenced = row
+					if (claimsNothingMigrated(row)) {
+						const absence = await this.migrationAbsence(row, row, row.revert_run_id)
+						if (absence.kind === 'refused') return await fail(row, absence.code)
+						if (absence.kind !== 'fenced') return { kind: 'done', result: absence.kind }
+						if (absence.ledger !== 'absent') return await close(absence.row, absence.ledger === 'applied' ? { candidateRecovered: true } : {})
+						fenced = absence.row
+					}
 					return {
 						kind: 'next',
-						row: await this.advance(row, { step: 'check', targetMode: 'open', generation: await this.allocate(), deadlineAt: this.deadline() }),
+						row: await this.advance(fenced, { step: 'check', targetMode: 'open', generation: await this.allocate(), deadlineAt: this.deadline() }),
 					}
 				}
 				// Only another version's `ok` is the rollback's: the failed version retries its boot and may succeed after all.
@@ -2029,10 +2118,29 @@ class OperationDriver {
 				)
 				if (answer.kind === 'refused') return await fail(row, answer.code)
 				if (answer.kind === 'paused') return { kind: 'done', result: 'paused' }
-				if (answer.kind === 'answered') return await fail(answer.row, MIGRATION_REVERTED_CODE)
+				if (answer.kind === 'answered') {
+					// The failed version may have retried its boot and committed unseen while the object was open: `verify` asks its ledger.
+					if (claimsNothingMigrated(answer.row) && answer.row.rewind_outcome !== 'rewound') {
+						return { kind: 'next', row: await this.advance(answer.row, { step: 'verify', targetMode: 'inspect', generation: await this.allocate() }) }
+					}
+					return await fail(answer.row, MIGRATION_REVERTED_CODE)
+				}
 				// The failed version served after all while the rollback deployed: which one serves now is for an operator.
 				if (answer.kind === 'recovered') return await close(answer.row, { candidateRecovered: true })
 				return await close(answer.row)
+			}
+			case 'verify': {
+				if (row.target_mode === 'inspect') {
+					const absence = await this.migrationAbsence(row, row, row.revert_run_id)
+					if (absence.kind === 'refused') return await fail(row, absence.code)
+					if (absence.kind !== 'fenced') return { kind: 'done', result: absence.kind }
+					if (absence.ledger !== 'absent') return await close(absence.row, absence.ledger === 'applied' ? { candidateRecovered: true } : {})
+					return { kind: 'next', row: await this.advance(absence.row, { step: 'verify', targetMode: 'open', generation: await this.allocate() }) }
+				}
+				const published = await this.publish(row, 'open')
+				if (published.kind === 'refused') return await fail(row, published.code)
+				if (published.kind !== 'acked') return { kind: 'done', result: published.kind }
+				return await fail(published.row, MIGRATION_REVERTED_CODE)
 			}
 			case 'restrict': {
 				const published = await this.publish(row, 'closed')
@@ -3528,6 +3636,58 @@ class OperationDriver {
 	}
 
 	/**
+	 * A roll back and open's last check before its `open`, under an `inspect` fence at `row`'s generation: the migration
+	 * it recovers is absent from the ledger. A run that never deployed migrated nothing; any other failed version may have
+	 * committed unseen before the fence. A file found records the migration landed; it or a run without its snapshot fails
+	 * `not_rewound`, leaving the object `inspect`; no answer leaves the step for the next pass. Absent, it goes to `open`
+	 * at a new generation.
+	 */
+	private async rollbackOpenable(row: DataOperationRow, interruptedId: string): Promise<Step> {
+		let fenced = row
+		const migration = await this.recovered(interruptedId)
+		if (claimsNothingMigrated(migration)) {
+			const absence = await this.migrationAbsence(row, migration, row.revert_run_id)
+			if (absence.kind === 'refused') return await this.failed(row, absence.code)
+			if (absence.kind !== 'fenced') return { kind: 'done', result: absence.kind }
+			if (absence.ledger === 'applied') this.lease.assertWritten(await this.records.migrationLanded(migration.id, this.lease.fence()))
+			if (absence.ledger !== 'absent') return await this.failed(absence.row, NOT_REWOUND_CODE)
+			fenced = absence.row
+		}
+		return { kind: 'next', row: await this.advance(fenced, { step: 'open', targetMode: 'open', generation: await this.allocate() }) }
+	}
+
+	/**
+	 * Whether the object's ledger holds a file the failed bookmark `migration` brought (one its run bundles and the
+	 * rollback's run does not), read under an `inspect` fence at `row`'s generation. The failed version retries its boot
+	 * and may commit its migration without Control seeing the `ok`; the fence stops every later migrating boot, so a file
+	 * absent now stays absent. `unknown` when either run holds no snapshot, which no later read changes; an object that
+	 * gave no ledger is `interrupted`, and the step stays under the fence for the next pass.
+	 */
+	private async migrationAbsence(row: DataOperationRow, migration: DataOperationRow, rollbackRunId: string | null): Promise<MigrationAbsence> {
+		const fenced = await this.publish(row, 'inspect')
+		if (fenced.kind !== 'acked') return fenced
+		const brought = await this.bundledMigrations(migration.run_id)
+		const kept = await this.bundledMigrations(rollbackRunId)
+		if (brought === null || kept === null) return { kind: 'fenced', row: fenced.row, ledger: 'unknown' }
+		const view = await this.inspectWithRetry(await this.serving())
+		if (view === null) return { kind: 'interrupted' }
+		const applied = new Set(view.migrations.filter((entry) => entry.bundle === APPLICATION_BUNDLE).map((entry) => entry.name))
+		const landed = brought.some((name) => !kept.includes(name) && applied.has(name))
+		return { kind: 'fenced', row: fenced.row, ledger: landed ? 'applied' : 'absent' }
+	}
+
+	/** The application migration files a run bundles, from the snapshot it stored; `null` without the run or its snapshot. */
+	private async bundledMigrations(runId: string | null): Promise<readonly string[] | null> {
+		if (runId === null) return null
+		const run = await this.deps.repositories.runs.getRun(runId)
+		this.lease.assertHeld()
+		if (run === null || run.snapshot_json === null) return null
+		const snapshot = parseSnapshot(await this.deps.repositories.runs.document(run.snapshot_json))
+		this.lease.assertHeld()
+		return snapshot.migrations.map(({ name }) => name).filter(isBundledMigration)
+	}
+
+	/**
 	 * A roll back and open's fence: `inspect` at the recovery's generation, an outstanding `arm` settled there, and then
 	 * only a migration `rollbackOf` allows goes on to the rollback deploy. Its own run ends first, as an environment runs
 	 * one run at a time.
@@ -3639,16 +3799,23 @@ export function rewoundMayOpen(rollback: DataOperationRow, rollbackSucceeded: bo
  * Whether a recovery may roll `operation` back and open: a failed bookmark migration of which nothing migrated stays.
  * Its object is rewound, its migration rolled back in its own transaction, its record was never written, or its run
  * never deployed. `arm` while an in-place `arm` is outstanding: the recovery's own fence and `verify` decide first. A
- * failed version that answered `ok` after all (`candidate_recovered`) migrated whatever its failure said, so the old
- * code would run over its schema.
+ * failed version that answered `ok` after all, or whose migration a later read found in the object's ledger
+ * (`candidate_recovered`), migrated whatever its failure said, so the old code would run over its schema.
  */
 export function rollbackOf(operation: DataOperationRow): 'eligible' | 'arm' | 'ineligible' {
 	if (operation.kind !== 'migrate' || operation.records_bookmark !== 1 || operation.state !== 'failed') return 'ineligible'
 	if (operation.candidate_recovered === 1) return 'ineligible'
 	if (outstandingArm(operation)) return 'arm'
-	if (operation.rewind_outcome === 'rewound') return 'eligible'
-	if (operation.migration_failure === 'rolled_back' || operation.migration_failure === 'record_unwritable') return 'eligible'
+	if (claimsNothingMigrated(operation)) return 'eligible'
 	return operation.error_code === DEPLOY_NOT_STARTED_CODE ? 'eligible' : 'ineligible'
+}
+
+/**
+ * A bookmark migration whose record says nothing of it stays: rewound in place, rolled back in its own transaction, or
+ * never written. Its failed version may still have committed it unseen, so its absence is established before an open.
+ */
+function claimsNothingMigrated(migration: DataOperationRow): boolean {
+	return migration.rewind_outcome === 'rewound' || migration.migration_failure === 'rolled_back' || migration.migration_failure === 'record_unwritable'
 }
 
 /** An in-place `arm` was counted, and no `verify` after a proven reset answered for it. */

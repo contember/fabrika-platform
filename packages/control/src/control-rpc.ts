@@ -19,6 +19,7 @@ import {
 	type DataOperationDto,
 	type DataOperationListInput,
 	dataOperationListInputSchema,
+	type DataRecoveryDto,
 	githubSourceConnectionListInputSchema,
 	type MailContentDto,
 	type MailMessageDetailDto,
@@ -127,7 +128,7 @@ import { iamPasskeyStepUp, type PasskeyStepUpPort, stepUpAssertionSchema } from 
 import { listBackups, toBackupScheduleDto } from './backups'
 import { describeConnector } from './connectors'
 import { consoleAccess } from './console-access'
-import { listDataOperations, type OpsInspection, recordedObjects, toDataOperationDto } from './data-operations'
+import { listDataOperations, type OpsInspection, recordedObjects, recoveryTarget, toDataOperationDto } from './data-operations'
 import type { ControlRepositories, MailMessageRepository, MailMessageRow, MailRuleRow } from './db'
 import type { Env } from './env'
 import {
@@ -719,6 +720,7 @@ export function createControlRpcRouter(
 				get: rpc.procedure.input(dataOperationId).query(({ ctx, input }) =>
 					controlCall(() => getDataOperationUseCase(dataContext(ctx), input.operationId))
 				),
+				recovery: rpc.procedure.input(dataEnvironment).query(({ ctx, input }) => controlCall(() => readDataRecoveryUseCase(dataContext(ctx), input))),
 			}),
 			view: rpc.procedure.input(dataEnvironment).query(({ ctx, input }) => controlCall(() => readDataViewUseCase(dataContext(ctx), input))),
 			content: rpc.procedure.input(dataEnvironment).query(({ ctx, input }) => controlCall(() => readDataContentUseCase(dataContext(ctx), input))),
@@ -1145,6 +1147,18 @@ async function listBackupsUseCase(c: DataUseCaseContext, input: DataOperationLis
 async function readBackupScheduleUseCase(c: DataUseCaseContext, input: { appId: string; env: string }): Promise<DataBackupScheduleDto> {
 	await requireDataEnvironment(c, CONTROL_ACTIONS.DATA_READ, input.appId, input.env)
 	return toBackupScheduleDto(input, await c.repositories.backups.getSchedule(input.appId, input.env))
+}
+
+/** The recovery target Control resolves over every record, so a console never searches its own page of operations for it. */
+async function readDataRecoveryUseCase(c: DataUseCaseContext, input: { appId: string; env: string }): Promise<DataRecoveryDto> {
+	await requireDataEnvironment(c, CONTROL_ACTIONS.DATA_READ, input.appId, input.env)
+	const found = await recoveryTarget(c, input)
+	if (found === null) return { operation: null, resolutions: [], stoppedBy: null }
+	return {
+		operation: toDataOperationDto(found.operation),
+		resolutions: found.resolutions,
+		stoppedBy: found.stoppedBy === null ? null : toDataOperationDto(found.stoppedBy),
+	}
 }
 
 async function getDataOperationUseCase(c: DataUseCaseContext, id: string): Promise<DataOperationDto> {

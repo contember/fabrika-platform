@@ -882,10 +882,19 @@ describe('data RPC', () => {
 		expect(stuck).toMatchObject({ status: 200, body: { kind: 'maintenance', state: 'running', step: 'restrict', generation: 1 } })
 		const stuckId = typeof stuck.body === 'object' && stuck.body !== null ? Reflect.get(stuck.body, 'id') : null
 		f.object.behaviour = () => 'answer'
+		const reader = authWithPermissions([appGrant('data.read')])
+		expect(await f.call(reader, 'data.operations.recovery', TARGET)).toMatchObject({
+			status: 200,
+			body: { operation: { id: stuckId, state: 'running' }, resolutions: ['resume', 'open'], stoppedBy: null },
+		})
 		const recovered = await f.call(manager, 'data.recover', { ...TARGET, operationId: stuckId, resolution: 'open' })
 		expect(recovered).toMatchObject({ status: 200, body: { kind: 'recovery', state: 'succeeded', targetMode: 'open' } })
 		expect(f.object.published).toEqual({ generation: 3, mode: 'open' })
 		expect(await recordedMaintenance({ repositories: f.repositories }, TARGET)).toBe('open')
+		expect(await f.call(reader, 'data.operations.recovery', TARGET)).toMatchObject({
+			status: 200,
+			body: { operation: null, resolutions: [], stoppedBy: null },
+		})
 	})
 
 	test('data.start on an object whose release does not serve state answers the failed record, and the environment stays open', async () => {
@@ -909,6 +918,7 @@ describe('data RPC', () => {
 			const [method, input] of [
 				['data.view', TARGET],
 				['data.operations.list', TARGET],
+				['data.operations.recovery', TARGET],
 				['data.start', { ...TARGET, kind: 'maintenance', mode: 'closed' }],
 				['data.recover', { ...TARGET, operationId: uuidv7(), resolution: 'open' }],
 			] as const

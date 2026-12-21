@@ -25,6 +25,7 @@ import {
 	type DataOperationResolution,
 	type DataOperationState,
 	type DataOperationStep,
+	type DataRecoveryDto,
 	type DataRehearsalOutcome,
 	type MaintenanceMode,
 } from '../../lib/api'
@@ -164,13 +165,14 @@ async function dataAction(act: () => Promise<DataOperationDto>): Promise<DataAct
 }
 
 export async function loadDataView(client: ControlClient, appId: string, env: string) {
-	const [view, operations, backups, schedule] = await Promise.all([
+	const [view, operations, recovery, backups, schedule] = await Promise.all([
 		dataRead(() => client.data.view({ appId, env })),
 		dataRead(() => client.data.operations.list({ appId, env, limit: OPERATION_PAGE })),
+		dataRead(() => client.data.operations.recovery({ appId, env })),
 		dataRead(() => client.data.backups.list({ appId, env, limit: BACKUP_PAGE })),
 		dataRead(() => client.data.backups.schedule({ appId, env })),
 	])
-	return { view, operations, backups, schedule }
+	return { view, operations, recovery, backups, schedule }
 }
 
 /** A schedule change: Control answers a caller without `data.manage` as 404 (or 403). */
@@ -311,33 +313,13 @@ export interface RecoveryChoice {
 	readonly stoppedBy: DataOperationDto | null
 }
 
-/** The codes an open is refused with because of a rewound migration under it (ADR-0070 §9). */
-const REWIND_GATE_CODES: readonly string[] = ['rewind_unresolved', 'rewound_before_rollback']
-
 /**
- * The environment's stuck operation: its newest one, while it is still running or once it failed. A failed recovery is
- * not the target: the operation it recovers, through each recovery under it, is; and an open refused because of a
- * rewound migration leads to that migration. Control resumes only a running operation, opens past a failed one, and
- * rolls back and opens a failed migration that Control reports eligible (`rollbackAndOpen`).
+ * The environment's stuck operation as Control resolves it over every record (`data.operations.recovery`): a page of
+ * operations may not hold it, as after more refused opens than the page shows. `null` while nothing is stuck.
  */
-export function recoveryChoice(operations: readonly DataOperationDto[]): RecoveryChoice | null {
-	const [newest] = operations
-	if (newest === undefined || newest.state === 'succeeded') return null
-	let operation = newest
-	const seen = new Set<string>()
-	while (operation.kind === 'recovery' && operation.state === 'failed' && operation.recoversOperationId !== null && !seen.has(operation.id)) {
-		seen.add(operation.id)
-		const recovered = operations.find((candidate) => candidate.id === operation.recoversOperationId)
-		if (recovered === undefined) break
-		operation = recovered
-	}
-	if (operation.kind !== 'migrate' && operation.errorCode !== null && REWIND_GATE_CODES.includes(operation.errorCode)) {
-		operation = operations.find((candidate) => candidate.kind === 'migrate' && candidate.recordsBookmark) ?? operation
-	}
-	const stoppedBy = operation.id === newest.id ? null : newest
-	if (operation.state === 'running') return { operation, resolutions: ['resume', 'open'], stoppedBy }
-	if (operation.state === 'failed') return { operation, resolutions: operation.rollbackAndOpen ? ['rollback', 'open'] : ['open'], stoppedBy }
-	return { operation: newest, resolutions: ['open'], stoppedBy: null }
+export function recoveryChoice(recovery: DataRead<DataRecoveryDto>): RecoveryChoice | null {
+	if (recovery.kind !== 'ok' || recovery.value.operation === null) return null
+	return { operation: recovery.value.operation, resolutions: recovery.value.resolutions, stoppedBy: recovery.value.stoppedBy }
 }
 
 export default createPage()
@@ -404,6 +386,7 @@ function DataTab({ frame, env, data, onChanged }: {
 				env={env}
 				view={data.view}
 				operations={data.operations}
+				recovery={data.recovery}
 				backups={data.backups}
 				schedule={data.schedule}
 				onChanged={changed}
@@ -436,6 +419,7 @@ export function DataPage(
 				env={env}
 				view={data.view}
 				operations={data.operations}
+				recovery={data.recovery}
 				backups={data.backups}
 				schedule={data.schedule}
 				onChanged={onChanged}
@@ -456,11 +440,12 @@ function BackLink({ appId }: { appId: string }) {
 }
 
 export function DataView(
-	{ appId, env, view, operations, backups, schedule, onChanged }: {
+	{ appId, env, view, operations, recovery, backups, schedule, onChanged }: {
 		appId: string
 		env: string
 		view: DataRead<DataViewDto>
 		operations: DataRead<CursorList<DataOperationDto>>
+		recovery: DataRead<DataRecoveryDto>
 		backups: DataRead<CursorList<DataBackupDto>>
 		schedule: DataRead<DataBackupScheduleDto>
 		onChanged: () => void
@@ -481,6 +466,7 @@ export function DataView(
 			env={env}
 			view={view}
 			operations={operations}
+			recovery={recovery}
 			backups={backups}
 			schedule={schedule}
 			onChanged={onChanged}
@@ -492,11 +478,12 @@ export function DataView(
 }
 
 export function DataSections(
-	{ appId, env, view, operations, backups, schedule, onChanged, manages, readsContent }: {
+	{ appId, env, view, operations, recovery, backups, schedule, onChanged, manages, readsContent }: {
 		appId: string
 		env: string
 		view: DataRead<DataViewDto>
 		operations: DataRead<CursorList<DataOperationDto>>
+		recovery: DataRead<DataRecoveryDto>
 		backups: DataRead<CursorList<DataBackupDto>>
 		schedule: DataRead<DataBackupScheduleDto>
 		onChanged: () => void
@@ -504,11 +491,12 @@ export function DataSections(
 		readsContent: boolean
 	},
 ) {
-	const stuck = operations.kind === 'ok' ? recoveryChoice(operations.value.items) : null
+	const stuck = recoveryChoice(recovery)
 
 	// The page opens on the state: a stuck operation and its recovery first, then the facts, then the controls.
 	return (
 		<>
+			{recovery.kind === 'unavailable' || recovery.kind === 'no-channel' ? <RecoveryReadFailed onRetry={onChanged} /> : null}
 			{stuck !== null && (
 				<StuckOperation
 					key={stuck.operation.id}
@@ -558,6 +546,27 @@ export function DataSections(
 }
 
 /** The newest operation while it runs or after it failed: what it left the environment in, and the way out. */
+/**
+ * Control did not answer what a recovery would act on. The environment may be stuck all the same, so the page says so
+ * instead of showing no recovery, and reads again on request.
+ */
+export function RecoveryReadFailed({ onRetry }: { onRetry: () => void }) {
+	return (
+		<section className="stuck-operation" aria-labelledby="recovery-read-title">
+			<div className="notice notice-bad">
+				<Icon name="alert" size={16} />
+				<div className="stuck-operation-body">
+					<h2 id="recovery-read-title">The platform could not say whether an operation is stuck here</h2>
+					<p>Control did not answer which operation a recovery would act on, so no recovery is offered until it does.</p>
+					<div className="toolbar">
+						<button type="button" onClick={onRetry}>Read again</button>
+					</div>
+				</div>
+			</div>
+		</section>
+	)
+}
+
 export function StuckOperation(
 	{ appId, env, stuck, mode, manages, onChanged }: {
 		appId: string
@@ -961,6 +970,9 @@ export function MigrationSituation({ operation }: { operation: DataOperationDto 
 function migrationEffect(operation: DataOperationDto): string {
 	if (operation.state === 'running') {
 		if (operation.step === 'rewind') return 'The platform is rewinding the data; the environment is in inspect, so nothing reads or writes it.'
+		if (operation.step === 'verify') {
+			return 'The platform is checking that the failed migration left nothing behind; the environment is in inspect until it opens.'
+		}
 		if (operation.step !== 'revert' && operation.step !== 'check') {
 			return 'The environment stays open while the new version migrates: there is no read-only window and no backup.'
 		}
@@ -980,7 +992,7 @@ function migrationEffect(operation: DataOperationDto): string {
 			return 'The rewind is unconfirmed: it may not have taken, or may still take at the next restart. The environment stays in inspect, so nothing writes over the data; the platform verifies the rewind before anything opens it. An operator decides what follows.'
 		case 'migration_failed':
 			return operation.candidateRecovered
-				? 'The failed version booted after all while the rollback deployed, so either version may serve. The environment is closed: an operator decides what follows.'
+				? "The failed version's migration landed after all while the rollback deployed. The environment is closed: an operator opens it as it is and deploys a fix."
 				: 'The environment is closed, so nothing writes over the data. An operator decides what follows.'
 		default:
 			return 'The environment stays open.'

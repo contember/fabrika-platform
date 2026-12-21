@@ -18,7 +18,7 @@ export type EnvironmentState =
 	| { readonly kind: 'serving'; readonly published: boolean; readonly source: 'object' | 'control' }
 	| { readonly kind: 'unknown'; readonly reason: 'not-allowed' | 'unavailable' }
 
-/** The newest operation, while it runs or once it failed: the one a person recovers (`recoveryChoice` on the data page). */
+/** The newest operation, while it runs or once it failed; the data page shows what a person recovers (`data.operations.recovery`). */
 function stuckOperation(operations: readonly DataOperationDto[]): DataOperationDto | null {
 	const [newest] = operations
 	return newest !== undefined && (newest.state === 'running' || newest.state === 'failed') ? newest : null

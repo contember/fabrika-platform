@@ -100,7 +100,10 @@ export interface DataOperationRow {
 	deployed: number
 	/** The Worker version that answered a bookmark migration's `migration_failed`; `null` while unknown. */
 	candidate_version: string | null
-	/** 1 when that version answered `ok` while the rollback deployed, so the operation closed for an operator. */
+	/**
+	 * 1 when that version answered `ok` while the rollback deployed, or the object's ledger was found holding the migration
+	 * before an open: it landed, so no roll back and open recovers it.
+	 */
 	candidate_recovered: number
 	/** The migration record an in-place rewind names (ADR-0070 §9): the one the new version's `committed` 422 answered. */
 	rewind_record: string | null
@@ -229,7 +232,7 @@ export interface DataOperationAdvance {
 	migrationFailure?: OpsMigrationFailureReason
 	/** The Worker version that answered it. */
 	candidateVersion?: string
-	/** The failed version answered `ok` while the rollback deployed. */
+	/** The failed version answered `ok` while the rollback deployed, or its migration was found in the ledger. */
 	candidateRecovered?: true
 	/** The migration record the in-place rewind names. */
 	rewindRecord?: string
@@ -539,6 +542,19 @@ export class DataOperationRepository {
 			`UPDATE app_env_data_operations SET rewind_outcome = 'rewound', rewind_verified = ?, updated_at = ?
 				WHERE id = ? AND rewind_arms = ? AND rewind_outcome IS NULL`,
 			[arms, this.now(), id, arms],
+			fence,
+		)
+	}
+
+	/**
+	 * A failed bookmark migration whose files a later read found in the object's ledger: its failed version committed it
+	 * after all, so no roll back and open recovers it (`candidate_recovered`). Written on a finished operation.
+	 */
+	async migrationLanded(id: string, fence: LeaseFence): Promise<boolean> {
+		return await this.mutate(
+			id,
+			`UPDATE app_env_data_operations SET candidate_recovered = 1, updated_at = ? WHERE id = ? AND kind = 'migrate' AND records_bookmark = 1`,
+			[this.now(), id],
 			fence,
 		)
 	}
