@@ -191,7 +191,7 @@ describe('FabrikaService', () => {
 			getTcpPort: () => ({ fetch: () => Promise.resolve(new Response('reached')) }),
 		}
 		const service = new FabrikaService({ container: bare, exports: { FabrikaServiceEgress: {} } }, env)
-		expect(service.fetch(new Request('http://solver/solve', { headers: { [PROXY_SECRET_HEADER]: SECRET } }))).rejects.toThrow(
+		await expect(service.fetch(new Request('http://solver/solve', { headers: { [PROXY_SECRET_HEADER]: SECRET } }))).rejects.toThrow(
 			'the runtime cannot start the service without network',
 		)
 		expect(started).toEqual([])

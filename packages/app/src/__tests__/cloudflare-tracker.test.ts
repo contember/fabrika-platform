@@ -195,7 +195,7 @@ describe('the timer tracker', () => {
 		const failure = new Error('the report failed')
 		const failing = tracker.pending(Promise.reject(failure))
 
-		expect(failing).rejects.toBe(failure)
+		await expect(failing).rejects.toBe(failure)
 		await failing.catch(() => {})
 		const view = parsed(tracker.view())
 		expect(view.timers.map(({ kind, delayMs }) => ({ kind, delayMs }))).toEqual([{ kind: 'waitUntil', delayMs: null }])
