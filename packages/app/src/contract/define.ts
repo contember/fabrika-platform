@@ -1,7 +1,16 @@
 // `defineContract`: the application's whole access surface as data. Browser-safe: it builds plain objects and
 // holds zod schemas; it validates nothing at runtime, `compileContract` does.
 
-import type { BuiltinRoleKey, ChallengeProvider, DimensionValue, Locale, MailTemplates, RpcCaller, WebhookScheme } from '@fabrika/auth-core'
+import type {
+	BuiltinRoleKey,
+	ChallengeProvider,
+	DimensionValue,
+	Locale,
+	MailTemplates,
+	RelayMethod,
+	RpcCaller,
+	WebhookScheme,
+} from '@fabrika/auth-core'
 import type { z } from 'zod/v4'
 import type { DataObject, DataSchema, ZodOf } from '../schema/data-schema'
 import {
@@ -17,6 +26,8 @@ import {
 	type ProcedureDeclaration,
 	type ProcedureTreeDeclaration,
 	type ProcedureType,
+	type RelayMountDeclaration,
+	type RelayStepDeclaration,
 	type RpcMountDeclaration,
 	type SpaAccessDeclaration,
 	type SpaMountDeclaration,
@@ -370,6 +381,24 @@ export interface WebhookMount<B extends string, Acts extends string, I extends S
 	readonly input: I
 }
 
+/** A relay step, handled: its strict input and its output. */
+export interface RelayStep<I extends InputSchema, O extends Schema> extends RelayStepDeclaration<Schema> {
+	readonly input: I
+	readonly output: O
+}
+
+/** A relay's steps, by the name its handler calls each under (`ctx.run.<name>`). */
+export interface RelaySteps {
+	readonly [name: string]: RelayStep<InputSchema, Schema>
+}
+
+/** A relay, handled: the contract mounts it by name. */
+export interface RelayMount<M extends RelayMethod, Acts extends string, St extends RelaySteps> extends RelayMountDeclaration<Schema> {
+	readonly methods: readonly M[]
+	readonly actions: readonly Acts[]
+	readonly steps: St
+}
+
 /** A file kind `c.files({ types, maxBytes, scan?, inline? })` declares: what a file column of that kind holds. */
 export interface FileKind extends FileKindDeclaration {}
 
@@ -387,6 +416,7 @@ export type AnyMount =
 	| SpaMount<SpaAccessDeclaration>
 	| HealthMount
 	| WebhookMount<string, string, Schema>
+	| RelayMount<RelayMethod, string, RelaySteps>
 
 /** What the callback of `defineContract` returns: mounts by name, and the sections `SURFACE_SECTIONS` names. */
 export interface SurfaceSections {

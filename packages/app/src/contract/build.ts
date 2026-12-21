@@ -42,6 +42,8 @@ import {
 	type ImportArtifact,
 	isLocale,
 	isMessageKind,
+	isOwnWorkloadName,
+	isRelayPath,
 	isSchemaOutput,
 	JOB_MAILERS,
 	JOB_SITE_PREFIX,
@@ -54,6 +56,7 @@ import {
 	type MailTemplates,
 	MAX_ANY_OF,
 	MAX_CACHE_AGE_SECONDS,
+	MAX_PUBLIC_WORKLOAD_NAME_LENGTH,
 	MAX_SERVICES,
 	MESSAGE_KINDS,
 	type MessageKind,
@@ -61,10 +64,16 @@ import {
 	type OutputShape,
 	parseEgressEntry,
 	planEndpoint,
+	PLATFORM_PATH_PREFIX,
 	type ProcedureArtifact,
 	type ProcedureChallenge,
 	PUBLIC_EGRESS,
 	READ_ANY,
+	RELAY_CONTENT_TYPE,
+	RELAY_METHODS,
+	type RelayMethod,
+	relaySite,
+	type RelayStepArtifact,
 	type RoleArtifact,
 	type SchemaShape,
 	type ScopeBinding,
@@ -101,6 +110,8 @@ import {
 	type MountDeclaration,
 	type ProcedureDeclaration,
 	type ProcedureTreeDeclaration,
+	type RelayMountDeclaration,
+	type RelayStepDeclaration,
 	type RoleDeclaration,
 	type SpaAccessDeclaration,
 } from './declaration'
@@ -141,6 +152,8 @@ import {
 	PUSH_SUBSCRIPTION_ROW_ID,
 	PUSH_WORKER_PATH,
 	PUSH_WORKER_ROW_ID,
+	RELAY_LIMITS,
+	RELAY_STEP_NAME,
 	spaMountFiles,
 	spaPrefixRowId,
 	WEBHOOK_BINDING_PARAMETER,
@@ -157,7 +170,6 @@ const LITERAL_PATH = /^(?:\/[A-Za-z0-9_~-][A-Za-z0-9._~-]*)+$/
 const MIME_TYPE = /^[a-z]+\/[a-z0-9][a-z0-9.+-]*$/
 const CRON_FIELD = /^[0-9*/,-]+$/
 const DIGEST = /^sha256:[0-9a-f]+$/
-const FRAMEWORK_PREFIX = '/__fabrika'
 /** A fixed name a header carries as it is: no path, no quoting, no extension but the format's. */
 const ATTACHMENT_FILENAMES: Readonly<Record<AttachmentFormat, RegExp>> = {
 	csv: /^[A-Za-z0-9][A-Za-z0-9._-]{0,99}\.csv$/,
@@ -252,6 +264,7 @@ class ArtifactBuilder {
 		}
 		this.#checkPublicVariables()
 		this.#checkOwnPaths()
+		this.#checkRelayPrefixes()
 		this.#checkValueSources(dimensions)
 		for (const row of this.#endpoints) {
 			if (row.kind === 'webhook' && row.input !== null && containsFile(row.input)) {
@@ -867,10 +880,134 @@ class ArtifactBuilder {
 					? null
 					: { kind: 'webhook', path: mount.path, scheme, boundTo, actions: [...mount.actions], timeoutMs: limits.timeoutMs }
 			}
+			case 'relay':
+				return this.#relay(name, mount)
 			default:
-				this.#problem(where, 'is not a mount (allowed: c.rpc, c.link, c.spa, c.health or app.webhook)')
+				this.#problem(where, 'is not a mount (allowed: c.rpc, c.link, c.spa, c.health, app.webhook or app.relay)')
 				return null
 		}
+	}
+
+	/**
+	 * A relay (ADR-0100): one anonymous row per method at `<prefix>/*`, any media type up to `maxBytes`, the caller's own
+	 * `Authorization` forwarded; its steps; and its workload `<mount>.relay`, whose actions every step runs under.
+	 */
+	#relay(name: string, mount: RelayMountDeclaration<SchemaShape>): MountArtifact {
+		const where = `mount '${name}'`
+		const site = relaySite(name)
+		if (!isOwnWorkloadName('public', site)) {
+			this.#problem(
+				where,
+				`is a relay whose workload name '${site}' is longer than ${MAX_PUBLIC_WORKLOAD_NAME_LENGTH} characters: shorten the mount name`,
+			)
+		}
+		if (mount.prefix === '/') {
+			this.#problem(where, "is a relay at '/', which would take every request of the application: serve it below a prefix of its own ('/upstream')")
+		} else if (!isRelayPath(joinPath(mount.prefix, '*'))) {
+			this.#prefix(where, mount.prefix)
+		} else {
+			// A method the relay does not declare is refused under its prefix, never served by the root SPA.
+			this.#reserve(mount.prefix)
+		}
+		const methods = this.#relayMethods(where, mount.methods)
+		this.#actionList(where, mount.actions)
+		const limits = this.#relayLimits(where, mount.limits)
+		const steps = this.#relaySteps(where, mount.steps)
+		for (const method of methods) {
+			this.#row({
+				id: `${name}.${method.toLowerCase()}`,
+				source: { kind: 'mount', name },
+				kind: 'relay',
+				method,
+				path: joinPath(mount.prefix, '*'),
+				callers: [],
+				requirement: null,
+				admission: { contentTypes: [RELAY_CONTENT_TYPE], maxBytes: limits.maxBytes },
+				input: null,
+				output: null,
+				authorization: 'forward',
+			})
+		}
+		this.#declareRelay(where, site, mount.declared, mount.actions)
+		return { kind: 'relay', prefix: mount.prefix, methods, timeoutMs: limits.timeoutMs, steps }
+	}
+
+	/** A relay's methods: at least one, each a relay method, once. */
+	#relayMethods(where: string, declared: readonly string[]): RelayMethod[] {
+		if (declared.length === 0) {
+			this.#problem(where, `names no method (allowed: methods: ['GET', 'POST'], of ${RELAY_METHODS.join(', ')})`)
+		}
+		this.#unique(where, 'methods', declared)
+		const methods: RelayMethod[] = []
+		for (const value of declared) {
+			const method = RELAY_METHODS.find((known) => known === value)
+			if (method === undefined) {
+				this.#problem(where, `'${value}' is not a relay method (allowed: ${RELAY_METHODS.join(', ')})`)
+			} else if (!methods.includes(method)) {
+				methods.push(method)
+			}
+		}
+		return methods
+	}
+
+	/** A relay's `limits`: its body and its handler's time, each within its ceiling. */
+	#relayLimits(where: string, value: unknown): { readonly maxBytes: number; readonly timeoutMs: number } {
+		const defaults = { maxBytes: RELAY_LIMITS.defaultMaxBytes, timeoutMs: RELAY_LIMITS.defaultTimeoutMs }
+		if (value === undefined) {
+			return defaults
+		}
+		if (!isRecord(value)) {
+			this.#problem(where, 'limits is not an object (allowed: limits: { maxBytes?, timeoutMs? })')
+			return defaults
+		}
+		this.#keys(`${where} limits`, value, ['maxBytes', 'timeoutMs'])
+		return {
+			maxBytes: this.#bounded(where, 'limits.maxBytes', value['maxBytes'], defaults.maxBytes, RELAY_LIMITS.maxMaxBytes, 'bytes'),
+			timeoutMs: this.#bounded(where, 'limits.timeoutMs', value['timeoutMs'], defaults.timeoutMs, RELAY_LIMITS.maxTimeoutMs, 'ms'),
+		}
+	}
+
+	/**
+	 * A relay's steps: at least one, each named for its header, with a strict object input and an output, neither of which
+	 * carries a file or a signed token, which only a procedure's own input does.
+	 */
+	#relaySteps(where: string, declared: Readonly<Record<string, RelayStepDeclaration<SchemaShape>>>): Record<string, RelayStepArtifact> {
+		const steps: Record<string, RelayStepArtifact> = {}
+		if (Object.keys(declared).length === 0) {
+			this.#problem(
+				where,
+				'declares no step: a relay reaches the data only through its steps (allowed: steps: { <name>: app.step({ input, output }).handle(…) })',
+			)
+		}
+		for (const [name, step] of Object.entries(declared)) {
+			const at = `${where} step '${name}'`
+			if (!RELAY_STEP_NAME.test(name)) {
+				this.#problem(at, `is not a step name (allowed: ${RELAY_STEP_NAME.source})`)
+			}
+			this.#options(at, 'step', step.unknownOptions)
+			this.#objectSchema(`${at} input`, step.input)
+			for (const [field, shape] of [['input', step.input], ['output', step.output]] as const) {
+				if (containsFile(shape)) {
+					this.#problem(`${at} ${field}`, "carries a file, which only a procedure's top-level field does (file('<kind>'))")
+				}
+				this.#tokenFields(`${at} ${field}`, shape, false)
+			}
+			steps[name] = { input: step.input, output: step.output, timeoutMs: this.#stepTimeout(at, step.limits) }
+		}
+		return steps
+	}
+
+	/** A step's `limits.timeoutMs`, within the most a Cloudflare object runs one handler. */
+	#stepTimeout(where: string, value: unknown): number {
+		if (value === undefined) {
+			return RELAY_LIMITS.step.defaultTimeoutMs
+		}
+		if (!isRecord(value)) {
+			this.#problem(where, 'limits is not an object (allowed: limits: { timeoutMs? })')
+			return RELAY_LIMITS.step.defaultTimeoutMs
+		}
+		this.#keys(`${where} limits`, value, ['timeoutMs'])
+		return this.#bounded(where, 'limits.timeoutMs', value['timeoutMs'], RELAY_LIMITS.step.defaultTimeoutMs, RELAY_LIMITS.step.maxTimeoutMs, 'ms')
 	}
 
 	/** The job a mutation, a webhook or a job kicks: a cron job of this contract. */
@@ -1428,8 +1565,8 @@ class ArtifactBuilder {
 				where,
 				`http.path ${JSON.stringify(path)} is not a literal path (allowed: '/register', segments of letters, digits and '._~-', no trailing '/')`,
 			)
-		} else if (path === FRAMEWORK_PREFIX || path.startsWith(`${FRAMEWORK_PREFIX}/`)) {
-			this.#problem(where, `http.path '${path}' is under ${FRAMEWORK_PREFIX}, which the framework reserves`)
+		} else if (path === PLATFORM_PATH_PREFIX || path.startsWith(`${PLATFORM_PATH_PREFIX}/`)) {
+			this.#problem(where, `http.path '${path}' is under ${PLATFORM_PATH_PREFIX}, which the framework reserves`)
 		} else {
 			this.#ownPaths.push({ where, path })
 		}
@@ -1448,6 +1585,38 @@ class ArtifactBuilder {
 					this.#problem(
 						own.where,
 						`http.path '${own.path}' lies under mount '${name}' ('${prefix}'), which serves its paths itself (allowed: a path outside every mount's prefix, such as '/register')`,
+					)
+				}
+			}
+		}
+	}
+
+	/**
+	 * A relay owns every path under its prefix, so no other mount's prefix or path, and no public procedure's `http.path`,
+	 * lies at, under or above it; only the root SPA's `/*` stays, as it answers only what no endpoint claims. A public
+	 * path at or under the relay is `#checkOwnPaths`'s.
+	 */
+	#checkRelayPrefixes(): void {
+		const mounts = Object.entries(this.#contract.mounts)
+		for (const [name, relay] of mounts) {
+			if (relay.kind !== 'relay' || relay.prefix === '/') {
+				continue
+			}
+			for (const [other, mount] of mounts) {
+				const path = mountPath(mount)
+				const relation = other === name || path === '/' ? null : nesting(relay.prefix, path)
+				if (relation !== null) {
+					this.#problem(
+						`mount '${name}'`,
+						`is a relay at '${relay.prefix}', which ${relation} mount '${other}' ('${path}'): a relay serves every path under its prefix (allowed: a prefix that no other mount's prefix or path lies at, under or above, such as '/upstream')`,
+					)
+				}
+			}
+			for (const own of this.#ownPaths) {
+				if (relay.prefix.startsWith(`${own.path}/`)) {
+					this.#problem(
+						`mount '${name}'`,
+						`is a relay at '${relay.prefix}', which lies under http.path '${own.path}' of ${own.where}: a relay serves every path under its prefix (allowed: a prefix outside every public path, such as '/upstream')`,
 					)
 				}
 			}
@@ -2509,6 +2678,44 @@ class ArtifactBuilder {
 		}
 	}
 
+	/**
+	 * A relay's site in `declared`, always recorded: its workload's actions, and what its handler calls out to. A relay
+	 * declares nothing else off the road: its handler has no data, and its steps reach only their actions.
+	 */
+	#declareRelay(where: string, site: string, value: unknown, actions: readonly string[]): void {
+		this.#kit = true
+		const place: DeclaringSite = { kind: 'relay', readOnly: false }
+		let egress: DeclaredEgress | null = null
+		let clientCertificates: Readonly<Record<string, ClientCertificateVariables>> | null = null
+		if (value !== undefined && !isRecord(value)) {
+			this.#problem(
+				where,
+				"declares its reach as something other than an object (allowed: egress: ['https://<host>' | 'https://*.<domain>'], clientCertificates)",
+			)
+		} else if (value !== undefined) {
+			for (const key of Object.keys(value)) {
+				if (key === 'egress' || key === 'clientCertificates') continue
+				this.#problem(
+					where,
+					DECLARED_FIELDS.some((field) => field === key)
+						? `declares ${key}, which a relay never does: its handler reaches only its egress, and its steps only its actions`
+						: `'${key}' is not a declared field of a relay (allowed: egress, clientCertificates)`,
+				)
+			}
+			egress = this.#egress(where, value['egress'], place)
+			clientCertificates = this.#clientCertificates(where, value['clientCertificates'], egress, value['egress'] !== undefined)
+		}
+		this.#declared[site] = {
+			sql: null,
+			unscoped: {},
+			connect: [],
+			issues: null,
+			...(actions.length === 0 ? {} : { actions: [...actions] }),
+			...(egress === null ? {} : { egress }),
+			...(clientCertificates === null ? {} : { clientCertificates }),
+		}
+	}
+
 	#sqlMode(where: string, value: unknown, readOnly: boolean): DeclaredReach['sql'] {
 		if (value === undefined) {
 			return null
@@ -3075,7 +3282,13 @@ class ArtifactBuilder {
 
 	#options(where: string, builder: Builder, unknown: readonly string[] | undefined): void {
 		const fields = BUILDER_FIELDS[builder]
-		const call = builder === 'procedure' ? 'c.query and c.mutation' : builder === 'attachment' ? 'attachment()' : `c.${builder}`
+		const call = builder === 'procedure'
+			? 'c.query and c.mutation'
+			: builder === 'attachment'
+			? 'attachment()'
+			: builder === 'relay' || builder === 'step'
+			? `app.${builder}`
+			: `c.${builder}`
 		for (const key of unknown ?? []) {
 			if (fields.owned.includes(key)) {
 				this.#problem(where, `'${key}' is set by ${call} itself and cannot be an option; remove it`)
@@ -3145,8 +3358,8 @@ class ArtifactBuilder {
 	#prefix(where: string, path: string): void {
 		if (!LITERAL_PATH.test(path)) {
 			this.#problem(where, `'${path}' is not a literal path (allowed: '/api', segments of letters, digits and '._~-', no trailing '/')`)
-		} else if (path === FRAMEWORK_PREFIX || path.startsWith(`${FRAMEWORK_PREFIX}/`)) {
-			this.#problem(where, `'${path}' is under ${FRAMEWORK_PREFIX}, which the framework reserves`)
+		} else if (path === PLATFORM_PATH_PREFIX || path.startsWith(`${PLATFORM_PATH_PREFIX}/`)) {
+			this.#problem(where, `'${path}' is under ${PLATFORM_PATH_PREFIX}, which the framework reserves`)
 		}
 	}
 
@@ -3194,11 +3407,22 @@ type DeclaringSite =
 	/** `actions` are a public procedure's workload actions; `null` for a credentialed procedure. */
 	| { readonly kind: 'rpc'; readonly readOnly: boolean; readonly access: AccessDeclaration; readonly actions: readonly string[] | null }
 	| { readonly kind: 'job'; readonly readOnly: boolean; readonly actions: readonly string[] }
-	| { readonly kind: 'link' | 'export' | 'webhook'; readonly readOnly: boolean }
+	| { readonly kind: 'link' | 'export' | 'webhook' | 'relay'; readonly readOnly: boolean }
 
 /** The prefix a mount serves under, or a health or webhook mount's own path. */
 function mountPath(mount: MountDeclaration<SchemaShape>): string {
 	return mount.kind === 'health' || mount.kind === 'webhook' ? mount.path : mount.prefix
+}
+
+/** How a relay's `prefix` meets another mount's `path`: the same, under it, above it, or apart (`null`). */
+function nesting(prefix: string, path: string): string | null {
+	if (prefix === path) {
+		return 'takes the path of'
+	}
+	if (prefix.startsWith(`${path}/`)) {
+		return 'lies under'
+	}
+	return path.startsWith(`${prefix}/`) ? 'holds' : null
 }
 
 const isRecord = (value: unknown): value is Readonly<Record<string, unknown>> => typeof value === 'object' && value !== null && !Array.isArray(value)

@@ -18,6 +18,7 @@ import {
 	type InstallationEndpointTable,
 	isAnyOfList,
 	isDigest,
+	isRelayPath,
 	MAX_ANY_OF,
 	MAX_CACHE_AGE_SECONDS,
 	OPS_CONTENT_TYPE,
@@ -26,7 +27,6 @@ import {
 	OPS_ROW_ID,
 	OPS_ROW_PATH,
 	parseAppEnvironmentId,
-	PLATFORM_PATH_PREFIX,
 	RELAY_CONTENT_TYPE,
 	RELAY_MAX_BYTES,
 	RELAY_METHODS,
@@ -380,17 +380,6 @@ export const proxyEndpointRowSchema = z.union([
 >
 
 const OPS_ROW = opsProxyRow()
-
-/**
- * A relay's `<prefix>/*`: a literal prefix below the root and outside the framework's own, so a relay never takes the
- * whole host or a platform path, and the prefix never varies with a parameter.
- */
-function isRelayPath(path: string): boolean {
-	if (!path.endsWith('/*') || path === '/*' || path === PLATFORM_PATH_PREFIX || path.startsWith(`${PLATFORM_PATH_PREFIX}/`)) {
-		return false
-	}
-	return !path.split('/').some((segment) => segment.startsWith(':'))
-}
 
 /** The ops row exactly as `opsProxyRow()` builds it: every field a literal, its digest included. */
 const opsProxyEndpointRowSchema = z.object({

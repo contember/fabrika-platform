@@ -1,7 +1,7 @@
 // Every default and every generated path of the contract, in one place. `buildArtifact` applies them; a reader of
 // source reaches them only through `buildArtifact`, so both producers emit the same artifact.
 
-import type { BodyAdmission, ChallengeProvider } from '@fabrika/auth-core'
+import { type BodyAdmission, type ChallengeProvider, RELAY_MAX_BYTES } from '@fabrika/auth-core'
 import { WORKER_BLOB_SOURCE } from '@fabrika/proxy-core/headers'
 
 export const CONTRACT_DEFAULTS = {
@@ -56,6 +56,22 @@ export const WEBHOOK_LIMITS = {
 	maxMaxBytes: PROCEDURE_LIMITS.maxFileBodyBytes,
 	timeoutMs: PROCEDURE_LIMITS.timeoutMs,
 } as const
+
+/**
+ * A relay's bounds (ADR-0100): the body it streams and the time its handler runs, the body's streaming included, each
+ * with its default and its ceiling; and a step's time in its transaction, whose ceiling is the most a Cloudflare object
+ * runs one handler, so a contract that runs on Bun also runs on Cloudflare.
+ */
+export const RELAY_LIMITS = {
+	defaultMaxBytes: 10 * 1024 * 1024,
+	maxMaxBytes: RELAY_MAX_BYTES,
+	defaultTimeoutMs: 60_000,
+	maxTimeoutMs: 300_000,
+	step: { defaultTimeoutMs: 10_000, maxTimeoutMs: 25_000 },
+} as const
+
+/** A relay step's name: one segment of the step's header (`<mount>.<step>`). */
+export const RELAY_STEP_NAME = /^[A-Za-z][A-Za-z0-9_]{0,63}$/
 
 /**
  * The longest job segment on Cloudflare: setup, one attempt and its finish. A framework policy inside the 15 minutes

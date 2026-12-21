@@ -49,7 +49,7 @@ export function describeContract(contract: AnyContract): ContractDeclaration<Sch
 		if (isMount(entry)) {
 			mounts[name] = reader.mount(name, entry)
 		} else {
-			problems.add(`mount '${name}'`, 'is not a mount (allowed: c.rpc, c.link, c.spa, c.health or app.webhook)')
+			problems.add(`mount '${name}'`, 'is not a mount (allowed: c.rpc, c.link, c.spa, c.health, app.webhook or app.relay)')
 		}
 	}
 	const exports: Record<string, ExportDeclaration<SchemaShape>> = {}
@@ -96,7 +96,7 @@ function isSection(name: string): name is SurfaceSection {
 	return SECTIONS.has(name)
 }
 
-const MOUNT_KINDS: ReadonlySet<string> = new Set(['rpc', 'link', 'spa', 'health', 'webhook'])
+const MOUNT_KINDS: ReadonlySet<string> = new Set(['rpc', 'link', 'spa', 'health', 'webhook', 'relay'])
 
 function isMount(entry: Surface[string]): entry is AnyMount {
 	return typeof entry === 'object' && 'kind' in entry && typeof entry.kind === 'string' && MOUNT_KINDS.has(entry.kind)
@@ -118,6 +118,17 @@ class SchemaReader {
 				return { ...mount, procedures: this.tree(where, mount.procedures) }
 			case 'webhook':
 				return { ...mount, input: this.schema(`${where} input`, mount.input) }
+			case 'relay':
+				return {
+					...mount,
+					steps: Object.fromEntries(
+						Object.entries(mount.steps).map(([name, step]) => [name, {
+							...step,
+							input: this.schema(`${where} step '${name}' input`, step.input),
+							output: this.schema(`${where} step '${name}' output`, step.output),
+						}]),
+					),
+				}
 			default:
 				return mount
 		}

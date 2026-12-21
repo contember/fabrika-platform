@@ -168,8 +168,20 @@ function mapShapes(artifact: ContractArtifact, map: (shape: SchemaShape) => unkn
 	const tokens = artifact.tokens === undefined ? undefined : Object.fromEntries(
 		sortedEntries(artifact.tokens).map(([purpose, token]) => [purpose, { ...token, claims: map(token.claims) }]),
 	)
+	const mounts = Object.fromEntries(
+		sortedEntries(artifact.mounts).map(([name, mount]) => [
+			name,
+			mount.kind !== 'relay' ? mount : {
+				...mount,
+				steps: Object.fromEntries(
+					sortedEntries(mount.steps).map(([step, rules]) => [step, { ...rules, input: map(rules.input), output: map(rules.output) }]),
+				),
+			},
+		]),
+	)
 	return {
 		...artifact,
+		mounts,
 		endpoints,
 		...(procedures === undefined ? {} : { procedures }),
 		...(tokens === undefined ? {} : { tokens }),

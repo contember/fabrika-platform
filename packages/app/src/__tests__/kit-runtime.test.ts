@@ -11,6 +11,7 @@ import { openPostgres } from '@fabrika/db/postgres'
 import { SQL } from 'bun'
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
 import { z } from 'zod/v4'
+import { handlerOf } from '../contract/handled'
 import { createCapabilityIssuer } from '../implement/capability'
 import { isSiteHandler, siteHandler } from '../implement/invocation'
 import {
@@ -31,6 +32,7 @@ import { app } from './kit-fixture/src/app-kit'
 import { tables } from './kit-fixture/src/db/tables'
 import { deals } from './kit-fixture/src/deals/endpoints'
 import { close } from './kit-fixture/src/jobs'
+import { authorize, Bearer, Grant, record, upstream } from './kit-fixture/src/relay'
 import { ById } from './kit-fixture/src/schemas'
 import { vocabulary } from './kit-fixture/src/vocabulary'
 import { migration } from './orm-fixture/migration'
@@ -77,6 +79,54 @@ describe("the kit's builders", () => {
 		expect(typeof endpoint.handle).toBe('function')
 		expect(Object.keys(endpoint)).toEqual(['~kind', 'type', 'input', 'output', 'access', 'declared', 'unknownOptions'])
 		expect('handle' in { ...endpoint }).toBe(false)
+	})
+
+	test('a relay and its steps keep their declarations, each handler beside its declaration, never in it', () => {
+		expect({ ...upstream, steps: null }).toEqual({
+			kind: 'relay',
+			prefix: '/upstream',
+			methods: ['PUT', 'GET', 'DELETE'],
+			actions: ['crm.read', 'crm.write'],
+			steps: null,
+			limits: { maxBytes: 64 * 1024 * 1024, timeoutMs: 120_000 },
+			declared: { egress: ['https://api.example.com'] },
+			unknownOptions: [],
+		})
+		expect(upstream.steps).toEqual({ authorize, record })
+		expect({ ...authorize, input: null, output: null }).toEqual({ input: null, output: null, unknownOptions: [] })
+		expect(record.limits).toEqual({ timeoutMs: 20_000 })
+		for (const site of [upstream, authorize, record]) {
+			expect(typeof handlerOf(site)).toBe('function')
+			expect('handle' in site).toBe(false)
+		}
+	})
+
+	test('a relay or a step before .handle carries handle on its prototype, so a copy of it is the declaration only', () => {
+		const step = app.step({ input: Bearer, output: Grant })
+		const relay = app.relay('/upstream', { methods: ['GET'], actions: ['crm.read'], steps: { authorize } })
+		expect(typeof step.handle).toBe('function')
+		expect(typeof relay.handle).toBe('function')
+		expect(Object.keys(step)).toEqual(['input', 'output', 'unknownOptions'])
+		expect(Object.keys(relay)).toEqual(['kind', 'prefix', 'methods', 'actions', 'steps', 'declared', 'unknownOptions'])
+		expect('handle' in { ...step }).toBe(false)
+		expect('handle' in { ...relay }).toBe(false)
+		expect(handlerOf(step)).toBeUndefined()
+		expect(handlerOf(relay)).toBeUndefined()
+	})
+
+	test('a relay records its declared fields and every other key; a step records every key besides its options', () => {
+		const withKey = <const T extends object>(options: T, key: string, value: unknown): T => {
+			Object.defineProperty(options, key, { value, enumerable: true })
+			return options
+		}
+		const answer = (): Response => new Response(null)
+		const relay = app.relay('/upstream', withKey({ methods: ['GET'], actions: ['crm.read'], steps: { authorize } }, 'sql', 'write')).handle(answer)
+		expect(relay.declared).toEqual({ sql: 'write' })
+		expect(relay.unknownOptions).toEqual([])
+		const owned = app.relay('/upstream', withKey({ methods: ['GET'], actions: ['crm.read'], steps: { authorize } }, 'prefix', '/')).handle(answer)
+		expect(owned.unknownOptions).toEqual(['prefix'])
+		const step = app.step(withKey({ input: Bearer, output: Grant }, 'egress', ['https://api.example.com'])).handle(() => ({ allowed: true, key: null }))
+		expect(step.unknownOptions).toEqual(['egress'])
 	})
 
 	test('the contract records each import of the kit with usedBy: the endpoints that declare connect of it', () => {

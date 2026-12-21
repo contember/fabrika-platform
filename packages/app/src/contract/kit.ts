@@ -3,7 +3,7 @@
 // handlers beside their endpoints, in any module, type-check without a cycle. Browser-safe: it builds plain data and
 // holds each handler beside its site (`handled.ts`), never calling one.
 
-import type { JobMailer, RpcCaller, WebhookScheme } from '@fabrika/auth-core'
+import type { JobMailer, RelayMethod, RpcCaller, WebhookScheme } from '@fabrika/auth-core'
 import type { AnyDbIndex, DbIndex, Tables, Unavailable, UnscopedDeclaration, UnscopedMode } from '@fabrika/db/tables'
 import { type CallerDeclaration, type CallerField, type CallerOption, type KitCallerRow, parseCallerDeclaration } from './caller'
 import type {
@@ -13,6 +13,8 @@ import type {
 	KitImports,
 	KitTypes,
 	NoTablesIndex,
+	RelayContext,
+	RelayStepContext,
 	ServicesContext,
 	SqlMode,
 	TokensContext,
@@ -33,6 +35,8 @@ import {
 	type ProcedureDeclaration,
 	type ProcedureTreeDeclaration,
 	type ProcedureType,
+	type RelayMountDeclaration,
+	type RelayStepDeclaration,
 	type RpcMountDeclaration,
 	unknownOptions,
 	type WebhookMountDeclaration,
@@ -53,8 +57,12 @@ import {
 	peopleOf,
 	presentationOf,
 	type ProcedureTree,
+	type RelayMount,
+	type RelayStep,
+	type RelaySteps,
 	type RpcMount,
 	type Schema,
+	type SchemaInput,
 	type SchemaOutput,
 	type Surface,
 	surfaceKit,
@@ -190,6 +198,47 @@ export interface WebhookBuilder<
 	): KitWebhook<B, Acts, I, D>
 }
 
+export type RelayOptions<M, Acts, St> =
+	& Owned<'kind' | 'prefix'>
+	& {
+		/** The methods it serves below its prefix, each its own row: of DELETE, GET, PATCH, POST and PUT. */
+		readonly methods: M
+		/** What its steps hold, as the relay's own workload: at least one action. */
+		readonly actions: Acts
+		/** The steps its handler calls (`ctx.run.<name>`): each `app.step({ input, output }).handle(…)`, at least one. */
+		readonly steps:
+			& St
+			& NoInfer<[keyof St] extends [never] ? Unavailable<'a relay reaches the data only through its steps: declare at least one'> : unknown>
+		/** The body it streams (10 MiB by default, at most 100 MiB) and its handler's time (60 s by default, at most 300 s). */
+		readonly limits?: LimitsOption
+	}
+	& EgressField
+
+/** A relay before `.handle`: the contract refuses it as a mount. */
+export interface RelayBuilder<M extends RelayMethod, Acts extends string, St extends RelaySteps> {
+	/** The handler of every request below the prefix: it answers the `Response`, outside any transaction. */
+	handle(handler: (args: { readonly request: Request; readonly ctx: RelayContext<St> }) => Response | Promise<Response>): RelayMount<M, Acts, St>
+}
+
+/** A step's time in its transaction: 10 s by default, at most 25 s. */
+export interface StepLimitsOption {
+	readonly timeoutMs?: number
+}
+
+export interface StepOptions<I, O> {
+	readonly input: I & NotLoose<I>
+	readonly output: O & NotLoose<O>
+	readonly limits?: StepLimitsOption
+}
+
+/** A relay step before `.handle`: a relay refuses it. */
+export interface StepBuilder<K extends KitTypes, I extends InputSchema, O extends Schema> {
+	/** The step's handler: it returns the output's fields, in a transaction of its own. */
+	handle(
+		handler: (args: { readonly input: SchemaOutput<I>; readonly ctx: RelayStepContext<K, K['action']> }) => SchemaInput<O> | Promise<SchemaInput<O>>,
+	): RelayStep<I, O>
+}
+
 /** A link mount's procedures: handled endpoints whose access names one of the mount's granted actions. */
 export interface LinkTree {
 	readonly [name: string]: Endpoint<ProcedureType, InputSchema | null, Schema, LinkAccessDeclaration, unknown>
@@ -307,6 +356,18 @@ export interface App<K extends KitTypes> {
 		path: Path,
 		options: WebhookOptions<B, Acts, I, S, U, K['index'], Ks, Sg, keyof K['tokens'] & string, Sv>,
 	): WebhookBuilder<K, B, Acts[number], I, Declared<S, U, never, never>, Ks, Sg, Sv>
+	/**
+	 * Every request below `prefix` by one of `methods`, answered by a handler outside any transaction, which reaches the
+	 * data only through its `steps`, each in a transaction of its own as the relay's workload holding `actions`
+	 * (ADR-0100); the contract mounts it by name.
+	 */
+	relay<
+		const M extends readonly [RelayMethod, ...RelayMethod[]],
+		const Acts extends readonly [K['action'], ...K['action'][]],
+		const St extends RelaySteps,
+	>(prefix: Path, options: RelayOptions<M, Acts, St>): RelayBuilder<M[number], Acts[number], St>
+	/** A step of a relay: strict input and output, run in a transaction of its own; a relay names it in `steps`. */
+	step<I extends InputSchema, O extends Schema>(options: StepOptions<I, O>): StepBuilder<K, I, O>
 	/** A share SPA under `prefix` and its procedures under `<prefix>/api`, for an anonymous key bound to one object. */
 	link<
 		const LD extends K['dimension'],
@@ -509,6 +570,19 @@ interface WebhookSiteOptions extends DeclaredDeclaration {
 	readonly limits?: object
 }
 
+interface RelaySiteOptions extends DeclaredDeclaration {
+	readonly methods: readonly string[]
+	readonly actions: readonly string[]
+	readonly steps: Readonly<Record<string, RelayStepDeclaration<Schema>>>
+	readonly limits?: object
+}
+
+interface StepSiteOptions {
+	readonly input: Schema
+	readonly output: Schema
+	readonly limits?: object
+}
+
 interface LinkSiteOptions {
 	readonly spa: string
 	readonly dimension: string
@@ -538,6 +612,8 @@ interface RuntimeApp {
 	): RuntimeGroup
 	cron(schedule: string, options: CronSiteOptions): PendingSite<CronDeclaration>
 	webhook(path: Path, options: WebhookSiteOptions): PendingSite<WebhookMountDeclaration<Schema>>
+	relay(prefix: Path, options: RelaySiteOptions): PendingSite<RelayMountDeclaration<Schema>>
+	step(options: StepSiteOptions): PendingSite<RelayStepDeclaration<Schema>>
 	link(prefix: Path, options: LinkSiteOptions): LinkMountDeclaration<Schema>
 	export(definition: ExportSiteOptions): ExportDeclaration<Schema>
 	contract(build: (c: RuntimeContractKit) => Surface): AnyContract
@@ -590,6 +666,29 @@ function runtimeApp(vocabulary: AnyAppVocabulary, options: KitOptions | undefine
 				...(options.limits === undefined ? {} : { limits: options.limits }),
 				declared: declaredOf(options),
 				unknownOptions: kitUnknownOptions(options, 'webhook'),
+			}
+			return pending(declaration)
+		},
+		relay: (prefix, options) => {
+			const declaration: RelayMountDeclaration<Schema> = {
+				kind: 'relay',
+				prefix,
+				methods: options.methods,
+				actions: options.actions,
+				steps: options.steps,
+				...(options.limits === undefined ? {} : { limits: options.limits }),
+				declared: declaredOf(options),
+				unknownOptions: kitUnknownOptions(options, 'relay'),
+			}
+			return pending(declaration)
+		},
+		// A step declares nothing off the road: every key besides its options is unknown, a declared field included.
+		step: (options) => {
+			const declaration: RelayStepDeclaration<Schema> = {
+				input: options.input,
+				output: options.output,
+				...(options.limits === undefined ? {} : { limits: options.limits }),
+				unknownOptions: unknownOptions(options, 'step'),
 			}
 			return pending(declaration)
 		},

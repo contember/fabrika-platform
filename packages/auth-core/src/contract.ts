@@ -182,6 +182,19 @@ export const RELAY_CONTENT_TYPE = '*/*'
 /** The largest body a relay row admits: the bound the contract build, the artifact parser and the proxy share. */
 export const RELAY_MAX_BYTES = 100 * 1024 * 1024
 
+/** A literal path: non-empty segments of unreserved characters, none starting with `.`, so no `:param` and no `*`. */
+const RELAY_PREFIX = /^(?:\/[A-Za-z0-9_~-][A-Za-z0-9._~-]*)+$/
+
+/**
+ * A relay row's path, the one rule the contract build, the artifact parser and the proxy share (ADR-0100):
+ * `<prefix>/*` below a literal prefix of its own, never the whole host, never at or under the platform's prefix.
+ */
+export function isRelayPath(path: string): boolean {
+	if (!path.endsWith('/*')) return false
+	const prefix = path.slice(0, -'/*'.length)
+	return RELAY_PREFIX.test(prefix) && prefix !== PLATFORM_PATH_PREFIX && !prefix.startsWith(`${PLATFORM_PATH_PREFIX}/`)
+}
+
 /** Kinds that verify a credential, check the caller kind and the requirement. */
 export type CredentialedEndpointKind = 'query' | 'mutation' | 'spa' | 'upload' | 'download'
 
