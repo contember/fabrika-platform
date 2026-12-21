@@ -446,6 +446,10 @@ export const contractProxyAppSchema = z.object({
 	if (app.endpoints.some((row) => row.path.startsWith(OPS_PREFIX) && row.kind !== 'protocol')) {
 		ctx.addIssue({ code: 'custom', message: 'only the ops row serves the ops prefix' })
 	}
+	// A method the relay does not declare is refused under its prefix, never served by a root SPA (ADR-0100).
+	if (app.endpoints.some((row) => row.kind === 'relay' && !app.reservedPrefixes.includes(row.path.slice(0, -'/*'.length)))) {
+		ctx.addIssue({ code: 'custom', path: ['reservedPrefixes'], message: 'a relay row reserves its prefix' })
+	}
 	checkEndpointTable(app, ctx)
 }) satisfies z.ZodType<ContractProxyApp, z.ZodTypeDef, unknown>
 

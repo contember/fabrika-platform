@@ -125,15 +125,21 @@ bun test   # deny-matrix (fail-closed), endpoint-matrix (application tables) and
   one the row admits → 400). An anonymous kind (`health`, `webhook`, `public`, `relay`, a 0.4/0.5/0.6 `form`) reads no
   credential and mints no token. The allow carries `X-Fabrika-Endpoint: <id>@<digest>`. A `webhook` row with `authorization:
   'forward'` (a `basic` or `bearer` verifier) and every `relay` row add `X-Fabrika-Forward-Authorization: 1` when the
-  request's `Authorization` goes on to the app, never when it carries `px_` (`carriesPlatformKey`, Basic credentials
-  decoded); no other row may carry `authorization: 'forward'`.
+  request's `Authorization` goes on to the app, never when it carries `px_` (`carriesPlatformKey`); no other row may
+  carry `authorization: 'forward'`. A key is read by its position, as IAM and `readBearer` read one: the credential
+  (or its scheme) starts with `px_`, or, for Basic, the decoded user or password (split at the first `:`) does; a long
+  bearer that holds `px_` elsewhere passes. It is fail-closed: a value that is not exactly one `<scheme> <token68>`
+  credential (a comma-joined list, two values `Headers` combined, an unreadable scheme) or whose Basic payload is not
+  canonical base64 of `user:password` counts as carrying a key, so the request is still allowed but reaches the app
+  without `Authorization`.
 - **A relay row is the one row of `PUT`, `PATCH` and `DELETE`** (ADR-0100): the parser refuses them on every other
   row, installation rows included. It admits a relay row only as kind `relay`, a method of `RELAY_METHODS`, a path
   `<prefix>/*` (not `/*`, not at or under `/__fabrika`, no `:param` segment), `authorization: 'forward'`, and admission
   exactly `{ contentTypes: [RELAY_CONTENT_TYPE], maxBytes }` with `maxBytes` at most `RELAY_MAX_BYTES`
   (`@fabrika/auth-core`, 100 MiB), with no `crossOrigin`, `response` or `cache`; `*/*` is refused on every other row,
   an installation row's included. `admitBody` admits any media type on a row of kind `relay` (never by its admission),
-  an absent `Content-Type` included; the body limit is the application's to enforce.
+  an absent `Content-Type` included; the body limit is the application's to enforce. An entry whose `reservedPrefixes`
+  lacks a relay row's prefix is refused, so a method the relay does not declare is `no_endpoint`, never a root SPA's.
 - **A suspended entry serves nothing** (`ContractProxyApp.suspended`, only ever `true`). `createVerifyService` answers
   every request that selects it 503 (`suspended`), the callback and the sign-out included, before any credential is
   read or IAM is called. Older proxies' strict parsers refuse the key; a producer sends it only to a proxy that declares

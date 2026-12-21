@@ -558,11 +558,16 @@ describe('contract apps — a relay row (ADR-0100)', () => {
 	const RELAY_BODY = { contentTypes: [RELAY_CONTENT_TYPE], maxBytes: 10_485_760 } as const
 	const rules = { id: 'cli.put', kind: 'relay', method: 'PUT', path: '/cli/*', admission: RELAY_BODY, authorization: 'forward' } as const
 	const relay = anonymousRow(rules)
-	const parses = (row: unknown): boolean => parseProxyManifest({ apps: [{ ...contractAppWith([]), endpoints: [row] }] }) !== null
+	// The table reserves the row's own prefix, so a refusal below is the row's.
+	const reservedOf = (row: unknown): string[] => {
+		const path = typeof row === 'object' && row !== null && 'path' in row ? row.path : undefined
+		return typeof path === 'string' && path.endsWith('/*') ? [path.slice(0, -'/*'.length)] : []
+	}
+	const parses = (row: unknown): boolean => parseProxyManifest({ apps: [{ ...contractAppWith([], reservedOf(row)), endpoints: [row] }] }) !== null
 
 	test('parses unchanged for every relay method, up to the largest body', () => {
 		const rows = RELAY_METHODS.map((method) => anonymousRow({ ...rules, id: `cli.${method.toLowerCase()}`, method }))
-		const app = contractAppWith(rows)
+		const app = contractAppWith(rows, ['/cli'])
 		expect(parseProxyManifest({ apps: [app] })).toEqual({ apps: [app] })
 		expect(RELAY_MAX_BYTES).toBe(104_857_600)
 		expect(parses(anonymousRow({ ...rules, admission: { contentTypes: [RELAY_CONTENT_TYPE], maxBytes: RELAY_MAX_BYTES } }))).toBe(true)
@@ -591,6 +596,20 @@ describe('contract apps — a relay row (ADR-0100)', () => {
 		['a cached answer', { ...rules, method: 'GET', cache: { maxAgeSeconds: 60 } }],
 	])('refuses a relay row with %s', (_name, fields) => {
 		expect(parses(anonymousRow(fields))).toBe(false)
+	})
+
+	test('refuses a table that does not reserve the prefix of each relay row', () => {
+		const spa = anonymousRow({ id: 'site', kind: 'public-spa', method: 'GET', path: '/*', admission: null })
+		const other = anonymousRow({ ...rules, id: 'up.put', path: '/upstream/*' })
+		const accepted = contractAppWith([relay, other, spa], ['/cli', '/upstream'])
+		expect(parseProxyManifest({ apps: [accepted] })).toEqual({ apps: [accepted] })
+		for (const reservedPrefixes of [[], ['/upstream'], ['/cli/'], ['/cli/*'], ['/cl'], ['/cli/x'], ['/CLI']]) {
+			expect(parseProxyManifest({ apps: [{ ...accepted, reservedPrefixes }] })).toBeNull()
+		}
+		const table = { endpoints: [relay, spa], reservedPrefixes: [], snapshot: accepted.snapshot, csp: accepted.csp }
+		expect(() => contractProxyEntry({ id: 'notes@prod', hosts: ['notes.example.com'], upstream: 'notes:3000', scheme: 'https', table })).toThrow(
+			'(reservedPrefixes)',
+		)
 	})
 
 	test('refuses a caller, a requirement or a delegation, under their true digest', () => {
@@ -738,7 +757,11 @@ describe('contract apps — a relay row (ADR-0100)', () => {
 			input: null,
 			output: null,
 		} satisfies EndpointRow
-		const table = contractProxyTable({ ...notesArtifact, endpoints: [...notesArtifact.endpoints, endpoint] })
+		const table = contractProxyTable({
+			...notesArtifact,
+			endpoints: [...notesArtifact.endpoints, endpoint],
+			reservedPrefixes: [...notesArtifact.reservedPrefixes, '/cli'],
+		})
 		expect(table.endpoints.find((row) => row.id === rules.id)).toEqual(relay)
 		const entry = contractProxyEntry({ id: 'notes@prod', hosts: ['notes.example.com'], upstream: 'notes:3000', scheme: 'https', table })
 		expect(parseProxyManifest({ apps: [entry] })).toEqual({ apps: [entry] })

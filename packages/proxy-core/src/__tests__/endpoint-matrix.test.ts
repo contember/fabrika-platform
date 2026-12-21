@@ -505,10 +505,44 @@ describe("a webhook's own Authorization", () => {
 		expect(iam.mintTokenCalls + iam.mintFromKeyCalls + iam.jwksCalls).toBe(0)
 	})
 
+	test('a long bearer or a Basic password that holds the key prefix past its start is forwarded: a key is read from the start', async () => {
+		const { verify } = await hooked()
+		const jwtLike = `eyJhbGciOiJSUzI1NiJ9.${'a'.repeat(300)}px_${'b'.repeat(300)}.${'c'.repeat(340)}`
+		for (const authorization of [`Bearer ${jwtLike}`, basic('provider:abcpx_def')]) {
+			const response = await verify(deliver(`/hooks/mail/${binding}`, authorization))
+			expect(response.status).toBe(204)
+			expect(response.headers.get(FORWARD_AUTHORIZATION_HEADER)).toBe('1')
+		}
+	})
+
 	test('is never forwarded when it carries a platform key, as a bearer or inside Basic credentials', async () => {
 		const { iam, verify } = await hooked()
 		for (const authorization of ['Bearer px_key', basic('provider:px_key'), basic('px_key:secret'), 'Token px_key']) {
 			const response = await verify(deliver(`/hooks/mail/${binding}`, authorization))
+			expect(response.status).toBe(204)
+			expect(response.headers.get(FORWARD_AUTHORIZATION_HEADER)).toBeNull()
+		}
+		expect(iam.mintTokenCalls + iam.mintFromKeyCalls + iam.jwksCalls).toBe(0)
+	})
+
+	test('is never forwarded when it holds more than one credential or none readable, a Basic platform key anywhere in it', async () => {
+		const { iam, verify } = await hooked()
+		const key = basic('provider:px_key')
+		const plain = basic(`provider:${'b'.repeat(64)}`)
+		const values: readonly (readonly string[])[] = [
+			[`${key}, Bearer x`],
+			[`Bearer x, ${key}`],
+			[`${plain}, ${key.replace('Basic', 'basic')}`],
+			[`${plain}, ${plain}`],
+			[plain, key],
+			['Bearer x', key.replace('Basic ', 'BASIC\t')],
+			[`Basic ${btoa('px_key')}`],
+			[`Basic ${btoa('provider:px_key').replace('=', '')}!`],
+		]
+		for (const authorization of values) {
+			const request = deliver(`/hooks/mail/${binding}`)
+			for (const value of authorization) request.headers.append('Authorization', value)
+			const response = await verify(request)
 			expect(response.status).toBe(204)
 			expect(response.headers.get(FORWARD_AUTHORIZATION_HEADER)).toBeNull()
 		}
@@ -559,7 +593,7 @@ describe('a relay row (ADR-0100)', () => {
 	async function relayed(): Promise<{ iam: FakeIam; logger: CapturingLogger; verify: VerifyService }> {
 		const iam = new FakeIam({ mintToken: await minted('user'), mintFromKey: await minted('service') })
 		const logger = new CapturingLogger()
-		const app = contractAppWith([...relays.values(), STATUS, HEALTH, CONTACT], [], { crossOrigins: [PARTNER] })
+		const app = contractAppWith([...relays.values(), STATUS, HEALTH, CONTACT], ['/cli'], { crossOrigins: [PARTNER] })
 		return { iam, logger, verify: createVerifyService({ manifest: { apps: [app] }, iam, revocations: iam, issuer: ISSUER, logger }) }
 	}
 
@@ -601,11 +635,50 @@ describe('a relay row (ADR-0100)', () => {
 		expect(iam.mintTokenCalls + iam.mintFromKeyCalls + iam.jwksCalls).toBe(0)
 	})
 
+	test('a long bearer or a Basic password that holds the key prefix past its start reaches the application with the marker', async () => {
+		const { verify } = await relayed()
+		const jwtLike = `eyJhbGciOiJSUzI1NiJ9.${'a'.repeat(300)}px_${'b'.repeat(300)}.${'c'.repeat(340)}`
+		for (const method of RELAY_METHODS) {
+			for (const authorization of [`Bearer ${jwtLike}`, basic('ci:abcpx_def')]) {
+				const response = await verify(send(method, '/cli/v1/apps', { Authorization: authorization }))
+				expect(response.status).toBe(204)
+				expect(response.headers.get(FORWARD_AUTHORIZATION_HEADER)).toBe('1')
+			}
+		}
+	})
+
 	test('a platform key never passes, as a bearer or inside Basic credentials, and is never exchanged', async () => {
 		const { iam, verify } = await relayed()
 		for (const method of RELAY_METHODS) {
 			for (const authorization of ['Bearer px_key', basic('ci:px_key'), basic('px_key:secret'), 'Token px_key']) {
 				const response = await verify(send(method, '/cli/v1/apps', { Authorization: authorization }))
+				expect(response.status).toBe(204)
+				expect(response.headers.get(FORWARD_AUTHORIZATION_HEADER)).toBeNull()
+				expect(response.headers.get(PROXY_TOKEN_HEADER)).toBeNull()
+			}
+		}
+		expect(iam.mintTokenCalls + iam.mintFromKeyCalls + iam.jwksCalls).toBe(0)
+	})
+
+	test('a value of more than one credential, or none readable, never passes, a Basic platform key anywhere in it', async () => {
+		const { iam, verify } = await relayed()
+		const key = basic('ci:px_key')
+		const plain = basic(`ci:${'b'.repeat(32)}`)
+		const values: readonly (readonly string[])[] = [
+			[`${key}, Bearer x`],
+			[`Bearer x,${key.replace('Basic', 'bAsIc')}`],
+			[`${plain}, ${plain}`],
+			[plain, key],
+			[key, 'Bearer x'],
+			['Bearer x', key.replace('Basic ', 'Basic \t ')],
+			['Bearer x', 'Bearer y'],
+			[`Basic ${btoa('px_key')}`],
+		]
+		for (const method of RELAY_METHODS) {
+			for (const authorization of values) {
+				const request = send(method, '/cli/v1/apps')
+				for (const value of authorization) request.headers.append('Authorization', value)
+				const response = await verify(request)
 				expect(response.status).toBe(204)
 				expect(response.headers.get(FORWARD_AUTHORIZATION_HEADER)).toBeNull()
 				expect(response.headers.get(PROXY_TOKEN_HEADER)).toBeNull()
@@ -708,6 +781,19 @@ describe('a relay row (ADR-0100)', () => {
 			expectDenied(await verify(send(method, path, { 'Content-Type': 'application/x-www-form-urlencoded' })), 403)
 			expect(reasonOf(logger)).toBe('no_endpoint')
 		}
+	})
+
+	test('a method the relay does not declare is refused under its reserved prefix, never served by a root SPA', async () => {
+		const logger = new CapturingLogger()
+		const site = anonymousRow({ id: 'site', kind: 'public-spa', method: 'GET', path: '/*', admission: null })
+		const app = contractAppWith([relayOf('PUT'), site], ['/cli'])
+		const verify = createVerifyService({ manifest: { apps: [app] }, iam: new FakeIam({}), issuer: ISSUER, logger })
+		for (const path of ['/cli/x', '/cli/v1/apps']) {
+			expectDenied(await verify(verifyRequest({ path })), 403)
+			expect(reasonOf(logger)).toBe('no_endpoint')
+		}
+		expect((await verify(verifyRequest({ path: '/cli' }))).headers.get(ENDPOINT_HEADER)).toBe(formatEndpointHeader(site.id, site.digest))
+		expect((await verify(send('PUT', '/cli/x'))).headers.get(ENDPOINT_HEADER)).toBe(formatEndpointHeader(relayOf('PUT').id, relayOf('PUT').digest))
 	})
 })
 

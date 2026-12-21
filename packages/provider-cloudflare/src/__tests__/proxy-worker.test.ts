@@ -737,7 +737,7 @@ describe('Cloudflare proxy Worker — a contract app', () => {
 					{ ...billing, digest: requirementDigest(billing) },
 					...relays.map((relay) => ({ ...relay, digest: requirementDigest(relay) })),
 				],
-				reservedPrefixes: ['/api'],
+				reservedPrefixes: ['/api', '/cli'],
 				snapshot: `sha256:${'0'.repeat(64)}`,
 				csp,
 				operationsOrigin: 'https://operations.example.com',
