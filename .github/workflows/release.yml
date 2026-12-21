@@ -15,6 +15,10 @@ concurrency:
 jobs:
   verify:
     uses: ./.github/workflows/ci.yml
+    # ci.yml's nightly gate reads Actions runs; a called workflow's jobs may not ask for more than the caller grants.
+    permissions:
+      contents: read
+      actions: read
 
   publish:
     needs: verify

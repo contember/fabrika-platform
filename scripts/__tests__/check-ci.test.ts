@@ -31,12 +31,17 @@ const ciSchema = z.object({
 	})),
 })
 
+/** The nightly run's own job, which decides what it repeats; `check:ci` has nothing to run for it. */
+const NIGHTLY_GATE_JOB = 'nightly-gate'
+
 const ROOT = resolve(import.meta.dir, '..', '..')
 
 const ci = ciSchema.parse(Bun.YAML.parse(await Bun.file(resolve(import.meta.dir, '..', '..', '.github/workflows/ci.yml')).text()))
 
+const checkedJobs = Object.entries(ci.jobs).filter(([job]) => job !== NIGHTLY_GATE_JOB)
+
 const ciRunSteps = (): CiStep[] =>
-	Object.entries(ci.jobs).flatMap(([job, { steps }]) =>
+	checkedJobs.flatMap(([job, { steps }]) =>
 		steps.flatMap((step) => step.run === undefined ? [] : [{ job, name: step.name ?? '', run: step.run.trim() }])
 	)
 
@@ -44,7 +49,7 @@ describe('check:ci', () => {
 	test('runs the run steps of ci.yml, in order, with the install once and SeaweedFS as its own backend', () => {
 		const install = ciRunSteps().filter((step) => step.name === INSTALL_STEP.name)
 		expect(new Set(install.map((step) => step.run))).toEqual(new Set([INSTALL_STEP.run]))
-		expect(install.map((step) => step.job)).toEqual(Object.keys(ci.jobs))
+		expect(install.map((step) => step.job)).toEqual(checkedJobs.map(([job]) => job))
 
 		const backends = [INSTALL_STEP.name, S3_START_STEP_NAME, POSTGRES_SETTINGS_STEP_NAME]
 		const rest = ciRunSteps().filter((step) => !backends.includes(step.name))
@@ -80,9 +85,10 @@ describe('check:ci', () => {
 	test('starts the backends of the test job', () => {
 		const job = ci.jobs['test']
 		const majors = (list: readonly string[]): string => JSON.stringify(list)
-		expect(job?.strategy?.matrix.postgres).toBe(
-			`\${{ fromJSON(github.event_name == 'schedule' && '${majors(NIGHTLY_POSTGRES_MAJORS)}' || '${majors(POSTGRES_MAJORS)}') }}`,
-		)
+		// After a passed push run of the same commit, the nightly run tests only the majors the gate does not.
+		const nightlyOnly = NIGHTLY_POSTGRES_MAJORS.filter((major) => !POSTGRES_MAJORS.includes(major))
+		const nightly = `(needs.${NIGHTLY_GATE_JOB}.outputs.tested == 'true' && '${majors(nightlyOnly)}' || '${majors(NIGHTLY_POSTGRES_MAJORS)}')`
+		expect(job?.strategy?.matrix.postgres).toBe(`\${{ fromJSON(github.event_name == 'schedule' && ${nightly} || '${majors(POSTGRES_MAJORS)}') }}`)
 		expect(job?.services?.postgres.image).toBe(postgresImage('${{ matrix.postgres }}'))
 		const s3Start = job?.steps.find((step) => step.name === S3_START_STEP_NAME)?.run ?? ''
 		expect(s3Start).toContain(SEAWEEDFS_IMAGE)
