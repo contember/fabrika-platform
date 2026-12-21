@@ -531,14 +531,17 @@ registry alone, and a deploy that still sets the variable (on Zerops also `--mcp
 anything, naming the ways out. The workflows generated since stop passing it, so there a repository variable left set
 is ignored; a deploy run with it in its own environment is still refused:
 
-- **Keep the clients:** upgrade through v0.9.0-dev.47 first, with that release's own CLI: the workflow comes from the
-  CLI that runs the roll, and only a workflow of v0.9.0-dev.47 or earlier passes the list. On Zerops run
-  `bunx @fabrika/cli@0.9.0-dev.47 platform upgrade --provider=zerops --to=v0.9.0-dev.47`; on Cloudflare re-run that
-  CLI's `platform init` before the roll. A newer CLI's workflow passes no list, and the import then records an empty
-  one that no later deploy repeats. Its deploy imports the list; check that the deploy log says
-  `IAM imported the OAuth client list`, or that an earlier deploy did, before anything else. Then delete the variable
-  from the GitHub Environment and upgrade further. Only an installation that passes through v0.9.0-dev.47 keeps its
-  clients without registering them again.
+- **Keep the clients:** upgrade through v0.9.0-dev.47 first, with that release's own CLI and provider package: the
+  workflow comes from the CLI that runs the roll, and only a workflow of v0.9.0-dev.47 or earlier passes the list. On
+  Zerops run `bunx -p @fabrika/cli@0.9.0-dev.47 -p @fabrika/provider-zerops@0.9.0-dev.47 fabrika platform upgrade
+  --provider=zerops --to=v0.9.0-dev.47 <installation>` (or `--sidecar=<dir>`). On Cloudflare set `fabrika.ref` to
+  `v0.9.0-dev.47` first, then re-run `platform init` with its original flags under
+  `bunx -p @fabrika/cli@0.9.0-dev.47 -p @fabrika/provider-cloudflare@0.9.0-dev.47 fabrika`, whose dispatch deploys it.
+  A newer CLI's workflow passes no list, and the import then records an empty one that no later deploy repeats. Before
+  anything else, check that the deploy log says `FABRIKA_PLATFORM_MCP_CLIENTS_JSON imported`, or that
+  `IAM imported the OAuth client list` counts the applications and clients the list holds: a count of 0 means no list
+  reached the deploy. Then delete the variable from the GitHub Environment and upgrade further. Only an installation
+  that passes through v0.9.0-dev.47 keeps its clients without registering them again.
 - **Register them again:** delete the variable, deploy, and register the applications in the console or with
   `fabrika control external-apps` and `fabrika control oauth-clients` ([below](#registering-an-external-application)).
   Registering an id adopts the roles an earlier deploy reconciled under it, with every grant of them. Sign-ins through
