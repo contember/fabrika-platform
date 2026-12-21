@@ -575,7 +575,8 @@ first and the object again, and it never boots the application.
   reaches (a rehearsal, a former serving object), in one no verified event has named yet, or outside the `open` mode.
   Otherwise, for each job with a due wake, and for a removed job whose lease a crashed run still holds, it reaps an
   expired holder and takes the lease without waiting (or marks the job pending) in one transaction, and runs the job
-  past its return; after the last job it arms the alarm once, at the next wake. A take arms nothing: an alarm evicted
+  past its return; after the last job it arms the alarm once, at the next wake. A take, and the startup repair of a
+  cold instance's first alarm, arm nothing: an alarm evicted
   before its arm is retried by the platform, and a failed arm re-arms 30 s later. A run owns the wakes due when it took its lease, marked in that
   transaction; a wake written or merged into afterwards is not its, except a cron wake scheduled again. Only that run's
   fenced finish consumes or retries what it owns, and a finish or a reap leaves none owned, so a crash leaves the wake

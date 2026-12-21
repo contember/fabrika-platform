@@ -771,6 +771,38 @@ describe('the write fence and the drain', () => {
 		})
 	})
 
+	test('a later generation of open while the alarm waits out the slack takes no job, yet arms the alarm', async () => {
+		await keepingProcessEnvironment(async () => {
+			const slack: (() => void)[] = []
+			const clock: JobClock = {
+				random: () => 0,
+				wait: (ms, signal) =>
+					new Promise<void>((resolve) => {
+						if (ms <= ALARM_SLACK_MS) {
+							slack.push(resolve)
+							return
+						}
+						signal.addEventListener('abort', () => resolve(), { once: true })
+					}),
+			}
+			const { object, database, pending, alarms } = await start({ clock })
+			expect((await object.fetch(health())).status).toBe(200)
+			await Promise.all(pending.splice(0))
+			const due = Date.now() + 30
+			database.query('update fabrika_wakes set due_at = ? where job = ?').run(due, 'slow')
+			const armed = alarms.length
+			const firing = object.alarm()
+			await until(() => slack.length === 1)
+			// No reopening follows a transition that stays open, so the alarm itself must leave the next wake armed.
+			expect(await acked(await transition(object, 1, 'open'))).toEqual({ generation: 1, mode: 'open', stillRunning: 0 })
+			slack[0]?.()
+			await firing
+			await Promise.all(pending)
+			expect(alarms.length).toBeGreaterThan(armed)
+			expect(alarms.at(-1)).toBe(due)
+		})
+	})
+
 	test('the drain stops a framework run, the file sweep, and its writes after the switch are fenced', async () => {
 		await keepingProcessEnvironment(async () => {
 			const { object, database, bucket, pending } = await start()

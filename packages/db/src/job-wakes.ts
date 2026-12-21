@@ -142,10 +142,18 @@ const SQL_SCHEDULE: DialectTexts = {
 	on conflict (dedupe) where dedupe is not null do update set due_at = least(${W}.due_at, excluded.due_at),
 		owned = ${W}.owned and excluded.reason = 'cron' where ${W}.job = excluded.job
 	returning id::text as id, ${SELECTED}`,
+	// A row the merge would leave as it is is not written (a Durable Object pays for every row it writes): no row comes
+	// back, and `insert` reads it.
 	sqlite: `insert into ${W} (id, ${COLUMNS}) values (?1, ?2, cast(?3 as integer), ?4, 0, ?5)
 	on conflict (dedupe) where dedupe is not null do update set due_at = min(${W}.due_at, excluded.due_at),
-		owned = ${W}.owned and excluded.reason = 'cron' where ${W}.job = excluded.job
+		owned = ${W}.owned and excluded.reason = 'cron'
+		where ${W}.job = excluded.job and (excluded.due_at < ${W}.due_at or (${W}.owned = 1 and excluded.reason <> 'cron'))
 	returning id, ${SELECTED}`,
+}
+
+const SQL_KEYED: DialectTexts = {
+	postgres: `select id::text as id, ${SELECTED} from ${W} where dedupe = $1`,
+	sqlite: `select id, ${SELECTED} from ${W} where dedupe = ?1`,
 }
 
 const SQL_PENDING: DialectTexts = {
@@ -260,7 +268,7 @@ function scheduledFires(fires: readonly ScheduledFire[]): {
 		if (!(dueAt instanceof Date)) {
 			throw new QueryRefusedError('invalid_argument', "a fire's due time is a valid time or null")
 		}
-		return [{ job: job.job, parameters: newWake({ job: job.job, reason: 'cron', dueAt, dedupe: `cron:${job.job}:${job.expression}` }) }]
+		return [{ job: job.job, parameters: newWake({ job: job.job, reason: 'cron', dueAt, dedupe: `cron:${job.job}:${job.expression}` }).parameters }]
 	})
 	return { declared, wakes }
 }
@@ -380,23 +388,36 @@ function nonEmpty(value: unknown, what: string): string {
 	return value
 }
 
-function newWake(wake: NewWake): readonly FixedParameter[] {
+/** A wake `newWake` checked: its statement's parameters, its job and its key. */
+interface CheckedWake {
+	readonly parameters: readonly FixedParameter[]
+	readonly job: string
+	readonly dedupe: string | null
+}
+
+function newWake(wake: NewWake): CheckedWake {
 	const job = nonEmpty(wake.job, "a wake's job")
 	if (!WAKE_REASONS.some((reason) => reason === wake.reason)) {
 		throw new QueryRefusedError('invalid_argument', `a wake's reason is one of ${WAKE_REASONS.join(', ')}`)
 	}
 	const due = epochOf(wake.dueAt, "a wake's due time")
 	const dedupe = wake.dedupe === undefined ? null : nonEmpty(wake.dedupe, "a wake's dedupe key")
-	return [uuidv7(), job, String(due), wake.reason, dedupe]
+	return { parameters: [uuidv7(), job, String(due), wake.reason, dedupe], job, dedupe }
 }
 
 /** Inserts the wake `newWake` checked, in `transaction`; refuses a key another job holds, which rolls it back. */
-async function insert(transaction: Session, parameters: readonly FixedParameter[], job: string): Promise<Wake> {
-	const [row] = await rows(transaction, SQL_SCHEDULE, parameters)
-	if (row === undefined) {
+async function insert(transaction: Session, wake: CheckedWake): Promise<Wake> {
+	const { job, dedupe } = wake
+	const [row] = await rows(transaction, SQL_SCHEDULE, wake.parameters)
+	if (row !== undefined) {
+		return wakeOf(row)
+	}
+	// No row: the key's row is another job's, or (on SQLite) the merge left it as it was.
+	const [kept] = dedupe === null ? [] : await rows(transaction, SQL_KEYED, [dedupe])
+	if (kept === undefined || kept['job'] !== job) {
 		throw new QueryRefusedError('invalid_argument', `the dedupe key of this wake of '${job}' is held by another job's wake`)
 	}
-	return wakeOf(row)
+	return wakeOf(kept)
 }
 
 /**
@@ -464,7 +485,7 @@ export function leaseProjection(runtime: () => DataLayerRuntime): LeaseProjectio
 					: await rows(transaction, SQL_ADVANCE, [job, following.key, String(epochOf(following.dueAt, "a wake's due time"))])
 				await rows(transaction, SQL_CONSUME, [job])
 				if (following !== null && moved.length === 0) {
-					await insert(transaction, newWake({ job, reason: 'cron', dueAt: following.dueAt, dedupe: following.key }), job)
+					await insert(transaction, newWake({ job, reason: 'cron', dueAt: following.dueAt, dedupe: following.key }))
 				}
 			}
 		}
@@ -496,7 +517,7 @@ export async function rearmClaim(runtime: DataLayerRuntime, transaction: Session
 	attemptRearms.set(fence, due)
 	await rows(transaction, SQL_DROP_CLAIM, [fence.job, claimKey(fence.job)])
 	if (due !== null) {
-		await insert(transaction, newWake({ job: fence.job, reason: 'claim', dueAt: new Date(due), dedupe: claimKey(fence.job) }), fence.job)
+		await insert(transaction, newWake({ job: fence.job, reason: 'claim', dueAt: new Date(due), dedupe: claimKey(fence.job) }))
 	}
 	await runtime.projectWakes?.(transaction)
 }
@@ -527,9 +548,9 @@ export function jobWakes(runtime: () => DataLayerRuntime): JobWakes {
 	const project = projectionOf(runtime)
 	return freeze({
 		async schedule(wake: NewWake, using?: Session): Promise<Wake> {
-			const parameters = newWake(wake)
+			const checked = newWake(wake)
 			return await (using ?? session()).transaction(async (transaction) => {
-				const scheduled = await insert(transaction, parameters, wake.job)
+				const scheduled = await insert(transaction, checked)
 				await project(transaction)
 				return scheduled
 			})

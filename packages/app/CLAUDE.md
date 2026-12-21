@@ -1390,7 +1390,7 @@ object directly over `bunSqliteStorage` (the IAM binding, the assets, the crash 
   or HEAD whose last segment has no extension, or that accepts `text/html`) asks once more for `<prefix>/`, which
   Workers Assets answers with the mount's `index.html`, as `diskAssets` serves it; a missing asset stays 404 under both.
 - **Jobs run on the object's alarm** (ADR-0065 §5, `jobs.scheduler` in `runner.ts`). Every wake or lease change
-  arms the alarm in its own transaction (`BootOptions.projectWakes`), except the alarm's own takes (`ObjectScope.alarmArmsAfter`): the alarm arms once, after the last. `alarm()` runs jobs only in the object whose name,
+  arms the alarm in its own transaction (`BootOptions.projectWakes`), except the alarm's own startup repair and takes (`ObjectScope.alarmArmsAfter`): the alarm arms once, after the last, while the object is `open`. `alarm()` runs jobs only in the object whose name,
   recorded in its KV at its first verified event (`OBJECT_NAME_KEY`), is the one ordinary traffic reaches, and only in
   `open`; otherwise, per job with a due wake (and per removed job a crashed run still holds, `orphans()`), it reaps and takes the lease or marks the job pending in one transaction, arms once after the last job, then
   runs the job in `waitUntil`. It consumes no wake (the fenced finish does), waits out a wake within `ALARM_SLACK_MS`,

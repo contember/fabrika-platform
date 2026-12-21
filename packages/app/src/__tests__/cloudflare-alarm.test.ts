@@ -738,7 +738,8 @@ describe('one arm per alarm', () => {
 	test('with twelve jobs, it sets the alarm once whether none, one or two are due, and writes only the leases it takes and their due wakes', async () => {
 		await keepingProcessEnvironment(async () => {
 			const started = await repaired({ contract: twelveJobs })
-			const { database, alarm, instance } = started
+			const { database, alarm, restart } = started
+			let instance = started.instance
 			// The runs it takes wait until the measurement has ended: a run's own finish arms the alarm, after the alarm.
 			let release = Promise.withResolvers<void>()
 			hooks.steady = () => release.promise
@@ -749,6 +750,10 @@ describe('one arm per alarm', () => {
 				return { calls: alarm.calls - calls, written: started.written() - written }
 			}
 
+			expect(await measured()).toEqual({ calls: 1, written: 0 })
+			expect(alarm.scheduled).toBe(nextWake(database))
+			// A cold instance's first alarm repairs first: its wakes are in place, so it writes none and arms once too.
+			instance = restart({ contract: twelveJobs })
 			expect(await measured()).toEqual({ calls: 1, written: 0 })
 			expect(alarm.scheduled).toBe(nextWake(database))
 
@@ -771,6 +776,20 @@ describe('one arm per alarm', () => {
 			release.resolve()
 			await settle(started)
 			expect(runs).toEqual([{ job: 'steady', attempt: 1 }, { job: 'steady', attempt: 1 }, { job: 'hourly', attempt: 1 }])
+			expect(alarm.scheduled).toBe(nextWake(database))
+		})
+	})
+
+	test('a run that finishes while its alarm still takes the later jobs leaves the alarm at the next wake', async () => {
+		await keepingProcessEnvironment(async () => {
+			const started = await repaired({ contract: twelveJobs })
+			const { database, alarm, instance } = started
+			makeDue(database, 'steady')
+			await instance.fire()
+			await settle(started)
+			expect(runs).toEqual([{ job: 'steady', attempt: 1 }])
+			expect(leaseOf(database, 'steady')).toMatchObject({ holder: null, last_status: 'succeeded' })
+			expect(wakesOf(database, 'steady')[0]?.due_at).toBeGreaterThan(Date.now())
 			expect(alarm.scheduled).toBe(nextWake(database))
 		})
 	})
