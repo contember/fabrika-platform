@@ -10,7 +10,8 @@ export interface IamProvisioningOptions {
 }
 
 /** IAM's admin RPC with the provisioning key as the bearer and nothing else: the one way Control calls IAM as itself. */
-export function iamProvisioningClient(options: IamProvisioningOptions): InferRpcClient<IamAdminRpcContract> {
+/** `signal` aborts every call of the client. */
+export function iamProvisioningClient(options: IamProvisioningOptions, signal?: AbortSignal): InferRpcClient<IamAdminRpcContract> {
 	const call = options.fetch ?? fetch
 	return createRpcClient<IamAdminRpcContract>({
 		baseUrl: `${options.origin.replace(/\/+$/, '')}/admin/rpc`,
@@ -19,7 +20,7 @@ export function iamProvisioningClient(options: IamProvisioningOptions): InferRpc
 			const headers = new Headers(init?.headers)
 			headers.set('authorization', `Bearer ${options.provisioningKey}`)
 			// The provisioning key must never reach a redirect target; the client reads a 3xx as a failed call.
-			return call(input, { ...init, headers, redirect: 'manual' })
+			return call(input, { ...init, headers, redirect: 'manual', ...(signal === undefined ? {} : { signal }) })
 		},
 	})
 }

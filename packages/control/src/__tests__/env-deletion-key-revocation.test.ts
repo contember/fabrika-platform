@@ -110,7 +110,7 @@ describe('deleting an application environment', () => {
 		const credentials = new VaultWorkloadCredentials(harness.repositories.workloadCredentials, () => Promise.resolve(vault), issuer)
 		const lease = await acquireLease(new SqlDeployLocks(harness.d1), runLeaseKey('shop', 'prod'))
 		if (lease === null) throw new Error('the environment lease is free')
-		const handed = await credentials.reconcile('shop', 'prod', consumer, { fence: () => lease.fence() })
+		const handed = await credentials.reconcile('shop', 'prod', consumer, { fence: () => lease.fence(), signal: lease.signal })
 		await lease.release()
 		const keys = {
 			job: handed.variables.FABRIKA_JOB_PURGE_DELETED_KEY,
