@@ -1158,6 +1158,49 @@ export function toDataOperationDto(row: DataOperationRow): DataOperationDto {
 	}
 }
 
+/** The codes an open is refused with because of a rewound migration under it, which the refused open records no link to. */
+const REWIND_GATE_CODES: ReadonlySet<string | null> = new Set([REWIND_UNRESOLVED_CODE, REWOUND_BEFORE_ROLLBACK_CODE])
+
+/** The operation a recovery of an environment acts on, what `startRecovery` accepts for it, and the newest one when another. */
+export interface RecoveryTarget {
+	readonly operation: DataOperationRow
+	readonly resolutions: readonly DataOperationResolution[]
+	readonly stoppedBy: DataOperationRow | null
+}
+
+/**
+ * What a recovery of the environment acts on, over every record: the newest operation while it runs or once it failed;
+ * under a failed recovery, the operation its chain recovers, through every recovery that stopped on it; under an open
+ * refused because of a rewound migration, the environment's newest bookmark migration. A running one resumes or opens;
+ * a failed one opens, and rolls back and opens first when `startRecovery` would accept that. `null` while nothing is stuck.
+ */
+export async function recoveryTarget(
+	deps: { repositories: Pick<ControlRepositories, 'dataOperations'> },
+	target: OpsTarget,
+): Promise<RecoveryTarget | null> {
+	const records = deps.repositories.dataOperations
+	const newest = await latestOperation(deps, target)
+	if (newest === null || newest.state === 'succeeded') return null
+	let operation = newest
+	const seen = new Set<string>()
+	while (operation.kind === 'recovery' && operation.state === 'failed' && operation.recovers_operation_id !== null && !seen.has(operation.id)) {
+		seen.add(operation.id)
+		const recovered = await records.get(operation.recovers_operation_id)
+		if (recovered === null) break
+		operation = recovered
+	}
+	const migration = await records.latestBookmarkMigration(target.appId, target.env)
+	if (operation.kind !== 'migrate' && REWIND_GATE_CODES.has(operation.error_code) && migration !== null) operation = migration
+	const stoppedBy = operation.id === newest.id ? null : newest
+	if (operation.state === 'running') return { operation, resolutions: ['resume', 'open'], stoppedBy }
+	if (operation.state === 'failed') {
+		const rollback = rollbackOf(operation) !== 'ineligible' && migration?.id === operation.id
+		return { operation, resolutions: rollback ? ['rollback', 'open'] : ['open'], stoppedBy }
+	}
+	// A failed recovery of an operation that ended since: the recovery itself is what an open recovers.
+	return { operation: newest, resolutions: ['open'], stoppedBy: null }
+}
+
 async function latestOperation(
 	deps: { repositories: Pick<ControlRepositories, 'dataOperations'> },
 	target: OpsTarget,

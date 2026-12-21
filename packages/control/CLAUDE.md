@@ -679,7 +679,9 @@ other environment, before the provider prepares anything, and the write maps a r
   `migration-recovery-exits.test.ts` generates every terminal state from `BOOKMARK_MIGRATION_STEPS`, the failure reasons,
   `REWIND_OUTCOMES`, `dataLoss` and `candidate_recovered`, and a roll back and open failed or interrupted at each of
   `ROLLBACK_RECOVERY_STEPS` over it (at a failed `check`, also with the migration recorded landed), and requires an exit
-  to `open` from each.
+  to `open` from each. What a recovery acts on, and which resolutions `startRecovery` accepts for it, Control resolves
+  over every record (`recoveryTarget`, `data.operations.recovery`): through a chain of failed recoveries, and from an open
+  refused by the rewind gate to the newest bookmark migration. The console reads it there, never from its page of operations.
   A refusal before any `arm` records `refused` and `rewind_refusal` and takes the branch below for a record it cannot
   rewind. `rolled_back`, `record_unwritable`, a rewound migration, and a `committed` one not rewound without
   `data_loss`, go to `revert`, the rollback deploy of `getLatestDeployedRun` (a succeeded run that recorded its

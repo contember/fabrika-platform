@@ -25,6 +25,7 @@ import {
 	type DataOperationResolution,
 	type DataOperationState,
 	type DataOperationStep,
+	type DataRecoveryDto,
 	type DataRehearsalOutcome,
 	type MaintenanceMode,
 } from '../../lib/api'
@@ -164,13 +165,14 @@ async function dataAction(act: () => Promise<DataOperationDto>): Promise<DataAct
 }
 
 export async function loadDataView(client: ControlClient, appId: string, env: string) {
-	const [view, operations, backups, schedule] = await Promise.all([
+	const [view, operations, recovery, backups, schedule] = await Promise.all([
 		dataRead(() => client.data.view({ appId, env })),
 		dataRead(() => client.data.operations.list({ appId, env, limit: OPERATION_PAGE })),
+		dataRead(() => client.data.operations.recovery({ appId, env })),
 		dataRead(() => client.data.backups.list({ appId, env, limit: BACKUP_PAGE })),
 		dataRead(() => client.data.backups.schedule({ appId, env })),
 	])
-	return { view, operations, backups, schedule }
+	return { view, operations, recovery, backups, schedule }
 }
 
 /** A schedule change: Control answers a caller without `data.manage` as 404 (or 403). */
@@ -311,33 +313,13 @@ export interface RecoveryChoice {
 	readonly stoppedBy: DataOperationDto | null
 }
 
-/** The codes an open is refused with because of a rewound migration under it (ADR-0070 §9). */
-const REWIND_GATE_CODES: readonly string[] = ['rewind_unresolved', 'rewound_before_rollback']
-
 /**
- * The environment's stuck operation: its newest one, while it is still running or once it failed. A failed recovery is
- * not the target: the operation it recovers, through each recovery under it, is; and an open refused because of a
- * rewound migration leads to that migration. Control resumes only a running operation, opens past a failed one, and
- * rolls back and opens a failed migration that Control reports eligible (`rollbackAndOpen`).
+ * The environment's stuck operation as Control resolves it over every record (`data.operations.recovery`): a page of
+ * operations may not hold it, as after more refused opens than the page shows. `null` while nothing is stuck.
  */
-export function recoveryChoice(operations: readonly DataOperationDto[]): RecoveryChoice | null {
-	const [newest] = operations
-	if (newest === undefined || newest.state === 'succeeded') return null
-	let operation = newest
-	const seen = new Set<string>()
-	while (operation.kind === 'recovery' && operation.state === 'failed' && operation.recoversOperationId !== null && !seen.has(operation.id)) {
-		seen.add(operation.id)
-		const recovered = operations.find((candidate) => candidate.id === operation.recoversOperationId)
-		if (recovered === undefined) break
-		operation = recovered
-	}
-	if (operation.kind !== 'migrate' && operation.errorCode !== null && REWIND_GATE_CODES.includes(operation.errorCode)) {
-		operation = operations.find((candidate) => candidate.kind === 'migrate' && candidate.recordsBookmark) ?? operation
-	}
-	const stoppedBy = operation.id === newest.id ? null : newest
-	if (operation.state === 'running') return { operation, resolutions: ['resume', 'open'], stoppedBy }
-	if (operation.state === 'failed') return { operation, resolutions: operation.rollbackAndOpen ? ['rollback', 'open'] : ['open'], stoppedBy }
-	return { operation: newest, resolutions: ['open'], stoppedBy: null }
+export function recoveryChoice(recovery: DataRead<DataRecoveryDto>): RecoveryChoice | null {
+	if (recovery.kind !== 'ok' || recovery.value.operation === null) return null
+	return { operation: recovery.value.operation, resolutions: recovery.value.resolutions, stoppedBy: recovery.value.stoppedBy }
 }
 
 export default createPage()
@@ -404,6 +386,7 @@ function DataTab({ frame, env, data, onChanged }: {
 				env={env}
 				view={data.view}
 				operations={data.operations}
+				recovery={data.recovery}
 				backups={data.backups}
 				schedule={data.schedule}
 				onChanged={changed}
@@ -436,6 +419,7 @@ export function DataPage(
 				env={env}
 				view={data.view}
 				operations={data.operations}
+				recovery={data.recovery}
 				backups={data.backups}
 				schedule={data.schedule}
 				onChanged={onChanged}
@@ -456,11 +440,12 @@ function BackLink({ appId }: { appId: string }) {
 }
 
 export function DataView(
-	{ appId, env, view, operations, backups, schedule, onChanged }: {
+	{ appId, env, view, operations, recovery, backups, schedule, onChanged }: {
 		appId: string
 		env: string
 		view: DataRead<DataViewDto>
 		operations: DataRead<CursorList<DataOperationDto>>
+		recovery: DataRead<DataRecoveryDto>
 		backups: DataRead<CursorList<DataBackupDto>>
 		schedule: DataRead<DataBackupScheduleDto>
 		onChanged: () => void
@@ -481,6 +466,7 @@ export function DataView(
 			env={env}
 			view={view}
 			operations={operations}
+			recovery={recovery}
 			backups={backups}
 			schedule={schedule}
 			onChanged={onChanged}
@@ -492,11 +478,12 @@ export function DataView(
 }
 
 export function DataSections(
-	{ appId, env, view, operations, backups, schedule, onChanged, manages, readsContent }: {
+	{ appId, env, view, operations, recovery, backups, schedule, onChanged, manages, readsContent }: {
 		appId: string
 		env: string
 		view: DataRead<DataViewDto>
 		operations: DataRead<CursorList<DataOperationDto>>
+		recovery: DataRead<DataRecoveryDto>
 		backups: DataRead<CursorList<DataBackupDto>>
 		schedule: DataRead<DataBackupScheduleDto>
 		onChanged: () => void
@@ -504,7 +491,7 @@ export function DataSections(
 		readsContent: boolean
 	},
 ) {
-	const stuck = operations.kind === 'ok' ? recoveryChoice(operations.value.items) : null
+	const stuck = recoveryChoice(recovery)
 
 	// The page opens on the state: a stuck operation and its recovery first, then the facts, then the controls.
 	return (

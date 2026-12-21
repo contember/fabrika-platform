@@ -401,6 +401,8 @@ export interface ControlRpcContract {
 		operations: {
 			list: RpcProcedure<DataOperationListInput, CursorList<DataOperationDto>>
 			get: RpcProcedure<{ operationId: string }, DataOperationDto>
+			/** The operation a recovery of the environment acts on and what Control accepts for it, over every record. */
+			recovery: RpcProcedure<AppEnvironmentInput, DataRecoveryDto>
 		}
 		/** The metadata view; never content. */
 		view: RpcProcedure<AppEnvironmentInput, OpsView>
@@ -579,6 +581,24 @@ export interface DataOperationDto {
 	 * backup, and ends once the clone serves (ADR-0070 §9). `null` for every other operation; absent from an older Control.
 	 */
 	readonly restoreBackup?: string | null
+}
+
+/**
+ * The operation a recovery of an environment acts on, as Control resolves it over every record rather than a page: the
+ * newest operation while it runs or once it failed; under a failed recovery, the operation its chain recovers; under an
+ * open refused because of a rewound migration (which names no operation), the environment's newest bookmark migration.
+ */
+export interface DataRecoveryDto {
+	/** `null` while nothing is stuck: there is no operation, or the newest one succeeded. */
+	readonly operation: DataOperationDto | null
+	/**
+	 * The resolutions Control accepts for it: `resume` and `open` while it runs; once it failed `open`, and `rollback`
+	 * first when it is the environment's newest bookmark migration and a roll back and open may recover it. Empty with no
+	 * operation.
+	 */
+	readonly resolutions: readonly DataOperationResolution[]
+	/** The newest operation, when it is another one than `operation` that stopped on it; `null` otherwise. */
+	readonly stoppedBy: DataOperationDto | null
 }
 
 export const DATA_OPERATION_MAX_PAGE_SIZE = 100

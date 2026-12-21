@@ -10,6 +10,7 @@ import {
 	type DataBackupDto,
 	type DataBackupScheduleDto,
 	type DataOperationDto,
+	type DataRecoveryDto,
 } from '../lib/api'
 import type { ConsoleCaller } from '../lib/console-access'
 import { ConsoleAccessContext } from '../lib/console-caller'
@@ -101,6 +102,18 @@ const page = (items: DataOperationDto[], nextCursor: string | null = null): Data
 	value: { items, nextCursor },
 })
 
+/** Control's recovery answer for a page whose newest operation is the target, as it resolves one with nothing under it. */
+const newestStuck = (operations: DataRead<CursorList<DataOperationDto>>): DataRead<DataRecoveryDto> => {
+	const newest = operations.kind === 'ok' ? operations.value.items[0] : undefined
+	if (newest === undefined || newest.state === 'succeeded') return { kind: 'ok', value: { operation: null, resolutions: [], stoppedBy: null } }
+	const resolutions = newest.state === 'running'
+		? ['resume', 'open'] as const
+		: newest.rollbackAndOpen
+		? ['rollback', 'open'] as const
+		: ['open'] as const
+	return { kind: 'ok', value: { operation: newest, resolutions, stoppedBy: null } }
+}
+
 const backup = (id: string, overrides: Partial<DataBackupDto> = {}): DataBackupDto => ({
 	id,
 	appId: 'notes',
@@ -143,10 +156,20 @@ const markup = (
 	operations: DataRead<CursorList<DataOperationDto>> = page([operation('op-2')]),
 	backups: DataRead<CursorList<DataBackupDto>> = backupPage([backup('bk-1')]),
 	daily: DataRead<DataBackupScheduleDto> = schedule(),
+	recovery: DataRead<DataRecoveryDto> = newestStuck(operations),
 ): string =>
 	renderToStaticMarkup(
 		<ConsoleAccessContext.Provider value={access}>
-			<DataView appId="notes" env="prod" view={read} operations={operations} backups={backups} schedule={daily} onChanged={() => undefined} />
+			<DataView
+				appId="notes"
+				env="prod"
+				view={read}
+				operations={operations}
+				recovery={recovery}
+				backups={backups}
+				schedule={daily}
+				onChanged={() => undefined}
+			/>
 		</ConsoleAccessContext.Provider>,
 	)
 
@@ -259,13 +282,14 @@ describe('a refusal is a plain not-allowed state, never an error', () => {
 		expect(html).toContain('<code>op-2</code>')
 	})
 
-	test('the loader reads the view, the operations, the backups and their schedule, and maps 404 and 403 to not-allowed, 409 to no channel', async () => {
+	test('the loader reads the view, the operations, the recovery target, the backups and their schedule, and maps 404 and 403 to not-allowed, 409 to no channel', async () => {
 		const calls: Call[] = []
 		const ok = await loadDataView(
 			createControlClient(
 				fakeControl(calls, {
 					'data.view': result(view()),
 					'data.operations.list': result({ items: [], nextCursor: null }),
+					'data.operations.recovery': result({ operation: null, resolutions: [], stoppedBy: null }),
 					'data.backups.list': result({ items: [backup('bk-1')], nextCursor: null }),
 					'data.backups.schedule': result({ appId: 'notes', env: 'prod', daily: true, updatedAt: null }),
 				}),
@@ -275,11 +299,13 @@ describe('a refusal is a plain not-allowed state, never an error', () => {
 		)
 		expect(ok.view).toEqual({ kind: 'ok', value: view() })
 		expect(ok.operations).toEqual({ kind: 'ok', value: { items: [], nextCursor: null } })
+		expect(ok.recovery).toEqual({ kind: 'ok', value: { operation: null, resolutions: [], stoppedBy: null } })
 		expect(ok.backups).toEqual(backupPage([backup('bk-1')]))
 		expect(ok.schedule).toEqual(schedule())
 		expect(calls).toEqual([
 			{ method: 'data.view', input: { appId: 'notes', env: 'prod' } },
 			{ method: 'data.operations.list', input: { appId: 'notes', env: 'prod', limit: 25 } },
+			{ method: 'data.operations.recovery', input: { appId: 'notes', env: 'prod' } },
 			{ method: 'data.backups.list', input: { appId: 'notes', env: 'prod', limit: 25 } },
 			{ method: 'data.backups.schedule', input: { appId: 'notes', env: 'prod' } },
 		])
@@ -289,6 +315,7 @@ describe('a refusal is a plain not-allowed state, never an error', () => {
 				fakeControl([], {
 					'data.view': refusal(404),
 					'data.operations.list': refusal(403),
+					'data.operations.recovery': refusal(403),
 					'data.backups.list': refusal(404),
 					'data.backups.schedule': refusal(404),
 				}),
@@ -299,6 +326,7 @@ describe('a refusal is a plain not-allowed state, never an error', () => {
 		expect(hidden).toEqual({
 			view: { kind: 'not-allowed' },
 			operations: { kind: 'not-allowed' },
+			recovery: { kind: 'not-allowed' },
 			backups: { kind: 'not-allowed' },
 			schedule: { kind: 'not-allowed' },
 		})
@@ -308,6 +336,7 @@ describe('a refusal is a plain not-allowed state, never an error', () => {
 				fakeControl([], {
 					'data.view': refusal(409),
 					'data.operations.list': refusal(502),
+					'data.operations.recovery': refusal(502),
 					'data.backups.list': refusal(503),
 					'data.backups.schedule': refusal(503),
 				}),
@@ -318,6 +347,7 @@ describe('a refusal is a plain not-allowed state, never an error', () => {
 		expect(unreached).toEqual({
 			view: { kind: 'no-channel' },
 			operations: { kind: 'unavailable' },
+			recovery: { kind: 'unavailable' },
 			backups: { kind: 'unavailable' },
 			schedule: { kind: 'unavailable' },
 		})
@@ -380,22 +410,19 @@ describe('controls follow consoleAccess', () => {
 })
 
 describe('recovery', () => {
-	test('a running newest operation can resume or open; a failed one can only open; a finished one offers nothing', () => {
-		expect(recoveryChoice([operation('op-2'), operation('op-1', { state: 'succeeded' })])).toEqual({
-			operation: operation('op-2'),
-			resolutions: ['resume', 'open'],
-			stoppedBy: null,
-		})
-		expect(recoveryChoice([operation('op-2', { state: 'failed', errorCode: 'stale_generation' })])).toEqual({
-			operation: operation('op-2', { state: 'failed', errorCode: 'stale_generation' }),
+	test("the stuck operation is Control's recovery target; nothing is stuck without one or when the read failed", () => {
+		const stuck = operation('op-2', { state: 'failed', errorCode: 'stale_generation' })
+		expect(recoveryChoice({ kind: 'ok', value: { operation: stuck, resolutions: ['open'], stoppedBy: null } })).toEqual({
+			operation: stuck,
 			resolutions: ['open'],
 			stoppedBy: null,
 		})
-		expect(recoveryChoice([operation('op-2', { state: 'succeeded' }), operation('op-1')])).toBeNull()
-		expect(recoveryChoice([])).toBeNull()
+		expect(recoveryChoice({ kind: 'ok', value: { operation: null, resolutions: [], stoppedBy: null } })).toBeNull()
+		expect(recoveryChoice({ kind: 'unavailable' })).toBeNull()
+		expect(recoveryChoice({ kind: 'not-allowed' })).toBeNull()
 	})
 
-	test('a refused open leads to the migration under it, which rolls back and opens when Control says it may', () => {
+	test('a refused open leads to the migration Control names under it, which rolls back and opens when Control says it may', () => {
 		const migration = operation('0192f1aa-migrate', {
 			kind: 'migrate',
 			step: 'rewind',
@@ -415,18 +442,9 @@ describe('recovery', () => {
 			recoversOperationId: migration.id,
 			resolution: 'open',
 		})
-		const again = operation('0192f1aa-again', { ...refusedOpen, id: '0192f1aa-again', recoversOperationId: refusedOpen.id })
-		expect(recoveryChoice([again, refusedOpen, migration])).toEqual({ operation: migration, resolutions: ['rollback', 'open'], stoppedBy: again })
-		// An open of the environment refused for the same reason names no operation: the newest bookmark migration is the one.
-		const maintenance = operation('0192f1aa-open', { kind: 'maintenance', step: 'open', state: 'failed', errorCode: 'rewound_before_rollback' })
-		expect(recoveryChoice([maintenance, migration])?.operation).toBe(migration)
-		// Not eligible: only the open past it.
-		const kept = { ...migration, rewound: false, rollbackAndOpen: false }
-		expect(recoveryChoice([refusedOpen, kept])).toEqual({ operation: kept, resolutions: ['open'], stoppedBy: refusedOpen })
-		// A failed recovery whose operation is not on the page stays the target.
-		expect(recoveryChoice([refusedOpen])).toEqual({ operation: refusedOpen, resolutions: ['open'], stoppedBy: null })
-
-		const html = markup(holding(['data.manage']), undefined, page([refusedOpen, migration]))
+		// Control resolves the migration, which the page need not hold: here only the newest refused open is on it.
+		const target: DataRead<DataRecoveryDto> = { kind: 'ok', value: { operation: migration, resolutions: ['rollback', 'open'], stoppedBy: refusedOpen } }
+		const html = markup(holding(['data.manage']), undefined, page([refusedOpen]), undefined, undefined, target)
 		expect(html).toContain('Migration failed at step <code>rewind</code>')
 		expect(html).toContain('The newest operation, recovery <code>-recover</code>, failed with <code>rewound_before_rollback</code>')
 		expect(html).toContain('class="primary">Roll back and open</button>')
@@ -598,6 +616,7 @@ describe('a data reader reaches the page', () => {
 						data={{
 							view: { kind: 'not-allowed' },
 							operations: { kind: 'not-allowed' },
+							recovery: { kind: 'not-allowed' },
 							backups: { kind: 'not-allowed' },
 							schedule: { kind: 'not-allowed' },
 						}}
@@ -614,6 +633,7 @@ describe('state stays with its environment, failure and operation', () => {
 	const data: Awaited<ReturnType<typeof loadDataView>> = {
 		view: { kind: 'ok', value: view() },
 		operations: page([operation('op-2')]),
+		recovery: newestStuck(page([operation('op-2')])),
 		backups: backupPage([]),
 		schedule: schedule(),
 	}
@@ -643,6 +663,7 @@ describe('state stays with its environment, failure and operation', () => {
 					env: 'prod',
 					view: data.view,
 					operations: page([operation(id)]),
+					recovery: newestStuck(page([operation(id)])),
 					backups: data.backups,
 					schedule: data.schedule,
 					onChanged: () => undefined,
@@ -676,6 +697,7 @@ describe('capped counts, outages and content text', () => {
 				fakeControl([], {
 					'data.view': refusal(503),
 					'data.operations.list': refusal(503),
+					'data.operations.recovery': refusal(503),
 					'data.backups.list': refusal(503),
 					'data.backups.schedule': refusal(503),
 				}),
@@ -686,6 +708,7 @@ describe('capped counts, outages and content text', () => {
 		expect(read).toEqual({
 			view: { kind: 'unavailable' },
 			operations: { kind: 'unavailable' },
+			recovery: { kind: 'unavailable' },
 			backups: { kind: 'unavailable' },
 			schedule: { kind: 'unavailable' },
 		})
