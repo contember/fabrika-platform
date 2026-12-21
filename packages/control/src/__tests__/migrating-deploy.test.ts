@@ -1114,6 +1114,30 @@ for (const backend of backends) {
 			expect(await recoveryTarget(dataDeps(), TARGET)).toBeNull()
 		})
 
+		test('a gate refusal inside the chain still names the migration: a refused open recovery of a maintenance that failed otherwise', async () => {
+			const { fake, state, deps, deployFirst, candidateRun, operations, dataDeps } = await open()
+			await deployFirst()
+			state.failure = 'committed'
+			fake.resets = false
+			const second = await candidateRun([FIRST, SECOND])
+			await executeDeploy(deps(), { runId: second })
+			const [failed] = await operations()
+			if (failed === undefined) throw new Error('no migration')
+			fake.rewinds.get('application')?.sentinels.delete(failed.id)
+			fake.ledger = fake.ledger.filter((row) => row.name !== SECOND)
+			// A maintenance that failed for another reason than the gate, then an open recovery of it that the gate refused.
+			fake.fault = (sent) => sent.op === 'state' ? 'not_served' : undefined
+			const maintenance = await startMaintenance(dataDeps(), { ...TARGET, mode: 'read-only', actor: 'user:ada' })
+			if (maintenance.kind !== 'driven') throw new Error(`maintenance not driven: ${maintenance.kind}`)
+			expect(maintenance.operation).toMatchObject({ state: 'failed', error_code: 'not_served' })
+			fake.fault = () => undefined
+			const refused = await startRecovery(dataDeps(), { ...TARGET, operationId: maintenance.operation.id, resolution: 'open', actor: 'user:ops' })
+			expect(refused).toMatchObject({ kind: 'driven', operation: { state: 'failed', error_code: REWOUND_BEFORE_ROLLBACK_CODE } })
+			const target = await recoveryTarget(dataDeps(), TARGET)
+			expect(target?.operation.id).toBe(failed.id)
+			expect(target?.resolutions).toEqual(['rollback', 'open'])
+		})
+
 		test('a failed migration a roll back and open may recover is the target with both; an open that succeeds past it leaves none', async () => {
 			const { state, deps, deployFirst, candidateRun, operations, dataDeps } = await open()
 			await deployFirst()
