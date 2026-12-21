@@ -333,24 +333,35 @@ describe('an owner deploy', () => {
 	})
 })
 
-/** The same catalog, owning its database (ADR-0098): its export's read-only nature is its own declaration. */
-const ownedDatabase = (source: string): string => source.replace("\tapp: 'catalog',\n", "\tapp: 'catalog',\n\tdatabase: 'owned',\n")
+/** The same catalog, owning its database (ADR-0098). */
+const ownedDatabase = (source: string): string => {
+	const owned = source.replace("\tapp: 'catalog',\n", "\tapp: 'catalog',\n\tdatabase: 'owned',\n")
+	if (owned === source) throw new Error('the catalog source names its app on a line of its own')
+	return owned
+}
+
+/** The catalog's published contract owns its database: the owned export's digest alone cannot tell. */
+async function publishedOwned(w: World): Promise<boolean> {
+	const row = await w.db.registry.getAppEnv('catalog', ENV)
+	return row !== null && approvedSnapshot(row).snapshot.contract?.database === 'owned'
+}
 
 describe('an owner that owns its database', () => {
 	test("serves its approved export to a consumer: one app key at <owner>@<env> and the owner's origin", async () => {
 		const w = await world()
 		const owner = ownedDatabase(CATALOG)
-		expect(owner).toContain("database: 'owned'")
 		expect(await deploy(w, 'catalog', owner)).toBe('succeeded')
+		expect(await publishedOwned(w)).toBe(true)
 		expect(await deploy(w, 'shop', shopSource(digestOf(owner)))).toBe('succeeded')
 		expect(w.issued).toEqual(['catalog@stage/app:shop'])
 		expect(w.deploys.at(-1)?.managedEnvironment['FABRIKA_CONNECT_CATALOG_URL']?.value).toBe('https://stage.catalog.example.test')
 	})
 
-	test('cannot deploy a change that breaks an approved import, whoever approves it; one that adds a procedure deploys', async () => {
+	test('cannot deploy a change that breaks an approved import; one that adds a procedure deploys', async () => {
 		const w = await world()
 		const owner = ownedDatabase(CATALOG)
 		expect(await deploy(w, 'catalog', owner)).toBe('succeeded')
+		expect(await publishedOwned(w)).toBe(true)
 		expect(await deploy(w, 'shop', shopSource(digestOf(owner)))).toBe('succeeded')
 		const deploys = w.deploys.length
 		expect(await deploy(w, 'catalog', ownedDatabase(CATALOG_WITHOUT_NAME))).toBe('failed')
