@@ -186,7 +186,7 @@ const DEFAULT_EXPORT_TAIL = /(?:export\s*\{\s*(\w+)\s+as\s+default\s*\}|export\s
 /** The parameter of the validation function that holds `validationModules`. */
 const MODULES_PARAM = '__canvasModules'
 
-/** What validation provides for each external module a bundle imports. Bun 1.4 emits jsxDEV, Bun 1.5 jsx and jsxs. */
+/** What validation provides for each external module a bundle imports. A production build (Bun 1.5's default) emits jsx and jsxs. */
 function validationModules(stubs: Record<string, unknown>): Record<string, Record<string, unknown>> {
 	const jsxRuntime = { jsx: mockJsx, jsxs: mockJsx, jsxDEV: mockJsx, Fragment }
 	return {
