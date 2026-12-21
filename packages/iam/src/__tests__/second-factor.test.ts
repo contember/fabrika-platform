@@ -174,8 +174,8 @@ describe('the data key', () => {
 		const sealed = await keyring.seal('user-a', secret)
 		expect(sealed.keyId).toBe(await dataKeyId(key))
 		expect(await keyring.open('user-a', sealed)).toEqual({ value: secret, stale: false })
-		expect(keyring.open('user-b', sealed)).rejects.toThrow()
-		expect(new DataKeyring([randomDataKey()]).open('user-a', sealed)).rejects.toThrow('no configured FABRIKA_IAM_DATA_KEY')
+		await expect(keyring.open('user-b', sealed)).rejects.toThrow()
+		await expect(new DataKeyring([randomDataKey()]).open('user-a', sealed)).rejects.toThrow('no configured FABRIKA_IAM_DATA_KEY')
 	})
 
 	test('a keyring seals with its first key, opens with any, and re-wraps only the data key under the first', async () => {
@@ -194,8 +194,8 @@ describe('the data key', () => {
 		expect(underB.valueIv).toBe(underA.valueIv)
 		expect(await rotated.rewrap('user-a', underB)).toBeNull()
 		expect(await new DataKeyring([b]).open('user-a', underB)).toEqual({ value: secret, stale: false })
-		expect(new DataKeyring([a]).open('user-a', underB)).rejects.toThrow()
-		expect(rotated.rewrap('user-b', underA)).rejects.toThrow()
+		await expect(new DataKeyring([a]).open('user-a', underB)).rejects.toThrow()
+		await expect(rotated.rewrap('user-b', underA)).rejects.toThrow()
 	})
 
 	test('a value is opened by the key its id names, without trying the others first', async () => {
@@ -532,7 +532,7 @@ describe('rotating the data key', () => {
 		expect(storedKeyIds(f)).toEqual([await dataKeyId(b)])
 		const stored = await f.h.repositories.secondFactors.get(admin)
 		if (stored === null) throw new Error('no stored factor')
-		expect(new DataKeyring([a]).open(admin, sealedValueOf(stored))).rejects.toThrow()
+		await expect(new DataKeyring([a]).open(admin, sealedValueOf(stored))).rejects.toThrow()
 	})
 
 	test('the maintenance pass re-wraps every secret the first key does not wrap, then logs that the old key can go', async () => {

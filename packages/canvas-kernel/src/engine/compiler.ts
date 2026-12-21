@@ -87,8 +87,8 @@ interface StubProps {
 	[key: string]: unknown
 }
 
-/** jsxDEV(type, props, key, isStaticChildren, source, self) → VNode */
-function mockJsxDEV(type: ComponentType<StubProps> | string, props: StubProps | null, key?: Key) {
+/** jsx/jsxs(type, props, key) and jsxDEV(type, props, key, isStaticChildren, source, self) → VNode */
+function mockJsx(type: ComponentType<StubProps> | string, props: StubProps | null, key?: Key) {
 	const { children, ...rest } = props ?? {}
 	return h(type, { ...rest, key }, children)
 }
@@ -181,22 +181,50 @@ const MOCK_REACT = {
 }
 
 /** One ESM import Bun emits for an external module: a default, namespace or named clause, alone on its line. */
-const IMPORT_LINE = /^import\s+(?:\w+|\*\s+as\s+\w+|\{[^}]*\})\s+from\s+"[^"]+";?$/
+const IMPORT_LINE = /^import\s+(\w+|\*\s+as\s+\w+|\{[^}]*\})\s+from\s+"([^"]+)";?$/
 const DEFAULT_EXPORT_TAIL = /(?:export\s*\{\s*(\w+)\s+as\s+default\s*\}|export\s+default\s+(\w+));?\s*$/
+/** The parameter of the validation function that holds `validationModules`. */
+const MODULES_PARAM = '__canvasModules'
+
+/** What validation provides for each external module a bundle imports. A production build (Bun 1.5's default) emits jsx and jsxs. */
+function validationModules(stubs: Record<string, unknown>): Record<string, Record<string, unknown>> {
+	const jsxRuntime = { jsx: mockJsx, jsxs: mockJsx, jsxDEV: mockJsx, Fragment }
+	return {
+		react: { ...MOCK_REACT, default: MOCK_REACT },
+		'react/jsx-runtime': jsxRuntime,
+		'react/jsx-dev-runtime': jsxRuntime,
+		'#canvas/components': stubs,
+	}
+}
+
+/** The binding an import clause declares, read from `validationModules`: a name Bun renamed (`jsxs as jsxs2`) keeps it. */
+function importBinding(clause: string, module: string): string {
+	const source = `${MODULES_PARAM}[${JSON.stringify(module)}]`
+	if (clause.startsWith('{')) return `const ${clause.replace(/\b(\w+)\s+as\s+(\w+)\b/g, '$1: $2')} = ${source};`
+	if (clause.startsWith('*')) return `const ${clause.replace(/^\*\s+as\s+/, '')} = ${source};`
+	return `const ${clause} = ${source}.default;`
+}
 
 /**
- * Removes the module syntax of Bun's bundle: each import is a whole line, the default export ends the file. Matching
- * across lines or mid-line would also match string contents, which the bundle holds decoded.
+ * Replaces the module syntax of Bun's bundle: each import is a whole line, the default export ends the file. Matching
+ * across lines or mid-line would also match string contents, which the bundle holds decoded. An import of a module
+ * validation provides becomes a binding from it; any other is removed.
  */
-function stripModuleSyntax(js: string): { code: string; defaultName: string | null } {
-	const body = js.split('\n').filter((line) => !IMPORT_LINE.test(line)).join('\n')
+function stripModuleSyntax(js: string, provided: ReadonlySet<string>): { code: string; defaultName: string | null } {
+	const body = js.split('\n').flatMap((line) => {
+		const match = IMPORT_LINE.exec(line)
+		if (!match) return [line]
+		const [, clause = '', module = ''] = match
+		return provided.has(module) ? [importBinding(clause, module)] : []
+	}).join('\n')
 	const tail = DEFAULT_EXPORT_TAIL.exec(body)
 	if (!tail) return { code: body, defaultName: null }
 	return { code: body.slice(0, tail.index), defaultName: tail[1] ?? tail[2] ?? null }
 }
 
 async function validateCompiledPlan(js: string, stubs: Record<string, unknown>): Promise<{ ok: true } | { ok: false; error: string }> {
-	const { code, defaultName } = stripModuleSyntax(js)
+	const modules = validationModules(stubs)
+	const { code, defaultName } = stripModuleSyntax(js, new Set(Object.keys(modules)))
 
 	const callDefault = defaultName
 		? `\nreturn typeof ${defaultName} === "function" ? ${defaultName}() : null;`
@@ -204,8 +232,8 @@ async function validateCompiledPlan(js: string, stubs: Record<string, unknown>):
 
 	try {
 		collectedMermaidSources = []
-		const fn = new Function('React', 'C', 'jsxDEV', 'jsx', 'Fragment', code + callDefault)
-		const rendered: unknown = fn(MOCK_REACT, stubs, mockJsxDEV, mockJsxDEV, Fragment)
+		const fn = new Function(MODULES_PARAM, code + callDefault)
+		const rendered: unknown = fn(modules)
 		const tree = Array.isArray(rendered) ? h(Fragment, null, rendered) : rendered
 		if (isValidElement(tree)) renderToString(tree)
 	} catch (e) {
@@ -312,10 +340,10 @@ function manifestMayRemap(manifest: string): boolean {
 }
 
 /**
- * Resolves an absolute or relative import of an existing file from the disk. Bun 1.4.4 resolves a build queued behind
- * another with that build's directory listings, which miss a file created in between (oven-sh/bun#49710). Imports
- * inside `node_modules` or a package scope that may remap them, and every other specifier, stay with Bun's resolver.
- * Admission is `onLoad`'s.
+ * Resolves an absolute or relative import of an existing file from the disk. Bun up to 1.4.5 resolved a build queued
+ * behind another with that build's directory listings, which miss a file created in between (oven-sh/bun#49710, fixed in
+ * 1.5.0). Imports inside `node_modules` or a package scope that may remap them, and every other specifier, stay with
+ * Bun's resolver. Admission is `onLoad`'s.
  */
 function fileResolution(): Bun.BunPlugin {
 	return {

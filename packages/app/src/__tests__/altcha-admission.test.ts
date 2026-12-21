@@ -190,7 +190,7 @@ if (postgres !== null) {
 			const challengeToken = await kit.solveChallenge(api.signups.register)
 			expect(await api.signups.register({ name: 'Visitor', email: 'visitor@example.com', challengeToken })).toEqual({ received: true })
 			const replay = api.signups.register({ name: 'Visitor', email: 'visitor@example.com', challengeToken })
-			expect(replay).rejects.toBeInstanceOf(RpcError)
+			await expect(replay).rejects.toBeInstanceOf(RpcError)
 			expect(await api.signups.enroll({ name: 'Other', email: 'other@example.com', challengeToken: await kit.solveChallenge(api.signups.enroll) }))
 				.toEqual({ received: true })
 		})

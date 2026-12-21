@@ -32,7 +32,7 @@ const importing = (specifier: string) =>
 const refused: CompileResult = { ok: false, error: 'Canvas file access refused' }
 
 test('resolves a file created after an earlier build in the same process listed its directory', async () => {
-	// Bun 1.4.4 reuses a directory listing for a build queued behind the build that listed it. Both builds are
+	// Bun up to 1.4.5 reused a directory listing for a build queued behind the build that listed it. Both builds are
 	// queued before the first one runs, and the first one's admission check creates the file the second imports.
 	// The project also sits below a package.json outside the allowed root, as in a monorepo or under a shared /tmp.
 	const listed = join(root, 'listed.js')
@@ -50,6 +50,49 @@ test('resolves a file created after an earlier build in the same process listed 
 	const result = await second
 	expect(result).toMatchObject({ ok: true })
 	if (result.ok) expect(result.js).toContain('created-after-listing')
+})
+
+test('an unguarded compile resolves files created after an earlier build listed their directory, also with import attributes', async () => {
+	// Up to Bun 1.4.5 a build queued behind the build that listed a directory reused that listing (oven-sh/bun#49710).
+	// The agent-canvas host compiles unguarded, on Bun's own resolver; the earlier build's onLoad creates the files.
+	const listed = join(root, 'listed.js')
+	const listingEntry = join(root, 'listing-entry.js')
+	writeFileSync(listed, 'export default "listed"')
+	writeFileSync(listingEntry, `import listed from './listed.js'; console.log(listed)`)
+	const plain = join(root, 'plain.js')
+	// An extension with no loader of its own: only the attribute makes these text and JSON, not an asset URL.
+	const text = join(root, 'notes.data')
+	const json = join(root, 'values.data')
+	const createFiles = () => {
+		writeFileSync(plain, 'export default "plain-created-after-listing"')
+		writeFileSync(text, 'text-created-after-listing')
+		writeFileSync(json, JSON.stringify({ marker: 'json-created-after-listing' }))
+		return undefined
+	}
+	const listing = Bun.build({
+		entrypoints: [listingEntry],
+		plugins: [{
+			name: 'create-after-listing',
+			setup(build) {
+				build.onLoad({ filter: /listed\.js$/ }, createFiles)
+			},
+		}],
+	})
+	const compiled = compileJsx(
+		[
+			`import plain from ${JSON.stringify(plain)}`,
+			`import text from ${JSON.stringify(text)} with { type: 'text' }`,
+			`import data from ${JSON.stringify(json)} with { type: 'json' }`,
+			'export default function Plan() { return <div>{plain} {text} {data.marker}</div> }',
+		].join('\n'),
+		{ tempDir },
+	)
+	expect(await listing).toMatchObject({ success: true })
+	const result = await compiled
+	expect(result).toMatchObject({ ok: true })
+	if (result.ok) {
+		for (const marker of ['plain', 'text', 'json']) expect(result.js).toContain(`${marker}-created-after-listing`)
+	}
 })
 
 test('the guard admits absolute, relative and bare imports that stay under the allowed root', async () => {
