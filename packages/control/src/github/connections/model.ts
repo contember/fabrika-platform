@@ -155,6 +155,8 @@ export interface GitHubSourceConnectionPageInput {
 
 export interface GitHubSourceConnectionPage {
 	readonly items: readonly GitHubSourceConnection[]
+	/** Connection ids of this page's rows that did not decode; the rest of the page is still served. */
+	readonly unreadable: readonly string[]
 	readonly nextCursor: string | null
 }
 

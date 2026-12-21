@@ -1,7 +1,7 @@
 import type {
 	GitHubSetupOutcome,
-	GitHubSourceConnectionConnectedDto,
 	GitHubSourceConnectionInput,
+	GitHubSourceConnectionListItemDto,
 	GitHubSourceConnectionListResponse,
 	GitHubSourceConnectionStatusDto,
 	GitHubSourceConnectionWorkflowDto,
@@ -28,7 +28,7 @@ export interface SourceChainNode {
 }
 
 export interface SourceConnectionCollectionState {
-	readonly items: readonly GitHubSourceConnectionConnectedDto[]
+	readonly items: readonly GitHubSourceConnectionListItemDto[]
 	readonly nextCursor: string | null
 	readonly loadedBeyondFirstPage: boolean
 	readonly firstPageConnectionIds: readonly string[]
@@ -138,7 +138,7 @@ function sourceWorkflowConnectionId(workflow: GitHubSourceConnectionWorkflowDto 
 	return null
 }
 
-function connectionIds(connections: readonly GitHubSourceConnectionConnectedDto[]): readonly string[] {
+function connectionIds(connections: readonly GitHubSourceConnectionListItemDto[]): readonly string[] {
 	return connections.map((connection) => connection.connectionId)
 }
 
@@ -147,9 +147,9 @@ function sameConnectionIds(left: readonly string[], right: readonly string[]): b
 }
 
 function mergeSourceConnections(
-	leading: readonly GitHubSourceConnectionConnectedDto[],
-	trailing: readonly GitHubSourceConnectionConnectedDto[],
-): readonly GitHubSourceConnectionConnectedDto[] {
+	leading: readonly GitHubSourceConnectionListItemDto[],
+	trailing: readonly GitHubSourceConnectionListItemDto[],
+): readonly GitHubSourceConnectionListItemDto[] {
 	const seen = new Set(leading.map((connection) => connection.connectionId))
 	return [...leading, ...trailing.filter((connection) => !seen.has(connection.connectionId))]
 }

@@ -175,8 +175,19 @@ export class GitHubConnectionStore {
 				.bind(input.cursor, limit + 1)
 		const { results } = await statement.all<GitHubSourceConnectionRow>()
 		const pageRows = results.slice(0, limit)
+		const items: GitHubSourceConnection[] = []
+		const unreadable: string[] = []
+		for (const row of pageRows) {
+			try {
+				items.push(decodeConnection(row))
+			} catch (error) {
+				console.warn(`GitHub connection ${row.connection_id}: stored state unreadable (${error instanceof Error ? error.message : 'unknown'})`)
+				unreadable.push(row.connection_id)
+			}
+		}
 		return {
-			items: pageRows.map(decodeConnection),
+			items,
+			unreadable,
 			nextCursor: results.length > limit ? pageRows[pageRows.length - 1]?.connection_id ?? null : null,
 		}
 	}

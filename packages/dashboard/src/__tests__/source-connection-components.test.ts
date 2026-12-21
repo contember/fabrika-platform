@@ -3,7 +3,12 @@ import { BuzolaProvider } from '@buzola/router/react'
 import { describe, expect, test } from 'bun:test'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
-import type { GitHubSourceConnectionConnectedDto, GitHubSourceConnectionWorkflowDto, GitHubSourceOwnerType } from '../lib/api'
+import type {
+	GitHubSourceConnectionConnectedDto,
+	GitHubSourceConnectionListItemDto,
+	GitHubSourceConnectionWorkflowDto,
+	GitHubSourceOwnerType,
+} from '../lib/api'
 import { ConnectedConnections, SourceWorkflow } from '../routes/settings/source'
 
 const connection = (
@@ -61,7 +66,7 @@ const workflowMarkup = (
 		invalidate: () => undefined,
 	})))
 
-const connectedMarkup = (connections: readonly GitHubSourceConnectionConnectedDto[]): string =>
+const connectedMarkup = (connections: readonly GitHubSourceConnectionListItemDto[]): string =>
 	renderToStaticMarkup(createElement(ConnectedConnections, { connections, invalidate: () => undefined }))
 
 describe('source connection collection components', () => {
@@ -74,6 +79,19 @@ describe('source connection collection components', () => {
 		expect(workflow).not.toContain('value="public"')
 		expect(workflow).toContain('<option value="Organization"')
 		expect(workflow).toContain('<option value="User"')
+	})
+
+	test('lists a connection Control cannot describe as repair-required beside the connected ones', () => {
+		const markup = connectedMarkup([
+			connection('connection-1', 'acme'),
+			{ provider: 'zerops', kind: 'github-app', state: 'repair-required', connectionId: 'connection-2', reason: 'stored-state-invalid' },
+		])
+		expect(markup).toContain('GitHub source connection for acme')
+		expect(markup).toContain('GitHub source connection connection-2')
+		expect(markup).toContain('Repair required')
+		expect(markup).toContain('cannot read this connection&#x27;s stored record')
+		expect(markup).toContain('Account linking through acme-fabrika')
+		expect(markup).not.toContain('Account linking through connection-2')
 	})
 
 	test('keeps a migrated connection readable, including legacy public state', () => {
