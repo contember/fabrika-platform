@@ -47,7 +47,7 @@ export interface WorkloadKeyIssuer {
 		readonly expiresAt: number
 		/** The credential id of the key Control has recorded as active, or null when it has none. */
 		readonly keep: string | null
-	}): Promise<{
+	}, signal: AbortSignal): Promise<{
 		readonly key: string
 		readonly credentialId: string
 		readonly expiresAt: number
@@ -79,7 +79,13 @@ export interface WorkloadCredentialsPort {
 	 * hold yet, the re-issued ones included. IAM keeps the replaced key valid until its own expiry (`keep`), so the running
 	 * version works on until it holds the new one.
 	 */
-	renew(appId: string, env: string, slots: readonly HandedWorkloadSlot[], fence: () => LeaseFence): Promise<readonly PendingWorkloadKey[]>
+	renew(
+		appId: string,
+		env: string,
+		slots: readonly HandedWorkloadSlot[],
+		fence: () => LeaseFence,
+		signal: AbortSignal,
+	): Promise<readonly PendingWorkloadKey[]>
 	/**
 	 * Delete every workload-key copy in the vault, sealed at or before `createdBefore`, that no record names, each under
 	 * its environment's lease (one a run holds is left to a later pass): a crash between sealing a newly issued key and
@@ -128,6 +134,11 @@ export interface KeyReconcileOptions {
 export interface WorkloadKeyReconcileOptions extends KeyReconcileOptions {
 	/** The run's lease: every record write is fenced on it. */
 	readonly fence: () => LeaseFence
+	/**
+	 * The lease's signal: an issuance whose lease is lost never reaches IAM, and one still waiting is abandoned. A key IAM
+	 * already issued stays an orphan, which the next issuance that keeps the recorded key revokes.
+	 */
+	readonly signal: AbortSignal
 }
 
 const WORKLOAD_KEY_LABEL_PREFIX = 'platform:workload-key:'
@@ -329,7 +340,13 @@ export class VaultWorkloadCredentials implements WorkloadCredentialsPort {
 		return deleted
 	}
 
-	async renew(appId: string, env: string, running: readonly HandedWorkloadSlot[], fence: () => LeaseFence): Promise<readonly PendingWorkloadKey[]> {
+	async renew(
+		appId: string,
+		env: string,
+		running: readonly HandedWorkloadSlot[],
+		fence: () => LeaseFence,
+		signal: AbortSignal,
+	): Promise<readonly PendingWorkloadKey[]> {
 		const recorded = await this.records.list(appId, env)
 		const slots = running.map((slot) => credentialSlot(appId, env, slot)).flatMap((slot) => {
 			// A key no deploy recorded is not the running version's: the next deploy issues it.
@@ -345,7 +362,7 @@ export class VaultWorkloadCredentials implements WorkloadCredentialsPort {
 			// A pending key this old outlived the key it replaced, which had less than the threshold left: `keep` loses nothing.
 			const current = row.expires_at - now > WORKLOAD_KEY_ROTATE_BELOW_SECONDS
 				? { row, key: row.pending === 1 ? await vault.getSecretForPurpose(row.value_ref, purpose) : null }
-				: await this.#issue(vault, appId, env, slot, row, now, { pending: true, handedBy: null, fence })
+				: await this.#issue(vault, appId, env, slot, row, now, { pending: true, handedBy: null, fence, signal })
 			if (current.row.pending !== 1 || current.key === null) continue
 			pending.push({
 				kind: slot.kind,
@@ -384,7 +401,12 @@ export class VaultWorkloadCredentials implements WorkloadCredentialsPort {
 			return { key: await vault.getSecretForPurpose(row.value_ref, purpose), expiresAt: row.expires_at }
 		}
 		// A dev sandbox's deploy is not the environment's running version: its sandboxes are bootstrapped before expiry.
-		const issued = await this.#issue(vault, appId, env, slot, row, now, { pending: options.additive !== true, handedBy, fence: options.fence })
+		const issued = await this.#issue(vault, appId, env, slot, row, now, {
+			pending: options.additive !== true,
+			handedBy,
+			fence: options.fence,
+			signal: options.signal,
+		})
 		return { key: issued.key, expiresAt: issued.row.expires_at }
 	}
 
@@ -400,7 +422,12 @@ export class VaultWorkloadCredentials implements WorkloadCredentialsPort {
 		slot: CredentialSlot,
 		row: WorkloadCredentialRow | undefined,
 		now: number,
-		handoff: { readonly pending: boolean; readonly handedBy: string | null; readonly fence: () => LeaseFence },
+		handoff: {
+			readonly pending: boolean
+			readonly handedBy: string | null
+			readonly fence: () => LeaseFence
+			readonly signal: AbortSignal
+		},
 	): Promise<{ readonly row: WorkloadCredentialRow; readonly key: string }> {
 		const purpose = workloadKeyPurpose(appId, env, slot.kind, slot.name)
 		// Only the lease holder may issue (`fence` throws once it is lost): a second issuer's key is an orphan its failed
@@ -412,7 +439,7 @@ export class VaultWorkloadCredentials implements WorkloadCredentialsPort {
 			name: slot.iamName,
 			expiresAt: now + MAX_KEY_LIFETIME_SECONDS,
 			keep: row?.credential_id ?? null,
-		})
+		}, handoff.signal)
 		const ref = await vault.putSecret(purpose.scope, purpose.label, issued.key)
 		// The key the running version holds: the replaced one, or, when that one was never handed either, the one before.
 		const held = row === undefined ? null : row.pending === 1 ? row.held_expires_at : row.expires_at
@@ -455,8 +482,8 @@ export type IamWorkloadKeyIssuerOptions = IamProvisioningOptions
 export function iamWorkloadKeyIssuer(options: IamWorkloadKeyIssuerOptions): WorkloadKeyIssuer {
 	const client = iamProvisioningClient(options)
 	return {
-		async issue(input) {
-			const issued = await client.workloads.issueKey({
+		async issue(input, signal) {
+			const issued = await iamProvisioningClient(options, signal).workloads.issueKey({
 				app: input.app,
 				kind: input.kind,
 				name: input.name,

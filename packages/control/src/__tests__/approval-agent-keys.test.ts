@@ -6,8 +6,8 @@
 // is set.
 
 import { RpcError } from '@fabrika/app'
-import { type AuthContext, createIam, type DomainEvent, type IamBinding } from '@fabrika/auth'
-import { permits } from '@fabrika/auth-core'
+import { type AuthContext, type DomainEvent, PROXY_TOKEN_HEADER } from '@fabrika/auth'
+import { ENDPOINT_HEADER, permits } from '@fabrika/auth-core'
 import {
 	type ApprovalPolicy,
 	type ApprovalSettings,
@@ -36,10 +36,12 @@ import { createPostgres as createIamPostgres, hasPostgres as hasIamPostgres } fr
 import { TestAuthenticator } from '../../../iam/src/__tests__/helpers/webauthn'
 import { createIamApp } from '../../../iam/src/app'
 import { createPostgresIamRepositories, type IamRepositories } from '../../../iam/src/db'
+import type { Env as IamWorkerEnv } from '../../../iam/src/env'
 import { BUN_PASSWORD_HASHING } from '../../../iam/src/node/password-hashing'
-import { getSigner } from '../../../iam/src/signing'
+import { createIamRpc } from '../../../iam/src/rpc'
 import { mintFromKey } from '../../../iam/src/tokens'
 import { controlSchema } from '../../fabrika.schema'
+import type { ControlEndpointId } from '../../fabrika.service'
 import { ControlApiError } from '../api/domain'
 import { storedPolicy, storedSettings } from '../approval/categories'
 import {
@@ -55,7 +57,7 @@ import { sweepApprovalRequests } from '../approval/requests/execute'
 import { consoleIamApprover, iamGrantsReader, iamRequestedKeys } from '../approval/requests/iam'
 import { iamPasskeyStepUp } from '../approval/step-up'
 import { type ControlRepositories, createControlRepositories } from '../db'
-import { appScope } from '../iam'
+import { appScope, controlAuthenticator } from '../iam'
 import { iamProvisioningClient } from '../iam-provisioning'
 import { createHarness, harnessDatabase } from './helpers/harness'
 import { fixtureProtect } from './helpers/lock'
@@ -121,28 +123,30 @@ const backends: readonly Backends[] = [
 	},
 ]
 
+/** IAM's bindings over `repositories`, shared by its app and its RPC surface. */
+function iamEnv(repositories: IamRepositories): IamWorkerEnv {
+	return {
+		DB: unusedDatabase,
+		REPOSITORIES: repositories,
+		PASSWORD_HASHING: BUN_PASSWORD_HASHING,
+		HUMAN_EMAIL_DOMAINS: '[]',
+		HUMAN_EMAILS: '[]',
+		IAM_BOOTSTRAP_ADMINS: '[]',
+		ENVIRONMENT: 'stage',
+		ISSUER: IAM_ORIGIN,
+		FABRIKA_IAM_SIGNING_KEYS: TEST_SIGNING_KEYS,
+		FABRIKA_IAM_PROVISIONING_KEY: PROVISIONING_KEY,
+		OIDC_ISSUER: 'https://idp.test',
+		OIDC_CLIENT_ID: 'client',
+		OIDC_CLIENT_SECRET: 'secret',
+		OIDC_SCOPES: '',
+		OIDC_REQUIRE_VERIFIED_EMAIL: 'true',
+	}
+}
+
 /** IAM's own app behind the transport Control's IAM gateway and its provisioning client use. */
 function iamTransport(repositories: IamRepositories): HttpService {
-	return {
-		fetch: (request) =>
-			createIamApp().fetch(request, {
-				DB: unusedDatabase,
-				REPOSITORIES: repositories,
-				PASSWORD_HASHING: BUN_PASSWORD_HASHING,
-				HUMAN_EMAIL_DOMAINS: '[]',
-				HUMAN_EMAILS: '[]',
-				IAM_BOOTSTRAP_ADMINS: '[]',
-				ENVIRONMENT: 'stage',
-				ISSUER: IAM_ORIGIN,
-				FABRIKA_IAM_SIGNING_KEYS: TEST_SIGNING_KEYS,
-				FABRIKA_IAM_PROVISIONING_KEY: PROVISIONING_KEY,
-				OIDC_ISSUER: 'https://idp.test',
-				OIDC_CLIENT_ID: 'client',
-				OIDC_CLIENT_SECRET: 'secret',
-				OIDC_SCOPES: '',
-				OIDC_REQUIRE_VERIFIED_EMAIL: 'true',
-			}, { waitUntil() {} }),
-	}
+	return { fetch: (request) => createIamApp().fetch(request, iamEnv(repositories), { waitUntil() {} }) }
 }
 
 const status = async (promise: Promise<unknown>): Promise<{ status: number; message: string }> => {
@@ -443,29 +447,30 @@ for (const backend of backends) {
 			const created = await w.ask(w.keyInput({ actions: [CONTROL_ACTIONS.DEPLOY_TRIGGER, CONTROL_ACTIONS.DEPLOY_READ] }))
 			expect((await w.approve(created.id)).state).toBe('executed')
 			const plaintext = await w.open((await fetchApprovalRequestKeyUseCase(w.agent('kim'), created.id)).jwe)
-			const minted = await mintFromKey(makeServicesFor(w.iam, { environment: 'stage', issuer: IAM_ORIGIN }), {
-				FABRIKA_IAM_SIGNING_KEYS: TEST_SIGNING_KEYS,
-				ENVIRONMENT: 'stage',
-			}, { app: CONTROL_APP_ID, key: plaintext, requestId: 'r' })
-			if (!minted.result.ok) throw new Error('the key does not exchange')
+			// The proxy exchanges the key through IAM's RPC and injects the token and the row it selected.
+			const rpc = createIamRpc(iamEnv(w.iam), { waitUntil() {} })
+			const minted = await rpc.mintFromKey({ app: CONTROL_APP_ID, key: plaintext, requestId: 'r' })
+			if (!minted.ok) throw new Error(`the key does not exchange: ${minted.reason}`)
+			const endpoint: ControlEndpointId = 'rpc'
+			const request = (token: string) =>
+				new Request(`${CONSOLE}/api/rpc`, { method: 'POST', headers: { [PROXY_TOKEN_HEADER]: token, [ENDPOINT_HEADER]: endpoint } })
 
-			// Control verifies the token as its own routes do: locally, against IAM's published keys.
-			const signer = await getSigner({ FABRIKA_IAM_SIGNING_KEYS: TEST_SIGNING_KEYS, ENVIRONMENT: 'stage' })
-			const binding: IamBinding = {
-				getJwks: () => Promise.resolve(signer.jwks()),
-				listPrincipals: () => Promise.resolve({ ok: false, reason: 'not_allowed' }),
-				audit: () => Promise.resolve(),
-			}
-			const control = createIam({ IAM: binding, FABRIKA_IAM_ISSUER: IAM_ORIGIN }, { appId: CONTROL_APP_ID })
-			const authenticated = await control.authenticate(new Request(`${CONSOLE}/api/rpc`, { headers: { 'X-Fabrika-Token': minted.result.token } }))
-			if (!authenticated.ok) throw new Error(`Control refused the key's token: ${authenticated.reason}`)
-			const auth = authenticated.context
+			// Control resolves the caller as its RPC row does, verifying the token locally against IAM's published keys.
+			const authenticate = controlAuthenticator({ IAM: rpc, FABRIKA_IAM_ISSUER: IAM_ORIGIN })
+			const authenticated = await authenticate(request(minted.token))
+			if (!authenticated.ok) throw new Error(`Control refused the key's token: ${authenticated.response.status}`)
+			const auth = authenticated.auth
 			expect(auth.principal?.type).toBe('service')
 			expect(auth.can(CONTROL_ACTIONS.DEPLOY_TRIGGER, appScope('notes'))).toBe(true)
 			expect(auth.can(CONTROL_ACTIONS.DEPLOY_READ, appScope('notes'))).toBe(true)
 			expect(auth.can(CONTROL_ACTIONS.SECRET_MANAGE, appScope('notes'))).toBe(false)
 			expect(auth.can(CONTROL_ACTIONS.DEPLOY_TRIGGER, appScope('other'))).toBe(false)
 			expect(auth.can(CONTROL_ACTIONS.DEPLOY_TRIGGER)).toBe(false)
+
+			// The same token with its signature altered does not authenticate.
+			const forged = `${minted.token.slice(0, -2)}${minted.token.endsWith('AA') ? 'BB' : 'AA'}`
+			const refused = await authenticate(request(forged))
+			expect(refused.ok ? 200 : refused.response.status).toBe(401)
 		})
 
 		test('the page shows who asks, for whom, the actions, the expiry and the thumbprint, the agent’s text marked', async () => {

@@ -88,7 +88,18 @@ async function setup() {
 	const lease = await acquireLease(locks, 'notes:prod')
 	if (lease === null) throw new Error('the environment lease is free')
 	const fence = () => lease.fence()
-	return { harness, issuer, clock, credentials, vault, locks, lease, fence, held: { fence }, additive: { additive: true, fence } }
+	return {
+		harness,
+		issuer,
+		clock,
+		credentials,
+		vault,
+		locks,
+		lease,
+		fence,
+		held: { fence, signal: lease.signal },
+		additive: { additive: true, fence, signal: lease.signal },
+	}
 }
 
 describe('VaultWorkloadCredentials', () => {
@@ -173,11 +184,11 @@ describe('VaultWorkloadCredentials', () => {
 	})
 
 	test('a writer that lost the lease records nothing: its key and vault copy are orphans, and the record stands', async () => {
-		const { harness, issuer, clock, credentials, held } = await setup()
+		const { harness, issuer, clock, credentials, held, lease } = await setup()
 		await credentials.reconcile('notes', 'prod', workloadsOnly, held)
 		const before = queryRows(harness.sqlite, 'SELECT kind, credential_id FROM app_env_workload_credentials ORDER BY kind')
 		clock.now = T0 + MAX_KEY_LIFETIME_SECONDS
-		const stale = { fence: () => ({ holder: 'a holder that lost the lease', nowMs: Date.now() }) }
+		const stale = { fence: () => ({ holder: 'a holder that lost the lease', nowMs: Date.now() }), signal: lease.signal }
 		await expect(credentials.reconcile('notes', 'prod', workloadsOnly, stale)).rejects.toThrow('was replaced while it was issued')
 		expect(issuer.issued).toHaveLength(3)
 		expect(queryRows(harness.sqlite, 'SELECT kind, credential_id FROM app_env_workload_credentials ORDER BY kind')).toEqual(before)

@@ -4,7 +4,9 @@ import {
 	type GitHubSourceConnectionAppDto,
 	type GitHubSourceConnectionConnectedDto,
 	type GitHubSourceConnectionListInput,
+	type GitHubSourceConnectionListItemDto,
 	type GitHubSourceConnectionListResponse,
+	type GitHubSourceConnectionRepairRequiredDto,
 	type GitHubSourceConnectionSetupPendingDto,
 	type GitHubSourceConnectionWorkflowDto,
 	type GitHubSourceOwnerType,
@@ -12,7 +14,13 @@ import {
 import { controlPublicOrigin } from '../../iam'
 import { requireHuman, type SourceConnectionWorkflowDeps } from './context'
 import { SourceConnectionWorkflowError } from './errors'
-import { type GitHubSetupAttempt, type GitHubSetupErrorCode, type GitHubSetupPhase, type GitHubSourceConnection } from './model'
+import {
+	type GitHubSetupAttempt,
+	type GitHubSetupErrorCode,
+	type GitHubSetupPhase,
+	type GitHubSourceConnection,
+	type GitHubSourceConnectionPage,
+} from './model'
 
 export async function sourceConnectionList(
 	deps: SourceConnectionWorkflowDeps,
@@ -30,21 +38,47 @@ export async function sourceConnectionList(
 		? null
 		: workflowDto(deps.source.provider, workflow)
 	if (projectedWorkflow === null) {
-		const hasConnections = publishedWorkflowConnection !== null || page.items.length > 0
-			|| (input.cursor !== undefined && (await deps.env.REPOSITORIES.githubConnections.listConnections({ limit: 1 })).items.length > 0)
+		const hasConnections = publishedWorkflowConnection !== null || listsAny(page)
+			|| (input.cursor !== undefined && listsAny(await deps.env.REPOSITORIES.githubConnections.listConnections({ limit: 1 })))
 		if (!hasConnections) projectedWorkflow = emptySourceStatus(deps)
 	}
 	const linking = new Set((await deps.env.REPOSITORIES.githubAccounts.listUserAuthorizations()).map((row) => row.connection_id))
 	const origin = controlPublicOrigin(deps.env)
 	const callbackUrl = origin === undefined ? null : gitHubAccountCallbackUrl(origin)
+	const provider = deps.source.provider
+	const items: GitHubSourceConnectionListItemDto[] = page.items.map((connection) => {
+		const described = listedConnectionDto(provider, connection)
+		return described.state === 'connected'
+			? { ...described, accountLinking: { enabled: linking.has(connection.connectionId), callbackUrl } }
+			: described
+	})
+	for (const connectionId of page.unreadable) items.push(storedStateInvalid(provider, connectionId))
+	// The page's order (connection id), with each unreadable row back in its place.
+	items.sort((a, b) => a.connectionId < b.connectionId ? -1 : a.connectionId > b.connectionId ? 1 : 0)
 	return {
-		items: page.items.map((connection) => ({
-			...connectionDto(deps.source.provider, connection),
-			accountLinking: { enabled: linking.has(connection.connectionId), callbackUrl },
-		})),
+		items,
 		nextCursor: page.nextCursor,
 		workflow: projectedWorkflow,
 	}
+}
+
+function listsAny(page: GitHubSourceConnectionPage): boolean {
+	return page.items.length > 0 || page.unreadable.length > 0
+}
+
+/** One connection the list cannot describe answers as its own repair entry, never as a failed list. */
+function listedConnectionDto(provider: string, connection: GitHubSourceConnection): GitHubSourceConnectionListItemDto {
+	try {
+		return connectionDto(provider, connection)
+	} catch (error) {
+		if (!(error instanceof SourceConnectionWorkflowError)) throw error
+		console.warn(`GitHub connection ${connection.connectionId}: stored state cannot be described`)
+		return storedStateInvalid(provider, connection.connectionId)
+	}
+}
+
+function storedStateInvalid(provider: string, connectionId: string): GitHubSourceConnectionRepairRequiredDto {
+	return { provider, kind: 'github-app', state: 'repair-required', connectionId, reason: 'stored-state-invalid' }
 }
 
 function emptySourceStatus(deps: SourceConnectionWorkflowDeps): GitHubSourceConnectionWorkflowDto {
@@ -183,7 +217,7 @@ function publicPhase(phase: GitHubSetupPhase): 'starting' | 'awaiting-manifest-c
 
 function repairReason(
 	error: GitHubSetupErrorCode | null,
-): 'interrupted-setup' | 'credential-activation' | 'installation-verification' | 'rate-limited' {
+): GitHubSourceConnectionRepairRequiredDto['reason'] {
 	if (error === 'installation_verification') return 'installation-verification'
 	if (error === 'rate_limited') return 'rate-limited'
 	if (error === 'credential_activation' || error === 'credential_persistence' || error === 'configuration_conflict') return 'credential-activation'

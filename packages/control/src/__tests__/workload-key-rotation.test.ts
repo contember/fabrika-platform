@@ -119,11 +119,11 @@ async function world(issuer: WorkloadKeyIssuer, clock: { now: number }) {
 	const deps: WorkloadKeyRotationDeps = { repositories: harness.repositories, credentials, provider, locks, now: () => clock.now }
 	const runs = harness.repositories.runs
 	/** Work under the environment's lease, as a run does, and free it for the pass. */
-	const underLease = async <T>(work: (fence: () => LeaseFence) => Promise<T>): Promise<T> => {
+	const underLease = async <T>(work: (fence: () => LeaseFence, signal: AbortSignal) => Promise<T>): Promise<T> => {
 		const lease = await acquireLease(locks, runLeaseKey('notes', 'prod'))
 		if (lease === null) throw new Error('the environment lease is free')
 		try {
-			return await work(() => lease.fence())
+			return await work(() => lease.fence(), lease.signal)
 		} finally {
 			await lease.release()
 		}
@@ -139,10 +139,10 @@ async function world(issuer: WorkloadKeyIssuer, clock: { now: number }) {
 		deployed: ContractArtifact = contract,
 		options: { readonly confirm?: boolean } = {},
 	) =>
-		underLease(async (fence) => {
+		underLease(async (fence, signal) => {
 			const run = await runs.createRun({ id: uuidv7(), appId: 'notes', env: 'prod', ref: 'refs/heads/main', trigger: 'manual', actor: 'user:test' })
 			await harness.d1.prepare("UPDATE runs SET status = 'running' WHERE id = ?").bind(run.id).run()
-			const handed = await credentials.reconcile('notes', 'prod', deployed, { handedBy: run.id, fence })
+			const handed = await credentials.reconcile('notes', 'prod', deployed, { handedBy: run.id, fence, signal })
 			await runs.recordHandedWorkloadVariables(run.id, handed.slots, fence())
 			await runs.recordInitialRunExternalId(run.id, `external-${run.id}`, undefined, fence())
 			await harness.d1.prepare('UPDATE runs SET migration_barrier = 0 WHERE id = ?').bind(run.id).run()
@@ -266,7 +266,10 @@ describe('the maintenance pass renews workload keys without a deploy, against IA
 		// A pass that read the replaced key, lost its lease and resumes an hour later: IAM issues it a key on top of the
 		// replaced one, which revokes nothing, and its fenced record fails, so the key the running version holds stays.
 		h.sqlite.run('UPDATE credentials SET created_at = created_at - 3600')
-		const stale = await issuer.issue({ app: 'notes@prod', kind: 'job', name: 'purgeDeleted', expiresAt: realNow + DAY, keep: replaced })
+		const stale = await issuer.issue(
+			{ app: 'notes@prod', kind: 'job', name: 'purgeDeleted', expiresAt: realNow + DAY, keep: replaced },
+			new AbortController().signal,
+		)
 		expect(
 			await w.harness.repositories.workloadCredentials.put(
 				{ ...(await w.recorded('job')), credential_id: stale.credentialId, value_ref: 'stale' },
@@ -379,7 +382,8 @@ describe('the maintenance pass renews workload keys without a deploy', () => {
 		const lost = () => {
 			throw new Error('the lease was lost')
 		}
-		await expect(w.credentials.renew('notes', 'prod', handedWorkloadSlots('notes', 'prod', contract), lost)).rejects.toThrow('the lease was lost')
+		await expect(w.credentials.renew('notes', 'prod', handedWorkloadSlots('notes', 'prod', contract), lost, new AbortController().signal)).rejects
+			.toThrow('the lease was lost')
 		expect(issuer.issued).toHaveLength(2)
 		expect(w.records().map((row) => row['pending'])).toEqual([0, 0])
 	})
@@ -396,9 +400,10 @@ describe('the maintenance pass renews workload keys without a deploy', () => {
 			issuer.meanwhile = null
 			await w.harness.d1.prepare("UPDATE app_env_workload_credentials SET credential_id = 'px_another_writer' WHERE kind = 'job'").run()
 		}
-		await expect(w.underLease((fence) => w.credentials.renew('notes', 'prod', handedWorkloadSlots('notes', 'prod', contract), fence))).rejects.toThrow(
-			"the key of the job 'purgeDeleted' was replaced while it was issued; the next pass or deploy retries",
-		)
+		await expect(w.underLease((fence, signal) => w.credentials.renew('notes', 'prod', handedWorkloadSlots('notes', 'prod', contract), fence, signal)))
+			.rejects.toThrow(
+				"the key of the job 'purgeDeleted' was replaced while it was issued; the next pass or deploy retries",
+			)
 		expect(w.records().map((row) => row['pending'])).toEqual([0, 0])
 		expect(queryRows(w.harness.sqlite, "SELECT credential_id FROM app_env_workload_credentials WHERE kind = 'job'")).toEqual([
 			{ credential_id: 'px_another_writer' },

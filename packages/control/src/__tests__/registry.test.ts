@@ -1845,6 +1845,27 @@ describe('onboarding from a repository', () => {
 		})
 	})
 
+	test('a connection whose stored state cannot be read is listed with its repair, never dropped', async () => {
+		const { deps, sqlite } = makeDeps({ provider: zeropsProvider })
+		insertSourceConnection(sqlite, 'connection-broken', 'Broken', 303)
+		sqlite.query("UPDATE github_source_connections_keyed SET verified_repositories_json = 'not json' WHERE connection_id = 'connection-broken'").run()
+		const listed = await listOnboardingRepositoriesUseCase({
+			repositories: deps.repositories,
+			reservedHosts: [],
+			provider: deps.provider,
+			auth: deps.auth,
+			signal: new AbortController().signal,
+			source: unusedSourceConnection('zerops'),
+		})
+		expect(listed.connections).toEqual([{
+			connectionId: 'connection-broken',
+			owner: 'connection connection-broken',
+			repositories: [],
+			truncated: false,
+			error: 'Control cannot read this connection: repair it in Settings → Source',
+		}])
+	})
+
 	test("inspects a repository through its owner's connection: default branch and config paths, root first", async () => {
 		const { deps, sqlite } = makeDeps({ provider: zeropsProvider })
 		insertSourceConnection(sqlite, 'connection-acme', 'Acme', 101)

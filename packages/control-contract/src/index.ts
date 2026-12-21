@@ -211,8 +211,11 @@ export interface GitHubSourceConnectionListInput {
 	readonly limit?: number
 }
 
+/** A listed connection: connected, or one whose stored state Control cannot describe. */
+export type GitHubSourceConnectionListItemDto = GitHubSourceConnectionConnectedDto | GitHubSourceConnectionRepairRequiredDto
+
 export interface GitHubSourceConnectionListResponse {
-	readonly items: readonly GitHubSourceConnectionConnectedDto[]
+	readonly items: readonly GitHubSourceConnectionListItemDto[]
 	readonly nextCursor: string | null
 	/** The one global non-connected workflow state, when present. */
 	readonly workflow: GitHubSourceConnectionWorkflowDto | null
@@ -221,7 +224,8 @@ export interface GitHubSourceConnectionListResponse {
 export interface GitHubSourceConnectionRepairRequiredDto extends GitHubSourceConnectionBaseDto {
 	readonly state: 'repair-required'
 	readonly connectionId: string
-	readonly reason: 'interrupted-setup' | 'credential-activation' | 'installation-verification' | 'rate-limited'
+	/** `stored-state-invalid` appears only on a listed connection whose stored record Control cannot read. */
+	readonly reason: 'interrupted-setup' | 'credential-activation' | 'installation-verification' | 'rate-limited' | 'stored-state-invalid'
 	readonly app?: GitHubSourceConnectionAppDto
 }
 

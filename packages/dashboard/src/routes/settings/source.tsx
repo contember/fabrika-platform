@@ -13,6 +13,8 @@ import {
 	type GitHubSourceConnectionAppDto,
 	type GitHubSourceConnectionConnectedDto,
 	type GitHubSourceConnectionHandoffDto,
+	type GitHubSourceConnectionListItemDto,
+	type GitHubSourceConnectionRepairRequiredDto,
 	type GitHubSourceConnectionStatusDto,
 	type GitHubSourceConnectionWorkflowDto,
 	type GitHubSourceOwnerType,
@@ -103,8 +105,9 @@ export default createPage()
 	})
 
 export function ConnectedConnections(
-	{ connections, invalidate }: { connections: readonly GitHubSourceConnectionConnectedDto[]; invalidate: () => void },
+	{ connections, invalidate }: { connections: readonly GitHubSourceConnectionListItemDto[]; invalidate: () => void },
 ) {
+	const connected = connections.filter((connection) => connection.state === 'connected')
 	return (
 		<>
 			<section aria-labelledby="connected-source-connections">
@@ -129,47 +132,69 @@ export function ConnectedConnections(
 						</tr>
 					}
 				>
-					{connections.map((connection) => (
-						<tr key={connection.connectionId} aria-label={`GitHub source connection for ${connection.app.owner.login}`}>
-							<td>
-								<strong>{connection.app.owner.login}</strong>
-								<div className="muted small">
-									<a href={connection.app.htmlUrl} target="_blank" rel="noreferrer" className="external-url">
-										{connection.app.slug}
-										<Icon name="external" size={12} />
-									</a>
-									{' · '}
-									{connection.app.public ? 'legacy public App' : 'private App'}
-								</div>
-							</td>
-							<td>
-								<code>{connection.installation.id}</code>
-								<div className="muted small">{connection.installation.accountLogin}</div>
-							</td>
-							<td className="wrap">
-								{connection.installation.repositorySelection === 'all' ? 'All repositories' : 'Selected repositories'}
-								<div className="muted small">{verifiedRepositoryCopy(connection)}</div>
-							</td>
-							<td className="nowrap">
-								<Status lamp="ok">Connected</Status>
-								<div className="muted small">{checkRunsCopy(connection.checkRuns)}</div>
-							</td>
-							<td className="row-actions">
-								<ConnectionMutation
-									label="Reconcile"
-									ariaLabel={`Reconcile GitHub source connection ${connection.app.owner.login}`}
-									connectionId={connection.connectionId}
-									pending="Reconciling…"
-									action={() => api.sourceConnection.reconcile(sourceConnectionInput(connection.connectionId))}
-									onDone={invalidate}
-								/>
-							</td>
-						</tr>
-					))}
+					{connections.map((connection) =>
+						connection.state === 'repair-required'
+							? <RepairRequiredRow key={connection.connectionId} connection={connection} />
+							: (
+								<tr key={connection.connectionId} aria-label={`GitHub source connection for ${connection.app.owner.login}`}>
+									<td>
+										<strong>{connection.app.owner.login}</strong>
+										<div className="muted small">
+											<a href={connection.app.htmlUrl} target="_blank" rel="noreferrer" className="external-url">
+												{connection.app.slug}
+												<Icon name="external" size={12} />
+											</a>
+											{' · '}
+											{connection.app.public ? 'legacy public App' : 'private App'}
+										</div>
+									</td>
+									<td>
+										<code>{connection.installation.id}</code>
+										<div className="muted small">{connection.installation.accountLogin}</div>
+									</td>
+									<td className="wrap">
+										{connection.installation.repositorySelection === 'all' ? 'All repositories' : 'Selected repositories'}
+										<div className="muted small">{verifiedRepositoryCopy(connection)}</div>
+									</td>
+									<td className="nowrap">
+										<Status lamp="ok">Connected</Status>
+										<div className="muted small">{checkRunsCopy(connection.checkRuns)}</div>
+									</td>
+									<td className="row-actions">
+										<ConnectionMutation
+											label="Reconcile"
+											ariaLabel={`Reconcile GitHub source connection ${connection.app.owner.login}`}
+											connectionId={connection.connectionId}
+											pending="Reconciling…"
+											action={() => api.sourceConnection.reconcile(sourceConnectionInput(connection.connectionId))}
+											onDone={invalidate}
+										/>
+									</td>
+								</tr>
+							)
+					)}
 				</Table>
 			</section>
-			{connections.length > 0 && <AccountLinking connections={connections} invalidate={invalidate} />}
+			{connected.length > 0 && <AccountLinking connections={connected} invalidate={invalidate} />}
 		</>
+	)
+}
+
+/** A connection Control cannot describe; no console action repairs it, so the row only says so. */
+function RepairRequiredRow({ connection }: { connection: GitHubSourceConnectionRepairRequiredDto }) {
+	return (
+		<tr aria-label={`GitHub source connection ${connection.connectionId}`}>
+			<td>
+				<strong>{connection.app?.owner.login ?? connection.connectionId}</strong>
+			</td>
+			<td />
+			<td />
+			<td className="wrap">
+				<Status lamp="stop">Repair required</Status>
+				<div className="muted small">{repairCopy(connection.reason)}</div>
+			</td>
+			<td />
+		</tr>
 	)
 }
 
@@ -679,5 +704,8 @@ function repairCopy(reason: Extract<GitHubSourceConnectionStatusDto, { state: 'r
 	if (reason === 'credential-activation') return 'The durable App credentials are not active on the private source.'
 	if (reason === 'installation-verification') return 'The App installation no longer matches the configured account or repositories.'
 	if (reason === 'rate-limited') return "GitHub's rate limit stopped the setup. Repair it in a few minutes, once the limit resets."
+	if (reason === 'stored-state-invalid') {
+		return "Control cannot read this connection's stored record. Its deploys fail until an operator corrects the record."
+	}
 	return 'A previous setup stopped after GitHub created the App. Resume from the durable checkpoint.'
 }

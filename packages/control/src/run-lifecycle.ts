@@ -1232,6 +1232,7 @@ async function deployUnder(
 				additive: sandbox !== null,
 				handedBy: runId,
 				fence: () => invocation.lease.fence(),
+				signal: invocation.lease.signal,
 			})
 		// Before the provider call: once this version may run, a renewal keeps the records these slots name (a dry run, none).
 		await invocation.write((fence) => runs.recordHandedWorkloadVariables(runId, workloadKeys.slots, fence))

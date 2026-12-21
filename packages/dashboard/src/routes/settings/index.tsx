@@ -38,6 +38,7 @@ const TILE_STATES: Partial<Record<SettingsPage['to'], () => Promise<TileState>>>
 		if (workflow !== null && workflow.state !== 'anonymous') return { lamp: 'run', text: 'Setup in progress' }
 		const first = items[0]
 		if (first === undefined) return { lamp: 'idle', text: 'Not connected' }
+		if (first.state === 'repair-required') return { lamp: 'stop', text: 'Needs repair' }
 		return { lamp: 'ok', text: `Connected · ${first.installation.accountLogin}${nextCursor === null ? '' : ' and more'}` }
 	},
 	'settings/branding': async () => {

@@ -174,13 +174,13 @@ class PublishBetweenListReadsStore extends GitHubConnectionStore {
 
 	override async listConnections(_input: GitHubSourceConnectionPageInput = {}): Promise<GitHubSourceConnectionPage> {
 		await this.workflowRead.promise
-		return { items: [], nextCursor: null }
+		return { items: [], unreadable: [], nextCursor: null }
 	}
 }
 
 class StaleSourceConnectionPreflightStore extends GitHubConnectionStore {
 	override listConnections(_input: GitHubSourceConnectionPageInput = {}): Promise<GitHubSourceConnectionPage> {
-		return Promise.resolve({ items: [], nextCursor: null })
+		return Promise.resolve({ items: [], unreadable: [], nextCursor: null })
 	}
 
 	override getWorkflowAttempt(): Promise<GitHubSetupAttempt | null> {
@@ -1561,14 +1561,37 @@ describe("the new App's user authorization, kept from the manifest exchange", ()
 		const source = new FakeSourceConnection()
 		const connectionId = await connectKeyed(env, source, { ...createdApp(), clientSecret: null })
 		const list = () => sourceConnectionList(deps(env, source, new Request(`${ORIGIN}/api/rpc`)), {})
-		expect((await list()).items.map((item) => item.accountLinking)).toEqual([{ enabled: false, callbackUrl: gitHubAccountCallbackUrl(ORIGIN) }])
+		expect((await list()).items.map((item) => item.state === 'connected' ? item.accountLinking : item.state)).toEqual([{
+			enabled: false,
+			callbackUrl: gitHubAccountCallbackUrl(ORIGIN),
+		}])
 		await env.REPOSITORIES.githubAccounts.putUserAuthorization({
 			connection_id: connectionId,
 			client_id: 'Iv23liTestClientId',
 			secret_ref: 'vault:stored-later',
 			set_by: 'user-1',
 		})
-		expect((await list()).items.map((item) => item.accountLinking)).toEqual([{ enabled: true, callbackUrl: gitHubAccountCallbackUrl(ORIGIN) }])
+		expect((await list()).items.map((item) => item.state === 'connected' ? item.accountLinking : item.state)).toEqual([{
+			enabled: true,
+			callbackUrl: gitHubAccountCallbackUrl(ORIGIN),
+		}])
+	})
+
+	test('one connection whose stored record is inconsistent lists as repair-required; the others still list', async () => {
+		const env = environment()
+		const source = new FakeSourceConnection()
+		const connectionId = await connectKeyed(env, source)
+		// The App id fails only the description; the repository JSON fails the row's decoding.
+		await copyConnectionRow(env, connectionId, { connectionId: 'zz-bad-app-id', owner: 'beta', appId: 'not-a-number', verifiedRepositories: '[]' })
+		await copyConnectionRow(env, connectionId, { connectionId: 'zz-bad-record', owner: 'gamma', appId: '123', verifiedRepositories: 'not json' })
+
+		const listed = await sourceConnectionList(deps(env, source, new Request(`${ORIGIN}/api/rpc`)), {})
+		expect(listed.items).toEqual([
+			expect.objectContaining({ state: 'connected', connectionId }),
+			{ provider: 'zerops', kind: 'github-app', state: 'repair-required', connectionId: 'zz-bad-app-id', reason: 'stored-state-invalid' },
+			{ provider: 'zerops', kind: 'github-app', state: 'repair-required', connectionId: 'zz-bad-record', reason: 'stored-state-invalid' },
+		])
+		expect(listed.workflow).toBeNull()
 	})
 })
 
@@ -1625,6 +1648,24 @@ function tokenOf(length: number, fill: number): string {
 	let binary = ''
 	for (const byte of new Uint8Array(length).fill(fill)) binary += String.fromCharCode(byte)
 	return btoa(binary).replaceAll('+', '-').replaceAll('/', '_').replace(/=+$/, '')
+}
+
+/** A copy of a published connection's row under another id and owner, with the fields a test corrupts. */
+async function copyConnectionRow(
+	env: Env,
+	from: string,
+	copy: { readonly connectionId: string; readonly owner: string; readonly appId: string; readonly verifiedRepositories: string },
+): Promise<void> {
+	await env.DB.prepare(`INSERT INTO github_source_connections_keyed (connection_id, app_id, app_slug, app_html_url, app_owner, app_owner_type,
+		app_name, app_public, app_events_json, app_checks, check_runs, app_credential_ref, webhook_url, webhook_secret_ref, installation_id,
+		installation_account_login, installation_selection, verified_repositories_json, requested_repositories_json, connected_by, connected_at,
+		verified_at, version)
+		SELECT ?, ?, app_slug, app_html_url, ?, app_owner_type, app_name, app_public, app_events_json, app_checks, check_runs, app_credential_ref,
+		webhook_url, webhook_secret_ref, installation_id, installation_account_login, installation_selection, ?, requested_repositories_json,
+		connected_by, connected_at, verified_at, version
+		FROM github_source_connections_keyed WHERE connection_id = ?`)
+		.bind(copy.connectionId, copy.appId, copy.owner, copy.verifiedRepositories, from)
+		.run()
 }
 
 function queryRowsFromEnv(env: Env, sql: string): Promise<Record<string, unknown>[]> {

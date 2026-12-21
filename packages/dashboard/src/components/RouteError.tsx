@@ -1,4 +1,6 @@
+import { useEffect } from 'react'
 import { ApiError } from '../lib/api'
+import { isChunkLoadError, retryChunkLoadOnce } from '../lib/chunk-retry'
 import { GateScreen, type GateTone } from './GateScreen'
 import { Icon, type IconName } from './Icon'
 
@@ -34,6 +36,14 @@ function describe(error: Error): { title: string; body: string; icon: IconName; 
 			}
 		}
 	}
+	if (isChunkLoadError(error)) {
+		return {
+			title: 'Network error',
+			body: "Couldn't load this page. Check your connection and try again.",
+			icon: 'globe',
+			tone: 'run',
+		}
+	}
 	return {
 		title: 'Something went wrong',
 		body: 'This page failed to load. Try again, and if it keeps happening, contact a fabrika admin.',
@@ -51,6 +61,10 @@ function describe(error: Error): { title: string; body: string; icon: IconName; 
 export function RouteError({ error }: RouteErrorProps) {
 	const { title, body, icon, tone } = describe(error)
 	const status = error instanceof ApiError && error.httpStatus !== 0 ? error.httpStatus ?? null : null
+	const chunk = isChunkLoadError(error)
+	useEffect(() => {
+		if (chunk) retryChunkLoadOnce(() => window.sessionStorage, location.pathname, Date.now(), () => location.reload())
+	}, [chunk])
 
 	return (
 		<GateScreen icon={icon} tone={tone} title={title} {...(status === null ? {} : { status: `Status ${status}` })}>

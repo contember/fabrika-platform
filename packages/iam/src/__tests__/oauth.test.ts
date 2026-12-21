@@ -344,6 +344,44 @@ describe('token endpoint', () => {
 		expect(refreshBody).toEqual({ error: 'invalid_grant' })
 	})
 
+	test('a refresh whose mint fails leaves the token unspent, so the client refreshes with it once the mint succeeds', async () => {
+		const harness = createHarness()
+		active = await oauthFixture(harness.repositories)
+		const f = active
+		const first = await tokenBody(await f.exchange(await f.approve()))
+		const added: string[] = []
+		for (let index = 0; index < 200; index++) {
+			const grant = await harness.repositories.grants.createGrant({
+				principalId: f.principal.id,
+				app: 'control',
+				permissions: ['source.workspace.read', 'source.workspace.write'],
+				scopeType: 'app',
+				scopeValue: `workspace-${index}`,
+			})
+			added.push(grant.id)
+		}
+		expect((await f.refresh(first.refresh_token ?? '')).status).toBe(400)
+		for (const id of added) await harness.repositories.grants.deleteGrant(id)
+		const retried = await f.refresh(first.refresh_token ?? '')
+		expect(retried.status).toBe(200)
+		const second = await tokenBody(retried)
+		expect(second.refresh_token).not.toBe(first.refresh_token)
+		// Spent by the successful refresh: presenting it again is a replay, which ends the family.
+		expect((await f.refresh(first.refresh_token ?? '')).status).toBe(400)
+		expect((await f.refresh(second.refresh_token ?? '')).status).toBe(400)
+	})
+
+	test('concurrent presentations of one refresh token: exactly one is answered, and the family is revoked', async () => {
+		const f = await fixture()
+		const first = await tokenBody(await f.exchange(await f.approve()))
+		const answers = await Promise.all(Array.from({ length: 8 }, () => f.refresh(first.refresh_token ?? '')))
+		const answered = answers.filter((answer) => answer.status === 200)
+		expect(answered).toHaveLength(1)
+		const [winner] = answered
+		if (winner === undefined) throw new Error('one presentation is answered')
+		expect((await f.refresh((await tokenBody(winner)).refresh_token ?? '')).status).toBe(400)
+	})
+
 	test('reusing a rotated refresh token revokes the whole family', async () => {
 		const f = await fixture()
 		const first = await tokenBody(await f.exchange(await f.approve()))

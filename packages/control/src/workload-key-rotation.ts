@@ -92,7 +92,7 @@ async function rotateEnvironment(
 	// environment from `open` (ADR-0069 "Leases"): a backup leaves the lease free between passes.
 	if ((await recordedMaintenance(deps, { appId, env })) !== 'open') return 'busy'
 	const slots = unionOfSlots(appId, env, await runningSlots(deps, row, lease))
-	const pending = await deps.credentials.renew(appId, env, slots, () => lease.fence())
+	const pending = await deps.credentials.renew(appId, env, slots, () => lease.fence(), lease.signal)
 	const handed: PendingWorkloadKey[] = []
 	const unhanded: PendingWorkloadKey[] = []
 	for (const key of pending) {

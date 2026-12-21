@@ -26,9 +26,11 @@ export interface OnboardingRepositoriesContext extends RegistryUseCaseContext {
  */
 export async function listOnboardingRepositoriesUseCase(c: OnboardingRepositoriesContext): Promise<OnboardingRepositoriesResponse> {
 	const connections: GitHubSourceConnection[] = []
+	const unreadable: string[] = []
 	for (let cursor: string | undefined;;) {
 		const page = await c.repositories.githubConnections.listConnections({ limit: CONNECTION_PAGE_SIZE, ...(cursor === undefined ? {} : { cursor }) })
 		connections.push(...page.items)
+		unreadable.push(...page.unreadable)
 		if (page.nextCursor === null) break
 		cursor = page.nextCursor
 	}
@@ -37,7 +39,17 @@ export async function listOnboardingRepositoriesUseCase(c: OnboardingRepositorie
 		const key = app.repo_url.toLowerCase()
 		registered.set(key, [...(registered.get(key) ?? []), app.id].sort())
 	}
-	return { connections: await Promise.all(connections.map((connection) => connectionRepositories(c, connection, registered))) }
+	const listed = await Promise.all(connections.map((connection) => connectionRepositories(c, connection, registered)))
+	// A connection whose stored state cannot be read lists nothing, and says so: silently dropping it would offer a new setup.
+	const broken = unreadable.map((connectionId) => ({
+		connectionId,
+		owner: `connection ${connectionId}`,
+		repositories: [],
+		truncated: false,
+		error: 'Control cannot read this connection: repair it in Settings → Source',
+	}))
+	// The store's order (connection id), with each unreadable connection in its place.
+	return { connections: [...listed, ...broken].sort((a, b) => a.connectionId < b.connectionId ? -1 : a.connectionId > b.connectionId ? 1 : 0) }
 }
 
 async function connectionRepositories(
