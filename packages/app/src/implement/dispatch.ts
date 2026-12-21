@@ -29,6 +29,7 @@ import {
 	type RedirectShape,
 	RELATION_INSIDE_SCOPE_TYPE,
 	RELATION_SCOPE_TYPE,
+	relaySite,
 	sameOriginTarget,
 	type SchemaShape,
 	type ScopeBinding,
@@ -72,7 +73,7 @@ import { FileWork, type StoredFileKinds, storedFilesHandle } from '../files/kind
 import { FileDownload, fileResponse, withFileTreatment } from '../files/treatment'
 import { zodSchemaOf } from '../schema/data-schema'
 import { abortedBody, readBodyInTime } from './anonymous'
-import { approvedInput, approvedOutput } from './approved'
+import { approvedInput, approvedOutput, approvedStepSchema } from './approved'
 import { attachmentResponse } from './attachment'
 import { boundedStream, type Deadline, deadline, handlerSignal, readBoundedBytes } from './bounded'
 import { resolveCaller } from './caller'
@@ -124,7 +125,17 @@ import { project, ProjectionRefusedError } from './project'
 import { bucketsOf, DEFAULT_ADMISSION, type InFlightShare, type ProcedureAdmission, requestClient } from './public'
 import { pushInboxRequest, type PushSubscriptionAnswer, pushSubscriptionRequest } from './push-subscription'
 import { type PushInboxAnswer, pushWorkerResponse } from './push-worker'
-import { answersJson, type KeyedRequest, recorded, replayed, requestIdentity, requestKeyOf, validatedOutput } from './receipts'
+import { answersJson, type KeyedRequest, recorded, replayed, requestIdentity, requestKeyOf, validatedOutput, validatedResult } from './receipts'
+import {
+	answerRelay,
+	INTERNAL_STEP_OUTCOME,
+	isMaintenanceStepRefusal,
+	MAINTENANCE_STEP_OUTCOME,
+	type ServedRelay,
+	type ServedStep,
+	type StepOutcome,
+	stepRefusal,
+} from './relay'
 import { admitContentType, authorize, type Caller, checkEndpointDecision, mediaType } from './request-checks'
 import { servicesContext, type ServiceTransport } from './services'
 import { serveStatic, type SpaAssets, type StaticEndpoint, type StaticParts } from './statics'
@@ -214,6 +225,9 @@ function invocationKind(served: ServedEndpoint): InvocationKind {
 		case 'push-subscription':
 		case 'push-inbox':
 			return 'write'
+		// A relay's handler touches no storage; each of its steps is admitted as a write of its own.
+		case 'relay':
+			return 'read'
 		default:
 			return 'read'
 	}
@@ -317,6 +331,8 @@ export type ServedEndpoint =
 		/** A staged-kit webhook's declaration: its delivery runs in one transaction, through `ctx.db`. */
 		readonly site?: SiteDeclaration
 	}
+	/** A relay's row (ADR-0100): one per method, all of a mount sharing its relay. */
+	| { readonly kind: 'relay'; readonly row: EndpointRow; readonly relay: ServedRelay }
 
 /** A POST procedure's `http.query`: the schema it is parsed with, and its described shape, which reads the parameters. */
 export interface ProcedureQuery {
@@ -417,7 +433,29 @@ export interface RuntimeParts {
 	readonly certificates: CertificateVariables
 	/** How `ctx.services` reaches the contract's private services; `null` where the contract declares none. */
 	readonly services: ServiceTransport | null
+	/** The contract's relays by mount name: their steps run here wherever their handlers run (ADR-0100). */
+	readonly relays: ReadonlyMap<string, ServedRelay>
+	/** Whether this runtime answers a relay row itself; on Cloudflare the application's Worker does, never the object. */
+	readonly servesRelays: boolean
 }
+
+/** What a step's run carries besides its input (`ContractRuntime.runStep`). */
+export interface StepRunContext {
+	/** The relay request's signal: the step ends with it, or at its own `timeoutMs`. */
+	readonly signal: AbortSignal | null
+	/** The relay request's id, the step's `ctx.requestId`. */
+	readonly requestId: string
+	/** The proxy's `X-Request-Id` of the relay request, which a failure's report carries. */
+	readonly proxyRequestId: string | null
+	/** Keeps a failure's report alive past the answer. */
+	readonly exec?: RequestExecutionContext
+}
+
+/** A step makes no network call: its site declares no egress. */
+const NO_EGRESS: SiteEgress = Object.freeze([])
+
+/** The longest idle timeout Bun keeps for one request; it clamps a longer one to this. */
+const MAX_IDLE_TIMEOUT_SECONDS = 255
 
 /** The proxy's id of this request (proxy-core's `REQUEST_ID_HEADER`); a delegation grant is bound to it. */
 export const REQUEST_ID_HEADER = 'X-Request-Id'
@@ -480,7 +518,7 @@ export class ContractRuntime {
 				admission.release()
 			}
 		} catch (error) {
-			if (error instanceof MaintenanceFenceError) {
+			if (error instanceof MaintenanceFenceError || isMaintenanceStepRefusal(error)) {
 				// An expected refusal, not a failure: nothing it wrote was kept, and the caller retries.
 				return maintenanceRefusal()
 			}
@@ -523,10 +561,127 @@ export class ContractRuntime {
 				return await this.#issueChallenge(served, request)
 			case 'webhook':
 				return await this.#webhook(served, request, plan.params, exec)
+			case 'relay':
+				return await this.#relay(served, request, exec)
 			case 'description':
 				await this.#authorize(served.row, request)
 				await readInput({ row: served.row, input: null }, request)
 				return jsonResponse({ result: served.description }, 200)
+		}
+	}
+
+	/**
+	 * A relay request (ADR-0100), after the proxy secret, the canonical path and the proxy's endpoint: only on a runtime
+	 * that serves relays, with the connection's idle timeout lifted to the relay's time, its steps run in process.
+	 */
+	async #relay(served: Extract<ServedEndpoint, { kind: 'relay' }>, request: Request, exec: RequestExecutionContext | undefined): Promise<Response> {
+		if (!this.#parts.servesRelays) {
+			throw new ServerFault('relay_elsewhere', `'${served.row.id}' is a relay row, and this runtime does not serve relays`, 503)
+		}
+		const { relay } = served
+		// A second past the relay's time, so the answer to a handler its signal stopped still gets out; Bun caps it at 255 s.
+		exec?.idleTimeout?.(Math.min(Math.ceil(relay.timeoutMs / 1_000) + 1, MAX_IDLE_TIMEOUT_SECONDS))
+		const proxyRequestId = request.headers.get(REQUEST_ID_HEADER)
+		return await answerRelay(
+			relay,
+			served.row,
+			request,
+			(step, input, context) => this.runStep(relay.mount, step, input, { ...context, proxyRequestId, ...(exec === undefined ? {} : { exec }) }),
+		)
+	}
+
+	/**
+	 * One step of the relay `mount` (ADR-0100), in one invocation's transaction, admitted as a write: the input validated
+	 * by the step's approved schema, the relay workload's authority asked, the handler run as that workload with no
+	 * egress, its output validated, then the commit; a throw rolls back. It never throws: a client error (4xx) keeps its
+	 * status, type and message, and every other failure is reported as a request's and answered as the fixed 500.
+	 */
+	async runStep(mount: string, step: string, input: unknown, context: StepRunContext): Promise<StepOutcome> {
+		const where = `${mount}.steps.${step}`
+		try {
+			const relay = this.#parts.relays.get(mount)
+			const served = relay?.steps.get(step)
+			if (relay === undefined || served === undefined) {
+				throw new NotFoundError(`No relay step '${where}'`)
+			}
+			const admission = admitInvocation('write')
+			if (admission === null) {
+				return MAINTENANCE_STEP_OUTCOME
+			}
+			try {
+				return { ok: true, result: await this.#step(relay, served, input, context, where) }
+			} finally {
+				admission.release()
+			}
+		} catch (error) {
+			// An expected refusal, not a failure: nothing it wrote was kept.
+			if (error instanceof MaintenanceFenceError) {
+				return MAINTENANCE_STEP_OUTCOME
+			}
+			const response = errorResponse(error, where)
+			if (response.status < 500) {
+				return stepRefusal(response.status, await response.json())
+			}
+			const delivery = this.#parts.failures.record({
+				endpoint: where,
+				selected: true,
+				requestId: context.proxyRequestId,
+				status: response.status,
+				error,
+			})
+			context.exec?.waitUntil(delivery)
+			return INTERNAL_STEP_OUTCOME
+		}
+	}
+
+	async #step(relay: ServedRelay, step: ServedStep, input: unknown, context: StepRunContext, where: string): Promise<unknown> {
+		const parsed = strictValue(`'${where}'`, approvedStepSchema(step.approved, 'input', step.input, `'${where}'`), input)
+		const authority = await relay.credential.authority()
+		if (!authority.ok) {
+			throw new ServerFault('workload_unauthorized', `the key of relay '${relay.mount}' gives it no authority: ${authority.reason}`, 503)
+		}
+		const { perms } = authority
+		const frame = new RequestFrame(crypto.randomUUID(), { readOnly: false, endpoint: where })
+		const invocation = new Invocation(frame, this.#data(), false)
+		const subject = publicSubject(relaySite(relay.mount))
+		const app = (action: string): AppCapability<string> => {
+			if (frame.ended) {
+				throw new CapabilityRefusedError('ended', `step ${frame.id} has ended; it mints no capability`)
+			}
+			if (!relay.actions.includes(action)) {
+				throw new CapabilityRefusedError('undeclared_action', `relay '${relay.mount}' does not declare this action`)
+			}
+			if (!permits([...perms], action)) {
+				throw new CapabilityRefusedError('undeclared_action', `the token IAM signed for the key of relay '${relay.mount}' does not carry this action`)
+			}
+			return this.#parts.mint.publicApp(frame, action, subject)
+		}
+		const budget = deadline(step.approved.timeoutMs, context.signal ?? undefined)
+		const { signal } = budget
+		try {
+			return await enclosed(invocation, this.#hold(where, context.exec), async () => {
+				let result: unknown
+				try {
+					result = await runInRequest(frame, async () => {
+						const handles = invocation.handles('mutation', NO_DECLARATION, subject, { carried: new Set() })
+						const ctx = Object.freeze({
+							app,
+							db: Object.freeze({ app: (action: string) => handles.app(app(action)) }),
+							signal,
+							requestId: context.requestId,
+						})
+						return await runAsSite(`'${where}'`, NO_EGRESS, async () => await step.handler({ input: parsed, ctx }))
+					})
+				} finally {
+					frame.end()
+				}
+				const output = validatedResult(`'${where}'`, approvedStepSchema(step.approved, 'output', step.output, `'${where}'`), result)
+				await invocation.commit(signal)
+				return output
+			})
+		} finally {
+			budget.clear()
+			await invocation.rollback()
 		}
 	}
 
@@ -2028,6 +2183,11 @@ function stripped(served: Extract<ServedEndpoint, { kind: 'webhook' }>, payload:
 
 /** `value` parsed with the endpoint's strict input schema; a refusal is a 400 naming each issue. */
 function strictInput(row: EndpointRow, schema: Schema, value: unknown): Readonly<Record<string, unknown>> {
+	return strictValue(`'${row.id}'`, schema, value)
+}
+
+/** `value` parsed with the strict input schema of the site `where` names; a refusal is a 400 naming each issue. */
+function strictValue(where: string, schema: Schema, value: unknown): Readonly<Record<string, unknown>> {
 	const parsed = z.safeParse(zodSchemaOf(schema), value)
 	if (!parsed.success) {
 		const issues = parsed.error.issues.map((issue) => ({ path: issue.path.map(String).join('.'), code: issue.code, message: issue.message }))
@@ -2035,7 +2195,7 @@ function strictInput(row: EndpointRow, schema: Schema, value: unknown): Readonly
 		throw new HttpError(400, 'validation', first === undefined ? 'Invalid input' : `${first.path || 'input'}: ${first.message}`, { issues })
 	}
 	if (!isRecord(parsed.data)) {
-		throw new BadRequestError(`'${row.id}': the input is not an object`)
+		throw new BadRequestError(`${where}: the input is not an object`)
 	}
 	const unstorable = nulAt(parsed.data, [])
 	if (unstorable !== null) {

@@ -45,6 +45,8 @@ export const SERVER_FAULTS = {
 	caller_column: "a refusal of defineApp's caller names a column the caller's row does not hold",
 	url_unbuildable:
 		'ctx.url named no procedure of the contract, passed a parameter its HTTP shape does not read, or the environment has no public origin',
+	relay_elsewhere: 'a request selected a relay row on a runtime that does not serve relays (on Cloudflare the application Worker serves them)',
+	relay_answer: 'a relay handler answered something other than a Response',
 } as const
 
 export type ServerFaultReason = keyof typeof SERVER_FAULTS

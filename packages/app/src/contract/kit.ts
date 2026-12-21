@@ -209,7 +209,7 @@ export type RelayOptions<M, Acts, St> =
 		readonly steps:
 			& St
 			& NoInfer<[keyof St] extends [never] ? Unavailable<'a relay reaches the data only through its steps: declare at least one'> : unknown>
-		/** The body it streams (10 MiB by default, at most 100 MiB) and its handler's time (60 s by default, at most 300 s). */
+		/** The body it streams (10 MiB by default, at most 100 MiB) and its handler's time (60 s by default, at most 240 s). */
 		readonly limits?: LimitsOption
 	}
 	& EgressField

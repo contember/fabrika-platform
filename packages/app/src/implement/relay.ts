@@ -1,0 +1,232 @@
+// A relay (ADR-0100): every request below its prefix, answered by a handler outside any transaction that reaches the
+// data only through its steps, each in a transaction of its own. What answers a relay request (the handler's request,
+// its signal and `ctx`), the error `ctx.run` rejects with, and a step's call and outcome as a transport carries them.
+// The dispatcher runs the handler with its steps in process (Bun, the test kit); on Cloudflare the Worker runs it, and
+// each step crosses to the environment's object with the same wire.
+
+import { type EndpointRow, FABRIKA_HOP_HEADERS, type RelayStepArtifact } from '@fabrika/auth-core'
+import { z } from 'zod/v4'
+import type { Schema } from '../contract/define'
+import { HttpError, jsonResponse } from '../errors'
+import { boundedStream } from './bounded'
+import { runAsSite, type SiteEgress } from './egress'
+import { ServerFault } from './faults'
+import type { WorkloadCredential } from './workload'
+
+/** One step of a served relay: the application's schemas, the approved step, and its handler. */
+export interface ServedStep {
+	readonly name: string
+	readonly input: Schema
+	readonly output: Schema
+	/** The step the approved mount holds: the shapes its schemas must have, and its time in its transaction. */
+	readonly approved: RelayStepArtifact
+	readonly handler: (args: { readonly input: Readonly<Record<string, unknown>>; readonly ctx: object }) => unknown
+}
+
+/** A relay as `boot` bound it from the approved artifact: one per mount, shared by the rows of its methods. */
+export interface ServedRelay {
+	readonly mount: string
+	/** How long the handler runs, the body's streaming included. */
+	readonly timeoutMs: number
+	readonly handler: (args: { readonly request: Request; readonly ctx: object }) => unknown
+	/** What the global `fetch` reaches while the handler runs: the relay's declared egress. */
+	readonly egress: SiteEgress
+	readonly steps: ReadonlyMap<string, ServedStep>
+	/** The workload's declared actions: a step mints only these, and only those its token carries. */
+	readonly actions: readonly string[]
+	/** The workload `<mount>.relay`, of the kind `public`, every step runs as. */
+	readonly credential: WorkloadCredential
+}
+
+/** What a step's call carries besides its input: the relay request's signal and its id. */
+export interface StepCallContext {
+	readonly signal: AbortSignal
+	readonly requestId: string
+}
+
+/** Runs one step of the relay by name: in process on Bun, across to the environment's object on Cloudflare. */
+export type StepCall = (step: string, input: unknown, context: StepCallContext) => Promise<StepOutcome>
+
+/**
+ * What a step answered: its validated output, or a refusal. A client error (4xx) keeps its status, type and message;
+ * every other failure is the fixed 500, its cause reported where the step ran.
+ */
+export type StepOutcome =
+	| { readonly ok: true; readonly result: unknown }
+	| { readonly ok: false; readonly status: number; readonly type: string; readonly message: string }
+
+/** The outcome of every step failure that is not the caller's: what failed stays where the step ran. */
+export const INTERNAL_STEP_OUTCOME: StepOutcome = Object.freeze({ ok: false, status: 500, type: 'internal', message: 'Internal error' })
+
+/** A step maintenance refused (ADR-0069 §3): no failure, and the relay request answers the maintenance 503. */
+export const MAINTENANCE_STEP_OUTCOME: StepOutcome = Object.freeze({ ok: false, status: 503, type: 'unavailable', message: 'Service unavailable' })
+
+const MAINTENANCE_STATUS = 503
+
+function isMaintenanceOutcome(outcome: StepOutcome): boolean {
+	return !outcome.ok && outcome.status === MAINTENANCE_STATUS && outcome.type === 'unavailable'
+}
+
+// The rejections `stepResult` made of a maintenance outcome, so a handler cannot forge one by constructing it.
+const maintenanceRefusals = new WeakSet<RelayStepError>()
+
+/** Whether `error` is a step's maintenance refusal left to propagate: answered `maintenanceRefusal()`, not reported. */
+export function isMaintenanceStepRefusal(error: unknown): boolean {
+	return error instanceof RelayStepError && maintenanceRefusals.has(error)
+}
+
+/**
+ * What `ctx.run.<step>(input)` rejects with when the step refused: its `status`, `type` and `message`, read
+ * structurally (`httpStatus` too). Left to propagate, a 4xx answers the relay request as that refusal.
+ */
+export class RelayStepError extends HttpError {
+	readonly status: number
+
+	constructor(status: number, type: string, message: string) {
+		super(status, type, message)
+		this.status = status
+	}
+}
+
+/** The step's result, or its refusal thrown as a `RelayStepError`. */
+export function stepResult(outcome: StepOutcome): unknown {
+	if (outcome.ok) {
+		return outcome.result
+	}
+	const error = new RelayStepError(outcome.status, outcome.type, outcome.message)
+	if (isMaintenanceOutcome(outcome)) {
+		maintenanceRefusals.add(error)
+	}
+	throw error
+}
+
+/** The refusal an answer of the error envelope carries; a 5xx or anything else is the fixed 500. */
+export function stepRefusal(status: number, body: unknown): StepOutcome {
+	if (status < 400 || status >= 500) {
+		return INTERNAL_STEP_OUTCOME
+	}
+	const parsed = refusalEnvelope.safeParse(body)
+	return parsed.success ? { ok: false, status, type: parsed.data.error.type, message: parsed.data.error.message } : INTERNAL_STEP_OUTCOME
+}
+
+// The framework's own error envelope, which may carry more than a step answers (issues): read leniently.
+const refusalEnvelope = z.object({ error: z.object({ type: z.string().min(1), message: z.string() }) })
+
+// ─── The wire of a step's call (the Cloudflare Worker to its object) ─────
+
+/** The body of a step's call: `{ input }`. */
+export function encodeStepCall(input: unknown): string {
+	return JSON.stringify({ input })
+}
+
+/** A step call's body, strictly: a JSON object holding `input` and nothing else; `null` for anything else. */
+export function decodeStepCall(text: string): { readonly input: unknown } | null {
+	const value = parseJson(text)
+	if (!isRecord(value) || Object.keys(value).length !== 1 || !Object.hasOwn(value, 'input')) {
+		return null
+	}
+	return { input: value['input'] }
+}
+
+/** A step's outcome as its call's answer: `200 { result }`, or the refusal's status and `{ error: { type, message } }`. */
+export function stepOutcomeResponse(outcome: StepOutcome): Response {
+	return outcome.ok
+		? jsonResponse({ result: outcome.result }, 200)
+		: jsonResponse({ error: { type: outcome.type, message: outcome.message } }, outcome.status)
+}
+
+const wireRefusal = z.strictObject({ error: z.strictObject({ type: z.string().min(1), message: z.string() }) })
+
+/**
+ * A step call's answer, strictly: `200` with exactly `{ result }`, a 4xx with exactly the envelope
+ * `stepOutcomeResponse` writes, or the maintenance 503 with its own. Any other answer, another 5xx included, is the fixed 500.
+ */
+export function decodeStepOutcome(status: number, text: string): StepOutcome {
+	const value = parseJson(text)
+	if (status === 200) {
+		return isRecord(value) && Object.keys(value).length === 1 && Object.hasOwn(value, 'result')
+			? { ok: true, result: value['result'] }
+			: INTERNAL_STEP_OUTCOME
+	}
+	const parsed = wireRefusal.safeParse(value)
+	if (status === MAINTENANCE_STATUS && parsed.success) {
+		const outcome: StepOutcome = { ok: false, status, type: parsed.data.error.type, message: parsed.data.error.message }
+		return isMaintenanceOutcome(outcome) ? MAINTENANCE_STEP_OUTCOME : INTERNAL_STEP_OUTCOME
+	}
+	if (status < 400 || status >= 500) {
+		return INTERNAL_STEP_OUTCOME
+	}
+	return parsed.success ? { ok: false, status, type: parsed.data.error.type, message: parsed.data.error.message } : INTERNAL_STEP_OUTCOME
+}
+
+// ─── The handler's request ───────────────────────────────────────────
+
+/**
+ * The request a relay's handler gets: the client's method, raw URL and headers without the proxy's hop headers (the
+ * proxy secret among them), `Authorization` kept, and the body as a stream that fails once it passes `maxBytes`, never
+ * buffered. A declared `Content-Length` above it is a 413 before the handler runs.
+ */
+export function relayRequest(request: Request, maxBytes: number): { readonly request: Request; exceeded(): boolean } {
+	const declared = Number(request.headers.get('Content-Length') ?? '')
+	if (Number.isFinite(declared) && declared > maxBytes) {
+		throw tooLarge(maxBytes)
+	}
+	const headers = new Headers(request.headers)
+	for (const name of FABRIKA_HOP_HEADERS) {
+		headers.delete(name)
+	}
+	const body = request.body === null ? null : boundedStream(request.body, maxBytes)
+	return {
+		request: new Request(request.url, { method: request.method, headers, body: body?.stream ?? null, signal: request.signal }),
+		exceeded: () => body?.exceeded() ?? false,
+	}
+}
+
+function tooLarge(maxBytes: number): HttpError {
+	return new HttpError(413, 'too_large', `The body is larger than the ${maxBytes} bytes this relay admits`)
+}
+
+/**
+ * Answers a request a relay row selected, after the hop's checks: its handler runs outside any transaction, under the
+ * relay's egress, with `ctx.run` calling each step through `call`. A handler that failed while its body passed the
+ * bound is the 413; any other throw goes to the dispatcher's envelope. It answers the handler's `Response` as it is.
+ */
+export async function answerRelay(relay: ServedRelay, row: EndpointRow, request: Request, call: StepCall): Promise<Response> {
+	const maxBytes = row.admission?.maxBytes
+	if (maxBytes === null || maxBytes === undefined) {
+		throw new ServerFault('contract_inconsistent', `'${row.id}' declares no body limit`)
+	}
+	const bounded = relayRequest(request, maxBytes)
+	// Never cleared: the answer may stream past the handler's return, and the relay's time covers it too.
+	const signal = AbortSignal.any([request.signal, AbortSignal.timeout(relay.timeoutMs)])
+	const requestId = crypto.randomUUID()
+	const run = Object.freeze(Object.fromEntries(
+		[...relay.steps.keys()].map((step) => [step, async (input: unknown) => stepResult(await call(step, input, { signal, requestId }))]),
+	))
+	const ctx = Object.freeze({ run, signal, requestId })
+	let answer: unknown
+	try {
+		answer = await runAsSite(`relay '${relay.mount}'`, relay.egress, async () => await relay.handler({ request: bounded.request, ctx }))
+	} catch (error) {
+		if (bounded.exceeded()) {
+			throw tooLarge(maxBytes)
+		}
+		throw error
+	}
+	if (!(answer instanceof Response)) {
+		throw new ServerFault('relay_answer', `relay '${relay.mount}' answered something other than a Response`)
+	}
+	return answer
+}
+
+function parseJson(text: string): unknown {
+	try {
+		return JSON.parse(text)
+	} catch {
+		return undefined
+	}
+}
+
+function isRecord(value: unknown): value is Readonly<Record<string, unknown>> {
+	return typeof value === 'object' && value !== null && !Array.isArray(value)
+}

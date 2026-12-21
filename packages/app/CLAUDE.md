@@ -1058,6 +1058,21 @@ vocabulary (`packages/db/CLAUDE.md`).
   `@fabrika/proxy-core/headers`; `headers.ts` and `files/treatment.ts` only apply them, and the
   proxy applies the same definition. Never restate a header value here. A public GET query's `http.cache` turns its
   200's `Cache-Control` into its lifetime (`applyAnswerCache`), in-process and in the proxy; the row carries it.
+- **A relay (ADR-0100) is served only where `BootOptions.servesRelays` says so** (`implement/relay.ts`): `serveContract`
+  and the kit set it; elsewhere a relay row is the 503 `relay_elsewhere`. `serve` binds the relay and each step
+  (`<mount>.steps.<step>`) and refuses one without `.handle`; `boot` refuses a relay without its `public`
+  `<mount>.relay` key or without a `scoped(tables)` layer. The handler gets the request with every `FABRIKA_HOP_HEADERS`
+  name removed (`Authorization` kept), its body a stream bounded by the row's `maxBytes` (a larger declared length is a
+  413 before it runs), `ctx` `{ run, signal, requestId }` and no transaction, under its `egress`; the gate counts it a
+  `read`. On Bun the request's idle timeout is extended past the relay's `timeoutMs` (`RequestExecutionContext.idleTimeout`),
+  which Bun caps at 255 s: hence `RELAY_LIMITS.maxTimeoutMs` of 240 s.
+- **A step runs through `ContractRuntime.runStep`, never through a header** (the step header is a hop header): a
+  `write`, its input validated by the approved shape, as the relay's workload with the relay's actions (insert and read
+  only), no egress, within its `timeoutMs`, its output validated before the commit. It answers a `StepOutcome`: a 4xx
+  keeps its status, type and message; maintenance is the 503 `unavailable`, unreported, which `ctx.run` rejects with a
+  `RelayStepError` the dispatcher answers as `maintenanceRefusal()` (`isMaintenanceStepRefusal`); anything else is the
+  fixed 500, reported. The relay's own handler gets no `deps` (its steps do). `encodeStepCall`/`decodeStepCall` and
+  `stepOutcomeResponse`/`decodeStepOutcome` are its wire for another isolate.
 
 ## Stored files
 

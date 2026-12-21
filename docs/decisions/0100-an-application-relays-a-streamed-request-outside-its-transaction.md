@@ -67,7 +67,9 @@ only the relay's declared `egress`, as for any site. The handler gets no `ctx.db
 
 `steps: { <name>: app.step({ input, output, limits? }).handle(fn) }` declares each step with strict input and output
 schemas. `ctx.run.<name>(input)` validates the input, runs the step and answers its validated output; a step that
-refuses with a 4xx rejects `ctx.run` with that status, type and message, any other failure with the fixed 500.
+refuses with a 4xx rejects `ctx.run` with that status, type and message, a step maintenance refuses with the 503
+`unavailable` (left to propagate, the relay answers the maintenance 503 and nothing is reported), any other failure
+with the fixed 500.
 
 - A step runs in one invocation's transaction (commit on return, rollback on a throw), with `ctx.app(action)`,
   `ctx.db.app(action)`, `ctx.signal` and `ctx.requestId`, as a public procedure's handler has them. It makes no network
@@ -86,7 +88,7 @@ refuses with a 4xx rejects `ctx.run` with that status, type and message, any oth
 
 ### Limits
 
-`limits.maxBytes`: 10 MiB by default, at most 100 MiB. `limits.timeoutMs`: 60 s by default, at most 300 s. At least
+`limits.maxBytes`: 10 MiB by default, at most 100 MiB. `limits.timeoutMs`: 60 s by default, at most 240 s. At least
 one step and one action.
 
 ## Consequences

@@ -20,6 +20,7 @@ import {
 	type IamTerminalRpc,
 	isLoopbackHost,
 	planEndpoint,
+	relaySite,
 } from '@fabrika/auth-core'
 import type { Database } from '@fabrika/db'
 import type { CapabilityAuthority } from '@fabrika/db/capability'
@@ -42,7 +43,13 @@ import type { CallerDeclaration } from '../contract/caller'
 import { compileContract } from '../contract/compile'
 import { exportDescription } from '../contract/connect'
 import { containersOf } from '../contract/containers'
-import { isProcedure, type ProcedureDeclaration, type ProcedureTreeDeclaration, SURFACE_SECTIONS } from '../contract/declaration'
+import {
+	isProcedure,
+	type ProcedureDeclaration,
+	type ProcedureTreeDeclaration,
+	type RelayMountDeclaration,
+	SURFACE_SECTIONS,
+} from '../contract/declaration'
 import { challengeRowId, exportBase, PUSH_INBOX_ROW_ID, PUSH_SUBSCRIPTION_ROW_ID, PUSH_WORKER_ROW_ID, spaPrefixRowId } from '../contract/defaults'
 import type { AnyContract, Schema } from '../contract/define'
 import { kitOriginOf } from '../contract/handled'
@@ -76,6 +83,7 @@ import {
 	type ServedEndpoint,
 	type ServedSite,
 	type SpaAssets,
+	type StepRunContext,
 } from './dispatch'
 import {
 	type CertificateVariables,
@@ -98,6 +106,7 @@ import type { ReadDirectory } from './membership'
 import type { NotifyRules } from './notify'
 import { type AdmissionOptions, InFlightShare, type ProcedureAdmission, procedureAdmission, publicShareOf } from './public'
 import { isVapidPublicKey, readPushKeys } from './push-subscription'
+import type { ServedRelay, ServedStep, StepOutcome } from './relay'
 import type { ServiceBinding, ServiceTransport } from './services'
 import { staticEndpoints, type StaticRuntime } from './statics'
 import { readTokenKeys, type RuntimePurpose, SignedTokens } from './tokens'
@@ -235,6 +244,12 @@ export interface BootOptions {
 	 * object arms its alarm there. Bun supplies none.
 	 */
 	readonly projectWakes?: (transaction: Session) => Promise<void>
+	/**
+	 * Whether this runtime answers a request that selects a relay row (ADR-0100): the Bun adapter and the test kit do.
+	 * Without it such a request is the 503 `relay_elsewhere`: on Cloudflare the application's Worker answers it, and the
+	 * object only runs the relay's steps (`ContractApp.runStep`).
+	 */
+	readonly servesRelays?: boolean
 }
 
 /** The pool size a runtime adapter that names none is assumed to have: the Bun adapter's default. */
@@ -253,6 +268,11 @@ export interface ContractApp {
 	readonly jobs: ContractJobs
 	/** Aborts every kicked run in flight; a later kick starts none; the schedule recovers their work. */
 	stopKicks(): void
+	/**
+	 * Runs one step of the relay `mount` in its own transaction (ADR-0100) and answers its outcome; never throws. The
+	 * Cloudflare object calls it for its Worker's step call; on Bun `ctx.run` calls it in process.
+	 */
+	runStep(mount: string, step: string, input: unknown, context: StepRunContext): Promise<StepOutcome>
 	/**
 	 * Disconnects the `scoped(tables)` layer this boot bound, so a later boot of the application binds it again: the test
 	 * kit's next file of one process. This runtime must serve nothing afterwards. No runtime adapter calls it.
@@ -710,6 +730,63 @@ function publicEndpoint(
 	}
 }
 
+/**
+ * A relay (ADR-0100), bound from the approved artifact: its mount (prefix, methods, steps, time), its handler and its
+ * egress (`declared['<mount>.relay']`), each step's handler, and its workload's credential. The handler tree holds
+ * `<mount>.relay` and `<mount>.steps.<step>`. Without the credential `workloadCredentials` already reported why.
+ */
+function relayEndpoint(
+	name: string,
+	mount: RelayMountDeclaration<Schema>,
+	node: unknown,
+	artifact: ContractArtifact,
+	workloads: ReadonlyMap<string, WorkloadCredential>,
+	certificates: CertificateVariables,
+	problems: string[],
+): ServedRelay | null {
+	const where = `relay '${name}'`
+	const site = relaySite(name)
+	const approved = Object.hasOwn(artifact.mounts, name) ? artifact.mounts[name] : undefined
+	if (approved?.kind !== 'relay' || approved.prefix !== mount.prefix || !sameActions(approved.methods, mount.methods)) {
+		problems.push(unapproved(where, 'prefix or methods'))
+		return null
+	}
+	if (!sameActions(Object.keys(approved.steps), Object.keys(mount.steps))) {
+		problems.push(unapproved(where, 'steps'))
+		return null
+	}
+	const leaf = childAt(node, 'relay')
+	if (!isSiteHandler(leaf)) {
+		problems.push(`${where} has no handler of the staged kit; declare it with .handle(…) beside its declaration`)
+		return null
+	}
+	const declaration = approvedDeclaration(where, site, leaf.declared, 'mutation', artifact, problems)
+	const steps = new Map<string, ServedStep>()
+	for (const [step, declared] of Object.entries(mount.steps)) {
+		const at = `${name}.steps.${step}`
+		const bound = boundHandler(childAt(childAt(node, 'steps'), step), at, `${where} step '${step}'`, 'mutation', artifact, problems)
+		const approvedStep = Object.hasOwn(approved.steps, step) ? approved.steps[step] : undefined
+		if (bound === null || approvedStep === undefined) {
+			problems.push(`${where} step '${step}' has no handler; declare it with .handle(…) beside its declaration`)
+			continue
+		}
+		steps.set(step, { name: step, input: declared.input, output: declared.output, approved: approvedStep, handler: bound.handler })
+	}
+	const credential = workloads.get(workloadSite('public', site))
+	if (credential === undefined || steps.size !== Object.keys(mount.steps).length) {
+		return null
+	}
+	return {
+		mount: name,
+		timeoutMs: approved.timeoutMs,
+		handler: (args) => Reflect.apply(leaf.handler, undefined, [args]),
+		egress: siteEgress(declaration, null, certificates),
+		steps,
+		actions: artifact.declared?.[site]?.actions ?? [],
+		credential,
+	}
+}
+
 /** The webhook a procedure binds (`binds`), as the approved artifact declares it. */
 function bindsOf(
 	id: string,
@@ -987,6 +1064,7 @@ function bootOnce(app: ContractImplementation, options: BootOptions, binding: Bi
 	// Built from the artifact, as the Cloudflare Worker builds them (`bootStatics`); the surface must match it, below.
 	const statics = staticEndpoints(artifact, configs)
 	const endpoints = new Map<string, ServedEndpoint>()
+	const relays = new Map<string, ServedRelay>()
 	const handlers = app.handlers(options.environment.application, { capabilities: issuer.authority })
 	const declared = new Set<string>()
 	for (const [name, mount] of Object.entries(app.contract.surface)) {
@@ -1094,6 +1172,20 @@ function bootOnce(app: ContractImplementation, options: BootOptions, binding: Bi
 					credential,
 					site: bound.site ? (bound.declaration ?? undefined) : undefined,
 				})
+			}
+		} else if (mount.kind === 'relay') {
+			declared.add(relaySite(name))
+			for (const step of Object.keys(mount.steps)) {
+				declared.add(`${name}.steps.${step}`)
+			}
+			const relay = relayEndpoint(name, mount, childAt(handlers, name), artifact, workloads, certificates, problems)
+			if (relay !== null) {
+				relays.set(name, relay)
+				for (const row of artifact.endpoints) {
+					if (row.kind === 'relay' && row.source.kind === 'mount' && row.source.name === name) {
+						endpoints.set(row.id, { kind: 'relay', row, relay })
+					}
+				}
 			}
 		}
 	}
@@ -1230,6 +1322,10 @@ function bootOnce(app: ContractImplementation, options: BootOptions, binding: Bi
 	if (site !== undefined && data === null) {
 		problems.push(`'${site.row.id}' reaches data through ctx.db, which runs on @fabrika/db: pass serve(contract, { database: scoped(tables) })`)
 	}
+	const relay = [...relays.keys()][0]
+	if (relay !== undefined && data === null) {
+		problems.push(`relay '${relay}' runs its steps through @fabrika/db: pass serve(contract, { database: scoped(tables) })`)
+	}
 	if (artifact.terminal !== undefined && options.terminals === undefined) {
 		problems.push(
 			'the contract declares a terminal, and the runtime adapter supplies no IAM transport for its identifications (the IAM binding on Cloudflare; FABRIKA_IAM_RPC_URL and FABRIKA_IAM_RPC_KEY on Bun)',
@@ -1274,11 +1370,14 @@ function bootOnce(app: ContractImplementation, options: BootOptions, binding: Bi
 		origin,
 		certificates,
 		services,
+		relays,
+		servesRelays: options.servesRelays === true,
 	})
 	return Object.freeze({
 		fetch: (request: Request, exec?: RequestExecutionContext) => runtime.fetch(request, exec),
 		jobs: jobs.jobs,
 		stopKicks: jobs.stopKicks,
+		runStep: (mount: string, step: string, input: unknown, context: StepRunContext) => runtime.runStep(mount, step, input, context),
 		release: () => binding.release?.(),
 	})
 }

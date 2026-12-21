@@ -29,6 +29,8 @@ export interface AppDeps<D> {
 /** Runs `work` with one boot's dependencies as the ones `get()` answers. */
 type WithDeps = <R>(work: () => R) => R
 
+const withoutDeps: WithDeps = (work) => work()
+
 /** Builds one boot's dependencies; what `serve` runs at `boot`, since `AppDeps` itself exposes only `get`. */
 type DepsBuild = (env: ApplicationEnvironment, runtime: DepsRuntime) => WithDeps
 
@@ -69,7 +71,7 @@ export interface ServeOptions {
 
 /**
  * The contract with the handlers its endpoints carry, ready for `boot`. The default export of `src/app.ts`. Throws
- * `ContractError` naming every endpoint, job and webhook that took no `.handle(…)`.
+ * `ContractError` naming every endpoint, job, webhook, relay and relay step that took no `.handle(…)`.
  */
 export function serve<const C extends AnyContract>(contract: C, options: ServeOptions): ContractImplementation<C> {
 	const origin = kitOriginOf(contract)
@@ -96,19 +98,25 @@ export function serve<const C extends AnyContract>(contract: C, options: ServeOp
 
 /**
  * The tree `boot` reads: one handler per procedure of each RPC and link mount, per webhook, job and export procedure,
- * each run with one boot's dependencies.
+ * and per relay (`<mount>.relay`) and its steps (`<mount>.steps.<step>`), each run with one boot's dependencies.
  */
 function handlerTree(contract: AnyContract, withDeps: WithDeps): Record<string, unknown> {
 	const missing: string[] = []
 	const misplaced: string[] = []
 	const kitCaller = callerOf(contract)
-	const served = (site: { readonly declared?: unknown }, path: string, caller: CallerDeclaration | null = null): SiteHandler | undefined => {
+	const served = (
+		site: object,
+		declared: unknown,
+		path: string,
+		caller: CallerDeclaration | null = null,
+		deps = withDeps,
+	): SiteHandler | undefined => {
 		const handler = handlerOf(site)
 		if (typeof handler !== 'function') {
 			missing.push(path)
 			return undefined
 		}
-		return siteHandler((args) => withDeps(() => Reflect.apply(handler, undefined, [args])), site.declared ?? {}, caller)
+		return siteHandler((args) => deps(() => Reflect.apply(handler, undefined, [args])), declared ?? {}, caller)
 	}
 	// A group procedure that names callers reads the caller's row unless it opts out; nothing else reads one.
 	const callerFor = (node: { readonly access: unknown }, path: string, group: boolean): CallerDeclaration | null => {
@@ -123,7 +131,7 @@ function handlerTree(contract: AnyContract, withDeps: WithDeps): Record<string, 
 			Object.entries(procedures).map(([name, node]) => [
 				name,
 				isProcedure(node)
-					? served(node, `${path}.${name}`, callerFor(node, `${path}.${name}`, group))
+					? served(node, node.declared, `${path}.${name}`, callerFor(node, `${path}.${name}`, group))
 					: procedureHandlers(node, `${path}.${name}`, group),
 			]),
 		)
@@ -137,12 +145,17 @@ function handlerTree(contract: AnyContract, withDeps: WithDeps): Record<string, 
 		} else if (entry.kind === 'link') {
 			tree[name] = procedureHandlers(entry.procedures, name)
 		} else if (entry.kind === 'webhook') {
-			tree[name] = served(entry, name)
+			tree[name] = served(entry, entry.declared, name)
+		} else if (entry.kind === 'relay') {
+			// A step declares nothing off the road: it reaches its relay's actions only.
+			const steps = Object.entries(entry.steps).map(([step, declaration]) => [step, served(declaration, {}, `${name}.steps.${step}`)])
+			// The relay itself gets no deps (ADR-0100): on Cloudflare its Worker is the boundary that holds no secret.
+			tree[name] = { relay: served(entry, entry.declared, name, null, withoutDeps), steps: Object.fromEntries(steps) }
 		}
 	}
 	const jobs = Object.entries(contract.surface.jobs ?? {})
 	if (jobs.length > 0) {
-		tree['jobs'] = Object.fromEntries(jobs.map(([name, job]) => [name, served(job, `jobs.${name}`)]))
+		tree['jobs'] = Object.fromEntries(jobs.map(([name, job]) => [name, served(job, job.declared, `jobs.${name}`)]))
 	}
 	const exports = Object.entries(contract.surface.exports ?? {})
 	if (exports.length > 0) {
@@ -152,7 +165,7 @@ function handlerTree(contract: AnyContract, withDeps: WithDeps): Record<string, 
 	}
 	if (missing.length > 0 || misplaced.length > 0) {
 		throw new ContractError([
-			...missing.map((site) => `${site}: add .handle(…) beside its declaration; serve binds every endpoint, job and webhook to its own`),
+			...missing.map((site) => `${site}: add .handle(…) beside its declaration; serve binds every endpoint, job, webhook, relay and step to its own`),
 			...misplaced.map((site) => `${site}: caller: false opts a group procedure out of the kit's caller row; this one reads none (remove caller)`),
 		])
 	}

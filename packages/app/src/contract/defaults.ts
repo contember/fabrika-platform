@@ -66,7 +66,8 @@ export const RELAY_LIMITS = {
 	defaultMaxBytes: 10 * 1024 * 1024,
 	maxMaxBytes: RELAY_MAX_BYTES,
 	defaultTimeoutMs: 60_000,
-	maxTimeoutMs: 300_000,
+	// Bun caps a request's idle timeout at 255 s, so a longer relay would lose its connection on Bun.
+	maxTimeoutMs: 240_000,
 	step: { defaultTimeoutMs: 10_000, maxTimeoutMs: 25_000 },
 } as const
 
