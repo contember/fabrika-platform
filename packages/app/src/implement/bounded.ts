@@ -11,6 +11,8 @@ export const REQUEST_BUDGET_MS = 10_000
 /** A signal that aborts once its time passed, and a `clear` its work calls when it settles. */
 export interface Deadline {
 	readonly signal: AbortSignal
+	/** When the time passes, on `performance.now()`'s clock: synchronous work delays the timer, never this. */
+	readonly at: number
 	clear(): void
 }
 
@@ -23,6 +25,7 @@ export function deadline(ms: number, parent?: AbortSignal): Deadline {
 	const timer = setTimeout(() => controller.abort(new DOMException('The operation timed out.', 'TimeoutError')), ms)
 	return {
 		signal: parent === undefined ? controller.signal : AbortSignal.any([parent, controller.signal]),
+		at: performance.now() + ms,
 		clear: () => clearTimeout(timer),
 	}
 }

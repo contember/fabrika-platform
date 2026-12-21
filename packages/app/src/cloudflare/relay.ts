@@ -21,6 +21,7 @@ import {
 	isMaintenanceStepRefusal,
 	STEP_WIRE_MAX_BYTES,
 	type StepCall,
+	type StepCallReport,
 	type StepOutcome,
 	stepOutcomeResponse,
 } from '../implement/relay.js'
@@ -57,13 +58,7 @@ function objectStepCall(hop: ObjectHop, mount: string, reports: StepWireReports)
 	return async (step, input, { signal, requestId }): Promise<StepOutcome> => {
 		const where = `${mount}.steps.${step}`
 		const wireFailure = (message: string): StepOutcome => {
-			reports.exec.waitUntil(reports.failures.record({
-				endpoint: where,
-				selected: true,
-				requestId: reports.proxyRequestId,
-				status: 500,
-				error: new ServerFault('step_wire', message),
-			}))
+			reportStepCall(reports, mount)(step, new ServerFault('step_wire', message))
 			return INTERNAL_STEP_OUTCOME
 		}
 		let body: Uint8Array<ArrayBuffer>
@@ -110,6 +105,19 @@ function objectStepCall(hop: ObjectHop, mount: string, reports: StepWireReports)
 			return wireFailure(`the answer of '${where}' is off the wire (status ${response.status})`)
 		}
 		return outcome
+	}
+}
+
+/** Records a step call's failure outside the step, under `<mount>.steps.<step>`, with the proxy's request id only. */
+function reportStepCall(reports: StepWireReports, mount: string): StepCallReport {
+	return (step, fault) => {
+		reports.exec.waitUntil(reports.failures.record({
+			endpoint: `${mount}.steps.${step}`,
+			selected: true,
+			requestId: reports.proxyRequestId,
+			status: 500,
+			error: fault,
+		}))
 	}
 }
 
@@ -216,8 +224,12 @@ export function relayWorker(load: ImplementationLoader, options: ContractWorkerO
 				return withHeaderPolicy(serverError(503), selection.policy)
 			}
 			try {
-				const call = objectStepCall(hop(), served.relay.mount, { failures, exec, proxyRequestId })
-				return withHeaderPolicy(await answerRelay(served.relay, served.row, request, call), selection.policy)
+				const reports = { failures, exec, proxyRequestId }
+				const call = objectStepCall(hop(), served.relay.mount, reports)
+				return withHeaderPolicy(
+					await answerRelay(served.relay, served.row, request, call, reportStepCall(reports, served.relay.mount)),
+					selection.policy,
+				)
 			} catch (error) {
 				if (isMaintenanceStepRefusal(error)) {
 					// An expected refusal, not a failure: the step kept nothing, and the caller retries.

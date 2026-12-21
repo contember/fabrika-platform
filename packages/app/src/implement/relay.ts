@@ -57,12 +57,20 @@ export interface StepCallContext {
 /** Runs one step of the relay by name: in process on Bun, across to the environment's object on Cloudflare. */
 export type StepCall = (step: string, input: unknown, context: StepCallContext) => Promise<StepOutcome>
 
+/** Reports a step call `ctx.run` refused before calling the step (the endpoint `<mount>.steps.<step>`, no request data). */
+export type StepCallReport = (step: string, fault: ServerFault) => void
+
 /**
  * What a step answered: its validated output, or a refusal. A client error (4xx) keeps its status, type and message;
  * every other failure is the fixed 500, its cause reported where the step ran.
  */
 export type StepOutcome =
-	| { readonly ok: true; readonly result: unknown }
+	| {
+		readonly ok: true
+		readonly result: unknown
+		/** `{ result }` as the wire carries it: serialized once, before the step's commit, and answered as it is. */
+		readonly body: string
+	}
 	| { readonly ok: false; readonly status: number; readonly type: string; readonly message: string }
 
 /** The outcome of every step failure that is not the caller's: what failed stays where the step ran. */
@@ -136,9 +144,71 @@ export interface StepCallBody {
 	readonly requestId: string
 }
 
-/** The body of a step's call: `{ input, requestId }`. Throws when JSON cannot represent `input` (a bigint, a cycle). */
+/**
+ * The body of a step's call: `{ input, requestId }`. Throws unless `input` is a plain JSON value (`isPlainJson`), so
+ * JSON never changes what the step validates (`NaN` would arrive as `null`, an `undefined` field not at all).
+ */
 export function encodeStepCall(input: unknown, requestId: string): string {
+	if (!isPlainJson(input)) {
+		throw new TypeError("a step's input is no plain JSON value")
+	}
 	return JSON.stringify({ input, requestId })
+}
+
+/**
+ * Whether JSON carries `value` unchanged: a string, a finite number, a boolean, `null`, a dense array of such values,
+ * or a plain object whose own properties are all enumerable string-keyed data properties holding such values. Not
+ * `undefined`, a `toJSON` method, a `Date`, a `Map`, a class instance, a bigint or a cycle.
+ */
+export function isPlainJson(value: unknown): boolean {
+	return plainJson(value, new Set())
+}
+
+const ARRAY_INDEX = /^(?:0|[1-9][0-9]*)$/
+
+function plainJson(value: unknown, ancestors: Set<object>): boolean {
+	if (value === null || typeof value === 'string' || typeof value === 'boolean') {
+		return true
+	}
+	if (typeof value === 'number') {
+		return Number.isFinite(value)
+	}
+	if (typeof value !== 'object' || ancestors.has(value)) {
+		return false
+	}
+	const array = Array.isArray(value)
+	const prototype = Object.getPrototypeOf(value)
+	if (array ? prototype !== Array.prototype : prototype !== Object.prototype && prototype !== null) {
+		return false
+	}
+	ancestors.add(value)
+	const keys = Reflect.ownKeys(value)
+	const plain = (!array || keys.length === value.length + 1) && keys.every((key) => {
+		if (array && key === 'length') {
+			return true
+		}
+		const property = Object.getOwnPropertyDescriptor(value, key)
+		return typeof key === 'string' && (!array || (ARRAY_INDEX.test(key) && Number(key) < value.length)) && property !== undefined
+			&& property.enumerable === true
+			&& 'value' in property && plainJson(property.value, ancestors)
+	})
+	ancestors.delete(value)
+	return plain
+}
+
+/**
+ * A step's success as the wire carries it: `{ result }` serialized, and the result as it arrives, parsed back from that
+ * text. `null` when the result does not survive it: `undefined`, or anything `JSON.stringify` refuses.
+ */
+export function wireResult(result: unknown): { readonly body: string; readonly result: unknown } | null {
+	let body: string
+	try {
+		body = JSON.stringify({ result })
+	} catch {
+		return null
+	}
+	const parsed = parseJson(body)
+	return isRecord(parsed) && Object.hasOwn(parsed, 'result') ? { body, result: parsed['result'] } : null
 }
 
 /** A step call's body, strictly: a JSON object holding exactly `input` and a `requestId` that is a UUID; `null` for anything else. */
@@ -157,7 +227,7 @@ export function decodeStepCall(text: string): StepCallBody | null {
 /** A step's outcome as its call's answer: `200 { result }`, or the refusal's status and `{ error: { type, message } }`. */
 export function stepOutcomeResponse(outcome: StepOutcome): Response {
 	return outcome.ok
-		? jsonResponse({ result: outcome.result }, 200)
+		? new Response(outcome.body, { status: 200, headers: { 'content-type': 'application/json' } })
 		: jsonResponse({ error: { type: outcome.type, message: outcome.message } }, outcome.status)
 }
 
@@ -171,7 +241,7 @@ export function decodeStepOutcome(status: number, text: string): StepOutcome {
 	const value = parseJson(text)
 	if (status === 200) {
 		return isRecord(value) && Object.keys(value).length === 1 && Object.hasOwn(value, 'result')
-			? { ok: true, result: value['result'] }
+			? { ok: true, result: value['result'], body: text }
 			: INTERNAL_STEP_OUTCOME
 	}
 	const parsed = wireRefusal.safeParse(value)
@@ -217,7 +287,13 @@ function tooLarge(maxBytes: number): HttpError {
  * relay's egress, with `ctx.run` calling each step through `call`. A handler that failed while its body passed the
  * bound is the 413; any other throw goes to the dispatcher's envelope. It answers the handler's `Response` as it is.
  */
-export async function answerRelay(relay: RelayHandler, row: EndpointRow, request: Request, call: StepCall): Promise<Response> {
+export async function answerRelay(
+	relay: RelayHandler,
+	row: EndpointRow,
+	request: Request,
+	call: StepCall,
+	report: StepCallReport,
+): Promise<Response> {
 	const maxBytes = row.admission?.maxBytes
 	if (maxBytes === null || maxBytes === undefined) {
 		throw new ServerFault('contract_inconsistent', `'${row.id}' declares no body limit`)
@@ -228,7 +304,14 @@ export async function answerRelay(relay: RelayHandler, row: EndpointRow, request
 	const { signal } = budget
 	const requestId = crypto.randomUUID()
 	const run = Object.freeze(Object.fromEntries(
-		relay.stepNames.map((step) => [step, async (input: unknown) => stepResult(await call(step, input, { signal, requestId }))]),
+		relay.stepNames.map((step) => [step, async (input: unknown) => {
+			// One rule on every runtime: what the Cloudflare wire could not carry unchanged never reaches a step.
+			if (!isPlainJson(input)) {
+				report(step, new ServerFault('step_wire', `the input of '${relay.mount}.steps.${step}' is no plain JSON value`))
+				return stepResult(INTERNAL_STEP_OUTCOME)
+			}
+			return stepResult(await call(step, input, { signal, requestId }))
+		}]),
 	))
 	const ctx = Object.freeze({ run, signal, requestId })
 	let answer: unknown

@@ -23,7 +23,7 @@ import { z } from 'zod/v4'
 import { compileContract } from '../contract/compile'
 import { boot, type BootOptions } from '../implement/boot'
 import { type InvocationAdmission, type InvocationKind, runGated } from '../implement/dispatch'
-import { ServerFault } from '../implement/faults'
+import { SERVER_FAULTS, ServerFault } from '../implement/faults'
 import {
 	answerRelay,
 	decodeStepCall,
@@ -34,6 +34,7 @@ import {
 	type StepOutcome,
 	stepOutcomeResponse,
 } from '../implement/relay'
+import { relayApp } from './cloudflare-relay-fixture/app'
 import {
 	bootApp,
 	endpointHeaderFor,
@@ -211,7 +212,11 @@ describe('a relay request at the runtime', () => {
 describe('runStep', () => {
 	test('answers the validated output, a 400 for an input the schema refuses, and a 404 for an unknown step', async () => {
 		const runtime = booted()
-		expect(await runtime.runStep('upstream', 'authorize', { token: 'Bearer good' }, STEP_CONTEXT)).toEqual({ ok: true, result: { allowed: true } })
+		expect(await runtime.runStep('upstream', 'authorize', { token: 'Bearer good' }, STEP_CONTEXT)).toEqual({
+			ok: true,
+			result: { allowed: true },
+			body: '{"result":{"allowed":true}}',
+		})
 		expect(await runtime.runStep('upstream', 'authorize', { token: 1 }, STEP_CONTEXT)).toMatchObject({ ok: false, status: 400, type: 'validation' })
 		expect(await runtime.runStep('upstream', 'missing', {}, STEP_CONTEXT)).toMatchObject({ ok: false, status: 404, type: 'not_found' })
 		expect(await runtime.runStep('elsewhere', 'authorize', {}, STEP_CONTEXT)).toMatchObject({ ok: false, status: 404, type: 'not_found' })
@@ -250,6 +255,64 @@ describe('runStep', () => {
 	})
 })
 
+// Steps at the edge of what their transaction and their wire keep: each writes a row of its `path` first.
+const vanishing = app.step({ input: z.strictObject({ path: z.string() }), output: z.string().optional() }).handle(async ({ input, ctx }) => {
+	await ctx.db.app('gate.write').forwards.insert({ path: input.path, status: 200 })
+	return undefined
+})
+const dropping = app.step({
+	input: z.strictObject({ path: z.string() }),
+	output: z.strictObject({ id: z.string(), note: z.string().optional() }),
+}).handle(async ({ input, ctx }) => {
+	const { id } = await ctx.db.app('gate.write').forwards.insert({ path: input.path, status: 200 })
+	return { id, note: undefined }
+})
+const busy = app.step({ input: z.strictObject({ path: z.string() }), output: z.strictObject({ id: z.string() }), limits: { timeoutMs: 10 } })
+	.handle(async ({ input, ctx }) => {
+		const { id } = await ctx.db.app('gate.write').forwards.insert({ path: input.path, status: 200 })
+		// Synchronous work past the step's time: its abort timer cannot fire before the commit.
+		const until = performance.now() + 40
+		while (performance.now() < until) {
+			continue
+		}
+		return { id }
+	})
+const kept = app.step({ input: z.strictObject({ path: z.string() }), output: z.strictObject({ count: z.int() }) }).handle(async ({ input, ctx }) => ({
+	count: (await ctx.db.app('gate.read').forwards.list()).items.filter((row) => row.path === input.path).length,
+}))
+const edge = app.relay('/edge', {
+	methods: ['POST'],
+	actions: ['gate.read', 'gate.write'],
+	steps: { vanishing, dropping, busy, kept },
+	limits: { maxBytes: 1024, timeoutMs: 5_000 },
+}).handle(() => new Response(null))
+
+describe("a step's commit, on every runtime", () => {
+	const runtime = bootApp(serve(app.contract(() => ({ edge })), { database: scoped(tables), deps }), { database: database.database })
+	const rowsAt = async (path: string): Promise<unknown> => stepResultOf(await runtime.runStep('edge', 'kept', { path }, STEP_CONTEXT))
+
+	test('an output JSON would lose (undefined for an optional output) rolls back before the commit: the fixed 500, no row', async () => {
+		expect(await runtime.runStep('edge', 'vanishing', { path: '/vanishing' }, STEP_CONTEXT)).toEqual(INTERNAL_STEP_OUTCOME)
+		expect(await rowsAt('/vanishing')).toEqual({ count: 0 })
+	})
+
+	test('an output JSON only normalizes commits, and the relay gets on every runtime what the wire delivers', async () => {
+		const outcome = await runtime.runStep('edge', 'dropping', { path: '/dropping' }, STEP_CONTEXT)
+		if (!outcome.ok) {
+			throw new Error(`the step refused: ${outcome.status}`)
+		}
+		expect(Object.keys(outcome.result ?? {})).toEqual(['id'])
+		expect(outcome.body).toBe(JSON.stringify({ result: outcome.result }))
+		expect(decodeStepOutcome(200, outcome.body)).toEqual(outcome)
+		expect(await rowsAt('/dropping')).toEqual({ count: 1 })
+	})
+
+	test('a step that outlived its timeoutMs in synchronous work never commits: the fixed 500, no row', async () => {
+		expect(await runtime.runStep('edge', 'busy', { path: '/busy' }, STEP_CONTEXT)).toEqual(INTERNAL_STEP_OUTCOME)
+		expect(await rowsAt('/busy')).toEqual({ count: 0 })
+	})
+})
+
 describe("a relay's answer", () => {
 	test("the relay's timeoutMs bounds its streaming: the body fails once it passed; a declared Content-Length is kept", async () => {
 		const row = compileContract(contract, tables).endpoints.find((endpoint) => endpoint.kind === 'relay')
@@ -267,7 +330,7 @@ describe("a relay's answer", () => {
 					headers: { 'content-length': '10' },
 				}),
 		}
-		const answer = await answerRelay(relay, row, new Request(`${ORIGIN}/upstream/echo`), async () => INTERNAL_STEP_OUTCOME)
+		const answer = await answerRelay(relay, row, new Request(`${ORIGIN}/upstream/echo`), async () => INTERNAL_STEP_OUTCOME, () => {})
 		expect(answer.headers.get('content-length')).toBe('10')
 		if (answer.body === null) {
 			throw new Error('the answer lost its body')
@@ -282,7 +345,7 @@ describe("a step's wire", () => {
 	test('an outcome survives the wire; anything else is the fixed 500', async () => {
 		const internal: StepOutcome = { ok: false, status: 500, type: 'internal', message: 'Internal error' }
 		const outcomes: readonly StepOutcome[] = [
-			{ ok: true, result: { allowed: true } },
+			{ ok: true, result: { allowed: true }, body: '{"result":{"allowed":true}}' },
 			{ ok: false, status: 409, type: 'taken', message: 'The key is taken' },
 			{ ok: false, status: 503, type: 'unavailable', message: 'Service unavailable' },
 			internal,
@@ -295,6 +358,49 @@ describe("a step's wire", () => {
 		expect(decodeStepOutcome(409, 'not json')).toEqual(internal)
 		expect(decodeStepOutcome(502, '{"error":{"type":"bad","message":"upstream said so"}}')).toEqual(internal)
 		expect(decodeStepOutcome(503, '{"error":{"type":"other","message":"Service unavailable"}}')).toEqual(internal)
+	})
+
+	test('a call carries only a plain JSON value: what JSON would change is refused before it is sent', () => {
+		const sparse: unknown[] = [1]
+		sparse[2] = 3
+		const changed: readonly unknown[] = [
+			{ amount: Number.NaN },
+			{ amount: Number.POSITIVE_INFINITY },
+			{ note: undefined },
+			undefined,
+			{ at: new Date(0) },
+			{ at: { toJSON: () => 'then' } },
+			new Map(),
+			{ amount: 10n },
+			sparse,
+			Object.assign(Object.create({ inherited: true }), { own: 1 }),
+		]
+		for (const input of changed) {
+			expect(() => encodeStepCall(input, REQUEST_ID)).toThrow(TypeError)
+		}
+		const cyclic: Record<string, unknown> = {}
+		cyclic['self'] = cyclic
+		expect(() => encodeStepCall(cyclic, REQUEST_ID)).toThrow(TypeError)
+		const plain = { text: 'a', amount: 1.5, flag: false, none: null, list: [1, 'b', { nested: [] }], empty: Object.create(null) }
+		expect(decodeStepCall(encodeStepCall(plain, REQUEST_ID))).toEqual({ input: plain, requestId: REQUEST_ID })
+	})
+
+	test('ctx.run refuses an input that is no plain JSON value on Bun as the Cloudflare Worker does: the fixed 500, one step_wire report', async () => {
+		// The Worker's half of the same requests is in cloudflare-relay.test.ts, over the same fixture.
+		const runtime = bootApp(relayApp(), { database: database.database, servesRelays: true })
+		const logged: string[] = []
+		const error = console.error
+		console.error = (line: unknown) => void logged.push(String(line))
+		try {
+			for (const input of ['bigint', 'nan', 'undefined']) {
+				logged.length = 0
+				const answer = await runtime.fetch(new Request(`${ORIGIN}/upstream/wire?input=${input}`))
+				expect(await answer.json()).toEqual({ refused: { status: 500, type: 'internal', message: 'Internal error' } })
+				expect(logged).toEqual([`fabrika: upstream.steps.record: framework_fault: step_wire: ${SERVER_FAULTS.step_wire}`])
+			}
+		} finally {
+			console.error = error
+		}
 	})
 
 	test('a call carries exactly its input and the relay request id', () => {

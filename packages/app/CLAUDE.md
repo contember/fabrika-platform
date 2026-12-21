@@ -1077,12 +1077,22 @@ vocabulary (`packages/db/CLAUDE.md`).
   upstream side effect, so a refused step ends the request before anything leaves (ADR-0100).
 - **A step runs through `ContractRuntime.runStep`, never through a header** (the step header is a hop header): a
   `write`, its input validated by the approved shape, as the relay's workload with the relay's actions (insert and read
-  only), no egress, within its `timeoutMs`, its output validated before the commit. It answers a `StepOutcome`: a 4xx
+  only), no egress, within its `timeoutMs`, its output validated before the commit. Before the commit it also
+  serializes `{ result }` as the wire carries it (`wireResult`) and validates the parsed-back result again: an output
+  JSON loses or changes into one the schema refuses (`undefined`) is the `step_output_unencodable` fault, and on every
+  runtime the relay gets the parsed-back value, whose text (`StepOutcome.body`) is the answer, serialized once. The
+  commit passes the step's absolute deadline (`Deadline.at`, `Invocation.commit`'s optional `deadlineAt`), so a step
+  whose synchronous work kept its abort timer from firing rolls back (`request_cancelled`); ordinary procedures pass
+  none yet. It answers a `StepOutcome`: a 4xx
   keeps its status, type and message; maintenance is the 503 `unavailable`, unreported, which `ctx.run` rejects with a
   `RelayStepError` the dispatcher answers as `maintenanceRefusal()` (`isMaintenanceStepRefusal`); anything else is the
   fixed 500, reported. The relay's own handler gets no `deps` (its steps do). `encodeStepCall`/`decodeStepCall` and
   `stepOutcomeResponse`/`decodeStepOutcome` are its wire for another isolate: `{ input, requestId }` (the relay request's
-  id, a UUID, required) and the outcome, each at most `STEP_WIRE_MAX_BYTES` (a procedure's largest body). A caller whose
+  id, a UUID, required) and the outcome, each at most `STEP_WIRE_MAX_BYTES` (a procedure's largest body).
+  `encodeStepCall` sends only a plain JSON value (`isPlainJson`: no `NaN`, infinity, `undefined`, `toJSON`, `Date`,
+  `Map`, class instance, bigint, sparse array or cycle), so JSON never changes what the step validates; `answerRelay`'s
+  `ctx.run` applies the same rule on every runtime, a refused input being the fixed 500 reported as `step_wire` and
+  never reaching the step. A caller whose
   answer crosses that wire passes `StepRunContext.maxOutputBytes`: an encoded `{ result }` above it is the
   `step_output_too_large` fault before the commit, so nothing it wrote is kept. On Cloudflare see "The Cloudflare runtime".
 

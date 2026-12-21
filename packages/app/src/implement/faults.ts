@@ -47,9 +47,11 @@ export const SERVER_FAULTS = {
 		'ctx.url named no procedure of the contract, passed a parameter its HTTP shape does not read, or the environment has no public origin',
 	relay_elsewhere: 'a request selected a relay row on a runtime that does not serve relays (on Cloudflare the application Worker serves them)',
 	relay_answer: 'a relay handler answered something other than a Response',
+	step_output_unencodable:
+		"a relay step's output does not survive JSON as its answer carries it (undefined, or a value JSON changes into one its output schema refuses); nothing it wrote is kept",
 	step_output_too_large: "a relay step's output is larger than its answer may carry back to the relay's Worker; nothing it wrote is kept",
 	step_wire:
-		"a relay step's call between the Worker and the environment's object failed: its input could not be encoded or was too large, the call failed, or its answer was too large or unreadable",
+		"a relay step's call failed outside the step: its input is no plain JSON value or too large to send, or, between the Worker and the environment's object, the call failed or its answer was too large or unreadable",
 } as const
 
 export type ServerFaultReason = keyof typeof SERVER_FAULTS

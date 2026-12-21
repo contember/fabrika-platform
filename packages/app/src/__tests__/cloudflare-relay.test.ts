@@ -92,7 +92,7 @@ function relayRequest(method: string, target: string, init: RequestInit = {}): R
 	return new Request(new URL(target, ORIGIN), { ...init, method, headers })
 }
 
-const ok = (result: unknown): ObjectAnswer => () => Promise.resolve(stepOutcomeResponse({ ok: true, result }))
+const ok = (result: unknown): ObjectAnswer => () => Promise.resolve(stepOutcomeResponse({ ok: true, result, body: JSON.stringify({ result }) }))
 const RECORD = JSON.stringify({ path: '/a', status: 201, fail: false })
 const INTERNAL_REFUSED = { refused: { status: 500, type: 'internal', message: 'Internal error' } }
 
@@ -168,9 +168,9 @@ describe("the Worker's relay", () => {
 		})
 	})
 
-	test('an input past the wire bound, or one JSON cannot represent, is never sent: the fixed 500, reported as step_wire', async () => {
+	test('an input past the wire bound, or one JSON cannot carry unchanged, is never sent: the fixed 500, reported as step_wire', async () => {
 		await keepingProcessEnvironment(async () => {
-			for (const input of ['oversized', 'bigint']) {
+			for (const input of ['oversized', 'bigint', 'nan', 'undefined']) {
 				const target = deploy(ok({ id: 'r1' }))
 				const response = await target.fetch(relayRequest('GET', `/upstream/wire?input=${input}`))
 				expect(await response.json()).toEqual(INTERNAL_REFUSED)

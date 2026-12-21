@@ -135,6 +135,7 @@ import {
 	type ServedStep,
 	type StepOutcome,
 	stepRefusal,
+	wireResult,
 } from './relay'
 import { admitContentType, authorize, type Caller, checkEndpointDecision, mediaType } from './request-checks'
 import { servicesContext, type ServiceTransport } from './services'
@@ -589,6 +590,16 @@ export class ContractRuntime {
 			served.row,
 			request,
 			(step, input, context) => this.runStep(relay.mount, step, input, { ...context, proxyRequestId, ...(exec === undefined ? {} : { exec }) }),
+			(step, fault) => {
+				const delivery = this.#parts.failures.record({
+					endpoint: `${relay.mount}.steps.${step}`,
+					selected: true,
+					requestId: proxyRequestId,
+					status: 500,
+					error: fault,
+				})
+				exec?.waitUntil(delivery)
+			},
 		)
 	}
 
@@ -611,7 +622,7 @@ export class ContractRuntime {
 				return MAINTENANCE_STEP_OUTCOME
 			}
 			try {
-				return { ok: true, result: await this.#step(relay, served, input, context, where) }
+				return { ok: true, ...await this.#step(relay, served, input, context, where) }
 			} finally {
 				admission.release()
 			}
@@ -636,7 +647,13 @@ export class ContractRuntime {
 		}
 	}
 
-	async #step(relay: ServedRelay, step: ServedStep, input: unknown, context: StepRunContext, where: string): Promise<unknown> {
+	async #step(
+		relay: ServedRelay,
+		step: ServedStep,
+		input: unknown,
+		context: StepRunContext,
+		where: string,
+	): Promise<{ readonly result: unknown; readonly body: string }> {
 		const parsed = strictValue(`'${where}'`, approvedStepSchema(step.approved, 'input', step.input, `'${where}'`), input)
 		const authority = await relay.credential.authority()
 		if (!authority.ok) {
@@ -677,12 +694,15 @@ export class ContractRuntime {
 				} finally {
 					frame.end()
 				}
-				const output = validatedResult(`'${where}'`, approvedStepSchema(step.approved, 'output', step.output, `'${where}'`), result)
-				if (context.maxOutputBytes !== undefined && encodedLength({ result: output }) > context.maxOutputBytes) {
+				const schema = approvedStepSchema(step.approved, 'output', step.output, `'${where}'`)
+				// Serialized here, before the commit, as the answer carries it: a value JSON would change rolls back.
+				const wire = survivingOutput(where, schema, validatedResult(`'${where}'`, schema, result))
+				if (context.maxOutputBytes !== undefined && new TextEncoder().encode(wire.body).byteLength > context.maxOutputBytes) {
 					throw new ServerFault('step_output_too_large', `the output of '${where}' is larger than ${context.maxOutputBytes} bytes`)
 				}
-				await invocation.commit(signal)
-				return output
+				// Synchronous work may have kept the abort timer from firing: the deadline itself decides.
+				await invocation.commit(signal, budget.at)
+				return wire
 			})
 		} finally {
 			budget.clear()
@@ -2549,11 +2569,21 @@ export function errorResponse(error: unknown, where: string): Response {
 	return frameworkErrorResponse(error)
 }
 
-/** The bytes of `value` as JSON, or `Infinity` when JSON cannot represent it. */
-function encodedLength(value: unknown): number {
-	try {
-		return new TextEncoder().encode(JSON.stringify(value)).byteLength
-	} catch {
-		return Number.POSITIVE_INFINITY
+/**
+ * A step's validated output as its answer carries it (`wireResult`): the parsed-back result must validate again, so on
+ * every runtime the relay gets exactly what the wire delivers, and that still meets the output schema.
+ */
+function survivingOutput(where: string, schema: Schema, output: unknown): { readonly result: unknown; readonly body: string } {
+	const wire = wireResult(output)
+	if (wire !== null) {
+		try {
+			validatedResult(`'${where}'`, schema, wire.result)
+			return wire
+		} catch (error) {
+			if (!(error instanceof ServerFault)) {
+				throw error
+			}
+		}
 	}
+	throw new ServerFault('step_output_unencodable', `the output of '${where}' does not survive JSON as its answer carries it`)
 }
