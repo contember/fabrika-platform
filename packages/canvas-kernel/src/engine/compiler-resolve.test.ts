@@ -60,8 +60,9 @@ test('an unguarded compile resolves files created after an earlier build listed 
 	writeFileSync(listed, 'export default "listed"')
 	writeFileSync(listingEntry, `import listed from './listed.js'; console.log(listed)`)
 	const plain = join(root, 'plain.js')
-	const text = join(root, 'notes.md')
-	const json = join(root, 'data.json')
+	// An extension with no loader of its own: only the attribute makes these text and JSON, not an asset URL.
+	const text = join(root, 'notes.data')
+	const json = join(root, 'values.data')
 	const createFiles = () => {
 		writeFileSync(plain, 'export default "plain-created-after-listing"')
 		writeFileSync(text, 'text-created-after-listing')
