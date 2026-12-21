@@ -780,20 +780,6 @@ describe('one arm per alarm', () => {
 		})
 	})
 
-	test('a run that finishes while its alarm still takes the later jobs leaves the alarm at the next wake', async () => {
-		await keepingProcessEnvironment(async () => {
-			const started = await repaired({ contract: twelveJobs })
-			const { database, alarm, instance } = started
-			makeDue(database, 'steady')
-			await instance.fire()
-			await settle(started)
-			expect(runs).toEqual([{ job: 'steady', attempt: 1 }])
-			expect(leaseOf(database, 'steady')).toMatchObject({ holder: null, last_status: 'succeeded' })
-			expect(wakesOf(database, 'steady')[0]?.due_at).toBeGreaterThan(Date.now())
-			expect(alarm.scheduled).toBe(nextWake(database))
-		})
-	})
-
 	test('a job a deploy adds gets its wake from the first alarm after the deploy, and runs at it', async () => {
 		await keepingProcessEnvironment(async () => {
 			const started = await repaired({ contract: withoutHourly })

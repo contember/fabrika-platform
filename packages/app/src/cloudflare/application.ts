@@ -995,41 +995,57 @@ export class FabrikaApplication {
 	/**
 	 * One alarm: the startup repair of a cold instance, then per job, in one transaction, a crashed holder reaped and the
 	 * lease taken for a due wake (or the pending flag set for the run holding it); then the alarm armed once, at the next
-	 * wake, however the alarm ends, unless the object left `open` meanwhile. The repair and the takes arm nothing: an alarm evicted before its arm is retried by
-	 * workerd and finds a taken lease's expiry among the wakes. The runs go to `waitUntil`: one alarm runs at a time, and
-	 * awaiting a long job would hold back every other wake. No wake is consumed here, only by its run's finish.
+	 * wake, however the work ended, unless the object left `open` meanwhile. The repair and the takes arm nothing: an
+	 * alarm evicted before its arm is retried by workerd and finds a taken lease's expiry among the wakes. The runs go to
+	 * `waitUntil`: one alarm runs at a time, and awaiting a long job would hold back every other wake. No wake is consumed
+	 * here, only by its run's finish.
 	 */
 	async #wake(scheduler: JobScheduler, event: BarrierEvent, barrier: MaintenanceBarrier): Promise<void> {
-		const storage = fencedStorage()
-		const armsAfter: ObjectScope = { ...eventScope(), alarmArmsAfter: true }
+		let failure: { readonly error: unknown } | null = null
 		try {
-			await objectScope.run(armsAfter, () => this.#repairOnce(scheduler))
-			const early = await scheduler.earlyBy(ALARM_SLACK_MS)
-			if (early > 0) {
-				await this.#clock.wait(early, new AbortController().signal)
-			}
-			// A job whose lease is held past its expiry but which the contract no longer declares is reaped too.
-			for (const job of [...scheduler.jobs, ...(await scheduler.orphans())]) {
-				if (!event.writable()) {
-					// A transition since the alarm was admitted: no more takes. Outside `open` nothing is armed; reopening arms.
-					return
-				}
-				const taken = await objectScope.run(armsAfter, () => storage.transaction(() => scheduler.take(job)))
-				if (taken.reaped) {
-					this.#state.waitUntil(scheduler.crashed(job))
-				}
-				if (taken.fence !== null) {
-					// Outside the takes' scope: the run's own changes arm the alarm.
-					this.#state.waitUntil(runScheduled(scheduler, job, taken.fence, this.#clock))
-				}
-			}
-		} finally {
-			// Also after a transition to a later generation of `open`, which no reopening arms. In a transaction, so no run's
-			// finish commits between the read and the arm. After an internal error `alarm()` arms again, later.
-			if (barrier.mode === 'open') {
-				await storage.transaction(async () => {
+			await this.#repairAndTake(scheduler, event)
+		} catch (error) {
+			failure = { error }
+		}
+		// Also after a transition to a later generation of `open`, which no reopening arms. In a transaction, so no run's
+		// finish commits between the read and the arm.
+		if (barrier.mode === 'open') {
+			try {
+				await fencedStorage().transaction(async () => {
 					await armAlarm(eventScope().storage, await scheduler.next())
 				})
+			} catch (error) {
+				// After the work's own failure `alarm()` arms again, later, and reports that failure rather than this one.
+				failure ??= { error }
+			}
+		}
+		if (failure !== null) {
+			throw failure.error
+		}
+	}
+
+	/** The alarm's work before its arm, in a scope where none of its changes arms the alarm. */
+	async #repairAndTake(scheduler: JobScheduler, event: BarrierEvent): Promise<void> {
+		const storage = fencedStorage()
+		const armsAfter: ObjectScope = { ...eventScope(), alarmArmsAfter: true }
+		await objectScope.run(armsAfter, () => this.#repairOnce(scheduler))
+		const early = await scheduler.earlyBy(ALARM_SLACK_MS)
+		if (early > 0) {
+			await this.#clock.wait(early, new AbortController().signal)
+		}
+		// A job whose lease is held past its expiry but which the contract no longer declares is reaped too.
+		for (const job of [...scheduler.jobs, ...(await scheduler.orphans())]) {
+			if (!event.writable()) {
+				// A transition since the alarm was admitted: no more takes. Outside `open` nothing is armed; reopening arms.
+				return
+			}
+			const taken = await objectScope.run(armsAfter, () => storage.transaction(() => scheduler.take(job)))
+			if (taken.reaped) {
+				this.#state.waitUntil(scheduler.crashed(job))
+			}
+			if (taken.fence !== null) {
+				// Outside the takes' scope: the run's own changes arm the alarm.
+				this.#state.waitUntil(runScheduled(scheduler, job, taken.fence, this.#clock))
 			}
 		}
 	}
