@@ -36,6 +36,7 @@ import {
 	recoverOperation,
 	recoveryChoice,
 	RecoveryEffect,
+	RecoveryReadFailed,
 	RestoreDialog,
 	RestoreEffect,
 	type RestoreInstant,
@@ -451,6 +452,21 @@ describe('recovery', () => {
 		expect(html).toContain('A later verify confirmed the rewind')
 		expect(html).not.toContain('The rewind is unconfirmed')
 		expect(html).toContain('>Recover and open</button>')
+	})
+
+	test('a recovery target Control did not answer is said, with a way to read it again; a reader without it sees nothing', () => {
+		const failed = markup(holding(['data.manage']), undefined, page([operation('op-2')]), undefined, undefined, { kind: 'unavailable' })
+		expect(failed).toContain('could not say whether an operation is stuck here')
+		expect(failed).toContain('>Read again</button>')
+		expect(failed).not.toContain('Recover and')
+		let retried = 0
+		const [button] = elementsOf(RecoveryReadFailed({ onRetry: () => retried++ }), 'button')
+		const onClick: unknown = typeof button?.props === 'object' && button.props !== null ? Reflect.get(button.props, 'onClick') : undefined
+		if (typeof onClick !== 'function') throw new Error('no retry button')
+		onClick()
+		expect(retried).toBe(1)
+		const hidden = markup(holding(['data.read']), undefined, page([operation('op-2')]), undefined, undefined, { kind: 'not-allowed' })
+		expect(hidden).not.toContain('could not say whether an operation is stuck here')
 	})
 
 	test('no recover control when nothing is stuck', () => {

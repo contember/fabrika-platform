@@ -496,6 +496,7 @@ export function DataSections(
 	// The page opens on the state: a stuck operation and its recovery first, then the facts, then the controls.
 	return (
 		<>
+			{recovery.kind === 'unavailable' || recovery.kind === 'no-channel' ? <RecoveryReadFailed onRetry={onChanged} /> : null}
 			{stuck !== null && (
 				<StuckOperation
 					key={stuck.operation.id}
@@ -545,6 +546,27 @@ export function DataSections(
 }
 
 /** The newest operation while it runs or after it failed: what it left the environment in, and the way out. */
+/**
+ * Control did not answer what a recovery would act on. The environment may be stuck all the same, so the page says so
+ * instead of showing no recovery, and reads again on request.
+ */
+export function RecoveryReadFailed({ onRetry }: { onRetry: () => void }) {
+	return (
+		<section className="stuck-operation" aria-labelledby="recovery-read-title">
+			<div className="notice notice-bad">
+				<Icon name="alert" size={16} />
+				<div className="stuck-operation-body">
+					<h2 id="recovery-read-title">The platform could not say whether an operation is stuck here</h2>
+					<p>Control did not answer which operation a recovery would act on, so no recovery is offered until it does.</p>
+					<div className="toolbar">
+						<button type="button" onClick={onRetry}>Read again</button>
+					</div>
+				</div>
+			</div>
+		</section>
+	)
+}
+
 export function StuckOperation(
 	{ appId, env, stuck, mode, manages, onChanged }: {
 		appId: string
