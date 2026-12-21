@@ -961,6 +961,9 @@ export function MigrationSituation({ operation }: { operation: DataOperationDto 
 function migrationEffect(operation: DataOperationDto): string {
 	if (operation.state === 'running') {
 		if (operation.step === 'rewind') return 'The platform is rewinding the data; the environment is in inspect, so nothing reads or writes it.'
+		if (operation.step === 'verify') {
+			return 'The platform is checking that the failed migration left nothing behind; the environment is in inspect until it opens.'
+		}
 		if (operation.step !== 'revert' && operation.step !== 'check') {
 			return 'The environment stays open while the new version migrates: there is no read-only window and no backup.'
 		}
@@ -980,7 +983,7 @@ function migrationEffect(operation: DataOperationDto): string {
 			return 'The rewind is unconfirmed: it may not have taken, or may still take at the next restart. The environment stays in inspect, so nothing writes over the data; the platform verifies the rewind before anything opens it. An operator decides what follows.'
 		case 'migration_failed':
 			return operation.candidateRecovered
-				? 'The failed version booted after all while the rollback deployed, so either version may serve. The environment is closed: an operator decides what follows.'
+				? "The failed version's migration landed after all while the rollback deployed. The environment is closed: an operator opens it as it is and deploys a fix."
 				: 'The environment is closed, so nothing writes over the data. An operator decides what follows.'
 		default:
 			return 'The environment stays open.'

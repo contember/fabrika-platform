@@ -497,13 +497,17 @@ for (const backend of backends) {
 					'migrate @1',
 					'migrate @1',
 					'migrate @1',
+					// The rollback's ok, then the failed migration's absence from the ledger under an `inspect` fence, then the open.
+					'state application inspect @2',
+					'inspect',
+					'state application open @3',
 				])
 				expect(fake.ledger.map((row) => row.name)).toEqual([FIRST])
 				const [operation] = await operations()
 				expect(operation).toMatchObject({
 					state: 'failed',
 					error_code: MIGRATION_REVERTED_CODE,
-					step: 'check',
+					step: 'verify',
 					target_mode: 'open',
 					migration_failure: reason,
 				})
@@ -518,7 +522,7 @@ for (const backend of backends) {
 				expect(operation?.candidate_version).toBe('version-0003')
 				expect(await recordedMaintenance(b, TARGET)).toBe('open')
 				expect(log(second)).toContain(
-					`failed at check (${MIGRATION_REVERTED_CODE}, the new version's migration ${reason}, rollback deploy ${rollback?.id}); the environment is open`,
+					`failed at verify (${MIGRATION_REVERTED_CODE}, the new version's migration ${reason}, rollback deploy ${rollback?.id}); the environment is open`,
 				)
 			})
 		}
@@ -550,6 +554,8 @@ for (const backend of backends) {
 					'migrate @1',
 					...REWOUND_AT(2),
 					'rollback deploy',
+					// The rewound ledger read under the same `inspect` fence before the open.
+					'inspect',
 					'state application open @3',
 					'migrate @3',
 				])
@@ -607,7 +613,7 @@ for (const backend of backends) {
 				return undefined
 			}
 			expect(await executeDeploy(deps(), { runId: second })).toEqual({ runId: second, status: 'failed' })
-			expect(timeline().slice(-3)).toEqual(['rollback deploy', 'state application open @3', 'migrate @3'])
+			expect(timeline().slice(-4)).toEqual(['rollback deploy', 'inspect', 'state application open @3', 'migrate @3'])
 			expect(openedAt - deployedAt).toBeGreaterThanOrEqual(REPLACED_VERSION_DEADLINE_S * 1000 - 1000)
 			expect(openedAt - deployedAt).toBeLessThan((NEW_VERSION_DEADLINE_S - 60) * 1000)
 			expect((await operations())[0]).toMatchObject({ state: 'failed', error_code: MIGRATION_REVERTED_CODE, rewind_outcome: 'rewound' })
@@ -669,7 +675,13 @@ for (const backend of backends) {
 			state.rollbackOutcome = { state: 'succeeded', replacedRunning: true }
 			const second = await candidateRun([FIRST, SECOND])
 			expect(await executeDeploy(deps(), { runId: second })).toEqual({ runId: second, status: 'failed' })
-			expect(timeline().slice(-(previousAnswers + 2))).toEqual(['rollback deploy', ...Array.from({ length: previousAnswers + 1 }, () => 'migrate @1')])
+			expect(timeline().slice(-(previousAnswers + 5))).toEqual([
+				'rollback deploy',
+				...Array.from({ length: previousAnswers + 1 }, () => 'migrate @1'),
+				'state application inspect @2',
+				'inspect',
+				'state application open @3',
+			])
 			expect((await operations())[0]).toMatchObject({ state: 'failed', error_code: MIGRATION_REVERTED_CODE, target_mode: 'open' })
 		})
 
@@ -1026,8 +1038,9 @@ for (const backend of backends) {
 				expect(await executeDeploy(deps(), { runId: second })).toEqual({ runId: second, status: 'failed' })
 				const [failed] = await operations()
 				expect(failed).toMatchObject({ state: 'failed', error_code: REWIND_FAILED_CODE, step: 'rewind' })
-				// The last arm restored at the reset after all: an operator's open finds the sentinel gone and is refused.
+				// The last arm restored at the reset after all, the ledger with it: an operator's open finds the sentinel gone and is refused.
 				fake.rewinds.get('application')?.sentinels.delete(failed?.id ?? '')
+				fake.ledger = fake.ledger.filter((row) => row.name !== SECOND)
 				const refused = await startMaintenance(dataDeps(), { ...TARGET, mode: 'open', actor: 'user:ada' })
 				expect(refused).toMatchObject({ kind: 'driven', operation: { state: 'failed', error_code: REWOUND_BEFORE_ROLLBACK_CODE } })
 				const openPast = await startRecovery(dataDeps(), { ...TARGET, operationId: failed?.id ?? '', resolution: 'open', actor: 'user:ops' })
@@ -1050,7 +1063,7 @@ for (const backend of backends) {
 				expect(clock() - before).toBeLessThan((confirmed ? NEW_VERSION_DEADLINE_S - 60 : NEW_VERSION_DEADLINE_S * 2) * 1000)
 				expect(fake.requests().filter((request) => request.startsWith('restore'))).toEqual([])
 				// The recovery's fence in inspect, a fresh rollback deploy, the wait in inspect, and the open.
-				expect(timeline()).toEqual(['inspect', 'state application inspect @7', 'rollback deploy', 'state application open @8'])
+				expect(timeline()).toEqual(['inspect', 'state application inspect @7', 'rollback deploy', 'inspect', 'state application open @8'])
 				const rollback = rolled.operation.revert_run_id ?? ''
 				expect(await runStatus(rollback)).toBe('succeeded')
 				expect(state.deploys.map((deploy) => ({ runId: deploy.runId, immediate: deploy.immediate }))).toEqual([{ runId: rollback, immediate: true }])
@@ -1357,6 +1370,111 @@ for (const backend of backends) {
 			expect(await executeDeploy(deps(), { runId: fix })).toEqual({ runId: fix, status: 'succeeded' })
 		})
 
+		test('a failed version that committed its migration unseen: verify finds it in the ledger, closes, and roll back and open is refused', async () => {
+			const { b, fake, state, deps, run, deployFirst, candidateRun, timeline, operations, dataDeps } = await open()
+			await deployFirst()
+			state.failure = 'rolled_back'
+			// The failed version's retried boot committed before the rollback replaced it, and its ok never reached Control.
+			state.onRollback = () => {
+				fake.ledger.push({ bundle: 'app', name: SECOND, checksum: sha256Hex(migrationText(SECOND)), appliedAt: '2027-01-14T09:00:00.000Z' })
+				return Promise.resolve()
+			}
+			const second = await candidateRun([FIRST, SECOND])
+			expect(await executeDeploy(deps(), { runId: second })).toEqual({ runId: second, status: 'failed' })
+			expect(timeline().slice(-5)).toEqual(['rollback deploy', 'migrate @1', 'state application inspect @2', 'inspect', 'state application closed @3'])
+			const [closed] = await operations()
+			if (closed === undefined) throw new Error('no migration')
+			expect(closed).toMatchObject({
+				state: 'failed',
+				error_code: MIGRATION_FAILED_CODE,
+				step: 'restrict',
+				target_mode: 'closed',
+				migration_failure: 'rolled_back',
+				candidate_recovered: 1,
+			})
+			expect(fake.published.get(`${APP}/${ENV}/application`)).toEqual({ generation: 3, mode: 'closed' })
+			expect(toDataOperationDto(closed)).toMatchObject({ rollbackAndOpen: false })
+			expect(await startRecovery(dataDeps(), { ...TARGET, operationId: closed.id, resolution: 'rollback', actor: 'user:ops' })).toEqual({
+				kind: 'refused',
+				reason: 'not_recoverable',
+			})
+			// Its exits: an open recovery opens it as it is, and a fix-forward deploy replaces it.
+			const opened = await startRecovery(dataDeps(), { ...TARGET, operationId: closed.id, resolution: 'open', actor: 'user:ops' })
+			expect(opened).toMatchObject({ kind: 'driven', operation: { state: 'succeeded' } })
+			expect(await recordedMaintenance(b, TARGET)).toBe('open')
+			const fix = await run()
+			expect(await executeDeploy(deps(), { runId: fix })).toEqual({ runId: fix, status: 'succeeded' })
+		})
+
+		test('an unanswered ledger read at verify opens nothing: closed, and a later roll back and open that proves absence opens', async () => {
+			const { b, fake, state, deps, deployFirst, candidateRun, timeline, operations, dataDeps } = await open()
+			await deployFirst()
+			state.failure = 'rolled_back'
+			let down = false
+			state.onRollback = () => {
+				down = true
+				return Promise.resolve()
+			}
+			fake.fault = (sent) => down && sent.op === 'inspect' ? 'down' : undefined
+			const second = await candidateRun([FIRST, SECOND])
+			expect(await executeDeploy(deps(), { runId: second })).toEqual({ runId: second, status: 'failed' })
+			const afterRollback = timeline().slice(timeline().indexOf('rollback deploy') + 1)
+			expect(afterRollback.filter((request) => request.startsWith('state application open'))).toEqual([])
+			expect(afterRollback.at(-1)).toBe('state application closed @3')
+			const [closed] = await operations()
+			if (closed === undefined) throw new Error('no migration')
+			expect(closed).toMatchObject({ state: 'failed', error_code: MIGRATION_FAILED_CODE, step: 'restrict', candidate_recovered: 0 })
+			// Nothing says the migration landed: a roll back and open may try again, and opens once the ledger answers.
+			expect(toDataOperationDto(closed)).toMatchObject({ rollbackAndOpen: true })
+			down = false
+			fake.fault = () => undefined
+			fake.sent.length = 0
+			state.deploys.length = 0
+			const rolled = await startRecovery(dataDeps(), { ...TARGET, operationId: closed.id, resolution: 'rollback', actor: 'user:ops' })
+			expect(rolled).toMatchObject({ kind: 'driven', operation: { state: 'succeeded', recovery_rollback: 1 } })
+			expect(timeline().slice(-3)).toEqual(['rollback deploy', 'inspect', 'state application open @5'])
+			expect(await recordedMaintenance(b, TARGET)).toBe('open')
+		})
+
+		for (const ledger of ['applied', 'unanswered'] as const) {
+			test(`a roll back and open whose ledger read ${ledger === 'applied' ? 'finds the migration' : 'gets no answer'} stays inspect: not_rewound`, async () => {
+				const { b, fake, state, deps, deployFirst, candidateRun, operations, dataDeps, timeline } = await open()
+				await deployFirst()
+				state.failure = 'rolled_back'
+				state.rollbackOutcome = { state: 'failed' }
+				const second = await candidateRun([FIRST, SECOND])
+				await executeDeploy(deps(), { runId: second })
+				const [failed] = await operations()
+				if (failed === undefined) throw new Error('no migration')
+				expect(failed).toMatchObject({ state: 'failed', error_code: MIGRATION_FAILED_CODE, candidate_recovered: 0 })
+				state.rollbackOutcome = { state: 'succeeded' }
+				state.onRollback = () => {
+					if (ledger === 'applied') {
+						fake.ledger.push({ bundle: 'app', name: SECOND, checksum: sha256Hex(migrationText(SECOND)), appliedAt: '2027-01-14T09:00:00.000Z' })
+					} else {
+						fake.fault = (sent) => sent.op === 'inspect' ? 'down' : undefined
+					}
+					return Promise.resolve()
+				}
+				fake.sent.length = 0
+				state.deploys.length = 0
+				const rolled = await startRecovery(dataDeps(), { ...TARGET, operationId: failed.id, resolution: 'rollback', actor: 'user:ops' })
+				if (rolled.kind !== 'driven') throw new Error(`recovery not driven: ${rolled.kind}`)
+				expect(rolled.operation).toMatchObject({ state: 'failed', error_code: NOT_REWOUND_CODE, step: 'check', target_mode: 'inspect' })
+				expect(timeline().filter((request) => request.startsWith('state application open'))).toEqual([])
+				expect(fake.published.get(`${APP}/${ENV}/application`)).toMatchObject({ mode: 'inspect' })
+				const migration = await b.repositories.dataOperations.get(failed.id)
+				if (migration === null) throw new Error('the migration vanished')
+				// Only a migration found in the ledger is recorded as landed; an unanswered read leaves a roll back and open to try again.
+				expect(migration.candidate_recovered).toBe(ledger === 'applied' ? 1 : 0)
+				expect(toDataOperationDto(migration)).toMatchObject({ rollbackAndOpen: ledger !== 'applied' })
+				fake.fault = () => undefined
+				const opened = await startRecovery(dataDeps(), { ...TARGET, operationId: rolled.operation.id, resolution: 'open', actor: 'user:ops' })
+				expect(opened).toMatchObject({ kind: 'driven', operation: { state: 'succeeded' } })
+				expect(await recordedMaintenance(b, TARGET)).toBe('open')
+			})
+		}
+
 		test('without the version binding no ok can be told from the failed version: the wait runs to its deadline, then closes', async () => {
 			const { state, fake, deps, deployFirst, candidateRun, timeline, operations } = await open()
 			await deployFirst()
@@ -1454,7 +1572,14 @@ for (const backend of backends) {
 			state.deploys.length = 0
 			await locks.release(KEY, 'thief')
 			expect(await pass()).toMatchObject({ resumed: 1, failed: 1 })
-			expect(timeline().slice(0, 2)).toEqual(['state application open @2', 'migrate @2'])
+			// The lost holder burned generation 2 on its way to `verify`; the successor takes the ok, reads the ledger, and opens.
+			expect(timeline().slice(0, 5)).toEqual([
+				'state application open @3',
+				'migrate @3',
+				'state application inspect @4',
+				'inspect',
+				'state application open @5',
+			])
 			expect(state.deploys).toEqual([])
 			expect(await b.repositories.dataOperations.get(stuck?.id ?? '')).toMatchObject({ state: 'failed', error_code: MIGRATION_REVERTED_CODE })
 			expect(await runStatus(second)).toBe('failed')

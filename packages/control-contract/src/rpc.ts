@@ -453,7 +453,8 @@ export type DataOperationKind = 'maintenance' | 'backup' | 'migrate' | 'recovery
  * `inspect`), `point`s ordinary traffic at it with a deploy, waits for it to `serve`, `rewind`s the original to the
  * target time and `check`s the original's schema, then backs the rewound original up; `revert` points traffic back at
  * the original with a deploy. A migration without a read-only window (`recordsBookmark`) runs `deploy` and `migrate`,
- * and on a failure `revert` (the rollback deploy), `check` (its `ok`) or `restrict` (`closed`, for an operator). A files
+ * and on a failure `revert` (the rollback deploy), `check` (its `ok`), `verify` (the failed migration's absence from the
+ * ledger, under `inspect`) or `restrict` (`closed`, for an operator). A files
  * bucket relocation (ADR-0070 §12) `create`s the new bucket at the installation's location hint, `scan`s the old one,
  * `restrict`s (`closed`), `copy`s and `verify`s every object, `point`s the deploy at the new bucket, `confirm`s the
  * binding, `seal`s the old bucket and `open`s. An import that copies stored files from another environment (ADR-0099)
@@ -530,7 +531,10 @@ export interface DataOperationDto {
 	readonly migrationFailure: OpsMigrationFailureReason | null
 	/** A bookmark migration's rollback deploy of the last succeeded commit; `null` until it is named. */
 	readonly revertRunId: string | null
-	/** The failed version of a bookmark migration answered `ok` while its rollback deployed, so the operation closed. */
+	/**
+	 * The failed version of a bookmark migration answered `ok` while its rollback deployed, or the object's ledger was found
+	 * holding its migration before an open: it landed, so the operation closed and no roll back and open recovers it.
+	 */
 	readonly candidateRecovered: boolean
 	/** A bookmark migration's committed, never-booted migration was rewound in place before the rollback (ADR-0070 §9). */
 	readonly rewound: boolean

@@ -325,11 +325,15 @@ deadline and does the same. The run's status is the migration's: it succeeds onl
 **When it fails**, the operation recovers on its own, under the same lease:
 
 - **`rolled_back`, or `record_unwritable`.** Nothing migrated. Control redeploys the last succeeded run's commit, which
-  boots over the schema it knows.
+  boots over the schema it knows. The failed version retries its boot until it is replaced, and a retry may commit
+  while the object is open, its `ok` lost. So once the redeployed commit answers, Control publishes the object `inspect`,
+  which stops every later migrating boot, and reads its ledger: only when it holds none of the files the failed run
+  brought does Control open the object again. A file found is the failed version recovering; a ledger that does not
+  answer proves nothing. Both close the object for an operator.
 - **`committed`, never `booted`.** Control publishes the object `inspect` and rewinds it in place to the record's
   bookmark (ADR-0070 §9), so the old code meets exactly its own schema. It then redeploys the last succeeded run's
   commit, keeps the object `inspect` to the deadline counted from that deploy, since the failed version's instance
-  would migrate again on its next boot, and opens the object at a new generation. That deadline is the reported
+  would migrate again on its next boot, reads the ledger there as above, and opens the object at a new generation. That deadline is the reported
   `max_delay` plus a margin, or only `REPLACED_VERSION_DEADLINE_S` (30 s) when the deploy's provider confirmed that nothing runs the
   failed version any more (`replacedRunning`: Cloudflare accepted the immediate code update). Only the invocation that
   made the deploy can confirm it; a successor that finds the rollback settled, a run settled by `reconcile`, and a
@@ -386,9 +390,11 @@ settled there first, as before any open (ADR-0070 §9); when `verify` finds the 
 migration, and the recovery fails for an `open` recovery instead. It then makes a fresh rollback deploy of the last
 succeeded run, never resuming one that failed, under the same deploy-request and approval exception as the
 operation's own rollback; keeps the object `inspect` to the deadline counted from that deploy's success (30 s when
-the provider confirmed the replacement, as above); and opens it
-at a new generation. It never sends an `arm`. Its settled rollback lets a rewound object open, by any path, as the
-operation's own does. A committed migration that is not rewound, and a failed version that answered `ok` after all, have no such recovery:
+the provider confirmed the replacement, as above); reads the ledger under that fence, as above, and fails for an `open`
+recovery when it holds a file of the migration, which then has no roll back and open any more, or does not answer; and
+opens it at a new generation. It never sends an `arm`. Its settled rollback lets a rewound object open, by any path, as the
+operation's own does. A committed migration that is not rewound, and a failed version that answered `ok` after all or whose migration was
+found in the ledger, have no such recovery:
 the object stays `closed` until an operator opens it with a recovery and deploys a fix, which the open environment then
 accepts.
 

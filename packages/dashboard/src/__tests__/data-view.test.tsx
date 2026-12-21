@@ -1115,7 +1115,7 @@ describe('following a running operation', () => {
 			revertRunId: 'run-back',
 			candidateRecovered: true,
 		})
-		expect(renderToStaticMarkup(<MigrationSituation operation={recovered} />)).toContain('booted after all while the rollback deployed')
+		expect(renderToStaticMarkup(<MigrationSituation operation={recovered} />)).toContain('landed after all while the rollback deployed')
 
 		const unconfirmed = migration({ state: 'failed', errorCode: 'migration_unconfirmed' })
 		const unconfirmedHtml = renderToStaticMarkup(<MigrationSituation operation={unconfirmed} />)

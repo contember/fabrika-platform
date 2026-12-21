@@ -671,12 +671,15 @@ other environment, before the provider prepares anything, and the write maps a r
   at its generation, settles an outstanding `arm` there (`settleArm`), fails `not_rewound` when `rollbackOf` no longer
   allows it, and ends the migration's run; `revert` names its own `revert_run_id` and deploys `getLatestDeployedRun`
   afresh (a failed rollback run is never resumed; a failure is `rollback_failed`, object `inspect`); `check` waits in
-  `inspect` to the deadline counted from that deploy's success; `open` publishes `open` through the gate, which this
+  `inspect` to the deadline counted from that deploy's success, then establishes the migration's absence under that fence
+  (`migrationAbsence`, below; not for a run that never deployed): a file found records `candidate_recovered` on the
+  migration, and it or an unanswered read fails `not_rewound` with the object `inspect`; `open` publishes `open` through the gate, which this
   recovery's settled rollback passes, and retires the chain. It never sends an `arm`. Nothing else resumes a failed
   migration. The deploy-request exemption and `rollbackReturn` read the recovery's record as they read a migration's.
   `migration-recovery-exits.test.ts` generates every terminal state from `BOOKMARK_MIGRATION_STEPS`, the failure reasons,
   `REWIND_OUTCOMES`, `dataLoss` and `candidate_recovered`, and a roll back and open failed or interrupted at each of
-  `ROLLBACK_RECOVERY_STEPS` over it, and requires an exit to `open` from each.
+  `ROLLBACK_RECOVERY_STEPS` over it (at a failed `check`, also with the migration recorded landed), and requires an exit
+  to `open` from each.
   A refusal before any `arm` records `refused` and `rewind_refusal` and takes the branch below for a record it cannot
   rewind. `rolled_back`, `record_unwritable`, a rewound migration, and a `committed` one not rewound without
   `data_loss`, go to `revert`, the rollback deploy of `getLatestDeployedRun` (a succeeded run that recorded its
@@ -686,14 +689,21 @@ other environment, before the provider prepares anything, and the write maps a r
   hands it to `reconcile` too), so the failed version's instance is replaced at once rather than by the deferred update; its publication returns to the snapshot the redeployed run published
   (`rollbackReturn`, `PublicationInput.returnTo`), which needs no new approval even where it widens. Nothing returns to
   `rewind` once `revert` started. After a rewind, `check` first keeps the object `inspect` to the deadline counted from
-  the rollback's success, because the failed version's instance would migrate again on its next boot, then publishes
-  `open` at a new generation. That deadline, here and in a roll back and open's `check`, is `newVersionDeadlineSeconds` of
+  the rollback's success, because the failed version's instance would migrate again on its next boot, establishes the
+  migration's absence there, then publishes `open` at a new generation. That deadline, here and in a roll back and open's `check`, is `newVersionDeadlineSeconds` of
   the delay the rollback reported (`NEW_VERSION_DEADLINE_S` when it reported none, or a step later than the deploy reads
   it), or `REPLACED_VERSION_DEADLINE_S` when `revertDeploy` answers `replaced`: its own `OperationDeploys.run` returned the
   provider's `replacedRunning`. A run found settled, or settled by `reconcile`, is unconfirmed and waits in full. `check` then waits to a new deadline for a 200 of another version than
-  `candidate_version` and fails `migration_reverted`; without a known version it waits to the deadline. A 200 of the
-  failed version itself (its boot retried and succeeded) records `candidate_recovered` and goes to `restrict`. So do a
-  committed `dataLoss` migration that is not rewound, a rollback that fails or is not accepted, and one
+  `candidate_version`; without a known version it waits to the deadline. A rewound migration then fails
+  `migration_reverted`, and so does a committed one not rewound, whose migration stays by design. Any other (`rolled_back`,
+  `record_unwritable`) goes to `verify`, because its failed version may have retried its boot and committed while the
+  object was open, with the `ok` never seen: `verify` publishes `inspect` at a new generation, which stops every later
+  migrating boot, and reads the ledger (`migrationAbsence`: a file the migration's run bundles and the rollback's run does
+  not). Absent, it publishes `open` at a new generation and fails `migration_reverted`. A 200 of the
+  failed version itself (its boot retried and succeeded) records `candidate_recovered` and goes to `restrict`, and so does
+  a file found in the ledger. So do a ledger that gives no answer, or a run without its snapshot (without
+  `candidate_recovered`, so a roll back and open may try again), a committed `dataLoss` migration that is not rewound, a
+  rollback that fails or is not accepted, and one
   that does not answer by the deadline: `restrict` publishes `closed` at a new generation and fails `migration_failed`.
   `recordedMaintenance` reads a failed bookmark migration as `open` only when its target is still `open`. The maintenance pass
   resumes each step; its time bound pauses a wait, which the next pass continues to the recorded deadline.

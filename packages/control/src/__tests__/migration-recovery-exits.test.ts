@@ -1,7 +1,7 @@
 // Every terminal state of a failed bookmark migration has a way back to `open` (ADR-0069 §3, ADR-0070 §9). The matrix is
 // generated from the definitions of the states: the migration's steps with the modes each one holds, its failure
 // reasons, the rewind's outcomes with the states of its `arm`s, the `dataLoss` line, and whether the failed version
-// answered `ok` after all. A second part puts a roll back and open recovery over it, failed or interrupted at each of
+// answered `ok` after all or its migration was found in the ledger. A second part puts a roll back and open recovery over it, failed or interrupted at each of
 // its steps. For each cell, each recovery action (every resolution, and an ordinary deploy) runs against a fresh
 // environment, and at least one must leave the environment open. Against the fake ops environment and a provider double, on SQLite always and on Postgres when
 // FABRIKA_TEST_POSTGRES_URL is set.
@@ -56,6 +56,9 @@ if (!hasPostgres) console.warn(`migration-recovery-exits.test.ts Postgres half $
 const ENV = 'prod'
 const FIRST = '20261025000000_notes.sql'
 const FIRST_TEXT = 'CREATE TABLE t_notes (id TEXT PRIMARY KEY);'
+/** The failed migration's own file, which its run bundles and no rollback does. */
+const SECOND = '20261026000000_tags.sql'
+const SECOND_TEXT = 'CREATE TABLE t_tags (id TEXT PRIMARY KEY);'
 const RECORD_ID = '0192c4a0-0000-7000-8000-00000000f00d'
 const RECORD_BOOKMARK = 'bookmark-0001'
 const START_MS = 1_800_000_000_000
@@ -83,6 +86,9 @@ function modesAt(step: BookmarkMigrationStep): readonly MaintenanceMode[] {
 		case 'check':
 			// `inspect` after an in-place rewind, `open` otherwise; `check` opens once the rewound object's wait passed.
 			return ['inspect', 'open']
+		case 'verify':
+			// `inspect` while the ledger is read, `open` once the migration's absence is established.
+			return ['inspect', 'open']
 		case 'restrict':
 			return ['closed']
 	}
@@ -96,6 +102,7 @@ function failedWith(step: BookmarkMigrationStep): string {
 		case 'rewind':
 			return REWIND_FAILED_CODE
 		case 'check':
+		case 'verify':
 			return MIGRATION_REVERTED_CODE
 		case 'restrict':
 			return MIGRATION_FAILED_CODE
@@ -147,6 +154,7 @@ function recoveredAt(step: BookmarkMigrationStep): readonly boolean[] {
 		case 'rewind':
 		case 'revert':
 		case 'check':
+		case 'verify':
 			return [false]
 	}
 }
@@ -161,15 +169,18 @@ const RECOVERY_STATES: readonly RecoveryState[] = ROLLBACK_RECOVERY_STEPS.flatMa
 	DATA_OPERATION_STATES.flatMap((state) => state === 'succeeded' ? [] : [{ step, state }])
 )
 
-/** The code a roll back and open fails with at `step`; a refused fence (`stale_generation`) may stop it at any step. */
+/**
+ * The code a roll back and open fails with at `step`: at `check`, the ledger holds the migration or gave no answer. A
+ * refused fence (`stale_generation`) may stop it at any step.
+ */
 function recoveryFailedWith(step: RollbackRecoveryStep): string {
 	switch (step) {
 		case 'restrict':
+		case 'check':
 			return NOT_REWOUND_CODE
 		case 'revert':
 			return ROLLBACK_FAILED_CODE
 		case 'reconcile':
-		case 'check':
 		case 'open':
 			return 'stale_generation'
 	}
@@ -210,18 +221,28 @@ const MIGRATION_CELLS: readonly Cell[] = BOOKMARK_MIGRATION_STEPS.flatMap((step)
 	)
 )
 
+/**
+ * Whether a roll back and open stopped in `recovery` may have found the migration in the object's ledger, which records it
+ * landed on the migration (`candidate_recovered`): only its `check` reads the ledger.
+ */
+function landedAt(recovery: RecoveryState): readonly boolean[] {
+	return recovery.step === 'check' && recovery.state === 'failed' ? [false, true] : [false]
+}
+
 /** A roll back and open in each of its states, over a migration closed after each failure and each rewind state. */
 const RECOVERY_CELLS: readonly Cell[] = RECOVERY_STATES.flatMap((recovery) =>
 	FAILURES.flatMap((failure) =>
-		REWIND_STATES.map((rewind) => ({
-			step: 'restrict' as const,
-			mode: 'closed' as const,
-			failure,
-			rewind,
-			dataLoss: false,
-			recovered: false,
-			recovery,
-		}))
+		REWIND_STATES.flatMap((rewind) =>
+			landedAt(recovery).map((recovered) => ({
+				step: 'restrict' as const,
+				mode: 'closed' as const,
+				failure,
+				rewind,
+				dataLoss: false,
+				recovered,
+				recovery,
+			}))
+		)
 	)
 )
 
@@ -344,13 +365,20 @@ for (const backend of backends) {
 				return id
 			}
 			const seconds = Math.floor(clock / 1000)
-			/** A run that ended `status`, as a deploy of the last succeeded commit does. */
-			const ended = async (status: 'succeeded' | 'failed', barrier: boolean): Promise<string> => {
+			/** A run that ended `status`, as a deploy of the last succeeded commit does, with the snapshot of its `migrations`. */
+			const ended = async (status: 'succeeded' | 'failed', barrier: boolean, migrations: readonly string[] = [FIRST]): Promise<string> => {
 				const id = await run()
+				const texts: Readonly<Record<string, string>> = { [FIRST]: FIRST_TEXT, [SECOND]: SECOND_TEXT }
+				const snapshot = JSON.stringify({
+					version: 1,
+					contract: null,
+					migrations: migrations.map((name) => ({ name, checksum: sha256Hex(texts[name] ?? name) })),
+					checker: 'test',
+				})
 				await b.db
-					.prepare(`UPDATE runs SET status = ?, commit_sha = ?, migration_barrier = ?, external_run_id = ?, started_at = ?, finished_at = ?
-						WHERE id = ?`)
-					.bind(status, sha256Hex(appId).slice(0, 40), barrier ? 1 : null, `${id}-external`, seconds - 60, seconds - 30, id)
+					.prepare(`UPDATE runs SET status = ?, commit_sha = ?, migration_barrier = ?, external_run_id = ?, started_at = ?, finished_at = ?,
+						snapshot_json = ? WHERE id = ?`)
+					.bind(status, sha256Hex(appId).slice(0, 40), barrier ? 1 : null, `${id}-external`, seconds - 60, seconds - 30, snapshot, id)
 					.run()
 				return id
 			}
@@ -363,6 +391,8 @@ for (const backend of backends) {
 			const generation = await b.repositories.dataOperations.allocateGeneration(appId, ENV)
 			const rewind = rewindColumns(cell.rewind)
 			const migration = uuidv7()
+			// The migration's own run, which failed with it.
+			const migrationRun = await ended('failed', false, [FIRST, SECOND])
 			const waits = cell.step === 'migrate' || cell.step === 'check'
 			// A recovered candidate answered after its rollback deploy succeeded.
 			const reverted = cell.recovered ? await ended('succeeded', false) : null
@@ -383,7 +413,7 @@ for (const backend of backends) {
 					seconds,
 					seconds,
 					seconds,
-					uuidv7(),
+					migrationRun,
 					cell.dataLoss ? 1 : 0,
 					waits ? seconds + NEW_VERSION_DEADLINE_S : null,
 					cell.failure,
