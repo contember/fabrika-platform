@@ -96,8 +96,10 @@ Worker has no public route, and nothing else can bind it
 ([ADR-0048](0048-bind-cloudflare-delivery-to-the-recorded-commit.md)), so the proxy Worker sends no proxy secret. The
 application Worker forwards each request to its environment's Durable Object with the secret, which the object
 verifies, because any Worker on the account can bind an exported object class; a static request of an SPA or link
-mount it answers itself, after the same endpoint check and authorization the object runs, with the same code
-([ADR-0065](0065-an-application-on-cloudflare-runs-in-one-durable-object-per-environment.md)).
+mount it answers itself, after the same endpoint check and authorization the object runs, with the same code, and so
+it answers a relay request, after the same endpoint check
+([ADR-0065](0065-an-application-on-cloudflare-runs-in-one-durable-object-per-environment.md),
+[ADR-0100](0100-an-application-relays-a-streamed-request-outside-its-transaction.md)).
 This holds only against code without the account credential. A runner deploy runs none of the repository's code
 beside `CLOUDFLARE_API_TOKEN` ([ADR-0086](0086-a-cloudflare-deploy-builds-without-credentials-and-deploys-without-repository-code.md)); a local deploy runs the operator's own
 ([ADR-0048](0048-bind-cloudflare-delivery-to-the-recorded-commit.md#on-cloudflare-the-runner-deploy-keeps-repository-code-away-from-the-token)).
@@ -298,7 +300,9 @@ reservedPrefixes, snapshot, csp, operationsOrigin?, crossOrigins?, audience?, up
 `audience` and `upstreamHost` are a dev sandbox entry's (below). Each endpoint row is `{ id, kind,
 method, path, callers, requirement, admission, delegation, crossOrigin?, response?, cache?, authorization?, digest }`,
 and the manifest parser refuses a row whose digest does not describe its rules. `response`, `cache` and
-`authorization` are absent unless declared, so every other row keeps its digest. Array order has no meaning. The proxy makes one pass over one selected
+`authorization` are absent unless declared, so every other row keeps its digest. Array order has no meaning. An
+application row's method is `GET` or `POST`; `PUT`, `PATCH` and `DELETE` exist only on a relay row
+([ADR-0100](0100-an-application-relays-a-streamed-request-outside-its-transaction.md)). The proxy makes one pass over one selected
 endpoint:
 
 1. **Canonical path.** The raw path must have no empty segment, no `.` or `..`, no encoded `/` or `\`
@@ -331,24 +335,27 @@ endpoint:
 6. **Admission.** A session-authenticated request that is not `GET` must carry
    `Sec-Fetch-Site: same-origin`. A request with a body must carry one of the row's declared content types:
    `application/json` by default, `multipart/form-data` for a procedure with file fields, and
-   `application/x-www-form-urlencoded` for one that declares it. A request with a bearer is not session-authenticated, cookie or
+   `application/x-www-form-urlencoded` for one that declares it. A relay row admits any media type, a request without
+   `Content-Type` included: its admission names `*/*`, which no other row may name. A request with a bearer is not session-authenticated, cookie or
    not: a page cannot attach `Authorization` to another site's request without a preflight, and the proxy
    answers one only for an origin the environment lists on an endpoint the contract opens ("Cross-origin
    endpoints" below), so a bearer is explicit authority and needs no `Sec-Fetch-Site`.
 
 **Anonymous kinds.** An endpoint of an anonymous kind (`c.health`, `app.webhook`, the shell of a link SPA, a public
-SPA, `c.spa` with `access: { public: true }`, a public procedure, and a 0.4/0.5/0.6 `c.form`) has no callers. The proxy
-skips steps 3 to 5, mints no token and forwards the request. It does not forward a `px_` key or a session that arrives
-on such a request; only a `protocol` row (an installation entry's, or the composed ops row) keeps the `Authorization`
-header (below), and a webhook row that declares `authorization: 'forward'` keeps the sender's own. Admission
-still applies: the row admits only its content types, and a body a browser sends without a preflight is refused from
+SPA, `c.spa` with `access: { public: true }`, a public procedure, a relay row of `app.relay`, and a 0.4/0.5/0.6
+`c.form`) has no callers. The proxy skips steps 3 to 5, mints no token and forwards the request. It does not forward a
+`px_` key or a session that arrives on such a request; only a `protocol` row (an installation entry's, or the composed
+ops row) keeps the `Authorization` header (below), and a webhook row that declares `authorization: 'forward'` and
+every relay row keep the sender's own. Admission still applies: the row admits only its content types, and a body a browser sends without a preflight is refused from
 an origin the row does not admit (the browser admission matrix below). The body limit is the framework's, because
 `forward_auth` hands the proxy the headers and never the body. A webhook's signature is verified by the framework,
 not by the proxy.
 
 **A webhook's own `Authorization`.** A webhook whose verifier compares `Authorization` with its binding's secret
 (`{ basic: true }`, `{ bearer: true }`, [ADR-0012](0012-fabrika-app-runtime.md) §13) compiles to a row with
-`authorization: 'forward'`; only a `webhook` row may declare it. On that row the decision keeps the request's
+`authorization: 'forward'`. Every relay row carries it too
+([ADR-0100](0100-an-application-relays-a-streamed-request-outside-its-transaction.md)): a relay's handler reads the
+client's own bearer. Only a `webhook` or `relay` row may carry it. On that row the decision keeps the request's
 `Authorization` for the application and never reads it: no key lookup, no session, no token. It still removes a value
 that carries a `px_` key, as the header or inside Basic credentials, because a platform key sent to a webhook URL by
 mistake must not reach application code; a binding's secret therefore never contains `px_`. The decision signals the
@@ -376,7 +383,7 @@ it, and the proxy decides both:
   0.4/0.5/0.6 procedure's `crossOrigin: true` and a form's `crossOrigin: true | '*'` compile to the same two values. The
   row's digest covers it, and an approval shows it like any other change of the access surface
   ([ADR-0050](0050-approved-access.md)). No other kind may declare it: a link procedure, an export, an SPA, a
-  download, an upload, a webhook and a health endpoint are refused by the contract build, the artifact schema and the
+  download, an upload, a webhook, a relay and a health endpoint are refused by the contract build, the artifact schema and the
   manifest parser. `'any'` is for an anonymous row only.
 - **The environment names the origins.** Which pages may call differs between staging and production, so the
   origins are a fact of the environment, not of the contract. Control keeps them in the environment's registry row,
@@ -416,9 +423,9 @@ The proxy then decides, in the same pass as every other request of a contract ap
    decides nothing.
 5. **A body sent without a preflight is refused from an origin the row does not admit, at the request.** A browser
    sends `multipart/form-data` and `application/x-www-form-urlencoded` from any page without a preflight. On a public
-   row such a request, and any request to a 0.5.5 form row that admits `multipart/form-data`, whose `Origin` is neither
-   the application's own (`<scheme>://<host>` of the entry) nor admitted by the row is 403 `cross_origin`, before it
-   reaches the application: what the preflight refuses for a JSON body. A request without `Origin` passes, as a
+   row such a request, any request to a 0.5.5 form row that admits `multipart/form-data`, and any request to a relay
+   row (which admits every media type and answers no preflight) whose `Origin` is neither the application's own
+   (`<scheme>://<host>` of the entry) nor admitted by the row is 403 `cross_origin`, before it reaches the application: what the preflight refuses for a JSON body. A request without `Origin` passes, as a
    script's request does; `Origin: null` names no origin and is refused. The application does not repeat the check; it
    does not know the environment's origins.
 
@@ -431,6 +438,7 @@ The proxy enforces every row but the last, which needs the application's token k
 | Session, `GET`                                   | a query only: a session mutation is never `GET`                                                                                      |
 | Bearer, cross-origin                             | the proxy's preflight for an `environment` row and a listed origin; never a session                                                  |
 | Public, multipart or `urlencoded` (no preflight) | `Origin` must be the application's own, a listed origin (`environment`) or any (`any`); no `Origin` passes, `Origin: null` does not  |
+| Relay, any request                               | `Origin` must be the application's own; no `Origin` passes, `Origin: null` does not                                                  |
 | Public, `GET` mutation                           | in the application: a valid signed token in the input, verified as the input is parsed ([ADR-0012](0012-fabrika-app-runtime.md) §14) |
 
 Operations' error ingest keeps its own `Access-Control-Allow-Origin: *` on preflight-free simple requests: it is an
@@ -449,9 +457,10 @@ which `callerOf` maps to `agent` ([ADR-0090](0090-a-device-grant-reaches-an-appl
 application sees only that token.
 
 A workload token carries its kind in `ptype` and names its workload in `workload`: the job's or the
-webhook's name, a public procedure's endpoint id, or for `app` the consuming application's id. `callerOf` maps `app`
-to `app:<workload>` and `job`, `webhook` and `public` to no caller; `callerAdmittedAt` admits `app:<id>` only under
-`/__fabrika/connect/`. The caller `machine` refuses a workload token too, and neither `@fabrika/auth` nor
+webhook's name, a public procedure's endpoint id, a relay's `<mount>.relay` (a `public` workload,
+[ADR-0100](0100-an-application-relays-a-streamed-request-outside-its-transaction.md)), or for `app` the consuming
+application's id. `callerOf` maps `app` to `app:<workload>` and `job`, `webhook` and `public` to no caller;
+`callerAdmittedAt` admits `app:<id>` only under `/__fabrika/connect/`. The caller `machine` refuses a workload token too, and neither `@fabrika/auth` nor
 IAM's management and membership operations accept one, with one exception: a **job** that the approved contract
 declares `issues: '<link mount>'` calls `issueLink` for that mount and `revokeLink` for a link it issued. The schema
 reconcile records the mount with the job (`AppSchema.workloads[].issues`, from the approved artifact); IAM reads that
@@ -965,14 +974,15 @@ nothing. The surface serves no `requestDelegation`: only the proxy obtains a gra
   application environment. The bound (30 s, formerly 5 s) is the proxy's own constant: a proxy keeps the bound of its
   release until it is redeployed, and no protocol, variable or IAM state changes with it.
 - **A new row form needs a proxy that reads it.** A `public` row, a `capabilities` requirement, an `anyOf`
-  requirement, a file-response profile, a `cache` field and a webhook's `authorization: 'forward'` are each refused by an older proxy's strict parser, so a manifest that holds one never
+  requirement, a file-response profile, a `cache` field, a webhook's `authorization: 'forward'` and a relay row (its
+  kind, its methods `PUT`, `PATCH` and `DELETE`, and its content type `*/*`) are each refused by an older proxy's strict parser, so a manifest that holds one never
   reaches a proxy that would serve it without its rule. **Rollout:** a contract without them keeps every digest byte
   for byte. On Cloudflare the runner deploys the proxy Worker with the application. On Zerops Control refuses, before
   any effect, a deploy whose contract holds a row that no older release's proxy parses, while the namespace's proxy
   source is another than the one it deploys new placements from, and names the re-pin
   (`fabrika control namespaces update --namespace=<id> --proxy-source=current`). It judges each row with the strict
   row parser of 0.4.8, 0.5.5 and 0.6.0, the newest patch of each minor before 0.7 in the window
-  ([ADR-0062](0062-a-platform-release-serves-older-framework-releases.md)), so the six forms above are refused, and so
+  ([ADR-0062](0062-a-platform-release-serves-older-framework-releases.md)), so the seven forms above are refused, and so
   is any later one, without a list to keep. 0.7.0's parser is not a judge: Control does not record a pin's release, and
   a form only 0.7 reads would then reach a namespace pinned to 0.4–0.6, whose parser refuses the whole manifest. A row
   one of the judges parses deploys: every row of a 0.4, 0.5 or 0.6 application, and every row of a 0.7 or 0.8 one that

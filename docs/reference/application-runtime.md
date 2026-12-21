@@ -508,8 +508,9 @@ report-only CSP, `Report-To`, `Reporting-Endpoints` and `NEL`; the proxy strips 
 
 An application environment on Cloudflare runs in one Durable Object
 ([ADR-0065](../decisions/0065-an-application-on-cloudflare-runs-in-one-durable-object-per-environment.md)). The
-Worker's `fetch` (`createContractWorker`, `packages/app/src/cloudflare.ts`) answers a static request itself (the SPA
-files below), and for every other one removes `X-Fabrika-Tick`, sets
+Worker's `fetch` (`createContractWorker`, `packages/app/src/cloudflare.ts`) answers a static request (the SPA files
+below) and a relay request ([Relays](#relays)) itself, and for every other one removes `X-Fabrika-Tick` and
+`X-Fabrika-Relay-Step`, sets
 `X-Fabrika-Proxy-Secret` from `FABRIKA_PROXY_SECRET` and forwards the request to the object that
 `FABRIKA_APPLICATION_OBJECT` names in its `FABRIKA_APPLICATION` binding (`application` without the object variables, as
 an older deploy has); its `scheduled` sends that object the repair tick with the controller's `scheduledTime`. An ops
@@ -1495,6 +1496,115 @@ export const stripe = app.webhook('/hooks/stripe', {
 - A webhook has a key of principal kind `webhook` (`FABRIKA_WEBHOOK_<NAME>_KEY`), one per webhook declaration. Not
   covered: a provider that validates its URL with a `GET`, or that needs an answer body of its own other than Slack's
   challenge.
+
+## Relays
+
+```ts
+const check = app.step({ input: Call, output: Verdict }).handle(
+	async ({ input, ctx }) => {
+		const caller = await ctx.db.app('gate.forward').clients.list({
+			where: [['token_hash', '=', input.tokenHash]],
+		})
+		return { allowed: caller.items.length === 1 }
+	},
+)
+
+export const upstream = app.relay('/upstream', {
+	methods: ['GET', 'PUT'],
+	actions: ['gate.forward'],
+	steps: { check },
+	limits: { maxBytes: 67_108_864, timeoutMs: 120_000 },
+	egress: ['https://api.example.com'],
+}).handle(async ({ request, ctx }) => {
+	const verdict = await ctx.run.check({
+		tokenHash: await hashOf(request.headers.get('authorization')),
+	})
+	if (!verdict.allowed) return new Response(null, { status: 403 })
+	return fetch(upstreamUrl(request), {
+		method: request.method,
+		body: request.body,
+		redirect: 'manual',
+		signal: ctx.signal,
+	})
+})
+```
+
+`app.relay(prefix, { methods, actions, steps, limits?, egress?, clientCertificates? }).handle(({ request, ctx }) => Response)`
+serves every request below `prefix` with a handler that runs outside any transaction, and reaches the application's
+data only through its steps, `app.step({ input, output, limits? }).handle(({ input, ctx }) => output)`
+([ADR-0100](../decisions/0100-an-application-relays-a-streamed-request-outside-its-transaction.md)). The contract mounts
+it by name. It is for a client that speaks another HTTP API (a CLI with a base URL, an SDK): the application checks
+each request and forwards it upstream, with a credential the client never holds where a step answers one.
+
+- **The rows.** One row per declared method, id `<mount>.<method in lower case>`, kind `relay`, path `<prefix>/*`,
+  source the mount, no callers, no requirement, admission `{ contentTypes: ['*/*'], maxBytes }` and
+  `authorization: 'forward'` (`contract/build.ts`, `#relay`). The methods are a non-empty subset of `GET`, `POST`,
+  `PUT`, `PATCH` and `DELETE`, each once; `PUT`, `PATCH`, `DELETE` and `*/*` exist on no other row. The prefix is
+  literal (segments of unreserved characters, none starting with `.`, so no `:param` and no `*`), not `/`, not at or
+  under `/__fabrika` (`isRelayPath`), and no other mount's prefix or path, nor a public procedure's `http.path`, lies
+  at, under or above it. The build reserves the prefix, so a method the relay does not declare is refused there and
+  never reaches the root SPA. The relay's site in `declared` is `<mount>.relay`, with its actions and its egress.
+- **The proxy** reads no credential on a relay row and mints no token. It keeps the request's `Authorization` for the
+  application, unread, and removes a value that carries a `px_` key, with the `X-Fabrika-Forward-Authorization`
+  marker of a webhook's own `Authorization` ([ADR-0022](../decisions/0022-the-proxy-is-the-only-enforcement-point.md)
+  rule 3). It admits any media type, a request without `Content-Type` included. A request whose `Origin` is not the
+  entry's own is 403 `cross_origin`; a request without `Origin` passes, `Origin: null` does not, and no preflight is
+  answered: a relay row has no cross-origin form.
+- **The handler** gets `request`: the method, the raw path and query, the headers without any `FABRIKA_HOP_HEADERS`
+  name (`Authorization` kept), and the body as a stream that fails once it passes `maxBytes`, never buffered. A
+  declared `Content-Length` above `maxBytes` is a 413 `too_large` before it runs, and so is a handler that failed while
+  its body passed the bound (`implement/relay.ts`). `ctx` holds `run`, `signal` (the request's end or the relay's
+  `timeoutMs`) and `requestId`; there is no `ctx.db` (a type error), no `deps` (`serve` binds the relay without them;
+  its steps have them) and no stored file. The global `fetch`
+  reaches only the relay's `egress` while it runs. The answer is the handler's `Response` as it is. The maintenance
+  barrier counts the handler a read.
+- **A step** runs in one invocation's transaction, commit on return and rollback on a throw, admitted as a write. Its
+  input is validated by the approved schema before it runs and its output before the commit. It holds `ctx.app(action)`
+  and `ctx.db.app(action)` (insert and read on application tables whose policy names the action), `ctx.signal` and
+  `ctx.requestId`, as a public procedure's handler has them, and makes no network call. An action outside the relay's
+  `actions`, or one the workload's token lacks, is refused. A step that refuses with a 4xx rejects `ctx.run` with a
+  `RelayStepError` (`@fabrika/app/implement`) of that status, type and message. A step the maintenance barrier refuses
+  is the 503 `unavailable` (`MAINTENANCE_STEP_OUTCOME`), not reported: `ctx.run` rejects with a `RelayStepError` the
+  dispatcher answers, left uncaught, as `maintenanceRefusal()`, a 503 with `Retry-After` (`isMaintenanceStepRefusal`).
+  Any other failure is the fixed 500, reported. A 4xx left uncaught in the handler answers the request with its
+  status.
+- **Authority.** The relay is a workload of the kind `public` named `<mount>.relay` (`relaySite`), holding its
+  `actions`, so IAM's schema and Control's keys treat it as a public procedure's workload: `contractWorkloads` lists it,
+  Control issues its key as `FABRIKA_PROCEDURE_<…>_KEY`, and every step runs under the token IAM signs for that key.
+  `boot` refuses a relay without its key or without a `scoped(tables)` layer, and `serve` refuses a relay or a step
+  without `.handle`. IAM refuses an application schema in which a role grants an action of a `public` workload
+  (`packages/auth/src/app-schema.ts`, `appSchemaSchema`), so a relay's actions are granted by no role: give the relay
+  actions of its own.
+- **Where the handler runs.** On Bun the serving process dispatches a relay row like any request, after the proxy
+  secret and the endpoint check, runs its steps in process, and lifts the connection's idle timeout to the relay's
+  `timeoutMs` plus a second for that request; the test kit serves relays too (`kit.fetch`). A runtime without
+  `BootOptions.servesRelays` answers a relay row 503 `relay_elsewhere`. On Cloudflare the application's Worker answers
+  a relay row itself, before the object, and each `ctx.run` is a `POST` to the environment's object with the proxy
+  secret and `X-Fabrika-Relay-Step: <mount>.<step>`
+  ([ADR-0065](../decisions/0065-an-application-on-cloudflare-runs-in-one-durable-object-per-environment.md) §9); the
+  object runs the steps only. Cloudflare refuses a request body above the zone plan's limit before the Worker runs,
+  100 MB on the Free and Pro plans, which is no more than `RELAY_MAX_BYTES` (100 MiB): on those plans a relay receives
+  at most what the plan admits.
+- **Limits** (`RELAY_LIMITS`, `contract/defaults.ts`). The handler's ceiling stays below the 255 s Bun allows a
+  request's idle timeout, which the serving process lifts to it. A step's ceiling is the most a Cloudflare object runs one
+  handler, on every runtime, so a contract that runs on Bun also runs on Cloudflare. A relay declares at least one
+  method, one action and one step.
+
+  | Limit                       | Default | At most                     |
+  | --------------------------- | ------- | --------------------------- |
+  | `limits.maxBytes`           | 10 MiB  | 100 MiB (`RELAY_MAX_BYTES`) |
+  | `limits.timeoutMs`          | 60 s    | 240 s                       |
+  | a step's `limits.timeoutMs` | 10 s    | 25 s                        |
+
+- **Approval.** Control's diff shows a new relay mount with its methods, prefix, handler time and steps; each of its
+  rows as a call anyone sets off, with its body limit; and its workload's actions and egress. A row, a gained action
+  and a gained origin are closer-review lines (`packages/control/src/approval/diff.ts`).
+- **Rollout.** The relay is an additive protocol change
+  ([ADR-0062](../decisions/0062-a-platform-release-serves-older-framework-releases.md)). An older platform's artifact
+  reader and an older proxy's strict manifest parser refuse the `relay` kind, the methods `PUT`, `PATCH` and `DELETE`,
+  the content type `*/*` and the `relay` mount, so an application that declares a relay deploys only to an
+  installation whose platform release knows it, and a Zerops namespace pinned to an older proxy source refuses the
+  deploy until its proxy is current.
 
 ## Signed tokens
 

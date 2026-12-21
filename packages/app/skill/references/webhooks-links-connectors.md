@@ -1,4 +1,4 @@
-# references/webhooks-links-connectors.md — webhooks, share links and connectors
+# references/webhooks-links-connectors.md — webhooks, share links, connectors and relays
 
 Each of these lets someone in who is not a signed-in member of the scope. Ask the human before you add one, and say
 what it lets that caller do.
@@ -268,3 +268,153 @@ platform runs beside the application, with no route, no secret, no data and no i
 - A new image, size or cap waits for a person on a protected environment. In tests, `testKit(app, { services: { solver:
   (request) => … } })` stands in for it; without a stand-in a call answers `unavailable`. Bun does not run a service,
   and neither does the local Cloudflare run (Lopata cannot start one without network): there it answers `unavailable`.
+
+## Relays: in front of another HTTP API
+
+A relay serves every request below a prefix of its own, of the methods it names, and lets a client that speaks
+another API (a CLI with a base URL, an SDK) send its requests to the application, which checks each one and forwards
+it (ADR-0100). Its handler runs outside any transaction, so it may stream a large body and wait on the upstream; it
+reaches the data only through its steps, each a short transaction of its own. The relay's actions are its own
+workload's: add them to the vocabulary and to no role, because IAM refuses the schema when a role grants one.
+
+```ts src/vocabulary.ts
+import { defineVocabulary } from '@fabrika/app/contract'
+
+export const vocabulary = defineVocabulary({
+	app: 'tasks',
+	dimensions: {
+		org: { members: { manage: 'members.manage', list: 'tasks.read' } },
+		project: { in: 'org' },
+		task: { in: 'project' },
+	},
+	actions: {
+		'tasks.read': 'Read projects, tasks and comments',
+		'tasks.write': 'Create and edit projects, tasks and comments',
+		'tasks.assign': 'Assign a task to a member',
+		'members.manage': 'Invite and remove members',
+		'upstream.forward': 'Forward a request to the upstream API (the relay only)',
+	},
+	roles: {
+		owner: {
+			grants: ['tasks.read', 'tasks.write', 'tasks.assign', 'members.manage'],
+			member: { scope: 'org', assignableBy: ['owner'] },
+		},
+		member: {
+			grants: ['tasks.read', 'tasks.write'],
+			member: { scope: 'org', assignableBy: ['owner'] },
+		},
+	},
+})
+```
+
+```ts src/upstream/endpoints.ts
+import { z } from 'zod/v4'
+import { app } from '../app-kit'
+
+const Call = z.strictObject({ method: z.string(), path: z.string().max(2048) })
+const Verdict = z.strictObject({ allowed: z.boolean() })
+
+const check = app.step({ input: Call, output: Verdict })
+	.handle(({ input }) => ({
+		allowed: input.method === 'GET' || !input.path.startsWith('/upstream/admin/'),
+	}))
+
+/** The upstream API below /upstream: the client's own bearer goes on, after a step admitted the call. */
+export const upstream = app.relay('/upstream', {
+	methods: ['GET', 'PUT'],
+	actions: ['upstream.forward'],
+	steps: { check },
+	limits: { maxBytes: 67_108_864, timeoutMs: 120_000 },
+	egress: ['https://api.example.com'],
+})
+	.handle(async ({ request, ctx }) => {
+		const url = new URL(request.url)
+		const verdict = await ctx.run.check({
+			method: request.method,
+			path: url.pathname,
+		})
+		if (!verdict.allowed) return new Response(null, { status: 403 })
+		return fetch(
+			`https://api.example.com/${
+				url.pathname.slice('/upstream/'.length)
+			}${url.search}`,
+			{
+				method: request.method,
+				headers: {
+					authorization: request.headers.get('authorization') ?? '',
+					'content-type': request.headers.get('content-type')
+						?? 'application/octet-stream',
+				},
+				body: request.body,
+				redirect: 'manual',
+				signal: ctx.signal,
+			},
+		)
+	})
+```
+
+```ts fabrika.contract.ts
+import { app } from './src/app-kit'
+import { comments } from './src/comments/endpoints'
+import { github, integrations } from './src/github/endpoints'
+import { members } from './src/members/endpoints'
+import { priorities } from './src/priorities/endpoints'
+import { products } from './src/products/endpoints'
+import { projects } from './src/projects/endpoints'
+import { reports } from './src/reports/endpoints'
+import { shared, sharing } from './src/sharing/endpoints'
+import { tasks } from './src/tasks/endpoints'
+import { upstream } from './src/upstream/endpoints'
+
+export const contract = app.contract((c) => ({
+	api: c.rpc('/api', {
+		projects,
+		tasks,
+		comments,
+		reports,
+		members,
+		priorities,
+		integrations,
+		sharing,
+		products,
+	}),
+	files: {
+		attachments: c.files({
+			types: ['image/png', 'image/jpeg', 'application/pdf', 'text/plain'],
+			maxBytes: 5242880,
+		}),
+	},
+	site: c.spa('/', { dir: 'dist/web', access: { member: true } }),
+	health: c.health('/healthz'),
+	github,
+	shared,
+	upstream,
+}))
+```
+
+- The contract mounts it by name, `upstream,` (above, with this file's other mounts). Each method is a row of its own
+  at `/upstream/*`; `methods` are of `GET`, `POST`, `PUT`, `PATCH` and `DELETE`. The prefix is literal, never `/`,
+  never under `/__fabrika`, and no other mount's prefix or path lies at, under or above it.
+- The rows are anonymous: the proxy reads no credential and mints no token, and passes the client's own
+  `Authorization` on unread (a `px_` key is removed). Checking that bearer is the relay's job. Any media type is
+  admitted. A browser page on another origin is refused (`cross_origin`); a relay is for clients that are not pages.
+- The handler gets `request` (the method, the raw path and query, the headers without the platform's, the body as a
+  stream) and `ctx` with `run`, `signal` and `requestId`. It has no `ctx.db`, no `deps` (its steps have them), no files
+  and no secret, and `fetch` reaches only its `egress`. A body larger than `limits.maxBytes` (10 MiB by default, at
+  most 100 MiB) fails the stream, and a declared larger `Content-Length` is a 413 before the handler runs.
+  `limits.timeoutMs` (60 s by default, at most 240 s) bounds the handler, the body's streaming included; pass
+  `ctx.signal` to `fetch`.
+- A step is `app.step({ input, output, limits? }).handle(…)`, called as `ctx.run.<name>(input)`. Its input and output
+  are strict schemas, validated both ways. It runs in one transaction (a throw rolls it back) as the relay's workload,
+  with `ctx.app('<action>')` and `ctx.db.app('<action>')` over application tables (`scope: { app }`) whose policy names
+  the relay's actions, as a public procedure has them; it makes no network call. Check the caller or record what was
+  forwarded there; this example's step decides from its input only. A credential the upstream needs comes back from a
+  step as a value: never log it. `limits.timeoutMs` of a step is 10 s by default, at most 25 s.
+- A step that throws a 4xx (`ConflictError`, `HttpError(403, …)`) rejects `ctx.run` with a `RelayStepError`
+  (`@fabrika/app/implement`) of that `status`, `type` and `message`. A step that maintenance refuses rejects it with
+  the 503 `unavailable`; let that one go, and the relay answers the maintenance 503 with `Retry-After`. Any other
+  failure is the fixed 500. Answer the client from a 4xx, or let it go: the relay then answers that status.
+- On Cloudflare the application's Worker runs the handler, outside the environment's object, and each step crosses
+  to the object. Cloudflare refuses a body above the zone plan's limit (100 MB on Free and Pro) before the Worker runs.
+- In tests `kit.fetch('/upstream/…', { method: 'PUT', body })` reaches the relay through the kit's proxy. Stub the
+  upstream with `spyOn(globalThis, 'fetch')` before `testKit(…)`, so the kit's egress guard wraps the stub.
