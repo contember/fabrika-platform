@@ -61,6 +61,7 @@ import type {
 	TerminalFailure,
 } from '@fabrika/auth-core'
 import { EmailDeliveryError, type EmailSender, pickEmailEnvironment } from '@fabrika/email'
+import { cloudflareBindingEmailProviders, type SendEmailBinding } from '@fabrika/email/cloudflare-binding'
 import { installationMailSender, PLATFORM_MAIL_CAPABILITIES } from '@fabrika/email/platform'
 import { builtinEmailProviders } from '@fabrika/email/providers'
 import argon2Wasm from '@phi-ag/argon2/argon2.wasm'
@@ -119,6 +120,11 @@ export interface WorkerBindings extends
 	FABRIKA_IAM_PROVISIONING_KEY?: string
 	/** Control's public origin: with a provider and the provisioning key, IAM's mail goes through Control's relay. */
 	FABRIKA_CONTROL_URL?: string
+	/**
+	 * Cloudflare Email Service's `send_email` binding (`SEND_EMAIL_BINDING`), declared only while the installation's
+	 * provider is `cloudflare-binding`: IAM's own transport then needs no API token.
+	 */
+	FABRIKA_EMAIL?: SendEmailBinding
 	/** The mail transport's vars and secrets, whichever provider they name. */
 	[emailVariable: `FABRIKA_EMAIL_${string}`]: string | undefined
 }
@@ -160,7 +166,7 @@ export function iamEnv(bindings: WorkerBindings): Env {
 		FABRIKA_IAM_SIGNING_KEYS: bindings.FABRIKA_IAM_SIGNING_KEYS ?? '',
 		FABRIKA_IAM_PROVISIONING_KEY: bindings.FABRIKA_IAM_PROVISIONING_KEY ?? '',
 		EMAIL_CONFIG: pickEmailEnvironment(bindings),
-		EMAIL_PROVIDERS: builtinEmailProviders,
+		EMAIL_PROVIDERS: { ...builtinEmailProviders, ...cloudflareBindingEmailProviders(bindings.FABRIKA_EMAIL) },
 		PASSWORD_HASHING: WORKER_PASSWORD_HASHING,
 		...(relay === undefined ? {} : { PLATFORM_EMAIL_SENDER: relay }),
 	}

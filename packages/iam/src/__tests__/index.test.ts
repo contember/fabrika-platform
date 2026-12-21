@@ -1,4 +1,6 @@
 import { MAX_ACCESS_TOKEN_BYTES, MAX_KEY_LIFETIME_SECONDS, type PermissionEntry } from '@fabrika/auth-core'
+import { emailSenderFromEnv } from '@fabrika/email'
+import { CLOUDFLARE_BINDING_EMAIL_PROVIDER, type SendEmailBuilder } from '@fabrika/email/cloudflare-binding'
 import { installationMailKey, PLATFORM_MAIL_SEND_PATH } from '@fabrika/email/platform'
 import { builtinEmailProviders } from '@fabrika/email/providers'
 import { ResendEmailSender } from '@fabrika/email/resend'
@@ -591,7 +593,35 @@ describe('the IAM Worker environment', () => {
 		})
 
 		expect(env.EMAIL_CONFIG?.['FABRIKA_EMAIL_RESEND_API_KEY']).toBe('private-resend-key')
-		expect(env.EMAIL_PROVIDERS).toBe(builtinEmailProviders)
+		expect(env.EMAIL_PROVIDERS).toEqual(builtinEmailProviders)
+	})
+
+	test('sends through the send_email binding when the Worker holds it and the transport names it', async () => {
+		const sent: SendEmailBuilder[] = []
+		const env = iamEnv({
+			...workerBindings(freshDb()),
+			FABRIKA_EMAIL_PROVIDER: CLOUDFLARE_BINDING_EMAIL_PROVIDER,
+			FABRIKA_EMAIL_FROM: 'Fabrika <auth@example.com>',
+			FABRIKA_EMAIL: {
+				async send(message) {
+					sent.push(message)
+					return { messageId: 'cf-1' }
+				},
+			},
+		})
+		const sender = emailSenderFromEnv(env.EMAIL_CONFIG ?? {}, env.EMAIL_PROVIDERS ?? {})
+		const result = await sender?.send({ to: 'person@example.com', subject: 'Hi', text: 'Hello', idempotencyKey: 'k-1' }, new AbortController().signal)
+		expect(result?.provider).toBe(CLOUDFLARE_BINDING_EMAIL_PROVIDER)
+		expect(sent.map((message) => message.from)).toEqual([{ email: 'auth@example.com', name: 'Fabrika' }])
+	})
+
+	test('refuses cloudflare-binding as an unknown provider when the Worker holds no binding', () => {
+		const env = iamEnv({
+			...workerBindings(freshDb()),
+			FABRIKA_EMAIL_PROVIDER: CLOUDFLARE_BINDING_EMAIL_PROVIDER,
+			FABRIKA_EMAIL_FROM: 'auth@example.com',
+		})
+		expect(() => emailSenderFromEnv(env.EMAIL_CONFIG ?? {}, env.EMAIL_PROVIDERS ?? {})).toThrow('FABRIKA_EMAIL_PROVIDER must be none or one of')
 	})
 
 	test("sends through Control's relay under the key derived from the provisioning key, as Zerops does from the RPC key", async () => {

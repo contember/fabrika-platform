@@ -1,5 +1,5 @@
 import { builtinEmailProviderVariables } from '@fabrika/email/providers'
-import { D1Database, NO_IMPORTABLE_ENV_FLAG, NO_PROCESS_ENV_FLAG, Worker } from '@fabrika/provider-cloudflare'
+import { D1Database, EmailService, NO_IMPORTABLE_ENV_FLAG, NO_PROCESS_ENV_FLAG, Worker } from '@fabrika/provider-cloudflare'
 import { afterAll, beforeEach, describe, expect, test } from 'bun:test'
 import config, { buildIamWorker, iamPipelineSecrets, iamPipelineVars } from './fabrika.config'
 import oblakaDefinition from './oblaka'
@@ -279,7 +279,7 @@ describe('IAM resource graph', () => {
 		delete noKey['FABRIKA_EMAIL_RESEND_API_KEY']
 		expect(() => buildIamWorker({ env: 'prod', domain: REMOTE_DOMAIN }, noKey)).toThrow('FABRIKA_EMAIL_RESEND_API_KEY')
 		expect(() => iamPipelineVars({ ...REMOTE_SOURCE, FABRIKA_EMAIL_PROVIDER: 'smtp' })).toThrow(
-			'FABRIKA_EMAIL_PROVIDER must be none or one of: ahasend, brevo, cloudflare, lettermint, postmark, resend, ses, smartemailing',
+			'FABRIKA_EMAIL_PROVIDER must be none or one of: ahasend, brevo, cloudflare, cloudflare-binding, lettermint, postmark, resend, ses, smartemailing',
 		)
 	})
 
@@ -338,6 +338,37 @@ describe('IAM resource graph', () => {
 		const noAccount = { ...cloudflare }
 		delete noAccount['FABRIKA_EMAIL_CLOUDFLARE_ACCOUNT_ID']
 		expect(() => buildIamWorker({ env: 'prod', domain: REMOTE_DOMAIN }, noAccount)).toThrow('FABRIKA_EMAIL_CLOUDFLARE_ACCOUNT_ID is missing')
+	})
+
+	test('cloudflare-binding declares the send_email binding for the sender alone, and hands no secret', () => {
+		const viaBinding = {
+			...REMOTE_SOURCE,
+			FABRIKA_EMAIL_PROVIDER: 'cloudflare-binding',
+			FABRIKA_EMAIL_FROM: 'Fabrika <auth@example.com>',
+		}
+		const worker = buildIamWorker({ env: 'prod', domain: REMOTE_DOMAIN }, viaBinding)
+
+		expect(worker.options.vars).toMatchObject({
+			FABRIKA_EMAIL_PROVIDER: 'cloudflare-binding',
+			FABRIKA_EMAIL_FROM: 'auth@example.com',
+			FABRIKA_EMAIL_FROM_NAME: 'Fabrika',
+		})
+		expect(iamPipelineSecrets(viaBinding).filter((name) => name.startsWith('FABRIKA_EMAIL_'))).toEqual([])
+		const declared = worker.options.bindings?.['FABRIKA_EMAIL']
+		if (!(declared instanceof EmailService)) throw new Error('expected a send_email binding')
+		expect(declared.configureBinding({ config: {}, binding: 'FABRIKA_EMAIL', env: 'prod' }).send_email).toEqual([
+			{
+				name: 'FABRIKA_EMAIL',
+				destination_address: undefined,
+				allowed_destination_addresses: undefined,
+				allowed_sender_addresses: ['auth@example.com'],
+				remote: undefined,
+			},
+		])
+
+		const resend = { ...REMOTE_SOURCE, FABRIKA_EMAIL_PROVIDER: 'resend', FABRIKA_EMAIL_FROM: 'auth@example.com', FABRIKA_EMAIL_RESEND_API_KEY: 'k' }
+		expect(buildIamWorker({ env: 'prod', domain: REMOTE_DOMAIN }, resend).options.bindings?.['FABRIKA_EMAIL']).toBeUndefined()
+		expect(buildIamWorker({ env: 'prod', domain: REMOTE_DOMAIN }, REMOTE_SOURCE).options.bindings?.['FABRIKA_EMAIL']).toBeUndefined()
 	})
 
 	test("writes Control's origin for the mail relay only where the deploy names one, beside the provisioning key", () => {

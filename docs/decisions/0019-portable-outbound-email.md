@@ -477,3 +477,14 @@ a binding exists only inside a Worker that declares it, so IAM's Worker, Control
 application on either cloud could not share one transport configured through `FABRIKA_EMAIL_*`. The REST API is one
 `fetch` from every runtime, behind the same registry and the same variables. A binding-backed sender stays possible as
 a composition input of a Worker-only composition, the way Directory is one.
+
+## Amended 2026-12-21: Cloudflare compositions may select `cloudflare-binding`
+
+The two Cloudflare compositions, Control's Worker and IAM's Worker, may select `FABRIKA_EMAIL_PROVIDER=cloudflare-binding`
+(`@fabrika/email/cloudflare-binding`). Each adds the provider to its registry only while its Worker holds the
+`send_email` binding `FABRIKA_EMAIL`, which the deploy declares, restricted to the `FABRIKA_EMAIL_FROM` address, only
+for that provider. The provider has no variables beyond the sender. Why: it removes the long-lived Email Sending API token
+from the platform Workers. The cost: one more provider name that exists on one runtime only. It is in no other
+registry, so every other composition refuses it as an unknown provider, and Control refuses to copy it into a deploy
+that does not reach the relay (an application pinned before 0.7.0), because there is no credential to copy.
+Everything else keeps one REST transport, the alternative above included.

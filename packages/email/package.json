@@ -45,6 +45,11 @@
 			"types": "./src/cloudflare.ts",
 			"default": "./src/cloudflare.ts"
 		},
+		"./cloudflare-binding": {
+			"bun": "./src/cloudflare-binding.ts",
+			"types": "./src/cloudflare-binding.ts",
+			"default": "./src/cloudflare-binding.ts"
+		},
 		"./lettermint": {
 			"bun": "./src/lettermint.ts",
 			"types": "./src/lettermint.ts",

@@ -10,7 +10,8 @@
 
 import type { IamRpc } from '@fabrika/auth'
 import { readEnvironmentName } from '@fabrika/auth-core'
-import { type EmailSender, emailSenderFromEnv, pickEmailEnvironment } from '@fabrika/email'
+import { type EmailProviderRegistry, type EmailSender, emailSenderFromEnv, pickEmailEnvironment } from '@fabrika/email'
+import { cloudflareBindingEmailProviders, type SendEmailBinding } from '@fabrika/email/cloudflare-binding'
 import { builtinEmailProviders } from '@fabrika/email/providers'
 import type { GitHubAppFetch } from '@fabrika/github-app'
 import type { BlobStore, HttpService, JobQueue } from '@fabrika/platform'
@@ -67,6 +68,11 @@ export interface WorkerBindings
 	MAIL_QUEUE?: Queue<MailDispatchMessage>
 	/** The relay's message content (`fabrika-mail-content`), one object per message: a D1 row holds at most 2,000,000 bytes. */
 	MAIL_CONTENT?: R2Bucket
+	/**
+	 * Cloudflare Email Service's `send_email` binding (`SEND_EMAIL_BINDING`), declared only while the installation's
+	 * provider is `cloudflare-binding`: the transport then needs no API token.
+	 */
+	FABRIKA_EMAIL?: SendEmailBinding
 	/** The single Cloudflare account selected by this composition root. */
 	CLOUDFLARE_ACCOUNT_ID?: string
 	/** Account-wide deploy credential. It is passed to the runner only for a live deploy. */
@@ -93,6 +99,11 @@ export interface WorkerBindings
 	IAM?: IamRpc & HttpService
 }
 
+/** The built-in providers, and `cloudflare-binding` while the Worker holds its binding. */
+function emailProviders(bindings: WorkerBindings): EmailProviderRegistry {
+	return { ...builtinEmailProviders, ...cloudflareBindingEmailProviders(bindings.FABRIKA_EMAIL) }
+}
+
 /** The transport each bindings object holds, parsed once: workerd hands every invocation of an isolate the same `env`. */
 const mailByBindings = new WeakMap<WorkerBindings, InstallationMail>()
 
@@ -101,7 +112,7 @@ const senderByBindings = new WeakMap<WorkerBindings, EmailSender | null>()
 
 function installationSender(bindings: WorkerBindings): EmailSender | null {
 	if (senderByBindings.has(bindings)) return senderByBindings.get(bindings) ?? null
-	const sender = installationMail(bindings).kind === 'transport' ? emailSenderFromEnv(pickEmailEnvironment(bindings), builtinEmailProviders) : null
+	const sender = installationMail(bindings).kind === 'transport' ? emailSenderFromEnv(pickEmailEnvironment(bindings), emailProviders(bindings)) : null
 	senderByBindings.set(bindings, sender)
 	return sender
 }
@@ -133,7 +144,7 @@ const relayOf = (bindings: WorkerBindings): { MAIL_RELAY?: MailRelay } => {
 function installationMail(bindings: WorkerBindings): InstallationMail {
 	const known = mailByBindings.get(bindings)
 	if (known !== undefined) return known
-	const mail = readInstallationMail(pickEmailEnvironment(bindings), builtinEmailProviders, CLOUDFLARE_MAIL_REMEDY)
+	const mail = readInstallationMail(pickEmailEnvironment(bindings), emailProviders(bindings), CLOUDFLARE_MAIL_REMEDY)
 	mailByBindings.set(bindings, mail)
 	return mail
 }

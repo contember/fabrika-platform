@@ -1,5 +1,6 @@
 import { schemaFromContract } from '@fabrika/app/contract'
 import { contractDigest } from '@fabrika/auth-core'
+import type { SendEmailBuilder } from '@fabrika/email/cloudflare-binding'
 import { hashPlatformKey, installationMailKey } from '@fabrika/email/platform'
 import { uuidv7 } from '@fabrika/platform'
 import { cloudflareArtifact, cloudflareArtifactCodec, type CloudflareRunnerJob, cloudflareStoredTargetCodec } from '@fabrika/provider-cloudflare'
@@ -174,6 +175,52 @@ describe("the Cloudflare composition's mail transport", () => {
 				remedy: CLOUDFLARE_MAIL_REMEDY,
 			})
 			expect(JSON.stringify(invalid.MAIL_TRANSPORT)).not.toContain('re_private')
+		} finally {
+			harness.sqlite.close()
+		}
+	})
+})
+
+describe("the Cloudflare composition's send_email binding", () => {
+	const viaBinding = { FABRIKA_EMAIL_PROVIDER: 'cloudflare-binding', FABRIKA_EMAIL_FROM: 'Fabrika <mail@example.test>' }
+
+	test('sends the relay through the binding while the Worker holds it, with no provider credential', async () => {
+		const harness = createHarness()
+		try {
+			const sent: SendEmailBuilder[] = []
+			const { queue, bucket } = relayBindings()
+			const env = controlEnv({
+				...workerBindings(harness),
+				...viaBinding,
+				MAIL_QUEUE: queue,
+				MAIL_CONTENT: bucket,
+				FABRIKA_EMAIL: {
+					async send(message) {
+						sent.push(message)
+						return { messageId: 'cf-1' }
+					},
+				},
+			}, () => {})
+			expect(env.MAIL_TRANSPORT).toEqual({ kind: 'transport', transport: { variables: viaBinding, secretNames: new Set() } })
+			const result = await env.MAIL_RELAY?.sender?.send(
+				{ to: 'person@example.test', subject: 'Hi', text: 'Hello', idempotencyKey: 'k-1' },
+				new AbortController().signal,
+			)
+			expect(result?.provider).toBe('cloudflare-binding')
+			expect(sent.map((message) => message.from)).toEqual([{ email: 'mail@example.test', name: 'Fabrika' }])
+		} finally {
+			harness.sqlite.close()
+		}
+	})
+
+	test('without the binding the provider is unknown, and the Worker keeps serving', () => {
+		const harness = createHarness()
+		try {
+			expect(controlEnv({ ...workerBindings(harness), ...viaBinding }, () => {}).MAIL_TRANSPORT).toEqual({
+				kind: 'invalid',
+				reason: expect.stringContaining('FABRIKA_EMAIL_PROVIDER must be none or one of'),
+				remedy: CLOUDFLARE_MAIL_REMEDY,
+			})
 		} finally {
 			harness.sqlite.close()
 		}
