@@ -26,6 +26,10 @@ import {
 	OPS_ROW_ID,
 	OPS_ROW_PATH,
 	parseAppEnvironmentId,
+	PLATFORM_PATH_PREFIX,
+	RELAY_CONTENT_TYPE,
+	RELAY_MAX_BYTES,
+	RELAY_METHODS,
 	requirementDigest,
 } from '@fabrika/auth-core'
 import { z } from 'zod'
@@ -290,10 +294,12 @@ const requirementSchema = z.discriminatedUnion('kind', [
 		capabilities: z.record(nameSchema, capabilitySchema).refine((capabilities) => Object.keys(capabilities).length >= 2, 'at least two capabilities'),
 	}).strict(),
 ])
+// `*/*` admits any media type, so only a relay row's own admission may name it.
 const admissionSchema = z.object({
-	contentTypes: z.array(nameSchema).nonempty(),
+	contentTypes: z.array(nameSchema.refine((type) => type !== RELAY_CONTENT_TYPE)).nonempty(),
 	maxBytes: z.number().int().positive().nullable(),
 }).strict()
+
 const endpointRuleFields = {
 	id: nameSchema,
 	method: z.enum(['GET', 'POST']),
@@ -326,6 +332,22 @@ export const proxyEndpointRowSchema = z.union([
 		cache: z.union([z.literal('immutable'), z.object({ maxAgeSeconds: z.number().int().min(1).max(MAX_CACHE_AGE_SECONDS) }).strict()]).optional(),
 		authorization: z.literal('forward').optional(),
 	}).strict(),
+	// A relay row (ADR-0100): any media type up to its bound, below a terminal wildcard, the caller's own Authorization
+	// forwarded; the only row of the methods PUT, PATCH and DELETE.
+	z.object({
+		...endpointRuleFields,
+		kind: z.literal('relay'),
+		method: z.enum(RELAY_METHODS),
+		path: endpointRuleFields.path.refine(isRelayPath),
+		admission: z.object({
+			contentTypes: z.tuple([z.literal(RELAY_CONTENT_TYPE)]),
+			maxBytes: z.number().int().positive().max(RELAY_MAX_BYTES),
+		}).strict(),
+		callers: z.tuple([]),
+		requirement: z.null(),
+		delegation: z.null(),
+		authorization: z.literal('forward'),
+	}).strict(),
 	// A public SPA is a fixed static row: it serves GET only and admits no body.
 	z.object({
 		...endpointRuleFields,
@@ -346,8 +368,8 @@ export const proxyEndpointRowSchema = z.union([
 	(row) => !('cache' in row) || row.cache === undefined || (row.kind === 'public' && row.method === 'GET'),
 	'only a public GET query caches its answer',
 ).refine(
-	(row) => !('authorization' in row) || row.authorization === undefined || row.kind === 'webhook',
-	"only a webhook forwards the request's Authorization",
+	(row) => !('authorization' in row) || row.authorization === undefined || row.kind === 'webhook' || row.kind === 'relay',
+	"only a webhook or a relay forwards the request's Authorization",
 ).refine(
 	(row) => row.digest === requirementDigest(row),
 	'endpoint digest does not match its rules',
@@ -358,6 +380,17 @@ export const proxyEndpointRowSchema = z.union([
 >
 
 const OPS_ROW = opsProxyRow()
+
+/**
+ * A relay's `<prefix>/*`: a literal prefix below the root and outside the framework's own, so a relay never takes the
+ * whole host or a platform path, and the prefix never varies with a parameter.
+ */
+function isRelayPath(path: string): boolean {
+	if (!path.endsWith('/*') || path === '/*' || path === PLATFORM_PATH_PREFIX || path.startsWith(`${PLATFORM_PATH_PREFIX}/`)) {
+		return false
+	}
+	return !path.split('/').some((segment) => segment.startsWith(':'))
+}
 
 /** The ops row exactly as `opsProxyRow()` builds it: every field a literal, its digest included. */
 const opsProxyEndpointRowSchema = z.object({

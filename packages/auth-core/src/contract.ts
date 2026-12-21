@@ -168,6 +168,9 @@ export type RpcCaller = 'human' | 'machine' | 'agent'
 /** An application row's method. `PUT`, `PATCH` and `DELETE` exist only on a relay row (ADR-0100). */
 export type EndpointMethod = 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE'
 
+/** The path prefix the platform owns on every application host: no authored path lies at or under it. */
+export const PLATFORM_PATH_PREFIX = '/__fabrika'
+
 /** The methods a relay mount may declare, each its own row (ADR-0100). */
 export const RELAY_METHODS = ['DELETE', 'GET', 'PATCH', 'POST', 'PUT'] as const satisfies readonly EndpointMethod[]
 
@@ -175,6 +178,9 @@ export type RelayMethod = (typeof RELAY_METHODS)[number]
 
 /** The one content type of a relay row's admission: any media type (ADR-0100). No other row names it. */
 export const RELAY_CONTENT_TYPE = '*/*'
+
+/** The largest body a relay row admits: the bound the contract build, the artifact parser and the proxy share. */
+export const RELAY_MAX_BYTES = 100 * 1024 * 1024
 
 /** Kinds that verify a credential, check the caller kind and the requirement. */
 export type CredentialedEndpointKind = 'query' | 'mutation' | 'spa' | 'upload' | 'download'
