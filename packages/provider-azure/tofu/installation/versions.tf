@@ -16,6 +16,12 @@ provider "azurerm" {
     storage {
       data_plane_available = false
     }
+
+    # A deleted vault of the same name holds a removed installation's secrets. Making one fails then, as the template
+    # does, instead of bringing the old one back unasked.
+    key_vault {
+      recover_soft_deleted_key_vaults = false
+    }
   }
 
   subscription_id     = var.subscription_id

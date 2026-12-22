@@ -9,19 +9,23 @@
 // - **Not the container apps' own secrets.** A value written there is gone with its app, Control's vault key among them,
 //   and every change of an app sends its whole set of secrets again, so each deploy would have to carry every value.
 //   The services name a secret of their vault instead, so no template holds a value (ADR-0092).
-// - **Roles alone open it.** Access policies are off. Each service's identity reads (`Key Vault Secrets User`) and
-//   writes nothing; who writes is the operator, with a role they give themselves. `Contributor` on the group reads no
-//   secret by itself, but it may run a container as a service's identity, which does: the group stays the operator's.
+// - **Roles alone open it.** Access policies are off, and the list of them that the reference asks for is empty. Each
+//   service's identity reads (`Key Vault Secrets User`) and writes nothing; who writes is the operator, with a role they
+//   give themselves. `Contributor` on the group reads no secret by itself, but it may write one through Resource
+//   Manager, which asks for no role on the vault's data, and run a container as a service's identity, which reads: the
+//   group stays the operator's.
 // - **Its endpoint is public**, as the storage account's is: every request has to carry a token of an identity with a
-//   role. Container Apps reads the secrets from outside the platform's network, so closing it to the network would
-//   close it to the services.
+//   role.
 // - **A deleted vault or secret can be brought back for 90 days, and nobody can purge it sooner.** Without Control's
 //   vault key every application's stored secret is lost. The price is a removed installation's: its vaults' names stay
-//   taken for those days, so another one of the same registry's name names another prefix (`keyVaultPrefix`).
+//   taken for those days, so another one of the same registry's name names another prefix (`keyVaultPrefix`). A vault
+//   brought back has its secrets and not its role assignment, which has to be made again.
 // - **No lock of its own**, for the storage account's reason: a delete lock refuses to remove the role assignments too.
 //
 // UNVERIFIED, from Microsoft's reference and none deployed: the API version; that an assignment on a vault takes the
 // relative scope; that Container Apps reads a secret with the user-assigned identity within minutes of the deployment.
+// Nor does Microsoft say where Container Apps reads it from: the endpoint is public because closing it to the platform's
+// network might close it to the services.
 
 import { ROLE_ASSIGNMENT_API_VERSION } from '../azure/placement'
 import type { TemplateResource } from './group-template'
@@ -62,6 +66,7 @@ export function platformVaultResources(model: AzureInstallationModel): readonly 
 					tenantId: '[subscription().tenantId]',
 					sku: { family: 'A', name: 'standard' },
 					enableRbacAuthorization: true,
+					accessPolicies: [],
 					enableSoftDelete: true,
 					softDeleteRetentionInDays: VAULT_SOFT_DELETE_DAYS,
 					enablePurgeProtection: true,
