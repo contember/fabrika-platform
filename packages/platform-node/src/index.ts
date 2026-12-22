@@ -51,7 +51,7 @@ export {
 	type S3ClientSource,
 	storageClients,
 } from './blob-s3'
-export { openBlobStore } from './blob-store'
+export { openBlobStore, openFileObjectStore } from './blob-store'
 export {
 	CONNECTION_CAPACITY_MESSAGE,
 	ConnectionCapacityError,

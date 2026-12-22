@@ -37,8 +37,8 @@ Checked against the code at `11e8da5bf`. Each lands in Control, a neutral librar
 above uses it. Ordered by what blocks a first deploy on any of them.
 
 Built since, each in `main`: N1 (#364), N2 (#359), N3 (#358), N4's test (#356), N5 (#365, #360) and N7 (#362, #363).
-Of N6, the `BlobStore` over Blob Storage is built (`AzureBlobStore` in `platform-node`, for the platform's own objects);
-its `FileObjectStore` is not.
+N6 is built for Azure: `AzureBlobStore` in `platform-node` is the `BlobStore` of the platform's own objects and the
+`FileObjectStore` of an application's files.
 Their sections below keep the analysis as it was written. What a cloud still adds over them is its own: on AWS, the S3
 part writer and the presigned read the build fetches with ([the AWS checklist](aws-provider.md#b-the-aws-package-in-order),
 step 5), and Control's composition root that hands Control's source client to the provider (step 12).

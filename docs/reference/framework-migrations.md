@@ -46,6 +46,10 @@ origin listed twice, a value that is not an exact origin, or an origin on the ap
 test kit took such a list, so a test that passes one fails once the pin is raised; give it the list the application
 deploys with.
 
+`IDENTITY_ENDPOINT` and `IDENTITY_HEADER`, in which Azure tells a container where its identity's tokens are, belong to
+the framework, on every platform: they leave the environment before the application loads, and its `deps` do not get
+them. An application with a variable of its own by one of these names renames it.
+
 `fabrika-check` prints the number of hints instead of listing them; `fabrika-check --hints` lists them as 0.8 did. A
 script that reads the hints from its output passes `--hints`. Printing the count changes no refusal and not the exit
 status.

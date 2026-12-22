@@ -173,10 +173,12 @@ Read this before moving a service onto this driver.
   `storageConnectionProblems`, not `instanceof`.
 - **`openBlobStore(source, prefix)`** (`blob-store.ts`) opens a platform service's store: Blob Storage when
   `<prefix>_CREDENTIALS` is `managed-identity`, S3 otherwise, `undefined` without a connection. Control's run logs and
-  Operations' payloads go through it; an application's files do not, and stay on `parseStorageConnection`.
-- **`AzureBlobStore`** (`blob-azure.ts`) is a `BlobStore` only, over the REST API without an SDK (ADR-0096). Its bearer
-  goes to `https://<account>.blob.core.windows.net` alone, no redirect is followed, and `AzureBlobError` holds no URL,
-  key, token or answer text. Only `BlobNotFound` is an absent object; a missing container throws.
+  Operations' payloads go through it. `openFileObjectStore` opens an application's files' store by the same choice.
+- **`AzureBlobStore`** (`blob-azure.ts`) is both a `BlobStore` and a `FileObjectStore`, over the REST API without an SDK
+  (ADR-0096). Its bearer goes to `https://<account>.blob.core.windows.net` alone, no redirect is followed, and
+  `AzureBlobError` holds no URL, key, token or answer text. Only `BlobNotFound` is an absent object; a missing container
+  throws. `write` relies on `If-None-Match: *`, never on a check before it, and tells its own object from another's by
+  its metadata when an answer was lost.
 - **`azure-identity.ts`** (`@fabrika/platform-node/azure-identity`): `managedIdentityTokens(options)`: the bearer tokens
   of the managed identity the container runs as, for one resource. One `GET` to `IDENTITY_ENDPOINT` with
   `IDENTITY_HEADER`, both read from the environment at each fetch; `http:` only to the loopback or a link-local address

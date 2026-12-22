@@ -63,6 +63,8 @@ const PUBLIC_VARIABLES: ReadonlySet<string> = new Set<FrameworkVariableName>([
 	'FABRIKA_APP_STORAGE_REGION',
 	'FABRIKA_APP_STORAGE_ADDRESSING',
 	'FABRIKA_APP_STORAGE_CREDENTIALS',
+	// Which managed identity the container asks a token of: a name, which opens nothing outside its container.
+	'FABRIKA_APP_STORAGE_CLIENT_ID',
 	// A mode word and a deploy's generation: neither opens anything.
 	'FABRIKA_JOBS_SCHEDULE',
 	'FABRIKA_JOBS_SCHEDULE_GENERATION',

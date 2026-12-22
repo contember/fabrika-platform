@@ -102,6 +102,28 @@ describe.skipIf(url === undefined || ca === undefined)('AzureBlobStore against A
 		expect(await (await store.get('kept'))?.text()).toBe('before')
 	})
 
+	test("a file's object is written once, read with its type and version, and gone by version once replaced", async () => {
+		const options = { contentType: 'image/png', maxBytes: AZURE_BLOCK_BYTES * 2 }
+		for (const size of [1000, AZURE_BLOCK_BYTES + 17]) {
+			const key = `files/${size}`
+			const bytes = pattern(size)
+			expect(await store.write(key, streamOf(bytes, 1_000_003), options)).toEqual({ size, contentType: 'image/png' })
+			await expect(store.write(key, streamOf(new Uint8Array(3), 3), options)).rejects.toMatchObject({ name: 'ObjectExistsError' })
+			await expect(store.write(key, streamOf(pattern(AZURE_BLOCK_BYTES + 1), 1_000_003), options)).rejects.toMatchObject({ name: 'ObjectExistsError' })
+			const read = await store.read(key)
+			expect(read).toMatchObject({ size, contentType: 'image/png' })
+			expect(Bun.hash(await new Response(read?.body).bytes())).toBe(Bun.hash(bytes))
+			const version = read?.version ?? ''
+			await (await store.readVersion(key, version))?.body.cancel()
+			await store.put(key, 'replaced')
+			expect(await store.readVersion(key, version)).toBeNull()
+		}
+		await expect(store.write('files/large', streamOf(pattern(options.maxBytes + 1), 1_000_003), options)).rejects.toMatchObject({
+			name: 'ObjectTooLargeError',
+		})
+		expect(await store.read('files/large')).toBeNull()
+	})
+
 	test('a missing container is an error, not a missing object', async () => {
 		await expect(open('fabrika-absent').get('a')).rejects.toThrow('ContainerNotFound')
 	})
