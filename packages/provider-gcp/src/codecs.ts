@@ -6,7 +6,7 @@
 import { KUBERNETES_NAME } from '@fabrika/kubernetes'
 import { type JsonValue, MAX_PROVIDER_STATE_BYTES, type ProviderCodec } from '@fabrika/provider-contract'
 import { z } from 'zod'
-import { ARTIFACT_REPOSITORY, BUILD_ID, CLUSTER, IMAGE_DIGEST, PROJECT_ID, REGION } from './google/forms'
+import { ARTIFACT_REPOSITORY, BUILD_ID, CLUSTER, HOST, IMAGE_DIGEST, PROJECT_ID, REGION } from './google/forms'
 
 /** The provider id an envelope and an authored config carry. */
 export const GCP_PROVIDER = 'gcp'
@@ -74,6 +74,9 @@ export type GcpNamespaceSizing = 'cheap' | 'full'
  *   digest of all it is built from (`gcpProxyBuildInputs`: the pin, the manifest, the trusted ranges). `proxyBuildId`
  *   once Cloud Build answered. The three go when the build ends.
  * - `proxyImageDigest` and `proxyImageInputs`: the last image built, and what it was built from.
+ *
+ * `proxyHosts` is what the last pass read of its hosts' certificates (`proxy-hosts.ts`), for the operator to see. It
+ * decides nothing but which hosts that left are read again.
  */
 export interface GcpNamespaceTarget {
 	readonly projectId: string
@@ -88,7 +91,31 @@ export interface GcpNamespaceTarget {
 	readonly proxyBuildId?: string
 	readonly proxyImageDigest?: string
 	readonly proxyImageInputs?: string
+	readonly proxyHosts?: readonly GcpProxyHost[]
 }
+
+/**
+ * Where a host stands: `requested` (something of it was just created and cannot be read yet), `provisioning` (it waits
+ * for its DNS record, Google or the balancer), `active`, `failed` (Google gave up), or `taken` (another namespace's, the
+ * installation's own, or somebody else's).
+ */
+export type GcpProxyHostState = 'requested' | 'provisioning' | 'active' | 'failed' | 'taken'
+
+/** One host of a namespace's proxy, as the last pass read it. */
+export interface GcpProxyHost {
+	readonly host: string
+	readonly state: GcpProxyHostState
+	/** The CNAME its owner adds and keeps, both or neither. */
+	readonly recordName?: string
+	readonly recordValue?: string
+	/** Why its certificate is not issued, in Google's word. */
+	readonly issue?: string
+	/** No member is routed on it any more; what it holds waits for the operator to delete it. */
+	readonly departed?: true
+}
+
+/** The most hosts one namespace records, those that left included: with every field at its longest they fit Control's limit. */
+export const GCP_MAX_PROXY_HOSTS = 20
 
 /**
  * A run's progress (ADR-0044). An id Google hands back exists only after the call that started the work, so a crash or
@@ -143,6 +170,18 @@ const appArtifactSchema = z.object({
 	healthPath: z.string().refine(isHealthPath),
 }).strict()
 
+const proxyHostSchema = z.object({
+	host: z.string().regex(HOST),
+	state: z.enum(['requested', 'provisioning', 'active', 'failed', 'taken']),
+	recordName: z.string().max(254).optional(),
+	recordValue: z.string().max(128).optional(),
+	issue: z.string().max(40).optional(),
+	departed: z.literal(true).optional(),
+}).strict().refine((entry) => (entry.recordName === undefined) === (entry.recordValue === undefined), {
+	message: "a DNS record's name is recorded with its value",
+	path: ['recordValue'],
+})
+
 const namespaceTargetSchema = z.object({
 	projectId: z.string().regex(PROJECT_ID),
 	region: z.string().regex(REGION),
@@ -157,6 +196,9 @@ const namespaceTargetSchema = z.object({
 	proxyBuildId: z.string().regex(BUILD_ID).optional(),
 	proxyImageDigest: z.string().regex(IMAGE_DIGEST).optional(),
 	proxyImageInputs: z.string().regex(SHA256).optional(),
+	proxyHosts: z.array(proxyHostSchema).min(1).max(GCP_MAX_PROXY_HOSTS).refine(
+		(hosts) => new Set(hosts.map(({ host }) => host)).size === hosts.length,
+	).optional(),
 }).strict().refine((target) => (target.proxyBuildToken === undefined) === (target.proxyBuildInputs === undefined), {
 	message: "a proxy build's token is recorded with what it is built from",
 	path: ['proxyBuildInputs'],
@@ -254,5 +296,14 @@ export const gcpAppArtifactCodec: ProviderCodec<GcpAppArtifact> = {
 	},
 }
 
-export const gcpNamespaceTargetCodec: ProviderCodec<GcpNamespaceTarget> = strictCodec('namespace target', namespaceTargetSchema)
+const parseNamespaceTarget = strictParse('namespace target', namespaceTargetSchema)
+/** Flat but for its hosts, each a flat record. */
+export const gcpNamespaceTargetCodec: ProviderCodec<GcpNamespaceTarget> = {
+	version: 1,
+	encode: (value): JsonValue => {
+		const { proxyHosts, ...flat } = parseNamespaceTarget(value)
+		return { ...flatJson(flat), ...(proxyHosts === undefined ? {} : { proxyHosts: proxyHosts.map((entry) => flatJson({ ...entry })) }) }
+	},
+	decode: (payload) => parseNamespaceTarget(payload),
+}
 export const gcpRunCheckpointCodec: ProviderCodec<GcpRunCheckpoint> = strictCodec('run checkpoint', runCheckpointSchema)

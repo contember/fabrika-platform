@@ -104,6 +104,21 @@ export function gcpNamespaceLabels(id: string, env: string): Readonly<Record<str
 	return { [GCP_LABELS.managedBy]: 'fabrika', [GCP_LABELS.namespace]: id, [GCP_LABELS.environment]: env }
 }
 
+/**
+ * The name of the Certificate Manager resources of `host`: its DNS authorization, its certificate and its entry in the
+ * installation's map. It is derived from the host alone, so the host has one of each in the project and the first
+ * namespace to create them holds it. The digest's 160 bits keep two hosts apart.
+ */
+export function gcpHostResource(host: string): string {
+	return `host-${new Bun.CryptoHasher('sha256').update(host).digest('hex').slice(0, 40)}`
+}
+
+/** The labels of a host's Certificate Manager resources: the namespace that holds it. Google's label keys take no slash. */
+export function gcpHostLabels(id: string, env: string): Readonly<Record<string, string>> {
+	gcpKubernetesNamespace(id, env)
+	return { 'managed-by': 'fabrika', 'fabrika-namespace': id, 'fabrika-environment': env }
+}
+
 /** The image of the proxy of the Fabrika namespace `id` in `env`, in the installation's Artifact Registry repository. */
 export function gcpProxyImage(id: string, env: string): string {
 	gcpKubernetesNamespace(id, env)

@@ -17,7 +17,7 @@ bun test
 - **`codecs.ts`**: `GCP_PROVIDER` and what Control persists. The app target (project, region, cluster, Artifact
   Registry repository, all installation-wide; nothing of one environment's own, which is derived from its ids, and not
   the Kubernetes namespace, which is its Fabrika namespace's), the artifact (the contract's digest and health path), the
-  namespace target (its Kubernetes namespace, sizing, its proxy's pin and build), the run checkpoint (`buildToken`, `buildId`,
+  namespace target (its Kubernetes namespace, sizing, its proxy's pin, build and hosts), the run checkpoint (`buildToken`, `buildId`,
   `migrationRequested`, `rolloutRequested` with `previousRevision`, `generation`: a marker recorded before each
   submitting call, the id or generation answered after it; the migration and the rollout only after `buildId`; the
   migration Job's name is derived from `buildToken`, and a revert needs no marker).
@@ -62,8 +62,8 @@ bun test
 - **`namespace.ts`**: `gcpNamespaceCapabilities`, a Fabrika namespace as one Kubernetes namespace with its default-deny
   policy. It is created, never applied first, so one somebody else made is refused by its labels; the policy is read back,
   so one edited to admit traffic is refused; a second policy added beside it is not looked for. An environment's claims are
-  its Deployment, Service, NetworkPolicy, the Secrets of its runs and the Jobs that still run. No balancer route,
-  certificate or database yet: nothing outside the cluster reaches a namespace.
+  its Deployment, Service, NetworkPolicy, the Secrets of its runs and the Jobs that still run. No balancer route
+  or database yet: nothing outside the cluster reaches a namespace.
 - **`proxy-manifest.ts`** and **`proxy.ts`**: a namespace's proxy, rendered: its manifest
   (each member with approved access, routed on its domain to its own Service) and its Deployment, Service, Secret (named
   after its content, so a changed value rolls the pods) and NetworkPolicy, which admits the balancer's ranges alone.
@@ -76,6 +76,11 @@ bun test
   current members, its objects applied (the Deployment last) and its rollout followed. The cluster's Deployment is the
   record of the rollout, so a pass that finds nothing changed starts nothing. A failed rollout is reported, not reverted:
   the earlier pods serve on. Once one completes, every earlier Secret of the proxy is deleted. A reconcile republishes too.
+- **`google/certificate-manager.ts`** and **`proxy-hosts.ts`**: each host's DNS authorization, managed certificate and
+  entry in the installation's certificate map, all under one name derived from the host alone (`gcpHostResource`), which
+  is the claim: the first namespace to create them holds the host, told by their labels. Nothing waits for a certificate
+  and nothing is deleted: a host that left is shown to the operator. The target's `proxyHosts` is what the last pass read.
+  A failure of Certificate Manager is thrown only after the proxy is published.
 
 ## Invariants
 

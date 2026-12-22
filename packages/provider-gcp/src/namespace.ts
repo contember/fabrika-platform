@@ -17,9 +17,9 @@
 // - A registration needs nothing made for it: the cluster's nodes pull every image of the installation's repository, and
 //   a deploy writes the environment's objects. So there is no `prepareRegistration`.
 //
-// The namespace's proxy, the one workload the balancer is to reach, is `proxy-republish.ts`'s, which wraps these
-// capabilities. NOT BUILT YET: the balancer's route to it, its certificates and the namespace's database, so the
-// applications of a namespace are reachable by nobody outside.
+// The namespace's proxy, the one workload the balancer is to reach, and its hosts' certificates are
+// `proxy-republish.ts`'s, which wraps these capabilities. NOT BUILT YET: the balancer's route to the proxy and the
+// namespace's database, so the applications of a namespace are reachable by nobody outside.
 //
 // UNVERIFIED: that a create in a namespace right after its own create succeeds, that GKE Autopilot admits the
 // `restricted` Pod Security label, and that the API server refuses an apply whose `uid` is not the stored one; no cluster
@@ -89,13 +89,14 @@ export interface GcpNamespaceOptions {
 	readonly kubernetes: KubernetesClient
 }
 
-/** What the provider alone records in a namespace's target: its proxy's build and image. */
+/** What the provider alone records in a namespace's target: its proxy's build and image, and its hosts' certificates. */
 const PROXY_STATE = [
 	'proxyBuildToken',
 	'proxyBuildInputs',
 	'proxyBuildId',
 	'proxyImageDigest',
 	'proxyImageInputs',
+	'proxyHosts',
 ] as const satisfies readonly (keyof GcpNamespaceTarget)[]
 
 /** The fields a namespace shares with the installation it belongs to. */
@@ -294,7 +295,7 @@ export function gcpNamespaceCapabilities({ installation, proxySource, kubernetes
 				throw new Error("gcp: a namespace is pinned to the installation's proxy commit; another commit is not one a caller chooses")
 			}
 			if (PROXY_STATE.some((field) => submitted[field] !== undefined)) {
-				throw new Error("gcp: a namespace's proxy build and image are recorded by its provider, never submitted")
+				throw new Error("gcp: a namespace's proxy build, image and hosts are recorded by its provider, never submitted")
 			}
 			return { ...namespace, target: targetOf(namespace, installation, proxySource) }
 		},

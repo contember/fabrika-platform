@@ -31,6 +31,7 @@ import type { CloudBuildRequest } from '../google/cloud-build'
 import type { StoragePartWriter } from '../google/storage'
 import { checkGcpNamespaceTarget } from '../namespace'
 import { GCP_DENY_POLICY, gcpKubernetesNamespace } from '../resources'
+import { fakeCertificates } from './helpers/fake-certificates'
 
 const COMMIT = 'c'.repeat(40)
 const RUN = '01900000-0000-7000-8000-000000000009'
@@ -114,6 +115,8 @@ function cloud() {
 		proxySource: { repository: { owner: 'example', name: 'platform' }, commitSha: 'd'.repeat(40) },
 		proxyIam: { issuer: 'https://iam.example.com', key: 'iam-key-value' },
 		balancerAddress: '203.0.113.7',
+		certificateMap: 'fabrika',
+		installationHosts: ['iam.example.com'],
 		source: {
 			resolve: async () => ({ commitSha: state.resolved }),
 			upload: async (input) => {
@@ -138,6 +141,7 @@ function cloud() {
 				},
 			}),
 			sourceWriter: () => writer,
+			certificates: fakeCertificates().client,
 			builds: {
 				createBuild: async (request) => {
 					calls.push('createBuild')

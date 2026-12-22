@@ -185,7 +185,7 @@ describe('the Google Cloud codecs', () => {
 		expect(refused(gcpRunCheckpointCodec, { buildToken: token, buildId: long })).toContain('(buildId)')
 		expect(refused(gcpAppTargetCodec, { ...target, projectId: `f${'a'.repeat(30)}` })).toContain('(projectId)')
 		expect(gcpAppTargetCodec.decode({ ...target, projectId: `f${'a'.repeat(29)}` })).toMatchObject({ projectId: `f${'a'.repeat(29)}` })
-		expect(gcpNamespaceTargetCodec.decode({ ...namespace, kubernetesNamespace: 'n'.repeat(63) })).toMatchObject({ sizing: 'cheap' })
+		expect(roundTrip(gcpNamespaceTargetCodec, { ...namespace, kubernetesNamespace: 'n'.repeat(63) }).decoded).toMatchObject({ sizing: 'cheap' })
 		expect(refused(gcpNamespaceTargetCodec, { ...namespace, kubernetesNamespace: 'n'.repeat(64) })).toContain('(kubernetesNamespace)')
 		expect(refused(gcpRunCheckpointCodec, { buildToken: token, buildId, rolloutRequested: true, previousRevision: '1'.repeat(11) })).toContain(
 			'(previousRevision)',
