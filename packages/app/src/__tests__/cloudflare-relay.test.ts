@@ -5,9 +5,18 @@
 
 import { compileContract } from '@fabrika/app/contract'
 import { BootError, defineDeps, serve } from '@fabrika/app/implement'
-import { encodedArtifactJson, ENDPOINT_HEADER, FABRIKA_PROXY_SECRET, PROXY_SECRET_HEADER, RELAY_STEP_HEADER } from '@fabrika/auth-core'
+import {
+	contractDigest,
+	encodedArtifactJson,
+	ENDPOINT_HEADER,
+	FABRIKA_CONTRACT_DIGEST,
+	FABRIKA_PROXY_SECRET,
+	PROXY_SECRET_HEADER,
+	RELAY_STEP_HEADER,
+} from '@fabrika/auth-core'
 import { scoped } from '@fabrika/db'
-import { describe, expect, test } from 'bun:test'
+import { afterEach, describe, expect, spyOn, test } from 'bun:test'
+import { exportJWK, generateKeyPair, SignJWT } from 'jose'
 import { z } from 'zod/v4'
 import { createContractWorker } from '../cloudflare'
 import { CLOUDFLARE_APPLICATION_BINDING } from '../cloudflare/names'
@@ -15,7 +24,7 @@ import { RELAY_STEP_PATH } from '../cloudflare/relay'
 import { bindWorkerRelays, mayDeclareRelay, workerSelection } from '../implement/boot'
 import { maintenanceRefusal } from '../implement/dispatch'
 import { decodeStepCall, INTERNAL_STEP_OUTCOME, STEP_WIRE_MAX_BYTES, stepOutcomeResponse } from '../implement/relay'
-import { relayApp, seen } from './cloudflare-relay-fixture/app'
+import { relayApp, seen, WORKER_AUDIENCE, WORKER_ISSUER, WORKER_JWKS } from './cloudflare-relay-fixture/app'
 import { endpointHeaderFor, environment, frameworkEnvFor, keepingProcessEnvironment, ORIGIN, PROXY_SECRET } from './fixtures/implement/harness'
 import { app, tables } from './relay-fixture/app'
 
@@ -258,6 +267,39 @@ describe("the Worker's relay", () => {
 	})
 })
 
+describe("the Worker's ctx.verify", () => {
+	let stub: ReturnType<typeof spyOn<typeof globalThis, 'fetch'>> | undefined
+
+	afterEach(() => {
+		stub?.mockRestore()
+	})
+
+	test("verifies an issuer's token in the Worker: one key set request outside the relay's egress, with no redirect, and no step", async () => {
+		const keys = await generateKeyPair('RS256', { extractable: true })
+		const jwk = { ...(await exportJWK(keys.publicKey)), kid: 'worker-1', alg: 'RS256', use: 'sig' }
+		const now = Math.floor(Date.now() / 1000)
+		const token = await new SignJWT({ iss: WORKER_ISSUER, aud: WORKER_AUDIENCE, iat: now, exp: now + 300, sub: 'repo:acme/app' })
+			.setProtectedHeader({ alg: 'RS256', kid: 'worker-1' })
+			.sign(keys.privateKey)
+		await keepingProcessEnvironment(async () => {
+			// Before the relay binds, so the guard it installs wraps the stub.
+			stub = spyOn(globalThis, 'fetch').mockImplementation(
+				Object.assign(async () => new Response(JSON.stringify({ keys: [jwk] }), { headers: { 'Content-Type': 'application/json' } }), {
+					preconnect: fetch.preconnect,
+				}),
+			)
+			const target = deploy(ok({}))
+			const verified = await target.fetch(relayRequest('POST', '/upstream/verify', { headers: { authorization: `Bearer ${token}` } }))
+			expect(await verified.json()).toMatchObject({ ok: true, claims: { sub: 'repo:acme/app' }, acceptedUntil: (now + 300) * 1000 + 30_000 })
+			const wrong = await target.fetch(relayRequest('POST', '/upstream/verify', { headers: { authorization: 'Bearer not.a.token' } }))
+			expect(await wrong.json()).toEqual({ ok: false, reason: 'malformed' })
+			expect(stub.mock.calls.map(([input]) => String(input))).toEqual([WORKER_JWKS])
+			expect(stub.mock.calls[0]?.[1]).toMatchObject({ method: 'GET', redirect: 'manual' })
+			expect(target.received).toEqual([])
+		})
+	})
+})
+
 describe("the Worker's relay binding", () => {
 	test('builds no deps, and refuses a relay that presents a client certificate, which a Worker cannot', () => {
 		const mtls = app.relay('/mtls', {
@@ -286,6 +328,28 @@ describe("the Worker's relay binding", () => {
 		expect(() => bindWorkerRelays(served, selection)).toThrow(BootError)
 		expect(() => bindWorkerRelays(served, selection)).toThrow(/presents a client certificate to https:\/\/bank\.example.*not a Worker/)
 		expect(built).toBe(0)
+	})
+})
+
+describe("the Worker's relay binding against its approved issuers", () => {
+	test("refuses a relay whose declared issuers are not the approved artifact's", () => {
+		const compiled = compileContract(implementation.contract, tables)
+		const mount = compiled.mounts['upstream']
+		expect(mount?.kind === 'relay' ? Object.keys(mount.issuers ?? {}) : []).toEqual(['ci'])
+		if (mount?.kind !== 'relay') {
+			return
+		}
+		const { issuers: _, ...withoutIssuers } = mount
+		const approved = { ...compiled, mounts: { ...compiled.mounts, upstream: withoutIssuers } }
+		const selection = workerSelection({
+			approvedContract: encodedArtifactJson(approved),
+			environment: environment({ ...frameworkEnvFor(implementation), [FABRIKA_CONTRACT_DIGEST]: contractDigest(approved) }),
+		})
+		expect(selection).not.toBeNull()
+		if (selection === null) {
+			return
+		}
+		expect(() => bindWorkerRelays(implementation, selection)).toThrow(/relay 'upstream': its issuers is not the approved one/)
 	})
 })
 

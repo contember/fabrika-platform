@@ -1,0 +1,390 @@
+// A relay's external token issuers (ADR-0100 "Issuers"): `ctx.verify.<name>` refuses every fault of a token by its
+// reason and never throws for one, accepts a token only for the exact audience, and keeps each issuer's key set by the
+// rules of its cache: a refetch for an unknown key at most once a minute, a failed or keyless refresh never replacing a
+// good set, a stale set for at most a day past its age, no redirect, no oversized answer. Then the same behind the test
+// kit's proxy, where `jwksFetch` stands in for the network, and on Bun's own `fetch`, outside the relay's egress.
+
+import { serve } from '@fabrika/app/implement'
+import { type TestKit, testKit } from '@fabrika/app/testing'
+import type { RelayIssuerArtifact } from '@fabrika/auth-core'
+import { scoped } from '@fabrika/db'
+import { testDatabase } from '@fabrika/db/testing-sqlite'
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, spyOn, test } from 'bun:test'
+import { CompactSign, exportJWK, generateKeyPair, type JWK, type KeyLike, SignJWT } from 'jose'
+import { join } from 'node:path'
+import { type JwksFetch, jwksRegistry, verifyToken } from '../implement/issuers'
+import { deps, tables } from './relay-fixture/app'
+import { AUDIENCE, CI_ISSUER, CI_JWKS, EDGE_ISSUER, EDGE_JWKS, issuersContract } from './relay-fixture/issuers'
+
+const rsa = await generateKeyPair('RS256', { extractable: true })
+const rotated = await generateKeyPair('RS256', { extractable: true })
+const stranger = await generateKeyPair('RS256', { extractable: true })
+const ec = await generateKeyPair('ES256', { extractable: true })
+
+async function publicJwk(key: KeyLike, fields: Record<string, string>): Promise<JWK> {
+	return { ...(await exportJWK(key)), ...fields }
+}
+
+const RSA_JWK = await publicJwk(rsa.publicKey, { kid: 'rsa-1', alg: 'RS256', use: 'sig' })
+const ROTATED_JWK = await publicJwk(rotated.publicKey, { kid: 'rsa-2' })
+const EC_JWK = await publicJwk(ec.publicKey, { kid: 'ec-1' })
+
+const CI: RelayIssuerArtifact = { issuer: CI_ISSUER, jwks: CI_JWKS, algorithms: ['RS256'], maxAgeMs: 600_000 }
+
+const T0 = Date.UTC(2026, 11, 22, 12, 0, 0)
+const MINUTE = 60_000
+const HOUR = 60 * MINUTE
+
+/** The claims of a good token at `now`, with `fields` changed; an `undefined` field is left out. */
+function claimsAt(now: number, fields: Record<string, unknown> = {}): Record<string, unknown> {
+	const seconds = Math.floor(now / 1000)
+	const claims: Record<string, unknown> = { iss: CI_ISSUER, aud: AUDIENCE, iat: seconds, exp: seconds + 300, jti: 'run-1', sub: 'repo:acme/app' }
+	for (const [name, value] of Object.entries(fields)) {
+		if (value === undefined) delete claims[name]
+		else claims[name] = value
+	}
+	return claims
+}
+
+async function sign(claims: Record<string, unknown>, options: { readonly key?: KeyLike; readonly alg?: string; readonly kid?: string } = {}) {
+	return await new SignJWT(claims)
+		.setProtectedHeader({ alg: options.alg ?? 'RS256', kid: options.kid ?? 'rsa-1', typ: 'JWT' })
+		.sign(options.key ?? rsa.privateKey)
+}
+
+const jwksAnswer = (keys: readonly JWK[], init: ResponseInit = {}): Response => Response.json({ keys }, init)
+
+/** A stand-in for the network: each call recorded, each answered by `answer`, which a test changes. */
+function network(initial: () => Response | Promise<Response>) {
+	const calls: { readonly url: string; readonly init: RequestInit }[] = []
+	const state = { answer: initial }
+	const fetch: JwksFetch = async (url, init) => {
+		calls.push({ url, init })
+		return await state.answer()
+	}
+	return { fetch, calls, state }
+}
+
+/** A registry over `fetch` and a clock the test moves. */
+function registryAt(fetch: JwksFetch) {
+	const clock = { now: T0 }
+	return { registry: jwksRegistry(fetch, () => clock.now), clock }
+}
+
+describe('ctx.verify refuses every fault of a token by its reason', () => {
+	const net = network(() => jwksAnswer([RSA_JWK, EC_JWK]))
+	const { registry } = registryAt(net.fetch)
+	const verify = (token: unknown, audience = AUDIENCE) => verifyToken(registry, CI, token, audience)
+
+	test('a good token is accepted with its claims, frozen, until exp plus the skew', async () => {
+		const claims = claimsAt(T0)
+		const verdict = await verify(await sign(claims))
+		expect<unknown>(verdict).toEqual({ ok: true, claims, acceptedUntil: (Math.floor(T0 / 1000) + 300) * 1000 + 30_000 })
+		expect(verdict.ok && Object.isFrozen(verdict.claims)).toBe(true)
+	})
+
+	test.each<[string, () => Promise<unknown>]>([
+		['no string', async () => 42],
+		['empty', async () => ''],
+		['two segments', async () => 'abc.def'],
+		['an undecodable header', async () => 'abc.def.ghi'],
+		[
+			'a payload that is no object',
+			async () => await new CompactSign(new TextEncoder().encode('[1,2]')).setProtectedHeader({ alg: 'RS256', kid: 'rsa-1' }).sign(rsa.privateKey),
+		],
+		[
+			'a payload that is no JSON',
+			async () => await new CompactSign(new TextEncoder().encode('not json')).setProtectedHeader({ alg: 'RS256', kid: 'rsa-1' }).sign(rsa.privateKey),
+		],
+		['no exp', async () => await sign(claimsAt(T0, { exp: undefined }))],
+		['no iat', async () => await sign(claimsAt(T0, { iat: undefined }))],
+		['an nbf that is no number', async () => await sign(claimsAt(T0, { nbf: 'soon' }))],
+		['a token longer than the bound', async () => `${'a'.repeat(16 * 1024)}.b.c`],
+	])('malformed: %s', async (_, token) => {
+		expect(await verify(await token())).toEqual({ ok: false, reason: 'malformed' })
+	})
+
+	test('algorithm: one the issuer does not declare, none and a shared secret', async () => {
+		expect(await verify(await sign(claimsAt(T0), { alg: 'ES256', key: ec.privateKey, kid: 'ec-1' }))).toEqual({ ok: false, reason: 'algorithm' })
+		const unsigned = `${btoa(JSON.stringify({ alg: 'none' }))}.${btoa(JSON.stringify(claimsAt(T0)))}.`.replaceAll('=', '')
+		expect(await verify(unsigned)).toEqual({ ok: false, reason: 'algorithm' })
+		const hmac = await new SignJWT(claimsAt(T0)).setProtectedHeader({ alg: 'HS256', kid: 'rsa-1' }).sign(new TextEncoder().encode('x'.repeat(32)))
+		expect(await verify(hmac)).toEqual({ ok: false, reason: 'algorithm' })
+	})
+
+	test('signature: another key under a known kid, and a changed payload', async () => {
+		expect(await verify(await sign(claimsAt(T0), { key: stranger.privateKey }))).toEqual({ ok: false, reason: 'signature' })
+		const [header, , signature] = (await sign(claimsAt(T0))).split('.')
+		const forged = btoa(JSON.stringify(claimsAt(T0, { sub: 'repo:acme/other' }))).replaceAll('=', '').replaceAll('+', '-').replaceAll('/', '_')
+		expect(await verify(`${header}.${forged}.${signature}`)).toEqual({ ok: false, reason: 'signature' })
+	})
+
+	test('issuer: another iss, or none', async () => {
+		expect(await verify(await sign(claimsAt(T0, { iss: 'https://token.ci.example/' })))).toEqual({ ok: false, reason: 'issuer' })
+		expect(await verify(await sign(claimsAt(T0, { iss: undefined })))).toEqual({ ok: false, reason: 'issuer' })
+	})
+
+	test('audience: exactly the one asked for, never a list, even one that holds it', async () => {
+		expect(await verify(await sign(claimsAt(T0)), 'https://other.example')).toEqual({ ok: false, reason: 'audience' })
+		expect(await verify(await sign(claimsAt(T0, { aud: [AUDIENCE] })))).toEqual({ ok: false, reason: 'audience' })
+		expect(await verify(await sign(claimsAt(T0, { aud: [AUDIENCE, 'https://other.example'] })))).toEqual({ ok: false, reason: 'audience' })
+		expect(await verify(await sign(claimsAt(T0, { aud: undefined })))).toEqual({ ok: false, reason: 'audience' })
+	})
+
+	test('expired once exp plus the 30 s skew has passed, not before', async () => {
+		const seconds = Math.floor(T0 / 1000)
+		expect(await verify(await sign(claimsAt(T0, { exp: seconds - 31 })))).toEqual({ ok: false, reason: 'expired' })
+		expect((await verify(await sign(claimsAt(T0, { exp: seconds - 29 })))).ok).toBe(true)
+	})
+
+	test('not yet valid: an nbf or an iat more than the skew ahead', async () => {
+		const seconds = Math.floor(T0 / 1000)
+		expect(await verify(await sign(claimsAt(T0, { nbf: seconds + 31 })))).toEqual({ ok: false, reason: 'not_yet_valid' })
+		expect(await verify(await sign(claimsAt(T0, { iat: seconds + 31 })))).toEqual({ ok: false, reason: 'not_yet_valid' })
+		expect((await verify(await sign(claimsAt(T0, { nbf: seconds + 29, iat: seconds + 29 })))).ok).toBe(true)
+	})
+
+	test("too old: an iat further back than the issuer's maxAgeMs", async () => {
+		const seconds = Math.floor(T0 / 1000)
+		expect(await verify(await sign(claimsAt(T0, { iat: seconds - 601 })))).toEqual({ ok: false, reason: 'too_old' })
+		expect((await verify(await sign(claimsAt(T0, { iat: seconds - 599 })))).ok).toBe(true)
+	})
+
+	test('every verification above fetched the key set once', () => {
+		expect(net.calls.map((call) => call.url)).toEqual([CI_JWKS])
+	})
+})
+
+describe("an issuer's key set", () => {
+	test('is fetched only from the declared URL, GET, redirect manual, and held: a second token fetches nothing', async () => {
+		const net = network(() => jwksAnswer([RSA_JWK]))
+		const { registry } = registryAt(net.fetch)
+		expect((await verifyToken(registry, CI, await sign(claimsAt(T0)), AUDIENCE)).ok).toBe(true)
+		expect((await verifyToken(registry, CI, await sign(claimsAt(T0)), AUDIENCE)).ok).toBe(true)
+		expect(net.calls).toHaveLength(1)
+		expect(net.calls[0]?.url).toBe(CI_JWKS)
+		expect(net.calls[0]?.init).toMatchObject({ method: 'GET', redirect: 'manual' })
+	})
+
+	test('an unknown kid refetches at most once a minute, and a key rotated in then verifies', async () => {
+		const net = network(() => jwksAnswer([RSA_JWK]))
+		const { registry, clock } = registryAt(net.fetch)
+		expect((await verifyToken(registry, CI, await sign(claimsAt(clock.now)), AUDIENCE)).ok).toBe(true)
+		net.state.answer = () => jwksAnswer([RSA_JWK, ROTATED_JWK])
+		clock.now += 1000
+		const rotatedToken = () => sign(claimsAt(clock.now), { key: rotated.privateKey, kid: 'rsa-2' })
+		expect(await verifyToken(registry, CI, await rotatedToken(), AUDIENCE)).toEqual({ ok: false, reason: 'signature' })
+		expect(net.calls).toHaveLength(1)
+		clock.now += MINUTE
+		expect((await verifyToken(registry, CI, await rotatedToken(), AUDIENCE)).ok).toBe(true)
+		expect(net.calls).toHaveLength(2)
+		// A kid nobody issued costs one fetch a minute, however many tokens name it.
+		clock.now += MINUTE
+		for (let index = 0; index < 5; index += 1) {
+			expect(await verifyToken(registry, CI, await sign(claimsAt(clock.now), { kid: `invented-${index}` }), AUDIENCE)).toEqual({
+				ok: false,
+				reason: 'signature',
+			})
+		}
+		expect(net.calls).toHaveLength(3)
+	})
+
+	test.each<[string, () => Response]>([
+		['a keyless set', () => jwksAnswer([])],
+		['a set of keys of no declared algorithm', () => jwksAnswer([EC_JWK])],
+		['a 500', () => new Response('down', { status: 500 })],
+		['a redirect', () => new Response(null, { status: 302, headers: { location: 'https://elsewhere.example/jwks' } })],
+		['no JSON', () => new Response('<html>', { status: 200 })],
+	])('a refresh that answers %s never replaces a good set', async (_, failing) => {
+		const net = network(() => jwksAnswer([RSA_JWK]))
+		const { registry, clock } = registryAt(net.fetch)
+		expect((await verifyToken(registry, CI, await sign(claimsAt(clock.now)), AUDIENCE)).ok).toBe(true)
+		net.state.answer = failing
+		clock.now += HOUR + 1
+		expect((await verifyToken(registry, CI, await sign(claimsAt(clock.now)), AUDIENCE)).ok).toBe(true)
+		expect(net.calls).toHaveLength(2)
+	})
+
+	test('a set older than an hour is refreshed, so a withdrawn key stops verifying', async () => {
+		const net = network(() => jwksAnswer([RSA_JWK]))
+		const { registry, clock } = registryAt(net.fetch)
+		expect((await verifyToken(registry, CI, await sign(claimsAt(clock.now)), AUDIENCE)).ok).toBe(true)
+		net.state.answer = () => jwksAnswer([ROTATED_JWK])
+		clock.now += HOUR - 1000
+		expect((await verifyToken(registry, CI, await sign(claimsAt(clock.now)), AUDIENCE)).ok).toBe(true)
+		clock.now += 2000
+		expect(await verifyToken(registry, CI, await sign(claimsAt(clock.now)), AUDIENCE)).toEqual({ ok: false, reason: 'signature' })
+	})
+
+	test('while refreshes fail, a stale set verifies for at most a day past its age, then every token is unavailable', async () => {
+		const net = network(() => jwksAnswer([RSA_JWK]))
+		const { registry, clock } = registryAt(net.fetch)
+		expect((await verifyToken(registry, CI, await sign(claimsAt(clock.now)), AUDIENCE)).ok).toBe(true)
+		net.state.answer = () => new Response(null, { status: 503 })
+		clock.now = T0 + HOUR + 24 * HOUR - 1000
+		expect((await verifyToken(registry, CI, await sign(claimsAt(clock.now)), AUDIENCE)).ok).toBe(true)
+		clock.now = T0 + HOUR + 24 * HOUR + 1000 + MINUTE
+		expect(await verifyToken(registry, CI, await sign(claimsAt(clock.now)), AUDIENCE)).toEqual({ ok: false, reason: 'unavailable' })
+		// A refresh that succeeds again restores it.
+		net.state.answer = () => jwksAnswer([RSA_JWK])
+		clock.now += MINUTE
+		expect((await verifyToken(registry, CI, await sign(claimsAt(clock.now)), AUDIENCE)).ok).toBe(true)
+	})
+
+	test.each<[string, () => Response | Promise<Response>]>([
+		['a redirect, never followed', () => new Response(null, { status: 307, headers: { location: CI_JWKS } })],
+		['a 404', () => new Response('missing', { status: 404 })],
+		['a declared length over 64 KiB', () => new Response('{}', { headers: { 'content-length': String(64 * 1024 + 1) } })],
+		['a body that streams past 64 KiB', () => {
+			const chunk = new TextEncoder().encode(' '.repeat(16 * 1024))
+			let sent = 0
+			return new Response(
+				new ReadableStream({
+					pull(controller) {
+						if (sent === 5) {
+							controller.close()
+							return
+						}
+						sent += 1
+						controller.enqueue(chunk)
+					},
+				}),
+			)
+		}],
+		['a transport failure', () => Promise.reject(new TypeError('connection refused to https://token.ci.example'))],
+		['a set with more keys than the bound', () => jwksAnswer(Array.from({ length: 33 }, () => RSA_JWK))],
+	])('with no set held, %s is unavailable', async (_, answer) => {
+		const net = network(answer)
+		const { registry } = registryAt(net.fetch)
+		expect(await verifyToken(registry, CI, await sign(claimsAt(T0)), AUDIENCE)).toEqual({ ok: false, reason: 'unavailable' })
+		expect(net.calls).toHaveLength(1)
+	})
+
+	test('keeps only keys of a declared algorithm: an ES256 issuer never verifies with an RSA key of its set', async () => {
+		const net = network(() => jwksAnswer([RSA_JWK, EC_JWK]))
+		const { registry } = registryAt(net.fetch)
+		const edge: RelayIssuerArtifact = { issuer: EDGE_ISSUER, jwks: EDGE_JWKS, algorithms: ['ES256'], maxAgeMs: 60_000 }
+		const claims = claimsAt(T0, { iss: EDGE_ISSUER })
+		expect((await verifyToken(registry, edge, await sign(claims, { alg: 'ES256', key: ec.privateKey, kid: 'ec-1' }), AUDIENCE)).ok).toBe(true)
+		expect(await verifyToken(registry, edge, await sign(claims), AUDIENCE)).toEqual({ ok: false, reason: 'algorithm' })
+	})
+
+	test('a key without kid is tried against each key of its algorithm', async () => {
+		const net = network(() => jwksAnswer([ROTATED_JWK, { ...RSA_JWK, kid: 'rsa-1' }]))
+		const { registry } = registryAt(net.fetch)
+		const unkeyed = await new SignJWT(claimsAt(T0)).setProtectedHeader({ alg: 'RS256' }).sign(rsa.privateKey)
+		expect((await verifyToken(registry, CI, unkeyed, AUDIENCE)).ok).toBe(true)
+	})
+})
+
+describe('a relay with issuers behind the test kit', () => {
+	let kit: TestKit<typeof issuersContract>
+	let closeDatabase: () => Promise<void>
+	const net = network(() => jwksAnswer([RSA_JWK, EC_JWK]))
+	let logs: ReturnType<typeof spyOn>[] = []
+
+	beforeAll(async () => {
+		const opened = await testDatabase({ migrations: join(import.meta.dir, 'relay-fixture', 'db', 'sqlite'), label: 'relay-issuers.test.ts' })
+		closeDatabase = () => opened.close()
+		kit = testKit(serve(issuersContract, { database: scoped(tables), deps }), { database: opened.database, jwksFetch: net.fetch })
+	})
+
+	afterAll(async () => {
+		await kit.drain()
+		await closeDatabase()
+	})
+
+	beforeEach(() => {
+		logs = (['log', 'info', 'warn', 'error', 'debug'] as const).map((level) => spyOn(console, level).mockImplementation(() => {}))
+	})
+
+	afterEach(() => {
+		for (const log of logs) log.mockRestore()
+	})
+
+	/** Every line any console method printed during the test. */
+	const printed = (): string =>
+		logs.flatMap((log) => log.mock.calls.map((args: unknown[]) => args.map((arg: unknown) => String(arg)).join(' '))).join('\n')
+
+	const call = async (path: string, token: string): Promise<unknown> => {
+		const answer = await kit.fetch(path, { method: 'POST', headers: { authorization: `Bearer ${token}` } })
+		expect(answer.status).toBe(200)
+		return await answer.json()
+	}
+
+	test("the handler's ctx.verify accepts a good token and answers its claims and acceptance window", async () => {
+		const now = Date.now()
+		const claims = claimsAt(now)
+		expect(await call('/deploys/ci', await sign(claims))).toEqual({ ok: true, claims, acceptedUntil: (Math.floor(now / 1000) + 300) * 1000 + 30_000 })
+		expect(net.calls.every((made) => made.url === CI_JWKS && made.init.redirect === 'manual')).toBe(true)
+	})
+
+	test('each issuer is its own: its algorithms, its iss and its maxAgeMs', async () => {
+		const now = Date.now()
+		const edge = (fields: Record<string, unknown>) =>
+			sign(claimsAt(now, { iss: EDGE_ISSUER, ...fields }), { alg: 'ES256', key: ec.privateKey, kid: 'ec-1' })
+		expect(await call('/deploys/edge', await edge({}))).toMatchObject({ ok: true })
+		expect(await call('/deploys/edge', await edge({ iat: Math.floor(now / 1000) - 61 }))).toEqual({ ok: false, reason: 'too_old' })
+		expect(await call('/deploys/edge', await sign(claimsAt(now)))).toEqual({ ok: false, reason: 'algorithm' })
+		expect(await call('/deploys/ci', await edge({}))).toEqual({ ok: false, reason: 'algorithm' })
+		expect(net.calls.map((made) => made.url).sort()).toEqual([EDGE_JWKS, CI_JWKS])
+	})
+
+	test('the exact audience: another one or a list is refused', async () => {
+		const token = await sign(claimsAt(Date.now(), { aud: [AUDIENCE] }))
+		expect(await call('/deploys/ci', token)).toEqual({ ok: false, reason: 'audience' })
+		expect(await call(`/deploys/ci?audience=${encodeURIComponent('https://other.example')}`, await sign(claimsAt(Date.now())))).toEqual({
+			ok: false,
+			reason: 'audience',
+		})
+	})
+
+	test('a step gets no ctx.verify, and a relay without issuers none either', async () => {
+		expect(await call('/deploys/probe', 'unused')).toEqual({ verify: false })
+	})
+
+	test('no token or claim value reaches a log line, whatever the verdict', async () => {
+		const now = Date.now()
+		const tokens = [
+			await sign(claimsAt(now, { sub: 'repo:acme/secret-subject' })),
+			await sign(claimsAt(now, { sub: 'repo:acme/secret-subject' }), { key: stranger.privateKey }),
+			await sign(claimsAt(now, { sub: 'repo:acme/secret-subject', exp: Math.floor(now / 1000) - 3600 })),
+			'garbage.secret-subject.token',
+		]
+		for (const token of tokens) {
+			await call('/deploys/ci', token)
+		}
+		const text = printed()
+		for (const token of tokens) {
+			expect(text).not.toContain(token)
+			for (const part of token.split('.')) expect(text).not.toContain(part)
+		}
+		expect(text).not.toContain('secret-subject')
+	})
+})
+
+describe("on Bun's own fetch, the key set request is the platform's", () => {
+	let stub: ReturnType<typeof spyOn<typeof globalThis, 'fetch'>> | undefined
+
+	afterEach(() => {
+		stub?.mockRestore()
+	})
+
+	test("a relay that declares no egress still reaches its issuer's keys", async () => {
+		// Before the kit boots, so its guard wraps the stub.
+		stub = spyOn(globalThis, 'fetch').mockImplementation(
+			Object.assign(async () => jwksAnswer([RSA_JWK]), { preconnect: fetch.preconnect }),
+		)
+		const opened = await testDatabase({ migrations: join(import.meta.dir, 'relay-fixture', 'db', 'sqlite'), label: 'relay-issuers.test.ts' })
+		const kit = testKit(serve(issuersContract, { database: scoped(tables), deps }), { database: opened.database })
+		try {
+			const answer = await kit.fetch('/deploys/ci', { method: 'POST', headers: { authorization: `Bearer ${await sign(claimsAt(Date.now()))}` } })
+			expect(await answer.json()).toMatchObject({ ok: true })
+			expect(stub.mock.calls.map(([input]) => String(input))).toEqual([CI_JWKS])
+			expect(stub.mock.calls[0]?.[1]).toMatchObject({ redirect: 'manual' })
+		} finally {
+			await kit.drain()
+			await opened.close()
+		}
+	})
+})

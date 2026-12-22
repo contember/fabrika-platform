@@ -1121,6 +1121,11 @@ other environment, before the provider prepares anything, and the write maps a r
   a public SPA's is a plain widening. A removed reserved prefix widens only when an endpoint declared outside it now
   answers one of its paths. A line's subject leaves out `method` for `PUT`, `PATCH` and `DELETE`, so a Control released
   before relays still reads a stored classification after a rollback.
+  The relay's `issuers` (`issuerChanges`, under the mount's subject): an issuer added, or its `iss`, key set or
+  algorithms changed, widens with closer review (`anyone-calls`, rule `mount.relay-issuer`), since whoever holds such a
+  token reaches the handler; a longer `maxAgeMs` widens and a shorter one narrows (`mount.relay-issuer-age`); a removed
+  issuer narrows. A new relay, or a mount that becomes one, shows each of its issuers as added. They use an existing
+  subject kind and review reason, so an older Control reads the stored classification.
 - **An opaque root is derived from the artifact, never a field of it (`opaqueRoots`, `diff.ts`).** A root dimension
   (`in: null`) that no `dimension`-mode table owns has no row to check a value against: an application-wide grant admits
   any well-formed value, as `boot` derives it from the same `tables`. The diff shows one becoming opaque as a widening

@@ -102,6 +102,7 @@ import { applicationPolicy, type HeaderPolicy } from './headers'
 import { checkContractDigest, type FrameworkVariables, type IamKeySource, isCredentialed, readFramework, readProxySecret } from './hop'
 import type { ContractDatabase, ContractImplementation, ImplementationDatabase } from './implement'
 import { approvedDeclaration, approvedReach, isSiteHandler, type SiteDeclaration, siteHandler } from './invocation'
+import { isolateJwks, issuerVerifiers, type JwksFetch, type JwksRegistry, jwksRegistry } from './issuers'
 import type { ReadDirectory } from './membership'
 import type { NotifyRules } from './notify'
 import { type AdmissionOptions, InFlightShare, type ProcedureAdmission, procedureAdmission, publicShareOf } from './public'
@@ -196,6 +197,11 @@ export interface BootOptions {
 	readonly operationsFetch?: (request: Request) => Promise<Response>
 	/** What asks a public procedure's challenge provider to verify a token; `fetch` by default. */
 	readonly challengeFetch?: ChallengeFetch
+	/**
+	 * What fetches a relay issuer's key set, into key sets of this boot alone: the test kit's stand-in. Without it the
+	 * isolate's `fetch` does, into the key sets every relay of the isolate shares. No production adapter sets it.
+	 */
+	readonly jwksFetch?: JwksFetch
 	/**
 	 * The developer's own machine only (`fabrika app dev`): the token a challenge admits more than once, which
 	 * Turnstile's always-passing test widget hands out for every call. Every other token stays single use.
@@ -741,6 +747,7 @@ function relayHandlerOf(
 	leaf: unknown,
 	artifact: ContractArtifact,
 	certificates: CertificateVariables,
+	jwks: JwksRegistry,
 	problems: string[],
 ): RelayHandler | null {
 	const where = `relay '${name}'`
@@ -751,6 +758,12 @@ function relayHandlerOf(
 	}
 	if (!sameActions(Object.keys(approved.steps), Object.keys(mount.steps))) {
 		problems.push(unapproved(where, 'steps'))
+		return null
+	}
+	if (
+		!sameActions(Object.keys(approved.issuers ?? {}), typeof mount.issuers === 'object' && mount.issuers !== null ? Object.keys(mount.issuers) : [])
+	) {
+		problems.push(unapproved(where, 'issuers'))
 		return null
 	}
 	if (!isSiteHandler(leaf)) {
@@ -764,6 +777,7 @@ function relayHandlerOf(
 		handler: (args) => Reflect.apply(leaf.handler, undefined, [args]),
 		egress: siteEgress(declaration, null, certificates),
 		stepNames: Object.keys(mount.steps),
+		verifiers: issuerVerifiers(approved.issuers, jwks),
 	}
 }
 
@@ -779,10 +793,11 @@ function relayEndpoint(
 	artifact: ContractArtifact,
 	workloads: ReadonlyMap<string, WorkloadCredential>,
 	certificates: CertificateVariables,
+	jwks: JwksRegistry,
 	problems: string[],
 ): ServedRelay | null {
 	const where = `relay '${name}'`
-	const relay = relayHandlerOf(name, mount, childAt(node, 'relay'), artifact, certificates, problems)
+	const relay = relayHandlerOf(name, mount, childAt(node, 'relay'), artifact, certificates, jwks, problems)
 	const approved = Object.hasOwn(artifact.mounts, name) ? artifact.mounts[name] : undefined
 	if (relay === null || approved?.kind !== 'relay') {
 		return null
@@ -1074,7 +1089,7 @@ export function bindWorkerRelays(app: ContractImplementation, selection: WorkerS
 		// The leaf `serve` puts in the tree, without its dependencies (ADR-0100): read off the contract itself.
 		const handler = handlerOf(mount)
 		const leaf = typeof handler === 'function' ? siteHandler((args) => Reflect.apply(handler, undefined, [args]), mount.declared ?? {}) : undefined
-		const relay = relayHandlerOf(name, mount, leaf, artifact, certificates, problems)
+		const relay = relayHandlerOf(name, mount, leaf, artifact, certificates, isolateJwks(), problems)
 		for (const row of relay === null ? [] : artifact.endpoints) {
 			if (relay !== null && row.kind === 'relay' && row.source.kind === 'mount' && row.source.name === name) {
 				rows.set(row.id, { row, relay })
@@ -1209,6 +1224,7 @@ function bootOnce(app: ContractImplementation, options: BootOptions, binding: Bi
 	const statics = staticEndpoints(artifact, configs)
 	const endpoints = new Map<string, ServedEndpoint>()
 	const relays = new Map<string, ServedRelay>()
+	const jwks = options.jwksFetch === undefined ? isolateJwks() : jwksRegistry(options.jwksFetch)
 	const handlers = app.handlers(options.environment.application, { capabilities: issuer.authority })
 	const declared = new Set<string>()
 	for (const [name, mount] of Object.entries(app.contract.surface)) {
@@ -1322,7 +1338,7 @@ function bootOnce(app: ContractImplementation, options: BootOptions, binding: Bi
 			for (const step of Object.keys(mount.steps)) {
 				declared.add(`${name}.steps.${step}`)
 			}
-			const relay = relayEndpoint(name, mount, childAt(handlers, name), artifact, workloads, certificates, problems)
+			const relay = relayEndpoint(name, mount, childAt(handlers, name), artifact, workloads, certificates, jwks, problems)
 			if (relay !== null) {
 				relays.set(name, relay)
 				for (const row of artifact.endpoints) {

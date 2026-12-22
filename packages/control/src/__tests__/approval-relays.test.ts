@@ -1,5 +1,6 @@
-// A relay in the conservative access diff (ADR-0100): its mount, its rows, its workload's actions, its egress and its
-// steps are each shown, and a stored classification that names a relay's PUT row reads back without its method.
+// A relay in the conservative access diff (ADR-0100): its mount, its rows, its workload's actions, its egress, its
+// steps and the token issuers it trusts are each shown, and a stored classification that names a relay's PUT row reads
+// back without its method.
 
 import { compileContract, defineApp } from '@fabrika/app/contract'
 import { changeCategories } from '@fabrika/control-contract'
@@ -32,7 +33,17 @@ interface RelayShape {
 	readonly authorizeMs?: number
 	readonly widerInput?: boolean
 	readonly record?: boolean
+	readonly issuers?: Readonly<Record<string, Issuer>>
 }
+
+interface Issuer {
+	readonly issuer: `https://${string}`
+	readonly jwks: `https://${string}`
+	readonly algorithms?: readonly ('ES256' | 'RS256')[]
+	readonly maxAgeMs?: number
+}
+
+const CI: Issuer = { issuer: 'https://token.ci.example', jwks: 'https://token.ci.example/.well-known/jwks' }
 
 const answer = async (): Promise<Response> => new Response(null, { status: 204 })
 
@@ -57,6 +68,7 @@ function snapshot(shape: RelayShape | null, { site = false }: { readonly site?: 
 		actions: shape.actions ?? ['crm.read'],
 		limits: { maxBytes: shape.maxBytes ?? 1024 * 1024, timeoutMs: shape.timeoutMs ?? 60_000 },
 		...(shape.egress === undefined ? {} : { egress: shape.egress }),
+		...(shape.issuers === undefined ? {} : { issuers: shape.issuers }),
 	}
 	const upstream = shape.record === true
 		? app.relay('/upstream', { ...options, steps: { authorize, record } }).handle(answer)
@@ -200,6 +212,88 @@ describe('a relay in the approval diff', () => {
 			.toEqual({ kind: 'endpoint', name: 'upstream.get', method: 'GET', path: '/upstream/*' })
 		const put = classified.changes.find((change) => change.subject?.name === 'upstream.put')
 		expect(put?.subject).toEqual({ kind: 'endpoint', name: 'upstream.put', path: '/upstream/*' })
+		const stored = parseClassification(JSON.stringify({
+			outcome: classified.outcome,
+			changes: classified.changes,
+			candidateDigest: `sha256:${'a'.repeat(64)}`,
+			baselineDigest: `sha256:${'b'.repeat(64)}`,
+			baselineRunId: null,
+			protected: false,
+		}))
+		expect(stored.changes).toEqual(classified.changes)
+	})
+
+	test('a new relay with an issuer shows what it trusts of it, closer where anyone calls', () => {
+		const { changes } = classifyAccess(snapshot(null), snapshot({ issuers: { ci: CI } }))
+		expect(changes).toEqual(expect.arrayContaining([
+			{
+				effect: 'widens',
+				review: 'closer',
+				line:
+					'Relay `upstream` accepts tokens of issuer `ci`: `iss` https://token.ci.example, keys from https://token.ci.example/.well-known/jwks, signed with RS256, issued at most 600 s before use',
+			},
+		]))
+	})
+
+	test('an issuer added widens with closer review, as anyone holding its token calls; one removed narrows', () => {
+		const added = classifyWithFacts(snapshot({}), snapshot({ issuers: { ci: CI } }))
+		expect(added.outcome).not.toBe('no-widening')
+		expect(added.changes).toEqual([
+			expect.objectContaining({
+				effect: 'widens',
+				review: 'closer',
+				reason: 'anyone-calls',
+				rule: 'mount.relay-issuer',
+				subject: { kind: 'mount', name: 'upstream' },
+				line:
+					'Relay `upstream` accepts tokens of issuer `ci`: `iss` https://token.ci.example, keys from https://token.ci.example/.well-known/jwks, signed with RS256, issued at most 600 s before use',
+			}),
+		])
+		const [line] = added.changes
+		expect(line === undefined ? [] : changeCategories(line)).toEqual(['anyone-calls'])
+		const removed = classifyAccess(snapshot({ issuers: { ci: CI } }), snapshot({}))
+		expect(removed.outcome).toBe('no-widening')
+		expect(removed.changes).toEqual([{ effect: 'narrows', line: 'Relay `upstream` no longer accepts tokens of issuer `ci`' }])
+	})
+
+	test("an issuer's iss, key set or algorithms changed widens with closer review, each on its line", () => {
+		const changed = classifyAccess(
+			snapshot({ issuers: { ci: CI } }),
+			snapshot({ issuers: { ci: { issuer: 'https://token.other.example', jwks: 'https://keys.other.example/jwks', algorithms: ['ES256', 'RS256'] } } }),
+		)
+		expect(changed.changes).toEqual([
+			{
+				effect: 'widens',
+				review: 'closer',
+				line: 'Relay `upstream` issuer `ci` `iss` changes from https://token.ci.example to https://token.other.example',
+			},
+			{
+				effect: 'widens',
+				review: 'closer',
+				line: 'Relay `upstream` issuer `ci` key set changes from https://token.ci.example/.well-known/jwks to https://keys.other.example/jwks',
+			},
+			{ effect: 'widens', review: 'closer', line: 'Relay `upstream` issuer `ci` algorithms changes from RS256 to ES256 and RS256' },
+		])
+		expect(classifyAccess(snapshot({ issuers: { ci: CI } }), snapshot({ issuers: { ci: { ...CI, algorithms: ['RS256'] } } })).changes).toEqual([])
+	})
+
+	test("an issuer's oldest token widens when it grows and narrows when it shrinks", () => {
+		expect(classifyAccess(snapshot({ issuers: { ci: CI } }), snapshot({ issuers: { ci: { ...CI, maxAgeMs: 3_600_000 } } })).changes).toEqual([
+			{ effect: 'widens', line: 'Relay `upstream` issuer `ci` oldest token changes from 600 s to 3600 s' },
+		])
+		expect(classifyAccess(snapshot({ issuers: { ci: { ...CI, maxAgeMs: 3_600_000 } } }), snapshot({ issuers: { ci: CI } })).changes).toEqual([
+			{ effect: 'narrows', line: 'Relay `upstream` issuer `ci` oldest token changes from 3600 s to 600 s' },
+		])
+	})
+
+	test('a mount that becomes a relay with an issuer shows the issuer too', () => {
+		expect(classifyAccess(groupSnapshot(), snapshot({ methods: ['GET'], issuers: { ci: CI } })).changes).toEqual(expect.arrayContaining([
+			expect.objectContaining({ effect: 'widens', review: 'closer', line: expect.stringContaining('Relay `upstream` accepts tokens of issuer `ci`') }),
+		]))
+	})
+
+	test('a stored classification with issuer lines reads back unchanged, in the reasons a Control before issuers reads', () => {
+		const classified = classifyWithFacts(snapshot({}), snapshot({ issuers: { ci: CI } }))
 		const stored = parseClassification(JSON.stringify({
 			outcome: classified.outcome,
 			changes: classified.changes,

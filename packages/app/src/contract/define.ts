@@ -392,6 +392,24 @@ export interface RelaySteps {
 	readonly [name: string]: RelayStep<InputSchema, Schema>
 }
 
+/**
+ * An external token issuer a relay trusts (ADR-0100 "Issuers"): `ctx.verify.<name>(token, { audience })` checks a token
+ * it signed. `algorithms` defaults to `['RS256']`; `maxAgeMs`, the oldest `iat` accepted, to 10 minutes, at most an hour.
+ */
+export interface RelayIssuer {
+	/** The token's exact `iss`. */
+	readonly issuer: `https://${string}`
+	/** Where its JSON Web Key Set is. */
+	readonly jwks: `https://${string}`
+	readonly algorithms?: readonly ('ES256' | 'RS256')[]
+	readonly maxAgeMs?: number
+}
+
+/** A relay's issuers, by the name its handler verifies under (`ctx.verify.<name>`). */
+export interface RelayIssuers {
+	readonly [name: string]: RelayIssuer
+}
+
 /** A relay, handled: the contract mounts it by name. */
 export interface RelayMount<M extends RelayMethod, Acts extends string, St extends RelaySteps> extends RelayMountDeclaration<Schema> {
 	readonly methods: readonly M[]

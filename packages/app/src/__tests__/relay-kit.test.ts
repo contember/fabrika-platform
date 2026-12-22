@@ -129,6 +129,11 @@ for (const driver of drivers) {
 			expect(await within.json()).toMatchObject({ body: 'x'.repeat(900) })
 		})
 
+		test('a relay that declares no issuers gets no ctx.verify', async () => {
+			const answer = await kit.fetch('/upstream/verify')
+			expect(await answer.json()).toEqual({ verify: false })
+		})
+
 		test('a step answers its validated output', async () => {
 			expect(await step('authorize', { token: 'Bearer good' })).toEqual({ result: { allowed: true } })
 			expect(await step('authorize', { token: 'Bearer other' })).toEqual({ result: { allowed: false } })

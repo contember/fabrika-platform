@@ -139,6 +139,9 @@ function canonicalMount(mount: MountArtifact): MountArtifact {
 				...mount,
 				methods: sorted(mount.methods),
 				steps: mapValues(mount.steps, (step) => ({ ...step, input: canonicalShape(step.input), output: canonicalShape(step.output) })),
+				...(mount.issuers === undefined
+					? {}
+					: { issuers: mapValues(mount.issuers, (issuer) => ({ ...issuer, algorithms: sorted(issuer.algorithms) })) }),
 			}
 		case 'spa':
 			return mount.public === undefined ? mount : { ...mount, public: sorted(mount.public) }

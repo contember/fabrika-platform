@@ -293,6 +293,7 @@ export const vocabulary = defineVocabulary({
 		'tasks.assign': 'Assign a task to a member',
 		'members.manage': 'Invite and remove members',
 		'upstream.forward': 'Forward a request to the upstream API (the relay only)',
+		'deploys.admit': "Admit a CI job's deploy request (the deploys relay only)",
 	},
 	roles: {
 		owner: {
@@ -356,6 +357,7 @@ export const upstream = app.relay('/upstream', {
 ```ts fabrika.contract.ts
 import { app } from './src/app-kit'
 import { comments } from './src/comments/endpoints'
+import { deploys } from './src/deploys/endpoints'
 import { github, integrations } from './src/github/endpoints'
 import { members } from './src/members/endpoints'
 import { priorities } from './src/priorities/endpoints'
@@ -389,6 +391,7 @@ export const contract = app.contract((c) => ({
 	github,
 	shared,
 	upstream,
+	deploys,
 }))
 ```
 
@@ -421,3 +424,72 @@ export const contract = app.contract((c) => ({
   to the object. Cloudflare refuses a body above the zone plan's limit (100 MB on Free and Pro) before the Worker runs.
 - In tests `kit.fetch('/upstream/…', { method: 'PUT', body })` reaches the relay through the kit's proxy. Stub the
   upstream with `spyOn(globalThis, 'fetch')` before `testKit(…)`, so the kit's egress guard wraps the stub.
+
+### A relay that accepts an external issuer's tokens
+
+A client that holds an identity token of an external OIDC issuer (a CI job's token, for example) presents it as its
+bearer. Declare the issuer on the relay, and the framework checks the token: never fetch a key set or verify a
+signature in the handler.
+
+```ts src/deploys/endpoints.ts
+import { z } from 'zod/v4'
+import { app } from '../app-kit'
+
+const Job = z.strictObject({ repository: z.string(), ref: z.string() })
+const Verdict = z.strictObject({ allowed: z.boolean() })
+
+const admit = app.step({ input: Job, output: Verdict })
+	.handle(({ input }) => ({
+		allowed: input.repository === 'acme/tasks'
+			&& input.ref === 'refs/heads/main',
+	}))
+
+/** Deploy hooks for CI jobs, each request carrying the job's token. */
+export const deploys = app.relay('/deploys', {
+	methods: ['POST'],
+	actions: ['deploys.admit'],
+	steps: { admit },
+	issuers: {
+		ci: {
+			issuer: 'https://token.ci.example',
+			jwks: 'https://token.ci.example/.well-known/jwks',
+		},
+	},
+})
+	.handle(async ({ request, ctx }) => {
+		const bearer = request.headers.get('authorization') ?? ''
+		const verdict = await ctx.verify.ci(
+			bearer.replace(/^Bearer /, ''),
+			{ audience: 'https://tasks.example/deploys' },
+		)
+		if (!verdict.ok) {
+			const status = verdict.reason === 'unavailable' ? 503 : 401
+			return new Response(null, { status })
+		}
+		const { repository, ref } = verdict.claims
+		if (typeof repository !== 'string' || typeof ref !== 'string') {
+			return new Response(null, { status: 403 })
+		}
+		const job = await ctx.run.admit({ repository, ref })
+		return new Response(null, { status: job.allowed ? 204 : 403 })
+	})
+```
+
+- `issuers: { <name>: { issuer, jwks, algorithms?, maxAgeMs? } }`, at most 4. `issuer` is the token's exact `iss`;
+  `jwks` the `https:` URL of its key set, on any origin and no egress of the relay; `algorithms` of `RS256` and
+  `ES256` (`['RS256']` by default); `maxAgeMs` the oldest `iat` accepted (10 min by default, at most 1 h). Only a relay
+  that declares issuers has `ctx.verify`, and it has one function per name. A step has none.
+- `ctx.verify.<name>(token, { audience })` never throws for the token. It answers `{ ok: true, claims, acceptedUntil }`
+  or `{ ok: false, reason }`: `malformed`, `algorithm`, `signature`, `issuer`, `audience`, `expired`,
+  `not_yet_valid`, `too_old`, or `unavailable` when the issuer's keys could not be had (answer 503, not 401).
+  `audience` is the one `aud` this relay expects, compared exactly; name a value only this relay uses. The checks
+  allow a 30 s clock skew. Never log the token or a claim.
+- The token proves who the issuer says the caller is, nothing more: decide what that caller may do in a step, from
+  the claims (`repository` and `ref` above) and the application's data. A token can be presented again until it
+  expires: to accept one only once, record its `jti` in a step and keep it until `acceptedUntil` (ms).
+- The approval shows each issuer the relay trusts; a new issuer, or another `iss`, key set or algorithm, is reviewed
+  closer.
+- In tests pass `jwksFetch` to `testKit(…, { jwksFetch })`: a function `(url, init) => Promise<Response>` that answers
+  the key set (`{ keys: [<public JWK>] }`) the test signs its tokens for, with `jose`'s `generateKeyPair`,
+  `exportJWK` and `SignJWT` (`jose` as a dev dependency). The kit's key sets are its own; a deployed application
+  never sets it.

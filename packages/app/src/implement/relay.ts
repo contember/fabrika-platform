@@ -12,6 +12,7 @@ import { HttpError, jsonResponse } from '../errors'
 import { boundedStream, type Deadline, deadline } from './bounded'
 import { runAsSite, type SiteEgress } from './egress'
 import { ServerFault } from './faults'
+import { boundVerify, type IssuerVerifier } from './issuers'
 import type { WorkloadCredential } from './workload'
 
 /** One step of a served relay: the application's schemas, the approved step, and its handler. */
@@ -37,6 +38,8 @@ export interface RelayHandler {
 	readonly egress: SiteEgress
 	/** The step names `ctx.run` holds. */
 	readonly stepNames: readonly string[]
+	/** `ctx.verify`'s verifiers by issuer name, from the approved mount's `issuers`; `null` when it declares none. */
+	readonly verifiers: Readonly<Record<string, IssuerVerifier>> | null
 }
 
 /** A relay as `boot` bound it from the approved artifact: one per mount, shared by the rows of its methods. */
@@ -314,7 +317,7 @@ export async function answerRelay(
 			return stepResult(await call(step, input, { signal, requestId }))
 		}]),
 	))
-	const ctx = Object.freeze({ run, signal, requestId })
+	const ctx = Object.freeze({ run, signal, requestId, ...(relay.verifiers === null ? {} : { verify: boundVerify(relay.verifiers, signal) }) })
 	let answer: unknown
 	try {
 		answer = await runAsSite(`relay '${relay.mount}'`, relay.egress, async () => await relay.handler({ request: bounded.request, ctx }))

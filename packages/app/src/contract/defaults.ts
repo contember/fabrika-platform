@@ -71,8 +71,19 @@ export const RELAY_LIMITS = {
 	step: { defaultTimeoutMs: 10_000, maxTimeoutMs: 25_000 },
 } as const
 
-/** A relay step's name: one segment of the step's header (`<mount>.<step>`). */
+/** A relay step's name: one segment of the step's header (`<mount>.<step>`). An issuer's name follows it too. */
 export const RELAY_STEP_NAME = /^[A-Za-z][A-Za-z0-9_]{0,63}$/
+
+/**
+ * A relay's external token issuers (ADR-0100 "Issuers"): how many one relay trusts, what an issuer signs with unless it
+ * says, and the oldest `iat` its tokens may carry, by default and at most.
+ */
+export const RELAY_ISSUER_LIMITS = {
+	maxIssuers: 4,
+	defaultAlgorithms: ['RS256'],
+	defaultMaxAgeMs: 600_000,
+	maxMaxAgeMs: 3_600_000,
+} as const
 
 /**
  * The longest job segment on Cloudflare: setup, one attempt and its finish. A framework policy inside the 15 minutes

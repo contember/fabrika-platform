@@ -527,7 +527,7 @@ class SurfaceReader {
 		throw new Refused(value.at, `a ${describeKind(value)} where a mount of the kit stands`, KIT_MOUNT_ALLOWED)
 	}
 
-	/** `app.relay(prefix, { methods, actions, steps, limits? })`, whose `.handle(…)` the slice removed, as the kit copies it. */
+	/** `app.relay(prefix, { methods, actions, steps, limits?, issuers? })`, whose `.handle(…)` the slice removed, as the kit copies it. */
 	#relay(builder: BuilderValue): RelayMount<RelayMethod, string, RelaySteps> {
 		const [prefix, optionsValue] = args(builder, 'app.relay', 2, 2)
 		const options = builderOptions(optionsValue, builder, 'app.relay')
@@ -538,6 +538,7 @@ class SurfaceReader {
 			actions: texts(options.get('actions'), builder, 'actions'),
 			steps: this.#each(entries(options.get('steps'), builder, 'steps'), (name, step) => this.#step(name, step)),
 			...limitsOption(options),
+			...issuersOption(options),
 			declared: declared(options),
 			unknownOptions: kitOptionKeys(options, 'relay'),
 		}
@@ -851,6 +852,12 @@ function relayMethods(value: LiteralValue | undefined, owner: Owner): RelayMetho
 function limitsOption(options: Entries): { readonly limits?: unknown } {
 	const limits = options.get('limits')
 	return limits === undefined ? {} : { limits: plain(limits) }
+}
+
+/** A relay's `issuers` as the plain value the builder copies, only when written; `buildArtifact` checks it. */
+function issuersOption(options: Entries): { readonly issuers?: unknown } {
+	const issuers = options.get('issuers')
+	return issuers === undefined ? {} : { issuers: plain(issuers) }
 }
 
 /** The procedure options that hold plain values, each only when written, as the kit copies them. */

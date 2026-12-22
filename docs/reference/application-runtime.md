@@ -1529,7 +1529,7 @@ export const upstream = app.relay('/upstream', {
 })
 ```
 
-`app.relay(prefix, { methods, actions, steps, limits?, egress?, clientCertificates? }).handle(({ request, ctx }) => Response)`
+`app.relay(prefix, { methods, actions, steps, limits?, egress?, clientCertificates?, issuers? }).handle(({ request, ctx }) => Response)`
 serves every request below `prefix` with a handler that runs outside any transaction, and reaches the application's
 data only through its steps, `app.step({ input, output, limits? }).handle(({ input, ctx }) => output)`
 ([ADR-0100](../decisions/0100-an-application-relays-a-streamed-request-outside-its-transaction.md)). The contract mounts
@@ -1602,15 +1602,37 @@ each request and forwards it upstream, with a credential the client never holds 
   | `limits.timeoutMs`          | 60 s    | 240 s                       |
   | a step's `limits.timeoutMs` | 10 s    | 25 s                        |
 
+- **Issuers** (`implement/issuers.ts`). `issuers: { <name>: { issuer, jwks, algorithms?, maxAgeMs? } }` names the
+  external OIDC issuers whose tokens the handler checks, at most 4 (`RELAY_ISSUER_LIMITS`). `issuer` is the exact `iss`
+  and `jwks` the key set's URL, both `https:` without credentials or fragment (an issuer also without a query,
+  `relayIssuerUrlProblem`); `algorithms` a non-empty subset of `RS256` and `ES256` (`RS256`); `maxAgeMs` the oldest
+  `iat` accepted (10 min, at most 1 h). The mount's artifact holds `issuers` only when declared, each issuer complete
+  and its algorithms sorted. Only then does the handler's `ctx` hold `verify` (otherwise a type error):
+  `ctx.verify.<name>(token, { audience })` answers `{ ok: true, claims, acceptedUntil }` or `{ ok: false, reason }`
+  and never throws for the token; a missing or empty `audience` is the handler's mistake and rejects with a
+  `TypeError`. It checks the signature under a declared algorithm, `iss`, `aud` equal to `audience` as a single
+  string, a required `exp` and `iat`, `nbf` when present and `iat` within `maxAgeMs`, with a 30 s skew
+  (`ISSUER_TOKEN_LIMITS`); `acceptedUntil` is `exp` plus the skew in ms, how long a `jti` kept against a replay must
+  stay kept. The reasons are `malformed`, `algorithm`, `signature`, `issuer`, `audience`, `expired`, `not_yet_valid`,
+  `too_old` and `unavailable` (no key set could be had). The key set is fetched by the framework outside the relay's
+  egress (`platformCall`), with `redirect: 'manual'`, at most 64 KiB within 3 s (`JWKS_LIMITS`); each isolate keeps
+  the sets it received, never a request under way, refetches for an unknown `kid` at most once a minute, refreshes a
+  set older than 1 h, keeps a good set when a refresh fails or has no usable key, and verifies with a stale set for at
+  most 24 h past its age. Only keys of a declared algorithm are kept. Neither the token nor a claim is logged. The test
+  kit's `jwksFetch` option stands in for the key set's network; no runtime adapter sets it. `boot` refuses a relay
+  whose issuers are not the approved artifact's.
 - **Approval.** Control's diff shows a new relay mount with its methods, prefix, handler time and steps; each of its
-  rows as a call anyone sets off, with its body limit; and its workload's actions and egress. A row, a gained action
-  and a gained origin are closer-review lines (`packages/control/src/approval/diff.ts`).
+  rows as a call anyone sets off, with its body limit; its workload's actions and egress; and each issuer it trusts.
+  A row, a gained action, a gained origin, and an issuer added or its `iss`, key set or algorithms changed are
+  closer-review lines; a longer `maxAgeMs` widens, a removed issuer and a shorter one narrow
+  (`packages/control/src/approval/diff.ts`).
 - **Rollout.** The relay is an additive protocol change
   ([ADR-0062](../decisions/0062-a-platform-release-serves-older-framework-releases.md)). An older platform's artifact
   reader and an older proxy's strict manifest parser refuse the `relay` kind, the methods `PUT`, `PATCH` and `DELETE`,
   the content type `*/*` and the `relay` mount, so an application that declares a relay deploys only to an
   installation whose platform release knows it, and a Zerops namespace pinned to an older proxy source refuses the
-  deploy until its proxy is current.
+  deploy until its proxy is current. `issuers` is additive the same way: a relay without it keeps its artifact and
+  digest, and an older platform's artifact reader refuses a relay mount that has it.
 
 ## Signed tokens
 

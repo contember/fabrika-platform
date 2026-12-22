@@ -69,6 +69,7 @@ import { type ConnectFetch, connectVariables, deepFreeze } from '../implement/co
 import type { SpaAssets } from '../implement/dispatch'
 import type { HandlerErrorSink } from '../implement/failures'
 import type { ApplicationEnvironment, ContractImplementation } from '../implement/implement'
+import type { JwksFetch } from '../implement/issuers'
 import { readTokenKeys, SignedTokens } from '../implement/tokens'
 import type { WorkloadKindOf, WorkloadTokenSource } from '../implement/workload'
 import type { MailKeyScope } from '../jobs/mail'
@@ -164,6 +165,11 @@ export interface TestKitOptions {
 	readonly services?: Readonly<Record<string, (request: Request) => Promise<Response>>>
 	/** What answers a public procedure's challenge verification in place of the provider: a stand-in for its siteverify. */
 	readonly challengeFetch?: ChallengeFetch
+	/**
+	 * What answers a relay issuer's key set request (`ctx.verify`, ADR-0100) in place of the network: called with the
+	 * issuer's `jwks` URL and the request's `init`, whose `redirect` is `'manual'`. Its key sets are this kit's alone.
+	 */
+	readonly jwksFetch?: JwksFetch
 	/**
 	 * Where the author's own run shows what a request's 5xx or a job attempt threw, whole: a handler's own error, or a
 	 * framework failure (a refused `ctx.sql`, a capability refusal, a `ServerFault`) whose message the log line withholds.
@@ -595,6 +601,7 @@ export function bootTestKit<C extends AnyContract>(
 		files: options.files,
 		...(options.scanner === undefined ? {} : { scanner: options.scanner }),
 		...(options.challengeFetch === undefined ? {} : { challengeFetch: options.challengeFetch }),
+		...(options.jwksFetch === undefined ? {} : { jwksFetch: options.jwksFetch }),
 		challengeWork: MINIMAL_CHALLENGE_WORK,
 		// The kit runs on Bun, whose fetch presents a declared client certificate; `env` holds its variables.
 		presentsClientCertificates: true,

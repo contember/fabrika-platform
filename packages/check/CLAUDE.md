@@ -162,7 +162,7 @@ reads stale module state across plugin builds in one process. `vite.test.ts` bui
 runs the page in happy-dom (`fixtures/vite-page.ts`) and sees its one call go to the contract's path and its answer
 pass the output schema; it also serves a shell module from a Vite dev server, watched outside its root, before and
 after an edit. `colocated-scale.test.ts` reads 200 colocated endpoints in 10 group modules. `relay.test.ts` reads a relay and its steps (in place,
-a const, an import) into the evaluated artifact, and holds its refusals.
+a const, an import) and its `issuers` into the evaluated artifact, and holds its refusals.
 
 ## The rules
 
@@ -305,7 +305,8 @@ nobody has type-checked. It refuses with the `contract` rule:
   `{ kind: 'rpc', … }` is refused even where the types accept it), `l.<builder>` other than `query` and `mutation`, a
   mutation in an export, a relay's step that is not an `app.step(…)` call;
 - a relay method other than `DELETE`, `GET`, `PATCH`, `POST` and `PUT`, and a step's input that is not an object
-  schema; `buildArtifact` checks the rest of a relay (an empty or repeated method, its limits, its steps' names);
+  schema; `buildArtifact` checks the rest of a relay (an empty or repeated method, its limits, its steps' names, its
+  `issuers`, which the reader copies as plain values);
 - a field of the wrong type, a missing required field, an unknown key in the vocabulary, a dimension, a role, an
   access, an import or the CSP, and a builder called with the wrong number of arguments. Unknown builder options are
   recorded in `unknownOptions`, as the kit does, so `buildArtifact` refuses them in the runtime's words: `c.files`

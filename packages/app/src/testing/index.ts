@@ -8,6 +8,7 @@ export { type MemoryEmail, MemoryEmailSender, type MemoryHandoff } from '@fabrik
 export type { FileScanner } from '../files/scan'
 export type { ChallengeFetch } from '../implement/challenge'
 export type { HandlerErrorSink } from '../implement/failures'
+export type { JwksFetch } from '../implement/issuers'
 export { mailKeyPrefix, type MailKeyScope, transportMailKey } from '../jobs/mail'
 export type {
 	LabelledTestCaller,

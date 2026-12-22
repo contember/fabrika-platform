@@ -12,6 +12,7 @@ import type {
 	KickContext,
 	KitImports,
 	KitTypes,
+	NoRelayIssuers,
 	NoTablesIndex,
 	RelayContext,
 	RelayStepContext,
@@ -57,6 +58,7 @@ import {
 	peopleOf,
 	presentationOf,
 	type ProcedureTree,
+	type RelayIssuers,
 	type RelayMount,
 	type RelayStep,
 	type RelaySteps,
@@ -198,7 +200,7 @@ export interface WebhookBuilder<
 	): KitWebhook<B, Acts, I, D>
 }
 
-export type RelayOptions<M, Acts, St> =
+export type RelayOptions<M, Acts, St, Is> =
 	& Owned<'kind' | 'prefix'>
 	& {
 		/** The methods it serves below its prefix, each its own row: of DELETE, GET, PATCH, POST and PUT. */
@@ -211,13 +213,20 @@ export type RelayOptions<M, Acts, St> =
 			& NoInfer<[keyof St] extends [never] ? Unavailable<'a relay reaches the data only through its steps: declare at least one'> : unknown>
 		/** The body it streams (10 MiB by default, at most 100 MiB) and its handler's time (60 s by default, at most 240 s). */
 		readonly limits?: LimitsOption
+		/**
+		 * The external token issuers its handler verifies a caller's token against (`ctx.verify.<name>`), at most 4:
+		 * `{ <name>: { issuer, jwks, algorithms?, maxAgeMs? } }`.
+		 */
+		readonly issuers?: Is
 	}
 	& EgressField
 
 /** A relay before `.handle`: the contract refuses it as a mount. */
-export interface RelayBuilder<M extends RelayMethod, Acts extends string, St extends RelaySteps> {
+export interface RelayBuilder<M extends RelayMethod, Acts extends string, St extends RelaySteps, Is extends RelayIssuers = NoRelayIssuers> {
 	/** The handler of every request below the prefix: it answers the `Response`, outside any transaction. */
-	handle(handler: (args: { readonly request: Request; readonly ctx: RelayContext<St> }) => Response | Promise<Response>): RelayMount<M, Acts, St>
+	handle(
+		handler: (args: { readonly request: Request; readonly ctx: RelayContext<St, Is> }) => Response | Promise<Response>,
+	): RelayMount<M, Acts, St>
 }
 
 /** A step's time in its transaction: 10 s by default, at most 25 s. */
@@ -365,7 +374,8 @@ export interface App<K extends KitTypes> {
 		const M extends readonly [RelayMethod, ...RelayMethod[]],
 		const Acts extends readonly [K['action'], ...K['action'][]],
 		const St extends RelaySteps,
-	>(prefix: Path, options: RelayOptions<M, Acts, St>): RelayBuilder<M[number], Acts[number], St>
+		const Is extends RelayIssuers = NoRelayIssuers,
+	>(prefix: Path, options: RelayOptions<M, Acts, St, Is>): RelayBuilder<M[number], Acts[number], St, Is>
 	/** A step of a relay: strict input and output, run in a transaction of its own; a relay names it in `steps`. */
 	step<I extends InputSchema, O extends Schema>(options: StepOptions<I, O>): StepBuilder<K, I, O>
 	/** A share SPA under `prefix` and its procedures under `<prefix>/api`, for an anonymous key bound to one object. */
@@ -575,6 +585,7 @@ interface RelaySiteOptions extends DeclaredDeclaration {
 	readonly actions: readonly string[]
 	readonly steps: Readonly<Record<string, RelayStepDeclaration<Schema>>>
 	readonly limits?: object
+	readonly issuers?: object
 }
 
 interface StepSiteOptions {
@@ -677,6 +688,7 @@ function runtimeApp(vocabulary: AnyAppVocabulary, options: KitOptions | undefine
 				actions: options.actions,
 				steps: options.steps,
 				...(options.limits === undefined ? {} : { limits: options.limits }),
+				...(options.issuers === undefined ? {} : { issuers: options.issuers }),
 				declared: declaredOf(options),
 				unknownOptions: kitUnknownOptions(options, 'relay'),
 			}

@@ -111,6 +111,37 @@ with the fixed 500.
 `limits.maxBytes`: 10 MiB by default, at most 100 MiB. `limits.timeoutMs`: 60 s by default, at most 240 s. At least
 one step and one action.
 
+### Issuers
+
+A relay that accepts identity tokens of an external OIDC issuer (a CI system's job tokens, for example) declares it,
+and the framework checks the token: the relay's handler never fetches a key set or verifies a signature itself.
+
+- `issuers: { <name>: { issuer, jwks, algorithms?, maxAgeMs? } }`, at most 4 per relay, each named as a step is.
+  `issuer` is the token's exact `iss`, an `https:` URL without credentials, query or fragment, compared as a string.
+  `jwks` is the `https:` URL of its key set, on any origin. `algorithms` is a non-empty subset of `RS256` and `ES256`,
+  `RS256` by default. `maxAgeMs` is the oldest `iat` the relay accepts, 10 min by default and at most 1 h.
+- The mount's artifact holds `issuers` only when the relay declares it, each issuer with every field and its
+  algorithms sorted, so a relay without issuers keeps its canonical form and digest. The build, the artifact parser
+  and the checker's static reader refuse the same declarations.
+- The handler's `ctx` gains `verify` only then: `ctx.verify.<name>(token, { audience })` answers
+  `{ ok: true, claims, acceptedUntil }` or `{ ok: false, reason }`, and never throws for a fault of the token. It
+  checks the signature with a key of the issuer's set under a declared algorithm only, `iss`, `aud` equal to
+  `audience` as one string (never an array), a required `exp` and `iat`, `nbf` when present, and `iat` at most
+  `maxAgeMs` old, each with a fixed 30 s clock skew. `acceptedUntil` is `exp` plus the skew, in ms: an application
+  that keeps a `jti` against a replay keeps it until then. A reason is `malformed`, `algorithm`, `signature`,
+  `issuer`, `audience`, `expired`, `not_yet_valid`, `too_old`, or `unavailable` when the key set could not be had.
+  Neither the token nor a claim reaches a log. A step gets no `verify`.
+- **The key set is the framework's request**, outside the relay's egress: a `GET` with `redirect: 'manual'` (a 3xx or
+  any status but 200 is a failure), at most 64 KiB, within 3 s. Each isolate keeps the sets it received, by URL, and
+  never shares a request under way. A token whose `kid` the set lacks refetches at most once a minute; a set older
+  than 1 h is refreshed; a refresh that fails or answers no usable key keeps the set it had, which still verifies for
+  24 h past its age, then answers `unavailable`. A set keeps only the keys of a declared algorithm.
+- It runs where the handler runs: in process on Bun, in the Worker on Cloudflare. The test kit takes a stand-in for
+  the key set's network (`jwksFetch`), which no production adapter sets.
+- The approval diff shows each issuer the relay trusts. An issuer added, or its `iss`, key set or algorithms changed,
+  widens with closer review: whoever holds such a token reaches the handler. A longer `maxAgeMs` widens; a removed
+  issuer and a shorter `maxAgeMs` narrow.
+
 ## Consequences
 
 - An application can front another API, check every request with its own data and forward it with a credential it
@@ -125,7 +156,11 @@ one step and one action.
   older proxy's strict manifest parser, so an application that declares a relay deploys only to an installation whose
   platform release knows it, and a Zerops namespace pinned to an older proxy source refuses the deploy until its proxy
   is current. No existing row, artifact or digest changes, and no installation file, variable or provider state does.
-- Control's approval diff shows a relay mount with its methods, prefix, limits, egress, actions and steps.
+- Control's approval diff shows a relay mount with its methods, prefix, limits, egress, actions, steps and issuers.
+- **Rollout of issuers:** additive as well. A relay without issuers compiles to the artifact and digest it had; an
+  older platform's artifact reader refuses a relay mount with `issuers` (its strict mount schema), so an application
+  that declares one deploys only to an installation whose platform release knows it. A stored approval classification
+  with issuer lines uses an existing subject kind and review reason, so an older Control reads it.
 
 ## Alternatives considered
 
@@ -136,6 +171,9 @@ one step and one action.
   lives outside Fabrika's deploy, approval and audit, and only on Cloudflare.
 - **An installation service.** It already has method `*` and `protocol` rows, but it would make one application's
   concern part of every installation.
+- **Verify tokens in the application's own code.** Nothing to build, but each application would fetch key sets
+  through its egress, choose its own algorithm, audience and age rules, and the approval diff could not show which
+  authority a relay trusts.
 - **A new workload kind `relay`.** Clearer in IAM's records, but a new `ptype` is a protocol change in the token, IAM,
   Control's keys and every parser of the window, for no difference in authority: a public procedure and a relay are
   both anonymous endpoints whose code runs as its own workload.

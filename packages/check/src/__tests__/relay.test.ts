@@ -73,6 +73,8 @@ const record = app.step({ input: Forwarded, output: Recorded, limits: { timeoutM
 
 const PlainSteps = { authorize }
 
+const Edge = { issuer: 'https://edge.example/oidc', jwks: 'https://keys.edge.example/jwks.json', algorithms: ['RS256', 'ES256'], maxAgeMs: 60_000 } as const
+
 export const upstream = app.relay('/upstream', {
 	methods: ['PUT', 'GET', 'DELETE'],
 	actions: ['crm.read', 'crm.write'],
@@ -83,6 +85,7 @@ export const upstream = app.relay('/upstream', {
 	},
 	limits: { maxBytes: 67_108_864, timeoutMs: 120_000 },
 	egress: ['https://api.example.com'],
+	issuers: { ci: { issuer: 'https://token.ci.example', jwks: 'https://token.ci.example/.well-known/jwks' }, edge: Edge },
 }).handle(async ({ request, ctx }) => {
 	const path = new URL(request.url).pathname
 	const grant = await ctx.run.authorize({ token: request.headers.get('authorization') ?? '', method: request.method, path })
@@ -124,12 +127,19 @@ const Recorded = z.strictObject({ ok: z.boolean() })
 const authorize = app.step({ input: Bearer, output: Grant }).handle(() => ({ allowed: true, key: null }))
 const record = app.step({ input: Forwarded, output: Recorded, limits: { timeoutMs: 20_000 } }).handle(() => ({ ok: true }))
 const PlainSteps = { authorize }
+const Edge = {
+	issuer: 'https://edge.example/oidc',
+	jwks: 'https://keys.edge.example/jwks.json',
+	algorithms: ['RS256', 'ES256'],
+	maxAgeMs: 60_000,
+} as const
 const upstream = app.relay('/upstream', {
 	methods: ['PUT', 'GET', 'DELETE'],
 	actions: ['crm.read', 'crm.write'],
 	steps: { authorize, record, audit: app.step({ input: Forwarded, output: Recorded }).handle(() => ({ ok: true })) },
 	limits: { maxBytes: 67_108_864, timeoutMs: 120_000 },
 	egress: ['https://api.example.com'],
+	issuers: { ci: { issuer: 'https://token.ci.example', jwks: 'https://token.ci.example/.well-known/jwks' }, edge: Edge },
 }).handle(() => new Response(null))
 const plain = app.relay('/plain', { methods: ['POST'], actions: ['crm.read'], steps: PlainSteps }).handle(() => new Response(null, { status: 204 }))
 
@@ -185,6 +195,12 @@ describe('a relay in the static reader', () => {
 			'upstream.put',
 		])
 		expect(read.declared?.['upstream.relay']?.egress).toEqual(['https://api.example.com'])
+		expect(mount?.kind === 'relay' ? mount.issuers : undefined).toEqual({
+			ci: { issuer: 'https://token.ci.example', jwks: 'https://token.ci.example/.well-known/jwks', algorithms: ['RS256'], maxAgeMs: 600_000 },
+			edge: { issuer: 'https://edge.example/oidc', jwks: 'https://keys.edge.example/jwks.json', algorithms: ['ES256', 'RS256'], maxAgeMs: 60_000 },
+		})
+		const plainMount = read.mounts['plain']
+		expect(plainMount?.kind === 'relay' && !('issuers' in plainMount)).toBe(true)
 	})
 
 	test('reads the artifact Bun evaluates from the same files', () => {
@@ -260,6 +276,16 @@ describe('a relay written outside the kit forms is refused', () => {
 		expect(step.some((problem) => problem.startsWith("mount 'upstream' step 'record': 'sql' is not an option of"))).toBe(true)
 		const relay = refusals(source(endpointsWith("egress: ['https://api.example.com'],", "egress: ['https://api.example.com'],\n\tsql: 'write',")))
 		expect(relay.some((problem) => problem.startsWith("mount 'upstream': declares sql, which a relay never does"))).toBe(true)
+	})
+
+	test("an issuer's key set over http, an algorithm no issuer signs with and a misspelt field are refused in the words of buildArtifact", () => {
+		expect(refusals(source(endpointsWith("jwks: 'https://token.ci.example/.well-known/jwks'", "jwks: 'http://token.ci.example/.well-known/jwks'"))))
+			.toEqual([`mount 'upstream' issuer 'ci': jwks "http://token.ci.example/.well-known/jwks" is not an 'https:' URL`])
+		expect(refusals(source(endpointsWith("algorithms: ['RS256', 'ES256']", "algorithms: ['RS256', 'HS256']")))).toEqual([
+			`mount 'upstream' issuer 'edge': "HS256" is not an algorithm an issuer may sign with (allowed: 'ES256', 'RS256')`,
+		])
+		const misspelt = refusals(source(endpointsWith('maxAgeMs: 60_000 }', 'maxAge: 60_000 }')))
+		expect(misspelt.some((problem) => problem.startsWith("mount 'upstream' issuer 'edge': 'maxAge' is not"))).toBe(true)
 	})
 })
 

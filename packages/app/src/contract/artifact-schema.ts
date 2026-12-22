@@ -37,8 +37,10 @@ import {
 	PUBLIC_EGRESS,
 	type RecordShape,
 	RELAY_CONTENT_TYPE,
+	RELAY_ISSUER_ALGORITHMS,
 	RELAY_MAX_BYTES,
 	RELAY_METHODS,
+	relayIssuerUrlProblem,
 	type RelayMountArtifact,
 	relaySite,
 	type RowsTestArtifact,
@@ -71,6 +73,7 @@ import {
 	PUSH_SUBSCRIPTION_ROW_ID,
 	PUSH_WORKER_PATH,
 	PUSH_WORKER_ROW_ID,
+	RELAY_ISSUER_LIMITS,
 	RELAY_LIMITS,
 	RELAY_STEP_NAME,
 } from './defaults'
@@ -347,6 +350,17 @@ const procedureChallenge = z.discriminatedUnion('provider', [
 	}).refine((challenge) => altchaSolvable(challenge.cost, challenge.maxAgeMs), 'a slow phone does not solve this challenge in time'),
 ])
 
+/** An external token issuer of a relay (ADR-0100 "Issuers"), as `buildArtifact` writes it. */
+const relayIssuer = z.strictObject({
+	issuer: z.string().refine((value) => relayIssuerUrlProblem(value, 'issuer') === null, "an issuer is an 'https:' URL"),
+	jwks: z.string().refine((value) => relayIssuerUrlProblem(value, 'jwks') === null, "an issuer's keys are at an 'https:' URL"),
+	algorithms: z.array(z.enum(RELAY_ISSUER_ALGORITHMS)).nonempty().refine(
+		(algorithms) => new Set(algorithms).size === algorithms.length,
+		'an issuer names each algorithm once',
+	),
+	maxAgeMs: z.int().positive().max(RELAY_ISSUER_LIMITS.maxMaxAgeMs),
+})
+
 /** The mounts, whose relay steps' schemas `shape` parses. */
 const mountOf = (shape: z.ZodType<SchemaShape>) =>
 	z.discriminatedUnion('kind', [
@@ -394,6 +408,12 @@ const mountOf = (shape: z.ZodType<SchemaShape>) =>
 						"a step's input and output hold no file and no signed token",
 					),
 			).refine((steps) => Object.keys(steps).length > 0, 'a relay has at least one step'),
+			issuers: z.record(z.string().regex(RELAY_STEP_NAME), relayIssuer)
+				.refine(
+					(issuers) => Object.keys(issuers).length > 0 && Object.keys(issuers).length <= RELAY_ISSUER_LIMITS.maxIssuers,
+					`a relay that declares issuers names 1 to ${RELAY_ISSUER_LIMITS.maxIssuers}`,
+				)
+				.optional(),
 		}),
 	])
 

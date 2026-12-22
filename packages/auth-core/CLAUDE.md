@@ -144,7 +144,7 @@ bun test               # agent · app-environment · canonical-path · client-ad
   (`@fabrika/app`'s `schema-shape.ts` reads one into the other).
 - **An artifact is canonical: declaration order never reaches it.** `canonicalizeArtifact` sorts every array
   whose order carries no meaning — `endpoints` by id, `reservedPrefixes`, role `grants` and `assignableBy`, RPC
-  and endpoint `callers`, link `grants`, webhook and job `actions`, relay `methods`, export `consumers`, import `procedures` and
+  and endpoint `callers`, link `grants`, webhook and job `actions`, relay `methods` and each relay issuer's `algorithms`, export `consumers`, import `procedures` and
   `usedBy`, a declared site's `connect` and `services`, a service's `egress`, file `types`, admission `contentTypes`, CSP sources by origin, table `insert`, `update` and
   `inherit`, a reveal's and a member reveal's `actions`, enum `values` — by code unit, and a dimension's listed `values` by their
   `value`; a condition's `allOf` and `anyOf`

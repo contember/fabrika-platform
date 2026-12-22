@@ -325,6 +325,7 @@ describe("a relay's answer", () => {
 			timeoutMs: 50,
 			egress: Object.freeze([]),
 			stepNames: [],
+			verifiers: null,
 			handler: () =>
 				new Response(new ReadableStream<Uint8Array>({ start: (controller) => controller.enqueue(new TextEncoder().encode('12345')) }), {
 					headers: { 'content-length': '10' },
