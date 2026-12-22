@@ -19,6 +19,7 @@ import {
 	azureDatabasePassword,
 	type AzureDatabaseStep,
 	checkAzureDatabaseKey,
+	contractHasDatabase,
 	followAzureDatabase,
 	needsAzureDatabase,
 	startAzureDatabase,
@@ -164,9 +165,10 @@ const SERVED: AzureNamespaceTarget = { ...PLANNED, databaseState: 'ready' }
 const stepOf = ({ namespace, settled }: AzureDatabaseStep) => [targetOf(namespace), settled] as const
 
 describe("a namespace's database server", () => {
-	test('is made for a table and for nothing else', async () => {
+	test('is made for a table or a job and for nothing else', async () => {
 		expect(needsAzureDatabase([member(), member({ access: undefined })])).toBe(false)
 		expect(needsAzureDatabase([member(), withTable()])).toBe(true)
+		expect(contractHasDatabase({ tables: {}, jobs: notesArtifact.jobs })).toBe(true)
 		const { calls, input } = setup(null, { members: [member()] })
 		for (const step of [startAzureDatabase, followAzureDatabase]) expect((await step(input(PLANNED))).settled).toBe(true)
 		expect(calls).toEqual([])

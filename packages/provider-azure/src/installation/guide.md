@@ -26,7 +26,7 @@ checks a first live installation owes, are listed in `docs/reference/azure-platf
 ## What is built, and what is not
 
 Built: the foundation's template, Control's composition for Azure, the namespace's managed environment, an
-environment's pull identity, and the deploy of a contract application without jobs or files. `install` and
+environment's pull identity, and the deploy of a contract application without files. `install` and
 `upgrade` bring up IAM, Control and Operations with their scheduled jobs and databases, and the platform's proxy with
 the certificates of its three hosts, `admin` admits the first administrator, and `init` makes the sidecar repository
 whose workflow upgrades the installation from then on.
@@ -35,9 +35,13 @@ A namespace's proxy is built from the release's public commit and run as soon as
 serves each application on its domain, with a certificate Azure manages, once the domain's DNS records are in place
 ("An application's domain").
 
-Not built: scheduled jobs, files, and the backup before migrations that may change stored data. Control refuses a deploy
-that brings such a migration, also an application's first one when any of its migrations drops, empties or rewrites
-something.
+An application's scheduled jobs run in its own process, which Azure keeps running all the time; nothing else is made for
+them. The application must use `@fabrika/app` 0.9.0-dev.34 or newer. After a deploy that failed while the new version was
+starting, deploy the application again, also when you go back to the previous commit: a job that only the previous
+version has may not run until then. Never activate an older revision in Azure by hand.
+
+Not built: files, and the backup before migrations that may change stored data. Control refuses a deploy that brings
+such a migration, also an application's first one when any of its migrations drops, empties or rewrites something.
 
 ## The foundation
 
@@ -290,7 +294,7 @@ other Log Analytics workspace into that group: Control's role lets it read the k
 ## A namespace's database
 
 A namespace has one PostgreSQL 18 Flexible Server, shared by its applications, and gets it only when the first of them
-has a table; a namespace without one pays for none. Azure takes minutes to make it. Its name is on the namespace's page
+has a table or a scheduled job; a namespace without one pays for none. Azure takes minutes to make it. Its name is on the namespace's page
 in the console. Two applications that must not share a server belong in two namespaces.
 
 **What it costs.** At Microsoft's list prices for Germany West Central (an estimate, without tax or discounts; check the

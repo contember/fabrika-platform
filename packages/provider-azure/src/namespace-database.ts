@@ -1,8 +1,8 @@
 // A namespace's database: one PostgreSQL Flexible Server that its applications share, as ADR-0014's cheap namespace has
 // one. The namespace is the trust boundary, so no server is shared between two of them.
 //
-// - **Made when it is needed.** The first member whose approved contract has a table makes it; a namespace without one
-//   pays for none. A republish does it before the proxy's work and looks at it after, so the two run at once, and Control
+// - **Made when it is needed.** The first member whose approved contract has a table or a job makes it; a namespace
+//   without one pays for none. A republish does it before the proxy's work and looks at it after, so the two run at once, and Control
 //   republishes before every deploy. A republish that ran out of time stops no deploy, so a deploy with a database looks
 //   at the server itself.
 // - **Its failure is its own.** A server Azure refuses, or one Control cannot use, is recorded and shown to the operator,
@@ -18,6 +18,7 @@
 // - **In the applications' network**, in one subnet with the other namespaces' servers, with no public endpoint. An
 //   application of another namespace can open a connection to it; what stops it is the password and TLS, not the network.
 
+import type { ContractArtifact } from '@fabrika/auth-core'
 import type { ProviderDeploymentNamespace, ProviderNamespaceMember } from '@fabrika/provider-contract'
 import { createHmac } from 'node:crypto'
 import { AzureError } from './azure/arm'
@@ -41,9 +42,13 @@ export function checkAzureDatabaseKey(key: string): string {
 export const azureDatabasePassword = (key: string, server: string): string =>
 	`Fd1${createHmac('sha256', checkAzureDatabaseKey(key)).update(`fabrika-azure-database:${server}`, 'utf8').digest('hex')}`
 
+/** Whether a contract keeps anything in the database: its tables, or its jobs, whose leases and schedule are there. */
+export const contractHasDatabase = ({ tables, jobs }: Pick<ContractArtifact, 'tables' | 'jobs'>): boolean =>
+	Object.keys(tables).length > 0 || Object.keys(jobs).length > 0
+
 /** Whether a member's approved contract keeps anything in the database. */
 export const needsAzureDatabase = (members: readonly ProviderNamespaceMember[]): boolean =>
-	members.some(({ access }) => access !== undefined && Object.keys(access.contract.tables).length > 0)
+	members.some(({ access }) => access !== undefined && contractHasDatabase(access.contract))
 
 /** Which server is looked at, and the network it must be in. */
 export interface AzureDatabaseLookInput {

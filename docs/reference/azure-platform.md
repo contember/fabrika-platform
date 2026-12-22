@@ -50,13 +50,13 @@ The design this page serves is [ADR-0096](../decisions/0096-the-azure-provider-c
   up no other and fails no reconcile. The operator makes the records and then reconciles the namespace.
 - `azure/postgres.ts` and `namespace-database.ts`: a namespace's one PostgreSQL 18 Flexible Server, shared by its
   applications ([ADR-0014](../decisions/0014-provider-owned-deployment-namespaces.md)) and made by the pass that first
-  meets an approved contract with a table, `Standard_B1ms` unless the plan's `databaseSku` names another size. It is
+  meets an approved contract with a table or a job, `Standard_B1ms` unless the plan's `databaseSku` names another size. It is
   asked for before the proxy's work and followed after it, so a server Azure refuses keeps no application off the proxy.
   Control derives its administrator's password from `FABRIKA_AZURE_DATABASE_KEY`, stores it nowhere, never changes or
   deletes a server, and puts no empty one in place of one that served. At list prices for Germany West Central (an estimate to check against the current price list), the
   default size with its 32 GiB costs about 19 USD a month per namespace with a database, and a namespace without one
   pays nothing.
-- `application-database.ts`: a deploy of an application with a table. It is refused before the build unless Azure
+- `application-database.ts`: a deploy of an application with a table or a job. It is refused before the build unless Azure
   answers that the server serves. The init job runs the application's image with the administrator's credential
   (`FABRIKA_APP_DATABASE_URL`), makes the application's schema and two roles (ADR-0017), migrates it and checks the
   committed schema types. That credential opens every application's data on the server, so the job is given it and
@@ -64,7 +64,12 @@ The design this page serves is [ADR-0096](../decisions/0096-the-azure-provider-c
   gets the runtime role's URL alone and opens at most 5 connections. The image carries
   `/etc/fabrika/database-ca.pem`, which both URLs check the server by. Migrations that may change stored data are
   refused until a backup before them is built.
-
+- **Jobs** run in the application's serving process, which keeps their schedule in the application's database
+  ([ADR-0080](../decisions/0080-the-serving-process-keeps-the-job-schedule-where-no-crontab-runs.md)): the deploy writes
+  `FABRIKA_JOBS_SCHEDULE=process` and its run's id as the generation, and one replica always runs. A framework release
+  before 0.9.0-dev.34, which would ignore both, is refused at publication and at the deploy. ADR-0080's deploy of the
+  previous release after a rollout that failed is not built: the operator deploys again, and until then a job only the
+  previous version declares may miss its runs.
 - `packages/control/src/azure/`: Control's composition for Azure, its variables listed at the top of `provider.ts`.
 - `installation/`: the foundation's template (`fabrika platform plan --provider=azure` prints it and calls nothing)
   and the operator's guide (`fabrika platform guide --provider=azure`). The template is deployed at the subscription
@@ -187,7 +192,7 @@ The design this page serves is [ADR-0096](../decisions/0096-the-azure-provider-c
   role assigned on each of them, and never its own. It can still run code as any of those five, because it writes the
   platform's apps. So a person has to approve each run in GitHub's Environment.
 
-Not built: the database, jobs and files of a contract. What is left, in order, is
+Not built: the files of a contract. What is left, in order, is
 [backlog item 326](../backlog/326-the-azure-provider-to-a-first-real-installation.md).
 
 **The build's push runs as Control.** By Microsoft's page "Azure ABAC repository permissions in Azure Container

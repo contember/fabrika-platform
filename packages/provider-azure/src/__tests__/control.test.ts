@@ -57,7 +57,7 @@ const namespaceOf = (change: Partial<AzureNamespaceTarget> = {}): ProviderDeploy
 	env: 'prod',
 	target: { provider: 'azure', version: 1, payload: azureNamespaceTargetCodec.encode({ ...namespaceTarget, ...change }) },
 })
-/** The notes contract without what this version refuses: a database, jobs, file collections. */
+/** The notes contract without files, which this version refuses, and without a database and jobs, which `withTables` and `withJobs` add. */
 const contract = { ...notesArtifact, tables: {}, jobs: {}, files: {}, fileKinds: {} }
 const access: ProviderApprovedAccess = { contract, contractDigest: contractDigest(contract), schema: schemaFromContract(contract), checker: '0.9.1' }
 const artifactPayload = azureAppArtifactCodec.encode({ contractDigest: contractDigest(contract), healthPath: '/healthz' })
@@ -74,6 +74,9 @@ const environmentOf = (change: Partial<ProviderEnvironment> = {}): ProviderEnvir
 
 /** The same environment with a table in its approved contract, and its namespace's server. */
 const withTables = environmentOf({ access: { ...access, contract: { ...contract, tables: notesArtifact.tables } } })
+/** With a job alone, by an application that pins `framework`. */
+const withJobs = (framework?: string): ProviderEnvironment =>
+	environmentOf({ access: { ...access, contract: { ...contract, jobs: notesArtifact.jobs }, ...(framework === undefined ? {} : { framework }) } })
 const DATABASE = azureNamespaceDatabaseServer(target, { id: 'shared', env: 'prod' })
 const READY: DatabaseServer = { state: 'ready', location: target.location, subnetId: '/subnets/databases', administrator: 'fabrika_admin' }
 
@@ -279,6 +282,33 @@ describe('the Azure control provider', () => {
 		expect(fake.app?.containers[0]?.env).toContainEqual({ name: 'FABRIKA_APP_ID', value: 'notes' })
 	})
 
+	test('an application with jobs keeps their schedule in its serving process, on the database, in one replica that always runs', async () => {
+		const fake = new Fake()
+		fake.database = READY
+		const outcome = await fake.provider().deploy(deployInput({ environment: withJobs('0.9.0-dev.34') }))
+		expect(outcome.state).toBe('succeeded')
+		expect(fake.calls[0]).toBe(`getServer ${DATABASE}`)
+		const env = fake.app?.containers[0]?.env
+		expect(env).toContainEqual({ name: 'FABRIKA_JOBS_SCHEDULE', value: 'process' })
+		expect(env).toContainEqual({ name: 'FABRIKA_JOBS_SCHEDULE_GENERATION', value: RUN })
+		expect(fake.app?.secrets.map(({ name }) => name)).toContain('fabrika-app-runtime-database-url')
+		expect(fake.app?.minReplicas).toBe(1)
+		// Without a job nothing is said of a schedule.
+		const jobless = new Fake()
+		jobless.database = READY
+		await jobless.provider().deploy(deployInput({ environment: withTables }))
+		expect(JSON.stringify(jobless.app?.containers)).not.toContain('FABRIKA_JOBS_SCHEDULE')
+	})
+
+	test('jobs on a framework release that would ignore their schedule are refused before any call', async () => {
+		// A pin Control has not recorded is an older one.
+		for (const framework of [undefined, '0.8.4', '0.9.0-dev.33']) {
+			const fake = new Fake()
+			expect(await refusalOf(() => fake.provider().deploy(deployInput({ environment: withJobs(framework) })))).toContain('raise its pin')
+			expect(fake.calls).toEqual([])
+		}
+	})
+
 	test("the image of an application with a database carries the certificates its URLs name, as the platform's image does", async () => {
 		const { path, lines } = await azureDatabaseCertificates()
 		expect(path).toBe(AZURE_DATABASE_CA_FILE)
@@ -351,7 +381,10 @@ describe('the Azure control provider', () => {
 	test('what this version does not deploy is refused before any call', async () => {
 		const cases = [
 			{ input: deployInput({ environment: environmentOf({ access: undefined }) }), message: 'no approved contract' },
-			{ input: deployInput({ environment: environmentOf({ access: { ...access, contract: notesArtifact } }) }), message: 'jobs' },
+			{
+				input: deployInput({ environment: environmentOf({ access: { ...access, contract: notesArtifact, framework: '0.9.0' } }) }),
+				message: 'file collections',
+			},
 			{ input: deployInput({ environment: environmentOf({ kind: 'dev' }) }), message: 'dev environment' },
 			{ input: deployInput({ backupBeforeMigrations: { migrations: ['20260101000000_drop.sql'] } }), message: '20260101000000_drop.sql' },
 			{ input: deployInput({ app: { id: 'notes', source: { repoUrl: 'https://github.com/example/notes', ref: 'main' } } }), message: 'exact commit' },
@@ -371,7 +404,9 @@ describe('the Azure control provider', () => {
 		const provider = new Fake().provider()
 		const validate = (input: { environment: ProviderEnvironment; access: ProviderApprovedAccess }) => provider.validateAccess?.(input)
 		expect(() => validate({ environment: environmentOf(), access })).not.toThrow()
-		expect(() => validate({ environment: environmentOf(), access: { ...access, contract: notesArtifact } })).toThrow('not deployed on Azure yet')
+		const files = { ...access, contract: { ...contract, files: notesArtifact.files } }
+		expect(() => validate({ environment: environmentOf(), access: files })).toThrow('not deployed on Azure yet')
+		expect(() => validate({ environment: environmentOf(), access: { ...access, contract: notesArtifact } })).toThrow('raise its pin')
 		expect(() => validate({ environment: environmentOf({ namespace: namespaceOf({ location: 'westeurope' }) }), access })).toThrow('another location')
 	})
 

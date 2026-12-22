@@ -3,10 +3,12 @@
 // shared run (`cancelRun`, `reconcileRun`) over the same attempt.
 //
 // What this first version deploys, and what it refuses before anything is sent:
-// - A contract application with no jobs and no files: a contract with a job or a file collection is refused, because the
-//   schedule and the storage account that would serve them are not built. No source maps either: the deploy reports its
-//   artifacts `not_applicable`.
-// - One with a database uses its namespace's server (`application-database.ts`). Migrations that may change stored data
+// - A contract application without files: a contract with a file collection is refused, because the storage account that
+//   would serve it is not built. No source maps either: the deploy reports its artifacts `not_applicable`.
+// - One with jobs runs them in its serving process (ADR-0080), of which one replica always runs. A framework release
+//   that would ignore the schedule is refused. A rollout that failed is not followed by a deploy of the previous release
+//   (item 3 there): the operator deploys again.
+// - One with a database (a table or a job) uses its namespace's server (`application-database.ts`). Migrations that may change stored data
 //   are refused, because the backup Control asks for before them is not built.
 // - The target holds only what the installation shares (subscription, resource group, location, registry), and those
 //   come from Control's composition (`installation`), never from a registrant: `normalizeRegistration` replaces a
@@ -31,7 +33,14 @@
 // environment's registration the identity its image is pulled with. The namespace's proxy is `proxy-republish.ts`'s.
 
 import { containerImage } from '@fabrika/app/build'
-import { FABRIKA_CONTRACT_DIGEST, isFrameworkVariableName, isManagedCredential } from '@fabrika/auth-core'
+import {
+	applicationRelease,
+	type ContractArtifact,
+	FABRIKA_CONTRACT_DIGEST,
+	isFrameworkVariableName,
+	isManagedCredential,
+	releaseFrom,
+} from '@fabrika/auth-core'
 import type { AzureTokenSource } from '@fabrika/platform-node/azure-identity'
 import {
 	cancelRun,
@@ -64,7 +73,7 @@ import {
 import { azureDeploy, type AzureDeployClients, pause } from './deploy'
 import { type HostRecordLookup, lookupHostRecord } from './host-records'
 import { azureNamespaceCapabilities, type AzureNamespaceClients, type AzureProxySource } from './namespace'
-import { checkAzureDatabaseKey } from './namespace-database'
+import { checkAzureDatabaseKey, contractHasDatabase } from './namespace-database'
 import { type AzureProxyIam, checkAzureProxyIam } from './proxy-app'
 import { type AzureProxyRepublishContext, withAzureProxyRepublish } from './proxy-republish'
 import { type AzureEnvironmentResources, azureEnvironmentResources, azureNamespaceDatabaseServer } from './resources'
@@ -171,11 +180,24 @@ export function azureSourceRepository(repoUrl: string): AzureSourceRepository {
 const bindingOf = (binding: ProviderSourceBinding | undefined): { readonly privateBinding?: ProviderSourceBinding } =>
 	binding === undefined ? {} : { privateBinding: { connectionId: binding.connectionId, installationId: binding.installationId } }
 
+/** The first framework release whose serving process keeps the jobs' schedule (`FABRIKA_JOBS_SCHEDULE=process`). */
+const KEEPS_JOB_SCHEDULE_SINCE = '0.9.0-dev.34'
+
+/**
+ * What the serving process of an application with jobs is told (ADR-0080): it keeps their schedule itself, because
+ * Container Apps runs no crontab in a container, and `runId`, a UUIDv7, makes this deploy the schedule's newest owner.
+ */
+const jobSchedule = (contract: Pick<ContractArtifact, 'jobs'>, runId: string): Readonly<Record<string, string>> =>
+	Object.keys(contract.jobs).length === 0 ? {} : { FABRIKA_JOBS_SCHEDULE: 'process', FABRIKA_JOBS_SCHEDULE_GENERATION: runId }
+
 /** A contract feature this version does not deploy: refused before publication (`validateAccess`) and before any call. */
 function refuseUnsupported(access: ProviderEnvironment['access']): NonNullable<ProviderEnvironment['access']> {
 	if (access === undefined) throw new Error('azure: the environment has no approved contract to deploy')
 	const { contract } = access
-	if (Object.keys(contract.jobs).length > 0) throw new Error('azure: a contract with jobs is not deployed on Azure yet')
+	// An older release ignores the schedule's variables, so none of its jobs would ever run (ADR-0080 item 8).
+	if (Object.keys(contract.jobs).length > 0 && !releaseFrom(applicationRelease(access), KEEPS_JOB_SCHEDULE_SINCE)) {
+		throw new Error(`azure: an application with jobs is deployed on Azure from @fabrika/app ${KEEPS_JOB_SCHEDULE_SINCE} on: raise its pin`)
+	}
 	if (Object.keys(contract.files).length > 0 || Object.keys(contract.fileKinds ?? {}).length > 0) {
 		throw new Error('azure: a contract with file collections is not deployed on Azure yet')
 	}
@@ -359,7 +381,7 @@ export function createAzureControlProvider(options: AzureControlProviderOptions)
 			const namespace = checkAzureNamespaceTarget(placement, installation)
 			const values = azureAppValues(input, access.contractDigest)
 			const clients = clientsOf(target)
-			const hasDatabase = Object.keys(access.contract.tables).length > 0
+			const hasDatabase = contractHasDatabase(access.contract)
 			const database: AzureDatabaseValues = hasDatabase
 				? azureDatabaseValues(input.app.id, databaseKey, azureNamespaceDatabaseServer(installation, placement))
 				: { server: {}, init: {} }
@@ -405,7 +427,11 @@ export function createAzureControlProvider(options: AzureControlProviderOptions)
 					managedEnvironment: namespace.managedEnvironment,
 					healthPath: artifact.healthPath,
 					// Control hands the id only with its error reporting on; the data layer names its schema and role by it.
-					environment: hasDatabase ? { ...values.plain, FABRIKA_APP_ID: input.app.id } : values.plain,
+					environment: {
+						...values.plain,
+						...(hasDatabase ? { FABRIKA_APP_ID: input.app.id } : {}),
+						...jobSchedule(access.contract, input.runId),
+					},
 					secrets: { ...values.secret, ...database.server },
 					// The migrations read nothing of the application's own secrets.
 					initSecrets: database.init,
