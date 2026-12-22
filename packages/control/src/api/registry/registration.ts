@@ -12,7 +12,7 @@ import { appEnvCrossOrigins, AppEnvDomainConflictError, type AppEnvRow, type App
 import { normalizeRepoUrl } from '../../github/triggers/push-event'
 import { fail } from '../domain'
 import { parseStoredEnvelope } from '../provider-envelope'
-import { assertSourceReadable, newAppDefaultBranch, sourceBindingFields, toAppDto } from './apps'
+import { assertSourceReadable, firstOwner, newAppDefaultBranch, sourceBindingFields, toAppDto } from './apps'
 import { notifyCatalogChanged, type RegistryUseCaseContext } from './context'
 import { assertDomainAvailable } from './domain-ownership'
 import {
@@ -80,6 +80,7 @@ export async function registerAppUseCase(c: RegistryUseCaseContext, input: Regis
 		configPath: source.configPath ?? null,
 		githubConnectionId: sourceBinding.githubConnectionId ?? null,
 		githubInstallationId: sourceBinding.githubInstallationId ?? null,
+		ownerId: firstOwner(c.auth),
 	}
 	const environmentInput = {
 		appId: registration.app.id,
