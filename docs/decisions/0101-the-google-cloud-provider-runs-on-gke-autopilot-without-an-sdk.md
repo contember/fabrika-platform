@@ -72,7 +72,8 @@ We will build the Google Cloud provider on GKE Autopilot, with code of our own f
    Deployment changes; a failed Job fails the run and changes nothing that serves. The Deployment rolls with
    `maxUnavailable: 0` and the contract's health endpoint as its readiness probe. A rollout that fails (past its
    progress deadline, or a pod that never gets ready) is reverted by Control, which writes the previous pod template
-   back, because Kubernetes does not roll back by itself. Cancellation never implies a revert (ADR-0044).
+   back, because Kubernetes does not roll back by itself. The one change to that template is the generation of its jobs'
+   schedule, raised above the failed version's (ADR-0080). Cancellation never implies a revert (ADR-0044).
 2. **The Kubernetes half is a neutral package**, `@fabrika/kubernetes`, private while only this provider uses it: the
    client over the in-cluster service account (the projected token read again before each request, because the kubelet
    rotates it; the cluster's CA; no kubeconfig), the renderers of what Fabrika writes (Namespace, Deployment, Service,

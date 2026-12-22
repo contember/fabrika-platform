@@ -5,6 +5,7 @@ import { fakeKubernetes, rollOut } from '@fabrika/kubernetes/testing'
 import { cancelRun, type JsonValue, reconcileRun } from '@fabrika/provider-contract'
 import { describe, expect, test } from 'bun:test'
 import type { CloudBuild } from '../google/cloud-build'
+import { JOB_SCHEDULE_GENERATION } from '../job-schedule'
 import { GCP_LABELS, gcpEnvironmentResources } from '../resources'
 import { GCP_RUN_DEADLINE_MS, gcpRunAttempt, parseGcpCheckpoint, type RecordedCheckpoint } from '../run-attempt'
 import { asControl, grantControl } from './helpers/control-rights'
@@ -40,7 +41,7 @@ function setup(builds: readonly CloudBuild[] = []) {
 		},
 	})
 	/** The Deployment written by the run of `token`, and what its controller made of it. */
-	const write = async (token: string, outcome: 'ready' | 'stuck' | null) => {
+	const write = async (token: string, outcome: 'ready' | 'stuck' | null, generation?: string) => {
 		const object = deploymentObject({
 			namespace: NAMESPACE,
 			name: resources.deployment,
@@ -53,7 +54,7 @@ function setup(builds: readonly CloudBuild[] = []) {
 				name: 'server',
 				image: `registry.example/notes@sha256:${'a'.repeat(64)}`,
 				command: ['bun', 'server.js'],
-				env: [],
+				env: generation === undefined ? [] : [{ name: JOB_SCHEDULE_GENERATION, value: generation }],
 				cpu: '250m',
 				memory: '512Mi',
 				runAs: { uid: 1000, gid: 1000 },
@@ -150,6 +151,19 @@ describe('a failed rollout', () => {
 		// Whoever reads it next finds another version there, and writes nothing.
 		expect(await attempt.observe(landed, signal)).toMatchObject({ state: 'failed' })
 		expect(writes()).toBe(before + 1)
+	})
+
+	test('is put back as the newest owner of the jobs, just above the version that failed', async () => {
+		const { attempt, write, writes, fake } = setup()
+		await write(EARLIER, 'ready', '01900000-0000-7000-8000-000000000001')
+		await write(TOKEN, 'stuck', '01900000-0000-7000-8fff-ffffffffffff')
+		expect(await attempt.observe(landed, signal)).toMatchObject({ state: 'failed', reason: expect.stringContaining('revision 1 is put back') })
+		const restored = JSON.stringify(fake.get(path))
+		expect(restored).toContain(EARLIER)
+		expect(restored).toContain('"value":"01900000-0000-7000-9000-000000000000"')
+		const before = writes()
+		expect(await attempt.observe(landed, signal)).toMatchObject({ state: 'failed' })
+		expect(writes()).toBe(before)
 	})
 
 	test('that was put back without its write ever recorded is told by the version kept of it', async () => {

@@ -62,8 +62,9 @@ const namespaceOf = (change: Partial<GcpNamespaceTarget> = {}): ProviderDeployme
 	env: 'prod',
 	target: { provider: 'gcp', version: 1, payload: gcpNamespaceTargetCodec.encode({ ...namespaceTarget, ...change }) },
 })
-/** The notes contract without a database and what this version refuses: jobs, file collections. */
-const contract = { ...notesArtifact, tables: {}, jobs: {}, files: {}, fileKinds: {} }
+/** The notes contract without what needs a database: tables, jobs, its webhook, and file collections, which are refused. */
+const { github: _, ...mounts } = notesArtifact.mounts
+const contract = { ...notesArtifact, tables: {}, jobs: {}, files: {}, fileKinds: {}, mounts }
 const access: ProviderApprovedAccess = { contract, contractDigest: contractDigest(contract), schema: schemaFromContract(contract), checker: '0.9.1' }
 const artifactPayload = gcpAppArtifactCodec.encode({ contractDigest: contractDigest(contract), healthPath: '/healthz' })
 
@@ -309,6 +310,37 @@ describe('the Google Cloud control provider', () => {
 		for (const { url } of urls) expect(written).not.toContain(url.password)
 	})
 
+	/** With a job alone, by an application that pins `framework`. */
+	const withJobs = (framework?: string): ProviderEnvironment =>
+		environmentOf({ access: { ...access, contract: { ...contract, jobs: notesArtifact.jobs }, ...(framework === undefined ? {} : { framework }) } })
+
+	test('an application with jobs keeps their schedule in its serving process, on the database, in one pod that always runs', async () => {
+		const { cluster, databases, provider } = cloud()
+		instance(databases)
+		const events = new Recorder()
+		const outcome = await provider().deploy(deployInput({ environment: withJobs('0.9.0-dev.34'), events }))
+		expect(outcome.state, events.lines.join('\n')).toBe('succeeded')
+		expect(databases.reads).toEqual([NAMESPACE])
+		const deployed = JSON.stringify(cluster.get(DEPLOYMENT))
+		expect(deployed).toContain('{"name":"FABRIKA_JOBS_SCHEDULE","value":"process"}')
+		expect(deployed).toContain(`{"name":"FABRIKA_JOBS_SCHEDULE_GENERATION","value":"${RUN}"}`)
+		expect(deployed).toContain('"name":"FABRIKA_APP_RUNTIME_DATABASE_URL"')
+		expect(cluster.get(DEPLOYMENT)).toMatchObject({ spec: { replicas: 1 } })
+		// Without a job nothing is said of a schedule.
+		const jobless = cloud()
+		await jobless.provider().deploy(deployInput())
+		expect(JSON.stringify(jobless.cluster.get(DEPLOYMENT))).not.toContain('FABRIKA_JOBS_SCHEDULE')
+	})
+
+	test('jobs on a framework release that would ignore their schedule are refused before any call', async () => {
+		// A pin Control has not recorded is an older one.
+		for (const framework of [undefined, '0.8.4', '0.9.0-dev.33']) {
+			const { calls, databases, provider } = cloud()
+			expect(await refusalOf(() => provider().deploy(deployInput({ environment: withJobs(framework) })))).toContain('raise its pin')
+			expect([calls, databases.reads]).toEqual([[], []])
+		}
+	})
+
 	test('a deploy whose database instance does not serve is refused before anything is built', async () => {
 		const cases = [
 			[null, 'has no Cloud SQL instance'],
@@ -373,7 +405,13 @@ describe('the Google Cloud control provider', () => {
 	test('what this version does not deploy is refused before any call', async () => {
 		const cases = [
 			{ input: deployInput({ environment: environmentOf({ access: undefined }) }), message: 'no approved contract' },
-			{ input: deployInput({ environment: environmentOf({ access: { ...access, contract: notesArtifact } }) }), message: 'jobs' },
+			{ input: deployInput({ environment: environmentOf({ access: { ...access, contract: notesArtifact } }) }), message: 'file collections' },
+			{
+				input: deployInput({ environment: environmentOf({ access: { ...access, contract: { ...contract, database: 'owned' } } }) }),
+				message: 'owns its database',
+			},
+			{ input: deployInput({ vars: { BUN_OPTIONS: '--smol' } }), message: 'read by the runtime itself' },
+			{ input: deployInput({ secrets: { NODE_TLS_REJECT_UNAUTHORIZED: '0' } }), message: 'read by the runtime itself' },
 			{ input: deployInput({ environment: environmentOf({ kind: 'dev' }) }), message: 'dev environment' },
 			{ input: deployInput({ backupBeforeMigrations: { migrations: ['20260101000000_drop.sql'] } }), message: '20260101000000_drop.sql' },
 			{ input: deployInput({ app: { id: 'notes', source: { repoUrl: 'https://github.com/example/notes', ref: 'main' } } }), message: 'exact commit' },

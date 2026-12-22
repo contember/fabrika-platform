@@ -3,8 +3,8 @@
 //
 // - **Never shared between two namespaces.** An application's roles are named by its id alone (`app_<id>`, `run_<id>`,
 //   ADR-0017) and belong to the whole server, so the same application in two namespaces would contend for them.
-// - **Made when it is needed.** The first member whose approved contract has a table makes it; a namespace without one pays
-//   for none. A republish asks for it before the proxy's work and looks at it after, so the two run at once.
+// - **Made when it is needed.** The first member whose approved contract needs a database (`contractHasDatabase`) makes it; a
+//   namespace without one pays for none. A republish asks for it before the proxy's work and looks at it after, so the two run at once.
 // - **Its failure is its own.** An instance Google refuses, or one Control cannot use, is recorded and shown to the
 //   operator and fails no pass: the namespace's other applications deploy, and a route is taken away, without it. Every
 //   pass tries again.
@@ -26,6 +26,7 @@
 // UNVERIFIED: that the `postgres` user of Cloud SQL, no superuser but a member of `cloudsqlsuperuser`, may do all that
 // ADR-0017 asks of the provisioning credential, and that an instance is ready within the time a deploy waits.
 
+import type { ContractArtifact } from '@fabrika/auth-core'
 import type { ProviderDeploymentNamespace, ProviderNamespaceEvents, ProviderNamespaceMember } from '@fabrika/provider-contract'
 import { createHmac } from 'node:crypto'
 import type { GcpAppTarget, GcpNamespaceTarget } from './codecs'
@@ -47,9 +48,24 @@ export function checkGcpDatabaseKey(key: string): string {
 export const gcpDatabasePassword = (key: string, instance: string): string =>
 	`Fd1${createHmac('sha256', checkGcpDatabaseKey(key)).update(`fabrika-gcp-database:${instance}`, 'utf8').digest('hex')}`
 
+/**
+ * Whether a contract keeps anything in the database: its own tables, or what the framework keeps in its tables there
+ * (jobs, files, webhooks, relays, rate buckets, notifications), without which the application does not boot. A copy of the
+ * Azure provider's `contractHasDatabase`; what the framework stores where is the framework's to say, so both belong
+ * beside `ContractArtifact`.
+ */
+export function contractHasDatabase(
+	contract: Pick<ContractArtifact, 'tables' | 'jobs' | 'files' | 'fileKinds' | 'mounts' | 'procedures' | 'notifications'>,
+): boolean {
+	const { tables, jobs, files, fileKinds = {} } = contract
+	if ([tables, jobs, files, fileKinds].some((declared) => Object.keys(declared).length > 0) || contract.notifications === true) return true
+	if (Object.values(contract.mounts).some(({ kind }) => kind === 'webhook' || kind === 'relay')) return true
+	return Object.values(contract.procedures ?? {}).some(({ rate }) => Object.values(rate).some((bucket) => bucket !== null))
+}
+
 /** Whether a member's approved contract keeps anything in the database. */
 export const needsGcpDatabase = (members: readonly ProviderNamespaceMember[]): boolean =>
-	members.some(({ access }) => access !== undefined && Object.keys(access.contract.tables).length > 0)
+	members.some(({ access }) => access !== undefined && contractHasDatabase(access.contract))
 
 export interface GcpDatabaseContext {
 	readonly installation: GcpAppTarget

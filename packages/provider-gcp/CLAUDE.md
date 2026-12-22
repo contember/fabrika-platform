@@ -81,6 +81,9 @@ bun test
   that decides the image (pin, manifest, trusted ranges): the same inputs never build twice, changed ones build anew. The
   token and the inputs are recorded in the namespace's target before the upload, the build's id after its create, the
   image's digest from the build's results.
+- **`job-schedule.ts`**: an application's jobs run in its serving process (ADR-0080), and each deploy owns their schedule
+  by its run's id. **A version that is put back gets the generation just above the failed one's**; with its old one it
+  would no longer keep the schedule. Never write a kept template back without it.
 - **`proxy-republish.ts`**: `withGcpProxyRepublish`, the namespace capabilities with the proxy: its image built for the
   current members, its objects applied (the Deployment last) and its rollout followed. The cluster's Deployment is the
   record of the rollout, so a pass that finds nothing changed starts nothing. A failed rollout is reported, not reverted:

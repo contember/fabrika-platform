@@ -7,10 +7,11 @@
 // `docs/ideas/gcp-provider.md`). A dry run, which calls nothing, is the one deploy that passes.
 //
 // What this first version would deploy, and what it refuses before anything is sent:
-// - A contract application with no jobs and no files: a contract with a job or a file collection is refused, because the
-//   schedule and the bucket that would serve them are not built. No source maps either: the deploy reports its artifacts
-//   `not_applicable`.
-// - One with a database uses its namespace's instance (`application-database.ts`). Migrations that may change stored data
+// - A contract application with no files: a contract with a file collection is refused, because the bucket that would hold
+//   them is not built. No source maps either: the deploy reports its artifacts `not_applicable`.
+// - One with jobs runs them in its serving process (`job-schedule.ts`), of which one always runs. A framework release that
+//   would ignore the schedule is refused.
+// - One that needs a database uses its namespace's instance (`application-database.ts`). Migrations that may change stored data
 //   are refused, because the backup Control asks for before them is not built.
 // - The target holds only what the installation shares (project, region, cluster, repository), and those come from
 //   Control's composition (`installation`), never from a registrant: `normalizeRegistration` replaces a submitted target
@@ -32,7 +33,7 @@
 // installation. Control composes this provider in `packages/control/src/gcp/`, which no installation runs.
 
 import { type ContainerImage, containerImage } from '@fabrika/app/build'
-import { FABRIKA_CONTRACT_DIGEST, isFrameworkVariableName, isManagedCredential } from '@fabrika/auth-core'
+import { applicationRelease, FABRIKA_CONTRACT_DIGEST, isFrameworkVariableName, isManagedCredential, releaseFrom } from '@fabrika/auth-core'
 import {
 	inClusterCredentials,
 	isIPv4Block,
@@ -47,6 +48,7 @@ import {
 	cancelRun,
 	type ControlProvider,
 	decodeEnvelope,
+	isRuntimeVariableName,
 	type ProviderDeployInput,
 	type ProviderDeployOutcome,
 	type ProviderEnvironment,
@@ -61,8 +63,9 @@ import { cloudBuildClient } from './google/cloud-build'
 import { type CloudSqlClient, cloudSqlClient } from './google/cloud-sql'
 import { BUCKET, HOST, SERVICE_ACCOUNT } from './google/forms'
 import { type StoragePartWriter, storagePartWriter } from './google/storage'
+import { gcpJobSchedule, KEEPS_JOB_SCHEDULE_SINCE } from './job-schedule'
 import { checkGcpNamespaceTarget, gcpNamespaceCapabilities, gcpProxyRepositoryName, type GcpProxySource } from './namespace'
-import { checkGcpDatabaseKey } from './namespace-database'
+import { checkGcpDatabaseKey, contractHasDatabase } from './namespace-database'
 import type { GcpProxyIam } from './proxy'
 import { gcpTrustedProxies } from './proxy-build'
 import { withGcpProxyRepublish } from './proxy-republish'
@@ -199,19 +202,28 @@ const bindingOf = (binding: ProviderSourceBinding | undefined): { readonly priva
 function refuseUnsupported(access: ProviderEnvironment['access']): NonNullable<ProviderEnvironment['access']> {
 	if (access === undefined) throw new Error('gcp: the environment has no approved contract to deploy')
 	const { contract } = access
-	if (Object.keys(contract.jobs).length > 0) throw new Error('gcp: a contract with jobs is not deployed on Google Cloud yet')
+	if (contract.database === 'owned') throw new Error('gcp: an application that owns its database is not deployed on Google Cloud yet')
+	if (Object.keys(contract.services ?? {}).length > 0) throw new Error('gcp: a contract with private services is not deployed on Google Cloud yet')
 	if (Object.keys(contract.files).length > 0 || Object.keys(contract.fileKinds ?? {}).length > 0) {
 		throw new Error('gcp: a contract with file collections is not deployed on Google Cloud yet')
 	}
+	// An older release ignores the schedule's variables, so none of its jobs would ever run (ADR-0080 item 8).
+	if (Object.keys(contract.jobs).length > 0 && !releaseFrom(applicationRelease(access), KEEPS_JOB_SCHEDULE_SINCE)) {
+		throw new Error(`gcp: an application with jobs is deployed on Google Cloud from @fabrika/app ${KEEPS_JOB_SCHEDULE_SINCE} on: raise its pin`)
+	}
 	return access
 }
+
+/** What decides which server's certificate Bun accepts: none is checked, or another authority is trusted too. */
+const TLS_TRUST_NAMES: ReadonlySet<string> = new Set(['NODE_TLS_REJECT_UNAUTHORIZED', 'NODE_EXTRA_CA_CERTS'])
 
 /**
  * The server's plain values and the values it reads as secrets. Plain: the managed variables that carry no credential,
  * the application's own variables, and `FABRIKA_CONTRACT_DIGEST`, the digest of the approved contract, which the
  * application compares at boot and refuses to start without (ADR-0022 rule 5). Control never hands that one, so the
  * provider writes it, as on every other cloud. Secret: the managed credentials (failing closed, `isManagedCredential`)
- * and the application's secrets. An authored framework name, or one both a variable and a secret, is refused.
+ * and the application's secrets. An authored framework name, one the runtime reads, or one both a variable and a
+ * secret, is refused.
  */
 export function gcpAppValues(
 	input: Pick<ProviderDeployInput, 'vars' | 'secrets' | 'managedEnvironment'>,
@@ -225,6 +237,10 @@ export function gcpAppValues(
 	for (const name of [...Object.keys(input.vars), ...Object.keys(input.secrets)]) {
 		// Every framework name, not only those Control hands: the platform writes FABRIKA_CONTRACT_DIGEST itself.
 		if (isFrameworkVariableName(name)) throw new Error(`gcp: \`${name}\` is a variable the platform manages; rename the application's own`)
+		// Both are kept in Control, not in the repository: such a value would run code, or move traffic, that no commit shows.
+		if (isRuntimeVariableName(name) || TLS_TRUST_NAMES.has(name)) {
+			throw new Error(`gcp: \`${name}\` is read by the runtime itself; delete it, or rename it if the application's code reads it`)
+		}
 	}
 	for (const [name, value] of Object.entries(input.vars)) plain[name] = value
 	for (const [name, value] of Object.entries(input.secrets)) {
@@ -246,7 +262,7 @@ const TARGET_FIELDS: readonly (keyof GcpAppTarget)[] = ['projectId', 'region', '
 /** A file the runtime image has beside the application. */
 type RuntimeFile = Awaited<ReturnType<typeof gcpDatabaseAuthorities>>
 
-/** The image of an application this version deploys: no jobs, files or source maps. */
+/** The image of an application this version deploys: no files or source maps, and its jobs are its serving process's. */
 function applicationImage(
 	baseImage: string,
 	appId: string,
@@ -411,7 +427,7 @@ export function gcpControlProviderWith(options: GcpControlProviderOptions, build
 			const values = gcpAppValues(input, access.contractDigest)
 			const repository = gcpSourceRepository(app.source.repoUrl)
 			if (!input.dryRun && !IMMUTABLE_GIT_OBJECT.test(app.source.ref)) throw new Error('gcp: a deploy takes an exact commit')
-			const hasDatabase = Object.keys(access.contract.tables).length > 0
+			const hasDatabase = contractHasDatabase(access.contract)
 			let database: GcpDatabaseValues = { server: {}, migration: {} }
 			let databaseAddress: string | undefined
 			let runtimeFiles: readonly RuntimeFile[] = []
@@ -438,7 +454,11 @@ export function gcpControlProviderWith(options: GcpControlProviderOptions, build
 					namespace,
 					healthPath: artifact.healthPath,
 					// Control hands the id only with its error reporting on; the data layer names its schema and role by it.
-					environment: hasDatabase ? { ...values.plain, FABRIKA_APP_ID: app.id } : values.plain,
+					environment: {
+						...values.plain,
+						...(hasDatabase ? { FABRIKA_APP_ID: app.id } : {}),
+						...gcpJobSchedule(access.contract, input.runId),
+					},
 					secrets: { ...values.secret, ...database.server },
 					// The migration gets this alone: none of the application's own secrets or variables (`workloads.ts`).
 					migrationSecrets: database.migration,

@@ -29,6 +29,7 @@ import type { JsonValue, RunAttempt, RunObservation } from '@fabrika/provider-co
 import { GCP_BUILD_QUEUE_SECONDS, GCP_BUILD_TIMEOUT_SECONDS, gcpBuildTag } from './build'
 import { type GcpRunCheckpoint, gcpRunCheckpointCodec } from './codecs'
 import type { CloudBuildClient } from './google/cloud-build'
+import { JOB_SCHEDULE_GENERATION, nextJobGeneration } from './job-schedule'
 import { GCP_LABELS, type GcpEnvironmentResources } from './resources'
 import { GCP_MIGRATION_TIMEOUT_SECONDS } from './workloads'
 
@@ -84,7 +85,9 @@ export function gcpRunAttempt(input: GcpRunAttemptInput): RunAttempt<RecordedChe
 		const { previousRevision } = checkpoint
 		if (previousRevision === undefined) return `${failed}; there is no earlier version to put back`
 		const own = { annotation: GCP_LABELS.run, value: checkpoint.buildToken }
-		switch (await revertDeployment(kubernetes, namespace, name, previousRevision, signal, own)) {
+		// The version put back keeps the schedule of its jobs again (`job-schedule.ts`).
+		const raised = { variable: JOB_SCHEDULE_GENERATION, next: nextJobGeneration }
+		switch (await revertDeployment(kubernetes, namespace, name, previousRevision, signal, own, raised)) {
 			case 'reverted':
 				return `${failed}; revision ${previousRevision} is put back`
 			case 'revision_gone':

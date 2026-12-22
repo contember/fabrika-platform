@@ -130,4 +130,4 @@ Whoever may read secrets in the project reads all of it, so give that right to t
 ## What is not built
 
 - **Deploying an application**, until the check above has passed.
-- Applications' files, scheduled jobs, private services, and a backup before a migration that needs one.
+- Applications' files, private services, and a backup before a migration that needs one.
