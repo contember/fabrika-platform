@@ -16,10 +16,13 @@ bun test
 - **`names.ts`**: `KUBERNETES_NAME`, the one form of a name Fabrika writes: a DNS label with a letter first.
 - **`service-account.ts`**: `inClusterCredentials(options)`: the API server's origin from `KUBERNETES_SERVICE_HOST` and
   `KUBERNETES_SERVICE_PORT` (read at each call, `https:` always), the projected token read again before every request
-  (the kubelet rotates it), the cluster's CA read once. A token or CA of another form is refused, never quoted.
+  (the kubelet rotates it), the cluster's CA read once, so a rotation of the cluster's CA takes a restart. A token or CA
+  of another form is refused, never quoted.
 - **`client.ts`**: `kubernetesClient(options)`: the one transport to the API server. A request is a method, an address
   `kubernetesPath` turns into a path (every name checked as one segment), a few allowed query parameters and a JSON
-  body; `PATCH` is always a server-side apply under Fabrika's field manager with `force`. The bearer goes with the
+  body; `PATCH` is always a server-side apply under Fabrika's field manager with `force`, and a `PUT` without the
+  body's `resourceVersion` is refused, so a replace is always conditional. A name is a DNS label: a name Kubernetes
+  derives (a ReplicaSet's, a Pod's) may be longer, so those are read by list and label selector. The bearer goes with the
   cluster's CA as the only trust root, no redirect is followed, the answer is read within a bound and one deadline with
   the caller's schema. `KubernetesError` carries the `Status` reason, the HTTP status, whether a repeat may succeed and
   the `Retry-After` wait, never the server's message (it quotes the object it refused) or a token. `isNotFound`,
@@ -27,9 +30,14 @@ bun test
 - **`testing.ts`** (`@fabrika/kubernetes/testing`): `fakeKubernetes(namespaces)`, the fake API server at the HTTP
   level. It checks each request's origin, bearer, CA, redirect mode, content type and apply parameters (a request a
   correct client would not send answers `FakeRequestRefused`), and answers `404`, `409 AlreadyExists`, `409 Conflict`,
-  a `generation` that moves with the `spec` only, an apply that creates or merges, and a list by label equalities. A
-  test plays the controllers through `update` and injects an answer through `failNext`. A behaviour a deploy decides
-  by is added here with a test of its own, and checked against a real cluster when one is first reached.
+  a `generation` that moves with the `spec` only, a write that changes nothing left without a new `resourceVersion`,
+  an apply that creates, sets and removes what Fabrika's previous apply set and this one leaves out, a `PUT` that
+  replaces, and a list by label equalities. It refuses what it does not model (a dry run, a subresource write, a
+  deletion other than background) as `FakeRequestRefused`. A test plays the controllers through `update` and injects an
+  answer through `failNext`. A behaviour a deploy decides by is added here with a test of its own, and checked against
+  a real cluster when one is first reached. Where it still differs from a real server: apply ownership is per top-level
+  field, label and annotation (not per nested field), a `PUT` does not take fields over from Fabrika's apply, a list's
+  selector takes equalities only, no admission or validation runs, and a deletion has no grace period or finalizers.
 
 ## Invariants
 

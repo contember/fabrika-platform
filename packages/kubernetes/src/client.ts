@@ -118,9 +118,18 @@ export function kubernetesPath(address: KubernetesAddress): string {
 	return `${root}${scope}/${address.resource}${name}${subresource}`
 }
 
+/** Whether `body` carries the `metadata.resourceVersion` a `PUT` is conditional on. */
+function hasResourceVersion(body: unknown): boolean {
+	if (typeof body !== 'object' || body === null) return false
+	const metadata: unknown = Reflect.get(body, 'metadata')
+	if (typeof metadata !== 'object' || metadata === null) return false
+	const version: unknown = Reflect.get(metadata, 'resourceVersion')
+	return typeof version === 'string' && version !== ''
+}
+
 /**
- * One request. `GET` reads, `POST` creates (into the collection), `DELETE` removes, `PUT` replaces (with the
- * `resourceVersion` the body carries), `PATCH` is a server-side apply of `body` under Fabrika's field manager, which
+ * One request. `GET` reads, `POST` creates (into the collection), `DELETE` removes, `PUT` replaces (only with the
+ * `resourceVersion` the body carries, refused without one), `PATCH` is a server-side apply of `body` under Fabrika's field manager, which
  * takes over a field another manager set (`force`): Fabrika owns what it renders.
  */
 export interface KubernetesRequest {
@@ -255,6 +264,9 @@ export function kubernetesClient(options: KubernetesClientOptions): KubernetesCl
 			}
 			const writes = request.method === 'POST' || request.method === 'PUT' || request.method === 'PATCH'
 			if (writes !== (request.body !== undefined) && request.method !== 'DELETE') throw fail('invalid_request', 0, false, 'body')
+			// A `PUT` without a `resourceVersion` is an unconditional overwrite on the server: refused here, so a write in
+			// between is always a `Conflict` and never rests on each caller remembering the version.
+			if (request.method === 'PUT' && !hasResourceVersion(request.body)) throw fail('invalid_request', 0, false, 'resourceVersion')
 			if (request.method === 'PATCH') {
 				query.set('fieldManager', fieldManager)
 				query.set('force', 'true')

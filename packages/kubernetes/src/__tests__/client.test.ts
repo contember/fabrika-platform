@@ -146,6 +146,12 @@ describe('a call', () => {
 			[{ method: 'GET', address: configMaps, body: {} }, 'body'],
 			[{ method: 'POST', address: configMaps }, 'body'],
 			[{ method: 'PATCH', address: { ...configMaps, name: 'one' } }, 'body'],
+			// A `PUT` without a version would overwrite whatever was written since the caller read it.
+			[{ method: 'PUT', address: { ...configMaps, name: 'one' }, body: configMap('one', {}) }, 'resourceVersion'],
+			[
+				{ method: 'PUT', address: { ...configMaps, name: 'one' }, body: { ...configMap('one', {}), metadata: { name: 'one', resourceVersion: '' } } },
+				'resourceVersion',
+			],
 		]
 		for (const [request, detail] of cases) {
 			const error = await failure(client.call('ConfigMaps.Call', request, object))
@@ -219,6 +225,71 @@ describe('the fake API server', () => {
 		const changed = await client.call('Deployments.Apply', { method: 'PATCH', address: deployments, body: deployment(2, 'b') }, object)
 		expect([first.value.metadata.generation, same.value.metadata.generation, changed.value.metadata.generation]).toEqual([1, 1, 2])
 		expect(same.value.metadata.resourceVersion).not.toBe(first.value.metadata.resourceVersion)
+		// An apply that changes nothing leaves the object as it was, its version included.
+		const again = await client.call('Deployments.Apply', { method: 'PATCH', address: deployments, body: deployment(2, 'b') }, object)
+		expect(again.value.metadata.resourceVersion).toBe(changed.value.metadata.resourceVersion)
+	})
+
+	test("an apply removes what Fabrika's previous apply set and this one leaves out, and keeps another writer's", async () => {
+		const fake = fakeKubernetes(['apps'])
+		const client = kubernetesClient({ credentials: fake.credentials, fetch: fake.fetch })
+		const address = { ...configMaps, name: 'one' }
+		const path = '/api/v1/namespaces/apps/configmaps/one'
+		const applied = (labels: Record<string, string>, data?: Record<string, string>) => ({
+			apiVersion: 'v1',
+			kind: 'ConfigMap',
+			metadata: { name: 'one', labels },
+			...(data === undefined ? {} : { data }),
+		})
+		await client.call('ConfigMaps.Apply', { method: 'PATCH', address, body: applied({ a: '1', b: '2' }, { key: 'value' }) }, object)
+		fake.update(path, (stored) => {
+			stored['metadata'] = { ...(typeof stored['metadata'] === 'object' ? stored['metadata'] : {}), annotations: { controller: 'yes' } }
+		})
+		await client.call('ConfigMaps.Apply', { method: 'PATCH', address, body: applied({ a: '1' }) }, object)
+		expect(fake.get(path)).toMatchObject({ metadata: { labels: { a: '1' }, annotations: { controller: 'yes' } } })
+		expect(fake.get(path)?.['data']).toBeUndefined()
+	})
+
+	test('a PUT replaces the object under its version, keeping the server metadata and the status', async () => {
+		const fake = fakeKubernetes(['apps'])
+		const client = kubernetesClient({ credentials: fake.credentials, fetch: fake.fetch })
+		const address = { ...configMaps, name: 'one' }
+		const path = '/api/v1/namespaces/apps/configmaps/one'
+		const created = await client.call('ConfigMaps.Create', {
+			method: 'POST',
+			address: configMaps,
+			body: { ...configMap('one', { a: '1' }), metadata: { name: 'one', labels: { keep: 'no' } } },
+		}, object)
+		fake.update(path, (stored) => {
+			stored['status'] = { ready: true }
+		})
+		const read = await client.call('ConfigMaps.Get', { method: 'GET', address }, object)
+		const put = await client.call('ConfigMaps.Replace', {
+			method: 'PUT',
+			address,
+			body: { ...configMap('one', { b: '2' }), metadata: { name: 'one', resourceVersion: read.value.metadata.resourceVersion } },
+		}, object)
+		expect(fake.get(path)).toMatchObject({ data: { b: '2' }, status: { ready: true }, metadata: { uid: created.value.metadata['uid'] } })
+		expect(fake.get(path)?.['metadata']).not.toHaveProperty('labels')
+		expect(put.value.metadata.resourceVersion).not.toBe(read.value.metadata.resourceVersion)
+	})
+
+	test('refuses what it does not model, so no test passes on semantics a cluster lacks', async () => {
+		const fake = fakeKubernetes(['apps'])
+		const client = kubernetesClient({ credentials: fake.credentials, fetch: fake.fetch })
+		await client.call('ConfigMaps.Create', { method: 'POST', address: configMaps, body: configMap('one', {}) }, object)
+		const address = { ...configMaps, name: 'one' }
+		const deployments = { group: 'apps', version: 'v1', resource: 'deployments', namespace: 'apps', name: 'web' } as const
+		const refusals = [
+			client.call('ConfigMaps.Delete', { method: 'DELETE', address, query: [['propagationPolicy', 'Foreground']] }, z.unknown()),
+			client.call('ConfigMaps.Create', { method: 'POST', address: configMaps, query: [['dryRun', 'All']], body: configMap('two', {}) }, object),
+			client.call('Deployments.Scale', { method: 'PATCH', address: { ...deployments, subresource: 'scale' }, body: { spec: { replicas: 2 } } }, object),
+			client.call('Deployments.Status', { method: 'PATCH', address: { ...deployments, subresource: 'status' }, body: { status: {} } }, object),
+		]
+		for (const refusal of refusals) expect((await failure(refusal)).reason).toBe('FakeRequestRefused')
+		const deleted = await client.call('ConfigMaps.Delete', { method: 'DELETE', address, query: [['propagationPolicy', 'Background']] }, z.unknown())
+		expect(deleted.status).toBe(200)
+		expect(fake.get('/api/v1/namespaces/apps/configmaps/one')).toBeUndefined()
 	})
 
 	test('lists by a label selector of equalities, and a controller changes an object through update', async () => {

@@ -2,10 +2,13 @@
 // what it would send to a real one, and the fake answers as the API reference says the server does. It checks every
 // request's origin, bearer, CA, redirect mode and content type, keeps objects in memory, and answers what Fabrika
 // relies on: `404 NotFound`, `409 AlreadyExists` on a create, `409 Conflict` on a stale `resourceVersion`, a
-// `generation` that moves only when an object's `spec` does, server-side apply that creates or merges, a list filtered by
-// a label selector of equalities, and an object in a namespace that does not exist refused. A test plays the
-// controllers (a Deployment's rollout, a Job's completion) through `update`, and makes the next answer fail through
-// `failNext`. No request leaves the process.
+// `generation` that moves only when an object's `spec` does, a write that changes nothing left without a new
+// `resourceVersion`, server-side apply that creates, sets and removes what Fabrika's previous apply set and this one
+// leaves out, `PUT` as a replace, a list filtered by a label selector of equalities, and an object in a namespace that
+// does not exist refused. What it does not model (a dry run, a subresource write, a deletion other than background) it
+// refuses as `FakeRequestRefused`, so no test passes on semantics a cluster lacks. A test plays the controllers (a
+// Deployment's rollout, a Job's completion) through `update`, and makes the next answer fail through `failNext`. No
+// request leaves the process.
 
 import type { KubernetesCredentials } from './service-account'
 
@@ -88,6 +91,23 @@ function json(code: number, body: unknown): Response {
 	return new Response(JSON.stringify(body), { status: code, headers: { 'content-type': 'application/json' } })
 }
 
+/** The fields one manager's last apply set: top-level fields, label keys and annotation keys. */
+interface Owned {
+	readonly top: readonly string[]
+	readonly labels: readonly string[]
+	readonly annotations: readonly string[]
+}
+
+/** `value` as JSON with every object's keys sorted, so two objects that differ only in key order compare equal. */
+function canonical(value: unknown): string {
+	if (Array.isArray(value)) return `[${value.map(canonical).join(',')}]`
+	if (isRecord(value)) {
+		const entries = Object.entries(value).filter(([, entry]) => entry !== undefined).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+		return `{${entries.map(([key, entry]) => `${JSON.stringify(key)}:${canonical(entry)}`).join(',')}}`
+	}
+	return JSON.stringify(value) ?? 'null'
+}
+
 /** Whether every `key=value` of `selector` is a label of `object`. */
 function matchesSelector(object: FakeObject, selector: string | undefined): boolean {
 	if (selector === undefined || selector === '') return true
@@ -134,35 +154,88 @@ export function fakeKubernetes(namespaces: readonly string[] = []): FakeKubernet
 		return { ...body, metadata: parsed.namespace === undefined ? metadata : { ...metadata, namespace: parsed.namespace } }
 	}
 
-	/** `body` applied over `current`: its top-level fields replace the stored ones, its labels and annotations merge. */
-	const applied = (current: FakeObject, body: FakeObject): FakeObject => {
-		const was = metadataOf(current)
+	/** What Fabrika's last apply of each object set: the fields a later apply that leaves them out removes. */
+	const owned = new Map<string, Owned>()
+	const ownedOf = (body: FakeObject): Owned => {
 		const sent = metadataOf(body)
-		const merge = (key: string): Record<string, unknown> | undefined => {
-			const before = was[key]
-			const after = sent[key]
-			if (!isRecord(before) && !isRecord(after)) return undefined
-			return { ...(isRecord(before) ? before : {}), ...(isRecord(after) ? after : {}) }
+		const keys = (value: unknown): readonly string[] => (isRecord(value) ? Object.keys(value) : [])
+		return {
+			top: Object.keys(body).filter((key) => key !== 'metadata' && key !== 'status'),
+			labels: keys(sent['labels']),
+			annotations: keys(sent['annotations']),
 		}
-		const next: FakeObject = { ...current }
-		for (const [key, value] of Object.entries(body)) if (key !== 'metadata' && key !== 'status') next[key] = value
-		const labels = merge('labels')
-		const annotations = merge('annotations')
-		const specChanged = JSON.stringify(current['spec']) !== JSON.stringify(next['spec'])
+	}
+
+	/**
+	 * `next` stored in place of `current`, as the server stores a write: nothing changes when nothing differs (no new
+	 * `resourceVersion`), and the `generation` moves only with the `spec`.
+	 */
+	const written = (current: FakeObject, next: FakeObject): FakeObject => {
+		const was = metadataOf(current)
+		const proposed = { ...next, metadata: { ...metadataOf(next), resourceVersion: was['resourceVersion'], generation: was['generation'] } }
+		if (canonical(proposed) === canonical(current)) return current
 		const storedGeneration = was['generation']
 		const generation = typeof storedGeneration === 'number' ? storedGeneration : 1
+		const specChanged = canonical(current['spec']) !== canonical(next['spec'])
+		return {
+			...next,
+			metadata: { ...metadataOf(next), resourceVersion: nextVersion(), generation: specChanged ? generation + 1 : generation },
+		}
+	}
+
+	/**
+	 * `body` applied over `current` as server-side apply under one manager with `force`: the body's top-level fields
+	 * replace the stored ones, its labels and annotations are set, and what Fabrika's previous apply set and this one
+	 * leaves out is removed. A field another writer set (a controller's annotation, the `status`) stays.
+	 */
+	const applied = (path: string, current: FakeObject, body: FakeObject): FakeObject => {
+		const before = owned.get(path) ?? { top: [], labels: [], annotations: [] }
+		const was = metadataOf(current)
+		const sent = metadataOf(body)
+		const merge = (key: string, previous: readonly string[]): Record<string, unknown> | undefined => {
+			const stored = was[key]
+			const after = isRecord(sent[key]) ? sent[key] : {}
+			const kept = Object.entries(isRecord(stored) ? stored : {}).filter(([name]) => !previous.includes(name) || name in after)
+			const merged = { ...Object.fromEntries(kept), ...after }
+			return Object.keys(merged).length === 0 && !isRecord(stored) ? undefined : merged
+		}
+		const next: FakeObject = Object.fromEntries(Object.entries(current).filter(([key]) => !before.top.includes(key) || key in body))
+		for (const [key, value] of Object.entries(body)) if (key !== 'metadata' && key !== 'status') next[key] = value
+		const labels = merge('labels', before.labels)
+		const annotations = merge('annotations', before.annotations)
+		const metadata = Object.fromEntries(Object.entries(was).filter(([key]) => key !== 'labels' && key !== 'annotations'))
 		next['metadata'] = {
-			...was,
+			...metadata,
 			...(labels === undefined ? {} : { labels }),
 			...(annotations === undefined ? {} : { annotations }),
-			resourceVersion: nextVersion(),
-			generation: specChanged ? generation + 1 : generation,
 		}
-		return next
+		owned.set(path, ownedOf(body))
+		return written(current, next)
+	}
+
+	/**
+	 * `body` in place of `current`, as `PUT` replaces an object: the body's fields and metadata, the server's own metadata
+	 * (`uid`, `name`, `namespace`, `creationTimestamp`) kept, and the `status` the controller's, as `PUT` on the object
+	 * leaves it.
+	 */
+	const replaced = (current: FakeObject, body: FakeObject): FakeObject => {
+		const was = metadataOf(current)
+		const next: FakeObject = Object.fromEntries(Object.entries(body).filter(([key]) => key !== 'metadata' && key !== 'status'))
+		if ('status' in current) next['status'] = current['status']
+		const kept = Object.fromEntries(Object.entries(was).filter(([key]) => ['name', 'namespace', 'uid', 'creationTimestamp'].includes(key)))
+		next['metadata'] = { ...metadataOf(body), ...kept }
+		return written(current, next)
 	}
 
 	const answer = (method: string, parsed: Parsed, query: URLSearchParams, body: unknown): Response => {
 		const stored = objects.get(parsed.path)
+		// What the fake does not model is refused, so a test that would rely on it fails here instead of passing on
+		// semantics a cluster does not have: a dry run, a subresource other than reading `status`, and a deletion that
+		// waits for its dependents or leaves them.
+		const propagation = query.get('propagationPolicy')
+		if (query.has('dryRun')) return status(400, FAKE_KUBERNETES_REFUSAL)
+		if (parsed.subresource !== undefined && !(method === 'GET' && parsed.subresource === 'status')) return status(400, FAKE_KUBERNETES_REFUSAL)
+		if (method === 'DELETE' && propagation !== null && propagation !== 'Background') return status(400, FAKE_KUBERNETES_REFUSAL)
 		if (method === 'GET') {
 			if (parsed.name !== undefined) return stored === undefined ? status(404, 'NotFound') : json(200, stored)
 			const selector = query.get('labelSelector') ?? undefined
@@ -173,8 +246,11 @@ export function fakeKubernetes(namespaces: readonly string[] = []): FakeKubernet
 			return json(200, { apiVersion: 'v1', kind: 'List', metadata: { resourceVersion: String(version) }, items })
 		}
 		if (method === 'DELETE') {
+			// With background propagation and no finalizer the object goes at once and the answer is a `Status`; its
+			// dependents (a Job's pods) are the garbage collector's, which the fake does not hold.
 			if (stored === undefined) return status(404, 'NotFound')
 			objects.delete(parsed.path)
+			owned.delete(parsed.path)
 			return json(200, { kind: 'Status', apiVersion: 'v1', status: 'Success', code: 200 })
 		}
 		if (!isRecord(body)) return status(400, 'BadRequest')
@@ -192,17 +268,25 @@ export function fakeKubernetes(namespaces: readonly string[] = []): FakeKubernet
 		const named = metadata['name']
 		if (parsed.name === undefined || (named !== undefined && named !== parsed.name)) return status(400, 'BadRequest')
 		if (method === 'PATCH') {
-			const object = stored === undefined ? created(parsed, body, parsed.name) : applied(stored, body)
+			if (stored === undefined) {
+				const object = created(parsed, body, parsed.name)
+				objects.set(parsed.path, object)
+				owned.set(parsed.path, ownedOf(body))
+				return json(201, object)
+			}
+			const object = applied(parsed.path, stored, body)
 			objects.set(parsed.path, object)
-			return json(stored === undefined ? 201 : 200, object)
+			return json(200, object)
 		}
 		if (method === 'PUT') {
+			// The client refuses a `PUT` without a version, which the server would take as an unconditional overwrite.
+			const sentVersion = metadata['resourceVersion']
+			if (typeof sentVersion !== 'string') return status(400, FAKE_KUBERNETES_REFUSAL)
 			if (stored === undefined) return status(404, 'NotFound')
-			if (metadata['resourceVersion'] !== metadataOf(stored)['resourceVersion']) return status(409, 'Conflict')
-			// The body's fields replace the stored ones; the status stays the controller's, as `PUT` on the object leaves it.
-			const replaced = applied(stored, body)
-			objects.set(parsed.path, replaced)
-			return json(200, replaced)
+			if (sentVersion !== metadataOf(stored)['resourceVersion']) return status(409, 'Conflict')
+			const object = replaced(stored, body)
+			objects.set(parsed.path, object)
+			return json(200, object)
 		}
 		return status(405, 'MethodNotAllowed')
 	}
@@ -247,6 +331,7 @@ export function fakeKubernetes(namespaces: readonly string[] = []): FakeKubernet
 		get: (path) => objects.get(path),
 		seed: (path, object) => {
 			objects.set(path, object)
+			owned.delete(path)
 		},
 		update: (path, change) => {
 			const object = objects.get(path)

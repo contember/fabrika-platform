@@ -75,6 +75,10 @@ export function apiServerOrigin(host: string, port: string): string | null {
  * The pod's own credentials. The origin is read from the environment at each call; the token file at each `token()`,
  * because the kubelet rotates it; the CA once, and again after a read that failed. A token or CA of another form is
  * refused, never sent.
+ *
+ * The CA is held for the life of the process: after a rotation of the cluster's credentials the API server's
+ * certificate chains to a new CA, and every call fails as `unreachable` (retryable) until the process restarts and reads
+ * the new one. The provider's reference page says that a CA rotation takes a restart of Control.
  */
 export function inClusterCredentials(options: InClusterOptions = {}): KubernetesCredentials {
 	const read = options.readFile ?? readBounded
