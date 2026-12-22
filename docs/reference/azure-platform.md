@@ -84,8 +84,8 @@ Open points of the foundation:
   11 settles the first; a deny rule between namespace subnets is the fix if it fails.
 - Whether a second deployment of the template leaves the subnets Control made (a virtual network sent without its
   subnets has removed them in older API versions), which is why the guide says to deploy it once.
-- Each managed environment in a network of one's own gets a second resource group that Azure manages (`ME_…`), outside
-  the installation's group and outside Control's role.
+- Each managed environment in a network of one's own gets one more resource group that Azure manages (`ME_…`), outside
+  the installation's two groups and outside Control's role.
 
 ## The managed identity endpoint
 

@@ -96,7 +96,10 @@ describe('the foundation template', () => {
 			properties: { mode: 'Incremental', expressionEvaluationOptions: { scope: 'inner' }, parameters: {} },
 		})
 		expect(JSON.stringify(first?.['properties'])).toContain(JSON.stringify(platform))
-		const platformDeployment = `resourceId('fabrika-prod-platform', 'Microsoft.Resources/deployments', '${AZURE_PLATFORM_DEPLOYMENT}')`
+		const platformGroup = "format('/subscriptions/{0}/resourceGroups/{1}', subscription().subscriptionId, 'fabrika-prod-platform')"
+		const platformDeployment = `extensionResourceId(${platformGroup}, 'Microsoft.Resources/deployments', '${AZURE_PLATFORM_DEPLOYMENT}')`
+		// A group's name as `resourceId`'s argument is documented only for a deployment into a group.
+		expect(JSON.stringify([foundation.outputs, second?.['dependsOn'], second?.['properties']])).not.toContain("resourceId('fabrika-prod-platform'")
 		const answered = (output: string): string => `[reference(${platformDeployment}, '${RESOURCES_API_VERSION}').outputs.${output}.value]`
 		expect(second).toMatchObject({
 			name: AZURE_APPLICATIONS_DEPLOYMENT,

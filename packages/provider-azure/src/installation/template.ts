@@ -56,7 +56,7 @@ export const CONTROL_REPOSITORY_PREFIX = 'fabrika/apps/'
 /** The writer role's data actions, each of which its condition holds to `CONTROL_REPOSITORY_PREFIX`. */
 const REPOSITORY_WRITER_ACTIONS = ['content/read', 'metadata/read', 'content/write', 'metadata/write'] as const
 /**
- * What Control's identity may do in the installation's resource group: one line per call a client of this package
+ * What Control's identity may do in the applications' resource group: one line per call a client of this package
  * makes. A new call of a client adds its action here, or Azure refuses it.
  */
 export const CONTROL_ACTIONS: readonly string[] = [
@@ -266,7 +266,10 @@ export function azureFoundationTemplate(model: AzureInstallationModel): AzureFou
 		location: model.location,
 	})
 	const groupId = (name: string): string => `[subscriptionResourceId('Microsoft.Resources/resourceGroups', '${name}')]`
-	const platformDeployment = `resourceId('${model.platformResourceGroup}', 'Microsoft.Resources/deployments', '${AZURE_PLATFORM_DEPLOYMENT}')`
+	// Not `resourceId('<group>', …)`: Microsoft's reference takes a group's name there only in a deployment into a group,
+	// and this one is at the subscription. The group's own id as the base is documented at every scope.
+	const platformGroup = `format('/subscriptions/{0}/resourceGroups/{1}', subscription().subscriptionId, '${model.platformResourceGroup}')`
+	const platformDeployment = `extensionResourceId(${platformGroup}, 'Microsoft.Resources/deployments', '${AZURE_PLATFORM_DEPLOYMENT}')`
 	const platform = (output: string): string => `[reference(${platformDeployment}, '${RESOURCES_API_VERSION}').outputs.${output}.value]`
 	const deployment = (name: string, into: string, template: AzureGroupTemplate, dependsOn: readonly string[], parameters: Json): Resource => ({
 		type: 'Microsoft.Resources/deployments',
