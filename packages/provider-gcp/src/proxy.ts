@@ -19,7 +19,7 @@
 // cluster was used.
 
 import { appEnvironmentId, proxySecretVariable } from '@fabrika/auth-core'
-import { allowAddressesPolicy, deploymentObject, type HttpProbe, secretObject, serviceObject } from '@fabrika/kubernetes'
+import { allowAddressesPolicy, type ContainerInput, deploymentObject, type HttpProbe, secretObject, serviceObject } from '@fabrika/kubernetes'
 import type { ProviderDeploymentNamespace, ProviderNamespaceMember } from '@fabrika/provider-contract'
 import { gcpKubernetesNamespace, gcpNamespaceLabels, PROXY_SELECTOR } from './resources'
 import { GCP_PROGRESS_DEADLINE_SECONDS } from './workloads'
@@ -42,6 +42,21 @@ export const GCP_BALANCER_RANGES: readonly string[] = ['130.211.0.0/22', '35.191
  * has heard. Caddy stops accepting at once when it is told to end, so without this each roll would fail some.
  */
 export const GCP_PROXY_DRAIN_SECONDS = 60
+const probe = (periodSeconds: number, failureThreshold: number): HttpProbe => ({
+	path: GCP_PROXY_HEALTH_PATH,
+	port: GCP_PROXY_HEALTH_PORT,
+	timeoutSeconds: 3,
+	periodSeconds,
+	failureThreshold,
+})
+/** What every proxy's container is, a namespace's and the platform's: the image starts itself. */
+export const GCP_PROXY_CONTAINER = {
+	cpu: '250m',
+	memory: '512Mi',
+	runAs: GCP_PROXY_USER,
+	port: GCP_PROXY_PORT,
+	probes: { startup: probe(2, 30), readiness: probe(5, 3), liveness: probe(10, 3) },
+} as const satisfies Partial<ContainerInput>
 /** The name of the proxy's Deployment, Service and NetworkPolicy: no environment's object starts so. */
 export const GCP_PROXY_NAME = 'proxy'
 /** The variables the proxy reads (`packages/proxy/src/env.ts`): the IAM issuer, a plain value, and the key, a secret. */
@@ -101,12 +116,6 @@ export function gcpProxyObjects(input: GcpProxyInput): GcpProxyObjects {
 	const secrets = gcpProxySecrets(input.members, input.iam.key)
 	const secretName = gcpProxySecretName(secrets)
 	const named = { namespace, name: GCP_PROXY_NAME, labels }
-	const probe = (change: Pick<HttpProbe, 'periodSeconds' | 'failureThreshold'>): HttpProbe => ({
-		path: GCP_PROXY_HEALTH_PATH,
-		port: GCP_PROXY_HEALTH_PORT,
-		timeoutSeconds: 3,
-		...change,
-	})
 	return {
 		secret: secretObject({ namespace, name: secretName, labels, data: secrets }),
 		policy: allowAddressesPolicy({
@@ -130,15 +139,7 @@ export function gcpProxyObjects(input: GcpProxyInput): GcpProxyObjects {
 					{ name: IAM_ISSUER, value: input.iam.issuer },
 					...Object.keys(secrets).sort().map((name) => ({ name, secret: { name: secretName, key: name } })),
 				],
-				cpu: '250m',
-				memory: '512Mi',
-				runAs: GCP_PROXY_USER,
-				port: GCP_PROXY_PORT,
-				probes: {
-					startup: probe({ periodSeconds: 2, failureThreshold: 30 }),
-					readiness: probe({ periodSeconds: 5, failureThreshold: 3 }),
-					liveness: probe({ periodSeconds: 10, failureThreshold: 3 }),
-				},
+				...GCP_PROXY_CONTAINER,
 			},
 		}),
 	}

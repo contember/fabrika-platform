@@ -103,9 +103,14 @@ const refuse = (what: string): never => {
 
 /** The labels a service's pods are told by: its server's alone with the component, its maintenance's too without. */
 const podsOf = (service: PlatformService): Readonly<Record<string, string>> => ({ [GCP_LABELS.service]: service })
-const serverOf = (service: PlatformService): Readonly<Record<string, string>> => ({
+export const serverOf = (service: PlatformService): Readonly<Record<string, string>> => ({
 	...podsOf(service),
 	[GCP_LABELS.component]: 'server' satisfies GcpComponent,
+})
+/** The labels of a service's objects. */
+export const labelsOf = (service: PlatformService): Readonly<Record<string, string>> => ({
+	[GCP_LABELS.managedBy]: 'fabrika',
+	...podsOf(service),
 })
 
 /** A service's own bucket, read as the account its pods run as: a name and no key. */
@@ -135,7 +140,7 @@ function ownVariables(input: GcpServicesInput, service: GcpRenderedService): Rea
  * Refuses a service's variables, naming the one that is missing, is the renderer's own (every one of a bucket is, a key
  * for it too), is unknown, or comes the wrong way: a credential as a value, or a plain variable as a secret. Never a value.
  */
-function checkVariables(service: GcpRenderedService, given: GcpServiceVariables, own: ReadonlyMap<string, string>): void {
+function checkVariables(service: PlatformService, given: GcpServiceVariables, own: ReadonlyMap<string, string>): void {
 	const model = gcpPlatformModel.services[service].environment
 	const declared = new Map(
 		[...model, ...GCP_PROVIDER_VARIABLES[service]].filter((variable) => 'name' in variable).map((variable) => [variableKey(variable), variable]),
@@ -165,9 +170,35 @@ function checkVariables(service: GcpRenderedService, given: GcpServiceVariables,
 }
 
 /** The name of a service's Secret with this content: the same for the same credentials, another for any change. */
-function secretName(service: GcpRenderedService, secrets: ReadonlyMap<string, string>): string {
+function secretName(service: PlatformService, secrets: ReadonlyMap<string, string>): string {
 	const content = JSON.stringify([...secrets].sort(([one], [other]) => (one < other ? -1 : 1)))
 	return `${service}-${new Bun.CryptoHasher('sha256').update(content).digest('hex').slice(0, 16)}`
+}
+
+/**
+ * A service's variables as its pods read them, and the Secret that holds the credentials among them. `own` are the ones
+ * its renderer writes itself. Refuses a set that is not the model's.
+ */
+export function serviceEnvironment(
+	namespace: string,
+	service: PlatformService,
+	given: GcpServiceVariables,
+	own: ReadonlyMap<string, string>,
+): { readonly env: readonly EnvVar[]; readonly secret: GcpClusterObject } {
+	checkVariables(service, given, own)
+	const secrets = new Map([...given.secrets, ...given.mail])
+	const name = secretName(service, secrets)
+	return {
+		env: [
+			...[...own, ...given.values].map(([variable, value]) => ({ name: variable, value })),
+			...[...secrets.keys()].sort().map((key) => ({ name: key, secret: { name, key } })),
+		],
+		secret: {
+			operation: 'Secrets.Apply',
+			address: secretAddress(namespace, name),
+			object: secretObject({ namespace, name, labels: labelsOf(service), data: Object.fromEntries(secrets) }),
+		},
+	}
 }
 
 /** The server's probes. The startup's five minutes hold the migrations. */
@@ -189,19 +220,9 @@ function serviceObjects(input: GcpServicesInput, service: GcpRenderedService): r
 		return refuse(`${service} is rendered with a migration, one port and one job, which the model does not give`)
 	}
 	const { control: { namespace, serviceAccount } } = input.coordinates
-	const own = ownVariables(input, service)
-	const given = input.variables[service]
-	checkVariables(service, given, own)
-	const { values } = given
-	const secrets = new Map([...given.secrets, ...given.mail])
-
-	const labels = { [GCP_LABELS.managedBy]: 'fabrika', ...podsOf(service) }
-	const secret = secretName(service, secrets)
+	const labels = labelsOf(service)
+	const { env, secret } = serviceEnvironment(namespace, service, input.variables[service], ownVariables(input, service))
 	const account: PodAccount = service === 'control' ? { name: serviceAccount, token: true } : { name: service }
-	const env: readonly EnvVar[] = [
-		...[...own, ...values].map(([name, value]) => ({ name, value })),
-		...[...secrets.keys()].sort().map((name) => ({ name, secret: { name: secret, key: name } })),
-	]
 	const container = (name: GcpComponent, command: readonly string[]): ContainerInput => ({
 		name,
 		image: `${gcpImageRepository(input.coordinates, GCP_SERVICES_IMAGE)}@${input.servicesDigest}`,
@@ -218,11 +239,7 @@ function serviceObjects(input: GcpServicesInput, service: GcpRenderedService): r
 			address: serviceAccountAddress({ namespace, name: service }),
 			object: serviceAccountObject({ namespace, name: service }, labels),
 		}]),
-		{
-			operation: 'Secrets.Apply',
-			address: secretAddress(namespace, secret),
-			object: secretObject({ namespace, name: secret, labels, data: Object.fromEntries(secrets) }),
-		},
+		secret,
 		...PLATFORM_SERVICES.filter((caller) => gcpPlatformModel.services[caller].calls.includes(service)).map((caller) => {
 			const name = `${service}-from-${caller}`
 			return {

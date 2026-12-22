@@ -22,8 +22,7 @@
 //
 // No value reaches an error: each names the secret, the service or the variable.
 //
-// NOT HERE YET: what gives the `postgres` user the password settled here, the proxy that takes its own variables, and the
-// command that runs all of it.
+// NOT HERE YET: what gives the `postgres` user the password settled here, and the command that runs all of it.
 
 import {
 	deployedServiceEnvironment,

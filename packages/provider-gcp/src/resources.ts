@@ -138,6 +138,9 @@ export function gcpHostLabels(id: string, env: string): Readonly<Record<string, 
 	return { 'managed-by': 'fabrika', 'fabrika-namespace': id, 'fabrika-environment': env }
 }
 
+/** The labels of the installation's own Google Cloud resources, which no namespace's are (`gcpHostLabels`). */
+export const GCP_INSTALLATION_LABELS: Readonly<Record<string, string>> = { 'managed-by': 'fabrika', 'fabrika-installation': 'platform' }
+
 /** The image of the proxy of the Fabrika namespace `id` in `env`, in the installation's Artifact Registry repository. */
 export function gcpProxyImage(id: string, env: string): string {
 	gcpKubernetesNamespace(id, env)
