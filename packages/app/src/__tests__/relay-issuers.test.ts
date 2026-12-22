@@ -368,13 +368,44 @@ describe("an issuer's key set", () => {
 		const { registry, clock } = registryAt(net.fetch)
 		expect((await verifyToken(registry, CI, await sign(claimsAt(clock.now)), AUDIENCE)).ok).toBe(true)
 		clock.now += MINUTE
-		net.state.answer = () => jwksAnswer([RSA_JWK, ROTATED_JWK])
+		const request = new AbortController()
+		// The request ends while its refresh is under way.
+		net.state.answer = () => {
+			request.abort()
+			throw new DOMException('aborted', 'AbortError')
+		}
 		const rotatedToken = () => sign(claimsAt(clock.now), { key: rotated.privateKey, kid: 'rsa-2' })
-		const cancelled = new AbortController()
-		cancelled.abort()
-		expect(await verifyToken(registry, CI, await rotatedToken(), AUDIENCE, cancelled.signal)).toEqual({ ok: false, reason: 'unavailable' })
+		expect(await verifyToken(registry, CI, await rotatedToken(), AUDIENCE, request.signal)).toEqual({ ok: false, reason: 'unavailable' })
+		net.state.answer = () => jwksAnswer([RSA_JWK, ROTATED_JWK])
 		expect((await verifyToken(registry, CI, await rotatedToken(), AUDIENCE)).ok).toBe(true)
 		expect(net.calls).toHaveLength(3)
+	})
+
+	test("an issuer's failure stays a failure when the request is cancelled afterwards", async () => {
+		const net = network(() => jwksAnswer([RSA_JWK]))
+		const { registry, clock } = registryAt(net.fetch)
+		expect((await verifyToken(registry, CI, await sign(claimsAt(clock.now)), AUDIENCE)).ok).toBe(true)
+		clock.now += MINUTE
+		const request = new AbortController()
+		// The issuer answers 503, and the request ends while its body is being discarded.
+		net.state.answer = () => new Response(new ReadableStream({ cancel: () => request.abort() }), { status: 503 })
+		const rotatedToken = () => sign(claimsAt(clock.now), { key: rotated.privateKey, kid: 'rsa-2' })
+		expect(await verifyToken(registry, CI, await rotatedToken(), AUDIENCE, request.signal)).toEqual({ ok: false, reason: 'unavailable' })
+		net.state.answer = () => jwksAnswer([RSA_JWK, ROTATED_JWK])
+		expect(await verifyToken(registry, CI, await rotatedToken(), AUDIENCE)).toEqual({ ok: false, reason: 'signature' })
+		expect(net.calls).toHaveLength(2)
+	})
+
+	test('a cancelled request with an aged set and an unknown kid fetches once', async () => {
+		const net = network(() => jwksAnswer([RSA_JWK]))
+		const { registry, clock } = registryAt(net.fetch)
+		expect((await verifyToken(registry, CI, await sign(claimsAt(clock.now)), AUDIENCE)).ok).toBe(true)
+		clock.now += HOUR + MINUTE
+		const cancelled = new AbortController()
+		cancelled.abort()
+		const token = await sign(claimsAt(clock.now), { key: rotated.privateKey, kid: 'rsa-2' })
+		expect(await verifyToken(registry, CI, token, AUDIENCE, cancelled.signal)).toEqual({ ok: false, reason: 'signature' })
+		expect(net.calls).toHaveLength(2)
 	})
 
 	test('concurrent requests with no set each fetch, and an older fetch that finishes last answers the newer set', async () => {

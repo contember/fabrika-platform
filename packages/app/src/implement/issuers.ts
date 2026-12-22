@@ -82,9 +82,12 @@ export function isolateJwks(): JwksRegistry {
 
 /** The key set could not be had; no value of the answer is kept. */
 class JwksUnavailable extends Error {
-	constructor() {
+	/** The fetch ended because the request that started it was cancelled, not because of the issuer's answer. */
+	readonly cancelled: boolean
+	constructor(cancelled = false) {
 		super('the key set is unavailable')
 		this.name = 'JwksUnavailable'
+		this.cancelled = cancelled
 	}
 }
 
@@ -197,7 +200,7 @@ export async function verifyToken(
 	let candidates: readonly HeldKey[]
 	try {
 		candidates = matching(await currentSet(registry, state, issuer, signal), algorithm, kid)
-		if (candidates.length === 0 && registry.now() - state.lastAttemptAt >= JWKS_LIMITS.refetchIntervalMs) {
+		if (candidates.length === 0 && signal?.aborted !== true && registry.now() - state.lastAttemptAt >= JWKS_LIMITS.refetchIntervalMs) {
 			// A key the set does not hold may have been rotated in: fetch once, at most once an interval.
 			candidates = matching(await refresh(registry, state, issuer, signal), algorithm, kid)
 		}
@@ -317,11 +320,11 @@ async function refresh(registry: JwksRegistry, state: SourceState, issuer: Relay
 	try {
 		return await fetchSet(registry, state, issuer, signal)
 	} catch (error) {
-		if (error instanceof JwksUnavailable && signal?.aborted !== true) {
-			state.lastFailureAt = registry.now()
-		} else if (signal?.aborted === true && state.fetches === started) {
+		if (error instanceof JwksUnavailable && error.cancelled) {
 			// A fetch its own request cancelled was no attempt: the next request may fetch at once.
-			state.lastAttemptAt = previousAttemptAt
+			if (state.fetches === started) state.lastAttemptAt = previousAttemptAt
+		} else if (error instanceof JwksUnavailable) {
+			state.lastFailureAt = registry.now()
 		}
 		throw error
 	}
@@ -345,9 +348,11 @@ async function fetchSet(registry: JwksRegistry, state: SourceState, issuer: Rela
 			declaredLength: response.headers.get('content-length'),
 			signal: budget.signal,
 		})
-	} catch {
+	} catch (error) {
+		// The issuer's own answer (a status) stays a failure whoever cancels afterwards.
+		if (error instanceof JwksUnavailable) throw error
 		// Never keep the cause: it may name the URL's answer, and nothing about it changes the outcome.
-		throw new JwksUnavailable()
+		throw new JwksUnavailable(signal?.aborted === true)
 	} finally {
 		budget.clear()
 	}
