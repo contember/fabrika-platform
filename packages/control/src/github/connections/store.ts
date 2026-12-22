@@ -681,7 +681,7 @@ export class GitHubConnectionStore {
 	/**
 	 * What an `installation` delivery said of the connection's installation, only while the connection is still bound to
 	 * it. `deleted` is final for the installation; `suspended` never overwrites it, and `active` (an unsuspend) only
-	 * lifts a suspension. Every delivery is a new version, also one the row agrees with already: a reconcile that read
+	 * lifts a suspension. Every delivery for the bound installation is a new version, also one the row agrees with already: a reconcile that read
 	 * GitHub before it loses to it. Answers whether the state changed.
 	 */
 	async recordInstallationState(connectionId: string, installationId: number, state: GitHubInstallationState): Promise<boolean> {

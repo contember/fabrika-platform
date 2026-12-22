@@ -3,8 +3,9 @@
 import { buildRouteTree, createMemoryNavigationAdapter, Router } from '@buzola/router'
 import { BuzolaProvider, Outlet } from '@buzola/router/react'
 import { afterEach, beforeEach, describe, expect, spyOn, test } from 'bun:test'
-import { act, lazy } from 'react'
+import { act, type ComponentType, lazy } from 'react'
 import { byText, click, mount, type Mounted, query } from '../../../ui/src/__tests__/dom'
+import { RouteError } from '../components/RouteError'
 import OperationsLayout from '../routes/operations/_layout'
 
 const CHUNK_FAILURE = 'Failed to fetch dynamically imported module: https://console.example/assets/health-abc.js'
@@ -14,6 +15,7 @@ let adapter = createMemoryNavigationAdapter()
 
 beforeEach(() => {
 	window.sessionStorage.clear()
+	history.replaceState(null, '', '/operations/releases?app=notes#latest')
 })
 
 afterEach(async () => {
@@ -21,13 +23,13 @@ afterEach(async () => {
 	mounted = undefined
 })
 
-/** The Operations layout over a page whose module fails to load with `message`. */
-async function failingPage(message: string): Promise<HTMLElement> {
+/** `layout` over a page whose module fails to load with `message`. */
+async function failingPage(message: string, layout: ComponentType = OperationsLayout): Promise<HTMLElement> {
 	adapter = createMemoryNavigationAdapter()
 	const router = new Router({
 		routes: buildRouteTree([{
 			path: '/',
-			component: OperationsLayout,
+			component: layout,
 			children: [{ path: '', component: lazy(() => Promise.reject(new TypeError(message))), isIndex: true }],
 		}]),
 		adapter,
@@ -47,7 +49,7 @@ async function failingPage(message: string): Promise<HTMLElement> {
 describe('a page of the Operations plane that fails', () => {
 	test('on its code chunk loads the document again once, past the router, names no outage and never shows the browser message', async () => {
 		const page = await failingPage(CHUNK_FAILURE)
-		expect(adapter.leftApp()).toHaveLength(1)
+		expect(adapter.leftApp()).toEqual([`${location.origin}/operations/releases?app=notes`])
 		expect(query(page, 'h1', HTMLElement).textContent).toBe('Network error')
 		expect(page.textContent).toContain('Operations plane')
 		expect(page.textContent).not.toContain('dynamically imported')
@@ -66,4 +68,11 @@ describe('a page of the Operations plane that fails', () => {
 		expect(query(page, 'h1', HTMLElement).textContent).toBe('Operations is unavailable')
 		byText(page, 'button', 'Retry connection', HTMLElement)
 	})
+})
+
+test('a page of another plane that fails on its code chunk is retried the same way, and so is its Retry button', async () => {
+	const page = await failingPage(CHUNK_FAILURE, () => <Outlet errorFallback={(error) => <RouteError error={error} />} />)
+	expect(adapter.leftApp()).toHaveLength(1)
+	await click(byText(page, 'button', 'Retry', HTMLElement))
+	expect(adapter.leftApp()).toHaveLength(2)
 })

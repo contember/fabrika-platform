@@ -35,14 +35,14 @@ export function retryChunkLoadOnce(storage: () => Storage, page: string, now: nu
 
 /**
  * For an error screen: when `error` is a failed chunk load, reloads the page once while the screen shows and answers the
- * same reload for its Retry button; null for another error. The router takes `location.reload()` for a navigation and
- * only reads the page's data again, which never asks for the chunk, so the document is loaded past the router.
+ * same reload for its Retry button; null for another error. The router takes `location.reload()` for a navigation to the
+ * same page, which never asks for the chunk, so the document is loaded past the router.
  */
 export function useChunkRetry(error: Error): (() => void) | null {
 	const router = useRouter()
 	const chunk = isChunkLoadError(error)
 	// Without the hash: the browser scrolls to the same address with one, and loads nothing.
-	const reload = useCallback(() => router.leaveApp(location.pathname + location.search), [router])
+	const reload = useCallback(() => router.leaveApp(location.origin + location.pathname + location.search), [router])
 	useEffect(() => {
 		if (chunk) retryChunkLoadOnce(() => window.sessionStorage, location.pathname, Date.now(), reload)
 	}, [chunk, reload])
