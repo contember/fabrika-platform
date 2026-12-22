@@ -10,9 +10,11 @@
 // owns.
 //
 // UNVERIFIED: the `Status` body's form, `Retry-After` on a throttled answer, the metadata-only answers, and server-side
-// apply's content type and parameters follow the Kubernetes API reference; none was checked against GKE's API server.
+// apply's content type and parameters follow the Kubernetes API reference, and so does a dry run judged as another
+// account; none was checked against GKE's API server.
 
 import type { z } from 'zod'
+import type { ServiceAccountName } from './access'
 import { KUBERNETES_NAME } from './names'
 import type { KubernetesCredentials } from './service-account'
 
@@ -147,6 +149,12 @@ export interface KubernetesRequest {
 	 * leave it and a list stays small. No other form is accepted, so a server that lacks it refuses the call.
 	 */
 	readonly metadataOnly?: true
+	/**
+	 * For a write: the server judges it as if this service account had sent it, by its rights and the admission policies,
+	 * and stores nothing (`dryRun=All`). The caller needs the right to impersonate the account. The two go together, so
+	 * the client never writes anything under another's name.
+	 */
+	readonly dryRunAs?: ServiceAccountName
 }
 
 /** What the API server answered. */
@@ -276,6 +284,13 @@ export function kubernetesClient(options: KubernetesClientOptions): KubernetesCl
 			// between is always a `Conflict` and never rests on each caller remembering the version.
 			if (request.method === 'PUT' && !hasResourceVersion(request.body)) throw fail('invalid_request', 0, false, 'resourceVersion')
 			if (request.metadataOnly === true && request.method !== 'GET') throw fail('invalid_request', 0, false, 'metadataOnly')
+			const { dryRunAs } = request
+			if (dryRunAs !== undefined) {
+				if (!writes || query.has('dryRun') || !KUBERNETES_NAME.test(dryRunAs.namespace) || !KUBERNETES_NAME.test(dryRunAs.name)) {
+					throw fail('invalid_request', 0, false, 'dryRunAs')
+				}
+				query.set('dryRun', 'All')
+			}
 			const metadataAccept = request.address.name === undefined ? METADATA_LIST_ACCEPT : METADATA_ACCEPT
 			if (request.method === 'PATCH') {
 				query.set('fieldManager', fieldManager)
@@ -315,6 +330,7 @@ export function kubernetesClient(options: KubernetesClientOptions): KubernetesCl
 						authorization: `Bearer ${token}`,
 						accept: request.metadataOnly === true ? metadataAccept : 'application/json',
 						...(body === undefined ? {} : { 'content-type': contentType }),
+						...(dryRunAs === undefined ? {} : { 'impersonate-user': `system:serviceaccount:${dryRunAs.namespace}:${dryRunAs.name}` }),
 					},
 					...(body === undefined ? {} : { body }),
 					redirect: 'manual',

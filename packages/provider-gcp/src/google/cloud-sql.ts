@@ -40,7 +40,8 @@ export const NAMESPACE_DATABASE_DISK_GB = 10
 /** Daily backups kept, and the days of the log a restore to a point in time reaches back: the most Enterprise keeps. */
 export const NAMESPACE_DATABASE_BACKUP_DAYS = 7
 
-const PASSWORD = /^[A-Za-z0-9]{32,128}$/
+/** A password this provider makes: 32 to 128 letters and digits. */
+export const PASSWORD = /^[A-Za-z0-9]{32,128}$/
 const LABEL = /^[a-z][a-z0-9_-]{0,62}$/
 const LABEL_VALUE = /^[a-z0-9_-]{1,63}$/
 

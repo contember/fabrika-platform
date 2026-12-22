@@ -10,13 +10,13 @@
 // - RBAC cannot say which namespaces Control may create or bind its role in, so an admission policy does: only one named
 //   as an application namespace's, never `kube-system` or the platform's. It also holds the binding to Control itself.
 //   The policy is written before Control's rights, but the API server enforces a new one only some time after it took it.
-//   On a first install Control does not run yet; whatever starts it waits until the policy refuses a probe.
+//   On a first install Control does not run yet; `apply.ts` starts it once the policy refuses `GCP_CONTROL_PROBE`.
 // - The rights are the calls the provider makes and no other. A client or a step that makes a new kind of call needs its
 //   rule here; the tests' cluster refuses a call without one (`helpers/control-rights.ts`).
 //
 // UNVERIFIED: that GKE Autopilot takes each object as rendered, that the policy sees Control's writes as the expressions
 // read them, and that the Gateway comes up with the named address, the certificate map and the TLS policy together. No
-// cluster was used, and no command applies this yet.
+// cluster was used.
 
 import {
 	type AccessRule,
@@ -24,7 +24,6 @@ import {
 	admissionPolicyBindingAddress,
 	admissionPolicyBindingObject,
 	admissionPolicyObject,
-	applyObject,
 	clusterRoleAddress,
 	clusterRoleBindingAddress,
 	clusterRoleBindingObject,
@@ -35,7 +34,6 @@ import {
 	httpRouteAddress,
 	httpsRedirectObject,
 	type KubernetesAddress,
-	type KubernetesClient,
 	namespaceAddress,
 	namespaceObject,
 	networkPolicyAddress,
@@ -195,7 +193,8 @@ export function gcpClusterObjects(coordinates: GcpCoordinates): readonly GcpClus
 	]
 }
 
-/** Applies the installation's objects, one after another; a second time changes nothing. The first failure ends it. */
-export async function applyGcpClusterObjects(kubernetes: KubernetesClient, coordinates: GcpCoordinates, signal: AbortSignal): Promise<void> {
-	for (const { operation, address, object } of gcpClusterObjects(coordinates)) await applyObject(kubernetes, operation, address, object, signal)
-}
+/**
+ * A namespace Control may not make, and only its name is why: everything else of it is as Control writes one. Asked for
+ * as Control in a dry run, so it is never there.
+ */
+export const GCP_CONTROL_PROBE: Readonly<Record<string, unknown>> = namespaceObject({ name: 'fabrika-probe', labels: LABELS })

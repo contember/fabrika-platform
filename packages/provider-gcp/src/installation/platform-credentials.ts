@@ -22,7 +22,7 @@
 //
 // No value reaches an error: each names the secret, the service or the variable.
 //
-// NOT HERE YET: what gives the `postgres` user the password settled here, and the command that runs all of it.
+// `apply.ts` settles them first and gives the `postgres` user its password.
 
 import {
 	deployedServiceEnvironment,

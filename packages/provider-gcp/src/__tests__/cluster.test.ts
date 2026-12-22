@@ -1,10 +1,10 @@
 // The installation's own objects in its cluster: applied in an order that never leaves Control's rights wider than they
 // end up, twice without a change, and a Gateway that takes no route of a namespace that is not Fabrika's.
 
-import { kubernetesClient, kubernetesPath } from '@fabrika/kubernetes'
+import { applyObject, kubernetesClient, kubernetesPath } from '@fabrika/kubernetes'
 import { fakeKubernetes } from '@fabrika/kubernetes/testing'
 import { describe, expect, test } from 'bun:test'
-import { applyGcpClusterObjects, GCP_CONTROL_CLUSTER_RULES, GCP_CONTROL_NAMESPACE_RULES, gcpClusterObjects } from '../installation/cluster'
+import { GCP_CONTROL_CLUSTER_RULES, GCP_CONTROL_NAMESPACE_RULES, gcpClusterObjects } from '../installation/cluster'
 import { gcpKubernetesNamespace, gcpNamespaceLabels } from '../resources'
 import { COORDINATES } from './helpers/coordinates'
 
@@ -20,8 +20,10 @@ describe("the installation's objects in its cluster", () => {
 	test('are applied the narrowing of Control before its rights, and a second time change nothing', async () => {
 		const cluster = fakeKubernetes()
 		const client = kubernetesClient({ credentials: cluster.credentials, fetch: cluster.fetch })
-		const signal = new AbortController().signal
-		await applyGcpClusterObjects(client, COORDINATES, signal)
+		const apply = async () => {
+			for (const { operation, address, object } of objects) await applyObject(client, operation, address, object)
+		}
+		await apply()
 		expect(cluster.calls.map(({ method, path }) => `${method} ${path.split('/').slice(-2).join('/')}`)).toEqual([
 			'PATCH namespaces/fabrika',
 			'PATCH networkpolicies/deny-ingress',
@@ -37,7 +39,7 @@ describe("the installation's objects in its cluster", () => {
 		])
 		const stored = () => JSON.stringify(cluster.paths().map((path) => cluster.get(path)))
 		const before = stored()
-		await applyGcpClusterObjects(client, COORDINATES, signal)
+		await apply()
 		expect(stored()).toBe(before)
 		for (const { address } of objects) expect(cluster.get(kubernetesPath(address))).toBeDefined()
 	})

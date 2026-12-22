@@ -13,7 +13,8 @@
 // owner references follow the Kubernetes API reference and kubectl's sources; none was checked against GKE.
 
 import { z } from 'zod'
-import { isAlreadyExists, isNotFound, type KubernetesAddress, type KubernetesClient } from './client'
+import type { ServiceAccountName } from './access'
+import { isAlreadyExists, isNotFound, type KubernetesAddress, type KubernetesClient, KubernetesError } from './client'
 import { canonicalJson } from './json'
 import { KUBERNETES_NAME } from './names'
 
@@ -155,7 +156,33 @@ export async function createObject(
 	}
 }
 
-/** What tells an object and whose it is. The server is asked for the metadata alone, so a Secret's data never comes back. */
+/**
+ * What the server would answer `account` to a create of `object`, storing nothing: `taken`, `forbidden` when the account
+ * has no right to it (or the caller none to ask as the account, which reads the same), or `refused` when it is not valid
+ * or an admission policy denies it, which read alike. So a caller that asks about a policy sends an object that is valid
+ * but for the policy.
+ */
+export async function tryCreateAs(
+	client: KubernetesClient,
+	operation: string,
+	account: ServiceAccountName,
+	address: KubernetesAddress,
+	object: Readonly<Record<string, unknown>>,
+	signal?: AbortSignal,
+): Promise<'taken' | 'forbidden' | 'refused'> {
+	try {
+		await client.call(operation, { method: 'POST', address, body: object, dryRunAs: account }, z.unknown(), signal)
+		return 'taken'
+	} catch (error) {
+		// The name is looked up after the admission let the object through.
+		if (isAlreadyExists(error)) return 'taken'
+		if (error instanceof KubernetesError && error.status === 403) return 'forbidden'
+		if (error instanceof KubernetesError && error.status === 422) return 'refused'
+		throw error
+	}
+}
+
+/** What tells an object and whose it is.The server is asked for the metadata alone, so a Secret's data never comes back. */
 export interface ObjectIdentity {
 	readonly name: string
 	readonly uid: string

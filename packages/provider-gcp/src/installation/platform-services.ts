@@ -24,9 +24,7 @@
 // - **Control and Operations keep their objects in a bucket each**, which only that service's account may open; no key for
 //   it exists.
 //
-// The values and secrets this module is given are settled in `platform-credentials.ts`.
-//
-// NOT HERE YET: what applies these objects.
+// The values and secrets this module is given are settled in `platform-credentials.ts`; `apply.ts` applies the objects.
 //
 // UNVERIFIED: that Autopilot takes the requested CPU and memory as they are, and starts a pod every minute for
 // Operations' maintenance soon enough and cheaply enough; no cluster was used.

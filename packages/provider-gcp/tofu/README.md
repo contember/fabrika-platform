@@ -36,8 +36,8 @@ OpenTofu `1.13.2` (`.opentofu-version`), the `hashicorp/google` provider at exac
   The two for databases hold only for instances named like a namespace's, so none reaches the platform's own. There is no
   service account key.
 - **The balancer's address, TLS policy** (1.2 at least) **and certificate map.** The Gateway that uses them is an object of
-  the cluster, so it is not here: `src/installation/cluster.ts` renders it with Control's rights in the cluster, and no
-  command applies it yet.
+  the cluster, so it is not here: `src/installation/cluster.ts` renders it with Control's rights in the cluster, and
+  `src/installation/apply.ts` applies both. No command runs that yet.
 
 - **The secret of the installation's credentials**, in Secret Manager and in the installation's region alone. The module
   makes it empty; the installation writes one document into it (`src/installation/platform-credentials.ts`), which is the

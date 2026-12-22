@@ -101,26 +101,29 @@ bun test
   makes a new kind of call needs its permission in `tofu/installation/access.tf`**, and the module's tests list it again.
   `bun run tofu:check` plans the module with a mock provider; it needs `tofu`, so CI's `tofu` job is where it always runs.
 - **`installation/cluster.ts`**: what the installation needs inside the cluster (`gcpClusterObjects`): the platform's own
-  namespace, Control's rights, and the Gateway with its TLS policy and the redirect of plain HTTP. No command applies it
-  yet. **A call of a new kind to the API server needs its rule here**: the tests' cluster (`helpers/control-rights.ts`)
+  namespace, Control's rights, and the Gateway with its TLS policy and the redirect of plain HTTP. **A call of a new kind to the API server needs its rule here**: the tests' cluster (`helpers/control-rights.ts`)
   answers 403 to a call without one.
 - **`installation/platform-model.ts`** and **`installation/platform-services.ts`**: the installation model (ADR-0092) with
   Control's Google entry points and variables, and IAM, Control and Operations rendered from it (`gcpServiceObjects`): each
   a Deployment, a Service, a CronJob, a Secret named after its content and the NetworkPolicies of its callers. **A new
   variable of `packages/control/src/gcp/provider.ts` needs its entry in `GCP_PROVIDER_VARIABLES`**; a test compares them.
   Control and Operations each keep their objects in a bucket only their account opens; its variables are the renderer's.
-  No command applies any of it yet.
 - **`installation/platform-proxy.ts`** and **`installation/platform-hosts.ts`**: the platform's own proxy, a namespace's in
   all but its variables and image, with one route a host; and the certificates of the three hosts, which the operator's
   command makes and which are told from a namespace's by their labels. The image and its manifest are not here yet.
 - **`installation/platform-database.ts`** and **`installation/database-setup-main.ts`**: the URLs the three services reach
   the platform's one Cloud SQL instance by, and the Job that makes each a user and a database there before they start. The
-  module makes the instance without a password, so none is in its state; nothing sets one yet.
+  module makes the instance without a password, so none is in its state; the run sets it (`google/cloud-sql-admin.ts`, a
+  client of the operator's alone: never give Control's role that permission).
 - **`installation/platform-credentials.ts`** and **`google/secret-manager.ts`**: the installation's choices and everything
   generated for it, one document in Secret Manager written whole, and each service's variables derived from it on every
   run. **What was generated is never made again**: it is taken from the secret's version 1, and an upgrade without one
   stops. Decide nothing by `latest`, which Google lets lag for hours: read a version by its number. Only the operator's command
   reads it; a service gets its own credentials in a Secret of the cluster.
+- **`installation/apply.ts`**: the platform's run (`applyGcpPlatform`), an install's and an upgrade's alike: it applies
+  all of the above in the order its header gives, and every step may be run again. **It starts no Control before the
+  cluster refused Control a namespace that is no application's**: keep that check ahead of the services. No command calls
+  it yet, and its images are the caller's.
 
 ## Invariants
 

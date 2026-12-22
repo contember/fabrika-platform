@@ -10,8 +10,10 @@
 // - **No application's pod reaches the instance**: the policy of its namespace keeps it out of the databases' range
 //   (`namespace.ts`). The platform's own pods are under no such policy.
 //
-// NOT HERE YET: who gives the `postgres` user the password `platform-credentials.ts` settles, which the module leaves unset, what runs the Job, and the
-// services' image for Google Cloud, which has to carry the authorities at `/etc/fabrika/database-ca.pem`.
+// `apply.ts` gives the `postgres` user the password `platform-credentials.ts` settles, which the module leaves unset, and
+// runs the Job.
+//
+// NOT HERE YET: the services' image for Google Cloud, which has to carry the authorities at `/etc/fabrika/database-ca.pem`.
 //
 // UNVERIFIED: that Cloud SQL's `postgres` user, no superuser, may do what the setup asks of it, and that Cloud SQL takes a
 // password as a SCRAM verifier. The setup's own checks fail it otherwise.
@@ -40,7 +42,14 @@ export const gcpDatabaseSetupPasswordVariable = (service: PlatformDatabaseServic
 
 /** The setup's entry, in the services' image. */
 export const GCP_DATABASE_SETUP_ENTRY = 'packages/provider-gcp/src/installation/database-setup-main.ts'
-const SETUP_TIMEOUT_SECONDS = 10 * 60
+export const GCP_DATABASE_SETUP_TIMEOUT_SECONDS = 10 * 60
+/** What the name of every run's Job and Secret starts with. */
+export const GCP_DATABASE_SETUP_PREFIX = 'database-setup-'
+/** The labels of every run's Job. A pass of a service's maintenance has them too, so its name tells a setup. */
+export const GCP_DATABASE_SETUP_LABELS: Readonly<Record<string, string>> = {
+	[GCP_LABELS.managedBy]: 'fabrika',
+	[GCP_LABELS.component]: 'job' satisfies GcpComponent,
+}
 
 function checkHost(host: string): string {
 	if (!isDatabaseHost(host)) throw new Error("gcp: the platform database's host is not a Cloud SQL instance's")
@@ -73,6 +82,9 @@ export interface GcpDatabaseSetupInput {
 
 /** The setup's Job, and the Secret its pod waits for, which belongs to the Job the cluster made. */
 export interface GcpDatabaseSetup {
+	/** The name of both. */
+	readonly name: string
+	/** Created, never applied: its address is the Job's own, its create goes to the collection. */
 	readonly job: GcpClusterObject
 	readonly secret: (jobUid: string) => GcpClusterObject
 }
@@ -91,17 +103,18 @@ export function gcpDatabaseSetup(input: GcpDatabaseSetupInput): GcpDatabaseSetup
 			]),
 		),
 	}
-	const name = `database-setup-${input.runId}`
-	const labels = { [GCP_LABELS.managedBy]: 'fabrika', [GCP_LABELS.component]: 'job' satisfies GcpComponent }
+	const name = `${GCP_DATABASE_SETUP_PREFIX}${input.runId}`
+	const labels = GCP_DATABASE_SETUP_LABELS
 	return {
+		name,
 		job: {
-			operation: 'Jobs.Apply',
+			operation: 'Jobs.Create',
 			address: jobAddress(namespace, name),
 			object: jobObject({
 				namespace,
 				name,
 				labels,
-				activeDeadlineSeconds: SETUP_TIMEOUT_SECONDS,
+				activeDeadlineSeconds: GCP_DATABASE_SETUP_TIMEOUT_SECONDS,
 				container: {
 					name: 'setup',
 					image: `${gcpImageRepository(coordinates, GCP_SERVICES_IMAGE)}@${servicesDigest}`,

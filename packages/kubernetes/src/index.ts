@@ -103,5 +103,6 @@ export {
 	serviceAddress,
 	servingRevision,
 	templateAnnotation,
+	tryCreateAs,
 	unmentionedNames,
 } from './workloads'

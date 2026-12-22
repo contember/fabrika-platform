@@ -10,7 +10,7 @@
 //   held (`platform-hosts.ts`). A route is a claim on the shared Gateway, where the oldest one of a host wins, and one
 //   without a proxy behind it answers visitors with an error.
 //
-// NOT HERE YET: the manifest and the build of the image, and what applies these objects.
+// NOT HERE YET: the manifest and the build of the image. `apply.ts` applies these objects.
 //
 // UNVERIFIED: what `proxy.ts` and `proxy-routes.ts` say of the balancer. No cluster was used.
 
