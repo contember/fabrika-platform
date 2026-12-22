@@ -85,7 +85,7 @@ describe('the Container Apps client: a container app', () => {
 				workloadProfileName: 'Consumption',
 				configuration: {
 					activeRevisionsMode: 'Single',
-					ingress: { external: false, targetPort: 3000, transport: 'auto', allowInsecure: false },
+					ingress: { external: false, targetPort: 3000, exposedPort: 3000, transport: 'tcp' },
 					registries: [{ server: 'fabrikaprod.azurecr.io', identity: IDENTITY_ID }],
 					// The pull identity is kept from the containers: the application's code can ask for no token of it.
 					identitySettings: [{ identity: IDENTITY_ID, lifecycle: 'None' }],
