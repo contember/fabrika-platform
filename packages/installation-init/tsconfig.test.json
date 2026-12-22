@@ -16,6 +16,7 @@
 	],
 	"exclude": [],
 	"references": [
+		{ "path": "../auth/tsconfig.lib.json" },
 		{ "path": "../auth-core/tsconfig.lib.json" },
 		{ "path": "../email/tsconfig.lib.json" },
 		{ "path": "../iam-contract/tsconfig.lib.json" },

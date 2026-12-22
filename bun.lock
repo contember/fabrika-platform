@@ -511,6 +511,7 @@
       "version": "0.9.0-dev.108",
       "dependencies": {
         "@fabrika/app": "workspace:*",
+        "@fabrika/auth": "workspace:*",
         "@fabrika/auth-core": "workspace:*",
         "@fabrika/email": "workspace:*",
         "@fabrika/iam-contract": "workspace:*",

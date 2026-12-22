@@ -30,7 +30,7 @@ import {
 import type { AzurePlatformOperation } from './apply'
 import { AZURE_DATABASE_SETUP_VARIABLES } from './database-setup-main'
 
-const COORDINATES = ['--coordinates', 'FABRIKA_AZURE_COORDINATES'] as const
+export const AZURE_COORDINATES_OPTION = ['--coordinates', 'FABRIKA_AZURE_COORDINATES'] as const
 const BASE_IMAGE = ['--base-image', 'FABRIKA_AZURE_BASE_IMAGE'] as const
 const MCP = ['--mcp-authoring', MCP_AUTHORING_VARIABLE] as const
 const ENVIRONMENT = ['--environment', 'FABRIKA_PLATFORM_ENVIRONMENT'] as const
@@ -40,7 +40,7 @@ const HOSTS = {
 	operations: ['--operations-host', 'FABRIKA_PLATFORM_OPERATIONS_HOST'],
 } as const
 
-const UPGRADE_FLAGS = [COORDINATES[0], BASE_IMAGE[0], MCP[0]]
+const UPGRADE_FLAGS = [AZURE_COORDINATES_OPTION[0], BASE_IMAGE[0], MCP[0]]
 const INSTALL_FLAGS = [
 	...UPGRADE_FLAGS,
 	ENVIRONMENT[0],
@@ -111,7 +111,7 @@ export function parseAzurePlatformArgs(kind: AzurePlatformOperation['kind'], arg
 	const baseImage = required(argv, env, BASE_IMAGE)
 	if (!IMAGE_BY_DIGEST.test(baseImage)) throw new Error(`${BASE_IMAGE[0]} is not an image by digest (<registry>/<name>@sha256:<64 hex>)`)
 	return {
-		coordinatesFile: required(argv, env, COORDINATES),
+		coordinatesFile: required(argv, env, AZURE_COORDINATES_OPTION),
 		baseImage,
 		unattended: argv.includes(UNATTENDED_FLAG),
 		operation: readOperation(kind, argv, env),

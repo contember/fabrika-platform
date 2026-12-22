@@ -55,8 +55,8 @@ bun test
   (retryable). `prepareRegistration` makes an environment's pull identity and its right to read its own repository.
   No proxy, hosts or `republish` yet. **`azure/placement.ts`** is its client: subnets, managed environments,
   identities and the conditioned role assignment, each provisioning state an open word.
-- **`installation/`** (`@fabrika/provider-azure/installation`): `installationCli` with `plan` and `guide` only, neither
-  of which calls Azure. `model.ts` checks an operator's choices, `template.ts` renders the foundation's Resource
+- **`installation/`** (`@fabrika/provider-azure/installation`): `installationCli`, whose `plan` and `guide` call
+  nothing. `model.ts` checks an operator's choices, `template.ts` renders the foundation's Resource
   Manager template from them, deployed at the subscription into two resource groups: the platform's
   (`platform-template.ts`: the platform services' network, managed environment and logs; `platform-database.ts`: their
   PostgreSQL server, whose administrator's password is a secure parameter and never in an output or the coordinates;
@@ -86,7 +86,9 @@ bun test
   `apply.ts` is the order of an install and an upgrade: the hosts' DNS records checked first (`host-records.ts`, with
   `azure/platform-edge.ts`), then the vaults, the images, the database setup, the services, the proxy and its
   certificates. `options.ts`, `release.ts` and `run.ts` are the commands over it: **the release is the clean checkout the
-  command runs from**, so the templates and the images are one commit and no option names another.
+  command runs from**, so the templates and the images are one commit and no option names another. `admin.ts` registers
+  the console and IAM with IAM, at the end of every install and upgrade and in `admin`, which then admits the first
+  administrator. The console's schema is `installation/generated/platform-console-schema.ts`, generated as the manifest is.
 - **`platform.Dockerfile`**: the services' image, step for step AWS's with `database-ca.pem` added; a test holds the two
   recipes together, so a change to one goes into both. `bun run platform-image:check` builds it from the commit and
   checks what it holds (needs docker; CI runs it).

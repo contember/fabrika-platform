@@ -16,18 +16,19 @@ import { containerAppsClient } from '../azure/container-apps'
 import { deploymentsClient } from '../azure/deployments'
 import { keyVaultClient, VAULT_TOKEN_RESOURCE } from '../azure/key-vault'
 import { platformEdgeClient } from '../azure/platform-edge'
+import { type AzureRegistration, registerAzureAppsAfterRun } from './admin'
 import { applyAzurePlatform, type AzurePlatformApplyInput } from './apply'
 import type { AzureCoordinates } from './coordinates'
 import { lookupHostRecord } from './host-records'
 import { azureReleaseArchive, buildAzurePlatformImages } from './images-build'
-import { azureOperatorTokens } from './operator-tokens'
+import { azureOperatorTokens, type AzureOperatorTokenSource } from './operator-tokens'
 import type { AzurePlatformOptions } from './options'
 import type { AzureRelease } from './release'
 
-/** The operator's tokens for one resource, in the installation's subscription. */
-export type AzureOperatorTokenSource = (resource: string) => AzureTokenSource
-
-export type AzurePlatformClients = Pick<AzurePlatformApplyInput, 'deployments' | 'containerApps' | 'edge' | 'vault' | 'lookup' | 'images'>
+export type AzurePlatformClients = Pick<
+	AzurePlatformApplyInput,
+	'deployments' | 'containerApps' | 'edge' | 'vault' | 'lookup' | 'images' | 'now' | 'sleep'
+>
 
 /** Takes a token of each resource the run needs, so a sign-in that lacks one stops the run at its start. */
 export async function azureSignedInTokens(
@@ -79,6 +80,8 @@ export interface AzurePlatformRun {
 	readonly tokensFor?: AzureOperatorTokenSource
 	/** `azurePlatformClients` but in a test. */
 	readonly clients?: typeof azurePlatformClients
+	/** `registerPlatformApp` but in a test. */
+	readonly register?: AzureRegistration['register']
 }
 
 /** Installs or upgrades the platform. `false` when the operator said no: nothing was changed. */
@@ -108,6 +111,12 @@ export async function runAzurePlatform(run: AzurePlatformRun): Promise<boolean> 
 			)
 		},
 	})
-	if (!applied) log('azure: nothing was changed')
-	return applied
+	if (!applied) {
+		log('azure: nothing was changed')
+		return false
+	}
+	// Once the services that read the two vocabularies serve: a release may have changed either.
+	await registerAzureAppsAfterRun({ coordinates, vault: clients.vault, log, ...(run.register === undefined ? {} : { register: run.register }) })
+	if (operation.kind === 'install') log('azure: next, `platform admin --provider=azure` admits the first administrator')
+	return true
 }

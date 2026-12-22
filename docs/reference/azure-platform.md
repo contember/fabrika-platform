@@ -138,10 +138,14 @@ The design this page serves is [ADR-0096](../decisions/0096-the-azure-provider-c
 
   An installation is known by its record and its services: an install that stopped once its services exist is finished
   by an upgrade, and services without a record stop every run.
+- **The console and IAM's own vocabulary are registered at the end of every install and upgrade**, through IAM's public
+  host, which has its certificate by then. An IAM that gives no answer is reported with the command that registers them
+  (`platform admin`), and one that refuses fails the run. `admin` registers them too, then admits the first
+  administrator. It takes the hosts from the record and the provisioning key from IAM's vault, with the operator's
+  sign-in, and never logs the key or the enrollment URL.
 
 Not built: the namespace's proxy app with its hosts and certificates (a namespace has no public entry
-point yet), the database, jobs and files of a contract, and `platform admin` and `init`. So nobody can sign in to an
-installation yet. The order they are built in is
+point yet), the database, jobs and files of a contract, and `platform init`. The order they are built in is
 [backlog item 326](../backlog/326-the-azure-provider-to-a-first-real-installation.md).
 
 **The build's push runs as Control.** By Microsoft's page "Azure ABAC repository permissions in Azure Container

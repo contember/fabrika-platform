@@ -1,11 +1,12 @@
 // The Azure installation's commands (`fabrika platform <command> --provider=azure`), which the CLI loads from
 // `@fabrika/provider-azure/installation` through the open installation contract. `guide` prints the procedure and `plan`
 // the foundation's template for the operator to deploy: neither calls Azure. `install` and `upgrade` do, with the
-// operator's own sign-in (`run.ts`).
+// operator's own sign-in (`run.ts`), and `admin` reads the vaults with it and calls IAM (`admin.ts`).
 
 import { confirmations } from '@fabrika/installation-init'
 import type { InstallationCli, InstallationCommand } from '@fabrika/provider-contract/installation'
 import { fileURLToPath } from 'node:url'
+import { parseAzureAdminArgs, runAzureAdmin } from './admin'
 import { type AzureCoordinates, readAzureCoordinates } from './coordinates'
 import { type AzureInstallationChoices, azureInstallationModel } from './model'
 import { parseAzurePlatformArgs } from './options'
@@ -28,6 +29,7 @@ Commands:
                          --iam-host=<host> --control-host=<host> --operations-host=<host> [options]
   fabrika platform upgrade --provider=azure --coordinates=<file> --base-image=<image@sha256:...>
                          [--mcp-authoring=<on|off>] [--yes]
+  fabrika platform admin --provider=azure --coordinates=<file> --email=<address> [--reissue]
 
 \`install\` brings the platform up over a deployed foundation, or goes on with one that stopped before its services were
 deployed; \`upgrade\` brings an installation to the release checked out, and finishes an install that stopped after. Both
@@ -46,6 +48,12 @@ An install alone also takes --auth-methods=<oidc|password|oidc,password> (passwo
 --oidc-client-id with FABRIKA_IAM_OIDC_CLIENT_SECRET in the environment, --email-provider, --email-from and
 --email-from-name with the provider's own variables, and the password the foundation was deployed with in
 FABRIKA_AZURE_DATABASE_ADMIN_PASSWORD. An upgrade keeps all of these, the hosts and the environment's name.
+
+\`admin\` registers the console and IAM's own vocabulary with the installation's IAM, as \`install\` and \`upgrade\` do too,
+and admits the first administrator. It asks nothing, and a second run admits nobody twice.
+  --email                    FABRIKA_PLATFORM_ADMIN_EMAIL            the administrator's mailbox
+  --reissue                                                          replace an enrollment that is still outstanding
+Where no mail service is set it prints the enrollment URL once, alone on stdout. The URL sets the first password.
 
 \`plan\` prints the Resource Manager template of the installation's foundation (its two resource groups, the virtual
 network, the registry, Control's identity and its rights, and the identities, the network, the managed environment, the
@@ -69,7 +77,7 @@ Each option is also read from the variable beside it:
   --control-identity         FABRIKA_AZURE_CONTROL_IDENTITY          fabrika-control unless named
 `
 
-const COMMANDS: readonly InstallationCommand[] = ['plan', 'install', 'upgrade', 'guide']
+const COMMANDS: readonly InstallationCommand[] = ['plan', 'install', 'upgrade', 'admin', 'guide']
 
 /** The operator's guide of this release, shipped beside this module. */
 export const readAzureInstallationGuide = (): Promise<string> => Bun.file(fileURLToPath(new URL('./guide.md', import.meta.url))).text()
@@ -192,6 +200,17 @@ export const installationCli: InstallationCli = {
 		}
 		if (command === 'install' || command === 'upgrade') {
 			await runPlatform(command, argv)
+			return
+		}
+		if (command === 'admin') {
+			const options = parseAzureAdminArgs(argv, process.env)
+			await runAzureAdmin({
+				options,
+				coordinates: await readAzureCoordinatesFile(options.coordinatesFile),
+				log: (line) => console.info(line),
+				// stdout alone, on a line of its own: the enrollment URL.
+				print: (line) => process.stdout.write(`${line}\n`),
+			})
 			return
 		}
 		throw new Error(`The Azure installation does not offer \`${command}\` yet`)
