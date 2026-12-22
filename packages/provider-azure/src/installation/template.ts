@@ -20,6 +20,11 @@
 //   `Container Registry Repository Writer` on the registry under a condition that holds its reads and writes to the
 //   applications' repositories (`fabrika/apps/`): a build's run reaches the registry as its caller, Control
 //   (`azure/acr.ts`), because a registry in this mode gives a run no access to itself of its own.
+// - The storage account of the applications' files, empty, with the platform's account's settings: no key opens it. Control
+//   makes a container in it for each application environment with files. A second assigner role, on this account, lets
+//   Control give `Storage Blob Data Contributor` and nothing else, again to no platform service, itself included: so
+//   Control's own identity never reads a file. It could still make an identity, give that one the role and run code
+//   as it, as it can with a database it holds the password of.
 // - One role assignment for each identity of the platform's, Control's and the database setup's included:
 //   `Container Registry Repository Reader` on the registry under a condition that holds it to the platform's
 //   repositories (`fabrika/platform/`), whose images they run from.
@@ -52,7 +57,7 @@ import {
 } from './group-template'
 import type { AzureInstallationModel } from './model'
 import { DATABASE_PASSWORD_PARAMETER, DATABASE_PASSWORD_PARAMETER_TYPE, namespaceDatabaseResources } from './platform-database'
-import { PLATFORM_IDENTITIES, platformIdentities, platformPrincipalName } from './platform-storage'
+import { BLOB_CONTRIBUTOR_ROLE, PLATFORM_IDENTITIES, platformIdentities, platformPrincipalName, storageAccountResources } from './platform-storage'
 import { azurePlatformGroupTemplate, workspaceResource } from './platform-template'
 
 export const REGISTRY_TEMPLATE_API_VERSION = '2026-11-01'
@@ -142,15 +147,16 @@ const SUBSCRIPTION_SCHEMA = 'https://schema.management.azure.com/schemas/2018-05
 export const PLATFORM_PRINCIPALS_PLACEHOLDER = 'PLATFORM_PRINCIPALS'
 
 /**
- * The condition of Control's right to assign roles: a write or a delete of a role assignment is allowed only for the
- * repository reader role and a service principal that is none of `platformPrincipals`. Without the last part Control
+ * The condition of Control's right to assign roles: a write or a delete of a role assignment is allowed only for
+ * `assignable`, one role, and a service principal that is none of `platformPrincipals`. Without the last part Control
  * could take a platform service's right to pull its image, by deleting the assignment or by writing another condition
- * over it. Microsoft's forms for "constrain roles and principal types" and "allow all except specific".
+ * over it, or give itself the applications' files. Microsoft's forms for "constrain roles and principal types" and
+ * "allow all except specific".
  */
-export function roleAssignerCondition(platformPrincipals: readonly string[]): string {
+export function roleAssignerCondition(assignable: string, platformPrincipals: readonly string[]): string {
 	const constrained = (attribute: '@Request' | '@Resource'): string => {
 		const of = `${attribute}[Microsoft.Authorization/roleAssignments`
-		const role = `${of}:RoleDefinitionId] ForAnyOfAnyValues:GuidEquals {${REPOSITORY_READER_ROLE}}`
+		const role = `${of}:RoleDefinitionId] ForAnyOfAnyValues:GuidEquals {${assignable}}`
 		const type = `${of}:PrincipalType] ForAnyOfAnyValues:StringEqualsIgnoreCase {'ServicePrincipal'}`
 		const principal = `${of}:PrincipalId] ForAnyOfAllValues:GuidNotEquals {${platformPrincipals.join(', ')}}`
 		return `(${role} AND ${type} AND ${principal})`
@@ -183,9 +189,9 @@ export const platformReadCondition = (): string => repositoryPrefixCondition(['c
 export const platformWriteCondition = (): string => repositoryPrefixCondition(REPOSITORY_WRITER_ACTIONS, PLATFORM_REPOSITORY_PREFIX)
 
 /** The assigner's condition as the applications' template holds it: an expression over the principals it is given. */
-function roleAssignerConditionExpression(): string {
+function roleAssignerConditionExpression(assignable: string): string {
 	// A quote inside a string of the template language is doubled.
-	const condition = roleAssignerCondition([PLATFORM_PRINCIPALS_PLACEHOLDER]).replaceAll("'", "''")
+	const condition = roleAssignerCondition(assignable, [PLATFORM_PRINCIPALS_PLACEHOLDER]).replaceAll("'", "''")
 	const principals = PLATFORM_IDENTITIES.map((service) => `parameters('${platformPrincipalName(service)}')`)
 	return `[replace('${condition}', '${PLATFORM_PRINCIPALS_PLACEHOLDER}', join(createArray(${principals.join(', ')}), ', '))]`
 }
@@ -194,8 +200,8 @@ function roleAssignerConditionExpression(): string {
 export const CONTROL_PRINCIPAL_PARAMETER = platformPrincipalName('control')
 
 /**
- * The applications' group: the network, the registry, Control's rights, and the platform's services' right to read the
- * platform's images. The principals are its parameters.
+ * The applications' group: the network, the registry, the account of the applications' files, Control's rights, and the
+ * platform's services' right to read the platform's images. The principals are its parameters.
  */
 export function azureApplicationsGroupTemplate(model: AzureInstallationModel): AzureGroupTemplate {
 	const identities = platformIdentities(model)
@@ -205,6 +211,23 @@ export function azureApplicationsGroupTemplate(model: AzureInstallationModel): A
 	// The custom role's name is derived from the group, so two installations in one subscription hold two roles.
 	const controlRoleName = `guid(resourceGroup().id, '${model.controlIdentity}', 'role')`
 	const controlRoleId = `resourceId('Microsoft.Authorization/roleDefinitions', ${controlRoleName})`
+	const filesAccountId = `resourceId('Microsoft.Storage/storageAccounts', '${model.filesAccount}')`
+	/** Control's right to assign `assignable`, and no other role, on the resource `id` and what is in it. */
+	const assigner = (id: string, scope: string, assignable: string): TemplateResource => ({
+		type: 'Microsoft.Authorization/roleAssignments',
+		apiVersion: ROLE_ASSIGNMENT_API_VERSION,
+		name: `[guid(${id}, '${model.controlIdentity}', '${ROLE_ASSIGNER_ROLE}')]`,
+		// An extension resource's scope in the relative form Microsoft's template reference shows.
+		scope,
+		dependsOn: [`[${id}]`],
+		properties: {
+			roleDefinitionId: role(ROLE_ASSIGNER_ROLE),
+			principalId: principal,
+			principalType: 'ServicePrincipal',
+			condition: roleAssignerConditionExpression(assignable),
+			conditionVersion: '2.0',
+		},
+	})
 	return {
 		$schema: GROUP_SCHEMA,
 		contentVersion: '1.0.0.0',
@@ -248,21 +271,7 @@ export function azureApplicationsGroupTemplate(model: AzureInstallationModel): A
 				dependsOn: [`[${controlRoleId}]`],
 				properties: { roleDefinitionId: `[${controlRoleId}]`, principalId: principal, principalType: 'ServicePrincipal' },
 			},
-			{
-				type: 'Microsoft.Authorization/roleAssignments',
-				apiVersion: ROLE_ASSIGNMENT_API_VERSION,
-				name: `[guid(${registryId}, '${model.controlIdentity}', '${ROLE_ASSIGNER_ROLE}')]`,
-				// An extension resource's scope in the relative form Microsoft's template reference shows.
-				scope: `Microsoft.ContainerRegistry/registries/${model.registry}`,
-				dependsOn: [`[${registryId}]`],
-				properties: {
-					roleDefinitionId: role(ROLE_ASSIGNER_ROLE),
-					principalId: principal,
-					principalType: 'ServicePrincipal',
-					condition: roleAssignerConditionExpression(),
-					conditionVersion: '2.0',
-				},
-			},
+			assigner(registryId, `Microsoft.ContainerRegistry/registries/${model.registry}`, REPOSITORY_READER_ROLE),
 			{
 				type: 'Microsoft.Authorization/roleAssignments',
 				apiVersion: ROLE_ASSIGNMENT_API_VERSION,
@@ -291,6 +300,8 @@ export function azureApplicationsGroupTemplate(model: AzureInstallationModel): A
 					conditionVersion: '2.0',
 				},
 			})),
+			...storageAccountResources(model.filesAccount, model.location),
+			assigner(filesAccountId, `Microsoft.Storage/storageAccounts/${model.filesAccount}`, BLOB_CONTRIBUTOR_ROLE),
 		],
 		outputs: {},
 	}
@@ -385,6 +396,7 @@ export function azureFoundationTemplate(model: AzureInstallationModel): AzureFou
 						virtualNetwork: model.virtualNetwork,
 						databaseServer: model.databaseServer,
 						storageAccount: model.storageAccount,
+						filesAccount: model.filesAccount,
 						keyVaultPrefix: model.keyVaultPrefix,
 						control: { clientId: platform('controlClientId'), identityId: platform('controlIdentityId') },
 					},

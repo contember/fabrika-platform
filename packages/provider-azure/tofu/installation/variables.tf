@@ -141,6 +141,23 @@ variable "storage_account" {
   }
 }
 
+variable "files_account" {
+  description = "The storage account of the applications' files, whose name is unique in Azure. The registry's name with files unless named."
+  type        = string
+  default     = null
+
+  # The default is checked as a name given here is.
+  validation {
+    condition     = can(regex("^[a-z0-9]{3,24}$", coalesce(var.files_account, "${var.registry}files")))
+    error_message = "files_account is 3 to 24 lowercase letters and digits; name it when the registry's name is over 19 characters."
+  }
+
+  validation {
+    condition     = coalesce(var.files_account, "${var.registry}files") != coalesce(var.storage_account, var.registry)
+    error_message = "files_account is the platform's storage account: they are two."
+  }
+}
+
 variable "key_vault_prefix" {
   description = "What the names of the platform's key vaults start with, each of them unique in Azure. The registry's name unless named."
   type        = string

@@ -54,7 +54,9 @@ such a migration, also an application's first one when any of its migrations dro
    `10.81.0.0/16` and Control's identity is `fabrika-control` unless you name others. The two ranges must not overlap.
    The database server is the registry's name with `-platform`; it is unique across Azure too, so name another with
    `--database-server` if that one is taken. The storage account has the registry's own name, which has to be free among
-   storage accounts too and 24 characters at most; otherwise name one with `--storage-account`. The five key vaults are
+   storage accounts too and 24 characters at most; otherwise name one with `--storage-account`. The account of the
+   applications' files is the registry's name with `files`, under the same rules: name another with `--files-account` if
+   it is taken, or if the registry's name is over 19 characters. The five key vaults are
    the registry's name with `-control`, `-iam`, `-ops`, `-proxy` and `-setup`, unique across Azure as well: name what
    comes before with `--key-vault-prefix` if one is taken, or if the registry's name is over 16 characters or starts
    with a digit. Neither group may exist with anything else in it.
@@ -70,7 +72,8 @@ such a migration, also an application's first one when any of its migrations dro
    Log Analytics workspace, a diagnostic setting between the two, a PostgreSQL server with its private DNS zone and a
    delete lock, a storage account with two containers and a role on each, and a key vault for each identity with a role
    on it; the applications' with the virtual network, a Log Analytics workspace for the applications' logs, the registry,
-   a custom role for Control's identity and three role assignments, and one more for each of the five identities.
+   an empty storage account for the applications' files, a custom role for Control's identity and four role assignments,
+   and one more for each of the five identities.
 4. Deploy the template at the subscription with your own tools and your own sign-in, for example
    `az deployment sub create --location <location> --template-file foundation.json`. It creates both groups; fabrika
    does not run it for you. The deployment needs the right to create resource groups in the subscription and to define
@@ -103,8 +106,8 @@ time. A location without a pair does not offer it.
 there, neither the server nor the platform's resource group can be deleted, by anyone. To remove an installation on
 purpose, delete the lock first.
 
-**The storage account** holds Control's run logs (`run-logs`) and what Operations stores (`operations`), each reached by
-that service's identity alone. It takes no access key and no signature made with one; its address is public, and a request
+**The platform's storage account** holds Control's run logs (`run-logs`) and what Operations stores (`operations`), each
+reached by that service's identity alone. It takes no access key and no signature made with one; its address is public, and a request
 without a token of an identity with a role is refused. To look into it yourself, give yourself `Storage Blob Data Reader`
 on it: owning the subscription does not open the data. A deleted or overwritten blob can be brought back for 7 days. The
 data is kept in one datacenter (`Standard_LRS`). Each of the two services can also delete its own container, which can be
@@ -114,6 +117,10 @@ brought back for the same 7 days.
 reaches a container. The server's lock keeps the whole resource group, but the account alone can be deleted, by anyone
 with the right to. The 7 days do not help then, because they are the account's own. Microsoft can recover a deleted
 account within 14 days at best and does not promise it.
+
+**The account of the applications' files** is in the applications' group, with the same settings: no key, a week to bring
+a deleted blob back, no delete lock, one datacenter. It stays empty for now, because an application with files cannot be
+deployed yet.
 
 **The key vaults** hold the passwords and keys of the platform's services, one vault for each, read by that service's
 identity alone. They are empty after this deployment and `install` fills them. Owning the subscription does not open
@@ -243,6 +250,10 @@ restored database cannot be read, and no run makes a lost one anew.
   role only (`Container Registry Repository Reader`), only for service principals, and never for a platform service's
   identity: it cannot take a service's right to pull its image. Control gives that role to each environment's identity
   under a second condition that names the environment's own repository.
+- The same administrator's role on the account of the applications' files, under the same condition with another role:
+  `Storage Blob Data Contributor`, only for service principals, and never for a platform service's identity. So Control
+  can let an application's identity in, and cannot let in its own. It is not used yet. Control could give the role on the
+  whole account, not on one container alone: the condition cannot tell the two apart.
 - `Container Registry Repository Writer` on the registry, under a condition: Control's identity reads and writes the
   applications' repositories (those starting `fabrika/apps/`) and no other. A build runs in the registry as its
   caller, Control, because in this registry's mode a run has no access to the registry of its own; this role is what

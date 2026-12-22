@@ -31,6 +31,8 @@ export interface AzureCoordinates {
 	readonly databaseServer: string
 	/** The platform's storage account, in the platform's group. It takes no key. */
 	readonly storageAccount: string
+	/** The storage account of the applications' files, in the applications' group. It takes no key either. */
+	readonly filesAccount: string
 	/** What the platform's key vaults are named after (`platformVaultName`), in the platform's group. No value of theirs is ever here. */
 	readonly keyVaultPrefix: string
 	/**
@@ -55,6 +57,7 @@ const envelopeSchema = z.object({
 		virtualNetwork: z.string().regex(NETWORK_NAME),
 		databaseServer: z.string().regex(DATABASE_SERVER),
 		storageAccount: z.string().regex(STORAGE_ACCOUNT),
+		filesAccount: z.string().regex(STORAGE_ACCOUNT),
 		keyVaultPrefix: z.string().regex(KEY_VAULT_PREFIX),
 		control: z.object({ clientId: z.string().regex(CLIENT_ID), identityId: z.string().max(512) }).strict(),
 	}).strict(),

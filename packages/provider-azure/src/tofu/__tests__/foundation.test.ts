@@ -21,7 +21,16 @@ describe("the OpenTofu module's facts", () => {
 	test("hold the template's role, conditions and registry settings", () => {
 		expect(azureFoundationFacts()).toEqual({
 			control_role: { description: "What fabrika's Control calls in its installation's applications' resource group.", actions: CONTROL_ACTIONS },
-			role_assigner: { role_id: ROLE_ASSIGNER_ROLE, condition: roleAssignerCondition(['PLATFORM_PRINCIPALS']), condition_version: '2.0' },
+			role_assigner: {
+				role_id: ROLE_ASSIGNER_ROLE,
+				condition: roleAssignerCondition(REPOSITORY_READER_ROLE, ['PLATFORM_PRINCIPALS']),
+				condition_version: '2.0',
+			},
+			files_role_assigner: {
+				role_id: ROLE_ASSIGNER_ROLE,
+				condition: roleAssignerCondition(BLOB_CONTRIBUTOR_ROLE, ['PLATFORM_PRINCIPALS']),
+				condition_version: '2.0',
+			},
 			repository_writer: { role_id: REPOSITORY_WRITER_ROLE, condition: repositoryWriteCondition(), condition_version: '2.0' },
 			repository_reader_role_id: REPOSITORY_READER_ROLE,
 			registry: { sku: 'Basic', admin_enabled: false, anonymous_pull_enabled: false, role_assignment_mode: 'AbacRepositoryPermissions' },

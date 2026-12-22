@@ -26,6 +26,7 @@ const COORDINATES: AzureCoordinates = {
 	virtualNetwork: 'fabrika',
 	databaseServer: 'fabrikaprod-platform',
 	storageAccount: 'fabrikaprod',
+	filesAccount: 'fabrikaprodfiles',
 	keyVaultPrefix: 'fabrikaprod',
 	control: { clientId: CLIENT, identityId: IDENTITY },
 }
