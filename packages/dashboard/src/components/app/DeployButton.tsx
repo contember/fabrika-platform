@@ -27,7 +27,7 @@ export function manualDeployRef(app: Pick<AppDto, 'defaultBranch'>, env: Pick<Ap
  */
 export function DeployButton({ app, env, running = null, named = false }: {
 	app: Pick<AppDto, 'id' | 'defaultBranch'>
-	env: Pick<AppEnvDto, 'env' | 'triggerRef' | 'protected'>
+	env: DeployedEnvironment & Pick<AppEnvDto, 'kind'>
 	running?: string | null
 	named?: boolean
 }) {
@@ -36,6 +36,8 @@ export function DeployButton({ app, env, running = null, named = false }: {
 	const [confirming, setConfirming] = useState(false)
 	const button = useRef<HTMLButtonElement>(null)
 
+	// Only binding a workspace starts a dev environment's run; Control refuses a deploy there (as "Deploy again" hides).
+	if (env.kind === 'dev') return null
 	if (!mayDo(access, CONTROL_ACTIONS.DEPLOY_TRIGGER, { app: app.id, env: env.env })) return null
 
 	async function deploy() {
@@ -66,10 +68,16 @@ export function DeployButton({ app, env, running = null, named = false }: {
 	)
 }
 
-/** Names the ref, the environment and what runs there now; a refusal shows in the dialog. */
+/** What the dialog reads of the environment: its ref, its protection, and whether anything is published there. */
+type DeployedEnvironment = Pick<AppEnvDto, 'env' | 'triggerRef' | 'protected' | 'publishedRunId'>
+
+/**
+ * Names the ref, the environment and what runs there now; a refusal shows in the dialog. `running` is the published
+ * run's commit when the page read it: null with a published run means it could not be read, not that nothing runs.
+ */
 export function DeployDialog({ app, env, running, onConfirm, onClose }: {
 	app: Pick<AppDto, 'id' | 'defaultBranch'>
-	env: Pick<AppEnvDto, 'env' | 'triggerRef' | 'protected'>
+	env: DeployedEnvironment
 	running: string | null
 	onConfirm: () => Promise<void>
 	onClose: () => void
@@ -83,7 +91,7 @@ export function DeployDialog({ app, env, running, onConfirm, onClose }: {
 				<>
 					<p>
 						Builds {ref.kind === 'tag' ? 'the tag' : 'the newest commit of'} <code>{ref.name}</code> and deploys it to <strong>{env.env}</strong>,{' '}
-						{running === null ? 'replacing what runs there now.' : (
+						{env.publishedRunId === null ? 'where nothing is published yet.' : running === null ? 'replacing what runs there now.' : (
 							<>
 								replacing <code>{shortSha(running)}</code>, which runs there now.
 							</>

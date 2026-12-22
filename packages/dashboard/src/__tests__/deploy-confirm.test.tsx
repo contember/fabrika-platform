@@ -6,8 +6,19 @@ import { DeployDialog, manualDeployRef } from '../components/app/DeployButton'
 import { repositoryOrder } from '../routes/apps/new'
 
 const APP = { id: 'notes', defaultBranch: 'main' }
-const dialog = (env: { env: string; triggerRef: string | null; protected: boolean }, running: string | null) =>
-	renderToStaticMarkup(<DeployDialog app={APP} env={env} running={running} onConfirm={async () => undefined} onClose={() => undefined} />)
+const dialog = (
+	env: { env: string; triggerRef: string | null; protected: boolean; publishedRunId?: string | null },
+	running: string | null,
+) =>
+	renderToStaticMarkup(
+		<DeployDialog
+			app={APP}
+			env={{ publishedRunId: 'run-published', ...env }}
+			running={running}
+			onConfirm={async () => undefined}
+			onClose={() => undefined}
+		/>,
+	)
 
 describe('the deploy confirmation', () => {
 	test('builds what Control builds: a concrete trigger ref, else the default branch, never a pattern', () => {
@@ -25,6 +36,14 @@ describe('the deploy confirmation', () => {
 		expect(html).toContain('replacing <code>abc1234</code>, which runs there now.')
 		expect(html).toContain('Deploy to staging</button>')
 		expect(html).not.toContain('is protected')
+	})
+
+	test('says nothing is replaced where nothing is published, and only claims "what runs there" where a run is', () => {
+		const html = dialog({ env: 'staging', triggerRef: null, protected: false, publishedRunId: null }, null)
+		expect(html).toContain('where nothing is published yet.')
+		expect(html).not.toContain('replacing')
+		// A published run whose commit the page could not read is still something running there.
+		expect(dialog({ env: 'staging', triggerRef: null, protected: false }, null)).toContain('replacing what runs there now.')
 	})
 
 	test('says a protected environment may hold the deploy for a person', () => {

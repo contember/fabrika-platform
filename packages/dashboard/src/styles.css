@@ -3835,13 +3835,6 @@ td.row-actions > * + * {
 	flex-wrap: wrap;
 }
 
-.environment-deploy {
-	display: grid;
-	justify-items: end;
-	gap: var(--s-1);
-	max-width: 16rem;
-}
-
 .environment-url {
 	display: inline-flex;
 	align-items: baseline;

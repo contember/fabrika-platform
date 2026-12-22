@@ -48,7 +48,14 @@ export default createPage()
 					</div>
 					<span className="spacer" />
 					{envs.filter((candidate) => env === null || candidate.env === env).map((candidate) => (
-						<DeployButton key={candidate.env} app={app} env={candidate} named />
+						<DeployButton
+							key={candidate.env}
+							app={app}
+							env={candidate}
+							// The page's own run list names the published commit when it holds that run.
+							running={runs.items.find((run) => run.id === candidate.publishedRunId)?.commitSha ?? null}
+							named
+						/>
 					))}
 				</div>
 				<Table
