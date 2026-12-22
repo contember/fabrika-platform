@@ -82,7 +82,7 @@ function requestLamp(state: ApprovalRequestState): Lamp {
 		case 'stale':
 			return 'stop'
 		case 'pending':
-			return 'idle'
+			return 'wait'
 	}
 }
 
