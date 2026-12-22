@@ -46,7 +46,8 @@ The design this page serves is [ADR-0096](../decisions/0096-the-azure-provider-c
     system logs to for 30 days. No workspace key is used, and the workspace takes none.
     In the network's second /24 is the database the services will share (`installation/platform-database.ts`): one
     PostgreSQL 17 Flexible Server (`<registry>-platform` unless named) with a private DNS zone linked to that network
-    alone, no public endpoint and 7 days of backups. The deployment asks for its administrator's password as a secure
+    alone, no public endpoint, 7 days of backups in the region, and a delete lock on the server, because Azure deletes
+    the backups with it. The deployment asks for its administrator's password as a secure
     parameter; no template, output or coordinate holds it;
   - the applications' group holds the virtual network, the registry in the `AbacRepositoryPermissions` mode, a custom
     role of the group with the actions Control's clients call and no other (`CONTROL_ACTIONS` in
@@ -223,6 +224,7 @@ Open points of the foundation:
     That the database comes up in its delegated subnet, that a container of the environment reaches it by
     `<server>.postgres.database.azure.com` over TLS, and that the applications' network neither resolves nor reaches it.
     What a second deployment does once Azure has grown the server's storage past the template's 32 GiB.
+    That the server's lock refuses a deletion of the server and of its group, and lets a second deployment through.
 11. Isolation: from a container in namespace A, an app of namespace B is unreachable by its internal name and by an
     address of B's subnet; and from the internet, no app of either is reachable through its environment's public
     address.

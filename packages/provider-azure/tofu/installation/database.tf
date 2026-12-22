@@ -80,3 +80,12 @@ resource "azurerm_postgresql_flexible_server" "platform" {
     ignore_changes = [zone, storage_mb]
   }
 }
+
+# prevent_destroy stops this module alone. The lock stops a deletion from anywhere, the platform's group's included; the
+# backups would go with the server. On the server and not on its network or zone, which a lock could interfere with.
+resource "azurerm_management_lock" "database" {
+  name       = local.database.lock.name
+  scope      = azurerm_postgresql_flexible_server.platform.id
+  lock_level = local.database.lock.level
+  notes      = local.database.lock.notes
+}

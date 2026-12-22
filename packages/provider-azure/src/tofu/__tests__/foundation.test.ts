@@ -54,6 +54,11 @@ describe("the OpenTofu module's facts", () => {
 				geo_redundant_backup: false,
 				password_min_length: 32,
 				password_max_length: 128,
+				lock: {
+					name: 'fabrika-database',
+					level: 'CanNotDelete',
+					notes: 'The fabrika installation: its users, applications and run history. The backups go with the server.',
+				},
 			},
 			coordinates_version: AZURE_COORDINATES_VERSION,
 		})

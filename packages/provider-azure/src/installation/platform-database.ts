@@ -8,6 +8,9 @@
 // - **A private DNS zone**, linked to the platform's network alone: a server in a network of one's own has to have one.
 // - **The administrator's password is the operator's**: a secure parameter of the deployment, which Azure keeps out of
 //   the deployment's history. No template, output or coordinate carries it.
+// - **A lock keeps it from being deleted**, by anyone and with its group: its backups go with the server. The lock is on
+//   the server alone, since Microsoft warns that one on its network or its zone can interfere with it. It allows every
+//   change but a deletion.
 //
 // UNVERIFIED, from Microsoft's template reference and none deployed: the API versions; the engine version's and the
 // tier's availability in the location; that the server comes up in the subnet with the zone linked first. Microsoft
@@ -19,14 +22,16 @@ import type { AzureInstallationModel } from './model'
 
 export const DATABASE_API_VERSION = '2026-10-01'
 export const PRIVATE_DNS_API_VERSION = '2024-06-01'
+export const LOCK_API_VERSION = '2016-09-01'
 
 /** The server's administrator: the setup creates the services' users and databases as it, and no service connects as it. */
 export const AZURE_DATABASE_ADMIN = 'fabrika_admin'
 /** The template's secure parameter, at the subscription and in the platform's group: the administrator's password. */
 export const DATABASE_PASSWORD_PARAMETER = 'databaseAdminPassword'
 /**
- * Long enough that its characters do not matter; Azure takes 128 at most and refuses one without three of: capital
- * letters, small letters, digits, other characters.
+ * Letters and digits with one of each of capital, small and digit, 32 to 128 of them: no character a connection URL
+ * would have to escape, and the three kinds Azure asks for. A template's parameter takes no pattern, so here its
+ * length alone is checked and the guide says the rest; the OpenTofu module checks the whole form.
  */
 export const DATABASE_PASSWORD_PARAMETER_TYPE = { type: 'securestring', minLength: 32, maxLength: 128 } as const
 /** The engine's major version, the one the platform runs on elsewhere (`provider-aws`). */
@@ -36,12 +41,22 @@ export const AZURE_DATABASE_VERSION = '17'
  * pools exceed while a deploy runs two revisions of each.
  */
 export const AZURE_DATABASE_SKU = { name: 'Standard_B2s', tier: 'Burstable' } as const
-/** Daily backups kept this long, with point-in-time recovery within it. */
+/**
+ * Daily backups kept this long, with point-in-time recovery within it. It can be raised at any time; copies in a second
+ * region (`geoRedundantBackup`) are decided when the server is made and never after.
+ */
 export const AZURE_DATABASE_BACKUP_DAYS = 7
 export const PLATFORM_DATABASE_SUBNET = 'database'
 export const DATABASE_DELEGATION = 'Microsoft.DBforPostgreSQL/flexibleServers'
 /** The zone's two-label form, which no server's own name can equal (Azure refuses a zone named as its server). */
 export const PLATFORM_DATABASE_ZONE = 'fabrika-platform.private.postgres.database.azure.com'
+
+/** The server's lock. Removing the installation on purpose starts with removing it. */
+export const DATABASE_LOCK = {
+	name: 'fabrika-database',
+	level: 'CanNotDelete',
+	notes: 'The fabrika installation: its users, applications and run history. The backups go with the server.',
+} as const
 
 /** The host the services connect to: a server's public name, which the private zone answers inside the network. */
 export const azureDatabaseHost = (server: string): string => `${server}.postgres.database.azure.com`
@@ -57,7 +72,7 @@ export const platformDatabaseSubnet = (addressPrefix: string) => ({
 	},
 })
 
-/** The zone, its link to the platform's `network` and the server, for the platform's group. */
+/** The zone, its link to the platform's `network`, the server and its lock, for the platform's group. */
 export function platformDatabaseResources(model: AzureInstallationModel, network: string): readonly TemplateResource[] {
 	const networkId = `[resourceId('Microsoft.Network/virtualNetworks', '${network}')]`
 	const zoneId = `[resourceId('Microsoft.Network/privateDnsZones', '${PLATFORM_DATABASE_ZONE}')]`
@@ -97,6 +112,14 @@ export function platformDatabaseResources(model: AzureInstallationModel, network
 					privateDnsZoneArmResourceId: zoneId,
 				},
 			},
+		},
+		{
+			type: 'Microsoft.Authorization/locks',
+			apiVersion: LOCK_API_VERSION,
+			name: DATABASE_LOCK.name,
+			scope: `Microsoft.DBforPostgreSQL/flexibleServers/${model.databaseServer}`,
+			dependsOn: [`[resourceId('Microsoft.DBforPostgreSQL/flexibleServers', '${model.databaseServer}')]`],
+			properties: { level: DATABASE_LOCK.level, notes: DATABASE_LOCK.notes },
 		},
 	]
 }

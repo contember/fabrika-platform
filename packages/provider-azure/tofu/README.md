@@ -51,7 +51,8 @@ Administrator beside Contributor).
 **The database administrator's password** comes from `TF_VAR_database_admin_password`, never from a file: 32 to 128
 letters and digits, with a capital letter, a small one and a digit. The variable is ephemeral and the server's argument
 write-only, so neither a plan file nor the state holds it, and every plan asks for it. To change it, raise
-`database_admin_password_version` in the same apply.
+`database_admin_password_version` in the same apply. Read it into the variable from your secret store: an `export` with
+the value typed in stays in the shell's history.
 
 **Keep the state private all the same.** It holds the Log Analytics workspace's two shared keys, which the provider
 exports. They open nothing while the workspace's local authentication is off, as the module keeps it.
@@ -63,7 +64,8 @@ database server's name and Control's identity. It holds no credential. `tofu out
 Removing either resource group, the registry or the database server ends the installation: every namespace's
 environment, every image, Control's identity and the platform's data are in them. All four are under `prevent_destroy`,
 so a plan that would delete or replace one (a changed `resource_group`, `platform_resource_group`, `location`,
-`registry` or `database_server` among them) stops. Removing the installation on purpose means editing the module.
+`registry` or `database_server` among them) stops. The database server also has a delete lock, which stops a deletion
+from outside the module, its resource group's included. Removing the installation on purpose means editing the module.
 
 The registry leaves anonymous pull to the provider's default, off. A precondition stops the plan if
 `generated/foundation.json` ever asks for another tier or for anonymous pull, since the module would not apply it.

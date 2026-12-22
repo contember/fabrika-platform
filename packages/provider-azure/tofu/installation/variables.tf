@@ -108,6 +108,12 @@ variable "database_admin_password" {
     condition     = length(var.database_admin_password) >= local.database.password_min_length && length(var.database_admin_password) <= local.database.password_max_length
     error_message = "database_admin_password is 32 to 128 characters."
   }
+
+  # No character a connection URL would have to escape, and the three kinds Azure asks for.
+  validation {
+    condition     = can(regex("^[A-Za-z0-9]+$", var.database_admin_password)) && can(regex("[A-Z]", var.database_admin_password)) && can(regex("[a-z]", var.database_admin_password)) && can(regex("[0-9]", var.database_admin_password))
+    error_message = "database_admin_password is letters and digits alone, with a capital letter, a small one and a digit."
+  }
 }
 
 variable "database_admin_password_version" {

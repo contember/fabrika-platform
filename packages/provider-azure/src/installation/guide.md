@@ -50,7 +50,7 @@ workflow. So today nothing serves the console, and an application deployed into 
 
 3. Read `foundation.json`. It makes the two resource groups and fills each by a nested deployment: the platform's with
    Control's identity, a network, a managed environment, a Log Analytics workspace, a diagnostic setting between the
-   two, and a PostgreSQL server with its private DNS zone; the applications' with the virtual network, the registry, a
+   two, and a PostgreSQL server with its private DNS zone and a delete lock; the applications' with the virtual network, the registry, a
    custom role for that identity, and three role assignments.
 4. Deploy the template at the subscription with your own tools and your own sign-in, for example
    `az deployment sub create --location <location> --template-file foundation.json`. It creates both groups; fabrika
@@ -59,9 +59,19 @@ workflow. So today nothing serves the console, and an application deployed into 
    It asks for `databaseAdminPassword`, the password of the database's administrator (`fabrika_admin`): 32 to 128
    letters and digits, with a capital letter, a small one and a digit. Generate it and keep it in your own secret store
    first. Type it at the prompt, not on the command line, which your shell's history keeps. fabrika stores it nowhere,
-   and no output answers it.
+   and no output answers it. Another deployment of the template asks again and sets what you type: give the same
+   password unless you mean to change it.
 5. Keep the deployment's outputs. Each `FABRIKA_AZURE_*` output is the variable of that name for Control, answered by
    the deployment itself, and `controlIdentityId` is the identity Control's container app is given.
+
+**The database's backups** are daily, kept 7 days and stay in the installation's region. The days can be raised to 35 at
+any time. A copy in a second region cannot be turned on later: Azure takes that choice only when it makes the server, and
+the template makes it without one. If you need it, set `geoRedundantBackup` to `Enabled` in `foundation.json` before you
+deploy it; afterwards it takes a new server.
+
+**The database server has a delete lock** (`fabrika-database`), because its backups are deleted with it. While the lock is
+there, neither the server nor the platform's resource group can be deleted, by anyone. To remove an installation on
+purpose, delete the lock first.
 
 **Deploy the template once.** Whether a second deployment leaves the subnets Control made in place is not verified: a
 virtual network sent without its subnets has removed them in older API versions. Until that is seen on a live

@@ -65,6 +65,7 @@ export interface AzureFoundationFacts {
 		readonly geo_redundant_backup: boolean
 		readonly password_min_length: number
 		readonly password_max_length: number
+		readonly lock: { readonly name: string; readonly level: string; readonly notes: string }
 	}
 	/** The version of the `fabrika_coordinates` envelope the module answers (`installation/coordinates.ts`). */
 	readonly coordinates_version: number
@@ -147,6 +148,12 @@ function databaseFacts(template: AzureGroupTemplate): AzureFoundationFacts['data
 		throw new Error('tofu: the database takes another sign-in than a password')
 	}
 	const password = template.parameters[DATABASE_PASSWORD_PARAMETER]
+	const lock = platformResource(template, 'Microsoft.Authorization/locks')
+	const locked = record(lock['properties'], 'database lock')
+	// The module puts the one lock on the server.
+	if (lock['scope'] !== `Microsoft.DBforPostgreSQL/flexibleServers/${text(server['name'], 'database server name')}`) {
+		throw new Error("tofu: the platform's lock is not the database server's")
+	}
 	return {
 		subnet: subnetFacts(template, PLATFORM_DATABASE_SUBNET),
 		zone: text(platformResource(template, 'Microsoft.Network/privateDnsZones')['name'], 'zone name'),
@@ -159,6 +166,11 @@ function databaseFacts(template: AzureGroupTemplate): AzureFoundationFacts['data
 		geo_redundant_backup: enabled(backup['geoRedundantBackup'], 'geo-redundant backup'),
 		password_min_length: count(password?.minLength, 'password length'),
 		password_max_length: count(password?.maxLength, 'password length'),
+		lock: {
+			name: text(lock['name'], 'lock name'),
+			level: text(locked['level'], 'lock level'),
+			notes: text(locked['notes'], 'lock notes'),
+		},
 	}
 }
 

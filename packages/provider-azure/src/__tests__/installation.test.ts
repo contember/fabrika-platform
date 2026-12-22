@@ -142,7 +142,7 @@ describe('the foundation template', () => {
 	})
 
 	test("holds Control's identity in the platform's group, out of the applications' group", () => {
-		expect(platform.resources).toHaveLength(8)
+		expect(platform.resources).toHaveLength(9)
 		expect(ofType('Microsoft.ManagedIdentity/userAssignedIdentities', platform)).toMatchObject([{ name: 'fabrika-control' }])
 		expect(ofType('Microsoft.ManagedIdentity/userAssignedIdentities')).toEqual([])
 		expect(Object.keys(platform.outputs).sort()).toEqual(['controlClientId', 'controlIdentityId', 'controlPrincipalId'])
@@ -223,6 +223,14 @@ describe('the foundation template', () => {
 				},
 			},
 		})
+		// One lock, against a deletion alone, on the server and nothing its network or zone would inherit it from.
+		expect(ofType('Microsoft.Authorization/locks', platform)).toMatchObject([
+			{
+				scope: 'Microsoft.DBforPostgreSQL/flexibleServers/fabrikaprod-platform',
+				dependsOn: ["[resourceId('Microsoft.DBforPostgreSQL/flexibleServers', 'fabrikaprod-platform')]"],
+				properties: { level: 'CanNotDelete' },
+			},
+		])
 		// Azure refuses a zone named as its server, and no server's name has a dot.
 		expect(zone).toBe(`fabrika-platform.${azureDatabaseHost('private')}`)
 	})

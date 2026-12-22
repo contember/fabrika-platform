@@ -37,6 +37,7 @@ const NETWORK_ID = `${PLATFORM_GROUP_ID}/providers/Microsoft.Network/virtualNetw
 const SUBNET_ID = `${NETWORK_ID}/subnets/environment`
 const DATABASE_SUBNET_ID = `${NETWORK_ID}/subnets/database`
 const ZONE_ID = `${PLATFORM_GROUP_ID}/providers/Microsoft.Network/privateDnsZones/fabrika-platform.private.postgres.database.azure.com`
+const SERVER_ID = `${PLATFORM_GROUP_ID}/providers/Microsoft.DBforPostgreSQL/flexibleServers/${MODEL.databaseServer}`
 const ENVIRONMENT_ID = `${PLATFORM_GROUP_ID}/providers/Microsoft.App/managedEnvironments/fabrika-platform`
 const WORKSPACE_ID = `${PLATFORM_GROUP_ID}/providers/Microsoft.OperationalInsights/workspaces/fabrika-platform`
 const ROLE_ID = `/subscriptions/${SUBSCRIPTION}/providers/Microsoft.Authorization/roleDefinitions/11111111-2222-4333-8444-555555555555`
@@ -139,6 +140,7 @@ function databaseAssertions(): string[] {
 	const server = ofType('Microsoft.DBforPostgreSQL/flexibleServers', PLATFORM)[0]
 	const properties = (...path: readonly string[]): unknown => field(server, 'properties', ...path)
 	const address = 'azurerm_postgresql_flexible_server.platform'
+	const lock = ofType('Microsoft.Authorization/locks', PLATFORM)[0]
 	return [
 		...subnetAssertions('database'),
 		equal('azurerm_private_dns_zone.database.name', String(field(ofType('Microsoft.Network/privateDnsZones', PLATFORM)[0], 'name'))),
@@ -158,6 +160,10 @@ function databaseAssertions(): string[] {
 		equal(`${address}.private_dns_zone_id`, ZONE_ID),
 		equal(`${address}.public_network_access_enabled`, false),
 		assertion(`${address}.administrator_password == null`, "the administrator's password is in the state"),
+		equal('azurerm_management_lock.database.name', String(field(lock, 'name'))),
+		equal('azurerm_management_lock.database.scope', SERVER_ID),
+		equal('azurerm_management_lock.database.lock_level', String(field(lock, 'properties', 'level'))),
+		equal('azurerm_management_lock.database.notes', String(field(lock, 'properties', 'notes'))),
 	]
 }
 
@@ -205,7 +211,7 @@ function platformAssertions(): string[] {
 	]
 }
 
-/** The test file: one plan against the mocks with every comparison, and five refusals of a choice. */
+/** The test file: one plan against the mocks with every comparison, and six refusals of a choice. */
 function parityTest(): string {
 	const [registry] = ofType('Microsoft.ContainerRegistry/registries')
 	// The template's two groups, the applications' first, each to the module's resource of it.
@@ -235,6 +241,7 @@ function parityTest(): string {
 				mock('azurerm_role_definition', { role_definition_resource_id: ROLE_ID }),
 				mock('azurerm_virtual_network', { id: NETWORK_ID }),
 				mock('azurerm_private_dns_zone', { id: ZONE_ID }),
+				mock('azurerm_postgresql_flexible_server', { id: SERVER_ID }),
 				mock('azurerm_subnet', { id: SUBNET_ID }),
 				mock('azurerm_container_app_environment', { id: ENVIRONMENT_ID }),
 				mock('azurerm_log_analytics_workspace', { id: WORKSPACE_ID }),
@@ -292,6 +299,10 @@ function parityTest(): string {
 		// Inside the applications' default range, under its own longer prefix.
 		`run "refuses_overlapping_networks" {\n  command = plan\n  variables {\n    platform_address_space = "10.80.4.0/22"\n  }\n  expect_failures = [azurerm_virtual_network.platform]\n}\n`,
 		`run "refuses_a_short_database_password" {\n  command = plan\n  variables {\n    database_admin_password = "Aa1Aa1Aa1"\n  }\n  expect_failures = [var.database_admin_password]\n}\n`,
+		// Long enough, with a character a connection URL would have to escape.
+		`run "refuses_a_database_password_to_escape" {\n  command = plan\n  variables {\n    database_admin_password = ${
+			hcl(`${'Aa1'.repeat(12)}@`)
+		}\n  }\n  expect_failures = [var.database_admin_password]\n}\n`,
 	].join('\n')
 }
 
@@ -328,6 +339,6 @@ describe.skipIf(TOFU === '')('the OpenTofu installation module', () => {
 		expectSuccess(await run(['validate'], dir))
 		const tested = await run(['test'], dir)
 		expectSuccess(tested)
-		expect(tested.output).toContain('6 passed, 0 failed')
+		expect(tested.output).toContain('7 passed, 0 failed')
 	}, 600_000)
 })
