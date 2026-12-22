@@ -33,6 +33,41 @@ const IMAGE_USER = /^(?:[a-z_][a-z0-9_-]{0,31}|[0-9]{1,10}(?::[0-9]{1,10})?)$/
  */
 export const SOURCE_MAP_UPLOAD_SECRET = 'fabrika-source-map-upload-key'
 
+/**
+ * What the image of a scanning application adds: ClamAV's `clamscan`, and `freshclam`, which refreshes the signatures
+ * beside the application (ADR-0080 item 6), because no crontab runs in a container cloud's container.
+ */
+const SCANNER_PACKAGES: readonly string[] = ['clamav-scanner', 'freshclam']
+/** Where Alpine's `clamscan` looks for the signatures. */
+const SIGNATURES = '/var/lib/clamav'
+const FRESHCLAM_CONFIG = '/etc/fabrika/freshclam.conf'
+const SCAN_START_SCRIPT = '/etc/fabrika/start-with-scanner.sh'
+/** One refresh. Its environment is `PATH` alone: the container's carries the application's secrets. */
+const FRESHCLAM = `env -i PATH="$PATH" freshclam --config-file=${FRESHCLAM_CONFIG} --stdout --quiet`
+const REFRESH_FAILED = "echo 'fabrika: freshclam did not refresh the malware signatures'"
+/** Twice a day; after a failure in an hour. The scanner refuses signatures older than three days. */
+const REFRESH_SECONDS = 12 * 60 * 60
+const REFRESH_RETRY_SECONDS = 60 * 60
+
+/**
+ * Freshclam's own configuration: Alpine's names a log and an owner that only root can use. It does not load what it
+ * downloaded to test it, which takes about 1 GB beside a running scan: ClamAV checks a signature file's own signature,
+ * and one it cannot load fails the scan, which leaves the files quarantined.
+ */
+const FRESHCLAM_CONFIG_LINES: readonly string[] = [`DatabaseDirectory ${SIGNATURES}`, 'DatabaseMirror database.clamav.net', 'TestDatabases no']
+
+/** Refreshes the signatures at start and then twice a day in the background, and becomes the application's process. */
+const scanStartLines = (start: string): readonly string[] => [
+	'#!/bin/sh',
+	'set -eu',
+	'(',
+	'  while :; do',
+	`    if ${FRESHCLAM}; then sleep ${REFRESH_SECONDS}; else ${REFRESH_FAILED} >&2; sleep ${REFRESH_RETRY_SECONDS}; fi`,
+	'  done',
+	') &',
+	`exec sh ${start}`,
+]
+
 /** The variables `fabrika-source-maps` of `@fabrika/check` reads: the destination and its bearer. */
 const SOURCE_MAP_UPLOAD_VARIABLE = 'FABRIKA_SOURCE_MAP_UPLOAD'
 const SOURCE_MAP_KEY_VARIABLE = 'FABRIKA_SOURCE_MAP_UPLOAD_KEY'
@@ -48,7 +83,7 @@ export interface ContainerImageInput {
 	readonly baseImage: string
 	/** The authored SPA commands, each one line, run in the source root before the recipe's build. */
 	readonly spaCommands: readonly string[]
-	/** Alpine packages the runtime stage installs (a scanner, its signatures' updater). */
+	/** Alpine packages the runtime stage installs, besides the scanner's when the recipe scans files. */
 	readonly runtimePackages: readonly string[]
 	/**
 	 * Files the runtime stage carries besides the build (a database's CA bundle), each at an absolute path outside the
@@ -141,11 +176,6 @@ export function containerImage(input: ContainerImageInput): ContainerImage {
 	for (const name of input.runtimePackages) {
 		if (!APK_PACKAGE.test(name)) throw new Error(`the runtime package ${JSON.stringify(name)} is not an Alpine package name`)
 	}
-	if (recipeInput.scan) {
-		// The scan refuses signatures older than three days, and an image's are as old as its build: a provider that scans
-		// must refresh them at start and daily, as Zerops does with freshclam. Until one does, a scanning kind fails closed.
-		throw new Error('a contract that scans its files needs a signature refresh no container provider supplies yet')
-	}
 	const { sourceRoot, runtimeRoot } = recipeInput
 	// Both go into WORKDIR, COPY and every generated script's `cd`; `/` would copy the whole build filesystem.
 	for (const root of [sourceRoot, runtimeRoot]) {
@@ -160,8 +190,16 @@ export function containerImage(input: ContainerImageInput): ContainerImage {
 		if (file.path === runtimeRoot || file.path.startsWith(`${runtimeRoot}/`)) {
 			throw new Error(`the runtime file ${file.path} must lie outside the runtime root, which the build fills`)
 		}
+		if (file.path === FRESHCLAM_CONFIG || file.path === SCAN_START_SCRIPT) throw new Error(`the runtime file ${file.path} is the image's own`)
 	}
 	const recipe = contractRecipe(recipeInput)
+	const { scan } = recipeInput
+	const packages = [...new Set([...input.runtimePackages, ...(scan ? SCANNER_PACKAGES : [])])].sort()
+	const recipeStart = `${runtimeRoot}/${recipe.start}`
+	const start = ['sh', scan ? SCAN_START_SCRIPT : recipeStart]
+	const scannerFiles = scan
+		? [{ path: FRESHCLAM_CONFIG, lines: FRESHCLAM_CONFIG_LINES }, { path: SCAN_START_SCRIPT, lines: scanStartLines(recipeStart) }]
+		: []
 	// The recipe uploads the maps in its last step, after every check (`contractRecipe`).
 	const sourceMapStep = recipeInput.sourceMaps ? recipe.build.at(-1) : undefined
 	if (sourceMapStep !== undefined && !('run' in sourceMapStep && sourceMapStep.run.includes('fabrika-source-maps'))) {
@@ -189,18 +227,23 @@ export function containerImage(input: ContainerImageInput): ContainerImage {
 		'',
 		`FROM ${input.baseImage} AS runtime`,
 		'USER root',
-		...(input.runtimePackages.length === 0 ? [] : [`RUN apk add --no-cache ${[...new Set(input.runtimePackages)].sort().join(' ')}`]),
-		...input.runtimeFiles.map((file) => writeFile(file.path, file.lines)),
+		...(packages.length === 0 ? [] : [`RUN apk add --no-cache ${packages.join(' ')}`]),
+		...[...input.runtimeFiles, ...scannerFiles].map((file) => writeFile(file.path, file.lines)),
+		// The refresh runs as the runtime user. The image carries first signatures, so a file is scanned soon after a start;
+		// a mirror that does not answer stops no build, because every start refreshes them again.
+		...(scan
+			? [`RUN chown -R ${input.runtimeUser} ${SIGNATURES}`, `USER ${input.runtimeUser}`, `RUN ${FRESHCLAM} || ${REFRESH_FAILED}`, 'USER root']
+			: []),
 		`COPY --from=build ${sourceRoot} ${runtimeRoot}`,
 		`WORKDIR ${runtimeRoot}`,
 		`USER ${input.runtimeUser}`,
-		`CMD ${JSON.stringify(['sh', `${runtimeRoot}/${recipe.start}`])}`,
+		`CMD ${JSON.stringify(start)}`,
 		'',
 	].join('\n')
 	return {
 		dockerfile,
 		init: recipe.init.map((path) => ['sh', `${runtimeRoot}/${path}`]),
-		start: ['sh', `${runtimeRoot}/${recipe.start}`],
+		start,
 		recipe,
 	}
 }

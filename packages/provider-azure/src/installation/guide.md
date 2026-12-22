@@ -43,10 +43,9 @@ back to the previous commit. Until then the failed version may still be running:
 run on the application's data with its code, in turns with the previous version's. A job that only the previous version
 has may not run at all. Never activate an older revision in Azure by hand.
 
-Not built: the virus scan of files (an application with a file kind of `scan: true` is refused), private services,
-applications that own their database, and the backup before migrations that may change stored data. Control refuses a
-deploy that brings such a migration, also an application's first one when any of its migrations drops, empties or
-rewrites something.
+Not built: private services, applications that own their database, and the backup before migrations that may change
+stored data. Control refuses a deploy that brings such a migration, also an application's first one when any of its
+migrations drops, empties or rewrites something.
 
 ## The foundation
 
@@ -348,7 +347,12 @@ with the server administrator's password.
 An application that stores files gets a container of its own in the account of the applications' files, for each of its
 environments, and an identity of its own whose one right is on that container (`e…` and `fabrika-files-…`). Its deploy
 makes both, and the application alone runs as that identity: the job that migrates its database does not. The
-application must use `@fabrika/app` 0.9.0-dev.110 or newer, and none of its file kinds may ask for the virus scan.
+application must use `@fabrika/app` 0.9.0-dev.110 or newer.
+
+**A file kind with `scan: true`** is scanned for viruses in the application's own container, by ClamAV. That needs memory,
+so the container is twice the size of another application's (1 vCPU and 2 GiB) and costs twice as much. The container
+downloads new virus signatures from `database.clamav.net` at start and twice a day. If it cannot for three days, new files
+wait unserved until it can, and Operations reports `signatures_stale`.
 
 **Right after an environment's first deploy with files, an upload or a download may fail**: Azure can take up to ten
 minutes to apply a new right. The deploy asks for it before the build, so most of that time is usually over by then. If
@@ -371,7 +375,7 @@ removed one's name: it is the same namespace to its applications' files.
 A deploy is refused when a variable or a secret of the application has a name that belongs to the platform
 (`FABRIKA_…` ones the platform manages), to Azure (`IDENTITY_ENDPOINT`, `IDENTITY_HEADER`, `MSI_ENDPOINT`,
 `MSI_SECRET`), or to the runtime itself: `BUN_…`, `PATH`, `HOME`, `LD_PRELOAD`, `HTTP_PROXY`, `HTTPS_PROXY`,
-`SSL_CERT_FILE`, `NODE_TLS_REJECT_UNAUTHORIZED` and a few more. Such a value would run code or move traffic that no commit
+`SSL_CERT_FILE`, `NODE_TLS_REJECT_UNAUTHORIZED`, `NODE_EXTRA_CA_CERTS` and a few more. Such a value would run code or move traffic that no commit
 of the application shows. The message names the variable: delete it, or rename it if the application's code reads it.
 
 ## An application's domain

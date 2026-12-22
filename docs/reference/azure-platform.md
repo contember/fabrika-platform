@@ -81,9 +81,14 @@ The design this page serves is [ADR-0096](../decisions/0096-the-azure-provider-c
   before 0.9.0-dev.110, which cannot open Blob Storage, is refused at publication and at the deploy. Nothing deletes a
   container or an identity, so both names carry the namespace (`azureEnvironmentFiles`): one account serves them all, and
   an application of a removed one's id in another namespace must not find its files.
+- **The virus scan** of a file kind with `scan: true` runs in the same process. The image carries `clamscan` and
+  `freshclam` with the signatures of its build; its start script refreshes them in the background at start, then twice a
+  day, after a failure in an hour, with `PATH` as the only variable. The container needs `database.clamav.net`. Signatures
+  older than three days fail the scan, and the files stay quarantined. One scan loads about 1 GB (measured with the
+  signatures of December 2026), so such an application gets 1 vCPU and 2 GiB (`AZURE_SCAN_CPU`), twice another's.
 - An application's own variables and secrets (`azureAppValues` in `control.ts`) may take no name the runtime reads itself
-  (`isRuntimeVariableName` in `@fabrika/provider-contract`, the list Zerops refuses for secrets, and
-  `NODE_TLS_REJECT_UNAUTHORIZED`). Both are kept in Control and not in the repository, and `BUN_OPTIONS=--eval=…` alone
+  (`isRuntimeVariableName` in `@fabrika/provider-contract`, the list Zerops refuses for secrets, with
+  `NODE_TLS_REJECT_UNAUTHORIZED` and `NODE_EXTRA_CA_CERTS`). Both are kept in Control and not in the repository, and `BUN_OPTIONS=--eval=…` alone
   would run code in the application's process. The deploy refuses them before any call.
 - `packages/control/src/azure/`: Control's composition for Azure, its variables listed at the top of `provider.ts`.
 - `installation/`: the foundation's template (`fabrika platform plan --provider=azure` prints it and calls nothing)
@@ -209,8 +214,7 @@ The design this page serves is [ADR-0096](../decisions/0096-the-azure-provider-c
   role assigned on each of them, and never its own. It can still run code as any of those five, because it writes the
   platform's apps. So a person has to approve each run in GitHub's Environment.
 
-Not built, and refused: a file kind that waits for a virus scan, a contract's private services (ADR-0097) and a
-database the application owns (ADR-0098). What is left, in order, is
+Not built, and refused: a contract's private services (ADR-0097) and a database the application owns (ADR-0098). What is left, in order, is
 [backlog item 326](../backlog/326-the-azure-provider-to-a-first-real-installation.md).
 
 **The build's push runs as Control.** By Microsoft's page "Azure ABAC repository permissions in Azure Container
@@ -460,4 +464,5 @@ verified: whether Azure accepts the identity's token for the container is a live
     assigner role to give the identity its right on it, how long that right takes against the build's minutes, that the
     app gets a token of this identity while it still gets none of its pull identity (check 1, now with both on one app),
     that the identity is refused another environment's container, that the migration job gets no token of it, and which of
-    `MSI_ENDPOINT` and `MSI_SECRET` Azure still sets.
+    `MSI_ENDPOINT` and `MSI_SECRET` Azure still sets. With `scan: true`: that the registry's build and the container reach
+    `database.clamav.net`, and that a scan of a full batch fits into the 2 GiB beside the application.

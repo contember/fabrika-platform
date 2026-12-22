@@ -23,6 +23,8 @@ import type { ContainerAppSpec, JobSpec } from '../azure/container-apps'
 import type { DatabaseServer } from '../azure/postgres'
 import { azureAppArtifactCodec, type AzureAppTarget, azureAppTargetCodec, type AzureNamespaceTarget, azureNamespaceTargetCodec } from '../codecs'
 import {
+	AZURE_APP_CPU,
+	AZURE_SCAN_CPU,
 	azureAppValues,
 	type AzureControlClients,
 	type AzureControlProviderOptions,
@@ -383,15 +385,24 @@ describe('the Azure control provider', () => {
 		expect(seen).not.toContain(FILES.identity)
 	})
 
-	test('files on a framework release that could not open them, or that wait for a scan, are refused before any call', async () => {
-		const cases: readonly (readonly [ProviderEnvironment, string])[] = [
-			[withFiles(), 'raise its pin'],
-			[withFiles('0.9.0-dev.109'), 'raise its pin'],
-			[withFiles('0.9.0-dev.110', true), 'scan: true'],
-		]
-		for (const [environment, message] of cases) {
+	test('an application that scans its files starts with the scanner beside it, in a container with memory for both', async () => {
+		const run = async (scan: boolean) => {
 			const fake = new Fake()
-			expect(await refusalOf(() => fake.provider().deploy(deployInput({ environment })))).toContain(message)
+			fake.database = READY
+			expect(await fake.provider().deploy(deployInput({ environment: withFiles('0.9.0-dev.110', scan) }))).toMatchObject({ state: 'succeeded' })
+			return fake
+		}
+		const [scanning, plain] = await Promise.all([run(true), run(false)])
+		expect(scanning.app?.containers[0]).toMatchObject({ cpu: AZURE_SCAN_CPU, command: ['sh', '/etc/fabrika/start-with-scanner.sh'] })
+		expect(plain.app?.containers[0]).toMatchObject({ cpu: AZURE_APP_CPU, command: ['sh', '/app/fabrika/start.generated.sh'] })
+		// The process runs the scan itself, by the schedule every application with files has.
+		expect(scanning.app?.containers[0]?.env).toContainEqual({ name: 'FABRIKA_JOBS_SCHEDULE', value: 'process' })
+	})
+
+	test('files on a framework release that could not open or scan them are refused before any call', async () => {
+		for (const environment of [withFiles(), withFiles('0.9.0-dev.109'), withFiles('0.9.0-dev.109', true)]) {
+			const fake = new Fake()
+			expect(await refusalOf(() => fake.provider().deploy(deployInput({ environment })))).toContain('raise its pin')
 			expect(fake.calls).toEqual([])
 		}
 	})
@@ -409,7 +420,18 @@ describe('the Azure control provider', () => {
 	})
 
 	test('a name the runtime reads is refused as a variable or a secret before any call, and a similar one is not', async () => {
-		for (const name of ['BUN_OPTIONS', 'BUN_CONFIG_PRELOAD', 'LD_PRELOAD', 'PATH', 'HTTPS_PROXY', 'https_proxy', 'NODE_TLS_REJECT_UNAUTHORIZED']) {
+		for (
+			const name of [
+				'BUN_OPTIONS',
+				'BUN_CONFIG_PRELOAD',
+				'LD_PRELOAD',
+				'PATH',
+				'HTTPS_PROXY',
+				'https_proxy',
+				'NODE_TLS_REJECT_UNAUTHORIZED',
+				'NODE_EXTRA_CA_CERTS',
+			]
+		) {
 			for (const change of [{ vars: { [name]: '--eval=1' } }, { secrets: { [name]: '--eval=1' } }]) {
 				const fake = new Fake()
 				const message = await refusalOf(() => fake.provider().deploy(deployInput(change)))
