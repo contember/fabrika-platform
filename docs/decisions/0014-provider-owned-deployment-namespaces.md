@@ -120,8 +120,9 @@ connection value, and never copies it into project-level environment variables.
 The two paragraphs above on the shared credential are about Zerops, whose platform issues it. On Azure a cheap
 namespace has one PostgreSQL server of its own as well, made with the first application that needs a database, but no
 platform issues its credential: Control derives the administrator's password from a key in its vault and stores it
-nowhere. An application is to get its own roles and database in that server (ADR-0017), never that password. The
-namespace is still the trust boundary: its applications share the server's capacity, its backups and its failures.
+nowhere. An application gets a schema and two roles of its own in that server, and its serving process holds the
+runtime role's credential alone (ADR-0017). Its migration job, which runs the application's own image, holds the
+administrator's, and with it the reach to every schema of the server. So the namespace is still the trust boundary.
 
 Failure boundaries follow ownership:
 
