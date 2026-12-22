@@ -124,6 +124,10 @@ bun test
 - **Control works only in the namespaces it made** (ADR-0101, decision 8). In the whole cluster it creates namespaces and
   binds its role in them, no more: never give its cluster role a right to Secrets or workloads. In a namespace that is
   gone it is answered 403, not 404, so ask for the namespace first.
+- **An application's pod reaches one database, its namespace's.** Every database's endpoint, the platform's among them,
+  answers in the whole network. `limit-egress`, put on a namespace when it is made and on every pass, keeps its pods out of
+  the databases' range; `own-database`, applied by a deploy that has a database, opens one address on one port. Policies
+  add up, so a policy with egress that admits more undoes the first: never write one into an application's namespace.
 - **Every codec is strict and bounded.** A payload with a field this release does not know is refused, not dropped; a
   refusal names fields, never a value; every identifier has a bounded form, so no state nears Control's 16 KiB
   (`MAX_PROVIDER_STATE_BYTES`). Persisted state holds coordinates only, never a credential.

@@ -19,8 +19,9 @@
 // - **The `postgres` user's password is derived**, never stored: HMAC-SHA-256 of the instance's name under the
 //   installation's database key. The applications' roles derive theirs from it in turn (ADR-0017), so the key must never
 //   change while an instance lives.
-// - **Reached from the whole network of the installation**, with no public address: an application of another namespace can
-//   open a connection to it. What stops it is the password and TLS, not the network.
+// - **Reached from its own namespace alone**, of all the namespaces, and with no public address. Its endpoint answers in
+//   the installation's whole network, so every namespace's pods are kept out of the databases' range, the platform's own
+//   database in it (`GCP_EGRESS_POLICY`), and a deploy opens this one address to the namespace again (`deploy.ts`).
 //
 // UNVERIFIED: that the `postgres` user of Cloud SQL, no superuser but a member of `cloudsqlsuperuser`, may do all that
 // ADR-0017 asks of the provisioning credential, and that an instance is ready within the time a deploy waits.
@@ -141,7 +142,7 @@ export async function giveUpGcpDatabase(context: GcpDatabaseContext, input: GcpD
 export type GcpDatabaseLook =
 	| { readonly state: 'absent' }
 	| { readonly state: 'working' }
-	| { readonly state: 'ready'; readonly host: string }
+	| { readonly state: 'ready'; readonly host: string; readonly address: string }
 	| { readonly state: 'refused'; readonly reason: string }
 
 /** One look at the instance of `namespace`. A failed call throws. */
@@ -157,8 +158,8 @@ export async function lookAtGcpDatabase(
 	if (instance.region !== installation.region) return { state: 'refused', reason: 'InstanceInOtherRegion' }
 	if (instance.state === 'down') return { state: 'refused', reason: 'InstanceDown' }
 	if (instance.state === 'working') return { state: 'working' }
-	if (!instance.connected || instance.host === null) return { state: 'refused', reason: 'InstanceNotConnected' }
-	return { state: 'ready', host: instance.host }
+	if (instance.address === null || instance.host === null) return { state: 'refused', reason: 'InstanceNotConnected' }
+	return { state: 'ready', host: instance.host, address: instance.address }
 }
 
 /** One look at the instance `startGcpDatabase` asked for, recorded. */

@@ -222,9 +222,9 @@ export function namespaceObject(input: {
 }
 
 /**
- * A namespace's default-deny for ingress: every pod of it admits nothing that another policy does not admit. Egress is
- * left open: an application reaches its database, the platform and the web. That includes the node's metadata
- * server, deliberately: an application's pods run under a service account that holds no cloud role (ADR-0101), so a
+ * A namespace's default-deny for ingress: every pod of it admits nothing that another policy does not admit. Egress it
+ * leaves open (`limitEgressPolicy` closes one block): an application reaches the platform and the web. That includes the
+ * node's metadata server, deliberately: an application's pods run under a service account that holds no cloud role (ADR-0101), so a
  * token the metadata server hands them grants nothing.
  */
 export function denyIngressPolicy(input: { readonly namespace: string; readonly name: string }): Record<string, unknown> {
@@ -306,6 +306,50 @@ export function allowAddressesPolicy(input: {
 				ports: input.ports.map((port) => ({ protocol: 'TCP', port })),
 			}],
 		},
+	}
+}
+
+/** Whether `block` is an IPv4 block a policy here takes. */
+export const isIPv4Block = (block: string): boolean => IPV4_BLOCK.test(block)
+
+/**
+ * Keeps every pod of the namespace out of the address block `except`: they still reach every other address and every pod
+ * of the cluster, the DNS server's among them. The pods are named apart, because a dataplane may not count a pod's
+ * address into a block. `allowAddressPolicy` opens one address of the block again, since policies add up.
+ */
+export function limitEgressPolicy(input: { readonly namespace: string; readonly name: string; readonly except: string }): Record<string, unknown> {
+	checkName(input.namespace, 'a namespace name')
+	checkName(input.name, 'a policy name')
+	if (!isIPv4Block(input.except)) refuse("a policy's address blocks")
+	return {
+		apiVersion: 'networking.k8s.io/v1',
+		kind: 'NetworkPolicy',
+		metadata: { name: input.name, namespace: input.namespace },
+		spec: {
+			podSelector: {},
+			policyTypes: ['Egress'],
+			egress: [{ to: [{ ipBlock: { cidr: '0.0.0.0/0', except: [input.except] } }, { namespaceSelector: {} }] }],
+		},
+	}
+}
+
+/** Lets every pod of the namespace reach one IPv4 `address` on `port`, beside what another policy lets it reach. */
+export function allowAddressPolicy(input: {
+	readonly namespace: string
+	readonly name: string
+	readonly address: string
+	readonly port: number
+}): Record<string, unknown> {
+	checkName(input.namespace, 'a namespace name')
+	checkName(input.name, 'a policy name')
+	const cidr = `${input.address}/32`
+	if (!isIPv4Block(cidr)) refuse("a policy's address")
+	checkPort(input.port)
+	return {
+		apiVersion: 'networking.k8s.io/v1',
+		kind: 'NetworkPolicy',
+		metadata: { name: input.name, namespace: input.namespace },
+		spec: { podSelector: {}, policyTypes: ['Egress'], egress: [{ to: [{ ipBlock: { cidr } }], ports: [{ protocol: 'TCP', port: input.port }] }] },
 	}
 }
 

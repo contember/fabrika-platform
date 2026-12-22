@@ -32,6 +32,12 @@ describe('the coordinates', () => {
 		expect(refusal(withPayload({ balancer: { ...COORDINATES.balancer, address: '2001:db8::1' } }))).toContain('payload.balancer.address')
 	})
 
+	test("refuse a databases' range that is no block, or most of the internet", () => {
+		for (const databaseRange of ['10.64.16.0', '0.0.0.0/0', 'fd00::/64']) {
+			expect(refusal(withPayload({ databaseRange }))).toBe('gcp: the coordinates are refused at payload.databaseRange')
+		}
+	})
+
 	test("refuse one bucket named twice, and another project's build account", () => {
 		expect(refusal(withPayload({ buildLogsBucket: COORDINATES.sourcesBucket }))).toContain('payload.buildLogsBucket')
 		expect(refusal(withPayload({ runLogsBucket: COORDINATES.buildLogsBucket }))).toContain('payload.runLogsBucket')

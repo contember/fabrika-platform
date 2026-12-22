@@ -7,7 +7,7 @@
 // `gcpControlVariables`; neither exists yet.
 
 import { PLATFORM_SERVICES } from '@fabrika/installation-init'
-import { isKubernetesName } from '@fabrika/kubernetes'
+import { isIPv4Block, isKubernetesName } from '@fabrika/kubernetes'
 import { isIPv4 } from 'node:net'
 import { z } from 'zod'
 import {
@@ -45,6 +45,8 @@ export interface GcpCoordinates {
 	readonly operationsBucket: string
 	/** The Cloud SQL instance of the platform's own database. Its host is Google's to say, so whoever connects asks. */
 	readonly databaseInstance: string
+	/** The IPv4 block every database's endpoint is in, the platform's and the namespaces'. Applications are kept out of it. */
+	readonly databaseRange: string
 	readonly certificateMap: string
 	/** The balancer's reserved address: its name, which the Gateway takes it by, and the address itself. And its TLS policy. */
 	readonly balancer: { readonly name: string; readonly address: string; readonly sslPolicy: string }
@@ -72,6 +74,7 @@ const envelopeSchema = z.object({
 		runLogsBucket: z.string().regex(BUCKET),
 		operationsBucket: z.string().regex(BUCKET),
 		databaseInstance: z.string().regex(SQL_INSTANCE).refine((name) => !APPLICATION_NAMESPACE.test(name)),
+		databaseRange: z.string().refine(isIPv4Block),
 		certificateMap: z.string().regex(CERTIFICATE_RESOURCE),
 		// The address's and the policy's name have the form of every Compute Engine resource's.
 		balancer: z.object({ name: z.string().regex(VPC_NETWORK), address: z.string().refine(isIPv4), sslPolicy: z.string().regex(VPC_NETWORK) }).strict(),
@@ -141,6 +144,7 @@ export function gcpControlVariables(coordinates: GcpCoordinates): Readonly<Recor
 		FABRIKA_GCP_PROJECT_ID: coordinates.projectId,
 		FABRIKA_GCP_REGION: coordinates.region,
 		FABRIKA_GCP_NETWORK: coordinates.network,
+		FABRIKA_GCP_DATABASE_RANGE: coordinates.databaseRange,
 		FABRIKA_GCP_CLUSTER: coordinates.cluster,
 		FABRIKA_GCP_REPOSITORY: coordinates.repository,
 		FABRIKA_GCP_BUILD_SERVICE_ACCOUNT: coordinates.buildServiceAccount,

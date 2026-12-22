@@ -5,6 +5,7 @@ import type { CloudSqlClient, DatabaseInstance, DatabaseInstanceRequest } from '
 import { TEST_AUTHORITY } from './certificates'
 
 export const FAKE_DATABASE_HOST = '1a23b4cd5e67.1a2b345c6d27.europe-west3.sql.goog'
+export const FAKE_DATABASE_ADDRESS = '10.64.16.5'
 
 export function fakeDatabases() {
 	const instances = new Map<string, DatabaseInstance>()
@@ -22,7 +23,7 @@ export function fakeDatabases() {
 		createInstance: async (name, request) => {
 			creates.push({ name, request })
 			if (state.createFailure !== null) throw state.createFailure
-			if (!instances.has(name)) instances.set(name, { state: 'working', region: request.region, labels: request.labels, connected: false, host: null })
+			if (!instances.has(name)) instances.set(name, { state: 'working', region: request.region, labels: request.labels, address: null, host: null })
 		},
 		readAuthorities: async () => [TEST_AUTHORITY],
 	}
@@ -30,7 +31,7 @@ export function fakeDatabases() {
 	const settle = (name: string, change: Partial<DatabaseInstance> = {}): void => {
 		const instance = instances.get(name)
 		if (instance === undefined) throw new Error(`no instance ${name}`)
-		instances.set(name, { ...instance, state: 'ready', connected: true, host: FAKE_DATABASE_HOST, ...change })
+		instances.set(name, { ...instance, state: 'ready', address: FAKE_DATABASE_ADDRESS, host: FAKE_DATABASE_HOST, ...change })
 	}
 	return { client, instances, creates, reads, state, settle }
 }

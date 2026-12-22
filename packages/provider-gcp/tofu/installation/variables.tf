@@ -55,13 +55,13 @@ variable "pod_range" {
 }
 
 variable "database_range" {
-  description = "The addresses of the databases' endpoints, one for each instance."
+  description = "The addresses of the databases' endpoints, one for each instance. Control keeps applications' pods out of it."
   type        = string
   default     = "10.64.16.0/24"
 
   validation {
-    condition     = can(cidrnetmask(var.database_range))
-    error_message = "database_range is an IPv4 block, such as 10.64.16.0/24."
+    condition     = can(cidrnetmask(var.database_range)) && can(regex("/([89]|[12][0-9]|3[0-2])$", var.database_range))
+    error_message = "database_range is an IPv4 block with a prefix of 8 at least, such as 10.64.16.0/24."
   }
 }
 

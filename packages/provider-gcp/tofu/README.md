@@ -27,9 +27,10 @@ OpenTofu `1.13.2` (`.opentofu-version`), the `hashicorp/google` provider at exac
 - All four are closed: each policy is written whole, because a new bucket lets every viewer of the project read it. None
   keeps a deleted or overwritten object.
 - **The platform's database**: one Cloud SQL for PostgreSQL instance for IAM, Control and Operations, with daily backups
-  and a restore to any point of the last seven days. It has no public address and takes TLS alone, but its endpoint
-  answers in the whole network: what stops an application's pod is the password. The module sets none, so nobody can sign
-  in before the installation does it. `database_availability = "REGIONAL"` adds a standby in another zone.
+  and a restore to any point of the last seven days. It has no public address and takes TLS alone. Its endpoint
+  answers in the whole network, so Control keeps every application's pods out of `database_range` with a network policy
+  and opens to them only their own namespace's database. The module sets no password, so nobody can sign in before the
+  installation does it. `database_availability = "REGIONAL"` adds a standby in another zone.
 - **The build account**: reads a source archive, writes a log, pushes an image. Every application's build runs as it.
 - **Control's rights**: the calls its clients make and no other (`access.tf`), granted to its Kubernetes service account.
   There is no service account key.
@@ -61,7 +62,7 @@ Keep the state in a bucket of another project, so nobody with a role in this one
 password and no key.
 
 The ranges (`node_range`, `pod_range`, `database_range`) must not overlap each other or a network this one will be
-connected to.
+connected to. No application's pod reaches `database_range`, except its own database there: put nothing else in it.
 
 The output `fabrika_coordinates` is the envelope fabrika reads (`readGcpCoordinates` in
 `src/installation/coordinates.ts`). It holds names and one public address, no credential. `tofu output -json` prints it.
@@ -90,6 +91,11 @@ network while one of them has an endpoint in it.
   namespace `test`, or binding `fabrika-control-namespace` in `kube-system` or to another account, is refused by the
   admission policy.
 - A database's endpoint appears in `<network>-databases`, the platform's own among them.
+- An application's pod cannot open a connection to the endpoint of the platform's database or of another namespace's, and
+  opens one to its own. Names still resolve and the internet still answers it. The same holds for a migration's pod in
+  the first seconds of its life.
+- Whether `cloudsql.instances.create` alone lets Control make a replica or a clone of the platform's instance. Google's
+  documentation does not say. If it does, Control can copy what IAM keeps, and its role needs a condition on the name.
 - The `postgres` user of the platform's database cannot sign in until it is given a password, and then may do all the setup
   asks (`src/installation/database-setup-main.ts`), a password sent as a SCRAM verifier among it.
 - Control cannot start a build as another account. In a project where Cloud Build's legacy account is on,

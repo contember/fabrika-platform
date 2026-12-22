@@ -6,8 +6,9 @@
 # No password is here or in the state. The instance starts with a `postgres` user nobody can sign in as; whoever installs
 # the platform gives it one through Google's API, not through this module.
 #
-# Like theirs, its endpoint answers in the whole network: an application's pod can open a connection to it. What stops it
-# is the password.
+# Like theirs, its endpoint is in `database_range` and answers in the whole network. The network policy Control puts on
+# every namespace it makes keeps the applications' pods out of that range (`src/namespace.ts`), and the password is behind
+# it.
 resource "google_sql_database_instance" "platform" {
   name             = var.database_instance
   region           = var.region

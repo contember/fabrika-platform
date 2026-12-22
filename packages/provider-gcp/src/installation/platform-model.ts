@@ -46,6 +46,7 @@ export const GCP_PROVIDER_VARIABLES: Readonly<Record<PlatformService, readonly M
 		derived('FABRIKA_GCP_PROJECT_ID'),
 		derived('FABRIKA_GCP_REGION'),
 		derived('FABRIKA_GCP_NETWORK'),
+		derived('FABRIKA_GCP_DATABASE_RANGE'),
 		derived('FABRIKA_GCP_CLUSTER'),
 		derived('FABRIKA_GCP_REPOSITORY'),
 		derived('FABRIKA_GCP_BUILD_SERVICE_ACCOUNT'),

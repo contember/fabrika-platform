@@ -33,7 +33,14 @@
 
 import { type ContainerImage, containerImage } from '@fabrika/app/build'
 import { FABRIKA_CONTRACT_DIGEST, isFrameworkVariableName, isManagedCredential } from '@fabrika/auth-core'
-import { inClusterCredentials, isKubernetesName, kubernetesClient, type KubernetesCredentials, type ServiceAccountName } from '@fabrika/kubernetes'
+import {
+	inClusterCredentials,
+	isIPv4Block,
+	isKubernetesName,
+	kubernetesClient,
+	type KubernetesCredentials,
+	type ServiceAccountName,
+} from '@fabrika/kubernetes'
 import type { GoogleTokenSource } from '@fabrika/platform-node/google-identity'
 import {
 	abortableWait,
@@ -145,6 +152,8 @@ export interface GcpControlProviderOptions {
 	readonly network: string
 	/** What the passwords of the namespaces' databases are derived from: 64 hexadecimal digits, a credential. */
 	readonly databaseKey: string
+	/** The IPv4 block every database's endpoint is in, the platform's own among them: applications reach their own alone. */
+	readonly databaseRange: string
 	readonly source: GcpSourcePort
 	/** The provider's clients; absent, the package's own. Tests pass fakes. */
 	readonly clients?: GcpDeployClients & { readonly certificates: CertificateManagerClient; readonly databases: CloudSqlClient }
@@ -307,6 +316,8 @@ export function gcpControlProviderWith(options: GcpControlProviderOptions, build
 	}
 	if (!isKubernetesName(gateway.namespace) || !isKubernetesName(gateway.name)) throw new Error("gcp: the installation's Gateway is not named in full")
 	const databaseKey = checkGcpDatabaseKey(options.databaseKey)
+	const { databaseRange } = options
+	if (!isIPv4Block(databaseRange)) throw new Error("gcp: the databases' range is not an IPv4 block")
 	const clients = options.clients ?? {
 		databases: cloudSqlClient(google, { projectId: installation.projectId, network: options.network }),
 		certificates: certificateManagerClient(google, { projectId: installation.projectId, certificateMap: options.certificateMap }),
@@ -402,15 +413,17 @@ export function gcpControlProviderWith(options: GcpControlProviderOptions, build
 			if (!input.dryRun && !IMMUTABLE_GIT_OBJECT.test(app.source.ref)) throw new Error('gcp: a deploy takes an exact commit')
 			const hasDatabase = Object.keys(access.contract.tables).length > 0
 			let database: GcpDatabaseValues = { server: {}, migration: {} }
+			let databaseAddress: string | undefined
 			let runtimeFiles: readonly RuntimeFile[] = []
 			if (hasDatabase && environment.namespace !== undefined) {
 				const instance = gcpDatabaseInstance(environment.namespace.id, environment.namespace.env)
 				// The republish Control runs before a deploy asks for the instance; one that ran out of time stops no deploy. A dry
 				// run calls nothing, so its host is a stand-in.
-				const host = input.dryRun
-					? 'dry-run.sql.goog'
+				const { host, address } = input.dryRun
+					? { host: 'dry-run.sql.goog', address: '0.0.0.0' }
 					: await requireGcpDatabase({ databases: clients.databases, installation }, environment.namespace, input.signal)
 				if (!input.dryRun) runtimeFiles = [await gcpDatabaseAuthorities(clients.databases, installation.region, input.signal)]
+				databaseAddress = address
 				database = gcpDatabaseValues(app.id, databaseKey, instance, host)
 			}
 			const image = applicationImage(options.baseImage, app.id, access.checker, { hasDatabase, runtimeFiles })
@@ -434,6 +447,7 @@ export function gcpControlProviderWith(options: GcpControlProviderOptions, build
 					replicas: GCP_APP_REPLICAS,
 				},
 				denyPolicy: GCP_DENY_POLICY,
+				...(databaseAddress === undefined ? {} : { databaseAddress }),
 				clients,
 				source: {
 					upload: async (parts, signal) => {
@@ -466,6 +480,7 @@ export function gcpControlProviderWith(options: GcpControlProviderOptions, build
 				kubernetes: clients.kubernetes,
 				controlAccount,
 				databases: clients.databases,
+				databaseRange,
 				...(options.sleep === undefined ? {} : { sleep: options.sleep }),
 			}),
 			{

@@ -127,7 +127,7 @@ describe("a namespace's database", () => {
 			[{ labels: { 'managed-by': 'fabrika', 'fabrika-namespace': 'other', 'fabrika-environment': 'prod' } }, 'InstanceOfOther'],
 			[{ region: 'us-central1' }, 'InstanceInOtherRegion'],
 			[{ state: 'down' }, 'InstanceDown'],
-			[{ connected: false }, 'InstanceNotConnected'],
+			[{ address: null }, 'InstanceNotConnected'],
 			[{ host: null }, 'InstanceNotConnected'],
 		] as const
 		const made = google.instances.get(NAME)

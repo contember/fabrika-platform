@@ -32,11 +32,11 @@ import type { CloudBuildRequest } from '../google/cloud-build'
 import type { DatabaseInstance } from '../google/cloud-sql'
 import type { StoragePartWriter } from '../google/storage'
 import { checkGcpNamespaceTarget } from '../namespace'
-import { GCP_DENY_POLICY, gcpHostLabels, gcpKubernetesNamespace } from '../resources'
+import { GCP_DATABASE_POLICY, GCP_DENY_POLICY, gcpHostLabels, gcpKubernetesNamespace } from '../resources'
 import { TEST_AUTHORITY } from './helpers/certificates'
 import { asControl, CONTROL_ACCOUNT, grantControl } from './helpers/control-rights'
 import { fakeCertificates } from './helpers/fake-certificates'
-import { FAKE_DATABASE_HOST, fakeDatabases } from './helpers/fake-databases'
+import { FAKE_DATABASE_ADDRESS, FAKE_DATABASE_HOST, fakeDatabases } from './helpers/fake-databases'
 
 const COMMIT = 'c'.repeat(40)
 const RUN = '01900000-0000-7000-8000-000000000009'
@@ -128,6 +128,7 @@ function cloud() {
 		gateway: { namespace: 'fabrika', name: 'public' },
 		network: 'fabrika',
 		databaseKey: '5'.repeat(64),
+		databaseRange: '10.64.16.0/24',
 		certificateMap: 'fabrika',
 		installationHosts: ['iam.example.com'],
 		source: {
@@ -263,7 +264,7 @@ describe('the Google Cloud control provider', () => {
 			state: 'working',
 			region: target.region,
 			labels: gcpHostLabels('shared', 'prod'),
-			connected: false,
+			address: null,
 			host: null,
 		})
 		databases.settle(NAMESPACE, change)
@@ -277,6 +278,15 @@ describe('the Google Cloud control provider', () => {
 		const outcome = await provider().deploy(deployInput({ environment: withTables, events, managedEnvironment: {} }))
 		expect(outcome.state, events.lines.join('\n')).toBe('succeeded')
 		expect(databases.reads).toEqual([NAMESPACE])
+		// Its pods are let through to their namespace's database alone, before the first one connects.
+		expect(cluster.get(kubernetesPath(networkPolicyAddress(NAMESPACE, GCP_DATABASE_POLICY)))).toMatchObject({
+			spec: {
+				podSelector: {},
+				policyTypes: ['Egress'],
+				egress: [{ to: [{ ipBlock: { cidr: `${FAKE_DATABASE_ADDRESS}/32` } }], ports: [{ protocol: 'TCP', port: 5432 }] }],
+			},
+		})
+		expect(calls.indexOf('POST jobs')).toBeGreaterThan(calls.indexOf(`PATCH networkpolicies/${GCP_DATABASE_POLICY}`))
 		expect(calls.indexOf('POST jobs')).toBeGreaterThan(calls.indexOf('createBuild'))
 		expect(calls.indexOf('PATCH deployments/e5-notes-prod')).toBeGreaterThan(calls.indexOf('POST jobs'))
 		// Every connection URL sent to the cluster, with the kind of the object that owns its Secret.

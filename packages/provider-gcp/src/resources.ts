@@ -83,6 +83,9 @@ function objectName(name: string): string {
 
 /** The default-deny NetworkPolicy of every Kubernetes namespace that holds applications. */
 export const GCP_DENY_POLICY = 'deny-ingress'
+/** The NetworkPolicy that keeps an application namespace's pods out of the databases' range, and the one that lets them reach their own. */
+export const GCP_EGRESS_POLICY = 'limit-egress'
+export const GCP_DATABASE_POLICY = 'own-database'
 
 /**
  * The ClusterRole Control holds in each application namespace, and the name of the binding there. The installation makes

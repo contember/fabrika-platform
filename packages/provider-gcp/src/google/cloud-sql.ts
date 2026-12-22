@@ -19,6 +19,7 @@
 // the 403 Google gives for one the caller may not see, that a taken name is a 409, and the authorities' file.
 
 import { X509Certificate } from 'node:crypto'
+import { isIPv4 } from 'node:net'
 import { z } from 'zod'
 import { PROJECT_ID, REGION, SQL_INSTANCE, VPC_NETWORK } from './forms'
 import { callBound, GOOGLE_CALL_TIMEOUT_MS, googleClient, type GoogleClientOptions, GoogleError, isNotFound, refusal, sendOnce } from './rest'
@@ -48,8 +49,8 @@ export interface DatabaseInstance {
 	readonly state: 'ready' | 'working' | 'down'
 	readonly region: string
 	readonly labels: Readonly<Record<string, string>>
-	/** Whether Google made the instance's endpoint in the network the client was given. */
-	readonly connected: boolean
+	/** The IPv4 address of the endpoint Google made in the network the client was given; `null` while there is none. */
+	readonly address: string | null
 	/** The name its endpoint answers under and its certificate carries; `null` while Google shows none. */
 	readonly host: string | null
 }
@@ -137,7 +138,7 @@ export function cloudSqlClient(
 					state: stateOf(state, settings.activationPolicy),
 					region,
 					labels: settings.userLabels ?? {},
-					connected: endpoints.some((endpoint) => isOurs(endpoint.consumerNetwork) && endpoint.ipAddress !== undefined),
+					address: endpoints.find(({ consumerNetwork, ipAddress }) => isOurs(consumerNetwork) && isIPv4(ipAddress ?? ''))?.ipAddress ?? null,
 					host: hostOf(dnsNames),
 				}
 			} catch (error) {

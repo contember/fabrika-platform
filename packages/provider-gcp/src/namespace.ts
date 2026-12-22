@@ -17,6 +17,9 @@
 //   namespace is refused until it is gone. A deploy checks the same again (`deploy.ts`). That covers this one policy:
 //   policies add up, and another one somebody adds beside it can admit traffic too. Whoever may write one may as well
 //   start a pod under the proxy's labels, so the cluster's rights are what keeps both out, not a check here.
+// - A second policy keeps its pods out of the range every database's endpoint is in, the platform's own among them: a
+//   password stops a stranger from reading, but not from using up the server's connections. A deploy lets them through to
+//   the namespace's own database alone (`deploy.ts`). Everything else outside the cluster stays open to them.
 // - Control deletes nothing: `claimedResources` only reads whether an environment's objects are still there.
 // - A registration needs nothing made for it: the cluster's nodes pull every image of the installation's repository, and
 //   a deploy writes the environment's objects. So there is no `prepareRegistration`.
@@ -27,8 +30,8 @@
 //
 // UNVERIFIED: that a create in a namespace right after its own create succeeds, that the API server knows a new binding
 // within the ten seconds a pass waits for it (every replica of it, before the proxy's objects are written), that GKE Autopilot admits the
-// `restricted` Pod Security label, and that the API server refuses an apply whose `uid` is not the stored one; no cluster
-// was used.
+// `restricted` Pod Security label, that its dataplane keeps a pod out of the block an egress policy excepts, and that the
+// API server refuses an apply whose `uid` is not the stored one; no cluster was used.
 
 import {
 	applyObject,
@@ -40,6 +43,7 @@ import {
 	jobState,
 	type KubernetesClient,
 	KubernetesError,
+	limitEgressPolicy,
 	listIdentities,
 	listJobs,
 	namespaceAddress,
@@ -69,6 +73,7 @@ import { GoogleError } from './google/rest'
 import {
 	GCP_CONTROL_NAMESPACE_ROLE,
 	GCP_DENY_POLICY,
+	GCP_EGRESS_POLICY,
 	gcpDatabaseInstance,
 	gcpEnvironmentOf,
 	gcpEnvironmentResources,
@@ -110,6 +115,8 @@ export interface GcpNamespaceOptions {
 	/** The service account Control's own pods run as: the one its role in a namespace is bound to. */
 	readonly controlAccount: ServiceAccountName
 	readonly databases: Pick<CloudSqlClient, 'getInstance'>
+	/** The IPv4 block every database of the installation has its endpoint in: the namespace's pods are kept out of it. */
+	readonly databaseRange: string
 	readonly sleep?: (ms: number, signal: AbortSignal) => Promise<void>
 }
 
@@ -259,7 +266,7 @@ export function gcpDatabaseRefusalText(instance: string, reason: string): string
 
 /** The namespace capabilities over this installation's cluster. */
 export function gcpNamespaceCapabilities(options: GcpNamespaceOptions): ProviderNamespaceCapabilities {
-	const { installation, proxySource, kubernetes, controlAccount, databases, sleep = abortableWait } = options
+	const { installation, proxySource, kubernetes, controlAccount, databases, databaseRange, sleep = abortableWait } = options
 
 	/**
 	 * `call`, sent again while it is forbidden: the API server learns of a new binding a moment after it took it, and each
@@ -341,6 +348,11 @@ export function gcpNamespaceCapabilities(options: GcpNamespaceOptions): Provider
 				const message = `gcp: the network policy ${GCP_DENY_POLICY} of ${name} was changed to admit traffic; remove what was added to it, then reconcile`
 				throw new ProviderNamespaceError(message, 'gcpNamespace', false)
 			}
+			const egress = limitEgressPolicy({ namespace: name, name: GCP_EGRESS_POLICY, except: databaseRange })
+			await withNewRight(
+				() => applyObject(kubernetes, 'NetworkPolicies.Apply', networkPolicyAddress(name, GCP_EGRESS_POLICY), egress, signal),
+				signal,
+			)
 		} catch (error) {
 			throw gcpNamespaceFailure(error)
 		}

@@ -68,12 +68,18 @@ describe('a database instance', () => {
 			[`GET ${ROOT}/odd`]: () => new FakeGoogleAnswer(200, { state: 'RUNNABLE' }),
 		})
 		const client = cloudSqlClient(options, SCOPE)
-		expect(await client.getInstance('ready')).toEqual({ state: 'ready', region: 'europe-west3', labels: { team: 'x' }, connected: true, host: null })
+		expect(await client.getInstance('ready')).toEqual({
+			state: 'ready',
+			region: 'europe-west3',
+			labels: { team: 'x' },
+			address: '10.0.0.7',
+			host: null,
+		})
 		expect(await client.getInstance('stopped')).toMatchObject({ state: 'down' })
-		expect(await client.getInstance('creating')).toMatchObject({ state: 'working', connected: false })
+		expect(await client.getInstance('creating')).toMatchObject({ state: 'working', address: null })
 		expect(await client.getInstance('failed')).toMatchObject({ state: 'down' })
-		expect(await client.getInstance('elsewhere')).toMatchObject({ connected: false })
-		expect(await client.getInstance('numbered')).toMatchObject({ connected: true })
+		expect(await client.getInstance('elsewhere')).toMatchObject({ address: null })
+		expect(await client.getInstance('numbered')).toMatchObject({ address: '10.0.0.7' })
 		expect(await client.getInstance('missing')).toBeNull()
 		await expect(client.getInstance('odd')).rejects.toMatchObject({ code: 'invalid_answer' })
 	})

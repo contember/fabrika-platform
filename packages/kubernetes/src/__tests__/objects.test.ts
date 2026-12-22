@@ -5,6 +5,7 @@
 import { describe, expect, test } from 'bun:test'
 import {
 	allowAddressesPolicy,
+	allowAddressPolicy,
 	allowIngressPolicy,
 	type ContainerInput,
 	cronJobObject,
@@ -13,6 +14,7 @@ import {
 	deploymentObject,
 	httpRouteObject,
 	jobObject,
+	limitEgressPolicy,
 	namespaceObject,
 	type PodAccount,
 	secretObject,
@@ -147,6 +149,26 @@ describe('a Deployment', () => {
 })
 
 describe('the network', () => {
+	test('a block is closed to a namespace, and one address of it opened again on one port', () => {
+		const at = { namespace: 'ns-acme-prod', name: 'limit' }
+		expect(limitEgressPolicy({ ...at, except: '10.64.16.0/24' })).toMatchObject({
+			spec: {
+				podSelector: {},
+				policyTypes: ['Egress'],
+				egress: [{ to: [{ ipBlock: { cidr: '0.0.0.0/0', except: ['10.64.16.0/24'] } }, { namespaceSelector: {} }] }],
+			},
+		})
+		expect(allowAddressPolicy({ ...at, address: '10.64.16.5', port: 5432 })).toMatchObject({
+			spec: {
+				podSelector: {},
+				policyTypes: ['Egress'],
+				egress: [{ to: [{ ipBlock: { cidr: '10.64.16.5/32' } }], ports: [{ protocol: 'TCP', port: 5432 }] }],
+			},
+		})
+		for (const except of ['0.0.0.0/0', '10.64.16.0', 'example.com']) expect(() => limitEgressPolicy({ ...at, except })).toThrow('address blocks')
+		for (const address of ['10.64.16.0/24', '::1', '']) expect(() => allowAddressPolicy({ ...at, address, port: 5432 })).toThrow('address')
+	})
+
 	test("a namespace's default-deny admits nothing, and an allowance admits one selector's pods on one port", () => {
 		expect(denyIngressPolicy({ namespace: 'ns-acme-prod', name: 'deny-ingress' })).toEqual({
 			apiVersion: 'networking.k8s.io/v1',

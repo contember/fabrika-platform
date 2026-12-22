@@ -34,6 +34,7 @@
 
 import type { ContainerImage } from '@fabrika/app/build'
 import {
+	allowAddressPolicy,
 	applyObject,
 	createObject,
 	deleteObject,
@@ -68,7 +69,7 @@ import { type GcpBuildInput, gcpBuildRequest, gcpBuiltImage, startGcpBuild } fro
 import type { CloudBuild, CloudBuildClient } from './google/cloud-build'
 import { MAX_RETRY_WAIT_MS } from './google/rest'
 import { gcpSourceObject, type StoragePartWriter, type StoredObject } from './google/storage'
-import { GCP_LABELS, gcpEnvironmentResources, gcpRunResources, isGcpRunToken } from './resources'
+import { GCP_DATABASE_POLICY, GCP_LABELS, gcpEnvironmentResources, gcpRunResources, isGcpRunToken } from './resources'
 import { GCP_RUN_DEADLINE_MS, gcpRunAttempt, type RecordedCheckpoint } from './run-attempt'
 import { type GcpWorkloadInput, gcpWorkloads } from './workloads'
 
@@ -128,6 +129,8 @@ export interface GcpDeployInput {
 	readonly workload: Omit<GcpWorkloadInput, 'resources' | 'run' | 'image' | 'rendered'>
 	/** The name of the namespace's default-deny policy (`denyIngressPolicy`): without it the deploy is refused. */
 	readonly denyPolicy: string
+	/** Where the namespace's database answers, for an application that has one: its pods are let through to it alone. */
+	readonly databaseAddress?: string
 	readonly clients: GcpDeployClients
 	readonly source: GcpSourceUpload
 	readonly events: ProviderRunEvents
@@ -356,6 +359,11 @@ export async function gcpDeploy(input: GcpDeployInput): Promise<GcpDeployResult>
 
 		async migrate(context) {
 			const { migration } = workloads()
+			// First: the migration is what connects first. Every deploy writes it, so it follows an instance whose address changed.
+			if (input.databaseAddress !== undefined) {
+				const policy = allowAddressPolicy({ namespace, name: GCP_DATABASE_POLICY, address: input.databaseAddress, port: 5432 })
+				await apply('NetworkPolicies.Apply', networkPolicyAddress(namespace, GCP_DATABASE_POLICY), policy)
+			}
 			if (migration === null) {
 				log('  no init command')
 				return

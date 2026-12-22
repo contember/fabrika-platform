@@ -7,7 +7,11 @@
 // - **The setup is a Job of one run**, of an install or an upgrade, before the services start. Its Secret holds all four
 //   passwords and belongs to the Job, so the cluster deletes both a day after it finished.
 //
-// NOT HERE YET: who gives the `postgres` user its password, which the module leaves unset, and what runs the Job.
+// - **No application's pod reaches the instance**: the policy of its namespace keeps it out of the databases' range
+//   (`namespace.ts`). The platform's own pods are under no such policy.
+//
+// NOT HERE YET: who gives the `postgres` user its password, which the module leaves unset, what runs the Job, and the
+// services' image for Google Cloud, which has to carry the authorities at `/etc/fabrika/database-ca.pem`.
 //
 // UNVERIFIED: that Cloud SQL's `postgres` user, no superuser, may do what the setup asks of it, and that Cloud SQL takes a
 // password as a SCRAM verifier. The setup's own checks fail it otherwise.

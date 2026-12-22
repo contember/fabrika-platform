@@ -24,16 +24,16 @@ export const GCP_APP_DATABASE_CONNECTIONS = 5
 export const GCP_DATABASE_CA_FILE = '/etc/fabrika/database-ca.pem'
 
 /**
- * The host of the namespace's instance; a deploy whose instance does not serve is refused. The placement a deploy is
+ * The host of the namespace's instance and the address it answers at; a deploy whose instance does not serve is refused. The placement a deploy is
  * given may be from before the republish that made the instance, so Google is asked, not the placement.
  */
 export async function requireGcpDatabase(
 	context: Pick<GcpDatabaseContext, 'databases' | 'installation'>,
 	namespace: Pick<ProviderDeploymentNamespace, 'id' | 'env'>,
 	signal: AbortSignal,
-): Promise<string> {
+): Promise<{ readonly host: string; readonly address: string }> {
 	const look = await lookAtGcpDatabase(context, namespace, signal)
-	if (look.state === 'ready') return look.host
+	if (look.state === 'ready') return { host: look.host, address: look.address }
 	const name = gcpDatabaseInstance(namespace.id, namespace.env)
 	if (look.state === 'refused') throw new Error(`gcp: ${gcpDatabaseRefusalText(name, look.reason)}`)
 	throw new Error(

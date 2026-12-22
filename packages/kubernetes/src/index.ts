@@ -40,6 +40,7 @@ export {
 export { isKubernetesName, KUBERNETES_NAME } from './names'
 export {
 	allowAddressesPolicy,
+	allowAddressPolicy,
 	allowIngressPolicy,
 	type ContainerInput,
 	cronJobObject,
@@ -51,7 +52,9 @@ export {
 	type HttpProbe,
 	httpRouteObject,
 	httpsRedirectObject,
+	isIPv4Block,
 	jobObject,
+	limitEgressPolicy,
 	namespaceObject,
 	type PodAccount,
 	secretObject,
