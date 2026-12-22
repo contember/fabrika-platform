@@ -12,13 +12,13 @@ assumptions under `UNVERIFIED`; this page has the ones a person must look at.
 
 ## What never ran
 
-| Part | What did run |
-|---|---|
-| The OpenTofu module (`packages/provider-gcp/tofu/installation/`) | its tests in CI, with a mock provider: never a plan or an apply |
-| `platform init`, `install`, `upgrade`, `admin` | their steps against fakes |
-| The image builds, the platform's and an application's | the requests against a fake Cloud Build |
-| The Kubernetes objects, Control's rights, the policies | a fake API server that plays rights and rollouts; never a cluster, and it enforces no NetworkPolicy |
-| Cloud SQL, Cloud Storage, Secret Manager, Certificate Manager, the load balancer | their clients against fakes |
+| Part                                                                             | What did run                                                                                        |
+| -------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------- |
+| The OpenTofu module (`packages/provider-gcp/tofu/installation/`)                 | its tests in CI, with a mock provider: never a plan or an apply                                     |
+| `platform init`, `install`, `upgrade`, `admin`                                   | their steps against fakes                                                                           |
+| The image builds, the platform's and an application's                            | the requests against a fake Cloud Build                                                             |
+| The Kubernetes objects, Control's rights, the policies                           | a fake API server that plays rights and rollouts; never a cluster, and it enforces no NetworkPolicy |
+| Cloud SQL, Cloud Storage, Secret Manager, Certificate Manager, the load balancer | their clients against fakes                                                                         |
 
 ## Before any application is deployed
 
