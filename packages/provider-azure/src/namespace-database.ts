@@ -1,8 +1,8 @@
 // A namespace's database: one PostgreSQL Flexible Server that its applications share, as ADR-0014's cheap namespace has
 // one. The namespace is the trust boundary, so no server is shared between two of them.
 //
-// - **Made when it is needed.** The first member whose approved contract has a table or a job makes it; a namespace
-//   without one pays for none. A republish does it before the proxy's work and looks at it after, so the two run at once, and Control
+// - **Made when it is needed.** The first member whose approved contract needs a database (`contractHasDatabase`) makes
+//   it; a namespace without one pays for none. A republish does it before the proxy's work and looks at it after, so the two run at once, and Control
 //   republishes before every deploy. A republish that ran out of time stops no deploy, so a deploy with a database looks
 //   at the server itself.
 // - **Its failure is its own.** A server Azure refuses, or one Control cannot use, is recorded and shown to the operator,
@@ -42,9 +42,17 @@ export function checkAzureDatabaseKey(key: string): string {
 export const azureDatabasePassword = (key: string, server: string): string =>
 	`Fd1${createHmac('sha256', checkAzureDatabaseKey(key)).update(`fabrika-azure-database:${server}`, 'utf8').digest('hex')}`
 
-/** Whether a contract keeps anything in the database: its tables, or its jobs, whose leases and schedule are there. */
-export const contractHasDatabase = ({ tables, jobs }: Pick<ContractArtifact, 'tables' | 'jobs'>): boolean =>
-	Object.keys(tables).length > 0 || Object.keys(jobs).length > 0
+/**
+ * Whether a contract keeps anything in the database: its own tables, or what the framework keeps in its tables there
+ * (jobs, webhooks, relays, rate buckets, notifications), without which the application does not boot.
+ */
+export function contractHasDatabase(
+	contract: Pick<ContractArtifact, 'tables' | 'jobs' | 'mounts' | 'procedures' | 'notifications'>,
+): boolean {
+	if (Object.keys(contract.tables).length > 0 || Object.keys(contract.jobs).length > 0 || contract.notifications === true) return true
+	if (Object.values(contract.mounts).some(({ kind }) => kind === 'webhook' || kind === 'relay')) return true
+	return Object.values(contract.procedures ?? {}).some(({ rate }) => Object.values(rate).some((bucket) => bucket !== null))
+}
 
 /** Whether a member's approved contract keeps anything in the database. */
 export const needsAzureDatabase = (members: readonly ProviderNamespaceMember[]): boolean =>

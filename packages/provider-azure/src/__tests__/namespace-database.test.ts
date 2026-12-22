@@ -165,10 +165,24 @@ const SERVED: AzureNamespaceTarget = { ...PLANNED, databaseState: 'ready' }
 const stepOf = ({ namespace, settled }: AzureDatabaseStep) => [targetOf(namespace), settled] as const
 
 describe("a namespace's database server", () => {
-	test('is made for a table or a job and for nothing else', async () => {
+	test('is made for a table or for what the framework keeps in its own, and for nothing else', async () => {
 		expect(needsAzureDatabase([member(), member({ access: undefined })])).toBe(false)
 		expect(needsAzureDatabase([member(), withTable()])).toBe(true)
-		expect(contractHasDatabase({ tables: {}, jobs: notesArtifact.jobs })).toBe(true)
+		const none = { tables: {}, jobs: {}, mounts: {} }
+		const github = notesArtifact.mounts['github']
+		if (github?.kind !== 'webhook') throw new Error('the fixture has no webhook')
+		const procedure = (perClient: number | null) => ({
+			'api.notes.list': { rate: { perClient, perCaller: null, perEndpoint: null, bytesPerHour: null }, challenge: null, timeoutMs: 1000 },
+		})
+		expect(contractHasDatabase({ ...none, procedures: procedure(null) })).toBe(false)
+		const needing: readonly Parameters<typeof contractHasDatabase>[0][] = [
+			{ ...none, jobs: notesArtifact.jobs },
+			{ ...none, mounts: { github } },
+			{ ...none, mounts: { files: { kind: 'relay', prefix: '/files', methods: ['GET'], timeoutMs: 1000, steps: {} } } },
+			{ ...none, procedures: procedure(60) },
+			{ ...none, notifications: true },
+		]
+		for (const contract of needing) expect(contractHasDatabase(contract)).toBe(true)
 		const { calls, input } = setup(null, { members: [member()] })
 		for (const step of [startAzureDatabase, followAzureDatabase]) expect((await step(input(PLANNED))).settled).toBe(true)
 		expect(calls).toEqual([])

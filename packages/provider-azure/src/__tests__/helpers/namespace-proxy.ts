@@ -40,7 +40,9 @@ export const namespaceOf = (target: AzureNamespaceTarget): ProviderDeploymentNam
 })
 export const targetOf = (namespace: ProviderDeploymentNamespace): AzureNamespaceTarget => azureNamespaceTargetCodec.decode(namespace.target.payload)
 
-const contract = { ...notesArtifact, tables: {}, jobs: {}, files: {}, fileKinds: {} }
+/** The notes contract without what needs a database (its tables, job and webhook mount) and without files. */
+const { github: _, ...mounts } = notesArtifact.mounts
+const contract = { ...notesArtifact, tables: {}, jobs: {}, files: {}, fileKinds: {}, mounts }
 const access: ProviderApprovedAccess = { contract, contractDigest: contractDigest(contract), schema: schemaFromContract(contract), checker: '0.9.1' }
 const payload = azureAppArtifactCodec.encode({ contractDigest: contractDigest(contract), healthPath: '/healthz' })
 
