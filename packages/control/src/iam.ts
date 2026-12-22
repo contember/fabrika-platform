@@ -54,7 +54,9 @@ export function controlPublicOrigin(env: Pick<IamEnv, 'FABRIKA_CONTROL_DOMAIN'>)
 		return undefined
 	}
 	try {
-		return new URL(raw.includes('://') ? raw : `https://${raw}`).origin
+		const { origin } = new URL(raw.includes('://') ? raw : `https://${raw}`)
+		// A scheme that is not the web's (a typing error) has the opaque origin, the string `null`.
+		return origin === 'null' ? undefined : origin
 	} catch {
 		return undefined
 	}

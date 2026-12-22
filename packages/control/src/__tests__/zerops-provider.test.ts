@@ -181,6 +181,7 @@ describe('the Zerops namespace process configuration', () => {
 		expect(installation('zerops.app.example.com')).toBe('custom-domain')
 		expect(installation(undefined)).toBeNull()
 		expect(installation('https://')).toBeNull()
+		expect(installation('htps://console.example.com')).toBeNull()
 	})
 
 	test('enables namespace lifecycle on the composed provider', () => {
