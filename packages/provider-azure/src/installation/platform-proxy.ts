@@ -6,21 +6,26 @@
 //   proxy routes by host, so Azure's generated name of the app, which no manifest names, answers 404.
 // - **No forwarding header is trusted.** Microsoft says the rightmost `X-Forwarded-For` is Azure's own, and not which
 //   address its ingress calls the container from. A guessed range could let a caller choose their address, so the image
-//   is built without one, as on Zerops: every client shares one bucket of IAM's limits, and IAM records no address of a
-//   visitor (`FABRIKA_IAM_CLIENT_ADDRESS_HEADER` is not set). Nothing reads the scheme from `X-Forwarded-Proto`: it is
-//   the manifest's.
+//   is built without one, as on Zerops, and `FABRIKA_IAM_CLIENT_ADDRESS_HEADER` is not set. The price: IAM records no
+//   address of a visitor, and its limits per client are off for sign-in, recovery and workload keys, where the ones per
+//   account and for the whole installation remain. Nothing reads the scheme from `X-Forwarded-Proto`: it is the
+//   manifest's.
 // - **A host gets its certificate in three deployments.** Azure issues one only for a host an app of the environment
 //   already has, and an app can bind only a certificate that exists: first the proxy with the host unbound
 //   (`certified: false`), then `azureProxyCertificatesTemplate`, then the proxy with the host bound. The operator's
 //   command finds which certificates exist and are issued before it renders: a bound host rendered as uncertified would
 //   lose its TLS.
 // - **Two DNS records a host, before the first deployment**: a CNAME straight to the app's generated name (not through
-//   another name or a CDN's proxy, which Microsoft says stops issuance and renewal), and a TXT `asuid.<host>` with the
-//   verification code Azure answers (`customDomainVerificationId`). Both stay for the renewals. The validation is by
-//   CNAME, so a host cannot be the apex of its zone. Where the zone has CAA records, one must allow `digicert.com`.
+//   another name or a CDN's proxy, which Microsoft says stops issuance and renewal), and a TXT `asuid.<host>` with
+//   Azure's verification code. The app does not exist yet, so both values come from the environment: the name is
+//   `proxy.<defaultDomain>` and the code its `customDomainConfiguration.customDomainVerificationId`.
+// - **The renewals need what the first certificate needed**: both records, and an app DigiCert's addresses can reach, so
+//   an ingress restricted by address loses its certificates later. The validation is by CNAME, so a host cannot be the
+//   apex of its zone. Where the zone has CAA records, one must allow `digicert.com`.
 //
 // UNVERIFIED, from Microsoft's reference and none deployed: the three deployments and their order, that a host without a
-// certificate is accepted with `bindingType: 'Disabled'`, and that the ingress hands the visitor's `Host` through.
+// certificate is accepted with `bindingType: 'Disabled'`, that the environment's name and code are the app's, and that
+// the ingress hands the visitor's `Host` through.
 
 import {
 	type HttpsPlatformManifest,

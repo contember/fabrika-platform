@@ -108,10 +108,13 @@ The design this page serves is [ADR-0096](../decisions/0096-the-azure-provider-c
   - Its ingress is external HTTP: it ends TLS, redirects plain HTTP to HTTPS and ends a request after 240 seconds. The
     proxy answers 404 on Azure's generated name.
   - The proxy trusts no `X-Forwarded-For`. Microsoft says only that the rightmost address in it is Azure's, not which
-    address the ingress calls from, so all visitors share one bucket of IAM's limits and IAM records no address.
-  - A host needs a CNAME straight to the app's generated name and a TXT `asuid.<host>` with Azure's verification code,
-    kept for the renewals; it cannot be the apex of its zone, and a CAA record, if the zone has any, must allow
-    `digicert.com`. Its managed certificate takes three deployments: the app with the host unbound, the certificate,
+    address the ingress calls from. So IAM records no address of a visitor, and its limits per client are off for
+    sign-in, recovery and workload keys; the limits per account and for the whole installation remain.
+  - A host needs a CNAME straight to the app's generated name and a TXT `asuid.<host>` with Azure's verification code.
+    Both values are the environment's (`proxy.<defaultDomain>` and `customDomainVerificationId`), because the records
+    come before the app. A host cannot be the apex of its zone, and a CAA record, if the zone has any, must allow
+    `digicert.com`. The renewals need the records too, and an app that DigiCert's addresses can reach: do not restrict
+    its ingress by address. Its managed certificate takes three deployments: the app with the host unbound, the certificate,
     and the app with the host bound.
 
 Not built: the namespace's proxy app with its hosts and certificates (a namespace has no public entry
