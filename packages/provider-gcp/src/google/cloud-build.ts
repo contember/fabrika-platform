@@ -10,7 +10,10 @@
 // The digest of the pushed image is read from the build's own results, so a deploy needs no call to Artifact Registry.
 //
 // The log is an object of the installation's bucket, `log-<build id>.txt`, which Cloud Build adds to while the build
-// runs. It is read by byte ranges with the bearer. No URL of an answer (`logUrl`) is followed.
+// runs. It is read by byte ranges with the bearer. No URL of an answer (`logUrl`) is followed. The log holds whatever the
+// applications' install scripts print, for all applications together, so the bucket is the installation's to close: the
+// build account writes it, Control's account reads it, nobody else by default, public access is prevented, and a lifecycle
+// rule deletes a log after 30 days (Control keeps the run's own log).
 //
 // UNVERIFIED: the request and answer fields, the operation's metadata, the filter's form in the REST API and how soon a
 // new build shows in it, how a cancel of a finished build is answered, the log object's name, its growth while the build
@@ -67,7 +70,7 @@ export interface CloudBuildRequest {
 	readonly image: string
 	/** The account the build runs as. */
 	readonly serviceAccount: string
-	/** The bucket of the build's log. */
+	/** The bucket of the build's log: closed to everybody but the build account and Control's (the head of this file). */
 	readonly logsBucket: string
 	readonly timeoutSeconds: number
 	/** How long the build may wait before it starts; past that it ends as `expired`. */

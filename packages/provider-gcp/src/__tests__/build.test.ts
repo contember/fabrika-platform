@@ -113,6 +113,9 @@ describe('a start', () => {
 	const build: CloudBuild = { id: 'b1', state: 'queued', failure: null, images: [] }
 	const failed = (code: string, status: number): GoogleError => new GoogleError('CloudBuild.CreateBuild', code, status, true)
 
+	/** What the last start waited, in milliseconds. */
+	let waits: number[] = []
+
 	/** Starts against a client that answers in the given order; the log says what was asked. */
 	const start = async (creates: readonly (CloudBuild | Error)[], finds: readonly (readonly CloudBuild[] | Error)[], signal = live) => {
 		const log: string[] = []
@@ -130,7 +133,11 @@ describe('a start', () => {
 				return next('find', finds)
 			},
 		}
-		const result = await startGcpBuild(client, request, async () => {}, signal).catch((error: unknown) => error)
+		waits = []
+		const sleep = async (ms: number): Promise<void> => {
+			waits.push(ms)
+		}
+		const result = await startGcpBuild(client, request, sleep, signal).catch((error: unknown) => error)
 		return { result, log }
 	}
 
@@ -140,6 +147,15 @@ describe('a start', () => {
 		const given = await start(Array.from({ length: GCP_CREATE_ATTEMPTS }, () => throttled), [])
 		expect(given.result).toBe(throttled)
 		expect(given.log).toHaveLength(GCP_CREATE_ATTEMPTS)
+	})
+
+	test('refused for rate waits as long as the answer asks, up to 30 seconds, and never less than its own backoff', async () => {
+		const asked = (ms?: number): GoogleError => new GoogleError('CloudBuild.CreateBuild', 'RESOURCE_EXHAUSTED', 429, true, undefined, ms)
+		const given = await start([asked(20_000), asked(500), asked(3_600_000), build], [])
+		expect(given.result).toEqual(build)
+		expect(waits).toEqual([20_000, 2000, 30_000])
+		await start([asked(), build], [])
+		expect(waits).toEqual([1000])
 	})
 
 	test('whose answer was lost is looked for by its tag and never sent twice', async () => {

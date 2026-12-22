@@ -31,6 +31,7 @@ import {
 	GoogleError,
 	isNotFound,
 	isObjectName,
+	MAX_RETRY_WAIT_MS,
 	readAnswer,
 	refusal,
 	sendOnce,
@@ -44,8 +45,6 @@ export const STORAGE_ATTEMPTS = 3
 export const STORAGE_RETRY_BACKOFF_MS = 500
 /** The deadline of one request to the session, its answer read included. */
 export const STORAGE_UPLOAD_TIMEOUT_MS = 120_000
-/** The longest wait an answer's `Retry-After` is followed for. */
-const MAX_RETRY_WAIT_MS = 30_000
 
 /** An application's or environment's id as it stands in an object's name. */
 const NAME_PART = /^[a-z0-9][a-z0-9-]{0,62}$/
