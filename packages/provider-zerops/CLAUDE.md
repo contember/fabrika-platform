@@ -118,7 +118,7 @@ bun test
   App vars, secrets and descriptors may not author any name of `FRAMEWORK_VARIABLE_NAMES` (`@fabrika/auth-core`,
   the one list Control refuses too); `MANAGED_VARIABLE_NAMES` (`@fabrika/auth-core`) is the part of it Control hands every
   deploy, parsed once by Control (`parseManagedEnvironment`); this provider re-checks none of it.
-  An application secret may not take a name the runtime reads either (`isRuntimeVariableName`, `src/managed-env.ts`:
+  An application secret may not take a name the runtime reads either (`isRuntimeVariableName`, `@fabrika/provider-contract`:
   `BUN_*`, `LD_PRELOAD`, `PATH`, `BASH_ENV`, the proxy variables, …) nor Zerops' `ZEROPS_*`: a secret is a variable of
   the service whose init commands hold the provisioning credential, and `BUN_OPTIONS=--eval=…` runs code from the value
   alone. `secrets.put` and a deploy handed such a secret refuse it, and `write-service-env` refuses a service that

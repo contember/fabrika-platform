@@ -81,6 +81,10 @@ The design this page serves is [ADR-0096](../decisions/0096-the-azure-provider-c
   before 0.9.0-dev.110, which cannot open Blob Storage, is refused at publication and at the deploy. Nothing deletes a
   container or an identity, so both names carry the namespace (`azureEnvironmentFiles`): one account serves them all, and
   an application of a removed one's id in another namespace must not find its files.
+- An application's own variables and secrets (`azureAppValues` in `control.ts`) may take no name the runtime reads itself
+  (`isRuntimeVariableName` in `@fabrika/provider-contract`, the list Zerops refuses for secrets, and
+  `NODE_TLS_REJECT_UNAUTHORIZED`). Both are kept in Control and not in the repository, and `BUN_OPTIONS=--eval=…` alone
+  would run code in the application's process. The deploy refuses them before any call.
 - `packages/control/src/azure/`: Control's composition for Azure, its variables listed at the top of `provider.ts`.
 - `installation/`: the foundation's template (`fabrika platform plan --provider=azure` prints it and calls nothing)
   and the operator's guide (`fabrika platform guide --provider=azure`). The template is deployed at the subscription

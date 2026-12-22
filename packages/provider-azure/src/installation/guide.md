@@ -366,6 +366,14 @@ container by hand when they must be gone, and the identity with it. In another n
 because both names end with 16 digits that stand for the namespace. The same holds for a namespace made again under a
 removed one's name: it is the same namespace to its applications' files.
 
+## Names an application's variables may not take
+
+A deploy is refused when a variable or a secret of the application has a name that belongs to the platform
+(`FABRIKA_…` ones the platform manages), to Azure (`IDENTITY_ENDPOINT`, `IDENTITY_HEADER`, `MSI_ENDPOINT`,
+`MSI_SECRET`), or to the runtime itself: `BUN_…`, `PATH`, `HOME`, `LD_PRELOAD`, `HTTP_PROXY`, `HTTPS_PROXY`,
+`SSL_CERT_FILE`, `NODE_TLS_REJECT_UNAUTHORIZED` and a few more. Such a value would run code or move traffic that no commit
+of the application shows. The message names the variable: delete it, or rename it if the application's code reads it.
+
 ## An application's domain
 
 The namespace's proxy serves each application on the domain it was registered with. The namespace's page in the console

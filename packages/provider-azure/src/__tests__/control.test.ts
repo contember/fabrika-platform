@@ -408,6 +408,20 @@ describe('the Azure control provider', () => {
 		}
 	})
 
+	test('a name the runtime reads is refused as a variable or a secret before any call, and a similar one is not', async () => {
+		for (const name of ['BUN_OPTIONS', 'BUN_CONFIG_PRELOAD', 'LD_PRELOAD', 'PATH', 'HTTPS_PROXY', 'https_proxy', 'NODE_TLS_REJECT_UNAUTHORIZED']) {
+			for (const change of [{ vars: { [name]: '--eval=1' } }, { secrets: { [name]: '--eval=1' } }]) {
+				const fake = new Fake()
+				const message = await refusalOf(() => fake.provider().deploy(deployInput(change)))
+				expect(message).toContain(`\`${name}\` is read by the runtime itself`)
+				expect(message).not.toContain('--eval')
+				expect(fake.calls).toEqual([])
+			}
+		}
+		const vars = { NODE_ENV: 'production', BUNDLE_ID: 'a', MY_PROXY: 'b', PATHNAME: 'c' }
+		expect(azureAppValues(deployInput({ vars }), access.contractDigest).plain).toMatchObject(vars)
+	})
+
 	test("the image of an application with a database carries the certificates its URLs name, as the platform's image does", async () => {
 		const { path, lines } = await azureDatabaseCertificates()
 		expect(path).toBe(AZURE_DATABASE_CA_FILE)
