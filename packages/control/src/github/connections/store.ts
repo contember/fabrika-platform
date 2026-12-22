@@ -639,7 +639,7 @@ export class GitHubConnectionStore {
 	/**
 	 * Record what a reconcile verified of the connection's App and installation; null when the connection is gone. The
 	 * installation state changes only at the version the reconcile read before asking GitHub, so any delivery recorded
-	 * meanwhile stands, and never from `deleted`. Each change of the state is a new version.
+	 * meanwhile stands, and never from `deleted`. A change it writes is a new version.
 	 */
 	async recordAppAccess(connectionId: string, access: GitHubConnectionAppAccess): Promise<GitHubSourceConnection | null> {
 		if (!access.appEvents.includes('push')) throw new Error('a connection App always subscribes to push')
@@ -681,8 +681,8 @@ export class GitHubConnectionStore {
 	/**
 	 * What an `installation` delivery said of the connection's installation, only while the connection is still bound to
 	 * it. `deleted` is final for the installation; `suspended` never overwrites it, and `active` (an unsuspend) only
-	 * lifts a suspension. A change is a new version, which a reconcile that read before it loses to. Answers whether a row
-	 * changed.
+	 * lifts a suspension. Every delivery is a new version, also one the row agrees with already: a reconcile that read
+	 * GitHub before it loses to it. Answers whether the state changed.
 	 */
 	async recordInstallationState(connectionId: string, installationId: number, state: GitHubInstallationState): Promise<boolean> {
 		const from = state === 'deleted' ? ['active', 'suspended'] : state === 'suspended' ? ['active'] : ['suspended']
@@ -690,7 +690,12 @@ export class GitHubConnectionStore {
 			WHERE connection_id = ? AND installation_id = ? AND installation_state IN (?, ?) RETURNING connection_id`)
 			.bind(state, connectionId, installationId, from[0], from[1] ?? from[0])
 			.first<{ connection_id: string }>()
-		return row !== null
+		if (row !== null) return true
+		await this.db.prepare(`UPDATE github_source_connections_keyed SET version = version + 1
+			WHERE connection_id = ? AND installation_id = ? AND installation_state <> 'deleted'`)
+			.bind(connectionId, installationId)
+			.run()
+		return false
 	}
 
 	/**

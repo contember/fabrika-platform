@@ -1044,6 +1044,16 @@ describe('GitHub source connection workflow', () => {
 		flipAroundRead('active', 'suspended')
 		expect(await reconcile()).toMatchObject({ installation: { state: 'suspended' } })
 
+		// A lift that finds the row active already, its suspension's delivery lost, outranks the suspended read before it.
+		source.readInstallation = () => Promise.resolve(installed)
+		expect(await reconcile()).toMatchObject({ installation: { state: 'active' } })
+		source.readInstallation = async () => {
+			expect(await connections.recordInstallationState(connectionId, installed.installationId, 'active')).toBe(false)
+			return { ...installed, suspended: true }
+		}
+		expect(await reconcile()).toMatchObject({ installation: { state: 'active' } })
+		await connections.recordInstallationState(connectionId, installed.installationId, 'suspended')
+
 		// With no delivery in between, the next reconcile records what it reads.
 		source.readInstallation = () => Promise.resolve(installed)
 		expect(await reconcile()).toMatchObject({ installation: { state: 'active' } })
