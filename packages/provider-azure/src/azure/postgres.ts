@@ -2,7 +2,8 @@
 //
 // UNVERIFIED, from Microsoft's REST reference and never called: the body of the PUT, the states' words, of which `Ready`
 // alone is read as serving, that a server being made is answered with one of the words of a server at work or not at all,
-// and that Control's role is enough to join the subnet and the zone.
+// that Control's role is enough to join the subnet and the zone, and that a server without a backup yet is answered with
+// no `earliestRestoreDate` or with one that is still to come.
 
 import { z } from 'zod'
 import { armClient, type ArmClientOptions, armResourcePath, type ArmScope, isNotFound } from './arm'
@@ -41,6 +42,10 @@ export interface DatabaseServer {
 	/** The subnet's resource id as Azure stored it, whose case may differ. */
 	readonly subnetId?: string
 	readonly administrator?: string
+	/** The earliest moment the server can be restored to, in epoch milliseconds; absent before its first backup. */
+	readonly restorableFromMs?: number
+	/** How many days back it stays restorable. */
+	readonly backupDays?: number
 }
 
 export interface DatabaseServerSpec {
@@ -66,6 +71,7 @@ const serverSchema = z.object({
 		state: z.string().max(64).nullish(),
 		administratorLogin: z.string().max(128).nullish(),
 		network: z.object({ delegatedSubnetResourceId: z.string().max(1024).nullish() }).nullish(),
+		backup: z.object({ earliestRestoreDate: z.string().max(64).nullish(), backupRetentionDays: z.number().nullish() }).nullish(),
 	}),
 })
 const anything = z.unknown()
@@ -93,13 +99,16 @@ export function postgresClient(options: ArmClientOptions, scope: ArmScope): Post
 			const request = { method: 'GET', path: path(name), apiVersion: POSTGRES_API_VERSION } as const
 			try {
 				const { value } = await arm.call('FlexibleServers.Get', request, serverSchema, signal)
-				const { administratorLogin, network, state } = value.properties
+				const { administratorLogin, backup, network, state } = value.properties
 				const subnet = network?.delegatedSubnetResourceId
+				const restorableFromMs = Date.parse(backup?.earliestRestoreDate ?? '')
 				return {
 					state: stateOf(state),
 					location: value.location.toLowerCase().replaceAll(' ', ''),
 					...(subnet == null ? {} : { subnetId: subnet }),
 					...(administratorLogin == null ? {} : { administrator: administratorLogin }),
+					...(Number.isNaN(restorableFromMs) ? {} : { restorableFromMs }),
+					...(backup?.backupRetentionDays == null ? {} : { backupDays: backup.backupRetentionDays }),
 				}
 			} catch (error) {
 				if (isNotFound(error)) return null

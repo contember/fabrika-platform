@@ -40,13 +40,13 @@ function blob(change: { readonly answer?: (range: string) => Response | null; re
 describe("a registry run's log", () => {
 	test('is answered a whole line at a time, each once, and its last line when the run ended', async () => {
 		const { state, reader } = blob()
-		expect(await reader.next(false, live)).toEqual({ lines: [], atEnd: true })
+		expect(await reader.next(false, live)).toEqual({ lines: [], state: 'end' })
 		state.text = 'step 1\nstep 2: příliš'
-		expect(await reader.next(false, live)).toEqual({ lines: ['step 1'], atEnd: true })
+		expect(await reader.next(false, live)).toEqual({ lines: ['step 1'], state: 'end' })
 		state.text += ' dlouhý\r\n\nerror: no such file'
-		expect(await reader.next(false, live)).toEqual({ lines: ['step 2: příliš dlouhý'], atEnd: true })
-		expect(await reader.next(true, live)).toEqual({ lines: ['error: no such file'], atEnd: true })
-		expect(await reader.next(true, live)).toEqual({ lines: [], atEnd: true })
+		expect(await reader.next(false, live)).toEqual({ lines: ['step 2: příliš dlouhý'], state: 'end' })
+		expect(await reader.next(true, live)).toEqual({ lines: ['error: no such file'], state: 'end' })
+		expect(await reader.next(true, live)).toEqual({ lines: [], state: 'end' })
 		// One URL served all of it: a range past the end is no reason to ask for another.
 		expect(state.asked).toBe(1)
 	})
@@ -55,7 +55,7 @@ describe("a registry run's log", () => {
 		const { state, reader } = blob()
 		state.text = `${'a'.repeat(RUN_LOG_PAGE_BYTES - 2)}\n${'b'.repeat(RUN_LOG_PAGE_BYTES + 5)}\nend\n`
 		const pages = [await reader.next(false, live), await reader.next(false, live), await reader.next(false, live)]
-		expect(pages.map(({ atEnd }) => atEnd)).toEqual([false, false, true])
+		expect(pages.map((page) => page.state)).toEqual(['more', 'more', 'end'])
 		expect(pages.map(({ lines }) => lines.map((line) => line.length))).toEqual([[RUN_LOG_PAGE_BYTES - 2], [RUN_LOG_PAGE_BYTES], [5, 3]])
 	})
 
@@ -63,6 +63,13 @@ describe("a registry run's log", () => {
 		const { state, reader } = blob()
 		state.text = `\u001b[31mfailed\u001b[0m to fetch https://x.blob.core.windows.net/c/b?sv=1&sig=c2VjcmV0&se=2\u0007\n`
 		expect((await reader.next(false, live)).lines).toEqual(['failed to fetch https://x.blob.core.windows.net/c/b?sv=1&sig=…&se=2'])
+		// As JSON prints a URL, under another cloud's name, and with the one-character form of an escape sequence's start.
+		state.text += '{"url":"https://x/b?sv=1\\u0026sig=c2VjcmV0\\u0026se=2"}\n\u009bhttps://y/b?X-Amz-Signature=c2VjcmV0&a=1\ndesign=flat\n'
+		expect((await reader.next(false, live)).lines).toEqual([
+			'{"url":"https://x/b?sv=1\\u0026sig=…\\u0026se=2"}',
+			'https://y/b?X-Amz-Signature=…&a=1',
+			'design=flat',
+		])
 	})
 
 	test('that cannot be read has no lines, throws nothing and asks for its URL again', async () => {
@@ -75,7 +82,7 @@ describe("a registry run's log", () => {
 		]
 		for (const answer of answers) {
 			const { state, reader } = blob({ answer })
-			expect(await reader.next(false, live)).toEqual({ lines: [], atEnd: true })
+			expect(await reader.next(false, live)).toEqual({ lines: [], state: 'unread' })
 			await reader.next(true, live)
 			expect(state.asked).toBe(2)
 		}
@@ -91,7 +98,7 @@ describe("a registry run's log", () => {
 	test('is asked for only at a signed blob URL', async () => {
 		for (const url of [null, 'https://evil.example/logs/cf1?sig=x', 'http://acrtask.blob.core.windows.net/logs/cf1?sig=x']) {
 			const { state, reader } = blob({ url })
-			expect(await reader.next(true, live)).toEqual({ lines: [], atEnd: true })
+			expect(await reader.next(true, live)).toEqual({ lines: [], state: 'unread' })
 			expect(state.ranges).toEqual([])
 		}
 	})

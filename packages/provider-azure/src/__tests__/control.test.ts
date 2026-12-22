@@ -16,7 +16,7 @@ import type {
 import { describe, expect, test } from 'bun:test'
 import { schemaFromContract } from '../../../app/src/contract/platform'
 import { notesArtifact } from '../../../auth-core/src/__tests__/fixtures/notes-artifact'
-import { azureDatabaseCertificates, azureDatabaseValues } from '../application-database'
+import { azureDatabaseCertificates, azureDatabaseValues, azureRestorePoint } from '../application-database'
 import type { AcrRunRequest } from '../azure/acr'
 import type { BlobBlockWriter } from '../azure/blob-upload'
 import type { ContainerAppSpec, JobSpec } from '../azure/container-apps'
@@ -190,7 +190,7 @@ class Fake {
 			},
 			edge: { getEdge: async () => null, getCertificate: async () => null, putCertificate: async () => {} },
 			blobWriter: () => this.writer,
-			runLog: () => ({ next: async () => ({ lines: [], atEnd: true }) }),
+			runLog: () => ({ next: async () => ({ lines: [], state: 'end' }) }),
 		}
 	}
 
@@ -470,6 +470,58 @@ describe('the Azure control provider', () => {
 		expect(dry.calls).toEqual([])
 	})
 
+	test('migrations that may change stored data run once the server can be restored to the moment before them', async () => {
+		const backupBeforeMigrations = { migrations: ['20260101000000_drop.sql'] }
+		const nowMs = Date.parse('2026-12-01T10:00:00.000Z')
+		const events = new Recorder()
+		const fake = new Fake()
+		fake.database = { ...READY, restorableFromMs: nowMs - 1000, backupDays: 7 }
+		const provider = fake.provider({ now: () => nowMs })
+		const outcome = await provider.deploy(deployInput({ environment: withTables, backupBeforeMigrations, events }))
+		expect(events.lines).toContain(
+			`  before 20260101000000_drop.sql: the database server ${DATABASE} can be restored to 2026-12-01T10:00:00.000Z, for 7 days`,
+		)
+		expect(outcome).toMatchObject({ state: 'succeeded' })
+		const started = fake.calls.findIndex((call) => call.startsWith('startJob'))
+		expect(fake.calls[started - 1]).toBe(`getServer ${DATABASE}`)
+
+		// Without a database there is no migration to run, and nothing is asked.
+		const plain = new Fake()
+		expect(await plain.provider().deploy(deployInput({ backupBeforeMigrations }))).toMatchObject({ state: 'succeeded' })
+		expect(plain.calls).not.toContain(`getServer ${DATABASE}`)
+	})
+
+	test('a restore point waits for the first backup of a new server, not for ever, and fails where the server does not serve', async () => {
+		const start = Date.parse('2026-12-01T10:00:00.000Z')
+		let nowMs = start
+		let server: DatabaseServer | null = READY
+		const lines: string[] = []
+		const look = azureRestorePoint({
+			server: DATABASE,
+			databases: { getServer: async () => server },
+			migrations: ['20260101000000_drop.sql'],
+			log: (line) => lines.push(line),
+			now: () => nowMs,
+		})
+		const { signal } = new AbortController()
+		expect(await look(signal)).toMatchObject({ state: 'pending' })
+		// An earliest moment that is still to come is no backup, and a server at work on something is waited for.
+		server = { ...READY, restorableFromMs: start + 60_000 }
+		expect(await look(signal)).toMatchObject({ state: 'pending' })
+		server = { ...READY, state: 'working', restorableFromMs: start - 1 }
+		expect(await look(signal)).toMatchObject({ state: 'pending' })
+		expect(lines).toEqual([])
+		nowMs = start + 15 * 60_000
+		server = READY
+		expect(await look(signal)).toMatchObject({ state: 'failed', reason: expect.stringContaining('20260101000000_drop.sql') })
+		server = { ...READY, restorableFromMs: start }
+		expect(await look(signal)).toEqual({ state: 'active' })
+		for (const gone of [null, { ...READY, state: 'down' }] as const) {
+			server = gone
+			expect(await look(signal)).toMatchObject({ state: 'failed', reason: expect.stringContaining('does not serve') })
+		}
+	})
+
 	test('a dry run calls nothing', async () => {
 		const fake = new Fake()
 		expect(await fake.provider().deploy(deployInput({ dryRun: true }))).toEqual({ state: 'succeeded', artifactState: 'not_applicable' })
@@ -518,7 +570,6 @@ describe('the Azure control provider', () => {
 		const cases = [
 			{ input: deployInput({ environment: environmentOf({ access: undefined }) }), message: 'no approved contract' },
 			{ input: deployInput({ environment: environmentOf({ kind: 'dev' }) }), message: 'dev environment' },
-			{ input: deployInput({ backupBeforeMigrations: { migrations: ['20260101000000_drop.sql'] } }), message: '20260101000000_drop.sql' },
 			{ input: deployInput({ app: { id: 'notes', source: { repoUrl: 'https://github.com/example/notes', ref: 'main' } } }), message: 'exact commit' },
 			{ input: deployInput({ app: { id: 'notes', source: { repoUrl: 'https://gitlab.com/example/notes', ref: COMMIT } } }), message: 'GitHub' },
 			{ input: deployInput({ vars: { API_TOKEN: 'also-a-variable' } }), message: 'both a variable and a secret' },

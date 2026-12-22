@@ -323,7 +323,13 @@ a `dataLoss` statement of any kind, deleting, overwriting or not known to keep e
 precedes the provider and survives a failed run, so a retry after a failed deploy is backed up again. On Zerops,
 Control hands them to the provider as `backupBeforeMigrations`, and the deploy backs up the application's database and
 waits until the backup is listed before a version that runs them can start; a backup that fails or does not finish
-fails the run with nothing deployed ([`zerops-platform.md`](../reference/zerops-platform.md)). On Cloudflare the
+fails the run with nothing deployed ([`zerops-platform.md`](../reference/zerops-platform.md)). On Azure the restore
+point is a moment: the namespace's database server is backed up continuously and restores to any moment of its last
+days, so the deploy takes nothing. Right before the first migration it checks that the server restores back from now,
+waits for the first backup of a new server, writes the moment into the run log, and otherwise fails the run with
+nothing deployed. An on-demand backup would add nothing to that, and Azure offers none at the burstable sizes, the
+default among them. Azure stores the last minutes of the server's log with a delay of up to five, so they would be lost
+only together with the server ([`azure-platform.md`](../reference/azure-platform.md)). On Cloudflare the
 restore point is the bookmark the new version's migrating boot records just before its one transaction
 ([ADR-0069](0069-control-reaches-an-application-environments-object.md) §3), with no backup and no read-only window;
 for a candidate whose release does not record it, the read-only migration phase takes a backup

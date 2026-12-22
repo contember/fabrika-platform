@@ -149,8 +149,9 @@ provider whose artifact is the contract alone needs a form without a manifest fi
 
 Control hands `backupBeforeMigrations` to a provider without `dataOperations`
 (`packages/provider-contract/src/control.ts`), and that provider backs up itself, as Zerops does. Each cloud has one call
-for it (an RDS snapshot, a Flexible Server on-demand backup, a Cloud SQL backup run), and its `backups` read for the
-console's view is one read of the managed database.
+for it (an RDS snapshot, a Cloud SQL backup run) but Azure, whose server restores to the moment before the migrations
+and offers no on-demand backup at its burstable sizes. Its `backups` read for the console's view is one read of the
+managed database.
 
 ### N12. The application roles on a managed PostgreSQL (live check, per cloud)
 

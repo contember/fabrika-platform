@@ -9,7 +9,8 @@
 // - `build`: the registry run is scheduled (`azureBuildRun`), its id recorded, and the run polled to its end. The
 //   image's digest is read from the run's output images by the run's tag, never from its log.
 // - `init`: the job is put with the run's image, and each init command runs once as one execution of it, in order,
-//   and must succeed. `migrationRequested` is recorded before the first start, the execution's name after each.
+//   and must succeed. `migrationRequested` is recorded before the first start, the execution's name after each. Before
+//   migrations that may change stored data, the database server must be restorable to that moment (`restorePoint`).
 // - `update`: `appUpdateRequested` is recorded before the one call that activates anything, the container app's PUT,
 //   which creates the app on the environment's first run and makes a new revision on every later one.
 // - `rollout`: the run's own revision is polled to its verdict (`azureRunAttempt`'s `observe`).
@@ -24,7 +25,7 @@
 // rollback. A dry run calls nothing.
 //
 // The registry run's log is relayed into the run log while the build runs, and its rest once it ended, however it
-// ended (`azure/run-log.ts`). A log that cannot be read fails nothing.
+// ended (`azure/run-log.ts`). A cancelled run keeps what was read until then. A log that cannot be read fails nothing.
 
 import type { ContainerImage } from '@fabrika/app/build'
 import {
@@ -40,7 +41,7 @@ import type { AcrClient, AcrRun } from './azure/acr'
 import { AzureError, isThrottled } from './azure/arm'
 import type { BlobBlockWriter } from './azure/blob-upload'
 import { checkWorkloadSpecs, type ContainerAppsClient, type JobExecution, type ProvisioningState } from './azure/container-apps'
-import type { RunLogReader } from './azure/run-log'
+import type { RunLogPage, RunLogReader } from './azure/run-log'
 import { azureBuildRun, azureImageTag } from './build'
 import { type AzureEnvironmentResources, azureImageReference, azureRevisionSuffix } from './resources'
 import { AZURE_RUN_DEADLINE_MS, azureRunAttempt, type RecordedCheckpoint } from './run-attempt'
@@ -55,6 +56,8 @@ const REPEAT_BACKOFF_MS = 1000
 /** How many pages of a build's log are read after it ended, and for how long at most. */
 const DRAIN_PAGES = 16
 const DRAIN_TIMEOUT_MS = 15_000
+/** The wait before a page that could not be read is asked for again. */
+const DRAIN_REPEAT_MS = 1000
 
 export type AzureDeployStepId = 'token' | 'upload' | 'build' | 'init' | 'update' | 'rollout'
 
@@ -103,6 +106,11 @@ export interface AzureDeployInput {
 	readonly workload: Omit<AzureWorkloadInput, 'resources' | 'registry' | 'image' | 'rendered' | 'revisionSuffix'>
 	readonly clients: AzureDeployClients
 	readonly source: AzureSourceUpload
+	/**
+	 * Present when the migrations may change stored data: polled right before the first init command, which starts once it
+	 * is `active` (`azureRestorePoint`). Anything else fails the run with no migration run and the app untouched.
+	 */
+	readonly restorePoint?: (signal: AbortSignal) => Promise<RunObservation>
 	readonly events: ProviderRunEvents
 	readonly signal: AbortSignal
 	readonly dryRun: boolean
@@ -297,10 +305,10 @@ export async function azureDeploy(input: AzureDeployInput): Promise<AzureDeployR
 			// The run as last read: its output images are there once it succeeded.
 			const last = { run: scheduled }
 			const runLog = clients.runLog(scheduled.runId)
-			const relay = async (ended: boolean, read: AbortSignal): Promise<boolean> => {
+			const relay = async (ended: boolean, read: AbortSignal): Promise<RunLogPage['state']> => {
 				const page = await runLog.next(ended, read)
 				for (const line of page.lines) log(`  │ ${line}`)
-				return page.atEnd
+				return page.state
 			}
 			try {
 				await settle(attempt, checkpoint, async (read) => {
@@ -311,11 +319,18 @@ export async function azureDeploy(input: AzureDeployInput): Promise<AzureDeployR
 					return runObservation(current)
 				})
 			} finally {
-				// Under a deadline of its own: a cancelled run's signal has aborted, and its log says how far it came.
-				const drain = AbortSignal.timeout(DRAIN_TIMEOUT_MS)
-				let atEnd = false
-				for (let page = 0; page < DRAIN_PAGES && !atEnd; page += 1) atEnd = await relay(true, drain)
-				if (!atEnd) log(`  [warn] the build's log goes on; registry run ${scheduled.runId} has all of it`)
+				// A cancelled run is over at once (`runSteps` waits for no step): it keeps the lines read until then.
+				const drain = AbortSignal.any([signal, AbortSignal.timeout(DRAIN_TIMEOUT_MS)])
+				let state: RunLogPage['state'] = 'more'
+				for (let page = 0; page < DRAIN_PAGES && state !== 'end' && !drain.aborted; page += 1) {
+					// A page that could not be read is asked for again: the last lines say why a build failed.
+					if (state === 'unread') await sleep(DRAIN_REPEAT_MS, drain).catch(() => {})
+					state = await relay(true, drain)
+				}
+				if (state !== 'end' && !signal.aborted) {
+					const why = state === 'more' ? 'goes on' : 'could not be read to its end'
+					log(`  [warn] the build's log ${why}; registry run ${scheduled.runId} has all of it`)
+				}
 			}
 			const tag = azureImageTag(token)
 			const pushed = last.run.images.find((candidate) => candidate.repository === resources.repository && candidate.tag === tag)
@@ -336,6 +351,10 @@ export async function azureDeploy(input: AzureDeployInput): Promise<AzureDeployR
 					const job = await clients.apps.getJob(resources.job, read)
 					return job === null ? { state: 'pending', status: 'unconfirmed' } : jobObservation(job.provisioningState)
 				})
+			}
+			// The last thing before the first start: what the old version writes until then is in the restore point.
+			if (input.restorePoint !== undefined) {
+				await settle(waitingOn("the database server's restore point"), recorded(context), input.restorePoint)
 			}
 			for (const [index, execution] of init.executions.entries()) {
 				// The marker before the start, without the previous command's execution: that one has ended.
