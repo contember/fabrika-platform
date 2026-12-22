@@ -36,14 +36,17 @@ Cloud Run on these points, from Google's documentation read in November 2026 (no
 - An internal-ingress service admits any internal source of the project. Keeping it to one caller takes
   `roles/run.invoker` and a Google ID token on every request. Caddy, which is the proxy, does not mint those, so the
   proxy would need a sidecar or a plugin of ours.
-- Custom domain mapping is in preview and not offered in `europe-west3`, so a load balancer is needed anyway.
+- Custom domain mapping is in preview and not offered in `europe-west3`, so a load balancer is needed anyway. This
+  point does not separate the two: Autopilot needs a load balancer for the installation's domains too.
 
 GKE Autopilot on the same points: pods from 0.25 vCPU (lower with bursting), billed per second on what they request;
 Jobs; NetworkPolicy enforced by default (Dataplane V2); Workload Identity always on; the cluster fee is covered by a
 monthly credit for one Autopilot or zonal cluster per billing account. The same six services cost about $70 a month in
-compute on Autopilot and about $300 on Cloud Run. **Both figures are estimates at US list prices** from Google's pricing
-pages ([the running cost](../ideas/gcp-provider.md#running-cost-of-one-small-installation)); prices in `europe-west3`
-were not read and are higher.
+compute on Autopilot and about $300 on Cloud Run with every service billed instance-based; the two proxies keep no
+timers and could bill per request, which brings Cloud Run nearer $200 plus their request time. **All three figures are
+estimates at US list prices** from Google's pricing pages
+([the running cost](../ideas/gcp-provider.md#running-cost-of-one-small-installation)); prices in `europe-west3` were
+not read and are higher.
 
 Autopilot brings Kubernetes, which Fabrika has not driven before: a rollout does not roll back by itself, and RBAC,
 NetworkPolicy and the Gateway API are new ways to be wrong. AWS and Azure would reuse the same code for an operator who
@@ -63,7 +66,9 @@ We will build the Google Cloud provider on GKE Autopilot, with code of our own f
 1. **GKE Autopilot is the compute.** One Google Cloud project and one regional Autopilot cluster per installation. A
    Fabrika namespace (ADR-0014) is a Kubernetes namespace with a default-deny NetworkPolicy; an application's pods admit
    traffic only from their namespace proxy's pods, on the application's port. An application environment is a
-   Deployment behind a ClusterIP Service. Its migration is a Job with the new image, run to completion before the
+   Deployment behind a ClusterIP Service. Its pods run under a service account of their own namespace that holds no
+   Google role and no RBAC binding, with `automountServiceAccountToken: false`; no Google role is ever granted to a
+   principal set that takes in a namespace's service accounts. Its migration is a Job with the new image, run to completion before the
    Deployment changes; a failed Job fails the run and changes nothing that serves. The Deployment rolls with
    `maxUnavailable: 0` and the contract's health endpoint as its readiness probe. A rollout that fails (past its
    progress deadline, or a pod that never gets ready) is reverted by Control, which writes the previous pod template
@@ -127,11 +132,12 @@ code relies on and no live project has confirmed is marked `UNVERIFIED:` beside 
 ## Alternatives considered
 
 - **Cloud Run.** The closest match to the AWS and Azure providers and the quickest to build: a service, a job for the
-  migration, Cloud Build. Rejected for the four points in the context: about four times the compute cost for an
-  installation's always-on services (an estimate, $300 against $70 a month at US list prices), no run-to-completion
-  step before a revision, a private service that every internal caller of the project reaches unless the proxy mints
-  Google ID tokens, and no custom domains without a load balancer in the installation's region. Its newer features
-  (sidecars with a start order, volume mounts, Direct VPC egress) change none of these.
+  migration, Cloud Build. Rejected for three of the points in the context: about three to four times the compute cost
+  for an installation's always-on services (estimates at US list prices: $200 to $300 against $70 a month), no
+  run-to-completion step before a revision, and a private service that every internal caller of the project reaches
+  unless the proxy mints Google ID tokens. Both need a load balancer for custom domains; Cloud Run's own domain mapping,
+  a preview not offered in the installation's region, would not save it. Its newer features (sidecars with a start
+  order, volume mounts, Direct VPC egress) change none of these.
 - **GKE Standard or Compute Engine.** Nodes to size, patch and pay for when idle, for nothing Fabrika needs.
 - **The Kubernetes code inside the provider.** Quicker to start, but an EKS or AKS provider would copy it, and the
   boundary between "what Kubernetes does" and "what Google does" would blur in the tests too.
