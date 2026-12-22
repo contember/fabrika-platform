@@ -339,7 +339,12 @@ describe('the Azure control provider', () => {
 	test("the provider carries the namespace capability over the installation's network", () => {
 		const provider = new Fake().provider()
 		const plan = provider.namespaces?.operator?.plan({ id: 'shared', env: 'prod', preset: 'cheap', options: { subnetPrefix: '10.20.1.0/27' } })
-		expect(plan?.presentation.facts).toContainEqual({ label: 'Subnet', value: 'fabrika/n6-shared-prod', resource: true })
+		// The console lists the marked facts for the operator to delete, so what the namespaces share is not among them.
+		expect(plan?.presentation.facts.filter((fact) => fact.resource === true)).toEqual([
+			{ label: 'Managed environment', value: 'n6-shared-prod', resource: true },
+			{ label: 'Subnet', value: 'fabrika/n6-shared-prod', resource: true },
+		])
+		expect(plan?.presentation.facts).toContainEqual({ label: 'Logs', value: 'fabrika-applications' })
 		// The namespace it plans is one a deploy accepts as the environment's placement.
 		if (plan === undefined) throw new Error('the provider plans no namespace')
 		expect(checkAzureNamespaceTarget(plan.namespace, target)).toMatchObject({ managedEnvironment: 'n6-shared-prod' })

@@ -191,8 +191,10 @@ Open points of the foundation:
   which the foundation makes. Control writes the diagnostic setting that sends a namespace's console and system logs
   there on every pass over the namespace. By reports of others, not by Microsoft's page on the setting, Azure asks
   whoever names a workspace in one for `workspaces/sharedKeys/action`, so Control's role holds it: it reads the
-  workspace's keys, and the workspace takes no key. Every namespace's logs are in that one workspace, for whoever may
-  read the group; Fabrika shows none of them itself. Unverified until a live installation.
+  workspace's keys, and the workspace takes no key. The role is assigned on the group, so **put no other Log Analytics
+  workspace into the applications' group**: Azure lets a new one take keys, and Control could read them. Every
+  namespace's logs are in that one workspace, for whoever may read the group; Fabrika shows none of them itself.
+  Unverified until a live installation (check 12).
 - Each managed environment in a network of one's own gets one more resource group that Azure manages (`ME_…`), outside
   the installation's two groups and outside Control's role.
 
@@ -370,3 +372,6 @@ verified: whether Azure accepts the identity's token for the container is a live
 11. Isolation: from a container in namespace A, an app of namespace B is unreachable by its internal name and by an
     address of B's subnet; and from the internet, no app of either is reachable through its environment's public
     address.
+12. The applications' logs: that Azure accepts Control's diagnostic setting on a namespace's managed environment, and
+    the same one again; whether it still does without `workspaces/sharedKeys/action`, which then leaves the role; and
+    that a line an application prints arrives in `fabrika-applications`, which takes no key.
