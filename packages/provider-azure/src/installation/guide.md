@@ -65,9 +65,11 @@ inside it.
    and assign roles in them (Owner of the subscription, or User Access Administrator beside Contributor).
    It asks for `databaseAdminPassword`, the password of the database's administrator (`fabrika_admin`): 32 to 128
    letters and digits, with a capital letter, a small one and a digit. Generate it and keep it in your own secret store
-   first. Type it at the prompt, not on the command line, which your shell's history keeps. `install` asks for it
-   once more and keeps it in the setup's key vault; no output answers it. Another deployment of the template asks again and sets what you type: give the same
-   password unless you mean to change it.
+   first. Type it at the prompt, not on the command line, which your shell's history keeps. `install` reads it
+   from a variable and keeps it in the setup's key vault; no output answers it. Another deployment of the template asks
+   again and sets what you type: give the same password unless you mean to change it. After a change, write the new one
+   into the setup's key vault as well (a new version of `fabrika-azure-database-admin-password`), or the next upgrade
+   cannot sign in to the database.
 5. Save the deployment's outputs in a file, which `install` and every `upgrade` read. They hold names and ids, no
    secret. The deployment is named after the template's file unless you named it:
 
@@ -124,7 +126,15 @@ Use one path for the installation's whole life.
 
 `install` brings the platform's services up on the foundation, and `upgrade` moves them to another release. Both run on
 your machine, from a clone of fabrika's repository with the release's tag checked out and nothing changed in it: the
-images are built from that commit, and the templates come from its code. They need `git` 2.38 or newer and the Azure CLI.
+images are built from that commit, and the templates come from its code. They need `git` 2.38 or newer, the Azure CLI,
+and Bun at the version in the clone's `.bun-version`. After every checkout, before the command:
+
+```bash
+bun install --frozen-lockfile
+```
+
+The dependencies of another release would stop the command, or run it with code the release was not tested with.
+Without `--frozen-lockfile` the install may change `bun.lock`, and the command then refuses the checkout.
 
 1. Choose three host names for IAM, the console and Operations, each of at least three labels and none the apex of its
    zone, such as `id.apps.example.com`.
@@ -156,9 +166,11 @@ images are built from that commit, and the templates come from its code. They ne
 `upgrade`, which finishes it. Do not run two at once.
 
 **An upgrade** takes the file of the outputs and the base image alone. Everything else it reads from the record in the
-setup's key vault (`installation-record`), which the install wrote. Check out the new release's tag first:
+setup's key vault (`installation-record`), which the install wrote. Check out the new release's tag first and
+install its dependencies; the question names the tag it found:
 
 ```bash
+bun install --frozen-lockfile
 bun packages/cli/src/index.ts platform upgrade --provider=azure --coordinates=outputs.json --base-image=<image@sha256:...>
 ```
 
