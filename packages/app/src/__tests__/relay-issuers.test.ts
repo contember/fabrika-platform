@@ -363,6 +363,20 @@ describe("an issuer's key set", () => {
 		expect(calls).toHaveLength(2)
 	})
 
+	test('with a set held, a refresh its own request cancelled does not hold back the next request', async () => {
+		const net = network(() => jwksAnswer([RSA_JWK]))
+		const { registry, clock } = registryAt(net.fetch)
+		expect((await verifyToken(registry, CI, await sign(claimsAt(clock.now)), AUDIENCE)).ok).toBe(true)
+		clock.now += MINUTE
+		net.state.answer = () => jwksAnswer([RSA_JWK, ROTATED_JWK])
+		const rotatedToken = () => sign(claimsAt(clock.now), { key: rotated.privateKey, kid: 'rsa-2' })
+		const cancelled = new AbortController()
+		cancelled.abort()
+		expect(await verifyToken(registry, CI, await rotatedToken(), AUDIENCE, cancelled.signal)).toEqual({ ok: false, reason: 'unavailable' })
+		expect((await verifyToken(registry, CI, await rotatedToken(), AUDIENCE)).ok).toBe(true)
+		expect(net.calls).toHaveLength(3)
+	})
+
 	test('concurrent requests with no set each fetch, and an older fetch that finishes last answers the newer set', async () => {
 		const answers: ((response: Response) => void)[] = []
 		const calls: string[] = []

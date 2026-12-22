@@ -312,11 +312,16 @@ async function currentSet(
  * later fetch that finished first may have put there.
  */
 async function refresh(registry: JwksRegistry, state: SourceState, issuer: RelayIssuerArtifact, signal: AbortSignal | undefined): Promise<HeldSet> {
+	const previousAttemptAt = state.lastAttemptAt
+	const started = state.fetches + 1
 	try {
 		return await fetchSet(registry, state, issuer, signal)
 	} catch (error) {
 		if (error instanceof JwksUnavailable && signal?.aborted !== true) {
 			state.lastFailureAt = registry.now()
+		} else if (signal?.aborted === true && state.fetches === started) {
+			// A fetch its own request cancelled was no attempt: the next request may fetch at once.
+			state.lastAttemptAt = previousAttemptAt
 		}
 		throw error
 	}
