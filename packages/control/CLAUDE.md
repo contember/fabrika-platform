@@ -1296,6 +1296,11 @@ other environment, before the provider prepares anything, and the write maps a r
   `app.owner.set` with both ids; Control neither resolves nor checks the id, and no check may read it. `apps.get` answers it to a person only, and
   a builder receipt never holds it (`toBuilderAppDto`): released builders parse both strictly. The `registry` gate
   still judges a non-person's change, with the rest of `apps.update`.
+- **`fleet.list` answers every environment of the installation at once** (`src/api/fleet.ts`, `src/db/fleet.ts`), so it
+  needs `app.manage`, `deploy.read` and `namespace.manage`, each global, and filters nothing. It runs four statements
+  whatever the number of environments: add a fact to one of them, never a read per row, and never select a snapshot or
+  provider JSON column there. `frameworkStanding` (`approval/readers.ts`) shares its judgment with `readerFor`, so
+  `refused` is exactly what a deploy would refuse.
 - **Never log a secret/credential** (see root). The run row is written before the queue is touched (durable trigger).
 - **`fabrika.config.ts` is the source of truth** for fabrika's own resources; keep `oblaka.ts` a thin shim (see root).
 

@@ -48,6 +48,7 @@ import { dataImportUploadUseCase } from './api/data-import'
 import { failUnavailable } from './api/data-operation-result'
 import { type DataUseCaseContext, recoverDataOperationUseCase, startDataOperationUseCase } from './api/data-operations'
 import { fail } from './api/domain'
+import { listFleetUseCase } from './api/fleet'
 import {
 	adoptNamespaceUseCase,
 	createNamespaceUseCase,
@@ -552,6 +553,13 @@ export function createControlRpcRouter(
 					)
 				),
 			}),
+		}),
+		fleet: rpc.router({
+			list: rpc.procedure
+				.require(CONTROL_ACTIONS.APP_MANAGE)
+				.require(CONTROL_ACTIONS.DEPLOY_READ)
+				.require(CONTROL_ACTIONS.NAMESPACE_MANAGE)
+				.query(({ ctx }) => controlCall(() => listFleetUseCase(buildDeps(ctx.env, ctx.provider, ctx.auth)))),
 		}),
 		vault: rpc.router({
 			set: rpc.procedure.input(secretValueInput).require(CONTROL_ACTIONS.SECRET_MANAGE, ({ appId }) => appScope(appId)).mutation(({ ctx, input }) =>
