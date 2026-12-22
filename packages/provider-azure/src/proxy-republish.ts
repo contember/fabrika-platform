@@ -99,11 +99,12 @@ export async function republishAzureProxy(
 				const hosts = await settleAzureProxyHosts({ ...common, namespace, members, iam, clients, lookup, sleep, now, wait: input.wait })
 				namespace = hosts.namespace
 				for (let { settled } = started; !settled;) {
-					const server = await followAzureDatabase({ ...database, namespace })
+					const last = now() >= giveUpAt
+					const server = await followAzureDatabase({ ...database, namespace }, last && input.wait === 'active' ? started : undefined)
 					namespace = server.namespace
 					settled = server.settled
 					if (settled) break
-					if (now() >= giveUpAt) return { namespace, settled: false }
+					if (last) return { namespace, settled: false }
 					await context.sleep(AZURE_PROXY_POLL_MS, signal)
 				}
 				return { namespace, settled: hosts.settled || input.wait === 'active' }

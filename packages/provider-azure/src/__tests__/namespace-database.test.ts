@@ -210,6 +210,27 @@ describe("a namespace's database server", () => {
 		}
 	})
 
+	test('the last look of a pass that waited settles what Azure does not show, and nothing it shows being made', async () => {
+		const look = async (server: DatabaseServer | null, notTaken?: string, target = REQUESTED) =>
+			stepOf(await followAzureDatabase(setup(server).input(target), { notTaken }))
+		expect(await look(null)).toEqual([{ ...REQUESTED, databaseRefusal: 'ServerNotMade' }, true])
+		expect(await look(null, 'Conflict')).toEqual([{ ...REQUESTED, databaseRefusal: 'Conflict' }, true])
+		expect(await look(null, 'Conflict', SERVED)).toEqual([{ ...SERVED, databaseRefusal: 'ServerGone' }, true])
+		expect(await look({ state: 'working', location: INSTALLATION.location })).toEqual([REQUESTED, false])
+		// One that cannot be read is waited for, and settled by the last look too.
+		const unread = setup(null).input(REQUESTED)
+		const databases: PostgresClient = { ...unread.clients.databases, getServer: () => Promise.reject(answer('ServerBusy', 503, true)) }
+		const input = { ...unread, clients: { databases } }
+		expect(stepOf(await followAzureDatabase(input))).toEqual([REQUESTED, false])
+		expect(stepOf(await followAzureDatabase(input, {}))).toEqual([{ ...REQUESTED, databaseRefusal: 'ServerBusy' }, true])
+	})
+
+	test('a refusal goes with the last member that needs a server', async () => {
+		const { calls, input } = setup(null, { members: [member()] })
+		expect(stepOf(await startAzureDatabase(input({ ...REQUESTED, databaseRefusal: 'SkuNotAvailable' })))).toEqual([REQUESTED, true])
+		expect(calls).toEqual(['checkpoint'])
+	})
+
 	test('a pass that is cut off records no refusal', async () => {
 		const { events, input } = setup(null, { refused: answer('aborted', 0) })
 		expect((await failure(startAzureDatabase({ ...input(PLANNED), signal: AbortSignal.abort() }))).message).toContain('aborted')

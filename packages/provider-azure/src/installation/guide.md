@@ -311,8 +311,10 @@ add one in Azure if you want it, Control does not need the right to delete.
 
 If the server cannot be made (Azure does not offer the size in the region, or a quota is spent) or is stopped, the
 namespace's page says why, with Azure's error code. Only the applications with a database cannot be deployed then; the
-others are not affected. Every reconcile tries again, so raise the quota or start the server and reconcile. The size is
-chosen only at the plan: if the region does not offer it, plan another namespace with another size.
+others are not affected. Every reconcile tries again, so raise the quota or start the server and reconcile. A server
+that Azure accepted and still does not show after 15 minutes is reported the same way; until it is there, every deploy
+in the namespace first waits those 15 minutes for it. The size is chosen only at the plan: if the region does not offer
+it, plan another namespace with another size.
 
 The servers of all namespaces are in one subnet (`databases`) with no public endpoint. An application of any namespace
 can open a connection to any of them; what stops it is that each server has its own passwords. Within one namespace the

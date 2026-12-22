@@ -88,6 +88,8 @@ export interface AzureDatabaseStepInput extends AzureProxyStepInput {
 export interface AzureDatabaseStep {
 	readonly namespace: ProviderDeploymentNamespace
 	readonly settled: boolean
+	/** Azure's code where it did not take this pass's request but may show a server later. */
+	readonly notTaken?: string
 }
 
 /** Records how far the server is and why it is refused; nothing where the target says so already. */
@@ -103,19 +105,20 @@ async function recorded(
 	return namespace
 }
 
-/** What a failed call says of the server: Azure's code, or `undefined` where a later look may be answered. */
-function refusalOf(error: unknown, signal: AbortSignal): string | undefined {
+/** What a failed call says of the server: Azure's code, and whether a later look may be answered. */
+function refusalOf(error: unknown, signal: AbortSignal): { readonly code: string; readonly later: boolean } {
 	// A pass that was cut off says nothing of the server, and what is not Azure's answer is a fault of the pass.
 	if (!(error instanceof AzureError) || signal.aborted) throw error
 	// 409 is most likely an earlier request for the server, which Azure does not show yet (unverified).
-	return error.retryable || error.status === 409 ? undefined : error.code
+	return { code: error.code, later: error.retryable || error.status === 409 }
 }
 
 /** Asks for the namespace's server where a member needs one and there is none. It waits for nothing. */
 export async function startAzureDatabase(input: AzureDatabaseStepInput): Promise<AzureDatabaseStep> {
-	if (!needsAzureDatabase(input.members)) return { namespace: input.namespace, settled: true }
 	const { installation, signal } = input
 	const stored = checkAzureProvisionedNamespace(input.namespace, installation, input.proxySource)
+	// What was refused for a member that has left stops nobody any more.
+	if (!needsAzureDatabase(input.members)) return { namespace: await recorded(input, stored, stored.databaseState), settled: true }
 	const name = azureNamespaceDatabaseServer(installation, input.namespace)
 	const { databases } = input.clients
 	let { namespace } = input
@@ -134,28 +137,40 @@ export async function startAzureDatabase(input: AzureDatabaseStepInput): Promise
 		await databases.putServer(name, { location: installation.location, sku, virtualNetwork: input.virtualNetwork, password }, signal)
 	} catch (error) {
 		const refusal = refusalOf(error, signal)
-		if (refusal === undefined) return { namespace, settled: false }
+		if (refusal.later) return { namespace, settled: false, notTaken: refusal.code }
 		const target = checkAzureProvisionedNamespace(namespace, installation, input.proxySource)
-		return { namespace: await recorded({ ...input, namespace }, target, target.databaseState, refusal), settled: true }
+		return { namespace: await recorded({ ...input, namespace }, target, target.databaseState, refusal.code), settled: true }
 	}
 	const target = checkAzureProvisionedNamespace(namespace, installation, input.proxySource)
 	return { namespace: await recorded({ ...input, namespace }, target, 'requested'), settled: false }
 }
 
-/** One look at the server `startAzureDatabase` asked for, recorded. */
-export async function followAzureDatabase(input: AzureDatabaseStepInput): Promise<AzureDatabaseStep> {
+/**
+ * One look at the server `startAzureDatabase` asked for, recorded. `ranOut` marks the last look of a pass that waited:
+ * a server Azure still does not show is then recorded as refused, with the code its request met. Left unsettled, it
+ * would keep the namespace from `ready`, and so every application in it from a deploy, for as long as it is missing.
+ */
+export async function followAzureDatabase(
+	input: AzureDatabaseStepInput,
+	ranOut?: Pick<AzureDatabaseStep, 'notTaken'>,
+): Promise<AzureDatabaseStep> {
 	const { namespace } = input
 	if (!needsAzureDatabase(input.members)) return { namespace, settled: true }
 	const target = checkAzureProvisionedNamespace(namespace, input.installation, input.proxySource)
+	const gone: AzureDatabaseRefusal = 'ServerGone'
+	const notMade: AzureDatabaseRefusal = 'ServerNotMade'
 	let refusal: string | undefined
 	try {
 		const look = await lookAtAzureDatabase(input)
 		if (look.state === 'ready') return { namespace: await recorded(input, target, 'ready'), settled: true }
 		if (look.state === 'refused') refusal = look.reason
+		if (look.state === 'absent' && target.databaseState === 'ready') refusal = gone
+		else if (look.state === 'absent' && ranOut !== undefined) refusal = ranOut.notTaken ?? notMade
 	} catch (error) {
-		refusal = refusalOf(error, input.signal)
+		const { code, later } = refusalOf(error, input.signal)
+		if (!later || ranOut !== undefined) refusal = code
 	}
-	// Not there yet, or a request that was lost: the next pass asks again.
+	// Not there yet, or being made: a later look or the next pass, which asks again for a request that was lost.
 	if (refusal === undefined) return { namespace, settled: false }
 	return { namespace: await recorded(input, target, target.databaseState, refusal), settled: true }
 }
