@@ -50,6 +50,7 @@ export {
 	type GoogleBlobStoreOptions,
 	type GoogleStorageConnection,
 	parseGoogleStorageConnection,
+	WORKLOAD_IDENTITY_CREDENTIALS,
 } from './blob-google'
 export {
 	S3BlobStore,

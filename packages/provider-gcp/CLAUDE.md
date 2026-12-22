@@ -108,7 +108,8 @@ bun test
   Control's Google entry points and variables, and IAM, Control and Operations rendered from it (`gcpServiceObjects`): each
   a Deployment, a Service, a CronJob, a Secret named after its content and the NetworkPolicies of its callers. **A new
   variable of `packages/control/src/gcp/provider.ts` needs its entry in `GCP_PROVIDER_VARIABLES`**; a test compares them.
-  The buckets' variables, the platform's database and the proxy are not rendered yet, and no command applies any of it.
+  Control and Operations each keep their objects in a bucket only their account opens; its variables are the renderer's.
+  The platform's database and the proxy are not rendered yet, and no command applies any of it.
 
 ## Invariants
 
@@ -134,7 +135,7 @@ bun test
   that names its result sets `GCP_BUILD_ISOLATION_CHECKED`, never an option, a variable or a flag (`gcpControlProviderWith`, which takes it as an argument, is the tests' and not exported)
   ([Before the first deploy](../../docs/ideas/gcp-provider.md#before-the-first-deploy)).
 - **A build's log is not public.** It holds what every application's install scripts print. Only the build account writes
-  the log bucket and only Control's account reads it. The module writes both buckets' policies whole, because Google lets
+  the log bucket and only Control's account reads it. The module writes every bucket's policy whole, because Google lets
   every viewer of the project read a new bucket.
 - **Unverified facts stay marked `UNVERIFIED:`.** The identifier forms and API shapes follow Google's published
   references; none was checked against a project. Promote one only after a live check.

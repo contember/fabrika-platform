@@ -1,9 +1,11 @@
-# The sources and the logs of every application's builds, all applications together.
+# The installation's buckets: the sources and the logs of every application's builds, all applications together, and what
+# the platform's own services keep, Control its runs' logs and Operations its events' payloads and source maps.
 #
 # Each bucket's policy is written whole. A new bucket lets every viewer of the project read its objects
-# (roles/storage.legacyObjectReader), which here are private source code and whatever an install script printed. An
-# owner of the project keeps the right to manage the buckets and reads no object unless they grant it to themselves. A
-# storage role somebody holds on the whole project still counts: this policy cannot take it away.
+# (roles/storage.legacyObjectReader), which here are private source code, whatever an install script printed and the data
+# of applications' errors. An owner of the project keeps the right to manage the buckets and reads no object unless they
+# grant it to themselves. A storage role somebody holds on the whole project still counts: this policy cannot take it
+# away.
 
 locals {
   buckets = {
@@ -13,9 +15,17 @@ locals {
     build_logs = { name = "${local.bucket_prefix}-build-logs", days = 30 }
   }
 
+  # One service's each, so neither reads what the other keeps.
+  platform_buckets = {
+    run_logs   = { name = "${local.bucket_prefix}-run-logs", member = local.control_principal }
+    operations = { name = "${local.bucket_prefix}-operations", member = local.operations_principal }
+  }
+
+  owner_binding = { role = "roles/storage.legacyBucketOwner", members = ["projectOwner:${var.project_id}"] }
+
   bucket_bindings = {
     sources = [
-      { role = local.control_sources_role, members = [local.control_principal] },
+      { role = local.objects_role, members = [local.control_principal] },
       { role = "roles/storage.legacyObjectReader", members = ["serviceAccount:${local.build_account}"] },
     ]
     build_logs = [
@@ -26,6 +36,8 @@ locals {
     ]
   }
 }
+
+# --- The builds' --------------------------------------------------------------------------------------------------------
 
 resource "google_storage_bucket" "installation" {
   for_each = local.buckets
@@ -55,18 +67,49 @@ resource "google_storage_bucket" "installation" {
 resource "google_storage_bucket_iam_policy" "installation" {
   for_each = local.buckets
 
-  bucket = google_storage_bucket.installation[each.key].name
-  policy_data = jsonencode({
-    bindings = concat(
-      [{ role = "roles/storage.legacyBucketOwner", members = ["projectOwner:${var.project_id}"] }],
-      local.bucket_bindings[each.key],
-    )
-  })
+  bucket      = google_storage_bucket.installation[each.key].name
+  policy_data = jsonencode({ bindings = concat([local.owner_binding], local.bucket_bindings[each.key]) })
 
   # Google takes no role or member that does not exist, and a Kubernetes principal's pool comes with the cluster.
   depends_on = [
     google_container_cluster.installation,
-    google_project_iam_custom_role.control_sources,
+    google_project_iam_custom_role.objects,
     google_service_account.build,
+  ]
+}
+
+# --- The platform's -----------------------------------------------------------------------------------------------------
+
+# No rule deletes by age: the service's database says how long each object is kept, and the service deletes it.
+resource "google_storage_bucket" "platform" {
+  for_each = local.platform_buckets
+
+  name                        = each.value.name
+  location                    = var.region
+  uniform_bucket_level_access = true
+  public_access_prevention    = "enforced"
+
+  # Deleted is deleted here too. A run's log is also written whole with every addition, and Google would keep and charge
+  # each earlier version of it for seven days.
+  soft_delete_policy {
+    retention_duration_seconds = 0
+  }
+
+  depends_on = [google_project_service.installation]
+
+  lifecycle {
+    prevent_destroy = true
+  }
+}
+
+resource "google_storage_bucket_iam_policy" "platform" {
+  for_each = local.platform_buckets
+
+  bucket      = google_storage_bucket.platform[each.key].name
+  policy_data = jsonencode({ bindings = [local.owner_binding, { role = local.objects_role, members = [each.value.member] }] })
+
+  depends_on = [
+    google_container_cluster.installation,
+    google_project_iam_custom_role.objects,
   ]
 }

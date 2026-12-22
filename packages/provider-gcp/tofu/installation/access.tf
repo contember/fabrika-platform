@@ -1,17 +1,20 @@
-# What Control and the builds may do. No service account key exists: Control's pods get a short-lived token as their
-# Kubernetes service account (Workload Identity Federation for GKE, ADR-0101), and Cloud Build runs a build as the build
-# account.
+# What Control, Operations and the builds may do. No service account key exists: a service's pods get a short-lived token
+# as their Kubernetes service account (Workload Identity Federation for GKE, ADR-0101), and Cloud Build runs a build as
+# the build account. Operations has its one bucket (storage.tf) and nothing here; IAM calls nothing of Google's.
 
 locals {
   # Named by namespace and name alone, so a second cluster of this project would share it. One project, one cluster.
-  control_principal = join("", [
+  platform_principals = join("", [
     "principal://iam.googleapis.com/projects/${data.google_project.installation.number}",
     "/locations/global/workloadIdentityPools/${var.project_id}.svc.id.goog",
-    "/subject/ns/${var.control_namespace}/sa/${var.control_service_account}",
+    "/subject/ns/${var.control_namespace}/sa",
   ])
+  control_principal = "${local.platform_principals}/${var.control_service_account}"
+  # The account `src/installation/platform-services.ts` runs Operations as.
+  operations_principal = "${local.platform_principals}/operations"
 
-  control_role         = "projects/${var.project_id}/roles/fabrikaControl"
-  control_sources_role = "projects/${var.project_id}/roles/fabrikaControlSources"
+  control_role = "projects/${var.project_id}/roles/fabrikaControl"
+  objects_role = "projects/${var.project_id}/roles/fabrikaObjects"
 }
 
 # --- Control -----------------------------------------------------------------------------------------------------------
@@ -51,12 +54,13 @@ resource "google_project_iam_member" "control" {
   depends_on = [google_container_cluster.installation, google_project_iam_custom_role.control]
 }
 
-# Granted on the sources bucket alone (storage.tf). The right to list is there for the answer to a missing object, which
-# Control expects to be 404. UNVERIFIED: that Google answers 403 to a caller without it.
-resource "google_project_iam_custom_role" "control_sources" {
-  role_id     = "fabrikaControlSources"
-  title       = "Fabrika Control sources"
-  description = "Uploads and deletes the source archives of the builds."
+# Granted on single buckets only (storage.tf): to Control on the sources and its runs' logs, to Operations on its own.
+# Replacing an object takes the right to delete it. The right to list is there for the answer to a missing object, which
+# both expect to be 404. UNVERIFIED: that Google answers 403 to a caller without it.
+resource "google_project_iam_custom_role" "objects" {
+  role_id     = "fabrikaObjects"
+  title       = "Fabrika objects"
+  description = "Writes, reads and deletes the objects of the bucket it is granted on."
   permissions = [
     "storage.objects.create",
     "storage.objects.delete",

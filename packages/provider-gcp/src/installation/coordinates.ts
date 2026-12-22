@@ -30,6 +30,9 @@ export interface GcpCoordinates {
 	readonly buildServiceAccount: string
 	readonly sourcesBucket: string
 	readonly buildLogsBucket: string
+	/** Control's own bucket, of its runs' logs, and Operations' own. */
+	readonly runLogsBucket: string
+	readonly operationsBucket: string
 	readonly certificateMap: string
 	/** The balancer's reserved address: its name, which the Gateway takes it by, and the address itself. And its TLS policy. */
 	readonly balancer: { readonly name: string; readonly address: string; readonly sslPolicy: string }
@@ -54,6 +57,8 @@ const envelopeSchema = z.object({
 		buildServiceAccount: z.string().regex(SERVICE_ACCOUNT),
 		sourcesBucket: z.string().regex(BUCKET),
 		buildLogsBucket: z.string().regex(BUCKET),
+		runLogsBucket: z.string().regex(BUCKET),
+		operationsBucket: z.string().regex(BUCKET),
 		certificateMap: z.string().regex(CERTIFICATE_RESOURCE),
 		// The address's and the policy's name have the form of every Compute Engine resource's.
 		balancer: z.object({ name: z.string().regex(VPC_NETWORK), address: z.string().refine(isIPv4), sslPolicy: z.string().regex(VPC_NETWORK) }).strict(),
@@ -71,14 +76,17 @@ function refusedFields(error: z.ZodError): string {
 
 /**
  * Reads a coordinates envelope strictly: another provider, another version, a missing or an extra field fails, and so
- * do one bucket for the sources and the logs and a build account of another project than the payload's.
+ * do one bucket named twice, because each is open to others, and a build account of another project than the payload's.
  */
 export function parseGcpCoordinates(value: unknown): GcpCoordinates {
 	const parsed = envelopeSchema.safeParse(value)
 	if (!parsed.success) throw new Error(`gcp: the coordinates are refused at ${refusedFields(parsed.error)}`)
 	const payload = parsed.data.payload
-	if (payload.sourcesBucket === payload.buildLogsBucket) {
-		throw new Error("gcp: the coordinates are refused at payload.buildLogsBucket: it is the sources' bucket")
+	const buckets = [payload.sourcesBucket, payload.buildLogsBucket, payload.runLogsBucket, payload.operationsBucket]
+	for (const [index, field] of ['sourcesBucket', 'buildLogsBucket', 'runLogsBucket', 'operationsBucket'].entries()) {
+		if (buckets.indexOf(buckets[index] ?? '') !== index) {
+			throw new Error(`gcp: the coordinates are refused at payload.${field}: it is another field's bucket too`)
+		}
 	}
 	if (!payload.buildServiceAccount.endsWith(`@${payload.projectId}.iam.gserviceaccount.com`)) {
 		throw new Error('gcp: the coordinates are refused at payload.buildServiceAccount: it is not an account of the project')

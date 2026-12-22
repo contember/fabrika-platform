@@ -21,14 +21,16 @@
 //   its grace period; the server replaces the shell and handles the signal itself.
 // - **A pass of a service's maintenance** runs on the model's schedule with the service's account, variables and secrets.
 //   One that starts before a new release's migration ends may fail; the next one follows.
+// - **Control and Operations keep their objects in a bucket each**, which only that service's account may open; no key for
+//   it exists.
 //
-// NOT HERE YET, and nothing applies these objects until it is: the two buckets, which the OpenTofu module does not
-// make yet, and their variables; the platform's database; and the settling of the values and secrets this module is given.
+// NOT HERE YET, and nothing applies these objects until it is: the platform's database, and the settling of the values
+// and secrets this module is given.
 //
 // UNVERIFIED: that Autopilot takes the requested CPU and memory as they are, and starts a pod every minute for
 // Operations' maintenance soon enough and cheaply enough; no cluster was used.
 
-import { PLATFORM_SERVICES, type PlatformService, staticEnvironment, variableKey } from '@fabrika/installation-init'
+import { PLATFORM_SERVICES, type PlatformBucket, type PlatformService, staticEnvironment, variableKey } from '@fabrika/installation-init'
 import {
 	allowIngressPolicy,
 	type ContainerInput,
@@ -47,6 +49,7 @@ import {
 	serviceAddress,
 	serviceObject,
 } from '@fabrika/kubernetes'
+import { WORKLOAD_IDENTITY_CREDENTIALS } from '@fabrika/platform-node'
 import { gcpImageRepository } from '../build'
 import { COMMIT_SHA } from '../codecs'
 import { GCP_LABELS, type GcpComponent } from '../resources'
@@ -102,7 +105,17 @@ const serverOf = (service: PlatformService): Readonly<Record<string, string>> =>
 	[GCP_LABELS.component]: 'server' satisfies GcpComponent,
 })
 
-/** The variables the renderer writes itself: the model's fixed ones and addresses, and Control's of the installation and the release. */
+/** A service's own bucket, read as the account its pods run as: a name and no key. */
+function bucketVariables({ runLogsBucket, operationsBucket }: GcpCoordinates, service: GcpRenderedService): readonly (readonly [string, string])[] {
+	const names: Readonly<Record<PlatformBucket, string>> = { runLogs: runLogsBucket, operationsBlobs: operationsBucket }
+	return gcpPlatformModel.services[service].environment.flatMap((variable) =>
+		'bucket' in variable
+			? [[`${variable.prefix}_BUCKET`, names[variable.bucket]] as const, [`${variable.prefix}_CREDENTIALS`, WORKLOAD_IDENTITY_CREDENTIALS] as const]
+			: []
+	)
+}
+
+/** The variables the renderer writes itself: the model's fixed ones, addresses and buckets, and Control's of the installation and the release. */
 function ownVariables(input: GcpServicesInput, service: GcpRenderedService): ReadonlyMap<string, string> {
 	const provider: Readonly<Record<string, string>> = service === 'control'
 		? {
@@ -112,12 +125,12 @@ function ownVariables(input: GcpServicesInput, service: GcpRenderedService): Rea
 			FABRIKA_GCP_PROXY_COMMIT_SHA: input.commitSha,
 		}
 		: {}
-	return new Map([...staticEnvironment(gcpPlatformModel, service), ...Object.entries(provider)])
+	return new Map([...staticEnvironment(gcpPlatformModel, service), ...bucketVariables(input.coordinates, service), ...Object.entries(provider)])
 }
 
 /**
- * Refuses a service's variables, naming the one that is missing, is the renderer's own, is unknown, is a bucket's, or
- * comes the wrong way: a credential as a value, or a plain variable as a secret. Never a value.
+ * Refuses a service's variables, naming the one that is missing, is the renderer's own (every one of a bucket is, a key
+ * for it too), is unknown, or comes the wrong way: a credential as a value, or a plain variable as a secret. Never a value.
  */
 function checkVariables(service: GcpRenderedService, given: GcpServiceVariables, own: ReadonlyMap<string, string>): void {
 	const model = gcpPlatformModel.services[service].environment
@@ -127,8 +140,7 @@ function checkVariables(service: GcpRenderedService, given: GcpServiceVariables,
 	const buckets = model.flatMap((variable) => ('bucket' in variable ? [variable.prefix] : []))
 	const mails = model.some((variable) => 'family' in variable)
 	for (const name of [...given.values.keys(), ...given.secrets.keys()]) {
-		if (own.has(name)) refuse(`${service}'s ${name} is the renderer's own`)
-		if (buckets.some((prefix) => name.startsWith(prefix))) refuse(`${service}'s ${name} is a bucket's, which is not rendered yet`)
+		if (own.has(name) || buckets.some((prefix) => name.startsWith(`${prefix}_`))) refuse(`${service}'s ${name} is the renderer's own`)
 		if (!declared.has(name) && !mails) refuse(`${service} reads no ${name}`)
 	}
 	for (const name of given.values.keys()) {

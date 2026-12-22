@@ -116,7 +116,7 @@ run "buckets" {
     condition = jsondecode(google_storage_bucket_iam_policy.installation["sources"].policy_data) == {
       bindings = [
         { role = "roles/storage.legacyBucketOwner", members = ["projectOwner:fabrika-prod"] },
-        { role = "projects/fabrika-prod/roles/${google_project_iam_custom_role.control_sources.role_id}", members = [google_project_iam_member.control.member] },
+        { role = "projects/fabrika-prod/roles/${google_project_iam_custom_role.objects.role_id}", members = [google_project_iam_member.control.member] },
         { role = "roles/storage.legacyObjectReader", members = ["serviceAccount:fabrika-build@fabrika-prod.iam.gserviceaccount.com"] },
       ]
     }
@@ -135,13 +135,49 @@ run "buckets" {
   }
 
   assert {
-    condition = toset(google_project_iam_custom_role.control_sources.permissions) == toset([
+    condition = toset(google_project_iam_custom_role.objects.permissions) == toset([
       "storage.objects.create",
       "storage.objects.delete",
       "storage.objects.get",
       "storage.objects.list",
     ])
-    error_message = "Control's role on the sources holds another set of permissions."
+    error_message = "The role on single buckets holds another set of permissions."
+  }
+}
+
+run "platform_buckets" {
+  command = plan
+
+  assert {
+    condition = alltrue([
+      for bucket in google_storage_bucket.platform :
+      bucket.public_access_prevention == "enforced"
+      && bucket.uniform_bucket_level_access
+      && bucket.soft_delete_policy[0].retention_duration_seconds == 0
+      && bucket.force_destroy != true
+      && length(bucket.lifecycle_rule) == 0
+    ])
+    error_message = "A bucket of the platform's is open, keeps what was deleted, or deletes by age."
+  }
+
+  assert {
+    condition = jsondecode(google_storage_bucket_iam_policy.platform["run_logs"].policy_data) == {
+      bindings = [
+        { role = "roles/storage.legacyBucketOwner", members = ["projectOwner:fabrika-prod"] },
+        { role = "projects/fabrika-prod/roles/${google_project_iam_custom_role.objects.role_id}", members = [google_project_iam_member.control.member] },
+      ]
+    }
+    error_message = "The runs' logs are open to somebody else, or closed to Control."
+  }
+
+  assert {
+    condition = jsondecode(google_storage_bucket_iam_policy.platform["operations"].policy_data) == {
+      bindings = [
+        { role = "roles/storage.legacyBucketOwner", members = ["projectOwner:fabrika-prod"] },
+        { role = "projects/fabrika-prod/roles/${google_project_iam_custom_role.objects.role_id}", members = ["principal://iam.googleapis.com/projects/123456789012/locations/global/workloadIdentityPools/fabrika-prod.svc.id.goog/subject/ns/fabrika/sa/operations"] },
+      ]
+    }
+    error_message = "Operations' bucket is open to somebody else, or closed to Operations."
   }
 }
 
@@ -191,6 +227,8 @@ run "bucket_prefix" {
     condition = (
       output.fabrika_coordinates.payload.sourcesBucket == "example-sources"
       && output.fabrika_coordinates.payload.buildLogsBucket == "example-build-logs"
+      && output.fabrika_coordinates.payload.runLogsBucket == "example-run-logs"
+      && output.fabrika_coordinates.payload.operationsBucket == "example-operations"
     )
     error_message = "The buckets are not named after the prefix."
   }

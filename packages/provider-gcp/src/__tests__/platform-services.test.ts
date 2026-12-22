@@ -4,6 +4,7 @@
 import { type ModelVariable, variableKey } from '@fabrika/installation-init'
 import { applyObject, kubernetesClient } from '@fabrika/kubernetes'
 import { fakeKubernetes } from '@fabrika/kubernetes/testing'
+import { GoogleBlobStore, openBlobStore, parseGoogleStorageConnection, WORKLOAD_IDENTITY_CREDENTIALS } from '@fabrika/platform-node'
 import { describe, expect, test } from 'bun:test'
 import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
@@ -215,6 +216,17 @@ describe("the platform's services in the cluster", () => {
 		expect(given).toContainEqual({ name: 'FABRIKA_IAM_RPC_URL', value: 'http://iam:3000' })
 	})
 
+	test('Control and Operations open a bucket each, their own, as their account, and IAM none', () => {
+		const opened = (service: GcpRenderedService, prefix: string) => {
+			const variables = Object.fromEntries(environmentOf(serverPod(service)).map(({ name, value }) => [name, value]))
+			expect(openBlobStore(variables, prefix)).toBeInstanceOf(GoogleBlobStore)
+			return parseGoogleStorageConnection(variables, prefix).bucket
+		}
+		expect(opened('control', 'FABRIKA_CONTROL_RUN_LOGS')).toBe('fabrika-prod-run-logs')
+		expect(opened('operations', 'FABRIKA_OPERATIONS_BLOB')).toBe('fabrika-prod-operations')
+		expect(JSON.stringify(object('Deployment', 'iam'))).not.toContain(WORKLOAD_IDENTITY_CREDENTIALS)
+	})
+
 	test('a variable that is missing, unknown, the renderer’s own or given the wrong way is refused by name, never by value', () => {
 		const refusal = (service: GcpRenderedService, change: Parameters<typeof changed>[1]): string => {
 			try {
@@ -232,7 +244,10 @@ describe("the platform's services in the cluster", () => {
 			"gcp services: iam's FABRIKA_IAM_RPC_KEY is a credential: it goes into the Secret",
 		)
 		expect(refusal('iam', { secrets: { ISSUER: 'private' } })).toContain('is a plain value')
-		expect(refusal('control', { secrets: { FABRIKA_CONTROL_RUN_LOGS_BUCKET: 'private' } })).toContain('is not rendered yet')
+		// Every variable of a bucket's, a key for it too.
+		for (const name of ['FABRIKA_CONTROL_RUN_LOGS_BUCKET', 'FABRIKA_CONTROL_RUN_LOGS_SECRET_ACCESS_KEY']) {
+			expect(refusal('control', { secrets: { [name]: 'private' } })).toBe(`gcp services: control's ${name} is the renderer's own`)
+		}
 		// The mail's variables have no name in the model, so each goes into the Secret.
 		expect(refusal('iam', { values: { SMTP_HOST: 'private' } })).toContain('it goes into the Secret')
 		expect(environmentOf(serverPod('iam', changed('iam', { secrets: { SMTP_HOST: 'private' } }))).map(({ name }) => name)).toContain('SMTP_HOST')

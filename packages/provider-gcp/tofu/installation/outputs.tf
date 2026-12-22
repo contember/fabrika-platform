@@ -14,6 +14,8 @@ output "fabrika_coordinates" {
       buildServiceAccount = local.build_account
       sourcesBucket       = local.buckets.sources.name
       buildLogsBucket     = local.buckets.build_logs.name
+      runLogsBucket       = local.platform_buckets.run_logs.name
+      operationsBucket    = local.platform_buckets.operations.name
       certificateMap      = var.certificate_map
       balancer = {
         name      = google_compute_global_address.balancer.name
@@ -31,6 +33,7 @@ output "fabrika_coordinates" {
   depends_on = [
     google_container_cluster.installation,
     google_storage_bucket_iam_policy.installation,
+    google_storage_bucket_iam_policy.platform,
     google_project_iam_member.control,
     google_service_account_iam_member.control_builds,
     google_artifact_registry_repository_iam_member.build,

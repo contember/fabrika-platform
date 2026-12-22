@@ -32,8 +32,10 @@ describe('the coordinates', () => {
 		expect(refusal(withPayload({ balancer: { ...COORDINATES.balancer, address: '2001:db8::1' } }))).toContain('payload.balancer.address')
 	})
 
-	test("refuse one bucket for the sources and the logs, and another project's build account", () => {
+	test("refuse one bucket named twice, and another project's build account", () => {
 		expect(refusal(withPayload({ buildLogsBucket: COORDINATES.sourcesBucket }))).toContain('payload.buildLogsBucket')
+		expect(refusal(withPayload({ runLogsBucket: COORDINATES.buildLogsBucket }))).toContain('payload.runLogsBucket')
+		expect(refusal(withPayload({ operationsBucket: COORDINATES.runLogsBucket }))).toContain('payload.operationsBucket')
 		expect(refusal(withPayload({ buildServiceAccount: 'fabrika-build@other-project.iam.gserviceaccount.com' }))).toContain(
 			'payload.buildServiceAccount',
 		)
