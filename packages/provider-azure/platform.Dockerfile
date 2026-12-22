@@ -25,7 +25,9 @@ WORKDIR /app
 COPY --from=build /app/package.json /app/bun.lock ./
 COPY --from=build /app/node_modules ./node_modules
 COPY --from=build /app/packages ./packages
-# Readable by the unprivileged user whatever mode the uploaded archive gave it.
+# Readable by the unprivileged user whatever mode the uploaded archive gave it. The directory first: a COPY that makes
+# it gives it the file's mode, and a directory without the execute bit cannot be entered.
+RUN mkdir -p /etc/fabrika
 COPY --chmod=0444 packages/provider-azure/database-ca.pem /etc/fabrika/database-ca.pem
 # No service needs root: each listens above 1024.
 USER bun

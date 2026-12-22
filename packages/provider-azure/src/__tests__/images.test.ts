@@ -52,9 +52,9 @@ describe("the services' recipe", () => {
 	test("differs from AWS's by the database's certificates alone, its context not at all", async () => {
 		const steps = async (path: string): Promise<string[]> => (await repoFile(path)).split('\n').filter((line) => line !== '' && !line.startsWith('#'))
 		const azure = await steps(AZURE_SERVICES_DOCKERFILE)
-		const certificates = `COPY --chmod=0444 packages/provider-azure/database-ca.pem ${AZURE_DATABASE_CA_FILE}`
-		expect(azure).toContain(certificates)
-		expect(azure.filter((line) => line !== certificates)).toEqual(await steps('packages/provider-aws/platform.Dockerfile'))
+		const certificates = ['RUN mkdir -p /etc/fabrika', `COPY --chmod=0444 packages/provider-azure/database-ca.pem ${AZURE_DATABASE_CA_FILE}`]
+		expect(azure.filter((line) => certificates.includes(line))).toEqual(certificates)
+		expect(azure.filter((line) => !certificates.includes(line))).toEqual(await steps('packages/provider-aws/platform.Dockerfile'))
 		expect(await steps(`${AZURE_SERVICES_DOCKERFILE}.dockerignore`)).toEqual(await steps('packages/provider-aws/platform.Dockerfile.dockerignore'))
 	})
 
