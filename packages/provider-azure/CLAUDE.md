@@ -25,7 +25,9 @@ bun test
   never shortened or hashed, so a pair past a container app's 32 characters is refused; `azureRevisionSuffix(runToken)`
   and `azureImageReference(registry, repository, digest)`.
 - **`proxy-manifest.ts`**: `azureNamespaceProxyManifest(id, members)`: the manifest a namespace's proxy is built with, each
-  member dialled at `<container app>:3000`, and `azureNamespaceMemberHosts`. Nothing builds or deploys that proxy yet.
+  member dialled at `<container app>:3000`, and `azureNamespaceMemberHosts`. Nothing starts or deploys that proxy yet.
+- **`proxy-build.ts`**: `azureNamespaceProxyBuildRun(input)`: the registry's run that builds a namespace proxy's image by
+  the pinned commit's recipe, into `fabrika/apps/namespace_proxy/…`, where Control may push and no application's name reaches.
 - **`workloads.ts`**: `azureWorkloads(input)`: the container app (the server alone on port 3000, internal TCP ingress,
   startup, readiness and liveness probes on the contract's health endpoint) and the job with one execution per init
   command of `containerImage`, pure. A variable is a plain value or names a secret (`azureSecretName`); a framework

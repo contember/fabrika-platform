@@ -25,6 +25,7 @@
 // builds pull their base images from Docker Hub without a login, which Docker Hub limits.
 
 import type { AcrEncodedTask } from '../azure/acr'
+import { AZURE_PROXY_DOCKERFILE, AZURE_PROXY_MANIFEST_FILE } from '../proxy-build'
 import { PLATFORM_REPOSITORY_PREFIX } from './template'
 
 /** The services' repository, which every platform identity reads and Control cannot write. */
@@ -33,9 +34,7 @@ export const AZURE_SERVICES_REPOSITORY = `${PLATFORM_REPOSITORY_PREFIX}services`
 export const AZURE_SERVICES_DOCKERFILE = 'packages/provider-azure/platform.Dockerfile'
 /** The proxy's repository, read and closed as the services' is, and its recipe. */
 export const AZURE_PROXY_REPOSITORY = `${PLATFORM_REPOSITORY_PREFIX}proxy`
-export const AZURE_PROXY_DOCKERFILE = 'packages/proxy/Dockerfile'
-/** The manifest's name at the root of the proxy's archive, where the recipe reads it. */
-export const AZURE_PROXY_MANIFEST_FILE = 'proxy.manifest.json'
+export { AZURE_PROXY_DOCKERFILE, AZURE_PROXY_MANIFEST_FILE }
 /** How long either build may run, and the cores of its agent. */
 export const AZURE_SERVICES_BUILD_TIMEOUT_SECONDS = 30 * 60
 export const AZURE_SERVICES_BUILD_CPU = 2
