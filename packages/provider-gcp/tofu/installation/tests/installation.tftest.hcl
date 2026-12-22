@@ -215,3 +215,13 @@ run "refuses_the_default_service_account" {
 
   expect_failures = [var.control_service_account]
 }
+
+run "refuses_the_account_of_another_service" {
+  command = plan
+
+  variables {
+    control_service_account = "iam"
+  }
+
+  expect_failures = [var.control_service_account]
+}

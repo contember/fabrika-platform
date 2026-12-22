@@ -9,7 +9,8 @@
 //   namespace, IAM's keys among them, and none of the cluster's.
 // - RBAC cannot say which namespaces Control may create or bind its role in, so an admission policy does: only one named
 //   as an application namespace's, never `kube-system` or the platform's. It also holds the binding to Control itself.
-//   The policy comes before Control's rights, so there is no moment when they are wider.
+//   The policy is written before Control's rights, but the API server enforces a new one only some time after it took it.
+//   On a first install Control does not run yet; whatever starts it waits until the policy refuses a probe.
 // - The rights are the calls the provider makes and no other. A client or a step that makes a new kind of call needs its
 //   rule here; the tests' cluster refuses a call without one (`helpers/control-rights.ts`).
 //

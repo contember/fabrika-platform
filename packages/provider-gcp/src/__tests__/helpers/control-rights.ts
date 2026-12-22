@@ -1,6 +1,7 @@
-// The fake API server as Control meets it: a call its rights do not cover (`installation/cluster.ts`) answers 403, as
-// RBAC and the admission policy would have it. So a client or a step that makes a new kind of call fails its test until
-// the role has a rule for it, and a call into a namespace Control has not bound its role in fails too.
+// The fake API server as Control meets it: a call its rights do not cover (`installation/cluster.ts`) answers 403.
+// So a client or a step that makes a new kind of call fails its test until the role has a rule for it, and a call into a
+// namespace Control has not bound its role in fails too. Only the rules' verbs and resources are played: neither the
+// admission policy (which names a namespace or a binding may have) nor the names `bind` is limited to.
 
 import { type AccessRule, kubernetesPath, type KubernetesVerb, roleBindingAddress, roleBindingObject } from '@fabrika/kubernetes'
 import type { FakeKubernetes } from '@fabrika/kubernetes/testing'

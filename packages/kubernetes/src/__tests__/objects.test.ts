@@ -7,12 +7,14 @@ import {
 	allowAddressesPolicy,
 	allowIngressPolicy,
 	type ContainerInput,
+	cronJobObject,
 	denyIngressPolicy,
 	type DeploymentInput,
 	deploymentObject,
 	httpRouteObject,
 	jobObject,
 	namespaceObject,
+	type PodAccount,
 	secretObject,
 	serviceObject,
 } from '..'
@@ -236,6 +238,46 @@ describe('a Job and a Secret', () => {
 			},
 		})
 		expect(JSON.stringify(job)).not.toContain('Probe')
+	})
+
+	test('a CronJob runs once per start in UTC, bounded, never two at once', () => {
+		const { port: _port, probes: _probes, ...once } = container
+		const input = { namespace: 'fabrika', name: 'iam-job', labels: selector, schedule: '*/5 * * * *', activeDeadlineSeconds: 1800, container: once }
+		expect(cronJobObject({ ...input, account: { name: 'iam' } })).toMatchObject({
+			apiVersion: 'batch/v1',
+			kind: 'CronJob',
+			spec: {
+				schedule: '*/5 * * * *',
+				timeZone: 'Etc/UTC',
+				concurrencyPolicy: 'Forbid',
+				startingDeadlineSeconds: 120,
+				jobTemplate: {
+					spec: {
+						backoffLimit: 0,
+						activeDeadlineSeconds: 1800,
+						template: {
+							metadata: { labels: selector },
+							spec: { restartPolicy: 'Never', serviceAccountName: 'iam', automountServiceAccountToken: false },
+						},
+					},
+				},
+			},
+		})
+		for (const schedule of ['@daily', '* * * *', '0 3 * * * *', 'TZ=UTC 0 3 * * *', '*/0 * * * *']) {
+			expect(refusal(() => cronJobObject({ ...input, schedule }))).toContain('a schedule')
+		}
+		expect(refusal(() => cronJobObject({ ...input, name: 'j'.repeat(53) }))).toContain('a CronJob name')
+		expect(refusal(() => cronJobObject({ ...input, activeDeadlineSeconds: 5 }))).toContain('deadline')
+	})
+
+	test('a pod gets the token of its service account only where it is asked for', () => {
+		const pod = (account?: PodAccount) => deploymentObject({ ...deployment, ...(account === undefined ? {} : { account }) })['spec']
+		expect(pod({ name: 'control', token: true })).toMatchObject({
+			template: { spec: { serviceAccountName: 'control', automountServiceAccountToken: true } },
+		})
+		expect(pod({ name: 'iam' })).toMatchObject({ template: { spec: { serviceAccountName: 'iam', automountServiceAccountToken: false } } })
+		expect(JSON.stringify(pod())).not.toContain('serviceAccountName')
+		expect(refusal(() => pod({ name: 'Not A Name' }))).toContain("a pod's service account")
 	})
 
 	test('a Secret is immutable, its values base64 in data, and a refusal never quotes one', () => {

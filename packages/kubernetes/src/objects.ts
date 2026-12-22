@@ -1,11 +1,12 @@
 // The Kubernetes objects Fabrika writes, rendered from plain values (ADR-0101): a namespace, its NetworkPolicies, a
-// Deployment and its Service, a Job, a Secret. Pure: no call, no clock. Each renderer checks what it is handed before it
-// renders, refuses naming the argument only (never a value: an environment variable's value may be a credential), and
-// answers the whole object as a server-side apply or a create sends it.
+// Deployment and its Service, a Job, a CronJob, a Secret. Pure: no call, no clock. Each renderer checks what it is handed
+// before it renders, refuses naming the argument only (never a value: an environment variable's value may be a
+// credential), and answers the whole object as a server-side apply or a create sends it.
 //
 // Every pod runs under the restricted Pod Security Standard: not as root, no privilege escalation, no capabilities, the
-// runtime's default seccomp profile, and no service account token. An application has no business with the API server,
-// and a token in its pod would let a compromised application read what its service account may.
+// runtime's default seccomp profile, and no service account token unless its caller asks for one (`PodAccount`). An
+// application has no business with the API server, and a token in its pod would let a compromised application read what
+// its service account may.
 //
 // UNVERIFIED: the fields follow the Kubernetes API reference (apps/v1, batch/v1, networking.k8s.io/v1, core/v1); that
 // GKE Autopilot admits each object as rendered (its own policy refuses some fields) is checked by the first live
@@ -172,13 +173,26 @@ function renderContainer(container: ContainerInput): Record<string, unknown> {
 	}
 }
 
-/** The pod spec every Fabrika pod shares: one container, no service account token. */
-function renderPodSpec(container: ContainerInput, restartPolicy: 'Always' | 'Never', drainSeconds?: number): Record<string, unknown> {
+/** The service account a pod runs as, by name in the pod's namespace; without one it is the namespace's `default`. */
+export interface PodAccount {
+	readonly name: string
+	/** Mounts the account's token, with which the container may call the API server. Of Fabrika's pods, Control's alone. */
+	readonly token?: true
+}
+
+/** The pod spec every Fabrika pod shares: one container, and no service account token but where `account` asks for it. */
+function renderPodSpec(
+	container: ContainerInput,
+	restartPolicy: 'Always' | 'Never',
+	{ account, drainSeconds }: { readonly account?: PodAccount | undefined; readonly drainSeconds?: number | undefined } = {},
+): Record<string, unknown> {
 	const rendered = renderContainer(container)
+	if (account !== undefined) checkName(account.name, "a pod's service account")
 	return {
 		// The grace period counts from the pod's deletion, the wait included.
 		...(drainSeconds === undefined ? {} : { terminationGracePeriodSeconds: drainSeconds + STOP_SECONDS }),
-		automountServiceAccountToken: false,
+		...(account === undefined ? {} : { serviceAccountName: account.name }),
+		automountServiceAccountToken: account?.token === true,
 		enableServiceLinks: false,
 		restartPolicy,
 		securityContext: { runAsNonRoot: true, seccompProfile: { type: 'RuntimeDefault' } },
@@ -313,6 +327,7 @@ export interface DeploymentInput {
 	 * that it goes; absent, it is told at once. The kubelet waits (`preStop.sleep`), so the image needs no `sleep`.
 	 */
 	readonly drainSeconds?: number
+	readonly account?: PodAccount
 	readonly container: ContainerInput & { readonly port: number }
 }
 
@@ -350,7 +365,7 @@ export function deploymentObject(input: DeploymentInput): Record<string, unknown
 			strategy: { type: 'RollingUpdate', rollingUpdate: { maxUnavailable: 0, maxSurge: 1 } },
 			template: {
 				metadata: { labels, annotations: { ...input.podAnnotations } },
-				spec: renderPodSpec(input.container, 'Always', drainSeconds),
+				spec: renderPodSpec(input.container, 'Always', { account: input.account, drainSeconds }),
 			},
 		},
 	}
@@ -528,9 +543,7 @@ export function jobObject(input: {
 	checkName(input.namespace, 'a namespace name')
 	checkName(input.name, 'a Job name')
 	checkLabels(input.labels, "a Job's labels")
-	if (!Number.isInteger(input.activeDeadlineSeconds) || input.activeDeadlineSeconds < 60 || input.activeDeadlineSeconds > 24 * 3600) {
-		refuse("a Job's deadline")
-	}
+	checkJobDeadline(input.activeDeadlineSeconds)
 	return {
 		apiVersion: 'batch/v1',
 		kind: 'Job',
@@ -540,6 +553,60 @@ export function jobObject(input: {
 			activeDeadlineSeconds: input.activeDeadlineSeconds,
 			ttlSecondsAfterFinished: 24 * 3600,
 			template: { metadata: { labels: { ...input.labels } }, spec: renderPodSpec(input.container, 'Never') },
+		},
+	}
+}
+
+function checkJobDeadline(seconds: number): void {
+	if (!Number.isInteger(seconds) || seconds < 60 || seconds > 24 * 3600) refuse("a Job's deadline")
+}
+
+/** A cron schedule of five fields, each `*`, `*` with a step, or a number. The API server checks their ranges. */
+const SCHEDULE = /^(?:(?:\*(?:\/[1-9][0-9]?)?|[0-9]{1,2}) ){4}(?:\*(?:\/[1-9][0-9]?)?|[0-9]{1,2})$/
+/** How late a run may still start. Without a limit the controller counts every missed start since the last one. */
+const LATE_START_SECONDS = 120
+
+/**
+ * A CronJob that runs its command on a schedule in UTC, once per start (`backoffLimit: 0`) and bounded: a failed run is
+ * not repeated, the next start is on its schedule. A start that comes while the previous run still goes is left out.
+ */
+export function cronJobObject(input: {
+	readonly namespace: string
+	readonly name: string
+	/** The labels of the CronJob, its Jobs and their pods. */
+	readonly labels: Readonly<Record<string, string>>
+	readonly schedule: string
+	readonly activeDeadlineSeconds: number
+	readonly account?: PodAccount
+	readonly container: ContainerInput
+}): Record<string, unknown> {
+	checkName(input.namespace, 'a namespace name')
+	checkName(input.name, 'a CronJob name')
+	// The controller adds up to 11 characters for a Job's name, which is a label's value and so 63 at most.
+	if (input.name.length > 52) refuse('a CronJob name')
+	checkLabels(input.labels, "a CronJob's labels")
+	if (!SCHEDULE.test(input.schedule)) refuse('a schedule')
+	checkJobDeadline(input.activeDeadlineSeconds)
+	const labels = { ...input.labels }
+	return {
+		apiVersion: 'batch/v1',
+		kind: 'CronJob',
+		metadata: { name: input.name, namespace: input.namespace, labels },
+		spec: {
+			schedule: input.schedule,
+			timeZone: 'Etc/UTC',
+			concurrencyPolicy: 'Forbid',
+			startingDeadlineSeconds: LATE_START_SECONDS,
+			successfulJobsHistoryLimit: 1,
+			failedJobsHistoryLimit: 3,
+			jobTemplate: {
+				metadata: { labels },
+				spec: {
+					backoffLimit: 0,
+					activeDeadlineSeconds: input.activeDeadlineSeconds,
+					template: { metadata: { labels }, spec: renderPodSpec(input.container, 'Never', { account: input.account }) },
+				},
+			},
 		},
 	}
 }

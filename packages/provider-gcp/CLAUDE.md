@@ -104,6 +104,11 @@ bun test
   namespace, Control's rights, and the Gateway with its TLS policy and the redirect of plain HTTP. No command applies it
   yet. **A call of a new kind to the API server needs its rule here**: the tests' cluster (`helpers/control-rights.ts`)
   answers 403 to a call without one.
+- **`installation/platform-model.ts`** and **`installation/platform-services.ts`**: the installation model (ADR-0092) with
+  Control's Google entry points and variables, and IAM, Control and Operations rendered from it (`gcpServiceObjects`): each
+  a Deployment, a Service, a CronJob, a Secret named after its content and the NetworkPolicies of its callers. **A new
+  variable of `packages/control/src/gcp/provider.ts` needs its entry in `GCP_PROVIDER_VARIABLES`**; a test compares them.
+  The buckets' variables, the platform's database and the proxy are not rendered yet, and no command applies any of it.
 
 ## Invariants
 

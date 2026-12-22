@@ -26,7 +26,7 @@
 // presented and looked for here. The database's claim holds the namespace's name for as long as its data is there.
 //
 // UNVERIFIED: that a create in a namespace right after its own create succeeds, that the API server knows a new binding
-// within the ten seconds a pass waits for it, that GKE Autopilot admits the
+// within the ten seconds a pass waits for it (every replica of it, before the proxy's objects are written), that GKE Autopilot admits the
 // `restricted` Pod Security label, and that the API server refuses an apply whose `uid` is not the stored one; no cluster
 // was used.
 
@@ -261,11 +261,14 @@ export function gcpDatabaseRefusalText(instance: string, reason: string): string
 export function gcpNamespaceCapabilities(options: GcpNamespaceOptions): ProviderNamespaceCapabilities {
 	const { installation, proxySource, kubernetes, controlAccount, databases, sleep = abortableWait } = options
 
-	/** `write`, sent again while it is forbidden: the API server learns of a new binding a moment after it took it. */
-	const withNewRight = async <T>(write: () => Promise<T>, signal: AbortSignal): Promise<T> => {
+	/**
+	 * `call`, sent again while it is forbidden: the API server learns of a new binding a moment after it took it, and each
+	 * of its replicas for itself, so every call right after the binding goes through here.
+	 */
+	const withNewRight = async <T>(call: () => Promise<T>, signal: AbortSignal): Promise<T> => {
 		for (let sent = 1;; sent += 1) {
 			try {
-				return await write()
+				return await call()
 			} catch (error) {
 				if (!(error instanceof KubernetesError) || error.status !== 403 || sent >= GCP_RIGHT_ATTEMPTS) throw error
 				await sleep(GCP_RIGHT_WAIT_MS, signal)
@@ -333,7 +336,7 @@ export function gcpNamespaceCapabilities(options: GcpNamespaceOptions): Provider
 				() => applyObject(kubernetes, 'NetworkPolicies.Apply', networkPolicyAddress(name, GCP_DENY_POLICY), policy, signal),
 				signal,
 			)
-			if (!(await deniesAllIngress(kubernetes, name, GCP_DENY_POLICY, signal))) {
+			if (!(await withNewRight(() => deniesAllIngress(kubernetes, name, GCP_DENY_POLICY, signal), signal))) {
 				// Never "delete it": until the next pass nothing would close the namespace.
 				const message = `gcp: the network policy ${GCP_DENY_POLICY} of ${name} was changed to admit traffic; remove what was added to it, then reconcile`
 				throw new ProviderNamespaceError(message, 'gcpNamespace', false)

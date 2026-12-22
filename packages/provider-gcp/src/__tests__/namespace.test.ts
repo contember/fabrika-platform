@@ -316,6 +316,8 @@ describe('a Google Cloud namespace', () => {
 		const context = setup()
 		const namespace = planned(context)
 		for (let sent = 1; sent < GCP_RIGHT_ATTEMPTS; sent += 1) context.cluster.failNext('PATCH', POLICY, 403, 'Forbidden')
+		// The read right after it may meet another replica, which does not know the right yet.
+		context.cluster.failNext('GET', POLICY, 403, 'Forbidden')
 		expect(await context.capabilities.provision(mutation(namespace))).toEqual(namespace)
 		expect(context.cluster.get(POLICY)).toBeDefined()
 	})

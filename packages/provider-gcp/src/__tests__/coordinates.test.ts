@@ -43,6 +43,12 @@ describe('the coordinates', () => {
 		expect(refusal(withPayload({ control: { namespace: 'n6-shared-prod', serviceAccount: 'control' } }))).toContain('payload.control.namespace')
 	})
 
+	test("refuse an account of Control's that another pod of its namespace runs as", () => {
+		for (const serviceAccount of ['default', 'iam', 'operations', 'proxy']) {
+			expect(refusal(withPayload({ control: { namespace: 'fabrika', serviceAccount } }))).toContain('payload.control.serviceAccount')
+		}
+	})
+
 	test('are read from what tofu prints, other outputs ignored', () => {
 		const printed = {
 			other: { sensitive: true, type: 'string', value: 'x' },

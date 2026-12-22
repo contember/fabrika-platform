@@ -42,6 +42,7 @@ export {
 	allowAddressesPolicy,
 	allowIngressPolicy,
 	type ContainerInput,
+	cronJobObject,
 	denyIngressPolicy,
 	type DeploymentInput,
 	deploymentObject,
@@ -52,6 +53,7 @@ export {
 	httpsRedirectObject,
 	jobObject,
 	namespaceObject,
+	type PodAccount,
 	secretObject,
 	serviceObject,
 } from './objects'
@@ -69,6 +71,7 @@ export {
 	type Applied,
 	applyObject,
 	createObject,
+	cronJobAddress,
 	deleteObject,
 	deniesAllIngress,
 	type Deployment,

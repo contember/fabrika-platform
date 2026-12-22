@@ -39,6 +39,9 @@ export function replicaSetAddress(namespace: string): KubernetesAddress {
 export function jobAddress(namespace: string, name?: string): KubernetesAddress {
 	return { group: 'batch', version: 'v1', resource: 'jobs', namespace, ...(name === undefined ? {} : { name }) }
 }
+export function cronJobAddress(namespace: string, name: string): KubernetesAddress {
+	return { group: 'batch', version: 'v1', resource: 'cronjobs', namespace, name }
+}
 export function secretAddress(namespace: string, name?: string): KubernetesAddress {
 	return { group: '', version: 'v1', resource: 'secrets', namespace, ...(name === undefined ? {} : { name }) }
 }

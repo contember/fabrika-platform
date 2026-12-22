@@ -138,7 +138,7 @@ variable "control_service_account" {
   default     = "control"
 
   validation {
-    condition     = can(regex("^[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?$", var.control_service_account)) && var.control_service_account != "default"
-    error_message = "control_service_account is 1 to 63 lowercase letters, digits and hyphens, a letter first, no hyphen last; not default, which every pod that names none runs as."
+    condition     = can(regex("^[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?$", var.control_service_account)) && !contains(["default", "iam", "operations", "proxy"], var.control_service_account)
+    error_message = "control_service_account is 1 to 63 lowercase letters, digits and hyphens, a letter first, no hyphen last; not default, iam, operations or proxy, which other pods of the namespace run as."
   }
 }

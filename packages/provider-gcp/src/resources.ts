@@ -20,8 +20,8 @@ export function isGcpRunToken(value: string): boolean {
 	return TOKEN.test(value)
 }
 
-/** What a pod of an environment is: its server, or a run's migration. A namespace's proxy is the third. */
-export type GcpComponent = 'server' | 'migration' | 'proxy'
+/** What a pod is: a server, a run's migration, a namespace's proxy, or a pass of a platform service's maintenance. */
+export type GcpComponent = 'server' | 'migration' | 'proxy' | 'job'
 
 /** The labels Fabrika tells its objects by. */
 export const GCP_LABELS = {
@@ -33,6 +33,8 @@ export const GCP_LABELS = {
 	run: 'fabrika/run',
 	/** On a Kubernetes namespace: the id of the Fabrika namespace it was made for. */
 	namespace: 'fabrika/namespace',
+	/** In the platform's own namespace: the platform service an object is of (`installation/platform-services.ts`). */
+	service: 'fabrika/service',
 } as const
 
 /** The labels of a namespace's proxy pods: the only ones an application's pods admit traffic from. */

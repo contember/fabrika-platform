@@ -6,6 +6,7 @@
 // `platform install` and `upgrade` will read it and give Control's container the `FABRIKA_GCP_*` variables of
 // `gcpControlVariables`; neither exists yet.
 
+import { PLATFORM_SERVICES } from '@fabrika/installation-init'
 import { isKubernetesName } from '@fabrika/kubernetes'
 import { isIPv4 } from 'node:net'
 import { z } from 'zod'
@@ -38,6 +39,8 @@ export interface GcpCoordinates {
 
 /** What an application namespace's Kubernetes namespace starts with (`gcpKubernetesNamespace`). */
 const APPLICATION_NAMESPACE = /^n[0-9]/
+/** The accounts of other pods in the platform's namespace: one that is Control's too would give them Control's rights. */
+const OTHER_ACCOUNTS: readonly string[] = ['default', ...PLATFORM_SERVICES.filter((service) => service !== 'control')]
 
 const envelopeSchema = z.object({
 	provider: z.literal('gcp'),
@@ -56,7 +59,7 @@ const envelopeSchema = z.object({
 		balancer: z.object({ name: z.string().regex(VPC_NETWORK), address: z.string().refine(isIPv4), sslPolicy: z.string().regex(VPC_NETWORK) }).strict(),
 		control: z.object({
 			namespace: z.string().refine((name) => isKubernetesName(name) && !APPLICATION_NAMESPACE.test(name)),
-			serviceAccount: z.string().refine(isKubernetesName),
+			serviceAccount: z.string().refine((name) => isKubernetesName(name) && !OTHER_ACCOUNTS.includes(name)),
 		}).strict(),
 	}).strict(),
 }).strict()
