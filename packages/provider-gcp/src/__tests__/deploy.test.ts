@@ -16,6 +16,7 @@ import { afterEach, describe, expect, setSystemTime, test } from 'bun:test'
 import { GCP_CALL_ATTEMPTS, GCP_DEPLOY_STEPS, gcpDeploy, type GcpDeployInput } from '../deploy'
 import type { CloudBuild } from '../google/cloud-build'
 import { gcpSourceObject, type StoragePartWriter } from '../google/storage'
+import { JOB_SCHEDULE_GENERATION } from '../job-schedule'
 import { gcpEnvironmentResources, gcpRunResources } from '../resources'
 import type { RecordedCheckpoint } from '../run-attempt'
 import { asControl, grantControl } from './helpers/control-rights'
@@ -392,6 +393,27 @@ describe('a rollout', () => {
 			expect(error).toContain('revision 1 is put back')
 			expect(serving(fake)).toBe(first)
 		}
+	})
+
+	test('of a run made before one that failed still takes the schedule of the jobs, once for all its writes', async () => {
+		const { fake, deploy } = cluster()
+		const [older, newer] = ['0198c000-0000-7000-8000-000000000001', '0198c000-0000-7000-8000-000000000005']
+		const generation = () => /"FABRIKA_JOBS_SCHEDULE_GENERATION","value":"([^"]+)"/.exec(JSON.stringify(fake.get(DEPLOYMENT)))?.[1]
+		await deploy({ token: first, environment: { [JOB_SCHEDULE_GENERATION]: '0198c000-0000-7000-8000-000000000000' } })
+		await deploy({ token: second, rollout: 'stuck', environment: { [JOB_SCHEDULE_GENERATION]: newer } })
+		expect(generation()).toBe('0198c000-0000-7000-8000-000000000006')
+		let sent = 0
+		await deploy({
+			token: third,
+			environment: { [JOB_SCHEDULE_GENERATION]: older },
+			onKubernetes: (method, path) => {
+				if (method !== 'PATCH' || path !== DEPLOYMENT) return
+				sent += 1
+				if (sent === 1) fake.failNext('PATCH', DEPLOYMENT, 504, 'Timeout')
+			},
+		})
+		expect(sent).toBe(2)
+		expect(generation()).toBe('0198c000-0000-7000-8000-000000000007')
 	})
 
 	test('whose write is refused after an attempt nobody answered is still settled by what the Deployment says', async () => {

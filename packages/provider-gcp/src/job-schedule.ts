@@ -1,11 +1,16 @@
 // The schedule of an application's jobs (ADR-0080): its serving process keeps it, because no crontab runs in a pod, and
-// one pod always runs. Every deploy is the schedule's newest owner by its run's id, a UUIDv7, which the application's
-// database remembers as soon as the first new pod starts. So the version a failed rollout puts back has to outrank the
-// failed one: with its old generation it would no longer keep the schedule, and a job the failed version changed or
-// dropped would not run again until the next deploy. The version put back therefore gets the generation just above the
-// highest one deployed (`gcpRunAttempt`), which is still below every later run's.
+// one pod always runs. The application's database remembers the highest generation as soon as that version's first pod
+// starts, and only a version of that generation or a higher one keeps the schedule: under a lower one, a job that another
+// version added, changed or dropped would not run right until the next deploy. So whatever is written has to outrank
+// every version before it:
 //
-// A rollout given up at the run's deadline is not put back, so until the next deploy such a job may not run.
+// - A deploy takes its run's id, a UUIDv7. A run may deploy after one made later than it (it waited for an approval while
+//   the later one failed), and then takes the generation just above the highest one kept (`deployGeneration`).
+// - The version a failed rollout puts back gets the one just above the highest too (`gcpRunAttempt`).
+//
+// Known limits. A rollout given up at the run's deadline is not put back, so until the next deploy such a job may not
+// run. The version put back is a rollout of its own, which the ended run does not follow: when its pod does not start
+// (no capacity), the earlier pod serves on under its old generation, and the same holds.
 
 import type { ContractArtifact } from '@fabrika/auth-core'
 
@@ -18,6 +23,10 @@ export const JOB_SCHEDULE_GENERATION = 'FABRIKA_JOBS_SCHEDULE_GENERATION'
 /** What the serving process of an application with jobs is told; nothing for one without. */
 export const gcpJobSchedule = ({ jobs }: Pick<ContractArtifact, 'jobs'>, runId: string): Readonly<Record<string, string>> =>
 	Object.keys(jobs).length === 0 ? {} : { FABRIKA_JOBS_SCHEDULE: 'process', [JOB_SCHEDULE_GENERATION]: runId }
+
+/** The generation a deploy writes: its run's own, or the one just above the `highest` kept where that one is higher. */
+export const deployGeneration = (own: string, highest: string | undefined): string =>
+	highest !== undefined && highest > own ? nextJobGeneration(highest) : own
 
 /** The generation just above `generation`: its UUID as one number, plus one. */
 export function nextJobGeneration(generation: string): string {

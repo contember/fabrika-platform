@@ -83,6 +83,7 @@ export {
 	deploymentRevision,
 	gatewayAddress,
 	hasKeptVersion,
+	highestPlainValue,
 	httpRouteAddress,
 	type Job,
 	jobAddress,

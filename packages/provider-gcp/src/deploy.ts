@@ -39,7 +39,9 @@ import {
 	createObject,
 	deleteObject,
 	deniesAllIngress,
+	type Deployment,
 	deploymentAddress,
+	highestPlainValue,
 	jobAddress,
 	jobState,
 	type KubernetesAddress,
@@ -69,6 +71,7 @@ import { type GcpBuildInput, gcpBuildRequest, gcpBuiltImage, startGcpBuild } fro
 import type { CloudBuild, CloudBuildClient } from './google/cloud-build'
 import { MAX_RETRY_WAIT_MS } from './google/rest'
 import { gcpSourceObject, type StoragePartWriter, type StoredObject } from './google/storage'
+import { deployGeneration, JOB_SCHEDULE_GENERATION } from './job-schedule'
 import { GCP_DATABASE_POLICY, GCP_LABELS, gcpEnvironmentResources, gcpRunResources, isGcpRunToken } from './resources'
 import { GCP_RUN_DEADLINE_MS, gcpRunAttempt, type RecordedCheckpoint } from './run-attempt'
 import { type GcpWorkloadInput, gcpWorkloads } from './workloads'
@@ -197,11 +200,20 @@ export async function gcpDeploy(input: GcpDeployInput): Promise<GcpDeployResult>
 
 	const buildRequestOf = (archive: StoredObject) =>
 		gcpBuildRequest({ ...input.build, buildToken: token, source: archive, dockerfile: input.image.dockerfile, imageName: resources.image })
-	const workloadsOf = (reference: string) => gcpWorkloads({ ...input.workload, resources, run, image: reference, rendered: input.image })
+	const workloadsOf = (reference: string, environment = input.workload.environment) =>
+		gcpWorkloads({ ...input.workload, environment, resources, run, image: reference, rendered: input.image })
 	/** The objects with the image the build pushed; every step after the build has one. */
-	const workloads = () => {
+	const workloads = (environment = input.workload.environment) => {
 		if (image === null) throw new Error('gcp: a step ran before the run built its image')
-		return workloadsOf(image)
+		return workloadsOf(image, environment)
+	}
+	/** The server's variables, with the generation of its jobs' schedule above that of every version `current` keeps. */
+	const outranking = async (current: Deployment | null): Promise<Readonly<Record<string, string>>> => {
+		const { environment } = input.workload
+		const own = environment[JOB_SCHEDULE_GENERATION]
+		if (own === undefined || current === null) return environment
+		const highest = await repeated(() => highestPlainValue(kubernetes, namespace, current, JOB_SCHEDULE_GENERATION, signal))
+		return { ...environment, [JOB_SCHEDULE_GENERATION]: deployGeneration(own, highest) }
 	}
 
 	/**
@@ -398,13 +410,15 @@ export async function gcpDeploy(input: GcpDeployInput): Promise<GcpDeployResult>
 		},
 
 		async update(context) {
-			const { ingressPolicy, service, serverSecret, deployment } = workloads()
+			const { ingressPolicy, service, serverSecret } = workloads()
 			await apply('NetworkPolicies.Apply', networkPolicyAddress(namespace, resources.ingressPolicy), ingressPolicy)
 			await apply('Services.Apply', serviceAddress(namespace, resources.service), service)
 			if (serverSecret !== null) await create('Secrets', secretAddress, run.serverSecret, serverSecret)
 			const current = await repeated(() => readDeployment(kubernetes, namespace, resources.deployment, signal))
 			// The version that serves, which is not the Deployment's own when that one's rollout failed or was given up.
 			const previousRevision = current === null ? undefined : await repeated(() => servingRevision(kubernetes, namespace, current, signal))
+			// Rendered once, before the first write: a repeat of the write below sends the same generation again.
+			const { deployment } = workloads(await outranking(current))
 			// Recorded before the call: from here the run is settled only by reading its rollout (ADR-0044).
 			const submitted: RecordedCheckpoint = {
 				...recorded(context),

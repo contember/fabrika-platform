@@ -424,6 +424,30 @@ function withPlainValue(template: PodTemplate, variable: string, value: string):
 }
 
 /**
+ * The highest plain value, compared as text, that the Deployment's template or a version it keeps gives `variable`;
+ * `undefined` where none does.
+ */
+export async function highestPlainValue(
+	client: KubernetesClient,
+	namespace: string,
+	deployment: Deployment,
+	variable: string,
+	signal?: AbortSignal,
+): Promise<string | undefined> {
+	return highestOf(deployment, await ownedReplicaSets(client, namespace, deployment, signal), variable)
+}
+
+function highestOf(
+	deployment: Deployment,
+	kept: Awaited<ReturnType<typeof ownedReplicaSets>>,
+	variable: string,
+): string | undefined {
+	return [deployment.spec.template, ...kept.map((item) => item.spec.template)]
+		.flatMap((version) => plainValue(version, variable) ?? [])
+		.reduce<string | undefined>((most, value) => (most === undefined || value > most ? value : most), undefined)
+}
+
+/**
  * A variable whose highest value, compared as text, names the version in charge: a version that is put back has to rank
  * above the one it replaces, so it gets `next` of the highest value any kept version has.
  */
@@ -482,9 +506,8 @@ export async function revertDeployment(
 	if (from !== undefined && templateAnnotation(deployment, from.annotation) !== from.value) return 'superseded'
 	let restored = kept
 	if (ranked !== undefined && rank !== undefined) {
-		const ranks = [current, ...owned.map((item) => item.spec.template)].flatMap((version) => plainValue(version, ranked.variable) ?? [])
-		const highest = ranks.reduce((most, value) => (value > most ? value : most), rank)
-		if (highest !== rank) restored = withPlainValue(kept, ranked.variable, ranked.next(highest))
+		const highest = highestOf(deployment, owned, ranked.variable)
+		if (highest !== undefined && highest !== rank) restored = withPlainValue(kept, ranked.variable, ranked.next(highest))
 	}
 	const metadata = {
 		name,
