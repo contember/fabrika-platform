@@ -1,8 +1,8 @@
 # Installing fabrika on Azure
 
-**Under construction.** Nothing here has been run against a subscription, and the steps below do not yet make a
-running installation: they make its foundation and name what is still missing. Do not plan a production installation on
-this page. What the provider takes from Microsoft's documentation alone, and the checks a first live installation owes,
+**Under construction.** Nothing here has been run against a subscription. The steps below make the foundation and bring
+the platform's services up on it, but nobody can sign in yet, because the command that admits the first administrator is
+not built. Do not plan a production installation on this page. What the provider takes from Microsoft's documentation alone, and the checks a first live installation owes,
 are listed in `docs/reference/azure-platform.md`.
 
 ## What an installation is on Azure
@@ -26,13 +26,13 @@ are listed in `docs/reference/azure-platform.md`.
 ## What is built, and what is not
 
 Built: the foundation's template, Control's composition for Azure, the namespace's managed environment, an
-environment's pull identity, and the deploy of a contract application without a database, jobs or files.
+environment's pull identity, and the deploy of a contract application without a database, jobs or files. `install` and
+`upgrade` bring up IAM, Control and Operations with their scheduled jobs and databases, and the platform's proxy with
+the certificates of its three hosts.
 
-Rendered but deployed by no command yet: IAM, Control and Operations with their scheduled jobs, the job that makes
-their users and databases in the server, and the platform's proxy with the certificates of its three hosts.
-
-Not built: the namespace's proxy with its public hosts and certificates, `install`, `upgrade`,
-`admin`, the sidecar repository and its workflow. So today nothing serves the console, and an application deployed into a namespace is reachable only inside it.
+Not built: the namespace's proxy with its public hosts and certificates, `admin`, the sidecar repository and its
+workflow. So today nobody can sign in to the console, and an application deployed into a namespace is reachable only
+inside it.
 
 ## The foundation
 
@@ -65,11 +65,15 @@ Not built: the namespace's proxy with its public hosts and certificates, `instal
    and assign roles in them (Owner of the subscription, or User Access Administrator beside Contributor).
    It asks for `databaseAdminPassword`, the password of the database's administrator (`fabrika_admin`): 32 to 128
    letters and digits, with a capital letter, a small one and a digit. Generate it and keep it in your own secret store
-   first. Type it at the prompt, not on the command line, which your shell's history keeps. fabrika stores it nowhere,
-   and no output answers it. Another deployment of the template asks again and sets what you type: give the same
+   first. Type it at the prompt, not on the command line, which your shell's history keeps. `install` asks for it
+   once more and keeps it in the setup's key vault; no output answers it. Another deployment of the template asks again and sets what you type: give the same
    password unless you mean to change it.
-5. Keep the deployment's outputs. Each `FABRIKA_AZURE_*` output is the variable of that name for Control, answered by
-   the deployment itself, and `controlIdentityId` is the identity Control's container app is given.
+5. Save the deployment's outputs in a file, which `install` and every `upgrade` read. They hold names and ids, no
+   secret. The deployment is named after the template's file unless you named it:
+
+   ```bash
+   az deployment sub show --name foundation --query properties.outputs --output json > outputs.json
+   ```
 
 **The database's backups** are daily, kept 7 days and stay in the installation's region. The days can be raised to 35 at
 any time.
@@ -97,8 +101,8 @@ reaches a container. The server's lock keeps the whole resource group, but the a
 with the right to. The 7 days do not help then, because they are the account's own. Microsoft can recover a deleted
 account within 14 days at best and does not promise it.
 
-**The key vaults** will hold the passwords and keys of the platform's services, one vault for each, read by that service's
-identity alone. They are empty after this deployment and nothing writes them yet. Owning the subscription does not open
+**The key vaults** hold the passwords and keys of the platform's services, one vault for each, read by that service's
+identity alone. They are empty after this deployment and `install` fills them. Owning the subscription does not open
 them. Do not give anyone else `Contributor` on the platform's group: it does not read a vault either, but it can write a
 secret through Resource Manager and run a container as an identity that reads. A deleted secret or vault can be brought
 back for 90 days, and nobody can purge it earlier. So the vaults' names stay taken for 90 days after you remove an
@@ -113,8 +117,60 @@ installation, change the foundation by hand, not by deploying the template again
 the installation runs, is the same foundation as an OpenTofu root module, both resource groups included. Its role actions,
 conditions and registry settings are generated from this template, so both paths hold the same rights. Its one output,
 `fabrika_coordinates`, carries what the template's `FABRIKA_AZURE_*` outputs carry, and the template's deployment answers
-the same output; no `fabrika platform` command reads it yet. Its `README.md` says how to apply it. Use one path for the
-installation's whole life.
+the same output: save what `tofu output -json` prints as the file `install` reads. Its `README.md` says how to apply it.
+Use one path for the installation's whole life.
+
+## The platform
+
+`install` brings the platform's services up on the foundation, and `upgrade` moves them to another release. Both run on
+your machine, from a clone of fabrika's repository with the release's tag checked out and nothing changed in it: the
+images are built from that commit, and the templates come from its code. They need `git` 2.38 or newer and the Azure CLI.
+
+1. Choose three host names for IAM, the console and Operations, each of at least three labels and none the apex of its
+   zone, such as `id.apps.example.com`.
+2. Give yourself two roles that owning the subscription does not bring. `Key Vault Secrets Officer` on the platform's
+   resource group, to write the vaults. `Container Registry Repository Writer` on the registry, to push the platform's
+   two images: a build in the registry pushes as whoever started it. The second one lets you write every repository; a
+   condition that names `fabrika/platform/` is enough. A new role takes minutes to work.
+3. Sign in with `az login`, to the subscription's tenant.
+4. Put the credentials into the environment, not on the command line: the database administrator's password as
+   `FABRIKA_AZURE_DATABASE_ADMIN_PASSWORD`, and with single sign-on the client's secret as
+   `FABRIKA_IAM_OIDC_CLIENT_SECRET`. In a shell, `read -rs NAME && export NAME` keeps a value out of its history.
+5. Run the install:
+
+   ```bash
+   bun packages/cli/src/index.ts platform install --provider=azure \
+     --coordinates=outputs.json --base-image=<image@sha256:...> --environment=production \
+     --iam-host=<host> --control-host=<host> --operations-host=<host>
+   ```
+
+   It stops the first time, before it changes anything, and prints the DNS records to make: for each host a CNAME
+   straight to the proxy's name in Azure, and a TXT record at `asuid.<host>` with Azure's code. Make them without a
+   CDN's proxy in between, and keep them: the certificates are renewed with them. If the zone has CAA records, one must
+   allow `digicert.com`.
+6. Run it again once the records answer. It says what it will do and asks once, then writes the vaults, builds the two
+   images, sets the database up, deploys the services and the proxy, and waits for the certificates. The
+   images and the certificates take most of the time.
+
+**A run that stopped is run again**: every step finds what is there. Once the services exist `install` refuses and names
+`upgrade`, which finishes it. Do not run two at once.
+
+**An upgrade** takes the file of the outputs and the base image alone. Everything else it reads from the record in the
+setup's key vault (`installation-record`), which the install wrote. Check out the new release's tag first:
+
+```bash
+bun packages/cli/src/index.ts platform upgrade --provider=azure --coordinates=outputs.json --base-image=<image@sha256:...>
+```
+
+It sets the database up again before any service moves, and the old services serve until the new ones are ready. If one
+never gets ready the run stops there, and the old one goes on serving.
+
+**To change how people sign in, or the mail**, write a new version of the record, or of the credential in its service's
+vault, and run `upgrade`. A variable you change on a container app is overwritten by the next upgrade. The hosts and the
+environment's name cannot be changed yet.
+
+**Back the vaults up.** Control's vault key, IAM's keys and the record are made once and never again. Without them a
+restored database cannot be read, and no run makes a lost one anew.
 
 ## Control's rights
 
@@ -144,7 +200,8 @@ repository. In that mode the classic `AcrPull` and `AcrPush` roles grant nothing
 
 ## Control's variables
 
-Control's process reads these at start and refuses to start if any is missing:
+Control's process reads these at start and refuses to start if any is missing. `install` sets them all from the
+foundation's outputs:
 
 - `FABRIKA_AZURE_CLIENT_ID`, `FABRIKA_AZURE_SUBSCRIPTION_ID`, `FABRIKA_AZURE_RESOURCE_GROUP`,
   `FABRIKA_AZURE_LOCATION`, `FABRIKA_AZURE_REGISTRY`, `FABRIKA_AZURE_VIRTUAL_NETWORK`: the deployment's outputs of the

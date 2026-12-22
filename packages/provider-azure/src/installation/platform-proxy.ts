@@ -1,5 +1,5 @@
 // The platform's proxy on Azure: the manifest its image is built with, and its container app, the one public entry of
-// IAM, Control and Operations (ADR-0022), with a managed certificate for each host. No command deploys it yet.
+// IAM, Control and Operations (ADR-0022), with a managed certificate for each host.
 //
 // - **After the services**, in templates of its own: the proxy would answer a public request before what it fronts does.
 // - **External HTTP ingress**, which ends TLS and redirects plain HTTP to HTTPS. It ends a request after 240 seconds. The

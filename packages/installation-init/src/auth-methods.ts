@@ -2,7 +2,8 @@
 // it, and the OIDC client's coordinates. What a provider writes for them, and what it defaults to when the operator
 // names none, is the provider's own.
 
-import { type CommandEnv, readEnv, readFlag } from './options'
+import { type CommandEnv, readEnv, readFlag, requiredSetting, setting } from './options'
+import type { InstallationAuthentication } from './service-environment'
 
 export const AUTH_METHODS_FLAG = '--auth-methods'
 export const OIDC_ISSUER_FLAG = '--oidc-issuer'
@@ -79,6 +80,27 @@ export const checkedOidcIssuer = (issuer: string): string => {
 		throw new Error(`${OIDC_ISSUER_FLAG} / ${OIDC_ISSUER_INPUT} is not a URL: \`${issuer}\``)
 	}
 	return issuer
+}
+
+/**
+ * An install's sign-in methods, password alone where it names none, and with OIDC its client: the issuer and the client
+ * id from a flag or the variable beside it, the client's secret from the environment only. There are no placeholders:
+ * IAM refuses to boot with OIDC on and any of the three missing, so a run that turns OIDC on names a real client.
+ */
+export const readInstallationAuthentication = (argv: readonly string[], env: CommandEnv): InstallationAuthentication => {
+	const methods = readAuthMethods(argv, env, { oidcEnabled: false, passwordEnabled: true })
+	if (!methods.oidcEnabled) {
+		refuseFlags(argv, [OIDC_ISSUER_FLAG, OIDC_CLIENT_ID_FLAG], 'OIDC is not among the IAM authentication methods')
+		return { passwordEnabled: methods.passwordEnabled }
+	}
+	const clientSecret = readEnv(env, OIDC_CLIENT_SECRET_INPUT)
+	if (clientSecret === undefined) throw new Error(`${OIDC_CLIENT_SECRET_INPUT} is required in the environment (it has no flag)`)
+	const oidc = {
+		issuer: checkedOidcIssuer(requiredSetting(setting(argv, env, OIDC_ISSUER_FLAG, OIDC_ISSUER_INPUT), OIDC_ISSUER_FLAG, OIDC_ISSUER_INPUT)),
+		clientId: requiredSetting(setting(argv, env, OIDC_CLIENT_ID_FLAG, OIDC_CLIENT_ID_INPUT), OIDC_CLIENT_ID_FLAG, OIDC_CLIENT_ID_INPUT),
+		clientSecret,
+	}
+	return methods.passwordEnabled ? { passwordEnabled: true, oidc } : { passwordEnabled: false, oidc }
 }
 
 /** A flag that only means something under a selection the run did not make is refused, not ignored. */

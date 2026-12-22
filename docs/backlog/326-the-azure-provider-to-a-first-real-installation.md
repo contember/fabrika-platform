@@ -35,13 +35,12 @@ In the order an operator meets them; each is done when its part of the reference
    [cloud-providers.md](../ideas/cloud-providers.md)): Control's run logs and Operations' payloads are built, over the
    Blob REST API with the managed identity's tokens. The `FileObjectStore` for an application's files comes with
    item 6.
-3. **The platform's services and its proxy are rendered only**: IAM, Control and Operations with their scheduled jobs,
-   the job that sets the database up, and the proxy with its hosts' certificates come from the installation model
-   (ADR-0092), with the registry runs that build their two images. No command deploys them until item 4.
-4. **No `platform install`, `upgrade`, `admin` or `init`**: the applier is built (`installation/apply.ts`, from the
-   DNS records' check to the bound certificates) and no command runs it. Missing are the commands, with the first
-   administrator, the sidecar repository and its workflow, the deployer identity with a GitHub OIDC federated credential. The operator needs the
-   repository writer role on `fabrika/platform/` and `Key Vault Secrets Officer` on the vaults.
+3. **The platform's services and its proxy are built and were never deployed**: IAM, Control and Operations with their
+   scheduled jobs, the job that sets the database up, and the proxy with its hosts' certificates come from the
+   installation model (ADR-0092), with the registry runs that build their two images.
+4. **No `platform admin` or `init`**: `install` and `upgrade` are built and never run against a subscription. Missing are
+   the first administrator, with the console and IAM's vocabulary registered with IAM, and the sidecar repository with
+   its workflow and the deployer identity with a GitHub OIDC federated credential.
 5. **No namespace proxy**: no public entry to an application, no custom domains or managed certificates, no
    `republish`. **And no application logs**: a namespace's environment hands its logs to Azure Monitor and nothing makes
    the diagnostic setting that would keep them. Control makes one with the environment, into a workspace of the

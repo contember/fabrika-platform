@@ -20,6 +20,7 @@ export {
 	OIDC_ISSUER_INPUT,
 	type OidcClient,
 	readAuthMethods,
+	readInstallationAuthentication,
 	refuseFlags,
 } from './auth-methods'
 export { CHECKOUT_FLAG, sidecarCheckoutDir } from './checkout'

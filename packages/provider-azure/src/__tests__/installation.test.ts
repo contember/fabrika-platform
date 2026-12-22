@@ -543,9 +543,9 @@ describe('the commands', () => {
 		}
 	})
 
-	test('the installation offers plan and guide, and its guide ships beside it', async () => {
+	test('the installation offers its commands, and its guide ships beside it', async () => {
 		expect(installationCli.provider).toBe('azure')
-		expect(installationCli.commands).toEqual(['plan', 'guide'])
+		expect(installationCli.commands).toEqual(['plan', 'install', 'upgrade', 'guide'])
 		const guide = await readAzureInstallationGuide()
 		expect(guide).toContain('# Installing fabrika on Azure')
 		expect(guide).toContain('Under construction')

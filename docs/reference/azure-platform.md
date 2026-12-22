@@ -61,8 +61,8 @@ The design this page serves is [ADR-0096](../decisions/0096-the-azure-provider-c
     or overwritten blob is kept for 7 days.
     A fifth identity is the database setup's, so that no service can read the administrator's password. Each of the five
     has a **key vault** of its own (`installation/platform-vaults.ts`), named after the registry unless
-    `--key-vault-prefix` says otherwise, which it alone reads. What writes them is built and no command runs it yet
-    (`installation/platform-secrets.ts`): it makes each generated secret once, never replaces one, and stops
+    `--key-vault-prefix` says otherwise, which it alone reads. An install and an upgrade write them
+    (`installation/platform-secrets.ts`): a run makes each generated secret once, never replaces one, and stops
     where one is lost (but for a service's database password, which the setup's job sets anew). It keeps the install's
     choices as a record in the setup's vault (`installation/record.ts`), which an upgrade reads. An operator
     changes a sign-in method or the mail by a new version there; a variable changed on a container app itself is
@@ -92,11 +92,11 @@ The design this page serves is [ADR-0096](../decisions/0096-the-azure-provider-c
   Authority 2017 (until 2042), and no intermediate, because Microsoft changes those unannounced. It says it announces
   a change of root ahead; the file then changes in a release, before Azure's servers do. CI builds the image and checks
   what it holds. `installation/images-build.ts` archives the commit with the operator's git (2.38 or newer), uploads it
-  and builds this image and the proxy's at once, on every run anew; no command runs it yet.
+  and builds this image and the proxy's at once, on every run anew.
 
 - `installation/platform-services.ts`, over the installation model in `installation/platform-model.ts`: two templates for
-  the platform's group, which nothing deploys yet. The first is the manual job that sets the database up, to be run
-  before the second on install and on every upgrade. The second is IAM, Control and Operations, each a container app
+  the platform's group. The first is the manual job that sets the database up, run before the second on install and on
+  every upgrade. The second is IAM, Control and Operations, each a container app
   that migrates and then serves, and a scheduled job for its maintenance.
   - Each app has internal **TCP** ingress on port 3000, so the others dial `http://iam:3000` as on every cloud. HTTP
     ingress would cut a request after 240 seconds and pick the app by the `Host` header, which the proxy passes on from
@@ -107,8 +107,8 @@ The design this page serves is [ADR-0096](../decisions/0096-the-azure-provider-c
     plain value, and a variable the model does not know unless it goes through the vault.
   - Control's and Operations' identities are available to their code, which asks for tokens; IAM's and the setup's are not.
 
-- `installation/platform-proxy.ts`: the platform's proxy, the one public app, in templates of its own that nothing
-  deploys yet. Its image is built by a registry run too (`images.ts`), from the release's commit with the
+- `installation/platform-proxy.ts`: the platform's proxy, the one public app, in templates of its own. Its
+  image is built by a registry run too (`images.ts`), from the release's commit with the
   installation's manifest beside it as `proxy.manifest.json`, so other hosts are another image.
   - Its ingress is external HTTP: it ends TLS, redirects plain HTTP to HTTPS and ends a request after 240 seconds. The
     proxy answers 404 on Azure's generated name.
@@ -122,11 +122,13 @@ The design this page serves is [ADR-0096](../decisions/0096-the-azure-provider-c
     its ingress by address. Its managed certificate takes three deployments: the app with the host unbound, the certificate,
     and the app with the host bound.
 
-- `installation/apply.ts`: what an install and an upgrade do over the deployed foundation, in this order. No command runs
-  it yet.
-  1. The checks that stop a run before it changes anything, the hosts' DNS records among them: Azure takes a host on an
-     app only once its records are there. Where a host's certificate is issued, a missing record is a warning, since only
-     the renewal needs it.
+- `platform install` and `platform upgrade` (`installation/run.ts` over `installation/apply.ts`), never run against a
+  subscription. Both act with the operator's Azure CLI sign-in over the deployed foundation, whose outputs name
+  everything, and bring the platform to the commit of the clean checkout they run from: the templates come from that code
+  and the images from that commit. In this order:
+  1. A token for Resource Manager and one for the vaults, then the checks that stop a run before it changes anything,
+     the hosts' DNS records among them: Azure takes a host on an app only once its records are there. Where a host's
+     certificate is issued, a missing record is a warning, since only the renewal needs it. Then one question.
   2. The vaults and the record, then the images.
   3. The database setup's job, run to its end.
   4. The services, until the newest revision of each is ready. The old one serves until then.
@@ -138,8 +140,8 @@ The design this page serves is [ADR-0096](../decisions/0096-the-azure-provider-c
   by an upgrade, and services without a record stop every run.
 
 Not built: the namespace's proxy app with its hosts and certificates (a namespace has no public entry
-point yet), the database, jobs and files of a contract, and `platform install`, `upgrade` and `admin`. So no
-installation runs yet. The order they are built in is
+point yet), the database, jobs and files of a contract, and `platform admin` and `init`. So nobody can sign in to an
+installation yet. The order they are built in is
 [backlog item 326](../backlog/326-the-azure-provider-to-a-first-real-installation.md).
 
 **The build's push runs as Control.** By Microsoft's page "Azure ABAC repository permissions in Azure Container
