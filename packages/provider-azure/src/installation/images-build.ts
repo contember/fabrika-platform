@@ -46,7 +46,9 @@ export type AzureReleaseArchive = (
 /** Archives of the repository checked out in `directory`. */
 export const azureReleaseArchive = (directory: string): AzureReleaseArchive => async (commitSha, extra, signal) => {
 	const added = extra === null ? [] : [`--add-virtual-file=${extra.name}:${extra.text}`]
-	const child = Bun.spawn(['git', '-C', directory, 'archive', '--format=tar.gz', ...added, commitSha], {
+	// Without the operator's own line endings, which `git archive` would write as a checkout does.
+	const asCommitted = ['-c', 'core.autocrlf=false', '-c', 'core.eol=lf']
+	const child = Bun.spawn(['git', '-C', directory, ...asCommitted, 'archive','--format=tar.gz', ...added, commitSha], {
 		stdin: 'ignore',
 		stdout: 'pipe',
 		stderr: 'ignore',
@@ -104,10 +106,12 @@ async function finished(input: AzureImagesBuildInput, first: AcrRun, what: strin
 	const now = input.now ?? Date.now
 	const sleep = input.sleep ?? ((ms: number) => Bun.sleep(ms))
 	const deadline = now() + AZURE_IMAGES_WAIT_MS
+	const stopped = new Promise<void>((resolve) => signal.addEventListener('abort', () => resolve(), { once: true }))
 	let run = first
 	while (run.state === 'queued' || run.state === 'running') {
+		signal.throwIfAborted()
 		if (now() >= deadline) throw new Error(`azure: ${what} did not end in ${AZURE_IMAGES_WAIT_MS / 60_000} minutes`)
-		await sleep(AZURE_IMAGES_POLL_MS)
+		await Promise.race([sleep(AZURE_IMAGES_POLL_MS), stopped])
 		signal.throwIfAborted()
 		try {
 			const read = await input.registry.getRun(run.runId, signal)
@@ -135,7 +139,8 @@ async function build(input: AzureImagesBuildInput, image: Image, signal: AbortSi
 	try {
 		run = await finished(input, scheduled, what, signal)
 	} catch (error) {
-		// Without the caller's signal, which may be what ended the wait. It is a courtesy: the run has its own limit.
+		// Without the caller's signal, which may be what ended the wait. It is a courtesy: the run has its own limit, to
+		// which it goes on when the sign-in is what was lost, because the cancel needs it too.
 		await input.registry.cancelRun(scheduled.runId).catch(() => false)
 		throw error
 	}
