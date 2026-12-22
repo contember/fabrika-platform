@@ -410,6 +410,7 @@ export class StoredFileKinds {
 				quarantined: (limit: number, now: Date) => files.quarantined([kind.name], limit, now),
 				promote: (id: string, sha256: string, version: string) => files.promote(id, sha256, version),
 				deferScan: (id: string, attempts: number, after: Date) => files.deferScan(id, attempts, after),
+				postponeScan: (id: string, attempts: number, after: Date) => files.postponeScan(id, attempts, after),
 				reject: (id: string) => files.reject(id),
 			},
 		}))

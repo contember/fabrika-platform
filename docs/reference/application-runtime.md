@@ -948,8 +948,10 @@ deal_attachments: {
     up to an hour), so failing deletes never fill every batch.
   - **No verdict** — a scanner error or timeout, a file the scanner skipped, bytes that differ from the
     staged ones — counts a try: the file waits one minute, doubled per try up to an hour, is then scanned
-    alone, and is rejected after five tries. Missing or stale (older than three days) signatures and a
-    missing scanner count no try. Every outcome is reported to Operations under a fixed code.
+    alone, and is rejected after five tries. Missing, damaged or stale (older than three days) signatures and a
+    missing scanner count no try. Neither does a scanner that was killed (`scanner_killed`, usually for memory): its
+    files wait a minute, then an hour after each further kill, are scanned alone, and are never rejected for it.
+    Every outcome is reported to Operations under a fixed code.
   - **A byte consumer reads only the scanned version**: one conditional read (`If-Match` on the recorded
     ETag) answers the bytes, so a replaced object answers 409 without a byte, and the file is quarantined
     again for the next pass; so is a live file without a recorded version. A new object key is written
