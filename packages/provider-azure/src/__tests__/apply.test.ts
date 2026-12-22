@@ -3,7 +3,7 @@
 
 import { describe, expect, test } from 'bun:test'
 import { armResourcePath, AzureError } from '../azure/arm'
-import type { JobExecution } from '../azure/container-apps'
+import type { BoundHost, JobExecution } from '../azure/container-apps'
 import type { KeyVaultClient, VaultSecret } from '../azure/key-vault'
 import { type HostCertificate, platformEdgeClient } from '../azure/platform-edge'
 import { applyAzurePlatform, type AzurePlatformApplyInput, type AzurePlatformOperation } from '../installation/apply'
@@ -54,13 +54,21 @@ function subscription() {
 		records.set(`TXT asuid.${host}`, ['another=value', VERIFICATION])
 	}
 	const executions: { name: string; states: JobExecution['state'][] }[] = []
-	const state: { foundation: boolean; certificateState: HostCertificate['state']; setup: JobExecution['state']; neverReady: string } = {
+	const state: {
+		foundation: boolean
+		boundElsewhere: boolean
+		certificateState: HostCertificate['state']
+		setup: JobExecution['state']
+		neverReady: string
+	} = {
 		foundation: true,
+		boundElsewhere: false,
 		certificateState: 'issued',
 		setup: 'succeeded',
 		neverReady: '',
 	}
 	const templates = new Map<string, AzureGroupTemplate>()
+	let boundHosts: readonly BoundHost[] = []
 	let time = 0
 	const execution = (entry: { name: string; states: JobExecution['state'][] }): JobExecution => {
 		const [current = 'unknown', ...rest] = entry.states
@@ -76,6 +84,10 @@ function subscription() {
 				const bound = JSON.stringify(template).split('SniEnabled').length - 1
 				events.push(name === 'fabrika-proxy' ? `${name} with ${bound} bound` : name)
 				templates.set(name, template)
+				if (name === 'fabrika-proxy') {
+					boundHosts = SERVICES.filter((service) => JSON.stringify(template).includes(`/${azureProxyCertificateName(service, HOSTS[service])}`))
+						.map((service) => ({ host: HOSTS[service], certificate: azureProxyCertificateName(service, HOSTS[service]) }))
+				}
 				for (const { type, name: resource } of template.resources) {
 					if (type === 'Microsoft.App/containerApps') {
 						const app = apps.get(String(resource)) ?? { latest: 0, ready: 0 }
@@ -98,6 +110,7 @@ function subscription() {
 					provisioningState: 'succeeded',
 					latestRevisionName: `${name}--${app.latest}`,
 					...(app.ready === 0 ? {} : { latestReadyRevisionName: `${name}--${app.ready}` }),
+					...(name === 'proxy' ? { boundHosts: state.boundElsewhere ? [{ host: HOSTS.iam, certificate: 'bought' }] : boundHosts } : {}),
 				} as const
 				// Ready at the next read.
 				if (state.neverReady !== name) app.ready = app.latest
@@ -113,7 +126,7 @@ function subscription() {
 				const entry = executions.find((candidate) => candidate.name === name)
 				if (entry === undefined) return Promise.resolve(null)
 				const read = execution(entry)
-				if (read.state !== 'running') events.push(`${name} ended`)
+				if (read.state !== 'running' && read.state !== 'unknown') events.push(`${name} ended`)
 				return Promise.resolve(read)
 			},
 		},
@@ -240,14 +253,48 @@ describe('an upgrade', () => {
 		expect(events.slice(1, 5)).toEqual(['fabrika-setup', 'setup-left ended', 'setup runs', 'setup-2 ended'])
 	})
 
-	test('only warns of a missing record once the certificate is issued', async () => {
+	test('an earlier setup in a state Azure does not know is waited for, until the job has ended it', async () => {
 		const azure = subscription()
 		await azure.run(INSTALL)
+		azure.executions.push({ name: 'setup-left', states: ['unknown', 'running', 'succeeded'] })
+		expect((await azure.run({ kind: 'upgrade' })).slice(1, 4)).toEqual(['fabrika-setup', 'setup-left ended', 'setup runs'])
+		azure.executions.push({ name: 'setup-lost', states: ['unknown'] })
+		expect((await azure.run({ kind: 'upgrade' })).at(-1)).toBe('fabrika-proxy with 3 bound')
+		expect(azure.lines.at(-1)).toContain('the platform serves')
+	})
+
+	test('never unbinds a host that serves, whatever state its certificate shows', async () => {
+		const azure = subscription()
+		await azure.run(INSTALL)
+		const name = azureProxyCertificateName('iam', HOSTS.iam)
+		for (const state of ['pending', 'failed'] as const) {
+			azure.certificates.set(name, { host: HOSTS.iam, state })
+			const events = await azure.run({ kind: 'upgrade' })
+			expect(events.filter((event) => /proxy|certificates/.test(event))).toEqual(['fabrika-proxy with 3 bound'])
+			expect(azure.lines).toContain(`azure: warning: ${HOSTS.iam} keeps its certificate, which Azure shows as ${state}`)
+		}
+	})
+
+	test('stops before anything changes where a host serves with a certificate of somebody else', async () => {
+		const azure = subscription()
+		await azure.run(INSTALL)
+		azure.state.boundElsewhere = true
+		expect(await failure(azure.run({ kind: 'upgrade' }))).toContain(`${HOSTS.iam} with a certificate that is not the installation's own`)
+		expect(azure.events).toEqual([])
+	})
+
+	test('only warns of a record that is missing or cannot be looked up once the host is certified', async () => {
+		const azure = subscription()
+		await azure.run(INSTALL)
+		const warning = `azure: warning: a DNS record the certificate's renewal needs was not found: CNAME ${HOSTS.iam} -> proxy.${DOMAIN}`
 		azure.records.delete(`CNAME ${HOSTS.iam}`)
 		await azure.run({ kind: 'upgrade' })
-		expect(azure.lines.filter((line) => line.includes('warning'))).toEqual([
-			`azure: warning: a DNS record the certificate's renewal needs is not in place: CNAME ${HOSTS.iam} -> proxy.${DOMAIN}`,
-		])
+		expect(azure.lines.filter((line) => line.includes('warning'))).toEqual([warning])
+		azure.lines.length = 0
+		await azure.run({ kind: 'upgrade' }, { lookup: () => Promise.reject(new Error('no answer')) })
+		expect(azure.lines.filter((line) => line.includes('warning'))).toHaveLength(6)
+		// An install needs an answer.
+		expect(await failure(subscription().run(INSTALL, { lookup: () => Promise.reject(new Error('no answer')) }))).toBe('no answer')
 	})
 
 	test('changes MCP authoring when it is told to, and keeps it otherwise', async () => {
@@ -275,7 +322,7 @@ describe('an upgrade', () => {
 		const azure = subscription()
 		await azure.run(INSTALL)
 		azure.state.neverReady = 'control'
-		expect(await failure(azure.run({ kind: 'upgrade' }))).toContain("control's new revision was not ready in 15 minutes")
+		expect(await failure(azure.run({ kind: 'upgrade' }))).toContain('no new revision of control was ready in 15 minutes')
 		expect(azure.events.at(-1)).toBe('fabrika-services')
 	})
 
@@ -287,8 +334,8 @@ describe('an upgrade', () => {
 			containerApps: {
 				getContainerApp: (name) => {
 					failures += 1
-					// The first four are the run's own check, before anything is deployed.
-					if (failures === 5) return Promise.reject(new AzureError('ContainerApps.Get', code, 503, null, retryable))
+					// The first five are the run's own checks, before anything is deployed.
+					if (failures === 6) return Promise.reject(new AzureError('ContainerApps.Get', code, 503, null, retryable))
 					const app = azure.apps.get(name)
 					return Promise.resolve({
 						provisioningState: 'succeeded',

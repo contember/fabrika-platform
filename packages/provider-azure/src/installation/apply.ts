@@ -13,8 +13,8 @@
 //    waited for first, so two never race on one database user. On an upgrade it runs before any service moves.
 // 4. **The services**, until the newest revision of each is ready: its migration ran and its probes pass. The old
 //    revision serves until then, and goes on serving when the new one never gets ready.
-// 5. **The proxy**, each host bound where its certificate is issued. If one is not: the certificates, then the proxy
-//    again with every host bound.
+// 5. **The proxy**, each host bound where its certificate is issued or the proxy serves with it already. If one is not:
+//    the certificates, then the proxy again with every host bound.
 //
 // **A run knows an installation by its record and its services.** The record is written before the first service, so
 // services without a record mean that the record was lost. An install stopped once its services exist is finished by an
@@ -108,7 +108,12 @@ interface Settled {
  * Reads until `done` answers something: every `AZURE_APPLY_POLL_MS`, a read that failed for a moment read again. Throws
  * `late` past the deadline.
  */
-async function until<T>(input: AzurePlatformApplyInput, timeoutMs: number, late: string, done: () => Promise<T | undefined>): Promise<T> {
+async function until<T>(
+	input: AzurePlatformApplyInput,
+	timeoutMs: number,
+	late: () => string,
+	done: () => Promise<T | undefined>,
+): Promise<T> {
 	const now = input.now ?? Date.now
 	const sleep = input.sleep ?? ((ms: number) => Bun.sleep(ms))
 	const deadline = now() + timeoutMs
@@ -120,19 +125,32 @@ async function until<T>(input: AzurePlatformApplyInput, timeoutMs: number, late:
 		} catch (error) {
 			if (!(error instanceof AzureError && error.retryable)) throw error
 		}
-		if (now() >= deadline) throw new Error(late)
+		if (now() >= deadline) throw new Error(late())
 		await sleep(AZURE_APPLY_POLL_MS)
 	}
 }
 
-/** Which hosts have their certificate issued. One Azure gave up on is an error only once it is waited for. */
-async function issuedCertificates(input: AzurePlatformApplyInput, hosts: Settled['choices']['hosts']): Promise<Settled['certified']> {
-	const issued = async (service: PlatformProxyService): Promise<boolean> => {
+/**
+ * Which hosts are deployed bound: those whose certificate is issued, and those the proxy serves with it now, whatever
+ * Azure calls its state. Nothing says which state a renewal shows, and unbinding a host that serves takes its TLS away.
+ * A certificate Azure gave up on is an error only once it is waited for.
+ */
+async function certifiedHosts(input: AzurePlatformApplyInput, hosts: Settled['choices']['hosts']): Promise<Settled['certified']> {
+	const boundHosts = (await input.containerApps.getContainerApp(AZURE_PROXY_APP, input.signal))?.boundHosts ?? []
+	const certified = async (service: PlatformProxyService): Promise<boolean> => {
 		const host = hosts[service]
-		const certificate = await input.edge.getCertificate(AZURE_PLATFORM_RESOURCE, azureProxyCertificateName(service, host), input.signal)
-		return certificate?.state === 'issued' && certificate.host === host
+		const name = azureProxyCertificateName(service, host)
+		const bound = boundHosts.find((entry) => entry.host === host)
+		if (bound !== undefined && bound.certificate !== name) {
+			throw new Error(`azure: the proxy serves ${host} with a certificate that is not the installation's own, which this run would take away`)
+		}
+		const certificate = await input.edge.getCertificate(AZURE_PLATFORM_RESOURCE, name, input.signal)
+		if (certificate?.state === 'issued' && certificate.host === host) return true
+		if (bound === undefined) return false
+		input.log(`azure: warning: ${host} keeps its certificate, which Azure shows as ${certificate?.state ?? 'missing'}`)
+		return true
 	}
-	return { iam: await issued('iam'), control: await issued('control'), operations: await issued('operations') }
+	return { iam: await certified('iam'), control: await certified('control'), operations: await certified('operations') }
 }
 
 /** The run's choices, or an error naming the command to run instead. */
@@ -162,49 +180,63 @@ async function settle(input: AzurePlatformApplyInput): Promise<Settled> {
 	const choices = await settledChoices(input, record)
 	// Refuses hosts of another form, before one is looked up.
 	azurePlatformManifest(choices.hosts, { mcp: choices.mcp })
-	const certified = await issuedCertificates(input, choices.hosts)
-	const missing = await missingHostRecords(azureHostRecords(choices.hosts, edge), input.lookup)
-	const needed = missing.filter(({ service }) => !certified[service])
+	const certified = await certifiedHosts(input, choices.hosts)
+	const records = azureHostRecords(choices.hosts, edge)
+	const needed = await missingHostRecords(records.filter(({ service }) => !certified[service]), input.lookup)
 	if (needed.length > 0) {
 		const lines = needed.map((needs) => `  ${describeHostRecord(needs)}`)
 		throw new Error(['azure: these DNS records are missing or hold something else. Make them, then run this again:', ...lines].join('\n'))
 	}
-	for (const lost of missing) log(`azure: warning: a DNS record the certificate's renewal needs is not in place: ${describeHostRecord(lost)}`)
+	// Nothing of this run depends on these, so a resolver that gives no answer is no reason to stop.
+	const lenient: HostRecordLookup = (type, name) => input.lookup(type, name).catch(() => [])
+	for (const lost of await missingHostRecords(records.filter(({ service }) => certified[service]), lenient)) {
+		log(`azure: warning: a DNS record the certificate's renewal needs was not found: ${describeHostRecord(lost)}`)
+	}
 	return { record, choices, certified }
 }
 
 /** Runs the setup's job once and waits for it to succeed. */
 async function runSetup(input: AzurePlatformApplyInput): Promise<void> {
 	const { containerApps, signal, log } = input
-	const ended = (name: string): Promise<JobExecution> =>
-		until(input, AZURE_SETUP_WAIT_MS, `azure: the database setup ${name} did not end in ${AZURE_SETUP_WAIT_MS / MINUTE} minutes`, async () => {
+	const now = input.now ?? Date.now
+	const ended = (name: string, earlier: boolean): Promise<JobExecution> => {
+		const limit = now() + AZURE_SETUP_TIMEOUT_SECONDS * 1000
+		const late = (): string => `azure: the database setup ${name} did not end in ${AZURE_SETUP_WAIT_MS / MINUTE} minutes`
+		return until(input, AZURE_SETUP_WAIT_MS, late, async () => {
 			const execution = await containerApps.getJobExecution(AZURE_SETUP_JOB, name, signal)
+			// An earlier one whose state Azure never learns would stop every later run; the job's own limit has ended it.
+			if (earlier && execution?.state === 'unknown' && now() >= limit) return execution
 			// Not listed yet, or in a state Azure does not know: neither is an end.
 			return execution === null || execution.state === 'running' || execution.state === 'unknown' ? undefined : execution
 		})
+	}
 	for (const { name, state } of await containerApps.listJobExecutions(AZURE_SETUP_JOB, signal)) {
-		if (state !== 'running') continue
+		if (state !== 'running' && state !== 'unknown') continue
 		log(`azure: waiting for the database setup ${name}, which an earlier run started`)
-		await ended(name)
+		await ended(name, true)
 	}
 	const name = await containerApps.startJob(AZURE_SETUP_JOB, undefined, signal)
 	if (name === null) throw new Error('azure: the database setup was started and Azure did not say under which name: run again')
 	log(`azure: setting the database up (${name})`)
-	const { state } = await ended(name)
+	const { state } = await ended(name, false)
 	if (state !== 'succeeded') throw new Error(`azure: the database setup ${name} ended as ${state}: the platform's workspace has its log`)
 }
 
 /** Waits until the newest revision of each app is the one that serves. */
 async function ready(input: AzurePlatformApplyInput, apps: readonly string[]): Promise<void> {
-	await Promise.all(apps.map(async (app) => {
-		const late = `azure: ${app}'s new revision was not ready in ${AZURE_READY_TIMEOUT_MS / MINUTE} minutes: the platform's workspace has its log`
-		await until(input, AZURE_READY_TIMEOUT_MS, late, async () => {
+	const waiting = new Set(apps)
+	const late = (): string =>
+		`azure: no new revision of ${[...waiting].join(', ')} was ready in ${AZURE_READY_TIMEOUT_MS / MINUTE} minutes: the platform's workspace has its log`
+	await until(input, AZURE_READY_TIMEOUT_MS, late, async () => {
+		for (const app of [...waiting]) {
 			const state = await input.containerApps.getContainerApp(app, input.signal)
 			if (state === null) throw new Error(`azure: ${app} is gone after its deployment`)
-			return state.latestRevisionName !== undefined && state.latestRevisionName === state.latestReadyRevisionName ? true : undefined
-		})
-		input.log(`azure: ${app} is ready`)
-	}))
+			if (state.latestRevisionName === undefined || state.latestRevisionName !== state.latestReadyRevisionName) continue
+			waiting.delete(app)
+			input.log(`azure: ${app} is ready`)
+		}
+		return waiting.size === 0 ? true : undefined
+	})
 }
 
 /** Installs the platform over its foundation, or upgrades it. */
@@ -246,7 +278,7 @@ export async function applyAzurePlatform(input: AzurePlatformApplyInput): Promis
 	await deployProxy(certified)
 	if (FRONTED.some((service) => !certified[service])) {
 		await deploy(AZURE_DEPLOYMENTS.certificates, azureProxyCertificatesTemplate({ coordinates, hosts }), AZURE_CERTIFICATES_TIMEOUT_MS)
-		const issued = await issuedCertificates(input, hosts)
+		const issued = await certifiedHosts(input, hosts)
 		const without = FRONTED.filter((service) => !issued[service]).map((service) => hosts[service])
 		if (without.length > 0) {
 			throw new Error(`azure: Azure has not issued the certificate of ${without.join(', ')}: check the DNS records and run \`upgrade\``)
