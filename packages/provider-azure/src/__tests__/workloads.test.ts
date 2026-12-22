@@ -21,7 +21,7 @@ const input = (over: Partial<AzureWorkloadInput> = {}): AzureWorkloadInput => ({
 	environment: { FABRIKA_APP_ID: 'notes', LOG_LEVEL: 'info' },
 	secrets: { FABRIKA_APP_RUNTIME_DATABASE_URL: RUNTIME_URL, apiKey: 'key-value' },
 	initSecrets: { FABRIKA_APP_DATABASE_URL: OWNER_URL },
-	files: false,
+	filesIdentity: null,
 	cpu: 0.5,
 	revisionSuffix: azureRevisionSuffix('019b0d2e-7c4a-7f3e-9a61-5d2c8e4b1f07'),
 	minReplicas: 1,
@@ -94,8 +94,8 @@ describe('the job', () => {
 	})
 
 	test("is never given the identity of the application's files, which its app alone runs as", () => {
-		const { app, init } = azureWorkloads(input({ files: true }))
-		expect([app.identity, app.applicationIdentity]).toEqual(['fabrika-app-5-notes-prod', 'fabrika-files-5-notes-prod'])
+		const { app, init } = azureWorkloads(input({ filesIdentity: 'fabrika-files-notes' }))
+		expect([app.identity, app.applicationIdentity]).toEqual(['fabrika-app-5-notes-prod', 'fabrika-files-notes'])
 		expect(init?.job.identity).toBe('fabrika-app-5-notes-prod')
 		expect(JSON.stringify(init)).not.toContain('fabrika-files')
 		expect(azureWorkloads(input()).app).not.toHaveProperty('applicationIdentity')

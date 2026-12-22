@@ -361,8 +361,10 @@ container where it finds none, and Azure brings a container back only while its 
 right again.
 
 Nothing deletes a container or its identity: not a release that dropped its files, and not the removal of the
-environment. An environment registered again under the same names finds its files, so delete the container by hand when
-they must be gone, and the identity with it.
+environment. An environment registered again under the same names **in the same namespace** finds its files, so delete the
+container by hand when they must be gone, and the identity with it. In another namespace it starts with an empty container,
+because both names end with 16 digits that stand for the namespace. The same holds for a namespace made again under a
+removed one's name: it is the same namespace to its applications' files.
 
 ## An application's domain
 

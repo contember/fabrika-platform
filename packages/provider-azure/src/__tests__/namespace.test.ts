@@ -336,7 +336,6 @@ describe('a registration', () => {
 			'app:e5-notes-prod',
 			'job:j5-notes-prod',
 			'identity:fabrika-app-5-notes-prod',
-			'identity:fabrika-files-5-notes-prod',
 		])
 	})
 

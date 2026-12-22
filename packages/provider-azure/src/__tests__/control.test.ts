@@ -31,7 +31,7 @@ import {
 	createAzureControlProvider,
 } from '../control'
 import { AZURE_DATABASE_CA_FILE } from '../installation/platform-database'
-import { azureNamespaceDatabaseServer } from '../resources'
+import { azureEnvironmentFiles, azureNamespaceDatabaseServer } from '../resources'
 
 const COMMIT = 'c'.repeat(40)
 const RUN = '01900000-0000-7000-8000-000000000009'
@@ -59,6 +59,7 @@ const namespaceOf = (change: Partial<AzureNamespaceTarget> = {}): ProviderDeploy
 })
 const FILES_PRINCIPAL = '25cc773c-7f05-40fc-a104-32d2300754ad'
 const FILES_CLIENT = '4024ab25-56a8-4370-aea6-6389221caf29'
+const FILES = azureEnvironmentFiles({ id: 'shared', env: 'prod' }, 'notes', 'prod')
 /** The notes contract without what needs a database: `withTables`, `withJobs` and `withFiles` add some. */
 const { github: _, ...mounts } = notesArtifact.mounts
 const contract = { ...notesArtifact, tables: {}, jobs: {}, files: {}, fileKinds: {}, mounts }
@@ -340,12 +341,12 @@ describe('the Azure control provider', () => {
 		expect(outcome.state, events.lines.join('\n')).toBe('succeeded')
 		expect(fake.calls.slice(0, 5)).toEqual([
 			`getServer ${DATABASE}`,
-			'putContainer fabrikaprodfiles/e5-notes-prod',
-			'putIdentity fabrika-files-5-notes-prod germanywestcentral',
-			`putContainerAccess fabrikaprodfiles/e5-notes-prod ${FILES_PRINCIPAL}`,
+			`putContainer fabrikaprodfiles/${FILES.container}`,
+			`putIdentity ${FILES.identity} germanywestcentral`,
+			`putContainerAccess fabrikaprodfiles/${FILES.container} ${FILES_PRINCIPAL}`,
 			'sourceUploadUrl',
 		])
-		expect(fake.app?.applicationIdentity).toBe('fabrika-files-5-notes-prod')
+		expect(fake.app?.applicationIdentity).toBe(FILES.identity)
 		const env = fake.app?.containers[0]?.env
 		expect(env).toContainEqual({ name: 'FABRIKA_APP_STORAGE_CREDENTIALS', value: 'managed-identity' })
 		expect(env).toContainEqual({ name: 'FABRIKA_APP_STORAGE_CLIENT_ID', value: FILES_CLIENT })
@@ -354,7 +355,7 @@ describe('the Azure control provider', () => {
 		const held = Object.fromEntries((fake.app?.secrets ?? []).map(({ name, value }) => [name, value]))
 		expect(held).toMatchObject({
 			'fabrika-app-storage-endpoint': 'https://fabrikaprodfiles.blob.core.windows.net',
-			'fabrika-app-storage-bucket': 'e5-notes-prod',
+			'fabrika-app-storage-bucket': FILES.container,
 		})
 		// What the app is told is what the framework opens: no variable is missing and none is of another form.
 		const told = Object.fromEntries((env ?? []).map((entry) => [entry.name, 'secret' in entry ? held[entry.secret] ?? '' : entry.value]))
@@ -367,6 +368,19 @@ describe('the Azure control provider', () => {
 		const dry = new Fake()
 		await dry.provider().deploy(deployInput({ environment: withFiles('0.9.0-dev.110'), dryRun: true }))
 		expect(dry.calls).toEqual([])
+	})
+
+	test("an application of a removed one's id in another namespace gets neither its files nor its identity", async () => {
+		const fake = new Fake()
+		fake.database = READY
+		const environment = { ...withFiles('0.9.0-dev.110'), namespace: { ...namespaceOf(), id: 'other' } }
+		expect(await fake.provider().deploy(deployInput({ environment }))).toMatchObject({ state: 'succeeded' })
+		const elsewhere = azureEnvironmentFiles({ id: 'other', env: 'prod' }, 'notes', 'prod')
+		expect(fake.calls).toContain(`putContainerAccess fabrikaprodfiles/${elsewhere.container} ${FILES_PRINCIPAL}`)
+		expect(fake.app?.applicationIdentity).toBe(elsewhere.identity)
+		const seen = JSON.stringify([fake.calls, fake.app])
+		expect(seen).not.toContain(FILES.container)
+		expect(seen).not.toContain(FILES.identity)
 	})
 
 	test('files on a framework release that could not open them, or that wait for a scan, are refused before any call', async () => {

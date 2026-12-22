@@ -329,14 +329,12 @@ export function azureNamespaceCapabilities(options: AzureNamespaceOptions): Prov
 		},
 		registrationResourceClaims: (registration) => {
 			const resources = azureEnvironmentResources(registration.environment.appId, registration.environment.env)
-			// The files' identity is claimed whether the contract stores files or not: a claim whose resource never was is free.
-			// Their container is not claimed. It outlives a removed environment, and a claim would hold the application out of
-			// another namespace until somebody deleted its files.
+			// The container of its files and their identity are not claimed: both outlive a removed environment, and their names
+			// (`azureEnvironmentFiles`) are this environment's in this namespace alone, so no other registration can meet them.
 			return [
 				`${APP_CLAIM}${resources.containerApp}`,
 				`${JOB_CLAIM}${resources.job}`,
 				`${IDENTITY_CLAIM}${resources.identity}`,
-				`${IDENTITY_CLAIM}${resources.filesIdentity}`,
 			]
 		},
 		// The identity both workloads pull their image as, and its right to read the environment's own repository and no
