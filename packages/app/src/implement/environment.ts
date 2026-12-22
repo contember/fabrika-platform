@@ -7,8 +7,9 @@ import type { ApplicationEnvironment } from './implement'
 export const FRAMEWORK_PREFIX = 'FABRIKA_'
 
 /**
- * The container credentials endpoint's variables, which ECS writes into every container: the path holds the task's id,
- * and whoever reads it fetches the task role's credentials, which sign for the application's stored files. They are the
+ * The variables in which a cloud tells the container where its own credentials are, and whoever reads them fetches those
+ * credentials, which open the application's stored files: ECS's path holds the task's id and answers the task role's,
+ * and Azure Container Apps' endpoint answers the managed identity's tokens to who sends the header. They are the
  * framework's too, so a dependency that copies `process.env` never copies them (`FABRIKA_APP_STORAGE_CREDENTIALS`).
  * Like every captured variable they stay in the process's initial environment, `/proc/self/environ` on Linux, which
  * code in the same process can still read (backlog 301).
@@ -18,6 +19,8 @@ export const CONTAINER_CREDENTIAL_VARIABLES: readonly string[] = Object.freeze([
 	'AWS_CONTAINER_CREDENTIALS_FULL_URI',
 	'AWS_CONTAINER_AUTHORIZATION_TOKEN',
 	'AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE',
+	'IDENTITY_ENDPOINT',
+	'IDENTITY_HEADER',
 ])
 
 /** Whether `name` is one the framework captures and takes out of the process. */

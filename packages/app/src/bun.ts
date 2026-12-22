@@ -12,7 +12,7 @@ import type { PostgresOptions } from '@fabrika/db/postgres'
 import type { EmailProviderRegistry } from '@fabrika/email'
 import { directoryEmailProvider } from '@fabrika/email/directory'
 import type { FileObjectStore } from '@fabrika/platform'
-import { applicationRuntimeUrl, parseStorageConnection, S3BlobStore, type StorageConnection, storageConnectionProblems } from '@fabrika/platform-node'
+import { applicationRuntimeUrl, openFileObjectStore, storageConnectionProblems } from '@fabrika/platform-node'
 import { lookup } from 'node:dns/promises'
 import { diskAssets } from './disk-assets.js'
 import type { FetchService, RequestExecutionContext } from './fetch.js'
@@ -421,26 +421,21 @@ export function jobScheduleOf(framework: Readonly<Record<string, string>>): Proc
 }
 
 /**
- * The stored files' object storage, when the platform wrote its variables (`parseStorageConnection`): path-style unless
- * `FABRIKA_APP_STORAGE_ADDRESSING=virtual`, with the key pair, or with `FABRIKA_APP_STORAGE_CREDENTIALS=container` the
- * task's own short-lived credentials. Their endpoint's path is among the captured framework variables
- * (`CONTAINER_CREDENTIAL_VARIABLES`), out of application code's reach. A partial set, or a value of a form no store
- * takes, stops the boot. The credentials are never quoted in a message.
+ * The stored files' object storage, when the platform wrote its variables (`openFileObjectStore`): an S3-compatible one,
+ * path-style unless `FABRIKA_APP_STORAGE_ADDRESSING=virtual`, with the key pair, or with
+ * `FABRIKA_APP_STORAGE_CREDENTIALS=container` the task's own short-lived credentials; or Azure Blob Storage with
+ * `managed-identity`, the container's identity. Where those credentials are asked for is among the captured framework
+ * variables (`CONTAINER_CREDENTIAL_VARIABLES`), out of application code's reach. A partial set, or a value of a form no
+ * store takes, stops the boot. The credentials are never quoted in a message.
  */
 export function openFileStorage(framework: Readonly<Record<string, string>>): FileObjectStore | undefined {
-	let connection: StorageConnection | undefined
 	try {
-		connection = parseStorageConnection(framework, STORAGE_PREFIX, {
-			defaultRegion: DEFAULT_STORAGE_REGION,
-			endpoint: 'required',
-			environment: framework,
-		})
+		return openFileObjectStore(framework, STORAGE_PREFIX, DEFAULT_STORAGE_REGION)
 	} catch (error) {
 		const problems = storageConnectionProblems(error)
 		if (problems !== null) throw new BootError(problems)
 		throw error
 	}
-	return connection === undefined ? undefined : S3BlobStore.open(connection)
 }
 
 /**

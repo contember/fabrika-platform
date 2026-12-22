@@ -973,6 +973,10 @@ deal_attachments: {
   copies no task path. Like every captured variable (the static key pair included) they stay in the process's initial
   environment, `/proc/self/environ` on Linux, which code in the same process can still read (measured, backlog 301):
   the capture stops a copy, not hostile code, so the task role is given the application's own bucket and nothing more.
+  A third value, `managed-identity`, is Azure Blob Storage (`AzureBlobStore`): `_ENDPOINT` is the storage account's blob
+  host, `_BUCKET` its container and `FABRIKA_APP_STORAGE_CLIENT_ID` the client id of the identity whose token the store
+  asks for; a region, an addressing or a key pair beside it stops the boot. The variables of that identity's endpoint,
+  `IDENTITY_ENDPOINT` and `IDENTITY_HEADER`, are captured the same way, on every platform.
   An endpoint is an `http(s)://` URL without credentials, a query or a fragment. The parser is `@fabrika/platform-node`'s
   `parseStorageConnection`, which Control's run logs (`FABRIKA_CONTROL_RUN_LOGS_*`) and Operations' payloads
   (`FABRIKA_OPERATIONS_BLOB_*`) read too, each with its own default region (`auto`). An older framework ignores the two

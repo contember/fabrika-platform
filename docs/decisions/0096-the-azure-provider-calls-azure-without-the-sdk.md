@@ -58,8 +58,9 @@ needs of Azure, `@fabrika/platform-node`:
 3. **Blob Storage over its REST API**: the source upload as `Put Block` calls and one `Put Block List` under the
    registry's upload URL. The requests name no service version of their own: a signed URL's requests run at the version
    its signature names, so the upload stays within what the oldest version allows (blocks of 4 MiB).
-4. **The platform's own objects over the same REST API** (`AzureBlobStore` in `@fabrika/platform-node`, the `BlobStore`
-   of Control's run logs and Operations' payloads): with a token of the service's identity, never an account key or a
+4. **The platform's objects and an application's files over the same REST API** (`AzureBlobStore` in
+   `@fabrika/platform-node`: the `BlobStore` of Control's run logs and Operations' payloads, and the `FileObjectStore`
+   of an application's file kinds): with a token of the service's identity, never an account key or a
    signed URL, at a service version the store names (`AZURE_BLOB_VERSION`). Which store a service opens is its
    connection's variables' choice (`_CREDENTIALS=managed-identity`), read strictly: the endpoint is a storage account's
    blob host in the public cloud and nothing else, so the bearer goes nowhere else.
@@ -84,10 +85,10 @@ level.
 - The token source is shared through `@fabrika/platform-node`, not through a small public package of its own as the AWS
   signer is (`@fabrika/aws-signing`). A new public package name stops every release until an npm owner has published it
   once by hand, and both users of the token source already are, or may depend on, `@fabrika/platform-node`.
-- The object store keeps the platform's objects only. An application's files
-  ([N6](../ideas/cloud-providers.md#n6-a-native-object-store-m-azure-google-cloud-later)'s `FileObjectStore`) are not
-  on it yet: the application runtime still refuses `managed-identity`, and an application's code must not be able to ask
-  for the identity's token itself, which is decided with the files of a contract.
+- An application's process can ask for the token of the identity that opens its files. The framework takes
+  `IDENTITY_ENDPOINT` and `IDENTITY_HEADER` out of the environment before the application loads, as it does ECS's
+  variables, which stops a copy and not hostile code in the same process (backlog 301). So the identity a provider names
+  for the files is given the application's own container and nothing more. The provider does not make one yet.
 - No installation changes: the package is private and builds nothing an existing installation runs.
 
 ## Alternatives considered

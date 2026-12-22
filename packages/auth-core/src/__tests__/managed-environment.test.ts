@@ -29,6 +29,8 @@ describe('the credential rule', () => {
 				'FABRIKA_APP_STORAGE_REGION',
 				'FABRIKA_APP_STORAGE_ADDRESSING',
 				'FABRIKA_APP_STORAGE_CREDENTIALS',
+				// The name of a managed identity.
+				'FABRIKA_APP_STORAGE_CLIENT_ID',
 				// A mode word and a deploy's generation (ADR-0080).
 				'FABRIKA_JOBS_SCHEDULE',
 				'FABRIKA_JOBS_SCHEDULE_GENERATION',

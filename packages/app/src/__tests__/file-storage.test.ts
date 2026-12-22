@@ -2,6 +2,7 @@
 // An S3 bucket refuses a signature for another region than its own, so a provider whose storage checks it writes
 // FABRIKA_APP_STORAGE_REGION; without it the store signs for us-east-1, as every release before the variable did.
 
+import { AzureBlobStore } from '@fabrika/platform-node'
 import { afterAll, describe, expect, test } from 'bun:test'
 import { openFileStorage } from '../bun'
 import { BootError } from '../implement/boot'
@@ -73,7 +74,25 @@ describe('openFileStorage', () => {
 		expect(openFileStorage(viaEndpoint)).toBeDefined()
 	})
 
+	/** Azure's, with the identity's endpoint among the captured variables. */
+	const azure = (extra: Record<string, string> = {}): Record<string, string> => ({
+		FABRIKA_APP_STORAGE_CREDENTIALS: 'managed-identity',
+		FABRIKA_APP_STORAGE_ENDPOINT: 'https://notesfiles.blob.core.windows.net',
+		FABRIKA_APP_STORAGE_BUCKET: 'notes-files',
+		FABRIKA_APP_STORAGE_CLIENT_ID: '00000000-0000-4000-8000-000000000001',
+		IDENTITY_ENDPOINT: 'http://localhost:42356/msi/token',
+		IDENTITY_HEADER: 'identity-header-0123456789',
+		...extra,
+	})
+
+	test("opens Azure's store over the container's identity, without asking for a token yet", () => {
+		expect(openFileStorage(azure())).toBeInstanceOf(AzureBlobStore)
+	})
+
 	test.each([
+		['a managed identity without its endpoint', azure({ IDENTITY_ENDPOINT: '' })],
+		["Azure's storage on another host", azure({ FABRIKA_APP_STORAGE_ENDPOINT: 'https://files.example.com' })],
+		['credentials of no store', azure({ FABRIKA_APP_STORAGE_CREDENTIALS: 'managed_identity' })],
 		['a region without the storage it names', { FABRIKA_APP_STORAGE_REGION: 'eu-central-1' }],
 		['a region no store spells', storage({ FABRIKA_APP_STORAGE_REGION: 'EU Central' })],
 		['a partial set', { FABRIKA_APP_STORAGE_ENDPOINT: 'http://127.0.0.1:1', FABRIKA_APP_STORAGE_REGION: 'eu-central-1' }],

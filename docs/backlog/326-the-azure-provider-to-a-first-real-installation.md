@@ -31,10 +31,9 @@ In the order an operator meets them; each is done when its part of the reference
    identity for each platform service, the platform's network, its Container Apps environment, its logs, its PostgreSQL
    Flexible Server (with its backups in a second region, if the operator chooses so), the storage account with
    Control's run logs and Operations' blobs, and a key vault for each identity, empty until item 4 writes it.
-2. **The object store on Blob Storage keeps the platform's objects only** (shared prerequisite N6 in
+2. **The object store on Blob Storage is built and was never run against an account** (shared prerequisite N6 in
    [cloud-providers.md](../ideas/cloud-providers.md)): Control's run logs and Operations' payloads are built, over the
-   Blob REST API with the managed identity's tokens. The `FileObjectStore` for an application's files comes with
-   item 6.
+   Blob REST API with the managed identity's tokens. An application's files are item 6.
 3. **The platform's services and its proxy are built and were never deployed**: IAM, Control and Operations with their
    scheduled jobs, the job that sets the database up, and the proxy with its hosts' certificates come from the
    installation model (ADR-0092), with the registry runs that build their two images.
@@ -45,8 +44,9 @@ In the order an operator meets them; each is done when its part of the reference
    its members' contracts, with their domains and managed certificates. Nothing moves the pin of a namespace that
    exists yet (item 8). An application's logs are kept, in a workspace of the applications' group.
 6. **A contract with files is refused.** One with a database is deployed on its namespace's Flexible Server, but for
-   migrations that need a backup first (item 8), and its jobs run in the serving process (N7). Still to do are files on
-   the N6 store (its `FileObjectStore`), with the identity endpoint kept from the application's own code.
+   migrations that need a backup first (item 8), and its jobs run in the serving process (N7). The runtime stores
+   files on Blob Storage already (N6), and keeps the identity endpoint's variables from the application's own code. Still
+   to do is the provider's part: a container and an identity for an application's files, and the virus scan.
 7. **No suite runs the module or the checks**: the OpenTofu module planned against a mock provider in CI (as
    provider-aws's `tofu` job does, with the lock file of item 1), and the reference page's live checks as a suite gated on `FABRIKA_LIVE_AZURE_*`
    that nothing in CI sets. Nor does CI run the server half of `packages/platform-node`'s `postgres-tls.test.ts`

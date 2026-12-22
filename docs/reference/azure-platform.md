@@ -296,10 +296,11 @@ Open points of the foundation:
   `x-ms-error-code`, a block of at most 4 MiB on every service version, and at most 50 000 blocks per blob.
 - The provider sends no `x-ms-version`, so the service version is the one the signature names.
 
-## Blob Storage (the platform's objects)
+## Blob Storage (objects and files)
 
 A service opens its store from its own prefix, `FABRIKA_CONTROL_RUN_LOGS` or `FABRIKA_OPERATIONS_BLOB`
-(`openBlobStore` in `@fabrika/platform-node`). On Azure the variables are:
+(`openBlobStore` in `@fabrika/platform-node`), and an application's runtime opens its files' store from
+`FABRIKA_APP_STORAGE` (`openFileObjectStore`). No deploy writes the application's variables yet. On Azure they are:
 
 | Variable               | Value                                                                    |
 | ---------------------- | ------------------------------------------------------------------------ |
@@ -318,6 +319,10 @@ the platform.
 - Only a `404` with the code `BlobNotFound` means an absent object. A missing container is an error: read as absent, a
   misconfigured service would look like one with no logs.
 - `408`, `429`, `5xx` and a request without an answer are sent again, three attempts in all.
+- **An application's file is written once.** The last request of `write` carries `If-None-Match: *`, so Azure refuses a
+  key that is taken (`BlobAlreadyExists`), also when two writers race. The object's metadata (`fabrikawrite`) names the
+  write that stored it: when an answer was lost, the store reads it and knows its own object. A read of one version is
+  an `If-Match` on the blob's `ETag`.
 - The identity's right is on its own container alone, so a service cannot read another's objects.
 
 Checked against Microsoft's references and the storage emulator (`blob-azure.live.test.ts`), whose tokens are not
