@@ -68,11 +68,13 @@ export const createIamAdminClient = ({ origin, provisioningKey, fetch: fetcher }
 }
 
 /**
- * The answer with every copy of the key replaced. An error message is read off the answer and printed, so an IAM or a
- * front that echoes the request's `Authorization` would otherwise put the key on the operator's terminal.
+ * A text of IAM's answer with every copy of the key replaced. An error message is read off the answer and printed, so an
+ * IAM or a front that echoes the request's `Authorization` would otherwise put the key on the operator's terminal.
  */
+export const redactProvisioningKey = (text: string, provisioningKey: string): string => text.replaceAll(provisioningKey, '[provisioning key]')
+
 const withoutKey = async (response: Response, provisioningKey: string): Promise<Response> => {
-	const redact = (text: string): string => text.replaceAll(provisioningKey, '[provisioning key]')
+	const redact = (text: string): string => redactProvisioningKey(text, provisioningKey)
 	const body = await response.text()
 	const headers = new Headers(response.headers)
 	if (body.includes(provisioningKey)) headers.delete('content-length')

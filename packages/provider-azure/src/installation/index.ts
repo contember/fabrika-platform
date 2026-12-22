@@ -207,8 +207,8 @@ export const installationCli: InstallationCli = {
 			await runAzureAdmin({
 				options,
 				coordinates: await readAzureCoordinatesFile(options.coordinatesFile),
-				log: (line) => console.info(line),
-				// stdout alone, on a line of its own: the enrollment URL.
+				// The run's lines go to stderr, so stdout holds the enrollment URL alone and can be piped into a secret store.
+				log: (line) => console.error(line),
 				print: (line) => process.stdout.write(`${line}\n`),
 			})
 			return

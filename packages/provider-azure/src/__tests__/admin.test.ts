@@ -112,7 +112,8 @@ test('after an install or an upgrade an IAM that gives no answer is the next ste
 	const after = (error: Error) => registerAzureAppsAfterRun({ coordinates: COORDINATES, vault, log, register: () => Promise.reject(error) })
 	await after(new IamUnreachableError('https://id.apps.example.com', 'Unable to connect'))
 	expect(lines.at(-1)).toContain('`platform admin --provider=azure` registers them')
-	await expect(after(new Error('PUT failed (401)'))).rejects.toThrow('failed (401)')
+	// The failure names `admin`: a whole install or upgrade again would build the images anew.
+	await expect(after(new Error('PUT failed (503)'))).rejects.toThrow(/release is applied.*failed \(503\).*`platform admin --provider=azure`/)
 })
 
 test('its arguments: the coordinates and the mailbox, `--reissue` bare, and no flag for a key', () => {

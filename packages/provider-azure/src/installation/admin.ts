@@ -89,12 +89,21 @@ export async function registerAzureApps(
 	return { hosts: record.hosts, provisioningKey }
 }
 
-/** The registration at the end of an install or an upgrade: IAM giving no answer is the next step there, not a failed run. */
+/**
+ * The registration at the end of an install or an upgrade: IAM giving no answer is the next step there, not a failed run.
+ * Any other failure fails the run, and says that `admin` is what to run again, not the whole install.
+ */
 export async function registerAzureAppsAfterRun(input: AzureRegistration): Promise<void> {
 	try {
 		await registerAzureApps(input)
 	} catch (error) {
-		if (!(error instanceof IamUnreachableError)) throw error
+		if (input.signal?.aborted === true) throw error
+		if (!(error instanceof IamUnreachableError)) {
+			const reason = error instanceof Error ? error.message : 'the registration failed'
+			throw new Error(
+				`azure: the release is applied, but the console and IAM's vocabulary are not registered: ${reason}. Once that is put right, \`platform admin --provider=azure\` registers them`,
+			)
+		}
 		input.log(`azure: ${error.message}; the release is applied, but the console and IAM's vocabulary are not registered`)
 		input.log('azure: next, `platform admin --provider=azure` registers them')
 	}

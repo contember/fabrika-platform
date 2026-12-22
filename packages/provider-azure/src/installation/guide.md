@@ -170,7 +170,8 @@ Without `--frozen-lockfile` the install may change `bun.lock`, and the command t
    service the enrollment is emailed. Without one its URL is printed once, alone on the standard output: it sets the
    first password, so hand it over as you would a password. With single sign-on alone there is none, and the
    administrator signs in with that address. Run it again as often as you need: it admits nobody twice, and replaces an
-   enrollment nobody used only with `--reissue`.
+   enrollment nobody used only with `--reissue`. Run it from the checkout the installation was last brought to: it
+   registers the console's and IAM's vocabulary of the release checked out.
 
 **A run that stopped is run again**: every step finds what is there. Once the services exist `install` refuses and names
 `upgrade`, which finishes it. Do not run two at once.
