@@ -4,7 +4,7 @@ import { SettingsBackLink } from '../../components/SettingsBackLink'
 import { Chip, NamespaceState } from '../../components/Status'
 import { EmptyState, Table } from '../../components/Table'
 import { api } from '../../lib/api'
-import { fmtAgo, fmtDate } from '../../lib/format'
+import { fmtAgo, fmtStamp } from '../../lib/format'
 
 export default createPage()
 	.loader(async () => ({ namespaces: await api.namespaces.list() }))
@@ -79,7 +79,7 @@ export default createPage()
 							<td>
 								<NamespaceState state={namespace.state} />
 							</td>
-							<td className="muted small nowrap" title={fmtDate(namespace.createdAt)}>{fmtAgo(namespace.createdAt)}</td>
+							<td className="muted small nowrap" title={fmtStamp(namespace.createdAt)}>{fmtAgo(namespace.createdAt)}</td>
 						</tr>
 					))}
 				</Table>

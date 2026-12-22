@@ -2,7 +2,7 @@ import { Link } from '@buzola/router'
 import { type ReactNode, useState } from 'react'
 import { waitingDeploySummary } from '../../lib/access-changes'
 import { type EnvironmentState, needsDataAttention, stateLabel, stateLamp } from '../../lib/environment-state'
-import { fmtAgo, fmtDate, shortSha } from '../../lib/format'
+import { fmtAgo, fmtDate, fmtStamp, shortSha } from '../../lib/format'
 import { runtimeHealth, unhealthyTelemetry } from '../../lib/health'
 import {
 	boundedCount,
@@ -342,7 +342,7 @@ export function Attention({ data, states }: { data: OverviewData; states: Readon
 							</div>
 							<div className="ov-row-context">{item.context}</div>
 						</div>
-						<time className="ov-time" title={item.time === null ? undefined : fmtDate(item.time)}>
+						<time className="ov-time" title={item.time === null ? undefined : fmtStamp(item.time)}>
 							{item.time === null ? '' : fmtAgo(item.time, data.loadedAt)}
 						</time>
 						<TargetLink target={item.target} className="ov-row-action">

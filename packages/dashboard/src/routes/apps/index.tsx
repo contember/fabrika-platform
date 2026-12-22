@@ -11,7 +11,7 @@ import { api, ApiError, type AppDto, type AppEnvDto, type ApprovalDto } from '..
 import { mayDo, mayOpen } from '../../lib/console-access'
 import { useConsoleAccess } from '../../lib/console-caller'
 import type { EnvironmentState } from '../../lib/environment-state'
-import { fmtAgo, fmtDate, shortRef } from '../../lib/format'
+import { fmtAgo, fmtStamp, shortRef } from '../../lib/format'
 import { overviewRead } from '../../lib/overview'
 import { consoleSession } from '../../lib/session'
 
@@ -118,7 +118,7 @@ export default createPage()
 									{shortRef(`refs/heads/${app.defaultBranch}`)}
 								</Chip>
 							</td>
-							<td className="muted small nowrap" title={fmtDate(app.createdAt)}>{fmtAgo(app.createdAt)}</td>
+							<td className="muted small nowrap" title={fmtStamp(app.createdAt)}>{fmtAgo(app.createdAt)}</td>
 						</tr>
 					))}
 				</Table>

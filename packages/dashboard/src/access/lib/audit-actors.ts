@@ -45,11 +45,12 @@ export function auditActor(event: AuditEventDto, resolved: ReadonlyMap<string, P
 }
 
 /**
- * A credential in words: the key of the principal it belongs to, or a share link, which belongs to nobody. It stays the
- * credential's act, never the owner's own; its id is the tooltip.
+ * A credential in words: the key of the principal it belongs to, or one without an owner. That is a share link or a
+ * standalone key an application issued (`IssueKeyInput` without a principal), and the event does not say which, so the
+ * words do not either. It stays the credential's act, never the owner's own; its id is the tooltip.
  */
 export function credentialLabel(actor: Extract<AuditActor, { kind: 'credential' }>): string {
-	return actor.owner === null ? 'A share link' : `A key of ${actor.owner}`
+	return actor.owner === null ? 'A credential without an owner' : `A key of ${actor.owner}`
 }
 
 /** The same actor identity in a compact feed, without a separate link to the person. */

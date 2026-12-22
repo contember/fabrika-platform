@@ -1,7 +1,7 @@
 import { Link } from '@buzola/router'
 import { waitingDeploySummary } from '../../lib/access-changes'
 import { type ApprovalDto } from '../../lib/api'
-import { fmtAgo, fmtDate } from '../../lib/format'
+import { fmtAgo, fmtStamp } from '../../lib/format'
 import { Icon } from '../Icon'
 import { EmptyState, Table } from '../Table'
 
@@ -32,7 +32,7 @@ export function WaitingApprovals({ waiting }: { waiting: readonly ApprovalDto[] 
 						<td>
 							{waitingDeploySummary(approval)}
 						</td>
-						<td className="muted small nowrap" title={fmtDate(approval.run.createdAt)}>{fmtAgo(approval.run.createdAt)}</td>
+						<td className="muted small nowrap" title={fmtStamp(approval.run.createdAt)}>{fmtAgo(approval.run.createdAt)}</td>
 						<td>
 							<Link to="approvals/detail" params={{ id: approval.run.id }} className="card-link">
 								Review

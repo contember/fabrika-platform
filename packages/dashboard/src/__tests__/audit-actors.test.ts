@@ -83,7 +83,9 @@ describe('audit actors', () => {
 		const resolved = new Map([[USER_ID, principal(USER_ID, 'Ada')]])
 		expect(auditActorLabel(event({}), resolved)).toBe('Ada')
 		expect(auditActorLabel(event({ credentialId: 'credential-1' }), resolved)).toBe('A key of Ada')
-		expect(auditActorLabel(event({ credentialId: 'credential-2', principalId: null, principalLabel: 'anonymous' }), resolved)).toBe('A share link')
+		expect(auditActorLabel(event({ credentialId: 'credential-2', principalId: null, principalLabel: 'anonymous' }), resolved)).toBe(
+			'A credential without an owner',
+		)
 		expect(auditActorLabel(event({ principalId: null, principalLabel: 'anonymous' }), resolved)).toBe('anonymous')
 	})
 

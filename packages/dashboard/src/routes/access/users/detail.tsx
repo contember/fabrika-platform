@@ -7,7 +7,7 @@ import { api } from '../../../access/lib/api'
 import { actorIdsToResolve, resolveActors } from '../../../access/lib/audit-actors'
 import { Icon } from '../../../components/Icon'
 import { Chip, PrincipalStatus } from '../../../components/Status'
-import { fmtAgo, fmtDate } from '../../../lib/format'
+import { fmtAgo, fmtDate, fmtStamp } from '../../../lib/format'
 
 const sections = [
 	{ id: 'access', label: 'Access' },
@@ -73,7 +73,7 @@ export default createPage()
 					<div className="subtitle">
 						{principal.email !== principal.label && principal.email && <span>{principal.email}</span>}
 						<span>Created {fmtDate(principal.createdAt)}</span>
-						<span className="dot-sep" title={lastSignIn === 0 ? undefined : fmtDate(lastSignIn)}>
+						<span className="dot-sep" title={lastSignIn === 0 ? undefined : fmtStamp(lastSignIn)}>
 							{lastSignIn === 0 ? 'No application sign-in recorded' : `Last application sign-in ${fmtAgo(lastSignIn)}`}
 						</span>
 					</div>

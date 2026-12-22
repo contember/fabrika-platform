@@ -88,7 +88,7 @@ export function RecentChanges({ data }: { data: OverviewData }) {
 				<Link to="access/audit" params={{ requestId: event.requestId }} title={event.action}>{auditActionLabel(event.action, event.metadata)}</Link>
 			),
 			note: `${auditActorLabel(event, data.auditActors)} · ${
-				auditSubject(event, data.auditActors) ?? event.resourceId ?? resourceTypeLabel(event.resourceType)
+				auditSubject(event, data.auditActors, data.access.appNames) ?? event.resourceId ?? resourceTypeLabel(event.resourceType)
 			}`,
 		})
 	}

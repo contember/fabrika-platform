@@ -12,7 +12,7 @@ import { EmptyState, Table } from '../../components/Table'
 import { api, type AppDto, type AppEnvDto, type RunDto } from '../../lib/api'
 import { holdsAtApp, mayDo } from '../../lib/console-access'
 import { type EnvironmentState, stateLabel, stateLamp, stateNote } from '../../lib/environment-state'
-import { fmtAgo, fmtDate, shortSha } from '../../lib/format'
+import { fmtAgo, fmtStamp, shortSha } from '../../lib/format'
 import { openErrors, runtimeHealth } from '../../lib/health'
 import { type OverviewRead, overviewRead, secretGaps } from '../../lib/overview'
 import { consoleSession } from '../../lib/session'
@@ -202,7 +202,7 @@ export function EnvironmentRow({ app, env, state, published, last, errors, missi
 							<Link to="runs/detail" params={{ id: last.data.id }}>
 								<RunStatus status={last.data.status} />
 							</Link>
-							<span className="muted small" title={fmtDate(last.data.createdAt)}>{fmtAgo(last.data.createdAt)}</span>
+							<span className="muted small" title={fmtStamp(last.data.createdAt)}>{fmtAgo(last.data.createdAt)}</span>
 						</div>
 					)}
 			</td>

@@ -108,7 +108,14 @@ describe('fmtWhen', () => {
 		expect(fmtWhen(now - 10, nowMs)).toBe('just now')
 		expect(fmtWhen(now - 3 * 3600, nowMs)).toBe('3 hours ago')
 		expect(fmtWhen(now + 2 * 86_400, nowMs)).toBe('in 2 days')
-		expect(fmtWhen(now - 86_400, nowMs)).toBe('yesterday')
+		// An elapsed time, not a calendar day: 47 hours ago may have been two days back.
+		expect(fmtWhen(now - 86_400, nowMs)).toBe('1 day ago')
+		expect(fmtWhen(now - 47 * 3600, nowMs)).toBe('1 day ago')
+	})
+	test('speaks English whatever the default locale, as the words around it do', () => {
+		// The words come from a formatter pinned to `en`, so a Czech browser does not get "před 3 hodinami" beside "just now".
+		expect(fmtWhen(now - 3 * 3600, nowMs)).toBe(new Intl.RelativeTimeFormat('en').format(-3, 'hour'))
+		expect(fmtWhen(now - 3 * 3600, nowMs)).not.toBe(new Intl.RelativeTimeFormat('cs').format(-3, 'hour'))
 	})
 	test('falls back to the short date past a week', () => {
 		expect(fmtWhen(now + 9 * 86_400, nowMs)).toBe(fmtDate(now + 9 * 86_400, 'none', nowMs))

@@ -1,7 +1,7 @@
 import { createPage, Link } from '@buzola/router'
 import type { OperationsAlertKind } from '@fabrika/operations-contract/operator-api'
 import { useState } from 'react'
-import { fmtAgo, fmtDate } from '../../../lib/format'
+import { fmtAgo, fmtStamp } from '../../../lib/format'
 import { operationsClient } from '../../../operations/client'
 
 const APPLICATION_ALERT_KINDS: OperationsAlertKind[] = [
@@ -342,7 +342,7 @@ export default createPage()
 										const destination = data.alerts.channels.find((channel) => channel.id === delivery.channelId)?.targetDisplay ?? 'Removed channel'
 										return (
 											<tr key={delivery.id}>
-												<td title={fmtDate(delivery.createdAt / 1000)}>{fmtAgo(delivery.createdAt / 1000)}</td>
+												<td title={fmtStamp(delivery.createdAt / 1000)}>{fmtAgo(delivery.createdAt / 1000)}</td>
 												<td>{label(delivery.kind)}</td>
 												<td>
 													<code>{destination}</code>
@@ -355,7 +355,7 @@ export default createPage()
 															: (
 																<ol>
 																	{delivery.attempts.map((attempt) => (
-																		<li key={attempt.id}>{fmtDate(attempt.attemptedAt / 1000)} · {attempt.delivered ? 'delivered' : attempt.errorCode ?? 'failed'}</li>
+																		<li key={attempt.id}>{fmtStamp(attempt.attemptedAt / 1000)} · {attempt.delivered ? 'delivered' : attempt.errorCode ?? 'failed'}</li>
 																	))}
 																</ol>
 															)}

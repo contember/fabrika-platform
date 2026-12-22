@@ -16,7 +16,7 @@ import {
 import type { ConsoleCaller } from '../lib/console-access'
 import { ConsoleAccessContext } from '../lib/console-caller'
 import { type EnvironmentState, environmentState, needsDataAttention, readEnvironmentState, stateLabel, stateLamp } from '../lib/environment-state'
-import { fmtDate } from '../lib/format'
+import { fmtDate, fmtStamp } from '../lib/format'
 import { workspaceGate } from '../routes/_layout'
 import {
 	ActionOutcome,
@@ -771,7 +771,7 @@ describe('backups', () => {
 			renderToStaticMarkup(<StateSection appId="notes" env="prod" view={view()} backups={backups} schedule={daily} readsContent={false} />)
 		const html = state(backupPage([backup('bk-3', { state: 'failed', createdAt: 1_790_000_900 }), backup('bk-2', { createdAt: 1_790_000_000 })]))
 		expect(html).toContain('<h4>Last backup</h4>')
-		expect(html).toContain(`title="${fmtDate(1_790_000_000)}"`)
+		expect(html).toContain(`title="${fmtStamp(1_790_000_000)}"`)
 		expect(html).toContain('daily on')
 		expect(state(backupPage([]), schedule(false))).toContain('none yet')
 		expect(state(backupPage([]), schedule(false))).toContain('daily off')

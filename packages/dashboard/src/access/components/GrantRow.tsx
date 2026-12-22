@@ -3,7 +3,7 @@ import type { ApiKeyGrantDto, GrantDto, GrantRequestDto } from '@fabrika/iam-con
 import { useState } from 'react'
 import { ConfirmDialog } from '../../components/ConfirmDialog'
 import { pendingOf } from '../../components/PendingGrant'
-import { fmtAgo, fmtDate } from '../../lib/format'
+import { fmtAgo, fmtStamp } from '../../lib/format'
 import { api } from '../lib/api'
 import { AppName } from '../lib/app-names'
 import { fmtExpiry, fmtGrantScope } from '../lib/format'
@@ -45,7 +45,7 @@ export function GrantRow({ grant, editable, onDone }: { grant: ApiKeyGrantDto; e
 			<td>{scopeLabel}</td>
 			<td className="nowrap">{fmtExpiry(grant.expiresAt)}</td>
 			<td>{grant.grantedByLabel ?? <span className="muted">none</span>}</td>
-			<td className="muted small nowrap" title={fmtDate(grant.createdAt)}>{fmtAgo(grant.createdAt)}</td>
+			<td className="muted small nowrap" title={fmtStamp(grant.createdAt)}>{fmtAgo(grant.createdAt)}</td>
 			<td className="row-actions">
 				{editable && (
 					<Link to="access/credentials/keys/edit-grant" params={{ id: grant.principalId, grantId: grant.id }} className="btn small">

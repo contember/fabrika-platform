@@ -32,7 +32,7 @@ import {
 import { holdsAtApp, holdsGlobally, mayDo, mayOpen, opensApplications } from '../../lib/console-access'
 import { useConsoleAccess } from '../../lib/console-caller'
 import { type EnvironmentState, needsDataAttention } from '../../lib/environment-state'
-import { fmtAgo, fmtBytes, fmtDate } from '../../lib/format'
+import { fmtAgo, fmtBytes, fmtDate, fmtStamp } from '../../lib/format'
 import { consoleSession } from '../../lib/session'
 
 // An application environment's data (ADR-0069, ADR-0070): what its object reports, its backups, the operations Control
@@ -746,7 +746,7 @@ function LastBackup({ backups, schedule }: { backups: DataRead<CursorList<DataBa
 		<>
 			{last === undefined
 				? <span className="muted">none yet</span>
-				: <span title={fmtDate(last.createdAt)}>{fmtAgo(last.createdAt)}</span>}
+				: <span title={fmtStamp(last.createdAt)}>{fmtAgo(last.createdAt)}</span>}
 			{daily}
 		</>
 	)

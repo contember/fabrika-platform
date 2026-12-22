@@ -2,7 +2,7 @@ import { Link } from '@buzola/router'
 import type { AuditEventDto, AuthLogDto, CursorList, PrincipalDetail, PrincipalListItem } from '@fabrika/iam-contract'
 import { Status } from '../../../components/Status'
 import { EmptyState } from '../../../components/Table'
-import { fmtDate } from '../../../lib/format'
+import { fmtDate, fmtStamp } from '../../../lib/format'
 import { AppName } from '../../lib/app-names'
 import { auditActor, credentialLabel } from '../../lib/audit-actors'
 import { auditActionLabel } from '../../lib/audit-labels'
@@ -72,7 +72,7 @@ export function UserActivity({ principal, mode, audit, authLog, actors, before }
 					const actor = auditActor(event, actors)
 					return (
 						<li key={event.id}>
-							<time dateTime={new Date(event.createdAt * 1000).toISOString()}>{fmtDate(event.createdAt)}</time>
+							<time dateTime={new Date(event.createdAt * 1000).toISOString()} title={fmtStamp(event.createdAt)}>{fmtDate(event.createdAt)}</time>
 							<div>
 								<strong>{auditActionLabel(event.action, event.metadata)}</strong>
 								<p className="muted small">
@@ -94,7 +94,7 @@ export function UserActivity({ principal, mode, audit, authLog, actors, before }
 				})}
 				{authLog?.items.map((event) => (
 					<li key={event.id}>
-						<time dateTime={new Date(event.createdAt * 1000).toISOString()}>{fmtDate(event.createdAt)}</time>
+						<time dateTime={new Date(event.createdAt * 1000).toISOString()} title={fmtStamp(event.createdAt)}>{fmtDate(event.createdAt)}</time>
 						<div>
 							<Status lamp={event.decision === 'deny' ? 'stop' : 'ok'}>
 								{event.kind === 'logout' ? 'Signed out' : event.decision === 'deny' ? 'Sign-in or token check refused' : 'Sign-in or token check allowed'}

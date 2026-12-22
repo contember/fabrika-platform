@@ -21,7 +21,8 @@ export function fmtDate(seconds: number | null | undefined, missing = NONE, nowM
 }
 
 /** The full stamp of an epoch-**seconds** timestamp, to the second and with its time zone: a tooltip's text. */
-export function fmtStamp(seconds: number): string {
+export function fmtStamp(seconds: number | null | undefined, missing = NONE): string {
+	if (seconds === null || seconds === undefined) return missing
 	return new Date(seconds * 1000).toLocaleString(undefined, {
 		year: 'numeric',
 		month: 'short',
@@ -35,6 +36,9 @@ export function fmtStamp(seconds: number): string {
 
 const WEEK_SECONDS = 604_800
 const RELATIVE_UNITS: readonly [Intl.RelativeTimeFormatUnit, number][] = [['day', 86_400], ['hour', 3600], ['minute', 60]]
+// English, as the words around it are, whatever the browser's language. `always`, so a span of 24 to 47 hours reads
+// "1 day ago" (an elapsed time) and never "yesterday" (a calendar day it may not have been).
+const RELATIVE = new Intl.RelativeTimeFormat('en', { numeric: 'always' })
 
 /**
  * An epoch-**seconds** timestamp within a week of now, past or future, in words (`3 hours ago`, `in 2 days`); further
@@ -45,11 +49,10 @@ export function fmtWhen(seconds: number, nowMs: number = Date.now()): string {
 	const distance = Math.abs(delta)
 	if (distance >= WEEK_SECONDS) return fmtDate(seconds, NONE, nowMs)
 	if (distance < 45) return delta < 0 ? 'just now' : 'in a moment'
-	const format = new Intl.RelativeTimeFormat(undefined, { numeric: 'auto' })
 	for (const [unit, size] of RELATIVE_UNITS) {
-		if (distance >= size) return format.format(Math.trunc(delta / size), unit)
+		if (distance >= size) return RELATIVE.format(Math.trunc(delta / size), unit)
 	}
-	return format.format(Math.sign(delta), 'minute')
+	return RELATIVE.format(Math.sign(delta), 'minute')
 }
 
 /** Format an epoch-**milliseconds** timestamp (log lines carry `ts` in ms) as a local time. */
