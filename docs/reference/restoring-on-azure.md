@@ -52,11 +52,14 @@ name is on the namespace's page in the console, and the resource group is the ap
    ```
 
    Its network must be the server's: the same subnet and private DNS zone. A server's name has at most 63 characters.
-2. **Stop the application**, so that it writes nothing between the copy and the swap. Find its container app and its
-   active revision, and deactivate it. Its hosts answer with an error from here to step 6. Let nobody deploy it.
+2. **Stop the application**, so that it writes nothing between the copy and the swap. Deactivate **every** revision the
+   list shows, and note which one had the traffic: after a deploy that failed while starting, the failed version may
+   run its jobs beside the one that serves. The application's hosts answer with an error from here to step 6. Let nobody
+   deploy it.
 
    ```bash
-   az containerapp revision list --resource-group <group> --name <container app> --query '[].name'
+   az containerapp revision list --resource-group <group> --name <container app> \
+     --query '[].[name, properties.trafficWeight, properties.runningState]'
    az containerapp revision deactivate --resource-group <group> --name <container app> --revision <revision>
    ```
 
@@ -120,7 +123,9 @@ name is on the namespace's page in the console, and the resource group is the ap
 6. **Start the version that matches the data.** After a bad migration that is the version from before it, whose migrations are
    exactly the ledger's. The version that brought the migration would find it missing, and only a deploy runs migrations:
 
-   - The active revision was already the older version (the deploy failed): activate it again.
+   - The revision that had the traffic was already the older version (the deploy failed): activate that one again, and
+     only that one. The installation guide says never to activate an older revision by hand, because the data may be newer
+     than it; here the data is from before the failed version, so it is the right one.
    - Otherwise first drop the replaced schema (step 7), then deploy the older commit, or one with a corrected migration.
 7. **Clean up.** The replaced schema stays as `<schema>_replaced` for comparison. **Every deploy of the application is
    refused while it exists**, because its roles may own nothing outside their schema. Drop it with the same job, whose
@@ -153,7 +158,7 @@ A namespace whose whole data should go back in time is several applications at o
 ## The platform's database
 
 One server holds the databases of IAM, Control and Operations. A restored one has another name, and the installation is
-then moved to it. The services fail from step 3 for some minutes at most; until then they serve, and **what they write
+then moved to it. The services fail from step 4 for some minutes at most; until then they serve, and **what they write
 after the moment stays in the old server only**.
 
 What goes back: people, groups and grants, applications, environments, runs, sealed secrets, approvals, issues. What
@@ -161,8 +166,14 @@ does not: the vaults, the applications' containers, images and databases, run lo
 
 - Control forgets the runs after the moment while the applications keep running what those runs deployed. Deploy each
   such application again. One registered after the moment is unknown to Control and still runs.
-- A person admitted after the moment is gone. A person or key removed after it **is back, with their rights**: remove
-  them again first of all.
+- A run that waited or ran at the moment may go on by itself and deploy its older commit. Look at the runs right after
+  the switch and cancel it.
+- A person admitted after the moment is gone.
+- **Every right taken away after the moment is back**: a removed person or key, a revoked session or OAuth grant that has
+  not expired, a role or a membership, a password or second factor that was changed since. They work from the switch
+  until you take them away again, and by then the console no longer shows what was taken away. Steps 2 and 5 are for this.
+- **An application's secret changed after the moment has its old value**, and the next deploy gives it to the
+  application.
 - The vaults' keys still open the restored data, because they never change.
 
 1. **Restore a copy** in the platform's group (the applications' with `-platform`), under a name of its own, for good:
@@ -172,23 +183,43 @@ does not: the vaults, the applications' containers, images and databases, run lo
      --name <new server> --restore-time 2026-12-01T10:00:00+00:00
    ```
 
-2. **Tell the foundation.** Render it again with the options you gave it before and `--database-server=<new server>`,
-   deploy it with the same administrator's password, and save its outputs as `outputs.json`
-   ([the guide](../../packages/provider-azure/src/installation/guide.md), "The foundation"). It takes the restored
-   server over and puts the delete lock on it. It deletes nothing, so the old server and its lock stay.
+2. **Write down what was taken away since the moment**, while the old data still serves: after step 4 this is only in
+   the old server, which has no public endpoint. In the console's Audit list everything after the moment that took
+   something away or changed a credential: people, keys, sessions, OAuth grants, roles, memberships, passwords and second
+   factors. Add every application's secret that was set or removed since, with where its present value is, because
+   Fabrika does not show a stored secret. The audit of secrets is best effort, so ask whoever sets them too. From
+   here to step 5 nobody changes access or secrets and nobody deploys: a change made now would not be on the list.
+3. **Tell the foundation by hand.** Do not deploy the template again
+   ([the guide](../../packages/provider-azure/src/installation/guide.md), "Deploy the template once"): that may remove the
+   subnets Control made, and it sets the server's size, storage and backup days back to the template's. Two changes are
+   enough. Put the delete lock on the new server, then write the new server's name into `databaseServer` of
+   `fabrika_coordinates` in `outputs.json`, and change nothing else there:
 
-   With the OpenTofu module, a changed name would replace the server, which the module refuses (`prevent_destroy`). First
-   take the old server and its lock out of the state with `tofu state rm`, then `tofu import` the new server, and read
-   the plan: it must destroy nothing.
-3. **Upgrade at the release that runs now**, with the new outputs. It writes the databases' new addresses into the
-   vaults, sets the databases' users up and starts the services on them, which migrate a restored older schema.
+   ```bash
+   az lock create --name fabrika-database --lock-type CanNotDelete --resource-group <platform group> \
+     --resource-type Microsoft.DBforPostgreSQL/flexibleServers --resource <new server>
+   ```
+
+   Compare the new server's size, storage and backup days with the old one's and set what differs.
+
+   With the OpenTofu module the state has to follow. A changed name would replace the server, which the module refuses
+   (`prevent_destroy`). Set `database_server` to the new name, take the old server and its lock out of the state with
+   `tofu state rm`, then `tofu import` the new server and its lock, and read the plan: it must destroy nothing.
+4. **Upgrade at the release that runs now**, with the changed `outputs.json`. It writes the databases' new addresses into
+   the vaults, sets the databases' users up and starts the services on them, which migrate a restored older schema. **From
+   here to the end of step 5 everything on the list of step 2 works again**, for whoever holds it.
 
    ```bash
    bun packages/cli/src/index.ts platform upgrade --provider=azure --coordinates=outputs.json --base-image=<image@sha256:...>
    ```
 
-4. **Update the sidecar repository**, or its next upgrade moves the installation back to the old server: replace its
-   `coordinates.json` with the same outputs before its workflow runs again.
-5. **Check**: sign in to the console; something made after the moment is absent, something from before it is there.
-6. **Clean up** once nothing in the old server is wanted: delete its lock `fabrika-database`, then the server. Its
-   backups go with it. Until then you go back by steps 2 to 4 with the old name.
+5. **Take away again what step 2 lists**, before anything else and as soon as the console answers: people and keys first,
+   then sessions, OAuth grants, roles and memberships, then have the changed passwords and second factors reset. Cancel
+   the runs that went on by themselves. Then set every secret on the list, and only after that deploy an application:
+   a deploy before it gives the application the old secret.
+6. **Update the sidecar repository**, or its next upgrade moves the installation back to the old server: replace its
+   `coordinates.json` with the changed `outputs.json` before its workflow runs again.
+7. **Check**: sign in to the console; something made after the moment is absent, something from before it is there, and
+   nothing on the list of step 2 works.
+8. **Clean up** once nothing in the old server is wanted: delete its lock `fabrika-database`, then the server. Its
+   backups go with it. Until then you go back by steps 2 to 6 with the old name (the old server has its lock).
