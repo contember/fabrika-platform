@@ -183,6 +183,11 @@ Read this before moving a service onto this driver.
   (`isIdentityEndpoint`). A token is held until five minutes before it expires, then replaced in the background; a
   failed refresh keeps the held one. No error or log line holds a token, the header or the endpoint. It imports
   nothing, so the Azure provider takes it without the rest of this package.
+- **`database-setup.ts`** (`@fabrika/platform-node/database-setup`): the setup of an installation's shared PostgreSQL
+  server on a cloud: a user and a database for each platform service, closed to the others, run by the server's
+  administrator on install and on every upgrade. The AWS and Azure providers each have an entry over it
+  (`database-setup-main.ts`) that reads its own variables and builds its own URL. No error holds a password or a
+  statement.
 - Real Postgres and S3 tests skip unless `FABRIKA_TEST_POSTGRES_URL` / `FABRIKA_TEST_S3_*` are set, and the Blob Storage
   one unless `FABRIKA_TEST_AZURITE_URL` + `FABRIKA_TEST_AZURITE_CA` are (`blob-azure.live.test.ts` says how to start
   the emulator).
