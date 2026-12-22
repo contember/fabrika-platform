@@ -173,7 +173,10 @@ describe('the network', () => {
 		expect(namespaceObject({ name: 'ns-acme-prod', labels: { 'app.kubernetes.io/managed-by': 'fabrika' } })).toEqual({
 			apiVersion: 'v1',
 			kind: 'Namespace',
-			metadata: { name: 'ns-acme-prod', labels: { 'app.kubernetes.io/managed-by': 'fabrika' } },
+			metadata: {
+				name: 'ns-acme-prod',
+				labels: { 'app.kubernetes.io/managed-by': 'fabrika', 'pod-security.kubernetes.io/enforce': 'restricted' },
+			},
 		})
 	})
 })

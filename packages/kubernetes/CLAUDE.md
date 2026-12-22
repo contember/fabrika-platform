@@ -27,7 +27,8 @@ bun test
   the caller's schema. `KubernetesError` carries the `Status` reason, the HTTP status, whether a repeat may succeed and
   the `Retry-After` wait, never the server's message (it quotes the object it refused) or a token. `isNotFound`,
   `isAlreadyExists` and `isConflict` tell the answers a caller decides by.
-- **`objects.ts`**: the renderers of what Fabrika writes: a namespace, a NetworkPolicy that denies all ingress and one
+- **`objects.ts`**: the renderers of what Fabrika writes: a namespace (labelled so that the API server refuses a pod
+  outside the restricted Pod Security Standard), a NetworkPolicy that denies all ingress and one
   that admits named pods (never an empty selector), a Deployment (`RollingUpdate` with `maxUnavailable: 0`, ten
   revisions kept for a revert), a ClusterIP Service, a Job (no retry, a deadline, gone a day after it ends) and an
   immutable Secret, which can belong to a Job and go with it. Every pod runs under the restricted Pod Security Standard as a non-root user, with no service
@@ -43,7 +44,7 @@ bun test
   written since the caller's read is not taken back), `servingRevision` (the revision to go back to: the Deployment's own
   once it completed, else the first made of the versions with an available pod), `hasKeptVersion` (a write landed, told
   by the ReplicaSet made of it), `deniesAllIngress` (a default-deny policy checked by content), `readIdentity` and
-  `listIdentities` (an object's name, `uid` and labels, read as metadata alone, so a Secret's data never leaves the
+  `listIdentities` (an object's name, `uid`, labels and whether it is being deleted, read as metadata alone, so a Secret's data never leaves the
   server), `unmentionedNames` (which names no kept version refers to) and `readJob` and
   `jobState` (only the `Complete` or `Failed` condition ends a Job; a Job that is gone after its create was requested is
   an unknown outcome, never a reason to create it again).

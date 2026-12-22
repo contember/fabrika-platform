@@ -20,7 +20,6 @@ import { notesArtifact } from '../../../auth-core/src/__tests__/fixtures/notes-a
 import * as published from '..'
 import { gcpAppArtifactCodec, type GcpAppTarget, gcpAppTargetCodec, type GcpNamespaceTarget, gcpNamespaceTargetCodec } from '../codecs'
 import {
-	checkGcpNamespaceTarget,
 	createGcpControlProvider,
 	GCP_BUILD_ISOLATION_CHECKED,
 	gcpAppValues,
@@ -30,6 +29,7 @@ import {
 } from '../control'
 import type { CloudBuildRequest } from '../google/cloud-build'
 import type { StoragePartWriter } from '../google/storage'
+import { checkGcpNamespaceTarget } from '../namespace'
 import { GCP_DENY_POLICY, gcpKubernetesNamespace } from '../resources'
 
 const COMMIT = 'c'.repeat(40)

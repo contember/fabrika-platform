@@ -25,6 +25,10 @@ const REVISION_HISTORY_ANNOTATION = 'deployment.kubernetes.io/revision-history'
 const POD_TEMPLATE_HASH = 'pod-template-hash'
 const REVISION = /^[1-9][0-9]{0,9}$/
 
+/** Where a namespace is. */
+export function namespaceAddress(name?: string): KubernetesAddress {
+	return { group: '', version: 'v1', resource: 'namespaces', ...(name === undefined ? {} : { name }) }
+}
 /** Where a namespaced object of one kind is. */
 export function deploymentAddress(namespace: string, name?: string): KubernetesAddress {
 	return { group: 'apps', version: 'v1', resource: 'deployments', namespace, ...(name === undefined ? {} : { name }) }
@@ -147,12 +151,17 @@ export interface ObjectIdentity {
 	readonly name: string
 	readonly uid: string
 	readonly labels: Readonly<Record<string, string>>
+	/** The object is being deleted: it is still there until what holds it back (a namespace's objects) is gone. */
+	readonly deleting?: true
 }
 
-const identitySchema = z.object({ metadata: z.object({ name: z.string(), uid: z.string(), labels: labelMap.optional() }) })
+const identitySchema = z.object({
+	metadata: z.object({ name: z.string(), uid: z.string(), labels: labelMap.optional(), deletionTimestamp: z.string().optional() }),
+})
 
 function identityOf({ metadata }: z.infer<typeof identitySchema>): ObjectIdentity {
-	return { name: metadata.name, uid: metadata.uid, labels: metadata.labels ?? {} }
+	const identity = { name: metadata.name, uid: metadata.uid, labels: metadata.labels ?? {} }
+	return metadata.deletionTimestamp === undefined ? identity : { ...identity, deleting: true }
 }
 
 /** The identity of the object at `address`, or `null` when there is none. */

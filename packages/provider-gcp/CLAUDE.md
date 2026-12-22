@@ -59,6 +59,10 @@ bun test
   contract with a database, jobs or files, a target other than the installation's, and a Kubernetes namespace other than
   the one derived from the Fabrika namespace (`gcpKubernetesNamespace`). Control composes it in
   `packages/control/src/gcp/`, which no installation runs yet.
+- **`namespace.ts`**: `gcpNamespaceCapabilities`, a Fabrika namespace as one Kubernetes namespace with its default-deny
+  policy. It is created, never applied first, so one somebody else made is refused by its labels; the policy is read back,
+  so one edited to admit traffic is refused. An environment's claims are its Deployment, Service, NetworkPolicy and the
+  Secrets of its runs. No proxy, host, certificate or database yet: a namespace has no entry point.
 
 ## Invariants
 
