@@ -14,6 +14,7 @@
 //   configuration, never a registrant's, because each aims Control's authorized calls.
 // - `FABRIKA_AZURE_VIRTUAL_NETWORK`: the installation's virtual network, by name, in the same resource group. Every
 //   namespace's subnet is made in it.
+// - `FABRIKA_AZURE_FILES_ACCOUNT`: the storage account of the applications' files, by name, in the same resource group.
 // - `FABRIKA_AZURE_PROXY_REPOSITORY` (an HTTPS GitHub URL) and `FABRIKA_AZURE_PROXY_COMMIT_SHA` (a full commit): the
 //   public platform repository and the release's commit, which a new namespace's proxy is pinned to (ADR-0045).
 // - `FABRIKA_AZURE_PROXY_IAM_URL` and `FABRIKA_AZURE_PROXY_IAM_KEY`: IAM's public origin, which every namespace's proxy
@@ -74,6 +75,7 @@ export function azureControlProvider(source: Record<string, string | undefined>,
 		proxySource: { repository: `${owner}/${name}`, commitSha: required(source, 'FABRIKA_AZURE_PROXY_COMMIT_SHA') },
 		proxyIam: { issuer: required(source, 'FABRIKA_AZURE_PROXY_IAM_URL'), key: required(source, 'FABRIKA_AZURE_PROXY_IAM_KEY') },
 		databaseKey: required(source, 'FABRIKA_AZURE_DATABASE_KEY'),
+		filesAccount: required(source, 'FABRIKA_AZURE_FILES_ACCOUNT'),
 		source: sourcePort,
 	})
 }

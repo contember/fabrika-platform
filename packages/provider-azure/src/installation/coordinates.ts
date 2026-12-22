@@ -129,5 +129,6 @@ export function azureControlVariables(coordinates: AzureCoordinates): Readonly<R
 		FABRIKA_AZURE_LOCATION: coordinates.location,
 		FABRIKA_AZURE_REGISTRY: coordinates.registry,
 		FABRIKA_AZURE_VIRTUAL_NETWORK: coordinates.virtualNetwork,
+		FABRIKA_AZURE_FILES_ACCOUNT: coordinates.filesAccount,
 	}
 }

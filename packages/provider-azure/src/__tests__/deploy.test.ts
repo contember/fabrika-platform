@@ -69,6 +69,7 @@ function deployment(scenario: Scenario = {}) {
 			environment: { FABRIKA_APP_ID: 'notes', ...scenario.variables },
 			secrets: { FABRIKA_APP_RUNTIME_DATABASE_URL: 'postgres://runtime:runtime-password@db/notes' },
 			initSecrets: scenario.init?.length === 0 ? {} : { FABRIKA_APP_DATABASE_URL: 'postgres://owner:owner-password@db/notes' },
+			files: false,
 			cpu: 0.5,
 			minReplicas: 1,
 			maxReplicas: 1,

@@ -28,6 +28,8 @@
 			"Microsoft.DBforPostgreSQL/flexibleServers/write",
 			"Microsoft.Network/privateDnsZones/read",
 			"Microsoft.Network/privateDnsZones/join/action",
+			"Microsoft.Storage/storageAccounts/blobServices/containers/read",
+			"Microsoft.Storage/storageAccounts/blobServices/containers/write",
 			"Microsoft.ManagedIdentity/userAssignedIdentities/read",
 			"Microsoft.ManagedIdentity/userAssignedIdentities/write",
 			"Microsoft.ManagedIdentity/userAssignedIdentities/assign/action",

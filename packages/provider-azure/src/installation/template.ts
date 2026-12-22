@@ -11,12 +11,12 @@
 // - The virtual network, with no subnet of its own: every namespace's subnet is made in it by Control.
 // - The registry, with no admin user and no anonymous pull, in the role assignment mode that honours a role under a
 //   condition on a repository (`AbacRepositoryPermissions`): an environment's identity reads its own repository only.
-// - Three role assignments for Control's identity. The first is a custom role of the group, made here, with the actions
-//   the provider's clients call and no other (`CONTROL_ACTIONS`): no built-in `Contributor`, which would let Control
-//   rewrite the registry (its role assignment mode, its admin user, its tokens) and own everything else that is ever put
-//   into the group. The second is `Role Based Access Control Administrator` on the registry under a condition that lets
+// - Three role assignments for Control's identity, and a fourth on the files' account below. The first is a custom role
+//   of the group, made here, with the actions the provider's clients call and no other (`CONTROL_ACTIONS`): no built-in
+//   `Contributor`, which would let Control rewrite the registry (its role assignment mode, its admin user, its tokens)
+//   and own everything else that is ever put into the group. The second is `Role Based Access Control Administrator` on the registry under a condition that lets
 //   it assign and remove one role only, the repository reader, to service principals only. The custom role holds no
-//   role assignment action, so that condition is the whole of what Control can grant. The third is
+//   role assignment action, so that condition and the fourth's are the whole of what Control can grant. The third is
 //   `Container Registry Repository Writer` on the registry under a condition that holds its reads and writes to the
 //   applications' repositories (`fabrika/apps/`): a build's run reaches the registry as its caller, Control
 //   (`azure/acr.ts`), because a registry in this mode gives a run no access to itself of its own.
@@ -123,6 +123,10 @@ export const CONTROL_ACTIONS: readonly string[] = [
 	'Microsoft.DBforPostgreSQL/flexibleServers/write',
 	'Microsoft.Network/privateDnsZones/read',
 	'Microsoft.Network/privateDnsZones/join/action',
+	// An environment's container in the account of the applications' files (`azure/blob-containers.ts`): the container, never
+	// a blob in it, and no key of the account, which takes none.
+	'Microsoft.Storage/storageAccounts/blobServices/containers/read',
+	'Microsoft.Storage/storageAccounts/blobServices/containers/write',
 	'Microsoft.ManagedIdentity/userAssignedIdentities/read',
 	'Microsoft.ManagedIdentity/userAssignedIdentities/write',
 	'Microsoft.ManagedIdentity/userAssignedIdentities/assign/action',
@@ -379,6 +383,7 @@ export function azureFoundationTemplate(model: AzureInstallationModel): AzureFou
 			FABRIKA_AZURE_LOCATION: { type: 'string', value: model.location },
 			FABRIKA_AZURE_REGISTRY: { type: 'string', value: model.registry },
 			FABRIKA_AZURE_VIRTUAL_NETWORK: { type: 'string', value: model.virtualNetwork },
+			FABRIKA_AZURE_FILES_ACCOUNT: { type: 'string', value: model.filesAccount },
 			// The identity Control's container app is given.
 			controlIdentityId: { type: 'string', value: platform('controlIdentityId') },
 			// The same, as the one envelope the OpenTofu module answers too (`coordinates.ts`, ADR-0092 §3).

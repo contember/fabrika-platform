@@ -52,8 +52,10 @@ const MAX_SECRET_NAME = 63
 
 /** One application environment's workloads, besides its image. */
 export interface AzureWorkloadInput {
-	/** The environment's own names (`azureEnvironmentResources`): the identity both workloads run as. */
-	readonly resources: Pick<AzureEnvironmentResources, 'identity'>
+	/** The environment's own names (`azureEnvironmentResources`): the identity both images are pulled with, and the files'. */
+	readonly resources: Pick<AzureEnvironmentResources, 'identity' | 'filesIdentity'>
+	/** Whether the application stores files: its app, and never the job, is given the identity that opens them. */
+	readonly files: boolean
 	readonly location: string
 	/** The namespace's Container Apps environment and the installation's registry, by name. */
 	readonly managedEnvironment: string
@@ -153,6 +155,7 @@ export function azureWorkloads(input: AzureWorkloadInput): AzureWorkloads {
 	}
 	const app: ContainerAppSpec = {
 		...workload,
+		...(input.files ? { applicationIdentity: input.resources.filesIdentity } : {}),
 		secrets: secretValues(input.secrets),
 		containers: [
 			{

@@ -108,7 +108,7 @@ export const SUBSCRIPTION_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}
  */
 export const RESOURCE_GROUP = /^[A-Za-z0-9](?:[A-Za-z0-9_.-]{0,88}[A-Za-z0-9_-])?$/
 /** The most segments a path has after its provider's namespace. */
-const MAX_PATH_SEGMENTS = 8
+const MAX_PATH_SEGMENTS = 10
 /** A query parameter's name (`$filter`, `$top`) and its value: printable, bounded; the client encodes both. */
 const QUERY_NAME = /^\$?[A-Za-z][A-Za-z0-9-]{0,31}$/
 const RETRYABLE_STATUS: ReadonlySet<number> = new Set([408, 429, 500, 502, 503, 504])
@@ -131,7 +131,7 @@ export function armResourcePath(scope: ArmScope, namespace: string, segments: re
 	if (!SUBSCRIPTION_ID.test(scope.subscriptionId)) throw new Error('armResourcePath: the subscription id is not a UUID')
 	if (!RESOURCE_GROUP.test(scope.resourceGroup)) throw new Error('armResourcePath: the resource group is not a name')
 	if (!PROVIDER_NAMESPACE.test(namespace)) throw new Error('armResourcePath: the resource provider is not a namespace')
-	if (segments.length === 0 || segments.length > MAX_PATH_SEGMENTS) throw new Error('armResourcePath: a path has one to eight segments')
+	if (segments.length === 0 || segments.length > MAX_PATH_SEGMENTS) throw new Error('armResourcePath: a path has one to ten segments')
 	for (const [index, segment] of segments.entries()) {
 		if (!PATH_SEGMENT.test(segment)) throw new Error(`armResourcePath: segment ${index} is not a name`)
 	}
@@ -142,7 +142,7 @@ const ARM_PATH = /^\/subscriptions\/([^/]{36})\/resourceGroups\/([^/]{1,90})\/pr
 
 /**
  * Whether `path` is one `armResourcePath` builds, each part held to the same form: a subscription's id, a resource
- * group, one provider's namespace, and one to eight segments, none empty and none that starts with a dot.
+ * group, one provider's namespace, and one to ten segments, none empty and none that starts with a dot.
  */
 function isArmPath(path: string): boolean {
 	const match = ARM_PATH.exec(path)

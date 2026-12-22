@@ -104,7 +104,7 @@ interface WorkloadSpec {
 	readonly managedEnvironment: string
 	/**
 	 * The user-assigned identity the platform pulls the workload's images with, by its name in the client's scope. It
-	 * is kept from the containers (`identitySettings`, lifecycle `None`): the application's code runs as no identity.
+	 * is kept from the containers (`identitySettings`, lifecycle `None`): the application's code can ask no token of it.
 	 */
 	readonly identity: string
 	/** The registry the images are pulled from, with that identity. */
@@ -115,6 +115,11 @@ interface WorkloadSpec {
 }
 
 export interface ContainerAppSpec extends WorkloadSpec {
+	/**
+	 * An identity the app's containers may ask tokens of (lifecycle `Main`), by its name in the client's scope; absent, the
+	 * code runs as none. A job has no such field: a migration never runs as an identity.
+	 */
+	readonly applicationIdentity?: string
 	/** The suffix of the revision this PUT makes: `<app>--<suffix>`. */
 	readonly revisionSuffix: string
 	/** The port the ingress forwards to, and whether it is reachable from outside the environment. */
@@ -383,7 +388,7 @@ function named(kind: string, pattern: RegExp, name: string): string {
 }
 
 /** What an app's and a job's body share, every field checked: the identity, the environment, the registry, the secrets. */
-function workload(scope: ArmScope, spec: WorkloadSpec): {
+function workload(scope: ArmScope, spec: WorkloadSpec, applicationIdentity?: string): {
 	readonly location: string
 	readonly identity: Readonly<Record<string, unknown>>
 	readonly environmentId: string
@@ -394,7 +399,11 @@ function workload(scope: ArmScope, spec: WorkloadSpec): {
 } {
 	if (!LOCATION.test(spec.location)) throw new Error('Container Apps: the location is not a name')
 	if (!REGISTRY_SERVER.test(spec.registryServer)) throw new Error('Container Apps: the registry is not a login server')
-	const identityId = armResourcePath(scope, IDENTITY_NAMESPACE, ['userAssignedIdentities', named('identity', IDENTITY_NAME, spec.identity)])
+	const identityOf = (name: string): string =>
+		armResourcePath(scope, IDENTITY_NAMESPACE, ['userAssignedIdentities', named('identity', IDENTITY_NAME, name)])
+	const identityId = identityOf(spec.identity)
+	if (applicationIdentity === spec.identity) throw new Error("Container Apps: the application's identity is the one its image is pulled with")
+	const ownId = applicationIdentity === undefined ? null : identityOf(applicationIdentity)
 	const environmentId = armResourcePath(scope, NAMESPACE, ['managedEnvironments', named('environment', APP_NAME, spec.managedEnvironment)])
 	if (spec.secrets.length > 100) throw new Error('Container Apps: more secrets than a resource holds')
 	const secretNames = new Set<string>()
@@ -407,11 +416,11 @@ function workload(scope: ArmScope, spec: WorkloadSpec): {
 	}
 	return {
 		location: spec.location,
-		identity: { type: 'UserAssigned', userAssignedIdentities: { [identityId]: {} } },
+		identity: { type: 'UserAssigned', userAssignedIdentities: { [identityId]: {}, ...(ownId === null ? {} : { [ownId]: {} }) } },
 		environmentId,
 		registries: [{ server: spec.registryServer, identity: identityId }],
 		// The pull identity is the platform's: `None` keeps it from every container of the workload.
-		identitySettings: [{ identity: identityId, lifecycle: 'None' }],
+		identitySettings: [{ identity: identityId, lifecycle: 'None' }, ...(ownId === null ? [] : [{ identity: ownId, lifecycle: 'Main' }])],
 		secrets: spec.secrets.map((secret) => ({ name: secret.name, value: secret.value })),
 		containers: containersBody(spec.containers, secretNames),
 	}
@@ -441,7 +450,7 @@ function containerAppBody(scope: ArmScope, spec: ContainerAppSpec): Readonly<Rec
 	if (!counted || minReplicas < 0 || maxReplicas < 1 || minReplicas > maxReplicas || maxReplicas > 300) {
 		throw new Error('Container Apps: the replica counts are out of range')
 	}
-	const { location, identity, environmentId, registries, identitySettings, secrets, containers } = workload(scope, spec)
+	const { location, identity, environmentId, registries, identitySettings, secrets, containers } = workload(scope, spec, spec.applicationIdentity)
 	return {
 		location,
 		identity,

@@ -168,7 +168,7 @@ describe("a namespace's database server", () => {
 	test('is made for a table or for what the framework keeps in its own, and for nothing else', async () => {
 		expect(needsAzureDatabase([member(), member({ access: undefined })])).toBe(false)
 		expect(needsAzureDatabase([member(), withTable()])).toBe(true)
-		const none = { tables: {}, jobs: {}, mounts: {} }
+		const none = { tables: {}, jobs: {}, files: {}, mounts: {} }
 		const github = notesArtifact.mounts['github']
 		if (github?.kind !== 'webhook') throw new Error('the fixture has no webhook')
 		const procedure = (perClient: number | null) => ({
@@ -177,6 +177,8 @@ describe("a namespace's database server", () => {
 		expect(contractHasDatabase({ ...none, procedures: procedure(null) })).toBe(false)
 		const needing: readonly Parameters<typeof contractHasDatabase>[0][] = [
 			{ ...none, jobs: notesArtifact.jobs },
+			{ ...none, files: notesArtifact.files },
+			{ ...none, fileKinds: { invoice: { types: ['application/pdf'], maxBytes: 1000 } } },
 			{ ...none, mounts: { github } },
 			{ ...none, mounts: { files: { kind: 'relay', prefix: '/files', methods: ['GET'], timeoutMs: 1000, steps: {} } } },
 			{ ...none, procedures: procedure(60) },

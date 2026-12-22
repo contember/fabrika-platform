@@ -21,6 +21,9 @@ export const CONTAINER_CREDENTIAL_VARIABLES: readonly string[] = Object.freeze([
 	'AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE',
 	'IDENTITY_ENDPOINT',
 	'IDENTITY_HEADER',
+	// The same two under their older names, which Azure's runtimes may still set beside them.
+	'MSI_ENDPOINT',
+	'MSI_SECRET',
 ])
 
 /** Whether `name` is one the framework captures and takes out of the process. */

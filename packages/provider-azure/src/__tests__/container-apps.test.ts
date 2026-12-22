@@ -121,6 +121,24 @@ describe('the Container Apps client: a container app', () => {
 		})
 	})
 
+	test("gives an app its own identity beside the pull identity, which stays out of the containers' reach", async () => {
+		const { apps, calls } = client({ [`PUT ${APP}`]: () => armAnswer(200, { properties: { provisioningState: 'Succeeded' } }) })
+		await apps.putContainerApp('notes-prod', { ...app, applicationIdentity: 'fabrika-files' })
+		const own = armResourcePath(FAKE_SCOPE, 'Microsoft.ManagedIdentity', ['userAssignedIdentities', 'fabrika-files'])
+		expect(calls[0]?.body).toMatchObject({
+			identity: { type: 'UserAssigned', userAssignedIdentities: { [IDENTITY_ID]: {}, [own]: {} } },
+			properties: {
+				configuration: {
+					registries: [{ identity: IDENTITY_ID }],
+					identitySettings: [{ identity: IDENTITY_ID, lifecycle: 'None' }, { identity: own, lifecycle: 'Main' }],
+				},
+			},
+		})
+		// The two are never one: the application could then pull as the platform does.
+		expect(await refusal(apps.putContainerApp('notes-prod', { ...app, applicationIdentity: app.identity }))).toContain('is pulled with')
+		expect(calls).toHaveLength(1)
+	})
+
 	test('refuses a spec of another form before anything is sent, never quoting a secret', async () => {
 		const { apps, calls } = client({})
 		const withServer = (changed: Partial<ContainerSpec>): ContainerAppSpec => ({ ...app, containers: [{ ...server, ...changed }] })

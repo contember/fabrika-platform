@@ -168,6 +168,7 @@ describe('the foundation template', () => {
 			FABRIKA_AZURE_LOCATION: { value: 'germanywestcentral' },
 			FABRIKA_AZURE_REGISTRY: { value: 'fabrikaprod' },
 			FABRIKA_AZURE_VIRTUAL_NETWORK: { value: 'fabrika' },
+			FABRIKA_AZURE_FILES_ACCOUNT: { value: 'fabrikaprodfiles' },
 			controlIdentityId: { value: answered('controlIdentityId') },
 		})
 	})

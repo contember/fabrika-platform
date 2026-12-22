@@ -115,12 +115,13 @@ test("a managed environment's logs go to a workspace of its group, by one settin
 })
 
 describe('a pull identity', () => {
-	test('is made in the location and answers its principal', async () => {
+	test('is made in the location and answers its principal and client id', async () => {
+		const clientId = '4024ab25-56a8-4370-aea6-6389221caf29'
 		const { placement, calls } = client(IDENTITY_API_VERSION, {
-			[`PUT ${IDENTITY}`]: () => ({ properties: { principalId: PRINCIPAL, clientId: '4024ab25-56a8-4370-aea6-6389221caf29' } }),
+			[`PUT ${IDENTITY}`]: () => ({ properties: { principalId: PRINCIPAL, clientId } }),
 			[`GET ${IDENTITY}`]: () => armError('ResourceNotFound', 404),
 		})
-		expect(await placement.putIdentity('fabrika-app-5-notes-prod', 'germanywestcentral')).toEqual({ principalId: PRINCIPAL })
+		expect(await placement.putIdentity('fabrika-app-5-notes-prod', 'germanywestcentral')).toEqual({ principalId: PRINCIPAL, clientId })
 		expect(calls[0]?.body).toEqual({ location: 'germanywestcentral' })
 		expect(await placement.getIdentity('fabrika-app-5-notes-prod')).toBeNull()
 	})

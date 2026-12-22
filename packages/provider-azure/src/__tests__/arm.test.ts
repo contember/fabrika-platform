@@ -179,10 +179,10 @@ describe('the Resource Manager client', () => {
 			[client.call('Get', { ...get, path: '/subscriptions' }, named), 'invalid_request', 'path'],
 			[client.call('Get', { ...get, path: `${APP}/../other` }, named), 'invalid_request', 'path'],
 			[client.call('Get', { ...get, path: `${APP}//other` }, named), 'invalid_request', 'path'],
-			// Only what `armResourcePath` builds: one provider's namespace, then one to eight segments.
+			// Only what `armResourcePath` builds: one provider's namespace, then one to ten segments.
 			[client.call('Get', { ...get, path: APP.replace('Microsoft.App', 'x') }, named), 'invalid_request', 'path'],
 			[client.call('Get', { ...get, path: APP.replace('/containerApps/notes-prod', '') }, named), 'invalid_request', 'path'],
-			[client.call('Get', { ...get, path: `${APP}${'/a'.repeat(7)}` }, named), 'invalid_request', 'path'],
+			[client.call('Get', { ...get, path: `${APP}${'/a'.repeat(9)}` }, named), 'invalid_request', 'path'],
 			[client.call('Get', { ...get, path: APP.replace('fabrika-prod', 'group.') }, named), 'invalid_request', 'path'],
 			[client.call('Get', { ...get, path: APP.replace('0f1e2d3c', 'ZZZZZZZZ') }, named), 'invalid_request', 'path'],
 			[client.call('Get', { ...get, path: `${APP}?api-version=1` }, named), 'invalid_request', 'path'],

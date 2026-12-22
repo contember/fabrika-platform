@@ -40,6 +40,13 @@ export interface AzureEnvironmentResources {
 	 * the first.
 	 */
 	readonly identity: string
+	/** The container of the environment's files, in the account of the applications' files: the container app's own name. */
+	readonly filesContainer: string
+	/**
+	 * The identity the application's process opens that container as, `fabrika-files-<length of app>-<app>-<env>`: the one
+	 * identity its code can ask a token of, and its one right is on the container.
+	 */
+	readonly filesIdentity: string
 }
 
 /**
@@ -57,6 +64,8 @@ export function azureEnvironmentResources(appId: string, env: string): AzureEnvi
 		job: `j${joined}`,
 		repository: `fabrika/apps/${appId}/${env}`,
 		identity: `fabrika-app-${joined}`,
+		filesContainer: `e${joined}`,
+		filesIdentity: `fabrika-files-${joined}`,
 	}
 }
 

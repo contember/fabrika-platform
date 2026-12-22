@@ -34,7 +34,7 @@ The foundation the template holds:
 - the registry, in the ABAC repository mode, with no admin user and no anonymous pull;
 - Control's custom role of the applications' group with the actions Control's clients call and no other, the right to
   assign the repository reader on the registry, and the repository writer on `fabrika/apps/`;
-- in `files.tf` the storage account of the applications' files, empty, and Control's right to assign the one role on its
+- in `files.tf` the storage account of the applications' files, which the deploys fill, and Control's right to assign the one role on its
   blobs, never to a platform service's identity.
 
 `installation/` is a root module. Copy it, at the release tag the installation runs, into the operator's own

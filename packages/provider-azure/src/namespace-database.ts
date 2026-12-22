@@ -21,6 +21,7 @@
 import type { ContractArtifact } from '@fabrika/auth-core'
 import type { ProviderDeploymentNamespace, ProviderNamespaceMember } from '@fabrika/provider-contract'
 import { createHmac } from 'node:crypto'
+import { contractHasFiles } from './application-files'
 import { AzureError } from './azure/arm'
 import { DEFAULT_DATABASE_SKU, NAMESPACE_DATABASE_ADMIN, type PostgresClient } from './azure/postgres'
 import type { AzureAppTarget, AzureNamespaceTarget } from './codecs'
@@ -44,12 +45,13 @@ export const azureDatabasePassword = (key: string, server: string): string =>
 
 /**
  * Whether a contract keeps anything in the database: its own tables, or what the framework keeps in its tables there
- * (jobs, webhooks, relays, rate buckets, notifications), without which the application does not boot.
+ * (jobs, files, webhooks, relays, rate buckets, notifications), without which the application does not boot.
  */
 export function contractHasDatabase(
-	contract: Pick<ContractArtifact, 'tables' | 'jobs' | 'mounts' | 'procedures' | 'notifications'>,
+	contract: Pick<ContractArtifact, 'tables' | 'jobs' | 'files' | 'fileKinds' | 'mounts' | 'procedures' | 'notifications'>,
 ): boolean {
 	if (Object.keys(contract.tables).length > 0 || Object.keys(contract.jobs).length > 0 || contract.notifications === true) return true
+	if (contractHasFiles(contract)) return true
 	if (Object.values(contract.mounts).some(({ kind }) => kind === 'webhook' || kind === 'relay')) return true
 	return Object.values(contract.procedures ?? {}).some(({ rate }) => Object.values(rate).some((bucket) => bucket !== null))
 }

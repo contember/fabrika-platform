@@ -185,7 +185,10 @@ describe('captureEnvironment', () => {
 
 	test("takes a managed identity's endpoint and its header too, so application code asks for no token with them", async () => {
 		await keepingProcessEnvironment(async () => {
-			const identity = { IDENTITY_ENDPOINT: 'http://localhost:42356/msi/token', IDENTITY_HEADER: 'identity-header-0123456789' }
+			const endpoint = 'http://localhost:42356/msi/token'
+			const header = 'identity-header-0123456789'
+			// Under the older names too, or a copy of them opens the same endpoint.
+			const identity = { IDENTITY_ENDPOINT: endpoint, IDENTITY_HEADER: header, MSI_ENDPOINT: endpoint, MSI_SECRET: header }
 			Object.assign(process.env, identity)
 			const captured = captureEnvironment({ ...identity, GREETING: 'hello' })
 			expect(captured.framework).toEqual(identity)

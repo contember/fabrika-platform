@@ -88,7 +88,7 @@ function setup(scenario: Scenario = {}) {
 		},
 		putIdentity: async (name, location) => {
 			calls.push(`putIdentity ${name} ${location}`)
-			return { principalId: PRINCIPAL }
+			return { principalId: PRINCIPAL, clientId: '4024ab25-56a8-4370-aea6-6389221caf29' }
 		},
 		putRepositoryRead: async (registry, repository, principalId) => {
 			calls.push(`putRepositoryRead ${registry} ${repository} ${principalId}`)
@@ -336,6 +336,7 @@ describe('a registration', () => {
 			'app:e5-notes-prod',
 			'job:j5-notes-prod',
 			'identity:fabrika-app-5-notes-prod',
+			'identity:fabrika-files-5-notes-prod',
 		])
 	})
 

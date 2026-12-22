@@ -3,8 +3,9 @@
 // shared run (`cancelRun`, `reconcileRun`) over the same attempt.
 //
 // What this first version deploys, and what it refuses before anything is sent:
-// - A contract application without files: a contract with a file collection is refused, because the storage account that
-//   would serve it is not built. No source maps either: the deploy reports its artifacts `not_applicable`.
+// - A contract application. No source maps: the deploy reports its artifacts `not_applicable`.
+// - One with files keeps them in a container of its own (`application-files.ts`), which its process opens as an identity of
+//   its own. A framework release that cannot, and files that wait for a malware scan, are refused.
 // - One with jobs runs them in its serving process (ADR-0080), of which one replica always runs. A framework release
 //   that would ignore the schedule is refused. A rollout that failed is not followed by a deploy of the previous release
 //   (item 3 there): until the operator deploys again, the failed revision may run jobs too.
@@ -54,8 +55,10 @@ import {
 	reconcileRun,
 } from '@fabrika/provider-contract'
 import { azureDatabaseCertificates, type AzureDatabaseValues, azureDatabaseValues, requireAzureDatabase } from './application-database'
+import { type AzureFilesInput, contractHasFiles, contractScansFiles, prepareAzureFiles } from './application-files'
 import { acrClient } from './azure/acr'
 import type { ArmClientOptions } from './azure/arm'
+import { blobContainersClient } from './azure/blob-containers'
 import { type BlobBlockWriter, blobBlockWriter } from './azure/blob-upload'
 import { containerAppsClient } from './azure/container-apps'
 import { placementClient } from './azure/placement'
@@ -72,6 +75,7 @@ import {
 } from './codecs'
 import { azureDeploy, type AzureDeployClients, pause } from './deploy'
 import { type HostRecordLookup, lookupHostRecord } from './host-records'
+import { STORAGE_ACCOUNT } from './installation/model'
 import { azureNamespaceCapabilities, type AzureNamespaceClients, type AzureProxySource } from './namespace'
 import { checkAzureDatabaseKey, contractHasDatabase } from './namespace-database'
 import { type AzureProxyIam, checkAzureProxyIam } from './proxy-app'
@@ -121,8 +125,8 @@ export interface AzureSourcePort {
 	}): Promise<{ readonly commitSha: string; readonly dataFileSha256?: string }>
 }
 
-/** The calls of one target: the deploy's, and its namespaces' proxies'. */
-export type AzureControlClients = AzureDeployClients & AzureProxyRepublishContext['clients']
+/** The calls of one target: the deploy's, its files', and its namespaces' proxies'. */
+export type AzureControlClients = AzureDeployClients & AzureFilesInput['clients'] & AzureProxyRepublishContext['clients']
 
 export interface AzureControlProviderOptions {
 	/** What every Resource Manager call is authorized with: Control's managed identity. */
@@ -148,6 +152,8 @@ export interface AzureControlProviderOptions {
 	readonly proxyIam: AzureProxyIam
 	/** What the passwords of the namespaces' database servers are derived from: 64 hexadecimal digits, a credential. */
 	readonly databaseKey: string
+	/** The storage account of the applications' files, by name: every environment with files has a container in it. */
+	readonly filesAccount: string
 	/** The clients of the namespace capability; absent, the package's own over `fetch`. Tests pass fakes. */
 	readonly namespaceClients?: AzureNamespaceClients
 	/** Looks up the DNS records of the namespaces' hosts; absent, the process's own resolver. */
@@ -184,11 +190,20 @@ const bindingOf = (binding: ProviderSourceBinding | undefined): { readonly priva
 const KEEPS_JOB_SCHEDULE_SINCE = '0.9.0-dev.34'
 
 /**
+ * The first framework release that opens files in Blob Storage as a managed identity and takes the identity endpoint's
+ * variables out of the application's reach. It is the release after the source version when this lands.
+ */
+const STORES_FILES_ON_AZURE_SINCE = '0.9.0-dev.110'
+
+/**
  * What the serving process of an application with jobs is told (ADR-0080): it keeps their schedule itself, because
  * Container Apps runs no crontab in a container, and `runId`, a UUIDv7, makes this deploy the schedule's newest owner.
+ * An application with files has a job of the framework's, which deletes the objects of removed files.
  */
-const jobSchedule = (contract: Pick<ContractArtifact, 'jobs'>, runId: string): Readonly<Record<string, string>> =>
-	Object.keys(contract.jobs).length === 0 ? {} : { FABRIKA_JOBS_SCHEDULE: 'process', FABRIKA_JOBS_SCHEDULE_GENERATION: runId }
+const jobSchedule = (contract: Pick<ContractArtifact, 'jobs' | 'files' | 'fileKinds'>, runId: string): Readonly<Record<string, string>> =>
+	Object.keys(contract.jobs).length === 0 && !contractHasFiles(contract)
+		? {}
+		: { FABRIKA_JOBS_SCHEDULE: 'process', FABRIKA_JOBS_SCHEDULE_GENERATION: runId }
 
 /** A contract feature this version does not deploy: refused before publication (`validateAccess`) and before any call. */
 function refuseUnsupported(access: ProviderEnvironment['access']): NonNullable<ProviderEnvironment['access']> {
@@ -200,8 +215,10 @@ function refuseUnsupported(access: ProviderEnvironment['access']): NonNullable<P
 	if (Object.keys(contract.jobs).length > 0 && !releaseFrom(applicationRelease(access), KEEPS_JOB_SCHEDULE_SINCE)) {
 		throw new Error(`azure: an application with jobs is deployed on Azure from @fabrika/app ${KEEPS_JOB_SCHEDULE_SINCE} on: raise its pin`)
 	}
-	if (Object.keys(contract.files).length > 0 || Object.keys(contract.fileKinds ?? {}).length > 0) {
-		throw new Error('azure: a contract with file collections is not deployed on Azure yet')
+	// Nothing refreshes the scanner's signatures here, so every such file would wait for its verdict for ever.
+	if (contractScansFiles(contract)) throw new Error('azure: a contract whose files are scanned (`scan: true`) is not deployed on Azure yet')
+	if (contractHasFiles(contract) && !releaseFrom(applicationRelease(access), STORES_FILES_ON_AZURE_SINCE)) {
+		throw new Error(`azure: an application with files is deployed on Azure from @fabrika/app ${STORES_FILES_ON_AZURE_SINCE} on: raise its pin`)
 	}
 	return access
 }
@@ -222,11 +239,18 @@ export function checkAzureNamespaceTarget(namespace: ProviderDeploymentNamespace
 }
 
 /**
+ * Where a container asks for its identity's tokens, and what it proves itself with: Azure sets the first two, and may set
+ * the older names beside them. An application's own value would send the framework's request for a token elsewhere.
+ */
+const IDENTITY_ENDPOINT_NAMES: ReadonlySet<string> = new Set(['IDENTITY_ENDPOINT', 'IDENTITY_HEADER', 'MSI_ENDPOINT', 'MSI_SECRET'])
+
+/**
  * The app's plain values and the values it reads as secrets. Plain: the managed variables that carry no credential,
  * the application's own variables, and `FABRIKA_CONTRACT_DIGEST`, the digest of the approved contract, which the
  * application compares at boot and refuses to start without (ADR-0022 rule 5). Control never hands that one, so the
  * provider writes it, as on every other cloud. Secret: the managed credentials (failing closed, `isManagedCredential`)
- * and the application's secrets. An authored framework name, or one both a variable and a secret, is refused.
+ * and the application's secrets. An authored framework name, one of the identity endpoint's, or one both a variable and a
+ * secret, is refused.
  */
 export function azureAppValues(
 	input: Pick<ProviderDeployInput, 'vars' | 'secrets' | 'managedEnvironment'>,
@@ -240,6 +264,7 @@ export function azureAppValues(
 	for (const name of [...Object.keys(input.vars), ...Object.keys(input.secrets)]) {
 		// Every framework name, not only those Control hands: the platform writes FABRIKA_CONTRACT_DIGEST itself.
 		if (isFrameworkVariableName(name)) throw new Error(`azure: \`${name}\` is a variable the platform manages; rename the application's own`)
+		if (IDENTITY_ENDPOINT_NAMES.has(name)) throw new Error(`azure: \`${name}\` is a variable Azure sets in a container; rename the application's own`)
 	}
 	for (const [name, value] of Object.entries(input.vars)) plain[name] = value
 	for (const [name, value] of Object.entries(input.secrets)) {
@@ -273,6 +298,8 @@ export function createAzureControlProvider(options: AzureControlProviderOptions)
 			apps: containerAppsClient(arm, scope),
 			edge: platformEdgeClient(arm, scope),
 			databases: postgresClient(arm, scope),
+			identities: placementClient(arm, scope),
+			containers: blobContainersClient(arm, scope),
 			// The upload's URL is its own credential: no bearer goes to the storage account.
 			blobWriter: (uploadUrl) => blobBlockWriter(uploadUrl, options.fetch === undefined ? {} : { fetch: options.fetch }),
 		}
@@ -301,6 +328,8 @@ export function createAzureControlProvider(options: AzureControlProviderOptions)
 
 	const { proxySource } = options
 	const databaseKey = checkAzureDatabaseKey(options.databaseKey)
+	const { filesAccount } = options
+	if (!STORAGE_ACCOUNT.test(filesAccount)) throw new Error("azure: the account of the applications' files is not a storage account's name")
 	const sleep = options.sleep ?? pause
 	const installationScope = { subscriptionId: installation.subscriptionId, resourceGroup: installation.resourceGroup }
 	const namespaceClients = options.namespaceClients
@@ -384,6 +413,7 @@ export function createAzureControlProvider(options: AzureControlProviderOptions)
 			const values = azureAppValues(input, access.contractDigest)
 			const clients = clientsOf(target)
 			const hasDatabase = contractHasDatabase(access.contract)
+			const hasFiles = contractHasFiles(access.contract)
 			const database: AzureDatabaseValues = hasDatabase
 				? azureDatabaseValues(input.app.id, databaseKey, azureNamespaceDatabaseServer(installation, placement))
 				: { server: {}, init: {} }
@@ -402,7 +432,7 @@ export function createAzureControlProvider(options: AzureControlProviderOptions)
 					database: hasDatabase && { schemaChecks: 'init' },
 					sourceMaps: false,
 					jobs: [],
-					files: false,
+					files: hasFiles,
 					scan: false,
 				},
 				baseImage: options.baseImage,
@@ -416,6 +446,10 @@ export function createAzureControlProvider(options: AzureControlProviderOptions)
 			if (hasDatabase && !input.dryRun) {
 				await requireAzureDatabase({ namespace: placement, installation, virtualNetwork: options.virtualNetwork, clients, signal: input.signal })
 			}
+			// Before the build, whose minutes the identity's new right needs to take effect. The same calls again change nothing.
+			const files = hasFiles && !input.dryRun
+				? await prepareAzureFiles({ installation, filesAccount, resources, clients, signal: input.signal })
+				: { plain: {}, secret: {} }
 			const commitSha = input.app.source.ref
 			const result = await azureDeploy({
 				appId: input.app.id,
@@ -433,8 +467,10 @@ export function createAzureControlProvider(options: AzureControlProviderOptions)
 						...values.plain,
 						...(hasDatabase ? { FABRIKA_APP_ID: input.app.id } : {}),
 						...jobSchedule(access.contract, input.runId),
+						...files.plain,
 					},
-					secrets: { ...values.secret, ...database.server },
+					secrets: { ...values.secret, ...database.server, ...files.secret },
+					files: hasFiles,
 					// The migrations read nothing of the application's own secrets.
 					initSecrets: database.init,
 					cpu: AZURE_APP_CPU,
