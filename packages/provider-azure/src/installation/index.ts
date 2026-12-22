@@ -1,10 +1,16 @@
 // The Azure installation's commands (`fabrika platform <command> --provider=azure`), which the CLI loads from
-// `@fabrika/provider-azure/installation` through the open installation contract. Neither command calls Azure: `plan`
-// prints the foundation's template for the operator to deploy, and `guide` prints the procedure.
+// `@fabrika/provider-azure/installation` through the open installation contract. `guide` prints the procedure and `plan`
+// the foundation's template for the operator to deploy: neither calls Azure. `install` and `upgrade` do, with the
+// operator's own sign-in (`run.ts`).
 
+import { confirmations } from '@fabrika/installation-init'
 import type { InstallationCli, InstallationCommand } from '@fabrika/provider-contract/installation'
 import { fileURLToPath } from 'node:url'
+import { type AzureCoordinates, readAzureCoordinates } from './coordinates'
 import { type AzureInstallationChoices, azureInstallationModel } from './model'
+import { parseAzurePlatformArgs } from './options'
+import { azureCheckedOutRelease } from './release'
+import { runAzurePlatform } from './run'
 import { azureFoundationTemplate } from './template'
 
 const USAGE = `Azure installation (under construction: never run against a subscription, and not yet a whole installation)
@@ -18,6 +24,28 @@ Commands:
                          [--address-space=<a /16 to /22>] [--platform-address-space=<a /16 to /22>]
                          [--database-server=<name>] [--database-geo-backup=<true|false>] [--storage-account=<name>]
                          [--key-vault-prefix=<name>] [--control-identity=<name>]
+  fabrika platform install --provider=azure --coordinates=<file> --base-image=<image@sha256:...> --environment=<name>
+                         --iam-host=<host> --control-host=<host> --operations-host=<host> [options]
+  fabrika platform upgrade --provider=azure --coordinates=<file> --base-image=<image@sha256:...>
+                         [--mcp-authoring=<on|off>] [--yes]
+
+\`install\` brings the platform up over a deployed foundation, or goes on with one that stopped before its services were
+deployed; \`upgrade\` brings an installation to the release checked out, and finishes an install that stopped after. Both
+build the commit of the checkout they run from, which must be clean, and act with your own Azure CLI sign-in
+(\`az login\`). They check everything that could stop them first, the hosts' DNS records included, and ask once before
+they change anything; --yes answers yes for a run nobody watches.
+  --coordinates              FABRIKA_AZURE_COORDINATES               the file the foundation's outputs are in, as
+                                                                     \`az deployment sub show --query
+                                                                     properties.outputs\` or \`tofu output -json\` prints
+  --base-image               FABRIKA_AZURE_BASE_IMAGE                the Bun image applications are built from
+  --environment              FABRIKA_PLATFORM_ENVIRONMENT            the installation's name for itself: production
+  --iam-host, --control-host, --operations-host
+                             FABRIKA_PLATFORM_IAM_HOST, _CONTROL_HOST, _OPERATIONS_HOST
+  --mcp-authoring            FABRIKA_PLATFORM_MCP_AUTHORING          an install's off unless named; an upgrade keeps it
+An install alone also takes --auth-methods=<oidc|password|oidc,password> (password unless named), --oidc-issuer and
+--oidc-client-id with FABRIKA_IAM_OIDC_CLIENT_SECRET in the environment, --email-provider, --email-from and
+--email-from-name with the provider's own variables, and the password the foundation was deployed with in
+FABRIKA_AZURE_DATABASE_ADMIN_PASSWORD. An upgrade keeps all of these, the hosts and the environment's name.
 
 \`plan\` prints the Resource Manager template of the installation's foundation (its two resource groups, the virtual
 network, the registry, Control's identity and its rights, and the identities, the network, the managed environment, the
@@ -41,7 +69,7 @@ Each option is also read from the variable beside it:
   --control-identity         FABRIKA_AZURE_CONTROL_IDENTITY          fabrika-control unless named
 `
 
-const COMMANDS: readonly InstallationCommand[] = ['plan', 'guide']
+const COMMANDS: readonly InstallationCommand[] = ['plan', 'install', 'upgrade', 'guide']
 
 /** The operator's guide of this release, shipped beside this module. */
 export const readAzureInstallationGuide = (): Promise<string> => Bun.file(fileURLToPath(new URL('./guide.md', import.meta.url))).text()
@@ -129,6 +157,25 @@ export function azurePlanOutput(argv: readonly string[], environment: Readonly<R
 	return `${JSON.stringify(azureFoundationTemplate(model), null, '\t')}\n`
 }
 
+/** The foundation's coordinates from the file its outputs were saved in. */
+export async function readAzureCoordinatesFile(path: string): Promise<AzureCoordinates> {
+	const file = Bun.file(path)
+	if (!(await file.exists())) throw new Error(`azure: there is no file of the foundation's outputs at ${path}`)
+	return readAzureCoordinates(await file.text())
+}
+
+async function runPlatform(kind: 'install' | 'upgrade', argv: readonly string[]): Promise<void> {
+	const options = parseAzurePlatformArgs(kind, argv, process.env)
+	const log = (line: string): void => console.info(line)
+	await runAzurePlatform({
+		options,
+		coordinates: await readAzureCoordinatesFile(options.coordinatesFile),
+		release: await azureCheckedOutRelease(),
+		confirmations: confirmations(options.unattended, process.stdin, log, `${kind}s the platform in an Azure subscription`),
+		log,
+	})
+}
+
 export const installationCli: InstallationCli = {
 	provider: 'azure',
 	commands: COMMANDS,
@@ -141,6 +188,10 @@ export const installationCli: InstallationCli = {
 		}
 		if (command === 'plan') {
 			process.stdout.write(azurePlanOutput(argv, process.env))
+			return
+		}
+		if (command === 'install' || command === 'upgrade') {
+			await runPlatform(command, argv)
 			return
 		}
 		throw new Error(`The Azure installation does not offer \`${command}\` yet`)

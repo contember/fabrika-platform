@@ -105,7 +105,7 @@ variable "database_geo_backup" {
 
 # Ephemeral, so neither a plan file nor the state holds it. Give it in TF_VAR_database_admin_password, never in a file.
 variable "database_admin_password" {
-  description = "The database administrator's password, which the operator keeps: fabrika stores it nowhere."
+  description = "The database administrator's password, which the operator keeps and gives `platform install` once more."
   type        = string
   sensitive   = true
   ephemeral   = true

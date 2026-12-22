@@ -5,8 +5,8 @@
 // deployment does. The envelope holds names and ids, never a credential: Control holds no key on Azure, and a client id
 // names an identity, it signs nothing.
 //
-// What reads it: `azureControlVariables`, the `FABRIKA_AZURE_*` variables Control's container is given. No command
-// takes the coordinates yet: `install` does not exist on Azure.
+// What reads it: `platform install` and `upgrade` (`--coordinates`), which give Control's container the
+// `FABRIKA_AZURE_*` variables of `azureControlVariables`.
 
 import { z } from 'zod'
 import { REGISTRY } from '../azure/acr'

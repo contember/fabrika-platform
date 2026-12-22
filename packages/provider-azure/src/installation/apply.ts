@@ -92,6 +92,8 @@ export interface AzurePlatformApplyInput {
 	/** Builds the release's two images (`buildAzurePlatformImages`). */
 	readonly images: (input: Pick<AzureImagesBuildInput, 'coordinates' | 'hosts' | 'manifest'>) => Promise<AzurePlatformImages>
 	readonly log: (line: string) => void
+	/** Asked once every check has passed and nothing has changed; an answer of `false` ends the run there. */
+	readonly approve?: (choices: AzureSecretsInput['choices']) => Promise<boolean>
 	readonly signal?: AbortSignal
 	readonly sleep?: (ms: number) => Promise<void>
 	readonly now?: () => number
@@ -239,10 +241,11 @@ async function ready(input: AzurePlatformApplyInput, apps: readonly string[]): P
 	})
 }
 
-/** Installs the platform over its foundation, or upgrades it. */
-export async function applyAzurePlatform(input: AzurePlatformApplyInput): Promise<void> {
+/** Installs the platform over its foundation, or upgrades it. `false` when `approve` refused it. */
+export async function applyAzurePlatform(input: AzurePlatformApplyInput): Promise<boolean> {
 	const { coordinates, operation, signal, log } = input
 	const { record, choices, certified } = await settle(input)
+	if (input.approve !== undefined && !(await input.approve(choices))) return false
 	const { hosts } = choices
 	const deploy = async (name: string, template: AzureGroupTemplate, timeoutMs = AZURE_DEPLOYMENT_TIMEOUT_MS): Promise<void> => {
 		log(`azure: deploying ${name}`)
@@ -286,4 +289,5 @@ export async function applyAzurePlatform(input: AzurePlatformApplyInput): Promis
 		await deployProxy(issued)
 	}
 	log(`azure: the platform serves at https://${hosts.control}`)
+	return true
 }

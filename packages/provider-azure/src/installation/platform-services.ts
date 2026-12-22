@@ -1,8 +1,8 @@
 // The platform's services on Azure, rendered from the installation model (ADR-0092) as two templates for the platform's
 // group: the job that sets the database up, and IAM, Control and Operations with their scheduled jobs. The foundation
 // (`platform-template.ts`) has made what they name: the managed environment, the identities, the vaults, the database
-// and the storage. The proxy, the one public service, is `platform-proxy.ts`'s, over the parts exported here. No command
-// deploys either template yet.
+// and the storage. The proxy, the one public service, is `platform-proxy.ts`'s, over the parts exported here. `apply.ts`
+// deploys them all.
 //
 // - **The setup before the services, on install and on every upgrade.** Its template is its own, so the operator's
 //   command can deploy it, run the job to its end and only then deploy the services: their migrations need the users

@@ -48,7 +48,7 @@ export const azureReleaseArchive = (directory: string): AzureReleaseArchive => a
 	const added = extra === null ? [] : [`--add-virtual-file=${extra.name}:${extra.text}`]
 	// Without the operator's own line endings, which `git archive` would write as a checkout does.
 	const asCommitted = ['-c', 'core.autocrlf=false', '-c', 'core.eol=lf']
-	const child = Bun.spawn(['git', '-C', directory, ...asCommitted, 'archive','--format=tar.gz', ...added, commitSha], {
+	const child = Bun.spawn(['git', '-C', directory, ...asCommitted, 'archive', '--format=tar.gz', ...added, commitSha], {
 		stdin: 'ignore',
 		stdout: 'pipe',
 		stderr: 'ignore',
