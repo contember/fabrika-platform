@@ -37,6 +37,7 @@ import type { ContainerAppsClient } from './azure/container-apps'
 import { APPLICATIONS_WORKSPACE, isNetworkAddress, type PlacementClient } from './azure/placement'
 import { DATABASE_SKU, DEFAULT_DATABASE_SKU, type PostgresClient } from './azure/postgres'
 import { AZURE_PROVIDER, type AzureAppTarget, type AzureNamespaceTarget, azureNamespaceTargetCodec, COMMIT_SHA, GITHUB_REPOSITORY } from './codecs'
+import { azureDatabaseRefusalText } from './namespace-database-refusal'
 import { azureProxyHostsPresentation } from './proxy-hosts-presentation'
 import { azureEnvironmentResources, azureNamespaceDatabaseServer, azureNamespaceResources } from './resources'
 
@@ -221,6 +222,13 @@ export function azureNamespaceCapabilities(options: AzureNamespaceOptions): Prov
 				target.databaseState === undefined
 					? 'The first application with a table makes a PostgreSQL server for the namespace, which Azure bills for as long as it exists.'
 					: `The PostgreSQL server ${database} is billed for as long as it exists and holds the data of every application here. Deleting it deletes its backups too. Its size can be changed in Azure: Control leaves it as it is.`,
+				...(target.databaseRefusal === undefined
+					? []
+					: [
+						`No application with a database can be deployed here: ${
+							azureDatabaseRefusalText(database, target.databaseRefusal)
+						}. Then reconcile the namespace. The other applications are not affected.`,
+					]),
 				...hosts.instructions,
 			],
 		}
@@ -304,7 +312,7 @@ export function azureNamespaceCapabilities(options: AzureNamespaceOptions): Prov
 			if (Object.keys(submitted).some((field) => field.startsWith('proxy') && field !== 'proxyRepository' && field !== 'proxyCommitSha')) {
 				throw new Error("azure: a namespace's proxy build, image, revision and hosts are recorded by its provider, never submitted")
 			}
-			if (submitted.databaseState !== undefined) {
+			if (submitted.databaseState !== undefined || submitted.databaseRefusal !== undefined) {
 				throw new Error("azure: a namespace's database server is recorded by its provider, never submitted")
 			}
 			return { ...namespace, target }

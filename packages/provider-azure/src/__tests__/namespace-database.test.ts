@@ -1,7 +1,7 @@
 // A namespace's database server over fakes of Azure: what is sent for it, that it is recorded before it is asked for,
 // made only where an application needs one, and never replaced by an empty one.
 
-import { ProviderNamespaceError, type ProviderNamespaceMember } from '@fabrika/provider-contract'
+import type { ProviderNamespaceMember } from '@fabrika/provider-contract'
 import { describe, expect, test } from 'bun:test'
 import { notesArtifact } from '../../../auth-core/src/__tests__/fixtures/notes-artifact'
 import { armResourcePath, AzureError } from '../azure/arm'
@@ -15,7 +15,15 @@ import {
 	postgresClient,
 } from '../azure/postgres'
 import type { AzureNamespaceTarget } from '../codecs'
-import { azureDatabasePassword, checkAzureDatabaseKey, followAzureDatabase, needsAzureDatabase, startAzureDatabase } from '../namespace-database'
+import {
+	azureDatabasePassword,
+	type AzureDatabaseStep,
+	checkAzureDatabaseKey,
+	followAzureDatabase,
+	needsAzureDatabase,
+	startAzureDatabase,
+} from '../namespace-database'
+import { azureDatabaseRefusalText } from '../namespace-database-refusal'
 import { azureNamespaceDatabaseServer } from '../resources'
 import { armAnswer, armError, FAKE_SCOPE, fakeArm, type FakeArmHandler } from './helpers/fake-arm'
 import { INSTALLATION, member, namespaceOf, PLANNED, PROXY_SOURCE, recorder, targetOf } from './helpers/namespace-proxy'
@@ -153,20 +161,20 @@ function setup(server: DatabaseServer | null, change: { refused?: AzureError; me
 }
 const REQUESTED: AzureNamespaceTarget = { ...PLANNED, databaseState: 'requested' }
 const SERVED: AzureNamespaceTarget = { ...PLANNED, databaseState: 'ready' }
+const stepOf = ({ namespace, settled }: AzureDatabaseStep) => [targetOf(namespace), settled] as const
 
 describe("a namespace's database server", () => {
 	test('is made for a table and for nothing else', async () => {
 		expect(needsAzureDatabase([member(), member({ access: undefined })])).toBe(false)
 		expect(needsAzureDatabase([member(), withTable()])).toBe(true)
 		const { calls, input } = setup(null, { members: [member()] })
-		await startAzureDatabase(input(PLANNED))
-		expect((await followAzureDatabase(input(PLANNED))).state).toBe('none')
+		for (const step of [startAzureDatabase, followAzureDatabase]) expect((await step(input(PLANNED))).settled).toBe(true)
 		expect(calls).toEqual([])
 	})
 
 	test('is recorded before it is asked for, in the size the plan chose', async () => {
 		const { calls, specs, events, input } = setup(null)
-		expect(targetOf(await startAzureDatabase(input(PLANNED)))).toEqual(REQUESTED)
+		expect(stepOf(await startAzureDatabase(input(PLANNED)))).toEqual([REQUESTED, false])
 		expect(calls).toEqual([`getServer ${NAME}`, 'checkpoint', 'boundary', `putServer ${NAME}`])
 		expect(events.targets).toEqual([REQUESTED])
 		await startAzureDatabase(input({ ...REQUESTED, databaseSku: 'Standard_D2ds_v5' }))
@@ -179,54 +187,66 @@ describe("a namespace's database server", () => {
 	test('one that exists is never put again, whatever its state', async () => {
 		for (const state of ['ready', 'working', 'down'] as const) {
 			const { calls, input } = setup({ ...READY, state })
-			expect(targetOf(await startAzureDatabase(input(PLANNED)))).toEqual(REQUESTED)
-			expect(targetOf(await startAzureDatabase(input(SERVED)))).toEqual(SERVED)
+			expect(stepOf(await startAzureDatabase(input(PLANNED)))).toEqual([REQUESTED, false])
+			expect(stepOf(await startAzureDatabase(input(SERVED)))).toEqual([SERVED, false])
 			expect(calls).not.toContain(`putServer ${NAME}`)
 		}
 	})
 
-	test('a request that meets an earlier one is waited for, any other refusal is not', async () => {
-		const refused = (status: number) => new AzureError('FlexibleServers.CreateOrUpdate', 'Refused', status, null, false)
-		const conflict = setup(null, { refused: refused(409) })
-		expect(targetOf(await startAzureDatabase(conflict.input(PLANNED)))).toEqual(REQUESTED)
-		const other = setup(null, { refused: refused(400) })
-		expect(await failure(startAzureDatabase(other.input(PLANNED)))).toMatchObject({ status: 400 })
+	const answer = (code: string, status: number, retryable = false) => new AzureError('FlexibleServers.CreateOrUpdate', code, status, null, retryable)
+
+	test('a refusal is recorded beside the request and asked again by the next pass, which clears it', async () => {
+		const REFUSED: AzureNamespaceTarget = { ...REQUESTED, databaseRefusal: 'SkuNotAvailable' }
+		const { events, input } = setup(null, { refused: answer('SkuNotAvailable', 400) })
+		expect(stepOf(await startAzureDatabase(input(PLANNED)))).toEqual([REFUSED, true])
+		expect(stepOf(await startAzureDatabase(input(REFUSED)))).toEqual([REFUSED, true])
+		expect(events.targets).toEqual([REQUESTED, REFUSED])
+		expect(stepOf(await startAzureDatabase(setup(null).input(REFUSED)))).toEqual([REQUESTED, false])
+	})
+
+	test('a request that meets an earlier one, or may be taken later, is waited for', async () => {
+		for (const refused of [answer('Conflict', 409), answer('ServerBusy', 503, true)]) {
+			expect(stepOf(await startAzureDatabase(setup(null, { refused }).input(PLANNED)))).toEqual([REQUESTED, false])
+		}
+	})
+
+	test('a pass that is cut off records no refusal', async () => {
+		const { events, input } = setup(null, { refused: answer('aborted', 0) })
+		expect((await failure(startAzureDatabase({ ...input(PLANNED), signal: AbortSignal.abort() }))).message).toContain('aborted')
+		expect(events.targets).toEqual([REQUESTED])
 	})
 
 	test('one that served and is gone is not replaced by an empty one', async () => {
 		const { calls, input } = setup(null)
-		const error = await failure(startAzureDatabase(input(SERVED)))
-		expect(error).toBeInstanceOf(ProviderNamespaceError)
-		expect(error).toMatchObject({ code: 'azureDatabase', retryable: false })
-		expect(error.message).toContain('restore it under the same name')
-		expect(calls).toEqual([`getServer ${NAME}`])
+		expect(stepOf(await startAzureDatabase(input(SERVED)))).toEqual([{ ...SERVED, databaseRefusal: 'ServerGone' }, true])
+		expect(calls).toEqual([`getServer ${NAME}`, 'checkpoint'])
+		expect(azureDatabaseRefusalText(NAME, 'ServerGone')).toContain('restore it under the same name')
+		expect(azureDatabaseRefusalText(NAME, 'SkuNotAvailable')).toContain('(SkuNotAvailable)')
 	})
 
 	test('is waited for until it serves, which is recorded once', async () => {
 		for (const server of [null, { state: 'working', location: INSTALLATION.location } as const]) {
 			const { events, input } = setup(server)
-			expect((await followAzureDatabase(input(REQUESTED))).state).toBe('pending')
+			expect((await followAzureDatabase(input(REQUESTED))).settled).toBe(false)
 			expect(events.targets).toEqual([])
 		}
 		const { events, input } = setup(READY)
-		const followed = await followAzureDatabase(input(REQUESTED))
-		expect(followed.state).toBe('ready')
+		const followed = await followAzureDatabase(input({ ...REQUESTED, databaseRefusal: 'ServerDown' }))
+		expect(stepOf(followed)).toEqual([SERVED, true])
 		await followAzureDatabase(input(targetOf(followed.namespace)))
 		expect(events.targets).toEqual([SERVED])
 	})
 
 	test('a server of the same name that is not the one asked for is refused', async () => {
 		const cases: readonly (readonly [DatabaseServer, string])[] = [
-			[{ ...READY, location: 'westeurope' }, 'another location'],
-			[{ ...READY, subnetId: '/subnets/other' }, 'database subnet'],
-			[{ state: 'ready', location: READY.location, administrator: NAMESPACE_DATABASE_ADMIN }, 'database subnet'],
-			[{ ...READY, administrator: 'postgres' }, 'another administrator'],
-			[{ ...READY, state: 'down' }, 'start it in Azure'],
+			[{ ...READY, location: 'westeurope' }, 'ServerInOtherLocation'],
+			[{ ...READY, subnetId: '/subnets/other' }, 'ServerInOtherSubnet'],
+			[{ state: 'ready', location: READY.location, administrator: NAMESPACE_DATABASE_ADMIN }, 'ServerInOtherSubnet'],
+			[{ ...READY, administrator: 'postgres' }, 'ServerOfOtherAdministrator'],
+			[{ ...READY, state: 'down' }, 'ServerDown'],
 		]
-		for (const [server, message] of cases) {
-			const { events, input } = setup(server)
-			expect((await failure(followAzureDatabase(input(REQUESTED)))).message).toContain(message)
-			expect(events.targets).toEqual([])
+		for (const [server, databaseRefusal] of cases) {
+			expect(stepOf(await followAzureDatabase(setup(server).input(REQUESTED)))).toEqual([{ ...REQUESTED, databaseRefusal }, true])
 		}
 	})
 })

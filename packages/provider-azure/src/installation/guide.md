@@ -265,7 +265,8 @@ foundation's outputs:
   it into each proxy's app as a secret.
 - `FABRIKA_AZURE_DATABASE_KEY`: what the password of every namespace's database server is derived from, a credential.
   `install` makes it once in Control's vault. **It must never change or be lost while a namespace has a database**:
-  Control could sign in to none of them, and a run of `install` or `upgrade` that finds it gone stops.
+  Control could sign in to none of them, and a run of `install` or `upgrade` that finds it gone stops. So there is no
+  rotation yet, of the key or of one server's password, not even after a leak.
 - `IDENTITY_ENDPOINT` and `IDENTITY_HEADER`: Container Apps sets both in a container whose app holds an identity.
 
 ## A namespace
@@ -308,8 +309,10 @@ restores into a new server. If a server is lost, restore it under the same name,
 puts no empty server in place of one that has served, and stops with a message instead. The server has no delete lock;
 add one in Azure if you want it, Control does not need the right to delete.
 
-If the server cannot be made (Azure does not offer the size in the region, or a quota is spent), the namespace's
-reconcile fails with Azure's error code. Its proxy and the applications that run keep serving.
+If the server cannot be made (Azure does not offer the size in the region, or a quota is spent) or is stopped, the
+namespace's page says why, with Azure's error code. Only the applications with a database cannot be deployed then; the
+others are not affected. Every reconcile tries again, so raise the quota or start the server and reconcile. The size is
+chosen only at the plan: if the region does not offer it, plan another namespace with another size.
 
 The servers of all namespaces are in one subnet (`databases`) with no public endpoint. An application of any namespace
 can open a connection to any of them; what stops it is that each server has its own passwords. Within one namespace the

@@ -188,6 +188,9 @@ describe('an Azure namespace', () => {
 		const made = { ...larger, target: { ...larger.target, payload: azureNamespaceTargetCodec.encode({ ...target, databaseState: 'ready' }) } }
 		expect(facts(made)).toContainEqual({ label: 'Database server', value: DATABASE, resource: true })
 		expect(() => capabilities.normalize(made)).toThrow('never submitted')
+		const refused = azureNamespaceTargetCodec.encode({ ...target, databaseState: 'requested', databaseRefusal: 'SkuNotAvailable' })
+		const shown = capabilities.operator?.present({ ...larger, target: { ...larger.target, payload: refused } })
+		expect(shown?.instructions.join(' ')).toContain('(SkuNotAvailable)')
 		for (const databaseSku of ['Standard_M8', 'B1ms', 2]) expect(() => plan({ databaseSku })).toThrow('databaseSku')
 	})
 

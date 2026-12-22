@@ -123,6 +123,8 @@ export interface AzureNamespaceTarget {
 	readonly databaseSku?: string
 	/** The namespace's database server: asked for, or seen serving. Absent while no member has needed one. */
 	readonly databaseState?: 'requested' | 'ready'
+	/** Why the last pass left the namespace without a usable server: Azure's code, or an `AzureDatabaseRefusal`. */
+	readonly databaseRefusal?: string
 	/** The members' hosts as the last pass left them, for the operator to read; no pass decides by it. */
 	readonly proxyHosts?: readonly AzureProxyHost[]
 }
@@ -203,6 +205,7 @@ const namespaceTargetSchema = z.object({
 	proxyVerificationId: z.string().regex(VERIFICATION_ID).optional(),
 	databaseSku: z.string().regex(DATABASE_SKU).optional(),
 	databaseState: z.enum(['requested', 'ready']).optional(),
+	databaseRefusal: z.string().regex(REASON).optional(),
 	proxyHosts: z.array(
 		z.object({
 			host: z.string().regex(DOMAIN),

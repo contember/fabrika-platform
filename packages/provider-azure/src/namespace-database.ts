@@ -3,7 +3,11 @@
 //
 // - **Made when it is needed.** The first member whose approved contract has a table makes it; a namespace without one
 //   pays for none. A republish does it before the proxy's work and looks at it after, so the two run at once, and Control
-//   republishes before every deploy: a deploy finds the server ready or is told that it is not.
+//   republishes before every deploy. A republish that ran out of time stops no deploy, so a deploy with a database looks
+//   at the server itself.
+// - **Its failure is its own.** A server Azure refuses, or one Control cannot use, is recorded and shown to the operator,
+//   and fails no pass: the namespace's other applications deploy, and a route is taken away, without it. Every pass tries
+//   again.
 // - **Recorded before it is asked for** (ADR-0044), and once more when it first served. A server that served and is gone
 //   is never replaced by an empty one: the operator restores it.
 // - **Made once and left alone.** Its size is the plan's choice, `Standard_B1ms` unless named. An operator who changes the
@@ -14,12 +18,13 @@
 // - **In the applications' network**, in one subnet with the other namespaces' servers, with no public endpoint. An
 //   application of another namespace can open a connection to it; what stops it is the password and TLS, not the network.
 
-import { type ProviderDeploymentNamespace, ProviderNamespaceError, type ProviderNamespaceMember } from '@fabrika/provider-contract'
+import type { ProviderDeploymentNamespace, ProviderNamespaceMember } from '@fabrika/provider-contract'
 import { createHmac } from 'node:crypto'
 import { AzureError } from './azure/arm'
 import { DEFAULT_DATABASE_SKU, NAMESPACE_DATABASE_ADMIN, type PostgresClient } from './azure/postgres'
-import type { AzureNamespaceTarget } from './codecs'
+import type { AzureAppTarget, AzureNamespaceTarget } from './codecs'
 import { azureNamespaceTargetEnvelope, checkAzureProvisionedNamespace } from './namespace'
+import type { AzureDatabaseRefusal } from './namespace-database-refusal'
 import type { AzureProxyStepInput } from './proxy-attempt'
 import { azureNamespaceDatabaseServer } from './resources'
 
@@ -40,6 +45,37 @@ export const azureDatabasePassword = (key: string, server: string): string =>
 export const needsAzureDatabase = (members: readonly ProviderNamespaceMember[]): boolean =>
 	members.some(({ access }) => access !== undefined && Object.keys(access.contract.tables).length > 0)
 
+/** Which server is looked at, and the network it must be in. */
+export interface AzureDatabaseLookInput {
+	readonly namespace: Pick<ProviderDeploymentNamespace, 'id' | 'env'>
+	readonly installation: AzureAppTarget
+	readonly virtualNetwork: string
+	readonly clients: { readonly databases: Pick<PostgresClient, 'getServer' | 'subnetId'> }
+	readonly signal: AbortSignal
+}
+
+/** What one look found: a server that is `refused` is not the one Control asked for, or is down. */
+export type AzureDatabaseLook = { readonly state: 'absent' | 'working' | 'ready' } | {
+	readonly state: 'refused'
+	readonly reason: AzureDatabaseRefusal
+}
+
+/** One look at a namespace's server. */
+export async function lookAtAzureDatabase(input: AzureDatabaseLookInput): Promise<AzureDatabaseLook> {
+	const { databases } = input.clients
+	const server = await databases.getServer(azureNamespaceDatabaseServer(input.installation, input.namespace), input.signal)
+	if (server === null) return { state: 'absent' }
+	const refused = (reason: AzureDatabaseRefusal): AzureDatabaseLook => ({ state: 'refused', reason })
+	if (server.location !== input.installation.location) return refused('ServerInOtherLocation')
+	// While it is being made Azure may leave both out; a server that serves has them.
+	const subnet = databases.subnetId(input.virtualNetwork).toLowerCase()
+	const elsewhere = server.subnetId === undefined ? server.state === 'ready' : server.subnetId.toLowerCase() !== subnet
+	if (elsewhere) return refused('ServerInOtherSubnet')
+	const foreign = server.administrator === undefined ? server.state === 'ready' : server.administrator !== NAMESPACE_DATABASE_ADMIN
+	if (foreign) return refused('ServerOfOtherAdministrator')
+	return server.state === 'down' ? refused('ServerDown') : { state: server.state }
+}
+
 export interface AzureDatabaseStepInput extends AzureProxyStepInput {
 	readonly members: readonly ProviderNamespaceMember[]
 	readonly virtualNetwork: string
@@ -48,64 +84,78 @@ export interface AzureDatabaseStepInput extends AzureProxyStepInput {
 	readonly clients: { readonly databases: PostgresClient }
 }
 
+/** Where a pass left the server: `settled` when it serves, is refused, or no member needs one. */
+export interface AzureDatabaseStep {
+	readonly namespace: ProviderDeploymentNamespace
+	readonly settled: boolean
+}
+
+/** Records how far the server is and why it is refused; nothing where the target says so already. */
 async function recorded(
 	input: AzureDatabaseStepInput,
 	target: AzureNamespaceTarget,
 	databaseState: AzureNamespaceTarget['databaseState'],
+	databaseRefusal?: string,
 ): Promise<ProviderDeploymentNamespace> {
-	if (target.databaseState === databaseState) return input.namespace
-	const namespace = { ...input.namespace, target: azureNamespaceTargetEnvelope({ ...target, databaseState }) }
+	if (target.databaseState === databaseState && target.databaseRefusal === databaseRefusal) return input.namespace
+	const namespace = { ...input.namespace, target: azureNamespaceTargetEnvelope({ ...target, databaseState, databaseRefusal }) }
 	await input.events.checkpoint(namespace)
 	return namespace
 }
 
-const refused = (message: string): ProviderNamespaceError => new ProviderNamespaceError(`azure: ${message}`, 'azureDatabase', false)
-
-/** Asks for the namespace's server where a member needs one and there is none. It waits for nothing. */
-export async function startAzureDatabase(input: AzureDatabaseStepInput): Promise<ProviderDeploymentNamespace> {
-	if (!needsAzureDatabase(input.members)) return input.namespace
-	const { installation, signal } = input
-	const target = checkAzureProvisionedNamespace(input.namespace, installation, input.proxySource)
-	const name = azureNamespaceDatabaseServer(installation, input.namespace)
-	const { databases } = input.clients
-	if ((await databases.getServer(name, signal)) !== null) return recorded(input, target, target.databaseState ?? 'requested')
-	if (target.databaseState === 'ready') {
-		throw refused(`the database server ${name} is gone and its data with it: restore it under the same name; Control makes no empty one in its place`)
-	}
-	const namespace = await recorded(input, target, 'requested')
-	await input.events.boundary()
-	const { databaseSku: sku = DEFAULT_DATABASE_SKU } = target
-	const password = azureDatabasePassword(input.databaseKey, name)
-	try {
-		await databases.putServer(name, { location: installation.location, sku, virtualNetwork: input.virtualNetwork, password }, signal)
-	} catch (error) {
-		// Most likely the server of an earlier request, which Azure does not show yet (unverified): it is read later.
-		if (!(error instanceof AzureError) || error.status !== 409) throw error
-	}
-	return namespace
+/** What a failed call says of the server: Azure's code, or `undefined` where a later look may be answered. */
+function refusalOf(error: unknown, signal: AbortSignal): string | undefined {
+	// A pass that was cut off says nothing of the server, and what is not Azure's answer is a fault of the pass.
+	if (!(error instanceof AzureError) || signal.aborted) throw error
+	// 409 is most likely an earlier request for the server, which Azure does not show yet (unverified).
+	return error.retryable || error.status === 409 ? undefined : error.code
 }
 
-/** One look at the server `startAzureDatabase` asked for: `none` where no member needs one. */
-export async function followAzureDatabase(
-	input: AzureDatabaseStepInput,
-): Promise<{ readonly namespace: ProviderDeploymentNamespace; readonly state: 'none' | 'pending' | 'ready' }> {
-	const { installation, namespace } = input
-	if (!needsAzureDatabase(input.members)) return { namespace, state: 'none' }
-	const target = checkAzureProvisionedNamespace(namespace, installation, input.proxySource)
-	const name = azureNamespaceDatabaseServer(installation, namespace)
+/** Asks for the namespace's server where a member needs one and there is none. It waits for nothing. */
+export async function startAzureDatabase(input: AzureDatabaseStepInput): Promise<AzureDatabaseStep> {
+	if (!needsAzureDatabase(input.members)) return { namespace: input.namespace, settled: true }
+	const { installation, signal } = input
+	const stored = checkAzureProvisionedNamespace(input.namespace, installation, input.proxySource)
+	const name = azureNamespaceDatabaseServer(installation, input.namespace)
 	const { databases } = input.clients
-	const server = await databases.getServer(name, input.signal)
+	let { namespace } = input
+	try {
+		if ((await databases.getServer(name, signal)) !== null) {
+			return { namespace: await recorded(input, stored, stored.databaseState ?? 'requested', stored.databaseRefusal), settled: false }
+		}
+		if (stored.databaseState === 'ready') {
+			const gone: AzureDatabaseRefusal = 'ServerGone'
+			return { namespace: await recorded(input, stored, 'ready', gone), settled: true }
+		}
+		namespace = await recorded(input, stored, 'requested', stored.databaseRefusal)
+		await input.events.boundary()
+		const { databaseSku: sku = DEFAULT_DATABASE_SKU } = stored
+		const password = azureDatabasePassword(input.databaseKey, name)
+		await databases.putServer(name, { location: installation.location, sku, virtualNetwork: input.virtualNetwork, password }, signal)
+	} catch (error) {
+		const refusal = refusalOf(error, signal)
+		if (refusal === undefined) return { namespace, settled: false }
+		const target = checkAzureProvisionedNamespace(namespace, installation, input.proxySource)
+		return { namespace: await recorded({ ...input, namespace }, target, target.databaseState, refusal), settled: true }
+	}
+	const target = checkAzureProvisionedNamespace(namespace, installation, input.proxySource)
+	return { namespace: await recorded({ ...input, namespace }, target, 'requested'), settled: false }
+}
+
+/** One look at the server `startAzureDatabase` asked for, recorded. */
+export async function followAzureDatabase(input: AzureDatabaseStepInput): Promise<AzureDatabaseStep> {
+	const { namespace } = input
+	if (!needsAzureDatabase(input.members)) return { namespace, settled: true }
+	const target = checkAzureProvisionedNamespace(namespace, input.installation, input.proxySource)
+	let refusal: string | undefined
+	try {
+		const look = await lookAtAzureDatabase(input)
+		if (look.state === 'ready') return { namespace: await recorded(input, target, 'ready'), settled: true }
+		if (look.state === 'refused') refusal = look.reason
+	} catch (error) {
+		refusal = refusalOf(error, input.signal)
+	}
 	// Not there yet, or a request that was lost: the next pass asks again.
-	if (server === null) return { namespace, state: 'pending' }
-	const its = `the database server ${name}`
-	if (server.location !== installation.location) throw refused(`${its} exists in another location`)
-	// While it is being made Azure may leave both out; a server that serves has them.
-	const subnet = databases.subnetId(input.virtualNetwork).toLowerCase()
-	const elsewhere = server.subnetId === undefined ? server.state === 'ready' : server.subnetId.toLowerCase() !== subnet
-	if (elsewhere) throw refused(`${its} is not in the applications' database subnet`)
-	const foreign = server.administrator === undefined ? server.state === 'ready' : server.administrator !== NAMESPACE_DATABASE_ADMIN
-	if (foreign) throw refused(`${its} has another administrator than fabrika's`)
-	if (server.state === 'down') throw refused(`${its} is stopped, disabled or being removed: start it in Azure, then reconcile the namespace`)
-	if (server.state === 'working') return { namespace, state: 'pending' }
-	return { namespace: await recorded(input, target, 'ready'), state: 'ready' }
+	if (refusal === undefined) return { namespace, settled: false }
+	return { namespace: await recorded(input, target, target.databaseState, refusal), settled: true }
 }
