@@ -10,15 +10,33 @@
 // names no run, and never schedules a second time under one token. The lost run's image is tagged with that token and
 // runs nowhere. `listRuns` is for reading the registry's recent runs, not for that recovery.
 //
-// UNVERIFIED: the paths, the API version, the request and answer fields and the run states follow the Container
-// Registry Tasks REST reference (`2019-04-01`); none was checked against a subscription. Whether a `202` answer of
-// `scheduleRun` carries the run is not stated there: one without a run id is read as an answer that named none.
+// A run reaches its own registry as its caller. The installation's registry is in the `AbacRepositoryPermissions` mode,
+// in which a quick run has no data plane access to it by default (Microsoft's page on ABAC repository permissions,
+// "Effect on Quick Tasks"): it is scheduled with `credentials.sourceRegistry.identity: '[caller]'`, so its pull and push
+// run as Control's identity, which the installation's template lets write the applications' repositories alone
+// (`installation/template.ts`, `REPOSITORY_WRITER_ROLE`). Only the run request names that identity, and only the
+// preview API version `2025-03-01-preview` carries the field: the stable `2019-04-01` has `loginMode` alone. So
+// `scheduleRun` is the one call at a preview version (ADR-0096); every other call stays at the stable one.
+//
+// UNVERIFIED: the paths, the API versions, the request and answer fields and the run states follow the Container
+// Registry Tasks REST reference (`2019-04-01`, and the `2025-03-01-preview` specification for `scheduleRun`); none was
+// checked against a subscription. Whether a `202` answer of `scheduleRun` carries the run is not stated there: one
+// without a run id is read as an answer that named none. That `[caller]` is the managed identity whose token
+// authorized the request, and that the run then pushes with that identity's repository roles, is how `az acr build
+// --source-acr-auth-id [caller]` reads; the first live build settles it.
 
 import { z } from 'zod'
 import { armClient, type ArmClientOptions, armResourcePath, type ArmScope, isNotFound } from './arm'
 
 /** The stable API version of the registry's tasks and runs. */
 export const ACR_API_VERSION = '2019-04-01'
+/**
+ * The API version of `scheduleRun` alone: the first that lets a run name the identity it reaches its own registry as
+ * (`SourceRegistryCredentials.identity`). A preview, against ADR-0096's rule, because no stable version carries it.
+ */
+export const ACR_RUN_API_VERSION = '2025-03-01-preview'
+/** The run reaches the registry as the identity whose token scheduled it: Control's. */
+export const ACR_CALLER_IDENTITY = '[caller]'
 const NAMESPACE = 'Microsoft.ContainerRegistry'
 
 /**
@@ -202,6 +220,7 @@ function runRequestBody(request: AcrRunRequest): Readonly<Record<string, unknown
 		timeout,
 		platform: { os: 'Linux', architecture: 'amd64' },
 		...(request.cpu === undefined ? {} : { agentConfiguration: { cpu: request.cpu } }),
+		credentials: { sourceRegistry: { identity: ACR_CALLER_IDENTITY } },
 	}
 	if (request.kind === 'dockerBuild') {
 		if (!DOCKERFILE_PATH.test(request.dockerfilePath)) throw new Error('ACR: the Dockerfile path is not a path inside the source')
@@ -248,7 +267,7 @@ export function acrClient(options: ArmClientOptions, scope: ArmScope, registry: 
 		},
 		async scheduleRun(request, signal) {
 			const body = runRequestBody(request)
-			const sent = { method: 'POST', path: path('scheduleRun'), apiVersion: ACR_API_VERSION, body } as const
+			const sent = { method: 'POST', path: path('scheduleRun'), apiVersion: ACR_RUN_API_VERSION, body } as const
 			const { value } = await arm.call('Registries.ScheduleRun', sent, scheduledSchema, signal)
 			return value.properties === undefined ? null : runOf({ properties: value.properties })
 		},

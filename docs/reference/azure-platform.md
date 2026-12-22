@@ -39,21 +39,24 @@ The design this page serves is [ADR-0096](../decisions/0096-the-azure-provider-c
 - `installation/`: the foundation's template (`fabrika platform plan --provider=azure` prints it and calls nothing)
   and the operator's guide (`fabrika platform guide --provider=azure`). The template holds the virtual network, the
   registry in the `AbacRepositoryPermissions` mode, Control's identity, a custom role of the group with the actions
-  Control's clients call and no other (`CONTROL_ACTIONS` in `installation/template.ts`), and the right to assign one
-  role, the repository reader, on the registry. Its outputs are Control's `FABRIKA_AZURE_*` variables.
+  Control's clients call and no other (`CONTROL_ACTIONS` in `installation/template.ts`), the right to assign one
+  role, the repository reader, on the registry, and the repository writer role on the applications' repositories
+  (`fabrika/apps/`) alone, which a build's run pushes with. Its outputs are Control's `FABRIKA_AZURE_*` variables.
 
 Not built: the platform's own services on Azure (IAM, Control, Operations, their database and storage), the
 namespace's proxy app with its hosts and certificates (a namespace has no public entry point yet), the database, jobs
 and files of a contract, and `platform install`, `upgrade` and `admin`. So no installation runs yet.
 
-**Known not to work as built: the build's push.** By Microsoft's page "Azure ABAC repository permissions in Azure
-Container Registry", a registry in the `AbacRepositoryPermissions` mode gives a quick run no data plane access to its
-own registry by default, and `Owner`, `Contributor` and `Reader` grant the control plane only. The run has to be
-scheduled with the caller's identity for the source registry, and that identity needs a repository role that writes.
-The run request in `azure/acr.ts` (API version `2019-04-01`) names no such identity, and the template gives Control's
-identity no such role. Owed before a first deploy: a run request at an API version that carries the identity, and a
-repository writer role for Control's identity on the registry, under a condition on the `fabrika/apps/` prefix if the
-write actions take one.
+**The build's push runs as Control.** By Microsoft's page "Azure ABAC repository permissions in Azure Container
+Registry", a registry in the `AbacRepositoryPermissions` mode gives a quick run no data plane access to its own
+registry by default, and `Owner`, `Contributor` and `Reader` grant the control plane only. So `scheduleRun` names the
+caller's identity for the source registry (`credentials.sourceRegistry.identity: '[caller]'`, what
+`az acr build --source-acr-auth-id [caller]` sends), and the template gives Control's identity
+`Container Registry Repository Writer` on the registry under a condition that holds its two reads and two writes to
+repositories starting `fabrika/apps/`. The field exists only at the API version `2025-03-01-preview` (the stable
+`2019-04-01` has `loginMode` alone), so `scheduleRun` is the one call at a preview version
+([ADR-0096](../decisions/0096-the-azure-provider-calls-azure-without-the-sdk.md)); every other registry call stays at
+`2019-04-01`.
 
 Open points of the foundation:
 
@@ -93,7 +96,14 @@ Open points of the foundation:
   moves to a terminal state. The provider never fetches the operation's status URL; it reads the resource.
 - A `202` or a `204` may have no body. A `200` to a `GET` or a `PUT` always has one.
 
-## Container Registry tasks (`2019-04-01`)
+## Container Registry tasks (`2019-04-01`, `scheduleRun` at `2025-03-01-preview`)
+
+- A run scheduled with `credentials.sourceRegistry.identity: '[caller]'` reaches its own registry as the identity whose
+  token scheduled it, and pushes with that identity's repository roles. From the preview specification's field
+  description and the Azure CLI's `--source-acr-auth-id [caller]`; no reference page describes the effect.
+- `Container Registry Repository Writer` is `2a1e307c-b015-4ebd-883e-5b7698a07328`, its data actions
+  `repositories/{content,metadata}/{read,write}`, and a condition on `@Request[…repositories:name]` holds its write
+  actions as Microsoft's examples show it holding the reader's read actions. The examples condition reads only.
 
 - `listBuildSourceUploadUrl` answers a signed blob URL and a relative path that `scheduleRun` takes as its source.
 - The upload URL's host is `<account>.blob.core.windows.net` and its signature allows writing blocks and committing
@@ -153,7 +163,8 @@ Open points of the foundation:
 1. From inside an application's container, that the identity endpoint answers **no** token for the pull identity.
    Until this is seen, do not put two applications of different owners into one installation.
 2. A token from Control's identity endpoint, and `expires_on`'s form.
-3. One `scheduleRun` of the multi-step task with a secret, and the run's log for the secret's value.
+3. One `scheduleRun` of the multi-step task with a secret, and the run's log for the secret's value. That the run,
+   scheduled as its caller, pushes to `fabrika/apps/…`, and that a push to a repository outside that prefix is refused.
 4. A job's `start` with an override, and that its answer names the execution.
 5. A container app's `PUT` twice with one suffix, and the revision's states through a failed start.
 6. A `PUT` that changes a secret's value while the old revision serves: what the old revision reads before and after
@@ -170,8 +181,7 @@ Open points of the foundation:
 10. The foundation's template. First, and before anything else of it, that a role definition deploys in a resource
     group deployment and is assigned by the id the template names: this is its least certain part. Then that the custom role admits every call
     Control makes (a deploy and a namespace from end to end), that Control can assign the repository reader role and
-    no other, and what a second deployment does to existing subnets. The build's push is known not to work until the
-    run request and the writer role above are added.
+    no other, and what a second deployment does to existing subnets.
 11. Isolation: from a container in namespace A, an app of namespace B is unreachable by its internal name and by an
     address of B's subnet; and from the internet, no app of either is reachable through its environment's public
     address.

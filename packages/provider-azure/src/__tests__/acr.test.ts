@@ -2,7 +2,7 @@
 // and what it refuses before anything is sent.
 
 import { describe, expect, test } from 'bun:test'
-import { ACR_API_VERSION, acrClient, type AcrDockerBuild, type AcrEncodedTask } from '../azure/acr'
+import { ACR_API_VERSION, ACR_RUN_API_VERSION, acrClient, type AcrDockerBuild, type AcrEncodedTask } from '../azure/acr'
 import { armResourcePath, AzureError } from '../azure/arm'
 import { armAnswer, armError, FAKE_SCOPE, fakeArm, type FakeArmHandler } from './helpers/fake-arm'
 
@@ -35,7 +35,7 @@ function run(runId: string, status: string, outputImages?: readonly Record<strin
 }
 
 function client(handlers: Readonly<Record<string, FakeArmHandler>>): { readonly acr: ReturnType<typeof acrClient>; readonly calls: unknown[] } {
-	const { options, calls } = fakeArm(ACR_API_VERSION, handlers)
+	const { options, calls } = fakeArm([ACR_API_VERSION, ACR_RUN_API_VERSION], handlers)
 	return { acr: acrClient(options, FAKE_SCOPE, REGISTRY), calls }
 }
 
@@ -66,14 +66,15 @@ describe('the Container Registry client', () => {
 		expect(message).not.toContain('c2lnbmF0dXJl')
 	})
 
-	test('schedules a Docker build for linux/amd64, pushed under its images, secret arguments marked', async () => {
+	test('schedules a Docker build for linux/amd64 as its caller, pushed under its images, secret arguments marked', async () => {
 		const { acr, calls } = client({ [`POST ${BASE}/scheduleRun`]: () => run('cf1', 'Queued') })
 		expect(await acr.scheduleRun({ ...build, cpu: 2, noCache: true })).toEqual({ runId: 'cf1', state: 'queued', images: [] })
 		expect(calls).toEqual([
 			{
 				method: 'POST',
 				path: `${BASE}/scheduleRun`,
-				apiVersion: '2019-04-01',
+				// The one call at the preview version: the first whose run request names the identity it pushes as.
+				apiVersion: '2025-03-01-preview',
 				query: {},
 				body: {
 					type: 'DockerBuildRequest',
@@ -81,6 +82,7 @@ describe('the Container Registry client', () => {
 					timeout: 1800,
 					platform: { os: 'Linux', architecture: 'amd64' },
 					agentConfiguration: { cpu: 2 },
+					credentials: { sourceRegistry: { identity: '[caller]' } },
 					dockerFilePath: 'Dockerfile',
 					imageNames: [`apps/notes-prod:${TOKEN}`],
 					isPushEnabled: true,
@@ -106,11 +108,14 @@ describe('the Container Registry client', () => {
 		expect(await acr.scheduleRun(task)).toMatchObject({ runId: 'cf2', state: 'running' })
 		expect(calls).toMatchObject([
 			{
+				apiVersion: ACR_RUN_API_VERSION,
 				body: {
 					type: 'EncodedTaskRunRequest',
 					sourceLocation: build.sourcePath,
 					timeout: 600,
 					platform: { os: 'Linux', architecture: 'amd64' },
+					// A registry in the ABAC mode gives a quick run no access to itself unless it names an identity.
+					credentials: { sourceRegistry: { identity: '[caller]' } },
 					encodedTaskContent: btoa(task.taskYaml),
 					values: [{ name: 'tag', value: TOKEN, isSecret: false }],
 				},

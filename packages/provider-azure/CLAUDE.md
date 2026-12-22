@@ -57,7 +57,9 @@ bun test
   identities and the conditioned role assignment, each provisioning state an open word.
 - **`installation/`** (`@fabrika/provider-azure/installation`): `installationCli` with `plan` and `guide` only, neither
   of which calls Azure. `model.ts` checks an operator's choices, `template.ts` renders the foundation's Resource
-  Manager template from them (network, registry, Control's identity, its custom role and two role assignments), `guide.md` is
+  Manager template from them (network, registry, Control's identity, its custom role and three role assignments: the
+  role, the conditioned right to assign the repository reader, and the repository writer on `fabrika/apps/` that a
+  build pushes with), `guide.md` is
   the operator's procedure and says plainly what is not built. A new command goes into `COMMANDS` and the usage
   together. **A new Resource Manager call of any client adds its action to `CONTROL_ACTIONS` in `template.ts`**, or
   Azure refuses it on an installation: the role holds no wildcard on purpose.
@@ -80,7 +82,8 @@ bun test
   only writes.
 - **`azure/acr.ts`**: `acrClient(options, scope, registry)`: `sourceUploadUrl` (the signed upload URL and the relative
   path a run builds from), `scheduleRun` (a Docker build, or a task whose YAML travels encoded; always Linux on amd64;
-  `null` when the answer named no run), `getRun`, `listRuns` (bounded, no next page), `cancelRun` (`false` for an
+  run as its caller, Control, which the ABAC registry requires for a push, and so the one call at the preview API
+  version `ACR_RUN_API_VERSION`; `null` when the answer named no run), `getRun`, `listRuns` (bounded, no next page), `cancelRun` (`false` for an
   unknown run) and `runLogUrl`. `scheduleRun` takes no idempotency token: its caller records `buildToken` first, and
   a run whose answer was lost is not looked for: the deploy fails. A run state the reference does not list is `invalid_answer`. A service client
   builds its own Resource Manager client, so it reaches no other resource provider.

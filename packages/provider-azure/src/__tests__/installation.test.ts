@@ -5,7 +5,16 @@ import { describe, expect, test } from 'bun:test'
 import { REPOSITORY_READER_ROLE } from '../azure/placement'
 import { azurePlanOutput, installationCli, parseAzurePlanArgs, readAzureInstallationGuide } from '../installation'
 import { type AzureInstallationChoices, azureInstallationModel } from '../installation/model'
-import { azureFoundationTemplate, CONTROL_ACTIONS, ROLE_ASSIGNER_ROLE, roleAssignerCondition } from '../installation/template'
+import {
+	azureFoundationTemplate,
+	CONTROL_ACTIONS,
+	CONTROL_REPOSITORY_PREFIX,
+	REPOSITORY_WRITER_ROLE,
+	repositoryWriteCondition,
+	ROLE_ASSIGNER_ROLE,
+	roleAssignerCondition,
+} from '../installation/template'
+import { azureEnvironmentResources } from '../resources'
 
 const choices: AzureInstallationChoices = { location: 'germanywestcentral', registry: 'fabrikaprod' }
 const ARGV = ['--location=germanywestcentral']
@@ -45,7 +54,7 @@ describe('the foundation template', () => {
 	const ofType = (type: string) => template.resources.filter((resource) => resource['type'] === type)
 
 	test('holds the network without a subnet, the registry in the conditioned mode, and the identity', () => {
-		expect(template.resources).toHaveLength(6)
+		expect(template.resources).toHaveLength(7)
 		expect(ofType('Microsoft.Network/virtualNetworks')).toMatchObject([
 			{ name: 'fabrika', location: 'germanywestcentral', properties: { addressSpace: { addressPrefixes: ['10.80.0.0/16'] } } },
 		])
@@ -81,7 +90,7 @@ describe('the foundation template', () => {
 			expect(action).not.toMatch(/registries\/(write|delete|listCredentials|regenerateCredential|tokens|scopeMaps|generateCredentials)/)
 			expect(action).not.toMatch(/(listSecrets|listKeys|delete)/i)
 		}
-		const [contributor, assigner] = ofType('Microsoft.Authorization/roleAssignments')
+		const [contributor, assigner, writer] = ofType('Microsoft.Authorization/roleAssignments')
 		const roleName = "guid(resourceGroup().id, 'fabrika-control', 'role')"
 		expect(definition?.['name']).toBe(`[${roleName}]`)
 		expect(contributor).toMatchObject({
@@ -99,9 +108,29 @@ describe('the foundation template', () => {
 				conditionVersion: '2.0',
 			},
 		})
-		// Two assignments never share a name, and the same model names them the same again.
-		expect(contributor?.['name']).not.toBe(assigner?.['name'])
+		// A build's run pushes as Control: the writer role on the registry, held to the applications' repositories.
+		expect(writer).toMatchObject({
+			scope: 'Microsoft.ContainerRegistry/registries/fabrikaprod',
+			properties: {
+				roleDefinitionId: `[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', '${REPOSITORY_WRITER_ROLE}')]`,
+				principalType: 'ServicePrincipal',
+				condition: repositoryWriteCondition(),
+				conditionVersion: '2.0',
+			},
+		})
+		// No two assignments share a name, and the same model names them the same again.
+		expect(new Set([contributor, assigner, writer].map((assignment) => assignment?.['name'])).size).toBe(3)
 		expect(JSON.stringify(azureFoundationTemplate(azureInstallationModel(choices)))).toBe(JSON.stringify(template))
+	})
+
+	test("the writer's condition holds each of its reads and writes to the applications' repositories", () => {
+		const action = (name: string): string => `!(ActionMatches{'Microsoft.ContainerRegistry/registries/repositories/${name}'})`
+		expect(repositoryWriteCondition()).toBe(
+			`((${action('content/read')} AND ${action('metadata/read')} AND ${action('content/write')} AND ${action('metadata/write')}) OR (@Request[Microsoft.ContainerRegistry/registries/repositories:name] StringStartsWithIgnoreCase 'fabrika/apps/'))`,
+		)
+		// The prefix is the one every environment's repository is named under, with its trailing slash.
+		expect(azureEnvironmentResources('notes', 'prod').repository.startsWith(CONTROL_REPOSITORY_PREFIX)).toBe(true)
+		expect(CONTROL_REPOSITORY_PREFIX.endsWith('/')).toBe(true)
 	})
 
 	test('the condition admits a write and a delete for the repository reader and a service principal only', () => {

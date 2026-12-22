@@ -67,7 +67,11 @@ level.
 - The token source is security-critical code we own: it reads a bearer that can change the installation's resources.
   It is small (one request, one cache), and a change to it is reviewed as one.
 - An `api-version` is a constant beside each client. Azure retires old versions on a published schedule, so each one is
-  a pin somebody has to move; a stable (non-preview) version is the rule.
+  a pin somebody has to move; a stable (non-preview) version is the rule. One call breaks it: the registry's
+  `scheduleRun` is sent at `2025-03-01-preview`, the first version whose run request names the identity a run reaches
+  its own registry as. The installation's registry is in the ABAC repository mode, where a run has no access to itself
+  unless it runs as its caller, so without that field no build can push. A preview may change or be retired sooner than
+  a stable version; the pin moves to the first stable version that carries the field.
 - The native object store for the platform's and the applications' files
   ([N6](../ideas/cloud-providers.md#n6-a-native-object-store-m-azure-google-cloud-later)) is a separate piece in
   `@fabrika/platform-node`, also over the REST API with Entra tokens. Whether its token source is shared with this one

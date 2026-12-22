@@ -67,12 +67,14 @@ export type FakeArmHandler = (call: FakeArmCall, calls: readonly FakeArmCall[]) 
 
 /**
  * Client options against handlers keyed by `<METHOD> <path>`, the path as `armResourcePath` builds it. `apiVersion` is
- * the one version every request must name: a service client wired to another provider's version fails here.
+ * the one version every request must name, or the few a client sends (the registry's run request is at a version of its
+ * own): a service client wired to another provider's version fails here. Which call names which is each test's to pin.
  */
 export function fakeArm(
-	apiVersion: string,
+	apiVersion: string | readonly string[],
 	handlers: Readonly<Record<string, FakeArmHandler>>,
 ): { readonly options: ArmClientOptions; readonly calls: FakeArmCall[] } {
+	const versions: readonly string[] = typeof apiVersion === 'string' ? [apiVersion] : apiVersion
 	const calls: FakeArmCall[] = []
 	const options: ArmClientOptions = {
 		tokens: { token: () => Promise.resolve(FAKE_ARM_TOKEN) },
@@ -88,7 +90,7 @@ export function fakeArm(
 			const checks = [
 				url.origin === ARM_ORIGIN,
 				headerOf(init, 'authorization') === `Bearer ${FAKE_ARM_TOKEN}`,
-				call.apiVersion === apiVersion,
+				versions.includes(call.apiVersion),
 				init.redirect === 'manual',
 				(headerOf(init, 'content-type') === 'application/json') === hasBody,
 				init.body === undefined || hasBody,
