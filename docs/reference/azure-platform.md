@@ -67,8 +67,12 @@ The design this page serves is [ADR-0096](../decisions/0096-the-azure-provider-c
   committed schema types. That credential opens every application's data on the server, so the job is given it and
   nothing else: no variable or secret of the application, one of which (`BUN_OPTIONS`) could run code beside it. The app
   gets the runtime role's URL alone and opens at most 5 connections. The image carries
-  `/etc/fabrika/database-ca.pem`, which both URLs check the server by. Migrations that may change stored data are
-  refused until a backup before them is built.
+  `/etc/fabrika/database-ca.pem`, which both URLs check the server by. Before migrations that may
+  change stored data (ADR-0050) the deploy reads, right before the first one, that the server can be restored back from
+  that moment, waits at most 15 minutes for the first backup of a new server, and writes the moment into the run log.
+  It takes no backup of its own: the server's own is continuous, and an on-demand one is not offered at the burstable
+  sizes ([backup and restore](https://learn.microsoft.com/en-us/azure/postgresql/backup-restore/concepts-backup-restore)).
+  A restore makes a new server with every application of the namespace as it was.
 - **Jobs** run in the application's serving process, which keeps their schedule in the application's database
   ([ADR-0080](../decisions/0080-the-serving-process-keeps-the-job-schedule-where-no-crontab-runs.md)): the deploy writes
   `FABRIKA_JOBS_SCHEDULE=process` and its run's id as the generation, and one replica always runs. A framework release
@@ -465,7 +469,8 @@ verified: whether Azure accepts the identity's token for the container is a live
     the old name is taken as the namespace's. Then a deploy with a table: that the administrator, who is no superuser
     in Azure, may create schemas in the `postgres` database and the two roles from SCRAM verifiers, that nothing Azure
     puts into that database fails the check of the roles' reach (ADR-0017), and that the image's Bun accepts the
-    server's certificate.
+    server's certificate. Then a deploy with a migration that empties a table: what `earliestRestoreDate` says from the
+    server's first minutes on, and that a restore to the moment the run log names holds the table's rows.
 18. A deploy with a file kind: that Control's role is enough to make the container, a second time as well, and its
     assigner role to give the identity its right on it, how long that right takes against the build's minutes, that the
     app gets a token of this identity while it still gets none of its pull identity (check 1, now with both on one app),

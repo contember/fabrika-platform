@@ -56,7 +56,13 @@ import {
 	type ProviderSourceBinding,
 	reconcileRun,
 } from '@fabrika/provider-contract'
-import { azureDatabaseCertificates, type AzureDatabaseValues, azureDatabaseValues, requireAzureDatabase } from './application-database'
+import {
+	azureDatabaseCertificates,
+	type AzureDatabaseValues,
+	azureDatabaseValues,
+	azureRestorePoint,
+	requireAzureDatabase,
+} from './application-database'
 import { type AzureFilesInput, contractHasFiles, contractScansFiles, prepareAzureFiles } from './application-files'
 import { acrClient } from './azure/acr'
 import type { ArmClientOptions } from './azure/arm'
@@ -414,12 +420,6 @@ export function createAzureControlProvider(options: AzureControlProviderOptions)
 			if (input.environment.kind === 'dev' || input.devSandbox !== undefined) {
 				throw new Error('azure: a dev environment is not deployed on Azure yet')
 			}
-			if (input.backupBeforeMigrations !== undefined) {
-				const files = input.backupBeforeMigrations.migrations.join(', ')
-				throw new Error(
-					`azure: the migrations ${files} may change stored data, which needs a backup first, and backups before a deploy are not built on Azure yet`,
-				)
-			}
 			if (input.app.id !== input.environment.appId) throw new Error('azure: the environment belongs to another application')
 			const target = targetOf(input.environment)
 			const resources = resourcesOf(input.environment)
@@ -434,9 +434,13 @@ export function createAzureControlProvider(options: AzureControlProviderOptions)
 			const hasDatabase = contractHasDatabase(access.contract)
 			const hasFiles = contractHasFiles(access.contract)
 			const scansFiles = contractScansFiles(access.contract)
+			const databaseServer = azureNamespaceDatabaseServer(installation, placement)
 			const database: AzureDatabaseValues = hasDatabase
-				? azureDatabaseValues(input.app.id, databaseKey, azureNamespaceDatabaseServer(installation, placement))
+				? azureDatabaseValues(input.app.id, databaseKey, databaseServer)
 				: { server: {}, init: {} }
+			// Without a database no migration runs, so nothing stored can change.
+			const migrations = hasDatabase ? input.backupBeforeMigrations?.migrations : undefined
+			const log = (line: string): void => input.events.log(line)
 			// A secret's variable becomes a secret's name of the container app, which is shorter than a variable may be:
 			// one that does not fit is refused here, before anything is built, not when the app is rendered after the build.
 			for (const name of Object.keys(values.secret)) azureSecretName(name)
@@ -504,6 +508,9 @@ export function createAzureControlProvider(options: AzureControlProviderOptions)
 						await options.source.upload({ repository, commitSha, archive: { kind: 'application', ...bindingOf(input.sourceBinding) }, parts, signal })
 					},
 				},
+				...(migrations === undefined
+					? {}
+					: { restorePoint: azureRestorePoint({ server: databaseServer, databases: clients.databases, migrations, log, now }) }),
 				events: input.events,
 				signal: input.signal,
 				dryRun: input.dryRun,

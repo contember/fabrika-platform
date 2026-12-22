@@ -187,7 +187,8 @@ export interface ProviderDeployInput {
 	/**
 	 * Present when the deploy brings migration files with a `dataLoss` statement of any kind, which may change stored data, and that the version running does not hold
 	 * (ADR-0050): the provider backs up the application's database, and waits until the backup is stored, before any
-	 * version that can run them starts. A backup that fails or does not finish fails the run with nothing deployed.
+	 * version that can run them starts. A backup that fails or does not finish fails the run with nothing deployed. Where
+	 * the database is backed up continuously, the provider checks instead that it can be restored to the present moment.
 	 * Control hands it only to a provider without `dataOperations`, whose migration phase backs up itself (ADR-0070 §8),
 	 * and never to a dry run or a dev bootstrap.
 	 */

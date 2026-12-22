@@ -5,7 +5,9 @@
 // server's process gets the runtime role's credential alone, derived from it.
 
 import { applicationRuntimeUrl } from '@fabrika/platform-node'
+import type { RunObservation } from '@fabrika/provider-contract'
 import { fileURLToPath } from 'node:url'
+import type { PostgresClient } from './azure/postgres'
 import { AZURE_DATABASE_CA_FILE, azureDatabaseAdminUrl, azureDatabaseHost } from './installation/platform-database'
 import { type AzureDatabaseLookInput, azureDatabasePassword, lookAtAzureDatabase } from './namespace-database'
 import { azureDatabaseRefusalText } from './namespace-database-refusal'
@@ -32,6 +34,48 @@ export async function requireAzureDatabase(input: AzureDatabaseLookInput): Promi
 			? `azure: the namespace's database server ${name} is still being made, which takes minutes: deploy again once it is ready`
 			: `azure: the namespace has no database server ${name}: reconcile it, and its page in the console says why if there is still none`,
 	)
+}
+
+/** How long a deploy waits for the first backup of a server that was just made. */
+const FIRST_BACKUP_WAIT_MS = 15 * 60 * 1000
+
+export interface AzureRestorePointInput {
+	readonly server: string
+	readonly databases: Pick<PostgresClient, 'getServer'>
+	/** The files that may change stored data. */
+	readonly migrations: readonly string[]
+	readonly log: (line: string) => void
+	readonly now: () => number
+}
+
+/**
+ * The restore point from before migrations that may change stored data (ADR-0050): the present moment, which the
+ * server's continuous backup restores to. Azure keeps the server's log beside its daily backup and restores into a new
+ * server at any moment within its days, so nothing is taken here: the look holds that the restore works back from now,
+ * and the run log says the moment. A backup of its own (an on-demand backup) is not offered at the burstable sizes,
+ * the default among them. Azure stores the log within about five minutes, so the moment could be lost only together
+ * with the server itself, right after the migrations.
+ */
+export function azureRestorePoint(input: AzureRestorePointInput): (signal: AbortSignal) => Promise<RunObservation> {
+	const { server: name } = input
+	let giveUpAtMs: number | null = null
+	return async (signal) => {
+		const server = await input.databases.getServer(name, signal)
+		const nowMs = input.now()
+		giveUpAtMs ??= nowMs + FIRST_BACKUP_WAIT_MS
+		const files = input.migrations.join(', ')
+		if (server === null || server.state === 'down') {
+			return { state: 'failed', reason: `azure: the migrations ${files} may change stored data, and the database server ${name} does not serve` }
+		}
+		if (server.state === 'ready' && server.restorableFromMs !== undefined && server.restorableFromMs <= nowMs) {
+			const days = server.backupDays === undefined ? '' : `, for ${server.backupDays} days`
+			input.log(`  before ${files}: the database server ${name} can be restored to ${new Date(nowMs).toISOString()}${days}`)
+			return { state: 'active' }
+		}
+		if (nowMs < giveUpAtMs) return { state: 'pending', status: 'the server has no backup yet' }
+		const reason = `azure: the migrations ${files} may change stored data, and the database server ${name} has no backup to restore from yet`
+		return { state: 'failed', reason: `${reason}: deploy again once Azure shows its earliest restore point` }
+	}
 }
 
 /** The variables of an application with a database, by who reads them. Both URLs are credentials. */

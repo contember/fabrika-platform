@@ -44,7 +44,7 @@ In the order an operator meets them; each is done when its part of the reference
    its members' contracts, with their domains and managed certificates. An operator moves the pin
    of a namespace that exists to the installation's commit. An application's logs are kept, in a workspace of the applications' group.
 6. **A contract with a database, jobs and files is deployed, and none ever was**: its tables on its namespace's Flexible
-   Server, but for migrations that need a backup first (item 8), its jobs in the serving process (N7), its files in a
+   Server, with a restore point before migrations that may change stored data, its jobs in the serving process (N7), its files in a
    container of its own that its app alone opens (N6), and their virus scan in the same process, with ClamAV in the image.
 7. **No suite runs the module or the checks**: the OpenTofu module planned against a mock provider in CI (as
    provider-aws's `tofu` job does, with the lock file of item 1), and the reference page's live checks as a suite gated on `FABRIKA_LIVE_AZURE_*`
@@ -53,8 +53,8 @@ In the order an operator meets them; each is done when its part of the reference
    a Bun upgrade could change it unseen.
 8. **Parity after a first installation**: the refusal of a deploy whose contract holds a form the namespace's older
    proxy may not read (Zerops' `assertNamespaceProxyReads`; it matters from the second release that runs on Azure), a
-   deploy of the previous release after a rollout that failed (ADR-0080 item 3), a backup
-   before destructive migrations and the backup view (N11), a restore runbook, the console's registration form (N10),
+   deploy of the previous release after a rollout that failed (ADR-0080 item 3), the
+   backup view (N11), a restore runbook, the console's registration form (N10),
    removing a namespace's Azure resources, and a record of what an installation pays for at rest (as ADR-0095 for AWS).
 
 ## Touch points

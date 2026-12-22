@@ -43,9 +43,13 @@ back to the previous commit. Until then the failed version may still be running:
 run on the application's data with its code, in turns with the previous version's. A job that only the previous version
 has may not run at all. Never activate an older revision in Azure by hand.
 
-Not built: private services, applications that own their database, and the backup before migrations that may change
-stored data. Control refuses a deploy that brings such a migration, also an application's first one when any of its
-migrations drops, empties or rewrites something.
+**Before a migration that drops, empties or rewrites something** the deploy checks that the database server can be
+restored to that moment, and the run log names the moment ("can be restored to …"). The first deploy into a new
+namespace may wait up to 15 minutes there for the server's first backup. If it fails for that, nothing has changed:
+deploy again later. The server stays restorable to the moment for as many days as it keeps backups, 7 unless you changed
+them, so look at the data soon after such a deploy.
+
+Not built: private services and applications that own their database.
 
 ## The foundation
 

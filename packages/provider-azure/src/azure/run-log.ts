@@ -25,8 +25,8 @@ const NEWLINE = 0x0a
 
 export interface RunLogPage {
 	readonly lines: readonly string[]
-	/** Whether the page reached the log's end as it is now, or could not be read. */
-	readonly atEnd: boolean
+	/** Whether the log has `more` now, the page reached its `end` as it is now, or could not be read (`unread`). */
+	readonly state: 'more' | 'end' | 'unread'
 }
 
 /** Reads one run's log from its start, a page at a time. */
@@ -39,14 +39,17 @@ export interface RunLogOptions {
 	readonly fetch?: (input: string, init: RequestInit) => Promise<Response>
 }
 
-const NOTHING: RunLogPage = { lines: [], atEnd: true }
+const UNREAD: RunLogPage = { lines: [], state: 'unread' }
 
-/** A line as the run log shows it. */
+/**
+ * A line as the run log shows it. A signature is masked after any character but a letter, so also where a tool printed
+ * the URL as JSON (`\u0026sig=`) and under another cloud's name (`X-Amz-Signature=`).
+ */
 const shown = (line: string): string =>
 	line
 		// oxlint-disable-next-line no-control-regex -- the escape sequences and control characters are what is taken out
-		.replace(/\u001b\[[0-9;?]*[A-Za-z]|[\u0000-\u0008\u000b-\u001f\u007f]/g, '')
-		.replace(/([?&](?:sig|signature)=)[^&\s"']+/gi, '$1…')
+		.replace(/\u001b\[[0-9;?]*[A-Za-z]|[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/g, '')
+		.replace(/((?:^|[^a-z])(?:sig|signature)=)[^&\s"'\\]+/gi, '$1…')
 		.trimEnd()
 
 /** At most `limit` bytes of `body`; the rest is not read. */
@@ -77,7 +80,7 @@ export function runLogReader(acr: Pick<AcrClient, 'runLogUrl'>, runId: string, o
 				url ??= await acr.runLogUrl(runId, stop)
 				if (url === null || !isBlobUploadUrl(url)) {
 					url = null
-					return NOTHING
+					return UNREAD
 				}
 				const range = `bytes=${offset}-${offset + RUN_LOG_PAGE_BYTES - 1}`
 				const response = await send(url, { method: 'GET', headers: { range }, redirect: 'manual', signal: stop })
@@ -85,8 +88,9 @@ export function runLogReader(acr: Pick<AcrClient, 'runLogUrl'>, runId: string, o
 				if (response.body === null || !(response.status === 206 || (response.status === 200 && offset === 0))) {
 					await response.body?.cancel().catch(() => {})
 					// Nothing past what was read: the URL is good. Anything else may be its signature.
-					if (response.status !== 416) url = null
-					return NOTHING
+					if (response.status === 416) return { lines: [], state: 'end' }
+					url = null
+					return UNREAD
 				}
 				const bytes = await bounded(response.body, RUN_LOG_PAGE_BYTES)
 				const full = bytes.byteLength === RUN_LOG_PAGE_BYTES
@@ -97,10 +101,10 @@ export function runLogReader(acr: Pick<AcrClient, 'runLogUrl'>, runId: string, o
 				const taken = whole ? bytes.byteLength : lineEnd
 				offset += taken
 				const lines = new TextDecoder().decode(bytes.subarray(0, taken)).split('\n').map(shown).filter((line) => line !== '')
-				return { lines, atEnd: !full }
+				return { lines, state: full ? 'more' : 'end' }
 			} catch {
 				url = null
-				return NOTHING
+				return UNREAD
 			}
 		},
 	}
