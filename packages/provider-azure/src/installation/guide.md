@@ -30,12 +30,6 @@ Not built: the platform's own services on Azure (IAM, Control, Operations, their
 namespace's proxy with its public hosts and certificates, `install`, `upgrade`, `admin`, the sidecar repository and its
 workflow. So today nothing serves the console, and an application deployed into a namespace is reachable only inside it.
 
-**Known not to work as built: the build's push.** The registry is in the mode that honours a condition on a
-repository, and by Microsoft's page on that mode a registry run has no access to its own registry by default: it has
-to be scheduled with the caller's identity for the source registry, and that identity needs a repository role that
-writes. The run request names no such identity and Control's identity holds no such role. Until both are added, a
-deploy's build cannot push its image.
-
 ## The foundation
 
 1. Choose the subscription, a new resource group, the location and a registry name (5 to 50 lowercase letters and
@@ -48,8 +42,8 @@ deploy's build cannot push its image.
    fabrika platform plan --provider=azure --location=<location> --registry=<name> > foundation.json
    ```
 
-3. Read `foundation.json`. It holds six resources: the virtual network, the registry, the identity, a custom role
-   for it, and two role assignments.
+3. Read `foundation.json`. It holds seven resources: the virtual network, the registry, the identity, a custom role
+   for it, and three role assignments.
 4. Create the resource group and deploy the template into it with your own tools and your own sign-in, for example
    `az group create` and `az deployment group create --template-file foundation.json`. fabrika runs neither for you.
    The deployment needs the right to define and assign roles in the group (Owner, or User Access Administrator beside
@@ -72,6 +66,10 @@ installation, change the foundation by hand, not by deploying the template again
 - `Role Based Access Control Administrator` on the registry, under a condition: Control may assign and remove one
   role only (`Container Registry Repository Reader`) and only for service principals. Control gives that role to each
   environment's identity under a second condition that names the environment's own repository.
+- `Container Registry Repository Writer` on the registry, under a condition: Control's identity reads and writes the
+  applications' repositories (those starting `fabrika/apps/`) and no other. A build runs in the registry as its
+  caller, Control, because in this registry's mode a run has no access to the registry of its own; this role is what
+  lets it push the image it built.
 
 The registry is in the `AbacRepositoryPermissions` role assignment mode, the only one that honours a condition on a
 repository. In that mode the classic `AcrPull` and `AcrPush` roles grant nothing.

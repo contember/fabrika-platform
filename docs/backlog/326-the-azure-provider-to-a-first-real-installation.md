@@ -1,0 +1,61 @@
+---
+id: 326
+title: The Azure provider to a first real installation
+blocked-by: []
+---
+
+# 326: The Azure provider to a first real installation
+
+**Summary.** What the Azure provider lacks compared with AWS, in the order an operator meets it, so each PR of the
+series closes the next item. Large: several PRs, and the last items need a real subscription.
+
+## Problem
+
+AWS got to "done" with: its own clients (ADR-0081), every installation stack rendered from data and applied by
+`platform install|upgrade`, the platform's images built in the operator's account, the database setup, the namespace
+proxy, an OpenTofu module of what the operator applies with their own credentials, checked against the rendered stacks
+in CI with a mock provider (`tofu.live.test.ts`, gated on `FABRIKA_TEST_TOFU_BIN`), and coordinates an operator's
+module hands fabrika (ADR-0092 §3). Azure has the clients, the deploy of a contract application without a database,
+the namespace's environment, a foundation template, and a build that pushes as Control
+([azure-platform.md](../reference/azure-platform.md)). No installation runs yet.
+
+## Approach / acceptance
+
+In the order an operator meets them; each is done when its part of the reference page moves from "Not built" to
+"What is built":
+
+1. **The installation's infrastructure is a foundation only, and has no OpenTofu form.** Missing: the platform's own
+   resource group (Control's custom role covers every app, job and identity of the installation's group, so the
+   platform's services cannot share it), the platform's Container Apps environment and subnet, PostgreSQL Flexible
+   Server (VNet-integrated, its delegated subnet and private DNS zone), the storage account with Control's run logs
+   and Operations' blobs, one identity per platform service with its roles, Log Analytics; an OpenTofu module of all
+   of it whose role definitions and conditions are generated from the same renderer and checked against it; and the
+   `fabrika_coordinates` envelope read strictly. In steps: the foundation's module and its parity check, then the
+   platform's infrastructure in both forms, then the coordinates reader.
+2. **No object store on Blob Storage** (shared prerequisite N6 in [cloud-providers.md](../ideas/cloud-providers.md)):
+   the platform's run logs and Operations' payloads have no Azure `BlobStore`, so the platform's services cannot start
+   on Azure. Over the Blob REST API with the managed identity's Entra tokens.
+3. **The platform's services are not rendered** from the installation model (ADR-0092): IAM, Control, Operations and
+   the platform proxy as container apps (internal ingress for three, external for the proxy, probes, secrets), their
+   images built in the operator's registry for `linux/amd64`, and the database setup (users, databases, grants) as a
+   job that runs before the services on install and every upgrade.
+4. **No `platform install`, `upgrade`, `admin` or `init`**: the applier, the sidecar repository and its workflow, the
+   deployer identity with a GitHub OIDC federated credential.
+5. **No namespace proxy**: no public entry to an application, no custom domains or managed certificates, no
+   `republish`.
+6. **A contract with a database, jobs or files is refused**: the environment's database in the Flexible Server, the
+   provisioning credential in the migration job, cron in the serving process (N7), files on the N6 store.
+7. **No suite runs the module or the checks**: the OpenTofu module planned against a mock provider in CI (as
+   provider-aws's `tofu` job does), and the reference page's live checks as a suite gated on `FABRIKA_LIVE_AZURE_*`
+   that nothing in CI sets.
+8. **Parity after a first installation**: the registry run's log relay, a backup before destructive migrations and the
+   backup view (N11), a restore runbook, the console's registration form (N10), `claimedResources`, removing a
+   namespace's Azure resources, and a record of what an installation pays for at rest (as ADR-0095 for AWS).
+
+## Touch points
+
+`packages/provider-azure/` (`src/installation/`, a new `src/tofu/` and `tofu/`), `packages/platform-node/` (the
+Blob Storage store), `.github/workflows/ci.yml` and `scripts/check-ci.ts` (the `tofu` job),
+`docs/reference/azure-platform.md`, ADR-0096.
+
+<!-- Origin: ../ideas/azure-provider.md -->
