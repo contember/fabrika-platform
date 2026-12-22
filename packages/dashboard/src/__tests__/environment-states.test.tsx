@@ -410,9 +410,20 @@ const withTelemetry = (sources: OperationsSourceHealthDto[], issues: OperationsI
 
 /** One environment's Errors cell of the console overview: the text between its row's last two cells. */
 const errorsCell = (html: string, appId: string, env: string): string => {
-	const row = html.split('<tr>').find((candidate) => candidate.includes(`href="/apps/${appId}"`) && candidate.includes(`>${env}<`)) ?? ''
+	const row = html.split(/<tr[ >]/).find((candidate) => candidate.includes(`href="/apps/${appId}"`) && candidate.includes(`>${env}<`)) ?? ''
 	return row.slice(row.lastIndexOf('<td>'))
 }
+
+describe('a row that opens its application', () => {
+	test('holds exactly one way in, the stretched subject link', async () => {
+		const data = await loadOverview(caller, fetchOverview)
+		const rows = render(<Applications data={data} states={new Map()} />).split('<tr class="row-link"').slice(1).map((row) =>
+			row.slice(0, row.indexOf('</tr>'))
+		)
+		expect(rows.length).toBeGreaterThan(0)
+		for (const row of rows) expect(row.split('row-link-target').length - 1).toBe(1)
+	})
+})
 
 describe("the console overview's State and Errors", () => {
 	test('a published environment the console cannot reach the data of says so under its state', async () => {

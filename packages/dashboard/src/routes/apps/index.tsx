@@ -95,9 +95,9 @@ export default createPage()
 					}
 				>
 					{filtered.map((app) => (
-						<tr key={app.id}>
+						<tr key={app.id} className="row-link">
 							<td>
-								<Link to="apps/detail" params={{ id: app.id }}>
+								<Link to="apps/detail" params={{ id: app.id }} className="row-link-target">
 									<strong>{app.id}</strong>
 								</Link>
 							</td>

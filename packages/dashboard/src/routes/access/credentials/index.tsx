@@ -132,9 +132,9 @@ function GrantSummary({ grants }: { grants: GrantDto[] }) {
 
 function ApiKeyRow({ apiKey, onDone }: { apiKey: ApiKeyDto; onDone: () => void }) {
 	return (
-		<tr>
+		<tr className="row-link">
 			<td>
-				<Link to="access/credentials/keys/detail" params={{ id: apiKey.principalId }}>{apiKey.label}</Link>
+				<Link to="access/credentials/keys/detail" params={{ id: apiKey.principalId }} className="row-link-target">{apiKey.label}</Link>
 				<div className="muted small">
 					<GrantSummary grants={apiKey.grants} />
 				</div>

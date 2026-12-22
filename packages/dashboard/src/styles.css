@@ -3394,9 +3394,14 @@ tr.row-link a.row-link-target::after {
 	inset: 0;
 }
 
-/* A cell with a tooltip (the exact time behind "2h ago") stands above the stretch too, so the tooltip shows. */
-tr.row-link :is(a, button):not(.row-link-target),
-tr.row-link td[title] {
+/* Anything with a tooltip (the exact time behind "2h ago", a chip that explains itself) stands above the stretch too,
+   so the tooltip shows. So does a whole cell that holds a row's selection checkbox, so a click that just misses the box
+   selects the row instead of opening it and losing the selection, and a line worth copying (`row-link-lift`: an
+   e-mail, a culprit) so the mouse can still select its text. */
+tr.row-link :is(a, button, input, select, label, summary):not(.row-link-target),
+tr.row-link [title]:not(.row-link-target),
+tr.row-link > td:has(> input[type='checkbox']),
+tr.row-link .row-link-lift {
 	position: relative;
 	z-index: 1;
 }

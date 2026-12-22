@@ -60,9 +60,9 @@ export function Applications({ data, states, initialFilter = 'all' }: {
 								// No environment to show is not a production one either.
 								if (productionOnly) return null
 								return (
-									<tr key={app.id}>
+									<tr key={app.id} className="row-link">
 										<td>
-											<Link to="apps/detail" params={{ id: app.id }}>{app.id}</Link>
+											<Link to="apps/detail" params={{ id: app.id }} className="row-link-target">{app.id}</Link>
 										</td>
 										<td colSpan={4} className="muted">
 											{read?.data == null ? 'Environments could not be read' : 'No environments configured'}
@@ -106,10 +106,10 @@ function Environment({ env, data, state }: { env: AppEnvDto; data: OverviewData;
 	const errorFilter = sources?.length === 1 && sources[0] !== undefined ? { window: 'all', source: sources[0].source.id } : null
 	const published = env.publishedRunId === null ? null : data.publishedRuns.get(env.publishedRunId)?.data
 	return (
-		<tr>
+		<tr className="row-link">
 			<td>
 				<div className="ov-app-name">
-					<Link to="apps/detail" params={{ id: env.appId }}>{env.appId}</Link>
+					<Link to="apps/detail" params={{ id: env.appId }} className="row-link-target">{env.appId}</Link>
 					<Chip>{env.env}</Chip>
 				</div>
 				<span className="ov-domain">{env.publicOrigin?.replace(/^https?:\/\//, '') ?? env.domain ?? 'No public address'}</span>

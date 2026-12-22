@@ -82,7 +82,7 @@ export default createPage()
 									</tr>
 								)
 								: visible.map((release) => (
-									<tr key={release.id}>
+									<tr key={release.id} className="row-link">
 										<td className="nowrap">
 											<button
 												type="button"
@@ -101,7 +101,7 @@ export default createPage()
 										    reads in full on hover and on its page; the commit has a column of its own. */
 										}
 										<td className="release-cell">
-											<Link to="operations/releases/detail" params={{ releaseId: release.id }} title={release.releaseName}>
+											<Link to="operations/releases/detail" params={{ releaseId: release.id }} title={release.releaseName} className="row-link-target">
 												<code className="release-name">{release.releaseName}</code>
 											</Link>
 											<div className="cell-note">artifact {release.artifactState}</div>
