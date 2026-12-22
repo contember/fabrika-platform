@@ -20,7 +20,7 @@ export default createPage()
 				<SettingsBackLink />
 				<h1>Provider backups</h1>
 				<p className="hint">
-					The backups the provider takes on its own of each whole database, read{' '}
+					The backups the provider reports taking on its own of whole databases, and what it does not back up, read{' '}
 					{fmtDate(isoSeconds(data.backups.readAt))}. Restoring one is done in the provider's console. The platform's own backups of an environment's data,
 					and its restores, are on that application's Data tab.
 				</p>

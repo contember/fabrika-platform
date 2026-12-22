@@ -580,8 +580,9 @@ export function StuckOperation(
 	const { operation } = stuck
 	const failed = operation.state === 'failed'
 	const entry = mode === null ? undefined : MAINTENANCE_MODES.find((candidate) => candidate.mode === mode)
-	// A migration without a read-only window says what the environment is left in itself, from what Control did.
-	const saysMode = operation.kind === 'migrate' && operation.recordsBookmark
+	// A migration without a read-only window says what the environment is left in itself, from its own step and code. The
+	// live mode is said too whenever it differs: a recovery that stopped on the migration fences it in another mode.
+	const saysMode = operation.kind === 'migrate' && operation.recordsBookmark && stuck.stoppedBy === null && migrationMode(operation) === mode
 	return (
 		<section className="stuck-operation" aria-labelledby="stuck-operation-title">
 			<div className={failed ? 'notice notice-bad' : 'notice'}>
@@ -590,7 +591,12 @@ export function StuckOperation(
 					<h2 id="stuck-operation-title">{`${operationTitle(operation.kind)} ${failed ? 'failed' : 'running'}`}</h2>
 					<p>
 						{failed ? 'It stopped' : 'It started'} {fmtDate(failed ? operation.updatedAt : operation.createdAt)}.
-						{!saysMode && entry !== undefined && <>{' '}The environment is {entry.label.toLowerCase()}: the application admits {entry.effect}.</>}
+						{!saysMode && entry !== undefined && (
+							<>
+								{' '}The environment is {operation.kind === 'migrate' && operation.recordsBookmark ? 'now ' : ''}
+								{entry.label.toLowerCase()}: the application admits {entry.effect}.
+							</>
+						)}
 					</p>
 					{stuck.stoppedBy !== null && <StoppedBy operation={operation} stoppedBy={stuck.stoppedBy} />}
 					<RestoreSituation operation={operation} />
@@ -615,22 +621,15 @@ export function StuckOperation(
 	)
 }
 
-/** The step and the codes behind the plain account above: for whoever reads Control's records or asks for help. */
+/**
+ * The new version's own code behind the plain account above, for whoever reads Control's records or asks for help. The
+ * step and the error code are in `OperationProgress`'s facts below.
+ */
 function OperationCodes({ operation }: { operation: DataOperationDto }) {
+	if (operation.kind !== 'migrate' || operation.migrationFailure === null) return null
 	return (
 		<p className="small">
-			{operation.state === 'failed' ? 'Stopped' : 'Now'} at step <code>{operation.step}</code>
-			{operation.errorCode !== null && (
-				<>
-					{' '}with <code>{operation.errorCode}</code>
-				</>
-			)}
-			{operation.kind === 'migrate' && operation.migrationFailure !== null && (
-				<>
-					; the new version answered <code>{operation.migrationFailure}</code>
-				</>
-			)}
-			.
+			The new version answered <code>{operation.migrationFailure}</code>.
 		</p>
 	)
 }
@@ -864,9 +863,11 @@ export function resolutionSummary(operation: DataOperationDto, resolution: DataO
 				? `Carries the maintenance on from where it stopped; the environment then admits ${modeEffect(operation.targetMode)}.`
 				: `Carries the ${operation.kind} operation on from where it stopped.`
 		case 'open':
-			return operation.kind === 'migrate'
-				? 'Opens the environment as it is, with the version and data the migration left in place.'
-				: `Opens the environment again, on the data as the stopped ${operation.kind} operation left it.`
+			if (operation.kind !== 'migrate') return `Opens the environment again, on the data as the stopped ${operation.kind} operation left it.`
+			// `openGate` refuses the open of rewound data until a rollback settled (`rewound_before_rollback`).
+			return operation.rewound
+				? 'Opens the environment as it is, with the version and data the migration left in place; refused while the data is rewound and no roll back has settled.'
+				: 'Opens the environment as it is, with the version and data the migration left in place.'
 	}
 }
 
@@ -993,6 +994,27 @@ export function MigrationSituation({ operation }: { operation: DataOperationDto 
 			<p>{migrationEffect(operation)}</p>
 		</>
 	)
+}
+
+/**
+ * The mode `migrationEffect` says the migration left the environment in, read from the migration's own step and code;
+ * null where it names none. A recovery that stopped on the migration, or a step Control left, can leave another mode, so
+ * the banner compares this with the live one.
+ */
+function migrationMode(operation: DataOperationDto): MaintenanceMode | null {
+	if (operation.state === 'running') {
+		if (operation.step === 'rewind' || operation.step === 'verify') return 'inspect'
+		if (operation.step !== 'revert' && operation.step !== 'check') return 'open'
+		return operation.rewound || operation.rewindRefusal !== null ? null : 'open'
+	}
+	switch (operation.errorCode) {
+		case 'rewind_failed':
+			return 'inspect'
+		case 'migration_failed':
+			return 'closed'
+		default:
+			return 'open'
+	}
 }
 
 function migrationEffect(operation: DataOperationDto): string {
@@ -1297,11 +1319,11 @@ export function BackupsSection(
 					<p className="section-note">
 						The platform backs up this environment's data before each migration and, unless turned off, once a day. A backup counts once a trial import of
 						it passed, or the last one did within 30 days. Each is kept for {RESTORE_WINDOW_DAYS}{' '}
-						days, as far back as a restore reaches. The provider also keeps backups of its own of each whole database, restored in its
-						console{opensProviderBackups
+						days, as far back as a restore reaches. The provider may keep backups of its own of whole databases, restored outside the
+						platform{opensProviderBackups
 							? (
 								<>
-									: <Link to="settings/backups">Provider backups</Link>
+									; <Link to="settings/backups">Provider backups</Link> shows what it reports
 								</>
 							)
 							: null}.
