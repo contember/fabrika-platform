@@ -3,7 +3,8 @@
 // live only with a completed clean verdict over the exact bytes its upload recorded, and the download then serves only
 // that object version. An archive the scanner cannot read in full is rejected before it is scanned (`archive.ts`). No
 // scanner, a scanner error or a timeout leave files quarantined; a file that gets no verdict is retried later, alone,
-// and rejected after `SCAN_LIMITS.maxAttempts`. The scanner comes from the runtime adapter (`clamscan.ts` on Bun).
+// and rejected after `SCAN_LIMITS.maxAttempts`. A scanner that is missing, was killed, or cannot use its signatures
+// never brings a rejection. The scanner comes from the runtime adapter (`clamscan.ts` on Bun).
 
 import type { QuarantinedStoredFile } from '@fabrika/db/framework'
 import type { FileObjectStore } from '@fabrika/platform'
@@ -37,12 +38,27 @@ export type ScanFailure =
 	| 'scanner_missing'
 	| 'signatures_missing'
 	| 'signatures_stale'
+	| 'signatures_unusable'
+	| 'scanner_killed'
 	| 'scanner_failed'
 	| 'timeout'
 	| 'output_overflow'
 
+/** What a file without a decisive outcome gets: a counted try, a wait that never ends in a rejection, or nothing. */
+type Undecided = 'count' | 'wait' | 'leave'
+
 /** The failures of the scanner's own installation: no file is to blame, so none of them counts as a file's try. */
-const INSTALLATION_FAILURES: ReadonlySet<ScanFailure> = new Set(['scanner_missing', 'signatures_missing', 'signatures_stale'])
+const INSTALLATION_FAILURES: ReadonlySet<ScanFailure> = new Set([
+	'scanner_missing',
+	'signatures_missing',
+	'signatures_stale',
+	'signatures_unusable',
+])
+
+function undecidedAfter(failure: ScanFailure): Undecided {
+	if (INSTALLATION_FAILURES.has(failure)) return 'leave'
+	return failure === 'scanner_killed' ? 'wait' : 'count'
+}
 
 export type ScanBatchResult =
 	| { readonly ok: true; readonly verdicts: ReadonlyMap<string, ScanVerdict> }
@@ -73,6 +89,7 @@ export interface ScanningKind {
 		quarantined(limit: number, now: Date): Promise<readonly QuarantinedStoredFile[]>
 		promote(id: string, sha256: string, version: string): Promise<boolean>
 		deferScan(id: string, attempts: number, after: Date): Promise<boolean>
+		postponeScan(id: string, attempts: number, after: Date): Promise<boolean>
 		reject(id: string): Promise<boolean>
 	}
 }
@@ -211,10 +228,9 @@ class ScanPass {
 		if (!result.ok) {
 			console.error(`fabrika: the file scan did not complete: ${result.failure}`)
 			await this.#failed(result.failure, candidates)
-			// A broken installation is no file's fault; a run that failed over its files counts a try for each.
-			return this.#settle(candidates, none, !INSTALLATION_FAILURES.has(result.failure))
+			return this.#settle(candidates, none, undecidedAfter(result.failure))
 		}
-		await this.#settle(candidates, result.verdicts, true)
+		await this.#settle(candidates, result.verdicts, 'count')
 	}
 
 	async #failed(failure: ScanFailure | 'delete_failed', files: readonly Candidate[]): Promise<void> {
@@ -228,9 +244,9 @@ class ScanPass {
 
 	/**
 	 * Each file's outcome, written under the lease; a write that fails throws, and the run fails with it. A file without
-	 * a decisive outcome is tried again later when `countTry`, and otherwise left as it is.
+	 * a decisive outcome gets `undecided`.
 	 */
-	async #settle(candidates: readonly Candidate[], verdicts: ReadonlyMap<string, ScanVerdict>, countTry: boolean): Promise<void> {
+	async #settle(candidates: readonly Candidate[], verdicts: ReadonlyMap<string, ScanVerdict>, undecided: Undecided): Promise<void> {
 		const unscanned: Candidate[] = []
 		for (const candidate of candidates) {
 			const { collection, file } = candidate
@@ -250,7 +266,21 @@ class ScanPass {
 				unscanned.push(candidate)
 			}
 		}
-		if (countTry) await this.#retryLater(unscanned)
+		if (undecided === 'count') await this.#retryLater(unscanned)
+		if (undecided === 'wait') await this.#waitUncounted(unscanned)
+	}
+
+	/**
+	 * After a scanner that was killed: too little memory, or one file that takes it all. The files are scanned alone from
+	 * then on, so that file holds back no other, after a minute the first time and an hour each time after. No kill
+	 * brings a file nearer to its rejection: the first only marks it as tried.
+	 */
+	async #waitUncounted(candidates: readonly Candidate[]): Promise<void> {
+		for (const { collection, file } of candidates) {
+			const now = this.#now().getTime()
+			if (file.scanAttempts === 0) await collection.table.deferScan(file.id, 1, new Date(now + SCAN_LIMITS.retryBaseMs))
+			else await collection.table.postponeScan(file.id, file.scanAttempts, new Date(now + SCAN_LIMITS.retryMaxMs))
+		}
 	}
 
 	/**

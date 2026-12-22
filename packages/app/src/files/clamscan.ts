@@ -59,7 +59,7 @@ export function clamscanArguments(database: string | undefined, size: number = F
 export function clamscanVerdicts(paths: ReadonlyMap<string, string>, exitCode: number, stdout: string, stderr: string): ScanBatchResult {
 	if (exitCode !== 0 && exitCode !== 1) {
 		// `--stdout` moves clamscan's own errors to stdout; libclamav's stay on stderr.
-		return { ok: false, failure: failureOf(`${stdout}\n${stderr}`) }
+		return { ok: false, failure: failureOf(paths, exitCode, `${stdout}\n${stderr}`) }
 	}
 	const verdicts = new Map<string, ScanVerdict>()
 	const seen = new Set<string>()
@@ -83,12 +83,25 @@ export function clamscanVerdicts(paths: ReadonlyMap<string, string>, exitCode: n
 	return { ok: true, verdicts }
 }
 
-function failureOf(output: string): ScanFailure {
+/** 128 and SIGKILL: this run's own kills never get here, so it was the kernel, out of memory, or an operator. */
+const KILLED = 137
+/** clamscan's exit for an error of its own. */
+const CLAMSCAN_ERROR = 2
+
+function failureOf(paths: ReadonlyMap<string, string>, exitCode: number, output: string): ScanFailure {
+	if (exitCode === KILLED) {
+		return 'scanner_killed'
+	}
 	if (output.includes('Virus database is older than')) {
 		return 'signatures_stale'
 	}
 	if (output.includes('cl_load') || output.includes('No supported database files')) {
 		return 'signatures_missing'
+	}
+	// clamscan loads the signatures before it opens a file, and names the file in any later error. An error that names
+	// none of the batch is the signatures', whose texts are many ("Malformed database", "Broken or not a CVD file").
+	if (exitCode === CLAMSCAN_ERROR && ![...paths.values()].some((path) => output.includes(path))) {
+		return 'signatures_unusable'
 	}
 	return 'scanner_failed'
 }

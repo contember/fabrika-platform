@@ -62,7 +62,22 @@ describe("clamscan's answer", () => {
 			ok: false,
 			failure: 'signatures_missing',
 		})
-		expect(clamscanVerdicts(paths, 137, ok, '')).toEqual({ ok: false, failure: 'scanner_failed' })
+		expect(clamscanVerdicts(paths, 137, ok, '')).toEqual({ ok: false, failure: 'scanner_killed' })
+		expect(clamscanVerdicts(paths, 139, ok, '')).toEqual({ ok: false, failure: 'scanner_failed' })
+	})
+
+	// What clamscan 1.4.7 printed for a cut or changed .cvd, random bytes, a bad text file and an unreadable file.
+	test.each([
+		["ERROR: Can't verify database integrity\n", "LibClamAV Error: Can't load /var/lib/clamav/bytecode.cvd: Can't verify database integrity\n"],
+		['ERROR: Broken or not a CVD file\n', 'LibClamAV Error: cl_cvdgetage: cvdgetfileage() failed for /var/lib/clamav/main.cvd\n'],
+		['ERROR: Malformed database\n', 'LibClamAV Error: Problem parsing database at line 1\n'],
+		["ERROR: Can't open file or directory\n", "LibClamAV Error: cvdgetfileage: Can't open file /var/lib/clamav/bytecode.cvd\n"],
+	])('signatures that do not load are no fault of the files: %j', (stdout, stderr) => {
+		expect(clamscanVerdicts(paths, 2, stdout, stderr)).toEqual({ ok: false, failure: 'signatures_unusable' })
+	})
+
+	test('an error that names a file of the batch is not the signatures', () => {
+		expect(clamscanVerdicts(paths, 2, `WARNING: /tmp/x/${a}: Can't access file\n`, '')).toEqual({ ok: false, failure: 'scanner_failed' })
 	})
 
 	test('every limit alerts instead of passing a file it could not read in full, and stale signatures fail the run', () => {
@@ -114,6 +129,11 @@ describe('a clamscan run that does not complete gives no verdict', () => {
 		expect(await scanner.scan([object(id(), CLEAN_PDF)], new AbortController().signal)).toEqual({ ok: false, failure: 'timeout' })
 		expect(Date.now() - started).toBeLessThan(5_000)
 		expect(await leftovers(bin)).toEqual([])
+	})
+
+	test('a scanner that something else killed is told from one that failed', async () => {
+		const scanner = clamscanScanner({ binary: await standIn('killed', 'kill -9 $$'), directory: bin })
+		expect(await scanner.scan([object(id(), CLEAN_PDF)], new AbortController().signal)).toEqual({ ok: false, failure: 'scanner_killed' })
 	})
 
 	test('an aborted attempt stops the run', async () => {
@@ -204,6 +224,17 @@ describe.skipIf(clamscan === '')('a real clamscan', () => {
 		expect(found.get(zip)).toEqual({ kind: 'infected', signature: expect.stringContaining('Encrypted') })
 		expect(found.get(big)).toEqual({ kind: 'infected', signature: expect.stringContaining('Limits.Exceeded') })
 	}, 120_000)
+
+	test("a damaged signature file is the signatures' failure", async () => {
+		const database = await mkdtemp(join(tmpdir(), 'fabrika-clamscan-signatures-'))
+		try {
+			await Bun.write(join(database, 'main.cvd'), 'not a signature file'.repeat(100))
+			const scanner = clamscanScanner({ binary: clamscan, database })
+			expect(await scanner.scan([object(id(), CLEAN_PDF)], new AbortController().signal)).toEqual({ ok: false, failure: 'signatures_unusable' })
+		} finally {
+			await rm(database, { recursive: true, force: true })
+		}
+	}, 60_000)
 
 	test('a run that cannot load its signatures in time is a timed-out batch', async () => {
 		const scanner = clamscanScanner({ binary: clamscan, timeoutMs: 1 })

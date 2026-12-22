@@ -465,4 +465,5 @@ verified: whether Azure accepts the identity's token for the container is a live
     app gets a token of this identity while it still gets none of its pull identity (check 1, now with both on one app),
     that the identity is refused another environment's container, that the migration job gets no token of it, and which of
     `MSI_ENDPOINT` and `MSI_SECRET` Azure still sets. With `scan: true`: that the registry's build and the container reach
-    `database.clamav.net`, and that a scan of a full batch fits into the 2 GiB beside the application.
+    `database.clamav.net`, that a scan of a full batch fits into the 2 GiB beside the application, and whether Azure
+    kills `clamscan` alone at that limit or restarts the whole container, which one large file could then repeat.

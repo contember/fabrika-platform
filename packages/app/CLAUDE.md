@@ -1182,8 +1182,10 @@ vocabulary (`packages/db/CLAUDE.md`).
   read the object by key alone for such a file.
 - **A file without a verdict is retried, alone, with backoff** (`deferScan`, `SCAN_LIMITS.maxAttempts`): the batch
   takes the due files that waited longest first (`dueSince`, across every scanning kind) and scans a file that
-  failed before on its own, so neither old failures nor a busy kind starve anything. Installation failures (no scanner, missing or stale signatures) count no try.
-- **A verdict is written only under the scan job's lease.** `StoredFiles.promote`, `reject` and `deferScan`
+  failed before on its own, so neither old failures nor a busy kind starve anything. Installation failures (no scanner;
+  missing, stale or unusable signatures) count no try. A killed scanner only makes its files wait (`#waitUncounted`):
+  a rejection deletes the object, so a failure known to be the installation's never leads to one. A timeout still counts.
+- **A verdict is written only under the scan job's lease.** `StoredFiles.promote`, `reject`, `deferScan` and `postponeScan`
   refuse to run without a fence and are one conditional update each (still quarantined, same digest), so a pass that lost its lease or timed out, or a file removed meanwhile, changes nothing. The scan job is
   a framework job of `bindJobs` (`FrameworkJob`): a reserved name with `-`, which no `c.cron` name can take, no handler
   and no key; the runner refuses its writes before it signals the run to stop.
