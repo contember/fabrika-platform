@@ -71,7 +71,8 @@ export function fmtDuration(startSeconds: number | null | undefined, endSeconds:
 
 /**
  * Compact "how long ago" for an epoch-**seconds** stamp, for feeds where the exact clock time is
- * noise (`4m`, `3h`, `6d`). Falls back to a date past a week, and to `none` when absent.
+ * noise (`4m`, `3h`, `6d`). Falls back to a date past a week, with the year only when it is not this year's, and to
+ * `none` when absent.
  */
 export function fmtAgo(seconds: number | null | undefined, nowMs: number = Date.now()): string {
 	if (seconds === null || seconds === undefined) return NONE
@@ -80,7 +81,9 @@ export function fmtAgo(seconds: number | null | undefined, nowMs: number = Date.
 	if (elapsed < 3600) return `${Math.max(1, Math.floor(elapsed / 60))}m ago`
 	if (elapsed < 86_400) return `${Math.floor(elapsed / 3600)}h ago`
 	if (elapsed < 604_800) return `${Math.floor(elapsed / 86_400)}d ago`
-	return new Date(seconds * 1000).toLocaleDateString(undefined, { month: 'short', day: 'numeric' })
+	const date = new Date(seconds * 1000)
+	const year = date.getFullYear() === new Date(nowMs).getFullYear() ? undefined : 'numeric'
+	return date.toLocaleDateString(undefined, { year, month: 'short', day: 'numeric' })
 }
 
 /** Shorten a commit sha to its first 7 chars; `none` when absent. */

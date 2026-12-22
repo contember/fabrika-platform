@@ -45,7 +45,7 @@ brief): its personas and tasks are approved by a person, and a screen is judged 
   reads, once per load and without a login bounce, Control's `consoleAccess`, IAM's `me` (answers administrators only:
   `iamAdministrationScope` of its permissions says whether of the installation or of some applications' people,
   ADR-0058) and `appPeople.apps`. `mayOpen` gives each rail page the rule its LOADER needs, so a page in the rail loads: the
-  overview needs `app.manage`, `namespace.manage` and `deploy.read` globally, Applications `app.manage` globally,
+  overview and Fleet need `app.manage`, `namespace.manage` and `deploy.read` globally (what Control asks for `fleet.list`), Applications `app.manage` globally,
   Deploy runs `deploy.read` in any scope, Operations `operations.read` in any scope, Access's Users any IAM administration, every other Access page (External applications included) and
   Settings → Branding, Passwords and Provisioning the installation's, Settings → Provider backups `namespace.manage` globally, and Settings itself any one of its tiles. The root layout drops the rest,
   answers a hidden page reached by URL with "not available", and shows the no-access page when nothing is left. A
@@ -118,6 +118,13 @@ brief): its personas and tasks are approved by a person, and a screen is judged 
   only "Make me the owner" and Remove. Control never checks the id: `OwnerRead` keeps a deleted person (`gone`) apart
   from one IAM did not name (`unread`). The frame's head names the owner on every tab, one audited read of IAM per person
   and console load (`components/app/OwnerName.tsx`).
+- **Fleet (`/fleet`) is one row per environment, joined from three planes** (`lib/fleet.ts`, `routes/fleet.tsx`). Control's
+  `fleet.list` is the page and its failure the page's; IAM's `apps.signIns` and owners and Operations' `sourceSummaries`
+  each fail into their own column as "Not readable" (a refusal) or "Unavailable" (an outage). An application missing from
+  IAM's answer is a refusal, never one nobody signed in to. A flag is three-valued: null where an unread plane leaves it
+  open, so its filter shows a lower bound or "not readable" and never claims 0. IAM audits every read, so the page has no
+  timed refresh, and a filter, which only changes the address, hands the loader the data already read. The State column
+  has Control's facts only and so no green lamp. Seven columns are what fits 1440px: a new fact joins a cell.
 - **A pull request's access check opens at `/access-checks/:id/:env/:sha`** (`routes/access-checks/detail.tsx`), outside
   `/apps/:id`, so a caller with only `deploy.read` there reaches it. It renders the stored classification with the
   approval page's `ChangeSummary` and `ChangeBody`, without the surface column (`endpoints={null}`).
