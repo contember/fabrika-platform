@@ -36,6 +36,14 @@ export {
 	triggerPlatformWorkflow,
 } from './environment'
 export { ghRepoExists, hasGhCli } from './gh'
+export {
+	GITHUB_REPOSITORY,
+	GITHUB_SUBJECT_CLAIMS,
+	githubJobSubject,
+	type GithubRepositoryIds,
+	githubRepositoryIds,
+	setGithubSubjectClaims,
+} from './github-oidc'
 export { type HttpsPlatformManifest, httpsPlatformManifest } from './https-manifest'
 export { action, detail, fail, info, ok, step, url, warn } from './log'
 export {

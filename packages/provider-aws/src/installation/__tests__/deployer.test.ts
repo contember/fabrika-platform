@@ -11,7 +11,6 @@ import {
 	AWS_ADMINISTRATOR_ACCESS,
 	AWS_DEPLOYER_SESSION_SECONDS,
 	AWS_DEPLOYER_STACK,
-	AWS_DEPLOYER_SUBJECT_CLAIMS,
 	awsDeployerRoleArn,
 	awsDeployerStack,
 } from '../deployer'
@@ -49,7 +48,6 @@ describe('the deployer', () => {
 				},
 			}],
 		})
-		expect(AWS_DEPLOYER_SUBJECT_CLAIMS).toEqual(['repository_owner_id', 'repository_id', 'context'])
 	})
 
 	test("administrator access inside the platform's ceiling, under the platform path Control is denied", () => {

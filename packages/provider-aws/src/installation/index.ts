@@ -6,15 +6,17 @@ import {
 	confirmations,
 	describeArgument,
 	ghRepoExists,
+	githubRepositoryIds,
 	registerPlatformApp,
 	scaffoldSidecarRepository,
+	setGithubSubjectClaims,
 	triggerPlatformWorkflow,
 	UNATTENDED_FLAG,
 } from '@fabrika/installation-init'
 import type { InstallationCli, InstallationCommand } from '@fabrika/provider-contract/installation'
 import { fileURLToPath } from 'node:url'
 import { awsAdmitFirstAdministrator, parseAwsAdminArgs, runAwsAdmin } from './admin'
-import { consoleAction, ghAwsInitGithub, parseAwsInitArgs, runAwsInit } from './init'
+import { consoleAction, parseAwsInitArgs, runAwsInit } from './init'
 import { parseAwsInstallArgs, parseAwsUpgradeArgs } from './options'
 import { parseAwsRestoreArgs, runAwsRestore } from './restore'
 import { awsPlatformClients, awsRestoreClients, environmentCredentials, runAwsPlatform } from './run'
@@ -194,12 +196,14 @@ export const installationCli: InstallationCli = {
 				cloudFormation: clients.cloudFormation,
 				secrets: clients.secrets,
 				iam: clients.githubIdentity,
-				github: ghAwsInitGithub({
+				github: {
 					repositoryExists: (repo) => ghRepoExists(repo),
 					scaffold: (input) => scaffoldSidecarRepository(input),
+					repositoryIds: githubRepositoryIds,
+					setSubjectClaims: setGithubSubjectClaims,
 					configureEnvironment: (config) => configureEnvironment(config),
 					triggerWorkflow: (repo) => triggerPlatformWorkflow(repo),
-				}),
+				},
 				confirmations: confirmations(
 					options.unattended,
 					process.stdin,

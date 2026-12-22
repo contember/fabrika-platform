@@ -23,6 +23,7 @@
 // UNVERIFIED: the customized `sub`'s exact form for a job in an Environment, and the session length AWS grants; neither
 // was checked against an account.
 
+import { GITHUB_REPOSITORY, githubJobSubject } from '@fabrika/installation-init'
 import { GITHUB_OIDC_AUDIENCE, GITHUB_OIDC_HOST, githubOidcProviderArn, type IamGithubIdentity } from '../aws/iam'
 import { type AwsStack, ensureStack, type EnsureStackInput } from '../stack'
 import { AWS_PLATFORM_PATH, awsPlatformBoundaryArn } from './access'
@@ -35,13 +36,6 @@ export { AWS_DEPLOYER_ROLE, AWS_DEPLOYER_STACK, awsDeployerRoleArn } from './cei
 export const AWS_DEPLOYER_SESSION_SECONDS = 10_800
 /** The administrator access the role holds, inside the platform's ceiling. */
 export const AWS_ADMINISTRATOR_ACCESS = 'arn:aws:iam::aws:policy/AdministratorAccess'
-/** The claims the repository's `sub` is customized to, in order (`init` sets them). */
-export const AWS_DEPLOYER_SUBJECT_CLAIMS: readonly string[] = ['repository_owner_id', 'repository_id', 'context']
-
-/** A repository as GitHub names it; GitHub's numeric ids; an Environment's name as the trust compares it. */
-const REPOSITORY = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})\/[A-Za-z0-9._-]{1,100}$/
-const GITHUB_ID = /^[1-9]\d{0,19}$/
-const ENVIRONMENT = /^[A-Za-z0-9._-]{1,64}$/
 
 export interface AwsDeployerInput {
 	readonly accountId: string
@@ -56,15 +50,14 @@ export interface AwsDeployerInput {
 
 /** The `sub` GitHub's token carries for a job of the repository running in the Environment, once customized. */
 export function awsDeployerSubject(input: Pick<AwsDeployerInput, 'repositoryOwnerId' | 'repositoryId' | 'environment'>): string {
-	return `repository_owner_id:${input.repositoryOwnerId}:repository_id:${input.repositoryId}:environment:${input.environment}`
+	return githubJobSubject({ ownerId: input.repositoryOwnerId, repositoryId: input.repositoryId }, input.environment)
 }
 
 /** Refuses an input of another form before anything is rendered: each lands in a trust condition or a description. */
 export function checkAwsDeployerInput(input: AwsDeployerInput): AwsDeployerInput {
 	if (!AWS_ACCOUNT_ID_FORM.test(input.accountId)) throw new Error('aws: the account id is not 12 digits')
-	if (!REPOSITORY.test(input.repository)) throw new Error('aws: the sidecar repository is not <owner>/<name>')
-	if (!GITHUB_ID.test(input.repositoryOwnerId) || !GITHUB_ID.test(input.repositoryId)) throw new Error("aws: GitHub's ids are not numbers")
-	if (!ENVIRONMENT.test(input.environment)) throw new Error('aws: the GitHub Environment is not a name of letters, digits, ., _ and -')
+	if (!GITHUB_REPOSITORY.test(input.repository)) throw new Error('aws: the sidecar repository is not <owner>/<name>')
+	awsDeployerSubject(input)
 	return input
 }
 

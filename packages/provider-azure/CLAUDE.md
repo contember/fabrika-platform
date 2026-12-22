@@ -88,7 +88,9 @@ bun test
   certificates. `options.ts`, `release.ts` and `run.ts` are the commands over it: **the release is the clean checkout the
   command runs from**, so the templates and the images are one commit and no option names another. `admin.ts` registers
   the console and IAM with IAM, at the end of every install and upgrade and in `admin`, which then admits the first
-  administrator. The console's schema is `installation/generated/platform-console-schema.ts`, generated as the manifest is.
+  administrator. `deployer.ts` is the sidecar workflow's identity: **a new Azure call of an upgrade, or a new resource type
+  in a template it deploys, adds its action to `DEPLOYER_ACTIONS`**, and never one that deletes, assigns a role or adds a
+  federated credential. The console's schema is `installation/generated/platform-console-schema.ts`, generated as the manifest is.
 - **`platform.Dockerfile`**: the services' image, step for step AWS's with `database-ca.pem` added; a test holds the two
   recipes together, so a change to one goes into both. `bun run platform-image:check` builds it from the commit and
   checks what it holds (needs docker; CI runs it).
