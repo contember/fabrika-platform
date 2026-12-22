@@ -119,6 +119,8 @@ describe("a proxy's host", () => {
 		expect(hostsOf(second)).toEqual([{ host: 'iam.example.com', state: 'taken' }, { host: HOST, state: 'taken' }])
 		expect(google.creates).toHaveLength(before)
 		expect(google.authorizations.get(gcpHostResource(HOST))?.labels).toMatchObject({ 'fabrika-namespace': 'shared' })
+		// The balancer follows the oldest route, so the old one is named too.
+		expect(shown(second)).toContain(`delete the HTTPRoute ${gcpHostResource(HOST)}`)
 		// One that was never this namespace's is forgotten with its member.
 		expect(hostsOf(await pass(second, []))).toEqual([])
 	})
