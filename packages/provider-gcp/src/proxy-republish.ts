@@ -9,6 +9,9 @@
 //   Deployment is the record of where it stands.
 // - A failed rollout is not reverted: the earlier version's pods serve on while the new one's are not ready. It fails with
 //   `GCP_PROXY_ROLLOUT_FAILED`; a pod that becomes ready later completes it, and a new image or Secret starts another.
+//   It is believed once two reads in a row say so: going back to a version whose ReplicaSet is still there, the
+//   Deployment's controller keeps the earlier failure in its status until the failed version's pod is gone.
+// - A poll that fails for a moment (`isPassing`) is asked again while the wait lasts, so one 503 fails no deploy.
 // - Once a rollout completed, every other Secret of the proxy is deleted, those of kept versions too: nothing here goes
 //   back to one, and a replaced IAM key or proxy secret must not stay in the cluster.
 // - `wait: 'started'` answers unsettled once the build is submitted, and Control's reconcile carries on; `'active'` follows
@@ -26,9 +29,11 @@ import {
 	deploymentAddress,
 	type KubernetesAddress,
 	type KubernetesClient,
+	KubernetesError,
 	listIdentities,
 	networkPolicyAddress,
 	readDeployment,
+	type RolloutState,
 	rolloutState,
 	secretAddress,
 	serviceAddress,
@@ -41,7 +46,8 @@ import {
 	type ProviderNamespaceRepublishResult,
 } from '@fabrika/provider-contract'
 import { gcpImageRepository } from './build'
-import { checkGcpProvisionedTarget, gcpNamespaceFailure } from './namespace'
+import { GoogleError } from './google/rest'
+import { checkGcpProvisionedTarget, gcpNamespaceFailure, requireGcpKubernetesNamespace } from './namespace'
 import { GCP_PROXY_NAME, type GcpProxyIam, gcpProxyObjects, gcpProxySecretName, gcpProxySecrets } from './proxy'
 import { followGcpProxyBuild, type GcpProxyBuildContext, gcpProxyBuildInputs, gcpProxyManifestFile, startGcpProxyBuild } from './proxy-attempt'
 import { gcpNamespaceMemberHosts } from './proxy-manifest'
@@ -75,6 +81,8 @@ async function applyProxy(
 	const secretName = gcpProxySecretName(gcpProxySecrets(members, iam.key))
 	const apply = (kind: string, address: KubernetesAddress, object: Readonly<Record<string, unknown>>) =>
 		applyObject(kubernetes, `${kind}.Apply`, address, object, signal)
+	// The Secret holds the IAM key and the members' proxy secrets: a namespace somebody else made under the name gets none.
+	await requireGcpKubernetesNamespace(kubernetes, namespace, signal)
 	await events.boundary()
 	await apply('Secrets', secretAddress(within, secretName), objects.secret)
 	await apply('NetworkPolicies', networkPolicyAddress(within, GCP_PROXY_NAME), objects.policy)
@@ -87,25 +95,27 @@ async function applyProxy(
 async function followRollout(
 	{ kubernetes, iam }: GcpProxyRepublishContext,
 	{ namespace, members, events, signal }: RepublishInput,
-): Promise<boolean> {
+): Promise<RolloutState> {
 	const within = gcpKubernetesNamespace(namespace.id, namespace.env)
 	const deployment = await readDeployment(kubernetes, within, GCP_PROXY_NAME, signal)
 	if (deployment === null) {
 		throw new ProviderNamespaceError("gcp: the proxy's Deployment was deleted meanwhile; the next pass writes it again", GCP_PROXY_PENDING, true)
 	}
 	const state = rolloutState(deployment)
-	if (state === 'failed') {
-		const message = "gcp: the proxy's new version did not become ready within its deadline; the earlier one, if any, serves on"
-		throw new ProviderNamespaceError(message, GCP_PROXY_ROLLOUT_FAILED, false)
-	}
-	if (state !== 'complete') return false
+	if (state !== 'complete') return state
 	const current = gcpProxySecretName(gcpProxySecrets(members, iam.key))
 	const labels = { ...gcpNamespaceLabels(namespace.id, namespace.env), ...PROXY_SELECTOR }
 	const earlier = (await listIdentities(kubernetes, 'Secrets.List', secretAddress(within), labels, signal))
 		.filter(({ name }) => name !== current && name.startsWith(`${GCP_PROXY_NAME}-`))
 	if (earlier.length > 0) await events.boundary()
 	for (const { name } of earlier) await deleteObject(kubernetes, 'Secrets.Delete', secretAddress(within, name), signal)
-	return true
+	return state
+}
+
+/** Whether `error` is a call to Google or the API server that a repeat may answer. */
+function isPassing(error: unknown): boolean {
+	return (error instanceof GoogleError || error instanceof KubernetesError
+		|| (error instanceof ProviderNamespaceError && (error.code === 'googleCall' || error.code === 'kubernetesCall'))) && error.retryable
 }
 
 /** Brings the namespace's proxy to its members; settled once the version of them serves. */
@@ -126,6 +136,16 @@ async function republish(context: GcpProxyRepublishContext, input: RepublishInpu
 	const repository = gcpImageRepository(installation, gcpProxyImage(input.namespace.id, input.namespace.env))
 	let namespace: ProviderDeploymentNamespace = input.namespace
 	let applied = false
+	let failedReads = 0
+	/** What `read` answers, or `null` for a call that may answer later, while there is time to ask again. */
+	const poll = async <T>(read: () => Promise<T>): Promise<T | null> => {
+		try {
+			return await read()
+		} catch (error) {
+			if (!isPassing(error) || now() >= giveUpAt) throw error
+			return null
+		}
+	}
 	for (;;) {
 		const target = checkGcpProvisionedTarget(namespace, installation, proxySource)
 		const inputs = gcpProxyBuildInputs(target, manifest, trustedProxies)
@@ -133,11 +153,19 @@ async function republish(context: GcpProxyRepublishContext, input: RepublishInpu
 		if (proxyBuildToken === undefined && proxyImageDigest !== undefined && proxyImageInputs === inputs) {
 			if (!applied) await applyProxy(context, { ...input, namespace }, `${repository}@${proxyImageDigest}`)
 			applied = true
-			if (await followRollout(context, { ...input, namespace })) return { namespace, settled: true }
+			const following = { ...input, namespace }
+			const state = await poll(() => followRollout(context, following))
+			if (state === 'complete') return { namespace, settled: true }
+			if (state !== null) failedReads = state === 'failed' ? failedReads + 1 : 0
+			if (failedReads > 1) {
+				const message = "gcp: the proxy's new version did not become ready within its deadline; the earlier one, if any, serves on"
+				throw new ProviderNamespaceError(message, GCP_PROXY_ROLLOUT_FAILED, false)
+			}
 		} else if (proxyBuildId !== undefined && proxyBuildInputs === inputs) {
-			const followed = await followGcpProxyBuild(context, { namespace, events, signal })
-			namespace = followed.namespace
-			if (followed.state === 'built') continue
+			const following = { namespace, events, signal }
+			const followed = await poll(() => followGcpProxyBuild(context, following))
+			if (followed !== null) namespace = followed.namespace
+			if (followed?.state === 'built') continue
 		} else {
 			namespace = await startGcpProxyBuild(context, { namespace, members, events, signal })
 			continue
