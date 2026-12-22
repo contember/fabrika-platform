@@ -303,7 +303,8 @@ function containersBody(containers: readonly ContainerSpec[], secrets: ReadonlyS
 			if (!PROBE_PATH.test(probe.path) || !Number.isInteger(probe.port) || probe.port < 1 || probe.port > 65_535) {
 				throw new Error("Container Apps: a probe's path or port is not one")
 			}
-			if (counts.some((count) => !Number.isInteger(count) || count < 1 || count > 240)) {
+			// The template reference's bounds: 240 seconds for a time, ten for the failures.
+			if (counts.some((count) => !Number.isInteger(count) || count < 1 || count > 240) || probe.failureThreshold > 10) {
 				throw new Error("Container Apps: a probe's timing is out of range")
 			}
 			return {
