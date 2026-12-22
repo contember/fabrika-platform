@@ -76,11 +76,9 @@ bun test
   the same commit, and `foundation.test.ts` fails while it is stale. `tofu.live.test.ts` plans the module against a mock
   provider and compares it with the template; it runs only with `FABRIKA_TEST_TOFU_BIN`, and the module has no lock
   file and no CI job yet (`tofu/README.md`).
-- **`azure/identity.ts`**: `managedIdentityTokens(options)`: the bearer tokens of the managed identity the container
-  runs as, for one resource (`ARM_TOKEN_RESOURCE`). One `GET` to `IDENTITY_ENDPOINT` with `IDENTITY_HEADER`, both read
-  from the environment at each fetch; `http:` only to the loopback or a link-local address (`isIdentityEndpoint`). A
-  token is held until five minutes before it expires, then replaced in the background; a failed refresh keeps the held
-  one. No error or log line holds a token, the header or the endpoint.
+- **The token source is not here**: `managedIdentityTokens` is `@fabrika/platform-node/azure-identity`, shared with the
+  object store (ADR-0096). The clients take an `AzureTokenSource`; Control's composition makes the one for
+  `ARM_TOKEN_RESOURCE`.
 - **`azure/arm.ts`**: `armClient(options)`: the one transport to Azure Resource Manager. A request is a method, a path
   `armResourcePath` built (every name checked as one path segment), its provider's `api-version` and a JSON body; the
   answer is read with the caller's schema, within a bound and one deadline, and no redirect is followed. `AzureError`
@@ -114,8 +112,8 @@ bun test
 ## Invariants
 
 - **No Azure SDK** ([ADR-0096](../../docs/decisions/0096-the-azure-provider-calls-azure-without-the-sdk.md)). The
-  clients are this package's own: a token source for the managed identity, a small Resource Manager client, Blob
-  Storage over REST. Never add an `@azure/*` dependency.
+  clients are ours: a small Resource Manager client and the source upload over REST here, the managed identity's token
+  source and the object store in `@fabrika/platform-node`. Never add an `@azure/*` dependency.
 - **Every codec is strict and bounded.** A payload with a field this release does not know is refused, not dropped; a
   refusal names fields, never a value; every identifier has a bounded form, so no state nears Control's 16 KiB
   (`MAX_PROVIDER_STATE_BYTES`). Persisted state holds coordinates only, never a credential.

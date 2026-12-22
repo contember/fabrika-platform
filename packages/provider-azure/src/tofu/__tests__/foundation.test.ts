@@ -53,7 +53,6 @@ describe("the OpenTofu module's facts", () => {
 				storage_mb: 32768,
 				auto_grow: true,
 				backup_days: 7,
-				geo_redundant_backup: false,
 				password_min_length: 32,
 				password_max_length: 128,
 				lock: {

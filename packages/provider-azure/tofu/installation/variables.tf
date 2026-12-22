@@ -96,6 +96,13 @@ variable "database_server" {
   }
 }
 
+variable "database_geo_backup" {
+  description = "Whether the database's backups are also copied to the location's paired region. Decided before the first apply: a change replaces the server, which the module refuses."
+  type        = bool
+  default     = false
+  nullable    = false
+}
+
 # Ephemeral, so neither a plan file nor the state holds it. Give it in TF_VAR_database_admin_password, never in a file.
 variable "database_admin_password" {
   description = "The database administrator's password, which the operator keeps: fabrika stores it nowhere."

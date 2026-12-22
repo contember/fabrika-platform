@@ -1,7 +1,9 @@
 // The bearer tokens of the managed identity a container runs as (ADR-0096): what Control's requests to Azure Resource
-// Manager carry when it holds no client secret. One `GET` to the endpoint the platform names in `IDENTITY_ENDPOINT`,
-// with the header value it names in `IDENTITY_HEADER`, for one resource; the token is held until shortly before it
-// expires. Nothing here logs or quotes a token, the header value or the endpoint.
+// Manager and a service's requests to Blob Storage (`blob-azure.ts`) carry, so no client secret or key exists. One `GET`
+// to the endpoint the platform names in `IDENTITY_ENDPOINT`, with the header value it names in `IDENTITY_HEADER`, for one
+// resource; the token is held until shortly before it expires. Nothing here logs or quotes a token, the header value or
+// the endpoint. `@fabrika/provider-azure` imports this module alone (`@fabrika/platform-node/azure-identity`), so it
+// imports nothing.
 //
 // UNVERIFIED: the endpoint's protocol (the two variables, `api-version=2019-08-01`, the `X-IDENTITY-HEADER` header, the
 // answer's `access_token` and `expires_on` in epoch seconds) follows Microsoft's reference for Container Apps and App

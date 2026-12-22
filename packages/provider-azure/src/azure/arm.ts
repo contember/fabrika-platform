@@ -12,8 +12,8 @@
 // UNVERIFIED: the error body's form (`{ "error": { "code" } }`), the request id headers and the retryable statuses
 // follow Microsoft's published references; none was checked against a subscription.
 
+import type { AzureTokenSource } from '@fabrika/platform-node/azure-identity'
 import type { z } from 'zod'
-import type { AzureTokenSource } from './identity'
 
 /** Resource Manager's origin in the public cloud. */
 export const ARM_ORIGIN = 'https://management.azure.com'

@@ -67,9 +67,14 @@ workflow. So today nothing serves the console, and an application deployed into 
    the deployment itself, and `controlIdentityId` is the identity Control's container app is given.
 
 **The database's backups** are daily, kept 7 days and stay in the installation's region. The days can be raised to 35 at
-any time. A copy in a second region cannot be turned on later: Azure takes that choice only when it makes the server, and
-the template makes it without one. If you need it, set `geoRedundantBackup` to `Enabled` in `foundation.json` before you
-deploy it; afterwards it takes a new server.
+any time.
+
+**Decide before you deploy whether the backups are also kept in a second region.** `--database-geo-backup=true` has Azure
+copy them to the location's paired region, which you cannot choose, and it takes the choice only when it makes the
+server: afterwards it takes a new one. Without it, losing the region loses the installation's users, applications and run
+history. With it, the server can also be restored in the paired region, and in no other, as it was up to an hour before.
+That makes a new server, in a virtual network you make in that region first. The copies count as backup storage a second
+time. A location without a pair does not offer it.
 
 **The database server has a delete lock** (`fabrika-database`), because its backups are deleted with it. While the lock is
 there, neither the server nor the platform's resource group can be deleted, by anyone. To remove an installation on

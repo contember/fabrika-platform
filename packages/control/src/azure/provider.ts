@@ -15,7 +15,8 @@
 // - `FABRIKA_AZURE_VIRTUAL_NETWORK`: the installation's virtual network, by name, in the same resource group. Every
 //   namespace's subnet is made in it.
 
-import { ARM_TOKEN_RESOURCE, type AzureSourcePort, createAzureControlProvider, managedIdentityTokens } from '@fabrika/provider-azure'
+import { ARM_TOKEN_RESOURCE, managedIdentityTokens } from '@fabrika/platform-node/azure-identity'
+import { type AzureSourcePort, createAzureControlProvider } from '@fabrika/provider-azure'
 import type { ControlProvider } from '@fabrika/provider-contract'
 import type { BunProviderComposition, GitHubSourceSeams } from '../bun/runtime'
 import type { Env } from '../env'

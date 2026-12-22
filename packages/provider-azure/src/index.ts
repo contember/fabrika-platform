@@ -33,7 +33,6 @@ export {
 	type ProvisioningState,
 	type Revision,
 } from './azure/container-apps'
-export { ARM_TOKEN_RESOURCE, type AzureTokenSource, type ManagedIdentityOptions, managedIdentityTokens } from './azure/identity'
 export {
 	type ManagedEnvironment,
 	type PlacementClient,

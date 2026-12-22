@@ -29,7 +29,7 @@ Operations uses the same ports for a different workload:
 | Capability                        | Cloudflare                                 | Bun/Zerops                                                                    |
 | --------------------------------- | ------------------------------------------ | ----------------------------------------------------------------------------- |
 | Domain and operator state         | D1 with Operations capability repositories | PostgreSQL with the same repository contracts and explicit dialect operations |
-| Raw events and source maps        | R2 through `BlobStore`                     | S3-compatible object storage through `S3BlobStore`                            |
+| Raw events and source maps        | R2 through `BlobStore`                     | S3-compatible object storage, or Azure Blob Storage, through `openBlobStore`  |
 | Accepted ingest                   | Cloudflare Queue plus DLQ                  | `PostgresJobQueue` plus `PostgresJobConsumer`                                 |
 | Periodic checks and notifications | Worker `scheduled` handler                 | Zerops cron invoking the Bun one-shot                                         |
 | Exact occurrence counts           | SQL occurrence index                       | SQL occurrence index                                                          |

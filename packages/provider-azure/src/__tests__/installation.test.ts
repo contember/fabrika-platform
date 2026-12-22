@@ -41,6 +41,7 @@ describe('the installation model', () => {
 			addressSpace: '10.80.0.0/16',
 			platformAddressSpace: '10.81.0.0/16',
 			databaseServer: 'fabrikaprod-platform',
+			databaseGeoBackup: false,
 			storageAccount: 'fabrikaprod',
 			controlIdentity: 'fabrika-control',
 		})
@@ -302,13 +303,17 @@ describe('the foundation template', () => {
 			name: 'fabrikaprod-platform',
 			dependsOn: [network, link],
 			properties: {
-				backup: { backupRetentionDays: 7 },
+				backup: { backupRetentionDays: 7, geoRedundantBackup: 'Disabled' },
 				network: {
 					delegatedSubnetResourceId: "[resourceId('Microsoft.Network/virtualNetworks/subnets', 'fabrika-platform', 'database')]",
 					privateDnsZoneArmResourceId: `[resourceId('Microsoft.Network/privateDnsZones', '${zone}')]`,
 				},
 			},
 		})
+		const copied = azurePlatformGroupTemplate(azureInstallationModel({ ...choices, databaseGeoBackup: true }))
+		expect(ofType('Microsoft.DBforPostgreSQL/flexibleServers', copied)).toMatchObject([
+			{ properties: { backup: { backupRetentionDays: 7, geoRedundantBackup: 'Enabled' } } },
+		])
 		// One lock, against a deletion alone, on the server and nothing its network or zone would inherit it from.
 		expect(ofType('Microsoft.Authorization/locks', platform)).toMatchObject([
 			{
@@ -448,6 +453,9 @@ describe('the commands', () => {
 		expect(parseAzurePlanArgs([...ARGV, '--platform-address-space=10.91.0.0/16'], variables).platformAddressSpace).toBe('10.91.0.0/16')
 		expect(parseAzurePlanArgs([...ARGV, '--database-server=fabrika-db'], variables).databaseServer).toBe('fabrika-db')
 		expect(parseAzurePlanArgs([...ARGV, '--storage-account=fabrikaobjects'], variables).storageAccount).toBe('fabrikaobjects')
+		expect(parseAzurePlanArgs([...ARGV, '--database-geo-backup=true'], variables).databaseGeoBackup).toBe(true)
+		expect(parseAzurePlanArgs([...ARGV, '--database-geo-backup=false'], { ...variables, FABRIKA_AZURE_DATABASE_GEO_BACKUP: 'true' }).databaseGeoBackup)
+			.toBe(false)
 		expect(parseAzurePlanArgs(ARGV, variables)).not.toHaveProperty('platformResourceGroup')
 	})
 
@@ -459,6 +467,15 @@ describe('the commands', () => {
 		expect(() => parseAzurePlanArgs([...ARGV, '--sku=Premium'], {})).toThrow('Unexpected Azure plan argument --sku')
 		expect(() => parseAzurePlanArgs([...ARGV, 'fabrikaprod'], {})).toThrow('Unexpected Azure plan argument;')
 		expect(() => parseAzurePlanArgs([...ARGV, '--registry=one11', '--registry=two22'], {})).toThrow('given twice')
+		// Azure never takes the choice again, so a word that is neither is not read as a no.
+		for (const word of ['yes', 'True', '1']) {
+			expect(() => parseAzurePlanArgs([...ARGV, '--registry=one11', `--database-geo-backup=${word}`], {})).toThrow('is true or false')
+		}
+		// Nor is an option without a value, as a shell's unset variable leaves it, whatever its own variable says.
+		for (const blank of ['', ' ']) {
+			const variables = { FABRIKA_AZURE_REGISTRY: 'fabrikaprod', FABRIKA_AZURE_DATABASE_GEO_BACKUP: 'true' }
+			expect(() => parseAzurePlanArgs([...ARGV, `--database-geo-backup=${blank}`], variables)).toThrow('Unexpected Azure plan argument')
+		}
 	})
 
 	test('the installation offers plan and guide, and its guide ships beside it', async () => {

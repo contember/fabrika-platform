@@ -42,8 +42,8 @@ export const AZURE_DATABASE_VERSION = '17'
  */
 export const AZURE_DATABASE_SKU = { name: 'Standard_B2s', tier: 'Burstable' } as const
 /**
- * Daily backups kept this long, with point-in-time recovery within it. It can be raised at any time; copies in a second
- * region (`geoRedundantBackup`) are decided when the server is made and never after.
+ * Daily backups kept this long, with point-in-time recovery within it. It can be raised at any time; copies in the
+ * paired region (the model's `databaseGeoBackup`) are decided when the server is made and never after.
  */
 export const AZURE_DATABASE_BACKUP_DAYS = 7
 export const PLATFORM_DATABASE_SUBNET = 'database'
@@ -104,7 +104,7 @@ export function platformDatabaseResources(model: AzureInstallationModel, network
 				administratorLoginPassword: `[parameters('${DATABASE_PASSWORD_PARAMETER}')]`,
 				authConfig: { passwordAuth: 'Enabled', activeDirectoryAuth: 'Disabled' },
 				storage: { storageSizeGB: 32, autoGrow: 'Enabled' },
-				backup: { backupRetentionDays: AZURE_DATABASE_BACKUP_DAYS, geoRedundantBackup: 'Disabled' },
+				backup: { backupRetentionDays: AZURE_DATABASE_BACKUP_DAYS, geoRedundantBackup: model.databaseGeoBackup ? 'Enabled' : 'Disabled' },
 				highAvailability: { mode: 'Disabled' },
 				// No `publicNetworkAccess`: Azure takes it only for a server outside a network of one's own.
 				network: {

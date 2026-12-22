@@ -312,7 +312,7 @@ function platformAssertions(): string[] {
 	]
 }
 
-/** The test file: one plan against the mocks with every comparison, and eight refusals of a choice. */
+/** The test file: one plan against the mocks with every comparison, one with the backups' choice, and eight refusals. */
 function parityTest(): string {
 	const [registry] = ofType('Microsoft.ContainerRegistry/registries')
 	// The template's two groups, the applications' first, each to the module's resource of it.
@@ -399,6 +399,9 @@ function parityTest(): string {
 				document(`output.${AZURE_COORDINATES_OUTPUT}`, 'coordinates'),
 			].join('')
 		}}\n`,
+		`run "copies_the_backups_to_the_paired_region" {\n  command = plan\n  variables {\n    database_geo_backup = true\n  }\n${
+			equal('azurerm_postgresql_flexible_server.platform.geo_redundant_backup_enabled', true)
+		}}\n`,
 		`run "refuses_a_registry_name" {\n  command = plan\n  variables {\n    registry = "Not-A-Registry"\n  }\n  expect_failures = [var.registry]\n}\n`,
 		`run "refuses_a_range_off_its_network_address" {\n  command = plan\n  variables {\n    address_space = "10.80.1.0/16"\n  }\n  expect_failures = [var.address_space]\n}\n`,
 		// One group for both, told apart by case alone, is one group to Resource Manager.
@@ -453,6 +456,6 @@ describe.skipIf(TOFU === '')('the OpenTofu installation module', () => {
 		expectSuccess(await run(['validate'], dir))
 		const tested = await run(['test'], dir)
 		expectSuccess(tested)
-		expect(tested.output).toContain('9 passed, 0 failed')
+		expect(tested.output).toContain('10 passed, 0 failed')
 	}, 600_000)
 })
