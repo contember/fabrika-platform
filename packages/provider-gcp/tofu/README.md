@@ -33,7 +33,8 @@ OpenTofu `1.13.2` (`.opentofu-version`), the `hashicorp/google` provider at exac
   installation does it. `database_availability = "REGIONAL"` adds a standby in another zone.
 - **The build account**: reads a source archive, writes a log, pushes an image. Every application's build runs as it.
 - **Control's rights**: the calls its clients make and no other (`access.tf`), granted to its Kubernetes service account.
-  There is no service account key.
+  The two for databases hold only for instances named like a namespace's, so none reaches the platform's own. There is no
+  service account key.
 - **The balancer's address, TLS policy** (1.2 at least) **and certificate map.** The Gateway that uses them is an object of
   the cluster, so it is not here: `src/installation/cluster.ts` renders it with Control's rights in the cluster, and no
   command applies it yet.
@@ -94,8 +95,9 @@ network while one of them has an endpoint in it.
 - An application's pod cannot open a connection to the endpoint of the platform's database or of another namespace's, and
   opens one to its own. Names still resolve and the internet still answers it. The same holds for a migration's pod in
   the first seconds of its life.
-- Whether `cloudsql.instances.create` alone lets Control make a replica or a clone of the platform's instance. Google's
-  documentation does not say. If it does, Control can copy what IAM keeps, and its role needs a condition on the name.
+- As Control, making and reading an instance named like a namespace's works, and reading the platform's is refused. So is
+  making a replica of it under a namespace's name. If Google allows that one, the platform's database needs a project of
+  its own, where Control has no right.
 - The `postgres` user of the platform's database cannot sign in until it is given a password, and then may do all the setup
   asks (`src/installation/database-setup-main.ts`), a password sent as a SCRAM verifier among it.
 - Control cannot start a build as another account. In a project where Cloud Build's legacy account is on,

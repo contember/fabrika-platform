@@ -13,8 +13,9 @@ locals {
   # The account `src/installation/platform-services.ts` runs Operations as.
   operations_principal = "${local.platform_principals}/operations"
 
-  control_role = "projects/${var.project_id}/roles/fabrikaControl"
-  objects_role = "projects/${var.project_id}/roles/fabrikaObjects"
+  control_role           = "projects/${var.project_id}/roles/fabrikaControl"
+  control_databases_role = "projects/${var.project_id}/roles/fabrikaControlDatabases"
+  objects_role           = "projects/${var.project_id}/roles/fabrikaObjects"
 }
 
 # --- Control -----------------------------------------------------------------------------------------------------------
@@ -24,7 +25,7 @@ locals {
 resource "google_project_iam_custom_role" "control" {
   role_id     = "fabrikaControl"
   title       = "Fabrika Control"
-  description = "Builds, certificates and databases of the installation's applications."
+  description = "Builds and certificates of the installation's applications."
   permissions = [
     "certificatemanager.certmapentries.create",
     "certificatemanager.certmapentries.get",
@@ -39,8 +40,6 @@ resource "google_project_iam_custom_role" "control" {
     "cloudbuild.builds.list",
     # A cancel asks for this one.
     "cloudbuild.builds.update",
-    "cloudsql.instances.create",
-    "cloudsql.instances.get",
   ]
 
   depends_on = [google_project_service.installation]
@@ -52,6 +51,41 @@ resource "google_project_iam_member" "control" {
   member  = local.control_principal
 
   depends_on = [google_container_cluster.installation, google_project_iam_custom_role.control]
+}
+
+# Apart from the rest of Control's role, because its grant has a condition: Control makes and reads the namespaces'
+# instances (`n<length>-<id>-<environment>`) and has no right to the platform's own. A clone or a restore of a backup asks
+# for permissions of its own, which are not here. A replica is made by a create that names its primary: Google does not
+# document whether the condition is asked about the primary too. If not, a replica of the platform's instance still opens
+# only to the platform's passwords, and Control may set none (no `cloudsql.users.*`).
+resource "google_project_iam_custom_role" "control_databases" {
+  role_id     = "fabrikaControlDatabases"
+  title       = "Fabrika Control databases"
+  description = "Makes and reads the databases of the installation's applications."
+  permissions = [
+    "cloudsql.instances.create",
+    "cloudsql.instances.get",
+  ]
+
+  depends_on = [google_project_service.installation]
+}
+
+resource "google_project_iam_member" "control_databases" {
+  project = var.project_id
+  role    = local.control_databases_role
+  member  = local.control_principal
+
+  condition {
+    title       = "Applications' databases"
+    description = "Instances named as Control names a namespace's, never the platform's own."
+    expression = join(" && ", [
+      "resource.service == \"sqladmin.googleapis.com\"",
+      "resource.name.startsWith(\"projects/${var.project_id}/instances/n\")",
+      "resource.name != \"projects/${var.project_id}/instances/${var.database_instance}\"",
+    ])
+  }
+
+  depends_on = [google_container_cluster.installation, google_project_iam_custom_role.control_databases]
 }
 
 # Granted on single buckets only (storage.tf): to Control on the sources and its runs' logs, to Operations on its own.

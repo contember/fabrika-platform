@@ -46,10 +46,26 @@ run "control" {
       "cloudbuild.builds.get",
       "cloudbuild.builds.list",
       "cloudbuild.builds.update",
-      "cloudsql.instances.create",
-      "cloudsql.instances.get",
     ])
     error_message = "Control's role in the project holds another set of permissions."
+  }
+
+  assert {
+    condition = (
+      toset(google_project_iam_custom_role.control_databases.permissions) == toset(["cloudsql.instances.create", "cloudsql.instances.get"])
+      && google_project_iam_member.control_databases.role == "projects/fabrika-prod/roles/${google_project_iam_custom_role.control_databases.role_id}"
+      && google_project_iam_member.control_databases.member == google_project_iam_member.control.member
+    )
+    error_message = "Control's right to databases is another one, or not its own."
+  }
+
+  assert {
+    condition = google_project_iam_member.control_databases.condition[0].expression == join(" && ", [
+      "resource.service == \"sqladmin.googleapis.com\"",
+      "resource.name.startsWith(\"projects/fabrika-prod/instances/n\")",
+      "resource.name != \"projects/fabrika-prod/instances/fabrika-platform\"",
+    ])
+    error_message = "Control's right to databases reaches past the applications' instances."
   }
 
   assert {
