@@ -1534,6 +1534,33 @@ describe('a handoff link for an organization owner', () => {
 		expect(await env.REPOSITORIES.githubConnections.getAttempt(connectionId)).toMatchObject({ status: 'active', phase: 'installation_required' })
 	})
 
+	test('a setup stuck in repair is discarded with what it stored, and frees the slot for another account', async () => {
+		const env = environment()
+		const source = new FakeSourceConnection()
+		const connectionId = await started(env, source)
+		await consoleCallback(env, source)
+		const store = env.REPOSITORIES.githubConnections
+		const created = await store.getAttempt(connectionId)
+		if (created === null) throw new Error('no attempt')
+		expect(await store.markRepairRequired(connectionId, created.version, 'installation_verification')).toMatchObject({ status: 'repair_required' })
+		expect((await queryRowsFromEnv(env, 'SELECT * FROM vault')).length).toBeGreaterThan(0)
+		expect(await queryRowsFromEnv(env, 'SELECT * FROM github_user_authorizations')).toHaveLength(1)
+		// The one setup slot stays taken while the dead attempt waits.
+		await expect(started(env, source)).rejects.toMatchObject({ httpStatus: 409 })
+
+		await expect(cancelSourceConnection(deps(env, source, mutationRequest('/api/rpc'), auth('service')), connectionId)).rejects.toMatchObject({
+			httpStatus: 403,
+		})
+		const admin = auth()
+		expect(await cancelSourceConnection(deps(env, source, mutationRequest('/api/rpc'), admin), connectionId)).toEqual({ connectionId })
+		expect(admin.events).toEqual([{ action: 'source.connection.discard', resourceType: 'source_connection', resourceId: connectionId }])
+		expect(await store.getAttempt(connectionId)).toMatchObject({ status: 'failed', lastErrorCode: 'cancelled', stateHash: null })
+		expect((await queryRowsFromEnv(env, 'SELECT * FROM vault')).length).toBe(0)
+		expect(await queryRowsFromEnv(env, 'SELECT * FROM github_user_authorizations')).toEqual([])
+		await expect(cancelSourceConnection(deps(env, source, mutationRequest('/api/rpc')), connectionId)).rejects.toMatchObject({ httpStatus: 404 })
+		expect(await started(env, source)).not.toBe(connectionId)
+	})
+
 	test("hands a personal account's setup to its owner, whose page waits for the click", async () => {
 		const env = environment()
 		const source = new FakeSourceConnection()

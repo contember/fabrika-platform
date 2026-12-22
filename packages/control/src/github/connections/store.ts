@@ -795,6 +795,38 @@ export class GitHubConnectionStore {
 		return row?.app_owner ?? null
 	}
 
+	/**
+	 * Discard a setup stuck in `repair_required`, so a dead attempt never holds the one setup slot: fail it as cancelled
+	 * and, in the same batch, drop every secret it stored (its App key, webhook secret, manifest state, and the App's
+	 * client secret with its account-linking row). Nothing was
+	 * published from it; the App it may have created on GitHub stays there for its owner to delete. The attempt keeps its
+	 * refs (its phase says what was stored) to secrets that no longer exist, as `failWithCredential` leaves one.
+	 */
+	async discardRepairAttempt(attempt: GitHubSetupAttempt): Promise<GitHubSetupAttempt | null> {
+		const now = this.now()
+		const fail = this.db.prepare(`UPDATE github_source_setup_attempts SET
+			status = 'failed', state_hash = NULL, last_error_code = 'cancelled', version = version + 1, updated_at = ?, terminal_at = ?
+			WHERE id = ? AND version = ? AND status = 'repair_required'
+				AND NOT EXISTS (SELECT 1 FROM github_source_connections_keyed WHERE connection_id = ?)
+			RETURNING *`).bind(now, now, attempt.id, attempt.version, attempt.id)
+		const discarded = `EXISTS (
+			SELECT 1 FROM github_source_setup_attempts WHERE id = ? AND version = ? AND status = 'failed' AND last_error_code = 'cancelled'
+		)`
+		const unlink = this.db.prepare(`DELETE FROM github_user_authorizations WHERE connection_id = ? AND ${discarded}`)
+			.bind(attempt.id, attempt.id, attempt.version + 1)
+		const labels = [
+			githubAppCredentialSecretLabel(attempt.id),
+			githubWebhookSecretLabel(attempt.id),
+			githubManifestStateSecretLabel(attempt.id),
+			githubUserAuthorizationSecretLabel(attempt.id),
+		]
+		const remove = this.db.prepare(`DELETE FROM vault WHERE scope = 'platform' AND label IN (?, ?, ?, ?) AND ${discarded} RETURNING id`)
+			.bind(...labels, attempt.id, attempt.version + 1)
+		const results = await this.db.batch<GitHubSetupAttemptRow>([fail, unlink, remove]).catch(() => null)
+		const row = results?.[0]?.results[0]
+		return results?.[0]?.results.length === 1 && row !== undefined ? decodeAttempt(row) : null
+	}
+
 	private expireManifestCallback(attempt: GitHubSetupAttempt, now: number): Promise<GitHubSetupAttempt | null> {
 		return this.endManifestCallback(attempt, now, 'callback_expired')
 	}

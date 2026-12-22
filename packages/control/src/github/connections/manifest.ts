@@ -177,18 +177,23 @@ export async function mintSourceConnectionHandoff(
 /**
  * Cancel a setup that still waits for GitHub to create the App, so a mistyped organization or a link handed to the wrong
  * person does not hold the one setup slot until it expires. Any person who manages source connections may cancel it,
- * not only the one who started it. After the App exists, the setup is finished or repaired instead.
+ * not only the one who started it. A setup stuck in `repair_required` is discarded the same way, with every secret it
+ * stored, so a dead attempt never blocks a connection for another account; an App it created on GitHub stays there.
+ * An active setup past the manifest callback is finished or repaired instead.
  */
 export async function cancelSourceConnection(deps: SourceConnectionWorkflowDeps, connectionId: string): Promise<GitHubSourceConnectionCancelDto> {
 	requireHuman(deps.auth)
 	if (connectionId === '' || connectionId.length > MAX_CONNECTION_ID_LENGTH) throw new SourceConnectionWorkflowError(400)
-	const current = await deps.env.REPOSITORIES.githubConnections.getAttempt(connectionId)
-	if (current === null || current.status !== 'active' || current.phase !== 'awaiting_manifest_callback') {
+	const store = deps.env.REPOSITORIES.githubConnections
+	const current = await store.getAttempt(connectionId)
+	const awaiting = current?.status === 'active' && current.phase === 'awaiting_manifest_callback'
+	if (current === null || (!awaiting && current.status !== 'repair_required')) {
 		throw new SourceConnectionWorkflowError(404)
 	}
-	const cancelled = await deps.env.REPOSITORIES.githubConnections.cancelAwaitingAttempt(current)
+	const cancelled = awaiting ? await store.cancelAwaitingAttempt(current) : await store.discardRepairAttempt(current)
 	if (cancelled === null) throw new SourceConnectionWorkflowError(409)
-	await audit(deps.auth, 'source.connection.cancel', cancelled.id)
+	// A discard destroys a stored App key, which the attempt's error code no longer shows, so it has its own action.
+	await audit(deps.auth, awaiting ? 'source.connection.cancel' : 'source.connection.discard', cancelled.id)
 	return { connectionId: cancelled.id }
 }
 

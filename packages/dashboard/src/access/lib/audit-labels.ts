@@ -110,6 +110,7 @@ const CONTROL_ACTION_LABELS = new Map<string, string>([
 	['source.connection.handoff', 'Source connection handed to GitHub'],
 	['source.connection.connected', 'Source connection connected'],
 	['source.connection.cancel', 'Source connection cancelled'],
+	['source.connection.discard', 'Source connection setup discarded'],
 	['source.connection.repair', 'Source connection repair attempted'],
 	['source.connection.reconcile', 'Source connection checked'],
 	['source.workspace.create', 'Agent workspace created'],
