@@ -405,7 +405,8 @@ export interface RelayIssuer {
 	readonly maxAgeMs?: number
 	/**
 	 * What a key set older than an hour answers while its refresh fails. By default it keeps verifying for a day;
-	 * `'refuse'` makes every token `unavailable` until a refresh succeeds.
+	 * `'refuse'` makes every token that needs the key set `unavailable` until a refresh succeeds; a `malformed` token or
+	 * an undeclared `algorithm` is still refused as such.
 	 */
 	readonly keysUnavailable?: 'refuse'
 }

@@ -2953,7 +2953,7 @@ function relayChanges(name: string, from: RelayMountArtifact, to: RelayMountArti
  * The external token issuers a relay trusts (ADR-0100 "Issuers"): whoever holds a token of a new authority reaches its
  * handler as that issuer's subject, so a new issuer, another `iss`, key set or algorithm widens with closer review. A
  * longer token age widens; a removed issuer and a shorter age narrow.
- * `keysUnavailable: 'refuse'` added narrows; removed, it widens: stale keys verify again for up to 24 h.
+ * `keysUnavailable: 'refuse'` added narrows; removed, it widens: keys over an hour old verify again for up to 24 h more.
  */
 function issuerChanges(
 	name: string,
@@ -2978,8 +2978,8 @@ function issuerChanges(
 				...trust('algorithms', andList([...before.algorithms]), andList([...after.algorithms])),
 				...(before.keysUnavailable === after.keysUnavailable ? [] : [
 					after.keysUnavailable === 'refuse'
-						? narrowing(`${subject} refuses every token while its key set cannot be refreshed`)
-						: widening(`${subject} accepts tokens on its stored keys for up to 24 h while its key set cannot be refreshed`),
+						? narrowing(`${subject} refuses tokens once its stored key set is older than an hour and cannot be refreshed`)
+						: widening(`${subject} accepts tokens on its stored keys for up to 24 h more once they are older than an hour and cannot be refreshed`),
 				]),
 			]),
 			...ruled(
@@ -2998,7 +2998,7 @@ function issuerChanges(
 function issuerPhrase(issuer: RelayIssuerArtifact): string {
 	return `\`iss\` ${issuer.issuer}, keys from ${issuer.jwks}, signed with ${andList([...issuer.algorithms])}, issued at most ${
 		seconds(issuer.maxAgeMs)
-	} before use${issuer.keysUnavailable === 'refuse' ? ', refused while its key set cannot be refreshed' : ''}`
+	} before use${issuer.keysUnavailable === 'refuse' ? ', refused once its stored key set is older than an hour and cannot be refreshed' : ''}`
 }
 
 const siteKeyOf = (form: FormMountArtifact): readonly string[] => (form.challenge?.siteKey === undefined ? [] : [form.challenge.siteKey])

@@ -23,6 +23,7 @@ import {
 } from '@fabrika/auth-core'
 import { tablePolicies } from '@fabrika/db/tables'
 import { describe, expect, test } from 'bun:test'
+import { z } from 'zod/v4'
 import { app } from './kit-fixture/src/app-kit'
 import { tables } from './kit-fixture/src/db/tables'
 import { deals } from './kit-fixture/src/deals/endpoints'
@@ -122,6 +123,16 @@ describe('a relay compiles its issuers into its mount', () => {
 	})
 })
 
+/**
+ * The canonical text of this file's `trusting` relay mount, built on the commit before `keysUnavailable` existed: its
+ * issuers as written, and the whole mount as a SHA-256. Only the mount is pinned, because the rest of the artifact is
+ * the shared kit fixture's, which unrelated changes move.
+ */
+const BASE_ISSUERS_CANONICAL = '{"ci":{"algorithms":["RS256"],"issuer":"https://token.ci.example","jwks":"https://token.ci.example/.well-known/jwks",'
+	+ '"maxAgeMs":600000},"edge":{"algorithms":["ES256","RS256"],"issuer":"https://edge.example/oidc","jwks":"https://keys.edge.example/jwks.json",'
+	+ '"maxAgeMs":3600000}}'
+const BASE_MOUNT_CANONICAL_SHA256 = '9654c4545dfb2a58fa100b9e9e918be600fb4b304050aac763677e646fb22ccf'
+
 describe("an issuer's keysUnavailable in the artifact", () => {
 	const issuersOf = (compiled: ContractArtifact) => {
 		const relay = compiled.mounts['deploys']
@@ -159,6 +170,13 @@ describe("an issuer's keysUnavailable in the artifact", () => {
 		expect(canonicalArtifactJson(stripped)).toBe(canonicalArtifactJson(artifact))
 		expect(contractDigest(stripped)).toBe(contractDigest(artifact))
 		expect(contractDigest(refusingArtifact)).not.toBe(contractDigest(artifact))
+	})
+
+	test('the relay mount of an artifact without it is, byte for byte, the one built before the field existed', () => {
+		const mount = z.looseObject({ mounts: z.record(z.string(), z.unknown()) }).parse(JSON.parse(canonicalArtifactJson(artifact))).mounts['deploys']
+		const { issuers } = z.looseObject({ issuers: z.unknown() }).parse(mount)
+		expect(JSON.stringify(issuers)).toBe(BASE_ISSUERS_CANONICAL)
+		expect(new Bun.CryptoHasher('sha256').update(JSON.stringify(mount)).digest('hex')).toBe(BASE_MOUNT_CANONICAL_SHA256)
 	})
 
 	test('the artifact and its shared encoding parse back with it', () => {

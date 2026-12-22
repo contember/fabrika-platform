@@ -296,19 +296,20 @@ describe('a relay in the approval diff', () => {
 			expect.objectContaining({
 				effect: 'narrows',
 				rule: 'mount.relay-issuer',
-				line: 'Relay `upstream` issuer `ci` refuses every token while its key set cannot be refreshed',
+				line: 'Relay `upstream` issuer `ci` refuses tokens once its stored key set is older than an hour and cannot be refreshed',
 			}),
 		])
 	})
 
-	test("an issuer's keysUnavailable: 'refuse' removed widens: stale keys verify again for up to 24 h", () => {
+	test("an issuer's keysUnavailable: 'refuse' removed widens: keys over an hour old verify again for up to 24 h more", () => {
 		const removed = classifyWithFacts(snapshot({ issuers: { ci: REFUSING } }), snapshot({ issuers: { ci: CI } }))
 		expect(removed.outcome).not.toBe('no-widening')
 		expect(removed.changes).toEqual([
 			expect.objectContaining({
 				effect: 'widens',
 				rule: 'mount.relay-issuer',
-				line: 'Relay `upstream` issuer `ci` accepts tokens on its stored keys for up to 24 h while its key set cannot be refreshed',
+				line:
+					'Relay `upstream` issuer `ci` accepts tokens on its stored keys for up to 24 h more once they are older than an hour and cannot be refreshed',
 			}),
 		])
 	})
@@ -320,7 +321,7 @@ describe('a relay in the approval diff', () => {
 				effect: 'widens',
 				review: 'closer',
 				line:
-					'Relay `upstream` accepts tokens of issuer `ci`: `iss` https://token.ci.example, keys from https://token.ci.example/.well-known/jwks, signed with RS256, issued at most 600 s before use, refused while its key set cannot be refreshed',
+					'Relay `upstream` accepts tokens of issuer `ci`: `iss` https://token.ci.example, keys from https://token.ci.example/.well-known/jwks, signed with RS256, issued at most 600 s before use, refused once its stored key set is older than an hour and cannot be refreshed',
 			},
 		])
 	})

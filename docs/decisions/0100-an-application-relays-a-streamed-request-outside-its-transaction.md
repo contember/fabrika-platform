@@ -144,20 +144,21 @@ and the framework checks the token: the relay's handler never fetches a key set 
   refetches at most once a minute; a set older than 1 h is refreshed; a refresh that fails or answers no usable key
   keeps the set it had, which still verifies for 24 h past its age, then answers `unavailable`. An issuer that
   declares `keysUnavailable: 'refuse'` has no such grace: once its set is older than 1 h, a refresh that fails, or one
-  held back because the last attempt was less than a minute ago, makes every token `unavailable` until a refresh
-  succeeds. Even then a fetched set stays valid for up to 1 h without contacting the issuer, so a key the issuer
+  held back because the last attempt was less than a minute ago, makes every token that needs the key set
+  `unavailable` until a refresh succeeds; a token refused before its key is looked up (`malformed`, `algorithm`) keeps
+  that reason. Even then a fetched set stays valid for up to 1 h without contacting the issuer, so a key the issuer
   withdraws, or an outage that starts, takes up to an hour to show. During an outage the handler gets `unavailable`
   and answers as it chooses, a 503 for example, so a caller retries. The policy is applied when the set is read, not
-  when it is kept: two issuers of one key set URL and algorithms share the set and each answers by its own policy. Of two fetches, the
-  newer set is kept and answered, whichever finishes last. A set keeps only usable keys of a declared algorithm: an
+  when it is kept: two issuers of one key set URL and algorithms share the set and each answers by its own policy. Of
+  two fetches, the newer set is kept and answered, whichever finishes last. A set keeps only usable keys of a declared algorithm: an
   RSA key of at least 2048 bits, a point on P-256.
 - It runs where the handler runs: in process on Bun, in the Worker on Cloudflare. Both refuse to start a relay whose
   declared issuers, with the build's defaults, differ from the approved artifact's in any field. The test kit takes a
   stand-in for the key set's network (`jwksFetch`), which no production adapter sets.
 - The approval diff shows each issuer the relay trusts. An issuer added, or its `iss`, key set or algorithms changed,
   widens with closer review: whoever holds such a token reaches the handler. A longer `maxAgeMs` widens; a removed
-  issuer and a shorter `maxAgeMs` narrow. `keysUnavailable: 'refuse'` added narrows; removed, it widens, as stale keys
-  verify again for up to 24 h after a failed refresh.
+  issuer and a shorter `maxAgeMs` narrow. `keysUnavailable: 'refuse'` added narrows; removed, it widens, as keys
+  over an hour old verify again for up to 24 h more after a failed refresh.
 
 ## Consequences
 
@@ -178,10 +179,11 @@ and the framework checks the token: the relay's handler never fetches a key set 
   older platform's artifact reader refuses a relay mount with `issuers` (its strict mount schema), so an application
   that declares one deploys only to an installation whose platform release knows it. A stored approval classification
   with issuer lines uses an existing subject kind and review reason, so an older Control reads it. `keysUnavailable`
-  is additive in the same way: an issuer without it compiles to the artifact and digest it had, and an older
-  platform's artifact reader refuses an issuer with it (its strict issuer schema), so an application that declares it
-  deploys only to an installation whose platform release parses it. No installation file, variable or provider state
-  changes.
+  is additive in the same way: an issuer without it compiles to the artifact and digest it had. An application that
+  declares it pins a framework release that has it, and an older platform's Control refuses that pin before reading
+  the contract (`readerFor`: a framework release newer than the platform is refused, upgrade the platform first,
+  ADR-0062). That check is the gate; the older artifact reader's strict issuer schema, which refuses the field, is the
+  backstop. No installation file, variable or provider state changes.
 
 ## Alternatives considered
 
