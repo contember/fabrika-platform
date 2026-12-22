@@ -74,6 +74,16 @@ export interface AzureNamespaceResources {
 	readonly managedEnvironment: string
 	/** The subnet of the installation's network the managed environment is created in, under the same name. */
 	readonly subnet: string
+	/**
+	 * The container app of the namespace's proxy, `p<length of id>-<id>-<env>`: the namespace's one public entry. Apps are
+	 * unique in the whole group, and no application's name starts so.
+	 */
+	readonly proxyApp: string
+	/**
+	 * The proxy's repository, `fabrika/apps/namespace_proxy/<managed environment>`: under the one prefix Control may
+	 * write to, and by its underscore a name no application's repository can have.
+	 */
+	readonly proxyRepository: string
 }
 
 /** The names of a namespace's resources, by the rule of an environment's: never shortened or hashed. */
@@ -81,9 +91,10 @@ export function azureNamespaceResources(id: string, env: string): AzureNamespace
 	if (!NAME_PART.test(id) || !NAME_PART.test(env)) {
 		throw new Error('azure: the namespace id or environment name is not one this provider names resources by')
 	}
-	const name = `n${id.length}-${id}-${env}`
+	const joined = `${id.length}-${id}-${env}`
+	const name = `n${joined}`
 	if (name.length > MAX_APP_NAME) throw new Error('azure: the namespace id and environment name are too long for a managed environment name')
-	return { managedEnvironment: name, subnet: name }
+	return { managedEnvironment: name, subnet: name, proxyApp: `p${joined}`, proxyRepository: `fabrika/apps/namespace_proxy/${name}` }
 }
 
 /** An image of a registry by digest, the only form a container app or a job is given: `<registry>.azurecr.io/<repository>@<digest>`. */
