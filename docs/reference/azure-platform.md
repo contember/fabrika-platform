@@ -90,7 +90,8 @@ The design this page serves is [ADR-0096](../decisions/0096-the-azure-provider-c
   Azure Database for PostgreSQL, DigiCert Global Root G2 (valid until 2038) and Microsoft RSA Root Certificate
   Authority 2017 (until 2042), and no intermediate, because Microsoft changes those unannounced. It says it announces
   a change of root ahead; the file then changes in a release, before Azure's servers do. CI builds the image and checks
-  what it holds. Nothing uploads the source or schedules the run yet.
+  what it holds. `installation/images-build.ts` archives the commit with the operator's git (2.38 or newer), uploads it
+  and builds this image and the proxy's at once, on every run anew; no command runs it yet.
 
 - `installation/platform-services.ts`, over the installation model in `installation/platform-model.ts`: two templates for
   the platform's group, which nothing deploys yet. The first is the manual job that sets the database up, to be run
