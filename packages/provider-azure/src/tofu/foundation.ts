@@ -1,7 +1,7 @@
 // What the OpenTofu module of the installation (`tofu/installation/`) takes from the Resource Manager template's
 // renderer (`installation/template.ts`), written as one file the module reads (`generated/foundation.json`): Control's
 // custom role, the three roles it is assigned and their conditions, and the registry's settings. Each value is read out
-// of the template rendered for a witness model, never restated, so the module holds the rights the template grants or
+// of the applications' group's template rendered for a witness model, never restated, so the module holds the rights the template grants or
 // the check below fails. `bun run --filter @fabrika/provider-azure tofu:foundation` rewrites the file; `--check` and
 // `foundation.test.ts` fail while it is stale. Never edit the file by hand.
 
@@ -10,7 +10,7 @@ import { dirname, resolve } from 'node:path'
 import { REPOSITORY_READER_ROLE } from '../azure/placement'
 import { AZURE_COORDINATES_VERSION } from '../installation/coordinates'
 import { azureInstallationModel } from '../installation/model'
-import { azureFoundationTemplate, REPOSITORY_WRITER_ROLE, ROLE_ASSIGNER_ROLE } from '../installation/template'
+import { azureApplicationsGroupTemplate, REPOSITORY_WRITER_ROLE, ROLE_ASSIGNER_ROLE } from '../installation/template'
 
 export const FOUNDATION_FILE = resolve(import.meta.dir, '../../tofu/installation/generated/foundation.json')
 
@@ -55,7 +55,8 @@ const texts = (value: unknown, what: string): readonly string[] => {
 
 /** The facts, read out of the template rendered for a witness model: none of them depends on the model's values. */
 export function azureFoundationFacts(): AzureFoundationFacts {
-	const template = azureFoundationTemplate(azureInstallationModel({ location: 'westeurope', registry: 'fabrikawitness' }))
+	const witness = azureInstallationModel({ location: 'westeurope', resourceGroup: 'fabrika-witness', registry: 'fabrikawitness' })
+	const template = azureApplicationsGroupTemplate(witness)
 	const ofType = (type: string): readonly Resource[] => template.resources.filter((resource) => resource['type'] === type)
 	const [definition] = ofType('Microsoft.Authorization/roleDefinitions')
 	const [registry] = ofType('Microsoft.ContainerRegistry/registries')

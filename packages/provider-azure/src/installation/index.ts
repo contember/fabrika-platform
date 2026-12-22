@@ -13,18 +13,20 @@ New here, or an agent? Run \`fabrika platform guide --provider=azure\` first.
 
 Commands:
   fabrika platform guide --provider=azure
-  fabrika platform plan  --provider=azure --location=<location> --registry=<name> [--virtual-network=<name>]
+  fabrika platform plan  --provider=azure --location=<location> --resource-group=<name> --registry=<name>
+                         [--platform-resource-group=<name>] [--virtual-network=<name>]
                          [--address-space=<a /16 to /22>] [--control-identity=<name>]
 
-\`plan\` prints the Resource Manager template of the installation's foundation (the virtual network, the registry,
-Control's identity and its rights) and calls nothing. The template names no subscription and no resource group: it
-is deployed into the installation's own group, and its outputs name both. Each option is also read from the variable
-beside it:
-  --location           FABRIKA_AZURE_LOCATION         such as germanywestcentral
-  --registry           FABRIKA_AZURE_REGISTRY          5 to 50 lowercase letters and digits, unique in Azure
-  --virtual-network    FABRIKA_AZURE_VIRTUAL_NETWORK   fabrika unless named
-  --address-space      FABRIKA_AZURE_ADDRESS_SPACE     10.80.0.0/16 unless named
-  --control-identity   FABRIKA_AZURE_CONTROL_IDENTITY  fabrika-control unless named
+\`plan\` prints the Resource Manager template of the installation's foundation (its two resource groups, the virtual
+network, the registry, Control's identity and its rights) and calls nothing. The template is deployed at the
+subscription, names none, and its outputs name it. Each option is also read from the variable beside it:
+  --location                 FABRIKA_AZURE_LOCATION                  such as germanywestcentral
+  --resource-group           FABRIKA_AZURE_RESOURCE_GROUP            the applications' group, which Control acts in
+  --registry                 FABRIKA_AZURE_REGISTRY                  5 to 50 lowercase letters and digits, unique in Azure
+  --platform-resource-group  FABRIKA_AZURE_PLATFORM_RESOURCE_GROUP   the platform's group, <resource group>-platform unless named
+  --virtual-network          FABRIKA_AZURE_VIRTUAL_NETWORK           fabrika unless named
+  --address-space            FABRIKA_AZURE_ADDRESS_SPACE             10.80.0.0/16 unless named
+  --control-identity         FABRIKA_AZURE_CONTROL_IDENTITY          fabrika-control unless named
 `
 
 const COMMANDS: readonly InstallationCommand[] = ['plan', 'guide']
@@ -35,6 +37,8 @@ export const readAzureInstallationGuide = (): Promise<string> => Bun.file(fileUR
 /** Each option of `plan`, with the variable that also names it. */
 const PLAN_OPTIONS = {
 	location: 'FABRIKA_AZURE_LOCATION',
+	'resource-group': 'FABRIKA_AZURE_RESOURCE_GROUP',
+	'platform-resource-group': 'FABRIKA_AZURE_PLATFORM_RESOURCE_GROUP',
 	registry: 'FABRIKA_AZURE_REGISTRY',
 	'virtual-network': 'FABRIKA_AZURE_VIRTUAL_NETWORK',
 	'address-space': 'FABRIKA_AZURE_ADDRESS_SPACE',
@@ -72,12 +76,15 @@ export function parseAzurePlanArgs(
 		if (value === undefined) throw new Error(`--${name} (or ${PLAN_OPTIONS[name]}) is required`)
 		return value
 	}
+	const platformResourceGroup = read('platform-resource-group')
 	const virtualNetwork = read('virtual-network')
 	const addressSpace = read('address-space')
 	const controlIdentity = read('control-identity')
 	return {
 		location: required('location'),
+		resourceGroup: required('resource-group'),
 		registry: required('registry'),
+		...(platformResourceGroup === undefined ? {} : { platformResourceGroup }),
 		...(virtualNetwork === undefined ? {} : { virtualNetwork }),
 		...(addressSpace === undefined ? {} : { addressSpace }),
 		...(controlIdentity === undefined ? {} : { controlIdentity }),
@@ -109,4 +116,12 @@ export const installationCli: InstallationCli = {
 }
 
 export { type AzureInstallationChoices, type AzureInstallationModel, azureInstallationModel } from './model'
-export { type AzureFoundationTemplate, azureFoundationTemplate, CONTROL_ACTIONS, roleAssignerCondition } from './template'
+export {
+	azureApplicationsGroupTemplate,
+	type AzureFoundationTemplate,
+	azureFoundationTemplate,
+	type AzureGroupTemplate,
+	azurePlatformGroupTemplate,
+	CONTROL_ACTIONS,
+	roleAssignerCondition,
+} from './template'

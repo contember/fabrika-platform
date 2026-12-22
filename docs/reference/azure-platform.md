@@ -37,13 +37,19 @@ The design this page serves is [ADR-0096](../decisions/0096-the-azure-provider-c
 
 - `packages/control/src/azure/`: Control's composition for Azure, its variables listed at the top of `provider.ts`.
 - `installation/`: the foundation's template (`fabrika platform plan --provider=azure` prints it and calls nothing)
-  and the operator's guide (`fabrika platform guide --provider=azure`). The template holds the virtual network, the
-  registry in the `AbacRepositoryPermissions` mode, Control's identity, a custom role of the group with the actions
-  Control's clients call and no other (`CONTROL_ACTIONS` in `installation/template.ts`), the right to assign one
-  role, the repository reader, on the registry, and the repository writer role on the applications' repositories
-  (`fabrika/apps/`) alone, which a build's run pushes with. Its outputs are Control's `FABRIKA_AZURE_*` variables
-  and `fabrika_coordinates`, the envelope of ADR-0092 §3 that `installation/coordinates.ts` reads strictly.
-- `tofu/installation/`: the same foundation as an OpenTofu root module, the resource group included, its rights and
+  and the operator's guide (`fabrika platform guide --provider=azure`). The template is deployed at the subscription
+  (`az deployment sub create`) and makes **two resource groups**, each filled by a nested deployment of its own:
+  - the platform's group (`<resourceGroup>-platform` unless named) holds Control's identity, and later the platform's
+    own services;
+  - the applications' group holds the virtual network, the registry in the `AbacRepositoryPermissions` mode, a custom
+    role of the group with the actions Control's clients call and no other (`CONTROL_ACTIONS` in
+    `installation/template.ts`), the right to assign one role, the repository reader, on the registry, and the
+    repository writer role on the applications' repositories (`fabrika/apps/`) alone, which a build's run pushes with.
+
+  Control's role covers the applications' group alone, so it never reaches its own identity or a platform service's.
+  The outputs are Control's `FABRIKA_AZURE_*` variables and `fabrika_coordinates`, the envelope of ADR-0092 §3 that
+  `installation/coordinates.ts` reads strictly; it names both groups and refuses an identity outside the platform's.
+- `tofu/installation/`: the same foundation as an OpenTofu root module, both resource groups included, its rights and
   registry settings generated from the template (`tofu/README.md`). Never applied, without a lock file, and its parity
   test (`tofu.live.test.ts`, gated on `FABRIKA_TEST_TOFU_BIN`) is in no CI job yet: the lock file and a green
   `tofu test` come before the first live installation.
@@ -66,10 +72,10 @@ repositories starting `fabrika/apps/`. The field exists only at the API version 
 
 Open points of the foundation:
 
-- **The platform's own services do not join the installation's resource group as Control's role stands.** The role
-  covers every container app, job and identity of the group, so Control could read another service's app (its secrets
-  among it) and attach another service's identity to a workload of its own, which would end the separation between
-  Control and the Access plane. They get a resource group of their own, or the role is narrowed to names first.
+- **The platform's own services live in the platform's group, never in the applications'.** Control's role covers
+  every container app, job and identity of the applications' group, so a platform service there would let Control read
+  its app (its secrets among it) and attach its identity to a workload of Control's own, which would end the separation
+  between Control and the Access plane. For the same reason Control's own identity is in the platform's group.
 - Each action's name in the custom role is from Microsoft's documentation. A wrong or missing one refuses a call of
   Control's; it grants nothing more. A new call of a client adds its action to `CONTROL_ACTIONS`.
 - What keeps a namespace closed is not the network: every subnet is in one virtual network with no network security
@@ -195,7 +201,10 @@ Open points of the foundation:
    Also a subnet's `PUT`: its provisioning state in the answer, and the code and status of a second subnet written
    into the network at the same moment (read as `AnotherOperationInProgress`, retried).
 10. The foundation's template. First, and before anything else of it, that a role definition deploys in a resource
-    group deployment and is assigned by the id the template names: this is its least certain part. Then that the custom role admits every call
+    group deployment nested in a subscription deployment and is assigned by the id the template names: this is its
+    least certain part. Then that the top-level outputs read the platform deployment's outputs by its resource id, that
+    a role assignment in the applications' group names an identity of the platform's group by its principal id alone,
+    that the custom role admits every call
     Control makes (a deploy and a namespace from end to end), that Control can assign the repository reader role and
     no other, and what a second deployment does to existing subnets.
 11. Isolation: from a container in namespace A, an app of namespace B is unreachable by its internal name and by an

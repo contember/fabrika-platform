@@ -1,26 +1,33 @@
 // The foundation of an Azure installation as a Resource Manager template, rendered from its model alone: what the
-// namespace capability and a deploy need to exist before Control runs, and Control's rights over it. It is deployed
-// into the installation's own resource group by the operator (`az deployment group create`); nothing here calls Azure.
+// namespace capability and a deploy need to exist before Control runs, and Control's rights over it. The operator
+// deploys it at the subscription (`az deployment sub create`); nothing here calls Azure. It makes the installation's
+// two resource groups (`model.ts` says why two) and deploys one nested template into each, the platform's first.
 //
+// The platform's group (`azurePlatformGroupTemplate`):
+// - Control's user-assigned identity. Here and not in the applications' group, so Control's role, which covers every
+//   identity of that group, never reaches its own identity.
+//
+// The applications' group (`azureApplicationsGroupTemplate`), given Control's principal by the platform's deployment:
 // - The virtual network, with no subnet of its own: every namespace's subnet is made in it by Control.
 // - The registry, with no admin user and no anonymous pull, in the role assignment mode that honours a role under a
 //   condition on a repository (`AbacRepositoryPermissions`): an environment's identity reads its own repository only.
-// - Control's user-assigned identity, and three role assignments for it. The first is a custom role of the resource
-//   group, made here, with the actions the provider's clients call and no other (`CONTROL_ACTIONS`): no built-in
-//   `Contributor`, which would let Control rewrite the registry (its role assignment mode, its admin user, its tokens)
-//   and own everything else that is ever put into the group. The second is `Role Based Access Control Administrator`
-//   on the registry under a condition that lets it assign and remove one role only, the repository reader, to service
-//   principals only. The custom role holds no role assignment action, so that condition is the whole of what Control
-//   can grant. The third is `Container Registry Repository Writer` on the registry under a condition that holds its
-//   reads and writes to the applications' repositories (`fabrika/apps/`): a build's run reaches the registry as its
-//   caller, Control (`azure/acr.ts`), because a registry in this mode gives a run no access to itself of its own.
+// - Three role assignments for Control's identity. The first is a custom role of the group, made here, with the actions
+//   the provider's clients call and no other (`CONTROL_ACTIONS`): no built-in `Contributor`, which would let Control
+//   rewrite the registry (its role assignment mode, its admin user, its tokens) and own everything else that is ever put
+//   into the group. The second is `Role Based Access Control Administrator` on the registry under a condition that lets
+//   it assign and remove one role only, the repository reader, to service principals only. The custom role holds no
+//   role assignment action, so that condition is the whole of what Control can grant. The third is
+//   `Container Registry Repository Writer` on the registry under a condition that holds its reads and writes to the
+//   applications' repositories (`fabrika/apps/`): a build's run reaches the registry as its caller, Control
+//   (`azure/acr.ts`), because a registry in this mode gives a run no access to itself of its own.
 //
-// NOT IN IT YET: the platform's own services (IAM, Control, Operations and their database, storage and container
-// apps), so this template makes no running installation. The custom role covers every container app, job and identity
-// of the group, so those services do not join this group as it stands: they get a group of their own, or the role is
-// narrowed to names first.
+// NOT IN IT YET: the platform's own services (IAM, Control, Operations and their network, database, storage and
+// container apps), so this template makes no running installation. They go into the platform's group.
 //
-// UNVERIFIED, from Microsoft's template reference and none deployed: the registry's API version and the mode's value;
+// UNVERIFIED, from Microsoft's template reference and none deployed: the resource groups' and deployments' API version,
+// that a nested deployment's outputs are read at the subscription by the deployment's resource id, and that an
+// identity of one group may hold role assignments in another (Azure's documentation says a principal is not bound to a
+// group); the registry's API version and the mode's value;
 // each action's name in the custom role (a wrong one refuses a call of Control's, it grants nothing more); that a
 // role definition deploys into a resource group and is assigned by that id; the conditions' text (Microsoft's own
 // examples for one role and one principal type, and for a repository prefix; the ABAC page lists the writer among the
@@ -35,6 +42,11 @@ import { AZURE_COORDINATES_OUTPUT, AZURE_COORDINATES_VERSION } from './coordinat
 import type { AzureInstallationModel } from './model'
 
 export const REGISTRY_TEMPLATE_API_VERSION = '2026-11-01'
+/** `Microsoft.Resources`: the resource groups and the nested deployments. */
+export const RESOURCES_API_VERSION = '2024-03-01'
+/** The nested deployment of each group, named the same in every installation: each lives in its own group. */
+export const AZURE_PLATFORM_DEPLOYMENT = 'fabrika-platform'
+export const AZURE_APPLICATIONS_DEPLOYMENT = 'fabrika-applications'
 /** `Role Based Access Control Administrator`: role assignments, here under a condition. */
 export const ROLE_ASSIGNER_ROLE = 'f58310d9-a9f6-439a-9e8d-f62e7b41a168'
 /** `Container Registry Repository Writer`: reads and writes images, tags and metadata of repositories, under a condition. */
@@ -79,12 +91,29 @@ export const CONTROL_ACTIONS: readonly string[] = [
 
 type Json = string | number | boolean | null | readonly Json[] | { readonly [key: string]: Json }
 
-export interface AzureFoundationTemplate {
+type Resource = { readonly [key: string]: Json }
+type Outputs = { readonly [name: string]: { readonly type: string; readonly value: Json } }
+
+// Both are type aliases, not interfaces, so a group's template is itself a `Json` value its deployment carries.
+/** A template deployed into one resource group: each group's nested template. */
+export type AzureGroupTemplate = {
 	readonly $schema: string
 	readonly contentVersion: string
-	readonly resources: readonly { readonly [key: string]: Json }[]
-	readonly outputs: { readonly [name: string]: { readonly type: string; readonly value: Json } }
+	readonly parameters: { readonly [name: string]: { readonly type: string } }
+	readonly resources: readonly Resource[]
+	readonly outputs: Outputs
 }
+
+/** The template the operator deploys at the subscription: the two groups and a deployment into each. */
+export type AzureFoundationTemplate = {
+	readonly $schema: string
+	readonly contentVersion: string
+	readonly resources: readonly Resource[]
+	readonly outputs: Outputs
+}
+
+const GROUP_SCHEMA = 'https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#'
+const SUBSCRIPTION_SCHEMA = 'https://schema.management.azure.com/schemas/2018-05-01/subscriptionDeploymentTemplate.json#'
 
 /**
  * The condition of Control's right to assign roles: a write or a delete of a role assignment is allowed only for the
@@ -113,18 +142,48 @@ export function repositoryWriteCondition(): string {
 	return `((${actions.join(' AND ')}) OR (${named}))`
 }
 
-/** The foundation's template. `model` is one `azureInstallationModel` checked, so every name is in its one form. */
-export function azureFoundationTemplate(model: AzureInstallationModel): AzureFoundationTemplate {
+/** The parameter the applications' group's template takes: Control's principal, from the platform's deployment. */
+export const CONTROL_PRINCIPAL_PARAMETER = 'controlPrincipalId'
+
+/**
+ * The platform's group: Control's identity. Its outputs are what the subscription's template and the applications'
+ * group read of it. `model` is one `azureInstallationModel` checked, so every name is in its one form.
+ */
+export function azurePlatformGroupTemplate(model: AzureInstallationModel): AzureGroupTemplate {
 	const identityId = `resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', '${model.controlIdentity}')`
+	const identity = (property: string): string => `[reference(${identityId}, '${IDENTITY_API_VERSION}').${property}]`
+	return {
+		$schema: GROUP_SCHEMA,
+		contentVersion: '1.0.0.0',
+		parameters: {},
+		resources: [
+			{
+				type: 'Microsoft.ManagedIdentity/userAssignedIdentities',
+				apiVersion: IDENTITY_API_VERSION,
+				name: model.controlIdentity,
+				location: model.location,
+			},
+		],
+		outputs: {
+			controlPrincipalId: { type: 'string', value: identity('principalId') },
+			controlClientId: { type: 'string', value: identity('clientId') },
+			controlIdentityId: { type: 'string', value: `[${identityId}]` },
+		},
+	}
+}
+
+/** The applications' group: the network, the registry and Control's rights, for the principal it is given. */
+export function azureApplicationsGroupTemplate(model: AzureInstallationModel): AzureGroupTemplate {
 	const registryId = `resourceId('Microsoft.ContainerRegistry/registries', '${model.registry}')`
-	const principal = `[reference(${identityId}, '${IDENTITY_API_VERSION}').principalId]`
+	const principal = `[parameters('${CONTROL_PRINCIPAL_PARAMETER}')]`
 	const role = (id: string): string => `[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', '${id}')]`
 	// The custom role's name is derived from the group, so two installations in one subscription hold two roles.
 	const controlRoleName = `guid(resourceGroup().id, '${model.controlIdentity}', 'role')`
 	const controlRoleId = `resourceId('Microsoft.Authorization/roleDefinitions', ${controlRoleName})`
 	return {
-		$schema: 'https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#',
+		$schema: GROUP_SCHEMA,
 		contentVersion: '1.0.0.0',
+		parameters: { [CONTROL_PRINCIPAL_PARAMETER]: { type: 'string' } },
 		resources: [
 			{
 				type: 'Microsoft.Network/virtualNetworks',
@@ -142,19 +201,13 @@ export function azureFoundationTemplate(model: AzureInstallationModel): AzureFou
 				properties: { adminUserEnabled: false, anonymousPullEnabled: false, roleAssignmentMode: 'AbacRepositoryPermissions' },
 			},
 			{
-				type: 'Microsoft.ManagedIdentity/userAssignedIdentities',
-				apiVersion: IDENTITY_API_VERSION,
-				name: model.controlIdentity,
-				location: model.location,
-			},
-			{
 				type: 'Microsoft.Authorization/roleDefinitions',
 				apiVersion: ROLE_ASSIGNMENT_API_VERSION,
 				name: `[${controlRoleName}]`,
 				properties: {
 					// It is unique in its directory, and a group's name repeats across subscriptions: the subscription is in it too.
 					roleName: `[concat('fabrika Control of ', resourceGroup().name, ' in ', subscription().subscriptionId)]`,
-					description: "What fabrika's Control calls in its installation's resource group.",
+					description: "What fabrika's Control calls in its installation's applications' resource group.",
 					type: 'CustomRole',
 					permissions: [{ actions: CONTROL_ACTIONS, notActions: [], dataActions: [], notDataActions: [] }],
 					assignableScopes: ['[resourceGroup().id]'],
@@ -164,7 +217,7 @@ export function azureFoundationTemplate(model: AzureInstallationModel): AzureFou
 				type: 'Microsoft.Authorization/roleAssignments',
 				apiVersion: ROLE_ASSIGNMENT_API_VERSION,
 				name: `[guid(resourceGroup().id, '${model.controlIdentity}', 'control')]`,
-				dependsOn: [`[${identityId}]`, `[${controlRoleId}]`],
+				dependsOn: [`[${controlRoleId}]`],
 				properties: { roleDefinitionId: `[${controlRoleId}]`, principalId: principal, principalType: 'ServicePrincipal' },
 			},
 			{
@@ -173,7 +226,7 @@ export function azureFoundationTemplate(model: AzureInstallationModel): AzureFou
 				name: `[guid(${registryId}, '${model.controlIdentity}', '${ROLE_ASSIGNER_ROLE}')]`,
 				// An extension resource's scope in the relative form Microsoft's template reference shows.
 				scope: `Microsoft.ContainerRegistry/registries/${model.registry}`,
-				dependsOn: [`[${identityId}]`, `[${registryId}]`],
+				dependsOn: [`[${registryId}]`],
 				properties: {
 					roleDefinitionId: role(ROLE_ASSIGNER_ROLE),
 					principalId: principal,
@@ -187,7 +240,7 @@ export function azureFoundationTemplate(model: AzureInstallationModel): AzureFou
 				apiVersion: ROLE_ASSIGNMENT_API_VERSION,
 				name: `[guid(${registryId}, '${model.controlIdentity}', '${REPOSITORY_WRITER_ROLE}')]`,
 				scope: `Microsoft.ContainerRegistry/registries/${model.registry}`,
-				dependsOn: [`[${identityId}]`, `[${registryId}]`],
+				dependsOn: [`[${registryId}]`],
 				properties: {
 					roleDefinitionId: role(REPOSITORY_WRITER_ROLE),
 					principalId: principal,
@@ -197,17 +250,64 @@ export function azureFoundationTemplate(model: AzureInstallationModel): AzureFou
 				},
 			},
 		],
+		outputs: {},
+	}
+}
+
+/**
+ * The foundation's template, deployed at the subscription: the two groups, the platform's deployment, then the
+ * applications' with the principal the platform's answered.
+ */
+export function azureFoundationTemplate(model: AzureInstallationModel): AzureFoundationTemplate {
+	const group = (name: string): Resource => ({
+		type: 'Microsoft.Resources/resourceGroups',
+		apiVersion: RESOURCES_API_VERSION,
+		name,
+		location: model.location,
+	})
+	const groupId = (name: string): string => `[subscriptionResourceId('Microsoft.Resources/resourceGroups', '${name}')]`
+	const platformDeployment = `resourceId('${model.platformResourceGroup}', 'Microsoft.Resources/deployments', '${AZURE_PLATFORM_DEPLOYMENT}')`
+	const platform = (output: string): string => `[reference(${platformDeployment}, '${RESOURCES_API_VERSION}').outputs.${output}.value]`
+	const deployment = (name: string, into: string, template: AzureGroupTemplate, dependsOn: readonly string[], parameters: Json): Resource => ({
+		type: 'Microsoft.Resources/deployments',
+		apiVersion: RESOURCES_API_VERSION,
+		name,
+		resourceGroup: into,
+		dependsOn,
+		properties: {
+			mode: 'Incremental',
+			// The nested template's expressions are its own: `resourceGroup()` is the group it is deployed into.
+			expressionEvaluationOptions: { scope: 'inner' },
+			template,
+			parameters,
+		},
+	})
+	return {
+		$schema: SUBSCRIPTION_SCHEMA,
+		contentVersion: '1.0.0.0',
+		resources: [
+			group(model.resourceGroup),
+			group(model.platformResourceGroup),
+			deployment(AZURE_PLATFORM_DEPLOYMENT, model.platformResourceGroup, azurePlatformGroupTemplate(model), [groupId(model.platformResourceGroup)], {}),
+			deployment(
+				AZURE_APPLICATIONS_DEPLOYMENT,
+				model.resourceGroup,
+				azureApplicationsGroupTemplate(model),
+				[groupId(model.resourceGroup), `[${platformDeployment}]`],
+				{ [CONTROL_PRINCIPAL_PARAMETER]: { value: platform('controlPrincipalId') } },
+			),
+		],
 		outputs: {
-			// Each of Control's `FABRIKA_AZURE_*` variables, answered by the deployment itself: the subscription and the
-			// group are where the template was deployed, never what a plan was told.
-			FABRIKA_AZURE_CLIENT_ID: { type: 'string', value: `[reference(${identityId}, '${IDENTITY_API_VERSION}').clientId]` },
+			// Each of Control's `FABRIKA_AZURE_*` variables, answered by the deployment: the subscription is where the
+			// template was deployed, never what a plan was told.
+			FABRIKA_AZURE_CLIENT_ID: { type: 'string', value: platform('controlClientId') },
 			FABRIKA_AZURE_SUBSCRIPTION_ID: { type: 'string', value: '[subscription().subscriptionId]' },
-			FABRIKA_AZURE_RESOURCE_GROUP: { type: 'string', value: '[resourceGroup().name]' },
+			FABRIKA_AZURE_RESOURCE_GROUP: { type: 'string', value: model.resourceGroup },
 			FABRIKA_AZURE_LOCATION: { type: 'string', value: model.location },
 			FABRIKA_AZURE_REGISTRY: { type: 'string', value: model.registry },
 			FABRIKA_AZURE_VIRTUAL_NETWORK: { type: 'string', value: model.virtualNetwork },
 			// The identity Control's container app is given.
-			controlIdentityId: { type: 'string', value: `[${identityId}]` },
+			controlIdentityId: { type: 'string', value: platform('controlIdentityId') },
 			// The same, as the one envelope the OpenTofu module answers too (`coordinates.ts`, ADR-0092 §3).
 			[AZURE_COORDINATES_OUTPUT]: {
 				type: 'object',
@@ -216,11 +316,12 @@ export function azureFoundationTemplate(model: AzureInstallationModel): AzureFou
 					version: AZURE_COORDINATES_VERSION,
 					payload: {
 						subscriptionId: '[subscription().subscriptionId]',
-						resourceGroup: '[resourceGroup().name]',
+						resourceGroup: model.resourceGroup,
+						platformResourceGroup: model.platformResourceGroup,
 						location: model.location,
 						registry: model.registry,
 						virtualNetwork: model.virtualNetwork,
-						control: { clientId: `[reference(${identityId}, '${IDENTITY_API_VERSION}').clientId]`, identityId: `[${identityId}]` },
+						control: { clientId: platform('controlClientId'), identityId: platform('controlIdentityId') },
 					},
 				},
 			},

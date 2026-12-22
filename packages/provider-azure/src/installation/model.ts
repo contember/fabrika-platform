@@ -1,29 +1,43 @@
 // What an operator chooses for an Azure installation's foundation, each value in its one checked form. The template
-// (`template.ts`) is rendered from this alone. The subscription and the resource group are not choices of the
-// template: it is deployed into one, and its outputs name both.
+// (`template.ts`) is rendered from this alone. The subscription is not a choice of the template: it is deployed into
+// one, and its outputs name it.
+//
+// An installation is two resource groups. The applications' group holds what Control creates and changes (every
+// namespace's subnet and managed environment, every environment's container app, job and identity) and what those
+// need (the network, the registry); Control's custom role covers that group. The platform's group holds the
+// platform's own resources, Control's identity first among them, out of that role's reach: a role over every identity
+// of a group could otherwise attach Control's own identity to an application's workload.
 
 import { REGISTRY } from '../azure/acr'
+import { RESOURCE_GROUP } from '../azure/arm'
 import { IDENTITY_NAME, isNetworkAddress, LOCATION, NETWORK_NAME } from '../azure/placement'
 
 export const AZURE_DEFAULT_VIRTUAL_NETWORK = 'fabrika'
 export const AZURE_DEFAULT_ADDRESS_SPACE = '10.80.0.0/16'
 export const AZURE_DEFAULT_CONTROL_IDENTITY = 'fabrika-control'
+/** The platform's group, when the operator names none: the applications' group's name with this suffix. */
+export const AZURE_PLATFORM_GROUP_SUFFIX = '-platform'
 
 /** An IPv4 range of /16 to /22 on a network address: room for 32 to 2048 namespaces of a /27 each. */
 const ADDRESS_SPACE = /^(?:\d{1,3}\.){3}\d{1,3}\/(?:1[6-9]|2[0-2])$/
 
 export interface AzureInstallationModel {
 	readonly location: string
+	/** The applications' resource group: what Control creates and changes, and Control's role over it. */
+	readonly resourceGroup: string
+	/** The platform's resource group: the platform's own resources, out of reach of Control's role. */
+	readonly platformResourceGroup: string
 	/** The registry's name, unique in Azure: 5 to 50 lowercase letters and digits. */
 	readonly registry: string
 	readonly virtualNetwork: string
 	/** The virtual network's address range. Every namespace's subnet is a prefix inside it. */
 	readonly addressSpace: string
-	/** The user-assigned identity Control acts as. */
+	/** The user-assigned identity Control acts as, in the platform's group. */
 	readonly controlIdentity: string
 }
 
-export type AzureInstallationChoices = Pick<AzureInstallationModel, 'location' | 'registry'> & {
+export type AzureInstallationChoices = Pick<AzureInstallationModel, 'location' | 'resourceGroup' | 'registry'> & {
+	readonly platformResourceGroup?: string
 	readonly virtualNetwork?: string
 	readonly addressSpace?: string
 	readonly controlIdentity?: string
@@ -36,6 +50,8 @@ const isAddressSpace = (range: string): boolean => ADDRESS_SPACE.test(range) && 
 export function azureInstallationModel(choices: AzureInstallationChoices): AzureInstallationModel {
 	const model: AzureInstallationModel = {
 		location: choices.location,
+		resourceGroup: choices.resourceGroup,
+		platformResourceGroup: choices.platformResourceGroup ?? `${choices.resourceGroup}${AZURE_PLATFORM_GROUP_SUFFIX}`,
 		registry: choices.registry,
 		virtualNetwork: choices.virtualNetwork ?? AZURE_DEFAULT_VIRTUAL_NETWORK,
 		addressSpace: choices.addressSpace ?? AZURE_DEFAULT_ADDRESS_SPACE,
@@ -45,6 +61,18 @@ export function azureInstallationModel(choices: AzureInstallationChoices): Azure
 		throw new Error(`azure installation: ${what}`)
 	}
 	if (!LOCATION.test(model.location)) refuse('the location is not a name such as germanywestcentral')
+	if (!RESOURCE_GROUP.test(model.resourceGroup)) refuse("the applications' resource group is not a resource group's name")
+	if (!RESOURCE_GROUP.test(model.platformResourceGroup)) {
+		refuse(
+			choices.platformResourceGroup === undefined
+				? "the platform's resource group, the applications' group's name with -platform, is too long: name it"
+				: "the platform's resource group is not a resource group's name",
+		)
+	}
+	// Resource Manager compares a group's name without regard to case.
+	if (model.platformResourceGroup.toLowerCase() === model.resourceGroup.toLowerCase()) {
+		refuse("the platform's resource group is the applications' group: they are two")
+	}
 	if (!REGISTRY.test(model.registry)) refuse('the registry is not 5 to 50 lowercase letters and digits')
 	if (!NETWORK_NAME.test(model.virtualNetwork)) refuse('the virtual network is not a name')
 	if (!isAddressSpace(model.addressSpace)) refuse('the address space is not an IPv4 range of /16 to /22 on its network address')

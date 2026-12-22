@@ -6,11 +6,12 @@ output "fabrika_coordinates" {
     provider = "azure"
     version  = local.foundation.coordinates_version
     payload = {
-      subscriptionId = var.subscription_id
-      resourceGroup  = azurerm_resource_group.installation.name
-      location       = var.location
-      registry       = azurerm_container_registry.registry.name
-      virtualNetwork = azurerm_virtual_network.installation.name
+      subscriptionId        = var.subscription_id
+      resourceGroup         = azurerm_resource_group.installation.name
+      platformResourceGroup = azurerm_resource_group.platform.name
+      location              = var.location
+      registry              = azurerm_container_registry.registry.name
+      virtualNetwork        = azurerm_virtual_network.installation.name
       control = {
         clientId   = azurerm_user_assigned_identity.control.client_id
         identityId = azurerm_user_assigned_identity.control.id

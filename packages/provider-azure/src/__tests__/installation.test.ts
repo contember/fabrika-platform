@@ -6,28 +6,47 @@ import { REPOSITORY_READER_ROLE } from '../azure/placement'
 import { azurePlanOutput, installationCli, parseAzurePlanArgs, readAzureInstallationGuide } from '../installation'
 import { type AzureInstallationChoices, azureInstallationModel } from '../installation/model'
 import {
+	AZURE_APPLICATIONS_DEPLOYMENT,
+	AZURE_PLATFORM_DEPLOYMENT,
+	azureApplicationsGroupTemplate,
+	type AzureFoundationTemplate,
 	azureFoundationTemplate,
+	type AzureGroupTemplate,
+	azurePlatformGroupTemplate,
 	CONTROL_ACTIONS,
+	CONTROL_PRINCIPAL_PARAMETER,
 	CONTROL_REPOSITORY_PREFIX,
 	REPOSITORY_WRITER_ROLE,
 	repositoryWriteCondition,
+	RESOURCES_API_VERSION,
 	ROLE_ASSIGNER_ROLE,
 	roleAssignerCondition,
 } from '../installation/template'
 import { azureEnvironmentResources } from '../resources'
 
-const choices: AzureInstallationChoices = { location: 'germanywestcentral', registry: 'fabrikaprod' }
-const ARGV = ['--location=germanywestcentral']
+const choices: AzureInstallationChoices = { location: 'germanywestcentral', resourceGroup: 'fabrika-prod', registry: 'fabrikaprod' }
+const ARGV = ['--location=germanywestcentral', '--resource-group=fabrika-prod']
 
 describe('the installation model', () => {
 	test('fills the defaults', () => {
 		const model = azureInstallationModel(choices)
-		expect(model).toEqual({ ...choices, virtualNetwork: 'fabrika', addressSpace: '10.80.0.0/16', controlIdentity: 'fabrika-control' })
+		expect(model).toEqual({
+			...choices,
+			platformResourceGroup: 'fabrika-prod-platform',
+			virtualNetwork: 'fabrika',
+			addressSpace: '10.80.0.0/16',
+			controlIdentity: 'fabrika-control',
+		})
+		expect(azureInstallationModel({ ...choices, platformResourceGroup: 'fabrika-core' }).platformResourceGroup).toBe('fabrika-core')
 	})
 
 	test('refuses a choice outside its form, naming the choice and never its value', () => {
 		const cases: readonly (readonly [Partial<AzureInstallationChoices>, string])[] = [
 			[{ location: 'Germany West' }, 'location'],
+			[{ resourceGroup: 'group/../other' }, "applications' resource group"],
+			[{ platformResourceGroup: 'group.' }, "platform's resource group"],
+			// One name for both, told apart by case alone, is one group to Resource Manager.
+			[{ platformResourceGroup: 'FABRIKA-PROD' }, "the platform's resource group is the applications' group"],
 			[{ registry: 'with-dash' }, 'registry'],
 			[{ virtualNetwork: "net'); drop" }, 'virtual network'],
 			[{ addressSpace: '10.80.0.0/8' }, 'address space'],
@@ -47,14 +66,70 @@ describe('the installation model', () => {
 		}
 		expect(azureInstallationModel({ ...choices, addressSpace: '10.80.4.0/22' }).addressSpace).toBe('10.80.4.0/22')
 	})
+
+	test("asks for the platform's group by name when the default would be too long", () => {
+		const long = 'g'.repeat(85)
+		expect(() => azureInstallationModel({ ...choices, resourceGroup: long })).toThrow('too long: name it')
+		expect(azureInstallationModel({ ...choices, resourceGroup: long, platformResourceGroup: 'fabrika-core' }).resourceGroup).toBe(long)
+	})
 })
 
 describe('the foundation template', () => {
-	const template = azureFoundationTemplate(azureInstallationModel(choices))
-	const ofType = (type: string) => template.resources.filter((resource) => resource['type'] === type)
+	const model = azureInstallationModel(choices)
+	const foundation = azureFoundationTemplate(model)
+	const template = azureApplicationsGroupTemplate(model)
+	const platform = azurePlatformGroupTemplate(model)
+	const ofType = (type: string, from: AzureGroupTemplate | AzureFoundationTemplate = template) =>
+		from.resources.filter((resource) => resource['type'] === type)
 
-	test('holds the network without a subnet, the registry in the conditioned mode, and the identity', () => {
-		expect(template.resources).toHaveLength(7)
+	test('is deployed at the subscription: two groups, the platform deployed first, Control given to the applications', () => {
+		expect(foundation.$schema).toContain('subscriptionDeploymentTemplate.json')
+		expect(ofType('Microsoft.Resources/resourceGroups', foundation)).toMatchObject([
+			{ name: 'fabrika-prod', location: 'germanywestcentral' },
+			{ name: 'fabrika-prod-platform', location: 'germanywestcentral' },
+		])
+		const [first, second] = ofType('Microsoft.Resources/deployments', foundation)
+		expect(first).toMatchObject({
+			name: AZURE_PLATFORM_DEPLOYMENT,
+			resourceGroup: 'fabrika-prod-platform',
+			dependsOn: ["[subscriptionResourceId('Microsoft.Resources/resourceGroups', 'fabrika-prod-platform')]"],
+			properties: { mode: 'Incremental', expressionEvaluationOptions: { scope: 'inner' }, parameters: {} },
+		})
+		expect(JSON.stringify(first?.['properties'])).toContain(JSON.stringify(platform))
+		const platformDeployment = `resourceId('fabrika-prod-platform', 'Microsoft.Resources/deployments', '${AZURE_PLATFORM_DEPLOYMENT}')`
+		const answered = (output: string): string => `[reference(${platformDeployment}, '${RESOURCES_API_VERSION}').outputs.${output}.value]`
+		expect(second).toMatchObject({
+			name: AZURE_APPLICATIONS_DEPLOYMENT,
+			resourceGroup: 'fabrika-prod',
+			dependsOn: ["[subscriptionResourceId('Microsoft.Resources/resourceGroups', 'fabrika-prod')]", `[${platformDeployment}]`],
+			properties: {
+				expressionEvaluationOptions: { scope: 'inner' },
+				parameters: { [CONTROL_PRINCIPAL_PARAMETER]: { value: answered('controlPrincipalId') } },
+			},
+		})
+		expect(JSON.stringify(second?.['properties'])).toContain(JSON.stringify(template))
+		// Every variable of Control's is answered by the deployment: the subscription is where it ran.
+		expect(foundation.outputs).toMatchObject({
+			FABRIKA_AZURE_CLIENT_ID: { value: answered('controlClientId') },
+			FABRIKA_AZURE_SUBSCRIPTION_ID: { value: '[subscription().subscriptionId]' },
+			FABRIKA_AZURE_RESOURCE_GROUP: { value: 'fabrika-prod' },
+			FABRIKA_AZURE_LOCATION: { value: 'germanywestcentral' },
+			FABRIKA_AZURE_REGISTRY: { value: 'fabrikaprod' },
+			FABRIKA_AZURE_VIRTUAL_NETWORK: { value: 'fabrika' },
+			controlIdentityId: { value: answered('controlIdentityId') },
+		})
+	})
+
+	test("holds Control's identity in the platform's group, out of the applications' group", () => {
+		expect(platform.resources).toHaveLength(1)
+		expect(ofType('Microsoft.ManagedIdentity/userAssignedIdentities', platform)).toMatchObject([{ name: 'fabrika-control' }])
+		expect(ofType('Microsoft.ManagedIdentity/userAssignedIdentities')).toEqual([])
+		expect(Object.keys(platform.outputs).sort()).toEqual(['controlClientId', 'controlIdentityId', 'controlPrincipalId'])
+	})
+
+	test('holds the network without a subnet and the registry in the conditioned mode', () => {
+		expect(template.resources).toHaveLength(6)
+		expect(template.parameters).toEqual({ [CONTROL_PRINCIPAL_PARAMETER]: { type: 'string' } })
 		expect(ofType('Microsoft.Network/virtualNetworks')).toMatchObject([
 			{ name: 'fabrika', location: 'germanywestcentral', properties: { addressSpace: { addressPrefixes: ['10.80.0.0/16'] } } },
 		])
@@ -65,17 +140,6 @@ describe('the foundation template', () => {
 				properties: { adminUserEnabled: false, anonymousPullEnabled: false, roleAssignmentMode: 'AbacRepositoryPermissions' },
 			},
 		])
-		expect(ofType('Microsoft.ManagedIdentity/userAssignedIdentities')).toMatchObject([{ name: 'fabrika-control' }])
-		// Every variable of Control's is answered by the deployment: the subscription and the group are where it ran.
-		expect(template.outputs).toMatchObject({
-			FABRIKA_AZURE_SUBSCRIPTION_ID: { value: '[subscription().subscriptionId]' },
-			FABRIKA_AZURE_RESOURCE_GROUP: { value: '[resourceGroup().name]' },
-			FABRIKA_AZURE_LOCATION: { value: 'germanywestcentral' },
-			FABRIKA_AZURE_REGISTRY: { value: 'fabrikaprod' },
-			FABRIKA_AZURE_VIRTUAL_NETWORK: { value: 'fabrika' },
-		})
-		expect(Object.keys(template.outputs)).toContain('FABRIKA_AZURE_CLIENT_ID')
-		expect(Object.keys(template.outputs)).toContain('controlIdentityId')
 	})
 
 	test('gives Control a role of its own calls in the group, and the right to assign one role only', () => {
@@ -93,8 +157,13 @@ describe('the foundation template', () => {
 		const [contributor, assigner, writer] = ofType('Microsoft.Authorization/roleAssignments')
 		const roleName = "guid(resourceGroup().id, 'fabrika-control', 'role')"
 		expect(definition?.['name']).toBe(`[${roleName}]`)
+		const principal = `[parameters('${CONTROL_PRINCIPAL_PARAMETER}')]`
 		expect(contributor).toMatchObject({
-			properties: { roleDefinitionId: `[resourceId('Microsoft.Authorization/roleDefinitions', ${roleName})]`, principalType: 'ServicePrincipal' },
+			properties: {
+				roleDefinitionId: `[resourceId('Microsoft.Authorization/roleDefinitions', ${roleName})]`,
+				principalId: principal,
+				principalType: 'ServicePrincipal',
+			},
 		})
 		// The group's role carries no condition and no scope of its own; the registry's carries both.
 		expect(contributor).not.toHaveProperty('scope')
@@ -103,6 +172,7 @@ describe('the foundation template', () => {
 			scope: 'Microsoft.ContainerRegistry/registries/fabrikaprod',
 			properties: {
 				roleDefinitionId: `[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', '${ROLE_ASSIGNER_ROLE}')]`,
+				principalId: principal,
 				principalType: 'ServicePrincipal',
 				condition: roleAssignerCondition(),
 				conditionVersion: '2.0',
@@ -113,6 +183,7 @@ describe('the foundation template', () => {
 			scope: 'Microsoft.ContainerRegistry/registries/fabrikaprod',
 			properties: {
 				roleDefinitionId: `[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', '${REPOSITORY_WRITER_ROLE}')]`,
+				principalId: principal,
 				principalType: 'ServicePrincipal',
 				condition: repositoryWriteCondition(),
 				conditionVersion: '2.0',
@@ -120,7 +191,7 @@ describe('the foundation template', () => {
 		})
 		// No two assignments share a name, and the same model names them the same again.
 		expect(new Set([contributor, assigner, writer].map((assignment) => assignment?.['name'])).size).toBe(3)
-		expect(JSON.stringify(azureFoundationTemplate(azureInstallationModel(choices)))).toBe(JSON.stringify(template))
+		expect(JSON.stringify(azureFoundationTemplate(azureInstallationModel(choices)))).toBe(JSON.stringify(foundation))
 	})
 
 	test("the writer's condition holds each of its reads and writes to the applications' repositories", () => {
@@ -152,10 +223,16 @@ describe('the commands', () => {
 		const variables = { FABRIKA_AZURE_REGISTRY: 'fabrikaprod', FABRIKA_AZURE_ADDRESS_SPACE: '10.99.0.0/16' }
 		expect(parseAzurePlanArgs(ARGV, variables).addressSpace).toBe('10.99.0.0/16')
 		expect(parseAzurePlanArgs([...ARGV, '--address-space=10.90.0.0/16'], variables).addressSpace).toBe('10.90.0.0/16')
+		expect(parseAzurePlanArgs([...ARGV, '--platform-resource-group=fabrika-core'], variables).platformResourceGroup).toBe('fabrika-core')
+		expect(parseAzurePlanArgs(ARGV, { ...variables, FABRIKA_AZURE_PLATFORM_RESOURCE_GROUP: 'core' }).platformResourceGroup).toBe('core')
+		expect(parseAzurePlanArgs(ARGV, variables)).not.toHaveProperty('platformResourceGroup')
 	})
 
 	test('plan refuses a missing choice, an unknown argument and one given twice', () => {
 		expect(() => parseAzurePlanArgs(ARGV, {})).toThrow('--registry (or FABRIKA_AZURE_REGISTRY) is required')
+		expect(() => parseAzurePlanArgs(['--location=germanywestcentral', '--registry=fabrikaprod'], {})).toThrow(
+			'--resource-group (or FABRIKA_AZURE_RESOURCE_GROUP) is required',
+		)
 		expect(() => parseAzurePlanArgs([...ARGV, '--sku=Premium'], {})).toThrow('Unexpected Azure plan argument --sku')
 		expect(() => parseAzurePlanArgs([...ARGV, 'fabrikaprod'], {})).toThrow('Unexpected Azure plan argument;')
 		expect(() => parseAzurePlanArgs([...ARGV, '--registry=one11', '--registry=two22'], {})).toThrow('given twice')

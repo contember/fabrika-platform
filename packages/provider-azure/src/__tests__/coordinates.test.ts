@@ -15,11 +15,12 @@ import { azureFoundationTemplate } from '../installation/template'
 const SUBSCRIPTION = '00000000-1111-4222-8333-444444444444'
 const CLIENT = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee'
 const IDENTITY =
-	`/subscriptions/${SUBSCRIPTION}/resourceGroups/fabrika-prod/providers/Microsoft.ManagedIdentity/userAssignedIdentities/fabrika-control`
+	`/subscriptions/${SUBSCRIPTION}/resourceGroups/fabrika-prod-platform/providers/Microsoft.ManagedIdentity/userAssignedIdentities/fabrika-control`
 
 const COORDINATES: AzureCoordinates = {
 	subscriptionId: SUBSCRIPTION,
 	resourceGroup: 'fabrika-prod',
+	platformResourceGroup: 'fabrika-prod-platform',
 	location: 'germanywestcentral',
 	registry: 'fabrikaprod',
 	virtualNetwork: 'fabrika',
@@ -41,7 +42,7 @@ describe('the coordinates', () => {
 	test('are read as the envelope holds them', () => {
 		expect(parseAzureCoordinates(ENVELOPE)).toEqual(COORDINATES)
 		// Resource Manager answers a group's name in the case it chose; the identity's path may spell it otherwise.
-		const shouted = { ...COORDINATES, control: { clientId: CLIENT, identityId: IDENTITY.replace('fabrika-prod', 'FABRIKA-PROD') } }
+		const shouted = { ...COORDINATES, control: { clientId: CLIENT, identityId: IDENTITY.replace('fabrika-prod-platform', 'FABRIKA-PROD-PLATFORM') } }
 		expect(parseAzureCoordinates({ ...ENVELOPE, payload: shouted })).toEqual(shouted)
 	})
 
@@ -55,13 +56,24 @@ describe('the coordinates', () => {
 		expect(refusal({ ...ENVELOPE, payload: { ...COORDINATES, registry: 'Not-A-Registry' } })).not.toContain('Not-A-Registry')
 	})
 
-	test("refuse an identity outside the payload's subscription or group", () => {
-		for (
-			const identityId of [IDENTITY.replace(SUBSCRIPTION, CLIENT), IDENTITY.replace('fabrika-prod', 'other'), `${IDENTITY}/extra`, 'fabrika-control']
-		) {
+	test("refuse an identity outside the payload's subscription or platform's group", () => {
+		const identities = [
+			IDENTITY.replace(SUBSCRIPTION, CLIENT),
+			IDENTITY.replace('fabrika-prod-platform', 'other'),
+			// The applications' group is Control's role's: its identity is never there.
+			IDENTITY.replace('fabrika-prod-platform', 'fabrika-prod'),
+			`${IDENTITY}/extra`,
+			'fabrika-control',
+		]
+		for (const identityId of identities) {
 			const payload = { ...COORDINATES, control: { clientId: CLIENT, identityId } }
 			expect(refusal({ ...ENVELOPE, payload })).toContain('payload.control.identityId')
 		}
+	})
+
+	test('refuse one group for both, told apart by case alone', () => {
+		const payload = { ...COORDINATES, platformResourceGroup: 'FABRIKA-PROD' }
+		expect(refusal({ ...ENVELOPE, payload })).toContain('payload.platformResourceGroup')
 	})
 
 	test('are read from what tofu prints and from what a deployment prints, other outputs ignored', () => {
@@ -96,16 +108,16 @@ describe('the coordinates', () => {
 	})
 
 	test("the template answers the envelope, each expression where the deployment's value goes", () => {
-		const template = azureFoundationTemplate(azureInstallationModel({ location: 'germanywestcentral', registry: 'fabrikaprod' }))
+		const model = azureInstallationModel({ location: 'germanywestcentral', resourceGroup: 'fabrika-prod', registry: 'fabrikaprod' })
+		const template = azureFoundationTemplate(model)
 		const output = template.outputs[AZURE_COORDINATES_OUTPUT]
 		expect(output?.type).toBe('object')
-		// What the deployment answers for each expression, as Resource Manager would evaluate it in that group.
+		// What the deployment answers for each expression, as Resource Manager would evaluate it at the subscription.
 		const evaluated = JSON.parse(
 			JSON.stringify(output?.value)
 				.replace('[subscription().subscriptionId]', SUBSCRIPTION)
-				.replace('[resourceGroup().name]', 'fabrika-prod')
-				.replace(/\[reference\([^"]*\)\.clientId\]/, CLIENT)
-				.replace(/\[resourceId\([^"]*\)\]/, IDENTITY),
+				.replace(/\[reference\([^"]*\)\.outputs\.controlClientId\.value\]/, CLIENT)
+				.replace(/\[reference\([^"]*\)\.outputs\.controlIdentityId\.value\]/, IDENTITY),
 		)
 		expect(parseAzureCoordinates(evaluated)).toEqual(COORDINATES)
 		// The per-variable outputs stay, and name what the envelope does.
