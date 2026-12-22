@@ -4,9 +4,9 @@ import { buildRouteTree, createMemoryNavigationAdapter, Router } from '@buzola/r
 import { BuzolaProvider, Outlet } from '@buzola/router/react'
 import { afterEach, beforeEach, describe, expect, spyOn, test } from 'bun:test'
 import { act, type ComponentType, lazy } from 'react'
-import { byText, click, mount, type Mounted, query } from '../../../ui/src/__tests__/dom'
-import { RouteError } from '../components/RouteError'
-import OperationsLayout from '../routes/operations/_layout'
+import { byText, click, mount, type Mounted, query } from '../../../../ui/src/__tests__/dom'
+import { RouteError } from '../../components/RouteError'
+import OperationsLayout from '../../routes/operations/_layout'
 
 const CHUNK_FAILURE = 'Failed to fetch dynamically imported module: https://console.example/assets/health-abc.js'
 

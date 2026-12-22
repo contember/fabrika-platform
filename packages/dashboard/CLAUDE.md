@@ -13,7 +13,7 @@ bun run gen          # regenerate src/buzola.gen.ts from src/routes/ (Buzola cod
 bun run dev          # vite on :18292, proxies /api → :18291 (run the worker's `bun run dev` alongside)
 bun run typecheck    # gen + tsrs --build
 bun run build        # gen + tsc + vite build → dist/ (what the worker serves)
-bun run test         # bun test src/__tests__ (excluded from tsc; a DOM test mounts happy-dom itself)
+bun run test         # bun test src/__tests__ (excluded from tsc; no DOM), then the DOM tests in src/__tests__/dom, isolated
 bun run ux           # UX checks against the seeded local stack (ux/README.md); `ux tasks` prints the task cards
 ```
 

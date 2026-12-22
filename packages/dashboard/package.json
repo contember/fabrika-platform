@@ -8,7 +8,7 @@
 		"gen": "bun scripts/gen.ts",
 		"build": "bun run gen && tsc --noEmit && vite build",
 		"typecheck": "bun run gen && tsrs --build tsconfig.build.json",
-		"test": "bun test src/__tests__",
+		"test": "bun test --path-ignore-patterns='src/__tests__/dom/**' src/__tests__ && bun test --isolate src/__tests__/dom",
 		"ux": "bun ux/checks/run.ts",
 		"preview": "vite preview"
 	},

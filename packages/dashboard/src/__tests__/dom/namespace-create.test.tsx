@@ -4,9 +4,9 @@ import { buildRouteTree, createMemoryNavigationAdapter, Router } from '@buzola/r
 import { BuzolaProvider, Outlet } from '@buzola/router/react'
 import { afterAll, afterEach, describe, expect, spyOn, test } from 'bun:test'
 import { act } from 'react'
-import { byText, click, mount, type Mounted, query, queryAll } from '../../../ui/src/__tests__/dom'
-import type { DeploymentNamespaceOperatorDto } from '../lib/api'
-import create from '../routes/namespaces/create'
+import { byText, click, mount, type Mounted, query, queryAll } from '../../../../ui/src/__tests__/dom'
+import type { DeploymentNamespaceOperatorDto } from '../../lib/api'
+import create from '../../routes/namespaces/create'
 
 const CHOICES = [
 	{ id: 'custom-domain', label: 'Custom domain', description: 'On a domain you bind.' },
