@@ -457,7 +457,7 @@ export interface FleetEnvironmentDto {
 	/** The workspaces not abandoned that author the environment, and when the oldest was created. */
 	workspaces: { open: number; oldestCreatedAt: number | null }
 	/** The platform's own backups; null where the provider's data is not Control's to back up. */
-	backup: { lastSucceededAt: number | null; daily: boolean } | null
+	backup?: { lastSucceededAt: number | null; daily: boolean } | null
 }
 
 export interface FleetRunDto {
