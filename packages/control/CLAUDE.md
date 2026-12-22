@@ -621,9 +621,10 @@ other environment, before the provider prepares anything, and the write maps a r
   (`deployedMigrationBarrier`; never the published snapshot, which precedes the provider and survives a failed run),
   compares the candidate's bundled migration files (`.sql` directly in `db/migrations`) with the object's ledger from
   `inspect` (`pendingMigrations`). Without an installed barrier the deploy is plain and the object migrates on its cold
-  start, as on the first upgrade onto a gated release and on every deploy of a release without the barrier. An
-  installed barrier whose channel does not answer, or an installation without
-  `RunDeps.ops`, fails the run before any provider effect. A pending file makes the run's own invocation drive the
+  start, as on the first upgrade onto a gated release and on every deploy of a release without the barrier. With a file
+  that may change stored data, that plain deploy is refused, unless `environmentOccupied` finds no succeeded deploy of the
+  environment and the provider's `environmentRemains` answers null; never read an error, a timeout or a missing capability
+  as empty. An installed barrier whose channel does not answer, or an installation without `RunDeps.ops`, fails the run before any provider effect. A pending file makes the run's own invocation drive the
   operation under the run's lease: `restrict` (`read-only`), `backup` and `verify` at that generation (a backup record
   with `pre_migration = 1`, rehearsed while the object stays restricted), `deploy` (the run's own deploy; a provider that
   answers `running` is settled under the same lease with `settleUnfinishedRun`, bounded), `migrate` at the published

@@ -67,7 +67,6 @@ import {
 	generateWranglerConfigs,
 	type NameReference,
 	nameReferences,
-	STATE_NAMESPACE_SUFFIX,
 	type StateNamespaceOwner,
 } from './bounds'
 import { runnerWorkerGraph } from './checkout'
@@ -95,7 +94,7 @@ import { assertNoForeignReferences, type ForeignReferenceReads, foreignReference
 import { localWorkloadKeyVariables } from './local-workload-keys'
 import { parseSecretNames, splitManagedEnvironment, staleManagedSecrets, withSecretsFile } from './managed-secrets'
 import { buildPlan, type CloudflareStep, findMigratableDatabases } from './plan'
-import { isNamePrefix, remoteEnvironment } from './platform-names'
+import { isNamePrefix, remoteEnvironment, STATE_NAMESPACE_SUFFIX } from './platform-names'
 import {
 	CLOSED_ENVIRONMENT_FLAGS,
 	CLOUDFLARE_PROXY_WORKER_DIR,

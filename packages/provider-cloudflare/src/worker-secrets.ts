@@ -36,7 +36,12 @@ const envelopeSchema = z.object({
 	errors: z.array(z.object({ code: z.number().optional(), message: z.string() }).passthrough()).nullish(),
 	result_info: z.unknown(),
 })
-const resultInfoSchema = z.object({ page: z.number().int().min(1), per_page: z.number().int().min(1), total_count: z.number().int().min(0) })
+const resultInfoSchema = z.object({
+	page: z.number().int().min(1),
+	per_page: z.number().int().min(1),
+	total_count: z.number().int().min(0),
+	total_pages: z.number().int().min(0).optional(),
+})
 	.passthrough()
 
 /** The page size a paged list is asked for; the answer's own `result_info.per_page` decides where its pages end. */
@@ -113,16 +118,28 @@ async function readSettings(options: WorkerSecretsOptions, script: string, signa
 
 /**
  * One API call with the account token, no redirect followed; the envelope's `result`, or a refusal naming `what`. With
- * `nullOn`, an answer of that status is `null` instead of a refusal (a missing bucket, an existing one).
+ * `nullOn`, an answer of that status is `null` instead of a refusal (a missing bucket, an existing one); with
+ * `nullOnCode`, a refusal with that error code of Cloudflare's is. A success whose result is `null` is refused then.
  */
 export async function cloudflareResult(
 	options: WorkerSecretsOptions,
 	what: string,
 	url: string,
-	init: { readonly method: string; readonly body?: FormData; readonly json?: unknown; readonly nullOn?: number; readonly signal: AbortSignal },
+	init: {
+		readonly method: string
+		readonly body?: FormData
+		readonly json?: unknown
+		readonly nullOn?: number
+		readonly nullOnCode?: number
+		readonly signal: AbortSignal
+	},
 ): Promise<unknown> {
 	const envelope = await cloudflareEnvelope(options, what, url, init)
-	return envelope === null ? null : envelope.result
+	if (envelope === null) return null
+	if (init.nullOnCode !== undefined && (envelope.result === null || envelope.result === undefined)) {
+		throw new Error(`cloudflare: ${what}: unexpected response (no result)`)
+	}
+	return envelope.result
 }
 
 /**
@@ -146,6 +163,9 @@ export async function cloudflareList(options: WorkerSecretsOptions, what: string
 		const info = resultInfoSchema.safeParse(envelope.result_info)
 		if (!info.success || info.data.page !== page) throw new Error(`cloudflare: ${what}: unexpected response (page ${page} of the list)`)
 		if (info.data.page * info.data.per_page >= info.data.total_count) {
+			if (info.data.total_pages !== undefined && info.data.total_pages > page) {
+				throw new Error(`cloudflare: ${what}: the list counts ${info.data.total_pages} pages, but its items end on page ${page}`)
+			}
 			if (items.length < info.data.total_count) {
 				throw new Error(`cloudflare: ${what}: the list counts ${info.data.total_count} items, its pages hold ${items.length}`)
 			}
@@ -155,11 +175,19 @@ export async function cloudflareList(options: WorkerSecretsOptions, what: string
 	}
 }
 
-async function cloudflareEnvelope(
+/** `cloudflareResult` with the whole envelope, for a list whose `result_info` carries a cursor. */
+export async function cloudflareEnvelope(
 	options: WorkerSecretsOptions,
 	what: string,
 	url: string,
-	init: { readonly method: string; readonly body?: FormData; readonly json?: unknown; readonly nullOn?: number; readonly signal: AbortSignal },
+	init: {
+		readonly method: string
+		readonly body?: FormData
+		readonly json?: unknown
+		readonly nullOn?: number
+		readonly nullOnCode?: number
+		readonly signal: AbortSignal
+	},
 ): Promise<z.infer<typeof envelopeSchema> | null> {
 	const response = await options.fetch(url, {
 		method: init.method,
@@ -184,6 +212,7 @@ async function cloudflareEnvelope(
 	if (!parsed.success) throw new Error(`cloudflare: ${what}: unexpected response (HTTP ${response.status})`)
 	if (!response.ok || !parsed.data.success) {
 		const first = parsed.data.errors?.[0]
+		if (init.nullOnCode !== undefined && first?.code === init.nullOnCode) return null
 		const reason = first === undefined ? `HTTP ${response.status}` : `${first.code === undefined ? '' : `${first.code} `}${first.message}`
 		throw new Error(`cloudflare: ${what} failed: ${reason}`)
 	}

@@ -2,6 +2,8 @@
 // oblaka state namespace is `<prefix><namespace>`. An installation keeps the scheme and the prefix it was created with:
 // renaming a live resource would orphan its data (a D1 database, a bucket, a queue's messages), so nothing here moves one.
 
+import type { AppEnvironment } from '@fabrika/auth-core'
+
 /**
  * The installation-level switch, read from the platform deploy's environment. `platform init` writes `fabrika` into a
  * new installation's GitHub Environment; an installation created before the switch existed has none and keeps `legacy`.
@@ -122,6 +124,47 @@ export const parseNamePrefix = (raw: string | undefined): string => {
 
 /** The env oblaka provisions an environment into: the installation's prefix before it. `local` is never prefixed. */
 export const remoteEnvironment = (namePrefix: string, env: string): string => env === 'local' ? env : `${namePrefix}${env}`
+
+/** oblaka's default state namespace of an application is `<namePrefix><app id>-state` (`provider.ts`). */
+export const STATE_NAMESPACE_SUFFIX = '-state'
+
+/** The remote name an environment's own names start with: `<prefix><env>-<app>`, alone or followed by `-…`. */
+export const applicationPrefix = (namePrefix: string, { app, env }: AppEnvironment): string => `${remoteEnvironment(namePrefix, env)}-${app}`
+
+/** Whether `remote` is one of the names under `prefix` (`applicationPrefix`). */
+export const isUnderPrefix = (remote: string, prefix: string): boolean => remote === prefix || remote.startsWith(`${prefix}-`)
+
+/** The deployment whose names are compared, and every Cloudflare deployment of the installation in Control's registry. */
+export interface DeploymentNames {
+	readonly self: AppEnvironment
+	readonly installation: readonly AppEnvironment[]
+	/** The installation's resource-name prefix; `''` for none. */
+	readonly namePrefix: string
+}
+
+/**
+ * The other deployment whose names `remote` falls under, or null. oblaka adopts `${env}-${name}`, and a deployment's
+ * names are `${env}-${app}` and `${env}-${app}-…`. The longest prefix decides, so `notes-admin` keeps its own names
+ * from `notes`; a prefix that two deployments share is refused. Another environment of the same application is another
+ * deployment: a stage Worker bound to production's application Worker would be its proxy's authenticated hop, and a stage
+ * queue that dead-letters into production's would feed it messages, so only the deployment's own environment is its own.
+ */
+export const foreignApplication = (remote: string, { self, installation, namePrefix }: DeploymentNames): AppEnvironment | null => {
+	const isSelf = (deployment: AppEnvironment): boolean => deployment.app === self.app && deployment.env === self.env
+	let longest = 0
+	let owner: AppEnvironment | null = null
+	for (const deployment of [self, ...installation]) {
+		const prefix = applicationPrefix(namePrefix, deployment)
+		if (!isUnderPrefix(remote, prefix)) continue
+		if (prefix.length > longest) {
+			longest = prefix.length
+			owner = deployment
+		} else if (prefix.length === longest && !isSelf(deployment)) {
+			owner = deployment
+		}
+	}
+	return owner === null || isSelf(owner) ? null : owner
+}
 
 /** The names of the installation whose platform deploy reads `source`. */
 export const platformNames = (source: Readonly<Record<string, string | undefined>>): PlatformNames => platformNamesOf(platformNameScheme(source))

@@ -13,7 +13,7 @@ import { dirname, resolve } from 'node:path'
 import type { GeneratedConfig, Worker } from 'oblaka-iac'
 import { CloudflareClient } from 'oblaka-iac/src/client'
 import { ResourceProcessor } from 'oblaka-iac/src/commands/resource-processor'
-import { isNamePrefix, PLATFORM_RESOURCE_NAMES, remoteEnvironment } from './platform-names'
+import { foreignApplication, isNamePrefix, PLATFORM_RESOURCE_NAMES, remoteEnvironment, STATE_NAMESPACE_SUFFIX } from './platform-names'
 import {
 	CLOSED_ENVIRONMENT_FLAGS,
 	CLOUDFLARE_PROXY_WORKER_DIR,
@@ -248,9 +248,6 @@ const applicationNames = (
 	return { self, installation, iam, namePrefix, stateNamespace, stateNamespaces: stateNamespaces ?? [] }
 }
 
-/** oblaka's default state namespace of an application is `<namePrefix><app id>-state` (`provider.ts`). */
-export const STATE_NAMESPACE_SUFFIX = '-state'
-
 /**
  * The application whose oblaka state namespace `remote` is, or null: the deployment's own, the default
  * `<namePrefix><app>-state` of any application of the installation, or a custom one Control records for a deployment. A
@@ -263,30 +260,6 @@ const stateNamespaceOwner = (remote: string, names: ApplicationNames): string | 
 		remote === `${names.namePrefix}${deployment.app}${STATE_NAMESPACE_SUFFIX}`
 	)
 	return byDefault?.app ?? names.stateNamespaces.find((owner) => owner.namespace === remote)?.app ?? null
-}
-
-/**
- * The other deployment whose names `remote` falls under, or null. oblaka adopts `${env}-${name}`, and a deployment's
- * names are `${env}-${app}` and `${env}-${app}-…`. The longest prefix decides, so `notes-admin` keeps its own names
- * from `notes`; a prefix that two deployments share is refused. Another environment of the same application is another
- * deployment: a stage Worker bound to production's application Worker would be its proxy's authenticated hop, and a stage
- * queue that dead-letters into production's would feed it messages, so only the deployment's own environment is its own.
- */
-const foreignApplication = (remote: string, { self, installation, namePrefix }: ApplicationNames): AppEnvironment | null => {
-	const isSelf = (deployment: AppEnvironment): boolean => deployment.app === self.app && deployment.env === self.env
-	let longest = 0
-	let owner: AppEnvironment | null = null
-	for (const deployment of [self, ...installation]) {
-		const prefix = `${remoteEnvironment(namePrefix, deployment.env)}-${deployment.app}`
-		if (remote !== prefix && !remote.startsWith(`${prefix}-`)) continue
-		if (prefix.length > longest) {
-			longest = prefix.length
-			owner = deployment
-		} else if (prefix.length === longest && !isSelf(deployment)) {
-			owner = deployment
-		}
-	}
-	return owner === null || isSelf(owner) ? null : owner
 }
 
 /**

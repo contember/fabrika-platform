@@ -160,6 +160,8 @@ export interface RunDeps {
 	provider: ControlProvider
 	lock: DeployLocks
 	leaseClock?: LeaseClock
+	/** Overridable for tests; how long the provider may take to say what it holds of an environment. */
+	environmentRemainsTimeoutMs?: number
 	/**
 	 * The clock a migrating deploy sets its deadline by and waits on for the new version (ADR-0069 §3), and a run's wait
 	 * for a running backup is measured by; real time by default.
@@ -1308,18 +1310,25 @@ async function deployUnder(
 			)
 		}
 		if (deletingFiles.length > 0 && deps.provider.dataOperations !== undefined && !barrierInstalled) {
-			const cause = !hasDomain
-				? 'the environment has no domain. Give it one, deploy once without that migration, then deploy it'
-				: !barrier
-				? "the application's framework release does not hold the barrier. Raise its @fabrika/app pin to a release that does, deploy once without that migration, then deploy it"
-				// Never skipped on a new environment: an application registered again under the same id keeps its Worker and data.
-				: 'the version running does not hold it yet, which is expected on a new environment or on the first deploy that installs it '
-					+ '(after a pin raise or a new domain), so no restore point can be kept. '
-					+ 'Deploy in two steps: 1. deploy a version without that migration, which installs the barrier; '
-					+ '2. deploy the version with it, which Control migrates only behind a restore point'
-			throw new Error(
-				`${named} may change stored data, `
-					+ `and Control backs up this environment before a migration only once the version running holds the backup barrier: ${cause}`,
+			// Under the run's lease, after any earlier run of the environment settled: no other deploy of it creates data now.
+			const occupied = await environmentOccupied(deps, registration.environment, invocation.work.signal)
+			if (occupied !== null) {
+				const cause = !hasDomain
+					? 'the environment has no domain. Give it one, deploy once without that migration, then deploy it'
+					: !barrier
+					? "the application's framework release does not hold the barrier. Raise its @fabrika/app pin to a release that does, deploy once without that migration, then deploy it"
+					: 'the version running does not hold it yet, which is expected on the first deploy that installs it '
+						+ '(a new environment, a pin raise or a new domain), so no restore point can be kept. '
+						+ 'Deploy in two steps: 1. deploy a version without that migration, which installs the barrier; '
+						+ '2. deploy the version with it, which Control migrates only behind a restore point'
+				throw new Error(
+					`${named} may change stored data, `
+						+ `and Control backs up this environment before a migration only once the version running holds the backup barrier: ${cause}. `
+						+ `Only an environment the provider confirms is empty (no Worker and no storage of it) needs no restore point: ${occupied}`,
+				)
+			}
+			runLogs.log(
+				`${named} may change stored data and runs without a restore point: no deploy of this environment succeeded before, and the provider confirms that it holds no Worker and no storage of it`,
 			)
 		}
 		const backupBeforeMigrations = deletingFiles.length === 0 || deps.provider.dataOperations !== undefined ? null : { migrations: deletingFiles }
@@ -1564,6 +1573,41 @@ async function unheldDataChanges(
 		return unheld
 	}
 	return [...new Set(dataLossBeyond(held, { ...candidate, dataLoss }).map((loss) => loss.file))]
+}
+
+/** How long the provider may take to say what it holds of an environment. */
+const ENVIRONMENT_REMAINS_TIMEOUT_MS = 60_000
+
+/**
+ * Why the environment may hold data, or null when nothing of it exists: no deploy of it succeeded, and the provider
+ * confirms it holds none. A new registration alone proves nothing: deleting an application deletes its runs here and
+ * leaves its Worker and data at the provider. A provider that cannot tell, fails or does not answer in time reads as occupied.
+ */
+async function environmentOccupied(
+	deps: Pick<RunDeps, 'provider' | 'repositories' | 'environmentRemainsTimeoutMs'>,
+	environment: ProviderEnvironment,
+	signal: AbortSignal,
+): Promise<string | null> {
+	// By its snapshot, which no dry run stores: a success from before the migration barrier recorded none.
+	const deployed = await deps.repositories.runs.getLatestSucceededRunWithSnapshot({ appId: environment.appId, env: environment.env })
+	if (deployed !== null) return `run ${deployed.id} already deployed it`
+	if (deps.provider.environmentRemains === undefined) return 'this provider cannot confirm it'
+	signal.throwIfAborted()
+	const timeoutMs = deps.environmentRemainsTimeoutMs ?? ENVIRONMENT_REMAINS_TIMEOUT_MS
+	const bounded = AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)])
+	// Raced, not only signalled: a provider that ignores its signal neither holds the run nor answers late.
+	const late = Promise.withResolvers<never>()
+	const abort = (): void => late.reject(new Error(`no answer within ${timeoutMs} ms`))
+	bounded.addEventListener('abort', abort, { once: true })
+	try {
+		const found = await Promise.race([deps.provider.environmentRemains({ environment, signal: bounded }), late.promise])
+		return found === null ? null : `it still holds ${found}`
+	} catch (error) {
+		signal.throwIfAborted()
+		return `the provider could not tell (${failureReason(error)})`
+	} finally {
+		bounded.removeEventListener('abort', abort)
+	}
 }
 
 /** The actor a migration records for a run created before runs recorded one. */

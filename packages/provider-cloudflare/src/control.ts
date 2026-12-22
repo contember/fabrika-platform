@@ -43,6 +43,7 @@ import {
 // cannot typecheck (they do not relax the two strict flags the raw TS needs).
 import { updateObjectsNow } from './code-update'
 import { createCloudflareDumpUploads } from './dump-uploads'
+import { environmentRemains } from './environment-remains'
 import { createCloudflareFilesRelocation } from './files-relocation'
 import { isNamePrefix } from './platform-names'
 import {
@@ -533,6 +534,13 @@ export const createCloudflareControlProvider = (options: CloudflareControlOption
 	// A contract's private service runs in a container the platform owns (ADR-0097); `buildJob` refuses it below the gate.
 	servesServices: true,
 	normalizeRegistration,
+	environmentRemains: async ({ environment, signal }) => {
+		if (environment.kind === 'dev') throw new Error('Cloudflare runs no dev environment (ADR-0049)')
+		const target = decodeEnvelope('target', 'cloudflare', environment.target, cloudflareStoredTargetCodec)
+		const self = { app: environment.appId, env: environment.env }
+		const installation = await options.installationApps?.(signal) ?? []
+		return environmentRemains(cloudflareApi(options), { self, stateNamespace: target.stateNamespace, installation }, signal)
+	},
 	// A key Control re-issues reaches the application Worker as a secret of a new version, without a deploy.
 	managedCredentials: {
 		write: (input) => writeApplicationSecrets(cloudflareApi(options), input),
