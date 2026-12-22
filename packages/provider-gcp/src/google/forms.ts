@@ -17,5 +17,10 @@ export const CLUSTER = /^[a-z](?:[a-z0-9-]{0,38}[a-z0-9])?$/
  * first, no hyphen last, at most 63 (Google also takes periods and underscores, which this provider does not write).
  */
 export const ARTIFACT_REPOSITORY = /^[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?$/
+/**
+ * A Cloud Storage bucket's name as the installation creates one: 3 to 63 lowercase letters, digits and hyphens, a letter
+ * or digit first and last (Google also takes underscores and periods, which this provider does not write).
+ */
+export const BUCKET = /^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$/
 /** A Cloud Build build's id: a lowercase UUID. */
 export const BUILD_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/

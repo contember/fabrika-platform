@@ -140,6 +140,7 @@ describe('the Google client', () => {
 			[{ path: [] }, 'path'],
 			[{ path: Array.from({ length: 13 }, () => 'a') }, 'path'],
 			...['', '.', '..', 'a/b', 'a?x=1', 'a#b', 'a%2Fb', 'b1:cancel', 'a b', 'a\n'].map((segment) => [{ path: ['projects', segment] }, 'path'] as const),
+			...['', '/a', 'a/', 'a//b', 'a/../b', 'a%2Fb', 'a'.repeat(1025)].map((objectName) => [{ objectName }, 'objectName'] as const),
 			[{ customMethod: 'cancel/x' }, 'customMethod'],
 			[{ query: [['access_token', 'x']] }, 'query'],
 			[{ query: [['a&b', '1']] }, 'query'],

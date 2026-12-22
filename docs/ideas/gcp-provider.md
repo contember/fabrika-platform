@@ -224,7 +224,7 @@ server CA; N5's store is the S3 one pointed at the XML API with an HMAC key.
 ### B. The Google Cloud package, in order
 
 Steps 1 and 2 have their packages (`packages/kubernetes` and `packages/provider-gcp`, both private until the provider
-can deploy), steps 3 and 4 are built, and of step 5 the token source, the transport and its fake are. Where the AWS and Azure providers, built since this page was written, learned something this list did not
+can deploy), steps 3, 4 and 6 are built, and of step 5 the token source, the transport and its fake are. Where the AWS and Azure providers, built since this page was written, learned something this list did not
 know, their code wins: an environment's own resources are derived from its ids and never registered, and a marker is
 recorded before each submitting call.
 
@@ -239,7 +239,7 @@ recorded before each submitting call.
 4. **`src/authoring.ts`**: `defineApp({ id })` read as `gcp`.
 5. **`src/google/`**: REST clients for Cloud Build, Cloud Storage, Cloud SQL and Artifact Registry with the
    metadata-server token (Workload Identity), and fakes.
-6. **`src/source.ts`**: the resumable-upload part writer for N2.
+6. **`src/google/storage.ts`**: the resumable-upload part writer for N2.
 7. **`src/build.ts`**: `builds.create`, polling, the build log relay, cancel.
 8. **`src/deploy.ts`** and **`src/control.ts`**: migration Job, Deployment patch, rollout wait and revert; the
    `ControlProvider` (`deploy`, `reconcile`, `cancel`, `secrets` writing the namespace's Secret, `declaredVariables`,
