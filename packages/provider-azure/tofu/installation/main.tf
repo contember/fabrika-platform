@@ -1,14 +1,16 @@
 # The installation's foundation, as `fabrika platform plan --provider=azure` renders it for Resource Manager
-# (`src/installation/template.ts`), for an operator who applies it with OpenTofu instead: the resource group, the
-# virtual network, the registry in the ABAC repository mode, Control's identity, its custom role of the group and its
-# two conditioned roles on the registry. The role's actions, the conditions and the registry's settings are the
-# template's, read from `generated/foundation.json`, which the renderer writes (never edit it by hand).
+# (`src/installation/template.ts`), for an operator who applies it with OpenTofu instead. The platform's group with
+# Control's identity; the applications' group with the virtual network, the registry in the ABAC repository mode,
+# Control's custom role of that group and its two conditioned roles on the registry (`src/installation/model.ts` says
+# why two groups). The role's actions, the conditions and the registry's settings are the template's, read from
+# `generated/foundation.json`, which the renderer writes (never edit it by hand).
 #
 # UNVERIFIED, as the template is: nothing here was applied to a subscription. The provider's argument names follow its
 # documentation at the pinned version.
 
 locals {
-  foundation = jsondecode(file("${path.module}/generated/foundation.json"))
+  foundation     = jsondecode(file("${path.module}/generated/foundation.json"))
+  platform_group = coalesce(var.platform_resource_group, "${var.resource_group}-platform")
   # A built-in role's id at the subscription, the form a role assignment names it by.
   builtin_role = "/subscriptions/${var.subscription_id}/providers/Microsoft.Authorization/roleDefinitions"
 }
@@ -20,6 +22,22 @@ resource "azurerm_resource_group" "installation" {
   # Every namespace's environment and identity is in it. Removing the installation on purpose means editing this.
   lifecycle {
     prevent_destroy = true
+  }
+}
+
+resource "azurerm_resource_group" "platform" {
+  name     = local.platform_group
+  location = var.location
+
+  lifecycle {
+    # The platform's own resources are in it, Control's identity first.
+    prevent_destroy = true
+
+    # Resource Manager compares a group's name without regard to case.
+    precondition {
+      condition     = length(local.platform_group) <= 90 && lower(local.platform_group) != lower(var.resource_group)
+      error_message = "The platform's resource group is the applications' group, or the default name (the applications' group's with -platform) is too long: name platform_resource_group."
+    }
   }
 }
 
@@ -58,10 +76,11 @@ resource "azurerm_container_registry" "registry" {
   }
 }
 
+# In the platform's group, so Control's role, which covers every identity of the applications' group, never reaches it.
 resource "azurerm_user_assigned_identity" "control" {
   name                = var.control_identity
   location            = var.location
-  resource_group_name = azurerm_resource_group.installation.name
+  resource_group_name = azurerm_resource_group.platform.name
 }
 
 # What Control calls in the group and nothing else. Its name carries the group and the subscription, so two

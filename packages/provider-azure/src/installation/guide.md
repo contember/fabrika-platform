@@ -7,12 +7,13 @@ are listed in `docs/reference/azure-platform.md`.
 
 ## What an installation is on Azure
 
-- **One resource group** of its own, in one subscription and one location. Control's role covers every container app,
-  job, managed environment and identity in it, so it holds nothing else: the platform's own services, when they are
-  built, do not join this group as the role stands.
-- **A second resource group per namespace, which Azure makes and manages** (`ME_…` by default) for each managed
+- **Two resource groups** of its own, in one subscription and one location. The applications' group holds the network,
+  the registry and what Control makes for namespaces and applications. Control's role covers every container app, job,
+  managed environment and identity in it, so put nothing else there. The platform's group holds Control's identity and,
+  when they are built, the platform's own services: Control's role does not reach it.
+- **One more resource group per namespace, which Azure makes and manages** (`ME_…` by default) for each managed
   environment in a network of your own, with a load balancer and public addresses in it. So an installation occupies,
-  and is billed for, more than its one group.
+  and is billed for, more than its two groups.
 - **A virtual network.** Each namespace is a Container Apps managed environment in a subnet of its own, which Control
   makes. See "What keeps a namespace closed" below: it is a property of how applications are rendered, not of the
   network, and it is not verified.
@@ -32,22 +33,24 @@ workflow. So today nothing serves the console, and an application deployed into 
 
 ## The foundation
 
-1. Choose the subscription, a new resource group, the location and a registry name (5 to 50 lowercase letters and
-   digits, unique across Azure). The virtual network is `fabrika` on `10.80.0.0/16` and Control's identity is
-   `fabrika-control` unless you name others.
-2. Print the template. This calls nothing, and the template names neither the subscription nor the group: it applies
-   to whichever group it is deployed into.
+1. Choose the subscription, the name of a new resource group for the applications, the location and a registry name
+   (5 to 50 lowercase letters and digits, unique across Azure). The platform's group is the applications' group's name
+   with `-platform`, the virtual network is `fabrika` on `10.80.0.0/16` and Control's identity is `fabrika-control`
+   unless you name others. Neither group may exist with anything else in it.
+2. Print the template. This calls nothing, and the template does not name the subscription: it applies to whichever
+   one it is deployed at.
 
    ```bash
-   fabrika platform plan --provider=azure --location=<location> --registry=<name> > foundation.json
+   fabrika platform plan --provider=azure --location=<location> --resource-group=<name> --registry=<name> > foundation.json
    ```
 
-3. Read `foundation.json`. It holds seven resources: the virtual network, the registry, the identity, a custom role
-   for it, and three role assignments.
-4. Create the resource group and deploy the template into it with your own tools and your own sign-in, for example
-   `az group create` and `az deployment group create --template-file foundation.json`. fabrika runs neither for you.
-   The deployment needs the right to define and assign roles in the group (Owner, or User Access Administrator beside
-   Contributor).
+3. Read `foundation.json`. It makes the two resource groups and fills each by a nested deployment: the platform's with
+   Control's identity, the applications' with the virtual network, the registry, a custom role for that identity, and
+   three role assignments.
+4. Deploy the template at the subscription with your own tools and your own sign-in, for example
+   `az deployment sub create --location <location> --template-file foundation.json`. It creates both groups; fabrika
+   does not run it for you. The deployment needs the right to create resource groups in the subscription and to define
+   and assign roles in them (Owner of the subscription, or User Access Administrator beside Contributor).
 5. Keep the deployment's outputs. Each `FABRIKA_AZURE_*` output is the variable of that name for Control, answered by
    the deployment itself, and `controlIdentityId` is the identity Control's container app is given.
 
@@ -56,7 +59,7 @@ virtual network sent without its subnets has removed them in older API versions.
 installation, change the foundation by hand, not by deploying the template again.
 
 **With OpenTofu instead.** `packages/provider-azure/tofu/installation/` in fabrika's repository, at the release tag
-the installation runs, is the same foundation as an OpenTofu root module, the resource group included. Its role actions,
+the installation runs, is the same foundation as an OpenTofu root module, both resource groups included. Its role actions,
 conditions and registry settings are generated from this template, so both paths hold the same rights. Its one output,
 `fabrika_coordinates`, carries what the template's `FABRIKA_AZURE_*` outputs carry, and the template's deployment answers
 the same output; no `fabrika platform` command reads it yet. Its `README.md` says how to apply it. Use one path for the
@@ -64,12 +67,13 @@ installation's whole life.
 
 ## Control's rights
 
-- A custom role on the resource group, made by the template, with the actions Control's clients call and no other:
+- A custom role on the applications' resource group, made by the template, with the actions Control's clients call and no other:
   reading and writing container apps and jobs, starting and stopping a job, managed environments, subnets of the
   network, user-assigned identities, and the registry's runs with their source upload and log. It holds no wildcard,
   no delete, no role assignment, and nothing that writes the registry itself or reads a credential. Each action's name
   is from Microsoft's documentation and unverified: a wrong one refuses a call of Control's and grants nothing more.
-  The role still covers every container app, job and identity of the group, whoever made it.
+  The role still covers every container app, job and identity of that group, whoever made it. It gives nothing in the
+  platform's group, where Control's own identity is.
 - `Role Based Access Control Administrator` on the registry, under a condition: Control may assign and remove one
   role only (`Container Registry Repository Reader`) and only for service principals. Control gives that role to each
   environment's identity under a second condition that names the environment's own repository.

@@ -12,12 +12,23 @@ variable "subscription_id" {
 }
 
 variable "resource_group" {
-  description = "The installation's own resource group, which this module creates. Hold nothing else in it: Control's role covers every container app, job and identity of the group."
+  description = "The applications' resource group, which this module creates and Control acts in. Hold nothing else in it: Control's role covers every container app, job and identity of the group."
   type        = string
 
   validation {
     condition     = can(regex("^[A-Za-z0-9]([A-Za-z0-9_.-]{0,88}[A-Za-z0-9_-])?$", var.resource_group))
     error_message = "resource_group is 1 to 90 letters, digits, hyphens, underscores and periods, not ending in a period."
+  }
+}
+
+variable "platform_resource_group" {
+  description = "The platform's resource group, which this module creates: the platform's own resources, Control's identity among them, out of reach of Control's role. The applications' group's name with -platform unless named."
+  type        = string
+  default     = null
+
+  validation {
+    condition     = var.platform_resource_group == null || can(regex("^[A-Za-z0-9]([A-Za-z0-9_.-]{0,88}[A-Za-z0-9_-])?$", var.platform_resource_group))
+    error_message = "platform_resource_group is 1 to 90 letters, digits, hyphens, underscores and periods, not ending in a period."
   }
 }
 

@@ -1,5 +1,5 @@
-// The coordinates of an Azure installation's foundation (ADR-0092 §3): where its subscription, group, registry, network
-// and Control's identity are. Both ways of applying the foundation answer the same envelope under one output,
+// The coordinates of an Azure installation's foundation (ADR-0092 §3): where its subscription, its two groups, its
+// registry, its network and Control's identity are. Both ways of applying the foundation answer the same envelope under one output,
 // `fabrika_coordinates`: the Resource Manager template `plan` prints (`template.ts`), and the OpenTofu module in
 // `tofu/installation/`. So an operator who applies it with their own OpenTofu hands fabrika exactly what a template
 // deployment does. The envelope holds names and ids, never a credential: Control holds no key on Azure, and a client id
@@ -19,11 +19,17 @@ export const AZURE_COORDINATES_OUTPUT = 'fabrika_coordinates'
 
 export interface AzureCoordinates {
 	readonly subscriptionId: string
+	/** The applications' group, which Control acts in (`model.ts`). */
 	readonly resourceGroup: string
+	/** The platform's group, which holds Control's identity. */
+	readonly platformResourceGroup: string
 	readonly location: string
 	readonly registry: string
 	readonly virtualNetwork: string
-	/** Control's user-assigned identity: its client id, which Control's token requests name, and its resource id. */
+	/**
+	 * Control's user-assigned identity, in the platform's group: its client id, which Control's token requests name, and
+	 * its resource id.
+	 */
 	readonly control: { readonly clientId: string; readonly identityId: string }
 }
 
@@ -36,6 +42,7 @@ const envelopeSchema = z.object({
 	payload: z.object({
 		subscriptionId: z.string().regex(SUBSCRIPTION_ID),
 		resourceGroup: z.string().regex(RESOURCE_GROUP),
+		platformResourceGroup: z.string().regex(RESOURCE_GROUP),
 		location: z.string().regex(LOCATION),
 		registry: z.string().regex(REGISTRY),
 		virtualNetwork: z.string().regex(NETWORK_NAME),
@@ -50,28 +57,31 @@ function refusedFields(error: z.ZodError): string {
 
 /**
  * Reads a coordinates envelope strictly: another provider, another version, a missing or an extra field fails, and so
- * does an identity of another subscription or group than the payload's. Resource Manager compares a group's name
- * without regard to case; so does this.
+ * do two groups of one name and an identity of another subscription than the payload's or another group than its
+ * platform's. Resource Manager compares a group's name without regard to case; so does this.
  */
 export function parseAzureCoordinates(value: unknown): AzureCoordinates {
 	const parsed = envelopeSchema.safeParse(value)
 	if (!parsed.success) throw new Error(`azure: the coordinates are refused at ${refusedFields(parsed.error)}`)
 	const payload = parsed.data.payload
+	if (payload.platformResourceGroup.toLowerCase() === payload.resourceGroup.toLowerCase()) {
+		throw new Error("azure: the coordinates are refused at payload.platformResourceGroup: it is the applications' group")
+	}
 	const identity = /^\/subscriptions\/([^/]+)\/resourceGroups\/([^/]+)\/providers\/Microsoft\.ManagedIdentity\/userAssignedIdentities\/([^/]+)$/i
 		.exec(payload.control.identityId)
 	const [, subscription, group, name] = identity ?? []
 	if (
 		subscription === undefined || group === undefined || name === undefined || subscription.toLowerCase() !== payload.subscriptionId
-		|| group.toLowerCase() !== payload.resourceGroup.toLowerCase() || !IDENTITY_NAME.test(name)
+		|| group.toLowerCase() !== payload.platformResourceGroup.toLowerCase() || !IDENTITY_NAME.test(name)
 	) {
-		throw new Error("azure: the coordinates are refused at payload.control.identityId: not a user-assigned identity of the payload's group")
+		throw new Error("azure: the coordinates are refused at payload.control.identityId: not a user-assigned identity of the platform's group")
 	}
 	return payload
 }
 
 /**
  * One output as either tool prints it: `tofu output -json` (`{ sensitive, type, value }`) or the outputs of
- * `az deployment group show --query properties.outputs` (`{ type, value }`). A field a later tool adds is ignored.
+ * `az deployment sub show --query properties.outputs` (`{ type, value }`). A field a later tool adds is ignored.
  */
 const printedOutputSchema = z.object({ sensitive: z.boolean().optional(), type: z.unknown(), value: z.unknown() })
 

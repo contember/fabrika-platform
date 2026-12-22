@@ -1,6 +1,6 @@
 {
 	"control_role": {
-		"description": "What fabrika's Control calls in its installation's resource group.",
+		"description": "What fabrika's Control calls in its installation's applications' resource group.",
 		"actions": [
 			"Microsoft.App/containerApps/read",
 			"Microsoft.App/containerApps/write",

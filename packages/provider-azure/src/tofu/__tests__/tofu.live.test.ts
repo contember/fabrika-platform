@@ -15,7 +15,13 @@ import { tmpdir } from 'node:os'
 import { join, relative, resolve, sep } from 'node:path'
 import { AZURE_COORDINATES_OUTPUT, type AzureCoordinates, parseAzureCoordinates } from '../../installation/coordinates'
 import { azureInstallationModel } from '../../installation/model'
-import { azureFoundationTemplate, REPOSITORY_WRITER_ROLE, ROLE_ASSIGNER_ROLE } from '../../installation/template'
+import {
+	azureApplicationsGroupTemplate,
+	azureFoundationTemplate,
+	azurePlatformGroupTemplate,
+	REPOSITORY_WRITER_ROLE,
+	ROLE_ASSIGNER_ROLE,
+} from '../../installation/template'
 
 const TOFU = process.env['FABRIKA_TEST_TOFU_BIN'] ?? ''
 const TOFU_DIR = resolve(import.meta.dir, '../../../tofu')
@@ -25,21 +31,26 @@ const SUBSCRIPTION = '00000000-1111-4222-8333-444444444444'
 const GROUP = 'fabrika-prod'
 const LOCATION = 'germanywestcentral'
 const REGISTRY = 'fabrikaprod'
+const MODEL = azureInstallationModel({ location: LOCATION, resourceGroup: GROUP, registry: REGISTRY })
 const CLIENT_ID = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee'
 const PRINCIPAL_ID = 'bbbbbbbb-cccc-4ddd-8eee-ffffffffffff'
 const GROUP_ID = `/subscriptions/${SUBSCRIPTION}/resourceGroups/${GROUP}`
+const PLATFORM_GROUP_ID = `/subscriptions/${SUBSCRIPTION}/resourceGroups/${MODEL.platformResourceGroup}`
 const REGISTRY_ID = `${GROUP_ID}/providers/Microsoft.ContainerRegistry/registries/${REGISTRY}`
-const IDENTITY_ID = `${GROUP_ID}/providers/Microsoft.ManagedIdentity/userAssignedIdentities/fabrika-control`
+const IDENTITY_ID = `${PLATFORM_GROUP_ID}/providers/Microsoft.ManagedIdentity/userAssignedIdentities/fabrika-control`
 const ROLE_ID = `/subscriptions/${SUBSCRIPTION}/providers/Microsoft.Authorization/roleDefinitions/11111111-2222-4333-8444-555555555555`
 
 if (TOFU === '') {
 	console.info('tofu.live.test.ts: skipped; set FABRIKA_TEST_TOFU_BIN to a tofu binary (tofu/.opentofu-version) to run it')
 }
 
-const TEMPLATE = azureFoundationTemplate(azureInstallationModel({ location: LOCATION, registry: REGISTRY }))
+const FOUNDATION = azureFoundationTemplate(MODEL)
+const TEMPLATE = azureApplicationsGroupTemplate(MODEL)
+const PLATFORM = azurePlatformGroupTemplate(MODEL)
 type Resource = (typeof TEMPLATE.resources)[number]
 
-const ofType = (type: string): readonly Resource[] => TEMPLATE.resources.filter((resource) => resource['type'] === type)
+const ofType = (type: string, template: { readonly resources: readonly Resource[] } = TEMPLATE): readonly Resource[] =>
+	template.resources.filter((resource) => resource['type'] === type)
 const field = (value: unknown, ...path: readonly (string | number)[]): unknown =>
 	path.reduce<unknown>((at, key) => (typeof at === 'object' && at !== null ? Reflect.get(at, key) : undefined), value)
 
@@ -50,6 +61,7 @@ const EXPECTED: AzureCoordinates = parseAzureCoordinates({
 	payload: {
 		subscriptionId: SUBSCRIPTION,
 		resourceGroup: GROUP,
+		platformResourceGroup: MODEL.platformResourceGroup,
 		location: LOCATION,
 		registry: REGISTRY,
 		virtualNetwork: 'fabrika',
@@ -95,9 +107,12 @@ function expectedDocuments(): Readonly<Record<string, unknown>> {
 	}
 }
 
-/** The test file: one plan against the mocks with every comparison, and two refusals of a choice. */
+/** The test file: one plan against the mocks with every comparison, and three refusals of a choice. */
 function parityTest(): string {
 	const [registry] = ofType('Microsoft.ContainerRegistry/registries')
+	// The template's two groups, the applications' first, each to the module's resource of it.
+	const [applications, platform] = ofType('Microsoft.Resources/resourceGroups', FOUNDATION)
+	const groups = [{ address: 'installation', resource: applications }, { address: 'platform', resource: platform }]
 	const assigned = (name: string, role: string, condition: string): string[] => [
 		equal(`azurerm_role_assignment.${name}.scope`, REGISTRY_ID),
 		equal(
@@ -122,13 +137,18 @@ function parityTest(): string {
 				mock('azurerm_role_definition', { role_definition_resource_id: ROLE_ID }),
 			].join('')
 		}}\n`,
+		// A mock's defaults hold for every resource group; the platform's gets its own id.
+		`override_resource {\n  target = azurerm_resource_group.platform\n  values = {\n    id = ${hcl(PLATFORM_GROUP_ID)}\n  }\n}\n`,
 		`variables {\n  subscription_id = ${hcl(SUBSCRIPTION)}\n  resource_group  = ${hcl(GROUP)}\n  location        = ${
 			hcl(LOCATION)
 		}\n  registry        = ${hcl(REGISTRY)}\n}\n`,
 		`run "parity" {\n  command = plan\n${
 			[
-				equal('azurerm_resource_group.installation.name', GROUP),
-				equal('azurerm_resource_group.installation.location', LOCATION),
+				...groups.flatMap((group) => [
+					equal(`azurerm_resource_group.${group.address}.name`, String(field(group.resource, 'name'))),
+					equal(`azurerm_resource_group.${group.address}.location`, String(field(group.resource, 'location'))),
+				]),
+				equal('azurerm_user_assigned_identity.control.resource_group_name', MODEL.platformResourceGroup),
 				equal('azurerm_virtual_network.installation.name', String(field(ofType('Microsoft.Network/virtualNetworks')[0], 'name'))),
 				document('azurerm_virtual_network.installation.address_space', 'address-space'),
 				equal('azurerm_container_registry.registry.name', REGISTRY),
@@ -136,7 +156,10 @@ function parityTest(): string {
 				equal('azurerm_container_registry.registry.admin_enabled', Boolean(field(registry, 'properties', 'adminUserEnabled'))),
 				equal('azurerm_container_registry.registry.role_assignment_mode', String(field(registry, 'properties', 'roleAssignmentMode'))),
 				assertion('!coalesce(azurerm_container_registry.registry.anonymous_pull_enabled, false)', 'the registry admits an anonymous pull'),
-				equal('azurerm_user_assigned_identity.control.name', 'fabrika-control'),
+				equal(
+					'azurerm_user_assigned_identity.control.name',
+					String(field(ofType('Microsoft.ManagedIdentity/userAssignedIdentities', PLATFORM)[0], 'name')),
+				),
 				equal('azurerm_role_definition.control.name', `fabrika Control of ${GROUP} in ${SUBSCRIPTION}`),
 				equal('azurerm_role_definition.control.scope', GROUP_ID),
 				document('azurerm_role_definition.control.permissions[0].actions', 'actions'),
@@ -156,6 +179,10 @@ function parityTest(): string {
 		}}\n`,
 		`run "refuses_a_registry_name" {\n  command = plan\n  variables {\n    registry = "Not-A-Registry"\n  }\n  expect_failures = [var.registry]\n}\n`,
 		`run "refuses_a_range_off_its_network_address" {\n  command = plan\n  variables {\n    address_space = "10.80.1.0/16"\n  }\n  expect_failures = [var.address_space]\n}\n`,
+		// One group for both, told apart by case alone, is one group to Resource Manager.
+		`run "refuses_one_group_for_both" {\n  command = plan\n  variables {\n    platform_resource_group = ${
+			hcl(GROUP.toUpperCase())
+		}\n  }\n  expect_failures = [azurerm_resource_group.platform]\n}\n`,
 	].join('\n')
 }
 
@@ -192,6 +219,6 @@ describe.skipIf(TOFU === '')('the OpenTofu installation module', () => {
 		expectSuccess(await run(['validate'], dir))
 		const tested = await run(['test'], dir)
 		expectSuccess(tested)
-		expect(tested.output).toContain('3 passed, 0 failed')
+		expect(tested.output).toContain('4 passed, 0 failed')
 	}, 600_000)
 })
