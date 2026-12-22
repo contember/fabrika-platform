@@ -7,6 +7,7 @@ import { describe, expect, test } from 'bun:test'
 import { schemaFromContract } from '../../../app/src/contract/platform'
 import { notesArtifact } from '../../../auth-core/src/__tests__/fixtures/notes-artifact'
 import { GCP_MAX_PROXY_HOSTS, gcpAppArtifactCodec, type GcpAppTarget, gcpNamespaceTargetCodec } from '../codecs'
+import { GoogleError } from '../google/rest'
 import { gcpNamespaceTargetEnvelope, type GcpProxySource } from '../namespace'
 import { ensureGcpProxyHosts, withGcpProxyHosts } from '../proxy-hosts'
 import { gcpHostResource, gcpKubernetesNamespace } from '../resources'
@@ -48,7 +49,8 @@ const shown = (namespace: ProviderDeploymentNamespace) =>
 function setup() {
 	const google = fakeCertificates()
 	const state = { checkpoints: 0, held: true }
-	const pass = (namespace: ProviderDeploymentNamespace, hosts: readonly string[]) =>
+	/** One pass with what it failed with; `pass` is one that fails with nothing. */
+	const passed = (namespace: ProviderDeploymentNamespace, hosts: readonly string[]) =>
 		ensureGcpProxyHosts({ installation, proxySource, certificates: google.client, installationHosts: ['iam.example.com'] }, {
 			namespace,
 			members: hosts.map(member),
@@ -62,8 +64,15 @@ function setup() {
 			},
 			signal: new AbortController().signal,
 		})
-	return { google, state, pass }
+	const pass = async (namespace: ProviderDeploymentNamespace, hosts: readonly string[]) => {
+		const result = await passed(namespace, hosts)
+		expect(result.failure).toBeNull()
+		return result.namespace
+	}
+	return { google, state, pass, passed }
 }
+
+const googleFailure = (code: string, status: number, retryable = false) => new GoogleError('CertificateManager.Call', code, status, retryable)
 
 describe("a proxy's host", () => {
 	test('gets its three resources and shows its record, and is active once its certificate is', async () => {
@@ -133,6 +142,79 @@ describe("a proxy's host", () => {
 		const next = await pass(full, ['a.example.com', ...hosts])
 		expect(hostsOf(next)).toEqual(hostsOf(full))
 		expect(shown(next)).toContain('the most it can')
+	})
+
+	test('no certificate is issued for is refused and shown, and the others go on', async () => {
+		const { google, pass } = setup()
+		google.failures.set(`create authorization ${gcpHostResource('app.corp.internal')}`, googleFailure('INVALID_ARGUMENT', 400))
+		const refused = ['10.0.0.10', 'app.corp.internal', 'app.x', 'localhost']
+		const namespace = await pass(namespaceOf('shared'), [...refused, HOST])
+		expect(hostsOf(namespace)).toMatchObject([...refused.map((host) => ({ host, state: 'refused' })), { host: HOST, state: 'provisioning' }])
+		expect(shown(namespace)).toContain('No certificate is issued for localhost')
+		expect(google.creates.filter((create) => !create.endsWith(HOST))).toEqual([])
+		// None of them holds anything: each is forgotten with its member.
+		expect(hostsOf(await pass(namespace, [HOST]))).toMatchObject([{ host: HOST }])
+	})
+
+	test('whose call fails stays as it was recorded, and the others go on', async () => {
+		const { google, pass, passed } = setup()
+		const first = await pass(namespaceOf('shared'), [HOST])
+		google.failures.set(`get certificate ${gcpHostResource(HOST)}`, googleFailure('PERMISSION_DENIED', 403))
+		google.failures.set(`get certificate ${gcpHostResource('b.example.com')}`, googleFailure('UNAVAILABLE', 503, true))
+		const { namespace, failure } = await passed(first, [HOST, 'b.example.com', 'c.example.com'])
+		// The one a repeat may answer.
+		expect(failure).toMatchObject({ code: 'UNAVAILABLE' })
+		expect(hostsOf(namespace)).toMatchObject([
+			{ host: 'b.example.com', state: 'requested', recordName: '_acme-challenge_abc.b.example.com.' },
+			{ host: 'c.example.com', state: 'provisioning' },
+			hostsOf(first)[0] ?? {},
+		])
+	})
+
+	test('answered in a form this provider does not read is shown, not a failure', async () => {
+		const { google, pass } = setup()
+		const first = await pass(namespaceOf('shared'), [HOST])
+		google.failures.set(`get certificate ${gcpHostResource(HOST)}`, googleFailure('invalid_answer', 200))
+		const unread = await pass(first, [HOST])
+		expect(hostsOf(unread)).toMatchObject([{ state: 'provisioning', issue: 'UNREADABLE' }])
+		expect(shown(unread)).toContain('not one this version of Fabrika reads')
+		google.failures.clear()
+		expect(hostsOf(await pass(unread, [HOST]))).toEqual(hostsOf(first))
+	})
+
+	test('is asked for no more in a pass once Google does not answer', async () => {
+		const { google, pass, passed } = setup()
+		const first = await pass(namespaceOf('shared'), [HOST, 'b.example.com'])
+		google.calls.length = 0
+		google.state.failure = googleFailure('timeout', 0, true)
+		const { namespace, failure } = await passed(first, [HOST, 'a.example.com'])
+		expect(failure).toMatchObject({ code: 'timeout' })
+		expect(google.calls).toHaveLength(1)
+		expect(hostsOf(namespace)).toMatchObject([{ host: 'b.example.com', departed: true }, { host: HOST, state: 'provisioning' }])
+	})
+
+	test("that left is kept while its authorization is this namespace's, whatever was recorded of it", async () => {
+		const { google, pass } = setup()
+		const name = gcpHostResource(HOST)
+		google.certificates.set(name, { host: HOST, labels: {}, state: 'active', issue: null })
+		const taken = await pass(namespaceOf('shared'), [HOST])
+		expect(hostsOf(taken)).toEqual([{ host: HOST, state: 'taken' }])
+		const left = await pass(taken, [])
+		expect(hostsOf(left)).toEqual([{ host: HOST, state: 'taken', departed: true }])
+		expect(shown(left)).toContain(`still holds its DNS authorization ${name}`)
+		google.authorizations.clear()
+		expect(hostsOf(await pass(left, []))).toEqual([])
+	})
+
+	test('that left before its new authorization could be read is asked for once more', async () => {
+		const { google, pass } = setup()
+		google.state.slow = true
+		const requested = await pass(namespaceOf('shared'), [HOST])
+		const left = await pass(requested, [])
+		expect(hostsOf(left)).toEqual([{ host: HOST, state: 'requested', departed: true }])
+		expect(hostsOf(await pass(left, []))).toEqual([])
+		google.settle()
+		expect(hostsOf(await pass(left, []))).toEqual(hostsOf(left))
 	})
 
 	test('is not created once the lease is lost', async () => {

@@ -140,15 +140,8 @@ async function republish(context: GcpProxyRepublishContext, input: RepublishInpu
 	const giveUpAt = now() + (wait === 'active' ? GCP_PROXY_WAIT_MS : 0)
 	const manifest = gcpProxyManifestFile(input.namespace, members)
 	const repository = gcpImageRepository(installation, gcpProxyImage(input.namespace.id, input.namespace.env))
-	let namespace: ProviderDeploymentNamespace = input.namespace
-	let hostsFailure: GoogleError | undefined
-	try {
-		namespace = await ensureGcpProxyHosts(context, input)
-	} catch (error) {
-		// Google's own failure alone: an abort, or a lease that is lost, ends the pass here.
-		if (!(error instanceof GoogleError) || signal.aborted) throw error
-		hostsFailure = error
-	}
+	const hosts = await ensureGcpProxyHosts(context, input)
+	let namespace: ProviderDeploymentNamespace = hosts.namespace
 	let applied = false
 	let failedReads = 0
 	/** What `read` answers, or `null` for a call that may answer later, while there is time to ask again. */
@@ -170,7 +163,7 @@ async function republish(context: GcpProxyRepublishContext, input: RepublishInpu
 			const following = { ...input, namespace }
 			const state = await poll(() => followRollout(context, following))
 			if (state === 'complete') {
-				if (hostsFailure !== undefined) throw hostsFailure
+				if (hosts.failure !== null) throw hosts.failure
 				return { namespace, settled: true }
 			}
 			if (state !== null) failedReads = state === 'failed' ? failedReads + 1 : 0

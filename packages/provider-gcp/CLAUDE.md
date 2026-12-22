@@ -80,7 +80,8 @@ bun test
   entry in the installation's certificate map, all under one name derived from the host alone (`gcpHostResource`), which
   is the claim: the first namespace to create them holds the host, told by their labels. Nothing waits for a certificate
   and nothing is deleted: a host that left is shown to the operator. The target's `proxyHosts` is what the last pass read.
-  A failure of Certificate Manager is thrown only after the proxy is published.
+  A host no certificate is issued for is `refused` and shown, never a failure; a failed call leaves its host as recorded,
+  the other hosts go on, and it is thrown only after the proxy is published.
 
 ## Invariants
 
