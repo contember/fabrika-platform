@@ -13,7 +13,8 @@ import { type OwnerRead, readOwner } from './owner'
 
 const DAY = 86_400
 /** An environment this long without a sign-in and without a release is unused; a younger one has not had the time. */
-export const UNUSED_AFTER_SECONDS = 90 * DAY
+export const UNUSED_AFTER_DAYS = 90
+export const UNUSED_AFTER_SECONDS = UNUSED_AFTER_DAYS * DAY
 
 export const FLEET_FLAGS = [
 	'no-owner',
@@ -87,6 +88,8 @@ function environmentErrors(
 	if (activity.data === null) return activity
 	if (!mayDo(caller.access, OPERATIONS_ACTIONS.READ, { app: env.appId, env: env.env })) return { data: null, problem: 'forbidden' }
 	const own = activity.data.filter(({ source }) => source.enabled && source.appId === env.appId && source.environment === env.env)
+	// Operations leaves out what the caller may not read, so with their access unknown no source is no fact either.
+	if (own.length === 0 && caller.access === null) return { data: null, problem: 'unavailable' }
 	const events = own.flatMap(({ lastEventAt }) => lastEventAt === null ? [] : [lastEventAt])
 	return {
 		data: {

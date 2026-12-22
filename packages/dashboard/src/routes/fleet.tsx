@@ -1,12 +1,14 @@
 import { createPage, Link, useNavigate } from '@buzola/router'
-import { type ReactNode, useState } from 'react'
+import { type ReactNode, useEffect, useState } from 'react'
 import { Clip } from '../components/Clip'
 import { FilterGroup } from '../components/FilterGroup'
 import { Icon } from '../components/Icon'
 import { SearchField } from '../components/SearchField'
+import { Snapshot } from '../components/Snapshot'
 import { Chip, Status } from '../components/Status'
 import { EmptyState, Table } from '../components/Table'
-import { flagCount, FLEET_FLAGS, type FleetData, type FleetFlag, fleetFlag, type FleetRow, loadFleet, visibleFleet } from '../lib/fleet'
+import { flagCount, FLEET_FLAGS, type FleetData, type FleetFlag, type FleetRow, loadFleet, UNUSED_AFTER_DAYS, visibleFleet } from '../lib/fleet'
+import { filterOf, type FleetFilter, FleetLoads } from '../lib/fleet-loads'
 import { fmtAgo, fmtStamp, NONE, shortSha } from '../lib/format'
 import type { OverviewRead } from '../lib/overview'
 import type { OwnerRead } from '../lib/owner'
@@ -14,11 +16,6 @@ import { consoleSession } from '../lib/session'
 
 // Fleet: one row per environment of the installation, with what each plane knows of it (`lib/fleet.ts`). The filters
 // live in the page's address and work on the rows already loaded.
-
-export interface FleetFilter {
-	flag: FleetFlag | null
-	query: string
-}
 
 const FLAG_LABELS: Record<FleetFlag, string> = {
 	'no-owner': 'No owner',
@@ -30,39 +27,51 @@ const FLAG_LABELS: Record<FleetFlag, string> = {
 	'idle-sandboxes': 'Idle sandboxes',
 }
 
-/**
- * The router runs the loader again for every change of the address. A filter changes the address alone, and IAM audits
- * each read, so the page hands its data over here just before it does; any other load finds nothing and reads.
- */
-let filtering: FleetData | null = null
+/** What each flag means, said under the filters while it is on. */
+const FLAG_HINTS: Record<FleetFlag, string> = {
+	'no-owner': 'The application names no owner, or the account of the one it names is disabled or gone.',
+	unused: `Older than ${UNUSED_AFTER_DAYS} days, and in the last ${UNUSED_AFTER_DAYS} nobody signed in and nothing was released. `
+		+ 'Public, API-key and job traffic does not count.',
+	'framework-refused': "The platform no longer deploys this framework release: raise the application's pin first.",
+	'framework-floor': 'The oldest framework release the platform deploys: a later platform release drops it.',
+	'framework-behind': 'An older framework release that the platform still deploys.',
+	'framework-unknown': 'Published before the platform recorded the framework release; the next deploy records it.',
+	'idle-sandboxes': 'The environment keeps dev sandboxes and every one of them is parked.',
+}
+
+const loads = new FleetLoads(async () => loadFleet(await consoleSession()))
 
 export default createPage()
 	.params({ flag: '?string', q: '?string' })
-	.loader(async () => {
-		const loaded = filtering
-		filtering = null
-		return { fleet: loaded ?? await loadFleet(await consoleSession()) }
-	})
+	.loader(({ params }) => loads.load(filterOf(params)))
 	.route('/fleet')
-	.render(({ data, params }) => {
+	.render(({ data, params, invalidate }) => {
 		const navigate = useNavigate()
+		useEffect(() => loads.open(), [])
 		return (
-			// A fresh load starts from the address again.
 			<FleetView
-				key={data.fleet.loadedAt}
+				key={data.view}
 				data={data.fleet}
-				initialFilter={{ flag: fleetFlag(params.flag), query: params.q ?? '' }}
-				onFilter={({ flag, query }) => {
-					filtering = data.fleet
-					navigate('fleet', { params: { flag: flag ?? undefined, q: query || undefined }, replace: true, resetScroll: false })
+				initialFilter={filterOf(params)}
+				refresh={invalidate}
+				onFilter={(filter) => {
+					loads.choose(filter)
+					navigate('fleet', {
+						params: { flag: filter.flag ?? undefined, q: filter.query || undefined },
+						replace: true,
+						resetScroll: false,
+					})
 				}}
 			/>
 		)
 	})
 
-export function FleetView(
-	{ data, initialFilter, onFilter }: { data: FleetData; initialFilter: FleetFilter; onFilter: (filter: FleetFilter) => void },
-) {
+export function FleetView({ data, initialFilter, refresh, onFilter }: {
+	data: FleetData
+	initialFilter: FleetFilter
+	refresh: () => void
+	onFilter: (filter: FleetFilter) => void
+}) {
 	const [filter, setFilter] = useState(initialFilter)
 	const { rows, platform, orphanedSandboxHosts, unavailable } = data
 	const shown = visibleFleet(rows, filter.flag, filter.query)
@@ -77,11 +86,18 @@ export function FleetView(
 	return (
 		<>
 			<div className="page-head">
-				<h1>Fleet</h1>
-				<p className="hint">
-					Every environment of this installation: who to ask about it, whether anyone uses it and what it runs. The platform is {platform.release}{' '}
-					and deploys framework {platform.floor} and newer.
-				</p>
+				<div className="page-head-row">
+					<div>
+						<h1>Fleet</h1>
+						<p className="hint">
+							Every environment of this installation: who to ask about it, whether anyone uses it and what it runs. The platform is {platform.release}{' '}
+							and deploys framework {platform.floor} and newer.
+						</p>
+					</div>
+					<div className="ov-head-actions">
+						<Snapshot loadedAt={data.loadedAt} label="Refresh fleet" onRefresh={refresh} />
+					</div>
+				</div>
 			</div>
 
 			{unavailable.length > 0 && (
@@ -120,15 +136,18 @@ export function FleetView(
 						label="Search"
 						value={filter.query}
 						onChange={(query) => apply({ ...filter, query })}
-						placeholder="Application, environment or owner"
+						placeholder="Application, environment or owner's name"
 					/>
 					<span className="count">{shown.length} of {rows.length}</span>
 				</div>
 			)}
-			{unchecked > 0 && (
+			{filter.flag !== null && rows.length > 0 && (
 				<p className="hint">
-					{unchecked === 1 ? 'One environment is' : `${unchecked} environments are`} not listed because {unchecked === 1 ? 'it' : 'they'}{' '}
-					could not be checked.
+					{FLAG_HINTS[filter.flag]}
+					{unchecked > 0
+						&& ` ${unchecked === 1 ? 'One environment' : `${unchecked} environments`} could not be checked and ${
+							unchecked === 1 ? 'is' : 'are'
+						} not listed.`}
 				</p>
 			)}
 
@@ -232,12 +251,7 @@ function EnvironmentRow({ row, data }: { row: FleetRow; data: FleetData }) {
 				</Read>
 			</Fact>
 			<Fact label="Last backup">
-				{env.backup === null ? <span className="muted">By the provider</span> : (
-					<>
-						{env.backup.lastSucceededAt === null ? <span className="muted">Never</span> : <Ago at={env.backup.lastSucceededAt} now={now} />}
-						{!env.backup.daily && <span className="muted small">daily off</span>}
-					</>
-				)}
+				<Backup backup={env.backup} now={now} />
 			</Fact>
 		</tr>
 	)
@@ -298,6 +312,18 @@ function Owner({ owner, id }: { owner: OwnerRead | null; id: string | null }) {
 	}
 }
 
+function Backup({ backup, now }: { backup: FleetRow['env']['backup']; now: number }) {
+	if (backup === undefined) return <Unread problem="forbidden" />
+	// Control backs nothing up here and does not know whether the provider does: that is that page's live read.
+	if (backup === null) return <Link to="settings/backups">Provider backups</Link>
+	return (
+		<>
+			{backup.lastSucceededAt === null ? <span className="muted">Never</span> : <Ago at={backup.lastSucceededAt} now={now} />}
+			{!backup.daily && <span className="muted small">daily off</span>}
+		</>
+	)
+}
+
 /** Who released it, in the words Control's actor allows; its id stays in the tooltip. */
 function ReleaseActor({ actor, owners }: { actor: string | null; owners: FleetData['owners'] }) {
 	if (actor === null) return null
@@ -320,7 +346,7 @@ function Framework({ env }: { env: FleetRow['env'] }) {
 	if (env.published === null) return null
 	if (env.framework === null) {
 		return (
-			<span className="muted small" title="Published before the platform recorded the framework release; the next deploy records it">
+			<span className="muted small" title={FLAG_HINTS['framework-unknown']}>
 				framework unknown
 			</span>
 		)
@@ -329,19 +355,19 @@ function Framework({ env }: { env: FleetRow['env'] }) {
 	switch (standing) {
 		case 'refused':
 			return (
-				<Status lamp="stop" title="The platform no longer deploys this framework release: raise the application's pin first">
+				<Status lamp="stop" title={FLAG_HINTS['framework-refused']}>
 					<code>{release}</code> refused
 				</Status>
 			)
 		case 'floor':
 			return (
-				<Status lamp="wait" title="The oldest framework release the platform deploys: a later platform release drops it">
+				<Status lamp="wait" title={FLAG_HINTS['framework-floor']}>
 					<code>{release}</code> at the floor
 				</Status>
 			)
 		case 'behind':
 			return (
-				<span className="muted small" title="An older framework release that the platform still deploys">
+				<span className="muted small" title={FLAG_HINTS['framework-behind']}>
 					<code>{release}</code> behind
 				</span>
 			)

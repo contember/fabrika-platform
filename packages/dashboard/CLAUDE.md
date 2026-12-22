@@ -114,7 +114,7 @@ brief): its personas and tasks are approved by a person, and a screen is judged 
   administration that manages the environment or a caller who administers its people: one `appPeople.holders` read per environment
   opened, which IAM records.
 - **An application's owner is a contact, not a right** (`AppDto.ownerId`, `lib/owner.ts`). Settings → Owner sets, changes
-  or removes it through `apps.update`; the picker searches IAM's people, so a caller without an IAM administration gets
+  or removes it through `apps.update`; the picker searches IAM's active people and says when the list is cut, so a caller without an IAM administration gets
   only "Make me the owner" and Remove. Control never checks the id: `OwnerRead` keeps a deleted person (`gone`) apart
   from one IAM did not name (`unread`). The frame's head names the owner on every tab, one audited read of IAM per person
   and console load (`components/app/OwnerName.tsx`).
@@ -123,7 +123,9 @@ brief): its personas and tasks are approved by a person, and a screen is judged 
   each fail into their own column as "Not readable" (a refusal) or "Unavailable" (an outage). An application missing from
   IAM's answer is a refusal, never one nobody signed in to. A flag is three-valued: null where an unread plane leaves it
   open, so its filter shows a lower bound or "not readable" and never claims 0. IAM audits every read, so the page has no
-  timed refresh, and a filter, which only changes the address, hands the loader the data already read. The State column
+  timed refresh, only the Overview's button (`components/Snapshot.tsx`), and a filter, which only changes the address, is
+  answered by the last read, also one still running (`lib/fleet-loads.ts`). The active flag says under the filters what it
+  means. `backup` null says only that Control backs nothing up there, so the cell links to Provider backups. The State column
   has Control's facts only and so no green lamp. Seven columns are what fits 1440px: a new fact joins a cell.
 - **A pull request's access check opens at `/access-checks/:id/:env/:sha`** (`routes/access-checks/detail.tsx`), outside
   `/apps/:id`, so a caller with only `deploy.read` there reaches it. It renders the stored classification with the

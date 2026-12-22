@@ -1,5 +1,5 @@
 import { createPage, Link } from '@buzola/router'
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo } from 'react'
 import { useEnvironmentStatesAcross } from '../components/app/AppFrame'
 import { Icon } from '../components/Icon'
 import { InFlight, RecentChanges } from '../components/overview/Activity'
@@ -8,6 +8,7 @@ import { Attention, attentionItems } from '../components/overview/Attention'
 import { Trends } from '../components/overview/Trends'
 import { Welcome } from '../components/overview/Welcome'
 import { Reading } from '../components/Reading'
+import { Snapshot } from '../components/Snapshot'
 import { Status } from '../components/Status'
 import { mayOpen } from '../lib/console-access'
 import type { EnvironmentState } from '../lib/environment-state'
@@ -44,9 +45,7 @@ export default createPage()
 	.render(({ data, invalidate }) => <Overview data={data} refresh={invalidate} />)
 
 export function Overview({ data, refresh }: { data: OverviewData; refresh: () => void | Promise<unknown> }) {
-	const [refreshing, setRefreshing] = useState(false)
 	useEffect(() => {
-		setRefreshing(false)
 		const timer = window.setInterval(() => {
 			if (document.visibilityState !== 'visible') return
 			timedRefresh = true
@@ -70,23 +69,15 @@ export function Overview({ data, refresh }: { data: OverviewData; refresh: () =>
 					</p>
 				</div>
 				<div className="ov-head-actions">
-					<span className="ov-updated" role="status">
-						{refreshing ? 'Refreshing…' : `Snapshot · ${new Date(data.loadedAt).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' })}`}
-					</span>
-					<button
-						type="button"
-						className="btn ghost icon-btn"
-						aria-label="Refresh overview"
-						disabled={refreshing}
-						onClick={() => {
+					<Snapshot
+						loadedAt={data.loadedAt}
+						label="Refresh overview"
+						onRefresh={() => {
 							// A timer's flag still unspent (its reload merged into one in flight) must not make this one stale.
 							timedRefresh = false
-							setRefreshing(true)
 							void refresh()
 						}}
-					>
-						<Icon name="refresh" />
-					</button>
+					/>
 					{/* An empty installation gets the welcome's own step; a refused or failed list shows none. */}
 					{(data.apps.data?.items.length ?? 0) > 0 && (
 						<Link to="apps/new" className="btn primary">

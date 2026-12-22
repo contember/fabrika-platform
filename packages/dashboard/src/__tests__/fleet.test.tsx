@@ -15,10 +15,10 @@ import {
 	flagCount,
 	type FleetData,
 	type FleetFlag,
-	fleetFlag,
 	isUnused,
 	loadFleet,
 	sandboxesIdle,
+	UNUSED_AFTER_DAYS,
 	UNUSED_AFTER_SECONDS,
 	visibleFleet,
 } from '../lib/fleet'
@@ -27,10 +27,15 @@ import fleetPage, { FleetView } from '../routes/fleet'
 import namespacePage from '../routes/namespaces/detail'
 import errorsPage from '../routes/operations/errors/index'
 import runPage from '../routes/runs/detail'
+import backupsPage from '../routes/settings/backups'
 
 const NOW = Math.floor(Date.now() / 1000)
 const DAY = 86_400
-const everything: ConsoleCaller = { access: null, iam: { kind: 'installation' }, administersPeople: false }
+const everything: ConsoleCaller = {
+	access: { principal: null, global: ['app.manage', 'deploy.read', 'namespace.manage', 'operations.read'], scopes: [] },
+	iam: { kind: 'installation' },
+	administersPeople: false,
+}
 
 const run = (finishedAt: number | null, overrides: Partial<FleetRunDto> = {}): FleetRunDto => ({
 	runId: 'run-1',
@@ -139,6 +144,7 @@ const pageRegistry = {
 	'runs/detail': runPage.route,
 	'namespaces/detail': namespacePage.route,
 	'operations/errors': errorsPage.route,
+	'settings/backups': backupsPage.route,
 }
 
 function render(data: FleetData, flag: FleetFlag | null = null, query = ''): string {
@@ -149,7 +155,7 @@ function render(data: FleetData, flag: FleetFlag | null = null, query = ''): str
 	})
 	return renderToStaticMarkup(
 		<BuzolaProvider router={router}>
-			<FleetView data={data} initialFilter={{ flag, query }} onFilter={() => undefined} />
+			<FleetView data={data} initialFilter={{ flag, query }} refresh={() => undefined} onFilter={() => undefined} />
 		</BuzolaProvider>,
 	)
 }
@@ -221,6 +227,12 @@ describe('what the page reads', () => {
 		expect(data.rows.map(({ errors }) => errors.data?.open ?? errors.problem)).toEqual([2, 'forbidden'])
 	})
 
+	test('no source while the access is unknown is not read as no telemetry', async () => {
+		const unknown: ConsoleCaller = { ...everything, access: null }
+		const data = await loadFleet(unknown, answering({ fleet: { items: [environment('crm'), environment('notes')] }, sources: [activity('crm')] }))
+		expect(data.rows.map(({ errors }) => errors.data?.open ?? errors.problem)).toEqual([2, 'unavailable'])
+	})
+
 	test("Control's failure is the page's own", async () => {
 		await expect(loadFleet(everything, answering({ instead: { 'fleet.list': () => refusal(500, 'error') } }))).rejects.toThrow()
 	})
@@ -240,7 +252,7 @@ describe('a plane that does not answer', () => {
 		expect(flagsOf(data)).toMatchObject({ 'no-owner': null, unused: null })
 		expect(flagCount(data.rows, 'unused')).toBe('not readable')
 		const filtered = render(data, 'unused')
-		expect(filtered).toContain('One environment is not listed because it could not be checked.')
+		expect(filtered).toContain('One environment could not be checked and is not listed.')
 	})
 
 	test('Operations out: errors are unavailable and the rest stands', async () => {
@@ -362,10 +374,11 @@ describe('filters', () => {
 		expect(apps('no-owner', 'crm')).toEqual([])
 	})
 
-	test('an address names a flag; an unknown one filters nothing', () => {
-		expect(fleetFlag('unused')).toBe('unused')
-		expect(fleetFlag('retired')).toBeNull()
-		expect(fleetFlag(undefined)).toBeNull()
+	test('the active flag says what it means, and no other does', async () => {
+		const data = await loadFleet(everything, answering({ fleet: { items: [environment('crm')] } }))
+		expect(render(data, 'unused')).toContain(`in the last ${UNUSED_AFTER_DAYS} nobody signed in and nothing was released`)
+		expect(render(data, 'idle-sandboxes')).toContain('every one of them is parked')
+		expect(render(data)).not.toContain('nobody signed in')
 	})
 
 	test('no environment and no match read differently', async () => {
@@ -399,8 +412,11 @@ describe('a row', () => {
 		expect(cell(await row({ framework: { release: '0.9.0', standing: 'refused' } }), 'State and framework')).toContain('0.9.0 refused')
 	})
 
-	test('tells a backup the provider keeps from one never made and one switched off', async () => {
-		expect(cell(await row({ backup: null }), 'Last backup')).toBe('By the provider')
+	test("sends an environment Control does not back up to the provider's page, and tells it from no access, no backup yet and a schedule switched off", async () => {
+		const elsewhere = await row({ backup: null })
+		expect(cell(elsewhere, 'Last backup')).toBe('Provider backups')
+		expect(elsewhere).toContain('href="/settings/backups"')
+		expect(cell(await row({ backup: undefined }), 'Last backup')).toBe('Not readable')
 		expect(cell(await row({ backup: { lastSucceededAt: null, daily: true } }), 'Last backup')).toBe('Never')
 		expect(cell(await row({ backup: { lastSucceededAt: NOW - 7200, daily: false } }), 'Last backup')).toBe('2h agodaily off')
 	})
