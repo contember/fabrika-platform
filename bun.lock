@@ -308,6 +308,7 @@
         "@fabrika/provider-aws": "workspace:*",
         "@fabrika/provider-azure": "workspace:*",
         "@fabrika/provider-cloudflare": "workspace:*",
+        "@fabrika/provider-gcp": "workspace:*",
         "@fabrika/provider-zerops": "workspace:*",
         "@types/bun": "^1.4.3",
       },
@@ -349,6 +350,7 @@
         "@fabrika/email": "workspace:*",
         "@fabrika/github-app": "workspace:*",
         "@fabrika/iam-contract": "workspace:*",
+        "@fabrika/kubernetes": "workspace:*",
         "@fabrika/operations-contract": "workspace:*",
         "@fabrika/platform": "workspace:*",
         "@fabrika/platform-node": "workspace:*",
@@ -356,6 +358,7 @@
         "@fabrika/provider-azure": "workspace:*",
         "@fabrika/provider-cloudflare": "workspace:*",
         "@fabrika/provider-contract": "workspace:*",
+        "@fabrika/provider-gcp": "workspace:*",
         "@fabrika/provider-zerops": "workspace:*",
         "@fabrika/proxy-core": "workspace:*",
         "@fabrika/proxy-core-0.4": "npm:@fabrika/proxy-core@0.4.8",
@@ -527,6 +530,16 @@
         "zod": "^3.25.76",
       },
     },
+    "packages/kubernetes": {
+      "name": "@fabrika/kubernetes",
+      "version": "0.9.0-dev.106",
+      "dependencies": {
+        "zod": "^3.25.76",
+      },
+      "devDependencies": {
+        "@types/bun": "^1.4.3",
+      },
+    },
     "packages/local-stack": {
       "name": "@fabrika/local-stack",
       "dependencies": {
@@ -692,6 +705,21 @@
       "dependencies": {
         "@fabrika/auth-core": "workspace:*",
         "@fabrika/proxy-core": "workspace:*",
+      },
+      "devDependencies": {
+        "@types/bun": "^1.4.3",
+      },
+    },
+    "packages/provider-gcp": {
+      "name": "@fabrika/provider-gcp",
+      "version": "0.9.0-dev.106",
+      "dependencies": {
+        "@fabrika/app": "workspace:*",
+        "@fabrika/auth-core": "workspace:*",
+        "@fabrika/kubernetes": "workspace:*",
+        "@fabrika/provider-contract": "workspace:*",
+        "@fabrika/proxy-core": "workspace:*",
+        "zod": "^3.25.76",
       },
       "devDependencies": {
         "@types/bun": "^1.4.3",
@@ -1013,6 +1041,8 @@
 
     "@fabrika/jwks": ["@fabrika/jwks@workspace:packages/jwks"],
 
+    "@fabrika/kubernetes": ["@fabrika/kubernetes@workspace:packages/kubernetes"],
+
     "@fabrika/local-stack": ["@fabrika/local-stack@workspace:packages/local-stack"],
 
     "@fabrika/operations": ["@fabrika/operations@workspace:packages/operations"],
@@ -1032,6 +1062,8 @@
     "@fabrika/provider-cloudflare": ["@fabrika/provider-cloudflare@workspace:packages/provider-cloudflare"],
 
     "@fabrika/provider-contract": ["@fabrika/provider-contract@workspace:packages/provider-contract"],
+
+    "@fabrika/provider-gcp": ["@fabrika/provider-gcp@workspace:packages/provider-gcp"],
 
     "@fabrika/provider-zerops": ["@fabrika/provider-zerops@workspace:packages/provider-zerops"],
 
