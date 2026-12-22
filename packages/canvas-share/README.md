@@ -15,18 +15,18 @@ Validation is enforced with [Zod](https://zod.dev). Limits are centralized in [`
 
 The Cloudflare config is defined programmatically in [`oblaka.ts`](oblaka.ts)
 using [`oblaka-iac`](https://github.com/contember/oblaka). The committed
-[`oblaka.ts`](oblaka.ts) is the source of truth; `wrangler.jsonc` is
-auto-generated — never edit it by hand. It is **committed** (env `local`), because its `migrations` array is the only
-record of the `ReviewProject` Durable Object's migration history: oblaka reads it back when it regenerates the config
-for a deploy. After changing `oblaka.ts`, run `bun run oblaka` and commit the result.
+[`oblaka.ts`](oblaka.ts) is the source of truth; the wrangler configs are auto-generated — never edit them by hand.
+Both are **committed**, and each carries its own env's `migrations` array, the only record of the `ReviewProject`
+Durable Object's migration history: oblaka reads it back when it regenerates that file.
 
 | Command                  | Generates                          | Used for                |
 | ------------------------ | ---------------------------------- | ----------------------- |
 | `bun run oblaka`         | `wrangler.jsonc` (env `local`)     | local dev via Miniflare |
-| `bun run oblaka:stage`   | `wrangler.jsonc` (env `stage`)     | staging deploy          |
 | `bun run provision:prod` | `wrangler.prod.jsonc` (env `prod`) | production deploy       |
 
-`wrangler.prod.jsonc` is committed too and holds the real resource ids; CI deploys exactly that file.
+After changing `oblaka.ts`, regenerate **both** files and commit them. `wrangler.prod.jsonc` holds the real resource ids
+and CI deploys exactly that file, so it can only come from `provision:prod`, which reads oblaka's remote state. Running
+oblaka for env `prod` without `--remote` writes placeholder names and ids into it.
 
 ### Provisioning
 
@@ -38,12 +38,13 @@ CLOUDFLARE_ACCOUNT_ID=<account id> bun run provision:prod   # credentials: CLOUD
 ```
 
 It creates what is missing, records it in oblaka's state (KV namespace `agent-state-kv`) and rewrites
-`wrangler.prod.jsonc`; commit that file. A change that only touches the Worker's code or vars needs no provisioning,
-but the committed file must still be regenerated so it matches `oblaka.ts`.
+`wrangler.prod.jsonc`; commit that file. A change that adds no resource (a var, a compatibility flag, a Durable Object
+class migration) only needs `bun run provision:prod --dry-run`: it reads the state, changes nothing on Cloudflare and
+still rewrites the file, so read access is enough. Never use `--dry-run` when a resource is added: the file would get a
+placeholder id.
 
-`oblaka-iac` auto-prefixes R2 bucket and KV namespace names with the env
-(e.g. `canvas-share-blobs` becomes `stage-canvas-share-blobs`) so the same
-config produces isolated stage and prod resources.
+`oblaka-iac` prefixes the Worker, R2 bucket and KV namespace names with the env (e.g. `canvas-share-blobs` becomes
+`prod-canvas-share-blobs`).
 
 ## Local development
 
@@ -97,9 +98,7 @@ Set on the GitHub environment the deploy runs in (`prod`):
 | `CANVAS_DEPLOY_CLOUDFLARE_ACCOUNT_ID` | variable | Account id the worker deploys to                                |
 | `SHARE_AUTH_TOKEN`                    | secret   | Bearer token daemons must use to POST (optional; open if unset) |
 
-Both stage and prod use the same Cloudflare account; oblaka auto-prefixes resource names so stage and prod get separate `stage-canvas-share-blobs` and `prod-canvas-share-blobs` buckets (same for KV).
-
-Use GitHub Environments (`Settings → Environments → stage / prod`) to gate prod deploys behind a manual approval if you want belt-and-suspenders safety.
+Use the GitHub Environment (`Settings → Environments → prod`) to gate prod deploys behind a manual approval if you want belt-and-suspenders safety.
 
 ## Manual production deploy
 
@@ -107,14 +106,14 @@ If you'd rather deploy by hand instead of via CI:
 
 1. (Recommended) Generate a shared bearer token to gate share creation:
    ```bash
-   openssl rand -hex 32 | bunx wrangler secret put SHARE_AUTH_TOKEN --env prod
+   openssl rand -hex 32 | bunx wrangler secret put SHARE_AUTH_TOKEN --config wrangler.prod.jsonc
    ```
    Without this, anyone on the internet can pump shares into your R2 bucket.
    Set the same value as `CANVAS_SHARE_AUTH_TOKEN` on the daemon side.
 
 2. (Optional) Override default 30-day share expiration:
    ```bash
-   echo "604800" | bunx wrangler secret put SHARE_TTL_SECONDS --env prod  # 7 days
+   echo "604800" | bunx wrangler secret put SHARE_TTL_SECONDS --config wrangler.prod.jsonc  # 7 days
    ```
 
 3. Build daemon bundles + deploy the committed `wrangler.prod.jsonc`.
@@ -128,7 +127,7 @@ If you'd rather deploy by hand instead of via CI:
 
 4. Configure the daemon:
    ```bash
-   export CANVAS_SHARE_ENDPOINT=https://canvas-share.<subdomain>.workers.dev
+   export CANVAS_SHARE_ENDPOINT=https://prod-canvas-share.<subdomain>.workers.dev
    export CANVAS_SHARE_AUTH_TOKEN=<the token you generated>
    bunx agent-canvas daemon restart
    ```

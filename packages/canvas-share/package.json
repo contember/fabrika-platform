@@ -5,9 +5,7 @@
 	"type": "module",
 	"scripts": {
 		"oblaka": "bunx oblaka oblaka.ts",
-		"oblaka:stage": "bunx oblaka oblaka.ts --env stage",
 		"dev": "bun run oblaka && wrangler dev --local",
-		"deploy:stage": "bun run oblaka:stage && wrangler deploy --env stage",
 		"provision:prod": "oblaka oblaka.ts --env prod --remote --state-namespace agent-state-kv --config wrangler.prod.jsonc",
 		"deploy:prod": "wrangler deploy --config wrangler.prod.jsonc",
 		"typecheck": "tsrs --build tsconfig.build.json",

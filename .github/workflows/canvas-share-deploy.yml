@@ -4,7 +4,7 @@ on:
   workflow_call:
     inputs:
       env:
-        description: "Target environment (stage or prod)"
+        description: "Target environment; needs a committed packages/canvas-share/wrangler.<env>.jsonc (prod only today)"
         required: true
         type: string
     # No `secrets:` inputs on purpose. The deploy job below declares
