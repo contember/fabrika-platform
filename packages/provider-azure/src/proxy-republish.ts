@@ -3,9 +3,11 @@
 //
 // One pass reads the target and does the one step it says is next:
 // - an image of the current manifest is recorded and nothing newer is in flight: set the app to it and look at its
-//   revision (`ensureAzureProxyApp`); once that serves, the republish is settled;
+//   revision (`ensureAzureProxyApp`); once that serves, bring its hosts to the members' (`settleAzureProxyHosts`), and
+//   the republish is settled, whatever a host still waits for;
 // - a build of the current manifest is in flight: follow it (`followAzureProxyBuild`);
 // - otherwise: start a build of the current manifest (`startAzureProxyBuild`), replacing one of an older.
+// The DNS records of the members' hosts are recorded before the first step, so an operator can make them meanwhile.
 //
 // `wait: 'started'` answers unsettled once a build is in flight, and Control hands the namespace to a reconcile job;
 // `wait: 'active'` polls until the proxy serves or `AZURE_PROXY_WAIT_MS` ran out. The namespace's `reconcile` republishes
@@ -22,8 +24,9 @@ import {
 	type ProviderNamespaceRepublishResult,
 } from '@fabrika/provider-contract'
 import type { AzureAppTarget } from './codecs'
+import type { HostRecordLookup } from './host-records'
 import { azureNamespaceFailure, type AzureProxySource, checkAzureProvisionedNamespace } from './namespace'
-import { type AzureProxyAppStepInput, type AzureProxyIam, ensureAzureProxyApp } from './proxy-app'
+import { type AzureProxyIam, checkAzureProxyApp, ensureAzureProxyApp } from './proxy-app'
 import {
 	azureProxyBuildCurrent,
 	type AzureProxyBuildFollowInput,
@@ -34,6 +37,7 @@ import {
 	followAzureProxyBuild,
 	startAzureProxyBuild,
 } from './proxy-attempt'
+import { type AzureProxyHostsInput, type AzureProxyRecordsInput, recordAzureProxyRecords, settleAzureProxyHosts } from './proxy-hosts'
 import { azureNamespaceMemberHosts } from './proxy-manifest'
 
 /** How often a build or a revision is read while a republish waits for it. */
@@ -47,8 +51,14 @@ export interface AzureProxyRepublishContext {
 	readonly installation: AzureAppTarget
 	readonly proxySource: AzureProxySource
 	readonly iam: AzureProxyIam
-	readonly clients: AzureProxyBuildInput['clients'] & AzureProxyBuildFollowInput['clients'] & AzureProxyAppStepInput['clients']
+	readonly clients:
+		& AzureProxyBuildInput['clients']
+		& AzureProxyBuildFollowInput['clients']
+		& AzureProxyRecordsInput['clients']
+		& AzureProxyHostsInput['clients']
 	readonly source: AzureProxySourceUpload
+	/** DNS as Control sees it: whether a host's records are in place. */
+	readonly lookup: HostRecordLookup
 	readonly sleep: (ms: number, signal: AbortSignal) => Promise<void>
 	readonly now: () => number
 }
@@ -63,13 +73,18 @@ export async function republishAzureProxy(
 	const giveUpAt = now() + (input.wait === 'active' ? AZURE_PROXY_WAIT_MS : 0)
 	const manifestSha256 = sha256Hex(azureProxyManifestFile(input.namespace.id, members))
 	const common = { installation, proxySource, events: input.events, signal }
-	let { namespace } = input
+	checkAzureProxyApp({ namespace: input.namespace, installation, iam, members })
+	let namespace = await recordAzureProxyRecords({ ...common, namespace: input.namespace, members, clients })
 	for (;;) {
 		const target = checkAzureProvisionedNamespace(namespace, installation, proxySource)
 		if (azureProxyImageCurrent(target, manifestSha256)) {
 			const app = await ensureAzureProxyApp({ ...common, namespace, members, iam, clients })
 			namespace = app.namespace
-			if (app.state === 'serving') return { namespace, settled: true }
+			if (app.state === 'serving') {
+				const { lookup, sleep } = context
+				const hosts = await settleAzureProxyHosts({ ...common, namespace, members, iam, clients, lookup, sleep, now, wait: input.wait })
+				return { namespace: hosts.namespace, settled: hosts.settled || input.wait === 'active' }
+			}
 		} else if (azureProxyBuildCurrent(target, manifestSha256)) {
 			const build = await followAzureProxyBuild({ ...common, namespace, clients })
 			namespace = build.namespace

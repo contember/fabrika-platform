@@ -100,6 +100,9 @@ export const CONTROL_ACTIONS: readonly string[] = [
 	'Microsoft.App/managedEnvironments/read',
 	'Microsoft.App/managedEnvironments/write',
 	'Microsoft.App/managedEnvironments/join/action',
+	// The certificates of its applications' hosts (`azure/platform-edge.ts`).
+	'Microsoft.App/managedEnvironments/managedCertificates/read',
+	'Microsoft.App/managedEnvironments/managedCertificates/write',
 	// Its logs into the group's one workspace. Azure asks for the last action of whoever names a workspace in a setting; the
 	// keys it reads open nothing, because the workspace takes none.
 	'Microsoft.Insights/diagnosticSettings/read',

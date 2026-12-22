@@ -4,7 +4,7 @@
 // - **Secrets.** The IAM key (`FABRIKA_IAM_KEY`) and each routed member's proxy secret (`proxySecretVariable(<app>@<env>)`,
 //   ADR-0022 rule 5) are secrets of the app, written with its PUT and never answered back (ADR-0004). The IAM issuer is a
 //   plain value. Nothing of a secret is logged or recorded. An app holds 100 secrets, so a namespace routes 99 members.
-// - **One revision per content.** The fingerprint is the sha256 of the containers and the secrets with their values. A new
+// - **One revision per content.** The fingerprint is the sha256 of the app but its hosts, secrets' values included. A new
 //   one draws a token, which the revision's suffix derives from, and both are recorded before the PUT (ADR-0044). A
 //   repeated PUT names the same revision, so an answer that was lost is settled by sending the same again. A new secret
 //   with the same image is a new revision, because a running one does not read it.
@@ -15,8 +15,8 @@
 //
 // The app stands outside what a namespace's provision makes, so an operator who removes the namespace deletes it first.
 //
-// Not yet: the members' hosts and their certificates. Until then the app answers only under Azure's generated name, which
-// no manifest routes, so every request gets a 404.
+// The members' hosts and their certificates are `proxy-hosts.ts`'s, once a revision serves. Under Azure's generated name,
+// which no manifest routes, every request gets a 404.
 //
 // UNVERIFIED, from Microsoft's reference and none deployed: that a PUT with the suffix of an existing revision and the same
 // template changes nothing, that dropping a departed member's secret is accepted while the old revision still names it,
@@ -25,7 +25,7 @@
 import { appEnvironmentId, proxySecretVariable, sha256Hex } from '@fabrika/auth-core'
 import { type ProviderDeploymentNamespace, ProviderNamespaceError, type ProviderNamespaceMember } from '@fabrika/provider-contract'
 import { AzureError } from './azure/arm'
-import type { ContainerAppsClient, ContainerAppSpec } from './azure/container-apps'
+import { type AppHost, checkWorkloadSpecs, type ContainerAppsClient, type ContainerAppSpec } from './azure/container-apps'
 import type { AzureAppTarget, AzureNamespaceTarget } from './codecs'
 import { azureNamespaceFailure, azureNamespaceTargetEnvelope, checkAzureProvisionedNamespace } from './namespace'
 import type { AzureProxyStepInput } from './proxy-attempt'
@@ -42,6 +42,8 @@ export const AZURE_NAMESPACE_PROXY_CPU = 0.25
 /** The stable code of a proxy revision that did not come up. */
 export const AZURE_PROXY_ROLLOUT_FAILED = 'azureProxyRollout'
 
+/** How many secrets one container app holds. */
+const MAX_APP_SECRETS = 100
 const IAM_ISSUER = 'FABRIKA_IAM_ISSUER'
 const IAM_KEY = 'FABRIKA_IAM_KEY'
 const LOOPBACK_HOSTS: ReadonlySet<string> = new Set(['localhost', '127.0.0.1', '[::1]'])
@@ -122,12 +124,27 @@ export function azureProxyApp(input: AzureProxyAppInput): Omit<ContainerAppSpec,
 }
 
 /**
- * What a revision of the proxy is made of: its containers, and the secrets with their values, which a revision reads only
- * as it starts. The values are random credentials, so their digest names none of them. The ingress is not part of it: it
- * is the app's, and its change makes no revision.
+ * What the proxy's app is put to but its hosts, so any change of it is a new revision; the secrets with their values too,
+ * because a revision reads them only as it starts. The values are random credentials, so their digest names none of
+ * them. The hosts are the ingress's and their change makes no revision: `proxy-hosts.ts` compares them with the app.
  */
-export const azureProxyAppFingerprint = ({ containers, secrets }: Pick<ContainerAppSpec, 'containers' | 'secrets'>): string =>
-	sha256Hex(JSON.stringify({ containers, secrets }))
+export const azureProxyAppFingerprint = (app: ReturnType<typeof azureProxyApp>): string => sha256Hex(JSON.stringify(app))
+
+/** The PUT of the proxy's app: the revision `token` names, and the hosts the app is to have. */
+export const azureProxyAppSpec = (app: ReturnType<typeof azureProxyApp>, token: string, hosts: readonly AppHost[]): ContainerAppSpec => ({
+	...app,
+	revisionSuffix: azureRevisionSuffix(token),
+	ingress: { ...app.ingress, hosts },
+})
+
+/** Refuses, before anything is built, what the client would refuse of the proxy's app once it is. */
+export function checkAzureProxyApp(input: Omit<AzureProxyAppInput, 'imageDigest'>): void {
+	const app = azureProxyApp({ ...input, imageDigest: `sha256:${'0'.repeat(64)}` })
+	if (app.secrets.length > MAX_APP_SECRETS) {
+		throw new Error(`azure: a namespace routes at most ${MAX_APP_SECRETS - 1} applications, because its proxy's app holds a secret for each`)
+	}
+	checkWorkloadSpecs({ ...app, revisionSuffix: 'r0' }, null)
+}
 
 export interface AzureProxyAppStepInput extends AzureProxyStepInput {
 	/** The namespace's members, read under its lease: their proxy secrets are the proxy's. */
@@ -170,9 +187,11 @@ export async function ensureAzureProxyApp(input: AzureProxyAppStepInput): Promis
 			return recorded
 		}
 		const put = async (token: string): Promise<void> => {
+			// The hosts the app has now, certificates and all: a PUT without them would take them off (`proxy-hosts.ts`).
+			const hosts = (await apps.getContainerApp(proxyApp, signal))?.hosts ?? []
 			await input.events.boundary()
 			try {
-				await apps.putContainerApp(proxyApp, { ...app, revisionSuffix: azureRevisionSuffix(token) }, signal)
+				await apps.putContainerApp(proxyApp, azureProxyAppSpec(app, token, hosts), signal)
 			} catch (error) {
 				if (!(error instanceof AzureError) || error.status !== 409) throw error
 			}

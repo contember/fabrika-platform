@@ -35,7 +35,12 @@ bun test
   namespace's only one with external ingress. Its revision is named by a token recorded before the PUT, so a repeated
   PUT is the same revision; the verdict is that revision's own.
 - **`proxy-republish.ts`**: `withAzureProxyRepublish(capabilities, context)`: `republish`, `memberHosts` and a `reconcile`
-  that builds and runs the proxy for the current members, resumable from the target. No hosts or certificates yet.
+  that builds and runs the proxy for the current members, resumable from the target, and then settles its hosts.
+- **`proxy-hosts.ts`**: `recordAzureProxyRecords(input)` and `settleAzureProxyHosts(input)`: the members' hosts on that
+  app, each unbound first, then bound with its managed certificate, by what the live app says and one change per PUT.
+  **A host never fails a pass**, and **every PUT of the proxy's app repeats its live hosts**, or Azure takes them off.
+  `proxy-hosts-presentation.ts` is what the operator reads of them; `host-records.ts` is a host's two DNS records and
+  their lookup, for the platform's hosts too.
 - **`workloads.ts`**: `azureWorkloads(input)`: the container app (the server alone on port 3000, internal TCP ingress,
   startup, readiness and liveness probes on the contract's health endpoint) and the job with one execution per init
   command of `containerImage`, pure. A variable is a plain value or names a secret (`azureSecretName`); a framework
@@ -96,7 +101,7 @@ bun test
   are its clients alone, so their calls are not in `CONTROL_ACTIONS`. `platform-secrets.ts` settles what every service
   reads and writes the vaults: a generated secret is never replaced, and once `record.ts`'s record exists a lost one stops
   the run. The record, in the setup's vault, holds the install's choices for every upgrade.
-  `apply.ts` is the order of an install and an upgrade: the hosts' DNS records checked first (`host-records.ts`, with
+  `apply.ts` is the order of an install and an upgrade: the hosts' DNS records checked first (`../host-records.ts`, with
   `azure/platform-edge.ts`), then the vaults, the images, the database setup, the services, the proxy and its
   certificates. `options.ts`, `release.ts` and `run.ts` are the commands over it: **the release is the clean checkout the
   command runs from**, so the templates and the images are one commit and no option names another. `admin.ts` registers

@@ -19,8 +19,8 @@
 //   the proxy reaches no namespace that exists.
 // - Control deletes nothing: `claimedResources` only reads whether a claimed resource is still there.
 //
-// The proxy itself, the one app with external ingress, is `withAzureProxyRepublish`'s (`proxy-republish.ts`), over these
-// capabilities. NOT BUILT YET: its hosts and certificates, so no application is reachable on its domain.
+// The proxy itself, the one app with external ingress, and its hosts are `withAzureProxyRepublish`'s
+// (`proxy-republish.ts`), over these capabilities.
 
 import {
 	decodeEnvelope,
@@ -35,6 +35,7 @@ import { AzureError } from './azure/arm'
 import type { ContainerAppsClient } from './azure/container-apps'
 import { APPLICATIONS_WORKSPACE, isNetworkAddress, type PlacementClient } from './azure/placement'
 import { AZURE_PROVIDER, type AzureAppTarget, type AzureNamespaceTarget, azureNamespaceTargetCodec, COMMIT_SHA, GITHUB_REPOSITORY } from './codecs'
+import { azureProxyHostsPresentation } from './proxy-hosts-presentation'
 import { azureEnvironmentResources, azureNamespaceResources } from './resources'
 
 export const AZURE_CHEAP_PRESET = 'cheap'
@@ -177,6 +178,7 @@ export function azureNamespaceCapabilities(options: AzureNamespaceOptions): Prov
 	const present = (namespace: ProviderDeploymentNamespace): ProviderNamespacePresentation => {
 		const resources = azureNamespaceResources(namespace.id, namespace.env)
 		const target = azureNamespaceTargetCodec.decode(namespace.target.payload)
+		const hosts = azureProxyHostsPresentation(target, resources)
 		return {
 			preset: AZURE_CHEAP_PRESET,
 			title: `Azure namespace ${namespace.id}`,
@@ -193,11 +195,12 @@ export function azureNamespaceCapabilities(options: AzureNamespaceOptions): Prov
 					? []
 					: [{ label: 'Proxy source', value: `${target.proxyRepository}@${target.proxyCommitSha}` }]),
 				...(target.subnetPrefix === undefined ? [] : [{ label: 'Subnet prefix', value: target.subnetPrefix }]),
+				...hosts.facts,
 			],
 			instructions: [
 				"Control creates the subnet, the managed environment, and the proxy with its first member's registration. Removing the namespace leaves them in place.",
 				`When no environment uses it, delete the proxy app ${resources.proxyApp}, the managed environment ${resources.managedEnvironment}, the subnet ${resources.subnet} and the identity ${resources.proxyIdentity}, in this order.`,
-				"The proxy serves no application's domain yet: hosts and certificates are not built.",
+				...hosts.instructions,
 			],
 		}
 	}
@@ -276,8 +279,8 @@ export function azureNamespaceCapabilities(options: AzureNamespaceOptions): Prov
 			if (submitted.proxyCommitSha !== proxySource.commitSha) {
 				throw new Error("azure: a namespace is pinned to the installation's proxy commit; another commit is not one a caller chooses")
 			}
-			if ([submitted.proxyBuildToken, submitted.proxyImageDigest, submitted.proxyAppToken].some((field) => field !== undefined)) {
-				throw new Error("azure: a namespace's proxy build, image and revision are recorded by its provider, never submitted")
+			if (Object.keys(submitted).some((field) => field.startsWith('proxy') && field !== 'proxyRepository' && field !== 'proxyCommitSha')) {
+				throw new Error("azure: a namespace's proxy build, image, revision and hosts are recorded by its provider, never submitted")
 			}
 			return { ...namespace, target }
 		},

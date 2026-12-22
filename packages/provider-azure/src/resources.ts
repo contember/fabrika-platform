@@ -2,6 +2,8 @@
 // environment alone, never registered (the deploy, the run attempt and the environment's template read them here), so
 // no registration can aim Control's calls at another environment's resources.
 
+import { sha256Hex } from '@fabrika/auth-core'
+
 /**
  * An application id or environment name the derived names take: lowercase letters, digits and single hyphens, none at
  * either end. A container app's name refuses `--` (it joins the app's name to a revision's suffix), `_` and `.`, and
@@ -104,6 +106,9 @@ export function azureNamespaceResources(id: string, env: string): AzureNamespace
 		proxyIdentity: `fabrika-proxy-${joined}`,
 	}
 }
+
+/** The certificate of one of a namespace's hosts in its managed environment, `h-<12 digits of the host's sha256>`. */
+export const azureNamespaceCertificateName = (host: string): string => `h-${sha256Hex(host).slice(0, 12)}`
 
 /** An image of a registry by digest, the only form a container app or a job is given: `<registry>.azurecr.io/<repository>@<digest>`. */
 export function azureImageReference(registry: string, repository: string, digest: string): string {

@@ -4,6 +4,7 @@
 import { describe, expect, test } from 'bun:test'
 import { armResourcePath } from '../azure/arm'
 import {
+	type AppHost,
 	CONTAINER_APPS_API_VERSION,
 	type ContainerAppsClient,
 	containerAppsClient,
@@ -181,10 +182,45 @@ describe('the Container Apps client: a container app', () => {
 		]
 		const properties = { provisioningState: 'Succeeded', configuration: { ingress: { customDomains } } }
 		const { apps } = client({ [`GET ${APP}`]: () => ({ properties }) })
-		expect((await apps.getContainerApp('notes-prod'))?.boundHosts).toEqual([
+		const read = await apps.getContainerApp('notes-prod')
+		expect(read?.boundHosts).toEqual([
 			{ host: 'notes.example.com', certificate: 'notes-1' },
 			{ host: 'auto.example.com', certificate: '' },
 		])
+		// Every host, each as the next PUT repeats it.
+		expect(read?.hosts).toEqual([
+			{ host: 'notes.example.com', certificateId: '/subscriptions/x/managedCertificates/Notes-1' },
+			{ host: 'new.example.com' },
+			{ host: 'bare.example.com' },
+			{ host: 'auto.example.com' },
+		])
+	})
+
+	test("puts an external app's hosts whole, each unbound or with its certificate", async () => {
+		const { apps, calls } = client({ [`PUT ${APP}`]: () => ({ properties: { provisioningState: 'InProgress' } }) })
+		const certificateId = `${ENVIRONMENT_ID}/managedCertificates/h-0123456789ab`
+		const withHosts = (hosts: readonly AppHost[], external = true): ContainerAppSpec => ({ ...app, ingress: { external, targetPort: 3000, hosts } })
+		await apps.putContainerApp('notes-prod', withHosts([{ host: 'new.example.com' }, { host: 'notes.example.com', certificateId }]))
+		expect(calls[0]?.body).toMatchObject({
+			properties: {
+				configuration: {
+					ingress: {
+						customDomains: [
+							{ name: 'new.example.com', bindingType: 'Disabled' },
+							{ name: 'notes.example.com', bindingType: 'SniEnabled', certificateId },
+						],
+					},
+				},
+			},
+		})
+		const refused: readonly (readonly [ContainerAppSpec, string])[] = [
+			[withHosts([{ host: 'new.example.com' }], false), 'no custom host'],
+			[withHosts([{ host: 'New.example.com' }]), 'not one'],
+			[withHosts([{ host: 'a.example.com' }, { host: 'a.example.com' }]), 'twice'],
+			[withHosts([{ host: 'a.example.com', certificateId: '/subscriptions/x/other' }]), 'certificate'],
+		]
+		for (const [spec, part] of refused) expect(await refusal(apps.putContainerApp('notes-prod', spec))).toContain(part)
+		expect(calls).toHaveLength(1)
 	})
 
 	test('reads one revision by its suffix', async () => {

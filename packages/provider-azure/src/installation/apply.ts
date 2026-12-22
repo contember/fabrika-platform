@@ -29,9 +29,9 @@ import { AzureError } from '../azure/arm'
 import type { ContainerAppsClient, JobExecution } from '../azure/container-apps'
 import type { DeploymentsClient } from '../azure/deployments'
 import type { PlatformEdgeClient } from '../azure/platform-edge'
+import { describeHostRecord, type HostRecordLookup, hostRecords, lenientLookup, missingHostRecords } from '../host-records'
 import type { AzureCoordinates } from './coordinates'
 import type { AzureGroupTemplate } from './group-template'
-import { azureHostRecords, describeHostRecord, type HostRecordLookup, missingHostRecords } from './host-records'
 import type { AzureImagesBuildInput, AzurePlatformImages } from './images-build'
 import { AZURE_RENDERED_SERVICES } from './platform-model'
 import {
@@ -88,7 +88,7 @@ export interface AzurePlatformApplyInput {
 	/** Clients of the platform's group, with the operator's tokens. */
 	readonly deployments: DeploymentsClient
 	readonly containerApps: Pick<ContainerAppsClient, 'getContainerApp' | 'startJob' | 'listJobExecutions' | 'getJobExecution'>
-	readonly edge: PlatformEdgeClient
+	readonly edge: Pick<PlatformEdgeClient, 'getEdge' | 'getCertificate'>
 	readonly vault: AzureSecretsInput['vault']
 	readonly lookup: HostRecordLookup
 	/** Builds the release's two images (`buildAzurePlatformImages`). */
@@ -187,15 +187,15 @@ async function settle(input: AzurePlatformApplyInput): Promise<Settled> {
 	azurePlatformManifest(choices.hosts, { mcp: choices.mcp })
 	await azureAdminPassword(operation.kind === 'install' ? operation.databaseAdminPassword : undefined, (name) => setupVault.readSecret(name, signal))
 	const certified = await certifiedHosts(input, choices.hosts)
-	const records = azureHostRecords(choices.hosts, edge)
-	const needed = await missingHostRecords(records.filter(({ service }) => !certified[service]), input.lookup)
+	const recordsOf = (withCertificate: boolean) =>
+		FRONTED.filter((service) => certified[service] === withCertificate).flatMap((service) => hostRecords(choices.hosts[service], AZURE_PROXY_APP, edge))
+	const needed = await missingHostRecords(recordsOf(false), input.lookup)
 	if (needed.length > 0) {
 		const lines = needed.map((needs) => `  ${describeHostRecord(needs)}`)
 		throw new Error(['azure: these DNS records are missing or hold something else. Make them, then run this again:', ...lines].join('\n'))
 	}
 	// Nothing of this run depends on these, so a resolver that gives no answer is no reason to stop.
-	const lenient: HostRecordLookup = (type, name) => input.lookup(type, name).catch(() => [])
-	for (const lost of await missingHostRecords(records.filter(({ service }) => certified[service]), lenient)) {
+	for (const lost of await missingHostRecords(recordsOf(true), lenientLookup(input.lookup))) {
 		log(`azure: warning: a DNS record the certificate's renewal needs was not found: ${describeHostRecord(lost)}`)
 	}
 	return { record, choices, certified }

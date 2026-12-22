@@ -48,6 +48,7 @@ import type { ArmClientOptions } from './azure/arm'
 import { type BlobBlockWriter, blobBlockWriter } from './azure/blob-upload'
 import { containerAppsClient } from './azure/container-apps'
 import { placementClient } from './azure/placement'
+import { platformEdgeClient } from './azure/platform-edge'
 import {
 	AZURE_PROVIDER,
 	type AzureAppArtifact,
@@ -58,6 +59,7 @@ import {
 	azureNamespaceTargetCodec,
 } from './codecs'
 import { azureDeploy, type AzureDeployClients, pause } from './deploy'
+import { type HostRecordLookup, lookupHostRecord } from './host-records'
 import { azureNamespaceCapabilities, type AzureNamespaceClients, type AzureProxySource } from './namespace'
 import { type AzureProxyIam, checkAzureProxyIam } from './proxy-app'
 import { type AzureProxyRepublishContext, withAzureProxyRepublish } from './proxy-republish'
@@ -133,6 +135,8 @@ export interface AzureControlProviderOptions {
 	readonly proxyIam: AzureProxyIam
 	/** The clients of the namespace capability; absent, the package's own over `fetch`. Tests pass fakes. */
 	readonly namespaceClients?: AzureNamespaceClients
+	/** Looks up the DNS records of the namespaces' hosts; absent, the process's own resolver. */
+	readonly lookup?: HostRecordLookup
 	readonly now?: () => number
 	readonly sleep?: (ms: number, signal: AbortSignal) => Promise<void>
 }
@@ -238,6 +242,7 @@ export function createAzureControlProvider(options: AzureControlProviderOptions)
 		return {
 			acr: acrClient(arm, scope, target.registry),
 			apps: containerAppsClient(arm, scope),
+			edge: platformEdgeClient(arm, scope),
 			// The upload's URL is its own credential: no bearer goes to the storage account.
 			blobWriter: (uploadUrl) => blobBlockWriter(uploadUrl, options.fetch === undefined ? {} : { fetch: options.fetch }),
 		}
@@ -281,6 +286,7 @@ export function createAzureControlProvider(options: AzureControlProviderOptions)
 				iam: checkAzureProxyIam(options.proxyIam),
 				clients: clientsOf(installation),
 				source: { upload: ({ dataFile, ...input }) => options.source.upload({ ...input, archive: { kind: 'platform', dataFile } }) },
+				lookup: options.lookup ?? lookupHostRecord,
 				sleep,
 				now,
 			},
