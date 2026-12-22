@@ -11,7 +11,11 @@
 // - Cloud Storage may keep less of a chunk than was sent: each `308` says how much it holds, and the rest is sent again
 //   from there. After an error whose outcome is unknown the session is asked first (`bytes */*`), so a lost answer to the
 //   last chunk is read as the object it made.
-// - The finished object must have the archive's size and MD5. Its generation is what a build is pinned to.
+// - The finished object must have the archive's size and MD5; an answer without the MD5 (Google leaves it out of some
+//   answers for an object under a customer's key) is followed by a read of the object's metadata. Its generation is what
+//   a build is pinned to.
+// - An object's name is one attempt's own (`gcpSourceObject` carries the build token): `abort` deletes whatever the name
+//   holds, so two writers must never share one.
 //
 // UNVERIFIED: the session's protocol (the statuses, `Range`, `499` to a cancellation), the form of its URL and the
 // object's fields follow Google's published references; none was checked against a bucket.
@@ -91,9 +95,9 @@ const objectSchema = z.object({
 	name: z.string(),
 	generation: z.string().regex(/^[1-9]\d{0,18}$/),
 	size: z.string().regex(/^\d{1,15}$/),
-	// Absent for an object under a customer's encryption key.
 	md5Hash: z.string().optional(),
 })
+const digestSchema = z.object({ md5Hash: z.string() })
 
 /** Whether `location` is an upload session of `bucket`: the one address a session's URL is taken at. */
 function isSessionUrl(location: string, bucket: string): boolean {
@@ -134,7 +138,7 @@ export function storagePartWriter(options: StoragePartWriterOptions, bucket: str
 	let session: string | null = null
 	let written = 0
 	let ended = false
-	// Whether the last chunk was sent: only then may the object exist, and `abort` deletes it.
+	// Whether the last chunk was sent, or an answer reported the object: only then may it exist, and `abort` deletes it.
 	let objectMayExist = false
 	let object: StoredObject | null = null
 
@@ -217,13 +221,28 @@ export function storagePartWriter(options: StoragePartWriterOptions, bucket: str
 				}
 				if (answer.status !== 200 && answer.status !== 201) throw refusal(operation, answer)
 				// An object from a chunk that named no total is not one this upload finished.
-				if (total === null) throw new GoogleError(operation, 'invalid_answer', answer.status, false, 'finished early')
+				if (total === null) {
+					objectMayExist = true
+					throw new GoogleError(operation, 'invalid_answer', answer.status, false, 'finished early')
+				}
 				return answer
 			} catch (error) {
 				failures += 1
 				await repeatable(error, failures, signal)
 				// What was stored is not known: ask before sending again.
 				ask = true
+			}
+		}
+	}
+
+	/** The MD5 in the metadata of the object's `generation`; metadata without one is `invalid_answer`. */
+	const readDigest = async (generation: string, signal: AbortSignal): Promise<string> => {
+		const request = { method: 'GET', service: 'cloudStorage', path: ['b', bucket, 'o'], objectName: name, query: [['generation', generation]] } as const
+		for (let failures = 1;; failures += 1) {
+			try {
+				return (await googleClient(options).call('CloudStorage.GetObject', request, digestSchema, signal)).md5Hash
+			} catch (error) {
+				await repeatable(error, failures, signal)
 			}
 		}
 	}
@@ -261,7 +280,7 @@ export function storagePartWriter(options: StoragePartWriterOptions, bucket: str
 				? 'name'
 				: Number(made.size) !== bytes
 				? 'size'
-				: made.md5Hash !== undefined && made.md5Hash !== md5
+				: (made.md5Hash ?? await readDigest(made.generation, signal)) !== md5
 				? 'md5Hash'
 				: undefined
 			if (differs !== undefined) throw new GoogleError(operation, 'invalid_answer', answer.status, false, differs)
@@ -275,8 +294,11 @@ export function storagePartWriter(options: StoragePartWriterOptions, bucket: str
 				const operation = 'CloudStorage.CancelUpload'
 				try {
 					const answer = await toSession(operation, session, { method: 'DELETE', body: '' }, signal)
-					// Google answers a cancellation with `499`; any other 4xx is a session that is finished or gone.
-					if (answer.status >= 500 || (answer.status >= 300 && answer.status < 400)) failed = refusal(operation, answer)
+					// Google answers a cancellation with `499`. Another 4xx is a session that is finished or gone, unless it asks for
+					// a repeat (a timeout, a rate limit): then nothing was cancelled.
+					const refused = refusal(operation, answer)
+					const cancelled = answer.status >= 200 && answer.status < 500 && refused.code !== 'redirect' && !refused.retryable
+					if (!cancelled) failed = refused
 				} catch (error) {
 					failed = error
 				}
