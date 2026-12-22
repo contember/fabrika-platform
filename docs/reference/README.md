@@ -28,6 +28,8 @@ behaviour.
   database server, or the platform's database, by hand. Not rehearsed on a subscription yet.
 - [`azure-platform.md`](azure-platform.md): what the Azure provider (under construction) assumes of Azure, by client.
   Nothing on it is verified against a subscription yet; the first live installation settles it.
+- [`gcp-platform.md`](gcp-platform.md): what the Google Cloud provider (under construction) assumes of Google Cloud, what
+  never ran there, and what the first installation must check, the isolation of a build first.
 - [`installing-on-zerops.md`](installing-on-zerops.md) — the operator's procedure from an empty
   Zerops account to a serving application: prerequisites, the command order, and a check per step.
 - [`application-runtime.md`](application-runtime.md) — the `@fabrika/app` serving
