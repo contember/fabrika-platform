@@ -1,5 +1,5 @@
 // Google's APIs over HTTPS (ADR-0101): the one transport every service client of the provider shares (Cloud Build,
-// Artifact Registry, Cloud Storage, Cloud SQL). One request to one of the origins listed here, under one deadline, with
+// Artifact Registry, Cloud Storage, Cloud SQL, Certificate Manager). One request to one of the origins listed here, under one deadline, with
 // the bearer current at that moment, no redirect followed (a credentialed request: a 3xx is not ok), the answer read up
 // to a bound and with the caller's schema. An error carries Google's status or reason and the HTTP status, never the
 // request, the answer's message or a token: Google's messages can quote the input.
@@ -17,6 +17,7 @@ import type { GoogleTokenSource } from './metadata'
 /** The services this provider calls, each with its origin and API version: the only places the bearer is sent. */
 export const GOOGLE_SERVICES = {
 	artifactRegistry: 'https://artifactregistry.googleapis.com/v1',
+	certificateManager: 'https://certificatemanager.googleapis.com/v1',
 	cloudBuild: 'https://cloudbuild.googleapis.com/v1',
 	cloudSql: 'https://sqladmin.googleapis.com/v1',
 	cloudStorage: 'https://storage.googleapis.com/storage/v1',

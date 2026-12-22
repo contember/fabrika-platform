@@ -15,6 +15,7 @@ import { GoogleError } from '../google/rest'
 import { gcpNamespaceCapabilities, type GcpProxySource } from '../namespace'
 import { type GcpProxyRepublishContext, republishGcpProxy, withGcpProxyRepublish } from '../proxy-republish'
 import { gcpNamespaceLabels } from '../resources'
+import { fakeCertificates } from './helpers/fake-certificates'
 
 const installation: GcpAppTarget = { projectId: 'fabrika-prod', region: 'europe-west3', cluster: 'fabrika', repository: 'fabrika' }
 const proxySource: GcpProxySource = { repository: { owner: 'example', name: 'platform' }, commitSha: 'd'.repeat(40) }
@@ -41,6 +42,7 @@ function setup() {
 	cluster.update(NAMESPACE, (object) => {
 		object['metadata'] = { name: WITHIN, uid: 'c0f1b0de-0000-4000-8000-000000000001', labels: gcpNamespaceLabels('shared', 'prod') }
 	})
+	const certificates = fakeCertificates()
 	const requests: CloudBuildRequest[] = []
 	const state: {
 		outcome: 'ready' | 'stuck' | 'slow'
@@ -76,6 +78,8 @@ function setup() {
 		build: { serviceAccount: 'fabrika-build@fabrika-prod.iam.gserviceaccount.com', logsBucket: 'fabrika-build-logs' },
 		trustedProxies: '130.211.0.0/22,35.191.0.0/16,203.0.113.7/32',
 		kubernetes,
+		certificates: certificates.client,
+		installationHosts: ['iam.example.com'],
 		iam: { issuer: 'https://iam.example.com', key: 'iam-key-value' },
 		builds: {
 			createBuild: async (request) => {
@@ -138,7 +142,7 @@ function setup() {
 			headers: { authorization: `Bearer ${await cluster.credentials.token()}`, accept: 'application/json' },
 			tls: { ca: await cluster.credentials.ca() },
 		})
-	return { deleteNamespace, cluster, state, requests, capabilities, planned, republish, reconcile, secrets, writes }
+	return { deleteNamespace, cluster, certificates, state, requests, capabilities, planned, republish, reconcile, secrets, writes }
 }
 
 async function failure(call: Promise<unknown>): Promise<ProviderNamespaceError> {
@@ -244,6 +248,20 @@ describe("a proxy's republish", () => {
 		context.state.build = 'succeeded'
 		expect((await context.republish(started.namespace)).settled).toBe(true)
 		expect(context.requests).toHaveLength(1)
+	})
+
+	test('is published also when Certificate Manager fails, which is reported after it', async () => {
+		const context = setup()
+		context.certificates.state.failure = new GoogleError('CertificateManager.GetDnsAuthorization', 'UNAVAILABLE', 503, true)
+		expect(await failure(context.republish(context.planned))).toMatchObject({ code: 'googleCall', retryable: true })
+		expect(context.cluster.get(DEPLOYMENT)).toBeDefined()
+	})
+
+	test('shows the operator the DNS records of its hosts', async () => {
+		const context = setup()
+		const { namespace } = await context.republish(context.planned)
+		const labels = context.capabilities.operator?.present(namespace).facts.map(({ label }) => label)
+		expect(labels).toContain('DNS record for notes.example.com')
 	})
 
 	test('writes nothing to the cluster once the lease is lost', async () => {

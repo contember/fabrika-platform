@@ -25,6 +25,8 @@ const variables: Readonly<Record<string, string>> = {
 	FABRIKA_GCP_PROXY_IAM_URL: 'https://iam.example.com',
 	FABRIKA_GCP_PROXY_IAM_KEY: 'iam-key-value',
 	FABRIKA_GCP_BALANCER_ADDRESS: '203.0.113.7',
+	FABRIKA_GCP_CERTIFICATE_MAP: 'fabrika',
+	FABRIKA_GCP_INSTALLATION_HOSTS: 'iam.example.com, console.example.com',
 }
 const source: GcpSourcePort = {
 	resolve: async () => ({ commitSha: 'c'.repeat(40) }),
@@ -94,6 +96,8 @@ describe('the Google Cloud composition', () => {
 			FABRIKA_GCP_PROXY_COMMIT_SHA: 'main',
 			FABRIKA_GCP_PROXY_IAM_URL: 'http://iam.example.com',
 			FABRIKA_GCP_BALANCER_ADDRESS: '0.0.0.0/0',
+			FABRIKA_GCP_CERTIFICATE_MAP: 'maps/fabrika',
+			FABRIKA_GCP_INSTALLATION_HOSTS: 'iam.example.com,',
 		}
 		for (const [name, value] of Object.entries(malformed)) {
 			expect(() => gcpControlProvider({ ...variables, [name]: value }, source)).toThrow()

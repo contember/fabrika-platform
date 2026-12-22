@@ -18,7 +18,11 @@
 //   to the end or for `GCP_PROXY_WAIT_MS`. A reconcile republishes too, because Control queues one for a change of members
 //   it could not publish at once, and a changed IAM key reaches the proxy only so.
 //
-// NOT BUILT YET: the balancer's route, health check policy and certificates, so nothing outside reaches the proxy.
+// - Every pass first claims the namespace's hosts and reads their certificates (`proxy-hosts.ts`). When Certificate Manager
+//   fails, the proxy is published all the same and the failure is thrown after it: a member that lost its access must not
+//   stay routed because a certificate could not be read.
+//
+// NOT BUILT YET: the balancer's route and health check policy, so nothing outside reaches the proxy.
 //
 // UNVERIFIED: that an Autopilot cluster replaces the one pod without a gap (the surge and the drain) follows the
 // Deployment's documentation; no cluster was used.
@@ -46,10 +50,12 @@ import {
 	type ProviderNamespaceRepublishResult,
 } from '@fabrika/provider-contract'
 import { gcpImageRepository } from './build'
+import { gcpNamespaceTargetCodec } from './codecs'
 import { GoogleError } from './google/rest'
 import { checkGcpProvisionedTarget, gcpNamespaceFailure, requireGcpKubernetesNamespace } from './namespace'
 import { GCP_PROXY_NAME, type GcpProxyIam, gcpProxyObjects, gcpProxySecretName, gcpProxySecrets } from './proxy'
 import { followGcpProxyBuild, type GcpProxyBuildContext, gcpProxyBuildInputs, gcpProxyManifestFile, startGcpProxyBuild } from './proxy-attempt'
+import { ensureGcpProxyHosts, type GcpProxyHostsContext, withGcpProxyHosts } from './proxy-hosts'
 import { gcpNamespaceMemberHosts } from './proxy-manifest'
 import { gcpKubernetesNamespace, gcpNamespaceLabels, gcpProxyImage, PROXY_SELECTOR } from './resources'
 
@@ -62,7 +68,7 @@ export const GCP_PROXY_ROLLOUT_FAILED = 'gcpProxyRollout'
 /** The code of a reconcile whose proxy was still moving when its wait ran out: a later one carries on. */
 export const GCP_PROXY_PENDING = 'gcpProxyPending'
 
-export interface GcpProxyRepublishContext extends GcpProxyBuildContext {
+export interface GcpProxyRepublishContext extends GcpProxyBuildContext, GcpProxyHostsContext {
 	readonly kubernetes: KubernetesClient
 	readonly iam: GcpProxyIam
 	readonly now?: () => number
@@ -135,6 +141,14 @@ async function republish(context: GcpProxyRepublishContext, input: RepublishInpu
 	const manifest = gcpProxyManifestFile(input.namespace, members)
 	const repository = gcpImageRepository(installation, gcpProxyImage(input.namespace.id, input.namespace.env))
 	let namespace: ProviderDeploymentNamespace = input.namespace
+	let hostsFailure: GoogleError | undefined
+	try {
+		namespace = await ensureGcpProxyHosts(context, input)
+	} catch (error) {
+		// Google's own failure alone: an abort, or a lease that is lost, ends the pass here.
+		if (!(error instanceof GoogleError) || signal.aborted) throw error
+		hostsFailure = error
+	}
 	let applied = false
 	let failedReads = 0
 	/** What `read` answers, or `null` for a call that may answer later, while there is time to ask again. */
@@ -155,7 +169,10 @@ async function republish(context: GcpProxyRepublishContext, input: RepublishInpu
 			applied = true
 			const following = { ...input, namespace }
 			const state = await poll(() => followRollout(context, following))
-			if (state === 'complete') return { namespace, settled: true }
+			if (state === 'complete') {
+				if (hostsFailure !== undefined) throw hostsFailure
+				return { namespace, settled: true }
+			}
 			if (state !== null) failedReads = state === 'failed' ? failedReads + 1 : 0
 			if (failedReads > 1) {
 				const message = "gcp: the proxy's new version did not become ready within its deadline; the earlier one, if any, serves on"
@@ -176,19 +193,27 @@ async function republish(context: GcpProxyRepublishContext, input: RepublishInpu
 }
 
 /**
- * The namespace capabilities with the proxy: `republish`, the hosts it routes a member on, and a reconcile that brings
- * the proxy to the current members after the namespace itself. One without members and without a proxy has nothing to
+ * The namespace capabilities with the proxy: `republish`, the hosts it routes a member on and what the operator sees of
+ * them, and a reconcile that brings the proxy to the current members after the namespace itself. One without members and without a proxy has nothing to
  * publish; one whose last member left still does.
  */
 export function withGcpProxyRepublish(base: ProviderNamespaceCapabilities, context: GcpProxyRepublishContext): ProviderNamespaceCapabilities {
+	const { operator } = base
 	return {
 		...base,
+		...(operator === undefined ? {} : {
+			operator: {
+				...operator,
+				present: (namespace) => withGcpProxyHosts(operator.present(namespace), gcpNamespaceTargetCodec.decode(namespace.target.payload)),
+			},
+		}),
 		memberHosts: gcpNamespaceMemberHosts,
 		republish: (input) => republishGcpProxy(context, input),
 		reconcile: async (input) => {
 			const namespace = await base.reconcile(input)
-			const { proxyBuildToken, proxyImageDigest } = checkGcpProvisionedTarget(namespace, context.installation, context.proxySource)
-			if (input.members.length === 0 && proxyBuildToken === undefined && proxyImageDigest === undefined) return namespace
+			const { proxyBuildToken, proxyImageDigest, proxyHosts } = checkGcpProvisionedTarget(namespace, context.installation, context.proxySource)
+			const recorded = proxyBuildToken !== undefined || proxyImageDigest !== undefined || proxyHosts !== undefined
+			if (input.members.length === 0 && !recorded) return namespace
 			const result = await republishGcpProxy(context, { ...input, namespace, wait: 'active' })
 			if (result.settled) return result.namespace
 			throw new ProviderNamespaceError("gcp: the namespace's proxy is still being published; a later reconcile carries on", GCP_PROXY_PENDING, true)

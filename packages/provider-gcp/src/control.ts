@@ -27,7 +27,8 @@
 //
 // The namespaces themselves are `namespace.ts`'s, and their proxies `proxy-republish.ts`'s. A proxy's build is not held
 // back by the check above: it runs the platform's own pinned commit, never an application's code. NOT BUILT YET: the
-// balancer's route to a proxy, its certificates, and the installation. Control composes this provider in `packages/control/src/gcp/`, which no installation runs.
+// balancer's route to a proxy, and the installation. Control composes this provider in `packages/control/src/gcp/`, which
+// no installation runs.
 
 import { type ContainerImage, containerImage } from '@fabrika/app/build'
 import { FABRIKA_CONTRACT_DIGEST, isFrameworkVariableName, isManagedCredential } from '@fabrika/auth-core'
@@ -45,8 +46,9 @@ import {
 } from '@fabrika/provider-contract'
 import { COMMIT_SHA, GCP_PROVIDER, type GcpAppArtifact, gcpAppArtifactCodec, type GcpAppTarget, gcpAppTargetCodec, GITHUB_REPOSITORY } from './codecs'
 import { gcpDeploy, type GcpDeployClients } from './deploy'
+import { type CertificateManagerClient, certificateManagerClient } from './google/certificate-manager'
 import { cloudBuildClient } from './google/cloud-build'
-import { BUCKET, SERVICE_ACCOUNT } from './google/forms'
+import { BUCKET, HOST, SERVICE_ACCOUNT } from './google/forms'
 import type { GoogleTokenSource } from './google/metadata'
 import { type StoragePartWriter, storagePartWriter } from './google/storage'
 import { checkGcpNamespaceTarget, gcpNamespaceCapabilities, gcpProxyRepositoryName, type GcpProxySource } from './namespace'
@@ -126,9 +128,13 @@ export interface GcpControlProviderOptions {
 	readonly proxyIam: GcpProxyIam
 	/** The IPv4 address of the installation's balancer, which every proxy trusts as the last hop before Google's own ranges. */
 	readonly balancerAddress: string
+	/** The certificate map the installation's balancer serves: every namespace's hosts get an entry in it. */
+	readonly certificateMap: string
+	/** The installation's own hosts (IAM's, the console's), at least one: no namespace is given one of them. */
+	readonly installationHosts: readonly string[]
 	readonly source: GcpSourcePort
-	/** The deploy's clients; absent, the package's own. Tests pass fakes. */
-	readonly clients?: GcpDeployClients
+	/** The provider's clients; absent, the package's own. Tests pass fakes. */
+	readonly clients?: GcpDeployClients & { readonly certificates: CertificateManagerClient }
 	readonly now?: () => number
 	readonly sleep?: (ms: number, signal: AbortSignal) => Promise<void>
 }
@@ -270,7 +276,12 @@ export function gcpControlProviderWith(options: GcpControlProviderOptions, build
 	const installationTarget = { provider: GCP_PROVIDER, version: gcpAppTargetCodec.version, payload: installationPayload }
 
 	const google = { tokens: options.tokens }
-	const clients: GcpDeployClients = options.clients ?? {
+	const installationHosts = options.installationHosts.map((host) => host.toLowerCase())
+	if (installationHosts.length === 0 || !installationHosts.every((host) => HOST.test(host))) {
+		throw new Error("gcp: the installation's own hosts are not a list of public host names")
+	}
+	const clients = options.clients ?? {
+		certificates: certificateManagerClient(google, { projectId: installation.projectId, certificateMap: options.certificateMap }),
 		builds: cloudBuildClient(google, { projectId: installation.projectId, region: installation.region }),
 		kubernetes: kubernetesClient({ credentials: options.cluster ?? inClusterCredentials() }),
 		sourceWriter: (name) => storagePartWriter(google, sourcesBucket, name),
@@ -406,6 +417,8 @@ export function gcpControlProviderWith(options: GcpControlProviderOptions, build
 			proxySource,
 			build: { serviceAccount: buildServiceAccount, logsBucket },
 			trustedProxies,
+			certificates: clients.certificates,
+			installationHosts,
 			builds: clients.builds,
 			kubernetes: clients.kubernetes,
 			sourceWriter: clients.sourceWriter,
