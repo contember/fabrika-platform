@@ -56,8 +56,15 @@ async function inTemp<T>(body: (dir: string) => Promise<T>): Promise<T> {
 /** `init` in `dir`, whose repository pins `pin`, with `answers` to its questions in order and yes to the rest. */
 async function init(
 	dir: string,
-	{ answers = [], pin = 'v0.9.0', record = RECORD }: { answers?: readonly boolean[]; pin?: string; record?: string | null } = {},
+	{ answers = [], pin = 'v0.9.0', record = RECORD, tag = 'v0.9.0' }: {
+		answers?: readonly boolean[]
+		pin?: string
+		record?: string | null
+		/** The checkout's tag; `null` for none. */
+		tag?: string | null
+	} = {},
 ) {
+	const logged: string[] = []
 	const calls: string[] = []
 	const environments: Omit<EnvironmentConfig, 'onProtection'>[] = []
 	const deployed: DeployInput[] = []
@@ -108,10 +115,11 @@ async function init(
 		clients: () => clients,
 		github,
 		confirmations,
-		log: () => {},
+		checkedOutTag: () => Promise.resolve(tag ?? undefined),
+		log: (line) => void logged.push(line),
 		action: (title, lines) => void actions.push(title, ...lines),
 	})
-	return { result: await run.catch((error: unknown) => error), calls, environments, deployed, actions }
+	return { result: await run.catch((error: unknown) => error), calls, environments, deployed, actions, logged }
 }
 
 describe('platform init on Azure', () => {
@@ -160,6 +168,16 @@ describe('platform init on Azure', () => {
 			const { result, calls } = await init(dir, { pin: 'v0.8.0' })
 			expect(result).toEqual({ triggered: false })
 			expect(calls).not.toContain(`trigger ${REPO}`)
+		})
+	})
+
+	test('a tag that is not the checkout’s is warned about, and the operator is told Azure needs a while', async () => {
+		await inTemp(async (dir) => {
+			const same = await init(dir)
+			expect(same.logged.join('\n')).not.toContain('WARNING')
+			expect(same.actions.join('\n')).toContain('wait and run the workflow again')
+			expect((await init(dir, { tag: 'v0.10.0' })).logged.join('\n')).toContain('this checkout is at v0.10.0, not v0.9.0')
+			expect((await init(dir, { tag: null })).logged.join('\n')).toContain('this checkout is at no release tag, not v0.9.0')
 		})
 	})
 

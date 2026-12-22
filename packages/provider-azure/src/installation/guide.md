@@ -189,6 +189,8 @@ Without `--frozen-lockfile` the install may change `bun.lock`, and the command t
    Environment alone. **Add the required reviewer** with the command it prints: whoever runs the workflow can run code as
    any of the platform's services. From then on bump `fabrika.ref` to a newer tag and push. Run `init` again, from the
    new release, when an upgrade is refused with `AuthorizationFailed`, or when you have deployed the foundation again.
+   Within some ten minutes of `init` a refusal (`AADSTS70021`, `AuthorizationFailed`) may only mean that Azure does not
+   know the new identity yet: wait and run the workflow again first.
 
 **A run that stopped is run again**: every step finds what is there. Once the services exist `install` refuses and names
 `upgrade`, which finishes it. Do not run two at once.

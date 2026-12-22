@@ -233,8 +233,9 @@ Open points of the foundation:
   application's build executes the application's code, and if that code can reach the login it can push to another
   application's repository. A registry outside the ABAC mode gives a run a token for the whole registry, so this is no
   wider than the default. Every deploy takes the image by the digest in its own run's `outputImages`, never by a tag,
-  so a tag pushed into another application's repository is not deployed. Live check 3 settles whether a `RUN` step can
-  reach the login at all: that is the boundary between two applications here.
+  so a tag pushed into another application's repository is not deployed. A namespace proxy's image is in the same place
+  (`fabrika/apps/namespace_proxy/`) and is deployed by the same rule. Live check 3 settles whether a `RUN` step can reach
+  the login at all: that is the boundary between two applications here, and between an application and the proxy.
 
 - `listBuildSourceUploadUrl` answers a signed blob URL and a relative path that `scheduleRun` takes as its source.
 - The upload URL's host is `<account>.blob.core.windows.net` and its signature allows writing blocks and committing
@@ -379,3 +380,5 @@ verified: whether Azure accepts the identity's token for the container is a live
 13. A deploy of an application under traffic through its namespace's proxy: a TCP ingress routes each connection, not
     each request, so what a connection the proxy keeps open meets when the old revision stops, and whether a request
     is lost.
+14. The sidecar's workflow: that Azure accepts the customized `sub` of GitHub's token, that the deployer's rights are
+    enough for a whole upgrade, and how long the upgrade runs against the life of its one sign-in (about an hour).
