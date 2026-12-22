@@ -673,6 +673,7 @@
         "@fabrika/installation-init": "workspace:*",
         "@fabrika/platform-node": "workspace:*",
         "@fabrika/provider-contract": "workspace:*",
+        "@fabrika/proxy-core": "workspace:*",
         "zod": "^3.25.76",
       },
       "devDependencies": {

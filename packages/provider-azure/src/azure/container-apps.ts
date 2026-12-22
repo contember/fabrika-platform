@@ -409,7 +409,12 @@ function containerAppBody(scope: ArmScope, spec: ContainerAppSpec): Readonly<Rec
 			configuration: {
 				// Single: traffic moves to the new revision only once its probes pass, and stays where it was otherwise.
 				activeRevisionsMode: 'Single',
-				ingress: { external, targetPort, transport: 'auto', allowInsecure: false },
+				// Inside the environment plain TCP on the app's own port, as the platform's services have it: the HTTP ingress
+				// picks the app by the `Host` header, which the proxy passes on from the browser, redirects to HTTPS and ends a
+				// request after 240 seconds.
+				ingress: external
+					? { external, targetPort, transport: 'http', allowInsecure: false }
+					: { external, targetPort, exposedPort: targetPort, transport: 'tcp' },
 				registries,
 				identitySettings,
 				secrets,

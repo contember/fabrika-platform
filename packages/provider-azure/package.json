@@ -29,7 +29,8 @@
 		"@fabrika/email": "workspace:*",
 		"@fabrika/installation-init": "workspace:*",
 		"@fabrika/platform-node": "workspace:*",
-		"@fabrika/provider-contract": "workspace:*"
+		"@fabrika/provider-contract": "workspace:*",
+		"@fabrika/proxy-core": "workspace:*"
 	},
 	"devDependencies": {
 		"@types/bun": "^1.4.3"
