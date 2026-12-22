@@ -1,0 +1,282 @@
+// What a deploy does with the objects `objects.ts` renders (ADR-0101): apply them, read a Deployment's rollout and a
+// Job's outcome, and revert a failed rollout. Each call goes through the client; none waits, so the caller's loop owns
+// every deadline and every retry (ADR-0044).
+//
+// A rollout is read as `kubectl rollout status` reads one: not yet observed (`observedGeneration` behind
+// `generation`), failed (the `Progressing` condition's reason `ProgressDeadlineExceeded`), still moving (fewer updated,
+// more total or fewer available replicas than wanted), or complete. Kubernetes never rolls back by itself, so a revert
+// is ours, as `kubectl rollout undo` does it: the pod template of the ReplicaSet that carries the revision goes back
+// into the Deployment by an apply under Fabrika's field manager, with the `resourceVersion` it was read at, so a write
+// in between is refused, never overwritten.
+//
+// UNVERIFIED: the status fields, the conditions and their reasons, the revision annotation and the ReplicaSets'
+// owner references follow the Kubernetes API reference and kubectl's sources; none was checked against GKE.
+
+import { z } from 'zod'
+import { isAlreadyExists, isNotFound, type KubernetesAddress, type KubernetesClient } from './client'
+import { canonicalJson } from './json'
+import { KUBERNETES_NAME } from './names'
+
+/** The annotation in which the Deployment controller numbers a Deployment's and a ReplicaSet's revision. */
+export const REVISION_ANNOTATION = 'deployment.kubernetes.io/revision'
+/** The annotation in which the controller keeps a ReplicaSet's earlier revisions after a rollback renumbered it. */
+const REVISION_HISTORY_ANNOTATION = 'deployment.kubernetes.io/revision-history'
+/** The label the controller adds to a ReplicaSet's template, which a revert removes again. */
+const POD_TEMPLATE_HASH = 'pod-template-hash'
+const REVISION = /^[1-9][0-9]{0,9}$/
+
+/** Where a namespaced object of one kind is. */
+export function deploymentAddress(namespace: string, name?: string): KubernetesAddress {
+	return { group: 'apps', version: 'v1', resource: 'deployments', namespace, ...(name === undefined ? {} : { name }) }
+}
+export function replicaSetAddress(namespace: string): KubernetesAddress {
+	return { group: 'apps', version: 'v1', resource: 'replicasets', namespace }
+}
+export function jobAddress(namespace: string, name?: string): KubernetesAddress {
+	return { group: 'batch', version: 'v1', resource: 'jobs', namespace, ...(name === undefined ? {} : { name }) }
+}
+
+const condition = z.object({ type: z.string(), status: z.string(), reason: z.string().optional() }).passthrough()
+const labelMap = z.record(z.string())
+
+/** What an apply answers, as far as a deploy reads it. */
+const appliedSchema = z.object({
+	metadata: z.object({ name: z.string(), generation: z.number().int().optional(), resourceVersion: z.string() }).passthrough(),
+}).passthrough()
+
+const deploymentSchema = z.object({
+	metadata: z.object({
+		name: z.string(),
+		uid: z.string(),
+		generation: z.number().int().min(1),
+		resourceVersion: z.string(),
+		labels: labelMap.optional(),
+		annotations: labelMap.optional(),
+	}).passthrough(),
+	spec: z.object({
+		replicas: z.number().int().min(0).optional(),
+		selector: z.object({ matchLabels: labelMap }).passthrough(),
+		template: z.object({ metadata: z.object({ annotations: labelMap.optional() }).passthrough().optional() }).passthrough(),
+	}).passthrough(),
+	status: z.object({
+		observedGeneration: z.number().int().optional(),
+		replicas: z.number().int().optional(),
+		updatedReplicas: z.number().int().optional(),
+		availableReplicas: z.number().int().optional(),
+		conditions: z.array(condition).optional(),
+	}).passthrough().optional(),
+}).passthrough()
+
+/** A Deployment as a deploy reads it; the fields it does not read are kept, for the `spec` the revert applies. */
+export type Deployment = z.infer<typeof deploymentSchema>
+
+const replicaSetList = z.object({
+	items: z.array(
+		z.object({
+			metadata: z.object({
+				annotations: labelMap.optional(),
+				ownerReferences: z.array(z.object({ uid: z.string(), controller: z.boolean().optional() }).passthrough()).optional(),
+			}).passthrough(),
+			spec: z.object({ template: z.object({ metadata: z.object({ labels: labelMap.optional() }).passthrough().optional() }).passthrough() })
+				.passthrough(),
+		}).passthrough(),
+	),
+}).passthrough()
+
+const jobSchema = z.object({
+	metadata: z.object({ name: z.string(), labels: labelMap.optional() }).passthrough(),
+	status: z.object({ conditions: z.array(condition).optional() }).passthrough().optional(),
+}).passthrough()
+
+/** A Job as a deploy reads it. */
+export type Job = z.infer<typeof jobSchema>
+
+/** What an applied object is at now. */
+export interface Applied {
+	readonly generation: number | undefined
+	readonly resourceVersion: string
+}
+
+/** Applies `object` at `address` (server-side, under Fabrika's field manager): created when absent, converged else. */
+export async function applyObject(
+	client: KubernetesClient,
+	operation: string,
+	address: KubernetesAddress,
+	object: Readonly<Record<string, unknown>>,
+	signal?: AbortSignal,
+): Promise<Applied> {
+	const { value } = await client.call(operation, { method: 'PATCH', address, body: object }, appliedSchema, signal)
+	return { generation: value.metadata.generation, resourceVersion: value.metadata.resourceVersion }
+}
+
+/**
+ * Creates `object` in the collection at `address`; `'exists'` when an object of its name is there already, which a
+ * caller that derives the name from its run reads as its own earlier create.
+ */
+export async function createObject(
+	client: KubernetesClient,
+	operation: string,
+	address: KubernetesAddress,
+	object: Readonly<Record<string, unknown>>,
+	signal?: AbortSignal,
+): Promise<'created' | 'exists'> {
+	try {
+		await client.call(operation, { method: 'POST', address, body: object }, appliedSchema, signal)
+		return 'created'
+	} catch (error) {
+		if (isAlreadyExists(error)) return 'exists'
+		throw error
+	}
+}
+
+/** Deletes the object at `address` and, in the background, what it owns (a Job's pods); `false` when it was absent. */
+export async function deleteObject(client: KubernetesClient, operation: string, address: KubernetesAddress, signal?: AbortSignal): Promise<boolean> {
+	try {
+		await client.call(operation, { method: 'DELETE', address, query: [['propagationPolicy', 'Background']] }, z.unknown(), signal)
+		return true
+	} catch (error) {
+		if (isNotFound(error)) return false
+		throw error
+	}
+}
+
+/** The Deployment, or `null` when there is none. */
+export async function readDeployment(client: KubernetesClient, namespace: string, name: string, signal?: AbortSignal): Promise<Deployment | null> {
+	try {
+		return (await client.call('Deployments.Get', { method: 'GET', address: deploymentAddress(namespace, name) }, deploymentSchema, signal)).value
+	} catch (error) {
+		if (isNotFound(error)) return null
+		throw error
+	}
+}
+
+/** The Deployment's current revision, as its controller numbered it; `undefined` before the controller saw it. */
+export function deploymentRevision(deployment: Deployment): string | undefined {
+	const revision = deployment.metadata.annotations?.[REVISION_ANNOTATION]
+	return revision !== undefined && REVISION.test(revision) ? revision : undefined
+}
+
+/** One of the pod template's annotations: what a deploy marks its template with, to tell its own rollout. */
+export function templateAnnotation(deployment: Deployment, key: string): string | undefined {
+	return deployment.spec.template.metadata?.annotations?.[key]
+}
+
+/** Where a rollout is. */
+export type RolloutState = 'progressing' | 'complete' | 'failed'
+
+/** The rollout of the Deployment's current generation, read as `kubectl rollout status` reads it. */
+export function rolloutState(deployment: Deployment): RolloutState {
+	const status = deployment.status
+	if (status === undefined || (status.observedGeneration ?? 0) < deployment.metadata.generation) return 'progressing'
+	const progressing = status.conditions?.find((entry) => entry.type === 'Progressing')
+	if (progressing?.reason === 'ProgressDeadlineExceeded') return 'failed'
+	const wanted = deployment.spec.replicas ?? 1
+	const updated = status.updatedReplicas ?? 0
+	if (updated < wanted) return 'progressing'
+	if ((status.replicas ?? 0) > updated) return 'progressing'
+	if ((status.availableReplicas ?? 0) < updated) return 'progressing'
+	return 'complete'
+}
+
+/** A label selector of equalities, from labels `objects.ts` checked: no `,` or `=` can be in a key or a value. */
+function selectorOf(labels: Readonly<Record<string, string>>): string {
+	return Object.entries(labels).map(([key, value]) => `${key}=${value}`).join(',')
+}
+
+/**
+ * Whether a ReplicaSet's annotations carry `revision`: as its number, or in its history, where the controller keeps the
+ * numbers a ReplicaSet had before a rollback took it back under the next one.
+ */
+function carriesRevision(annotations: Readonly<Record<string, string>> | undefined, revision: string): boolean {
+	if (annotations?.[REVISION_ANNOTATION] === revision) return true
+	return (annotations?.[REVISION_HISTORY_ANNOTATION] ?? '').split(',').includes(revision)
+}
+
+/**
+ * Writes the pod template of the Deployment's `revision` back into it, as `kubectl rollout undo --to-revision` does.
+ * `'reverted'` once written, or when the Deployment's template is that revision's already: a successor whose
+ * predecessor's write landed finds it so, before or after the controller renumbered the ReplicaSet, and writes nothing.
+ * `'revision_gone'` when no ReplicaSet of the Deployment carries that revision any more; `'absent'` when there is no
+ * Deployment.
+ *
+ * The write is a server-side apply under Fabrika's field manager, like every other, so the restored template has one
+ * owner and the next deploy's apply removes what it leaves out (a `PUT` would add a second owner, which keeps such a
+ * field). It carries the whole `spec` as read, since an apply removes what Fabrika's previous apply set and this one
+ * leaves out, and the `resourceVersion` it was read at as a precondition: a write in between is a `409 Conflict`, never
+ * overwritten, and the caller reads the Deployment again.
+ *
+ * UNVERIFIED: that the API server takes a `resourceVersion` in an apply's body as a precondition, and the
+ * `revision-history` annotation's form (revisions joined by commas), follow the API reference and the Deployment
+ * controller's sources; the first live cluster checks both.
+ */
+export async function revertDeployment(
+	client: KubernetesClient,
+	namespace: string,
+	name: string,
+	revision: string,
+	signal?: AbortSignal,
+): Promise<'reverted' | 'revision_gone' | 'absent'> {
+	if (!REVISION.test(revision)) throw new Error('revertDeployment: the revision is not a revision number')
+	if (!KUBERNETES_NAME.test(namespace) || !KUBERNETES_NAME.test(name)) throw new Error('revertDeployment: the namespace or name is not a name')
+	const deployment = await readDeployment(client, namespace, name, signal)
+	if (deployment === null) return 'absent'
+	const { value } = await client.call(
+		'ReplicaSets.List',
+		{ method: 'GET', address: replicaSetAddress(namespace), query: [['labelSelector', selectorOf(deployment.spec.selector.matchLabels)]] },
+		replicaSetList,
+		signal,
+	)
+	const owned = value.items.filter((item) =>
+		item.metadata.ownerReferences?.some((owner) => owner.uid === deployment.metadata.uid && owner.controller === true)
+	)
+	const target = owned.find((item) => carriesRevision(item.metadata.annotations, revision))
+	if (target === undefined) return 'revision_gone'
+	const template = target.spec.template
+	const labels = Object.fromEntries(Object.entries(template.metadata?.labels ?? {}).filter(([key]) => key !== POD_TEMPLATE_HASH))
+	const restored = { ...template, metadata: { ...template.metadata, labels } }
+	if (canonicalJson(restored) === canonicalJson(deployment.spec.template)) return 'reverted'
+	const metadata = {
+		name,
+		namespace,
+		...(deployment.metadata.labels === undefined ? {} : { labels: deployment.metadata.labels }),
+		resourceVersion: deployment.metadata.resourceVersion,
+	}
+	await client.call(
+		'Deployments.Revert',
+		{
+			method: 'PATCH',
+			address: deploymentAddress(namespace, name),
+			body: { apiVersion: 'apps/v1', kind: 'Deployment', metadata, spec: { ...deployment.spec, template: restored } },
+		},
+		appliedSchema,
+		signal,
+	)
+	return 'reverted'
+}
+
+/**
+ * The Job, or `null` when there is none: never created, or removed a day after it finished (`jobObject`'s
+ * `ttlSecondsAfterFinished`). The two read alike, so a caller that recorded its create's request before the call and
+ * now finds no Job reads the outcome as unknown and fails the run. It never creates the Job again, which after a long
+ * outage would run a migration twice.
+ */
+export async function readJob(client: KubernetesClient, namespace: string, name: string, signal?: AbortSignal): Promise<Job | null> {
+	try {
+		return (await client.call('Jobs.Get', { method: 'GET', address: jobAddress(namespace, name) }, jobSchema, signal)).value
+	} catch (error) {
+		if (isNotFound(error)) return null
+		throw error
+	}
+}
+
+/**
+ * Where a Job is: `succeeded` (its `Complete` condition is true), `failed` (`Failed`, which its deadline and its one
+ * attempt both lead to), or `running`. An interim condition (`SuccessCriteriaMet`, `FailureTarget`) is still running:
+ * the Job's pods may not have stopped.
+ */
+export function jobState(job: Job): 'running' | 'succeeded' | 'failed' {
+	const conditions = job.status?.conditions ?? []
+	if (conditions.some((entry) => entry.type === 'Complete' && entry.status === 'True')) return 'succeeded'
+	if (conditions.some((entry) => entry.type === 'Failed' && entry.status === 'True')) return 'failed'
+	return 'running'
+}

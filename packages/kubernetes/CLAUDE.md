@@ -14,6 +14,46 @@ bun test
 ## Modules
 
 - **`names.ts`**: `KUBERNETES_NAME`, the one form of a name Fabrika writes: a DNS label with a letter first.
+- **`service-account.ts`**: `inClusterCredentials(options)`: the API server's origin from `KUBERNETES_SERVICE_HOST` and
+  `KUBERNETES_SERVICE_PORT` (read at each call, `https:` always), the projected token read again before every request
+  (the kubelet rotates it), the cluster's CA read once, so a rotation of the cluster's CA takes a restart. A token or CA
+  of another form is refused, never quoted.
+- **`client.ts`**: `kubernetesClient(options)`: the one transport to the API server. A request is a method, an address
+  `kubernetesPath` turns into a path (every name checked as one segment), a few allowed query parameters and a JSON
+  body; `PATCH` is always a server-side apply under Fabrika's field manager with `force`, and a `PUT` without the
+  body's `resourceVersion` is refused, so a replace is always conditional. A name is a DNS label: a name Kubernetes
+  derives (a ReplicaSet's, a Pod's) may be longer, so those are read by list and label selector. The bearer goes with the
+  cluster's CA as the only trust root, no redirect is followed, the answer is read within a bound and one deadline with
+  the caller's schema. `KubernetesError` carries the `Status` reason, the HTTP status, whether a repeat may succeed and
+  the `Retry-After` wait, never the server's message (it quotes the object it refused) or a token. `isNotFound`,
+  `isAlreadyExists` and `isConflict` tell the answers a caller decides by.
+- **`objects.ts`**: the renderers of what Fabrika writes: a namespace, a NetworkPolicy that denies all ingress and one
+  that admits named pods (never an empty selector), a Deployment (`RollingUpdate` with `maxUnavailable: 0`, ten
+  revisions kept for a revert), a ClusterIP Service, a Job (no retry, a deadline, gone a day after it ends) and an
+  immutable Secret. Every pod runs under the restricted Pod Security Standard as a non-root user, with no service
+  account token mounted and no service links, its image by digest only and its requests equal to its limits. An input
+  of another form is refused by the argument's name, never its value.
+- **`workloads.ts`**: what a deploy reads and does: `applyObject`, `createObject` (`exists` when its own earlier create
+  landed), `deleteObject`, `rolloutState` (as `kubectl rollout status` reads one: progressing until the controller
+  observed the generation, failed on `ProgressDeadlineExceeded`), `revertDeployment` (the ReplicaSet that carries the
+  recorded revision, as its number or in its `revision-history`, has its template applied back under Fabrika's field
+  manager with the read `resourceVersion` as a precondition, so a write in between is a `Conflict`, never lost; a
+  template that is that revision's already is left alone, so a successor never writes it twice) and `readJob` and
+  `jobState` (only the `Complete` or `Failed` condition ends a Job; a Job that is gone after its create was requested is
+  an unknown outcome, never a reason to create it again).
+- **`json.ts`**: `canonicalJson`, JSON compared by value (keys sorted), for the revert's and the fake's comparisons.
+- **`testing.ts`** (`@fabrika/kubernetes/testing`): `fakeKubernetes(namespaces)`, the fake API server at the HTTP
+  level. It checks each request's origin, bearer, CA, redirect mode, content type and apply parameters (a request a
+  correct client would not send answers `FakeRequestRefused`), and answers `404`, `409 AlreadyExists`, `409 Conflict`,
+  a `generation` that moves with the `spec` only, a write that changes nothing left without a new `resourceVersion`,
+  an apply that creates, sets and removes what Fabrika's previous apply set and this one leaves out, a `PUT` that
+  replaces, and a list by label equalities. It refuses what it does not model (a dry run, a subresource write, a
+  deletion other than background) as `FakeRequestRefused`. A test plays the controllers through `rollOut` (a
+  ReplicaSet per template, revisions numbered as the Deployment controller numbers them) and `finishJob`, or through
+  `update`, and injects an answer through `failNext`. A behaviour a deploy decides by is added here with a test of its own, and checked against
+  a real cluster when one is first reached. Where it still differs from a real server: apply ownership is per top-level
+  field, label and annotation (not per nested field), a `PUT` does not take fields over from Fabrika's apply, a list's
+  selector takes equalities only, no admission or validation runs, and a deletion has no grace period or finalizers.
 
 ## Invariants
 

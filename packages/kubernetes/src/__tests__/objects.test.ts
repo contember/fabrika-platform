@@ -1,0 +1,200 @@
+// The renderers: each object as the API takes it, every pod under the restricted profile with no service account
+// token, a NetworkPolicy that never selects everyone, a Secret that never changes, and a refusal that names the
+// argument, never a value.
+
+import { describe, expect, test } from 'bun:test'
+import {
+	allowIngressPolicy,
+	type ContainerInput,
+	denyIngressPolicy,
+	deploymentObject,
+	jobObject,
+	namespaceObject,
+	secretObject,
+	serviceObject,
+} from '..'
+
+const image = `europe-west3-docker.pkg.dev/fabrika-prod/fabrika-apps/notes/prod@sha256:${'a'.repeat(64)}`
+const probe = { path: '/healthz', periodSeconds: 5, failureThreshold: 3, timeoutSeconds: 3 }
+const container: ContainerInput & { readonly port: number } = {
+	name: 'server',
+	image,
+	command: ['bun', 'run', 'start'],
+	env: [{ name: 'NODE_ENV', value: 'production' }, { name: 'API_KEY', secret: { name: 's5-notes-prod-1a2b3c4d', key: 'API_KEY' } }],
+	cpu: '250m',
+	memory: '512Mi',
+	runAs: { uid: 1000, gid: 1000 },
+	port: 3000,
+	probes: { startup: { ...probe, failureThreshold: 24 }, readiness: probe, liveness: { ...probe, periodSeconds: 10 } },
+}
+const selector: Readonly<Record<string, string>> = { 'app.kubernetes.io/name': 'notes', 'app.kubernetes.io/instance': 'prod' }
+const deployment = {
+	namespace: 'ns-acme-prod',
+	name: 'e5-notes-prod',
+	selector,
+	labels: { 'app.kubernetes.io/managed-by': 'fabrika' },
+	podAnnotations: { 'fabrika/run': '11111111-2222-4333-8444-555555555555' },
+	replicas: 1,
+	progressDeadlineSeconds: 600,
+	container,
+}
+
+/** The message `render` throws. */
+function refusal(render: () => unknown): string {
+	try {
+		render()
+	} catch (error) {
+		return error instanceof Error ? error.message : ''
+	}
+	throw new Error('the input was not refused')
+}
+
+describe('a Deployment', () => {
+	test('rolls with no pod down, keeps revisions for a revert, and selects its pods by labels that never change', () => {
+		const rendered = deploymentObject(deployment)
+		expect(rendered).toMatchObject({
+			apiVersion: 'apps/v1',
+			kind: 'Deployment',
+			metadata: { name: 'e5-notes-prod', namespace: 'ns-acme-prod', labels: { ...deployment.labels, ...selector } },
+			spec: {
+				replicas: 1,
+				revisionHistoryLimit: 10,
+				progressDeadlineSeconds: 600,
+				selector: { matchLabels: selector },
+				strategy: { type: 'RollingUpdate', rollingUpdate: { maxUnavailable: 0, maxSurge: 1 } },
+				template: { metadata: { labels: { ...deployment.labels, ...selector }, annotations: deployment.podAnnotations } },
+			},
+		})
+	})
+
+	test('runs its pod under the restricted profile, with no service account token and its probes on its port', () => {
+		const pod = deploymentObject(deployment)['spec']
+		expect(pod).toMatchObject({
+			template: {
+				spec: {
+					automountServiceAccountToken: false,
+					enableServiceLinks: false,
+					restartPolicy: 'Always',
+					securityContext: { runAsNonRoot: true, seccompProfile: { type: 'RuntimeDefault' } },
+					containers: [{
+						name: 'server',
+						image,
+						command: ['bun', 'run', 'start'],
+						env: [
+							{ name: 'NODE_ENV', value: 'production' },
+							{ name: 'API_KEY', valueFrom: { secretKeyRef: { name: 's5-notes-prod-1a2b3c4d', key: 'API_KEY' } } },
+						],
+						resources: { requests: { cpu: '250m', memory: '512Mi' }, limits: { cpu: '250m', memory: '512Mi' } },
+						ports: [{ name: 'http', containerPort: 3000, protocol: 'TCP' }],
+						startupProbe: { httpGet: { path: '/healthz', port: 3000 }, failureThreshold: 24 },
+						readinessProbe: { httpGet: { path: '/healthz', port: 3000 } },
+						livenessProbe: { httpGet: { path: '/healthz', port: 3000 }, periodSeconds: 10 },
+						securityContext: {
+							runAsNonRoot: true,
+							runAsUser: 1000,
+							runAsGroup: 1000,
+							allowPrivilegeEscalation: false,
+							capabilities: { drop: ['ALL'] },
+							seccompProfile: { type: 'RuntimeDefault' },
+						},
+					}],
+				},
+			},
+		})
+	})
+
+	test('refuses what it would not run, naming the argument and never a value', () => {
+		const secretValue = 'sk_live_must_not_be_quoted'
+		const cases: readonly [Partial<typeof deployment> | { readonly container: ContainerInput & { readonly port: number } }, string][] = [
+			[{ container: { ...container, image: image.replace(/@sha256:.*/, ':latest') } }, 'an image (by digest)'],
+			[{ container: { ...container, runAs: { uid: 0, gid: 0 } } }, 'a non-root user'],
+			[{ container: { ...container, cpu: '0.25' } }, 'a resource request'],
+			[{ container: { ...container, command: [] } }, 'a command'],
+			[{ container: { ...container, env: [{ name: 'A-B', value: secretValue }] } }, 'an environment variable name'],
+			[{ container: { ...container, env: [{ name: 'A', value: secretValue }, { name: 'A', value: secretValue }] } }, 'an environment variable name'],
+			[{ container: { ...container, env: [{ name: 'A', value: secretValue.repeat(4000) }] } }, 'an environment variable value'],
+			[{ container: { ...container, probes: { startup: probe, readiness: { ...probe, path: '/../admin' }, liveness: probe } } }, 'a probe path'],
+			[{ selector: {} }, "a Deployment's selector"],
+			[{ selector: { app: 'a,b=c' } }, "a Deployment's selector"],
+			[{ namespace: 'ns/other' }, 'a namespace name'],
+			[{ replicas: 0 }, 'a replica count'],
+			[{ progressDeadlineSeconds: 5 }, 'a progress deadline'],
+		]
+		for (const [change, what] of cases) {
+			const message = refusal(() => deploymentObject({ ...deployment, ...change }))
+			expect(message).toBe(`kubernetes objects: ${what} is not one Fabrika renders`)
+			expect(message).not.toContain(secretValue)
+		}
+	})
+})
+
+describe('the network', () => {
+	test("a namespace's default-deny admits nothing, and an allowance admits one selector's pods on one port", () => {
+		expect(denyIngressPolicy({ namespace: 'ns-acme-prod', name: 'deny-ingress' })).toEqual({
+			apiVersion: 'networking.k8s.io/v1',
+			kind: 'NetworkPolicy',
+			metadata: { name: 'deny-ingress', namespace: 'ns-acme-prod' },
+			spec: { podSelector: {}, policyTypes: ['Ingress'] },
+		})
+		const from = { 'fabrika/role': 'proxy' }
+		expect(allowIngressPolicy({ namespace: 'ns-acme-prod', name: 'e5-notes-prod', to: selector, from, port: 3000 })['spec']).toEqual({
+			podSelector: { matchLabels: selector },
+			policyTypes: ['Ingress'],
+			ingress: [{ from: [{ podSelector: { matchLabels: from } }], ports: [{ protocol: 'TCP', port: 3000 }] }],
+		})
+	})
+
+	test('an allowance that selects everyone is refused', () => {
+		const input = { namespace: 'ns-acme-prod', name: 'e5-notes-prod', to: selector, from: { 'fabrika/role': 'proxy' }, port: 3000 }
+		expect(refusal(() => allowIngressPolicy({ ...input, from: {} }))).toContain("a policy's selectors")
+		expect(refusal(() => allowIngressPolicy({ ...input, to: {} }))).toContain("a policy's selectors")
+		expect(refusal(() => allowIngressPolicy({ ...input, port: 70_000 }))).toContain('a port')
+	})
+
+	test('a Service is internal to the cluster, in front of the selected pods', () => {
+		const service = serviceObject({ namespace: 'ns-acme-prod', name: 'e5-notes-prod', labels: {}, selector, port: 80, targetPort: 3000 })
+		expect(service['spec']).toEqual({ type: 'ClusterIP', selector, ports: [{ name: 'http', protocol: 'TCP', port: 80, targetPort: 3000 }] })
+		expect(namespaceObject({ name: 'ns-acme-prod', labels: { 'app.kubernetes.io/managed-by': 'fabrika' } })).toEqual({
+			apiVersion: 'v1',
+			kind: 'Namespace',
+			metadata: { name: 'ns-acme-prod', labels: { 'app.kubernetes.io/managed-by': 'fabrika' } },
+		})
+	})
+})
+
+describe('a Job and a Secret', () => {
+	test('a Job runs once, bounded, and is removed a day after it finished', () => {
+		const { port: _port, probes: _probes, ...init } = container
+		const job = jobObject({ namespace: 'ns-acme-prod', name: 'm5-notes-prod-11111111', labels: selector, activeDeadlineSeconds: 1800, container: init })
+		expect(job).toMatchObject({
+			apiVersion: 'batch/v1',
+			kind: 'Job',
+			spec: {
+				backoffLimit: 0,
+				activeDeadlineSeconds: 1800,
+				ttlSecondsAfterFinished: 86_400,
+				template: { metadata: { labels: selector }, spec: { restartPolicy: 'Never', automountServiceAccountToken: false } },
+			},
+		})
+		expect(JSON.stringify(job)).not.toContain('Probe')
+	})
+
+	test('a Secret is immutable, its values base64 in data, and a refusal never quotes one', () => {
+		const secret = secretObject({ namespace: 'ns-acme-prod', name: 's5-notes-prod-1a2b3c4d', labels: {}, data: { B: 'two', A: 'ůňí' } })
+		expect(secret).toEqual({
+			apiVersion: 'v1',
+			kind: 'Secret',
+			type: 'Opaque',
+			immutable: true,
+			metadata: { name: 's5-notes-prod-1a2b3c4d', namespace: 'ns-acme-prod', labels: {} },
+			data: { A: Buffer.from('ůňí').toString('base64'), B: Buffer.from('two').toString('base64') },
+		})
+		const value = 'must-not-be-quoted'
+		const message = refusal(() => secretObject({ namespace: 'ns-acme-prod', name: 's', labels: {}, data: { 'bad key': value } }))
+		expect(message).toContain("a Secret's key")
+		expect(message).not.toContain(value)
+		expect(refusal(() => secretObject({ namespace: 'ns-acme-prod', name: 's', labels: {}, data: { A: 'x'.repeat(70_000) } }))).toContain(
+			"a Secret's size",
+		)
+	})
+})
