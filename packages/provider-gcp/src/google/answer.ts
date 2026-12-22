@@ -1,9 +1,9 @@
 // How the package reads an answer of Google's: up to a bound, and never past it. One home for the token source and the
 // transport.
 
-/** The body, read as text up to `max` bytes; `null` past it, the rest of the stream cancelled. */
-export async function boundedText(response: Response, max: number): Promise<string | null> {
-	if (response.body === null) return ''
+/** The body, read up to `max` bytes; `null` past it, the rest of the stream cancelled. */
+export async function boundedBytes(response: Response, max: number): Promise<Uint8Array | null> {
+	if (response.body === null) return new Uint8Array()
 	const reader = response.body.getReader()
 	const chunks: Uint8Array[] = []
 	let size = 0
@@ -23,7 +23,13 @@ export async function boundedText(response: Response, max: number): Promise<stri
 		joined.set(chunk, offset)
 		offset += chunk.byteLength
 	}
-	return new TextDecoder().decode(joined)
+	return joined
+}
+
+/** The body as text, under the same bound. */
+export async function boundedText(response: Response, max: number): Promise<string | null> {
+	const bytes = await boundedBytes(response, max)
+	return bytes === null ? null : new TextDecoder().decode(bytes)
 }
 
 export type ParsedJson = { readonly valid: true; readonly value: unknown } | { readonly valid: false }

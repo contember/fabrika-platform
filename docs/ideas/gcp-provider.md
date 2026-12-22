@@ -224,8 +224,9 @@ server CA; N5's store is the S3 one pointed at the XML API with an HMAC key.
 ### B. The Google Cloud package, in order
 
 Steps 1 and 2 have their packages (`packages/kubernetes` and `packages/provider-gcp`, both private until the provider
-can deploy), steps 3, 4 and 6 are built, and of step 5 the token source, the transport and its fake are. Where the AWS and Azure providers, built since this page was written, learned something this list did not
-know, their code wins: an environment's own resources are derived from its ids and never registered, and a marker is
+can deploy), steps 3, 4, 6 and 7 are built, and of step 5 the token source, the transport, its fake and the Cloud Build
+client are. Step 5 needs no Artifact Registry client: a build's results carry the digest of the image it pushed. Where the
+AWS and Azure providers, built since this page was written, learned something this list did not know, their code wins: an environment's own resources are derived from its ids and never registered, and a marker is
 recorded before each submitting call.
 
 1. **A Kubernetes library** (`@fabrika/kubernetes`, neutral, so AKS or EKS can reuse it): a small client for the Kubernetes API with

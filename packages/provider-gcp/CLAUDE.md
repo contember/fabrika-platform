@@ -35,6 +35,13 @@ bun test
   the shape of Control's `SourcePartWriter`. It goes on from what the session says it holds, checks the finished object's
   size and MD5, and `stored()` names the generation a build is pinned to. The session's URL is a credential.
   `gcpSourceObject` names one attempt's archive.
+- **`google/cloud-build.ts`**: `cloudBuildClient`, one-step builds in the installation's project and region: create, find
+  by tag, read, cancel, and the log read by byte ranges from the installation's log bucket. `isUncertainCreate` says
+  whether a failed create may have made a build; such a create is never sent twice. The pushed image's digest is in the
+  build's results, so there is no Artifact Registry client.
+- **`build.ts`**: `gcpBuildRequest`, the build of one deploy: a constant script, every value a variable, the `Dockerfile`
+  outside the source, the source-map bearer a Secret Manager version. `startGcpBuild` creates it once and finds a lost
+  one by its tag; `gcpBuiltImage` names the pushed image by digest.
 
 ## Invariants
 
@@ -47,6 +54,8 @@ bun test
   (`MAX_PROVIDER_STATE_BYTES`). Persisted state holds coordinates only, never a credential.
 - **A name is a path segment.** Google's APIs address a resource by a path built from names, so every name is checked
   against its form before it is put into one; a form never admits `/`, `?`, `#` or `%`.
+- **An image build never reaches the build account.** It runs the application's own code, so `docker build` never gets
+  `--network=cloudbuild`, where Google serves that account's tokens.
 - **Unverified facts stay marked `UNVERIFIED:`.** The identifier forms and API shapes follow Google's published
   references; none was checked against a project. Promote one only after a live check.
 - **No real project, resource or spend in tests**: fakes at the HTTP level. A live suite runs only behind its

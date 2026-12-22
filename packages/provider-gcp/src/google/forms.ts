@@ -22,5 +22,11 @@ export const ARTIFACT_REPOSITORY = /^[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?$/
  * or digit first and last (Google also takes underscores and periods, which this provider does not write).
  */
 export const BUCKET = /^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$/
+/** A service account's address in a project: `<6 to 30 characters>@<project>.iam.gserviceaccount.com`. */
+export const SERVICE_ACCOUNT = /^[a-z][a-z0-9-]{4,28}[a-z0-9]@[a-z][a-z0-9-]{4,28}[a-z0-9]\.iam\.gserviceaccount\.com$/
+/** One version of a Secret Manager secret, by number: `projects/<project>/secrets/<secret>/versions/<n>`, never `latest`. */
+export const SECRET_VERSION = /^projects\/[a-z0-9-]{1,30}\/secrets\/[A-Za-z0-9_-]{1,255}\/versions\/[1-9]\d{0,9}$/
+/** An image's digest. */
+export const IMAGE_DIGEST = /^sha256:[0-9a-f]{64}$/
 /** A Cloud Build build's id: a lowercase UUID. */
 export const BUILD_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
