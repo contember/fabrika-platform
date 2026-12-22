@@ -940,10 +940,12 @@ class ArtifactBuilder {
 
 	/**
 	 * A relay's external token issuers (ADR-0100 "Issuers"), `null` when it declares none: each named as a step is, with
-	 * the exact `iss`, the `https:` URL of its keys, the algorithms it signs with and the oldest `iat` it accepts.
+	 * the exact `iss`, the `https:` URL of its keys, the algorithms it signs with, the oldest `iat` it accepts and, only
+	 * when declared, `keysUnavailable`, so an issuer without it keeps its digest.
 	 */
 	#relayIssuers(where: string, value: unknown): Record<string, RelayIssuerArtifact> | null {
-		const allowed = "issuers: { <name>: { issuer: 'https://<issuer>', jwks: 'https://<host>/<keys>', algorithms?: ['RS256' | 'ES256'], maxAgeMs? } }"
+		const allowed =
+			"issuers: { <name>: { issuer: 'https://<issuer>', jwks: 'https://<host>/<keys>', algorithms?: ['RS256' | 'ES256'], maxAgeMs?, keysUnavailable?: 'refuse' } }"
 		if (value === undefined) {
 			return null
 		}
@@ -969,13 +971,17 @@ class ArtifactBuilder {
 				this.#problem(at, `is not an object (allowed: ${allowed})`)
 				continue
 			}
-			this.#keys(at, declared, ['issuer', 'jwks', 'algorithms', 'maxAgeMs'])
+			this.#keys(at, declared, ['issuer', 'jwks', 'algorithms', 'maxAgeMs', 'keysUnavailable'])
 			const issuer = this.#issuerUrl(at, 'issuer', declared['issuer'])
 			const jwks = this.#issuerUrl(at, 'jwks', declared['jwks'])
 			const algorithms = this.#issuerAlgorithms(at, declared['algorithms'])
 			const maxAgeMs = this.#bounded(at, 'maxAgeMs', declared['maxAgeMs'], RELAY_ISSUER_LIMITS.defaultMaxAgeMs, RELAY_ISSUER_LIMITS.maxMaxAgeMs, 'ms')
+			const keysUnavailable = declared['keysUnavailable']
+			if (keysUnavailable !== undefined && keysUnavailable !== 'refuse') {
+				this.#problem(at, `keysUnavailable ${JSON.stringify(keysUnavailable)} is not a policy (allowed: keysUnavailable: 'refuse', or none)`)
+			}
 			if (issuer !== null && jwks !== null && algorithms !== null) {
-				issuers[name] = { issuer, jwks, algorithms, maxAgeMs }
+				issuers[name] = { issuer, jwks, algorithms, maxAgeMs, ...(keysUnavailable === 'refuse' ? { keysUnavailable } : {}) }
 			}
 		}
 		return issuers

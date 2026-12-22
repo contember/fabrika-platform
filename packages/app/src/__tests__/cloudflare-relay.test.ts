@@ -392,6 +392,7 @@ describe("the Worker's relay binding against its approved issuers", () => {
 		['another key set', { ci: { ...CI, jwks: 'https://keys.other.example/jwks' } }],
 		['fewer algorithms', { ci: { ...CI, algorithms: ['RS256'] } }],
 		['another age', { ci: { ...CI, maxAgeMs: 300_000 } }],
+		['a refusal of stale keys the relay does not declare', { ci: { ...CI, keysUnavailable: 'refuse' } }],
 	])('refuses a relay whose approved issuers hold %s', (_, issuers) => {
 		expect(bind(withIssuers(issuers))).toThrow(/relay 'gate': its issuers is not the approved one/)
 	})

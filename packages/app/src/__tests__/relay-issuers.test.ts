@@ -1,8 +1,9 @@
 // A relay's external token issuers (ADR-0100 "Issuers"): `ctx.verify.<name>` refuses every fault of a token by its
 // reason and never throws for one, accepts a token only for the exact audience, and keeps each issuer's key set by the
 // rules of its cache: a refetch for an unknown key at most once a minute, a failed or keyless refresh never replacing a
-// good set, a stale set for at most a day past its age, no redirect, no oversized answer. Then the same behind the test
-// kit's proxy, where `jwksFetch` stands in for the network, and on Bun's own `fetch`, outside the relay's egress.
+// good set, a stale set for at most a day past its age (none for an issuer that refuses stale keys), no redirect, no
+// oversized answer. Then the same behind the test kit's proxy, where `jwksFetch` stands in for the network, and on
+// Bun's own `fetch`, outside the relay's egress.
 
 import { compileContract } from '@fabrika/app/contract'
 import { boot, serve } from '@fabrika/app/implement'
@@ -275,6 +276,16 @@ describe("an issuer's key set", () => {
 		expect((await verifyToken(registry, CI, await sign(claimsAt(clock.now)), AUDIENCE)).ok).toBe(true)
 	})
 
+	test('by default, a set past its age whose refresh fails still verifies, within the grace', async () => {
+		const net = network(() => jwksAnswer([RSA_JWK]))
+		const { registry, clock } = registryAt(net.fetch)
+		expect((await verifyToken(registry, CI, await sign(claimsAt(clock.now)), AUDIENCE)).ok).toBe(true)
+		net.state.answer = () => new Response(null, { status: 503 })
+		clock.now = T0 + HOUR + 1
+		expect((await verifyToken(registry, CI, await sign(claimsAt(clock.now)), AUDIENCE)).ok).toBe(true)
+		expect(net.calls).toHaveLength(2)
+	})
+
 	test.each<[string, () => Response | Promise<Response>]>([
 		['a redirect, never followed', () => new Response(null, { status: 307, headers: { location: CI_JWKS } })],
 		['a 404', () => new Response('missing', { status: 404 })],
@@ -463,6 +474,67 @@ describe("an issuer's key set", () => {
 	})
 })
 
+describe("an issuer that declares keysUnavailable: 'refuse'", () => {
+	const REFUSING: RelayIssuerArtifact = { ...CI, keysUnavailable: 'refuse' }
+	const failing = () => new Response(null, { status: 503 })
+
+	test('verifies with a set up to its age, one hour, without contacting the issuer', async () => {
+		const net = network(() => jwksAnswer([RSA_JWK]))
+		const { registry, clock } = registryAt(net.fetch)
+		expect((await verifyToken(registry, REFUSING, await sign(claimsAt(clock.now)), AUDIENCE)).ok).toBe(true)
+		net.state.answer = failing
+		clock.now = T0 + HOUR
+		expect((await verifyToken(registry, REFUSING, await sign(claimsAt(clock.now)), AUDIENCE)).ok).toBe(true)
+		expect(net.calls).toHaveLength(1)
+	})
+
+	test('is unavailable right past the age when the refresh fails, and while the next refresh is held back', async () => {
+		const net = network(() => jwksAnswer([RSA_JWK]))
+		const { registry, clock } = registryAt(net.fetch)
+		expect((await verifyToken(registry, REFUSING, await sign(claimsAt(clock.now)), AUDIENCE)).ok).toBe(true)
+		net.state.answer = failing
+		clock.now = T0 + HOUR + 1
+		expect(await verifyToken(registry, REFUSING, await sign(claimsAt(clock.now)), AUDIENCE)).toEqual({ ok: false, reason: 'unavailable' })
+		expect(net.calls).toHaveLength(2)
+		clock.now += MINUTE - 1
+		expect(await verifyToken(registry, REFUSING, await sign(claimsAt(clock.now)), AUDIENCE)).toEqual({ ok: false, reason: 'unavailable' })
+		expect(net.calls).toHaveLength(2)
+	})
+
+	test('verifies again once a refresh succeeds', async () => {
+		const net = network(() => jwksAnswer([RSA_JWK]))
+		const { registry, clock } = registryAt(net.fetch)
+		expect((await verifyToken(registry, REFUSING, await sign(claimsAt(clock.now)), AUDIENCE)).ok).toBe(true)
+		net.state.answer = failing
+		clock.now = T0 + HOUR + 1
+		expect(await verifyToken(registry, REFUSING, await sign(claimsAt(clock.now)), AUDIENCE)).toEqual({ ok: false, reason: 'unavailable' })
+		net.state.answer = () => jwksAnswer([RSA_JWK])
+		clock.now += MINUTE
+		expect((await verifyToken(registry, REFUSING, await sign(claimsAt(clock.now)), AUDIENCE)).ok).toBe(true)
+		expect(net.calls).toHaveLength(3)
+	})
+
+	test('shares one set with an issuer of the same URL and algorithms, each answering by its own policy', async () => {
+		const net = network(() => jwksAnswer([RSA_JWK]))
+		const { registry, clock } = registryAt(net.fetch)
+		expect((await verifyToken(registry, REFUSING, await sign(claimsAt(clock.now)), AUDIENCE)).ok).toBe(true)
+		expect((await verifyToken(registry, CI, await sign(claimsAt(clock.now)), AUDIENCE)).ok).toBe(true)
+		expect(net.calls).toHaveLength(1)
+		expect(registry.sources.size).toBe(1)
+		net.state.answer = failing
+		clock.now = T0 + HOUR + 1
+		expect((await verifyToken(registry, CI, await sign(claimsAt(clock.now)), AUDIENCE)).ok).toBe(true)
+		expect(await verifyToken(registry, REFUSING, await sign(claimsAt(clock.now)), AUDIENCE)).toEqual({ ok: false, reason: 'unavailable' })
+		expect(net.calls).toHaveLength(2)
+		// A refresh either issuer makes serves both.
+		net.state.answer = () => jwksAnswer([RSA_JWK])
+		clock.now += MINUTE
+		expect((await verifyToken(registry, CI, await sign(claimsAt(clock.now)), AUDIENCE)).ok).toBe(true)
+		expect((await verifyToken(registry, REFUSING, await sign(claimsAt(clock.now)), AUDIENCE)).ok).toBe(true)
+		expect(net.calls).toHaveLength(3)
+	})
+})
+
 describe('a relay with issuers behind the test kit', () => {
 	let kit: TestKit<typeof issuersContract>
 	let closeDatabase: () => Promise<void>
@@ -599,6 +671,8 @@ describe('boot holds the declared issuers to the approved artifact, field by fie
 		['its default age', 'ci', (issuer) => ({ ...issuer, maxAgeMs: 300_000 })],
 		['its declared algorithms', 'edge', (issuer) => ({ ...issuer, algorithms: ['RS256'] })],
 		['its declared age', 'edge', (issuer) => ({ ...issuer, maxAgeMs: 120_000 })],
+		['a refusal of stale keys it does not declare', 'ci', (issuer) => ({ ...issuer, keysUnavailable: 'refuse' })],
+		['no refusal of stale keys where it declares one', 'edge', ({ keysUnavailable: _, ...issuer }) => issuer],
 	])('an approved issuer of the same name with another value of %s does not boot', async (_, name, change) => {
 		const opened = await testDatabase({ migrations: join(import.meta.dir, 'relay-fixture', 'db', 'sqlite'), label: 'relay-issuers.test.ts' })
 		try {

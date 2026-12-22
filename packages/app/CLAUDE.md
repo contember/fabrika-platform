@@ -1117,7 +1117,9 @@ vocabulary (`packages/db/CLAUDE.md`).
   (`JwksRegistry`, `isolateJwks()` per isolate) holds received sets only, keyed by the algorithms and the URL, never a
   request under way (a promise another Workers request started may never settle); with none held, a failed fetch
   (not one its own request ended) holds the next one back for `refetchIntervalMs`. A refresh replaces a set only with
-  a newer usable one and answers the newest set held. A usable key is an RSA modulus of at least `minRsaBits` or a point
+  a newer usable one and answers the newest set held. A set past `maxAgeMs` whose refresh failed or was held back
+  verifies for `staleGraceMs`, or not at all for an issuer that declares `keysUnavailable: 'refuse'` (written into the
+  artifact only when declared). That policy is applied in `currentSet` when the set is read, never in the cache key. A usable key is an RSA modulus of at least `minRsaBits` or a point
   on P-256, checked before import. Bun's boot and the Worker's `bindWorkerRelays` take `isolateJwks()`; only the test kit passes
   `jwksFetch`, a registry private to that boot. Never let a runtime adapter set it.
 

@@ -41,6 +41,7 @@ interface Issuer {
 	readonly jwks: `https://${string}`
 	readonly algorithms?: readonly ('ES256' | 'RS256')[]
 	readonly maxAgeMs?: number
+	readonly keysUnavailable?: 'refuse'
 }
 
 const CI: Issuer = { issuer: 'https://token.ci.example', jwks: 'https://token.ci.example/.well-known/jwks' }
@@ -283,6 +284,45 @@ describe('a relay in the approval diff', () => {
 		])
 		expect(classifyAccess(snapshot({ issuers: { ci: { ...CI, maxAgeMs: 3_600_000 } } }), snapshot({ issuers: { ci: CI } })).changes).toEqual([
 			{ effect: 'narrows', line: 'Relay `upstream` issuer `ci` oldest token changes from 3600 s to 600 s' },
+		])
+	})
+
+	const REFUSING: Issuer = { ...CI, keysUnavailable: 'refuse' }
+
+	test("an issuer's keysUnavailable: 'refuse' added narrows", () => {
+		const added = classifyWithFacts(snapshot({ issuers: { ci: CI } }), snapshot({ issuers: { ci: REFUSING } }))
+		expect(added.outcome).toBe('no-widening')
+		expect(added.changes).toEqual([
+			expect.objectContaining({
+				effect: 'narrows',
+				rule: 'mount.relay-issuer',
+				line: 'Relay `upstream` issuer `ci` refuses tokens once its stored key set is older than an hour and cannot be refreshed',
+			}),
+		])
+	})
+
+	test("an issuer's keysUnavailable: 'refuse' removed widens: keys over an hour old verify again for up to 24 h more", () => {
+		const removed = classifyWithFacts(snapshot({ issuers: { ci: REFUSING } }), snapshot({ issuers: { ci: CI } }))
+		expect(removed.outcome).not.toBe('no-widening')
+		expect(removed.changes).toEqual([
+			expect.objectContaining({
+				effect: 'widens',
+				rule: 'mount.relay-issuer',
+				line:
+					'Relay `upstream` issuer `ci` accepts tokens on its stored keys for up to 24 h more once they are older than an hour and cannot be refreshed',
+			}),
+		])
+	})
+
+	test("a new issuer that declares keysUnavailable: 'refuse' names it in what it trusts", () => {
+		const { changes } = classifyAccess(snapshot({}), snapshot({ issuers: { ci: REFUSING } }))
+		expect(changes).toEqual([
+			{
+				effect: 'widens',
+				review: 'closer',
+				line:
+					'Relay `upstream` accepts tokens of issuer `ci`: `iss` https://token.ci.example, keys from https://token.ci.example/.well-known/jwks, signed with RS256, issued at most 600 s before use, refused once its stored key set is older than an hour and cannot be refreshed',
+			},
 		])
 	})
 

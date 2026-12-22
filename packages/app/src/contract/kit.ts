@@ -215,7 +215,7 @@ export type RelayOptions<M, Acts, St, Is> =
 		readonly limits?: LimitsOption
 		/**
 		 * The external token issuers its handler verifies a caller's token against (`ctx.verify.<name>`), at most 4:
-		 * `{ <name>: { issuer, jwks, algorithms?, maxAgeMs? } }`.
+		 * `{ <name>: { issuer, jwks, algorithms?, maxAgeMs?, keysUnavailable? } }`.
 		 */
 		readonly issuers?: Is
 	}

@@ -85,7 +85,7 @@ export const upstream = app.relay('/upstream', {
 	},
 	limits: { maxBytes: 67_108_864, timeoutMs: 120_000 },
 	egress: ['https://api.example.com'],
-	issuers: { ci: { issuer: 'https://token.ci.example', jwks: 'https://token.ci.example/.well-known/jwks' }, edge: Edge },
+	issuers: { ci: { issuer: 'https://token.ci.example', jwks: 'https://token.ci.example/.well-known/jwks', keysUnavailable: 'refuse' }, edge: Edge },
 }).handle(async ({ request, ctx }) => {
 	const path = new URL(request.url).pathname
 	const grant = await ctx.run.authorize({ token: request.headers.get('authorization') ?? '', method: request.method, path })
@@ -139,7 +139,7 @@ const upstream = app.relay('/upstream', {
 	steps: { authorize, record, audit: app.step({ input: Forwarded, output: Recorded }).handle(() => ({ ok: true })) },
 	limits: { maxBytes: 67_108_864, timeoutMs: 120_000 },
 	egress: ['https://api.example.com'],
-	issuers: { ci: { issuer: 'https://token.ci.example', jwks: 'https://token.ci.example/.well-known/jwks' }, edge: Edge },
+	issuers: { ci: { issuer: 'https://token.ci.example', jwks: 'https://token.ci.example/.well-known/jwks', keysUnavailable: 'refuse' }, edge: Edge },
 }).handle(() => new Response(null))
 const plain = app.relay('/plain', { methods: ['POST'], actions: ['crm.read'], steps: PlainSteps }).handle(() => new Response(null, { status: 204 }))
 
@@ -196,7 +196,13 @@ describe('a relay in the static reader', () => {
 		])
 		expect(read.declared?.['upstream.relay']?.egress).toEqual(['https://api.example.com'])
 		expect(mount?.kind === 'relay' ? mount.issuers : undefined).toEqual({
-			ci: { issuer: 'https://token.ci.example', jwks: 'https://token.ci.example/.well-known/jwks', algorithms: ['RS256'], maxAgeMs: 600_000 },
+			ci: {
+				issuer: 'https://token.ci.example',
+				jwks: 'https://token.ci.example/.well-known/jwks',
+				algorithms: ['RS256'],
+				maxAgeMs: 600_000,
+				keysUnavailable: 'refuse',
+			},
 			edge: { issuer: 'https://edge.example/oidc', jwks: 'https://keys.edge.example/jwks.json', algorithms: ['ES256', 'RS256'], maxAgeMs: 60_000 },
 		})
 		const plainMount = read.mounts['plain']
@@ -278,7 +284,7 @@ describe('a relay written outside the kit forms is refused', () => {
 		expect(relay.some((problem) => problem.startsWith("mount 'upstream': declares sql, which a relay never does"))).toBe(true)
 	})
 
-	test("an issuer's key set over http, an algorithm no issuer signs with and a misspelt field are refused in the words of buildArtifact", () => {
+	test("an issuer's key set over http, an algorithm no issuer signs with, a misspelt field and a keysUnavailable other than refuse are refused in the words of buildArtifact", () => {
 		expect(refusals(source(endpointsWith("jwks: 'https://token.ci.example/.well-known/jwks'", "jwks: 'http://token.ci.example/.well-known/jwks'"))))
 			.toEqual([`mount 'upstream' issuer 'ci': jwks "http://token.ci.example/.well-known/jwks" is not an 'https:' URL`])
 		expect(refusals(source(endpointsWith("algorithms: ['RS256', 'ES256']", "algorithms: ['RS256', 'HS256']")))).toEqual([
@@ -286,6 +292,9 @@ describe('a relay written outside the kit forms is refused', () => {
 		])
 		const misspelt = refusals(source(endpointsWith('maxAgeMs: 60_000 }', 'maxAge: 60_000 }')))
 		expect(misspelt.some((problem) => problem.startsWith("mount 'upstream' issuer 'edge': 'maxAge' is not"))).toBe(true)
+		expect(refusals(source(endpointsWith("keysUnavailable: 'refuse'", "keysUnavailable: 'grace'")))).toEqual([
+			`mount 'upstream' issuer 'ci': keysUnavailable "grace" is not a policy (allowed: keysUnavailable: 'refuse', or none)`,
+		])
 	})
 })
 

@@ -475,10 +475,16 @@ export const deploys = app.relay('/deploys', {
 	})
 ```
 
-- `issuers: { <name>: { issuer, jwks, algorithms?, maxAgeMs? } }`, at most 4. `issuer` is the token's exact `iss`;
-  `jwks` the `https:` URL of its key set, on any origin and no egress of the relay; `algorithms` of `RS256` and
-  `ES256` (`['RS256']` by default); `maxAgeMs` the oldest `iat` accepted (10 min by default, at most 1 h). Only a relay
-  that declares issuers has `ctx.verify`, and it has one function per name. A step has none.
+- `issuers: { <name>: { issuer, jwks, algorithms?, maxAgeMs?, keysUnavailable? } }`, at most 4. `issuer` is the
+  token's exact `iss`; `jwks` the `https:` URL of its key set, on any origin and no egress of the relay; `algorithms`
+  of `RS256` and `ES256` (`['RS256']` by default); `maxAgeMs` the oldest `iat` accepted (10 min by default, at most
+  1 h). Only a relay that declares issuers has `ctx.verify`, and it has one function per name. A step has none.
+- The framework refreshes a key set older than 1 h. When the refresh fails, the set it holds keeps verifying for
+  24 h. Declare `keysUnavailable: 'refuse'` on an issuer when the application must not accept a token on stored keys
+  while the issuer's key set cannot be loaded: then every token that needs the key set is `unavailable` until a
+  refresh succeeds (a `malformed` token or an undeclared `algorithm` is still refused as such). A set it fetched still
+  verifies for up to 1 h without contacting the issuer. Answer `unavailable` with 503, so the caller
+  retries.
 - `ctx.verify.<name>(token, { audience })` never throws for the token. It answers `{ ok: true, claims, acceptedUntil }`
   or `{ ok: false, reason }`: `malformed`, `algorithm`, `signature`, `issuer`, `audience`, `expired`,
   `not_yet_valid`, `too_old`, or `unavailable` when the issuer's keys could not be had (answer 503, not 401).

@@ -755,6 +755,11 @@ export interface RelayIssuerArtifact {
 	readonly algorithms: readonly RelayIssuerAlgorithm[]
 	/** The oldest `iat` accepted, in ms before now. */
 	readonly maxAgeMs: number
+	/**
+	 * `'refuse'`: a key set past its age whose refresh failed or was held back verifies nothing. Absent unless declared, so an issuer
+	 * without it keeps its digest, and its stale set keeps verifying for the runtime's grace.
+	 */
+	readonly keysUnavailable?: 'refuse'
 }
 
 /** The longest `issuer` or `jwks` URL a relay may name. */
