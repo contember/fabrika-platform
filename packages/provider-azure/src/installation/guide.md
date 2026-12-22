@@ -28,10 +28,11 @@ checks a first live installation owes, are listed in `docs/reference/azure-platf
 Built: the foundation's template, Control's composition for Azure, the namespace's managed environment, an
 environment's pull identity, and the deploy of a contract application without a database, jobs or files. `install` and
 `upgrade` bring up IAM, Control and Operations with their scheduled jobs and databases, and the platform's proxy with
-the certificates of its three hosts, and `admin` admits the first administrator.
+the certificates of its three hosts, `admin` admits the first administrator, and `init` makes the sidecar repository
+whose workflow upgrades the installation from then on.
 
-Not built: the namespace's proxy with its public hosts and certificates, the sidecar repository and its workflow. So
-today an application deployed into a namespace is reachable only inside it.
+Not built: the namespace's proxy with its public hosts and certificates. So today an application deployed into a
+namespace is reachable only inside it.
 
 ## The foundation
 
@@ -173,10 +174,26 @@ Without `--frozen-lockfile` the install may change `bun.lock`, and the command t
    enrollment nobody used only with `--reissue`. Run it from the checkout the installation was last brought to: it
    registers the console's and IAM's vocabulary of the release checked out.
 
+8. Hand the upgrades to a repository of their own, the sidecar. You need `gh` signed in, and your Azure sign-in still
+   needs the right to make and assign roles in both groups:
+
+   ```bash
+   bun packages/cli/src/index.ts platform init --provider=azure --coordinates=outputs.json \
+     --base-image=<image@sha256:...> --repo=<owner>/<name> --tag=<the installed release> \
+     --checkout=<a folder outside this checkout>
+   ```
+
+   It asks before each step: it creates the private repository and pushes its workflow, deploys the identity
+   `fabrika-deployer` with its rights, writes four variables to the repository's GitHub Environment, named after the
+   installation's, and starts the first run. No key is stored anywhere: Azure lets in a job of that repository in that
+   Environment alone. **Add the required reviewer** with the command it prints: whoever runs the workflow can run code as
+   any of the platform's services. From then on bump `fabrika.ref` to a newer tag and push. Run `init` again, from the
+   new release, when an upgrade is refused with `AuthorizationFailed`, or when you have deployed the foundation again.
+
 **A run that stopped is run again**: every step finds what is there. Once the services exist `install` refuses and names
 `upgrade`, which finishes it. Do not run two at once.
 
-**An upgrade** takes the file of the outputs and the base image alone. Everything else it reads from the record in the
+**An upgrade from your machine** takes the file of the outputs and the base image alone. Everything else it reads from the record in the
 setup's key vault (`installation-record`), which the install wrote. Check out the new release's tag first and
 install its dependencies; the question names the tag it found:
 

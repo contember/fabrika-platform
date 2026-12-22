@@ -152,3 +152,15 @@ export {
 	type PlatformStorage,
 } from './service-environment'
 export { attempt, capture, probe, run, type ShellAttempt, type ShellStep } from './shell'
+export {
+	FABRIKA_REF_FILE,
+	materializeSidecar,
+	readPinnedTag,
+	renderSidecarTemplate,
+	runSidecarInit,
+	SIDECAR_FILES,
+	SIDECAR_WORKFLOW_PATH,
+	type SidecarFiles,
+	type SidecarGithub,
+	type SidecarInit,
+} from './sidecar'

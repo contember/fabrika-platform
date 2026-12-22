@@ -9,6 +9,7 @@ import {
 	INITIAL_SCAFFOLD_COMMIT_MESSAGE,
 	type ProtectionOutcome,
 	REFRESH_SCAFFOLD_COMMIT_MESSAGE,
+	type SidecarGithub,
 } from '@fabrika/installation-init'
 import { describe, expect, test } from 'bun:test'
 import { mkdtemp, rm } from 'node:fs/promises'
@@ -17,7 +18,7 @@ import { join } from 'node:path'
 import type { StackStatus } from '../../aws/cloudformation'
 import { AWS_CEILINGS_STACK } from '../ceilings'
 import { AWS_DEPLOYER_STACK, awsDeployerRoleArn } from '../deployer'
-import { type AwsInitGithub, type AwsInitRun, parseAwsInitArgs, runAwsInit } from '../init'
+import { type AwsInitRun, parseAwsInitArgs, runAwsInit } from '../init'
 import { awsInstallChoices, parseAwsInstallArgs } from '../options'
 import { AWS_INSTALLATION_RECORD, encodeAwsInstallationRecord } from '../record'
 import { AWS_SERVICES_STACK } from '../services'
@@ -81,7 +82,7 @@ function world(): World {
 async function init(w: World, dir: string, answers: readonly boolean[] = [], argv: readonly string[] = ARGV) {
 	let asked = 0
 	const confirmations: Confirmations = { confirm: async () => answers[asked++] ?? true }
-	const github: AwsInitGithub = {
+	const github: SidecarGithub = {
 		repositoryExists: async () => false,
 		scaffold: async (input) => {
 			w.calls.push(`scaffold ${input.repo}`)

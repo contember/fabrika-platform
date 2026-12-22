@@ -31,7 +31,7 @@ import type { AzurePlatformOperation } from './apply'
 import { AZURE_DATABASE_SETUP_VARIABLES } from './database-setup-main'
 
 export const AZURE_COORDINATES_OPTION = ['--coordinates', 'FABRIKA_AZURE_COORDINATES'] as const
-const BASE_IMAGE = ['--base-image', 'FABRIKA_AZURE_BASE_IMAGE'] as const
+export const AZURE_BASE_IMAGE_OPTION = ['--base-image', 'FABRIKA_AZURE_BASE_IMAGE'] as const
 const MCP = ['--mcp-authoring', MCP_AUTHORING_VARIABLE] as const
 const ENVIRONMENT = ['--environment', 'FABRIKA_PLATFORM_ENVIRONMENT'] as const
 const HOSTS = {
@@ -40,7 +40,7 @@ const HOSTS = {
 	operations: ['--operations-host', 'FABRIKA_PLATFORM_OPERATIONS_HOST'],
 } as const
 
-const UPGRADE_FLAGS = [AZURE_COORDINATES_OPTION[0], BASE_IMAGE[0], MCP[0]]
+const UPGRADE_FLAGS = [AZURE_COORDINATES_OPTION[0], AZURE_BASE_IMAGE_OPTION[0], MCP[0]]
 const INSTALL_FLAGS = [
 	...UPGRADE_FLAGS,
 	ENVIRONMENT[0],
@@ -72,6 +72,12 @@ export function checkAzureArguments(argv: readonly string[], flags: readonly str
 		// Refused and not read as left out, which is what a shell's unset variable would otherwise become.
 		if (!argument.includes('=') || value.trim() === '') throw new Error(`${name} takes its value as ${name}=<value>`)
 	}
+}
+
+/** The applications' base image, named by its digest. */
+export function checkAzureBaseImage(image: string): string {
+	if (!IMAGE_BY_DIGEST.test(image)) throw new Error(`${AZURE_BASE_IMAGE_OPTION[0]} is not an image by digest (<registry>/<name>@sha256:<64 hex>)`)
+	return image
 }
 
 const required = (argv: readonly string[], env: CommandEnv, [flag, variable]: readonly [string, string]): string =>
@@ -108,8 +114,7 @@ function readOperation(kind: AzurePlatformOperation['kind'], argv: readonly stri
 /** The arguments and environment of `install` or `upgrade`. */
 export function parseAzurePlatformArgs(kind: AzurePlatformOperation['kind'], argv: readonly string[], env: CommandEnv): AzurePlatformOptions {
 	checkAzureArguments(argv, kind === 'install' ? INSTALL_FLAGS : UPGRADE_FLAGS)
-	const baseImage = required(argv, env, BASE_IMAGE)
-	if (!IMAGE_BY_DIGEST.test(baseImage)) throw new Error(`${BASE_IMAGE[0]} is not an image by digest (<registry>/<name>@sha256:<64 hex>)`)
+	const baseImage = checkAzureBaseImage(required(argv, env, AZURE_BASE_IMAGE_OPTION))
 	return {
 		coordinatesFile: required(argv, env, AZURE_COORDINATES_OPTION),
 		baseImage,

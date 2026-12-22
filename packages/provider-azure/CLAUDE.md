@@ -90,7 +90,9 @@ bun test
   the console and IAM with IAM, at the end of every install and upgrade and in `admin`, which then admits the first
   administrator. `deployer.ts` is the sidecar workflow's identity: **a new Azure call of an upgrade, or a new resource type
   in a template it deploys, adds its action to `DEPLOYER_ACTIONS`**, and never one that deletes, assigns a role or adds a
-  federated credential. The console's schema is `installation/generated/platform-console-schema.ts`, generated as the manifest is.
+  federated credential. `init.ts` and `sidecar.ts` make the sidecar repository over `installation-init`'s
+  `runSidecarInit`; its files are in `templates/`, and `platform.yml` there keeps AWS's steps but the sign-in: a change to
+  one workflow's shared steps goes into both. The console's schema is `installation/generated/platform-console-schema.ts`, generated as the manifest is.
 - **`platform.Dockerfile`**: the services' image, step for step AWS's with `database-ca.pem` added; a test holds the two
   recipes together, so a change to one goes into both. `bun run platform-image:check` builds it from the commit and
   checks what it holds (needs docker; CI runs it).

@@ -144,7 +144,12 @@ The design this page serves is [ADR-0096](../decisions/0096-the-azure-provider-c
   administrator. It takes the hosts from the record and the provisioning key from IAM's vault, with the operator's
   sign-in, and never logs the key or the enrollment URL.
 
-- The sidecar workflow's identity (`installation/deployer.ts`), which nothing deploys yet: `platform init` will. A
+- **The sidecar repository** ([ADR-0025](../decisions/0025-the-operator-installs-the-platform-fabrika-deploys-apps.md)),
+  made by `platform init` for an installation that exists: a workflow that upgrades it at the tag `fabrika.ref` pins, a
+  README and the foundation's coordinates, with no secret. `init` asks before each step: the repository, the deployer
+  below, four variables of the GitHub Environment named after the installation's, and the first run. Run again, it
+  refreshes the workflow and the deployer's rights and keeps the pin. The order is `installation-init`'s, the same as on AWS.
+- The sidecar workflow's identity (`installation/deployer.ts`), deployed by `platform init` with the operator's sign-in. A
   user-assigned identity in the platform's group whose federated credential lets in one GitHub Actions job alone, by
   GitHub's ids of the repository and by its Environment. It holds what an upgrade calls: a custom role on the platform's
   group without a delete, a wildcard, a role assignment or a setting of the network, the database, the storage or a
@@ -154,7 +159,7 @@ The design this page serves is [ADR-0096](../decisions/0096-the-azure-provider-c
   platform's apps. So a person has to approve each run in GitHub's Environment.
 
 Not built: the namespace's proxy app with its hosts and certificates (a namespace has no public entry
-point yet), the database, jobs and files of a contract, and `platform init`. The order they are built in is
+point yet), and the database, jobs and files of a contract. The order they are built in is
 [backlog item 326](../backlog/326-the-azure-provider-to-a-first-real-installation.md).
 
 **The build's push runs as Control.** By Microsoft's page "Azure ABAC repository permissions in Azure Container
