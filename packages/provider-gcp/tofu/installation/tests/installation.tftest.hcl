@@ -168,6 +168,18 @@ run "cluster" {
   }
 }
 
+run "balancer" {
+  command = plan
+
+  assert {
+    condition = (
+      google_compute_ssl_policy.balancer.min_tls_version == "TLS_1_2"
+      && google_compute_ssl_policy.balancer.profile == "MODERN"
+    )
+    error_message = "The balancer takes a TLS version older than 1.2."
+  }
+}
+
 run "bucket_prefix" {
   command = plan
 

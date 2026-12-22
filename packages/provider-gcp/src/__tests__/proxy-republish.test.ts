@@ -15,6 +15,7 @@ import { GoogleError } from '../google/rest'
 import { gcpNamespaceCapabilities, type GcpProxySource } from '../namespace'
 import { type GcpProxyRepublishContext, republishGcpProxy, withGcpProxyRepublish } from '../proxy-republish'
 import { gcpHostResource, gcpNamespaceLabels } from '../resources'
+import { asControl, CONTROL_ACCOUNT, grantControl } from './helpers/control-rights'
 import { fakeCertificates } from './helpers/fake-certificates'
 import { fakeDatabases } from './helpers/fake-databases'
 
@@ -44,6 +45,7 @@ function setup() {
 	cluster.update(NAMESPACE, (object) => {
 		object['metadata'] = { name: WITHIN, uid: 'c0f1b0de-0000-4000-8000-000000000001', labels: gcpNamespaceLabels('shared', 'prod') }
 	})
+	grantControl(cluster, WITHIN)
 	const certificates = fakeCertificates()
 	const databases = fakeDatabases()
 	const requests: CloudBuildRequest[] = []
@@ -68,7 +70,7 @@ function setup() {
 		fetch: async (url, init) => {
 			const before = JSON.stringify(cluster.get(DEPLOYMENT))
 			if (init.method === 'GET' && new URL(url).pathname === DEPLOYMENT && isUnavailable()) return new Response('{}', { status: 503 })
-			const answer = await cluster.fetch(url, init)
+			const answer = await asControl(cluster)(url, init)
 			const wrote = answer.ok && init.method === 'PATCH' && new URL(url).pathname === DEPLOYMENT
 			// The controller acts on a change only.
 			if (wrote && JSON.stringify(cluster.get(DEPLOYMENT)) !== before) rollOut(cluster, DEPLOYMENT, state.outcome)
@@ -120,7 +122,8 @@ function setup() {
 		},
 		now: () => state.clock,
 	}
-	const capabilities = withGcpProxyRepublish(gcpNamespaceCapabilities({ installation, proxySource, kubernetes, databases: databases.client }), context)
+	const own = gcpNamespaceCapabilities({ installation, proxySource, kubernetes, controlAccount: CONTROL_ACCOUNT, databases: databases.client })
+	const capabilities = withGcpProxyRepublish(own, context)
 	const planned = capabilities.operator?.plan({ id: 'shared', env: 'prod', preset: 'cheap' }).namespace
 	if (planned === undefined) throw new Error('the provider offers no plan')
 	const events = {

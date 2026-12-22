@@ -13,6 +13,6 @@ export const COORDINATES: GcpCoordinates = {
 	sourcesBucket: 'fabrika-prod-sources',
 	buildLogsBucket: 'fabrika-prod-build-logs',
 	certificateMap: 'fabrika',
-	balancer: { name: 'fabrika-balancer', address: '203.0.113.7' },
+	balancer: { name: 'fabrika-balancer', address: '203.0.113.7', sslPolicy: 'fabrika-balancer' },
 	control: { namespace: 'fabrika', serviceAccount: 'control' },
 }

@@ -34,6 +34,7 @@ import type { StoragePartWriter } from '../google/storage'
 import { checkGcpNamespaceTarget } from '../namespace'
 import { GCP_DENY_POLICY, gcpHostLabels, gcpKubernetesNamespace } from '../resources'
 import { TEST_AUTHORITY } from './helpers/certificates'
+import { asControl, CONTROL_ACCOUNT, grantControl } from './helpers/control-rights'
 import { fakeCertificates } from './helpers/fake-certificates'
 import { FAKE_DATABASE_HOST, fakeDatabases } from './helpers/fake-databases'
 
@@ -100,6 +101,7 @@ function cloud() {
 		kubernetesPath(networkPolicyAddress(NAMESPACE, GCP_DENY_POLICY)),
 		denyIngressPolicy({ namespace: NAMESPACE, name: GCP_DENY_POLICY }),
 	)
+	grantControl(cluster, NAMESPACE)
 	const calls: string[] = []
 	const databases = fakeDatabases()
 	/** Every object as it was sent to the cluster. */
@@ -114,6 +116,7 @@ function cloud() {
 	}
 	const options: GcpControlProviderOptions = {
 		tokens: { token: async () => 'never-read' },
+		controlAccount: CONTROL_ACCOUNT,
 		baseImage: BASE_IMAGE,
 		installation: target,
 		buildServiceAccount: 'fabrika-build@fabrika-prod.iam.gserviceaccount.com',
@@ -145,7 +148,7 @@ function cloud() {
 				fetch: async (url, init) => {
 					const path = new URL(url).pathname
 					calls.push(`${init.method} ${path.slice(path.indexOf(`/${NAMESPACE}/`) + NAMESPACE.length + 2)}`)
-					const answer = await cluster.fetch(url, init)
+					const answer = await asControl(cluster)(url, init)
 					if (typeof init.body === 'string') bodies.push(init.body)
 					// The migration's Job succeeds as soon as it is made.
 					if (answer.ok && init.method === 'POST' && path.endsWith('/jobs')) {

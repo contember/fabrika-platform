@@ -6,9 +6,13 @@
 //   target is the installation's own coordinates and release, the pin its proxy is built from (ADR-0045). A caller
 //   chooses nothing but the preset.
 // - `provision` and `reconcile` are one idempotent pass: read the Kubernetes namespace, create it when it is absent,
-//   write its labels and its policy, then read the policy back. The first write is a create, never an apply, so a
+//   write its labels, Control's right to work in it and its policy, then read the policy back. The first write is a create, never an apply, so a
 //   namespace somebody else made under that name is refused, not taken over: Fabrika's own is told by its labels. The
 //   apply that follows names the `uid` whose labels were read, so it reaches no namespace made in between.
+// - Control holds no right in a namespace until it binds its role there (`installation/cluster.ts`), and the right goes
+//   with the namespace. So whatever is asked about a namespace's objects asks for the namespace first: in one that is
+//   gone the API server answers `Forbidden`, not that there is nothing. A run whose namespace was deleted under it is
+//   unobservable for the same reason, and ends at its deadline.
 // - The policy is read back because an apply leaves what another writer added: a rule that admits traffic stays, and the
 //   namespace is refused until it is gone. A deploy checks the same again (`deploy.ts`). That covers this one policy:
 //   policies add up, and another one somebody adds beside it can admit traffic too. Whoever may write one may as well
@@ -21,7 +25,8 @@
 // `proxy-republish.ts`'s, which wraps these capabilities, and so is its database (`namespace-database.ts`), which is only
 // presented and looked for here. The database's claim holds the namespace's name for as long as its data is there.
 //
-// UNVERIFIED: that a create in a namespace right after its own create succeeds, that GKE Autopilot admits the
+// UNVERIFIED: that a create in a namespace right after its own create succeeds, that the API server knows a new binding
+// within the ten seconds a pass waits for it, that GKE Autopilot admits the
 // `restricted` Pod Security label, and that the API server refuses an apply whose `uid` is not the stored one; no cluster
 // was used.
 
@@ -42,10 +47,14 @@ import {
 	networkPolicyAddress,
 	type ObjectIdentity,
 	readIdentity,
+	roleBindingAddress,
+	roleBindingObject,
 	secretAddress,
+	type ServiceAccountName,
 	serviceAddress,
 } from '@fabrika/kubernetes'
 import {
+	abortableWait,
 	decodeEnvelope,
 	type ProviderClaimedResource,
 	type ProviderDeploymentNamespace,
@@ -58,6 +67,7 @@ import { GCP_PROVIDER, type GcpAppTarget, type GcpNamespaceTarget, gcpNamespaceT
 import { type CloudSqlClient, NAMESPACE_DATABASE_TIER } from './google/cloud-sql'
 import { GoogleError } from './google/rest'
 import {
+	GCP_CONTROL_NAMESPACE_ROLE,
 	GCP_DENY_POLICY,
 	gcpDatabaseInstance,
 	gcpEnvironmentOf,
@@ -97,8 +107,15 @@ export interface GcpNamespaceOptions {
 	/** A new namespace's pin, and the only repository any pin may name. */
 	readonly proxySource: GcpProxySource
 	readonly kubernetes: KubernetesClient
+	/** The service account Control's own pods run as: the one its role in a namespace is bound to. */
+	readonly controlAccount: ServiceAccountName
 	readonly databases: Pick<CloudSqlClient, 'getInstance'>
+	readonly sleep?: (ms: number, signal: AbortSignal) => Promise<void>
 }
+
+/** How often a write in a namespace is sent while the API server does not know Control's new right there yet, and the wait between. */
+export const GCP_RIGHT_ATTEMPTS = 10
+const GCP_RIGHT_WAIT_MS = 1000
 
 /** What the provider alone records in a namespace's target: its proxy's build and image, its hosts' certificates, its database. */
 const PROVIDER_STATE = [
@@ -241,7 +258,21 @@ export function gcpDatabaseRefusalText(instance: string, reason: string): string
 }
 
 /** The namespace capabilities over this installation's cluster. */
-export function gcpNamespaceCapabilities({ installation, proxySource, kubernetes, databases }: GcpNamespaceOptions): ProviderNamespaceCapabilities {
+export function gcpNamespaceCapabilities(options: GcpNamespaceOptions): ProviderNamespaceCapabilities {
+	const { installation, proxySource, kubernetes, controlAccount, databases, sleep = abortableWait } = options
+
+	/** `write`, sent again while it is forbidden: the API server learns of a new binding a moment after it took it. */
+	const withNewRight = async <T>(write: () => Promise<T>, signal: AbortSignal): Promise<T> => {
+		for (let sent = 1;; sent += 1) {
+			try {
+				return await write()
+			} catch (error) {
+				if (!(error instanceof KubernetesError) || error.status !== 403 || sent >= GCP_RIGHT_ATTEMPTS) throw error
+				await sleep(GCP_RIGHT_WAIT_MS, signal)
+			}
+		}
+	}
+
 	const present = (namespace: ProviderDeploymentNamespace): ProviderNamespacePresentation => {
 		const name = gcpKubernetesNamespace(namespace.id, namespace.env)
 		const target = decodeEnvelope('namespace target', GCP_PROVIDER, namespace.target, gcpNamespaceTargetCodec)
@@ -295,8 +326,13 @@ export function gcpNamespaceCapabilities({ installation, proxySource, kubernetes
 				const message = `gcp: the Kubernetes namespace ${name} was deleted or replaced meanwhile; the next reconcile reads it again`
 				throw new ProviderNamespaceError(message, 'gcpNamespaceReplaced', true)
 			}
+			const role = roleBindingObject(name, GCP_CONTROL_NAMESPACE_ROLE, labels, controlAccount)
+			await applyObject(kubernetes, 'RoleBindings.Apply', roleBindingAddress(name, GCP_CONTROL_NAMESPACE_ROLE), role, signal)
 			const policy = denyIngressPolicy({ namespace: name, name: GCP_DENY_POLICY })
-			await applyObject(kubernetes, 'NetworkPolicies.Apply', networkPolicyAddress(name, GCP_DENY_POLICY), policy, signal)
+			await withNewRight(
+				() => applyObject(kubernetes, 'NetworkPolicies.Apply', networkPolicyAddress(name, GCP_DENY_POLICY), policy, signal),
+				signal,
+			)
 			if (!(await deniesAllIngress(kubernetes, name, GCP_DENY_POLICY, signal))) {
 				// Never "delete it": until the next pass nothing would close the namespace.
 				const message = `gcp: the network policy ${GCP_DENY_POLICY} of ${name} was changed to admit traffic; remove what was added to it, then reconcile`
@@ -324,10 +360,11 @@ export function gcpNamespaceCapabilities({ installation, proxySource, kubernetes
 		const environment = gcpEnvironmentOf(name)
 		if (environment === null) throw unknown()
 		const kind = NAMED_CLAIMS.find(({ prefix }) => key.startsWith(prefix))
+		if (kind === undefined && !key.startsWith(JOBS_CLAIM) && !key.startsWith(SECRETS_CLAIM)) throw unknown()
+		if ((await readIdentity(kubernetes, 'Namespaces.Get', namespaceAddress(within), signal)) === null) return false
 		if (kind !== undefined) return (await readIdentity(kubernetes, kind.operation, kind.address(within, name), signal)) !== null
 		const { labels } = gcpEnvironmentResources(environment.appId, environment.env)
 		if (key.startsWith(JOBS_CLAIM)) return (await listJobs(kubernetes, within, labels, signal)).some((job) => jobState(job) === 'running')
-		if (!key.startsWith(SECRETS_CLAIM)) throw unknown()
 		return (await listIdentities(kubernetes, 'Secrets.List', secretAddress(within), labels, signal)).length > 0
 	}
 

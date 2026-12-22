@@ -60,7 +60,7 @@ bun test
   the one derived from the Fabrika namespace (`gcpKubernetesNamespace`). Control composes it in
   `packages/control/src/gcp/`, which no installation runs yet.
 - **`namespace.ts`**: `gcpNamespaceCapabilities`, a Fabrika namespace as one Kubernetes namespace with its default-deny
-  policy. It is created, never applied first, so one somebody else made is refused by its labels; the policy is read back,
+  policy and Control's role bound in it. It is created, never applied first, so one somebody else made is refused by its labels; the policy is read back,
   so one edited to admit traffic is refused; a second policy added beside it is not looked for. An environment's claims are
   its Deployment, Service, NetworkPolicy, the Secrets of its runs and the Jobs that still run.
 - **`google/cloud-sql.ts`** and **`namespace-database.ts`**: the namespace's one Cloud SQL instance, made when a member's
@@ -100,18 +100,30 @@ bun test
   (`readGcpCoordinates`, and `gcpControlVariables` for Control's container). Nothing runs either yet. **A client that
   makes a new kind of call needs its permission in `tofu/installation/access.tf`**, and the module's tests list it again.
   `bun run tofu:check` plans the module with a mock provider; it needs `tofu`, so CI's `tofu` job is where it always runs.
+- **`installation/cluster.ts`**: what the installation needs inside the cluster (`gcpClusterObjects`): the platform's own
+  namespace, Control's rights, and the Gateway with its TLS policy and the redirect of plain HTTP. No command applies it
+  yet. **A call of a new kind to the API server needs its rule here**: the tests' cluster (`helpers/control-rights.ts`)
+  answers 403 to a call without one.
 
 ## Invariants
 
 - **No Google SDK** (ADR-0101). The clients are this package's own: a token source for the metadata server, a small
   REST transport. Never add `googleapis`, `@google-cloud/*` or `google-auth-library`.
 - **No Kubernetes here.** A call to the API server or a Kubernetes object's shape goes through `@fabrika/kubernetes`,
-  which knows nothing of Google. The two policies of `proxy-routes.ts` are Google's own kinds, so their shape is here.
+  which knows nothing of Google. The two policies of `proxy-routes.ts` and the Gateway's in `installation/cluster.ts` are
+  Google's own kinds, so their shape is here.
+- **Control works only in the namespaces it made** (ADR-0101, decision 8). In the whole cluster it creates namespaces and
+  binds its role in them, no more: never give its cluster role a right to Secrets or workloads. In a namespace that is
+  gone it is answered 403, not 404, so ask for the namespace first.
 - **Every codec is strict and bounded.** A payload with a field this release does not know is refused, not dropped; a
   refusal names fields, never a value; every identifier has a bounded form, so no state nears Control's 16 KiB
   (`MAX_PROVIDER_STATE_BYTES`). Persisted state holds coordinates only, never a credential.
 - **A name is a path segment.** Google's APIs address a resource by a path built from names, so every name is checked
   against its form before it is put into one; a form never admits `/`, `?`, `#` or `%`.
+- **What outlives an application is named after its namespace too.** A namespace is the trust boundary (ADR-0014): the
+  same application id registered in another one must find nothing of the earlier one's. The database instance carries the
+  namespace in its name, and so in every password derived from it; objects in the cluster are in the namespace's own
+  Kubernetes namespace. Whatever holds an application's files does the same.
 - **An image build never gets `--network=cloudbuild`**, where Google serves the build account's tokens: it runs the
   application's own code. Not yet shown to be enough, so no application is deployed before the live check passes: only a commit
   that names its result sets `GCP_BUILD_ISOLATION_CHECKED`, never an option, a variable or a flag (`gcpControlProviderWith`, which takes it as an argument, is the tests' and not exported)

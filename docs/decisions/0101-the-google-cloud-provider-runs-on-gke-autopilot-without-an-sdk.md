@@ -103,6 +103,12 @@ We will build the Google Cloud provider on GKE Autopilot, with code of our own f
    belong to the whole server (ADR-0017), so the same application in two namespaces would contend for them. The
    provisioning credential is the instance's `postgres` user, whose password Control derives from the installation's
    database key and stores nowhere. Control creates an instance and never changes or deletes one.
+8. **Control works only in the namespaces it made.** In the whole cluster it may create namespaces and bind one role to
+   itself in them; its rights to Secrets, workloads and routes come from that binding, one namespace at a time. RBAC
+   cannot limit a right to create by name, so a `ValidatingAdmissionPolicy` holds Control's namespaces and bindings to the
+   names of application namespaces and the bindings to Control itself. One ClusterRole over every namespace was rejected:
+   it is simpler, but Control could then read the platform's own Secrets, IAM's signing keys among them, and start a pod
+   beside the cluster's own.
 
 Every client follows the repository's rules for a credentialed request: `redirect: 'manual'`, a 3xx is not ok, and no
 error carries a request, a token, an upload session's URL or an answer's message. Every Google and Kubernetes fact the

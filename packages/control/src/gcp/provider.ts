@@ -21,6 +21,8 @@
 // - `FABRIKA_GCP_BALANCER_ADDRESS`: the IPv4 address of the installation's balancer, which the proxies trust as a hop.
 // - `FABRIKA_GCP_GATEWAY` (`<Kubernetes namespace>/<name>`): the installation's Gateway, which every application's route
 //   attaches to.
+// - `FABRIKA_GCP_CONTROL_SERVICE_ACCOUNT` (`<Kubernetes namespace>/<name>`): the service account this process's pod runs
+//   as, which Control gives its rights in each namespace it makes.
 // - `FABRIKA_GCP_CERTIFICATE_MAP`: the certificate map that balancer serves; each application's host gets an entry in it.
 // - `FABRIKA_GCP_INSTALLATION_HOSTS` (comma-separated): the installation's own hosts, which no application is given.
 // - `FABRIKA_GCP_NETWORK`: the installation's VPC network, by name, which a namespace's database is reached from.
@@ -41,6 +43,13 @@ const required = (source: Record<string, string | undefined>, name: string): str
 	const value = source[name]
 	if (value === undefined || value.trim() === '') throw new Error(`${name} is required by the Google Cloud provider`)
 	return value.trim()
+}
+
+/** An object of the cluster as a variable names it: `<Kubernetes namespace>/<name>`. */
+const namespaced = (source: Record<string, string | undefined>, name: string): { readonly namespace: string; readonly name: string } => {
+	const [namespace = '', object = '', ...rest] = required(source, name).split('/')
+	if (namespace === '' || object === '' || rest.length > 0) throw new Error(`${name} is not <Kubernetes namespace>/<name>`)
+	return { namespace, name: object }
 }
 
 /**
@@ -64,11 +73,10 @@ export function gcpControlProvider(source: Record<string, string | undefined>, s
 	const cluster = inClusterCredentials({ environment: source })
 	// Read here, not at the first call, so a process that names no API server fails at start.
 	cluster.origin()
-	const [gatewayNamespace = '', gatewayName = '', ...rest] = required(source, 'FABRIKA_GCP_GATEWAY').split('/')
-	if (rest.length > 0) throw new Error('FABRIKA_GCP_GATEWAY is not <Kubernetes namespace>/<name>')
 	return createGcpControlProvider({
 		tokens: metadataTokens(),
 		cluster,
+		controlAccount: namespaced(source, 'FABRIKA_GCP_CONTROL_SERVICE_ACCOUNT'),
 		baseImage: required(source, 'FABRIKA_GCP_BASE_IMAGE'),
 		installation: {
 			projectId: required(source, 'FABRIKA_GCP_PROJECT_ID'),
@@ -88,7 +96,7 @@ export function gcpControlProvider(source: Record<string, string | undefined>, s
 			key: required(source, 'FABRIKA_GCP_PROXY_IAM_KEY'),
 		},
 		balancerAddress: required(source, 'FABRIKA_GCP_BALANCER_ADDRESS'),
-		gateway: { namespace: gatewayNamespace, name: gatewayName },
+		gateway: namespaced(source, 'FABRIKA_GCP_GATEWAY'),
 		network: required(source, 'FABRIKA_GCP_NETWORK'),
 		databaseKey: required(source, 'FABRIKA_GCP_DATABASE_KEY'),
 		certificateMap: required(source, 'FABRIKA_GCP_CERTIFICATE_MAP'),

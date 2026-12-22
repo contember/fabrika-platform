@@ -9,6 +9,7 @@ import {
 	kubernetesPath,
 	namespaceAddress,
 	networkPolicyAddress,
+	roleBindingAddress,
 	secretAddress,
 } from '@fabrika/kubernetes'
 import { FAKE_KUBERNETES_TOKEN, fakeKubernetes, finishJob } from '@fabrika/kubernetes/testing'
@@ -23,28 +24,42 @@ import { describe, expect, test } from 'bun:test'
 import { GCP_APP_ID_MAX } from '../authoring'
 import { type GcpAppTarget, type GcpNamespaceTarget, gcpNamespaceTargetCodec } from '../codecs'
 import type { DatabaseInstance } from '../google/cloud-sql'
-import { gcpNamespaceCapabilities, type GcpProxySource } from '../namespace'
-import { GCP_DENY_POLICY, gcpEnvironmentOf, gcpEnvironmentResources, gcpNamespaceLabels } from '../resources'
+import { GCP_RIGHT_ATTEMPTS, gcpNamespaceCapabilities, type GcpProxySource } from '../namespace'
+import {
+	GCP_CONTROL_NAMESPACE_ROLE,
+	GCP_DENY_POLICY,
+	gcpDatabaseInstance,
+	gcpEnvironmentOf,
+	gcpEnvironmentResources,
+	gcpNamespaceLabels,
+} from '../resources'
+import { asControl, CONTROL_ACCOUNT, grantControl } from './helpers/control-rights'
 
 const installation: GcpAppTarget = { projectId: 'fabrika-prod', region: 'europe-west3', cluster: 'fabrika', repository: 'fabrika' }
 const proxySource: GcpProxySource = { repository: { owner: 'example', name: 'platform' }, commitSha: 'd'.repeat(40) }
 const NAME = 'n6-shared-prod'
 const NAMESPACE = kubernetesPath(namespaceAddress(NAME))
 const POLICY = kubernetesPath(networkPolicyAddress(NAME, GCP_DENY_POLICY))
+const BINDING = kubernetesPath(roleBindingAddress(NAME, GCP_CONTROL_NAMESPACE_ROLE))
 const signal = new AbortController().signal
 /** What a delete somebody else sends carries, as the fake checks it. */
 const DELETE_HEADERS = { authorization: `Bearer ${FAKE_KUBERNETES_TOKEN}`, accept: 'application/json' }
 
 /** The database instances of the project, by name: none but in the test that adds one. */
 const instances = new Map<string, DatabaseInstance>()
+const shared = {
+	databases: { getInstance: async (name: string) => instances.get(name) ?? null },
+	controlAccount: CONTROL_ACCOUNT,
+	sleep: async () => {},
+}
 
 function setup() {
 	const cluster = fakeKubernetes()
 	const capabilities = gcpNamespaceCapabilities({
 		installation,
 		proxySource,
-		databases: { getInstance: async (name) => instances.get(name) ?? null },
-		kubernetes: kubernetesClient({ credentials: cluster.credentials, fetch: cluster.fetch }),
+		...shared,
+		kubernetes: kubernetesClient({ credentials: cluster.credentials, fetch: asControl(cluster) }),
 	})
 	const writes = () => cluster.calls.filter(({ method }) => method !== 'GET').map(({ method, path }) => `${method} ${path}`)
 	return { cluster, capabilities, writes }
@@ -132,7 +147,12 @@ describe('a Google Cloud namespace', () => {
 		const { capabilities, cluster } = context
 		const namespace = planned(context)
 		expect(await capabilities.provision(mutation(namespace))).toEqual(namespace)
-		expect(cluster.paths()).toEqual([NAMESPACE, POLICY].sort())
+		expect(cluster.paths()).toEqual([NAMESPACE, BINDING, POLICY].sort())
+		// Control's rights here, and nobody else's.
+		expect(cluster.get(BINDING)).toMatchObject({
+			roleRef: { kind: 'ClusterRole', name: GCP_CONTROL_NAMESPACE_ROLE },
+			subjects: [{ kind: 'ServiceAccount', ...CONTROL_ACCOUNT }],
+		})
 		expect(cluster.get(NAMESPACE)).toMatchObject({
 			metadata: { labels: { ...gcpNamespaceLabels('shared', 'prod'), 'pod-security.kubernetes.io/enforce': 'restricted' } },
 		})
@@ -193,7 +213,7 @@ describe('a Google Cloud namespace', () => {
 		const raced = gcpNamespaceCapabilities({
 			installation,
 			proxySource,
-			databases: { getInstance: async (name) => instances.get(name) ?? null },
+			...shared,
 			kubernetes: kubernetesClient({
 				credentials: cluster.credentials,
 				fetch: (url, init) => {
@@ -218,7 +238,7 @@ describe('a Google Cloud namespace', () => {
 			const raced = gcpNamespaceCapabilities({
 				installation,
 				proxySource,
-				databases: { getInstance: async (name) => instances.get(name) ?? null },
+				...shared,
 				kubernetes: kubernetesClient({
 					credentials: cluster.credentials,
 					fetch: async (url, init) => {
@@ -246,7 +266,7 @@ describe('a Google Cloud namespace', () => {
 		const edited = gcpNamespaceCapabilities({
 			installation,
 			proxySource,
-			databases: { getInstance: async (name) => instances.get(name) ?? null },
+			...shared,
 			kubernetes: kubernetesClient({
 				credentials: context.cluster.credentials,
 				fetch: (url, init) => {
@@ -283,13 +303,21 @@ describe('a Google Cloud namespace', () => {
 	test("a refused call is named by its operation and reason, retryable as the server's answer says", async () => {
 		const outcome = async (code: number, reason: string) => {
 			const context = setup()
-			context.cluster.failNext('PATCH', POLICY, code, reason)
+			for (let sent = 0; sent < GCP_RIGHT_ATTEMPTS; sent += 1) context.cluster.failNext('PATCH', POLICY, code, reason)
 			return failure(context.capabilities.provision(mutation(planned(context))))
 		}
 		expect(await outcome(503, 'ServiceUnavailable')).toMatchObject({ code: 'kubernetesCall', retryable: true })
 		const refused = await outcome(403, 'Forbidden')
 		expect(refused).toMatchObject({ code: 'kubernetesCall', retryable: false })
 		expect(refused.message).toBe('gcp: NetworkPolicies.Apply failed (Forbidden)')
+	})
+
+	test("waits for the API server to know Control's new right", async () => {
+		const context = setup()
+		const namespace = planned(context)
+		for (let sent = 1; sent < GCP_RIGHT_ATTEMPTS; sent += 1) context.cluster.failNext('PATCH', POLICY, 403, 'Forbidden')
+		expect(await context.capabilities.provision(mutation(namespace))).toEqual(namespace)
+		expect(context.cluster.get(POLICY)).toBeDefined()
 	})
 })
 
@@ -313,6 +341,9 @@ describe("an environment's claims", () => {
 		const answered = async () => (await capabilities.claimedResources?.({ namespace, resourceKeys: claims, signal }))?.map(({ exists }) => exists)
 		// Without its Kubernetes namespace nothing of the environment is there.
 		expect(await answered()).toEqual([false, false, false, false, false])
+		await capabilities.provision(mutation(namespace))
+		expect(await answered()).toEqual([false, false, false, false, false])
+		const before = context.writes()
 
 		const { labels } = gcpEnvironmentResources('notes', 'prod')
 		const object = (name: string, of: Readonly<Record<string, string>>) => ({
@@ -324,12 +355,22 @@ describe("an environment's claims", () => {
 		expect(await answered()).toEqual([true, false, false, false, false])
 		cluster.seed(kubernetesPath(secretAddress(NAME, 's5-notes-prod-8e4b1f07')), object('s5-notes-prod-8e4b1f07', labels))
 		expect(await answered()).toEqual([true, false, false, true, false])
-		expect(context.writes()).toEqual([])
+		expect(context.writes()).toEqual(before)
+
+		// The same application registered in another namespace finds nothing of this one's, its database neither.
+		const other = capabilities.operator?.plan({ id: 'another', env: 'prod', preset: 'cheap' }).namespace
+		if (other === undefined) throw new Error('the provider offers no plan')
+		await capabilities.provision(mutation(other))
+		const elsewhere = await capabilities.claimedResources?.({ namespace: other, resourceKeys: claims, signal })
+		expect(elsewhere?.map(({ exists }) => exists)).toEqual([false, false, false, false, false])
+		expect(gcpDatabaseInstance('another', 'prod')).not.toBe(gcpDatabaseInstance('shared', 'prod'))
 	})
 
 	test('hold its names while a migration of a cancelled run still runs, and no longer once it ended', async () => {
 		const context = setup()
 		const namespace = planned(context)
+		context.cluster.seed(NAMESPACE, { metadata: { name: NAME, uid: 'uid-made', resourceVersion: '1' } })
+		grantControl(context.cluster, NAME)
 		const job = kubernetesPath(jobAddress(NAME, 'm5-notes-prod-8e4b1f07'))
 		const { labels } = gcpEnvironmentResources('notes', 'prod')
 		context.cluster.seed(job, { metadata: { name: 'm5-notes-prod-8e4b1f07', uid: 'uid-job', resourceVersion: '1', labels } })

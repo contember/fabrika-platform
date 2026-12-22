@@ -83,6 +83,12 @@ function objectName(name: string): string {
 export const GCP_DENY_POLICY = 'deny-ingress'
 
 /**
+ * The ClusterRole Control holds in each application namespace, and the name of the binding there. The installation makes
+ * the role (`installation/cluster.ts`), and Control binds it to itself in the namespaces it makes.
+ */
+export const GCP_CONTROL_NAMESPACE_ROLE = 'fabrika-control-namespace'
+
+/**
  * The Kubernetes namespace of the Fabrika namespace `id` in `env`: `n<length of id>-<id>-<env>`, by the rule of an
  * environment's names. The prefix keeps it apart from every namespace of the cluster's own (`default`, `kube-system`)
  * and of the installation.

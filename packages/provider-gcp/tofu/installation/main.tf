@@ -1,4 +1,5 @@
-# The project's services, its network, the cluster, the image repository, and the balancer's address and certificate map.
+# The project's services, its network, the cluster, the image repository, and the balancer's address, TLS policy and
+# certificate map.
 # What Control and the builds may do is in access.tf, the buckets in storage.tf.
 
 data "google_project" "installation" {
@@ -214,6 +215,15 @@ resource "google_compute_global_address" "balancer" {
   lifecycle {
     prevent_destroy = true
   }
+}
+
+# Without a policy Google's balancer still speaks TLS 1.0.
+resource "google_compute_ssl_policy" "balancer" {
+  name            = "${var.network}-balancer"
+  profile         = "MODERN"
+  min_tls_version = "TLS_1_2"
+
+  depends_on = [google_project_service.installation]
 }
 
 resource "google_certificate_manager_certificate_map" "installation" {

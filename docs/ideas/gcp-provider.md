@@ -199,8 +199,8 @@ from the right.
   users on 2026-06-30 and shuts down on 2027-06-30
   ([deprecation](https://docs.cloud.google.com/deployment-manager/docs/deprecations)); Infrastructure Manager runs an old
   free Terraform or a paid newer one. Control creates a namespace through the Kubernetes API and Cloud SQL's REST API.
-- **Identity.** Control's Kubernetes ServiceAccount holds a ClusterRole that creates namespaces labelled as Fabrika's
-  and a Role inside each; its Google Cloud roles (Cloud Build, Artifact Registry, Cloud SQL, Storage) go to the
+- **Identity.** Control's Kubernetes ServiceAccount holds a ClusterRole that creates namespaces, held to the names of
+  Fabrika's by an admission policy, and a role bound inside each; its Google Cloud roles (Cloud Build, Artifact Registry, Cloud SQL, Storage) go to the
   ServiceAccount as a Workload Identity principal. IAM conditions on resource names work for Storage, Secret Manager and
   Cloud SQL but not for every service, so the project is the boundary: one project per installation
   ([conditions](https://docs.cloud.google.com/iam/docs/conditions-resource-attributes)). The pipeline signs in through
@@ -234,7 +234,7 @@ authorities of the region; N5's store is the S3 one pointed at the XML API with 
 Steps 1 and 2 have their packages (`packages/kubernetes` and `packages/provider-gcp`, both private until the provider
 can deploy), steps 3, 4, 6 and 7 are built, of step 5 the token source, the transport, its fake and the Cloud Build
 client are, and of step 8 `src/deploy.ts` and a first `src/control.ts`: applications without jobs or files, no migration
-that needs a backup first, and none deployed before the check below. Of step 9 the `cheap` namespace is: the Kubernetes namespace, its policy and the claims (`src/namespace.ts`), the proxy, its hosts' certificates and the balancer's routes (`src/proxy-republish.ts`), and the database instance (`src/namespace-database.ts`), which a deploy connects its application to (`src/application-database.ts`). Of step 10 the infrastructure is, as a written OpenTofu module nobody has applied (`tofu/installation/`). Step 11 is there, and no installation runs it. Step 5 needs no Artifact Registry client: a build's results carry the digest of the image it pushed. Where the
+that needs a backup first, and none deployed before the check below. Of step 9 the `cheap` namespace is: the Kubernetes namespace, its policy and the claims (`src/namespace.ts`), the proxy, its hosts' certificates and the balancer's routes (`src/proxy-republish.ts`), and the database instance (`src/namespace-database.ts`), which a deploy connects its application to (`src/application-database.ts`). Of step 10 the infrastructure is, as a written OpenTofu module nobody has applied (`tofu/installation/`), and so are the objects in the cluster, Control's rights and the Gateway among them (`src/installation/cluster.ts`), which no command applies yet. Step 11 is there, and no installation runs it. Step 5 needs no Artifact Registry client: a build's results carry the digest of the image it pushed. Where the
 AWS and Azure providers, built since this page was written, learned something this list did not know, their code wins: an environment's own resources are derived from its ids and never registered, and a marker is
 recorded before each submitting call.
 

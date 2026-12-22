@@ -431,6 +431,89 @@ export function httpRouteObject(input: {
 	}
 }
 
+/** A Gateway's address: a type its class knows and a value of it, a reserved address's name for one. */
+const ADDRESS_TYPE = /^[A-Za-z][A-Za-z0-9./-]{0,252}$/
+
+/**
+ * A Gateway with an HTTPS and a plain HTTP listener. HTTPS takes the routes of the namespaces that carry `routesFrom`,
+ * never of every namespace; plain HTTP those of the Gateway's own alone, for the redirect (`httpsRedirectObject`). The
+ * HTTPS listener names no certificate: whoever renders it says by an annotation where the class finds them.
+ */
+export function gatewayObject(input: {
+	readonly namespace: string
+	readonly name: string
+	readonly labels: Readonly<Record<string, string>>
+	readonly annotations: Readonly<Record<string, string>>
+	readonly className: string
+	readonly address: { readonly type: string; readonly value: string }
+	readonly listeners: { readonly https: string; readonly http: string }
+	readonly routesFrom: Readonly<Record<string, string>>
+}): Record<string, unknown> {
+	const { address, listeners, routesFrom } = input
+	checkName(input.namespace, 'a namespace name')
+	checkName(input.name, 'a Gateway name')
+	checkLabels(input.labels, "a Gateway's labels")
+	checkAnnotations(input.annotations)
+	checkName(input.className, "a Gateway's class name")
+	if (!ADDRESS_TYPE.test(address.type)) refuse("a Gateway's address type")
+	checkName(address.value, "a Gateway's address name")
+	checkName(listeners.https, "a Gateway's listener name")
+	checkName(listeners.http, "a Gateway's listener name")
+	if (listeners.https === listeners.http) refuse("a Gateway's listener name")
+	checkLabels(routesFrom, "the labels of a Gateway's namespaces")
+	// An empty selector would admit the routes of every namespace.
+	if (Object.keys(routesFrom).length === 0) refuse("the labels of a Gateway's namespaces")
+	const kinds = [{ group: 'gateway.networking.k8s.io', kind: 'HTTPRoute' }]
+	return {
+		apiVersion: 'gateway.networking.k8s.io/v1',
+		kind: 'Gateway',
+		metadata: { name: input.name, namespace: input.namespace, labels: { ...input.labels }, annotations: { ...input.annotations } },
+		spec: {
+			gatewayClassName: input.className,
+			addresses: [{ type: address.type, value: address.value }],
+			listeners: [
+				{
+					name: listeners.https,
+					protocol: 'HTTPS',
+					port: 443,
+					allowedRoutes: { kinds, namespaces: { from: 'Selector', selector: { matchLabels: { ...routesFrom } } } },
+				},
+				{ name: listeners.http, protocol: 'HTTP', port: 80, allowedRoutes: { kinds, namespaces: { from: 'Same' } } },
+			],
+		},
+	}
+}
+
+/** The answer to every plain HTTP request that reaches one listener of the Gateway: the same address over HTTPS. */
+export function httpsRedirectObject(input: {
+	readonly namespace: string
+	readonly name: string
+	readonly labels: Readonly<Record<string, string>>
+	readonly gateway: { readonly name: string; readonly listener: string }
+}): Record<string, unknown> {
+	const { gateway } = input
+	checkName(input.namespace, 'a namespace name')
+	checkName(input.name, 'a route name')
+	checkLabels(input.labels, "a route's labels")
+	checkName(gateway.name, 'a Gateway name')
+	checkName(gateway.listener, "a Gateway's listener name")
+	return {
+		apiVersion: 'gateway.networking.k8s.io/v1',
+		kind: 'HTTPRoute',
+		metadata: { name: input.name, namespace: input.namespace, labels: { ...input.labels } },
+		spec: {
+			parentRefs: [{
+				group: 'gateway.networking.k8s.io',
+				kind: 'Gateway',
+				namespace: input.namespace,
+				name: gateway.name,
+				sectionName: gateway.listener,
+			}],
+			rules: [{ filters: [{ type: 'RequestRedirect', requestRedirect: { scheme: 'https', statusCode: 301 } }] }],
+		},
+	}
+}
+
 /**
  * A Job that runs its command once: no retry (`backoffLimit: 0`), bounded by `activeDeadlineSeconds` (a pod that never
  * starts, an image that cannot be pulled, fails the Job then), removed a day after it finished.

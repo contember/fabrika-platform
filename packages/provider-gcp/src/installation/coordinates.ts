@@ -14,6 +14,8 @@ import { ARTIFACT_REPOSITORY, BUCKET, CERTIFICATE_RESOURCE, CLUSTER, PROJECT_ID,
 export const GCP_COORDINATES_VERSION = 1
 /** The output the OpenTofu module answers (ADR-0092 §3). */
 export const GCP_COORDINATES_OUTPUT = 'fabrika_coordinates'
+/** The installation's Gateway, in the platform's own Kubernetes namespace (`cluster.ts`). */
+export const GCP_GATEWAY_NAME = 'public'
 
 export interface GcpCoordinates {
 	readonly projectId: string
@@ -28,8 +30,8 @@ export interface GcpCoordinates {
 	readonly sourcesBucket: string
 	readonly buildLogsBucket: string
 	readonly certificateMap: string
-	/** The balancer's reserved address: its name, which the Gateway takes it by, and the address itself. */
-	readonly balancer: { readonly name: string; readonly address: string }
+	/** The balancer's reserved address: its name, which the Gateway takes it by, and the address itself. And its TLS policy. */
+	readonly balancer: { readonly name: string; readonly address: string; readonly sslPolicy: string }
 	/** The Kubernetes service account Google's roles are granted to: Control's pods run as it, in this namespace. */
 	readonly control: { readonly namespace: string; readonly serviceAccount: string }
 }
@@ -50,8 +52,8 @@ const envelopeSchema = z.object({
 		sourcesBucket: z.string().regex(BUCKET),
 		buildLogsBucket: z.string().regex(BUCKET),
 		certificateMap: z.string().regex(CERTIFICATE_RESOURCE),
-		// The address's name has the form of every Compute Engine resource's.
-		balancer: z.object({ name: z.string().regex(VPC_NETWORK), address: z.string().refine(isIPv4) }).strict(),
+		// The address's and the policy's name have the form of every Compute Engine resource's.
+		balancer: z.object({ name: z.string().regex(VPC_NETWORK), address: z.string().refine(isIPv4), sslPolicy: z.string().regex(VPC_NETWORK) }).strict(),
 		control: z.object({
 			namespace: z.string().refine((name) => isKubernetesName(name) && !APPLICATION_NAMESPACE.test(name)),
 			serviceAccount: z.string().refine(isKubernetesName),
@@ -122,5 +124,7 @@ export function gcpControlVariables(coordinates: GcpCoordinates): Readonly<Recor
 		FABRIKA_GCP_BUILD_LOGS_BUCKET: coordinates.buildLogsBucket,
 		FABRIKA_GCP_CERTIFICATE_MAP: coordinates.certificateMap,
 		FABRIKA_GCP_BALANCER_ADDRESS: coordinates.balancer.address,
+		FABRIKA_GCP_GATEWAY: `${coordinates.control.namespace}/${GCP_GATEWAY_NAME}`,
+		FABRIKA_GCP_CONTROL_SERVICE_ACCOUNT: `${coordinates.control.namespace}/${coordinates.control.serviceAccount}`,
 	}
 }

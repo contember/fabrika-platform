@@ -16,8 +16,9 @@ output "fabrika_coordinates" {
       buildLogsBucket     = local.buckets.build_logs.name
       certificateMap      = var.certificate_map
       balancer = {
-        name    = google_compute_global_address.balancer.name
-        address = google_compute_global_address.balancer.address
+        name      = google_compute_global_address.balancer.name
+        address   = google_compute_global_address.balancer.address
+        sslPolicy = google_compute_ssl_policy.balancer.name
       }
       control = {
         namespace      = var.control_namespace

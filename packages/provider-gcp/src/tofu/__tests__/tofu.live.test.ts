@@ -55,6 +55,6 @@ describe.skipIf(TOFU === '')('the OpenTofu installation module', () => {
 		await writeFile(join(dir, 'expected.json'), JSON.stringify(envelope))
 		await succeed(['init', '-backend=false', '-input=false', '-lockfile=readonly'], dir)
 		await succeed(['validate'], dir)
-		expect(await succeed(['test'], dir)).toContain('7 passed, 0 failed')
+		expect(await succeed(['test'], dir)).toContain('8 passed, 0 failed')
 	}, 600_000)
 })

@@ -18,6 +18,7 @@ import type { CloudBuild } from '../google/cloud-build'
 import { gcpSourceObject, type StoragePartWriter } from '../google/storage'
 import { gcpEnvironmentResources, gcpRunResources } from '../resources'
 import type { RecordedCheckpoint } from '../run-attempt'
+import { asControl, grantControl } from './helpers/control-rights'
 
 const NAMESPACE = 'ns-acme-prod'
 const DENY = 'deny-ingress'
@@ -60,6 +61,7 @@ afterEach(() => {
 function cluster() {
 	const fake = fakeKubernetes([NAMESPACE])
 	fake.seed(kubernetesPath(networkPolicyAddress(NAMESPACE, DENY)), denyIngressPolicy({ namespace: NAMESPACE, name: DENY }))
+	grantControl(fake, NAMESPACE)
 
 	const deploy = async (scenario: Scenario = {}) => {
 		const token = scenario.token ?? TOKENS[0]
@@ -88,7 +90,7 @@ function cluster() {
 				const path = new URL(url).pathname
 				calls.push(`${init.method} ${path.slice(path.lastIndexOf(`/${NAMESPACE}/`) + NAMESPACE.length + 2)}`)
 				scenario.onKubernetes?.(init.method, path)
-				const answer = await fake.fetch(url, init)
+				const answer = await asControl(fake)(url, init)
 				if (!answer.ok) return answer
 				const { migrationJob } = gcpRunResources('notes', 'prod', token)
 				if (init.method === 'POST' && path.endsWith('/jobs') && scenario.job !== null) finishJob(fake, jobPath(migrationJob), scenario.job ?? 'succeeded')

@@ -23,11 +23,12 @@ OpenTofu `1.13.2` (`.opentofu-version`), the `hashicorp/google` provider at exac
 - **The build account**: reads a source archive, writes a log, pushes an image. Every application's build runs as it.
 - **Control's rights**: the calls its clients make and no other (`access.tf`), granted to its Kubernetes service account.
   There is no service account key.
-- **The balancer's address and certificate map.** The Gateway that uses them is an object of the cluster and is not
-  here.
+- **The balancer's address, TLS policy** (1.2 at least) **and certificate map.** The Gateway that uses them is an object of
+  the cluster, so it is not here: `src/installation/cluster.ts` renders it with Control's rights in the cluster, and no
+  command applies it yet.
 
-What it does not hold yet: the platform's own database, secrets and file storage, the objects in the cluster, and the
-sign-in of the operator's pipeline.
+What it does not hold yet: the platform's own database, secrets and file storage, and the sign-in of the operator's
+pipeline.
 
 ## Use
 
@@ -56,9 +57,10 @@ The output `fabrika_coordinates` is the envelope fabrika reads (`readGcpCoordina
 `src/installation/coordinates.ts`). It holds names and one public address, no credential. `tofu output -json` prints it.
 
 The network, the cluster, the image repository, the balancer's address and the certificate map are under
-`prevent_destroy`, so a plan that would delete or replace one (a changed `region`, `network`, `node_range`, `pod_range`,
-`cluster`, `repository` or `certificate_map` among them) stops. The databases are Control's, not in this module: Google
-keeps the network while one of them has an endpoint in it.
+`prevent_destroy`, so a plan that would delete or replace one (a changed `region`, `network`, `node_range`, `cluster`,
+`repository` or `certificate_map` among them) stops. A changed `pod_range` is not among them: the plan shows it as an
+update in place, so leave it as it was installed. The databases are Control's, not in this module: Google keeps the
+network while one of them has an endpoint in it.
 
 ## To check on the first installation
 
@@ -66,7 +68,13 @@ keeps the network while one of them has an endpoint in it.
   them, and a pod still reaches the API server.
 - Control's role is enough for a build and its cancel, a certificate with its map entry, and a database, and the build
   account's for a whole build. Google's guide gives the build account Storage Admin on the log bucket and Object Viewer on
-  the sources; here it gets less, so it can neither open the log bucket nor read a log, nor list the sources.
+  the sources; here it gets less: it writes, lists and deletes logs but reads none, and does not list the sources.
+- A caller that may not list a bucket gets 403 for an object that is not there. Control may list both, so nothing breaks
+  if Google answers 404 all the same.
+- The Gateway comes up on the reserved address with the certificate map, refuses TLS 1.1, and sends plain HTTP to HTTPS.
+- As Control's service account, `kubectl auth can-i` says no to reading a Secret of the platform's namespace. Creating a
+  namespace `test`, or binding `fabrika-control-namespace` in `kube-system` or to another account, is refused by the
+  admission policy.
 - A database's endpoint appears in `<network>-databases`.
 - Control cannot start a build as another account. In a project where Cloud Build's legacy account is on,
   `cloudbuild.builds.create` alone starts a build as it.

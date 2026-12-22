@@ -4,6 +4,23 @@
 // server and the controllers a test plays. Private while one provider uses it.
 
 export {
+	type AccessRule,
+	admissionPolicyAddress,
+	admissionPolicyBindingAddress,
+	admissionPolicyBindingObject,
+	admissionPolicyObject,
+	clusterRoleAddress,
+	clusterRoleBindingAddress,
+	clusterRoleBindingObject,
+	clusterRoleObject,
+	type KubernetesVerb,
+	roleBindingAddress,
+	roleBindingObject,
+	serviceAccountAddress,
+	type ServiceAccountName,
+	serviceAccountObject,
+} from './access'
+export {
 	answerPath,
 	FABRIKA_FIELD_MANAGER,
 	isAlreadyExists,
@@ -29,8 +46,10 @@ export {
 	type DeploymentInput,
 	deploymentObject,
 	type EnvVar,
+	gatewayObject,
 	type HttpProbe,
 	httpRouteObject,
+	httpsRedirectObject,
 	jobObject,
 	namespaceObject,
 	secretObject,
@@ -55,6 +74,7 @@ export {
 	type Deployment,
 	deploymentAddress,
 	deploymentRevision,
+	gatewayAddress,
 	hasKeptVersion,
 	httpRouteAddress,
 	type Job,

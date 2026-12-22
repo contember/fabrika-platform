@@ -29,7 +29,7 @@ describe('the coordinates', () => {
 		expect(refusal(withPayload({ repository: undefined }))).toContain('payload.repository')
 		expect(refusal(withPayload({ key: 'secret-value' }))).not.toContain('secret-value')
 		expect(refusal(withPayload({ cluster: 'Not-A-Cluster' }))).toBe('gcp: the coordinates are refused at payload.cluster')
-		expect(refusal(withPayload({ balancer: { name: 'fabrika-balancer', address: '2001:db8::1' } }))).toContain('payload.balancer.address')
+		expect(refusal(withPayload({ balancer: { ...COORDINATES.balancer, address: '2001:db8::1' } }))).toContain('payload.balancer.address')
 	})
 
 	test("refuse one bucket for the sources and the logs, and another project's build account", () => {

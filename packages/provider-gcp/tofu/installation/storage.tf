@@ -20,7 +20,8 @@ locals {
     ]
     build_logs = [
       { role = "roles/storage.objectViewer", members = [local.control_principal] },
-      # Writes a log without reading any. Google's guide names Storage Admin, which could also open the bucket.
+      # Writes, lists and deletes logs, and reads none. Google's guide names Storage Admin, which could also open the
+      # bucket.
       { role = "roles/storage.legacyBucketWriter", members = ["serviceAccount:${local.build_account}"] },
     ]
   }

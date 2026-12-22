@@ -33,7 +33,7 @@
 
 import { type ContainerImage, containerImage } from '@fabrika/app/build'
 import { FABRIKA_CONTRACT_DIGEST, isFrameworkVariableName, isManagedCredential } from '@fabrika/auth-core'
-import { inClusterCredentials, isKubernetesName, kubernetesClient, type KubernetesCredentials } from '@fabrika/kubernetes'
+import { inClusterCredentials, isKubernetesName, kubernetesClient, type KubernetesCredentials, type ServiceAccountName } from '@fabrika/kubernetes'
 import {
 	abortableWait,
 	cancelRun,
@@ -116,6 +116,8 @@ export interface GcpControlProviderOptions {
 	readonly tokens: GoogleTokenSource
 	/** What every call to the cluster is authorized with; absent, the pod's own (`inClusterCredentials`). */
 	readonly cluster?: KubernetesCredentials
+	/** The Kubernetes service account Control's own pods run as, which its role in each namespace is bound to. */
+	readonly controlAccount: ServiceAccountName
 	/** The Bun image both build stages start from, pinned by digest (`containerImage` refuses any other). */
 	readonly baseImage: string
 	/**
@@ -299,7 +301,10 @@ export function gcpControlProviderWith(options: GcpControlProviderOptions, build
 	if (installationHosts.length === 0 || !installationHosts.every((host) => HOST.test(host))) {
 		throw new Error("gcp: the installation's own hosts are not a list of public host names")
 	}
-	const { gateway } = options
+	const { gateway, controlAccount } = options
+	if (!isKubernetesName(controlAccount.namespace) || !isKubernetesName(controlAccount.name)) {
+		throw new Error("gcp: Control's own service account is not named in full")
+	}
 	if (!isKubernetesName(gateway.namespace) || !isKubernetesName(gateway.name)) throw new Error("gcp: the installation's Gateway is not named in full")
 	const databaseKey = checkGcpDatabaseKey(options.databaseKey)
 	const clients = options.clients ?? {
@@ -455,7 +460,14 @@ export function gcpControlProviderWith(options: GcpControlProviderOptions, build
 			return reconcileRun(attemptOf(input.environment), input)
 		},
 		namespaces: withGcpProxyRepublish(
-			gcpNamespaceCapabilities({ installation, proxySource, kubernetes: clients.kubernetes, databases: clients.databases }),
+			gcpNamespaceCapabilities({
+				installation,
+				proxySource,
+				kubernetes: clients.kubernetes,
+				controlAccount,
+				databases: clients.databases,
+				...(options.sleep === undefined ? {} : { sleep: options.sleep }),
+			}),
 			{
 				databases: clients.databases,
 				databaseKey,

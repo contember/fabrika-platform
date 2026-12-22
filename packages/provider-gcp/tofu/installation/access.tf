@@ -51,8 +51,8 @@ resource "google_project_iam_member" "control" {
   depends_on = [google_container_cluster.installation, google_project_iam_custom_role.control]
 }
 
-# Granted on the sources bucket alone (storage.tf). Without the right to list, Google answers 403 for an object that is
-# not there, which Control would read as a refusal.
+# Granted on the sources bucket alone (storage.tf). The right to list is there for the answer to a missing object, which
+# Control expects to be 404. UNVERIFIED: that Google answers 403 to a caller without it.
 resource "google_project_iam_custom_role" "control_sources" {
   role_id     = "fabrikaControlSources"
   title       = "Fabrika Control sources"

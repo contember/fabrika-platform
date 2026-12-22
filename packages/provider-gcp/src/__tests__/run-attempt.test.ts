@@ -7,6 +7,7 @@ import { describe, expect, test } from 'bun:test'
 import type { CloudBuild } from '../google/cloud-build'
 import { GCP_LABELS, gcpEnvironmentResources } from '../resources'
 import { GCP_RUN_DEADLINE_MS, gcpRunAttempt, parseGcpCheckpoint, type RecordedCheckpoint } from '../run-attempt'
+import { asControl, grantControl } from './helpers/control-rights'
 
 const NAMESPACE = 'ns-acme-prod'
 const TOKEN = '019b0d2e-7c4a-7f3e-9a61-5d2c8e4b1f07'
@@ -23,7 +24,8 @@ const landed: RecordedCheckpoint = { ...requested, generation: 2 }
 
 function setup(builds: readonly CloudBuild[] = []) {
 	const fake = fakeKubernetes([NAMESPACE])
-	const client = kubernetesClient({ credentials: fake.credentials, fetch: fake.fetch })
+	grantControl(fake, NAMESPACE)
+	const client = kubernetesClient({ credentials: fake.credentials, fetch: asControl(fake) })
 	const cancelled: string[] = []
 	const attempt = gcpRunAttempt({
 		kubernetes: client,

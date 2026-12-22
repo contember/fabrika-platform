@@ -27,6 +27,7 @@ const variables: Readonly<Record<string, string>> = {
 	FABRIKA_GCP_PROXY_IAM_KEY: 'iam-key-value',
 	FABRIKA_GCP_BALANCER_ADDRESS: '203.0.113.7',
 	FABRIKA_GCP_GATEWAY: 'fabrika/public',
+	FABRIKA_GCP_CONTROL_SERVICE_ACCOUNT: 'fabrika/control',
 	FABRIKA_GCP_NETWORK: 'fabrika',
 	FABRIKA_GCP_DATABASE_KEY: '5'.repeat(64),
 	FABRIKA_GCP_CERTIFICATE_MAP: 'fabrika',
@@ -80,7 +81,7 @@ describe('the Google Cloud composition', () => {
 			sourcesBucket: 'fabrika-prod-sources',
 			buildLogsBucket: 'fabrika-prod-build-logs',
 			certificateMap: 'fabrika',
-			balancer: { name: 'fabrika-balancer', address: '203.0.113.7' },
+			balancer: { name: 'fabrika-balancer', address: '203.0.113.7', sslPolicy: 'fabrika-balancer' },
 			control: { namespace: 'fabrika', serviceAccount: 'control' },
 		})
 		expect(variables).toMatchObject(named)
@@ -122,6 +123,7 @@ describe('the Google Cloud composition', () => {
 			FABRIKA_GCP_PROXY_IAM_URL: 'http://iam.example.com',
 			FABRIKA_GCP_BALANCER_ADDRESS: '0.0.0.0/0',
 			FABRIKA_GCP_GATEWAY: 'public',
+			FABRIKA_GCP_CONTROL_SERVICE_ACCOUNT: 'fabrika/control/token',
 			FABRIKA_GCP_NETWORK: 'networks/fabrika',
 			FABRIKA_GCP_DATABASE_KEY: 'a password',
 			FABRIKA_GCP_CERTIFICATE_MAP: 'maps/fabrika',
