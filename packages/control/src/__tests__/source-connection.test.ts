@@ -1544,6 +1544,7 @@ describe('a handoff link for an organization owner', () => {
 		if (created === null) throw new Error('no attempt')
 		expect(await store.markRepairRequired(connectionId, created.version, 'installation_verification')).toMatchObject({ status: 'repair_required' })
 		expect((await queryRowsFromEnv(env, 'SELECT * FROM vault')).length).toBeGreaterThan(0)
+		expect(await queryRowsFromEnv(env, 'SELECT * FROM github_user_authorizations')).toHaveLength(1)
 		// The one setup slot stays taken while the dead attempt waits.
 		await expect(started(env, source)).rejects.toMatchObject({ httpStatus: 409 })
 
@@ -1552,7 +1553,7 @@ describe('a handoff link for an organization owner', () => {
 		})
 		const admin = auth()
 		expect(await cancelSourceConnection(deps(env, source, mutationRequest('/api/rpc'), admin), connectionId)).toEqual({ connectionId })
-		expect(admin.events).toEqual([{ action: 'source.connection.cancel', resourceType: 'source_connection', resourceId: connectionId }])
+		expect(admin.events).toEqual([{ action: 'source.connection.discard', resourceType: 'source_connection', resourceId: connectionId }])
 		expect(await store.getAttempt(connectionId)).toMatchObject({ status: 'failed', lastErrorCode: 'cancelled', stateHash: null })
 		expect((await queryRowsFromEnv(env, 'SELECT * FROM vault')).length).toBe(0)
 		expect(await queryRowsFromEnv(env, 'SELECT * FROM github_user_authorizations')).toEqual([])

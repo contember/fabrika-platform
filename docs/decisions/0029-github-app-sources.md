@@ -103,7 +103,10 @@ A user principal with `source.connection.manage` (service tokens are refused) cr
    link revokes the one before it and every page already opened with either. Since only one setup may be in
    progress, any person with `source.connection.manage` can cancel a setup that still waits for GitHub to create the
    App: the attempt fails as `cancelled`, its encrypted state is deleted, and its link, console page and callback
-   stop working at once.
+   stop working at once. The same person can discard a setup stuck in `repair_required` ("Discard setup"): it fails
+   as `cancelled` and every secret it stored is deleted (App key, webhook secret, manifest state, the App's client
+   secret and its account-linking row), so a dead attempt never holds the one slot against another account. The App
+   it created stays on GitHub for the account's owner to delete. One setup at a time stays the rule.
 
    The owner opens the link in their own browser, with no console account. The token rides in the URL's fragment,
    which no browser sends, so it reaches no request log on either cloud. Four `protocol` rows serve that browser,

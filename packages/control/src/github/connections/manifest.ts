@@ -192,7 +192,8 @@ export async function cancelSourceConnection(deps: SourceConnectionWorkflowDeps,
 	}
 	const cancelled = awaiting ? await store.cancelAwaitingAttempt(current) : await store.discardRepairAttempt(current)
 	if (cancelled === null) throw new SourceConnectionWorkflowError(409)
-	await audit(deps.auth, 'source.connection.cancel', cancelled.id)
+	// A discard destroys a stored App key, which the attempt's error code no longer shows, so it has its own action.
+	await audit(deps.auth, awaiting ? 'source.connection.cancel' : 'source.connection.discard', cancelled.id)
 	return { connectionId: cancelled.id }
 }
 

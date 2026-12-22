@@ -360,7 +360,10 @@ When the administrator is not an owner of the organization, the setup page's **C
 (`sourceConnection.handoff`) mints a link, shown once and valid for an hour (up to 24 hours on request) or until the App
 is created; the setup page says while one is out. Minting replaces the setup's manifest state, so a new link revokes an
 older one and any page opened with it. **Cancel setup** (`sourceConnection.cancel`) ends a setup that still waits for
-GitHub, with its link, so a mistyped organization does not hold the one setup slot until it expires. The owner opens
+GitHub, with its link, so a mistyped organization does not hold the one setup slot until it expires. The same procedure
+discards a setup stuck in `repair_required` (**Discard setup**, `discardRepairAttempt`): one batch fails it as
+`cancelled` at the version read, unless a connection was published under its id, and deletes its vault secrets and its
+`github_user_authorizations` row. The App it created stays on GitHub. The owner opens
 the link in their own browser without a console account. Its token is in the fragment, which reaches no request log;
 the page posts it back, and the answer is a manifest whose callback and setup URLs are the session-free `protocol` rows
 `/api/source/github/handoff-callback` and `/api/source/github/handoff-setup/:connectionId`. Those pages, and every
