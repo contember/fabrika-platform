@@ -1,13 +1,13 @@
 import { useNavigate } from '@buzola/router'
-import type { PrincipalDetail } from '@fabrika/iam-contract'
+import { ERASE_AFTER_DISABLED_SECONDS, type PrincipalDetail } from '@fabrika/iam-contract'
 import { useState } from 'react'
 import { ConfirmDialog } from '../../../components/ConfirmDialog'
 import { fmtDate } from '../../../lib/format'
 import { useAdministration } from '../../lib/administration'
 import { api } from '../../lib/api'
 
-/** IAM's wait between disabling an account and erasing it, in minutes. */
-const ERASE_WAIT_MINUTES = 6
+/** IAM's wait between disabling an account and erasing it, in whole minutes. */
+const ERASE_WAIT_MINUTES = Math.ceil(ERASE_AFTER_DISABLED_SECONDS / 60)
 
 export function UserAccount({ principal, onDone }: { principal: PrincipalDetail; onDone: () => void }) {
 	const [action, setAction] = useState<'toggle' | 'promote' | 'erase' | null>(null)
@@ -15,7 +15,7 @@ export function UserAccount({ principal, onDone }: { principal: PrincipalDetail;
 	const navigate = useNavigate()
 	const disabled = principal.status === 'disabled'
 	// IAM refuses erasure until the disabling has reached every proxy (`ERASE_AFTER_DISABLED_SECONDS`).
-	const eraseWait = principal.disabledAt !== null && principal.disabledAt > Math.floor(Date.now() / 1000) - ERASE_WAIT_MINUTES * 60
+	const eraseWait = principal.disabledAt !== null && principal.disabledAt > Math.floor(Date.now() / 1000) - ERASE_AFTER_DISABLED_SECONDS
 	return (
 		<>
 			<section>
@@ -153,11 +153,14 @@ export function EraseConsequences({ label }: { label: string }) {
 			<p>
 				<strong>{label}</strong>{' '}
 				and everything that is theirs is deleted: sign-ins, passwords, passkeys, second factors, keys, access assignments, linked identities, and the
-				invitations they sent. This cannot be undone.
+				invitations they sent or received. This cannot be undone.
 			</p>
 			<p>
 				Access they gave to other people stays. Keys and share links they issued for others stop working. The audit trail keeps what they did under their
 				user ID, without their address, IP address and browser.
+			</p>
+			<p>
+				If they can still sign in through single sign-on, they get a new account without access. Remove them at the identity provider first.
 			</p>
 		</>
 	)

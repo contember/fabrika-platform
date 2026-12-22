@@ -11,5 +11,7 @@ describe('erasing an account', () => {
 		expect(html).toContain('Access they gave to other people stays')
 		expect(html).toContain('Keys and share links they issued for others stop working')
 		expect(html).toContain('without their address, IP address and browser')
+		expect(html).toContain('invitations they sent or received')
+		expect(html).toContain('If they can still sign in through single sign-on, they get a new account without access')
 	})
 })

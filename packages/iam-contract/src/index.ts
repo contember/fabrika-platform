@@ -9,6 +9,7 @@
 // where they fit. Keep these clean and complete: they are the admin API contract.
 
 import type { RpcProcedureContract } from '@fabrika/app'
+import { REVOCATION_FEED_WINDOW_SECONDS } from '@fabrika/auth-core'
 import type {
 	AppActionDef,
 	AppDelegationDef,
@@ -972,6 +973,12 @@ export interface SetInstallationBrandRequest {
 	brand: InstallationBrand
 }
 
+/**
+ * How long after its disabling an account can be erased (`erase_too_soon` before then): the revocation feed's window
+ * plus a minute, so every proxy has read the disabling before the row that records it goes.
+ */
+export const ERASE_AFTER_DISABLED_SECONDS = REVOCATION_FEED_WINDOW_SECONDS + 60
+
 /** What `principals.erase` answers: the id of the principal that no longer exists. */
 export interface PrincipalEraseDto {
 	readonly principalId: string
@@ -992,7 +999,9 @@ export interface IamAdminRpcContract {
 		/**
 		 * Permanently erase a disabled user: its sessions, credentials, grants and sign-in methods go with it; grants it
 		 * gave others stay without an issuer; keys and share links it issued for others are revoked; its audit and sign-in
-		 * rows stay without its IP address and user agent, its audit rows labelled with its id. An installation
+		 * rows stay without its IP address and user agent, its audit rows labelled with its id; membership invitations sent
+		 * to its mailbox are deleted. Nothing stops a later single sign-on from creating a new account for the same
+		 * person, with no grants, as for any newcomer. An installation
 		 * administrator's alone; an enabled account, a service, the caller and a bootstrap mailbox are a 409, and so is an
 		 * account disabled less than six minutes ago (`erase_too_soon`), until every proxy has read the disabling.
 		 */

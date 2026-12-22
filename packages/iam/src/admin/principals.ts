@@ -1,6 +1,6 @@
-import { REVOCATION_FEED_WINDOW_SECONDS } from '@fabrika/auth-core'
 import {
 	type CursorList,
+	ERASE_AFTER_DISABLED_SECONDS,
 	type InviteRequest,
 	type ListPrincipalsInput,
 	type MeDto,
@@ -228,12 +228,6 @@ export async function promotePrincipalUseCase(c: AdminContext, input: PrincipalI
 	if (!updated) return fail(404, 'principal not found')
 	return toPrincipalListItem(updated)
 }
-
-/**
- * How long after it was disabled an account becomes erasable: the revocation feed's window (a token's lifetime) and a
- * margin over the feed's slack and interval, so no proxy can still be serving a token issued before the disabling.
- */
-export const ERASE_AFTER_DISABLED_SECONDS = REVOCATION_FEED_WINDOW_SECONDS + 60
 
 /**
  * Permanently erase a disabled user, an installation administrator's operation. Only a user already disabled can be

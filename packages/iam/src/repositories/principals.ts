@@ -399,7 +399,9 @@ export class PrincipalRepository {
 	 * while the principal is still such a user, so a principal enabled or changed in between keeps every row:
 	 *
 	 * - grants it gave others stay without their issuer (`granted_by` becomes NULL);
-	 * - keys it issued for others are revoked, then lose their issuer (`issued_by` becomes NULL);
+	 * - keys it issued for others are revoked, then lose their issuer (`issued_by` becomes NULL); a workload's key only
+	 *   loses its issuer, since its authority never depended on one;
+	 * - membership invitations sent to its mailbox are deleted, so none can create a new account for it;
 	 * - the request client (`client_ip`, `user_agent`) of its own audit and sign-in rows is cleared and its audit rows'
 	 *   label becomes its id; the rows stay, and the schema's `ON DELETE SET NULL` unlinks them;
 	 * - pending grant requests about it are deleted (the table has no foreign key), because none can be approved any more;
@@ -416,10 +418,12 @@ export class PrincipalRepository {
 		const detach = [
 			this.db.prepare(`UPDATE grants SET granted_by = NULL WHERE granted_by = ? AND ${erasable}`).bind(id, ...guard),
 			// A key it issued for someone else is revoked, not orphaned: a key with no issuer resolves as self-issued, with no
-			// issuer cap, so nulling the issuer alone would bring back to life a key its disabled issuer had stopped.
+			// issuer cap, so nulling the issuer alone would bring back to life a key its disabled issuer had stopped. A workload's
+			// key is the exception: its authority never depended on its issuer (disabling the issuer did not stop it), so it
+			// keeps working and only loses the issuer.
 			this.db
 				.prepare(`UPDATE credentials SET revoked_at = ? WHERE issued_by = ? AND revoked_at IS NULL
-					AND (principal_id IS NULL OR principal_id <> ?) AND ${erasable}`)
+					AND (principal_id IS NULL OR principal_id <> ?) AND workload_seq IS NULL AND ${erasable}`)
 				.bind(now, id, id, ...guard),
 			this.db.prepare(`UPDATE credentials SET issued_by = NULL WHERE issued_by = ? AND ${erasable}`).bind(id, ...guard),
 			// An application's own rows were written with the token's label, the person's mailbox: the id replaces it.
@@ -428,6 +432,12 @@ export class PrincipalRepository {
 				.bind(id, id, ...guard),
 			this.db.prepare(`UPDATE auth_log SET client_ip = NULL, user_agent = NULL WHERE principal_id = ? AND ${erasable}`).bind(id, ...guard),
 			this.db.prepare(`DELETE FROM grant_requests WHERE principal_id = ? AND status = 'pending' AND ${erasable}`).bind(id, ...guard),
+			// Invitations sent TO its mailbox (both columns hold the normalized mailbox). While the principal existed an open
+			// one offered `sign_in`, which a disabled person cannot do; once it is gone the same link would offer `create`, a
+			// new account with the invited role. Accepted and expired ones would keep the mailbox. The audit log keeps history.
+			this.db
+				.prepare(`DELETE FROM membership_invitations WHERE email = (SELECT email FROM principals WHERE id = ?) AND ${erasable}`)
+				.bind(id, ...guard),
 		]
 		const erasure = this.writer.changed([
 			{

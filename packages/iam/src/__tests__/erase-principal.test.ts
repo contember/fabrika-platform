@@ -1,8 +1,8 @@
 // Erasing a disabled user (`principals.erase`): what goes with it, what stays without it, and what is refused. Runs on
 // SQLite always and on Postgres when `FABRIKA_TEST_POSTGRES_URL` names one.
 
+import { ERASE_AFTER_DISABLED_SECONDS } from '@fabrika/iam-contract'
 import { afterEach, describe, expect, test } from 'bun:test'
-import { ERASE_AFTER_DISABLED_SECONDS } from '../admin/principals'
 import { createPostgresIamRepositories, type IamRepositories } from '../db'
 import { createHarness } from './helpers/harness'
 import { APP, type MembershipFixture, membershipFixture } from './helpers/membership'
@@ -156,6 +156,36 @@ for (const backend of BACKENDS) {
 			expect(erasure).toMatchObject({ action: 'iam.principal.erase', resource_type: 'principal', resource_id: gone.id, metadata: null })
 
 			expect((await f.adminRpc('principals.erase', { principalId: gone.id })).status).toBe(404)
+		})
+
+		test('no invitation sent to the mailbox survives, and a later sign-in starts from nothing', async () => {
+			const f = await fixture(backend)
+			const tag = crypto.randomUUID()
+			const inviter = await f.person(`inviter-${tag}`)
+			const id = await disabled(f, `gone-${tag}`)
+			const mailbox = `gone-${tag}@example.test`
+			// Sent while the account existed: it offered `sign_in`, which a disabled person cannot do. Left behind, the same
+			// link would offer `create`, a new account with the invited role.
+			const { invitation } = await f.repositories.membership.openInvitation({
+				tokenHash: `invitation-${tag}`,
+				app: APP,
+				scope: { type: 'workspace', value: `workspace-${tag}` },
+				roleKey: 'assistant',
+				email: mailbox,
+				invitedBy: inviter.id,
+				expiresAt: LATER,
+			})
+			await f.repositories.grants.createGrant({ principalId: id, app: APP, permissions: ['notes.read'] })
+
+			expect((await f.adminRpc('principals.erase', { principalId: id })).status).toBe(200)
+			expect(await f.repositories.membership.getInvitationById(invitation.id)).toBeNull()
+			expect(await f.repositories.membership.getInvitationByHash(`invitation-${tag}`)).toBeNull()
+
+			// Single sign-on that still admits the person creates a principal as for any newcomer: nothing of the old one.
+			const again = await f.repositories.principals.createUser(`sub-gone-${tag}`, mailbox)
+			expect(again.id).not.toBe(id)
+			expect(again.disabled_at).toBeNull()
+			expect(await f.repositories.grants.listGrants(again.id)).toEqual([])
 		})
 
 		test('an enabled user and a service are refused and keep every row', async () => {
