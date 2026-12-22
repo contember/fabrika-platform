@@ -17,6 +17,7 @@ import type {
 import { describe, expect, test } from 'bun:test'
 import { schemaFromContract } from '../../../app/src/contract/platform'
 import { notesArtifact } from '../../../auth-core/src/__tests__/fixtures/notes-artifact'
+import * as published from '..'
 import { gcpAppArtifactCodec, type GcpAppTarget, gcpAppTargetCodec, type GcpNamespaceTarget, gcpNamespaceTargetCodec } from '../codecs'
 import {
 	checkGcpNamespaceTarget,
@@ -24,6 +25,7 @@ import {
 	GCP_BUILD_ISOLATION_CHECKED,
 	gcpAppValues,
 	type GcpControlProviderOptions,
+	gcpControlProviderWith,
 	gcpSourceRepository,
 } from '../control'
 import type { CloudBuildRequest } from '../google/cloud-build'
@@ -100,59 +102,58 @@ function cloud() {
 		abort: async () => {},
 		stored: () => ({ bucket: 'fabrika-sources', name: 'sources/notes/prod/archive.tar.gz', generation: '7' }),
 	}
-	const provider = (change: Partial<GcpControlProviderOptions> = {}) =>
-		createGcpControlProvider({
-			tokens: { token: async () => 'never-read' },
-			baseImage: BASE_IMAGE,
-			installation: target,
-			buildServiceAccount: 'fabrika-build@fabrika-prod.iam.gserviceaccount.com',
-			sourcesBucket: 'fabrika-sources',
-			logsBucket: 'fabrika-build-logs',
-			source: {
-				resolve: async () => ({ commitSha: state.resolved }),
-				upload: async (input) => {
-					calls.push(input.parts === writer ? 'upload' : 'upload to another writer')
-					state.uploaded = { ...input.repository, commitSha: input.commitSha, binding: input.archive.privateBinding }
-					return { commitSha: input.commitSha }
-				},
+	const options: GcpControlProviderOptions = {
+		tokens: { token: async () => 'never-read' },
+		baseImage: BASE_IMAGE,
+		installation: target,
+		buildServiceAccount: 'fabrika-build@fabrika-prod.iam.gserviceaccount.com',
+		sourcesBucket: 'fabrika-sources',
+		logsBucket: 'fabrika-build-logs',
+		source: {
+			resolve: async () => ({ commitSha: state.resolved }),
+			upload: async (input) => {
+				calls.push(input.parts === writer ? 'upload' : 'upload to another writer')
+				state.uploaded = { ...input.repository, commitSha: input.commitSha, binding: input.archive.privateBinding }
+				return { commitSha: input.commitSha }
 			},
-			clients: {
-				kubernetes: kubernetesClient({
-					credentials: cluster.credentials,
-					fetch: async (url, init) => {
-						const path = new URL(url).pathname
-						calls.push(`${init.method} ${path.slice(path.indexOf(`/${NAMESPACE}/`) + NAMESPACE.length + 2)}`)
-						const answer = await cluster.fetch(url, init)
-						if (answer.ok && init.method === 'PATCH' && path === DEPLOYMENT) rollOut(cluster, DEPLOYMENT, 'ready')
-						return answer
-					},
+		},
+		clients: {
+			kubernetes: kubernetesClient({
+				credentials: cluster.credentials,
+				fetch: async (url, init) => {
+					const path = new URL(url).pathname
+					calls.push(`${init.method} ${path.slice(path.indexOf(`/${NAMESPACE}/`) + NAMESPACE.length + 2)}`)
+					const answer = await cluster.fetch(url, init)
+					if (answer.ok && init.method === 'PATCH' && path === DEPLOYMENT) rollOut(cluster, DEPLOYMENT, 'ready')
+					return answer
+				},
+			}),
+			sourceWriter: () => writer,
+			builds: {
+				createBuild: async (request) => {
+					calls.push('createBuild')
+					state.request = request
+					return { id: BUILD, state: 'queued', failure: null, images: [] }
+				},
+				findBuilds: async () => [],
+				getBuild: async (id) => ({
+					id,
+					state: 'succeeded',
+					failure: null,
+					images: state.request === undefined ? [] : [{ name: state.request.image, digest: DIGEST }],
 				}),
-				sourceWriter: () => writer,
-				builds: {
-					createBuild: async (request) => {
-						calls.push('createBuild')
-						state.request = request
-						return { id: BUILD, state: 'queued', failure: null, images: [] }
-					},
-					findBuilds: async () => [],
-					getBuild: async (id) => ({
-						id,
-						state: 'succeeded',
-						failure: null,
-						images: state.request === undefined ? [] : [{ name: state.request.image, digest: DIGEST }],
-					}),
-					cancelBuild: async (id) => {
-						calls.push(`cancelBuild ${id}`)
-						return null
-					},
-					readLog: async () => null,
+				cancelBuild: async (id) => {
+					calls.push(`cancelBuild ${id}`)
+					return null
 				},
+				readLog: async () => null,
 			},
-			buildIsolationChecked: true,
-			sleep: async () => {},
-			...change,
-		})
-	return { cluster, calls, state, provider }
+		},
+		sleep: async () => {},
+	}
+	/** The provider as it will be once the live check has passed. */
+	const provider = (change: Partial<GcpControlProviderOptions> = {}) => gcpControlProviderWith({ ...options, ...change }, true)
+	return { cluster, calls, state, options, provider }
 }
 
 const deployInput = (change: Partial<ProviderDeployInput> = {}): ProviderDeployInput => ({
@@ -182,18 +183,20 @@ const refusalOf = async (run: () => Promise<unknown>): Promise<string> => {
 }
 
 describe('before the live check of the build', () => {
-	test('no application is deployed, whatever the composition says, and nothing is called', async () => {
+	test('the exported provider deploys no application, and nothing the package exports takes the switch', async () => {
 		expect(GCP_BUILD_ISOLATION_CHECKED).toBe(false)
-		const { provider, calls } = cloud()
-		const composed = provider({ buildIsolationChecked: undefined })
-		expect(await refusalOf(() => composed.deploy(deployInput()))).toContain('no application is deployed on Google Cloud yet')
+		const { options, calls } = cloud()
+		// A complete composition and an input that deploys once the check has passed (the tests below).
+		expect(await refusalOf(() => createGcpControlProvider(options).deploy(deployInput()))).toContain('no application is deployed on Google Cloud yet')
 		expect(calls).toEqual([])
+		expect(Object.keys(published)).toContain('createGcpControlProvider')
+		expect(Object.keys(published)).not.toContain('gcpControlProviderWith')
 	})
 
 	test('a dry run passes, which calls nothing', async () => {
-		const { provider, calls } = cloud()
-		const composed = provider({ buildIsolationChecked: undefined })
-		expect(await composed.deploy(deployInput({ dryRun: true }))).toEqual({ state: 'succeeded', artifactState: 'not_applicable' })
+		const { options, calls } = cloud()
+		const outcome = await createGcpControlProvider(options).deploy(deployInput({ dryRun: true }))
+		expect(outcome).toEqual({ state: 'succeeded', artifactState: 'not_applicable' })
 		expect(calls).toEqual([])
 	})
 })
@@ -338,6 +341,7 @@ describe('the Google Cloud control provider', () => {
 		const { provider } = cloud()
 		expect(() => provider({ installation: { ...target, region: 'nowhere' } })).toThrow()
 		expect(() => provider({ buildServiceAccount: 'someone@example.com' })).toThrow('build account')
+		expect(() => provider({ baseImage: 'oven/bun:1.4.4-alpine' })).toThrow('pinned by its digest')
 		expect(() => provider({ sourcesBucket: 'Not_A_Bucket' })).toThrow('bucket')
 		expect(() => provider({ logsBucket: 'fabrika-sources' })).toThrow('a bucket each')
 	})

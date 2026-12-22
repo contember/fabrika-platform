@@ -28,7 +28,7 @@
 // NOT BUILT YET: the namespace capability (the namespace, its default-deny policy, its proxy), the installation, and
 // Control's composition root.
 
-import { containerImage } from '@fabrika/app/build'
+import { type ContainerImage, containerImage } from '@fabrika/app/build'
 import { FABRIKA_CONTRACT_DIGEST, isFrameworkVariableName, isManagedCredential } from '@fabrika/auth-core'
 import { inClusterCredentials, kubernetesClient, type KubernetesCredentials } from '@fabrika/kubernetes'
 import {
@@ -123,8 +123,6 @@ export interface GcpControlProviderOptions {
 	readonly source: GcpSourcePort
 	/** The deploy's clients; absent, the package's own. Tests pass fakes. */
 	readonly clients?: GcpDeployClients
-	/** `GCP_BUILD_ISOLATION_CHECKED` when absent. For tests only: no composition passes it. */
-	readonly buildIsolationChecked?: boolean
 	readonly now?: () => number
 	readonly sleep?: (ms: number, signal: AbortSignal) => Promise<void>
 }
@@ -220,8 +218,39 @@ export function gcpAppValues(
 /** The fields of the target, each the installation's own. */
 const TARGET_FIELDS: readonly (keyof GcpAppTarget)[] = ['projectId', 'region', 'cluster', 'repository']
 
+/** The image of an application this version deploys: no database, jobs, files or source maps. */
+function applicationImage(baseImage: string, appId: string, checkRelease: string): ContainerImage {
+	return containerImage({
+		recipe: {
+			appId,
+			checkRelease,
+			sourceRoot: SOURCE_ROOT,
+			runtimeRoot: RUNTIME_ROOT,
+			database: false,
+			sourceMaps: false,
+			jobs: [],
+			files: false,
+			scan: false,
+		},
+		baseImage,
+		spaCommands: [],
+		runtimePackages: [],
+		runtimeFiles: [],
+		sourceMapUpload: null,
+		runtimeUser: `${GCP_RUNTIME_USER.uid}:${GCP_RUNTIME_USER.gid}`,
+	})
+}
+
 /** The Google Cloud provider over Control's source, authorized by the composition's token source. */
 export function createGcpControlProvider(options: GcpControlProviderOptions): ControlProvider {
+	return gcpControlProviderWith(options, GCP_BUILD_ISOLATION_CHECKED)
+}
+
+/**
+ * `createGcpControlProvider` with the build's live check taken as passed or not. For this package's tests only: the
+ * package does not export it, so no composition can turn deploys on.
+ */
+export function gcpControlProviderWith(options: GcpControlProviderOptions, buildIsolationChecked: boolean): ControlProvider {
 	const now = options.now ?? Date.now
 	const { sourcesBucket, logsBucket, buildServiceAccount } = options
 	// A composition with a malformed value fails at start, not at the first deploy. A value is never quoted.
@@ -229,6 +258,8 @@ export function createGcpControlProvider(options: GcpControlProviderOptions): Co
 	// The log holds what every application's install scripts print, and the two buckets are open to different accounts.
 	if (sourcesBucket === logsBucket) throw new Error('gcp: the sources and the build logs need a bucket each')
 	if (!SERVICE_ACCOUNT.test(buildServiceAccount)) throw new Error("gcp: the build account is not a service account's address")
+	// Rendered once for no application: it refuses a base image that is not pinned by digest.
+	applicationImage(options.baseImage, 'none', '0.0.0')
 	// The installation's coordinates are Control's own (its composition), never a registrant's: a registration's target is
 	// replaced by them (`normalizeRegistration`), and a stored one that differs is refused before any call.
 	const installationPayload = gcpAppTargetCodec.encode(options.installation)
@@ -304,7 +335,7 @@ export function createGcpControlProvider(options: GcpControlProviderOptions): Co
 		deploy: async (input: ProviderDeployInput): Promise<ProviderDeployOutcome> => {
 			input.signal.throwIfAborted()
 			// First of all, so nothing else about the input can lead past it.
-			if (!input.dryRun && !(options.buildIsolationChecked ?? GCP_BUILD_ISOLATION_CHECKED)) {
+			if (!input.dryRun && !buildIsolationChecked) {
 				throw new Error(
 					"gcp: no application is deployed on Google Cloud yet: whether an image build can read the build account's token has not been checked in a live project",
 				)
@@ -322,25 +353,7 @@ export function createGcpControlProvider(options: GcpControlProviderOptions): Co
 			const values = gcpAppValues(input, access.contractDigest)
 			const repository = gcpSourceRepository(app.source.repoUrl)
 			if (!input.dryRun && !IMMUTABLE_GIT_OBJECT.test(app.source.ref)) throw new Error('gcp: a deploy takes an exact commit')
-			const image = containerImage({
-				recipe: {
-					appId: app.id,
-					checkRelease: access.checker,
-					sourceRoot: SOURCE_ROOT,
-					runtimeRoot: RUNTIME_ROOT,
-					database: false,
-					sourceMaps: false,
-					jobs: [],
-					files: false,
-					scan: false,
-				},
-				baseImage: options.baseImage,
-				spaCommands: [],
-				runtimePackages: [],
-				runtimeFiles: [],
-				sourceMapUpload: null,
-				runtimeUser: `${GCP_RUNTIME_USER.uid}:${GCP_RUNTIME_USER.gid}`,
-			})
+			const image = applicationImage(options.baseImage, app.id, access.checker)
 			const commitSha = app.source.ref
 			const result = await gcpDeploy({
 				appId: app.id,

@@ -72,7 +72,7 @@ bun test
   against its form before it is put into one; a form never admits `/`, `?`, `#` or `%`.
 - **An image build never gets `--network=cloudbuild`**, where Google serves the build account's tokens: it runs the
   application's own code. Not yet shown to be enough, so no application is deployed before the live check passes: only a commit
-  that names its result sets `GCP_BUILD_ISOLATION_CHECKED`, never a variable or a flag (the provider's option of that name is the tests')
+  that names its result sets `GCP_BUILD_ISOLATION_CHECKED`, never an option, a variable or a flag (`gcpControlProviderWith`, which takes it as an argument, is the tests' and not exported)
   ([Before the first deploy](../../docs/ideas/gcp-provider.md#before-the-first-deploy)).
 - **A build's log is not public.** It holds what every application's install scripts print. Only the build account writes
   the log bucket and only Control's account reads it.
