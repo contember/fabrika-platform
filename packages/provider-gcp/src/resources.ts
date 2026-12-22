@@ -77,6 +77,23 @@ function objectName(name: string): string {
 	return name
 }
 
+/** The default-deny NetworkPolicy of every Kubernetes namespace that holds applications. */
+export const GCP_DENY_POLICY = 'deny-ingress'
+
+/**
+ * The Kubernetes namespace of the Fabrika namespace `id` in `env`: `n<length of id>-<id>-<env>`, by the rule of an
+ * environment's names. The prefix keeps it apart from every namespace of the cluster's own (`default`, `kube-system`)
+ * and of the installation.
+ */
+export function gcpKubernetesNamespace(id: string, env: string): string {
+	if (!APP_ID.test(id) || !ENVIRONMENT.test(env)) {
+		throw new Error('gcp: the namespace id or environment name is not one this provider names a Kubernetes namespace by')
+	}
+	const name = `n${id.length}-${id}-${env}`
+	if (!KUBERNETES_NAME.test(name)) throw new Error('gcp: the namespace id and environment name are too long for a Kubernetes namespace')
+	return name
+}
+
 /** The names of an environment's objects. */
 export function gcpEnvironmentResources(appId: string, env: string): GcpEnvironmentResources {
 	const name = objectName(`e${joinedName(appId, env)}`)

@@ -1,0 +1,372 @@
+// The Google Cloud `ControlProvider` over the fake API server, a fake Cloud Build and a fake of Control's source: no
+// application is deployed before the build's live check, a deploy derives every object of the environment from its ids,
+// runs in its namespace's own Kubernetes namespace only, never lets a value reach a log, and refuses before any call
+// (and before publication) what this version does not deploy. A cancel and a reconcile go to the shared run.
+
+import { contractDigest } from '@fabrika/auth-core'
+import { denyIngressPolicy, deploymentAddress, kubernetesClient, kubernetesPath, networkPolicyAddress } from '@fabrika/kubernetes'
+import { fakeKubernetes, rollOut } from '@fabrika/kubernetes/testing'
+import type {
+	JsonValue,
+	ProviderApprovedAccess,
+	ProviderDeployInput,
+	ProviderDeploymentNamespace,
+	ProviderEnvironment,
+	ProviderRunEvents,
+} from '@fabrika/provider-contract'
+import { describe, expect, test } from 'bun:test'
+import { schemaFromContract } from '../../../app/src/contract/platform'
+import { notesArtifact } from '../../../auth-core/src/__tests__/fixtures/notes-artifact'
+import { gcpAppArtifactCodec, type GcpAppTarget, gcpAppTargetCodec, type GcpNamespaceTarget, gcpNamespaceTargetCodec } from '../codecs'
+import {
+	checkGcpNamespaceTarget,
+	createGcpControlProvider,
+	GCP_BUILD_ISOLATION_CHECKED,
+	gcpAppValues,
+	type GcpControlProviderOptions,
+	gcpSourceRepository,
+} from '../control'
+import type { CloudBuildRequest } from '../google/cloud-build'
+import type { StoragePartWriter } from '../google/storage'
+import { GCP_DENY_POLICY, gcpKubernetesNamespace } from '../resources'
+
+const COMMIT = 'c'.repeat(40)
+const RUN = '01900000-0000-7000-8000-000000000009'
+const TOKEN = '019b0d2e-7c4a-7f3e-9a61-5d2c8e4b1f07'
+const BUILD = '0accec26-d6de-4757-8e74-d080f38eaaab'
+const DIGEST = `sha256:${'ab'.repeat(32)}`
+const BASE_IMAGE = `oven/bun:1.4.4-alpine@sha256:${'b'.repeat(64)}`
+const NAMESPACE = 'n6-shared-prod'
+const DEPLOYMENT = kubernetesPath(deploymentAddress(NAMESPACE, 'e5-notes-prod'))
+
+const target: GcpAppTarget = { projectId: 'fabrika-prod', region: 'europe-west3', cluster: 'fabrika', repository: 'fabrika' }
+const namespaceTarget: GcpNamespaceTarget = {
+	projectId: target.projectId,
+	region: target.region,
+	cluster: target.cluster,
+	kubernetesNamespace: NAMESPACE,
+	sizing: 'cheap',
+}
+const namespaceOf = (change: Partial<GcpNamespaceTarget> = {}): ProviderDeploymentNamespace => ({
+	id: 'shared',
+	env: 'prod',
+	target: { provider: 'gcp', version: 1, payload: gcpNamespaceTargetCodec.encode({ ...namespaceTarget, ...change }) },
+})
+/** The notes contract without what this version refuses: a database, jobs, file collections. */
+const contract = { ...notesArtifact, tables: {}, jobs: {}, files: {}, fileKinds: {} }
+const access: ProviderApprovedAccess = { contract, contractDigest: contractDigest(contract), schema: schemaFromContract(contract), checker: '0.9.1' }
+const artifactPayload = gcpAppArtifactCodec.encode({ contractDigest: contractDigest(contract), healthPath: '/healthz' })
+
+const environmentOf = (change: Partial<ProviderEnvironment> = {}): ProviderEnvironment => ({
+	appId: 'notes',
+	env: 'prod',
+	target: { provider: 'gcp', version: 1, payload: gcpAppTargetCodec.encode(target) },
+	artifact: { provider: 'gcp', version: 1, payload: artifactPayload },
+	access,
+	namespace: namespaceOf(),
+	...change,
+})
+
+class Recorder implements ProviderRunEvents {
+	readonly lines: string[] = []
+	readonly checkpoints: JsonValue[] = []
+	log(line: string): void {
+		this.lines.push(line)
+	}
+	id = ''
+	async externalId(id: string, state?: JsonValue): Promise<void> {
+		this.id = id
+		if (state !== undefined) this.checkpoints.push(state)
+	}
+	async checkpoint(state: JsonValue): Promise<void> {
+		this.checkpoints.push(state)
+	}
+	async boundary(): Promise<void> {}
+}
+
+/** A Google Cloud that builds the image and serves the new version at once; every call is recorded. */
+function cloud() {
+	const cluster = fakeKubernetes([NAMESPACE])
+	cluster.seed(
+		kubernetesPath(networkPolicyAddress(NAMESPACE, GCP_DENY_POLICY)),
+		denyIngressPolicy({ namespace: NAMESPACE, name: GCP_DENY_POLICY }),
+	)
+	const calls: string[] = []
+	const state: { request?: CloudBuildRequest; uploaded?: unknown; resolved: string } = { resolved: COMMIT }
+	const writer: StoragePartWriter = {
+		partBytes: 4,
+		writePart: async () => {},
+		complete: async () => {},
+		abort: async () => {},
+		stored: () => ({ bucket: 'fabrika-sources', name: 'sources/notes/prod/archive.tar.gz', generation: '7' }),
+	}
+	const provider = (change: Partial<GcpControlProviderOptions> = {}) =>
+		createGcpControlProvider({
+			tokens: { token: async () => 'never-read' },
+			baseImage: BASE_IMAGE,
+			installation: target,
+			buildServiceAccount: 'fabrika-build@fabrika-prod.iam.gserviceaccount.com',
+			sourcesBucket: 'fabrika-sources',
+			logsBucket: 'fabrika-build-logs',
+			source: {
+				resolve: async () => ({ commitSha: state.resolved }),
+				upload: async (input) => {
+					calls.push(input.parts === writer ? 'upload' : 'upload to another writer')
+					state.uploaded = { ...input.repository, commitSha: input.commitSha, binding: input.archive.privateBinding }
+					return { commitSha: input.commitSha }
+				},
+			},
+			clients: {
+				kubernetes: kubernetesClient({
+					credentials: cluster.credentials,
+					fetch: async (url, init) => {
+						const path = new URL(url).pathname
+						calls.push(`${init.method} ${path.slice(path.indexOf(`/${NAMESPACE}/`) + NAMESPACE.length + 2)}`)
+						const answer = await cluster.fetch(url, init)
+						if (answer.ok && init.method === 'PATCH' && path === DEPLOYMENT) rollOut(cluster, DEPLOYMENT, 'ready')
+						return answer
+					},
+				}),
+				sourceWriter: () => writer,
+				builds: {
+					createBuild: async (request) => {
+						calls.push('createBuild')
+						state.request = request
+						return { id: BUILD, state: 'queued', failure: null, images: [] }
+					},
+					findBuilds: async () => [],
+					getBuild: async (id) => ({
+						id,
+						state: 'succeeded',
+						failure: null,
+						images: state.request === undefined ? [] : [{ name: state.request.image, digest: DIGEST }],
+					}),
+					cancelBuild: async (id) => {
+						calls.push(`cancelBuild ${id}`)
+						return null
+					},
+					readLog: async () => null,
+				},
+			},
+			buildIsolationChecked: true,
+			sleep: async () => {},
+			...change,
+		})
+	return { cluster, calls, state, provider }
+}
+
+const deployInput = (change: Partial<ProviderDeployInput> = {}): ProviderDeployInput => ({
+	runId: RUN,
+	app: { id: 'notes', source: { repoUrl: 'https://github.com/Example/Notes.git', ref: COMMIT } },
+	environment: environmentOf(),
+	secrets: { API_TOKEN: 'token-value' },
+	vars: { GREETING: 'hello' },
+	managedEnvironment: {
+		FABRIKA_APP_ID: { value: 'notes', credential: false },
+		FABRIKA_IAM_RPC_KEY: { value: 'rpc-key', credential: true },
+		FABRIKA_RELEASE: { value: null, credential: false },
+	},
+	dryRun: false,
+	signal: new AbortController().signal,
+	events: new Recorder(),
+	...change,
+})
+
+const refusalOf = async (run: () => Promise<unknown>): Promise<string> => {
+	try {
+		await run()
+	} catch (error) {
+		return error instanceof Error ? error.message : 'not an error'
+	}
+	return 'no refusal'
+}
+
+describe('before the live check of the build', () => {
+	test('no application is deployed, whatever the composition says, and nothing is called', async () => {
+		expect(GCP_BUILD_ISOLATION_CHECKED).toBe(false)
+		const { provider, calls } = cloud()
+		const composed = provider({ buildIsolationChecked: undefined })
+		expect(await refusalOf(() => composed.deploy(deployInput()))).toContain('no application is deployed on Google Cloud yet')
+		expect(calls).toEqual([])
+	})
+
+	test('a dry run passes, which calls nothing', async () => {
+		const { provider, calls } = cloud()
+		const composed = provider({ buildIsolationChecked: undefined })
+		expect(await composed.deploy(deployInput({ dryRun: true }))).toEqual({ state: 'succeeded', artifactState: 'not_applicable' })
+		expect(calls).toEqual([])
+	})
+})
+
+describe('the Google Cloud control provider', () => {
+	test("a deploy builds the run's commit and writes the Deployment into its namespace under its derived names", async () => {
+		const { cluster, calls, state, provider } = cloud()
+		const events = new Recorder()
+		const outcome = await provider().deploy(deployInput({ events, sourceBinding: { connectionId: 'conn-1', installationId: 7 } }))
+		expect(outcome).toEqual({ state: 'succeeded', artifactState: 'not_applicable' })
+		expect(calls.slice(0, 3)).toEqual([`GET networkpolicies/${GCP_DENY_POLICY}`, 'upload', 'createBuild'])
+		expect(calls).toContain('PATCH deployments/e5-notes-prod')
+		expect(calls.some((call) => call.includes('jobs'))).toBe(false)
+		// The repository lowercased, the exact commit, and the binding Control named.
+		expect(state.uploaded).toEqual({ owner: 'example', name: 'notes', commitSha: COMMIT, binding: { connectionId: 'conn-1', installationId: 7 } })
+		expect(state.request).toMatchObject({
+			serviceAccount: 'fabrika-build@fabrika-prod.iam.gserviceaccount.com',
+			logsBucket: 'fabrika-build-logs',
+			secrets: {},
+		})
+		const image = `europe-west3-docker.pkg.dev/fabrika-prod/fabrika/apps/notes/prod@${DIGEST}`
+		expect(cluster.get(DEPLOYMENT)).toMatchObject({ spec: { replicas: 1, template: { spec: { containers: [{ image }] } } } })
+		// No secret's value reaches the Deployment, a log line or a checkpoint.
+		const written = JSON.stringify([cluster.get(DEPLOYMENT), events.lines, events.checkpoints])
+		for (const value of ['token-value', 'rpc-key']) expect(written).not.toContain(value)
+	})
+
+	test("a placement that is not its namespace's own in this installation, or none, is refused before anything of the run", async () => {
+		const cases = [
+			{ namespace: undefined, message: 'placed in no namespace' },
+			{ namespace: namespaceOf({ projectId: 'another-project' }), message: 'another projectId' },
+			{ namespace: namespaceOf({ cluster: 'another' }), message: 'another cluster' },
+			{ namespace: namespaceOf({ kubernetesNamespace: 'kube-system' }), message: 'not its own' },
+			{ namespace: namespaceOf({ kubernetesNamespace: gcpKubernetesNamespace('other', 'prod') }), message: 'not its own' },
+		]
+		for (const { namespace, message } of cases) {
+			const { provider, calls } = cloud()
+			const environment = environmentOf({ namespace })
+			expect(await refusalOf(() => provider().deploy(deployInput({ environment })))).toContain(message)
+			expect(calls).toEqual([])
+		}
+	})
+
+	test("the installation's coordinates replace a registrant's, and a stored target that differs is refused", async () => {
+		const { provider, calls } = cloud()
+		const foreign = { provider: 'gcp', version: 1, payload: gcpAppTargetCodec.encode({ ...target, repository: 'someone-elses' }) }
+		const registered = provider().normalizeRegistration?.({ app: deployInput().app, environment: environmentOf({ target: foreign }) })
+		expect(registered?.environment.target).toEqual({ provider: 'gcp', version: 1, payload: gcpAppTargetCodec.encode(target) })
+		expect(await refusalOf(() => provider().deploy(deployInput({ environment: environmentOf({ target: foreign }) })))).toContain('another repository')
+		expect(calls).toEqual([])
+	})
+
+	test("a registered artifact is stored as this release encodes it: the sent manifest's version dropped, a malformed one refused", () => {
+		const provider = cloud().provider()
+		const register = (payload: JsonValue) =>
+			provider.normalizeRegistration?.({
+				app: deployInput().app,
+				environment: environmentOf({ artifact: { provider: 'gcp', version: 1, payload } }),
+			})
+		const sent = { manifestVersion: 1, contractDigest: contractDigest(contract), healthPath: '/healthz' }
+		expect(register(sent)?.environment.artifact).toEqual({ provider: 'gcp', version: 1, payload: artifactPayload })
+		expect(() => register({ ...sent, healthPath: 'healthz' })).toThrow()
+		expect(() => provider.normalizeRegistration?.({ app: { ...deployInput().app, id: 'other' }, environment: environmentOf() })).toThrow(
+			'another application',
+		)
+		const long = environmentOf({ env: 'b'.repeat(14) })
+		expect(() => provider.normalizeRegistration?.({ app: deployInput().app, environment: long })).toThrow('at most 13')
+	})
+
+	test('what this version does not deploy is refused before any call', async () => {
+		const cases = [
+			{ input: deployInput({ environment: environmentOf({ access: undefined }) }), message: 'no approved contract' },
+			{ input: deployInput({ environment: environmentOf({ access: { ...access, contract: notesArtifact } }) }), message: 'database' },
+			{ input: deployInput({ environment: environmentOf({ kind: 'dev' }) }), message: 'dev environment' },
+			{ input: deployInput({ backupBeforeMigrations: { migrations: [] } }), message: 'database' },
+			{ input: deployInput({ app: { id: 'notes', source: { repoUrl: 'https://github.com/example/notes', ref: 'main' } } }), message: 'exact commit' },
+			{ input: deployInput({ app: { id: 'notes', source: { repoUrl: 'https://gitlab.com/example/notes', ref: COMMIT } } }), message: 'GitHub' },
+			{ input: deployInput({ vars: { API_TOKEN: 'also-a-variable' } }), message: 'both a variable and a secret' },
+		]
+		for (const { input, message } of cases) {
+			const { provider, calls } = cloud()
+			expect(await refusalOf(() => provider().deploy(input))).toContain(message)
+			expect(calls).toEqual([])
+		}
+	})
+
+	test("what the application's objects would be refused for is refused before anything is built", async () => {
+		const cases: readonly Partial<ProviderDeployInput>[] = [{ vars: { PORT: '8080' } }, { vars: { 'not a name': 'x' } }]
+		for (const change of cases) {
+			const { provider, calls } = cloud()
+			expect((await provider().deploy(deployInput(change))).state).toBe('failed')
+			expect(calls).toEqual([])
+		}
+	})
+
+	test('a contract this version does not deploy, or a foreign placement, is refused before Control publishes it', () => {
+		const provider = cloud().provider()
+		const validate = (input: { environment: ProviderEnvironment; access: ProviderApprovedAccess }) => provider.validateAccess?.(input)
+		expect(() => validate({ environment: environmentOf(), access })).not.toThrow()
+		expect(() => validate({ environment: environmentOf(), access: { ...access, contract: notesArtifact } })).toThrow('not deployed on Google Cloud yet')
+		expect(() => validate({ environment: environmentOf({ namespace: namespaceOf({ region: 'us-central1' }) }), access })).toThrow('another region')
+	})
+
+	test('a source resolves through the repository the app names, and a different commit than recorded is refused', async () => {
+		const { provider, state } = cloud()
+		const input = { runId: RUN, app: deployInput().app, environment: environmentOf(), signal: new AbortController().signal }
+		expect(await provider().resolveSource?.(input)).toEqual({ commitSha: COMMIT })
+		state.resolved = 'd'.repeat(40)
+		expect(await refusalOf(async () => provider().resolveSource?.({ ...input, expectedCommitSha: COMMIT }))).toContain('another commit')
+	})
+
+	const later = (providerState: JsonValue, externalId: string = TOKEN) => ({
+		runId: RUN,
+		environment: environmentOf(),
+		externalId,
+		providerState,
+		startedAtMs: Date.now(),
+		signal: new AbortController().signal,
+	})
+
+	test('a cancel of an unsubmitted run cancels its build; one of a submitted run stops nothing', async () => {
+		const open = cloud()
+		expect((await open.provider().cancel?.(later({ buildToken: TOKEN, buildId: BUILD })))?.state).toBe('settled')
+		expect(open.calls).toEqual([`cancelBuild ${BUILD}`])
+		const submitted = cloud()
+		await submitted.provider().cancel?.(later({ buildToken: TOKEN, buildId: BUILD, rolloutRequested: true }))
+		expect(submitted.calls).toEqual(['GET deployments/e5-notes-prod'])
+	})
+
+	test("a reconcile reads the run's own rollout in its namespace, and settles by it", async () => {
+		const { provider, calls } = cloud()
+		const events = new Recorder()
+		await provider().deploy(deployInput({ events }))
+		const last = events.checkpoints.at(-1)
+		if (last === undefined) throw new Error('the deploy recorded nothing')
+		const seen = calls.length
+		expect(await provider().reconcile?.(later(last, events.id))).toMatchObject({ state: 'succeeded' })
+		expect(calls.slice(seen)).toEqual(['GET deployments/e5-notes-prod'])
+	})
+
+	test('a composition with a malformed value, or one bucket for both, fails at start', () => {
+		const { provider } = cloud()
+		expect(() => provider({ installation: { ...target, region: 'nowhere' } })).toThrow()
+		expect(() => provider({ buildServiceAccount: 'someone@example.com' })).toThrow('build account')
+		expect(() => provider({ sourcesBucket: 'Not_A_Bucket' })).toThrow('bucket')
+		expect(() => provider({ logsBucket: 'fabrika-sources' })).toThrow('a bucket each')
+	})
+})
+
+describe('the helpers', () => {
+	test('the values split managed credentials from public ones, skip a removed one and carry the approved digest', () => {
+		expect(gcpAppValues(deployInput(), access.contractDigest)).toEqual({
+			plain: { GREETING: 'hello', FABRIKA_APP_ID: 'notes', FABRIKA_CONTRACT_DIGEST: access.contractDigest },
+			secret: { API_TOKEN: 'token-value', FABRIKA_IAM_RPC_KEY: 'rpc-key' },
+		})
+		expect(() => gcpAppValues(deployInput({ vars: { FABRIKA_CONTRACT_DIGEST: access.contractDigest } }), access.contractDigest)).toThrow(
+			'a variable the platform manages',
+		)
+	})
+
+	test('a repository URL is read in its one GitHub form', () => {
+		expect(gcpSourceRepository('https://github.com/Example/Notes.git')).toEqual({ owner: 'example', name: 'notes' })
+		expect(gcpSourceRepository('github.com/example/notes')).toEqual({ owner: 'example', name: 'notes' })
+		for (const url of ['http://github.com/example/notes', 'https://token@github.com/example/notes', 'https://github.com/example/notes/tree/main']) {
+			expect(() => gcpSourceRepository(url)).toThrow('HTTPS GitHub repository URL')
+		}
+	})
+
+	test("a Fabrika namespace has one Kubernetes namespace, told apart from the cluster's own and from every other", () => {
+		expect(checkGcpNamespaceTarget(namespaceOf(), target).kubernetesNamespace).toBe('n6-shared-prod')
+		// The id's length keeps a hyphen in it apart from the one before the environment.
+		expect(gcpKubernetesNamespace('a-b', 'c')).not.toBe(gcpKubernetesNamespace('a', 'b-c'))
+		expect(() => gcpKubernetesNamespace('Shared', 'prod')).toThrow('namespace id')
+		expect(() => gcpKubernetesNamespace('a'.repeat(60), 'prod')).toThrow('too long')
+	})
+})

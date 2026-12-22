@@ -1,0 +1,389 @@
+// The Google Cloud provider's `ControlProvider` (ADR-0011) over the deploy steps (`deploy.ts`) and the run attempt
+// (`run-attempt.ts`): what Control hands a deploy becomes the steps' inputs, and a cancel or a reconcile goes to the
+// shared run (`cancelRun`, `reconcileRun`) over the same attempt. The Azure provider's `control.ts` is its model.
+//
+// NO APPLICATION IS DEPLOYED through it yet (`GCP_BUILD_ISOLATION_CHECKED`): a build runs the application's own code
+// beside the build account's token, and that it cannot read it is not shown ("Before the first deploy" in
+// `docs/ideas/gcp-provider.md`). A dry run, which calls nothing, is the one deploy that passes.
+//
+// What this first version would deploy, and what it refuses before anything is sent:
+// - A contract application with no database, no jobs and no files: a contract with table policies, a job or a file
+//   collection is refused, because the database, the schedule and the bucket that would serve them are not built. No
+//   source maps either: the deploy reports its artifacts `not_applicable`.
+// - The target holds only what the installation shares (project, region, cluster, repository), and those come from
+//   Control's composition (`installation`), never from a registrant: `normalizeRegistration` replaces a submitted target
+//   with them, and a stored one that differs is refused. Everything of one environment's own is derived from its
+//   application id and environment (`gcpEnvironmentResources`), so a registration cannot point a deploy, which Control
+//   makes with its own identity, at another environment's objects.
+// - The Kubernetes namespace an application runs in is its Fabrika namespace's, read from the placement Control stored,
+//   never from the registration, and refused unless it is the name derived from that namespace's id and environment
+//   (`gcpKubernetesNamespace`) in the installation's own project, region and cluster. No stored placement can send a
+//   deploy into `kube-system`, the installation's namespace or another Fabrika namespace. An environment placed in no
+//   namespace is not deployed.
+// - The application's secrets and the managed credentials go into the run's own Secret (`workloads.ts`), so nothing is
+//   written before the run. No value reaches a log, an error or a checkpoint.
+// - No dev environment, no workspace sandbox, no managed secrets capability: Control refuses what a provider does not
+//   offer.
+//
+// NOT BUILT YET: the namespace capability (the namespace, its default-deny policy, its proxy), the installation, and
+// Control's composition root.
+
+import { containerImage } from '@fabrika/app/build'
+import { FABRIKA_CONTRACT_DIGEST, isFrameworkVariableName, isManagedCredential } from '@fabrika/auth-core'
+import { inClusterCredentials, kubernetesClient, type KubernetesCredentials } from '@fabrika/kubernetes'
+import {
+	cancelRun,
+	type ControlProvider,
+	decodeEnvelope,
+	type ProviderDeployInput,
+	type ProviderDeploymentNamespace,
+	type ProviderDeployOutcome,
+	type ProviderEnvironment,
+	type ProviderSourceBinding,
+	reconcileRun,
+} from '@fabrika/provider-contract'
+import {
+	GCP_PROVIDER,
+	type GcpAppArtifact,
+	gcpAppArtifactCodec,
+	type GcpAppTarget,
+	gcpAppTargetCodec,
+	type GcpNamespaceTarget,
+	gcpNamespaceTargetCodec,
+} from './codecs'
+import { gcpDeploy, type GcpDeployClients } from './deploy'
+import { cloudBuildClient } from './google/cloud-build'
+import { BUCKET, SERVICE_ACCOUNT } from './google/forms'
+import type { GoogleTokenSource } from './google/metadata'
+import { type StoragePartWriter, storagePartWriter } from './google/storage'
+import { GCP_DENY_POLICY, gcpEnvironmentResources, gcpKubernetesNamespace } from './resources'
+import { gcpRunAttempt } from './run-attempt'
+import { GCP_RUNTIME_USER } from './workloads'
+
+/**
+ * Whether the live check of "Before the first deploy" (`docs/ideas/gcp-provider.md`) has passed. Turned on here, in a
+ * commit that names the check's result, and by nothing an operator sets.
+ */
+export const GCP_BUILD_ISOLATION_CHECKED: boolean = false
+
+/** What every application's pod requests and may use, and how many there are, until an application's size is authored. */
+export const GCP_APP_CPU = '250m'
+export const GCP_APP_MEMORY = '512Mi'
+export const GCP_APP_REPLICAS = 1
+/** Where the build unpacks the source and where the image runs it. */
+const SOURCE_ROOT = '/src'
+const RUNTIME_ROOT = '/app'
+/** An exact commit: what Control hands a deploy once it resolved the ref. */
+const IMMUTABLE_GIT_OBJECT = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/
+/** A GitHub owner or repository name, lowercased. */
+const GITHUB_NAME = /^[a-z0-9](?:[a-z0-9._-]{0,99})$/
+
+export interface GcpSourceRepository {
+	readonly owner: string
+	readonly name: string
+}
+
+/**
+ * The repository source Control's composition hands the provider: its unbound GitHub source, structurally, which
+ * renders no descriptor because the build comes from the contract alone.
+ */
+export interface GcpSourcePort {
+	resolve(input: {
+		readonly repository: GcpSourceRepository
+		readonly requestedRef: string
+		readonly expectedCommitSha?: string
+		readonly privateBinding?: ProviderSourceBinding
+		readonly signal: AbortSignal
+	}): Promise<{ readonly commitSha: string }>
+	upload(input: {
+		readonly repository: GcpSourceRepository
+		readonly commitSha: string
+		readonly archive: { readonly kind: 'application'; readonly privateBinding?: ProviderSourceBinding }
+		readonly parts: StoragePartWriter
+		readonly signal: AbortSignal
+	}): Promise<{ readonly commitSha: string }>
+}
+
+export interface GcpControlProviderOptions {
+	/** What every call to Google is authorized with: the service account Control's pod runs as (`metadataTokens`). */
+	readonly tokens: GoogleTokenSource
+	/** What every call to the cluster is authorized with; absent, the pod's own (`inClusterCredentials`). */
+	readonly cluster?: KubernetesCredentials
+	/** The Bun image both build stages start from, pinned by digest (`containerImage` refuses any other). */
+	readonly baseImage: string
+	/**
+	 * The installation's project, region, cluster and repository: Control's own configuration, which every environment's
+	 * target is (a registration's is replaced by it, a stored one that differs is refused).
+	 */
+	readonly installation: GcpAppTarget
+	/** The account the builds run as, the bucket their source archives go to and the closed one their logs go to. */
+	readonly buildServiceAccount: string
+	readonly sourcesBucket: string
+	readonly logsBucket: string
+	readonly source: GcpSourcePort
+	/** The deploy's clients; absent, the package's own. Tests pass fakes. */
+	readonly clients?: GcpDeployClients
+	/** `GCP_BUILD_ISOLATION_CHECKED` when absent. For tests only: no composition passes it. */
+	readonly buildIsolationChecked?: boolean
+	readonly now?: () => number
+	readonly sleep?: (ms: number, signal: AbortSignal) => Promise<void>
+}
+
+/** `https://github.com/<owner>/<name>[.git]` as the source names it, lowercased; any other form is refused. */
+export function gcpSourceRepository(repoUrl: string): GcpSourceRepository {
+	const refusal = 'gcp: the source repository must be an HTTPS GitHub repository URL'
+	let url: URL
+	try {
+		url = new URL(repoUrl.startsWith('github.com/') ? `https://${repoUrl}` : repoUrl)
+	} catch {
+		throw new Error(refusal)
+	}
+	const segments = url.pathname.split('/')
+	const owner = (segments[1] ?? '').toLowerCase()
+	const raw = (segments[2] ?? '').toLowerCase()
+	const name = raw.endsWith('.git') ? raw.slice(0, -4) : raw
+	const plain = url.protocol === 'https:' && url.hostname === 'github.com' && url.port === '' && url.username === '' && url.password === ''
+	if (!plain || url.search !== '' || url.hash !== '' || segments.length !== 3 || !GITHUB_NAME.test(owner) || !GITHUB_NAME.test(name)) {
+		throw new Error(refusal)
+	}
+	return { owner, name }
+}
+
+/** The private binding the source reads a repository with, as the source takes it. */
+const bindingOf = (binding: ProviderSourceBinding | undefined): { readonly privateBinding?: ProviderSourceBinding } =>
+	binding === undefined ? {} : { privateBinding: { connectionId: binding.connectionId, installationId: binding.installationId } }
+
+/** A contract feature this version does not deploy: refused before publication (`validateAccess`) and before any call. */
+function refuseUnsupported(access: ProviderEnvironment['access']): NonNullable<ProviderEnvironment['access']> {
+	if (access === undefined) throw new Error('gcp: the environment has no approved contract to deploy')
+	const { contract } = access
+	if (Object.keys(contract.tables).length > 0) throw new Error('gcp: a contract with a database is not deployed on Google Cloud yet')
+	if (Object.keys(contract.jobs).length > 0) throw new Error('gcp: a contract with jobs is not deployed on Google Cloud yet')
+	if (Object.keys(contract.files).length > 0 || Object.keys(contract.fileKinds ?? {}).length > 0) {
+		throw new Error('gcp: a contract with file collections is not deployed on Google Cloud yet')
+	}
+	return access
+}
+
+/** The fields a namespace shares with the installation it belongs to. */
+const NAMESPACE_FIELDS: readonly ('projectId' | 'region' | 'cluster')[] = ['projectId', 'region', 'cluster']
+
+/**
+ * The namespace an environment is placed in, as Control stored it: its Kubernetes namespace is where the application
+ * runs. One of another project, region or cluster than the installation's is refused, and so is a Kubernetes namespace
+ * other than the one derived from the Fabrika namespace itself, so a stored placement cannot send a deploy elsewhere.
+ */
+export function checkGcpNamespaceTarget(namespace: ProviderDeploymentNamespace, installation: GcpAppTarget): GcpNamespaceTarget {
+	const target = decodeEnvelope('namespace target', GCP_PROVIDER, namespace.target, gcpNamespaceTargetCodec)
+	const differs = NAMESPACE_FIELDS.filter((field) => target[field] !== installation[field])
+	if (differs.length > 0) throw new Error(`gcp: the namespace's target names another ${differs.join(', ')} than this installation's`)
+	if (target.kubernetesNamespace !== gcpKubernetesNamespace(namespace.id, namespace.env)) {
+		throw new Error("gcp: the namespace's target names a Kubernetes namespace that is not its own")
+	}
+	return target
+}
+
+/**
+ * The server's plain values and the values it reads as secrets. Plain: the managed variables that carry no credential,
+ * the application's own variables, and `FABRIKA_CONTRACT_DIGEST`, the digest of the approved contract, which the
+ * application compares at boot and refuses to start without (ADR-0022 rule 5). Control never hands that one, so the
+ * provider writes it, as on every other cloud. Secret: the managed credentials (failing closed, `isManagedCredential`)
+ * and the application's secrets. An authored framework name, or one both a variable and a secret, is refused.
+ */
+export function gcpAppValues(
+	input: Pick<ProviderDeployInput, 'vars' | 'secrets' | 'managedEnvironment'>,
+	contractDigest: string,
+): {
+	readonly plain: Readonly<Record<string, string>>
+	readonly secret: Readonly<Record<string, string>>
+} {
+	const plain: Record<string, string> = {}
+	const secret: Record<string, string> = {}
+	for (const name of [...Object.keys(input.vars), ...Object.keys(input.secrets)]) {
+		// Every framework name, not only those Control hands: the platform writes FABRIKA_CONTRACT_DIGEST itself.
+		if (isFrameworkVariableName(name)) throw new Error(`gcp: \`${name}\` is a variable the platform manages; rename the application's own`)
+	}
+	for (const [name, value] of Object.entries(input.vars)) plain[name] = value
+	for (const [name, value] of Object.entries(input.secrets)) {
+		if (Object.hasOwn(plain, name)) throw new Error(`gcp: \`${name}\` is both a variable and a secret`)
+		secret[name] = value
+	}
+	for (const [name, entry] of Object.entries(input.managedEnvironment)) {
+		if (entry.value === null) continue
+		if (entry.credential || isManagedCredential(name)) secret[name] = entry.value
+		else plain[name] = entry.value
+	}
+	plain[FABRIKA_CONTRACT_DIGEST] = contractDigest
+	return { plain, secret }
+}
+
+/** The fields of the target, each the installation's own. */
+const TARGET_FIELDS: readonly (keyof GcpAppTarget)[] = ['projectId', 'region', 'cluster', 'repository']
+
+/** The Google Cloud provider over Control's source, authorized by the composition's token source. */
+export function createGcpControlProvider(options: GcpControlProviderOptions): ControlProvider {
+	const now = options.now ?? Date.now
+	const { sourcesBucket, logsBucket, buildServiceAccount } = options
+	// A composition with a malformed value fails at start, not at the first deploy. A value is never quoted.
+	if (!BUCKET.test(sourcesBucket) || !BUCKET.test(logsBucket)) throw new Error("gcp: the sources' or the logs' bucket is not a bucket's name")
+	// The log holds what every application's install scripts print, and the two buckets are open to different accounts.
+	if (sourcesBucket === logsBucket) throw new Error('gcp: the sources and the build logs need a bucket each')
+	if (!SERVICE_ACCOUNT.test(buildServiceAccount)) throw new Error("gcp: the build account is not a service account's address")
+	// The installation's coordinates are Control's own (its composition), never a registrant's: a registration's target is
+	// replaced by them (`normalizeRegistration`), and a stored one that differs is refused before any call.
+	const installationPayload = gcpAppTargetCodec.encode(options.installation)
+	const installation = gcpAppTargetCodec.decode(installationPayload)
+	const installationTarget = { provider: GCP_PROVIDER, version: gcpAppTargetCodec.version, payload: installationPayload }
+
+	const google = { tokens: options.tokens }
+	const clients: GcpDeployClients = options.clients ?? {
+		builds: cloudBuildClient(google, { projectId: installation.projectId, region: installation.region }),
+		kubernetes: kubernetesClient({ credentials: options.cluster ?? inClusterCredentials() }),
+		sourceWriter: (name) => storagePartWriter(google, sourcesBucket, name),
+	}
+
+	const checkTarget = (environment: ProviderEnvironment): void => {
+		const stored = decodeEnvelope('target', GCP_PROVIDER, environment.target, gcpAppTargetCodec)
+		const differs = TARGET_FIELDS.filter((field) => stored[field] !== installation[field])
+		if (differs.length > 0) {
+			throw new Error(`gcp: the environment's target names another ${differs.join(', ')} than this installation's; register the environment again`)
+		}
+	}
+	/** The Kubernetes namespace of the environment's placement: the only network an application is reachable in. */
+	const namespaceOf = (environment: ProviderEnvironment): string => {
+		if (environment.namespace === undefined) throw new Error('gcp: the environment is placed in no namespace')
+		return checkGcpNamespaceTarget(environment.namespace, installation).kubernetesNamespace
+	}
+	const artifactOf = (environment: ProviderEnvironment): GcpAppArtifact =>
+		decodeEnvelope('artifact', GCP_PROVIDER, environment.artifact, gcpAppArtifactCodec)
+	const attemptOf = (environment: ProviderEnvironment) => {
+		checkTarget(environment)
+		return gcpRunAttempt({
+			builds: clients.builds,
+			kubernetes: clients.kubernetes,
+			namespace: namespaceOf(environment),
+			resources: gcpEnvironmentResources(environment.appId, environment.env),
+		})
+	}
+
+	return {
+		id: GCP_PROVIDER,
+		// The target a registrant submits is replaced by the installation's; nothing in it is theirs to choose. The artifact
+		// is stored as this release encodes it: a malformed one is refused here, not at its first deploy, and the
+		// `manifestVersion` that `fabrika app register` sends is dropped, so Control never stores it.
+		normalizeRegistration: ({ app, environment }) => {
+			if (app.id !== environment.appId) throw new Error('gcp: the environment belongs to another application')
+			gcpEnvironmentResources(environment.appId, environment.env)
+			const payload = gcpAppArtifactCodec.encode(artifactOf(environment))
+			const artifact = { provider: GCP_PROVIDER, version: gcpAppArtifactCodec.version, payload }
+			return { app, environment: { ...environment, target: installationTarget, artifact } }
+		},
+		// Before Control publishes the snapshot: a contract this version cannot deploy never becomes the approved one.
+		validateAccess: ({ environment, access }) => {
+			refuseUnsupported(access)
+			checkTarget(environment)
+			gcpEnvironmentResources(environment.appId, environment.env)
+			// A placement of another installation never becomes the approved one either.
+			if (environment.namespace !== undefined) checkGcpNamespaceTarget(environment.namespace, installation)
+		},
+		resolveSource: async (input) => {
+			input.signal.throwIfAborted()
+			checkTarget(input.environment)
+			const result = await options.source.resolve({
+				repository: gcpSourceRepository(input.app.source.repoUrl),
+				requestedRef: input.app.source.ref,
+				...(input.expectedCommitSha === undefined ? {} : { expectedCommitSha: input.expectedCommitSha }),
+				...bindingOf(input.sourceBinding),
+				signal: input.signal,
+			})
+			if (input.expectedCommitSha !== undefined && result.commitSha !== input.expectedCommitSha) {
+				throw new Error('gcp: the source resolved another commit than the run recorded')
+			}
+			return { commitSha: result.commitSha }
+		},
+		deploy: async (input: ProviderDeployInput): Promise<ProviderDeployOutcome> => {
+			input.signal.throwIfAborted()
+			// First of all, so nothing else about the input can lead past it.
+			if (!input.dryRun && !(options.buildIsolationChecked ?? GCP_BUILD_ISOLATION_CHECKED)) {
+				throw new Error(
+					"gcp: no application is deployed on Google Cloud yet: whether an image build can read the build account's token has not been checked in a live project",
+				)
+			}
+			const { app, environment } = input
+			if (environment.kind === 'dev' || input.devSandbox !== undefined) {
+				throw new Error('gcp: a dev environment is not deployed on Google Cloud yet')
+			}
+			if (input.backupBeforeMigrations !== undefined) throw new Error('gcp: a contract with a database is not deployed on Google Cloud yet')
+			if (app.id !== environment.appId) throw new Error('gcp: the environment belongs to another application')
+			checkTarget(environment)
+			const artifact = artifactOf(environment)
+			const access = refuseUnsupported(environment.access)
+			const namespace = namespaceOf(environment)
+			const values = gcpAppValues(input, access.contractDigest)
+			const repository = gcpSourceRepository(app.source.repoUrl)
+			if (!input.dryRun && !IMMUTABLE_GIT_OBJECT.test(app.source.ref)) throw new Error('gcp: a deploy takes an exact commit')
+			const image = containerImage({
+				recipe: {
+					appId: app.id,
+					checkRelease: access.checker,
+					sourceRoot: SOURCE_ROOT,
+					runtimeRoot: RUNTIME_ROOT,
+					database: false,
+					sourceMaps: false,
+					jobs: [],
+					files: false,
+					scan: false,
+				},
+				baseImage: options.baseImage,
+				spaCommands: [],
+				runtimePackages: [],
+				runtimeFiles: [],
+				sourceMapUpload: null,
+				runtimeUser: `${GCP_RUNTIME_USER.uid}:${GCP_RUNTIME_USER.gid}`,
+			})
+			const commitSha = app.source.ref
+			const result = await gcpDeploy({
+				appId: app.id,
+				env: environment.env,
+				image,
+				// No source-map bearer before the check above has passed for it too.
+				build: { target: installation, serviceAccount: buildServiceAccount, logsBucket, sourceMapKeyVersion: null },
+				workload: {
+					namespace,
+					healthPath: artifact.healthPath,
+					environment: values.plain,
+					secrets: values.secret,
+					// Without a database the recipe has no init command, and so no migration that would take a secret.
+					migrationSecrets: {},
+					cpu: GCP_APP_CPU,
+					memory: GCP_APP_MEMORY,
+					replicas: GCP_APP_REPLICAS,
+				},
+				denyPolicy: GCP_DENY_POLICY,
+				clients,
+				source: {
+					upload: async (parts, signal) => {
+						await options.source.upload({ repository, commitSha, archive: { kind: 'application', ...bindingOf(input.sourceBinding) }, parts, signal })
+					},
+				},
+				events: input.events,
+				signal: input.signal,
+				dryRun: input.dryRun,
+				// Control's deploy input carries no start time; the invocation that starts a run calls `deploy` at once, and
+				// an interrupted one is reconciled with the run's own `startedAtMs`, so its deadline only shrinks.
+				startedAtMs: now(),
+				...(options.sleep === undefined ? {} : { sleep: options.sleep }),
+			})
+			input.signal.throwIfAborted()
+			return { state: result.status, artifactState: 'not_applicable' }
+		},
+		cancel: async (input) => {
+			input.signal.throwIfAborted()
+			return cancelRun(attemptOf(input.environment), input)
+		},
+		reconcile: async (input) => {
+			input.signal.throwIfAborted()
+			return reconcileRun(attemptOf(input.environment), input)
+		},
+	}
+}
