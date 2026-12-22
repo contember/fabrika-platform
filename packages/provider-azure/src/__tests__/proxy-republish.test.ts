@@ -258,6 +258,26 @@ describe("a namespace proxy's republish", () => {
 		expect(calls.map((call) => call.split(' ')[0])).toEqual(['base', 'getRevision'])
 	})
 
+	test('a pin moved by the operator is built by the next reconcile, though the members are the same', async () => {
+		const { calls, specs, input, wrapped } = capabilities()
+		const { namespace, members } = input({ ...SET, proxyCommitSha: 'b'.repeat(40) })
+		const plan = wrapped.updates?.plan(namespace, { ...namespace.target, payload: { proxySource: 'current' } })
+		if (plan === undefined) throw new Error('the provider moves no pin')
+		const rebuilt = targetOf(await wrapped.reconcile(input(targetOf(plan.namespace), members)))
+		expect(calls.filter((call) => call === 'scheduleRun')).toHaveLength(1)
+		expect(rebuilt).toMatchObject({ proxyCommitSha: PROXY_SOURCE.commitSha, proxyImageDigest: DIGEST })
+		// The registry of this test answers the old image's digest again, which is the revision that serves already.
+		expect(specs).toHaveLength(0)
+	})
+
+	test('a proxy whose last member left is rebuilt after its pin moved, so no departed route stays', async () => {
+		const { calls, input, wrapped } = capabilities()
+		const { proxyImageDigest: _digest, proxyImageManifestSha256: _manifest, ...moved } = SET
+		const emptied = targetOf(await wrapped.reconcile(input(moved, [])))
+		expect(calls).toContain('scheduleRun')
+		expect(emptied.proxyImageManifestSha256).toBe(sha256Hex(azureProxyManifestFile('shared', [])))
+	})
+
 	test("the hosts' DNS records are recorded before anything is built", async () => {
 		const { input, wrapped } = capabilities()
 		const result = await wrapped.republish?.({ ...input(PLANNED), wait: 'started' })

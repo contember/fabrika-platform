@@ -16,8 +16,7 @@
 //   a role assignment under a condition that names that repository. It needs a registry in the `rbac-abac` role
 //   assignment mode (the installation's template sets it); in another mode the role grants nothing and a pull fails.
 // - The namespace's proxy is pinned to the installation's own platform commit when the namespace is planned, and keeps
-//   that commit through an upgrade of the platform (ADR-0045). NOT BUILT YET: the operator's move of a pin, so a fix of
-//   the proxy reaches no namespace that exists.
+//   that commit through an upgrade of the platform (ADR-0045). Only an operator moves it (`namespace-update.ts`).
 // - Control deletes nothing: `claimedResources` only reads whether a claimed resource is still there.
 //
 // The proxy itself, the one app with external ingress, and its hosts are `withAzureProxyRepublish`'s

@@ -41,8 +41,8 @@ In the order an operator meets them; each is done when its part of the reference
    `init`, which makes the sidecar repository with its workflow and the deployer identity with a GitHub OIDC federated
    credential.
 5. **The public entry to applications is built and was never run**: a namespace's proxy, built from its pinned commit and
-   its members' contracts, with their domains and managed certificates. Nothing moves the pin of a namespace that
-   exists yet (item 8). An application's logs are kept, in a workspace of the applications' group.
+   its members' contracts, with their domains and managed certificates. An operator moves the pin
+   of a namespace that exists to the installation's commit. An application's logs are kept, in a workspace of the applications' group.
 6. **A contract with a database, jobs and files is deployed, and none ever was**: its tables on its namespace's Flexible
    Server, but for migrations that need a backup first (item 8), its jobs in the serving process (N7), its files in a
    container of its own that its app alone opens (N6), and their virus scan in the same process, with ClamAV in the image.
@@ -51,11 +51,11 @@ In the order an operator meets them; each is done when its part of the reference
    that nothing in CI sets. Nor does CI run the server half of `packages/platform-node`'s `postgres-tls.test.ts`
    (`FABRIKA_TEST_POSTGRES_TLS_URL` and `_CA`), which holds that Bun checks a database server's certificate and name:
    a Bun upgrade could change it unseen.
-8. **Parity after a first installation**: an operator's move of a namespace's proxy to a newer platform commit (ADR-0045),
-   without which no fix of the proxy reaches a namespace that exists, a deploy of the previous release after a rollout
-   that failed (ADR-0080 item 3), the registry run's log relay, a backup before destructive migrations and the
-   backup view (N11), a restore runbook, the console's registration form (N10), `claimedResources`, removing a
-   namespace's Azure resources, and a record of what an installation pays for at rest (as ADR-0095 for AWS).
+8. **Parity after a first installation**: the refusal of a deploy whose contract holds a form the namespace's older
+   proxy may not read (Zerops' `assertNamespaceProxyReads`; it matters from the second release that runs on Azure), a
+   deploy of the previous release after a rollout that failed (ADR-0080 item 3), the registry run's log relay, a backup
+   before destructive migrations and the backup view (N11), a restore runbook, the console's registration form (N10),
+   removing a namespace's Azure resources, and a record of what an installation pays for at rest (as ADR-0095 for AWS).
 
 ## Touch points
 

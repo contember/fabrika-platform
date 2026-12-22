@@ -75,7 +75,7 @@ export const azureProxyManifestFile = (namespaceId: string, members: readonly Pr
 
 /**
  * Whether the recorded image is of this manifest, with nothing newer in flight. Like the build below, it is matched by
- * the manifest alone, because a pin never moves: whatever will move one has to drop the build and the image with it.
+ * the manifest alone: a pin that moves drops the build and the image with it (`withAzureProxyPin`).
  */
 export const azureProxyImageCurrent = (target: AzureNamespaceTarget, manifestSha256: string): boolean =>
 	target.proxyBuildToken === undefined && target.proxyImageManifestSha256 === manifestSha256
@@ -88,6 +88,17 @@ export const azureProxyBuildCurrent = (target: AzureNamespaceTarget, manifestSha
 function withoutBuild(target: AzureNamespaceTarget): AzureNamespaceTarget {
 	const { proxyBuildToken: _token, proxyBuildManifestSha256: _manifest, proxyRunId: _run, ...rest } = target
 	return rest
+}
+
+/**
+ * `target` pinned to `source`. Another pin drops the build and the image of the old commit, which are known by their
+ * manifest alone, so the next pass builds the new commit instead of taking them for current. What is recorded of the
+ * revision stays: it serves until the new image has one. The same pin changes nothing.
+ */
+export function withAzureProxyPin(target: AzureNamespaceTarget, source: AzureProxySource): AzureNamespaceTarget {
+	if (target.proxyRepository === source.repository && target.proxyCommitSha === source.commitSha) return target
+	const { proxyImageDigest: _digest, proxyImageManifestSha256: _manifest, ...rest } = withoutBuild(target)
+	return { ...rest, proxyRepository: source.repository, proxyCommitSha: source.commitSha }
 }
 
 /**
