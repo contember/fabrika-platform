@@ -334,6 +334,22 @@ describe("a namespace proxy's republish", () => {
 		expect(waited()).toBe(before)
 	})
 
+	test('a server Azure never shows holds the namespace for one wait, and is then recorded as refused', async () => {
+		const taken = new AzureError('FlexibleServers.CreateOrUpdate', 'ServerNameTaken', 409, null, false)
+		const cases = [[async () => {}, 'ServerNotMade'], [() => Promise.reject(taken), 'ServerNameTaken']] as const
+		for (const [putServer, databaseRefusal] of cases) {
+			const { input, waited, wrapped } = capabilities({ databases: { subnetId: () => '', getServer: async () => null, putServer } })
+			const target = targetOf(await wrapped.reconcile(input(PLANNED, [withTable()])))
+			expect(target).toMatchObject({ databaseState: 'requested', databaseRefusal, proxyImageDigest: DIGEST })
+			expect(waited()).toBe(AZURE_PROXY_WAIT_MS)
+			// A pass that does not wait cannot tell a server that is late from one that never comes.
+			const { databaseRefusal: _, ...before } = target
+			const started = await wrapped.republish?.({ ...input(before, [withTable()]), wait: 'started' })
+			expect(started?.settled).toBe(false)
+			expect(started === undefined ? undefined : targetOf(started.namespace).databaseRefusal).toBeUndefined()
+		}
+	})
+
 	test("a namespace without a member gets no proxy, and one whose last member left gets that member's route taken away", async () => {
 		const { calls, input, wrapped } = capabilities()
 		await wrapped.reconcile(input(PLANNED, []))
