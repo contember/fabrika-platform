@@ -1,0 +1,21 @@
+// The forms of Google Cloud's identifiers this provider stores and puts into a request's path. One home, so the codecs
+// of what Control persists and the clients that send a name never drift apart. Each form is the narrower one the
+// installation creates where Google allows more, and none admits `/`, `?`, `#`, `%` or `.`, so a name is always one
+// path segment.
+//
+// UNVERIFIED: the forms follow Google's published naming rules (projects, Compute Engine regions, GKE clusters,
+// Artifact Registry repositories, Cloud Build's build ids); none was checked against a project.
+
+/** A project's id: 6 to 30 lowercase letters, digits and hyphens, a letter first, no hyphen last. */
+export const PROJECT_ID = /^[a-z][a-z0-9-]{4,28}[a-z0-9]$/
+/** A region: `europe-west3`, `us-central1`, `northamerica-northeast1`. */
+export const REGION = /^[a-z]{2,16}-[a-z]{2,16}[0-9]{1,2}$/
+/** A GKE cluster's name: 1 to 40 lowercase letters, digits and hyphens, a letter first, no hyphen last. */
+export const CLUSTER = /^[a-z](?:[a-z0-9-]{0,38}[a-z0-9])?$/
+/**
+ * An Artifact Registry repository's id as the installation creates one: lowercase letters, digits and hyphens, a letter
+ * first, no hyphen last, at most 63 (Google also takes periods and underscores, which this provider does not write).
+ */
+export const ARTIFACT_REPOSITORY = /^[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?$/
+/** A Cloud Build build's id: a lowercase UUID. */
+export const BUILD_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/

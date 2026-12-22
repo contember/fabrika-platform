@@ -224,7 +224,7 @@ server CA; N5's store is the S3 one pointed at the XML API with an HMAC key.
 ### B. The Google Cloud package, in order
 
 Steps 1 and 2 have their packages (`packages/kubernetes` and `packages/provider-gcp`, both private until the provider
-can deploy). Where the AWS and Azure providers, built since this page was written, learned something this list did not
+can deploy), and steps 3 and 4 are built. Where the AWS and Azure providers, built since this page was written, learned something this list did not
 know, their code wins: an environment's own resources are derived from its ids and never registered, and a marker is
 recorded before each submitting call.
 
@@ -232,8 +232,10 @@ recorded before each submitting call.
    the in-cluster ServiceAccount token, the Deployment, Service, Job, Secret, NetworkPolicy and HTTPRoute renderers,
    rollout polling and the template-revert rollback, with a fake API server for tests.
 2. **`packages/provider-gcp/`**: package, `CLAUDE.md`, `tsconfig` files, root reference; `.`, `/cli`, `/installation`.
-3. **`src/codecs.ts`**: target (project, region, cluster, namespace, deployment), artifact (the contract only),
-   namespace target, checkpoint `{ buildId?, jobName?, generation? }` under 16 KiB.
+3. **`src/codecs.ts`**: target (project, region, cluster, Artifact Registry repository; the environment's own names
+   are derived, the Kubernetes namespace is the namespace's), artifact (the contract only), namespace target,
+   checkpoint `{ buildToken?, buildId?, migrationRequested?, rolloutRequested?, previousRevision?, generation?,
+   revertRequested? }` under 16 KiB (the migration Job's name is derived from `buildToken`).
 4. **`src/authoring.ts`**: `defineApp({ id })` read as `gcp`.
 5. **`src/google/`**: REST clients for Cloud Build, Cloud Storage, Cloud SQL and Artifact Registry with the
    metadata-server token (Workload Identity), and fakes.
