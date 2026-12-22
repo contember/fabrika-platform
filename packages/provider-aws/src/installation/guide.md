@@ -158,7 +158,10 @@ fabrika platform restore --provider=aws --account-id=<12 digits> --region=<regio
 It restores a copy of the database instance as of that time, renames the instance aside (kept, deletion-protected,
 with everything written after that time), gives the copy its identifier, so no endpoint or setting changes, and
 redeploys the three services. They fail requests from the first rename until the redeploy ends. The same command with
-the same `--to` resumes a run that stopped. What is and is not restored, how to check the result, how to delete the
+the same `--to` resumes a run that stopped.
+
+**Before you run it, write down who and what lost access since that time, and which secrets changed**: the restore brings
+the removed people, keys, grants and old secrets back, and the restored console no longer shows them. What is and is not restored, how to check the result, how to delete the
 replaced instance and the same steps by hand: `docs/reference/restoring-on-aws.md` in the release's repository.
 
 ## A stack whose create failed

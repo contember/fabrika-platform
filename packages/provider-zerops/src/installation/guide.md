@@ -528,6 +528,17 @@ each service's migration ledger among them (`iam_schema_migrations`, `control_sc
   start them again. A restored `db` needs the vault key and IAM keys it was written with; they are in the secrets file.
   A restored `operationsdb` lacks what Operations received after the copy, and what Control's catalog sync restores
   there is not verified (backlog 200).
+- **What a restored `db` brings back.** As with any restore, every right taken away after the copy was made is back: a
+  removed person or key, a revoked session or OAuth grant that has not expired, a role or a membership, a password or
+  second factor that was changed since. An application's secret changed since has its old value, and the next deploy
+  gives it to the application. So:
+  1. **Before you stop the services**, while the old data still serves, write down from the console's Audit everything
+     of this kind since the copy, and every application's secret set or removed since, with where its present value is
+     (Fabrika does not show a stored secret). From then on nobody changes access or secrets and nobody deploys. If the
+     old database no longer answers, ask the installation's administrators for the same list.
+  2. **Right after the services start again**, take away everything on the list before anything else: until then it all
+     works again. Cancel the runs that went on by themselves. Then set the secrets, and only after that deploy an
+     application.
 
 ## Set or rotate the mail transport
 

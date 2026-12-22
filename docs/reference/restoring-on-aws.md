@@ -27,6 +27,13 @@ What follows from that:
 
 - **Everything written after the chosen time is only in the replaced instance**, which the command keeps. A person
   enrolled after it is gone; a session opened after it ends, so people sign in again.
+- **Every right taken away after the chosen time is back**: a removed person or key, a revoked session or OAuth grant
+  that has not expired, a role or a membership, a password or second factor that was changed since. They work from step
+  4 until you take them away again ([Take away what came back](#take-away-what-came-back)), and the restored console no
+  longer shows what was taken away. So the list of them is made [before you restore](#before-you-restore).
+- **An application's secret changed after the chosen time has its old value**, and the next deploy gives it to the
+  application.
+- **A run that waited or ran at the chosen time** may go on by itself and deploy its older commit.
 - **Control forgets the runs after the chosen time, but the applications keep running what those runs deployed.** The
   next deploy of an environment converges it on what Control records. An application registered after the chosen time
   is unknown to Control, while its stack and service still exist in the account.
@@ -51,6 +58,15 @@ What follows from that:
    ```
 
    Pick the last second before what you are undoing happened, with its offset (`2026-12-01T10:14:59Z`), or `latest`.
+4. **Write down what was taken away since that time**, while the old data still serves, because the command goes from the
+   copy to the switch without a stop. In the console's Audit list everything after the time that took something away or
+   changed a credential: people, keys, sessions, OAuth grants, roles, memberships, passwords and second factors. Add
+   every application's secret that was set or removed since, with where its present value is, because Fabrika does not
+   show a stored secret. The audit of secrets is best effort, so ask whoever sets them too. From here until the list is
+   applied nobody changes access or secrets and nobody deploys: a change made now would not be on the list.
+
+   If the console no longer answers, read the same events from the audit export, which a restore does not touch
+   ([the guide](../../packages/provider-aws/src/installation/guide.md), "The audit export").
 
 ## Restore
 
@@ -89,6 +105,17 @@ step of this restore makes (the copy gone, two instances missing) is refused, na
 Do not run an upgrade, or let the sidecar workflow run one, during a restore: a change of the database stack between
 the two renames would find no instance under the identifier. The command refuses to start while that stack is being
 updated, but cannot stop an upgrade that starts after it.
+
+## Take away what came back
+
+**Until this is done, everything on the list from [before the restore](#before-you-restore) works again**, for whoever
+holds it. Do it before anything else, as soon as the console answers, also after a restore by hand:
+
+1. Remove the people and keys on the list, then the sessions, OAuth grants, roles and memberships. Have the changed
+   passwords and second factors reset.
+2. Cancel the runs that went on by themselves.
+3. Set every secret on the list, and only then deploy an application: a deploy before it gives the application the old
+   secret.
 
 ## Check the result
 
@@ -131,7 +158,8 @@ The replaced instance is the way back, by the same swap the other way: rename th
 
 ## By hand
 
-The same steps with the AWS CLI, for an operator without the command or a state it refuses. `<id>` is the database
+The same steps with the AWS CLI, for an operator without the command or a state it refuses. Make the list from
+[Before you restore](#before-you-restore) first, and apply it right after step 4. `<id>` is the database
 stack's instance:
 
 ```bash
