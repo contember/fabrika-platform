@@ -335,7 +335,7 @@ export function kubernetesClient(options: KubernetesClientOptions): KubernetesCl
 					...(body === undefined ? {} : { body }),
 					redirect: 'manual',
 					signal: aborted,
-					// The cluster's CA, and no other: the system's roots never vouch for the API server.
+					// The credentials' CA, and no other: in a pod the cluster's own, so the system's roots never vouch there.
 					tls: { ca },
 				})
 			} catch {

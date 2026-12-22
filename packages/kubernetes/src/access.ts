@@ -35,6 +35,8 @@ export interface ServiceAccountName {
 
 const GROUP = /^(?:|[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?){0,5})$/
 const RESOURCE = /^[a-z][a-z0-9]{0,62}$/
+/** An address, so never one of the cluster's own users (`system:…`). */
+const USER = /^[a-z0-9][a-z0-9._-]{0,126}@[a-z0-9][a-z0-9.-]{0,126}$/
 
 function refuse(what: string): never {
 	throw new Error(`kubernetes access: ${what} is not one Fabrika renders`)
@@ -113,6 +115,22 @@ export function clusterRoleBindingObject(
 	account: ServiceAccountName,
 ): Record<string, unknown> {
 	return { apiVersion: `${RBAC}/v1`, kind: 'ClusterRoleBinding', metadata: { name: role, labels: { ...labels } }, ...binding(role, account) }
+}
+
+/**
+ * Makes `user`, whom the cluster's own sign-in names by an address, an administrator of the cluster: the pipeline that
+ * writes everything else in it. The one grant here that is not by name, so never give it to anything that runs in a pod.
+ */
+export function clusterAdministratorObject(name: string, labels: Readonly<Record<string, string>>, user: string): Record<string, unknown> {
+	checkName(name, 'a binding name')
+	if (!USER.test(user)) refuse("a user's address")
+	return {
+		apiVersion: `${RBAC}/v1`,
+		kind: 'ClusterRoleBinding',
+		metadata: { name, labels: { ...labels } },
+		roleRef: { apiGroup: RBAC, kind: 'ClusterRole', name: 'cluster-admin' },
+		subjects: [{ apiGroup: RBAC, kind: 'User', name: user }],
+	}
 }
 
 /** Grants the ClusterRole `role` to one service account in `namespace` alone, under the role's name. */

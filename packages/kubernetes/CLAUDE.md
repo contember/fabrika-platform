@@ -40,8 +40,8 @@ bun test
   sign in a plain variable or a command is sent as two, since Kubernetes rewrites `$(NAME)` and `$$` there. An input
   of another form is refused by the argument's name, never its value.
 - **`access.ts`**: who may do what: a service account, a ClusterRole (no wildcard, no `escalate`, `bind` for named roles
-  only), its binding in the cluster or in one namespace, and an admission policy that holds one service account's writes
-  to conditions RBAC cannot express.
+  only), its binding in the cluster or in one namespace, an administrator of the cluster (a pipeline's user, never a
+  pod's account), and an admission policy that holds one service account's writes to conditions RBAC cannot express.
 - **`workloads.ts`**: what a deploy reads and does: `applyObject`, `createObject` (`exists` when its own earlier create
   landed), `tryCreateAs` (what the server would answer an account's create), `deleteObject`, `rolloutState` (as `kubectl rollout status` reads one: progressing until the controller
   observed the generation, failed on `ProgressDeadlineExceeded`), `revertDeployment` (the ReplicaSet that carries the

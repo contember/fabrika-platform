@@ -5,6 +5,7 @@ import { describe, expect, test } from 'bun:test'
 import {
 	type AccessRule,
 	admissionPolicyObject,
+	clusterAdministratorObject,
 	clusterRoleBindingObject,
 	clusterRoleObject,
 	gatewayObject,
@@ -57,6 +58,16 @@ describe('a role', () => {
 		})
 		expect(serviceAccountObject(account, {})).toMatchObject({ kind: 'ServiceAccount', automountServiceAccountToken: false })
 	})
+})
+
+test("an administrator is a user with an address, never one of the cluster's own or a pod's account", () => {
+	expect(clusterAdministratorObject('upgrades', {}, 'upgrades@example.com')).toMatchObject({
+		roleRef: { kind: 'ClusterRole', name: 'cluster-admin' },
+		subjects: [{ kind: 'User', name: 'upgrades@example.com' }],
+	})
+	for (const user of ['', 'upgrades', 'system:anonymous', 'system:serviceaccount:platform:control', 'a@b c']) {
+		expect(() => clusterAdministratorObject('upgrades', {}, user)).toThrow("a user's address")
+	}
 })
 
 test('an admission policy names its caller by a checked name, so none can change the expression', () => {

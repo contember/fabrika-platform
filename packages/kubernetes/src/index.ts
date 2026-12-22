@@ -9,6 +9,7 @@ export {
 	admissionPolicyBindingAddress,
 	admissionPolicyBindingObject,
 	admissionPolicyObject,
+	clusterAdministratorObject,
 	clusterRoleAddress,
 	clusterRoleBindingAddress,
 	clusterRoleBindingObject,
