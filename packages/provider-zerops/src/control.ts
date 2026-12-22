@@ -45,7 +45,7 @@ import {
 } from './namespace'
 import { namespaceError, ZEROPS_DEV_TARGET_RETIRED } from './namespace/errors'
 import { assertNamespaceProxyAcceptsSandboxes, assertNamespaceProxyReads, type OlderProxyReaders } from './namespace/proxy-reads'
-import type { ZeropsNamespaceSandboxHost } from './namespace/types'
+import type { ZeropsNamespacePublicAccess, ZeropsNamespaceSandboxHost } from './namespace/types'
 import { assertOwnedDatabaseNamesUnused, isOwnedDatabaseVariableName, missingLoginPasswords } from './owned-database'
 import { createZeropsDeployer } from './provider'
 import { zeropsRunAttempt } from './run-attempt'
@@ -124,6 +124,8 @@ export interface ZeropsControlProviderOptions {
 		readonly iamKey: string
 		/** The installation's own project, which no namespace may adopt. */
 		readonly installationProjectId?: string
+		/** How the installation itself is reached; absent when the composition cannot tell. */
+		readonly installationPublicAccess?: ZeropsNamespacePublicAccess
 		/** The manifest parsers of the older releases' proxies, which a namespace pinned to an older source may run. */
 		readonly olderProxies: OlderProxyReaders
 	}

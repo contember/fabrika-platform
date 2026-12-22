@@ -92,6 +92,8 @@ export interface ZeropsNamespaceOptions {
 	readonly iamKey: string
 	/** The installation's own project, which no namespace may create into or adopt. Absent until `platform deploy` writes it. */
 	readonly installationProjectId?: string
+	/** How the installation itself is reached, the console's default for a new namespace. Absent when Control cannot tell. */
+	readonly installationPublicAccess?: ZeropsNamespacePublicAccess
 	readonly api: ZeropsApi
 	/** The transport of the sandbox host's Box API; absent, the global `fetch`. */
 	readonly zboxFetch?: ZboxFetch
@@ -117,6 +119,7 @@ export interface ZeropsNamespacePresetInput {
 
 export interface ZeropsNamespaceOperatorOptions {
 	readonly proxySource: ZeropsNamespaceProxySource
+	readonly installationPublicAccess?: ZeropsNamespacePublicAccess
 }
 
 export interface ZeropsNamespacePlanOptions {

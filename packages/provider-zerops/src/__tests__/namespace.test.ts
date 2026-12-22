@@ -986,6 +986,17 @@ describe('Zerops namespace policy and topology', () => {
 		expect(() => operator.plan({ id: 'billing-prod', env: 'prod', preset: 'full' })).toThrow('requires exclusiveAppId')
 	})
 
+	test('offers each public access it can plan, and names the one of the installation', () => {
+		const operator = createZeropsNamespaceOperator({ proxySource: PIN, installationPublicAccess: 'zerops-subdomain' })
+		expect(operator.publicAccess?.installation).toBe('zerops-subdomain')
+		expect(createZeropsNamespaceOperator({ proxySource: PIN }).publicAccess?.installation).toBeNull()
+		expect(operator.publicAccess?.choices.map((choice) => choice.id)).toEqual(['custom-domain', 'zerops-subdomain'])
+		for (const { id } of operator.publicAccess?.choices ?? []) {
+			const planned = operator.plan({ id: 'apps', env: 'prod', preset: 'mid', options: { publicAccess: id } })
+			expect(planned.presentation.facts).toContainEqual({ label: 'Public access', value: id })
+		}
+	})
+
 	test('resolves cheap, mid, and full presets without putting the presets in the neutral contract', () => {
 		const cheap = zeropsNamespacePreset({
 			proxySource: PIN,

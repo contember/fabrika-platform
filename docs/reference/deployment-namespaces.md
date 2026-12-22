@@ -29,7 +29,8 @@ versioned JSON envelope.
 - an optional read-only `claimedResources` check, which answers whether each
   claimed resource still exists and throws when it cannot tell (see
   [Releasing a claim](#releasing-a-claim));
-- an optional operator surface with presets, mutation-free planning, and a
+- an optional operator surface with presets, the ways of public access a new
+  namespace may have (`publicAccess`), mutation-free planning, and a
   credential-free presentation.
 
 The operator surface accepts provider-neutral coordinates plus an opaque JSON
@@ -526,7 +527,7 @@ All namespace RPC procedures at `/api/rpc` require the global `namespace.manage`
 
 | RPC procedure          | Operation                                          |
 | ---------------------- | -------------------------------------------------- |
-| `namespaces.list`      | List namespaces and provider-owned preset metadata |
+| `namespaces.list`      | List namespaces, presets and public-access choices |
 | `namespaces.plan`      | Produce a mutation-free provider plan              |
 | `namespaces.create`    | Persist claims and queue provisioning              |
 | `namespaces.get`       | Read state, presentation, and served hosts         |
@@ -623,7 +624,12 @@ access, PostgreSQL type/profile, exclusive app, and proxy source. Output follows
 the other commands one namespace row, and `--json` prints the result as JSON.
 
 The dashboard exposes namespace list, plan/review/create, detail, reconcile, and
-removal flows. A failed placement renders its failure code beside the message.
+removal flows. Where the provider offers a choice of public access, the create form
+asks for it, because it cannot change later, and preselects the installation's own.
+On Zerops that is `zerops-subdomain` when Control's address (`FABRIKA_CONTROL_DOMAIN`)
+is a generated `.zerops.app` host, else `custom-domain`. When Control has no usable
+address, the form warns and preselects nothing. The CLI keeps its default,
+`custom-domain`; pass `--public-access=zerops-subdomain` there. A failed placement renders its failure code beside the message.
 Removal confirms against the provider facts it will leave behind. Its namespace signature renders only provider-authored safe facts and
 instructions. The app detail screen lists compatible `ready` namespaces and
 allows a pre-deploy assignment change without interpreting the app's provider

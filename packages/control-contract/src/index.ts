@@ -641,8 +641,23 @@ export interface DeploymentNamespacePresetDto {
 	readonly requiresExclusiveApp: boolean
 }
 
+export interface DeploymentNamespacePublicAccessChoiceDto {
+	readonly id: string
+	readonly label: string
+	readonly description: string
+}
+
+/** The ways of public access a new namespace may have; the chosen id goes to `namespaces.plan` as `options.publicAccess`. */
+export interface DeploymentNamespacePublicAccessDto {
+	readonly choices: readonly DeploymentNamespacePublicAccessChoiceDto[]
+	/** The choice the installation itself is reached by; null when the provider could not tell. */
+	readonly installation: string | null
+}
+
 export interface DeploymentNamespaceOperatorDto {
 	readonly presets: readonly DeploymentNamespacePresetDto[]
+	/** Absent when the provider offers no choice. */
+	readonly publicAccess?: DeploymentNamespacePublicAccessDto
 }
 
 export interface DeploymentNamespaceListResponse {

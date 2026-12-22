@@ -862,7 +862,9 @@ export async function listNamespacesUseCase(c: NamespaceUseCaseContext): Promise
 	const operator = c.provider.namespaces?.operator
 	return {
 		items: rows.filter((row) => row.provider === c.provider.id).map(toNamespaceDto),
-		operator: operator === undefined ? null : { presets: operator.presets },
+		operator: operator === undefined
+			? null
+			: { presets: operator.presets, ...(operator.publicAccess === undefined ? {} : { publicAccess: operator.publicAccess }) },
 	}
 }
 

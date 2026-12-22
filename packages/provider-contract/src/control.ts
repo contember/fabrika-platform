@@ -604,6 +604,21 @@ export interface ProviderNamespacePreset {
 	readonly requiresExclusiveApp: boolean
 }
 
+/** One provider-defined way a namespace is reached from outside. Core does not interpret its id. */
+export interface ProviderNamespacePublicAccessChoice {
+	readonly id: string
+	readonly label: string
+	readonly description: string
+}
+
+/** The ways of public access an operator chooses from for a new namespace, which cannot change later. */
+export interface ProviderNamespacePublicAccess {
+	/** `plan` takes the chosen id as `options.publicAccess`. */
+	readonly choices: readonly ProviderNamespacePublicAccessChoice[]
+	/** The choice the installation itself is reached by, the default for a new namespace; null when the provider cannot tell. */
+	readonly installation: string | null
+}
+
 /** Provider-neutral coordinates plus opaque provider options for a namespace preview. */
 export interface ProviderNamespacePlanInput {
 	readonly id: string
@@ -657,6 +672,8 @@ export interface ProviderNamespacePlan {
 /** Optional operator surface for providers that offer opinionated namespace presets. */
 export interface ProviderNamespaceOperator {
 	readonly presets: readonly ProviderNamespacePreset[]
+	/** Absent means the provider offers no choice of public access. */
+	readonly publicAccess?: ProviderNamespacePublicAccess
 	plan(input: ProviderNamespacePlanInput): ProviderNamespacePlan
 	present(namespace: ProviderDeploymentNamespace): ProviderNamespacePresentation
 }

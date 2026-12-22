@@ -169,6 +169,20 @@ describe('the Zerops namespace process configuration', () => {
 		expect(zeropsNamespaceProcessConfig({ ...namespaceEnvironment(), FABRIKA_ZEROPS_PLATFORM_PROJECT_ID: '' })).toEqual(EXPECTED)
 	})
 
+	test("names the installation's own public access from Control's address, and none when it has no usable one", () => {
+		const installation = (domain: string | undefined) => {
+			const source = { ...namespaceEnvironment(), FABRIKA_ZEROPS_ACCESS_TOKEN: 'zt-placeholder', FABRIKA_CONTROL_DOMAIN: domain }
+			const unused = () => Promise.reject(new Error('no source is read'))
+			return zeropsControlProvider(source, { resolve: unused, upload: unused }).namespaces?.operator?.publicAccess?.installation
+		}
+		expect(installation('proxy-2ec8-8080.prg1.zerops.app')).toBe('zerops-subdomain')
+		expect(installation('https://proxy-2ec8-8080.prg1.zerops.app')).toBe('zerops-subdomain')
+		expect(installation('console.example.com')).toBe('custom-domain')
+		expect(installation('zerops.app.example.com')).toBe('custom-domain')
+		expect(installation(undefined)).toBeNull()
+		expect(installation('https://')).toBeNull()
+	})
+
 	test('enables namespace lifecycle on the composed provider', () => {
 		const harness = createHarness()
 		const env: Env = {

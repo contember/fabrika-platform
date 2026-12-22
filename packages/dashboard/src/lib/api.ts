@@ -11,7 +11,7 @@ const LOGIN_BOUNCE_WINDOW_MS = 10_000
 export type ControlFetch = RpcFetch
 
 /** Same-origin typed Delivery client with the console's guarded SSO bounce. */
-export function createControlClient(fetcher: ControlFetch = fetch) {
+export function createControlClient(fetcher: ControlFetch = (input, init) => fetch(input, init)) {
 	return createRpcClient<ControlRpcContract>({
 		baseUrl: RPC_BASE,
 		fetch: fetcher,
