@@ -43,11 +43,10 @@ In the order an operator meets them; each is done when its part of the reference
 5. **The public entry to applications is built and was never run**: a namespace's proxy, built from its pinned commit and
    its members' contracts, with their domains and managed certificates. Nothing moves the pin of a namespace that
    exists yet (item 8). An application's logs are kept, in a workspace of the applications' group.
-6. **A contract with files is refused.** One with a database is deployed on its namespace's Flexible Server, but for
-   migrations that need a backup first (item 8), and its jobs run in the serving process (N7). The runtime stores
-   files on Blob Storage already (N6), and keeps the identity endpoint's variables from the application's own code. The
-   foundation makes the account for them and lets Control give an identity the role on its blobs. Still to do is the
-   deploy's part: a container and an identity for each application environment, and the virus scan.
+6. **A contract whose files are scanned for viruses is refused.** One with a database is deployed on its namespace's
+   Flexible Server, but for migrations that need a backup first (item 8), its jobs run in the serving process (N7), and
+   its files are in a container of its own that its app alone opens (N6). Still to do is the scan: the image carries no
+   scanner and nothing refreshes its signatures.
 7. **No suite runs the module or the checks**: the OpenTofu module planned against a mock provider in CI (as
    provider-aws's `tofu` job does, with the lock file of item 1), and the reference page's live checks as a suite gated on `FABRIKA_LIVE_AZURE_*`
    that nothing in CI sets. Nor does CI run the server half of `packages/platform-node`'s `postgres-tls.test.ts`

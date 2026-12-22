@@ -20,6 +20,7 @@ const variables: Readonly<Record<string, string>> = {
 	FABRIKA_AZURE_PROXY_IAM_URL: 'https://iam.example.com',
 	FABRIKA_AZURE_PROXY_IAM_KEY: 'px_proxy_placeholder',
 	FABRIKA_AZURE_DATABASE_KEY: 'ab'.repeat(32),
+	FABRIKA_AZURE_FILES_ACCOUNT: 'fabrikaprodfiles',
 }
 const source: AzureSourcePort = {
 	resolve: async () => ({ commitSha: 'c'.repeat(40) }),
@@ -45,6 +46,7 @@ describe('the Azure composition', () => {
 		expect(() => azureControlProvider({ ...variables, FABRIKA_AZURE_SUBSCRIPTION_ID: 'not-a-subscription' }, source)).toThrow()
 		expect(() => azureControlProvider({ ...variables, FABRIKA_AZURE_REGISTRY: 'Has-Dashes' }, source)).toThrow()
 		expect(() => azureControlProvider({ ...variables, FABRIKA_AZURE_CLIENT_ID: 'not-a-client' }, source)).toThrow()
+		expect(() => azureControlProvider({ ...variables, FABRIKA_AZURE_FILES_ACCOUNT: 'has-dashes' }, source)).toThrow('not a storage account')
 		expect(() => azureControlProvider({ ...variables, FABRIKA_AZURE_PROXY_COMMIT_SHA: 'main' }, source)).toThrow('not a full commit')
 		expect(() => azureControlProvider({ ...variables, FABRIKA_AZURE_PROXY_IAM_URL: 'http://iam.example.com' }, source)).toThrow('not an https URL')
 	})

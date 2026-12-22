@@ -10,6 +10,8 @@ describe('an environment names its own resources', () => {
 			job: 'j5-notes-prod',
 			repository: 'fabrika/apps/notes/prod',
 			identity: 'fabrika-app-5-notes-prod',
+			filesContainer: 'e5-notes-prod',
+			filesIdentity: 'fabrika-files-5-notes-prod',
 		})
 	})
 

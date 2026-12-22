@@ -68,9 +68,13 @@ bun test
 - **`control.ts`**: `createAzureControlProvider(options)`: the `ControlProvider`. The target is the installation's
   (Control's composition), never a registrant's; the Container Apps environment comes from the environment's
   namespace (`checkAzureNamespaceTarget`); secrets are the container app's own, carried by the revision's PUT. It
-  deploys a contract application without files; its jobs run in the serving process (ADR-0080), so **an application
-  with a job never scales to zero and no older revision is ever reactivated**. `packages/control/src/azure/` composes it into Control; no
-  installation runs that yet.
+  deploys a contract application; its jobs run in the serving process (ADR-0080), the framework's own for files among
+  them, so **an application with a job or files never scales to zero and no older revision is ever reactivated**.
+  `packages/control/src/azure/` composes it into Control; no installation runs that yet.
+- **`application-files.ts`** and its client **`azure/blob-containers.ts`**: the container and the identity of an
+  environment with files, made by its deploy before the build. **The role's scope is that one container**: Azure would
+  accept the whole account from Control, so nothing but this client and its test holds it. The app alone runs as the
+  identity, never the migration job. A file kind with `scan: true` is refused.
 - **`application-database.ts`**: what a deploy takes of its namespace's server. **The provisioning URL goes into the
   migration job's secrets alone**; the app gets the runtime role's. A deploy whose server does not serve is refused
   before it builds, by what Azure answers, because the placement it is given predates Control's republish.
@@ -153,7 +157,8 @@ bun test
   a run whose answer was lost is not looked for: the deploy fails. A run state the reference does not list is `invalid_answer`. A service client
   builds its own Resource Manager client, so it reaches no other resource provider.
 - **`azure/container-apps.ts`**: `containerAppsClient(options, scope)`: `putContainerApp` (single revision mode, the
-  Consumption profile, a user-assigned identity that pulls the image and is kept from the containers, images by digest only, secrets in the
+  Consumption profile, a user-assigned identity that pulls the image and is kept from the containers, beside it the
+  one the application itself may be, images by digest only, secrets in the
   resource and named by a variable's `secret`, HTTP probes, the revision's suffix), `getContainerApp`, `getRevision`
   (by suffix: provisioning, running and health state, traffic), `putJob` (manual, one replica, no retry), `getJob`,
   `startJob` (as the job is defined, or the same job under another command and only the secrets it already holds;

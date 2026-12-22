@@ -26,7 +26,7 @@ checks a first live installation owes, are listed in `docs/reference/azure-platf
 ## What is built, and what is not
 
 Built: the foundation's template, Control's composition for Azure, the namespace's managed environment, an
-environment's pull identity, and the deploy of a contract application without files. `install` and
+environment's pull identity, and the deploy of a contract application, its files included. `install` and
 `upgrade` bring up IAM, Control and Operations with their scheduled jobs and databases, and the platform's proxy with
 the certificates of its three hosts, `admin` admits the first administrator, and `init` makes the sidecar repository
 whose workflow upgrades the installation from then on.
@@ -43,8 +43,10 @@ back to the previous commit. Until then the failed version may still be running:
 run on the application's data with its code, in turns with the previous version's. A job that only the previous version
 has may not run at all. Never activate an older revision in Azure by hand.
 
-Not built: files, private services, applications that own their database, and the backup before migrations that may change stored data. Control refuses a deploy that brings
-such a migration, also an application's first one when any of its migrations drops, empties or rewrites something.
+Not built: the virus scan of files (an application with a file kind of `scan: true` is refused), private services,
+applications that own their database, and the backup before migrations that may change stored data. Control refuses a
+deploy that brings such a migration, also an application's first one when any of its migrations drops, empties or
+rewrites something.
 
 ## The foundation
 
@@ -119,8 +121,7 @@ with the right to. The 7 days do not help then, because they are the account's o
 account within 14 days at best and does not promise it.
 
 **The account of the applications' files** is in the applications' group, with the same settings: no key, a week to bring
-a deleted blob back, no delete lock, one datacenter. It stays empty for now, because an application with files cannot be
-deployed yet.
+a deleted blob back, no delete lock, one datacenter. Control fills it ("An application's files").
 
 **The key vaults** hold the passwords and keys of the platform's services, one vault for each, read by that service's
 identity alone. They are empty after this deployment and `install` fills them. Owning the subscription does not open
@@ -238,9 +239,9 @@ restored database cannot be read, and no run makes a lost one anew.
 - A custom role on the applications' resource group, made by the template, with the actions Control's clients call and no
   other: reading and writing container apps and jobs, starting and stopping a job, managed environments and their
   managed certificates, subnets of the network, user-assigned identities, the setting that sends a namespace's logs to
-  the group's workspace, PostgreSQL servers with the right to join them to their DNS zone, and the registry's runs with
-  their source upload and log. It holds no wildcard, no delete, no role assignment, and nothing that writes the registry
-  itself or reads a credential of it. It may write any PostgreSQL server of that group, its administrator's password
+  the group's workspace, PostgreSQL servers with the right to join them to their DNS zone, containers of the group's
+  storage accounts (not what is in them), and the registry's runs with their source upload and log. It holds no
+  wildcard, no delete, no role assignment, and nothing that writes the registry itself or reads a credential of it. It may write any PostgreSQL server of that group, its administrator's password
   among it, so put no other server there. It may read the workspace's shared keys, which Azure asks
   for with that setting; the workspace takes no key, and Control may not change that. Each action's name
   is from Microsoft's documentation and unverified: a wrong one refuses a call of Control's and grants nothing more.
@@ -252,8 +253,8 @@ restored database cannot be read, and no run makes a lost one anew.
   under a second condition that names the environment's own repository.
 - The same administrator's role on the account of the applications' files, under the same condition with another role:
   `Storage Blob Data Contributor`, only for service principals, and never for a platform service's identity. So Control
-  can let an application's identity in, and cannot let in its own. It is not used yet. Control could give the role on the
-  whole account, not on one container alone: the condition cannot tell the two apart.
+  can let an application's identity in, and cannot let in its own. Control gives the role on one environment's container
+  each time. It could give it on the whole account: the condition cannot tell the two apart.
 - `Container Registry Repository Writer` on the registry, under a condition: Control's identity reads and writes the
   applications' repositories (those starting `fabrika/apps/`) and no other. A build runs in the registry as its
   caller, Control, because in this registry's mode a run has no access to the registry of its own; this role is what
@@ -273,8 +274,8 @@ Control's process reads these at start and refuses to start if any is missing. `
 foundation's outputs:
 
 - `FABRIKA_AZURE_CLIENT_ID`, `FABRIKA_AZURE_SUBSCRIPTION_ID`, `FABRIKA_AZURE_RESOURCE_GROUP`,
-  `FABRIKA_AZURE_LOCATION`, `FABRIKA_AZURE_REGISTRY`, `FABRIKA_AZURE_VIRTUAL_NETWORK`: the deployment's outputs of the
-  same names.
+  `FABRIKA_AZURE_LOCATION`, `FABRIKA_AZURE_REGISTRY`, `FABRIKA_AZURE_VIRTUAL_NETWORK`, `FABRIKA_AZURE_FILES_ACCOUNT`: the
+  deployment's outputs of the same names.
 - `FABRIKA_AZURE_BASE_IMAGE`: the Bun image applications build from, pinned by digest.
 - `FABRIKA_AZURE_PROXY_REPOSITORY`, `FABRIKA_AZURE_PROXY_COMMIT_SHA`: the public platform repository and the commit of
   the release being installed. A new namespace's proxy is pinned to them, and an upgrade does not move that pin.
@@ -299,8 +300,9 @@ Removing a namespace deletes nothing in Azure: delete its proxy's app first (`p�
 subnet, the pull identity of the proxy (`fabrika-proxy-…`), and its database server if it has one. **Azure deletes a
 server's backups with it**, so take a dump first if anyone may still ask for the data.
 
-Removing an application environment likewise leaves its pull identity. Deleting either identity by hand leaves its role
-assignment on the registry: delete the assignment too (it shows there as an unknown principal).
+Removing an application environment likewise leaves its pull identity, and its files with their identity. Deleting an
+identity by hand leaves its role assignment, on the registry or on the files' container: delete the assignment too (it
+shows there as an unknown principal).
 
 The logs of every namespace go to one Log Analytics workspace of the applications' group, `fabrika-applications`. Put no
 other Log Analytics workspace into that group: Control's role lets it read the keys of any workspace there.
@@ -340,6 +342,27 @@ The servers of all namespaces are in one subnet (`databases`) with no public end
 can open a connection to any of them; what stops it is that each server has its own passwords. Within one namespace the
 applications are not closed to each other: the job that migrates an application's schema runs that application's image
 with the server administrator's password.
+
+## An application's files
+
+An application that stores files gets a container of its own in the account of the applications' files, for each of its
+environments, and an identity of its own whose one right is on that container (`e…` and `fabrika-files-…`). Its deploy
+makes both, and the application alone runs as that identity: the job that migrates its database does not. The
+application must use `@fabrika/app` 0.9.0-dev.110 or newer, and none of its file kinds may ask for the virus scan.
+
+**Right after an environment's first deploy with files, an upload or a download may fail**: Azure can take up to ten
+minutes to apply a new right. The deploy asks for it before the build, so most of that time is usually over by then. If
+files still fail later, check that the identity holds `Storage Blob Data Contributor` on the container.
+
+**Bringing files back.** A deleted or overwritten file can be brought back for 7 days, by someone with
+`Storage Blob Data Contributor` on the container. The application's right includes deleting its whole container, which
+can be brought back for the same 7 days. **Do that before you deploy the application again**: a deploy makes an empty
+container where it finds none, and Azure brings a container back only while its name is free. Then deploy, which gives the
+right again.
+
+Nothing deletes a container or its identity: not a release that dropped its files, and not the removal of the
+environment. An environment registered again under the same names finds its files, so delete the container by hand when
+they must be gone, and the identity with it.
 
 ## An application's domain
 

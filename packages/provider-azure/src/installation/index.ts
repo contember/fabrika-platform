@@ -96,7 +96,7 @@ Each option is also read from the variable beside it:
                                                                      the registry's name unless named
   --files-account            FABRIKA_AZURE_FILES_ACCOUNT             the account of the applications' files, in the same form,
                                                                      <registry>files unless named
-  --key-vault-prefix         FABRIKA_AZURE_KEY_VAULT_PREFIX         what the five vaults' names start with, 3 to 16
+  --key-vault-prefix         FABRIKA_AZURE_KEY_VAULT_PREFIX          what the five vaults' names start with, 3 to 16
                                                                      characters, the registry's name unless named
   --control-identity         FABRIKA_AZURE_CONTROL_IDENTITY          fabrika-control unless named
 `

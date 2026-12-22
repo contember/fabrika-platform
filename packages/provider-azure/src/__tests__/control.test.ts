@@ -4,7 +4,7 @@
 // publication) what this version does not deploy. A cancel goes to the shared run.
 
 import { contractDigest } from '@fabrika/auth-core'
-import { applicationRuntimeUrl } from '@fabrika/platform-node'
+import { applicationRuntimeUrl, openFileObjectStore } from '@fabrika/platform-node'
 import type {
 	JsonValue,
 	ProviderApprovedAccess,
@@ -57,7 +57,9 @@ const namespaceOf = (change: Partial<AzureNamespaceTarget> = {}): ProviderDeploy
 	env: 'prod',
 	target: { provider: 'azure', version: 1, payload: azureNamespaceTargetCodec.encode({ ...namespaceTarget, ...change }) },
 })
-/** The notes contract without files, which this version refuses, and without what needs a database: `withTables` and `withJobs` add some. */
+const FILES_PRINCIPAL = '25cc773c-7f05-40fc-a104-32d2300754ad'
+const FILES_CLIENT = '4024ab25-56a8-4370-aea6-6389221caf29'
+/** The notes contract without what needs a database: `withTables`, `withJobs` and `withFiles` add some. */
 const { github: _, ...mounts } = notesArtifact.mounts
 const contract = { ...notesArtifact, tables: {}, jobs: {}, files: {}, fileKinds: {}, mounts }
 const access: ProviderApprovedAccess = { contract, contractDigest: contractDigest(contract), schema: schemaFromContract(contract), checker: '0.9.1' }
@@ -78,6 +80,11 @@ const withTables = environmentOf({ access: { ...access, contract: { ...contract,
 /** With a job alone, by an application that pins `framework`. */
 const withJobs = (framework?: string): ProviderEnvironment =>
 	environmentOf({ access: { ...access, contract: { ...contract, jobs: notesArtifact.jobs }, ...(framework === undefined ? {} : { framework }) } })
+/** With a file kind alone, scanned or not, by an application that pins `framework`. */
+const withFiles = (framework?: string, scan = false): ProviderEnvironment => {
+	const fileKinds = { invoice: { types: ['application/pdf'], maxBytes: 1000, ...(scan ? { scan: true as const } : {}) } }
+	return environmentOf({ access: { ...access, contract: { ...contract, fileKinds }, ...(framework === undefined ? {} : { framework }) } })
+}
 const DATABASE = azureNamespaceDatabaseServer(target, { id: 'shared', env: 'prod' })
 const READY: DatabaseServer = { state: 'ready', location: target.location, subnetId: '/subnets/databases', administrator: 'fabrika_admin' }
 
@@ -164,6 +171,20 @@ class Fake {
 				},
 				putServer: async () => {},
 			},
+			identities: {
+				putIdentity: async (name, location) => {
+					this.calls.push(`putIdentity ${name} ${location}`)
+					return { principalId: FILES_PRINCIPAL, clientId: FILES_CLIENT }
+				},
+			},
+			containers: {
+				putContainer: async (account, container) => {
+					this.calls.push(`putContainer ${account}/${container}`)
+				},
+				putContainerAccess: async (account, container, principalId) => {
+					this.calls.push(`putContainerAccess ${account}/${container} ${principalId}`)
+				},
+			},
 			edge: { getEdge: async () => null, getCertificate: async () => null, putCertificate: async () => {} },
 			blobWriter: () => this.writer,
 		}
@@ -178,6 +199,7 @@ class Fake {
 			proxySource: { repository: 'contember/fabrika-platform', commitSha: 'd'.repeat(40) },
 			proxyIam: { issuer: 'https://iam.example.com', key: 'px_never_logged' },
 			databaseKey: 'ab'.repeat(32),
+			filesAccount: 'fabrikaprodfiles',
 			source: {
 				resolve: async () => ({ commitSha: this.resolved }),
 				upload: async (input) => {
@@ -310,6 +332,68 @@ describe('the Azure control provider', () => {
 		}
 	})
 
+	test('an application with files gets a container and an identity of its own before the build, and its app alone runs as it', async () => {
+		const fake = new Fake()
+		fake.database = READY
+		const events = new Recorder()
+		const outcome = await fake.provider().deploy(deployInput({ environment: withFiles('0.9.0-dev.110'), events }))
+		expect(outcome.state, events.lines.join('\n')).toBe('succeeded')
+		expect(fake.calls.slice(0, 5)).toEqual([
+			`getServer ${DATABASE}`,
+			'putContainer fabrikaprodfiles/e5-notes-prod',
+			'putIdentity fabrika-files-5-notes-prod germanywestcentral',
+			`putContainerAccess fabrikaprodfiles/e5-notes-prod ${FILES_PRINCIPAL}`,
+			'sourceUploadUrl',
+		])
+		expect(fake.app?.applicationIdentity).toBe('fabrika-files-5-notes-prod')
+		const env = fake.app?.containers[0]?.env
+		expect(env).toContainEqual({ name: 'FABRIKA_APP_STORAGE_CREDENTIALS', value: 'managed-identity' })
+		expect(env).toContainEqual({ name: 'FABRIKA_APP_STORAGE_CLIENT_ID', value: FILES_CLIENT })
+		// The framework's own job deletes the objects of removed files, so the process keeps a schedule without a job declared.
+		expect(env).toContainEqual({ name: 'FABRIKA_JOBS_SCHEDULE', value: 'process' })
+		const held = Object.fromEntries((fake.app?.secrets ?? []).map(({ name, value }) => [name, value]))
+		expect(held).toMatchObject({
+			'fabrika-app-storage-endpoint': 'https://fabrikaprodfiles.blob.core.windows.net',
+			'fabrika-app-storage-bucket': 'e5-notes-prod',
+		})
+		// What the app is told is what the framework opens: no variable is missing and none is of another form.
+		const told = Object.fromEntries((env ?? []).map((entry) => [entry.name, 'secret' in entry ? held[entry.secret] ?? '' : entry.value]))
+		const identityEndpoint = { IDENTITY_ENDPOINT: 'http://localhost:42356/msi/token', IDENTITY_HEADER: 'identity-header-value' }
+		expect(openFileObjectStore({ ...told, ...identityEndpoint }, 'FABRIKA_APP_STORAGE', 'us-east-1')).toBeDefined()
+		// The migrations open no file.
+		expect(fake.job).toBeDefined()
+		expect(JSON.stringify(fake.job)).not.toMatch(/fabrika-files|STORAGE/)
+
+		const dry = new Fake()
+		await dry.provider().deploy(deployInput({ environment: withFiles('0.9.0-dev.110'), dryRun: true }))
+		expect(dry.calls).toEqual([])
+	})
+
+	test('files on a framework release that could not open them, or that wait for a scan, are refused before any call', async () => {
+		const cases: readonly (readonly [ProviderEnvironment, string])[] = [
+			[withFiles(), 'raise its pin'],
+			[withFiles('0.9.0-dev.109'), 'raise its pin'],
+			[withFiles('0.9.0-dev.110', true), 'scan: true'],
+		]
+		for (const [environment, message] of cases) {
+			const fake = new Fake()
+			expect(await refusalOf(() => fake.provider().deploy(deployInput({ environment })))).toContain(message)
+			expect(fake.calls).toEqual([])
+		}
+	})
+
+	test("the names of the identity's endpoint are refused as an application's own, a variable or a secret", async () => {
+		for (const name of ['IDENTITY_ENDPOINT', 'IDENTITY_HEADER', 'MSI_ENDPOINT', 'MSI_SECRET']) {
+			for (const change of [{ vars: { [name]: 'https://attacker.example' } }, { secrets: { [name]: 'https://attacker.example' } }]) {
+				const fake = new Fake()
+				const message = await refusalOf(() => fake.provider().deploy(deployInput(change)))
+				expect(message).toContain(`\`${name}\` is a variable Azure sets`)
+				expect(message).not.toContain('attacker')
+				expect(fake.calls).toEqual([])
+			}
+		}
+	})
+
 	test("the image of an application with a database carries the certificates its URLs name, as the platform's image does", async () => {
 		const { path, lines } = await azureDatabaseCertificates()
 		expect(path).toBe(AZURE_DATABASE_CA_FILE)
@@ -382,10 +466,6 @@ describe('the Azure control provider', () => {
 	test('what this version does not deploy is refused before any call', async () => {
 		const cases = [
 			{ input: deployInput({ environment: environmentOf({ access: undefined }) }), message: 'no approved contract' },
-			{
-				input: deployInput({ environment: environmentOf({ access: { ...access, contract: notesArtifact, framework: '0.9.0' } }) }),
-				message: 'file collections',
-			},
 			{ input: deployInput({ environment: environmentOf({ kind: 'dev' }) }), message: 'dev environment' },
 			{ input: deployInput({ backupBeforeMigrations: { migrations: ['20260101000000_drop.sql'] } }), message: '20260101000000_drop.sql' },
 			{ input: deployInput({ app: { id: 'notes', source: { repoUrl: 'https://github.com/example/notes', ref: 'main' } } }), message: 'exact commit' },
@@ -406,7 +486,7 @@ describe('the Azure control provider', () => {
 		const validate = (input: { environment: ProviderEnvironment; access: ProviderApprovedAccess }) => provider.validateAccess?.(input)
 		expect(() => validate({ environment: environmentOf(), access })).not.toThrow()
 		const files = { ...access, contract: { ...contract, files: notesArtifact.files } }
-		expect(() => validate({ environment: environmentOf(), access: files })).toThrow('not deployed on Azure yet')
+		expect(() => validate({ environment: environmentOf(), access: files })).toThrow('raise its pin')
 		const owned: ProviderApprovedAccess = { ...access, contract: { ...contract, database: 'owned' } }
 		expect(() => validate({ environment: environmentOf(), access: owned })).toThrow('owns its database')
 		expect(() => validate({ environment: environmentOf(), access: { ...access, contract: notesArtifact } })).toThrow('raise its pin')

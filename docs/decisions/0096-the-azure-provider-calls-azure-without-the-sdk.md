@@ -88,7 +88,9 @@ level.
 - An application's process can ask for the token of the identity that opens its files. The framework takes
   `IDENTITY_ENDPOINT` and `IDENTITY_HEADER` out of the environment before the application loads, as it does ECS's
   variables, which stops a copy and not hostile code in the same process (backlog 301). So the identity a provider names
-  for the files is given the application's own container and nothing more. The provider does not make one yet.
+  for the files is given the application's own container and nothing more, and the job that migrates its database, which
+  opens no file, does not run as it. The older names Azure may set for the same endpoint, `MSI_ENDPOINT` and
+  `MSI_SECRET`, leave the environment too, and a deploy refuses an application's own variable by any of the four.
 - No installation changes: the package is private and builds nothing an existing installation runs.
 
 ## Alternatives considered

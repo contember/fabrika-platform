@@ -72,6 +72,14 @@ The design this page serves is [ADR-0096](../decisions/0096-the-azure-provider-c
   previous release after a rollout that failed is not built: the operator deploys again. Until then a revision
   that booted and failed its health check gets no traffic but may run due jobs with its own code, in turns with the
   previous one (the provider stops no revision), and a job only the previous version declares may miss its runs.
+- `application-files.ts` and `azure/blob-containers.ts`: a deploy of an application with files. Before the build it makes
+  the environment's container in the installation's account for files and an identity whose one right,
+  `Storage Blob Data Contributor`, has that container as its scope. The assigner role's condition would let Control name
+  the whole account, so the scope is held by the code and its test alone. The app runs as that identity beside its pull
+  identity (`lifecycle: 'Main'`, so the app's container gets its tokens), and the migration job does not. The process
+  also keeps the schedule of the framework's own job, which deletes the objects of removed files. A framework release
+  before 0.9.0-dev.110, which cannot open Blob Storage, is refused at publication and at the deploy. Nothing deletes a
+  container or an identity.
 - `packages/control/src/azure/`: Control's composition for Azure, its variables listed at the top of `provider.ts`.
 - `installation/`: the foundation's template (`fabrika platform plan --provider=azure` prints it and calls nothing)
   and the operator's guide (`fabrika platform guide --provider=azure`). The template is deployed at the subscription
@@ -114,7 +122,7 @@ The design this page serves is [ADR-0096](../decisions/0096-the-azure-provider-c
     Each of the five platform identities also reads the platform's repositories (`fabrika/platform/`), which Control
     cannot write. A second storage account (`<registry>files` unless named) is for the applications' files, with the
     settings of the platform's. Control may assign one role on it and in it, `Storage Blob Data Contributor`, and never to
-    a platform service's identity, so it cannot read a file by its own. The account is empty: no deploy uses it yet.
+    a platform service's identity, so it cannot read a file by its own. The deploys fill it (`application-files.ts`).
 
   Control's role covers the applications' group alone, so it never reaches its own identity or a platform service's.
   The outputs are Control's `FABRIKA_AZURE_*` variables and `fabrika_coordinates`, the envelope of ADR-0092 §3 that
@@ -196,8 +204,8 @@ The design this page serves is [ADR-0096](../decisions/0096-the-azure-provider-c
   role assigned on each of them, and never its own. It can still run code as any of those five, because it writes the
   platform's apps. So a person has to approve each run in GitHub's Environment.
 
-Not built, and refused: a contract's files, its private services (ADR-0097) and a database the application owns
-(ADR-0098). What is left, in order, is
+Not built, and refused: a file kind that waits for a virus scan, a contract's private services (ADR-0097) and a
+database the application owns (ADR-0098). What is left, in order, is
 [backlog item 326](../backlog/326-the-azure-provider-to-a-first-real-installation.md).
 
 **The build's push runs as Control.** By Microsoft's page "Azure ABAC repository permissions in Azure Container
@@ -302,7 +310,7 @@ Open points of the foundation:
 
 A service opens its store from its own prefix, `FABRIKA_CONTROL_RUN_LOGS` or `FABRIKA_OPERATIONS_BLOB`
 (`openBlobStore` in `@fabrika/platform-node`), and an application's runtime opens its files' store from
-`FABRIKA_APP_STORAGE` (`openFileObjectStore`). No deploy writes the application's variables yet. On Azure they are:
+`FABRIKA_APP_STORAGE` (`openFileObjectStore`), which its deploy writes. On Azure they are:
 
 | Variable               | Value                                                                    |
 | ---------------------- | ------------------------------------------------------------------------ |
@@ -312,7 +320,8 @@ A service opens its store from its own prefix, `FABRIKA_CONTROL_RUN_LOGS` or `FA
 | `<prefix>_CLIENT_ID`   | the service identity's client id: a name, not a credential               |
 
 A region, an addressing style or a key pair beside them is refused. `IDENTITY_ENDPOINT` and `IDENTITY_HEADER` come from
-the platform.
+the platform, which may set the older `MSI_ENDPOINT` and `MSI_SECRET` beside them. No application may name a variable or
+a secret of its own by any of the four, because the framework would send its request for a token there.
 
 - The bearer is for the resource `https://storage.azure.com/`, and the requests are at `x-ms-version` `2026-04-06`.
 - A value of known length is one `Put Blob`. A stream is blocks of 4 MiB and one `Put Block List`, so a write that
@@ -442,3 +451,8 @@ verified: whether Azure accepts the identity's token for the container is a live
     in Azure, may create schemas in the `postgres` database and the two roles from SCRAM verifiers, that nothing Azure
     puts into that database fails the check of the roles' reach (ADR-0017), and that the image's Bun accepts the
     server's certificate.
+18. A deploy with a file kind: that Control's role is enough to make the container, a second time as well, and its
+    assigner role to give the identity its right on it, how long that right takes against the build's minutes, that the
+    app gets a token of this identity while it still gets none of its pull identity (check 1, now with both on one app),
+    that the identity is refused another environment's container, that the migration job gets no token of it, and which of
+    `MSI_ENDPOINT` and `MSI_SECRET` Azure still sets.

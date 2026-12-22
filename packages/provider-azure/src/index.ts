@@ -16,6 +16,7 @@ export {
 	type AcrRunState,
 } from './azure/acr'
 export { ARM_ORIGIN, type ArmClient, armClient, type ArmClientOptions, type ArmScope, AzureError } from './azure/arm'
+export { type BlobContainersClient, blobContainersClient } from './azure/blob-containers'
 export { BLOB_BLOCK_BYTES, type BlobBlockWriter, blobBlockWriter, type BlobBlockWriterOptions, isBlobUploadUrl } from './azure/blob-upload'
 export {
 	CONTAINER_APPS_API_VERSION,
@@ -35,10 +36,10 @@ export {
 } from './azure/container-apps'
 export {
 	type ManagedEnvironment,
+	type ManagedIdentity,
 	type PlacementClient,
 	placementClient,
 	type PlacementState,
-	type PullIdentity,
 	type Subnet,
 } from './azure/placement'
 export { AZURE_BUILD_TASK, AZURE_BUILD_TASK_WITH_SECRET, type AzureBuildInput, azureBuildRun, azureImageTag } from './build'
