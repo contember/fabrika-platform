@@ -317,8 +317,9 @@ export default createPage()
 
 /** An invited user's label IS their email, so the second line has to say something else. */
 function secondaryIdentity(user: PrincipalListItem): string {
-	if (user.email !== null && user.email !== user.label) return user.email
-	if (user.externalId !== null && user.externalId !== user.label) return user.externalId
+	const label = user.label.toLowerCase()
+	if (user.email !== null && user.email.toLowerCase() !== label) return user.email
+	if (user.externalId !== null && user.externalId.toLowerCase() !== label) return user.externalId
 	// Never the id: a UUID tells a reader nothing the name above did not.
 	return user.status === 'invited' ? 'Invited, not signed in yet' : user.status === 'disabled' ? 'Disabled' : ''
 }

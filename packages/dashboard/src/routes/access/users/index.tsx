@@ -20,8 +20,9 @@ const USERS_QUERY: QueryLanguage<'status'> = {
 }
 
 /**
- * The users the list shows: a status filter and words against name, e-mail and external id. Disabled accounts are left
- * out unless `showDisabled` is on or the status filter asks for them.
+ * The users the list shows: a status filter and words against name, e-mail and external id. Only the unfiltered list
+ * leaves disabled accounts out (unless `showDisabled` is on): someone who searches for a person finds them, disabled
+ * or not, rather than "No users match".
  */
 export function visibleUsers(
 	users: readonly PrincipalListItem[],
@@ -30,8 +31,7 @@ export function visibleUsers(
 	const q = query.trim().toLowerCase()
 	return users.filter((user) => {
 		if (status !== '' && user.status !== status) return false
-		if (status === '' && !showDisabled && user.status === 'disabled') return false
-		if (q === '') return true
+		if (q === '') return status !== '' || showDisabled || user.status !== 'disabled'
 		return [user.label, user.email, user.externalId].some((value) => value !== null && value.toLowerCase().includes(q))
 	})
 }
@@ -81,8 +81,8 @@ export default createPage()
 					live
 					aside={`${shown.length} of ${data.users.length}`}
 				/>
-				{/* A disabled account is kept, not gone: hidden by default so the list is the people who can sign in, one click away. */}
-				{disabled > 0 && status !== 'disabled' && (
+				{/* A disabled account is kept, not gone: hidden from the unfiltered list, one click away. A filter or a search shows it. */}
+				{disabled > 0 && status === '' && query.trim() === '' && (
 					<p className="hint">
 						<button type="button" className="link-btn" aria-pressed={showDisabled} onClick={() => setShowDisabled((value) => !value)}>
 							{showDisabled ? `Hide ${disabled} disabled` : `Show ${disabled} disabled`}
@@ -118,7 +118,7 @@ export default createPage()
 								{user.affiliation === 'external' && (
 									<>
 										{' '}
-										<Chip title="A person from outside the organization, who holds only partner roles">partner</Chip>
+										<Chip title="A person from outside the organization, who holds only roles its application declares external">external</Chip>
 									</>
 								)}
 								{/* An invited user's label is the address: said once. The external id is on the person's page. */}

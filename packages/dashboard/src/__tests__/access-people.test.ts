@@ -18,20 +18,30 @@ const user = (id: string, status: PrincipalListItem['status'], label = `${id}@ex
 	createdAt: 1_760_000_000,
 })
 
-const USERS = [user('ada', 'active'), user('bo', 'invited'), user('cy', 'disabled')]
+const USERS = [
+	user('ada', 'active'),
+	{ ...user('bo', 'invited', 'Bo Lind'), externalId: 'idp-00031' },
+	user('cy', 'disabled'),
+]
 const ids = (users: readonly PrincipalListItem[]) => users.map((one) => one.id)
 
 describe('Users', () => {
-	test('a disabled account is hidden until the reader asks for it', () => {
+	test('the unfiltered list hides a disabled account until the reader asks for it', () => {
 		expect(ids(visibleUsers(USERS, { status: '', query: '', showDisabled: false }))).toEqual(['ada', 'bo'])
 		expect(ids(visibleUsers(USERS, { status: '', query: '', showDisabled: true }))).toEqual(['ada', 'bo', 'cy'])
 		// Filtering to disabled shows them whatever the toggle says.
 		expect(ids(visibleUsers(USERS, { status: 'disabled', query: '', showDisabled: false }))).toEqual(['cy'])
+		expect(ids(visibleUsers(USERS, { status: 'active', query: '', showDisabled: true }))).toEqual(['ada'])
+	})
+
+	test('a search finds a disabled person too, rather than answering that nobody matches', () => {
+		expect(ids(visibleUsers(USERS, { status: '', query: 'cy', showDisabled: false }))).toEqual(['cy'])
 	})
 
 	test('words match the name, the address and the external id', () => {
-		expect(ids(visibleUsers(USERS, { status: '', query: 'ADA', showDisabled: false }))).toEqual(['ada'])
-		expect(ids(visibleUsers(USERS, { status: '', query: 'cy', showDisabled: false }))).toEqual([])
+		expect(ids(visibleUsers(USERS, { status: '', query: 'bo lind', showDisabled: false }))).toEqual(['bo'])
+		expect(ids(visibleUsers(USERS, { status: '', query: 'ADA@EXAMPLE', showDisabled: false }))).toEqual(['ada'])
+		expect(ids(visibleUsers(USERS, { status: '', query: 'idp-00031', showDisabled: false }))).toEqual(['bo'])
 	})
 })
 

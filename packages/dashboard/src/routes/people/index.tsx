@@ -172,7 +172,7 @@ function PeopleTable({ app, members, onDone }: { app: AdministeredAppDto; member
 							{member.affiliation === 'external' && (
 								<>
 									{' '}
-									<Chip title="A person from outside the organization, who holds only partner roles">partner</Chip>
+									<Chip title="A person from outside the organization, who holds only roles its application declares external">external</Chip>
 								</>
 							)}
 							{/* The address is said once when it is the label too. */}
