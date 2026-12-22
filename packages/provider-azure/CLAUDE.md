@@ -89,8 +89,9 @@ bun test
   PostgreSQL server, whose administrator's password is a secure parameter and never in an output or the coordinates;
   `platform-storage.ts`: one identity per service, and the storage account, which takes no key, with a container per
   service that keeps objects; `platform-vaults.ts`: a key vault for each identity, which it alone reads, for the
-  services' passwords and keys) and the applications' (network, registry, Control's custom role and three role
-  assignments: the role, the conditioned right to assign the repository reader, and the repository writer on
+  services' passwords and keys) and the applications' (network, registry, the account of the
+  applications' files, Control's custom role and four role assignments: the role, the conditioned rights to assign the
+  repository reader on the registry and the blob contributor on that account, and the repository writer on
   `fabrika/apps/` that a build pushes with; and each platform service's right to read `fabrika/platform/`).
   **A platform resource goes into the platform's group, never the applications'**: Control's role covers every app, job
   and identity of the latter. `guide.md` is the operator's procedure and says plainly what is not built. A new command goes into `COMMANDS` and the usage

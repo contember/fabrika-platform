@@ -32,7 +32,10 @@ The foundation the template holds:
 - the virtual network with no subnet of its own; every subnet in it is a namespace's, made by Control, and the module
   ignores them (`ignore_changes = [subnet]`) so an apply never removes one;
 - the registry, in the ABAC repository mode, with no admin user and no anonymous pull;
-- Control's custom role of the applications' group with the actions Control's clients call and no other, the right to assign the repository reader on the registry, and the repository writer on `fabrika/apps/`.
+- Control's custom role of the applications' group with the actions Control's clients call and no other, the right to
+  assign the repository reader on the registry, and the repository writer on `fabrika/apps/`;
+- in `files.tf` the storage account of the applications' files, empty, and Control's right to assign the one role on its
+  blobs, never to a platform service's identity.
 
 `installation/` is a root module. Copy it, at the release tag the installation runs, into the operator's own
 infrastructure repository, add a backend block there (`azurerm` in a storage account outside both of the
@@ -46,8 +49,8 @@ tofu apply -var-file=installation.tfvars
 
 `installation.tfvars` names `subscription_id`, `resource_group`, `location` and `registry`;
 `platform_resource_group`, `virtual_network`, `address_space`, `platform_address_space`, `database_server`,
-`database_geo_backup`, `storage_account`, `key_vault_prefix` and `control_identity` have the template path's defaults.
-Each is held to the form the installation model holds it to. Applying needs what the template's deployment needs: the
+`database_geo_backup`, `storage_account`, `files_account`, `key_vault_prefix` and `control_identity` have the template
+path's defaults. Each is held to the form the installation model holds it to. Applying needs what the template's deployment needs: the
 right to create resource groups in the subscription and to define and assign roles in them (Owner, or User Access
 Administrator beside Contributor).
 
@@ -61,20 +64,20 @@ the value typed in stays in the shell's history.
 them to the location's paired region. Changing it later replaces the server, which `prevent_destroy` refuses. The guide
 (`src/installation/guide.md`) says what it gives and costs.
 
-**Keep the state private all the same.** It holds the two shared keys of the Log Analytics workspace and the two of the
+**Keep the state private all the same.** It holds the two shared keys of the Log Analytics workspace and the two of each
 storage account, which the provider exports. They open nothing while the workspace's local authentication and the
-account's shared key access are off, as the module keeps them.
+accounts' shared key access are off, as the module keeps them.
 
 The output `fabrika_coordinates` is the envelope fabrika reads (`readAzureCoordinates` in
 `src/installation/coordinates.ts`): the subscription, both groups, the location, the registry, the virtual network, the
-names of the database server and the storage account, what the key vaults' names start with, and Control's identity. It
+names of the database server and the two storage accounts, what the key vaults' names start with, and Control's identity. It
 holds no credential. `tofu output -json` prints it.
 
-Removing either resource group, the registry, the database server, the storage account or a key vault ends the
+Removing either resource group, the registry, the database server, a storage account or a key vault ends the
 installation or loses its data: every namespace's environment, every image, Control's identity and the platform's data
-and keys are in them. All of them, and the storage account's containers, are under `prevent_destroy`, so a plan that
+and keys are in them. All of them, and the platform's containers, are under `prevent_destroy`, so a plan that
 would delete or replace one (a changed `resource_group`, `platform_resource_group`, `location`, `registry`,
-`database_server`, `storage_account` or `key_vault_prefix` among them) stops. The database server also has a delete lock,
+`database_server`, `storage_account`, `files_account` or `key_vault_prefix` among them) stops. The database server also has a delete lock,
 which stops a deletion from outside the module, its resource group's included. Removing the installation on purpose means
 editing the module; the vaults' names then stay taken for 90 days.
 

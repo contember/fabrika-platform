@@ -31,7 +31,7 @@ export const STORAGE_API_VERSION = '2026-09-01'
  */
 export const BLOB_CONTRIBUTOR_ROLE = 'ba92f5b4-2d11-453d-a403-e96b0029c9fe'
 /** How long a deleted or overwritten blob, and a deleted container, can be brought back. */
-export const PLATFORM_STORAGE_SOFT_DELETE_DAYS = 7
+export const STORAGE_SOFT_DELETE_DAYS = 7
 export const RUN_LOGS_CONTAINER = 'run-logs'
 export const OPERATIONS_CONTAINER = 'operations'
 
@@ -65,13 +65,46 @@ export function platformIdentityResources(model: AzureInstallationModel): readon
 	}))
 }
 
+/**
+ * A storage account no key opens, and how long it keeps what was deleted: the platform's here, and the one of the
+ * applications' files in their group (`template.ts`).
+ */
+export function storageAccountResources(account: string, location: string): readonly TemplateResource[] {
+	const kept = { enabled: true, days: STORAGE_SOFT_DELETE_DAYS }
+	return [
+		{
+			type: 'Microsoft.Storage/storageAccounts',
+			apiVersion: STORAGE_API_VERSION,
+			name: account,
+			location,
+			kind: 'StorageV2',
+			sku: { name: 'Standard_LRS' },
+			properties: {
+				accessTier: 'Hot',
+				allowSharedKeyAccess: false,
+				allowBlobPublicAccess: false,
+				allowCrossTenantReplication: false,
+				isLocalUserEnabled: false,
+				minimumTlsVersion: 'TLS1_2',
+				supportsHttpsTrafficOnly: true,
+				publicNetworkAccess: 'Enabled',
+			},
+		},
+		{
+			type: 'Microsoft.Storage/storageAccounts/blobServices',
+			apiVersion: STORAGE_API_VERSION,
+			name: `${account}/default`,
+			dependsOn: [`[resourceId('Microsoft.Storage/storageAccounts', '${account}')]`],
+			properties: { deleteRetentionPolicy: kept, containerDeleteRetentionPolicy: kept },
+		},
+	]
+}
+
 /** The storage account, its two containers and each one's role assignment, for the platform's group. */
 export function platformStorageResources(model: AzureInstallationModel): readonly TemplateResource[] {
 	const account = model.storageAccount
 	const names = platformIdentities(model)
-	const accountId = `[resourceId('Microsoft.Storage/storageAccounts', '${account}')]`
 	const serviceId = `[resourceId('Microsoft.Storage/storageAccounts/blobServices', '${account}', 'default')]`
-	const kept = { enabled: true, days: PLATFORM_STORAGE_SOFT_DELETE_DAYS }
 	const container = (name: string, identity: string): readonly TemplateResource[] => {
 		const containerId = `resourceId('Microsoft.Storage/storageAccounts/blobServices/containers', '${account}', 'default', '${name}')`
 		return [
@@ -97,31 +130,7 @@ export function platformStorageResources(model: AzureInstallationModel): readonl
 		]
 	}
 	return [
-		{
-			type: 'Microsoft.Storage/storageAccounts',
-			apiVersion: STORAGE_API_VERSION,
-			name: account,
-			location: model.location,
-			kind: 'StorageV2',
-			sku: { name: 'Standard_LRS' },
-			properties: {
-				accessTier: 'Hot',
-				allowSharedKeyAccess: false,
-				allowBlobPublicAccess: false,
-				allowCrossTenantReplication: false,
-				isLocalUserEnabled: false,
-				minimumTlsVersion: 'TLS1_2',
-				supportsHttpsTrafficOnly: true,
-				publicNetworkAccess: 'Enabled',
-			},
-		},
-		{
-			type: 'Microsoft.Storage/storageAccounts/blobServices',
-			apiVersion: STORAGE_API_VERSION,
-			name: `${account}/default`,
-			dependsOn: [accountId],
-			properties: { deleteRetentionPolicy: kept, containerDeleteRetentionPolicy: kept },
-		},
+		...storageAccountResources(account, model.location),
 		...container(RUN_LOGS_CONTAINER, names.control),
 		...container(OPERATIONS_CONTAINER, names.operations),
 	]

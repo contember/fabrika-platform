@@ -112,7 +112,9 @@ The design this page serves is [ADR-0096](../decisions/0096-the-azure-provider-c
     platform service's identity (so Control cannot take a service's right to pull its image), and the
     repository writer role on the applications' repositories (`fabrika/apps/`) alone, which a build's run pushes with.
     Each of the five platform identities also reads the platform's repositories (`fabrika/platform/`), which Control
-    cannot write.
+    cannot write. A second storage account (`<registry>files` unless named) is for the applications' files, with the
+    settings of the platform's. Control may assign one role on it and in it, `Storage Blob Data Contributor`, and never to
+    a platform service's identity, so it cannot read a file by its own. The account is empty: no deploy uses it yet.
 
   Control's role covers the applications' group alone, so it never reaches its own identity or a platform service's.
   The outputs are Control's `FABRIKA_AZURE_*` variables and `fabrika_coordinates`, the envelope of ADR-0092 §3 that

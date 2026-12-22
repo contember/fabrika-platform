@@ -34,6 +34,8 @@ export const DATABASE_SERVER = /^(?=.{3,63}$)[a-z0-9]+(?:-[a-z0-9]+)*$/
 
 /** A storage account's name: 3 to 24 lowercase letters and digits. */
 export const STORAGE_ACCOUNT = /^[a-z0-9]{3,24}$/
+/** The account of the applications' files, when the operator names none: the registry's name with this suffix. */
+export const AZURE_FILES_ACCOUNT_SUFFIX = 'files'
 
 /**
  * What the names of the platform's key vaults start with: 3 to 16 lowercase letters, digits and single hyphens, a letter
@@ -67,6 +69,11 @@ export interface AzureInstallationModel {
 	/** The platform's storage account, in the platform's group; its name is unique in Azure. The registry's name unless named. */
 	readonly storageAccount: string
 	/**
+	 * The storage account of the applications' files, in the applications' group; its name is unique in Azure. The
+	 * registry's name with `files` unless named.
+	 */
+	readonly filesAccount: string
+	/**
 	 * What the names of the platform's key vaults start with (`platform-vaults.ts`); each vault's name is unique in Azure.
 	 * The registry's name unless named.
 	 */
@@ -83,6 +90,7 @@ export type AzureInstallationChoices = Pick<AzureInstallationModel, 'location' |
 	readonly databaseServer?: string
 	readonly databaseGeoBackup?: boolean
 	readonly storageAccount?: string
+	readonly filesAccount?: string
 	readonly keyVaultPrefix?: string
 	readonly controlIdentity?: string
 }
@@ -128,6 +136,7 @@ export function azureInstallationModel(choices: AzureInstallationChoices): Azure
 		databaseServer: choices.databaseServer ?? `${choices.registry}${AZURE_DATABASE_SERVER_SUFFIX}`,
 		databaseGeoBackup: choices.databaseGeoBackup ?? false,
 		storageAccount: choices.storageAccount ?? choices.registry,
+		filesAccount: choices.filesAccount ?? `${choices.registry}${AZURE_FILES_ACCOUNT_SUFFIX}`,
 		keyVaultPrefix: choices.keyVaultPrefix ?? choices.registry,
 		controlIdentity: choices.controlIdentity ?? AZURE_DEFAULT_CONTROL_IDENTITY,
 	}
@@ -164,6 +173,14 @@ export function azureInstallationModel(choices: AzureInstallationChoices): Azure
 				: 'the storage account is not 3 to 24 lowercase letters and digits',
 		)
 	}
+	if (!STORAGE_ACCOUNT.test(model.filesAccount)) {
+		refuse(
+			choices.filesAccount === undefined
+				? "the account of the applications' files, the registry's name with files, is over 24 characters: name it"
+				: "the account of the applications' files is not 3 to 24 lowercase letters and digits",
+		)
+	}
+	if (model.filesAccount === model.storageAccount) refuse("the account of the applications' files is the platform's storage account: they are two")
 	if (!KEY_VAULT_PREFIX.test(model.keyVaultPrefix)) {
 		refuse(
 			choices.keyVaultPrefix === undefined

@@ -112,6 +112,11 @@ export interface AzureFoundationFacts {
 		/** Each container with the service whose identity holds the role on it. */
 		readonly containers: Readonly<Record<string, PlatformIdentity>>
 	}
+	/**
+	 * Control's right on the account of the applications' files, whose settings are `storage`'s: its condition is the
+	 * registry's with the role on a container in the reader's place.
+	 */
+	readonly files_role_assigner: AzureFoundationFacts['role_assigner']
 	/** The platform's key vaults (`installation/platform-vaults.ts`); what their names start with is a choice, not a fact. */
 	readonly vaults: {
 		readonly sku: string
@@ -340,6 +345,23 @@ function storageFacts(template: AzureGroupTemplate, model: AzureInstallationMode
 	}
 }
 
+/** Refuses an account of the applications' files with other settings than the platform's: the module gives both the same. */
+function checkFilesAccount(applications: AzureGroupTemplate, platform: AzureGroupTemplate, model: AzureInstallationModel): void {
+	for (const type of ['Microsoft.Storage/storageAccounts', 'Microsoft.Storage/storageAccounts/blobServices']) {
+		const settings = (template: AzureGroupTemplate, account: string): string => {
+			const { name, dependsOn: _, ...rest } = platformResource(template, type)
+			if (text(name, `${type} name`).split('/')[0] !== account) throw new Error(`tofu: ${type} is not of the account the model names`)
+			return JSON.stringify(rest)
+		}
+		if (settings(applications, model.filesAccount) !== settings(platform, model.storageAccount)) {
+			throw new Error("tofu: the account of the applications' files has other settings than the platform's")
+		}
+	}
+	if (applications.resources.some((entry) => entry['type'] === 'Microsoft.Storage/storageAccounts/blobServices/containers')) {
+		throw new Error("tofu: the template makes a container in the account of the applications' files")
+	}
+}
+
 /** A Log Analytics workspace's settings. */
 const workspaceFacts = (properties: Resource): WorkspaceFacts => ({
 	sku: text(record(properties['sku'], 'workspace sku')['name'], 'workspace sku'),
@@ -402,12 +424,15 @@ export function azureFoundationFacts(): AzureFoundationFacts {
 	const role = record(definition['properties'], 'role definition')
 	const [permissions] = Array.isArray(role['permissions']) ? role['permissions'] : []
 	const registryProperties = record(registry['properties'], 'registry')
-	/** The conditioned assignments of the built-in role `roleId`, one for each of `services`, all under one condition. */
+	const registryScope = `Microsoft.ContainerRegistry/registries/${witness.registry}`
+	/** The conditioned assignments of the built-in role `roleId` on `scope`, one for each of `services`, all under one condition. */
 	const assignment = (
 		roleId: string,
 		services: readonly PlatformIdentity[],
+		scope = registryScope,
 	): { readonly role_id: string; readonly condition: string; readonly condition_version: string } => {
 		const found = ofType('Microsoft.Authorization/roleAssignments')
+			.filter((resource) => resource['scope'] === scope)
 			.map((resource) => record(resource['properties'], 'role assignment'))
 			.filter((properties) => typeof properties['roleDefinitionId'] === 'string' && properties['roleDefinitionId'].includes(`'${roleId}'`))
 		const principals = new Set(found.map((properties) => properties['principalId']))
@@ -425,6 +450,8 @@ export function azureFoundationFacts(): AzureFoundationFacts {
 		}
 	}
 	const assigner = assignment(ROLE_ASSIGNER_ROLE, ['control'])
+	const filesAssigner = assignment(ROLE_ASSIGNER_ROLE, ['control'], `Microsoft.Storage/storageAccounts/${witness.filesAccount}`)
+	checkFilesAccount(template, azurePlatformGroupTemplate(witness), witness)
 	return {
 		control_role: {
 			description: text(role['description'], 'role description'),
@@ -449,6 +476,7 @@ export function azureFoundationFacts(): AzureFoundationFacts {
 		identities: { iam, operations, proxy, setup },
 		platform_reader: assignment(REPOSITORY_READER_ROLE, PLATFORM_IDENTITIES),
 		storage: storageFacts(azurePlatformGroupTemplate(witness), witness),
+		files_role_assigner: { ...filesAssigner, condition: assignerCondition(filesAssigner.condition) },
 		vaults: vaultFacts(azurePlatformGroupTemplate(witness), witness),
 		coordinates_version: AZURE_COORDINATES_VERSION,
 	}

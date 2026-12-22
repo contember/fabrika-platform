@@ -41,6 +41,7 @@ const OUTPUTS = {
 				virtualNetwork: 'fabrika',
 				databaseServer: 'fabrikaprod-platform',
 				storageAccount: 'fabrikaprod',
+				filesAccount: 'fabrikaprodfiles',
 				keyVaultPrefix: 'fabrikaprod',
 				control: {
 					clientId: 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee',

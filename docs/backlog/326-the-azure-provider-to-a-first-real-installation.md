@@ -45,8 +45,9 @@ In the order an operator meets them; each is done when its part of the reference
    exists yet (item 8). An application's logs are kept, in a workspace of the applications' group.
 6. **A contract with files is refused.** One with a database is deployed on its namespace's Flexible Server, but for
    migrations that need a backup first (item 8), and its jobs run in the serving process (N7). The runtime stores
-   files on Blob Storage already (N6), and keeps the identity endpoint's variables from the application's own code. Still
-   to do is the provider's part: a container and an identity for an application's files, and the virus scan.
+   files on Blob Storage already (N6), and keeps the identity endpoint's variables from the application's own code. The
+   foundation makes the account for them and lets Control give an identity the role on its blobs. Still to do is the
+   deploy's part: a container and an identity for each application environment, and the virus scan.
 7. **No suite runs the module or the checks**: the OpenTofu module planned against a mock provider in CI (as
    provider-aws's `tofu` job does, with the lock file of item 1), and the reference page's live checks as a suite gated on `FABRIKA_LIVE_AZURE_*`
    that nothing in CI sets. Nor does CI run the server half of `packages/platform-node`'s `postgres-tls.test.ts`
