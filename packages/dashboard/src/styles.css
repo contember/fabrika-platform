@@ -3436,6 +3436,66 @@ tr.row-link:has(a.row-link-target:focus-visible) > td {
 	display: none;
 }
 
+/* The decision a page exists for, under its head: whose turn, how far, until when, and the two acts. The run's tint
+   marks it as the one place that waits for the reader. */
+.decision-plate {
+	background: var(--wash-run);
+	/* `Decide` scrolls the plate to the top, where the sticky, folded page head would cover its first line. */
+	scroll-margin-top: 5rem;
+}
+
+.decision-plate > .card-body {
+	display: flex;
+	flex-direction: column;
+	gap: var(--s-3);
+}
+
+.decision-plate .hint {
+	margin: 0;
+}
+
+.decision-plate .passkey-check {
+	background: var(--tile);
+}
+
+.decision-plate-head {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: baseline;
+	gap: var(--s-1) var(--s-4);
+}
+
+.decision-plate-actions {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: var(--s-2);
+}
+
+/* `Decide` in the head brings the plate back, so it shows only once the head has folded over the scrolled page. */
+.page-head .decide-jump {
+	display: none;
+}
+
+[data-folded='true'] .page-head .decide-jump {
+	display: inline-flex;
+}
+
+/* What a decision made on this page did, at the top where the reader is sent. */
+.decided-notice {
+	margin-bottom: var(--s-4);
+	background: var(--wash-ok);
+	color: var(--ink);
+}
+
+.decided-notice > .icon {
+	color: var(--lamp-ok);
+}
+
+.decided-notice p {
+	margin: 0;
+}
+
 /* A list that reads as a table on a wide screen and as a stack of entries on a narrow one, where a table would hide
    its decision past the right edge: each row becomes one entry of its cells in reading order, a cell marked
    `stack-full` takes a line of its own, its actions stretch to the width, and nothing scrolls sideways. */
@@ -4234,8 +4294,9 @@ td.row-actions > * + * {
 }
 
 /* A decision or change waiting for its passkey check on IAM's page: what is not saved yet, the steps, until when. */
+/* Marked by the run tint over the whole notice: a coloured edge on a rounded box bends into a bracket. */
 .passkey-check {
-	border-left: 3px solid var(--lamp-run);
+	background: var(--wash-run);
 }
 
 .passkey-check-body {
@@ -5238,6 +5299,28 @@ th.numeric {
 	margin-left: var(--s-2);
 }
 
+/* How many of a group's rows need closer review: the warn colour as text, since every row carries its own badge. */
+.change-group > summary > .closer-count {
+	color: var(--lamp-run);
+}
+
+/* On a phone a group's heading wraps under its title instead of squeezing it. */
+@media (max-width: 860px) {
+	.change-group > summary {
+		flex-wrap: wrap;
+		row-gap: var(--s-1);
+	}
+
+	/* In a card the entry takes the card's inset, and its outer cells drop the inset they carry as table cells. */
+	.card-body.flush > .table-wrap.stack-narrow > table > tbody > tr {
+		padding-inline: var(--s-5);
+	}
+
+	.card-body.flush > .table-wrap.stack-narrow > table > tbody > tr > td:is(:first-child, :last-child) {
+		padding-inline: 0;
+	}
+}
+
 .change-group {
 	margin-top: var(--s-3);
 }
@@ -5380,17 +5463,35 @@ th.numeric {
 	margin: 0 0 var(--s-2);
 }
 
-.agent-text {
-	font-family: var(--font-mono);
-	overflow-wrap: anywhere;
+/* Words the agent wrote, inside Fabrika's own sentence: set apart by the run tint, in the text face, since a reason or a
+   name is prose, not code. The tint is not the only mark (ADR-0050: escaped and marked so): inline, the words stand in
+   quotation marks, so they read as quoted on a phone, in a screen reader, and for a reader who cannot tell the tint. */
+span.agent-text::before {
+	content: '\201C';
+	color: var(--ink-3);
 }
 
+span.agent-text::after {
+	content: '\201D';
+	color: var(--ink-3);
+}
+
+.agent-text {
+	padding: 0 3px;
+	border-radius: var(--r-1);
+	background: var(--wash-run);
+	overflow-wrap: anywhere;
+	box-decoration-break: clone;
+	-webkit-box-decoration-break: clone;
+}
+
+/* A block the agent sent as it was (a commit message, a raw input): literal, so monospace, under the same tint. */
 pre.agent-text {
 	margin: 2px 0 0;
 	padding: var(--s-2) var(--s-3);
-	border-left: 3px solid var(--lamp-run);
 	border-radius: var(--r-2);
-	background: var(--tile);
+	background: var(--wash-run);
+	font-family: var(--font-mono);
 	white-space: pre-wrap;
 	max-height: 16rem;
 	overflow: auto;

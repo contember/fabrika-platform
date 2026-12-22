@@ -2,6 +2,7 @@ import { useEffect, useReducer, useRef, useState } from 'react'
 import { type DecisionFailure, decisionFailure, type PasskeyCheck } from '../lib/decision-step-up'
 import { fmtTimeMs } from '../lib/format'
 import { DecisionFailureNotice } from './DecisionFailureNotice'
+import { Icon } from './Icon'
 
 /**
  * A decision waiting for its passkey check, which says plainly that nothing is saved yet, how to finish and until when.
@@ -15,6 +16,7 @@ export function PasskeyCheckPrompt<T>({ check: issued, onDone, onCancel, describ
 }) {
 	const [check, setCheck] = useState(issued)
 	const [busy, setBusy] = useState(false)
+	const [opened, setOpened] = useState(false)
 	const [failure, setFailure] = useState<{ readonly of: 'continue' | 'renew'; readonly failure: DecisionFailure } | null>(null)
 	const expired = useExpired(check.deadline)
 	const lead = useRef<HTMLParagraphElement>(null)
@@ -50,6 +52,8 @@ export function PasskeyCheckPrompt<T>({ check: issued, onDone, onCancel, describ
 		setFailure(null)
 		try {
 			setCheck(await check.renew())
+			// A renewed check has a new link that has not been opened yet: it is the next step again, not Continue.
+			setOpened(false)
 		} catch (cause) {
 			setFailure({ of: 'renew', failure: describeFailure(cause) })
 		}
@@ -91,8 +95,18 @@ export function PasskeyCheckPrompt<T>({ check: issued, onDone, onCancel, describ
 						)
 						: (
 							<>
-								<a className="btn" href={check.url} target="_blank" rel="noopener noreferrer">Open the passkey check</a>
-								<button type="button" className="primary" disabled={busy} aria-busy={busy} onClick={() => void proceed()}>
+								{/* The step to take next is the filled one: the check until it was opened, then Continue. */}
+								<a
+									className={opened ? 'btn' : 'btn primary'}
+									href={check.url}
+									target="_blank"
+									rel="noopener noreferrer"
+									onClick={() => setOpened(true)}
+								>
+									<Icon name="lock" size={14} />
+									Open the passkey check
+								</a>
+								<button type="button" className={opened ? 'primary' : undefined} disabled={busy} aria-busy={busy} onClick={() => void proceed()}>
 									{busy ? 'Recording…' : 'Continue'}
 								</button>
 							</>

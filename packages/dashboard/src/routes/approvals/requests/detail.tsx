@@ -1,16 +1,18 @@
 import { createPage, Link } from '@buzola/router'
 import { ACTION_CATEGORIES, ALL_ENVIRONMENTS, type ApprovalRequestState, isFinalApprovalRequestState } from '@fabrika/control-contract'
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { roleSummary } from '../../../components/AccessMap'
 import { ConfirmDialog } from '../../../components/ConfirmDialog'
 import { DecisionFailureNotice, StepUpHint } from '../../../components/DecisionFailureNotice'
 import { Icon } from '../../../components/Icon'
 import { PasskeyCheckPrompt } from '../../../components/PasskeyCheckPrompt'
 import { Chip, type Lamp, Status } from '../../../components/Status'
+import { Words } from '../../../components/Words'
 import { type AccessMapRoleDto, api, ApiError, type ApprovalRequestDto, type ApprovalRequestText } from '../../../lib/api'
+import { type DecidedOutcome, decidedOutcome, DECISION_PLATE_ID, requestPageTurn } from '../../../lib/approval-turn'
 import { type DecisionFailure, decisionFailure, type PasskeyCheck, startDecision } from '../../../lib/decision-step-up'
 import { categoryLabel, requesterBlocks, requesterBlockText } from '../../../lib/environment-protection'
-import { fmtBytes, fmtDate } from '../../../lib/format'
+import { fmtAgo, fmtBytes, fmtDate } from '../../../lib/format'
 import { consoleSession } from '../../../lib/session'
 
 // One approval request (ADR-0083 §8), mobile-first: who asks, through which client or key, exactly what its kind says
@@ -24,37 +26,107 @@ export default createPage()
 		return { request, me: session.principal?.id ?? null }
 	})
 	.route('/approvals/requests/:id')
-	.render(({ data, invalidate }) => {
-		const { request } = data
-		return (
-			<>
-				<div className="page-head">
-					<Link to="approvals" className="back-link">
-						<Icon name="chevron-left" size={14} />
-						All approvals
-					</Link>
-					<div className="page-head-row">
-						<div>
-							<h1>
-								Request for <Link to="apps/detail" params={{ id: request.appId }}>{request.appId}</Link>
-							</h1>
-							<div className="subtitle">
-								<Chip>{requestEnvLabel(request.env)}</Chip>
-								<span className="dot-sep">{requestCategoryLabel(request.category)}</span>
-							</div>
-						</div>
-						<div className="row-actions">
-							<Status lamp={requestLamp(request.state)}>{REQUEST_STATE_TEXT[request.state]}</Status>
+	.render(({ data, invalidate }) => <RequestPage request={data.request} me={data.me} onDecided={invalidate} />)
+
+/**
+ * The title says what is asked and where, the decision plate stands under the head while the request waits, and the
+ * request's own words follow. A decision made here is confirmed at the top of the page.
+ */
+function RequestPage({ request, me, onDecided }: { request: ApprovalRequestDto; me: string | null; onDecided: () => void }) {
+	const [decided, setDecided] = useState<'approve' | 'reject' | null>(null)
+	const notice = useRef<HTMLDivElement>(null)
+	useEffect(() => {
+		if (decided === null) return
+		notice.current?.scrollIntoView({ block: 'center' })
+		notice.current?.focus({ preventScroll: true })
+	}, [decided])
+	const waiting = request.state === 'pending' && decided === null
+	const now = Math.floor(Date.now() / 1000)
+	// The folded head's Decide points at the plate only when the plate holds this reader's move.
+	const yourMove = waiting && request.deadline > now && requestPageTurn(request, me).lamp === 'wait'
+	return (
+		<>
+			<div className="page-head">
+				<Link to="approvals" className="back-link">
+					<Icon name="chevron-left" size={14} />
+					All approvals
+				</Link>
+				<div className="page-head-row">
+					<div>
+						<h1>
+							{requestCategoryLabel(request.category)} · <Link to="apps/detail" params={{ id: request.appId }}>{request.appId}</Link>
+						</h1>
+						<div className="subtitle">
+							<Chip>{requestEnvLabel(request.env)}</Chip>
+							<span className="dot-sep">
+								<RequestSummary request={request} />
+							</span>
 						</div>
 					</div>
+					<div className="row-actions">
+						<Status lamp={requestLamp(request.state)}>{REQUEST_STATE_TEXT[request.state]}</Status>
+						{yourMove && (
+							<button
+								type="button"
+								className="accent small decide-jump"
+								onClick={() => document.getElementById(DECISION_PLATE_ID)?.scrollIntoView({ behavior: 'smooth', block: 'start' })}
+							>
+								Decide
+							</button>
+						)}
+					</div>
 				</div>
-				<ApprovalRequestView request={request} />
-				{request.raw !== undefined && <RequestRaw id={request.id} raw={request.raw} />}
-				<RequestOutcome request={request} />
-				{request.state === 'pending' && <RequestDecision request={request} me={data.me} now={Math.floor(Date.now() / 1000)} onDone={invalidate} />}
-			</>
-		)
-	})
+			</div>
+			{decided !== null && (
+				<div ref={notice} tabIndex={-1} className="notice decided-notice" role="status">
+					<Icon name="check" size={16} />
+					<p>
+						<strong>
+							{decidedRequestText(
+								decidedOutcome(decided, { stillWaiting: request.state === 'pending', firstApproverId: request.partialApproval?.principalId ?? null }, me),
+								request.state,
+							)}
+						</strong>{' '}
+						<Link to="approvals">Back to Approvals</Link>
+					</p>
+				</div>
+			)}
+			{waiting && (
+				<RequestDecision
+					request={request}
+					me={me}
+					now={now}
+					onDone={(decision) => {
+						setDecided(decision)
+						onDecided()
+					}}
+				/>
+			)}
+			<ApprovalRequestView request={request} />
+			{request.raw !== undefined && <RequestRaw id={request.id} raw={request.raw} />}
+			<RequestOutcome request={request} />
+		</>
+	)
+}
+
+const DECIDED_TEXT: Record<DecidedOutcome, string> = {
+	refused: 'Refused. Nothing it asks for happens.',
+	approved: 'Approved. It is being carried out now.',
+	first: 'Your approval is recorded. A second, different person carries it out.',
+	recorded: 'Your approval is recorded.',
+}
+
+/** After an approval that completed it, what became of the request, as refetched: it may already have failed. */
+const APPROVED_TEXT: Readonly<Partial<Record<ApprovalRequestState, string>>> = {
+	executed: 'Approved. It is done.',
+	failed: 'Approved, but carrying it out failed. The outcome below says why.',
+	stale: 'Approved, but it went out of date before it ran, so it changed nothing.',
+	unknown: 'Approved. Whether it was carried out is not known yet; the outcome below says more.',
+}
+
+export function decidedRequestText(outcome: DecidedOutcome, state: ApprovalRequestState): string {
+	return (outcome === 'approved' ? APPROVED_TEXT[state] : undefined) ?? DECIDED_TEXT[outcome]
+}
 
 export const REQUEST_STATE_TEXT: Readonly<Record<ApprovalRequestState, string>> = {
 	pending: 'Waiting for a decision',
@@ -100,7 +172,9 @@ export function requestCategoryLabel(category: string): string {
 /** One piece of the request's text: the agent's own is set apart and says so; a time is formatted as the page's other dates. */
 function Text({ part }: { part: ApprovalRequestText }) {
 	const text = part.at === undefined ? part.text : fmtDate(part.at)
-	return part.agent ? <span className="agent-text" title="Written by the agent, not by Fabrika">{text}</span> : <>{text}</>
+	if (part.agent) return <span className="agent-text" title="Written by the agent, not by Fabrika">{text}</span>
+	// Control's own words quote an identifier in backticks, as the access diff does.
+	return part.at === undefined ? <Words text={text} /> : <>{text}</>
 }
 
 /** The kind's one-sentence summary of what approving does. */
@@ -274,22 +348,31 @@ export function RequestDecision({ request, me, now, onDone }: {
 	request: ApprovalRequestDto
 	me: string | null
 	now: number
-	onDone: () => void
+	onDone: (decision: 'approve' | 'reject') => void
 }) {
 	const [busy, setBusy] = useState(false)
 	const [failure, setFailure] = useState<DecisionFailure | null>(null)
 	const [rejecting, setRejecting] = useState(false)
 	const [check, setCheck] = useState<PasskeyCheck<void> | null>(null)
+	const [pending, setPending] = useState<'approve' | 'reject'>('approve')
 
 	if (request.deadline <= now) {
-		return <p className="hint">Nobody decided this request before {fmtDate(request.deadline)}, so it expired and changes nothing.</p>
+		return (
+			<section id={DECISION_PLATE_ID} className="card decision-plate" aria-label="Decision">
+				<div className="card-body">
+					<p className="hint">Nobody decided this request before {fmtDate(request.deadline)}, so it expired and changes nothing.</p>
+				</div>
+			</section>
+		)
 	}
 	const approvedByMe = request.partialApproval !== undefined && request.partialApproval.principalId === me
 	const blocked = requesterBlocks(request.requesterMayApprove, request.requester.personId, me)
+	const turn = requestPageTurn(request, me)
 
 	async function decide(decision: 'approve' | 'reject') {
 		setBusy(true)
 		setFailure(null)
+		setPending(decision)
 		const item = { id: request.id, decision, inputDigest: request.inputDigest }
 		try {
 			const started = await startDecision(
@@ -301,7 +384,7 @@ export function RequestDecision({ request, me, now, onDone }: {
 				'decision',
 			)
 			if (started.kind === 'posted') {
-				onDone()
+				onDone(decision)
 				return
 			}
 			setCheck(started.check)
@@ -311,17 +394,23 @@ export function RequestDecision({ request, me, now, onDone }: {
 		setBusy(false)
 	}
 
+	const given = request.approvers === 2
+		? request.partialApproval === undefined
+			? 'Two different people approve it: none has yet'
+			: `1 of 2 approvals given, by ${request.partialApproval.label} ${fmtAgo(request.partialApproval.at)}`
+		: null
 	return (
-		<>
-			<section>
-				{request.described && <p className="hint">Approving carries it out now, as you, with the requester recorded beside you.</p>}
-				{request.described && request.approvers === 2 && (
-					<p className="hint">
-						{request.partialApproval === undefined
-							? 'Two different people approve this request: the first approval is recorded, and the second carries it out.'
-							: `${request.partialApproval.label} approved it ${fmtDate(request.partialApproval.at)}; a second, different person carries it out.`}
-					</p>
-				)}
+		<section id={DECISION_PLATE_ID} className="card decision-plate" aria-label="Decision">
+			<div className="card-body">
+				<div className="decision-plate-head">
+					<Status lamp={turn.lamp}>{turn.text}</Status>
+					{request.described && given !== null && <span className="muted small">{given}</span>}
+					<span className="muted small">Decide by {fmtDate(request.deadline)}</span>
+				</div>
+				<p className="hint">
+					{request.described ? 'Approving carries it out now, as you, with the requester recorded beside you. ' : ''}
+					Refusing changes nothing; the agent may ask again.
+				</p>
 				<StepUpHint stepUp={request.stepUp} item="request" />
 				{check !== null
 					? (
@@ -331,13 +420,13 @@ export function RequestDecision({ request, me, now, onDone }: {
 								// As after a decision without a passkey: nothing to decide again while the page refetches.
 								setBusy(true)
 								setCheck(null)
-								onDone()
+								onDone(pending)
 							}}
 							onCancel={() => setCheck(null)}
 						/>
 					)
 					: (
-						<div className="row-actions">
+						<div className="decision-plate-actions">
 							{!request.described
 								? <span className="muted decision-note">This Control cannot show what the request does, so it cannot be approved here.</span>
 								: approvedByMe
@@ -346,22 +435,15 @@ export function RequestDecision({ request, me, now, onDone }: {
 								? <span className="muted decision-note">{requesterBlockText(blocked, 'request')}</span>
 								: (
 									<button type="button" className="primary" disabled={busy} onClick={() => void decide('approve')}>
-										{busy ? 'Recording…' : 'Approve'}
+										{busy && pending === 'approve' ? 'Recording…' : 'Approve'}
 									</button>
 								)}
+							<button type="button" className="danger" disabled={busy} onClick={() => setRejecting(true)}>
+								Refuse
+							</button>
 						</div>
 					)}
 				{failure !== null && <DecisionFailureNotice failure={failure} />}
-			</section>
-			<div className="danger-zone">
-				<div className="danger-zone-copy">
-					<strong>Refuse this request</strong>
-					Nothing changes. The agent may ask again.
-				</div>
-				<span className="spacer" />
-				<button type="button" className="danger" disabled={busy || check !== null} onClick={() => setRejecting(true)}>
-					Refuse
-				</button>
 			</div>
 			{rejecting && (
 				<ConfirmDialog
@@ -372,6 +454,6 @@ export function RequestDecision({ request, me, now, onDone }: {
 					onClose={() => setRejecting(false)}
 				/>
 			)}
-		</>
+		</section>
 	)
 }

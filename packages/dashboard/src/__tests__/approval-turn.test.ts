@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test'
-import { waitingTurn } from '../lib/approval-turn'
+import { decidedOutcome, waitingTurn } from '../lib/approval-turn'
 import { tallyLine } from '../routes/approvals/index'
 
 const OPEN = { requesterMayApprove: true, requesterPersonId: 'user-ana', firstApproverId: null }
@@ -18,6 +18,17 @@ describe('whose turn a waiting item is', () => {
 	test('the asker waits for another person only where the asker may not approve', () => {
 		expect(waitingTurn({ ...OPEN, requesterMayApprove: false }, 'user-ana')).toEqual({ lamp: 'idle', text: 'You asked, another person decides' })
 		expect(waitingTurn(OPEN, 'user-ana').lamp).toBe('wait')
+	})
+})
+
+describe('how a decision made on a detail page ended', () => {
+	test('it is worded from the item after the decision, not from what the page held before', () => {
+		// Somebody else gave the first approval after the page loaded: this approval completed it.
+		expect(decidedOutcome('approve', { stillWaiting: false, firstApproverId: 'user-cy' }, 'user-bo')).toBe('approved')
+		expect(decidedOutcome('approve', { stillWaiting: true, firstApproverId: 'user-bo' }, 'user-bo')).toBe('first')
+		// The refetch has not landed yet: the page does not guess.
+		expect(decidedOutcome('approve', { stillWaiting: true, firstApproverId: null }, 'user-bo')).toBe('recorded')
+		expect(decidedOutcome('reject', { stillWaiting: true, firstApproverId: null }, 'user-bo')).toBe('refused')
 	})
 })
 

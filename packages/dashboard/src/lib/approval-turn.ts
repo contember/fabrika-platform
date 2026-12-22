@@ -43,6 +43,43 @@ export function requestTurn(request: ApprovalRequestDto, viewerId: string | null
 	}, viewerId)
 }
 
+/**
+ * A request's turn on its own page. Unlike the list, the page is open to its requester too, who may read it without the
+ * right to decide, and nothing on the page says whether this reader holds that right. Control's requester is the same
+ * principal through the same OAuth client, and a console session has none, so only a request asked with a key the
+ * reader holds lets the reader in as its requester; an agent's request reaches the console only through the right to
+ * decide. That requester is never told it is their turn: the plate still offers what the environment allows, and
+ * Control answers it.
+ */
+export function requestPageTurn(request: ApprovalRequestDto, viewerId: string | null): { readonly lamp: Lamp; readonly text: string } {
+	const turn = requestTurn(request, viewerId)
+	if (turn.lamp === 'wait' && viewerId !== null && request.requester.credential === 'key' && request.requester.principal.id === viewerId) {
+		return { lamp: 'idle', text: 'You asked, an approver decides' }
+	}
+	return turn
+}
+
+/** The decision plate's anchor on a detail page, which the folded head's `Decide` scrolls to. */
+export const DECISION_PLATE_ID = 'decision'
+
+/**
+ * How a decision made on a detail page ended, read from the item as the page holds it after the decision, never from
+ * what it held before: another person may have given the first of two approvals meanwhile, so this one completed it.
+ * `recorded` is the moment before the refetch lands, when the page cannot tell yet.
+ */
+export type DecidedOutcome = 'refused' | 'approved' | 'first' | 'recorded'
+
+export function decidedOutcome(
+	decision: 'approve' | 'reject',
+	item: { readonly stillWaiting: boolean; readonly firstApproverId: string | null },
+	viewerId: string | null,
+): DecidedOutcome {
+	if (decision === 'reject') return 'refused'
+	if (!item.stillWaiting) return 'approved'
+	if (viewerId !== null && item.firstApproverId === viewerId) return 'first'
+	return 'recorded'
+}
+
 export function planTurn(plan: ApprovalPlanDto, viewerId: string | null) {
 	return waitingTurn({
 		requesterMayApprove: plan.requesterMayApprove,

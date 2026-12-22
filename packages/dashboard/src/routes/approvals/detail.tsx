@@ -8,7 +8,7 @@ import {
 	requesterPersonId,
 	type SubjectRow,
 } from '@fabrika/control-contract'
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { AccessMapView, showsAccessMap } from '../../components/AccessMap'
 import { CloserReview } from '../../components/CloserReview'
 import { ConfirmDialog } from '../../components/ConfirmDialog'
@@ -38,9 +38,10 @@ import {
 	type SurfaceEndpointDto,
 } from '../../lib/api'
 import { planCoverageSplit } from '../../lib/approval-plans'
+import { type DecidedOutcome, decidedOutcome, DECISION_PLATE_ID, deployTurn } from '../../lib/approval-turn'
 import { type DecisionFailure, decisionFailure, type PasskeyCheck, startDecision } from '../../lib/decision-step-up'
 import { changeWaits, requesterBlocks, requesterBlockText } from '../../lib/environment-protection'
-import { fmtDate, shortRef, shortSha } from '../../lib/format'
+import { fmtAgo, fmtDate, shortRef, shortSha } from '../../lib/format'
 import { consoleSession } from '../../lib/session'
 
 // One access change (ADR-0050 §7): who gains access first, grouped by caller, then what changes in data and runtime,
@@ -54,94 +55,162 @@ export default createPage()
 		return { approval, me: session.principal?.id ?? null }
 	})
 	.route('/approvals/:id')
-	.render(({ data, invalidate }) => {
-		const { approval } = data
-		const { run } = approval
-		const waiting = run.status === 'awaiting_approval'
-		const stage = approvalStage(approval)
+	.render(({ data, invalidate }) => <ApprovalPage approval={data.approval} me={data.me} onDecided={invalidate} />)
 
-		return (
-			<>
-				<div className="page-head">
-					<Link to="approvals" className="back-link">
-						<Icon name="chevron-left" size={14} />
-						All approvals
-					</Link>
-					<div className="page-head-row">
-						<div>
-							<h1>
-								Access change of <Link to="apps/detail" params={{ id: run.appId }}>{run.appId}</Link>
-							</h1>
-							<div className="subtitle">
-								<Chip>{run.env}</Chip>
-								<span className="dot-sep" />
-								<Link to="runs/detail" params={{ id: run.id }}>
-									run <code>{run.id.slice(0, 8)}</code>
-								</Link>
-								<span className="dot-sep">{run.actor ?? run.trigger}</span>
-							</div>
+/**
+ * The page answers "what do I do here" first: while the run waits, the decision plate stands under the head, and the
+ * change it decides follows, to read before or after deciding. Once the plate scrolls away the folded head offers
+ * `Decide`, which brings it back. A decision made here is confirmed at the top of the page.
+ */
+function ApprovalPage({ approval, me, onDecided }: { approval: ApprovalDto; me: string | null; onDecided: () => void }) {
+	const { run } = approval
+	const waiting = run.status === 'awaiting_approval'
+	const stage = approvalStage(approval)
+	const [decided, setDecided] = useState<'approve' | 'reject' | null>(null)
+	const notice = useRef<HTMLDivElement>(null)
+	const now = Math.floor(Date.now() / 1000)
+	// The folded head's Decide points at the plate only when the plate holds this reader's move.
+	const yourMove = waiting && decided === null && (approval.deadline === undefined || approval.deadline > now)
+		&& deployTurn(approval, me).lamp === 'wait'
+
+	useEffect(() => {
+		if (decided === null) return
+		notice.current?.scrollIntoView({ block: 'center' })
+		notice.current?.focus({ preventScroll: true })
+	}, [decided])
+
+	return (
+		<>
+			<div className="page-head">
+				<Link to="approvals" className="back-link">
+					<Icon name="chevron-left" size={14} />
+					All approvals
+				</Link>
+				<div className="page-head-row">
+					<div>
+						<h1>
+							Access change of <Link to="apps/detail" params={{ id: run.appId }}>{run.appId}</Link>
+						</h1>
+						<div className="subtitle">
+							<Chip>{run.env}</Chip>
+							<span className="dot-sep" />
+							<Link to="runs/detail" params={{ id: run.id }}>
+								run <code>{run.id.slice(0, 8)}</code>
+							</Link>
+							<span className="dot-sep" title={run.actor ?? run.trigger}>{actorLabel(approval)}</span>
 						</div>
-						<div className="row-actions">
-							<Status lamp={stage.lamp}>{stage.text}</Status>
-							<RunStatus status={run.status} />
-						</div>
+					</div>
+					<div className="row-actions">
+						<Status lamp={stage.lamp}>{stage.text}</Status>
+						{yourMove && (
+							<button
+								type="button"
+								className="accent small decide-jump"
+								onClick={() => document.getElementById(DECISION_PLATE_ID)?.scrollIntoView({ behavior: 'smooth', block: 'start' })}
+							>
+								Decide
+							</button>
+						)}
 					</div>
 				</div>
+			</div>
 
-				{approval.request !== undefined && <DeployRequestView request={approval.request} approval={approval} />}
+			{decided !== null && (
+				<div ref={notice} tabIndex={-1} className="notice decided-notice" role="status">
+					<Icon name="check" size={16} />
+					<p>
+						<strong>
+							{DECIDED_TEXT[decidedOutcome(decided, { stillWaiting: waiting, firstApproverId: approval.partialApproval?.principalId ?? null }, me)]}
+						</strong>{' '}
+						<Link to="approvals">Back to Approvals</Link>
+					</p>
+				</div>
+			)}
 
-				<section>
-					<div className="detail-grid">
-						<Field label="Ref">
-							<code>{shortRef(run.ref)}</code>
-						</Field>
-						<Field label="Commit">
-							<code>{shortSha(run.commitSha)}</code>
-						</Field>
-						<Field label="Compared with">
-							{approval.baselineRunId === null
-								? <span className="muted">nothing published yet</span>
-								: (
-									<Link to="runs/detail" params={{ id: approval.baselineRunId }}>
-										run <code>{approval.baselineRunId.slice(0, 8)}</code>
-									</Link>
-								)}
-						</Field>
-						<Field label="Created">{fmtDate(run.createdAt)}</Field>
-						{approval.supersededBy !== undefined && (
-							<Field label="Superseded by">
-								<Link to="runs/detail" params={{ id: approval.supersededBy }}>
-									run <code>{approval.supersededBy.slice(0, 8)}</code>
+			{waiting && decided === null && (
+				<Decision
+					approval={approval}
+					me={me}
+					now={now}
+					onDone={(decision) => {
+						setDecided(decision)
+						onDecided()
+					}}
+				/>
+			)}
+
+			{approval.request !== undefined && <DeployRequestView request={approval.request} approval={approval} />}
+
+			<section>
+				<div className="detail-grid">
+					<Field label="Run">
+						<RunStatus status={run.status} />
+					</Field>
+					<Field label="Ref">
+						<code>{shortRef(run.ref)}</code>
+					</Field>
+					<Field label="Commit">
+						<code>{shortSha(run.commitSha)}</code>
+					</Field>
+					<Field label="Compared with">
+						{approval.baselineRunId === null
+							? <span className="muted">nothing published yet</span>
+							: (
+								<Link to="runs/detail" params={{ id: approval.baselineRunId }}>
+									run <code>{approval.baselineRunId.slice(0, 8)}</code>
 								</Link>
-							</Field>
-						)}
-						{approval.approval !== null && (
-							<Field label={approval.approval.holds ? 'Approved' : 'Approval lapsed'} wide>
-								{approval.approval.label} · {fmtDate(approval.approval.approvedAt)}
-							</Field>
-						)}
+							)}
+					</Field>
+					<Field label="Created">{fmtDate(run.createdAt)}</Field>
+					{approval.supersededBy !== undefined && (
+						<Field label="Superseded by">
+							<Link to="runs/detail" params={{ id: approval.supersededBy }}>
+								run <code>{approval.supersededBy.slice(0, 8)}</code>
+							</Link>
+						</Field>
+					)}
+					{approval.approval !== null && (
+						<Field label={approval.approval.holds ? 'Approved' : 'Approval lapsed'} wide>
+							{approval.approval.label} · {fmtDate(approval.approval.approvedAt)}
+						</Field>
+					)}
+				</div>
+			</section>
+
+			<PlanAwareChange approval={approval} />
+
+			{approval.accessMap !== undefined && showsAccessMap(approval.accessMap) && (
+				<section>
+					<div className="section-head">
+						<Icon name="shield" size={15} />
+						<h2>Access by role, after this change</h2>
 					</div>
+					<p className="hint">
+						What each role may do once the run publishes: the actions it holds, the endpoints that require each one, and the tables and people they reach.
+					</p>
+					<AccessMapView map={approval.accessMap} />
 				</section>
+			)}
+		</>
+	)
+}
 
-				<PlanAwareChange approval={approval} />
+const DECIDED_TEXT: Record<DecidedOutcome, string> = {
+	refused: 'Refused. The run fails and nothing is published.',
+	approved: 'Approved. The deploy runs now.',
+	first: 'Your approval is recorded. A second, different person deploys it.',
+	recorded: 'Your approval is recorded.',
+}
 
-				{approval.accessMap !== undefined && showsAccessMap(approval.accessMap) && (
-					<section>
-						<div className="section-head">
-							<Icon name="shield" size={15} />
-							<h2>Access by role, after this change</h2>
-						</div>
-						<p className="hint">
-							What each role may do once the run publishes: the actions it holds, the endpoints that require each one, and the tables and people they reach.
-						</p>
-						<AccessMapView map={approval.accessMap} />
-					</section>
-				)}
-
-				{waiting && <Decision approval={approval} me={data.me} now={Math.floor(Date.now() / 1000)} onDone={invalidate} />}
-			</>
-		)
-	})
+/**
+ * Who started the run, as a person reads it: the person behind an agent's or a key's request by name, any other run by
+ * its actor. The raw actor stays in the tooltip.
+ */
+function actorLabel(approval: ApprovalDto): string {
+	const { request, run } = approval
+	if (request === undefined) return run.actor ?? run.trigger
+	return `${request.principal.label}, ${request.credential === 'oauth' ? 'through an agent' : 'with a key'}`
+}
 
 /**
  * The change as the approver reads it: its impact, who gains access, what changes in data and runtime, and every line
@@ -407,15 +476,17 @@ export function GroupCard(
 					<Words text={title} />
 				</h3>
 				<span className="muted small">{tallyText(group)}</span>
+				{/* A count, not another badge: each row below carries the mark itself. */}
 				{closer > 0 && (
-					<span className="badge badge-warn">
-						{closer === 1 ? (callers ? '1 endpoint needs' : '1 needs') : `${closer} ${callers ? 'endpoints ' : ''}need`} closer review, below
+					<span className="small closer-count">
+						{closer === 1 ? (callers ? '1 endpoint needs' : '1 needs') : `${closer} ${callers ? 'endpoints ' : ''}need`} closer review
 					</span>
 				)}
 			</summary>
 			<div className="card-body flush">
 				<Table
 					colSpan={columns}
+					layout="stack-narrow"
 					head={
 						<tr>
 							<th>{callers ? 'Endpoint' : 'Subject'}</th>
@@ -474,11 +545,11 @@ function GroupRow(
 				<SubjectName row={row} />
 			</td>
 			{callers && <td className="wrap">{requirement === null ? <span className="muted">nothing</span> : <Words text={requirement} />}</td>}
-			<td>
+			<td className="stack-full">
 				<ChangeLines changes={row.changes} crossOrigins={crossOrigins} inRow={callers} />
 			</td>
 			{callers && endpoints !== null && (
-				<td className="wrap">
+				<td className="wrap stack-full">
 					<InFrontOf surface={surface} changes={row.changes} />
 				</td>
 			)}
@@ -734,30 +805,41 @@ export function DeployRequestView({ request, approval }: { request: DeployReques
 }
 
 /**
- * Approve (the page's one constructive step) or refuse. Only a person signed in to the console can do either. `me` is
- * the signed-in principal and `now` the time in unix seconds: past the deadline Control refuses both, and the first of
- * two approvers may refuse but not approve again. A decision that takes a passkey waits for its check on IAM's page.
+ * The decision plate: whose turn it is, how many approvals are given, until when, and the two acts, approve (the page's
+ * one filled button) and refuse (quiet, and confirmed in a dialog). Only a person signed in to the console can do
+ * either. `me` is the signed-in principal and `now` the time in unix seconds: past the deadline Control refuses both, and
+ * the first of two approvers may refuse but not approve again. A decision that takes a passkey waits for its check on
+ * IAM's page.
  */
 export function Decision({ approval, me, now, onDone }: {
 	approval: ApprovalDto
 	me: string | null
 	now: number
-	onDone: () => void
+	onDone: (decision: 'approve' | 'reject') => void
 }) {
 	const [busy, setBusy] = useState(false)
 	const [failure, setFailure] = useState<DecisionFailure | null>(null)
 	const [rejecting, setRejecting] = useState(false)
 	const [check, setCheck] = useState<PasskeyCheck<void> | null>(null)
+	const [pending, setPending] = useState<'approve' | 'reject'>('approve')
 
 	if (approval.deadline !== undefined && approval.deadline <= now) {
 		return (
-			<section>
-				<p className="hint">
-					Nobody decided this deploy before its deadline, {fmtDate(approval.deadline)}, so it expired and deploys nothing. A new deploy asks again.
-				</p>
+			<section id={DECISION_PLATE_ID} className="card decision-plate" aria-label="Decision">
+				<div className="card-body">
+					<p className="hint">
+						Nobody decided this deploy before its deadline, {fmtDate(approval.deadline)}, so it expired and deploys nothing. A new deploy asks again.
+					</p>
+				</div>
 			</section>
 		)
 	}
+	const turn = deployTurn(approval, me)
+	const given = approval.approvers === 2
+		? approval.partialApproval === undefined
+			? 'Two different people approve it: none has yet'
+			: `1 of 2 approvals given, by ${approval.partialApproval.label} ${fmtAgo(approval.partialApproval.approvedAt)}`
+		: null
 	const approvedByMe = approval.partialApproval !== undefined && approval.partialApproval.principalId === me
 	const blocked = approval.request === undefined
 		? null
@@ -766,6 +848,7 @@ export function Decision({ approval, me, now, onDone }: {
 	async function decide(decision: 'approve' | 'reject') {
 		setBusy(true)
 		setFailure(null)
+		setPending(decision)
 		const item = { runId: approval.run.id, decision, candidateDigest: approval.candidateDigest, baselineDigest: approval.baselineDigest }
 		try {
 			const started = await startDecision(
@@ -777,7 +860,7 @@ export function Decision({ approval, me, now, onDone }: {
 				'decision',
 			)
 			if (started.kind === 'posted') {
-				onDone()
+				onDone(decision)
 				return
 			}
 			setCheck(started.check)
@@ -788,20 +871,18 @@ export function Decision({ approval, me, now, onDone }: {
 	}
 
 	return (
-		<>
-			<section>
+		<section id={DECISION_PLATE_ID} className="card decision-plate" aria-label="Decision">
+			<div className="card-body">
+				<div className="decision-plate-head">
+					<Status lamp={turn.lamp}>{turn.text}</Status>
+					{given !== null && <span className="muted small">{given}</span>}
+					{approval.deadline !== undefined && <span className="muted small">Decide by {fmtDate(approval.deadline)}</span>}
+				</div>
 				<p className="hint">
 					Approving deploys this change to{' '}
-					<strong>{approval.run.env}</strong>. It holds only for the lines above: if an older run publishes another change first, this one waits again, and
-					once a newer run publishes, this one does not deploy.
+					<strong>{approval.run.env}</strong>. It holds only for the lines below: if an older run publishes another change first, this one waits again, and
+					once a newer run publishes, this one does not deploy. Refusing fails the run and publishes nothing.
 				</p>
-				{approval.approvers === 2 && (
-					<p className="hint">
-						{approval.partialApproval === undefined
-							? 'Two different people approve this deploy: the first approval is recorded, and the second deploys it.'
-							: `${approval.partialApproval.label} approved it ${fmtDate(approval.partialApproval.approvedAt)}; a second, different person deploys it.`}
-					</p>
-				)}
 				<StepUpHint stepUp={approval.stepUp} item="deploy" />
 				{check !== null
 					? (
@@ -811,46 +892,39 @@ export function Decision({ approval, me, now, onDone }: {
 								// As after a decision without a passkey: nothing to decide again while the page refetches.
 								setBusy(true)
 								setCheck(null)
-								onDone()
+								onDone(pending)
 							}}
 							onCancel={() => setCheck(null)}
 						/>
 					)
 					: (
-						<div className="row-actions">
+						<div className="decision-plate-actions">
 							{approvedByMe
 								? <span className="muted decision-note">Waiting for a second person</span>
 								: blocked !== null
 								? <span className="muted decision-note">{requesterBlockText(blocked, 'deploy')}</span>
 								: (
 									<button type="button" className="primary" disabled={busy} onClick={() => void decide('approve')}>
-										{busy ? 'Recording…' : 'Approve and deploy'}
+										{busy && pending === 'approve' ? 'Recording…' : 'Approve and deploy'}
 									</button>
 								)}
+							<button type="button" className="danger" disabled={busy} onClick={() => setRejecting(true)}>
+								Refuse
+							</button>
 						</div>
 					)}
 				{failure !== null && <DecisionFailureNotice failure={failure} />}
-			</section>
-			<div className="danger-zone">
-				<div className="danger-zone-copy">
-					<strong>Refuse this change</strong>
-					The run fails and nothing is published. A new deploy is classified again.
-				</div>
-				<span className="spacer" />
-				<button type="button" className="danger" disabled={busy || check !== null} onClick={() => setRejecting(true)}>
-					Refuse
-				</button>
 			</div>
 			{rejecting && (
 				<ConfirmDialog
 					title="Refuse the access change"
 					confirmLabel="Refuse"
-					body={<p>Fail this run without deploying it?</p>}
+					body={<p>Fail this run without deploying it? Nothing is published; a new deploy is classified again.</p>}
 					onConfirm={() => decide('reject')}
 					onClose={() => setRejecting(false)}
 				/>
 			)}
-		</>
+		</section>
 	)
 }
 

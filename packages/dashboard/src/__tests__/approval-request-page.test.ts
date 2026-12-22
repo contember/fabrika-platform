@@ -8,7 +8,7 @@ import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import type { ApprovalRequestDto } from '../lib/api'
 import { fmtDate } from '../lib/format'
-import { ApprovalRequestView, RequestDecision, RequestOutcome } from '../routes/approvals/requests/detail'
+import { ApprovalRequestView, decidedRequestText, RequestDecision, RequestOutcome } from '../routes/approvals/requests/detail'
 
 const NOW = 1_800_000_000
 
@@ -48,6 +48,44 @@ function view(request: ApprovalRequestDto): string {
 function decision(request: ApprovalRequestDto, me: string | null): string {
 	return renderToStaticMarkup(createElement(RequestDecision, { request, me, now: NOW, onDone: () => {} }))
 }
+
+describe('whose turn the decision plate names', () => {
+	test('another reader is asked to decide', () => {
+		expect(decision(REQUEST, 'user-bo')).toContain('Needs your decision')
+	})
+
+	test('a key requester, who may read the request without the right to decide, is never told it is their turn', () => {
+		const byKey: ApprovalRequestDto = { ...REQUEST, requester: { ...REQUEST.requester, credential: 'key' } }
+		const html = decision(byKey, 'user-ana')
+		expect(html).toContain('You asked, an approver decides')
+		expect(html).not.toContain('Needs your decision')
+		expect(decision({ ...byKey, requesterMayApprove: false }, 'user-ana')).toContain('You asked, another person decides')
+	})
+
+	test("the person behind an agent's request reads it in the console only with the right to decide, so it is their turn", () => {
+		expect(decision(REQUEST, 'user-ana')).toContain('Needs your decision')
+		expect(decision({ ...REQUEST, requesterMayApprove: false }, 'user-ana')).toContain('You asked, another person decides')
+	})
+
+	test('the first of two approvers waits for a second person', () => {
+		const html = decision({ ...REQUEST, approvers: 2, partialApproval: { principalId: 'user-bo', label: 'Bo', at: NOW - 30 } }, 'user-bo')
+		expect(html).toContain('You approved, a second person decides')
+		expect(html).not.toContain('Needs your decision')
+	})
+
+	test('after an approval that completed it, the notice says what became of the request, failure included', () => {
+		expect(decidedRequestText('approved', 'executing')).toBe('Approved. It is being carried out now.')
+		expect(decidedRequestText('approved', 'failed')).toContain('carrying it out failed')
+		expect(decidedRequestText('approved', 'stale')).toContain('changed nothing')
+		expect(decidedRequestText('refused', 'rejected')).toBe('Refused. Nothing it asks for happens.')
+	})
+
+	test('an expired request still answers on the plate the head points at', () => {
+		const html = decision({ ...REQUEST, deadline: NOW - 1 }, 'user-bo')
+		expect(html).toContain('id="decision"')
+		expect(html).toContain('so it expired and changes nothing')
+	})
+})
 
 describe('the approval request page', () => {
 	test('the agent text is escaped and marked as the agent’s, Fabrika’s own words are not', () => {
@@ -108,7 +146,7 @@ describe('the approval request page', () => {
 
 	test('a second person completes a two-person approval', () => {
 		const html = decision({ ...REQUEST, approvers: 2, partialApproval: { principalId: 'user-bo', label: 'Bo', at: NOW - 10 } }, 'user-cy')
-		expect(html).toContain('Bo approved it')
+		expect(html).toContain('1 of 2 approvals given, by Bo')
 		expect(html).toContain('>Approve</button>')
 	})
 
