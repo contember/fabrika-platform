@@ -13,9 +13,10 @@ to the deployer's account. The whole procedure is in `fabrika platform guide --p
 
 ## Protect the Environment
 
-The deployer is an administrator of the platform's cluster and reads the installation's credentials. In the project it can
-change no network, bucket or cluster, make no database, and give nobody a role. Whoever can run this workflow in the
-Environment can run code as any of the platform's services, and read what they read. So:
+The deployer is an administrator of the platform's cluster and reads the installation's credentials. Its own rights in the
+project change no network, bucket or cluster and give nobody a role. Through the cluster it has the rights of the
+platform's services too, Control's among them, which makes databases, requests certificates and starts builds. Whoever can
+run this workflow in the Environment can do all that those services can. So:
 
 - **Add a required reviewer** to the `{{ENVIRONMENT}}` Environment (Settings, Environments): a person then approves
   every run before it signs in. `init` printed the command that adds you.

@@ -6,7 +6,8 @@
 # Its rights in the project are the calls an upgrade makes and no other: it creates no certificate, changes no
 # infrastructure and grants nobody anything in the project. In the cluster it is an administrator (`src/installation/cluster.ts`),
 # because an upgrade writes the platform's services, their Secrets and Control's rights. So whoever runs that workflow can
-# act as any of the platform's services.
+# act as any of the platform's services, and has their rights in the project too: Control's makes databases, requests
+# certificates and starts builds.
 
 locals {
   deployer_account = "fabrika-deployer@${var.project_id}.iam.gserviceaccount.com"

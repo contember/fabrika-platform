@@ -187,15 +187,15 @@ describe('who may use an account', () => {
 	async function admitted(policy: Readonly<Record<string, unknown>>) {
 		const { options, calls } = fakeGoogle({ [`POST ${URL}:getIamPolicy`]: () => policy, [`POST ${URL}:setIamPolicy`]: () => policy })
 		const before = await admitIdentity(options, { projectId: COORDINATES.projectId, account, principal: PRINCIPAL })
-		return { before, read: calls[0]?.body, written: calls.slice(1).map(({ body }) => body) }
+		return { before, read: { query: calls[0]?.query, body: calls[0]?.body }, written: calls.slice(1).map(({ body }) => body) }
 	}
 
 	test('is the one principal, with every other role as it was, under the etag it was read with', async () => {
 		const policy = { version: 1, etag: 'BwY=', bindings: [other, { role: USER, members: ['principal://earlier', PRINCIPAL] }] }
 		const { before, read, written } = await admitted(policy)
 		expect(before).toEqual(['principal://earlier'])
-		// A lower version would be answered without the conditions, and written back so.
-		expect(read).toEqual({ options: { requestedPolicyVersion: 3 } })
+		// A lower version would be answered without the conditions, and written back so. The call takes no body.
+		expect(read).toEqual({ query: { 'options.requestedPolicyVersion': '3' }, body: undefined })
 		expect(written).toEqual([{ policy: { version: 3, etag: 'BwY=', bindings: [other, { role: USER, members: [PRINCIPAL] }] } }])
 	})
 

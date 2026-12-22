@@ -78,8 +78,8 @@ const PATH_SEGMENT = /^[A-Za-z0-9][A-Za-z0-9_.@-]{0,254}$/
 const MAX_PATH_SEGMENTS = 12
 /** A custom method, written after the path and a colon: `cancel`. */
 const CUSTOM_METHOD = /^[a-z][A-Za-z]{0,63}$/
-/** A query parameter's name. No underscore, so `access_token` is never one. */
-const QUERY_NAME = /^[a-z][A-Za-z]{0,31}$/
+/** A query parameter's name, or a field of one (`options.requestedPolicyVersion`). No underscore, so `access_token` is never one. */
+const QUERY_NAME = /^[a-z][A-Za-z]{0,31}(?:\.[a-z][A-Za-z]{0,31})?$/
 /** `NOT_FOUND`, or an `ErrorInfo`'s reason (`SERVICE_DISABLED`). */
 const STATUS_CODE = /^[A-Z][A-Z0-9_]{0,62}$/
 /** The reason of the older error form: `notFound`. */

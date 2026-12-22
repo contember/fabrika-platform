@@ -102,8 +102,8 @@ jobs:
         working-directory: fabrika-platform
         run: bun install --frozen-lockfile --ignore-scripts
 
-      # Leaves a file in the workspace that says how to get a token, not a token or a key, and points the runner's own
-      # Google Cloud CLI at it. The CLI asks GitHub and Google again whenever a token runs out, for as long as the job runs.
+      # Leaves a file in the workspace with the means every step of this job has anyway, the job's own bearer for asking
+      # GitHub for an OIDC token, and no Google token or key. It points the runner's Google Cloud CLI at it. The CLI asks GitHub and Google again whenever a token runs out, for as long as the job runs.
       - name: Sign in as the deployer
         # Pinned by commit: this step handles the installation's credentials.
         uses: google-github-actions/auth@9f7340860df7cdfaba9f643d21e26ff0024a5e77 # v3.1.0

@@ -5,7 +5,9 @@
 // The policy is written whole with the `etag` it was read with, so a change somebody else made in between refuses the write
 // instead of being lost. Every other role in it is sent back as it was read, conditions among it.
 //
-// UNVERIFIED, from Google's published reference and never called: both calls, and that the policy sent back is taken.
+// UNVERIFIED, from Google's published reference and never called: both calls, and that a policy with
+// conditions is taken back whole: the write names no mask, and the default one is documented as `bindings, etag`, without
+// the version.
 
 import { z } from 'zod'
 import { IDENTITY_POOL, PROJECT_ID, SERVICE_ACCOUNT } from './forms'
@@ -39,9 +41,10 @@ export async function admitIdentity(
 	if (!PROJECT_ID.test(projectId) || !SERVICE_ACCOUNT.test(account)) throw new Error('IAM: the account is not one this provider names')
 	const google = googleClient(options)
 	const path = ['projects', projectId, 'serviceAccounts', account]
-	const read = { method: 'POST', service: 'iam', path, customMethod: 'getIamPolicy' } as const
-	const body = { options: { requestedPolicyVersion: POLICY_VERSION } }
-	const policy = await google.call('Iam.GetPolicy', { ...read, body }, policySchema, signal)
+	// Asked for in the query: for a service account this call takes no body, unlike a project's.
+	const query = [['options.requestedPolicyVersion', String(POLICY_VERSION)]] as const
+	const read = { method: 'POST', service: 'iam', path, customMethod: 'getIamPolicy', query } as const
+	const policy = await google.call('Iam.GetPolicy', read, policySchema, signal)
 	const before = policy.bindings ?? []
 	const held = before.filter(({ role }) => role === IDENTITY_USER)
 	const members = held.flatMap((binding) => binding.members ?? [])
