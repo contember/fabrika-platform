@@ -1,6 +1,7 @@
 // The Cloud Storage store against a fake at the HTTP level: what it sends, what it takes for an answer, how a chunked
 // write goes on after a lost answer, and that no error says what was sent. No bucket was used.
 
+import { ObjectExistsError, ObjectTooLargeError } from '@fabrika/platform'
 import { describe, expect, test } from 'bun:test'
 import { GOOGLE_BLOB_ATTEMPTS, GOOGLE_CHUNK_BYTES, GoogleBlobError, GoogleBlobStore, parseGoogleStorageConnection } from '../blob-google'
 import { openBlobStore, openFileObjectStore } from '../blob-store'
@@ -241,6 +242,94 @@ describe('GoogleBlobStore.get and delete', () => {
 	})
 })
 
+describe('a file', () => {
+	const options = { contentType: 'application/pdf', maxBytes: 3 * GOOGLE_CHUNK_BYTES }
+	const MARK = 'x-goog-meta-fabrika-write'
+
+	test('is written once, under its type: a short one in one request, a long one by a session opened on the same terms', async () => {
+		const short = uploads()
+		const one = harness(short.respond)
+		expect(await one.store.write('a', stream([2, 1]), options)).toEqual({ size: 3, contentType: 'application/pdf' })
+		expect(short.state.object).toEqual(new Uint8Array([0, 0, 1]))
+		const long = uploads()
+		const many = harness(long.respond)
+		expect(await many.store.write('a', stream([GOOGLE_CHUNK_BYTES, 5]), options)).toEqual({
+			size: GOOGLE_CHUNK_BYTES + 5,
+			contentType: 'application/pdf',
+		})
+		expect(long.state.object?.byteLength).toBe(GOOGLE_CHUNK_BYTES + 5)
+		expect([one.sent.length, many.sent.map(({ method }) => method)]).toEqual([1, ['POST', 'PUT', 'PUT']])
+		for (const first of [one.sent[0], many.sent[0]]) {
+			expect(first?.headers.get('x-goog-if-generation-match')).toBe('0')
+			expect(first?.headers.get('content-type')).toBe('application/pdf')
+			expect(first?.headers.get(MARK)).toMatch(/^[0-9a-f-]{36}$/)
+		}
+	})
+
+	test('past its limit stores nothing and stops reading', async () => {
+		for (const [sizes, sent] of [[[2, 2], []], [[GOOGLE_CHUNK_BYTES, 8, 8], ['POST', 'PUT']]] as const) {
+			const bucket = uploads()
+			const { store, sent: requests } = harness(bucket.respond)
+			const maxBytes = sizes[0] + 1
+			await expect(store.write('a', stream(sizes), { contentType: 'text/plain', maxBytes })).rejects.toBeInstanceOf(ObjectTooLargeError)
+			expect(bucket.state.object).toBeUndefined()
+			expect(requests.length).toBeLessThanOrEqual(sent.length)
+		}
+	})
+
+	test("under a taken key is refused, unless the object there is this write's own", async () => {
+		const answered = (mark: (sent: readonly Sent[]) => string | null) => {
+			const at = harness((request, count) => {
+				// The first answer is lost; the repeat finds an object.
+				if (request.method === 'PUT') return count === 1 ? failure(503) : failure(412, 'PreconditionFailed')
+				const value = mark(at.sent)
+				return new Response(null, { status: 200, headers: value === null ? {} : { [MARK]: value } })
+			})
+			return at.store.write('a', stream([3]), options)
+		}
+		expect(await answered((sent) => sent[0]?.headers.get(MARK) ?? null)).toEqual({ size: 3, contentType: 'application/pdf' })
+		await expect(answered(() => 'another')).rejects.toBeInstanceOf(ObjectExistsError)
+		await expect(answered(() => null)).rejects.toBeInstanceOf(ObjectExistsError)
+	})
+
+	test('a write that is refused for another reason says so, and looks at nothing', async () => {
+		const { store, sent } = harness(() => failure(403, 'AccessDenied'))
+		expect((await refusal(store.write('a', stream([3]), options))).code).toBe('AccessDenied')
+		expect(sent).toHaveLength(1)
+	})
+
+	const HEADERS = { 'x-goog-generation': '1766480000123456', 'x-goog-stored-content-length': '4', 'content-type': 'text/plain' }
+
+	test('is read with its size, type and version, and only while it is that version', async () => {
+		const { store, sent } = harness((_, count) => (count < 3 ? new Response('text', { headers: HEADERS }) : failure(412, 'PreconditionFailed')))
+		const object = await store.read('a')
+		expect(object).toMatchObject({ size: 4, contentType: 'text/plain', version: '1766480000123456' })
+		expect(await new Response(object?.body).text()).toBe('text')
+		expect((await store.readVersion('a', '1766480000123456'))?.size).toBe(4)
+		expect(await store.readVersion('a', '1766480000123455')).toBeNull()
+		expect(sent.map(({ headers }) => headers.get('x-goog-if-generation-match'))).toEqual([null, '1766480000123456', '1766480000123455'])
+		// Zero would ask for the opposite, and an ETag is no version here.
+		for (const version of ['0', '', '"etag"']) expect(await store.readVersion('a', version)).toBeNull()
+		expect(sent).toHaveLength(3)
+	})
+
+	test('that is missing is null; an answer without a version, and a bucket that is missing, are errors', async () => {
+		expect(await harness(() => failure(404, 'NoSuchKey')).store.read('a')).toBeNull()
+		expect((await refusal(harness(() => failure(404, 'NoSuchBucket')).store.read('a'))).code).toBe('NoSuchBucket')
+		expect((await refusal(harness(() => new Response('text')).store.read('a'))).code).toBe('invalid_answer')
+	})
+
+	test('a stopped read is not repeated', async () => {
+		const stop = new AbortController()
+		const { store, sent } = harness(() => {
+			stop.abort()
+			return failure(503)
+		})
+		await expect(store.read('a', stop.signal)).rejects.toThrow('the read was stopped')
+		expect(sent).toHaveLength(1)
+	})
+})
+
 test.each(['', '/a', 'a/', 'a//b', '.', 'a/../../other/b', 'a\nb', 'x'.repeat(1025), 'ž'.repeat(600)])(
 	'the key %j is refused before any request',
 	async (key) => {
@@ -260,8 +349,9 @@ describe('the connection', () => {
 		expect(openBlobStore(variables, 'LOGS')).toBeInstanceOf(GoogleBlobStore)
 	})
 
-	test("is refused for an application's files, which Cloud Storage does not hold", () => {
-		expect(() => openFileObjectStore(variables, 'LOGS', 'us-east-1')).toThrow("LOGS_CREDENTIALS is 'static', 'container' or 'managed-identity'")
+	test("opens an application's files the same way", () => {
+		expect(openFileObjectStore(variables, 'LOGS', 'us-east-1')).toBeInstanceOf(GoogleBlobStore)
+		expect(() => openFileObjectStore({ ...variables, LOGS_REGION: 'us-east-1' }, 'LOGS', 'us-east-1')).toThrow('LOGS_REGION')
 	})
 
 	test.each([

@@ -979,7 +979,8 @@ deal_attachments: {
   host, `_BUCKET` its container and `FABRIKA_APP_STORAGE_CLIENT_ID` the client id of the identity whose token the store
   asks for; a region, an addressing or a key pair beside it stops the boot. The variables of that identity's endpoint,
   `IDENTITY_ENDPOINT` and `IDENTITY_HEADER`, and their older names `MSI_ENDPOINT` and `MSI_SECRET`, are captured the
-  same way, on every platform.
+  same way, on every platform. A fourth value, `workload-identity`, is Cloud Storage (`GoogleBlobStore`), reached as the
+  service account the pod runs as: `_BUCKET` is all it takes, and any other of these variables beside it stops the boot.
   An endpoint is an `http(s)://` URL without credentials, a query or a fragment. The parser is `@fabrika/platform-node`'s
   `parseStorageConnection`, which Control's run logs (`FABRIKA_CONTROL_RUN_LOGS_*`) and Operations' payloads
   (`FABRIKA_OPERATIONS_BLOB_*`) read too, each with its own default region (`auto`). An older framework ignores the two

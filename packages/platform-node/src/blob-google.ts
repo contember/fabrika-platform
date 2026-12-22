@@ -1,5 +1,5 @@
-// `BlobStore` over Cloud Storage's XML API (ADR-0101), for the platform's own objects on Google Cloud: Control's run logs
-// and Operations' payloads. Each request carries a token of the service account the pod runs as (`google-identity.ts`).
+// `BlobStore` and `FileObjectStore` over Cloud Storage's XML API (ADR-0101): Control's run logs, Operations' payloads and
+// an application's files on Google Cloud. Each request carries a token of the service account the pod runs as (`google-identity.ts`).
 // Cloud Storage speaks S3 too, but only to a long-lived HMAC key, which no installation has.
 //
 // - The XML API, not the JSON one: its error code tells a missing object from a missing bucket, and the JSON API answers
@@ -13,13 +13,25 @@
 // - Every write and delete leaves the same result when it is sent again, so a retryable answer is, up to
 //   `GOOGLE_BLOB_ATTEMPTS` times, each wait twice the last. Google takes about one write a second of one object, and a run
 //   log is written whole again and again, so a `429` is expected.
+// - `write` makes a file's object once: `x-goog-if-generation-match: 0` lets Cloud Storage itself refuse a key that is
+//   taken. When the answer is lost, the object's metadata tells whose it is. An object's version is its generation.
 // - No request follows a redirect, and no error holds the URL, the key, the token or the answer's text.
 //
-// UNVERIFIED: the statuses, the error codes, the session's protocol and the form of its URL follow Google's published
+// UNVERIFIED: that a session takes the condition and the metadata of the request that opened it, and holds the condition
+// when it finishes: Google's pages do not say. Two writers of one long file at once are what would show it, and the
+// framework gives every file a key of its own. Also the statuses, the error codes, the session's protocol and the form of its URL follow Google's published
 // references; none was checked against a bucket. A caller without the right to list the bucket is said to be answered 403
 // for a missing object, so the service's role needs `storage.objects.list`.
 
-import type { BlobStore } from '@fabrika/platform'
+import {
+	type BlobStore,
+	type FileObjectStore,
+	ObjectExistsError,
+	type ObjectMetadata,
+	ObjectTooLargeError,
+	type ObjectWriteOptions,
+	type StoredObject,
+} from '@fabrika/platform'
 import { boundedText } from './bounded-text'
 import { type GoogleTokenSource, metadataTokens } from './google-identity'
 import { StorageConnectionError } from './storage-connection'
@@ -41,6 +53,10 @@ const RETRYABLE_STATUS: ReadonlySet<number> = new Set([408, 429, 500, 502, 503, 
 const ERROR_CODE = /<Code>([A-Za-z]{1,64})<\/Code>/
 /** What a session holds so far. */
 const STORED_RANGE = /^bytes=0-(\d{1,15})$/
+/** An object's version: a positive number, larger than a JavaScript number holds, so it stays text. */
+const GENERATION = /^[1-9]\d{0,19}$/
+/** The metadata that tells which `write` stored an object: its answer may be lost. */
+const WRITE_MARK = 'x-goog-meta-fabrika-write'
 /** A bucket's name without a dot: with one it is a domain's. */
 const BUCKET = /^[a-z0-9][a-z0-9_-]{1,61}[a-z0-9]$/
 
@@ -92,9 +108,14 @@ export class GoogleBlobError extends Error {
 
 type Bytes = Uint8Array<ArrayBuffer>
 
+/** What an object is stored with, and under which condition: sent with its one request, or with the one that opens its session. */
+type ObjectHeaders = Readonly<Record<string, string>>
+/** The platform's own objects say nothing of what they hold. */
+const BINARY: ObjectHeaders = { 'content-type': 'application/octet-stream' }
+
 interface StorageRequest {
 	readonly operation: string
-	readonly method: 'GET' | 'PUT' | 'POST' | 'DELETE'
+	readonly method: 'GET' | 'HEAD' | 'PUT' | 'POST' | 'DELETE'
 	readonly url: string
 	readonly headers?: Readonly<Record<string, string>>
 	readonly body?: Bytes | string
@@ -102,9 +123,11 @@ interface StorageRequest {
 	readonly expected: readonly number[]
 	/** A request to an upload session, whose URL stands in for the bearer. */
 	readonly session?: true
+	/** A read's own: it stops the request, its repeats and the body. */
+	readonly signal?: AbortSignal
 }
 
-export class GoogleBlobStore implements BlobStore {
+export class GoogleBlobStore implements BlobStore, FileObjectStore {
 	readonly #options: GoogleBlobStoreOptions
 	readonly #fetch: (input: string, init: RequestInit) => Promise<Response>
 
@@ -121,23 +144,85 @@ export class GoogleBlobStore implements BlobStore {
 
 	async put(key: string, value: string | ArrayBuffer | ReadableStream): Promise<void> {
 		const url = this.#url(key)
-		if (!(value instanceof ReadableStream)) {
-			await this.#putObject(url, typeof value === 'string' ? value : new Uint8Array(value))
-			return
+		if (value instanceof ReadableStream) await this.#putStream(url, value, BINARY)
+		else await this.#putObject(url, typeof value === 'string' ? value : new Uint8Array(value), BINARY)
+	}
+
+	async write(key: string, body: ReadableStream<Uint8Array>, options: ObjectWriteOptions): Promise<ObjectMetadata> {
+		const url = this.#url(key)
+		let size = 0
+		// Erroring the transform cancels `body`, so no more than one chunk past the limit is read.
+		const bounded = body.pipeThrough(
+			new TransformStream<Uint8Array, Uint8Array>({
+				transform(chunk, controller) {
+					size += chunk.byteLength
+					if (size > options.maxBytes) controller.error(new ObjectTooLargeError(options.maxBytes))
+					else controller.enqueue(chunk)
+				},
+			}),
+		)
+		const mark = crypto.randomUUID()
+		try {
+			await this.#putStream(url, bounded, { 'content-type': options.contentType, 'x-goog-if-generation-match': '0', [WRITE_MARK]: mark })
+		} catch (error) {
+			if (!(error instanceof GoogleBlobError)) throw error
+			const exists = error.status === 412
+			// An answer that was lost may have stored the object, and the repeat is then refused by this write's own object.
+			if (!exists && error.status !== 0 && error.status < 500) throw error
+			// A taken key stays one when this look fails: the caller deletes the object of any other failed write.
+			const refusal = exists ? new ObjectExistsError() : error
+			const stored = await this.#sendUntilAnswered({ operation: 'HEAD Object', method: 'HEAD', url, expected: [200] }).catch(() => null)
+			if (stored?.headers.get(WRITE_MARK) !== mark) throw refusal
 		}
+		return { size, contentType: options.contentType }
+	}
+
+	read(key: string, signal?: AbortSignal): Promise<StoredObject | null> {
+		return this.#read(key, {}, signal)
+	}
+
+	async readVersion(key: string, version: string, signal?: AbortSignal): Promise<StoredObject | null> {
+		// No object has a version of another form, and `0` would mean "only when there is none".
+		return GENERATION.test(version) ? this.#read(key, { 'x-goog-if-generation-match': version }, signal) : null
+	}
+
+	async #read(key: string, headers: Readonly<Record<string, string>>, signal: AbortSignal | undefined): Promise<StoredObject | null> {
+		const url = this.#url(key)
+		const request: StorageRequest = {
+			operation: 'GET Object',
+			method: 'GET',
+			url,
+			headers,
+			expected: [200],
+			...(signal === undefined ? {} : { signal }),
+		}
+		const response = await this.#sendUntilAnswered(request)
+		if (response === null) return null
+		const version = response.headers.get('x-goog-generation') ?? ''
+		const length = response.headers.get('x-goog-stored-content-length') ?? ''
+		if (!GENERATION.test(version) || !/^\d{1,15}$/.test(length)) {
+			await response.body?.cancel().catch(() => undefined)
+			throw new GoogleBlobError('GET Object', 'invalid_answer', response.status, false)
+		}
+		const type = response.headers.get('content-type')
+		return { size: Number(length), contentType: type === null || type === '' ? null : type, version, body: response.body ?? new Blob([]).stream() }
+	}
+
+	/** Stores the stream as one object with `headers`: in one request when it fits a chunk, else through a session. */
+	async #putStream(url: string, value: ReadableStream, headers: ObjectHeaders): Promise<void> {
 		let session: string | undefined
 		let begin = 0
 		// One chunk is held back: only the end of the stream tells whether it is the last.
 		let held: Bytes | undefined
 		for await (const chunk of streamBlocks(value, GOOGLE_CHUNK_BYTES)) {
 			if (held !== undefined) {
-				session ??= await this.#openSession(url)
+				session ??= await this.#openSession(url, headers)
 				await this.#putChunk(session, held, begin, null)
 				begin += held.byteLength
 			}
 			held = chunk
 		}
-		if (session === undefined) await this.#putObject(url, held ?? new Uint8Array())
+		if (session === undefined) await this.#putObject(url, held ?? new Uint8Array(), headers)
 		else if (held !== undefined) await this.#putChunk(session, held, begin, begin + held.byteLength)
 	}
 
@@ -166,15 +251,14 @@ export class GoogleBlobStore implements BlobStore {
 		return `${GOOGLE_STORAGE_ORIGIN}/${this.#options.bucket}/${segments.map(encodeURIComponent).join('/')}`
 	}
 
-	async #putObject(url: string, body: Bytes | string): Promise<void> {
-		const headers = { 'content-type': 'application/octet-stream' }
+	async #putObject(url: string, body: Bytes | string, headers: ObjectHeaders): Promise<void> {
 		await this.#sendUntilAnswered({ operation: 'PUT Object', method: 'PUT', url, headers, body, expected: [200] })
 	}
 
 	/** Opens an upload session. One whose answer was lost holds nothing and expires, so this is sent again too. */
-	async #openSession(url: string): Promise<string> {
+	async #openSession(url: string, object: ObjectHeaders): Promise<string> {
 		const operation = 'POST Resumable Upload'
-		const headers = { 'content-type': 'application/octet-stream', 'x-goog-resumable': 'start' }
+		const headers = { ...object, 'x-goog-resumable': 'start' }
 		const response = await this.#sendUntilAnswered({ operation, method: 'POST', url, headers, body: '', expected: [201] })
 		const location = response?.headers.get('location') ?? ''
 		// The object goes to that URL with no bearer, so it is taken at Google's origin and this bucket alone.
@@ -243,6 +327,7 @@ export class GoogleBlobStore implements BlobStore {
 			try {
 				return await this.#send(request)
 			} catch (error) {
+				if (request.signal?.aborted === true) throw new Error('Cloud Storage: the read was stopped')
 				if (!(error instanceof GoogleBlobError) || !error.retryable || attempt >= GOOGLE_BLOB_ATTEMPTS) throw error
 				await this.#pause(attempt)
 			}
@@ -267,7 +352,8 @@ export class GoogleBlobStore implements BlobStore {
 				headers: { ...request.headers, ...(authorization === undefined ? {} : { authorization }) },
 				...(request.body === undefined ? {} : { body: request.body }),
 				redirect: 'manual',
-				signal: deadline.signal,
+				// The caller's signal still stops the body after the deadline was cleared.
+				signal: request.signal === undefined ? deadline.signal : AbortSignal.any([deadline.signal, request.signal]),
 			})
 			if (request.expected.includes(response.status)) {
 				if (method !== 'GET') await response.body?.cancel().catch(() => undefined)
@@ -284,6 +370,8 @@ export class GoogleBlobStore implements BlobStore {
 		}
 		const { status } = response
 		if (status === 404 && code === 'NoSuchKey' && (method === 'GET' || method === 'DELETE')) return null
+		// The condition of a read: the object was replaced, or is gone.
+		if (status === 412 && method === 'GET') return null
 		const redirected = status >= 300 && status < 400
 		throw new GoogleBlobError(operation, redirected ? 'redirect' : code ?? 'unknown', status, RETRYABLE_STATUS.has(status))
 	}

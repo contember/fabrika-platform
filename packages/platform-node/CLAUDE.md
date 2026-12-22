@@ -174,7 +174,7 @@ Read this before moving a service onto this driver.
 - **`openBlobStore(source, prefix)`** (`blob-store.ts`) opens a platform service's store: Blob Storage when
   `<prefix>_CREDENTIALS` is `managed-identity`, Cloud Storage when it is `workload-identity`, S3 otherwise, `undefined`
   without a connection. Control's run logs and Operations' payloads go through it. `openFileObjectStore` opens an
-  application's files' store by the same choice, but refuses `workload-identity`: Cloud Storage holds no files yet.
+  application's files' store by the same choice.
 - **`AzureBlobStore`** (`blob-azure.ts`) is both a `BlobStore` and a `FileObjectStore`, over the REST API without an SDK
   (ADR-0096). Its bearer goes to `https://<account>.blob.core.windows.net` alone, no redirect is followed, and
   `AzureBlobError` holds no URL, key, token or answer text. Only `BlobNotFound` is an absent object; a missing container
@@ -186,10 +186,11 @@ Read this before moving a service onto this driver.
   (`isIdentityEndpoint`). A token is held until five minutes before it expires, then replaced in the background; a
   failed refresh keeps the held one. No error or log line holds a token, the header or the endpoint. It imports
   only `bounded-text.ts`, so the Azure provider takes it without the rest of this package.
-- **`GoogleBlobStore`** (`blob-google.ts`) is a `BlobStore` only, over Cloud Storage's XML API without an SDK (ADR-0101).
+- **`GoogleBlobStore`** (`blob-google.ts`) is both stores too, over Cloud Storage's XML API without an SDK (ADR-0101).
   Its bearer goes to `https://storage.googleapis.com` alone and never to an upload session, whose URL is a credential; no
   redirect is followed, and `GoogleBlobError` holds no URL, key, token or answer text. Only `NoSuchKey` is an absent
-  object. No live test covers it yet.
+  object. `write` relies on `x-goog-if-generation-match: 0` and marks its object as Azure's does; a version is the
+  object's generation. No live test covers it yet.
 - **`google-identity.ts`** (`@fabrika/platform-node/google-identity`): `metadataTokens`: the access tokens of the service
   account a GKE pod runs as, from the metadata server's fixed address, held until shortly before they expire. The Google
   Cloud provider takes it from here.

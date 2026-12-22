@@ -432,7 +432,7 @@ export const scheduledJobs = (jobSchedule: ProcessSchedule | undefined): Pick<Bo
  * The stored files' object storage, when the platform wrote its variables (`openFileObjectStore`): an S3-compatible one,
  * path-style unless `FABRIKA_APP_STORAGE_ADDRESSING=virtual`, with the key pair, or with
  * `FABRIKA_APP_STORAGE_CREDENTIALS=container` the task's own short-lived credentials; or Azure Blob Storage with
- * `managed-identity`, the container's identity. Where those credentials are asked for is among the captured framework
+ * `managed-identity`, the container's identity, or Cloud Storage with `workload-identity`, the pod's service account. Where those credentials are asked for is among the captured framework
  * variables (`CONTAINER_CREDENTIAL_VARIABLES`), out of application code's reach. A partial set, or a value of a form no
  * store takes, stops the boot. The credentials are never quoted in a message.
  */

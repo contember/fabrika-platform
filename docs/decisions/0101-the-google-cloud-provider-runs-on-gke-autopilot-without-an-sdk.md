@@ -141,10 +141,10 @@ code relies on and no live project has confirmed is marked `UNVERIFIED:` beside 
   cluster fee (about $73 a month, an estimate).
 - Each Google call is written and tested by hand, and what an SDK gives for free (waiting for an operation, retries,
   pagination) is ours where it is needed. An API version is part of each path (`v1`, `v2`), a pin somebody moves.
-- The object store stays the S3 one against Cloud Storage's XML API with an HMAC key of the installation's storage
-  service account (shared prerequisite N5). A native adapter on the JSON API with Workload Identity tokens (N6) is
-  decided when an organization policy refuses HMAC keys; it would live in `@fabrika/platform-node`, which, being public,
-  cannot import this private package's token source.
+- The object store is a native one over Cloud Storage's XML API (`GoogleBlobStore` in `@fabrika/platform-node`), for the
+  platform's own objects and applications' files. It asks for the pod's own short-lived token, so no HMAC key exists: such a
+  key lasts until somebody deletes it, and an organization policy can forbid it. A key is taken once by Cloud Storage's own
+  condition on the object's generation, which its documentation does not promise for a resumable upload: a live check.
 - No installation changes: both packages are private and build nothing an existing installation runs.
 
 ## Alternatives considered

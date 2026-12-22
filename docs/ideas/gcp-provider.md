@@ -45,7 +45,7 @@ were not readable.
 | Private network trust (ADR-0022 rule 5)   | Everything in a project reaches every port                   | NetworkPolicy: an application's pods admit traffic only from their namespace proxy's pods               | Cloud Run internal ingress with invoker IAM                                         |
 | Public entry and TLS                      | Project L7 balancer, Zerops subdomain or custom domain       | Gateway API `gke-l7-global-external-managed`, Certificate Manager, an HTTPRoute per proxy host          | Ingress `ManagedCertificate`, domain mapping                                        |
 | PostgreSQL                                | Managed `postgresql:single@18` / `ha@18` service             | Cloud SQL for PostgreSQL 18, Enterprise edition, `db-custom-1-3840`, private IP, shared CA              | AlloyDB, shared-core tiers, Enterprise Plus (until 35-day PITR is asked for)        |
-| Object storage                            | Zerops object storage (MinIO), static keys                   | Cloud Storage through its XML API with an HMAC key first; a native adapter on the JSON API later        | Signed-URL uploads from browsers (unused)                                           |
+| Object storage                            | Zerops object storage (MinIO), static keys                   | Cloud Storage through its XML API, a native adapter with the pod's own token                            | Signed-URL uploads from browsers (unused)                                           |
 | Outbound email (ADR-0019)                 | An adapter (Postmark, Resend, …) or Control's relay          | The same adapters; Google Cloud has no transactional email service                                      |                                                                                     |
 | Cron (`run.crontab`)                      | Zerops crontab in the container                              | The serving process keeps cron wakes (shared prerequisite N7)                                           | A CronJob per cron job (fallback)                                                   |
 | Service logs                              | Zerops project log service                                   | Cloud Logging (first 50 GiB a project free, 30 days in `_Default`)                                      |                                                                                     |
@@ -158,20 +158,15 @@ previous pod template back, which is the circuit breaker ECS has built in. Cance
 - **Shared-core tiers (rejected).** `db-g1-small` has no SLA and 50 connections. **AlloyDB (rejected)**: its smallest
   shape is about $110 a month before storage.
 
-### Files: Cloud Storage, XML API first
+### Files: Cloud Storage, a native store
 
-Fabrika's S3 store uses only what the XML API documents: a HEAD, a streamed PUT (multipart for a large body), a GET
-with `If-Match` on the ETag, and a DELETE (`packages/platform-node/src/blob-s3.ts`). The XML API signs with
-`AWS4-HMAC-SHA256` and an HMAC key ([signatures](https://docs.cloud.google.com/storage/docs/authentication/signatures)),
-so the existing store should work against `https://storage.googleapis.com` with an HMAC key of the installation's
-storage service account. That is the first version; `blob-s3.test.ts` against a real bucket is its acceptance.
-
-Two reasons to plan a native adapter on the JSON API with Workload Identity tokens: an HMAC key is a long-lived secret
-(at most 10 per service account, no expiry, [HMAC keys](https://docs.cloud.google.com/storage/docs/authentication/hmackeys)),
-and an organization policy can forbid HMAC keys outright. Writes with a precondition need `x-goog-if-generation-match`
-on Cloud Storage; `If-None-Match: *` and `If-Match` on a write are not documented
-([preconditions](https://docs.cloud.google.com/storage/docs/request-preconditions)). Fabrika's store does not send them
-today (it checks with a HEAD), so this matters only if the store ever moves to conditional writes. Soft delete keeps
+Built: `GoogleBlobStore` (`packages/platform-node/src/blob-google.ts`) over the XML API with the pod's own token. The S3
+store with an HMAC key was the first plan. Such a key is a long-lived secret (at most 10 per service account, no expiry,
+[HMAC keys](https://docs.cloud.google.com/storage/docs/authentication/hmackeys)), and an organization policy can forbid
+it outright. A write that must not replace an object sends `x-goog-if-generation-match: 0`; `If-None-Match: *` and
+`If-Match` on a write are not documented
+([preconditions](https://docs.cloud.google.com/storage/docs/request-preconditions)), nor is when a resumable upload
+checks the condition. Soft delete keeps
 deleted objects 7 days by default (billed); object versioning and lifecycle rules give files their backup.
 
 ### Secrets: Kubernetes Secrets
@@ -227,7 +222,7 @@ from the right.
 
 All of [the shared list](cloud-providers.md#the-shared-prerequisites) except N6 in the first version. For Google Cloud
 in particular: N2's part writer is a resumable upload session; N3's image is `linux/amd64` and carries the Cloud SQL
-authorities of the region; N5's store is the S3 one pointed at the XML API with an HMAC key.
+authorities of the region; the store is the native one above.
 
 ### B. The Google Cloud package, in order
 
@@ -317,7 +312,7 @@ And before the first application with a database:
 | Cloud SQL: shared CA, roles, connection budget, backup before migration, restore runbook |       3–5 |            3 |
 | Namespaces: namespaces, NetworkPolicy, proxy, Gateway routes, certificates, claims       |      6–10 |  4 (`cheap`) |
 | Installation: Terraform, install/deploy/upgrade, RBAC and IAM, federation, guide         |     10–14 |            7 |
-| Native Cloud Storage adapter (when HMAC keys are refused), backup view, observability    |       4–6 |            0 |
+| Native Cloud Storage adapter (built), backup view, observability                         |       4–6 |            0 |
 | Live bring-up, `gcp-platform.md`, ADR                                                    |      8–12 |            6 |
 | **Google Cloud package total**                                                           | **53–81** |     **≈ 41** |
 
@@ -357,7 +352,8 @@ full vCPU. A second installation on the same billing account adds the cluster fe
 
 ## Open questions before any code
 
-- Do the existing S3 store's calls all work against the XML API with an HMAC key (`blob-s3.test.ts` against a bucket)?
+- Does a resumable upload keep the condition and the metadata of the request that opened it (`GoogleBlobStore.write` of a
+  long file, twice under one key, against a bucket)?
 - Does `verify-full` hold against Cloud SQL's shared CA over Private Service Connect from Autopilot?
 - What are the europe-west3 prices of Autopilot, Cloud SQL and the balancer?
 - How does the balancer's `X-Forwarded-For` look at the pod behind a Gateway, and which entry is the client?

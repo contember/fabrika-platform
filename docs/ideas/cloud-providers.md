@@ -8,28 +8,28 @@ This page puts them side by side and lists the provider-neutral work all three n
 
 ## Side by side
 
-| Concern                         | AWS                                                       | Azure                                                   | Google Cloud                                                 |
-| ------------------------------- | --------------------------------------------------------- | ------------------------------------------------------- | ------------------------------------------------------------ |
-| Compute                         | ECS on Fargate (ARM64)                                    | Container Apps, Consumption profile (amd64)             | GKE Autopilot (amd64)                                        |
-| Rejected compute                | Express Mode, App Runner, EKS                             | Express environments, App Service, AKS                  | Cloud Run (1 vCPU floor, no init containers), GKE Standard   |
-| Smallest always-on unit         | 0.25 vCPU, 0.5 GB                                         | 0.25 vCPU, 0.5 GiB                                      | 0.25 vCPU, 0.5 GiB (50m with bursting)                       |
-| A namespace is                  | A CloudFormation stack, its security groups               | A Container Apps environment in its own subnet          | A Kubernetes namespace with a default-deny NetworkPolicy     |
-| Only the proxy reaches apps     | Security group rules                                      | Internal ingress inside the environment                 | NetworkPolicy                                                |
-| Build                           | CodeBuild (`NO_SOURCE`, fetches the tar.gz), ECR          | ACR Tasks on the uploaded tar.gz, ACR Basic             | Cloud Build from Cloud Storage, Artifact Registry            |
-| Source upload of unknown length | S3 multipart upload                                       | `Put Block` and `Put Block List` under one SAS          | A resumable upload session                                   |
-| Migrations                      | Init container (`dependsOn: SUCCESS`); a pause hook later | A manual job before the revision                        | A Job before the rollout                                     |
-| Activation gate                 | Health check, circuit breaker rolls back                  | Single revision mode: probes pass or traffic stays      | Readiness probe; Control reverts a failed rollout            |
-| PostgreSQL                      | RDS 18, `db.t4g.small`                                    | Flexible Server 18, `B1ms`/`B2s`                        | Cloud SQL 18 Enterprise, `db-custom-1-3840`                  |
-| Point-in-time recovery          | Up to 35 days                                             | 7–35 days                                               | Up to 7 days (35 on Enterprise Plus)                         |
-| Database TLS                    | `verify-full`, RDS global bundle                          | `verify-full`, DigiCert G2 + Microsoft RSA 2017         | `verify-full` with the shared CA mode                        |
-| Object storage                  | S3 (the existing store)                                   | Blob Storage, a native adapter (no S3 API)              | Cloud Storage XML API with an HMAC key; native adapter later |
-| Secrets                         | Parameter Store `SecureString`                            | Container app secrets                                   | Kubernetes Secrets                                           |
-| Public entry and TLS            | One ALB, ACM                                              | Built-in ingress, free managed certificates             | Gateway, Certificate Manager, one forwarding rule            |
-| Infrastructure                  | CloudFormation (installation and namespaces)              | Bicep deployment stack; ARM PUTs from Control           | Terraform; Kubernetes and REST APIs from Control             |
-| Pipeline credential             | GitHub OIDC to an IAM role                                | Federated credential on a managed identity              | Workload Identity Federation                                 |
-| Email                           | Existing adapters; SES optional                           | Existing adapters (ACS Email retiring 2028)             | Existing adapters (no Google service)                        |
-| Small installation / month      | ≈ $151                                                    | ≈ $111–204                                              | ≈ $147 (US prices; Frankfurt higher)                         |
-| Effort after the shared work    | ≈ 39 first usable, 51–78 parity                           | ≈ 39 first usable (blob adapter included), 48–76 parity | ≈ 41 first usable, 53–81 parity                              |
+| Concern                         | AWS                                                       | Azure                                                   | Google Cloud                                               |
+| ------------------------------- | --------------------------------------------------------- | ------------------------------------------------------- | ---------------------------------------------------------- |
+| Compute                         | ECS on Fargate (ARM64)                                    | Container Apps, Consumption profile (amd64)             | GKE Autopilot (amd64)                                      |
+| Rejected compute                | Express Mode, App Runner, EKS                             | Express environments, App Service, AKS                  | Cloud Run (1 vCPU floor, no init containers), GKE Standard |
+| Smallest always-on unit         | 0.25 vCPU, 0.5 GB                                         | 0.25 vCPU, 0.5 GiB                                      | 0.25 vCPU, 0.5 GiB (50m with bursting)                     |
+| A namespace is                  | A CloudFormation stack, its security groups               | A Container Apps environment in its own subnet          | A Kubernetes namespace with a default-deny NetworkPolicy   |
+| Only the proxy reaches apps     | Security group rules                                      | Internal ingress inside the environment                 | NetworkPolicy                                              |
+| Build                           | CodeBuild (`NO_SOURCE`, fetches the tar.gz), ECR          | ACR Tasks on the uploaded tar.gz, ACR Basic             | Cloud Build from Cloud Storage, Artifact Registry          |
+| Source upload of unknown length | S3 multipart upload                                       | `Put Block` and `Put Block List` under one SAS          | A resumable upload session                                 |
+| Migrations                      | Init container (`dependsOn: SUCCESS`); a pause hook later | A manual job before the revision                        | A Job before the rollout                                   |
+| Activation gate                 | Health check, circuit breaker rolls back                  | Single revision mode: probes pass or traffic stays      | Readiness probe; Control reverts a failed rollout          |
+| PostgreSQL                      | RDS 18, `db.t4g.small`                                    | Flexible Server 18, `B1ms`/`B2s`                        | Cloud SQL 18 Enterprise, `db-custom-1-3840`                |
+| Point-in-time recovery          | Up to 35 days                                             | 7–35 days                                               | Up to 7 days (35 on Enterprise Plus)                       |
+| Database TLS                    | `verify-full`, RDS global bundle                          | `verify-full`, DigiCert G2 + Microsoft RSA 2017         | `verify-full` with the shared CA mode                      |
+| Object storage                  | S3 (the existing store)                                   | Blob Storage, a native adapter (no S3 API)              | Cloud Storage, a native adapter over its XML API           |
+| Secrets                         | Parameter Store `SecureString`                            | Container app secrets                                   | Kubernetes Secrets                                         |
+| Public entry and TLS            | One ALB, ACM                                              | Built-in ingress, free managed certificates             | Gateway, Certificate Manager, one forwarding rule          |
+| Infrastructure                  | CloudFormation (installation and namespaces)              | Bicep deployment stack; ARM PUTs from Control           | Terraform; Kubernetes and REST APIs from Control           |
+| Pipeline credential             | GitHub OIDC to an IAM role                                | Federated credential on a managed identity              | Workload Identity Federation                               |
+| Email                           | Existing adapters; SES optional                           | Existing adapters (ACS Email retiring 2028)             | Existing adapters (no Google service)                      |
+| Small installation / month      | ≈ $151                                                    | ≈ $111–204                                              | ≈ $147 (US prices; Frankfurt higher)                       |
+| Effort after the shared work    | ≈ 39 first usable, 51–78 parity                           | ≈ 39 first usable (blob adapter included), 48–76 parity | ≈ 41 first usable, 53–81 parity                            |
 
 ## The shared prerequisites
 
@@ -104,12 +104,12 @@ keeps signing for `us-east-1`, which an S3 bucket in another region refuses, so 
 application pinned to a release older than the first one that reads it, as Control already refuses releases outside its
 window.
 
-### N6. A native object store (M, Azure; Google Cloud later)
+### N6. A native object store (M, Azure and Google Cloud)
 
 Blob Storage speaks no S3, so Azure needs `BlobStore` and `FileObjectStore` over the Blob REST API in `platform-node`,
 chosen by the application runtime from N5's connection. The store's own calls are few: `FileObjectStore.write` checks
-for an existing key with a HEAD and writes, `readVersion` sends `If-Match` on a GET, plus a DELETE. A Cloud Storage
-adapter on the JSON API is the same work again, needed only where HMAC keys are refused.
+for an existing key with a HEAD and writes, `readVersion` sends `If-Match` on a GET, plus a DELETE. Google
+Cloud's is the same work over Cloud Storage's XML API, so no installation holds an HMAC key.
 
 ### N7. Cron without a container crontab (M, all three)
 
