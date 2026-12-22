@@ -18,9 +18,9 @@ bun test
   Registry repository, all installation-wide; nothing of one environment's own, which is derived from its ids, and not
   the Kubernetes namespace, which is its Fabrika namespace's), the artifact (the contract's digest and health path), the
   namespace target (its Kubernetes namespace and sizing), the run checkpoint (`buildToken`, `buildId`,
-  `migrationRequested`, `rolloutRequested` with `previousRevision`, `generation`, `revertRequested`: a marker recorded
-  before each submitting call, the id or generation answered after it; the migration and the rollout only after
-  `buildId`; the migration Job's name is derived from `buildToken`).
+  `migrationRequested`, `rolloutRequested` with `previousRevision`, `generation`: a marker recorded before each
+  submitting call, the id or generation answered after it; the migration and the rollout only after `buildId`; the
+  migration Job's name is derived from `buildToken`, and a revert needs no marker).
 - **`authoring.ts`**: `defineApp({ id })` and `isGcpAppConfig`: the config `authoredAppProvider` reads as `gcp`, under
   the contract's app id rule, with no hyphen last (the id is a label value) and at most `GCP_APP_ID_MAX` characters, so
   every Kubernetes name of its environments fits.
@@ -47,7 +47,12 @@ bun test
   makes (`gcpRunResources`), derived from the ids and the run's token alone, never shortened.
 - **`workloads.ts`**: `gcpWorkloads`, the objects of one deploy over `@fabrika/kubernetes`' renderers: the Deployment, its
   Service and NetworkPolicy, the migration Job (every init command in order) and the run's own immutable Secrets. The
-  provisioning credential is in the migration's Secret only.
+  provisioning credential is in the migration's Secret only, which belongs to the Job and goes with it.
+- **`run-attempt.ts`**: `gcpRunAttempt`, the run's checkpoint, the build a given-up run stops, and the verdict of its
+  rollout. Whoever reads the run's own rollout as failed, the live run or a recovery, puts the previous revision back;
+  the Deployment's run annotation keeps it from happening twice or to another run's version.
+- **`deploy.ts`**: `gcpDeploy`, the steps `token`, `upload`, `build`, `migrate`, `update`, `rollout` over the shared
+  `runDeploy`. It refuses a namespace without its default-deny policy. Nothing calls it yet.
 
 ## Invariants
 

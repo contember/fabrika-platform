@@ -224,8 +224,8 @@ server CA; N5's store is the S3 one pointed at the XML API with an HMAC key.
 ### B. The Google Cloud package, in order
 
 Steps 1 and 2 have their packages (`packages/kubernetes` and `packages/provider-gcp`, both private until the provider
-can deploy), steps 3, 4, 6 and 7 are built, and of step 5 the token source, the transport, its fake and the Cloud Build
-client are. Step 5 needs no Artifact Registry client: a build's results carry the digest of the image it pushed. Where the
+can deploy), steps 3, 4, 6 and 7 are built, of step 5 the token source, the transport, its fake and the Cloud Build
+client are, and of step 8 `src/deploy.ts`, which nothing calls yet. Step 5 needs no Artifact Registry client: a build's results carry the digest of the image it pushed. Where the
 AWS and Azure providers, built since this page was written, learned something this list did not know, their code wins: an environment's own resources are derived from its ids and never registered, and a marker is
 recorded before each submitting call.
 
@@ -235,8 +235,8 @@ recorded before each submitting call.
 2. **`packages/provider-gcp/`**: package, `CLAUDE.md`, `tsconfig` files, root reference; `.`, `/cli`, `/installation`.
 3. **`src/codecs.ts`**: target (project, region, cluster, Artifact Registry repository; the environment's own names
    are derived, the Kubernetes namespace is the namespace's), artifact (the contract only), namespace target,
-   checkpoint `{ buildToken?, buildId?, migrationRequested?, rolloutRequested?, previousRevision?, generation?,
-   revertRequested? }` under 16 KiB (the migration Job's name is derived from `buildToken`).
+   checkpoint `{ buildToken?, buildId?, migrationRequested?, rolloutRequested?, previousRevision?, generation? }`
+   under 16 KiB (the migration Job's name is derived from `buildToken`; a revert needs no marker, the Deployment says it).
 4. **`src/authoring.ts`**: `defineApp({ id })` read as `gcp`.
 5. **`src/google/`**: REST clients for Cloud Build, Cloud Storage, Cloud SQL and Artifact Registry with the
    metadata-server token (Workload Identity), and fakes.
