@@ -31,6 +31,7 @@ const REFUSED: Readonly<Record<string, string>> = {
 	'sourceConnection.verifyInstallation': SOURCE,
 	'sourceConnection.repair': SOURCE,
 	'sourceConnection.reconcile': SOURCE,
+	'sourceConnection.remove': SOURCE,
 	'builderPairing.approve': PAIRING,
 	'builderPairing.deny': PAIRING,
 	'builderConnections.createReceipt': PAIRING,

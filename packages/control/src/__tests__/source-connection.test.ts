@@ -39,6 +39,7 @@ import type {
 	SourceInstallationVerificationInput,
 	SourceWebhookConfigurationInput,
 } from '../github/connections/port'
+import { removeSourceConnection } from '../github/connections/remove'
 import { githubAppCredentialSecretLabel } from '../github/connections/secrets'
 import { sourceConnectionList } from '../github/connections/status'
 import { GitHubConnectionStore } from '../github/connections/store'
@@ -1666,6 +1667,71 @@ describe("the new App's user authorization, kept from the manifest exchange", ()
 			{ provider: 'zerops', kind: 'github-app', state: 'repair-required', connectionId: 'zz-bad-record', reason: 'stored-state-invalid' },
 		])
 		expect(listed.workflow).toBeNull()
+	})
+})
+
+describe('removing a connection', () => {
+	const remove = (env: Env, source: FakeSourceConnection, connectionId: string, caller = auth()) =>
+		removeSourceConnection(deps(env, source, mutationRequest('/api/rpc'), caller), connectionId)
+
+	test('removes the connection and every secret it kept, audits it, and frees its account for a new setup', async () => {
+		const env = environment()
+		const source = new FakeSourceConnection()
+		const connectionId = await connectKeyed(env, source)
+		const caller = auth()
+		expect(await remove(env, source, connectionId, caller)).toEqual({ connectionId, owner: 'acme' })
+		expect(caller.events).toEqual([{ action: 'source.connection.remove', resourceType: 'source_connection', resourceId: connectionId }])
+		expect(await env.REPOSITORIES.githubConnections.getConnectionById(connectionId)).toBeNull()
+		expect(await queryRowsFromEnv(env, `SELECT label FROM vault WHERE label LIKE 'platform:github-source:${connectionId}:%'`)).toEqual([])
+		expect(await queryRowsFromEnv(env, `SELECT connection_id FROM github_user_authorizations WHERE connection_id = '${connectionId}'`)).toEqual([])
+		expect(await queryRowsFromEnv(env, `SELECT id FROM github_source_setup_attempts WHERE id = '${connectionId}'`)).toEqual([])
+		// The same account connects again.
+		expect(await connectKeyed(env, source)).not.toBe(connectionId)
+		await expect(remove(env, source, connectionId)).rejects.toMatchObject({ httpStatus: 404 })
+	})
+
+	test('is refused while an application is bound to it, and removes nothing', async () => {
+		const env = environment()
+		const source = new FakeSourceConnection()
+		const connectionId = await connectKeyed(env, source)
+		await env.DB.prepare('INSERT INTO apps (id, repo_url, github_connection_id) VALUES (?, ?, ?)')
+			.bind('notes', 'https://github.com/acme/notes.git', connectionId)
+			.run()
+		await expect(remove(env, source, connectionId)).rejects.toMatchObject({ httpStatus: 409 })
+		expect(await env.REPOSITORIES.githubConnections.getConnectionById(connectionId)).not.toBeNull()
+		expect(await queryRowsFromEnv(env, `SELECT label FROM vault WHERE label LIKE 'platform:github-source:${connectionId}:%'`)).not.toEqual([])
+	})
+
+	test("is refused while an unbound application's repository belongs to its account, which is read through it", async () => {
+		const env = environment()
+		const source = new FakeSourceConnection()
+		const connectionId = await connectKeyed(env, source)
+		await env.DB.prepare('INSERT INTO apps (id, repo_url) VALUES (?, ?)').bind('notes', 'https://github.com/ACME/notes.git').run()
+		await expect(remove(env, source, connectionId)).rejects.toMatchObject({ httpStatus: 409 })
+		// Another account's repository does not hold it.
+		await env.DB.prepare('DELETE FROM apps').run()
+		await env.DB.prepare('INSERT INTO apps (id, repo_url) VALUES (?, ?)').bind('wiki', 'https://github.com/other/wiki.git').run()
+		expect(await remove(env, source, connectionId)).toEqual({ connectionId, owner: 'acme' })
+	})
+
+	test('removes a connection whose stored record no longer decodes, which lists as repair-required', async () => {
+		const env = environment()
+		const source = new FakeSourceConnection()
+		const connectionId = await connectKeyed(env, source)
+		await copyConnectionRow(env, connectionId, { connectionId: 'zz-bad-record', owner: 'gamma', appId: '123', verifiedRepositories: 'not json' })
+		expect(await remove(env, source, 'zz-bad-record')).toEqual({ connectionId: 'zz-bad-record', owner: 'gamma' })
+		expect((await sourceConnectionList(deps(env, source, new Request(`${ORIGIN}/api/rpc`)), {})).items).toEqual([
+			expect.objectContaining({ state: 'connected', connectionId }),
+		])
+	})
+
+	test('requires a person who manages source connections', async () => {
+		const env = environment()
+		const source = new FakeSourceConnection()
+		const connectionId = await connectKeyed(env, source)
+		await expect(remove(env, source, connectionId, auth('service'))).rejects.toMatchObject({ httpStatus: 403 })
+		await expect(remove(env, source, connectionId, auth('user', false))).rejects.toMatchObject({ httpStatus: 403 })
+		expect(await env.REPOSITORIES.githubConnections.getConnectionById(connectionId)).not.toBeNull()
 	})
 })
 

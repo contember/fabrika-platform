@@ -148,6 +148,7 @@ import {
 	startSourceConnection,
 } from './github/connections/manifest'
 import type { SourceConnectionPort } from './github/connections/port'
+import { removeSourceConnection } from './github/connections/remove'
 import { sourceConnectionList } from './github/connections/status'
 import { appScope, controlPublicOrigin } from './iam'
 import { jsonValueSchema } from './json-value'
@@ -389,6 +390,9 @@ export function createControlRpcRouter(
 			),
 			reconcile: rpc.procedure.input(sourceConnectionId).require(CONTROL_ACTIONS.SOURCE_CONNECTION_MANAGE).mutation(({ ctx, input }) =>
 				controlCall(() => reconcileSourceConnection(sourceConnectionContext(ctx), input.connectionId))
+			),
+			remove: rpc.procedure.input(sourceConnectionId).require(CONTROL_ACTIONS.SOURCE_CONNECTION_MANAGE).mutation(({ ctx, input }) =>
+				controlCall(() => removeSourceConnection(sourceConnectionContext(ctx), input.connectionId))
 			),
 			setUserAuthorization: rpc.procedure.input(setUserAuthorizationInput).require(CONTROL_ACTIONS.SOURCE_CONNECTION_MANAGE).mutation((
 				{ ctx, input },

@@ -278,6 +278,15 @@ export interface GitHubSourceConnectionCancelDto {
 }
 
 /**
+ * The connection Control removed with its stored App credential, webhook secret and client secret. The GitHub App and
+ * its installation stay on GitHub until the account's owner deletes them there.
+ */
+export interface GitHubSourceConnectionRemoveDto {
+	readonly connectionId: string
+	readonly owner: string
+}
+
+/**
  * A link for an owner of the organization who has no console session: opening it posts the manifest, and the owner
  * creates and installs the App from their own browser. Shown once; a new one replaces it.
  */

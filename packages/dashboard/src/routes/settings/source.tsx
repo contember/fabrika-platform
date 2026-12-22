@@ -1,6 +1,7 @@
 import { createPage, useRouter, useSearchParams } from '@buzola/router'
 import { useEffect, useState } from 'react'
 import { CopyField } from '../../access/components/CopyField'
+import { ConfirmDialog } from '../../components/ConfirmDialog'
 import { Icon } from '../../components/Icon'
 import { SettingsBackLink } from '../../components/SettingsBackLink'
 import { type Lamp, Status } from '../../components/Status'
@@ -134,7 +135,7 @@ export function ConnectedConnections(
 				>
 					{connections.map((connection) =>
 						connection.state === 'repair-required'
-							? <RepairRequiredRow key={connection.connectionId} connection={connection} />
+							? <RepairRequiredRow key={connection.connectionId} connection={connection} invalidate={invalidate} />
 							: (
 								<tr key={connection.connectionId} aria-label={`GitHub source connection for ${connection.app.owner.login}`}>
 									<td>
@@ -166,6 +167,7 @@ export function ConnectedConnections(
 											action={() => api.sourceConnection.reconcile(sourceConnectionInput(connection.connectionId))}
 											onDone={invalidate}
 										/>
+										<RemoveConnection connectionId={connection.connectionId} account={connection.app.owner.login} onDone={invalidate} />
 									</td>
 								</tr>
 							)
@@ -202,12 +204,12 @@ function installationStateCopy(state: 'suspended' | 'deleted'): string {
 			+ 'GitHub then notifies Control, or Reconcile reads it again.'
 	}
 	return 'GitHub reports the App uninstalled, so deploys from this connection fail. Neither Reconcile nor installing the App again repairs it: '
-		+ 'a new installation is not this connection. The only repair is to remove the connection and connect the account again, '
-		+ 'which the console does not offer yet.'
+		+ 'a new installation is not this connection. Remove the connection and connect the account again; Control refuses the removal while '
+		+ 'an application is bound to it.'
 }
 
-/** A connection Control cannot describe; no console action repairs it, so the row only says so. */
-function RepairRequiredRow({ connection }: { connection: GitHubSourceConnectionRepairRequiredDto }) {
+/** A connection Control cannot describe; no action repairs it, so the row says so and offers only its removal. */
+function RepairRequiredRow({ connection, invalidate }: { connection: GitHubSourceConnectionRepairRequiredDto; invalidate: () => void }) {
 	return (
 		<tr aria-label={`GitHub source connection ${connection.connectionId}`}>
 			<td>
@@ -219,7 +221,9 @@ function RepairRequiredRow({ connection }: { connection: GitHubSourceConnectionR
 				<Status lamp="stop">Repair required</Status>
 				<div className="muted small">{repairCopy(connection.reason)}</div>
 			</td>
-			<td />
+			<td className="row-actions">
+				<RemoveConnection connectionId={connection.connectionId} account={connection.app?.owner.login ?? connection.connectionId} onDone={invalidate} />
+			</td>
 		</tr>
 	)
 }
@@ -637,6 +641,53 @@ function ConnectionForm({ onCancel }: { onCancel?: () => void }) {
 				</div>
 			</form>
 		</section>
+	)
+}
+
+/** What a refused removal means, in the words of what to do about it. */
+export function removeConnectionError(cause: unknown): string {
+	if (cause instanceof ApiError && cause.httpStatus === 409) {
+		return 'An application still builds from this connection: it is bound to it, or its repository belongs to this account. '
+			+ 'Delete or move that application first.'
+	}
+	if (cause instanceof ApiError && cause.httpStatus === 404) return 'This connection is already gone. Reload the page.'
+	return cause instanceof ApiError ? cause.message : 'The connection could not be removed.'
+}
+
+/** Removes a connection after a confirmation that names its account; Control refuses while an application builds from it. */
+function RemoveConnection({ connectionId, account, onDone }: { connectionId: string; account: string; onDone: () => void }) {
+	const [confirming, setConfirming] = useState(false)
+	return (
+		<>
+			<button type="button" className="danger" aria-label={`Remove GitHub source connection ${account}`} onClick={() => setConfirming(true)}>
+				Remove
+			</button>
+			{confirming && (
+				<ConfirmDialog
+					title={`Remove the connection for ${account}?`}
+					body={
+						<>
+							<p>
+								Control forgets{' '}
+								<strong>{account}</strong>'s GitHub App: its stored private key, webhook secret and client secret, and the GitHub accounts people linked
+								through it. Deploys and pull request checks from this account stop until it is connected again.
+							</p>
+							<p>
+								The App and its installation stay on GitHub. Delete them in the account's GitHub settings, or connect the account again here to create a new
+								App. Removal is refused while an application builds from this connection.
+							</p>
+						</>
+					}
+					confirmLabel={`Remove ${account}`}
+					onConfirm={async () => {
+						await api.sourceConnection.remove(sourceConnectionInput(connectionId))
+						onDone()
+					}}
+					onClose={() => setConfirming(false)}
+					describeError={removeConnectionError}
+				/>
+			)}
+		</>
 	)
 }
 

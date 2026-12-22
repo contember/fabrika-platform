@@ -36,7 +36,12 @@ import {
 	type GitHubWebhookSecretBinding,
 	type PublishGitHubConnectionInput,
 } from './model'
-import { githubAppCredentialSecretLabel, githubManifestStateSecretLabel, githubWebhookSecretLabel } from './secrets'
+import {
+	githubAppCredentialSecretLabel,
+	githubManifestStateSecretLabel,
+	githubUserAuthorizationSecretLabel,
+	githubWebhookSecretLabel,
+} from './secrets'
 
 // Exceeds the bounded App verification and webhook configuration sequence; crash recovery appears after this lease.
 const DEFAULT_OPERATION_LEASE_SECONDS = 10 * 60
@@ -738,6 +743,56 @@ export class GitHubConnectionStore {
 	 */
 	cancelAwaitingAttempt(attempt: GitHubSetupAttempt): Promise<GitHubSetupAttempt | null> {
 		return this.endManifestCallback(attempt, this.now(), 'cancelled')
+	}
+
+	/** The repository URLs of the applications not bound to any connection, which a provider may read through their owner's. */
+	async unboundAppRepositories(): Promise<string[]> {
+		const rows = await this.db.prepare('SELECT repo_url FROM apps WHERE github_connection_id IS NULL').all<{ repo_url: string }>()
+		return rows.results.map((row) => row.repo_url)
+	}
+
+	/**
+	 * Remove a connection that no application is bound to, in one batch: the connection (its open pull requests and account
+	 * link states go with it by cascade), the people's authorizations of its App, its stored App credential, webhook secret
+	 * and client secret, and the completed setup attempt that published it. Null when it is gone or an application is
+	 * bound to it; then nothing else is removed either. The GitHub App and its installation stay on GitHub. It decodes
+	 * nothing, so a connection whose stored record is invalid is removed too.
+	 */
+	async removeUnboundConnection(connectionId: string): Promise<{ connectionId: string; owner: string } | null> {
+		validateConnectionId(connectionId)
+		// Everything after the connection's own row is removed only once that row is gone, and never under a setup that is
+		// still running with this id (its credential is not a connection's yet).
+		const gone = `NOT EXISTS (SELECT 1 FROM github_source_connections_keyed WHERE connection_id = ?)
+			AND NOT EXISTS (SELECT 1 FROM github_source_setup_attempts WHERE id = ? AND status IN ('active','repair_required'))`
+		const results = await this.db.batch<{ connection_id: string; app_owner: string }>([
+			this.db.prepare(`DELETE FROM github_source_connections_keyed WHERE connection_id = ?
+				AND NOT EXISTS (SELECT 1 FROM apps WHERE github_connection_id = ?) RETURNING connection_id, app_owner`).bind(connectionId, connectionId),
+			this.db.prepare(`DELETE FROM github_user_authorizations WHERE connection_id = ? AND ${gone}`).bind(connectionId, connectionId, connectionId),
+			this.db.prepare(`DELETE FROM vault WHERE scope = 'platform' AND label IN (?, ?, ?, ?) AND ${gone}`).bind(
+				githubAppCredentialSecretLabel(connectionId),
+				githubWebhookSecretLabel(connectionId),
+				githubUserAuthorizationSecretLabel(connectionId),
+				githubManifestStateSecretLabel(connectionId),
+				connectionId,
+				connectionId,
+			),
+			this.db.prepare(`DELETE FROM github_source_setup_attempts WHERE id = ? AND status = 'completed' AND ${gone}`).bind(
+				connectionId,
+				connectionId,
+				connectionId,
+			),
+		])
+		const row = results[0]?.results[0]
+		return row === undefined ? null : { connectionId: row.connection_id, owner: row.app_owner }
+	}
+
+	/** The account a connection belongs to, read without decoding the rest of its record; null when there is none. */
+	async getConnectionOwner(connectionId: string): Promise<string | null> {
+		validateConnectionId(connectionId)
+		const row = await this.db.prepare('SELECT app_owner FROM github_source_connections_keyed WHERE connection_id = ?')
+			.bind(connectionId)
+			.first<{ app_owner: string }>()
+		return row?.app_owner ?? null
 	}
 
 	private expireManifestCallback(attempt: GitHubSetupAttempt, now: number): Promise<GitHubSetupAttempt | null> {

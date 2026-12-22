@@ -3,13 +3,14 @@ import { BuzolaProvider } from '@buzola/router/react'
 import { describe, expect, test } from 'bun:test'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
-import type {
-	GitHubSourceConnectionConnectedDto,
-	GitHubSourceConnectionListItemDto,
-	GitHubSourceConnectionWorkflowDto,
-	GitHubSourceOwnerType,
+import {
+	ApiError,
+	type GitHubSourceConnectionConnectedDto,
+	type GitHubSourceConnectionListItemDto,
+	type GitHubSourceConnectionWorkflowDto,
+	type GitHubSourceOwnerType,
 } from '../lib/api'
-import { ConnectedConnections, SourceWorkflow } from '../routes/settings/source'
+import { ConnectedConnections, removeConnectionError, SourceWorkflow } from '../routes/settings/source'
 
 const connection = (
 	connectionId: string,
@@ -105,11 +106,31 @@ describe('source connection collection components', () => {
 		expect(markup).toContain('installation suspended')
 		expect(markup).toContain('Unsuspend it in the account&#x27;s GitHub settings')
 		expect(markup).toContain('GitHub reports the App uninstalled')
-		expect(markup).toContain('The only repair is to remove the connection and connect the account again, which the console does not offer yet.')
+		expect(markup).toContain('Remove the connection and connect the account again')
 		// Reconcile stays offered: it is how a lifted suspension is read again.
 		expect(markup).toContain('Reconcile GitHub source connection acme')
+		expect(markup).toContain('Remove GitHub source connection beta')
 
 		expect(connectedMarkup([withState('connection-3', 'gamma', 'active')])).toContain('Connected')
+	})
+
+	test('every connection offers its removal under its account, a broken one too', () => {
+		const broken: GitHubSourceConnectionListItemDto = {
+			provider: 'zerops',
+			kind: 'github-app',
+			state: 'repair-required',
+			connectionId: 'connection-9',
+			reason: 'stored-state-invalid',
+		}
+		const markup = connectedMarkup([connection('connection-1', 'acme'), broken])
+		expect(markup).toContain('aria-label="Remove GitHub source connection acme"')
+		expect(markup).toContain('aria-label="Remove GitHub source connection connection-9"')
+	})
+
+	test('a refused removal says an application still builds from the connection', () => {
+		const refused = (httpStatus: number) => new ApiError({ type: 'source_connection', message: 'source connection request failed', httpStatus })
+		expect(removeConnectionError(refused(409))).toContain('An application still builds from this connection')
+		expect(removeConnectionError(refused(404))).toContain('already gone')
 	})
 
 	test('keeps a migrated connection readable, including legacy public state', () => {
