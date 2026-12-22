@@ -1,17 +1,26 @@
 // What the OpenTofu module of the installation (`tofu/installation/`) takes from the Resource Manager template's
 // renderer (`installation/template.ts`), written as one file the module reads (`generated/foundation.json`): Control's
-// custom role, the three roles it is assigned and their conditions, the registry's settings, and those of the platform's
-// network, managed environment, logs and database. Each value is read out of the two groups' templates rendered for a witness
-// model, never restated, so the module holds what the template holds or the check below fails. `bun run --filter @fabrika/provider-azure tofu:foundation` rewrites the file; `--check` and
-// `foundation.test.ts` fail while it is stale. Never edit the file by hand.
+// custom role, the roles it and the platform's other services are assigned and their conditions, the registry's
+// settings, and those of the platform's network, managed environment, logs, database and storage. Each value is read
+// out of the two groups' templates rendered for a witness model, never restated, so the module holds what the template
+// holds or the check below fails. `bun run --filter @fabrika/provider-azure tofu:foundation` rewrites the file;
+// `--check` and `foundation.test.ts` fail while it is stale. Never edit the file by hand.
 
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { dirname, resolve } from 'node:path'
 import { REPOSITORY_READER_ROLE } from '../azure/placement'
 import { AZURE_COORDINATES_VERSION } from '../installation/coordinates'
 import type { AzureGroupTemplate } from '../installation/group-template'
-import { azureInstallationModel } from '../installation/model'
+import { type AzureInstallationModel, azureInstallationModel } from '../installation/model'
 import { DATABASE_PASSWORD_PARAMETER, PLATFORM_DATABASE_SUBNET } from '../installation/platform-database'
+import {
+	BLOB_CONTRIBUTOR_ROLE,
+	PLATFORM_IDENTITIES,
+	platformIdentities,
+	type PlatformIdentity,
+	platformPrincipalId,
+	platformPrincipalName,
+} from '../installation/platform-storage'
 import { azurePlatformGroupTemplate, PLATFORM_ENVIRONMENT_SUBNET } from '../installation/platform-template'
 import { azureApplicationsGroupTemplate, REPOSITORY_WRITER_ROLE, ROLE_ASSIGNER_ROLE } from '../installation/template'
 
@@ -66,6 +75,29 @@ export interface AzureFoundationFacts {
 		readonly password_min_length: number
 		readonly password_max_length: number
 		readonly lock: { readonly name: string; readonly level: string; readonly notes: string }
+	}
+	/** The names of the platform services' identities; Control's is a choice, not a fact. */
+	readonly identities: { readonly iam: string; readonly operations: string; readonly proxy: string }
+	/** The right of each platform service, Control among them, to read the platform's images. */
+	readonly platform_reader: { readonly role_id: string; readonly condition: string; readonly condition_version: string }
+	/** The platform's storage account (`installation/platform-storage.ts`); its name is a choice, not a fact. */
+	readonly storage: {
+		readonly kind: string
+		readonly tier: string
+		readonly replication: string
+		readonly access_tier: string
+		readonly shared_access_key: boolean
+		readonly public_blobs: boolean
+		readonly cross_tenant_replication: boolean
+		readonly local_users: boolean
+		readonly min_tls_version: string
+		readonly https_only: boolean
+		readonly public_network_access: string
+		readonly blob_retention_days: number
+		readonly container_retention_days: number
+		readonly role_id: string
+		/** Each container with the service whose identity holds the role on it. */
+		readonly containers: Readonly<Record<string, PlatformIdentity>>
 	}
 	/** The version of the `fabrika_coordinates` envelope the module answers (`installation/coordinates.ts`). */
 	readonly coordinates_version: number
@@ -174,6 +206,59 @@ function databaseFacts(template: AzureGroupTemplate): AzureFoundationFacts['data
 	}
 }
 
+/** The storage account's settings and who reaches each container, read out of the platform's group's template. */
+function storageFacts(template: AzureGroupTemplate, model: AzureInstallationModel): AzureFoundationFacts['storage'] {
+	const account = platformResource(template, 'Microsoft.Storage/storageAccounts')
+	const properties = record(account['properties'], 'storage account')
+	const [tier, replication, ...rest] = text(record(account['sku'], 'storage sku')['name'], 'storage sku').split('_')
+	if (tier === undefined || replication === undefined || rest.length > 0) {
+		throw new Error("tofu: the storage account's sku is not a tier and a replication")
+	}
+	const service = record(platformResource(template, 'Microsoft.Storage/storageAccounts/blobServices')['properties'], 'blob service')
+	const kept = (name: string): number => {
+		const policy = record(service[name], name)
+		if (!flag(policy['enabled'], name)) throw new Error(`tofu: the storage account's ${name} is off`)
+		return count(policy['days'], name)
+	}
+	const names = platformIdentities(model)
+	const assignments = template.resources.filter((entry) => entry['type'] === 'Microsoft.Authorization/roleAssignments')
+	const containers = template.resources.filter((entry) => entry['type'] === 'Microsoft.Storage/storageAccounts/blobServices/containers')
+	if (assignments.length !== containers.length) throw new Error('tofu: the platform assigns other than one role for each container')
+	const roles = new Set<string>()
+	const holder = (container: string): PlatformIdentity => {
+		const scope = `Microsoft.Storage/storageAccounts/${model.storageAccount}/blobServices/default/containers/${container}`
+		const assignment = record(only(assignments.filter((entry) => entry['scope'] === scope), `role on ${container}`)['properties'], 'container role')
+		roles.add(text(assignment['roleDefinitionId'], 'container role'))
+		const found = PLATFORM_IDENTITIES.filter((identity) => assignment['principalId'] === `[${platformPrincipalId(names[identity])}]`)
+		const [identity] = found
+		if (identity === undefined || found.length !== 1) throw new Error(`tofu: the role on ${container} is no platform service's`)
+		return identity
+	}
+	const holders = Object.fromEntries(containers.map((entry) => {
+		if (record(entry['properties'], 'container')['publicAccess'] !== 'None') throw new Error('tofu: a container is public')
+		const name = text(entry['name'], 'container name').split('/').at(-1) ?? ''
+		return [name, holder(name)] as const
+	}))
+	if (roles.size !== 1 || ![...roles][0]?.includes(`'${BLOB_CONTRIBUTOR_ROLE}'`)) throw new Error('tofu: a container has another role')
+	return {
+		kind: text(account['kind'], 'storage kind'),
+		tier,
+		replication,
+		access_tier: text(properties['accessTier'], 'access tier'),
+		shared_access_key: flag(properties['allowSharedKeyAccess'], 'shared key access'),
+		public_blobs: flag(properties['allowBlobPublicAccess'], 'public blobs'),
+		cross_tenant_replication: flag(properties['allowCrossTenantReplication'], 'cross-tenant replication'),
+		local_users: flag(properties['isLocalUserEnabled'], 'local users'),
+		min_tls_version: text(properties['minimumTlsVersion'], 'TLS version'),
+		https_only: flag(properties['supportsHttpsTrafficOnly'], 'HTTPS alone'),
+		public_network_access: text(properties['publicNetworkAccess'], 'network access'),
+		blob_retention_days: kept('deleteRetentionPolicy'),
+		container_retention_days: kept('containerDeleteRetentionPolicy'),
+		role_id: BLOB_CONTRIBUTOR_ROLE,
+		containers: holders,
+	}
+}
+
 /** The platform's network, environment and logs, read out of the platform's group's template. */
 function platformFacts(template: AzureGroupTemplate): AzureFoundationFacts['platform'] {
 	const one = (type: string): { readonly name: string; readonly properties: Resource } => {
@@ -205,6 +290,7 @@ function platformFacts(template: AzureGroupTemplate): AzureFoundationFacts['plat
 export function azureFoundationFacts(): AzureFoundationFacts {
 	const witness = azureInstallationModel({ location: 'westeurope', resourceGroup: 'fabrika-witness', registry: 'fabrikawitness' })
 	const template = azureApplicationsGroupTemplate(witness)
+	const { iam, operations, proxy } = platformIdentities(witness)
 	const ofType = (type: string): readonly Resource[] => template.resources.filter((resource) => resource['type'] === type)
 	const [definition] = ofType('Microsoft.Authorization/roleDefinitions')
 	const [registry] = ofType('Microsoft.ContainerRegistry/registries')
@@ -212,13 +298,22 @@ export function azureFoundationFacts(): AzureFoundationFacts {
 	const role = record(definition['properties'], 'role definition')
 	const [permissions] = Array.isArray(role['permissions']) ? role['permissions'] : []
 	const registryProperties = record(registry['properties'], 'registry')
-	/** The conditioned assignment of the built-in role `roleId`, found by the id its definition names. */
-	const assignment = (roleId: string): { readonly role_id: string; readonly condition: string; readonly condition_version: string } => {
+	/** The conditioned assignments of the built-in role `roleId`, one for each of `services`, all under one condition. */
+	const assignment = (
+		roleId: string,
+		services: readonly PlatformIdentity[],
+	): { readonly role_id: string; readonly condition: string; readonly condition_version: string } => {
 		const found = ofType('Microsoft.Authorization/roleAssignments')
 			.map((resource) => record(resource['properties'], 'role assignment'))
 			.filter((properties) => typeof properties['roleDefinitionId'] === 'string' && properties['roleDefinitionId'].includes(`'${roleId}'`))
+		const principals = new Set(found.map((properties) => properties['principalId']))
 		const [properties] = found
-		if (found.length !== 1 || properties === undefined) throw new Error(`tofu: the template assigns ${roleId} other than once`)
+		if (
+			properties === undefined || found.length !== services.length || new Set(found.map((entry) => entry['condition'])).size !== 1
+			|| !services.every((service) => principals.has(`[parameters('${platformPrincipalName(service)}')]`))
+		) {
+			throw new Error(`tofu: the template assigns ${roleId} otherwise than the module`)
+		}
 		return {
 			role_id: roleId,
 			condition: text(properties['condition'], 'condition'),
@@ -230,8 +325,8 @@ export function azureFoundationFacts(): AzureFoundationFacts {
 			description: text(role['description'], 'role description'),
 			actions: texts(record(permissions, 'permissions')['actions'], 'actions'),
 		},
-		role_assigner: assignment(ROLE_ASSIGNER_ROLE),
-		repository_writer: assignment(REPOSITORY_WRITER_ROLE),
+		role_assigner: assignment(ROLE_ASSIGNER_ROLE, ['control']),
+		repository_writer: assignment(REPOSITORY_WRITER_ROLE, ['control']),
 		repository_reader_role_id: REPOSITORY_READER_ROLE,
 		registry: {
 			sku: text(record(registry['sku'], 'registry sku')['name'], 'registry sku'),
@@ -241,6 +336,9 @@ export function azureFoundationFacts(): AzureFoundationFacts {
 		},
 		platform: platformFacts(azurePlatformGroupTemplate(witness)),
 		database: databaseFacts(azurePlatformGroupTemplate(witness)),
+		identities: { iam, operations, proxy },
+		platform_reader: assignment(REPOSITORY_READER_ROLE, PLATFORM_IDENTITIES),
+		storage: storageFacts(azurePlatformGroupTemplate(witness), witness),
 		coordinates_version: AZURE_COORDINATES_VERSION,
 	}
 }

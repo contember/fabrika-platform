@@ -7,6 +7,7 @@ import { azurePlanOutput, installationCli, parseAzurePlanArgs, readAzureInstalla
 import type { AzureGroupTemplate } from '../installation/group-template'
 import { type AzureInstallationChoices, azureInstallationModel, platformSubnetPrefix } from '../installation/model'
 import { azureDatabaseHost } from '../installation/platform-database'
+import { BLOB_CONTRIBUTOR_ROLE } from '../installation/platform-storage'
 import { azurePlatformGroupTemplate } from '../installation/platform-template'
 import {
 	AZURE_APPLICATIONS_DEPLOYMENT,
@@ -17,6 +18,8 @@ import {
 	CONTROL_ACTIONS,
 	CONTROL_PRINCIPAL_PARAMETER,
 	CONTROL_REPOSITORY_PREFIX,
+	PLATFORM_REPOSITORY_PREFIX,
+	platformReadCondition,
 	REPOSITORY_WRITER_ROLE,
 	repositoryWriteCondition,
 	RESOURCES_API_VERSION,
@@ -38,6 +41,7 @@ describe('the installation model', () => {
 			addressSpace: '10.80.0.0/16',
 			platformAddressSpace: '10.81.0.0/16',
 			databaseServer: 'fabrikaprod-platform',
+			storageAccount: 'fabrikaprod',
 			controlIdentity: 'fabrika-control',
 		})
 		expect(azureInstallationModel({ ...choices, platformResourceGroup: 'fabrika-core' }).platformResourceGroup).toBe('fabrika-core')
@@ -64,7 +68,13 @@ describe('the installation model', () => {
 			[{ databaseServer: 'Fabrika_DB' }, 'database server'],
 			[{ databaseServer: 'db--one' }, 'database server'],
 			[{ databaseServer: 'd'.repeat(64) }, 'database server'],
+			[{ storageAccount: 'fabrika-storage' }, 'the storage account is not'],
+			[{ storageAccount: 's'.repeat(25) }, 'the storage account is not'],
+			// A registry's name may be longer than an account's, which then has no default.
+			[{ registry: 'r'.repeat(25) }, 'over 24 characters: name it'],
 			[{ controlIdentity: "id']" }, "Control's identity"],
+			// One identity for two services would join their rights, however its case is written.
+			[{ controlIdentity: 'Fabrika-IAM' }, "another platform service's"],
 		]
 		for (const [change, named] of cases) {
 			let message = 'no refusal'
@@ -125,7 +135,12 @@ describe('the foundation template', () => {
 			dependsOn: ["[subscriptionResourceId('Microsoft.Resources/resourceGroups', 'fabrika-prod')]", `[${platformDeployment}]`],
 			properties: {
 				expressionEvaluationOptions: { scope: 'inner' },
-				parameters: { [CONTROL_PRINCIPAL_PARAMETER]: { value: answered('controlPrincipalId') } },
+				parameters: {
+					controlPrincipalId: { value: answered('controlPrincipalId') },
+					iamPrincipalId: { value: answered('iamPrincipalId') },
+					operationsPrincipalId: { value: answered('operationsPrincipalId') },
+					proxyPrincipalId: { value: answered('proxyPrincipalId') },
+				},
 			},
 		})
 		expect(JSON.stringify(second?.['properties'])).toContain(JSON.stringify(template))
@@ -141,11 +156,82 @@ describe('the foundation template', () => {
 		})
 	})
 
-	test("holds Control's identity in the platform's group, out of the applications' group", () => {
-		expect(platform.resources).toHaveLength(9)
-		expect(ofType('Microsoft.ManagedIdentity/userAssignedIdentities', platform)).toMatchObject([{ name: 'fabrika-control' }])
+	test("holds each service's identity in the platform's group, out of the applications' group", () => {
+		expect(platform.resources).toHaveLength(18)
+		expect(ofType('Microsoft.ManagedIdentity/userAssignedIdentities', platform).map((identity) => identity['name'])).toEqual([
+			'fabrika-control',
+			'fabrika-iam',
+			'fabrika-operations',
+			'fabrika-proxy',
+		])
 		expect(ofType('Microsoft.ManagedIdentity/userAssignedIdentities')).toEqual([])
-		expect(Object.keys(platform.outputs).sort()).toEqual(['controlClientId', 'controlIdentityId', 'controlPrincipalId'])
+		expect(Object.keys(platform.outputs).sort()).toEqual([
+			'controlClientId',
+			'controlIdentityId',
+			'controlPrincipalId',
+			'iamPrincipalId',
+			'operationsPrincipalId',
+			'proxyPrincipalId',
+		])
+	})
+
+	test('holds the objects in an account no key opens, each container reached by one service', () => {
+		expect(ofType('Microsoft.Storage/storageAccounts', platform)).toMatchObject([
+			{
+				name: 'fabrikaprod',
+				properties: { allowSharedKeyAccess: false, allowBlobPublicAccess: false, isLocalUserEnabled: false, supportsHttpsTrafficOnly: true },
+			},
+		])
+		const kept = { enabled: true, days: 7 }
+		expect(ofType('Microsoft.Storage/storageAccounts/blobServices', platform)).toMatchObject([
+			{ name: 'fabrikaprod/default', properties: { deleteRetentionPolicy: kept, containerDeleteRetentionPolicy: kept } },
+		])
+		expect(ofType('Microsoft.Storage/storageAccounts/blobServices/containers', platform)).toMatchObject([
+			{ name: 'fabrikaprod/default/run-logs', properties: { publicAccess: 'None' } },
+			{ name: 'fabrikaprod/default/operations', properties: { publicAccess: 'None' } },
+		])
+		const held = (container: string, identity: string) => {
+			const identityId = `resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', '${identity}')`
+			return {
+				scope: `Microsoft.Storage/storageAccounts/fabrikaprod/blobServices/default/containers/${container}`,
+				dependsOn: [
+					`[resourceId('Microsoft.Storage/storageAccounts/blobServices/containers', 'fabrikaprod', 'default', '${container}')]`,
+					`[${identityId}]`,
+				],
+				properties: {
+					roleDefinitionId: `[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', '${BLOB_CONTRIBUTOR_ROLE}')]`,
+					principalId: `[reference(${identityId}, '2024-11-30').principalId]`,
+					principalType: 'ServicePrincipal',
+				},
+			}
+		}
+		// These two are every role assignment of the platform's group.
+		const assignments = ofType('Microsoft.Authorization/roleAssignments', platform)
+		expect(assignments).toHaveLength(2)
+		expect(assignments).toMatchObject([held('run-logs', 'fabrika-control'), held('operations', 'fabrika-operations')])
+		expect(new Set(assignments.map((assignment) => assignment['name'])).size).toBe(2)
+	})
+
+	test("lets every platform service read the platform's images, and none an application's", () => {
+		const readers = ofType('Microsoft.Authorization/roleAssignments').slice(3)
+		const named = "@Request[Microsoft.ContainerRegistry/registries/repositories:name] StringStartsWithIgnoreCase 'fabrika/platform/'"
+		expect(platformReadCondition()).toEndWith(`OR (${named}))`)
+		expect(readers).toHaveLength(4)
+		for (const [index, service] of ['control', 'iam', 'operations', 'proxy'].entries()) {
+			expect(readers[index]).toMatchObject({
+				scope: 'Microsoft.ContainerRegistry/registries/fabrikaprod',
+				properties: {
+					roleDefinitionId: `[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', '${REPOSITORY_READER_ROLE}')]`,
+					principalId: `[parameters('${service}PrincipalId')]`,
+					principalType: 'ServicePrincipal',
+					condition: platformReadCondition(),
+					conditionVersion: '2.0',
+				},
+			})
+		}
+		expect(new Set(readers.map((reader) => reader['name'])).size).toBe(4)
+		// Control's writer role ends where the platform's images begin.
+		expect(PLATFORM_REPOSITORY_PREFIX.startsWith(CONTROL_REPOSITORY_PREFIX)).toBe(false)
 	})
 
 	test("holds the platform's environment in a network of its own and sends its logs to a workspace without a key", () => {
@@ -199,8 +285,8 @@ describe('the foundation template', () => {
 				},
 			},
 		])
-		// No key of the workspace is read anywhere in the template.
-		expect(JSON.stringify(foundation)).not.toMatch(/listKeys|sharedKey/i)
+		// No key, of the workspace or the storage account, is read anywhere in the template; one setting turns keys off.
+		expect(JSON.stringify(foundation)).not.toMatch(/listKeys|sharedKey(?!Access)/i)
 	})
 
 	test("holds the database in the platform's network, with its zone linked first", () => {
@@ -248,8 +334,13 @@ describe('the foundation template', () => {
 	})
 
 	test('holds the network without a subnet and the registry in the conditioned mode', () => {
-		expect(template.resources).toHaveLength(6)
-		expect(template.parameters).toEqual({ [CONTROL_PRINCIPAL_PARAMETER]: { type: 'string' } })
+		expect(template.resources).toHaveLength(10)
+		expect(template.parameters).toEqual({
+			controlPrincipalId: { type: 'string' },
+			iamPrincipalId: { type: 'string' },
+			operationsPrincipalId: { type: 'string' },
+			proxyPrincipalId: { type: 'string' },
+		})
 		expect(ofType('Microsoft.Network/virtualNetworks')).toMatchObject([
 			{ name: 'fabrika', location: 'germanywestcentral', properties: { addressSpace: { addressPrefixes: ['10.80.0.0/16'] } } },
 		])
@@ -347,6 +438,7 @@ describe('the commands', () => {
 		expect(parseAzurePlanArgs(ARGV, { ...variables, FABRIKA_AZURE_PLATFORM_RESOURCE_GROUP: 'core' }).platformResourceGroup).toBe('core')
 		expect(parseAzurePlanArgs([...ARGV, '--platform-address-space=10.91.0.0/16'], variables).platformAddressSpace).toBe('10.91.0.0/16')
 		expect(parseAzurePlanArgs([...ARGV, '--database-server=fabrika-db'], variables).databaseServer).toBe('fabrika-db')
+		expect(parseAzurePlanArgs([...ARGV, '--storage-account=fabrikaobjects'], variables).storageAccount).toBe('fabrikaobjects')
 		expect(parseAzurePlanArgs(ARGV, variables)).not.toHaveProperty('platformResourceGroup')
 	})
 

@@ -12,7 +12,7 @@ import { z } from 'zod'
 import { REGISTRY } from '../azure/acr'
 import { RESOURCE_GROUP, SUBSCRIPTION_ID } from '../azure/arm'
 import { IDENTITY_NAME, LOCATION, NETWORK_NAME } from '../azure/placement'
-import { DATABASE_SERVER } from './model'
+import { DATABASE_SERVER, STORAGE_ACCOUNT } from './model'
 
 export const AZURE_COORDINATES_VERSION = 1
 /** The output both the template and the OpenTofu module answer (ADR-0092 §3). */
@@ -29,6 +29,8 @@ export interface AzureCoordinates {
 	readonly virtualNetwork: string
 	/** The platform's PostgreSQL server, in the platform's group. Its administrator's password is never here. */
 	readonly databaseServer: string
+	/** The platform's storage account, in the platform's group. It takes no key. */
+	readonly storageAccount: string
 	/**
 	 * Control's user-assigned identity, in the platform's group: its client id, which Control's token requests name, and
 	 * its resource id.
@@ -50,6 +52,7 @@ const envelopeSchema = z.object({
 		registry: z.string().regex(REGISTRY),
 		virtualNetwork: z.string().regex(NETWORK_NAME),
 		databaseServer: z.string().regex(DATABASE_SERVER),
+		storageAccount: z.string().regex(STORAGE_ACCOUNT),
 		control: z.object({ clientId: z.string().regex(CLIENT_ID), identityId: z.string().max(512) }).strict(),
 	}).strict(),
 }).strict()

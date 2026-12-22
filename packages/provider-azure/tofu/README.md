@@ -25,7 +25,9 @@ The foundation the template holds:
   identity in it;
 - the platform's resource group, which Control's role does not reach, with Control's user-assigned identity in it and, in
   `platform.tf`, the platform's own network, managed environment, Log Analytics workspace and diagnostic setting,
-  and in `database.tf` its PostgreSQL server with the server's subnet and private DNS zone;
+  in `database.tf` its PostgreSQL server with the server's subnet, private DNS zone and delete lock, and in `storage.tf`
+  the other services' identities and the storage account, with each service's right to its own container and to the
+  platform's images in the registry;
 - the virtual network with no subnet of its own; every subnet in it is a namespace's, made by Control, and the module
   ignores them (`ignore_changes = [subnet]`) so an apply never removes one;
 - the registry, in the ABAC repository mode, with no admin user and no anonymous pull;
@@ -42,8 +44,8 @@ tofu apply -var-file=installation.tfvars
 ```
 
 `installation.tfvars` names `subscription_id`, `resource_group`, `location` and `registry`;
-`platform_resource_group`, `virtual_network`, `address_space`, `platform_address_space`, `database_server` and
-`control_identity` have the template path's defaults.
+`platform_resource_group`, `virtual_network`, `address_space`, `platform_address_space`, `database_server`,
+`storage_account` and `control_identity` have the template path's defaults.
 Each is held to the form the installation model holds it to. Applying needs what the template's deployment needs: the
 right to create resource groups in the subscription and to define and assign roles in them (Owner, or User Access
 Administrator beside Contributor).
@@ -54,17 +56,22 @@ write-only, so neither a plan file nor the state holds it, and every plan asks f
 `database_admin_password_version` in the same apply. Read it into the variable from your secret store: an `export` with
 the value typed in stays in the shell's history.
 
-**Keep the state private all the same.** It holds the Log Analytics workspace's two shared keys, which the provider
-exports. They open nothing while the workspace's local authentication is off, as the module keeps it.
+**Database backups in a second region** have to be chosen before the first apply: `geo_redundant_backup` in
+`generated/foundation.json` is off, and turning it on later replaces the server, which `prevent_destroy` refuses. For an
+installation that needs them, set `geo_redundant_backup_enabled = true` in your copy of `database.tf` first.
+
+**Keep the state private all the same.** It holds the two shared keys of the Log Analytics workspace and the two of the
+storage account, which the provider exports. They open nothing while the workspace's local authentication and the
+account's shared key access are off, as the module keeps them.
 
 The output `fabrika_coordinates` is the envelope fabrika reads (`readAzureCoordinates` in
 `src/installation/coordinates.ts`): the subscription, both groups, the location, the registry, the virtual network, the
-database server's name and Control's identity. It holds no credential. `tofu output -json` prints it.
+names of the database server and the storage account, and Control's identity. It holds no credential. `tofu output -json` prints it.
 
-Removing either resource group, the registry or the database server ends the installation: every namespace's
-environment, every image, Control's identity and the platform's data are in them. All four are under `prevent_destroy`,
-so a plan that would delete or replace one (a changed `resource_group`, `platform_resource_group`, `location`,
-`registry` or `database_server` among them) stops. The database server also has a delete lock, which stops a deletion
+Removing either resource group, the registry, the database server or the storage account ends the installation or loses
+its data: every namespace's environment, every image, Control's identity and the platform's data are in them. All five
+are under `prevent_destroy`, so a plan that would delete or replace one (a changed `resource_group`,
+`platform_resource_group`, `location`, `registry`, `database_server` or `storage_account` among them) stops. The database server also has a delete lock, which stops a deletion
 from outside the module, its resource group's included. Removing the installation on purpose means editing the module.
 
 The registry leaves anonymous pull to the provider's default, off. A precondition stops the plan if
@@ -72,7 +79,7 @@ The registry leaves anonymous pull to the provider's default, off. A preconditio
 
 ## Generated, never edited
 
-`installation/generated/foundation.json` holds the custom role's actions, both conditions, the built-in role ids,
-the registry's settings and those of the platform's network, environment, logs and database, read out of the rendered template; `bun run --filter @fabrika/provider-azure tofu:foundation`
-rewrites it, and `src/tofu/__tests__/foundation.test.ts` fails while it is stale. A change to the template's rights
+`installation/generated/foundation.json` holds the custom role's actions, the conditions, the built-in role ids, the
+registry's settings and those of the platform's identities, network, environment, logs, database and storage, read out
+of the rendered template; `bun run --filter @fabrika/provider-azure tofu:foundation` rewrites it, and `src/tofu/__tests__/foundation.test.ts` fails while it is stale. A change to the template's rights
 regenerates it in the same commit.

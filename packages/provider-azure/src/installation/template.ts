@@ -3,10 +3,11 @@
 // deploys it at the subscription (`az deployment sub create`); nothing here calls Azure. It makes the installation's
 // two resource groups (`model.ts` says why two) and deploys one nested template into each, the platform's first.
 //
-// The platform's group (`azurePlatformGroupTemplate`, in `platform-template.ts`): Control's identity, and the network,
-// the managed environment, the logs and the database of the platform's own services.
+// The platform's group (`azurePlatformGroupTemplate`, in `platform-template.ts`): the identities, the network, the
+// managed environment, the logs, the database and the storage of the platform's own services.
 //
-// The applications' group (`azureApplicationsGroupTemplate`), given Control's principal by the platform's deployment:
+// The applications' group (`azureApplicationsGroupTemplate`), given the services' principals by the platform's
+// deployment:
 // - The virtual network, with no subnet of its own: every namespace's subnet is made in it by Control.
 // - The registry, with no admin user and no anonymous pull, in the role assignment mode that honours a role under a
 //   condition on a repository (`AbacRepositoryPermissions`): an environment's identity reads its own repository only.
@@ -19,8 +20,12 @@
 //   `Container Registry Repository Writer` on the registry under a condition that holds its reads and writes to the
 //   applications' repositories (`fabrika/apps/`): a build's run reaches the registry as its caller, Control
 //   (`azure/acr.ts`), because a registry in this mode gives a run no access to itself of its own.
+// - One role assignment for each platform service's identity, Control's included: `Container Registry Repository Reader`
+//   on the registry under a condition that holds it to the platform's repositories (`fabrika/platform/`), whose images
+//   the services run from.
 //
-// NOT IN IT YET: the platform's own services (IAM, Control, Operations: their storage and container apps), so this template makes no running installation. They go into the platform's group.
+// NOT IN IT YET: the platform's own services (IAM, Control, Operations and the proxy as container apps), so this
+// template makes no running installation. They go into the platform's group.
 //
 // UNVERIFIED, from Microsoft's template reference and none deployed: the resource groups' and deployments' API version,
 // that a nested deployment's outputs are read at the subscription by the deployment's resource id, and that an
@@ -47,6 +52,7 @@ import {
 } from './group-template'
 import type { AzureInstallationModel } from './model'
 import { DATABASE_PASSWORD_PARAMETER, DATABASE_PASSWORD_PARAMETER_TYPE } from './platform-database'
+import { PLATFORM_IDENTITIES, platformIdentities, platformPrincipalName } from './platform-storage'
 import { azurePlatformGroupTemplate } from './platform-template'
 
 export const REGISTRY_TEMPLATE_API_VERSION = '2026-11-01'
@@ -61,6 +67,8 @@ export const ROLE_ASSIGNER_ROLE = 'f58310d9-a9f6-439a-9e8d-f62e7b41a168'
 export const REPOSITORY_WRITER_ROLE = '2a1e307c-b015-4ebd-883e-5b7698a07328'
 /** The repositories Control's builds push to: every application environment's (`resources.ts`), and no other. */
 export const CONTROL_REPOSITORY_PREFIX = 'fabrika/apps/'
+/** The repositories of the platform's own images. Control's writer role does not reach them, so no build replaces one. */
+export const PLATFORM_REPOSITORY_PREFIX = 'fabrika/platform/'
 /** The writer role's data actions, each of which its condition holds to `CONTROL_REPOSITORY_PREFIX`. */
 const REPOSITORY_WRITER_ACTIONS = ['content/read', 'metadata/read', 'content/write', 'metadata/write'] as const
 /**
@@ -129,17 +137,29 @@ export function roleAssignerCondition(): string {
  * repository's name starts with the applications' prefix, its trailing slash included (without it, `fabrika/apps`
  * would also admit `fabrika/apps-other`). Microsoft's form for a repository prefix, over every action of the role.
  */
-export function repositoryWriteCondition(): string {
-	const actions = REPOSITORY_WRITER_ACTIONS.map((action) => `!(ActionMatches{'Microsoft.ContainerRegistry/registries/repositories/${action}'})`)
-	const named = `@Request[Microsoft.ContainerRegistry/registries/repositories:name] StringStartsWithIgnoreCase '${CONTROL_REPOSITORY_PREFIX}'`
-	return `((${actions.join(' AND ')}) OR (${named}))`
+export const repositoryWriteCondition = (): string => repositoryPrefixCondition(REPOSITORY_WRITER_ACTIONS, CONTROL_REPOSITORY_PREFIX)
+
+function repositoryPrefixCondition(actions: readonly string[], prefix: string): string {
+	const others = actions.map((action) => `!(ActionMatches{'Microsoft.ContainerRegistry/registries/repositories/${action}'})`)
+	const named = `@Request[Microsoft.ContainerRegistry/registries/repositories:name] StringStartsWithIgnoreCase '${prefix}'`
+	return `((${others.join(' AND ')}) OR (${named}))`
 }
 
-/** The parameter the applications' group's template takes: Control's principal, from the platform's deployment. */
-export const CONTROL_PRINCIPAL_PARAMETER = 'controlPrincipalId'
+/**
+ * The condition of a platform service's reader role: outside the role's two data actions it changes nothing, and for
+ * them the repository's name starts with the platform's prefix. So no service reads an application's image.
+ */
+export const platformReadCondition = (): string => repositoryPrefixCondition(['content/read', 'metadata/read'], PLATFORM_REPOSITORY_PREFIX)
 
-/** The applications' group: the network, the registry and Control's rights, for the principal it is given. */
+/** The parameter of the applications' group's template that carries Control's principal, from the platform's deployment. */
+export const CONTROL_PRINCIPAL_PARAMETER = platformPrincipalName('control')
+
+/**
+ * The applications' group: the network, the registry, Control's rights, and the platform's services' right to read the
+ * platform's images. The principals are its parameters.
+ */
 export function azureApplicationsGroupTemplate(model: AzureInstallationModel): AzureGroupTemplate {
+	const identities = platformIdentities(model)
 	const registryId = `resourceId('Microsoft.ContainerRegistry/registries', '${model.registry}')`
 	const principal = `[parameters('${CONTROL_PRINCIPAL_PARAMETER}')]`
 	const role = (id: string): string => `[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', '${id}')]`
@@ -149,7 +169,7 @@ export function azureApplicationsGroupTemplate(model: AzureInstallationModel): A
 	return {
 		$schema: GROUP_SCHEMA,
 		contentVersion: '1.0.0.0',
-		parameters: { [CONTROL_PRINCIPAL_PARAMETER]: { type: 'string' } },
+		parameters: Object.fromEntries(PLATFORM_IDENTITIES.map((service) => [platformPrincipalName(service), { type: 'string' }])),
 		resources: [
 			{
 				type: 'Microsoft.Network/virtualNetworks',
@@ -215,6 +235,20 @@ export function azureApplicationsGroupTemplate(model: AzureInstallationModel): A
 					conditionVersion: '2.0',
 				},
 			},
+			...PLATFORM_IDENTITIES.map((service) => ({
+				type: 'Microsoft.Authorization/roleAssignments',
+				apiVersion: ROLE_ASSIGNMENT_API_VERSION,
+				name: `[guid(${registryId}, '${identities[service]}', '${REPOSITORY_READER_ROLE}')]`,
+				scope: `Microsoft.ContainerRegistry/registries/${model.registry}`,
+				dependsOn: [`[${registryId}]`],
+				properties: {
+					roleDefinitionId: role(REPOSITORY_READER_ROLE),
+					principalId: `[parameters('${platformPrincipalName(service)}')]`,
+					principalType: 'ServicePrincipal',
+					condition: platformReadCondition(),
+					conditionVersion: '2.0',
+				},
+			})),
 		],
 		outputs: {},
 	}
@@ -277,7 +311,10 @@ export function azureFoundationTemplate(model: AzureInstallationModel): AzureFou
 				model.resourceGroup,
 				azureApplicationsGroupTemplate(model),
 				[groupId(model.resourceGroup), `[${platformDeployment}]`],
-				{ [CONTROL_PRINCIPAL_PARAMETER]: { value: platform('controlPrincipalId') } },
+				Object.fromEntries(PLATFORM_IDENTITIES.map((service) => {
+					const name = platformPrincipalName(service)
+					return [name, { value: platform(name) }]
+				})),
 			),
 		],
 		outputs: {
@@ -305,6 +342,7 @@ export function azureFoundationTemplate(model: AzureInstallationModel): AzureFou
 						registry: model.registry,
 						virtualNetwork: model.virtualNetwork,
 						databaseServer: model.databaseServer,
+						storageAccount: model.storageAccount,
 						control: { clientId: platform('controlClientId'), identityId: platform('controlIdentityId') },
 					},
 				},

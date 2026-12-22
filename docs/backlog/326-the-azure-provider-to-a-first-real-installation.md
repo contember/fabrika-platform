@@ -27,12 +27,11 @@ In the order an operator meets them; each is done when its part of the reference
 1. **The installation's infrastructure is a foundation only.** The foundation has its OpenTofu form
    (`packages/provider-azure/tofu/`) and both forms answer the `fabrika_coordinates` envelope, read strictly; the
    module still needs its lock file and its parity test in CI's `tofu` job, which need a machine where tofu reaches
-   the registry. The platform has a resource group of its own, which Control's custom role does not reach, with
-   Control's identity in it, the platform's network, its Container Apps environment, its logs and its PostgreSQL
-   Flexible Server. Missing in that group: the storage account with Control's run logs and Operations' blobs, and one
-   identity per platform service with its roles, each in both forms with the module's rights generated from the same
-   renderer. Missing too: the choice of database backups in a second region, as AWS has one. Azure takes it only when
-   it makes the server, so it has to exist before the first real installation.
+   the registry. The platform has a resource group of its own, which Control's custom role does not reach, with an
+   identity for each platform service, the platform's network, its Container Apps environment, its logs, its PostgreSQL
+   Flexible Server, and the storage account with Control's run logs and Operations' blobs. Missing: the choice of
+   database backups in a second region, as AWS has one. Azure takes it only when it makes the server, so it has to
+   exist before the first real installation.
 2. **No object store on Blob Storage** (shared prerequisite N6 in [cloud-providers.md](../ideas/cloud-providers.md)):
    the platform's run logs and Operations' payloads have no Azure `BlobStore`, so the platform's services cannot start
    on Azure. Over the Blob REST API with the managed identity's Entra tokens.

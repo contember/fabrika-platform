@@ -58,10 +58,12 @@ bun test
 - **`installation/`** (`@fabrika/provider-azure/installation`): `installationCli` with `plan` and `guide` only, neither
   of which calls Azure. `model.ts` checks an operator's choices, `template.ts` renders the foundation's Resource
   Manager template from them, deployed at the subscription into two resource groups: the platform's
-  (`platform-template.ts`: Control's identity, and the platform services' network, managed environment and logs;
-  `platform-database.ts`: their PostgreSQL server, whose administrator's password is a secure parameter and never in an
-  output or the coordinates) and the applications' (network, registry, Control's custom role and three role assignments: the role, the conditioned
-  right to assign the repository reader, and the repository writer on `fabrika/apps/` that a build pushes with).
+  (`platform-template.ts`: the platform services' network, managed environment and logs; `platform-database.ts`: their
+  PostgreSQL server, whose administrator's password is a secure parameter and never in an output or the coordinates;
+  `platform-storage.ts`: one identity per service, and the storage account, which takes no key, with a container per
+  service that keeps objects) and the applications' (network, registry, Control's custom role and three role
+  assignments: the role, the conditioned right to assign the repository reader, and the repository writer on
+  `fabrika/apps/` that a build pushes with; and each platform service's right to read `fabrika/platform/`).
   **A platform resource goes into the platform's group, never the applications'**: Control's role covers every app, job
   and identity of the latter. `guide.md` is the operator's procedure and says plainly what is not built. A new command goes into `COMMANDS` and the usage
   together. **A new Resource Manager call of any client adds its action to `CONTROL_ACTIONS` in `template.ts`**, or

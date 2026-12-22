@@ -10,6 +10,14 @@ terraform {
 }
 
 provider "azurerm" {
-  features {}
-  subscription_id = var.subscription_id
+  features {
+    # The storage account and its containers are made through Resource Manager alone: the account takes no key, and the
+    # operator who applies this holds no role on its data.
+    storage {
+      data_plane_available = false
+    }
+  }
+
+  subscription_id     = var.subscription_id
+  storage_use_azuread = true
 }

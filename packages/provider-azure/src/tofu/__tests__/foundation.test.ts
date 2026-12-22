@@ -1,8 +1,10 @@
 import { describe, expect, test } from 'bun:test'
 import { REPOSITORY_READER_ROLE } from '../../azure/placement'
 import { AZURE_COORDINATES_VERSION } from '../../installation/coordinates'
+import { BLOB_CONTRIBUTOR_ROLE } from '../../installation/platform-storage'
 import {
 	CONTROL_ACTIONS,
+	platformReadCondition,
 	REPOSITORY_WRITER_ROLE,
 	repositoryWriteCondition,
 	ROLE_ASSIGNER_ROLE,
@@ -59,6 +61,25 @@ describe("the OpenTofu module's facts", () => {
 					level: 'CanNotDelete',
 					notes: 'The fabrika installation: its users, applications and run history. The backups go with the server.',
 				},
+			},
+			identities: { iam: 'fabrika-iam', operations: 'fabrika-operations', proxy: 'fabrika-proxy' },
+			platform_reader: { role_id: REPOSITORY_READER_ROLE, condition: platformReadCondition(), condition_version: '2.0' },
+			storage: {
+				kind: 'StorageV2',
+				tier: 'Standard',
+				replication: 'LRS',
+				access_tier: 'Hot',
+				shared_access_key: false,
+				public_blobs: false,
+				cross_tenant_replication: false,
+				local_users: false,
+				min_tls_version: 'TLS1_2',
+				https_only: true,
+				public_network_access: 'Enabled',
+				blob_retention_days: 7,
+				container_retention_days: 7,
+				role_id: BLOB_CONTRIBUTOR_ROLE,
+				containers: { 'run-logs': 'control', operations: 'operations' },
 			},
 			coordinates_version: AZURE_COORDINATES_VERSION,
 		})

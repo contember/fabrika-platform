@@ -1,8 +1,9 @@
 // The platform's resource group of an Azure installation as a Resource Manager template: what the platform's own
 // services run in and as. `template.ts` nests it into the foundation; Control's role does not reach this group.
 //
-// - Control's user-assigned identity. Here and not in the applications' group, so Control's role, which covers every
-//   identity of that group, never reaches its own identity.
+// - A user-assigned identity for each platform service, Control among them (`platform-storage.ts`). Here and not in the
+//   applications' group, so Control's role, which covers every identity of that group, reaches neither its own
+//   identity nor another service's.
 // - A network of the platform's own, apart from the applications' and not peered with it: no namespace's subnet has a
 //   route to a platform service or its database.
 // - The Container Apps managed environment the platform's services run in, in its own subnet of that network. It is
@@ -10,9 +11,10 @@
 // - The Log Analytics workspace, and the diagnostic setting that sends the environment's logs there. The environment
 //   hands its logs to Azure Monitor and holds no workspace key, and the workspace takes no key either.
 // - The database the services share, in a second subnet of the network (`platform-database.ts`).
+// - The storage account with Control's run logs and Operations' objects (`platform-storage.ts`).
 //
-// The resources' names are fixed, since the group is the platform's alone, but the database server's: it is unique in
-// Azure, so the operator may name it.
+// The resources' names are fixed, since the group is the platform's alone, but the database server's and the storage
+// account's, which are unique in Azure, and Control's identity's: those the operator may name.
 //
 // UNVERIFIED, from Microsoft's template reference and none deployed: the workspace's API version and its
 // `disableLocalAuth`; the diagnostic setting's form and its two categories; that a diagnostic setting still delivers
@@ -29,6 +31,15 @@ import {
 import { type AzureGroupTemplate, GROUP_SCHEMA } from './group-template'
 import { type AzureInstallationModel, platformSubnetPrefix } from './model'
 import { DATABASE_PASSWORD_PARAMETER, DATABASE_PASSWORD_PARAMETER_TYPE, platformDatabaseResources, platformDatabaseSubnet } from './platform-database'
+import {
+	PLATFORM_IDENTITIES,
+	platformIdentities,
+	platformIdentityId,
+	platformIdentityResources,
+	platformPrincipalId,
+	platformPrincipalName,
+	platformStorageResources,
+} from './platform-storage'
 
 export const WORKSPACE_API_VERSION = '2023-09-01'
 export const DIAGNOSTIC_SETTING_API_VERSION = '2021-05-01-preview'
@@ -46,8 +57,8 @@ export const PLATFORM_LOG_RETENTION_DAYS = 30
  * `model` is one `azureInstallationModel` checked, so every name is in its one form.
  */
 export function azurePlatformGroupTemplate(model: AzureInstallationModel): AzureGroupTemplate {
-	const identityId = `resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', '${model.controlIdentity}')`
-	const identity = (property: string): string => `[reference(${identityId}, '${IDENTITY_API_VERSION}').${property}]`
+	const names = platformIdentities(model)
+	const controlId = platformIdentityId(names.control)
 	const networkId = `[resourceId('Microsoft.Network/virtualNetworks', '${AZURE_PLATFORM_RESOURCE}')]`
 	const environmentSubnetId =
 		`[resourceId('Microsoft.Network/virtualNetworks/subnets', '${AZURE_PLATFORM_RESOURCE}', '${PLATFORM_ENVIRONMENT_SUBNET}')]`
@@ -58,12 +69,7 @@ export function azurePlatformGroupTemplate(model: AzureInstallationModel): Azure
 		contentVersion: '1.0.0.0',
 		parameters: { [DATABASE_PASSWORD_PARAMETER]: DATABASE_PASSWORD_PARAMETER_TYPE },
 		resources: [
-			{
-				type: 'Microsoft.ManagedIdentity/userAssignedIdentities',
-				apiVersion: IDENTITY_API_VERSION,
-				name: model.controlIdentity,
-				location: model.location,
-			},
+			...platformIdentityResources(model),
 			{
 				type: 'Microsoft.Network/virtualNetworks',
 				apiVersion: NETWORK_API_VERSION,
@@ -113,11 +119,15 @@ export function azurePlatformGroupTemplate(model: AzureInstallationModel): Azure
 				properties: { workspaceId, logs: PLATFORM_LOG_CATEGORIES.map((category) => ({ category, enabled: true })) },
 			},
 			...platformDatabaseResources(model, AZURE_PLATFORM_RESOURCE),
+			...platformStorageResources(model),
 		],
 		outputs: {
-			controlPrincipalId: { type: 'string', value: identity('principalId') },
-			controlClientId: { type: 'string', value: identity('clientId') },
-			controlIdentityId: { type: 'string', value: `[${identityId}]` },
+			...Object.fromEntries(PLATFORM_IDENTITIES.map((service) => [
+				platformPrincipalName(service),
+				{ type: 'string', value: `[${platformPrincipalId(names[service])}]` },
+			])),
+			controlClientId: { type: 'string', value: `[reference(${controlId}, '${IDENTITY_API_VERSION}').clientId]` },
+			controlIdentityId: { type: 'string', value: `[${controlId}]` },
 		},
 	}
 }

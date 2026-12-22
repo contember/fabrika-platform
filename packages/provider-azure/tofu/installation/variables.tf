@@ -122,10 +122,28 @@ variable "database_admin_password_version" {
   default     = 1
 }
 
+variable "storage_account" {
+  description = "The platform's storage account, whose name is unique in Azure. The registry's name unless named."
+  type        = string
+  default     = null
+
+  # The registry's name may be longer than an account's: the default is checked as a name given here is.
+  validation {
+    condition     = can(regex("^[a-z0-9]{3,24}$", coalesce(var.storage_account, var.registry)))
+    error_message = "storage_account is 3 to 24 lowercase letters and digits; name it when the registry's name is longer."
+  }
+}
+
 variable "control_identity" {
   description = "The user-assigned identity Control acts as."
   type        = string
   default     = "fabrika-control"
+
+  # One identity for two services would join their rights.
+  validation {
+    condition     = !contains(values(local.foundation.identities), lower(var.control_identity))
+    error_message = "control_identity has the name of another platform service's identity."
+  }
 
   validation {
     condition     = can(regex("^[A-Za-z0-9][A-Za-z0-9_-]{2,127}$", var.control_identity))

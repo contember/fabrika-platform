@@ -16,6 +16,9 @@ export const AZURE_DEFAULT_VIRTUAL_NETWORK = 'fabrika'
 export const AZURE_DEFAULT_ADDRESS_SPACE = '10.80.0.0/16'
 export const AZURE_DEFAULT_PLATFORM_ADDRESS_SPACE = '10.81.0.0/16'
 export const AZURE_DEFAULT_CONTROL_IDENTITY = 'fabrika-control'
+/** The identities of the platform's other services, whose names are fixed: the platform's group is its alone. */
+export const AZURE_SERVICE_IDENTITIES = { iam: 'fabrika-iam', operations: 'fabrika-operations', proxy: 'fabrika-proxy' } as const
+const PLATFORM_SERVICE_IDENTITIES: readonly string[] = Object.values(AZURE_SERVICE_IDENTITIES)
 /** The platform's group, when the operator names none: the applications' group's name with this suffix. */
 export const AZURE_PLATFORM_GROUP_SUFFIX = '-platform'
 
@@ -23,6 +26,9 @@ export const AZURE_PLATFORM_GROUP_SUFFIX = '-platform'
 export const AZURE_DATABASE_SERVER_SUFFIX = '-platform'
 /** A Flexible Server's name: 3 to 63 lowercase letters, digits and single hyphens. */
 export const DATABASE_SERVER = /^(?=.{3,63}$)[a-z0-9]+(?:-[a-z0-9]+)*$/
+
+/** A storage account's name: 3 to 24 lowercase letters and digits. */
+export const STORAGE_ACCOUNT = /^[a-z0-9]{3,24}$/
 
 /** An IPv4 range of /16 to /22 on a network address: room for 32 to 2048 namespaces of a /27 each. */
 const ADDRESS_SPACE = /^(?:\d{1,3}\.){3}\d{1,3}\/(?:1[6-9]|2[0-2])$/
@@ -45,6 +51,8 @@ export interface AzureInstallationModel {
 	readonly platformAddressSpace: string
 	/** The platform's PostgreSQL Flexible Server, in the platform's group; its name is unique in Azure. */
 	readonly databaseServer: string
+	/** The platform's storage account, in the platform's group; its name is unique in Azure. The registry's name unless named. */
+	readonly storageAccount: string
 	/** The user-assigned identity Control acts as, in the platform's group. */
 	readonly controlIdentity: string
 }
@@ -55,6 +63,7 @@ export type AzureInstallationChoices = Pick<AzureInstallationModel, 'location' |
 	readonly addressSpace?: string
 	readonly platformAddressSpace?: string
 	readonly databaseServer?: string
+	readonly storageAccount?: string
 	readonly controlIdentity?: string
 }
 
@@ -91,6 +100,7 @@ export function azureInstallationModel(choices: AzureInstallationChoices): Azure
 		addressSpace: choices.addressSpace ?? AZURE_DEFAULT_ADDRESS_SPACE,
 		platformAddressSpace: choices.platformAddressSpace ?? AZURE_DEFAULT_PLATFORM_ADDRESS_SPACE,
 		databaseServer: choices.databaseServer ?? `${choices.registry}${AZURE_DATABASE_SERVER_SUFFIX}`,
+		storageAccount: choices.storageAccount ?? choices.registry,
 		controlIdentity: choices.controlIdentity ?? AZURE_DEFAULT_CONTROL_IDENTITY,
 	}
 	const refuse = (what: string): never => {
@@ -119,6 +129,17 @@ export function azureInstallationModel(choices: AzureInstallationChoices): Azure
 		refuse("the platform's address space overlaps the applications': name a range apart from it")
 	}
 	if (!DATABASE_SERVER.test(model.databaseServer)) refuse('the database server is not 3 to 63 lowercase letters, digits and single hyphens')
+	if (!STORAGE_ACCOUNT.test(model.storageAccount)) {
+		refuse(
+			choices.storageAccount === undefined
+				? "the storage account, the registry's name, is over 24 characters: name it"
+				: 'the storage account is not 3 to 24 lowercase letters and digits',
+		)
+	}
 	if (!IDENTITY_NAME.test(model.controlIdentity)) refuse("Control's identity is not a name")
+	// Resource Manager compares names without regard to case, and one identity for two services would join their rights.
+	if (PLATFORM_SERVICE_IDENTITIES.some((name) => name === model.controlIdentity.toLowerCase())) {
+		refuse("Control's identity has the name of another platform service's")
+	}
 	return model
 }
