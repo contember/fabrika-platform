@@ -5056,6 +5056,8 @@ th.numeric {
 .confirm-body {
 	color: var(--ink-2);
 	text-wrap: pretty;
+	/* A dialog opened from a row's actions cell would otherwise inherit its right alignment. */
+	text-align: start;
 }
 
 .modal-actions {
