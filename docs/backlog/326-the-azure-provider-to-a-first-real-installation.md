@@ -37,8 +37,9 @@ In the order an operator meets them; each is done when its part of the reference
    item 6.
 3. **The platform's services are not rendered** from the installation model (ADR-0092): IAM, Control, Operations and
    the platform proxy as container apps (internal ingress for three, external for the proxy, probes, secrets), their
-   images built in the operator's registry for `linux/amd64`, and the database setup (users, databases, grants) as a
-   job that runs before the services on install and every upgrade.
+   images built in the operator's registry for `linux/amd64` with the certificates of the authorities behind Azure's
+   database servers at `/etc/fabrika/database-ca.pem`, and the job that runs the database setup before the services on
+   install and every upgrade. The setup itself (users, databases, grants) is built.
 4. **No `platform install`, `upgrade`, `admin` or `init`**: the applier, the sidecar repository and its workflow, the
    deployer identity with a GitHub OIDC federated credential.
 5. **No namespace proxy**: no public entry to an application, no custom domains or managed certificates, no
@@ -50,7 +51,9 @@ In the order an operator meets them; each is done when its part of the reference
    (its `FileObjectStore`), with the identity endpoint kept from the application's own code.
 7. **No suite runs the module or the checks**: the OpenTofu module planned against a mock provider in CI (as
    provider-aws's `tofu` job does, with the lock file of item 1), and the reference page's live checks as a suite gated on `FABRIKA_LIVE_AZURE_*`
-   that nothing in CI sets.
+   that nothing in CI sets. Nor does CI run the server half of `packages/platform-node`'s `postgres-tls.test.ts`
+   (`FABRIKA_TEST_POSTGRES_TLS_URL` and `_CA`), which holds that Bun checks a database server's certificate and name:
+   a Bun upgrade could change it unseen.
 8. **Parity after a first installation**: the registry run's log relay, a backup before destructive migrations and the
    backup view (N11), a restore runbook, the console's registration form (N10), `claimedResources`, removing a
    namespace's Azure resources, and a record of what an installation pays for at rest (as ADR-0095 for AWS).

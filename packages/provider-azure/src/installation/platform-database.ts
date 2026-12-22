@@ -1,8 +1,10 @@
 // The installation's database on Azure: one PostgreSQL Flexible Server that IAM, Control and Operations share, as part
 // of the platform's group (`platform-template.ts`).
 //
-// - **One server, a database and a user for each service**, as on AWS (`provider-aws`'s `installation/database.ts`). The
-//   server's administrator (`fabrika_admin`) creates them and is no service's. The setup that does is not built yet.
+// - **One server, a database and a user for each service** (`@fabrika/platform-node/database-setup`), as on AWS. The
+//   server's administrator (`fabrika_admin`) creates them and is no service's (`database-setup-main.ts`).
+// - **Every connection checks the server's certificate and name** (`sslmode=verify-full`), against the authorities'
+//   certificates the platform's images carry.
 // - **In the platform's network, in a subnet of its own**, with no public endpoint. The network has no peering, so
 //   nothing an application or Control places reaches the server.
 // - **A private DNS zone**, linked to the platform's network alone: a server in a network of one's own has to have one.
@@ -15,10 +17,13 @@
 // UNVERIFIED, from Microsoft's template reference and none deployed: the API versions; the engine version's and the
 // tier's availability in the location; that the server comes up in the subnet with the zone linked first. Microsoft
 // documents that a server's first deployment adds a `Microsoft.Storage` service endpoint to its subnet and that
-// removing it may disrupt the server: the template writes the endpoint, so another deployment does not take it off.
+// removing it may disrupt the server: the template writes the endpoint, so another deployment does not take it off. Nor
+// was it checked that the server's certificate names the host the private zone answers for, that the administrator may
+// do what the setup asks of it, or that the server takes a password as a SCRAM verifier.
 
+import { checkDatabasePassword, platformDatabaseRole, type PlatformDatabaseService } from '@fabrika/platform-node/database-setup'
 import type { TemplateResource } from './group-template'
-import type { AzureInstallationModel } from './model'
+import { type AzureInstallationModel, DATABASE_SERVER } from './model'
 
 export const DATABASE_API_VERSION = '2026-10-01'
 export const PRIVATE_DNS_API_VERSION = '2024-06-01'
@@ -60,6 +65,35 @@ export const DATABASE_LOCK = {
 
 /** The host the services connect to: a server's public name, which the private zone answers inside the network. */
 export const azureDatabaseHost = (server: string): string => `${server}.postgres.database.azure.com`
+
+/**
+ * Where the platform's images keep the certificates of the authorities that sign Azure's database servers. A
+ * connection that finds no file there fails; it never goes on unchecked.
+ */
+export const AZURE_DATABASE_CA_FILE = '/etc/fabrika/database-ca.pem'
+
+/**
+ * `user`'s URL to `database` on `host`: TLS, the server's certificate and name checked. It holds the password, so it is
+ * built where the password is read and never printed.
+ */
+function databaseUrl(host: string, user: string, password: string, database: string): string {
+	const [server = ''] = host.split('.')
+	if (!DATABASE_SERVER.test(server) || host !== azureDatabaseHost(server)) {
+		throw new Error("azure: the database's host is not a Flexible Server's")
+	}
+	return `postgres://${user}:${password}@${host}:5432/${database}?sslmode=verify-full&sslrootcert=${encodeURIComponent(AZURE_DATABASE_CA_FILE)}`
+}
+
+/** The URL a service connects with: as its own user, to its own database. */
+export function azureDatabaseUrl(host: string, service: PlatformDatabaseService, password: string): string {
+	const role = platformDatabaseRole(service)
+	return databaseUrl(host, role, checkDatabasePassword('azure', password, `${service}'s`), role)
+}
+
+/** The administrator's URL, for the setup alone: to the `postgres` database. */
+export function azureDatabaseAdminUrl(host: string, password: string): string {
+	return databaseUrl(host, AZURE_DATABASE_ADMIN, checkDatabasePassword('azure', password, "the administrator's"), 'postgres')
+}
 
 /** The server's subnet, one of the platform's network's: `addressPrefix` is `platformSubnetPrefix`'s. */
 export const platformDatabaseSubnet = (addressPrefix: string) => ({

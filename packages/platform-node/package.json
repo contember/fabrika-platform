@@ -26,6 +26,11 @@
 			"types": "./src/azure-identity.ts",
 			"default": "./src/azure-identity.ts"
 		},
+		"./database-setup": {
+			"bun": "./src/database-setup.ts",
+			"types": "./src/database-setup.ts",
+			"default": "./src/database-setup.ts"
+		},
 		"./postgres-migrations": {
 			"bun": "./src/postgres-migrations.ts",
 			"types": "./src/postgres-migrations.ts",

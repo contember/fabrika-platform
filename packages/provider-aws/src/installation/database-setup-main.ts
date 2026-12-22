@@ -1,19 +1,14 @@
 // The database setup's entry: the command of the platform's setup task (`services.ts`), which the operator's command
 // runs once on install and on every upgrade, before the services start. It connects as the instance's master user and
-// runs `awsDatabaseSetupSteps` (`database.ts`): each service's user and database, closed to the others.
+// runs the setup every managed database shares (`@fabrika/platform-node/database-setup`): each service's user and
+// database, closed to the others.
 //
 // Its variables are the task definition's: the instance's address as plain values, every password a secret its
 // execution role alone reads. It prints the step it failed at, never a password.
 
+import { databaseSetupSession, databaseSetupSteps, runDatabaseSetup } from '@fabrika/platform-node/database-setup'
 import { SQL } from 'bun'
-import {
-	AWS_DATABASE_SERVICES,
-	awsDatabaseAdminUrl,
-	type AwsDatabaseService,
-	awsDatabaseSession,
-	awsDatabaseSetupSteps,
-	runAwsDatabaseSetup,
-} from './database'
+import { AWS_DATABASE_SERVICES, awsDatabaseAdminUrl, type AwsDatabaseService } from './database'
 
 /** The setup task's variables. */
 export const AWS_DATABASE_SETUP_VARIABLES = {
@@ -42,14 +37,14 @@ export async function runDatabaseSetupTask(variables: Readonly<Record<string, st
 	const outputs = { host: required(variables, AWS_DATABASE_SETUP_VARIABLES.host), port, clientGroupId: '' }
 	const passwords: Record<AwsDatabaseService, string> = { iam: '', control: '', operations: '' }
 	for (const service of AWS_DATABASE_SERVICES) passwords[service] = required(variables, awsDatabaseSetupPasswordVariable(service))
-	const steps = awsDatabaseSetupSteps(passwords)
+	const steps = databaseSetupSteps('aws', passwords)
 	const sql = new SQL({
 		url: awsDatabaseAdminUrl(outputs, required(variables, AWS_DATABASE_SETUP_VARIABLES.adminPassword)),
 		adapter: 'postgres',
 		max: 1,
 	})
 	try {
-		await runAwsDatabaseSetup(awsDatabaseSession(sql), steps)
+		await runDatabaseSetup('aws', databaseSetupSession(sql), steps)
 	} finally {
 		await sql.close()
 	}

@@ -51,7 +51,10 @@ The design this page serves is [ADR-0096](../decisions/0096-the-azure-provider-c
     alone, no public endpoint, 7 days of backups in the region (and in its paired region with `--database-geo-backup`,
     which Azure takes only when it makes the server), and a delete lock on the server, because Azure deletes
     the backups with it. The deployment asks for its administrator's password as a secure
-    parameter; no template, output or coordinate holds it.
+    parameter; no template, output or coordinate holds it. `installation/database-setup-main.ts` makes a user and a
+    database in it for IAM, Control and Operations, each closed to the others, with the setup AWS runs too
+    (`@fabrika/platform-node/database-setup`). Every connection checks the server's certificate and name against
+    `/etc/fabrika/database-ca.pem`, a file the platform's images have to carry; without it the connection fails.
     Beside Control's identity are IAM's, Operations' and the proxy's (`installation/platform-storage.ts`), and one
     storage account (the registry's name unless named) with a container for Control's run logs and one for Operations'
     objects, each reached by its service's identity alone. The account takes no key and has a public endpoint; a deleted
@@ -72,10 +75,11 @@ The design this page serves is [ADR-0096](../decisions/0096-the-azure-provider-c
   test (`tofu.live.test.ts`, gated on `FABRIKA_TEST_TOFU_BIN`) is in no CI job yet: the lock file and a green
   `tofu test` come before the first live installation.
 
-Not built: the platform's own services on Azure (IAM, Control, Operations and the proxy, and their users and databases
-in the server), the namespace's proxy app with its hosts and certificates (a namespace has no public entry point yet),
-the database, jobs and files of a contract, and `platform install`, `upgrade` and `admin`. So no installation runs yet. The order they
-are built in is [backlog item 326](../backlog/326-the-azure-provider-to-a-first-real-installation.md).
+Not built: the platform's own services on Azure (IAM, Control, Operations and the proxy), their images and the job that
+runs the database setup, the namespace's proxy app with its hosts and certificates (a namespace has no public entry
+point yet), the database, jobs and files of a contract, and `platform install`, `upgrade` and `admin`. So no
+installation runs yet. The order they are built in is
+[backlog item 326](../backlog/326-the-azure-provider-to-a-first-real-installation.md).
 
 **The build's push runs as Control.** By Microsoft's page "Azure ABAC repository permissions in Azure Container
 Registry", a registry in the `AbacRepositoryPermissions` mode gives a quick run no data plane access to its own
@@ -259,7 +263,9 @@ verified: whether Azure accepts the identity's token for the container is a live
     the workspace through the diagnostic setting while local authentication is off, that the environment reaches the
     internet, and that a second deployment leaves the platform's subnets, which the template does write, in place.
     That the database comes up in its delegated subnet, that a container of the environment reaches it by
-    `<server>.postgres.database.azure.com` over TLS, and that the applications' network neither resolves nor reaches it.
+    `<server>.postgres.database.azure.com` over TLS with `sslmode=verify-full`, and that the applications' network
+    neither resolves nor reaches it. That the database setup runs as `fabrika_admin`, twice, and that each service's
+    user then logs in with its password (the setup sends a SCRAM verifier) to its own database and to no other's.
     What a second deployment does once Azure has grown the server's storage past the template's 32 GiB.
     That the server's lock refuses a deletion of the server and of its group, and lets a second deployment through.
     That a role assignment scoped to a container deploys in the template's relative form, that Control's identity reads

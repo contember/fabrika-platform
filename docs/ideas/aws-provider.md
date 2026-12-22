@@ -688,7 +688,7 @@ the RDS bundle; N5's credential source reads the container credentials endpoint
        snapshot on delete) that IAM, Control and Operations share, each as a user of its own (`fabrika_iam`,
        `fabrika_control`, `fabrika_operations`) owning a database of the same name, `CONNECT` on it taken from everyone
        else: a misused Control reads none of IAM's or Operations' tables. The master user (`fabrika_admin`) is no
-       service's; the operator's command runs the setup (`awsDatabaseSetupSteps`, idempotent: it creates what is
+       service's; the operator's command runs the setup (`databaseSetupSteps`, idempotent: it creates what is
        missing and sets each password to its parameter's) as a one-off task in the platform's network on install and on
        every upgrade, before the services start. In the platform's VPC, in two private
        /24s of its own (`x.y.32.0`, `x.y.33.0`), apart from the tasks' and the balancers' subnets, with no route out, and
