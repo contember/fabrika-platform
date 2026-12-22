@@ -52,6 +52,8 @@ export function PasskeyCheckPrompt<T>({ check: issued, onDone, onCancel, describ
 		setFailure(null)
 		try {
 			setCheck(await check.renew())
+			// A renewed check has a new link that has not been opened yet: it is the next step again, not Continue.
+			setOpened(false)
 		} catch (cause) {
 			setFailure({ of: 'renew', failure: describeFailure(cause) })
 		}

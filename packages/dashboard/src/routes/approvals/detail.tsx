@@ -38,7 +38,7 @@ import {
 	type SurfaceEndpointDto,
 } from '../../lib/api'
 import { planCoverageSplit } from '../../lib/approval-plans'
-import { deployTurn } from '../../lib/approval-turn'
+import { type DecidedOutcome, decidedOutcome, DECISION_PLATE_ID, deployTurn } from '../../lib/approval-turn'
 import { type DecisionFailure, decisionFailure, type PasskeyCheck, startDecision } from '../../lib/decision-step-up'
 import { changeWaits, requesterBlocks, requesterBlockText } from '../../lib/environment-protection'
 import { fmtAgo, fmtDate, shortRef, shortSha } from '../../lib/format'
@@ -66,8 +66,12 @@ function ApprovalPage({ approval, me, onDecided }: { approval: ApprovalDto; me: 
 	const { run } = approval
 	const waiting = run.status === 'awaiting_approval'
 	const stage = approvalStage(approval)
-	const [decided, setDecided] = useState<{ decision: 'approve' | 'reject'; first: boolean } | null>(null)
+	const [decided, setDecided] = useState<'approve' | 'reject' | null>(null)
 	const notice = useRef<HTMLDivElement>(null)
+	const now = Math.floor(Date.now() / 1000)
+	// The folded head's Decide points at the plate only when the plate holds this reader's move.
+	const yourMove = waiting && decided === null && (approval.deadline === undefined || approval.deadline > now)
+		&& deployTurn(approval, me).lamp === 'wait'
 
 	useEffect(() => {
 		if (decided === null) return
@@ -98,11 +102,11 @@ function ApprovalPage({ approval, me, onDecided }: { approval: ApprovalDto; me: 
 					</div>
 					<div className="row-actions">
 						<Status lamp={stage.lamp}>{stage.text}</Status>
-						{waiting && decided === null && (
+						{yourMove && (
 							<button
 								type="button"
 								className="accent small decide-jump"
-								onClick={() => document.getElementById(DECISION_ID)?.scrollIntoView({ behavior: 'smooth', block: 'start' })}
+								onClick={() => document.getElementById(DECISION_PLATE_ID)?.scrollIntoView({ behavior: 'smooth', block: 'start' })}
 							>
 								Decide
 							</button>
@@ -115,7 +119,10 @@ function ApprovalPage({ approval, me, onDecided }: { approval: ApprovalDto; me: 
 				<div ref={notice} tabIndex={-1} className="notice decided-notice" role="status">
 					<Icon name="check" size={16} />
 					<p>
-						<strong>{decidedText(decided)}</strong> <Link to="approvals">Back to Approvals</Link>
+						<strong>
+							{DECIDED_TEXT[decidedOutcome(decided, { stillWaiting: waiting, firstApproverId: approval.partialApproval?.principalId ?? null }, me)]}
+						</strong>{' '}
+						<Link to="approvals">Back to Approvals</Link>
 					</p>
 				</div>
 			)}
@@ -124,9 +131,9 @@ function ApprovalPage({ approval, me, onDecided }: { approval: ApprovalDto; me: 
 				<Decision
 					approval={approval}
 					me={me}
-					now={Math.floor(Date.now() / 1000)}
+					now={now}
 					onDone={(decision) => {
-						setDecided({ decision, first: approval.approvers === 2 && approval.partialApproval === undefined })
+						setDecided(decision)
 						onDecided()
 					}}
 				/>
@@ -188,12 +195,11 @@ function ApprovalPage({ approval, me, onDecided }: { approval: ApprovalDto; me: 
 	)
 }
 
-/** The decision plate's anchor, which the folded head's `Decide` scrolls back to. */
-const DECISION_ID = 'decision'
-
-function decidedText({ decision, first }: { decision: 'approve' | 'reject'; first: boolean }): string {
-	if (decision === 'reject') return 'Refused. The run fails and nothing is published.'
-	return first ? 'Your approval is recorded. A second, different person deploys it.' : 'Approved. The deploy runs now.'
+const DECIDED_TEXT: Record<DecidedOutcome, string> = {
+	refused: 'Refused. The run fails and nothing is published.',
+	approved: 'Approved. The deploy runs now.',
+	first: 'Your approval is recorded. A second, different person deploys it.',
+	recorded: 'Your approval is recorded.',
 }
 
 /**
@@ -819,7 +825,7 @@ export function Decision({ approval, me, now, onDone }: {
 
 	if (approval.deadline !== undefined && approval.deadline <= now) {
 		return (
-			<section id={DECISION_ID} className="card decision-plate">
+			<section id={DECISION_PLATE_ID} className="card decision-plate" aria-label="Decision">
 				<div className="card-body">
 					<p className="hint">
 						Nobody decided this deploy before its deadline, {fmtDate(approval.deadline)}, so it expired and deploys nothing. A new deploy asks again.
@@ -865,7 +871,7 @@ export function Decision({ approval, me, now, onDone }: {
 	}
 
 	return (
-		<section id={DECISION_ID} className="card decision-plate" aria-label="Decision">
+		<section id={DECISION_PLATE_ID} className="card decision-plate" aria-label="Decision">
 			<div className="card-body">
 				<div className="decision-plate-head">
 					<Status lamp={turn.lamp}>{turn.text}</Status>

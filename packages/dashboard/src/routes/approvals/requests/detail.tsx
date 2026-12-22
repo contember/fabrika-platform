@@ -9,7 +9,7 @@ import { PasskeyCheckPrompt } from '../../../components/PasskeyCheckPrompt'
 import { Chip, type Lamp, Status } from '../../../components/Status'
 import { Words } from '../../../components/Words'
 import { type AccessMapRoleDto, api, ApiError, type ApprovalRequestDto, type ApprovalRequestText } from '../../../lib/api'
-import { requestTurn } from '../../../lib/approval-turn'
+import { type DecidedOutcome, decidedOutcome, DECISION_PLATE_ID, requestPageTurn } from '../../../lib/approval-turn'
 import { type DecisionFailure, decisionFailure, type PasskeyCheck, startDecision } from '../../../lib/decision-step-up'
 import { categoryLabel, requesterBlocks, requesterBlockText } from '../../../lib/environment-protection'
 import { fmtAgo, fmtBytes, fmtDate } from '../../../lib/format'
@@ -41,6 +41,9 @@ function RequestPage({ request, me, onDecided }: { request: ApprovalRequestDto; 
 		notice.current?.focus({ preventScroll: true })
 	}, [decided])
 	const waiting = request.state === 'pending' && decided === null
+	const now = Math.floor(Date.now() / 1000)
+	// The folded head's Decide points at the plate only when the plate holds this reader's move.
+	const yourMove = waiting && request.deadline > now && requestPageTurn(request, me).lamp === 'wait'
 	return (
 		<>
 			<div className="page-head">
@@ -62,11 +65,11 @@ function RequestPage({ request, me, onDecided }: { request: ApprovalRequestDto; 
 					</div>
 					<div className="row-actions">
 						<Status lamp={requestLamp(request.state)}>{REQUEST_STATE_TEXT[request.state]}</Status>
-						{waiting && (
+						{yourMove && (
 							<button
 								type="button"
 								className="accent small decide-jump"
-								onClick={() => document.getElementById('decision')?.scrollIntoView({ behavior: 'smooth', block: 'start' })}
+								onClick={() => document.getElementById(DECISION_PLATE_ID)?.scrollIntoView({ behavior: 'smooth', block: 'start' })}
 							>
 								Decide
 							</button>
@@ -78,7 +81,12 @@ function RequestPage({ request, me, onDecided }: { request: ApprovalRequestDto; 
 				<div ref={notice} tabIndex={-1} className="notice decided-notice" role="status">
 					<Icon name="check" size={16} />
 					<p>
-						<strong>{decidedRequestText(decided, request)}</strong> <Link to="approvals">Back to Approvals</Link>
+						<strong>
+							{DECIDED_TEXT[
+								decidedOutcome(decided, { stillWaiting: request.state === 'pending', firstApproverId: request.partialApproval?.principalId ?? null }, me)
+							]}
+						</strong>{' '}
+						<Link to="approvals">Back to Approvals</Link>
 					</p>
 				</div>
 			)}
@@ -86,7 +94,7 @@ function RequestPage({ request, me, onDecided }: { request: ApprovalRequestDto; 
 				<RequestDecision
 					request={request}
 					me={me}
-					now={Math.floor(Date.now() / 1000)}
+					now={now}
 					onDone={(decision) => {
 						setDecided(decision)
 						onDecided()
@@ -100,11 +108,11 @@ function RequestPage({ request, me, onDecided }: { request: ApprovalRequestDto; 
 	)
 }
 
-function decidedRequestText(decision: 'approve' | 'reject', request: ApprovalRequestDto): string {
-	if (decision === 'reject') return 'Refused. Nothing it asks for happens.'
-	return request.approvers === 2 && request.partialApproval === undefined
-		? 'Your approval is recorded. A second, different person carries it out.'
-		: 'Approved. It is being carried out now.'
+const DECIDED_TEXT: Record<DecidedOutcome, string> = {
+	refused: 'Refused. Nothing it asks for happens.',
+	approved: 'Approved. It is being carried out now.',
+	first: 'Your approval is recorded. A second, different person carries it out.',
+	recorded: 'Your approval is recorded.',
 }
 
 export const REQUEST_STATE_TEXT: Readonly<Record<ApprovalRequestState, string>> = {
@@ -336,11 +344,17 @@ export function RequestDecision({ request, me, now, onDone }: {
 	const [pending, setPending] = useState<'approve' | 'reject'>('approve')
 
 	if (request.deadline <= now) {
-		return <p className="hint">Nobody decided this request before {fmtDate(request.deadline)}, so it expired and changes nothing.</p>
+		return (
+			<section id={DECISION_PLATE_ID} className="card decision-plate" aria-label="Decision">
+				<div className="card-body">
+					<p className="hint">Nobody decided this request before {fmtDate(request.deadline)}, so it expired and changes nothing.</p>
+				</div>
+			</section>
+		)
 	}
 	const approvedByMe = request.partialApproval !== undefined && request.partialApproval.principalId === me
 	const blocked = requesterBlocks(request.requesterMayApprove, request.requester.personId, me)
-	const turn = requestTurn(request, me)
+	const turn = requestPageTurn(request, me)
 
 	async function decide(decision: 'approve' | 'reject') {
 		setBusy(true)
@@ -373,7 +387,7 @@ export function RequestDecision({ request, me, now, onDone }: {
 			: `1 of 2 approvals given, by ${request.partialApproval.label} ${fmtAgo(request.partialApproval.at)}`
 		: null
 	return (
-		<section id="decision" className="card decision-plate" aria-label="Decision">
+		<section id={DECISION_PLATE_ID} className="card decision-plate" aria-label="Decision">
 			<div className="card-body">
 				<div className="decision-plate-head">
 					<Status lamp={turn.lamp}>{turn.text}</Status>

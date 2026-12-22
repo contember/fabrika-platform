@@ -3440,6 +3440,8 @@ tr.row-link:has(a.row-link-target:focus-visible) > td {
    marks it as the one place that waits for the reader. */
 .decision-plate {
 	background: var(--wash-run);
+	/* `Decide` scrolls the plate to the top, where the sticky, folded page head would cover its first line. */
+	scroll-margin-top: 5rem;
 }
 
 .decision-plate > .card-body {
@@ -5462,7 +5464,18 @@ th.numeric {
 }
 
 /* Words the agent wrote, inside Fabrika's own sentence: set apart by the run tint, in the text face, since a reason or a
-   name is prose, not code. */
+   name is prose, not code. The tint is not the only mark (ADR-0050: escaped and marked so): inline, the words stand in
+   quotation marks, so they read as quoted on a phone, in a screen reader, and for a reader who cannot tell the tint. */
+span.agent-text::before {
+	content: '\201C';
+	color: var(--ink-3);
+}
+
+span.agent-text::after {
+	content: '\201D';
+	color: var(--ink-3);
+}
+
 .agent-text {
 	padding: 0 3px;
 	border-radius: var(--r-1);

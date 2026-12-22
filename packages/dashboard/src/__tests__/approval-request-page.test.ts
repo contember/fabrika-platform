@@ -49,6 +49,31 @@ function decision(request: ApprovalRequestDto, me: string | null): string {
 	return renderToStaticMarkup(createElement(RequestDecision, { request, me, now: NOW, onDone: () => {} }))
 }
 
+describe('whose turn the decision plate names', () => {
+	test('another reader is asked to decide', () => {
+		expect(decision(REQUEST, 'user-bo')).toContain('Needs your decision')
+	})
+
+	test('the requester, who may read the request without the right to decide, is never told it is their turn', () => {
+		const html = decision(REQUEST, 'user-ana')
+		expect(html).toContain('You asked, an approver decides')
+		expect(html).not.toContain('Needs your decision')
+		expect(decision({ ...REQUEST, requesterMayApprove: false }, 'user-ana')).toContain('You asked, another person decides')
+	})
+
+	test('the first of two approvers waits for a second person', () => {
+		const html = decision({ ...REQUEST, approvers: 2, partialApproval: { principalId: 'user-bo', label: 'Bo', at: NOW - 30 } }, 'user-bo')
+		expect(html).toContain('You approved, a second person decides')
+		expect(html).not.toContain('Needs your decision')
+	})
+
+	test('an expired request still answers on the plate the head points at', () => {
+		const html = decision({ ...REQUEST, deadline: NOW - 1 }, 'user-bo')
+		expect(html).toContain('id="decision"')
+		expect(html).toContain('so it expired and changes nothing')
+	})
+})
+
 describe('the approval request page', () => {
 	test('the agent text is escaped and marked as the agent’s, Fabrika’s own words are not', () => {
 		const html = view(REQUEST)
