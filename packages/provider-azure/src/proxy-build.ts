@@ -13,7 +13,7 @@
 //   (`installation/platform-proxy.ts`), and a visitor's address reaches no application.
 // - **One constant task**, as an application's build is (`build.ts`): the image's name is its only value.
 //
-// Not yet: the archive's upload and the run's start (`republish`), and the proxy's container app.
+// The archive's upload and the run's start are `proxy-attempt.ts`'s, the proxy's container app `proxy-app.ts`'s.
 //
 // UNVERIFIED, as every task of this provider: that the archive's root is the steps' working directory, and that a
 // `build` step hands `--file` and `--platform` to Docker. The builds pull their base images from Docker Hub without a

@@ -13,7 +13,7 @@
 //   build may push into that repository (`azure-platform.md`, the run's registry login), so neither a tag nor the
 //   repository's content says which image is the proxy's.
 //
-// Not yet: `republish`, which will call both, and the proxy's container app.
+// `proxy-republish.ts` calls both, and then runs the image (`proxy-app.ts`).
 
 import { sha256Hex } from '@fabrika/auth-core'
 import {

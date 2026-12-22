@@ -87,6 +87,7 @@ export {
 	type AzureProxySource,
 	checkAzureProvisionedNamespace,
 } from './namespace'
+export type { AzureProxyIam } from './proxy-app'
 export {
 	type AzureEnvironmentResources,
 	azureEnvironmentResources,

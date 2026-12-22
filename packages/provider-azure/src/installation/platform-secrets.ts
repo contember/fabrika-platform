@@ -34,6 +34,7 @@ import {
 	installationServiceEnvironment,
 	PLATFORM_SERVICE_PORT,
 	PLATFORM_SERVICES,
+	platformOrigin,
 	type PlatformService,
 	variableKey,
 } from '@fabrika/installation-init'
@@ -44,7 +45,7 @@ import { azureSecretName } from '../workloads'
 import type { AzureCoordinates } from './coordinates'
 import { AZURE_DATABASE_SETUP_VARIABLES, azureDatabaseSetupPasswordVariable } from './database-setup-main'
 import { azureDatabaseHost, azureDatabaseUrl } from './platform-database'
-import { AZURE_PROVIDER_VARIABLES, azurePlatformModel, isAzureSecretVariable } from './platform-model'
+import { AZURE_PROVIDER_VARIABLES, AZURE_PROXY_IAM_KEY, AZURE_PROXY_IAM_URL, azurePlatformModel, isAzureSecretVariable } from './platform-model'
 import { azurePlatformManifest } from './platform-proxy'
 import type { AzureServiceVariables } from './platform-services'
 import type { PlatformIdentity } from './platform-storage'
@@ -224,7 +225,9 @@ function givenEnvironment(
 	})
 	const deployed = deployedServiceEnvironment({ ...placement, ...manifest.deployed, provisioningKey: secrets.provisioningKey })
 	const both = (service: PlatformService) => new Map([...installed[service], ...deployed[service]])
-	return { iam: both('iam'), control: both('control'), operations: both('operations'), proxy: both('proxy') }
+	// A namespace's proxy runs in another environment than IAM, so it asks IAM at its public host.
+	const control = new Map([...both('control'), [AZURE_PROXY_IAM_URL, platformOrigin('https', hosts.iam)], [AZURE_PROXY_IAM_KEY, secrets.proxyKey]])
+	return { iam: both('iam'), control, operations: both('operations'), proxy: both('proxy') }
 }
 
 /** One service's variables, its credentials written into its vault, and what of them the record keeps. */

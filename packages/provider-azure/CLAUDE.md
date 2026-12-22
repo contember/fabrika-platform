@@ -25,12 +25,17 @@ bun test
   never shortened or hashed, so a pair past a container app's 32 characters is refused; `azureRevisionSuffix(runToken)`
   and `azureImageReference(registry, repository, digest)`.
 - **`proxy-manifest.ts`**: `azureNamespaceProxyManifest(id, members)`: the manifest a namespace's proxy is built with, each
-  member dialled at `<container app>:3000`, and `azureNamespaceMemberHosts`. Nothing starts or deploys that proxy yet.
+  member dialled at `<container app>:3000`, and `azureNamespaceMemberHosts`.
 - **`proxy-build.ts`**: `azureNamespaceProxyBuildRun(input)`: the registry's run that builds a namespace proxy's image by
   the pinned commit's recipe, into `fabrika/apps/namespace_proxy/…`, where Control may push and no application's name reaches.
 - **`proxy-attempt.ts`**: `startAzureProxyBuild(input)` and `followAzureProxyBuild(input)`: that build started over the
   namespace's pinned commit and followed to the digest in its own run's output, each step recorded in the namespace's
   target. Never take the proxy's image by a tag: every application's build may push into its repository.
+- **`proxy-app.ts`**: `azureProxyApp(input)`, pure, and `ensureAzureProxyApp(input)`: the proxy's container app, the
+  namespace's only one with external ingress. Its revision is named by a token recorded before the PUT, so a repeated
+  PUT is the same revision; the verdict is that revision's own.
+- **`proxy-republish.ts`**: `withAzureProxyRepublish(capabilities, context)`: `republish`, `memberHosts` and a `reconcile`
+  that builds and runs the proxy for the current members, resumable from the target. No hosts or certificates yet.
 - **`workloads.ts`**: `azureWorkloads(input)`: the container app (the server alone on port 3000, internal TCP ingress,
   startup, readiness and liveness probes on the contract's health endpoint) and the job with one execution per init
   command of `containerImage`, pure. A variable is a plain value or names a secret (`azureSecretName`); a framework
@@ -61,7 +66,7 @@ bun test
   nothing that exists and refuses what exists otherwise; an environment still being set up is `azureEnvironmentPending`
   (retryable). `prepareRegistration` makes an environment's pull identity and its right to read its own repository.
   A pass also makes the proxy's pull identity, and `plan` pins the proxy to the installation's commit (ADR-0045).
-  No running proxy, hosts or `republish` yet. **`azure/placement.ts`** is its client: subnets, managed environments,
+  The proxy itself is `proxy-republish.ts`'s. **`azure/placement.ts`** is its client: subnets, managed environments,
   identities and the conditioned role assignment, each provisioning state an open word.
 - **`installation/`** (`@fabrika/provider-azure/installation`): `installationCli`, whose `plan` and `guide` call
   nothing. `model.ts` checks an operator's choices, `template.ts` renders the foundation's Resource

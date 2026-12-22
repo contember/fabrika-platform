@@ -17,6 +17,8 @@ const variables: Readonly<Record<string, string>> = {
 	FABRIKA_AZURE_VIRTUAL_NETWORK: 'fabrika',
 	FABRIKA_AZURE_PROXY_REPOSITORY: 'https://github.com/contember/fabrika-platform',
 	FABRIKA_AZURE_PROXY_COMMIT_SHA: 'd'.repeat(40),
+	FABRIKA_AZURE_PROXY_IAM_URL: 'https://iam.example.com',
+	FABRIKA_AZURE_PROXY_IAM_KEY: 'px_proxy_placeholder',
 }
 const source: AzureSourcePort = {
 	resolve: async () => ({ commitSha: 'c'.repeat(40) }),
@@ -43,5 +45,6 @@ describe('the Azure composition', () => {
 		expect(() => azureControlProvider({ ...variables, FABRIKA_AZURE_REGISTRY: 'Has-Dashes' }, source)).toThrow()
 		expect(() => azureControlProvider({ ...variables, FABRIKA_AZURE_CLIENT_ID: 'not-a-client' }, source)).toThrow()
 		expect(() => azureControlProvider({ ...variables, FABRIKA_AZURE_PROXY_COMMIT_SHA: 'main' }, source)).toThrow('not a full commit')
+		expect(() => azureControlProvider({ ...variables, FABRIKA_AZURE_PROXY_IAM_URL: 'http://iam.example.com' }, source)).toThrow('not an https URL')
 	})
 })

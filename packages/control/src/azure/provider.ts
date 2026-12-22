@@ -16,6 +16,8 @@
 //   namespace's subnet is made in it.
 // - `FABRIKA_AZURE_PROXY_REPOSITORY` (an HTTPS GitHub URL) and `FABRIKA_AZURE_PROXY_COMMIT_SHA` (a full commit): the
 //   public platform repository and the release's commit, which a new namespace's proxy is pinned to (ADR-0045).
+// - `FABRIKA_AZURE_PROXY_IAM_URL` and `FABRIKA_AZURE_PROXY_IAM_KEY`: IAM's public origin, which every namespace's proxy
+//   asks, and the key IAM knows a proxy by (a credential).
 
 import { ARM_TOKEN_RESOURCE, managedIdentityTokens } from '@fabrika/platform-node/azure-identity'
 import { type AzureSourcePort, azureSourceRepository, createAzureControlProvider } from '@fabrika/provider-azure'
@@ -68,6 +70,7 @@ export function azureControlProvider(source: Record<string, string | undefined>,
 		},
 		virtualNetwork: required(source, 'FABRIKA_AZURE_VIRTUAL_NETWORK'),
 		proxySource: { repository: `${owner}/${name}`, commitSha: required(source, 'FABRIKA_AZURE_PROXY_COMMIT_SHA') },
+		proxyIam: { issuer: required(source, 'FABRIKA_AZURE_PROXY_IAM_URL'), key: required(source, 'FABRIKA_AZURE_PROXY_IAM_KEY') },
 		source: sourcePort,
 	})
 }

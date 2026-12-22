@@ -118,12 +118,15 @@ describe('an install', () => {
 
 	test('gives a secret several services read to each of their vaults, and each service its own database URL', async () => {
 		const vaults = memoryVaults()
-		await install(vaults)
+		const { written } = await install(vaults)
 		const rpcKey = vaults.value('fabrikaprod-iam/fabrika-iam-rpc-key')
 		expect(rpcKey).toStartWith('px_')
 		expect(vaults.value('fabrikaprod-control/fabrika-iam-rpc-key')).toBe(rpcKey)
 		expect(vaults.value('fabrikaprod-ops/fabrika-iam-rpc-key')).toBe(rpcKey)
 		expect(vaults.value('fabrikaprod-proxy/fabrika-iam-key')).toBe(vaults.value('fabrikaprod-iam/fabrika-iam-proxy-key'))
+		// Control hands the same key to every namespace's proxy, which asks IAM at its public host.
+		expect(vaults.value('fabrikaprod-control/fabrika-azure-proxy-iam-key')).toBe(vaults.value('fabrikaprod-iam/fabrika-iam-proxy-key'))
+		expect(written.variables.control.values.get('FABRIKA_AZURE_PROXY_IAM_URL')).toBe(`https://${HOSTS.iam}`)
 		const password = vaults.value('fabrikaprod-setup/fabrika-azure-database-iam-password') ?? ''
 		expect(password).toMatch(/^[0-9a-f]{64}$/)
 		expect(vaults.value('fabrikaprod-iam/fabrika-iam-database-url')).toContain(`:${password}@fabrikaprod-platform.postgres.database.azure.com:5432/`)
