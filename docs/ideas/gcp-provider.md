@@ -1,7 +1,11 @@
 # A Google Cloud provider
 
 **Status of the idea.** Researched on 2026-11-24 from the code at `11e8da5bf` and Google Cloud's documentation. Nothing
-deployed, no Google Cloud project touched. Not decided. The prerequisites every cloud shares, and how Google Cloud
+deployed, no Google Cloud project touched. Since then the compute and the way the provider calls Google and Kubernetes
+are decided ([ADR-0101](../decisions/0101-the-google-cloud-provider-runs-on-gke-autopilot-without-an-sdk.md): GKE
+Autopilot, no SDK), and the provider is being built against fakes ([the checklist](#b-the-google-cloud-package-in-order)
+says how far), so "Open questions before any code" now reads as the questions the first test installation settles. Not
+decided as a platform target. The prerequisites every cloud shares, and how Google Cloud
 compares with AWS and Azure, are in [Fabrika on the big three clouds](cloud-providers.md); this page holds what is true
 of Google Cloud.
 
@@ -219,7 +223,12 @@ server CA; N5's store is the S3 one pointed at the XML API with an HMAC key.
 
 ### B. The Google Cloud package, in order
 
-1. **A Kubernetes library** (a neutral package, so AKS or EKS can reuse it): a small client for the Kubernetes API with
+Steps 1 and 2 have their packages (`packages/kubernetes` and `packages/provider-gcp`, both private until the provider
+can deploy). Where the AWS and Azure providers, built since this page was written, learned something this list did not
+know, their code wins: an environment's own resources are derived from its ids and never registered, and a marker is
+recorded before each submitting call.
+
+1. **A Kubernetes library** (`@fabrika/kubernetes`, neutral, so AKS or EKS can reuse it): a small client for the Kubernetes API with
    the in-cluster ServiceAccount token, the Deployment, Service, Job, Secret, NetworkPolicy and HTTPRoute renderers,
    rollout polling and the template-revert rollback, with a fake API server for tests.
 2. **`packages/provider-gcp/`**: package, `CLAUDE.md`, `tsconfig` files, root reference; `.`, `/cli`, `/installation`.

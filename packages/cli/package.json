@@ -64,6 +64,7 @@
 		"@fabrika/provider-aws": "workspace:*",
 		"@fabrika/provider-azure": "workspace:*",
 		"@fabrika/provider-cloudflare": "workspace:*",
+		"@fabrika/provider-gcp": "workspace:*",
 		"@fabrika/provider-zerops": "workspace:*"
 	}
 }

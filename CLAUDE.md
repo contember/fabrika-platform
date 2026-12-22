@@ -118,6 +118,8 @@ packages/
   provider-{contract,cloudflare,zerops}       # authoring, deploy, control, and `fabrika platform …` per cloud
   provider-aws                    # the AWS provider (ECS on Fargate), under construction and private
   provider-azure                  # the Azure provider (Container Apps), under construction and private (ADR-0096)
+  provider-gcp                    # the Google Cloud provider (GKE Autopilot), under construction and private (ADR-0101)
+  kubernetes                      # what Fabrika drives of Kubernetes, neutral of any cloud: client, renderers, rollout (ADR-0101)
   installation-init               # the operator-side `init` mechanics both installations share
   platform-artifacts              # private Zerops installation codegen: zerops.yaml, import YAMLs, schemas
   runner-{container,cloudflare}               # the Cloudflare out-of-band deploy executor
