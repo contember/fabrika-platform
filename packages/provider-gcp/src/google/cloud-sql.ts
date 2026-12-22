@@ -8,15 +8,26 @@
 //   which is the installation's. So Control's account needs no right to the network.
 // - Its certificate comes from Google's shared authority and names the instance's DNS name, so a client can verify both
 //   (`sslmode=verify-full`). A connection without TLS is refused.
+//   That certificate lasts a year, so Google is asked to replace it by itself, at the instance's maintenance.
+// - The authorities a client verifies it by are Google's published file for the region, not the instance's own list: the
+//   file has the root and every authority of the region, so an image that carries it still verifies a replaced
+//   certificate. It is public and read without the bearer.
 // - The edition is always sent: for PostgreSQL 16 and later Google's own default is the dearer Enterprise Plus.
 //
 // UNVERIFIED, from Google's published references and never called: the create's fields and that they go together (the
 // shared authority with Private Service Connect among them), the states' words, that a missing instance is a 404 and not
-// the 403 Google gives for one the caller may not see, and that a taken name is a 409.
+// the 403 Google gives for one the caller may not see, that a taken name is a 409, and the authorities' file.
 
+import { X509Certificate } from 'node:crypto'
 import { z } from 'zod'
 import { PROJECT_ID, REGION, SQL_INSTANCE, VPC_NETWORK } from './forms'
-import { googleClient, type GoogleClientOptions, GoogleError, isNotFound } from './rest'
+import { callBound, GOOGLE_CALL_TIMEOUT_MS, googleClient, type GoogleClientOptions, GoogleError, isNotFound, refusal, sendOnce } from './rest'
+
+/** Where Google publishes the authorities of the shared CA, a file for each region. */
+const AUTHORITIES = 'https://storage.googleapis.com/cloudsql-ca-bundles'
+const CERTIFICATE = /-----BEGIN CERTIFICATE-----\r?\n[A-Za-z0-9+/=\r\n]+-----END CERTIFICATE-----/g
+/** An instance's name in Google's own zone, the only host its credential is sent to. */
+const DATABASE_HOST = /^[a-z0-9](?:[a-z0-9-]{0,62}\.){1,8}sql\.goog$/
 
 /** The major version an application's build checks its schema on (`packages/app/src/build-recipe.ts`). */
 export const NAMESPACE_DATABASE_VERSION = 'POSTGRES_18'
@@ -38,6 +49,8 @@ export interface DatabaseInstance {
 	readonly labels: Readonly<Record<string, string>>
 	/** Whether Google made the instance's endpoint in the network the client was given. */
 	readonly connected: boolean
+	/** The name its endpoint answers under and its certificate carries; `null` while Google shows none. */
+	readonly host: string | null
 }
 
 export interface DatabaseInstanceRequest {
@@ -52,12 +65,26 @@ export interface CloudSqlClient {
 	getInstance(name: string, signal?: AbortSignal): Promise<DatabaseInstance | null>
 	/** Asks for a new instance. Google makes it for minutes after its answer, so the caller reads it. */
 	createInstance(name: string, request: DatabaseInstanceRequest, signal?: AbortSignal): Promise<void>
+	/** The authorities that sign the instances' certificates in `region`, each once, in PEM. */
+	readAuthorities(region: string, signal?: AbortSignal): Promise<readonly string[]>
+}
+
+/** The certificates of `text`, or `null` unless it is authorities' certificates and at least one. */
+function authoritiesOf(text: string): readonly string[] | null {
+	const found = text.match(CERTIFICATE) ?? []
+	try {
+		return found.length > 0 && found.every((pem) => new X509Certificate(pem).ca) ? [...new Set(found.map((pem) => pem.replaceAll('\r', '')))] : null
+	} catch {
+		return null
+	}
 }
 
 const endpointSchema = z.object({ consumerNetwork: z.string().max(1024).optional(), ipAddress: z.string().max(64).optional() })
 const instanceSchema = z.object({
 	state: z.string().max(64).optional(),
 	region: z.string().max(64),
+	dnsNames: z.array(z.object({ name: z.string().max(255), connectionType: z.string().max(64).optional(), dnsScope: z.string().max(64).optional() }))
+		.optional(),
 	settings: z.object({
 		activationPolicy: z.string().max(64).optional(),
 		userLabels: z.record(z.string(), z.string()).optional(),
@@ -67,6 +94,13 @@ const instanceSchema = z.object({
 	}),
 })
 const DOWN: ReadonlySet<string> = new Set(['SUSPENDED', 'PENDING_DELETE', 'FAILED'])
+
+/** The instance's own name over Private Service Connect. */
+function hostOf(names: z.infer<typeof instanceSchema>['dnsNames']): string | null {
+	const own = names?.find(({ connectionType, dnsScope }) => connectionType === 'PRIVATE_SERVICE_CONNECT' && dnsScope !== 'CLUSTER')
+	const host = own?.name.replace(/\.$/, '') ?? ''
+	return DATABASE_HOST.test(host) ? host : null
+}
 
 function stateOf(state: string | undefined, activationPolicy: string | undefined): DatabaseInstance['state'] {
 	// An instance its operator stopped is `RUNNABLE` as well.
@@ -96,13 +130,14 @@ export function cloudSqlClient(
 		async getInstance(name, signal) {
 			const request = { method: 'GET', service: 'cloudSql', path: [...instances, nameOf(name)] } as const
 			try {
-				const { state, region, settings } = await google.call('CloudSql.GetInstance', request, instanceSchema, signal)
+				const { state, region, settings, dnsNames } = await google.call('CloudSql.GetInstance', request, instanceSchema, signal)
 				const endpoints = settings.ipConfiguration?.pscConfig?.pscAutoConnections ?? []
 				return {
 					state: stateOf(state, settings.activationPolicy),
 					region,
 					labels: settings.userLabels ?? {},
 					connected: endpoints.some((endpoint) => isOurs(endpoint.consumerNetwork) && endpoint.ipAddress !== undefined),
+					host: hostOf(dnsNames),
 				}
 			} catch (error) {
 				if (isNotFound(error)) return null
@@ -141,6 +176,7 @@ export function cloudSqlClient(
 						ipv4Enabled: false,
 						sslMode: 'ENCRYPTED_ONLY',
 						serverCaMode: 'GOOGLE_MANAGED_CAS_CA',
+						serverCertificateRotationMode: 'AUTOMATIC_ROTATION_DURING_MAINTENANCE',
 						pscConfig: {
 							pscEnabled: true,
 							allowedConsumerProjects: [projectId],
@@ -157,6 +193,19 @@ export function cloudSqlClient(
 			} catch (error) {
 				if (!(error instanceof GoogleError) || error.status !== 409) throw error
 			}
+		},
+
+		async readAuthorities(region, signal) {
+			if (!REGION.test(region)) refuse('the region')
+			const operation = 'CloudSql.ReadAuthorities'
+			const bound = callBound(operation, options.timeoutMs ?? GOOGLE_CALL_TIMEOUT_MS, signal)
+			// Which authorities an application trusts is what the answer decides, so no redirect is followed (`sendOnce`).
+			const answer = await sendOnce(options, `${AUTHORITIES}/${region}.pem`, { method: 'GET' }, bound)
+			if (answer.status !== 200) throw refusal(operation, answer)
+			if (answer.body === null) throw new GoogleError(operation, 'answer_too_large', answer.status, false)
+			const authorities = authoritiesOf(new TextDecoder().decode(answer.body))
+			if (authorities === null) throw new GoogleError(operation, 'invalid_answer', answer.status, false, 'certificates')
+			return authorities
 		},
 	}
 }

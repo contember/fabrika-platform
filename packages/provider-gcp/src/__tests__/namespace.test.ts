@@ -150,7 +150,7 @@ describe('a Google Cloud namespace', () => {
 		const namespace = planned({ capabilities })
 		const claimed = () => capabilities.claimedResources?.({ namespace, resourceKeys: [`database:${NAME}`], signal })
 		expect(await claimed()).toEqual([{ resourceKey: `database:${NAME}`, exists: false }])
-		instances.set(NAME, { state: 'ready', region: 'europe-west3', labels: {}, connected: true })
+		instances.set(NAME, { state: 'ready', region: 'europe-west3', labels: {}, connected: true, host: null })
 		expect(await claimed()).toEqual([{ resourceKey: `database:${NAME}`, exists: true }])
 		instances.clear()
 

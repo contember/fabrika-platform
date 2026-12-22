@@ -72,7 +72,7 @@ function setup() {
 		const started = await startGcpDatabase(context, input(namespace, members))
 		return started.settled ? started : followGcpDatabase(context, input(started.namespace, members))
 	}
-	return { google, log, state, pass }
+	return { google, log, state, pass, follow: (namespace: ProviderDeploymentNamespace) => followGcpDatabase(context, input(namespace)) }
 }
 
 const googleFailure = (code: string, status: number, retryable = false) => new GoogleError('CloudSql.Call', code, status, retryable)
@@ -128,6 +128,7 @@ describe("a namespace's database", () => {
 			[{ region: 'us-central1' }, 'InstanceInOtherRegion'],
 			[{ state: 'down' }, 'InstanceDown'],
 			[{ connected: false }, 'InstanceNotConnected'],
+			[{ host: null }, 'InstanceNotConnected'],
 		] as const
 		const made = google.instances.get(NAME)
 		if (made === undefined) throw new Error('no instance')
@@ -136,7 +137,8 @@ describe("a namespace's database", () => {
 			google.settle(NAME, change)
 			const refused = await pass(requested)
 			expect([refused.settled, ...recordOf(refused.namespace)]).toEqual([true, 'requested', reason])
-			google.instances.set(NAME, { ...made, state: 'ready', connected: true })
+			google.instances.set(NAME, made)
+			google.settle(NAME)
 			expect(recordOf((await pass(refused.namespace)).namespace)).toEqual(['ready', undefined])
 		}
 	})
@@ -151,6 +153,16 @@ describe("a namespace's database", () => {
 		expect(recordOf(requested)).toEqual(['requested', undefined])
 		google.state.getFailure = googleFailure('backendError', 503, true)
 		expect(await pass(requested)).toEqual({ namespace: requested, settled: false })
+	})
+
+	test('whose first request never reached Google is asked for again while the pass waits', async () => {
+		const { google, pass, follow } = setup()
+		google.state.getFailure = googleFailure('backendError', 503, true)
+		const { namespace } = await pass(planned)
+		expect(google.creates).toEqual([])
+		google.state.getFailure = null
+		expect(recordOf((await follow(namespace)).namespace)).toEqual(['requested', undefined])
+		expect(google.creates).toHaveLength(1)
 	})
 
 	test('that has served, or was refused, is waited for no more: no answer and a maintenance leave what is recorded', async () => {
