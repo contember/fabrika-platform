@@ -113,6 +113,11 @@ brief): its personas and tasks are approved by a person, and a screen is judged 
   opens prod, else the first environment. Its roles show how many hold each one (`lib/role-holders.ts`) to an IAM
   administration that manages the environment or a caller who administers its people: one `appPeople.holders` read per environment
   opened, which IAM records.
+- **An application's owner is a contact, not a right** (`AppDto.ownerId`, `lib/owner.ts`). Settings → Owner sets, changes
+  or removes it through `apps.update`; the picker searches IAM's people, so a caller without an IAM administration gets
+  only "Make me the owner" and Remove. Control never checks the id: `OwnerRead` keeps a deleted person (`gone`) apart
+  from one IAM did not name (`unread`). The frame's head names the owner on every tab, one audited read of IAM per person
+  and console load (`components/app/OwnerName.tsx`).
 - **A pull request's access check opens at `/access-checks/:id/:env/:sha`** (`routes/access-checks/detail.tsx`), outside
   `/apps/:id`, so a caller with only `deploy.read` there reaches it. It renders the stored classification with the
   approval page's `ChangeSummary` and `ChangeBody`, without the surface column (`endpoints={null}`).

@@ -7,6 +7,7 @@ import { useConsoleAccess } from '../../lib/console-caller'
 import { type EnvironmentState, needsDataAttention, readEnvironmentState, stateLabel, stateLamp } from '../../lib/environment-state'
 import { Icon } from '../Icon'
 import { Status, StatusLamp } from '../Status'
+import { OwnerName } from './OwnerName'
 
 /** The tabs of an application's page, one per task. */
 export type AppTab = 'overview' | 'deploys' | 'data' | 'secrets' | 'access' | 'approvals' | 'settings'
@@ -216,6 +217,9 @@ export function AppFrame({ app, envs, tab, states, children }: {
 					<code>{app.repoUrl}</code>
 					<span className="dot-sep">
 						default branch <code>{app.defaultBranch}</code>
+					</span>
+					<span className="dot-sep">
+						<OwnerName ownerId={app.ownerId ?? null} />
 					</span>
 				</div>
 			</div>
