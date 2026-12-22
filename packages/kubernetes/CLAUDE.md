@@ -35,9 +35,13 @@ bun test
   of another form is refused by the argument's name, never its value.
 - **`workloads.ts`**: what a deploy reads and does: `applyObject`, `createObject` (`exists` when its own earlier create
   landed), `deleteObject`, `rolloutState` (as `kubectl rollout status` reads one: progressing until the controller
-  observed the generation, failed on `ProgressDeadlineExceeded`), `revertDeployment` (the recorded revision's
-  ReplicaSet template written back with the read `resourceVersion`, so a write in between is a `Conflict`, never lost)
-  and `jobState` (only the `Complete` or `Failed` condition ends a Job).
+  observed the generation, failed on `ProgressDeadlineExceeded`), `revertDeployment` (the ReplicaSet that carries the
+  recorded revision, as its number or in its `revision-history`, has its template applied back under Fabrika's field
+  manager with the read `resourceVersion` as a precondition, so a write in between is a `Conflict`, never lost; a
+  template that is that revision's already is left alone, so a successor never writes it twice) and `readJob` and
+  `jobState` (only the `Complete` or `Failed` condition ends a Job; a Job that is gone after its create was requested is
+  an unknown outcome, never a reason to create it again).
+- **`json.ts`**: `canonicalJson`, JSON compared by value (keys sorted), for the revert's and the fake's comparisons.
 - **`testing.ts`** (`@fabrika/kubernetes/testing`): `fakeKubernetes(namespaces)`, the fake API server at the HTTP
   level. It checks each request's origin, bearer, CA, redirect mode, content type and apply parameters (a request a
   correct client would not send answers `FakeRequestRefused`), and answers `404`, `409 AlreadyExists`, `409 Conflict`,

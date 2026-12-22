@@ -92,7 +92,39 @@ describe('a rollout', () => {
 })
 
 describe('a revert', () => {
-	test("writes the recorded revision's template back, without the controller's hash label", async () => {
+	/** The writes the fake received for the Deployment: every apply, the revert's included. */
+	const writes = (fake: ReturnType<typeof setup>['fake']) => fake.calls.filter((call) => call.path === path && call.method !== 'GET')
+
+	test("applies the recorded revision's template back under Fabrika's field manager, without the hash label", async () => {
+		const { fake, client } = setup()
+		const address = deploymentAddress(NAMESPACE, NAME)
+		await applyObject(client, 'Deployments.Apply', address, deployment(digest('a'), 'run-1'))
+		rollOut(fake, path, 'ready')
+		await applyObject(client, 'Deployments.Apply', address, deployment(digest('b'), 'run-2'))
+		rollOut(fake, path, 'stuck')
+		const before = await read(client)
+		expect(await revertDeployment(client, NAMESPACE, NAME, '1')).toBe('reverted')
+		const reverted = await read(client)
+		expect(templateAnnotation(reverted, RUN)).toBe('run-1')
+		expect(JSON.stringify(reverted.spec.template)).toContain(digest('a'))
+		expect(JSON.stringify(reverted.spec.template)).not.toContain('pod-template-hash')
+		// One owner for the restored template: an apply like every other write, conditional on the version it read, and
+		// the whole spec, so the apply removes nothing of it.
+		const revert = writes(fake).at(-1)
+		expect(revert).toMatchObject({
+			method: 'PATCH',
+			query: { fieldManager: 'fabrika' },
+			body: { metadata: { resourceVersion: before.metadata.resourceVersion } },
+		})
+		expect(reverted.spec).toMatchObject({ replicas: 1, revisionHistoryLimit: 10, strategy: { rollingUpdate: { maxUnavailable: 0 } } })
+		expect(reverted.metadata.labels).toEqual(before.metadata.labels)
+		// The controller takes the old template's ReplicaSet back as the next revision, as Kubernetes does.
+		rollOut(fake, path, 'ready')
+		const after = await read(client)
+		expect([rolloutState(after), deploymentRevision(after)]).toEqual(['complete', '3'])
+	})
+
+	test('a successor whose predecessor reverted finds it done, before and after the controller renumbered', async () => {
 		const { fake, client } = setup()
 		const address = deploymentAddress(NAMESPACE, NAME)
 		await applyObject(client, 'Deployments.Apply', address, deployment(digest('a'), 'run-1'))
@@ -100,16 +132,13 @@ describe('a revert', () => {
 		await applyObject(client, 'Deployments.Apply', address, deployment(digest('b'), 'run-2'))
 		rollOut(fake, path, 'stuck')
 		expect(await revertDeployment(client, NAMESPACE, NAME, '1')).toBe('reverted')
-		const reverted = await read(client)
-		expect(templateAnnotation(reverted, RUN)).toBe('run-1')
-		expect(JSON.stringify(reverted.spec.template)).toContain(digest('a'))
-		expect(JSON.stringify(reverted.spec.template)).not.toContain('pod-template-hash')
-		// The controller takes the old template's ReplicaSet back as the next revision, as Kubernetes does.
+		const written = writes(fake).length
+		// The answer was lost: the checkpoint still says revision 1.
+		expect(await revertDeployment(client, NAMESPACE, NAME, '1')).toBe('reverted')
 		rollOut(fake, path, 'ready')
-		const after = await read(client)
-		expect([rolloutState(after), deploymentRevision(after)]).toEqual(['complete', '3'])
-		// Reverting to the revision that serves is done already.
-		expect(await revertDeployment(client, NAMESPACE, NAME, '3')).toBe('reverted')
+		expect(deploymentRevision(await read(client))).toBe('3')
+		expect(await revertDeployment(client, NAMESPACE, NAME, '1')).toBe('reverted')
+		expect(writes(fake)).toHaveLength(written)
 	})
 
 	test('a revision no ReplicaSet carries, and a Deployment that is gone, are said so', async () => {
@@ -128,7 +157,7 @@ describe('a revert', () => {
 		rollOut(fake, path, 'ready')
 		await applyObject(client, 'Deployments.Apply', address, deployment(digest('b'), 'run-2'))
 		rollOut(fake, path, 'stuck')
-		fake.failNext('PUT', path, 409, 'Conflict')
+		fake.failNext('PATCH', path, 409, 'Conflict')
 		let error: unknown
 		try {
 			await revertDeployment(client, NAMESPACE, NAME, '1')
@@ -137,6 +166,22 @@ describe('a revert', () => {
 		}
 		expect(error instanceof KubernetesError && isConflict(error)).toBe(true)
 		expect(templateAnnotation(await read(client), RUN)).toBe('run-2')
+	})
+
+	test("an apply that names a version is refused once the object moved past it, as the revert's is", async () => {
+		const { fake, client } = setup()
+		const address = deploymentAddress(NAMESPACE, NAME)
+		const first = await applyObject(client, 'Deployments.Apply', address, deployment(digest('a'), 'run-1'))
+		rollOut(fake, path, 'ready')
+		const stale = { ...deployment(digest('b'), 'run-2'), metadata: { name: NAME, namespace: NAMESPACE, resourceVersion: first.resourceVersion } }
+		let error: unknown
+		try {
+			await applyObject(client, 'Deployments.Apply', address, stale)
+		} catch (thrown) {
+			error = thrown
+		}
+		expect(error instanceof KubernetesError && isConflict(error)).toBe(true)
+		expect(templateAnnotation(await read(client), RUN)).toBe('run-1')
 	})
 
 	test('a ReplicaSet another Deployment owns is never taken', async () => {

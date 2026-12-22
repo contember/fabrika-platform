@@ -175,7 +175,9 @@ export function namespaceObject(input: { readonly name: string; readonly labels:
 
 /**
  * A namespace's default-deny for ingress: every pod of it admits nothing that another policy does not admit. Egress is
- * left open: an application reaches its database, the platform and the web.
+ * left open: an application reaches its database, the platform and the web. That includes the node's metadata
+ * server, deliberately: an application's pods run under a service account that holds no cloud role (ADR-0101), so a
+ * token the metadata server hands them grants nothing.
  */
 export function denyIngressPolicy(input: { readonly namespace: string; readonly name: string }): Record<string, unknown> {
 	checkName(input.namespace, 'a namespace name')

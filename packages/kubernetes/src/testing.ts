@@ -4,12 +4,14 @@
 // relies on: `404 NotFound`, `409 AlreadyExists` on a create, `409 Conflict` on a stale `resourceVersion`, a
 // `generation` that moves only when an object's `spec` does, a write that changes nothing left without a new
 // `resourceVersion`, server-side apply that creates, sets and removes what Fabrika's previous apply set and this one
-// leaves out, `PUT` as a replace, a list filtered by a label selector of equalities, and an object in a namespace that
+// leaves out (and is refused as a `Conflict` when its body names a `resourceVersion` that is not the stored one),
+// `PUT` as a replace, a list filtered by a label selector of equalities, and an object in a namespace that
 // does not exist refused. What it does not model (a dry run, a subresource write, a deletion other than background) it
 // refuses as `FakeRequestRefused`, so no test passes on semantics a cluster lacks. A test plays the controllers (a
 // Deployment's rollout, a Job's completion) through `update`, and makes the next answer fail through `failNext`. No
 // request leaves the process.
 
+import { canonicalJson as canonical } from './json'
 import type { KubernetesCredentials } from './service-account'
 
 /** What the fake's credentials hand out; a test asserts the token never shows in an error or a log. */
@@ -96,16 +98,6 @@ interface Owned {
 	readonly top: readonly string[]
 	readonly labels: readonly string[]
 	readonly annotations: readonly string[]
-}
-
-/** `value` as JSON with every object's keys sorted, so two objects that differ only in key order compare equal. */
-function canonical(value: unknown): string {
-	if (Array.isArray(value)) return `[${value.map(canonical).join(',')}]`
-	if (isRecord(value)) {
-		const entries = Object.entries(value).filter(([, entry]) => entry !== undefined).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
-		return `{${entries.map(([key, entry]) => `${JSON.stringify(key)}:${canonical(entry)}`).join(',')}}`
-	}
-	return JSON.stringify(value) ?? 'null'
 }
 
 /** Whether every `key=value` of `selector` is a label of `object`. */
@@ -268,6 +260,13 @@ export function fakeKubernetes(namespaces: readonly string[] = []): FakeKubernet
 		const named = metadata['name']
 		if (parsed.name === undefined || (named !== undefined && named !== parsed.name)) return status(400, 'BadRequest')
 		if (method === 'PATCH') {
+			// A `resourceVersion` in an apply's body is a precondition, as on `PUT`. Against an absent object the fake does
+			// not model what the server answers.
+			const precondition = metadata['resourceVersion']
+			if (precondition !== undefined) {
+				if (typeof precondition !== 'string' || stored === undefined) return status(400, FAKE_KUBERNETES_REFUSAL)
+				if (precondition !== metadataOf(stored)['resourceVersion']) return status(409, 'Conflict')
+			}
 			if (stored === undefined) {
 				const object = created(parsed, body, parsed.name)
 				objects.set(parsed.path, object)
@@ -347,6 +346,7 @@ export function fakeKubernetes(namespaces: readonly string[] = []): FakeKubernet
 }
 
 const REVISION_KEY = 'deployment.kubernetes.io/revision'
+const REVISION_HISTORY_KEY = 'deployment.kubernetes.io/revision-history'
 
 function recordOf(value: unknown): Record<string, unknown> {
 	return isRecord(value) ? value : {}
@@ -378,6 +378,12 @@ export function rollOut(fake: FakeKubernetes, path: string, outcome: 'ready' | '
 	const replicaSetPath = `${prefix}${hash}`
 	const existing = fake.get(replicaSetPath)
 	const revision = existing !== undefined && revisionOf(replicaSetPath) === latest ? latest : latest + 1
+	// A ReplicaSet taken back for a later revision keeps its earlier numbers in its history, as the controller records them.
+	const earlier = existing === undefined ? '' : String(recordOf(metadataOf(existing)['annotations'])[REVISION_HISTORY_KEY] ?? '')
+	const previous = existing === undefined ? 0 : revisionOf(replicaSetPath)
+	const history = previous !== 0 && previous !== revision
+		? [...earlier.split(',').filter((entry) => entry !== ''), String(previous)].join(',')
+		: earlier
 	const templateMetadata = recordOf(template['metadata'])
 	const labels = { ...recordOf(templateMetadata['labels']), 'pod-template-hash': hash }
 	fake.seed(replicaSetPath, {
@@ -387,7 +393,7 @@ export function rollOut(fake: FakeKubernetes, path: string, outcome: 'ready' | '
 			name: `${name}-${hash}`,
 			namespace: metadata['namespace'],
 			labels,
-			annotations: { [REVISION_KEY]: String(revision) },
+			annotations: { [REVISION_KEY]: String(revision), ...(history === '' ? {} : { [REVISION_HISTORY_KEY]: history }) },
 			ownerReferences: [{ apiVersion: 'apps/v1', kind: 'Deployment', name, uid: metadata['uid'], controller: true }],
 		},
 		spec: { template: { ...template, metadata: { ...templateMetadata, labels } } },
