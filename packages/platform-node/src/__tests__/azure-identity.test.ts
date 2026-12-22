@@ -11,7 +11,7 @@ import {
 	TOKEN_MAX_LIFETIME_MS,
 	TOKEN_REFRESH_BEFORE_MS,
 	TOKEN_RETRY_MS,
-} from '../azure/identity'
+} from '../azure-identity'
 
 const ENDPOINT = 'http://localhost:42356/msi/token'
 const HEADER = 'identity-header-0123456789abcdef'

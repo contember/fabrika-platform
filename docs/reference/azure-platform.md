@@ -17,7 +17,9 @@ The design this page serves is [ADR-0096](../decisions/0096-the-azure-provider-c
 ## What is built
 
 - `codecs.ts`: the target, the artifact, a namespace's target and a run's checkpoint, as Control stores them.
-- `azure/identity.ts`: bearer tokens of the managed identity the container runs as.
+- `@fabrika/platform-node/azure-identity`: bearer tokens of the managed identity the container runs as, for the provider
+  and the object store.
+- `blob-azure.ts` in `@fabrika/platform-node`: Control's run logs and Operations' payloads in Blob Storage.
 - `azure/arm.ts`: one JSON call to Resource Manager: the path, the bearer, the error, no redirect followed.
 - `azure/acr.ts`: the registry's source upload location, a run's schedule, its state and its cancel.
 - `azure/blob-upload.ts`: the commit's archive as blocks of one blob under the upload's signed URL.
@@ -69,9 +71,9 @@ The design this page serves is [ADR-0096](../decisions/0096-the-azure-provider-c
   test (`tofu.live.test.ts`, gated on `FABRIKA_TEST_TOFU_BIN`) is in no CI job yet: the lock file and a green
   `tofu test` come before the first live installation.
 
-Not built: the platform's own services on Azure (IAM, Control, Operations and the proxy, their users and databases in the
-server, and an object store over the storage account), the namespace's proxy app with its hosts and certificates (a namespace has no public entry point yet), the database, jobs
-and files of a contract, and `platform install`, `upgrade` and `admin`. So no installation runs yet. The order they
+Not built: the platform's own services on Azure (IAM, Control, Operations and the proxy, and their users and databases
+in the server), the namespace's proxy app with its hosts and certificates (a namespace has no public entry point yet),
+the database, jobs and files of a contract, and `platform install`, `upgrade` and `admin`. So no installation runs yet. The order they
 are built in is [backlog item 326](../backlog/326-the-azure-provider-to-a-first-real-installation.md).
 
 **The build's push runs as Control.** By Microsoft's page "Azure ABAC repository permissions in Azure Container
@@ -160,6 +162,33 @@ Open points of the foundation:
 - `Put Block` and `Put Block List` with their query parameters, the statuses `201`, the error code in
   `x-ms-error-code`, a block of at most 4 MiB on every service version, and at most 50 000 blocks per blob.
 - The provider sends no `x-ms-version`, so the service version is the one the signature names.
+
+## Blob Storage (the platform's objects)
+
+A service opens its store from its own prefix, `FABRIKA_CONTROL_RUN_LOGS` or `FABRIKA_OPERATIONS_BLOB`
+(`openBlobStore` in `@fabrika/platform-node`). On Azure the variables are:
+
+| Variable               | Value                                                                    |
+| ---------------------- | ------------------------------------------------------------------------ |
+| `<prefix>_CREDENTIALS` | `managed-identity`; without it the connection is an S3 one               |
+| `<prefix>_ENDPOINT`    | `https://<account>.blob.core.windows.net`, and no other host is accepted |
+| `<prefix>_BUCKET`      | the container                                                            |
+| `<prefix>_CLIENT_ID`   | the service identity's client id: a name, not a credential               |
+
+A region, an addressing style or a key pair beside them is refused. `IDENTITY_ENDPOINT` and `IDENTITY_HEADER` come from
+the platform.
+
+- The bearer is for the resource `https://storage.azure.com/`, and the requests are at `x-ms-version` `2026-04-06`.
+- A value of known length is one `Put Blob`. A stream is blocks of 4 MiB and one `Put Block List`, so a write that
+  stops half way changes nothing a reader sees; Azure drops the uncommitted blocks after a week.
+- Block ids are unique per write and the list names them as `Latest`, so two writers of one key cannot mix their blocks.
+- Only a `404` with the code `BlobNotFound` means an absent object. A missing container is an error: read as absent, a
+  misconfigured service would look like one with no logs.
+- `408`, `429`, `5xx` and a request without an answer are sent again, three attempts in all.
+- The identity's right is on its own container alone, so a service cannot read another's objects.
+
+Checked against Microsoft's references and the storage emulator (`blob-azure.live.test.ts`), whose tokens are not
+verified: whether Azure accepts the identity's token for the container is a live check.
 
 ## Container Apps (`2026-07-01`)
 

@@ -8,6 +8,7 @@
 //
 //   SqlDatabase  → PostgresDatabase       (Bun.SQL; `?` → `$n` via a real tokeniser)
 //   BlobStore    → S3BlobStore            (Bun.S3Client; one impl for R2 and MinIO alike)
+//                  AzureBlobStore         (Blob Storage's REST API; `openBlobStore` picks by the variables)
 //   JobQueue     → PostgresJobQueue       (+ PostgresJobConsumer, the poller the port omits by design)
 //   DeployLocks  → (none — @fabrika/platform's `SqlDeployLocks` needs nothing but the SqlDatabase
 //                   port, so it is runtime-neutral and lives there; import it from @fabrika/platform)
@@ -35,6 +36,14 @@ export type { ApplicationDatabaseRoles } from './application-postgres-roles'
 export { applicationDatabaseSchema } from './application-schema'
 export { FileSystemAssetServer, type FileSystemAssetServerOptions } from './asset-server-fs'
 export {
+	AzureBlobError,
+	AzureBlobStore,
+	type AzureBlobStoreOptions,
+	type AzureStorageConnection,
+	parseAzureStorageConnection,
+	STORAGE_TOKEN_RESOURCE,
+} from './blob-azure'
+export {
 	S3BlobStore,
 	type S3BlobStoreOpenOptions,
 	type S3BlobStoreOptions,
@@ -42,6 +51,7 @@ export {
 	type S3ClientSource,
 	storageClients,
 } from './blob-s3'
+export { openBlobStore } from './blob-store'
 export {
 	CONNECTION_CAPACITY_MESSAGE,
 	ConnectionCapacityError,

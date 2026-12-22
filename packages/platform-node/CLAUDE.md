@@ -171,4 +171,18 @@ Read this before moving a service onto this driver.
   expired or no longer than the held one never replaces it. The store builds a new client only when the set changes
   (`storageClients`). Its messages name variables, never values; callers in another package read its error through
   `storageConnectionProblems`, not `instanceof`.
-- Real Postgres and S3 tests skip unless `FABRIKA_TEST_POSTGRES_URL` / `FABRIKA_TEST_S3_*` are set.
+- **`openBlobStore(source, prefix)`** (`blob-store.ts`) opens a platform service's store: Blob Storage when
+  `<prefix>_CREDENTIALS` is `managed-identity`, S3 otherwise, `undefined` without a connection. Control's run logs and
+  Operations' payloads go through it; an application's files do not, and stay on `parseStorageConnection`.
+- **`AzureBlobStore`** (`blob-azure.ts`) is a `BlobStore` only, over the REST API without an SDK (ADR-0096). Its bearer
+  goes to `https://<account>.blob.core.windows.net` alone, no redirect is followed, and `AzureBlobError` holds no URL,
+  key, token or answer text. Only `BlobNotFound` is an absent object; a missing container throws.
+- **`azure-identity.ts`** (`@fabrika/platform-node/azure-identity`): `managedIdentityTokens(options)`: the bearer tokens
+  of the managed identity the container runs as, for one resource. One `GET` to `IDENTITY_ENDPOINT` with
+  `IDENTITY_HEADER`, both read from the environment at each fetch; `http:` only to the loopback or a link-local address
+  (`isIdentityEndpoint`). A token is held until five minutes before it expires, then replaced in the background; a
+  failed refresh keeps the held one. No error or log line holds a token, the header or the endpoint. It imports
+  nothing, so the Azure provider takes it without the rest of this package.
+- Real Postgres and S3 tests skip unless `FABRIKA_TEST_POSTGRES_URL` / `FABRIKA_TEST_S3_*` are set, and the Blob Storage
+  one unless `FABRIKA_TEST_AZURITE_URL` + `FABRIKA_TEST_AZURITE_CA` are (`blob-azure.live.test.ts` says how to start
+  the emulator).

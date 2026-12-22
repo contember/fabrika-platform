@@ -8,7 +8,7 @@
 // that stops being true.
 //
 //   SqlDatabase  → PostgresDatabase       (D1's place)
-//   BlobStore    → S3BlobStore            (R2's place — MinIO on Zerops, and R2 itself works unchanged)
+//   BlobStore    → openBlobStore          (R2's place: S3-compatible storage, or Blob Storage on Azure)
 //   JobQueue     → PostgresJobQueue       (the Queue binding's place; + the consumer the port omits)
 //   AssetServer  → FileSystemAssetServer  (the `ASSETS` binding's place — the built SPA on disk)
 //   IamRpc       → HttpIamRpc             (the `IAM` service binding's place)
@@ -24,14 +24,14 @@ import { CONTROL_RPC_PATH } from '@fabrika/control-contract'
 import { type EmailProviderRegistry, emailSenderFromEnv, pickEmailEnvironment } from '@fabrika/email'
 import { builtinEmailProviders } from '@fabrika/email/providers'
 import type { GitHubAppFetch } from '@fabrika/github-app'
+import type { BlobStore } from '@fabrika/platform'
 import {
 	type BackgroundTasks,
 	createBackgroundTasks,
 	FileSystemAssetServer,
-	parseStorageConnection,
+	openBlobStore,
 	PostgresDatabase,
 	PostgresJobQueue,
-	S3BlobStore,
 } from '@fabrika/platform-node'
 import type { ControlProvider } from '@fabrika/provider-contract'
 import { z } from 'zod'
@@ -280,16 +280,15 @@ function operationsConfig(source: Record<string, string | undefined>): Operation
  * for, and a deployment that discovers the bucket is unconfigured only when an operator opens a failed
  * run has already lost the log it wanted.
  *
- * One implementation covers both platforms — R2 and Zerops object storage (MinIO) are S3-compatible, so
- * only the endpoint and the credentials differ. Path-style addressing is the portable default: MinIO
- * normally wants it, and R2/AWS accept it.
+ * R2, Zerops object storage (MinIO) and S3 are one implementation, told apart by the endpoint, the addressing
+ * (path-style by default, which every one of them takes) and where the credentials come from; Azure's Blob
+ * Storage is the other, chosen by `_CREDENTIALS=managed-identity`. A container cloud's task signs with its own
+ * short-lived credentials instead of a key pair.
  */
-function blobStore(source: Record<string, string | undefined>): S3BlobStore {
-	// `parseStorageConnection` reads `_ADDRESSING` and `_CREDENTIALS` too: a container cloud's task signs with its own
-	// short-lived credentials instead of a key pair.
-	const connection = parseStorageConnection(source, 'FABRIKA_CONTROL_RUN_LOGS', { defaultRegion: 'auto', endpoint: 'optional', environment: source })
-	if (connection === undefined) throw new Error('FABRIKA_CONTROL_RUN_LOGS_BUCKET is required')
-	return S3BlobStore.open(connection)
+function blobStore(source: Record<string, string | undefined>): BlobStore {
+	const store = openBlobStore(source, 'FABRIKA_CONTROL_RUN_LOGS')
+	if (store === undefined) throw new Error('FABRIKA_CONTROL_RUN_LOGS_BUCKET is required')
+	return store
 }
 
 /**

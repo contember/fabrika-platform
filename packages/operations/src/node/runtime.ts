@@ -1,5 +1,5 @@
 import { HttpIamRpc } from '@fabrika/auth'
-import { parseStorageConnection, PostgresDatabase, S3BlobStore } from '@fabrika/platform-node'
+import { openBlobStore, PostgresDatabase } from '@fabrika/platform-node'
 import { z } from 'zod'
 import { OperationsAlertProducer } from '../alerts.js'
 import { createOperationsIam, OPERATIONS_OAUTH_RESOURCE_VARIABLE } from '../auth.js'
@@ -26,11 +26,10 @@ export function createOperationsRuntime(source: Record<string, string | undefine
 	const repositories = createPostgresOperationsRepositories(db)
 	const healthRepository = new PostgresHealthRepository(db)
 	const ingestQueue = createOperationsIngestQueue(db)
-	// `parseStorageConnection` reads `_ADDRESSING` and `_CREDENTIALS` too: a container cloud's task signs with its own
-	// short-lived credentials instead of a key pair.
-	const blobs = parseStorageConnection(source, 'FABRIKA_OPERATIONS_BLOB', { defaultRegion: 'auto', endpoint: 'optional', environment: source })
-	if (blobs === undefined) throw new Error('FABRIKA_OPERATIONS_BLOB_BUCKET is required')
-	const payloads = S3BlobStore.open(blobs)
+	// S3-compatible storage, or Azure's Blob Storage; a container cloud's task reaches either with its own short-lived
+	// credentials instead of a key pair.
+	const payloads = openBlobStore(source, 'FABRIKA_OPERATIONS_BLOB')
+	if (payloads === undefined) throw new Error('FABRIKA_OPERATIONS_BLOB_BUCKET is required')
 	const syncKey = requiredSecret(source, 'OPERATIONS_SYNC_KEY')
 	const iamConfig = resolveOperationsIamProcessConfig(source)
 	// One client per process: the SDK caches the JWKS per binding object, and the maintenance pass asks the same IAM.

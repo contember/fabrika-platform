@@ -32,13 +32,17 @@ installation settles them, and this page is rewritten where one does not hold.
 
 ## Decision
 
-We will call Azure with code of our own, inside `@fabrika/provider-azure`:
+We will call Azure with code of our own, inside `@fabrika/provider-azure` and, for what a platform service itself
+needs of Azure, `@fabrika/platform-node`:
 
-1. **A token source of our own** for the managed identity of the container Control runs in: one `GET` to the endpoint
+1. **A token source of our own** for the managed identity of the container a service runs in: one `GET` to the endpoint
    the platform names in `IDENTITY_ENDPOINT`, with the header value it names in `IDENTITY_HEADER`, for one resource
-   (`https://management.azure.com/`), held until shortly before it expires. Control runs as a user-assigned identity,
+   (`https://management.azure.com/` for Resource Manager, `https://storage.azure.com/` for Blob Storage), held until
+   shortly before it expires. It lives in `@fabrika/platform-node` under a subpath of its own
+   (`@fabrika/platform-node/azure-identity`), which imports nothing, because the provider and the object store both use
+   it and a public package may not depend on this private one. A service runs as a user-assigned identity,
    and the endpoint answers for the system-assigned one unless the request names another, so the request names
-   Control's identity by its client id (`client_id`), which the installation hands the container as a plain variable:
+   the service's identity by its client id (`client_id`), which the installation hands the container as a plain variable:
    a client id is a name, not a credential. No MSAL and no `@azure/identity`: Control
    never signs in as a user, never holds a client secret and never exchanges a certificate. The sidecar workflow signs
    in with Microsoft's own GitHub action through a federated credential, which is outside this package.
@@ -54,6 +58,11 @@ We will call Azure with code of our own, inside `@fabrika/provider-azure`:
 3. **Blob Storage over its REST API**: the source upload as `Put Block` calls and one `Put Block List` under the
    registry's upload URL. The requests name no service version of their own: a signed URL's requests run at the version
    its signature names, so the upload stays within what the oldest version allows (blocks of 4 MiB).
+4. **The platform's own objects over the same REST API** (`AzureBlobStore` in `@fabrika/platform-node`, the `BlobStore`
+   of Control's run logs and Operations' payloads): with a token of the service's identity, never an account key or a
+   signed URL, at a service version the store names (`AZURE_BLOB_VERSION`). Which store a service opens is its
+   connection's variables' choice (`_CREDENTIALS=managed-identity`), read strictly: the endpoint is a storage account's
+   blob host in the public cloud and nothing else, so the bearer goes nowhere else.
 
 Every client follows the repository's rules for a credentialed request: `redirect: 'manual'`, a 3xx is not ok, and no
 error carries a request, a token, a signed URL or an answer's message. The fakes the tests run against sit at the HTTP
@@ -72,11 +81,13 @@ level.
   its own registry as. The installation's registry is in the ABAC repository mode, where a run has no access to itself
   unless it runs as its caller, so without that field no build can push. A preview may change or be retired sooner than
   a stable version; the pin moves to the first stable version that carries the field.
-- The native object store for the platform's and the applications' files
-  ([N6](../ideas/cloud-providers.md#n6-a-native-object-store-m-azure-google-cloud-later)) is a separate piece in
-  `@fabrika/platform-node`, also over the REST API with Entra tokens. Whether its token source is shared with this one
-  through a small public package, as the AWS signer is (`@fabrika/aws-signing`), is decided when N6 is built: a public
-  package may not depend on this private one.
+- The token source is shared through `@fabrika/platform-node`, not through a small public package of its own as the AWS
+  signer is (`@fabrika/aws-signing`). A new public package name stops every release until an npm owner has published it
+  once by hand, and both users of the token source already are, or may depend on, `@fabrika/platform-node`.
+- The object store keeps the platform's objects only. An application's files
+  ([N6](../ideas/cloud-providers.md#n6-a-native-object-store-m-azure-google-cloud-later)'s `FileObjectStore`) are not
+  on it yet: the application runtime still refuses `managed-identity`, and an application's code must not be able to ask
+  for the identity's token itself, which is decided with the files of a contract.
 - No installation changes: the package is private and builds nothing an existing installation runs.
 
 ## Alternatives considered

@@ -32,9 +32,10 @@ In the order an operator meets them; each is done when its part of the reference
    Flexible Server, and the storage account with Control's run logs and Operations' blobs. Missing: the choice of
    database backups in a second region, as AWS has one. Azure takes it only when it makes the server, so it has to
    exist before the first real installation.
-2. **No object store on Blob Storage** (shared prerequisite N6 in [cloud-providers.md](../ideas/cloud-providers.md)):
-   the platform's run logs and Operations' payloads have no Azure `BlobStore`, so the platform's services cannot start
-   on Azure. Over the Blob REST API with the managed identity's Entra tokens.
+2. **The object store on Blob Storage keeps the platform's objects only** (shared prerequisite N6 in
+   [cloud-providers.md](../ideas/cloud-providers.md)): Control's run logs and Operations' payloads are built, over the
+   Blob REST API with the managed identity's tokens. The `FileObjectStore` for an application's files comes with
+   item 6.
 3. **The platform's services are not rendered** from the installation model (ADR-0092): IAM, Control, Operations and
    the platform proxy as container apps (internal ingress for three, external for the proxy, probes, secrets), their
    images built in the operator's registry for `linux/amd64`, and the database setup (users, databases, grants) as a
@@ -46,7 +47,8 @@ In the order an operator meets them; each is done when its part of the reference
    the diagnostic setting that would keep them. Control makes one with the environment, into a workspace of the
    applications' group, with the actions that takes in its role.
 6. **A contract with a database, jobs or files is refused**: the environment's database in the Flexible Server, the
-   provisioning credential in the migration job, cron in the serving process (N7), files on the N6 store.
+   provisioning credential in the migration job, cron in the serving process (N7), files on the N6 store
+   (its `FileObjectStore`), with the identity endpoint kept from the application's own code.
 7. **No suite runs the module or the checks**: the OpenTofu module planned against a mock provider in CI (as
    provider-aws's `tofu` job does, with the lock file of item 1), and the reference page's live checks as a suite gated on `FABRIKA_LIVE_AZURE_*`
    that nothing in CI sets.

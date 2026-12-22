@@ -31,6 +31,7 @@
 
 import { containerImage } from '@fabrika/app/build'
 import { FABRIKA_CONTRACT_DIGEST, isFrameworkVariableName, isManagedCredential } from '@fabrika/auth-core'
+import type { AzureTokenSource } from '@fabrika/platform-node/azure-identity'
 import {
 	cancelRun,
 	type ControlProvider,
@@ -46,7 +47,6 @@ import { acrClient } from './azure/acr'
 import type { ArmClientOptions } from './azure/arm'
 import { type BlobBlockWriter, blobBlockWriter } from './azure/blob-upload'
 import { containerAppsClient } from './azure/container-apps'
-import type { AzureTokenSource } from './azure/identity'
 import { placementClient } from './azure/placement'
 import {
 	AZURE_PROVIDER,
