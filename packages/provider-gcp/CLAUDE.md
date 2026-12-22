@@ -95,6 +95,11 @@ bun test
   proxy's rollout completed and only for a host the namespace holds; every other route of its proxy is deleted. Two
   policies of Google's go with the proxy's Service: the health check on the proxy's health port, and an hour for a whole
   response instead of 30 seconds.
+- **`tofu/`** ([its README](tofu/README.md)) and **`installation/coordinates.ts`**: the installation's infrastructure as
+  one OpenTofu root module, the only path on Google Cloud, and the strict reader of the one output it answers
+  (`readGcpCoordinates`, and `gcpControlVariables` for Control's container). Nothing runs either yet. **A client that
+  makes a new kind of call needs its permission in `tofu/installation/access.tf`**, and the module's tests list it again.
+  `bun run tofu:check` plans the module with a mock provider; it needs `tofu`, so CI's `tofu` job is where it always runs.
 
 ## Invariants
 
@@ -112,7 +117,8 @@ bun test
   that names its result sets `GCP_BUILD_ISOLATION_CHECKED`, never an option, a variable or a flag (`gcpControlProviderWith`, which takes it as an argument, is the tests' and not exported)
   ([Before the first deploy](../../docs/ideas/gcp-provider.md#before-the-first-deploy)).
 - **A build's log is not public.** It holds what every application's install scripts print. Only the build account writes
-  the log bucket and only Control's account reads it.
+  the log bucket and only Control's account reads it. The module writes both buckets' policies whole, because Google lets
+  every viewer of the project read a new bucket.
 - **Unverified facts stay marked `UNVERIFIED:`.** The identifier forms and API shapes follow Google's published
   references; none was checked against a project. Promote one only after a live check.
 - **No real project, resource or spend in tests**: fakes at the HTTP level. A live suite runs only behind its

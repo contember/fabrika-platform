@@ -1,0 +1,18 @@
+// The coordinates the module answers for a project `fabrika-prod` in `europe-west3` with every default, for a balancer
+// Google gave that address. `src/tofu/__tests__/tofu.live.test.ts` holds the module to them.
+
+import type { GcpCoordinates } from '../../installation/coordinates'
+
+export const COORDINATES: GcpCoordinates = {
+	projectId: 'fabrika-prod',
+	region: 'europe-west3',
+	network: 'fabrika',
+	cluster: 'fabrika',
+	repository: 'fabrika',
+	buildServiceAccount: 'fabrika-build@fabrika-prod.iam.gserviceaccount.com',
+	sourcesBucket: 'fabrika-prod-sources',
+	buildLogsBucket: 'fabrika-prod-build-logs',
+	certificateMap: 'fabrika',
+	balancer: { name: 'fabrika-balancer', address: '203.0.113.7' },
+	control: { namespace: 'fabrika', serviceAccount: 'control' },
+}

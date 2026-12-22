@@ -7,6 +7,7 @@ import type { GcpSourcePort } from '@fabrika/provider-gcp'
 import { describe, expect, test } from 'bun:test'
 import { schemaFromContract } from '../../../app/src/contract/platform'
 import { notesArtifact } from '../../../auth-core/src/__tests__/fixtures/notes-artifact'
+import { gcpControlVariables } from '../../../provider-gcp/src/installation/coordinates'
 import { gcpControlProvider } from '../gcp/provider'
 
 const variables: Readonly<Record<string, string>> = {
@@ -66,6 +67,27 @@ function deployInput(): ProviderDeployInput {
 describe('the Google Cloud composition', () => {
 	test('composes the provider, calling nothing', () => {
 		expect(gcpControlProvider(variables, source).id).toBe('gcp')
+	})
+
+	test("the installation's coordinates name variables this composition reads, with the values it takes", () => {
+		const named = gcpControlVariables({
+			projectId: 'fabrika-prod',
+			region: 'europe-west3',
+			network: 'fabrika',
+			cluster: 'fabrika',
+			repository: 'fabrika',
+			buildServiceAccount: 'fabrika-build@fabrika-prod.iam.gserviceaccount.com',
+			sourcesBucket: 'fabrika-prod-sources',
+			buildLogsBucket: 'fabrika-prod-build-logs',
+			certificateMap: 'fabrika',
+			balancer: { name: 'fabrika-balancer', address: '203.0.113.7' },
+			control: { namespace: 'fabrika', serviceAccount: 'control' },
+		})
+		expect(variables).toMatchObject(named)
+		for (const name of Object.keys(named)) {
+			expect(() => gcpControlProvider({ ...variables, ...named, [name]: undefined }, source)).toThrow(name)
+		}
+		expect(gcpControlProvider({ ...variables, ...named }, source).id).toBe('gcp')
 	})
 
 	test('deploys no application before the live check of the build, and no variable changes that', async () => {

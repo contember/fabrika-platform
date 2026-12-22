@@ -12,7 +12,8 @@
 	},
 	"scripts": {
 		"typecheck": "tsrs --build tsconfig.test.json",
-		"test": "bun test"
+		"test": "bun test",
+		"tofu:check": "FABRIKA_TEST_TOFU_BIN=tofu bun test src/tofu/__tests__/tofu.live.test.ts"
 	},
 	"dependencies": {
 		"zod": "^3.25.76",

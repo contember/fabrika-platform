@@ -1,0 +1,39 @@
+# The one envelope fabrika reads (`src/installation/coordinates.ts`, ADR-0092 §3). Names and one public address, never a
+# credential, so it is not sensitive.
+output "fabrika_coordinates" {
+  description = "Where the installation's resources are, as fabrika reads it."
+  value = {
+    provider = "gcp"
+    version  = 1
+    payload = {
+      projectId           = var.project_id
+      region              = var.region
+      network             = var.network
+      cluster             = var.cluster
+      repository          = var.repository
+      buildServiceAccount = local.build_account
+      sourcesBucket       = local.buckets.sources.name
+      buildLogsBucket     = local.buckets.build_logs.name
+      certificateMap      = var.certificate_map
+      balancer = {
+        name    = google_compute_global_address.balancer.name
+        address = google_compute_global_address.balancer.address
+      }
+      control = {
+        namespace      = var.control_namespace
+        serviceAccount = var.control_service_account
+      }
+    }
+  }
+
+  # Whoever reads the coordinates may use what they name.
+  depends_on = [
+    google_container_cluster.installation,
+    google_storage_bucket_iam_policy.installation,
+    google_project_iam_member.control,
+    google_service_account_iam_member.control_builds,
+    google_artifact_registry_repository_iam_member.build,
+    google_network_connectivity_service_connection_policy.databases,
+    google_certificate_manager_certificate_map.installation,
+  ]
+}
