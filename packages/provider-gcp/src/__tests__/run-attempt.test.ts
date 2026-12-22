@@ -150,6 +150,17 @@ describe('a failed rollout', () => {
 		expect(writes()).toBe(before + 1)
 	})
 
+	test('that was put back without its write ever recorded is told by the version kept of it', async () => {
+		const { attempt, write, writes } = setup()
+		await write(EARLIER, 'ready')
+		await write(TOKEN, 'stuck')
+		// Neither the generation nor the outcome of the first read was stored.
+		expect(await attempt.observe(requested, signal)).toMatchObject({ state: 'failed' })
+		const before = writes()
+		expect(await attempt.observe(requested, signal)).toMatchObject({ state: 'failed', reason: expect.stringContaining('no longer runs this version') })
+		expect(writes()).toBe(before)
+	})
+
 	test('whose revert is refused stays unsettled, and the next read tries again', async () => {
 		const { attempt, write, fake } = setup()
 		await write(EARLIER, 'ready')

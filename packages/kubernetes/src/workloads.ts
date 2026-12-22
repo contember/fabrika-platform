@@ -86,8 +86,12 @@ const replicaSetList = z.object({
 				annotations: labelMap.optional(),
 				ownerReferences: z.array(z.object({ uid: z.string(), controller: z.boolean().optional() }).passthrough()).optional(),
 			}).passthrough(),
-			spec: z.object({ template: z.object({ metadata: z.object({ labels: labelMap.optional() }).passthrough().optional() }).passthrough() })
-				.passthrough(),
+			spec: z.object({
+				template: z.object({
+					metadata: z.object({ labels: labelMap.optional(), annotations: labelMap.optional() }).passthrough().optional(),
+				}).passthrough(),
+			}).passthrough(),
+			status: z.object({ availableReplicas: z.number().int().optional() }).passthrough().optional(),
 		}).passthrough(),
 	),
 }).passthrough()
@@ -138,7 +142,7 @@ export async function createObject(
 	}
 }
 
-/** What tells an object and whose it is. Nothing else of it is read into a value, a Secret's data least. */
+/** What tells an object and whose it is. The server is asked for the metadata alone, so a Secret's data never comes back. */
 export interface ObjectIdentity {
 	readonly name: string
 	readonly uid: string
@@ -159,7 +163,7 @@ export async function readIdentity(
 	signal?: AbortSignal,
 ): Promise<ObjectIdentity | null> {
 	try {
-		return identityOf((await client.call(operation, { method: 'GET', address }, identitySchema, signal)).value)
+		return identityOf((await client.call(operation, { method: 'GET', address, metadataOnly: true }, identitySchema, signal)).value)
 	} catch (error) {
 		if (isNotFound(error)) return null
 		throw error
@@ -174,9 +178,34 @@ export async function listIdentities(
 	labels: Readonly<Record<string, string>>,
 	signal?: AbortSignal,
 ): Promise<readonly ObjectIdentity[]> {
-	const request = { method: 'GET', address, query: [['labelSelector', selectorOf(labels)]] } as const
+	const request = { method: 'GET', address, query: [['labelSelector', selectorOf(labels)]], metadataOnly: true } as const
 	const { value } = await client.call(operation, request, z.object({ items: z.array(identitySchema) }), signal)
 	return value.items.map(identityOf)
+}
+
+const policySchema = z.object({
+	spec: z.object({
+		podSelector: z.object({ matchLabels: labelMap.optional(), matchExpressions: z.array(z.unknown()).optional() }).strict(),
+		policyTypes: z.array(z.string()).optional(),
+		ingress: z.array(z.unknown()).optional(),
+	}).passthrough(),
+}).passthrough()
+
+/**
+ * Whether the policy `name` is there and denies all ingress to every pod of the namespace (`denyIngressPolicy`): it
+ * selects every pod, is about ingress, and has no rule that admits any. One edited to admit something is not.
+ */
+export async function deniesAllIngress(client: KubernetesClient, namespace: string, name: string, signal?: AbortSignal): Promise<boolean> {
+	try {
+		const address = networkPolicyAddress(namespace, name)
+		const { spec } = (await client.call('NetworkPolicies.Get', { method: 'GET', address }, policySchema, signal)).value
+		const { matchLabels = {}, matchExpressions = [] } = spec.podSelector
+		const everyPod = Object.keys(matchLabels).length === 0 && matchExpressions.length === 0
+		return everyPod && (spec.policyTypes ?? []).includes('Ingress') && (spec.ingress ?? []).length === 0
+	} catch (error) {
+		if (isNotFound(error)) return false
+		throw error
+	}
 }
 
 /** Deletes the object at `address` and, in the background, what it owns (a Job's pods); `false` when it was absent. */
@@ -253,6 +282,57 @@ async function ownedReplicaSets(client: KubernetesClient, namespace: string, dep
 	return value.items.filter((item) =>
 		item.metadata.ownerReferences?.some((owner) => owner.uid === deployment.metadata.uid && owner.controller === true)
 	)
+}
+
+/** The number a ReplicaSet was first made under: the least of its revision and those its history keeps. */
+function firstRevision(annotations: Readonly<Record<string, string>> | undefined): number {
+	const numbers = [annotations?.[REVISION_ANNOTATION] ?? '', ...(annotations?.[REVISION_HISTORY_ANNOTATION] ?? '').split(',')]
+	return Math.min(...numbers.filter((entry) => REVISION.test(entry)).map(Number))
+}
+
+/**
+ * The revision that serves now, which a deploy goes back to when its own fails; `undefined` when none does.
+ *
+ * It is the Deployment's own once its rollout completed, even while a pod of it is lost for a moment: the controller
+ * keeps the `Progressing` condition's reason `NewReplicaSetAvailable` from then on. While it has not completed (it failed,
+ * or was given up still moving) it is the first made of the versions that have an available pod. A rollout that completes
+ * scales every other version to none, so a version with pods beside an earlier one's never completed. "First made" goes by
+ * the earliest number, since a revert gives the version it brings back a new one.
+ *
+ * UNVERIFIED: the condition's reason follows the Deployment controller's sources.
+ */
+export async function servingRevision(
+	client: KubernetesClient,
+	namespace: string,
+	deployment: Deployment,
+	signal?: AbortSignal,
+): Promise<string | undefined> {
+	const { status } = deployment
+	const observed = (status?.observedGeneration ?? 0) >= deployment.metadata.generation
+	const onlyVersion = (status?.replicas ?? 0) <= (status?.updatedReplicas ?? 0)
+	const reason = status?.conditions?.find((entry) => entry.type === 'Progressing')?.reason
+	const completed = observed && onlyVersion && reason === 'NewReplicaSetAvailable'
+	if (completed || rolloutState(deployment) === 'complete') return deploymentRevision(deployment)
+	const serving = (await ownedReplicaSets(client, namespace, deployment, signal))
+		.filter((item) => (item.status?.availableReplicas ?? 0) > 0 && REVISION.test(item.metadata.annotations?.[REVISION_ANNOTATION] ?? ''))
+		.sort((a, b) => firstRevision(a.metadata.annotations) - firstRevision(b.metadata.annotations))
+	return serving[0]?.metadata.annotations?.[REVISION_ANNOTATION]
+}
+
+/**
+ * Whether a kept version of the Deployment has `annotation` with `value` on its pod template: the controller made a
+ * ReplicaSet of it, so the write that carried it landed, whatever the Deployment's template says now.
+ */
+export async function hasKeptVersion(
+	client: KubernetesClient,
+	namespace: string,
+	deployment: Deployment,
+	annotation: string,
+	value: string,
+	signal?: AbortSignal,
+): Promise<boolean> {
+	const kept = await ownedReplicaSets(client, namespace, deployment, signal)
+	return kept.some((item) => item.spec.template.metadata?.annotations?.[annotation] === value)
 }
 
 /**

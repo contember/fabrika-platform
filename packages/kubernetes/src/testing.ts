@@ -93,6 +93,18 @@ function json(code: number, body: unknown): Response {
 	return new Response(JSON.stringify(body), { status: code, headers: { 'content-type': 'application/json' } })
 }
 
+/** `full` with nothing but its metadata, and each item's, as the API server answers a metadata-only read. */
+function partial(full: unknown, kind: string): FakeObject {
+	const object = isRecord(full) ? full : {}
+	const items = object['items']
+	return {
+		apiVersion: 'meta.k8s.io/v1',
+		kind,
+		metadata: metadataOf(object),
+		...(Array.isArray(items) ? { items: items.map((item: unknown) => partial(item, 'PartialObjectMetadata')) } : {}),
+	}
+}
+
 /** The fields one manager's last apply set: top-level fields, label keys and annotation keys. */
 interface Owned {
 	readonly top: readonly string[]
@@ -325,7 +337,13 @@ export function fakeKubernetes(namespaces: readonly string[] = []): FakeKubernet
 				const [entry] = failures.splice(failure, 1)
 				if (entry !== undefined) return Promise.resolve(status(entry.code, entry.reason, entry.headers))
 			}
-			return Promise.resolve(answer(method, parsed, url.searchParams, body))
+			const answered = answer(method, parsed, url.searchParams, body)
+			const accept = headerOf(init, 'accept')
+			if (accept === 'application/json' || !answered.ok) return Promise.resolve(answered)
+			// A metadata-only answer has its own form for one object and for a collection.
+			const form = parsed.name === undefined ? 'PartialObjectMetadataList' : 'PartialObjectMetadata'
+			if (accept !== `application/json;as=${form};g=meta.k8s.io;v=v1`) return Promise.resolve(status(406, 'NotAcceptable'))
+			return answered.json().then((full: unknown) => json(200, partial(full, form)))
 		},
 		get: (path) => objects.get(path),
 		seed: (path, object) => {
@@ -360,10 +378,11 @@ function templateHash(value: unknown): string {
 /**
  * Plays the Deployment controller once for the Deployment at `path`: its template gets a ReplicaSet (a new one with the
  * next revision, or the existing one of an identical template, which takes the next revision as a rollback's does),
- * the Deployment gets that revision, and its status says the rollout `ready` (every replica updated and available) or
- * `stuck` (the progress deadline passed).
+ * the Deployment gets that revision, and its status says the rollout `ready` (every replica updated and available),
+ * `stuck` (the progress deadline passed) or `slow` (still within it). Only a `ready` one has available pods of its own,
+ * and it leaves the other versions none; beside another they keep theirs.
  */
-export function rollOut(fake: FakeKubernetes, path: string, outcome: 'ready' | 'stuck'): void {
+export function rollOut(fake: FakeKubernetes, path: string, outcome: 'ready' | 'stuck' | 'slow'): void {
 	const deployment = fake.get(path)
 	if (deployment === undefined) throw new Error(`rollOut: no Deployment at ${path}`)
 	const metadata = metadataOf(deployment)
@@ -386,6 +405,14 @@ export function rollOut(fake: FakeKubernetes, path: string, outcome: 'ready' | '
 		: earlier
 	const templateMetadata = recordOf(template['metadata'])
 	const labels = { ...recordOf(templateMetadata['labels']), 'pod-template-hash': hash }
+	const replicas = typeof spec['replicas'] === 'number' ? spec['replicas'] : 1
+	if (outcome === 'ready') {
+		for (const other of owned) {
+			fake.update(other, (object) => {
+				object['status'] = { replicas: 0, availableReplicas: 0 }
+			})
+		}
+	}
 	fake.seed(replicaSetPath, {
 		apiVersion: 'apps/v1',
 		kind: 'ReplicaSet',
@@ -397,8 +424,8 @@ export function rollOut(fake: FakeKubernetes, path: string, outcome: 'ready' | '
 			ownerReferences: [{ apiVersion: 'apps/v1', kind: 'Deployment', name, uid: metadata['uid'], controller: true }],
 		},
 		spec: { template: { ...template, metadata: { ...templateMetadata, labels } } },
+		status: { replicas, availableReplicas: outcome === 'ready' ? replicas : 0 },
 	})
-	const replicas = typeof spec['replicas'] === 'number' ? spec['replicas'] : 1
 	fake.update(path, (object) => {
 		const current = metadataOf(object)
 		object['metadata'] = { ...current, annotations: { ...recordOf(current['annotations']), [REVISION_KEY]: String(revision) } }
@@ -416,7 +443,12 @@ export function rollOut(fake: FakeKubernetes, path: string, outcome: 'ready' | '
 				replicas: replicas + 1,
 				updatedReplicas: 1,
 				availableReplicas: replicas,
-				conditions: [{ type: 'Available', status: 'True' }, { type: 'Progressing', status: 'False', reason: 'ProgressDeadlineExceeded' }],
+				conditions: [
+					{ type: 'Available', status: 'True' },
+					outcome === 'stuck'
+						? { type: 'Progressing', status: 'False', reason: 'ProgressDeadlineExceeded' }
+						: { type: 'Progressing', status: 'True', reason: 'ReplicaSetUpdated' },
+				],
 			}
 	})
 }

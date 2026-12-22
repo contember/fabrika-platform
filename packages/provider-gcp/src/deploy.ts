@@ -4,7 +4,7 @@
 // Control's source upload. The control step assembles them.
 //
 // - `token`: every object and the build are rendered once, so an input one of them refuses fails here; the namespace's
-//   default-deny policy is looked for, since the pods' isolation rests on it; then the run's build token is recorded as
+//   default-deny policy is checked, since a pod no other policy selects is isolated by it alone; then the run's build token is recorded as
 //   the run's external id, before anything exists.
 // - `upload`: Control streams the commit's archive into the sources bucket, under a name of this run's own.
 // - `build`: the build is created once and found by its tag when the answer was lost (`startGcpBuild`), its id recorded,
@@ -37,8 +37,8 @@ import {
 	applyObject,
 	createObject,
 	deleteObject,
+	deniesAllIngress,
 	deploymentAddress,
-	deploymentRevision,
 	jobAddress,
 	jobState,
 	type KubernetesAddress,
@@ -49,9 +49,9 @@ import {
 	readDeployment,
 	readIdentity,
 	readJob,
-	rolloutState,
 	secretAddress,
 	serviceAddress,
+	servingRevision,
 	unmentionedNames,
 } from '@fabrika/kubernetes'
 import {
@@ -68,7 +68,7 @@ import { type GcpBuildInput, gcpBuildRequest, gcpBuiltImage, startGcpBuild } fro
 import type { CloudBuild, CloudBuildClient } from './google/cloud-build'
 import { MAX_RETRY_WAIT_MS } from './google/rest'
 import { gcpSourceObject, type StoragePartWriter, type StoredObject } from './google/storage'
-import { GCP_LABELS, gcpEnvironmentResources, gcpRunResources } from './resources'
+import { GCP_LABELS, gcpEnvironmentResources, gcpRunResources, isGcpRunToken } from './resources'
 import { GCP_RUN_DEADLINE_MS, gcpRunAttempt, type RecordedCheckpoint } from './run-attempt'
 import { type GcpWorkloadInput, gcpWorkloads } from './workloads'
 
@@ -84,6 +84,8 @@ const DRAIN_PAGES = 20
 /** A build's last lines reach its log after it ended: how long to wait for them, and how long the last read may take. */
 const DRAIN_WAIT_MS = 2000
 const DRAIN_TIMEOUT_MS = 20_000
+/** How long the delete of the migration's Secret may take, whatever became of the run. */
+const CLEANUP_TIMEOUT_MS = 20_000
 
 export type GcpDeployStepId = 'token' | 'upload' | 'build' | 'migrate' | 'update' | 'rollout'
 
@@ -199,16 +201,19 @@ export async function gcpDeploy(input: GcpDeployInput): Promise<GcpDeployResult>
 		return workloadsOf(image)
 	}
 
-	/** `call`, sent again while a repeat may mend its failure, at most `GCP_CALL_ATTEMPTS` times, within the signal and the deadline. */
-	const repeated = async <T>(call: () => Promise<T>): Promise<T> => {
+	/**
+	 * `call`, sent again while a repeat may mend its failure, at most `GCP_CALL_ATTEMPTS` times, within the deadline and a
+	 * signal: the run's, or a cleanup's own.
+	 */
+	const repeated = async <T>(call: () => Promise<T>, within: AbortSignal = signal): Promise<T> => {
 		for (let sent = 1;; sent += 1) {
 			try {
 				return await call()
 			} catch (error) {
 				if (!(error instanceof KubernetesError) || !error.retryable || sent >= GCP_CALL_ATTEMPTS) throw error
-				if (signal.aborted || Date.now() > giveUpAtMs) throw error
+				if (within.aborted || Date.now() > giveUpAtMs) throw error
 				const asked = Math.min(error.retryAfterMs ?? 0, MAX_RETRY_WAIT_MS)
-				await sleep(Math.max(asked, REPEAT_BACKOFF_MS * 2 ** (sent - 1)), signal)
+				await sleep(Math.max(asked, REPEAT_BACKOFF_MS * 2 ** (sent - 1)), within)
 			}
 		}
 	}
@@ -289,8 +294,8 @@ export async function gcpDeploy(input: GcpDeployInput): Promise<GcpDeployResult>
 		const secrets = await repeated(() => listIdentities(kubernetes, 'Secrets.List', secretAddress(namespace), resources.labels, signal))
 		const earlier = secrets.filter(({ name, labels }) => {
 			const owner = labels[GCP_LABELS.run]
-			// Only a name the run's own token derives is one a deploy wrote.
-			return owner !== undefined && owner !== token && name === gcpRunResources(appId, env, owner).serverSecret
+			// Only a name the run's own token derives is one a deploy wrote; a label of another form is nobody's run.
+			return owner !== undefined && isGcpRunToken(owner) && owner !== token && name === gcpRunResources(appId, env, owner).serverSecret
 		}).map((secret) => secret.name)
 		if (earlier.length === 0) return
 		const unneeded = await repeated(() => unmentionedNames(kubernetes, namespace, resources.deployment, earlier, signal))
@@ -304,8 +309,11 @@ export async function gcpDeploy(input: GcpDeployInput): Promise<GcpDeployResult>
 			const planned = buildRequestOf(NO_SOURCE)
 			const nothing: CloudBuild = { id: '', state: 'succeeded', failure: null, images: [{ name: planned.image, digest: NO_IMAGE_DIGEST }] }
 			workloadsOf(gcpBuiltImage(planned, nothing)).migration?.secret?.('unborn')
-			const policy = await repeated(() => readIdentity(kubernetes, 'NetworkPolicies.Get', networkPolicyAddress(namespace, input.denyPolicy), signal))
-			if (policy === null) throw new Error(`gcp: the namespace ${namespace} has no default-deny policy, so its pods would admit anyone`)
+			if (!await repeated(() => deniesAllIngress(kubernetes, namespace, input.denyPolicy, signal))) {
+				throw new Error(
+					`gcp: the namespace ${namespace} has no policy ${input.denyPolicy} that denies all ingress, so a pod no other policy selects admits anyone`,
+				)
+			}
 			await context.record({ buildToken: token })
 		},
 
@@ -370,8 +378,11 @@ export async function gcpDeploy(input: GcpDeployInput): Promise<GcpDeployResult>
 				})
 			} finally {
 				// A Job that still runs may have a pod that has yet to read the Secret; that one goes with its Job.
+				// Under a deadline of its own, so a cancel does not leave the credential behind.
 				if (ended && migration.secret !== null) {
-					await repeated(() => deleteObject(kubernetes, 'Secrets.Delete', secretAddress(namespace, run.migrationSecret), signal)).catch(() => {
+					const cleanup = AbortSignal.timeout(CLEANUP_TIMEOUT_MS)
+					const address = secretAddress(namespace, run.migrationSecret)
+					await repeated(() => deleteObject(kubernetes, 'Secrets.Delete', address, cleanup), cleanup).catch(() => {
 						log("  [warn] the migration's Secret could not be deleted; the cluster deletes it with the Job, a day from now")
 					})
 				}
@@ -384,8 +395,8 @@ export async function gcpDeploy(input: GcpDeployInput): Promise<GcpDeployResult>
 			await apply('Services.Apply', serviceAddress(namespace, resources.service), service)
 			if (serverSecret !== null) await create('Secrets', secretAddress, run.serverSecret, serverSecret)
 			const current = await repeated(() => readDeployment(kubernetes, namespace, resources.deployment, signal))
-			// A version whose own rollout failed is none to go back to.
-			const previousRevision = current === null || rolloutState(current) === 'failed' ? undefined : deploymentRevision(current)
+			// The version that serves, which is not the Deployment's own when that one's rollout failed or was given up.
+			const previousRevision = current === null ? undefined : await repeated(() => servingRevision(kubernetes, namespace, current, signal))
 			// Recorded before the call: from here the run is settled only by reading its rollout (ADR-0044).
 			const submitted: RecordedCheckpoint = {
 				...recorded(context),
@@ -394,12 +405,21 @@ export async function gcpDeploy(input: GcpDeployInput): Promise<GcpDeployResult>
 			}
 			await context.record(submitted)
 			let generation: number | undefined
+			// Why an attempt's outcome is unknown; a later attempt's refusal says nothing about that one.
+			const unknown = new Set<string>()
 			try {
-				generation = (await apply('Deployments.Apply', deploymentAddress(namespace, resources.deployment), deployment)).generation
+				generation = (await repeated(async () => {
+					try {
+						return await applyObject(kubernetes, 'Deployments.Apply', deploymentAddress(namespace, resources.deployment), deployment, signal)
+					} catch (error) {
+						if (mayHaveLanded(error)) unknown.add(error.reason)
+						throw error
+					}
+				})).generation
 			} catch (error) {
-				// Only a definite refusal fails the step. Anything else may hide an apply that landed: the rollout settles it.
-				if (!mayHaveLanded(error)) throw error
-				log(`  [warn] the answer to the Deployment's write is unknown (${error.reason}); the rollout settles it`)
+				// Only a write every attempt of which was refused fails the step. Any other may have landed: the rollout settles it.
+				if (unknown.size === 0) throw error
+				log(`  [warn] the answer to the Deployment's write is unknown (${[...unknown].join(', ')}); the rollout settles it`)
 			}
 			if (generation === undefined) return
 			await context.record({ ...submitted, generation }).catch(() => {
@@ -411,7 +431,7 @@ export async function gcpDeploy(input: GcpDeployInput): Promise<GcpDeployResult>
 			const checkpoint = recorded(context)
 			await settle(attempt, checkpoint, (read) => attempt.observe(checkpoint, read))
 			await prune().catch(() => {
-				log('  [warn] the Secrets of earlier versions could not all be deleted; the next deploy deletes them')
+				log('  [warn] the Secrets of earlier versions could not all be deleted; the next deploy tries again')
 			})
 		},
 	}

@@ -1,7 +1,15 @@
 // A deploy against the fake API server and a fake Cloud Build: what is called in which order behind which marker, what a
 // failure at each step leaves, and that no credential reaches a log line or a checkpoint.
 
-import { deploymentAddress, jobAddress, kubernetesClient, kubernetesPath, networkPolicyAddress, secretAddress } from '@fabrika/kubernetes'
+import {
+	denyIngressPolicy,
+	deploymentAddress,
+	jobAddress,
+	kubernetesClient,
+	kubernetesPath,
+	networkPolicyAddress,
+	secretAddress,
+} from '@fabrika/kubernetes'
 import { FAKE_KUBERNETES_TOKEN, fakeKubernetes, finishJob, rollOut } from '@fabrika/kubernetes/testing'
 import type { JsonValue, ProviderRunEvents } from '@fabrika/provider-contract'
 import { afterEach, describe, expect, setSystemTime, test } from 'bun:test'
@@ -33,7 +41,9 @@ interface Scenario {
 	readonly buildEnds?: CloudBuild['state']
 	/** `null` leaves the Job running. */
 	readonly job?: 'succeeded' | 'failed' | null
-	readonly rollout?: 'ready' | 'stuck'
+	readonly rollout?: 'ready' | 'stuck' | 'slow'
+	/** Called with each request to Kubernetes before it is sent. */
+	readonly onKubernetes?: (method: string | undefined, path: string) => void
 	readonly init?: readonly (readonly string[])[]
 	readonly environment?: Readonly<Record<string, string>>
 	readonly dryRun?: boolean
@@ -49,7 +59,7 @@ afterEach(() => {
 /** One cluster, on which deploys follow each other. */
 function cluster() {
 	const fake = fakeKubernetes([NAMESPACE])
-	fake.seed(kubernetesPath(networkPolicyAddress(NAMESPACE, DENY)), { metadata: { name: DENY, uid: 'uid-deny' } })
+	fake.seed(kubernetesPath(networkPolicyAddress(NAMESPACE, DENY)), denyIngressPolicy({ namespace: NAMESPACE, name: DENY }))
 
 	const deploy = async (scenario: Scenario = {}) => {
 		const token = scenario.token ?? TOKENS[0]
@@ -77,6 +87,7 @@ function cluster() {
 			fetch: async (url, init) => {
 				const path = new URL(url).pathname
 				calls.push(`${init.method} ${path.slice(path.lastIndexOf(`/${NAMESPACE}/`) + NAMESPACE.length + 2)}`)
+				scenario.onKubernetes?.(init.method, path)
 				const answer = await fake.fetch(url, init)
 				if (!answer.ok) return answer
 				const { migrationJob } = gcpRunResources('notes', 'prod', token)
@@ -255,7 +266,7 @@ describe('a deploy', () => {
 		expect(wrong.calls).toEqual([])
 		fake.failNext('GET', kubernetesPath(networkPolicyAddress(NAMESPACE, DENY)), 404, 'NotFound')
 		const open = await deploy()
-		expect(open.error).toContain('no default-deny policy')
+		expect(open.error).toContain(`no policy ${DENY} that denies all ingress`)
 		expect([open.calls, open.checkpoints]).toEqual([[`GET networkpolicies/${DENY}`], []])
 	})
 
@@ -300,6 +311,21 @@ describe('a migration', () => {
 		expect(error).toBe(`gcp: the migration ${run.migrationJob} failed`)
 		expect(fake.get(secretPath(run.migrationSecret))).toBeUndefined()
 		expect(calls.some((call) => call.startsWith('PATCH'))).toBe(false)
+	})
+
+	test('that ended has its credential deleted though the run is cancelled at that moment', async () => {
+		const { fake, deploy } = cluster()
+		const controller = new AbortController()
+		const { result } = await deploy({
+			signal: controller.signal,
+			onKubernetes: (method) => {
+				if (method === 'DELETE') controller.abort(new Error('cancel'))
+			},
+		})
+		expect(result.status).toBe('failed')
+		// The run answers at once; its step finishes the delete right after.
+		await Bun.sleep(0)
+		expect(fake.get(secretPath(run.migrationSecret))).toBeUndefined()
 	})
 
 	test('that outlasts the run is left to end, with the credential its pod may still need', async () => {
@@ -350,6 +376,39 @@ describe('a rollout', () => {
 		expect(serving(fake)).toBe(second)
 	})
 
+	test('after one that was given up still goes back to the version that serves', async () => {
+		// The one given up is still moving when the next deploy reads it, or has failed since.
+		for (const since of ['slow', 'stuck'] as const) {
+			const { fake, deploy } = cluster()
+			await deploy({ token: first })
+			const given = await deploy({ token: second, rollout: 'slow' })
+			expect(given.error).toContain('gave up waiting for the rollout')
+			expect(serving(fake)).toBe(second)
+			rollOut(fake, DEPLOYMENT, since)
+			const { error, result } = await deploy({ token: third, rollout: 'stuck' })
+			expect(result.checkpoint).toMatchObject({ previousRevision: '1' })
+			expect(error).toContain('revision 1 is put back')
+			expect(serving(fake)).toBe(first)
+		}
+	})
+
+	test('whose write is refused after an attempt nobody answered is still settled by what the Deployment says', async () => {
+		const { fake, deploy } = cluster()
+		let sent = 0
+		const { result, lines } = await deploy({
+			onKubernetes: (method, path) => {
+				if (method !== 'PATCH' || path !== DEPLOYMENT) return
+				sent += 1
+				if (sent === 1) fake.failNext('PATCH', DEPLOYMENT, 504, 'Timeout')
+				if (sent === 2) fake.failNext('PATCH', DEPLOYMENT, 403, 'Forbidden')
+			},
+		})
+		expect(sent).toBe(2)
+		expect(lines.some((line) => line.includes("answer to the Deployment's write is unknown (Timeout)"))).toBe(true)
+		// It never landed here, so the run waits for it until the deadline instead of ending at the refusal.
+		expect(result.steps.find((step) => step.error !== undefined)?.id).toBe('rollout')
+	})
+
 	test('whose write was never answered is waited for until the deadline', async () => {
 		const { fake, deploy } = cluster()
 		for (let attempt = 0; attempt < GCP_CALL_ATTEMPTS; attempt += 1) fake.failNext('PATCH', DEPLOYMENT, 503, 'ServiceUnavailable')
@@ -379,9 +438,13 @@ describe('a rollout', () => {
 		seeded(resources.labels, orphan)
 		const foreign = gcpRunResources('notes', 'dev', third).serverSecret
 		seeded(gcpEnvironmentResources('notes', 'dev').labels, foreign)
+		// One whose run label is no token stops nothing, and stays.
+		const odd = { metadata: { name: 's-odd', uid: 'uid-odd', labels: { ...resources.labels, 'fabrika/run': 'by-hand' } } }
+		fake.seed(secretPath('s-odd'), odd)
 		await deploy({ token: '019b0d2e-7c4a-7f3e-9a61-5d2c8e4b1f0a' })
 		expect(fake.get(secretPath(orphan))).toBeUndefined()
 		expect(fake.get(secretPath(foreign))).toBeDefined()
+		expect(fake.get(secretPath('s-odd'))).toEqual(odd)
 		for (const name of names.slice(0, 2)) expect(fake.get(secretPath(name))).toBeDefined()
 	})
 })

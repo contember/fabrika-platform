@@ -50,9 +50,10 @@ bun test
   provisioning credential is in the migration's Secret only, which belongs to the Job and goes with it.
 - **`run-attempt.ts`**: `gcpRunAttempt`, the run's checkpoint, the build a given-up run stops, and the verdict of its
   rollout. Whoever reads the run's own rollout as failed, the live run or a recovery, puts the previous revision back;
-  the Deployment's run annotation keeps it from happening twice or to another run's version.
+  the Deployment's run annotation keeps it from happening twice or to another run's version. A rollout still moving at
+  the run's deadline is given up and left as it is; the next deploy goes back to the version that serves, not to it.
 - **`deploy.ts`**: `gcpDeploy`, the steps `token`, `upload`, `build`, `migrate`, `update`, `rollout` over the shared
-  `runDeploy`. It refuses a namespace without its default-deny policy. Nothing calls it yet.
+  `runDeploy`. It refuses a namespace whose default-deny policy is missing or edited. Nothing calls it yet.
 
 ## Invariants
 
