@@ -376,3 +376,6 @@ verified: whether Azure accepts the identity's token for the container is a live
 12. The applications' logs: that Azure accepts Control's diagnostic setting on a namespace's managed environment, and
     the same one again; whether it still does without `workspaces/sharedKeys/action`, which then leaves the role; and
     that a line an application prints arrives in `fabrika-applications`, which takes no key.
+13. A deploy of an application under traffic through its namespace's proxy: a TCP ingress routes each connection, not
+    each request, so what a connection the proxy keeps open meets when the old revision stops, and whether a request
+    is lost.

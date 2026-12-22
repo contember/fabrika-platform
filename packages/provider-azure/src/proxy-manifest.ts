@@ -11,6 +11,8 @@
 // - The scheme is `https`: the proxy app's own ingress ends TLS.
 // - A member needs a domain to be routed; two members on one host, or a dev member (no sandbox host on Azure), are
 //   refused. The proxy secret is not in the manifest: the proxy's own app holds it per application (ADR-0022 rule 5).
+// - **Every app of the environment can dial an application past the proxy**, because the ingress there is open to all of
+//   them: the proxy secret is what tells the proxy's requests from another app's.
 
 import { appEnvironmentId } from '@fabrika/auth-core'
 import {
