@@ -275,7 +275,7 @@ describe('storagePartWriter', () => {
 		expect(denied.log).toEqual(['start'])
 	})
 
-	test('an object of another name, size or digest is not the archive; one without a digest is taken by its size', async () => {
+	test('an object of another name, size or digest is not the archive', async () => {
 		const wrong: readonly (readonly [Record<string, unknown>, string])[] = [
 			[{ bucket: 'another-bucket' }, 'bucket'],
 			[{ name: 'sources/other' }, 'name'],
@@ -349,8 +349,10 @@ describe('storagePartWriter', () => {
 	})
 
 	test('a cancellation refused for rate or time was not carried out; one refused because the session is gone is done', async () => {
-		for (const [status, open] of [[408, true], [429, true], [404, false], [410, false]] as const) {
-			const bucket = fakeBucket((request) => (request === 'cancel' ? { answer: () => new Response(null, { status }) } : undefined))
+		const limited = JSON.stringify({ error: { code: 403, errors: [{ reason: 'rateLimitExceeded' }] } })
+		const answers = [[408, null, true], [429, null, true], [403, limited, true], [403, null, false], [404, null, false], [410, null, false]] as const
+		for (const [status, body, open] of answers) {
+			const bucket = fakeBucket((request) => (request === 'cancel' ? { answer: () => new Response(body, { status }) } : undefined))
 			const writer = storagePartWriter(bucket.options, BUCKET, NAME)
 			await writer.writePart(0, archive(P), live)
 			if (open) expect(await failure(writer.abort(live))).toMatchObject({ operation: 'CloudStorage.CancelUpload', status })

@@ -54,8 +54,11 @@ bun test
   (`MAX_PROVIDER_STATE_BYTES`). Persisted state holds coordinates only, never a credential.
 - **A name is a path segment.** Google's APIs address a resource by a path built from names, so every name is checked
   against its form before it is put into one; a form never admits `/`, `?`, `#` or `%`.
-- **An image build never reaches the build account.** It runs the application's own code, so `docker build` never gets
-  `--network=cloudbuild`, where Google serves that account's tokens.
+- **An image build never gets `--network=cloudbuild`**, where Google serves the build account's tokens: it runs the
+  application's own code. Not yet shown to be enough, so no application is deployed before the live check passes
+  ([Before the first deploy](../../docs/ideas/gcp-provider.md#before-the-first-deploy)).
+- **A build's log is not public.** It holds what every application's install scripts print. Only the build account writes
+  the log bucket and only Control's account reads it.
 - **Unverified facts stay marked `UNVERIFIED:`.** The identifier forms and API shapes follow Google's published
   references; none was checked against a project. Promote one only after a live check.
 - **No real project, resource or spend in tests**: fakes at the HTTP level. A live suite runs only behind its

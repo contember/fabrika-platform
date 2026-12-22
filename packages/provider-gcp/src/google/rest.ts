@@ -86,6 +86,8 @@ const RETRYABLE_STATUS: ReadonlySet<number> = new Set([408, 429, 500, 502, 503, 
 const RATE_REASONS: ReadonlySet<string> = new Set(['RATE_LIMIT_EXCEEDED', 'rateLimitExceeded', 'userRateLimitExceeded'])
 /** The longest wait an answer's `Retry-After` is taken for. */
 const MAX_RETRY_AFTER_MS = 10 * 60_000
+/** The longest wait an answer's `Retry-After` is followed for before a call is sent again. */
+export const MAX_RETRY_WAIT_MS = 30_000
 
 /** One request to `service`: its path in segments, which the client checks and joins, and a JSON body if it has one. */
 export interface GoogleRequest {

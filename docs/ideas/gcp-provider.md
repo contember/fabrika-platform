@@ -249,11 +249,29 @@ recorded before each submitting call.
    HTTPRoute and certificate map entry, the application databases in the shared Cloud SQL instance (`cheap`) or an
    instance of their own (`full`), the proxy manifest in the proxy's build (ADR-0045), `claimedResources`.
 10. **`src/installation/`**: the Terraform rendered from the installation model (N9), `platform install`, `plan`,
-    `deploy`, `upgrade`, `admin`, the federation for the pipeline, Control's ClusterRole, the guide.
+    `deploy`, `upgrade`, `admin`, the federation for the pipeline, Control's ClusterRole, the closed bucket of the build logs, the
+    guide.
 11. **`packages/control/src/gcp/`**: the composition root over the Bun host.
 12. **Tests**: conformance over the fake Kubernetes API and fake Google APIs, renderer tests, a live suite gated on
     `FABRIKA_LIVE_GCP_*`.
 13. **Docs**: `docs/reference/gcp-platform.md`, an ADR (with the Cloud Run rejection), `installing-on-gcp.md`.
+
+### Before the first deploy
+
+Conditions of deploying any application, checked in a live project. A build runs the application's own install scripts,
+and one build account serves the whole installation: it reads every application's source archive and pushes every image.
+
+- **The application's code must not get the build account's token.** Build an image whose `Dockerfile` has a `RUN` that
+  asks both `169.254.169.254` and `metadata.google.internal` for a token, without `--network=cloudbuild`; both must
+  fail. Google's published local builder redirects every connection to that address to its token server, so leaving the
+  flag out may not be enough. If either answers, no application is deployed until the build blocks the address in its
+  script before `docker build` (and the check passes then), or every environment has a build account of its own that
+  reads its own archives and pushes its own images only.
+- **The source-map bearer** is passed only after that check, and after its value is found neither in the build's record
+  nor in its log.
+- **The build log's bucket is closed.** The build account writes it, Control's account reads it, nobody else by default;
+  public access is prevented and a lifecycle rule deletes a log after 30 days. The installation's module creates it so
+  (step 10).
 
 ## Effort
 

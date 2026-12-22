@@ -13,8 +13,13 @@
 // nothing (`<Dockerfile>.dockerignore`, which BuildKit reads before the context's), so the application's own
 // `.dockerignore` filters nothing.
 //
-// The image build runs the application's code (its install scripts). It must not reach the build's own identity, so
-// `docker build` never gets `--network=cloudbuild`: that network is where Google serves the build account's tokens.
+// The image build runs the application's code (its install scripts), which must not reach the build's own identity: the
+// one build account reads every application's archive and pushes every image. `docker build` therefore never gets
+// `--network=cloudbuild`, the network Google documents as the one that serves the account's tokens. That is not yet
+// shown to be enough: Google's published local builder (`cloud-build-local`, `metadata/metadata.go`) redirects every
+// connection to `169.254.169.254:80` to its token server, whatever network it comes from, and the hosted service may do
+// the same. NO application is deployed through this build before the live check in `docs/ideas/gcp-provider.md`
+// ("Before the first deploy") has passed.
 //
 // UNVERIFIED: that `gcr.io/cloud-builders/docker` carries bash, `base64` and a Docker with BuildKit's
 // `--secret id=…,env=…`, that `$$` is a dollar sign before a brace too, that a build outside the `cloudbuild` network
@@ -25,7 +30,7 @@ import { SOURCE_MAP_UPLOAD_SECRET } from '@fabrika/app/build'
 import type { GcpAppTarget } from './codecs'
 import { type CloudBuild, type CloudBuildClient, type CloudBuildRequest, isUncertainCreate } from './google/cloud-build'
 import { IMAGE_DIGEST } from './google/forms'
-import { isThrottled } from './google/rest'
+import { GoogleError, isThrottled, MAX_RETRY_WAIT_MS } from './google/rest'
 import type { StoredObject } from './google/storage'
 
 /** The variables the script reads. */
@@ -125,7 +130,7 @@ export function gcpBuiltImage(request: Pick<CloudBuildRequest, 'image' | 'tag'>,
 /** How often a create refused for rate is sent in all, and how often a build whose create's answer was lost is looked for. */
 export const GCP_CREATE_ATTEMPTS = 4
 export const GCP_FIND_ATTEMPTS = 5
-/** The wait before the first repeat, doubled for each further one. */
+/** The wait before the first repeat, doubled for each further one; a create waits longer when Google's refusal asks for it. */
 const REPEAT_BACKOFF_MS = 1000
 
 /**
@@ -146,7 +151,8 @@ export async function startGcpBuild(
 			if (signal.aborted) throw error
 			if (isUncertainCreate(error)) return await lostBuild(client, request.tag, error, sleep, signal)
 			if (!isThrottled(error) || sent >= GCP_CREATE_ATTEMPTS) throw error
-			await sleep(REPEAT_BACKOFF_MS * 2 ** (sent - 1), signal)
+			const asked = Math.min((error instanceof GoogleError ? error.retryAfterMs : undefined) ?? 0, MAX_RETRY_WAIT_MS)
+			await sleep(Math.max(asked, REPEAT_BACKOFF_MS * 2 ** (sent - 1)), signal)
 		}
 	}
 }
