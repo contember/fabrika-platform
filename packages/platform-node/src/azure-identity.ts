@@ -55,7 +55,7 @@ export interface ManagedIdentityOptions {
 	readonly clientId?: string
 	/** The container's own environment, which names the endpoint and its header; the process's by default. */
 	readonly environment?: Readonly<Record<string, string | undefined>>
-	readonly fetch?: (input: string, init: RequestInit) => Promise<Response>
+	readonly fetch?: (input: string, init: RequestInit & { readonly proxy?: false }) => Promise<Response>
 	readonly now?: () => number
 }
 
@@ -142,7 +142,7 @@ function parseToken(text: string): HeldToken | null {
 export function managedIdentityTokens(options: ManagedIdentityOptions): AzureTokenSource {
 	if (!RESOURCE.test(options.resource)) throw new Error('managedIdentityTokens: `resource` is an https URL of a host and a path')
 	if (options.clientId !== undefined && !CLIENT_ID.test(options.clientId)) throw new Error('managedIdentityTokens: `clientId` is a UUID')
-	const fetcher = options.fetch ?? ((input: string, init: RequestInit) => fetch(input, init))
+	const fetcher = options.fetch ?? ((input: string, init: RequestInit & { readonly proxy?: false }) => fetch(input, init))
 	const now = options.now ?? Date.now
 	const query = new URLSearchParams({ 'api-version': IDENTITY_API_VERSION, resource: options.resource })
 	if (options.clientId !== undefined) query.set('client_id', options.clientId)
@@ -168,6 +168,9 @@ export function managedIdentityTokens(options: ManagedIdentityOptions): AzureTok
 				method: 'GET',
 				headers: { 'x-identity-header': header },
 				redirect: 'manual',
+				// Bun sends an `http:` request through `HTTP_PROXY` or `ALL_PROXY` when the container has one: a proxy would read
+				// the header and the token, or answer with a token of its own.
+				proxy: false,
 				signal: deadline.signal,
 			})
 			if (!response.ok) {
