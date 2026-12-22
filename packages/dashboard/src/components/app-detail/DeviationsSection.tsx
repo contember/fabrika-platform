@@ -14,9 +14,9 @@ export function DeviationsSection({ env }: { env: AppEnvDto }) {
 				<h2>Off the paved road</h2>
 			</div>
 			<p className="section-note">
-				{steps === 1 ? '1 step' : `${steps} steps`} beyond what{' '}
-				{env.env}'s endpoints declare as capabilities: raw SQL, unscoped tables, connectors, share links, e-mail or database code. Nothing here waits for
-				anyone.
+				Where to look first when you review {env.env}'s code: {steps === 1 ? '1 step that does' : `${steps} steps that do`}{' '}
+				more than its endpoints declare (raw SQL, unscoped tables, connectors, share links, e-mail or database code). They are published already, and
+				nothing here waits for anyone.
 			</p>
 			<ul className="deviation-subjects">
 				{env.deviationSubjects.map((subject) => (

@@ -4,7 +4,7 @@ import { Status } from '../../../components/Status'
 import { EmptyState } from '../../../components/Table'
 import { fmtDate } from '../../../lib/format'
 import { AppName } from '../../lib/app-names'
-import { auditActor } from '../../lib/audit-actors'
+import { auditActor, credentialLabel } from '../../lib/audit-actors'
 import { auditActionLabel } from '../../lib/audit-labels'
 import { JsonView } from '../JsonView'
 
@@ -79,7 +79,7 @@ export function UserActivity({ principal, mode, audit, authLog, actors, before }
 									{actor.kind === 'principal' && actor.isUser
 										? <Link to="access/users/detail" params={{ id: actor.principalId }}>{actor.label}</Link>
 										: actor.kind === 'credential'
-										? `Credential ${actor.credentialId}`
+										? <span title={`Credential ${actor.credentialId}`}>{credentialLabel(actor)}</span>
 										: actor.label} · <AppName app={event.app} />
 								</p>
 								<details>

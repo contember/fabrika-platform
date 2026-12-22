@@ -3,14 +3,14 @@ import type { AuditEventDto, PrincipalListItem } from '@fabrika/iam-contract'
 import { useState } from 'react'
 import { JsonView } from '../../../access/components/JsonView'
 import { api } from '../../../access/lib/api'
-import { AppName } from '../../../access/lib/app-names'
-import { actorIdsToResolve, type AuditActor, auditActor, resolveActors } from '../../../access/lib/audit-actors'
+import { AppName, useAppNames } from '../../../access/lib/app-names'
+import { actorIdsToResolve, type AuditActor, auditActor, credentialLabel, resolveActors } from '../../../access/lib/audit-actors'
 import { auditActionLabel, auditSubject, grantHolderIds, protectionChanges } from '../../../access/lib/audit-labels'
 import { trimmedQueryValue } from '../../../access/lib/format'
 import { Icon } from '../../../components/Icon'
 import { QuerySearch } from '../../../components/QuerySearch'
 import { EmptyState, Table } from '../../../components/Table'
-import { fmtDate } from '../../../lib/format'
+import { When } from '../../../components/When'
 import { filtersReadAction, includesReads, READS_INCLUDED } from '../../../lib/iam'
 import type { QueryLanguage } from '../../../lib/query-search'
 
@@ -161,11 +161,7 @@ const AUDIT_QUERY: QueryLanguage<keyof FilterParams> = {
 export function ActorCell({ actor, current = {} }: { actor: AuditActor; current?: FilterParams }) {
 	switch (actor.kind) {
 		case 'credential':
-			return (
-				<span title={actor.credentialId}>
-					credential <code className="small">{actor.credentialId}</code>
-				</span>
-			)
+			return <span title={`Credential ${actor.credentialId}`}>{credentialLabel(actor)}</span>
 		case 'principal':
 			return (
 				<span className="linked-value">
@@ -197,13 +193,15 @@ export function ActorCell({ actor, current = {} }: { actor: AuditActor; current?
 
 function AuditRow({ event, people, current }: { event: AuditEventDto; people: ReadonlyMap<string, PrincipalListItem>; current: FilterParams }) {
 	const [open, setOpen] = useState(false)
-	const subject = auditSubject(event, people)
+	const subject = auditSubject(event, people, useAppNames())
 	const rules = protectionChanges(event)
 	const label = auditActionLabel(event.action, event.metadata)
 	return (
 		<>
 			<tr>
-				<td className="nowrap">{fmtDate(event.createdAt)}</td>
+				<td className="nowrap">
+					<When at={event.createdAt} />
+				</td>
 				<td>
 					<ActorCell actor={auditActor(event, people)} current={current} />
 				</td>

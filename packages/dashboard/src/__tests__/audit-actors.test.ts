@@ -72,14 +72,18 @@ describe('audit actors', () => {
 		const resolved = new Map<string, PrincipalListItem>()
 		expect(auditActor(event({ principalId: 'service-1', principalLabel: 'deploy-bot' }), resolved))
 			.toEqual({ kind: 'principal', principalId: 'service-1', label: 'deploy-bot', isUser: false })
-		expect(auditActor(event({ credentialId: 'credential-1' }), resolved)).toEqual({ kind: 'credential', credentialId: 'credential-1' })
+		expect(auditActor(event({ credentialId: 'credential-1' }), resolved))
+			.toEqual({ kind: 'credential', credentialId: 'credential-1', owner: event({}).principalLabel })
+		expect(auditActor(event({ credentialId: 'credential-2', principalId: null, principalLabel: 'anonymous' }), resolved))
+			.toEqual({ kind: 'credential', credentialId: 'credential-2', owner: null })
 		expect(auditActor(event({ principalId: null, principalLabel: 'anonymous' }), resolved)).toEqual({ kind: 'label', label: 'anonymous' })
 	})
 
 	test('compact feeds keep credential identity even when its principal is a resolved person', () => {
 		const resolved = new Map([[USER_ID, principal(USER_ID, 'Ada')]])
 		expect(auditActorLabel(event({}), resolved)).toBe('Ada')
-		expect(auditActorLabel(event({ credentialId: 'credential-1' }), resolved)).toBe('Credential credential-1')
+		expect(auditActorLabel(event({ credentialId: 'credential-1' }), resolved)).toBe('A key of Ada')
+		expect(auditActorLabel(event({ credentialId: 'credential-2', principalId: null, principalLabel: 'anonymous' }), resolved)).toBe('A share link')
 		expect(auditActorLabel(event({ principalId: null, principalLabel: 'anonymous' }), resolved)).toBe('anonymous')
 	})
 

@@ -136,7 +136,8 @@ const MIGRATION_FAILURES: Readonly<Record<NonNullable<DataOperationDto['migratio
 const CLONE_SERVING_CODES: readonly string[] = ['bookmark_unavailable', 'rewind_failed', 'unexpected_schema', 'export_failed']
 
 const MAINTENANCE_MODES: readonly { readonly mode: MaintenanceMode; readonly label: string; readonly effect: string; readonly offered: boolean }[] = [
-	{ mode: 'open', label: 'Open', effect: 'everything, as usual', offered: true },
+	// The mode is `open` on the wire; the console says "Live", because an open error is an unresolved one.
+	{ mode: 'open', label: 'Live', effect: 'everything, as usual', offered: true },
 	{ mode: 'read-only', label: 'Read-only', effect: 'reads only: a writing endpoint answers 503, and no job runs', offered: true },
 	{ mode: 'closed', label: 'Closed', effect: "nothing but the platform's ops requests", offered: true },
 	{ mode: 'inspect', label: 'Inspect', effect: 'nothing: a restore keeps it for inspection', offered: false },

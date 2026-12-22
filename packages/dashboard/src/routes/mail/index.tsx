@@ -277,8 +277,8 @@ function RulesSection({ rules, onDone }: { rules: readonly MailRuleDto[]; onDone
 				<h2>Rules</h2>
 			</div>
 			<p className="section-note">
-				The most specific rule decides an application's message when the relay accepts it: the sender's own rule before{' '}
-				<code>*</code>, and the exact recipient domain before <code>*</code>. With no rule the message is sent. Installation services are never held.
+				Choose which application mail waits for a person before it is sent. A sender's own rule wins over{' '}
+				<code>*</code>, and an exact recipient domain over <code>*</code>; with no rule, mail is sent. Mail from installation services is never held.
 			</p>
 			<Table
 				colSpan={4}

@@ -192,6 +192,7 @@ export function ApplicationStates({ appId, read, states, waiting }: {
 			states={new Map(read.items.map((env) => [env.env, environmentStateOf(states, env)]))}
 			label={`Environments of ${appId}`}
 			waiting={waiting}
+			linkName
 		/>
 	)
 }
