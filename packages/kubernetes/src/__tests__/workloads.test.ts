@@ -18,11 +18,16 @@ import {
 	kubernetesClient,
 	KubernetesError,
 	kubernetesPath,
+	listIdentities,
 	readDeployment,
+	readIdentity,
 	readJob,
 	revertDeployment,
 	rolloutState,
+	secretAddress,
+	secretObject,
 	templateAnnotation,
+	unmentionedNames,
 } from '..'
 import { fakeKubernetes, finishJob, rollOut } from '../testing'
 
@@ -168,6 +173,18 @@ describe('a revert', () => {
 		expect(templateAnnotation(await read(client), RUN)).toBe('run-2')
 	})
 
+	test('a template another writer put there since is not taken back', async () => {
+		const { fake, client } = setup()
+		const address = deploymentAddress(NAMESPACE, NAME)
+		for (const [image, run] of [['a', 'run-1'], ['b', 'run-2'], ['c', 'run-3']] as const) {
+			await applyObject(client, 'Deployments.Apply', address, deployment(digest(image), run))
+			rollOut(fake, path, 'ready')
+		}
+		expect(await revertDeployment(client, NAMESPACE, NAME, '1', undefined, { annotation: RUN, value: 'run-2' })).toBe('superseded')
+		expect(templateAnnotation(await read(client), RUN)).toBe('run-3')
+		expect(await revertDeployment(client, NAMESPACE, NAME, '1', undefined, { annotation: RUN, value: 'run-3' })).toBe('reverted')
+	})
+
 	test("an apply that names a version is refused once the object moved past it, as the revert's is", async () => {
 		const { fake, client } = setup()
 		const address = deploymentAddress(NAMESPACE, NAME)
@@ -199,6 +216,45 @@ describe('a revert', () => {
 			spec: { template: { metadata: { labels: {} }, spec: { containers: [] } } },
 		})
 		expect(await revertDeployment(client, NAMESPACE, NAME, '9')).toBe('revision_gone')
+	})
+})
+
+describe('what the kept versions name', () => {
+	test('is in use: the current template and every kept ReplicaSet count, a longer name does not', async () => {
+		const { fake, client } = setup()
+		const reading = (secret: string) =>
+			deploymentObject({
+				namespace: NAMESPACE,
+				name: NAME,
+				selector: { app: 'notes' },
+				labels: {},
+				podAnnotations: { [RUN]: secret },
+				replicas: 1,
+				progressDeadlineSeconds: 600,
+				container: { ...container(digest('a')), env: [{ name: 'KEY', secret: { name: secret, key: 'KEY' } }] },
+			})
+		const names = ['s-old', 's-current', 's-next', 's-curr']
+		expect(await unmentionedNames(client, NAMESPACE, NAME, names)).toEqual(names)
+		await applyObject(client, 'Deployments.Apply', deploymentAddress(NAMESPACE, NAME), reading('s-old'))
+		rollOut(fake, path, 'ready')
+		await applyObject(client, 'Deployments.Apply', deploymentAddress(NAMESPACE, NAME), reading('s-current'))
+		// The controller has made no ReplicaSet of the current template yet.
+		expect(await unmentionedNames(client, NAMESPACE, NAME, names)).toEqual(['s-next', 's-curr'])
+	})
+})
+
+describe("an object's identity", () => {
+	test('is its name, uid and labels, listed by labels, and never its data', async () => {
+		const { client } = setup()
+		const secret = (name: string, run: string) => secretObject({ namespace: NAMESPACE, name, labels: { app: 'notes', run }, data: { KEY: 'a value' } })
+		await createObject(client, 'Secrets.Create', secretAddress(NAMESPACE), secret('s-one', '1'))
+		await createObject(client, 'Secrets.Create', secretAddress(NAMESPACE), secret('s-two', '2'))
+		const one = await readIdentity(client, 'Secrets.Get', secretAddress(NAMESPACE, 's-one'))
+		expect(one).toEqual({ name: 's-one', uid: 'uid-1', labels: { app: 'notes', run: '1' } })
+		expect(await readIdentity(client, 'Secrets.Get', secretAddress(NAMESPACE, 's-none'))).toBeNull()
+		expect(await listIdentities(client, 'Secrets.List', secretAddress(NAMESPACE), { app: 'notes', run: '2' })).toEqual([
+			{ name: 's-two', uid: 'uid-2', labels: { app: 'notes', run: '2' } },
+		])
 	})
 })
 

@@ -205,6 +205,12 @@ describe('a Job and a Secret', () => {
 			metadata: { name: 's5-notes-prod-1a2b3c4d', namespace: 'ns-acme-prod', labels: {} },
 			data: { A: Buffer.from('ůňí').toString('base64'), B: Buffer.from('two').toString('base64') },
 		})
+		const job = { name: 'm5-notes-prod-1a2b3c4d', uid: '0accec26-d6de-4757-8e74-d080f38eaaab' }
+		expect(secretObject({ namespace: 'ns-acme-prod', name: 'p5-notes', labels: {}, data: {}, job })).toMatchObject({
+			metadata: { ownerReferences: [{ apiVersion: 'batch/v1', kind: 'Job', ...job }] },
+		})
+		expect(refusal(() => secretObject({ namespace: 'ns-acme-prod', name: 'p5-notes', labels: {}, data: {}, job: { ...job, uid: '' } })))
+			.toContain("a Secret's Job")
 		const value = 'must-not-be-quoted'
 		const message = refusal(() => secretObject({ namespace: 'ns-acme-prod', name: 's', labels: {}, data: { 'bad key': value } }))
 		expect(message).toContain("a Secret's key")

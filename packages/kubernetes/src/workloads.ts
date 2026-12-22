@@ -35,6 +35,15 @@ export function replicaSetAddress(namespace: string): KubernetesAddress {
 export function jobAddress(namespace: string, name?: string): KubernetesAddress {
 	return { group: 'batch', version: 'v1', resource: 'jobs', namespace, ...(name === undefined ? {} : { name }) }
 }
+export function secretAddress(namespace: string, name?: string): KubernetesAddress {
+	return { group: '', version: 'v1', resource: 'secrets', namespace, ...(name === undefined ? {} : { name }) }
+}
+export function serviceAddress(namespace: string, name?: string): KubernetesAddress {
+	return { group: '', version: 'v1', resource: 'services', namespace, ...(name === undefined ? {} : { name }) }
+}
+export function networkPolicyAddress(namespace: string, name?: string): KubernetesAddress {
+	return { group: 'networking.k8s.io', version: 'v1', resource: 'networkpolicies', namespace, ...(name === undefined ? {} : { name }) }
+}
 
 const condition = z.object({ type: z.string(), status: z.string(), reason: z.string().optional() }).passthrough()
 const labelMap = z.record(z.string())
@@ -129,6 +138,47 @@ export async function createObject(
 	}
 }
 
+/** What tells an object and whose it is. Nothing else of it is read into a value, a Secret's data least. */
+export interface ObjectIdentity {
+	readonly name: string
+	readonly uid: string
+	readonly labels: Readonly<Record<string, string>>
+}
+
+const identitySchema = z.object({ metadata: z.object({ name: z.string(), uid: z.string(), labels: labelMap.optional() }) })
+
+function identityOf({ metadata }: z.infer<typeof identitySchema>): ObjectIdentity {
+	return { name: metadata.name, uid: metadata.uid, labels: metadata.labels ?? {} }
+}
+
+/** The identity of the object at `address`, or `null` when there is none. */
+export async function readIdentity(
+	client: KubernetesClient,
+	operation: string,
+	address: KubernetesAddress,
+	signal?: AbortSignal,
+): Promise<ObjectIdentity | null> {
+	try {
+		return identityOf((await client.call(operation, { method: 'GET', address }, identitySchema, signal)).value)
+	} catch (error) {
+		if (isNotFound(error)) return null
+		throw error
+	}
+}
+
+/** The identities of the objects in the collection at `address` that carry all of `labels`. */
+export async function listIdentities(
+	client: KubernetesClient,
+	operation: string,
+	address: KubernetesAddress,
+	labels: Readonly<Record<string, string>>,
+	signal?: AbortSignal,
+): Promise<readonly ObjectIdentity[]> {
+	const request = { method: 'GET', address, query: [['labelSelector', selectorOf(labels)]] } as const
+	const { value } = await client.call(operation, request, z.object({ items: z.array(identitySchema) }), signal)
+	return value.items.map(identityOf)
+}
+
 /** Deletes the object at `address` and, in the background, what it owns (a Job's pods); `false` when it was absent. */
 export async function deleteObject(client: KubernetesClient, operation: string, address: KubernetesAddress, signal?: AbortSignal): Promise<boolean> {
 	try {
@@ -192,6 +242,38 @@ function carriesRevision(annotations: Readonly<Record<string, string>> | undefin
 	return (annotations?.[REVISION_HISTORY_ANNOTATION] ?? '').split(',').includes(revision)
 }
 
+/** The ReplicaSets the Deployment controls: one for each version Kubernetes keeps, the current one included. */
+async function ownedReplicaSets(client: KubernetesClient, namespace: string, deployment: Deployment, signal?: AbortSignal) {
+	const { value } = await client.call(
+		'ReplicaSets.List',
+		{ method: 'GET', address: replicaSetAddress(namespace), query: [['labelSelector', selectorOf(deployment.spec.selector.matchLabels)]] },
+		replicaSetList,
+		signal,
+	)
+	return value.items.filter((item) =>
+		item.metadata.ownerReferences?.some((owner) => owner.uid === deployment.metadata.uid && owner.controller === true)
+	)
+}
+
+/**
+ * Which of `names` no kept version of the Deployment mentions: neither its own template nor a ReplicaSet's a revert could
+ * bring back. A name counts as mentioned wherever a template holds it as a whole value, so a reference of any kind (a
+ * variable's, a volume's) keeps its object. Without a Deployment none is mentioned.
+ */
+export async function unmentionedNames(
+	client: KubernetesClient,
+	namespace: string,
+	deployment: string,
+	names: readonly string[],
+	signal?: AbortSignal,
+): Promise<readonly string[]> {
+	const current = await readDeployment(client, namespace, deployment, signal)
+	if (current === null) return names
+	const kept = await ownedReplicaSets(client, namespace, current, signal)
+	const templates = [current.spec.template, ...kept.map((item) => item.spec.template)].map((template) => JSON.stringify(template))
+	return names.filter((name) => !templates.some((template) => template.includes(JSON.stringify(name))))
+}
+
 /**
  * Writes the pod template of the Deployment's `revision` back into it, as `kubectl rollout undo --to-revision` does.
  * `'reverted'` once written, or when the Deployment's template is that revision's already: a successor whose
@@ -205,6 +287,9 @@ function carriesRevision(annotations: Readonly<Record<string, string>> | undefin
  * leaves out, and the `resourceVersion` it was read at as a precondition: a write in between is a `409 Conflict`, never
  * overwritten, and the caller reads the Deployment again.
  *
+ * With `from`, only a Deployment whose template carries that annotation is reverted; any other is `'superseded'`, so a
+ * caller that decided on an earlier read never takes back a template written since.
+ *
  * UNVERIFIED: that the API server takes a `resourceVersion` in an apply's body as a precondition, and the
  * `revision-history` annotation's form (revisions joined by commas), follow the API reference and the Deployment
  * controller's sources; the first live cluster checks both.
@@ -215,26 +300,20 @@ export async function revertDeployment(
 	name: string,
 	revision: string,
 	signal?: AbortSignal,
-): Promise<'reverted' | 'revision_gone' | 'absent'> {
+	from?: { readonly annotation: string; readonly value: string },
+): Promise<'reverted' | 'revision_gone' | 'absent' | 'superseded'> {
 	if (!REVISION.test(revision)) throw new Error('revertDeployment: the revision is not a revision number')
 	if (!KUBERNETES_NAME.test(namespace) || !KUBERNETES_NAME.test(name)) throw new Error('revertDeployment: the namespace or name is not a name')
 	const deployment = await readDeployment(client, namespace, name, signal)
 	if (deployment === null) return 'absent'
-	const { value } = await client.call(
-		'ReplicaSets.List',
-		{ method: 'GET', address: replicaSetAddress(namespace), query: [['labelSelector', selectorOf(deployment.spec.selector.matchLabels)]] },
-		replicaSetList,
-		signal,
-	)
-	const owned = value.items.filter((item) =>
-		item.metadata.ownerReferences?.some((owner) => owner.uid === deployment.metadata.uid && owner.controller === true)
-	)
+	const owned = await ownedReplicaSets(client, namespace, deployment, signal)
 	const target = owned.find((item) => carriesRevision(item.metadata.annotations, revision))
 	if (target === undefined) return 'revision_gone'
 	const template = target.spec.template
 	const labels = Object.fromEntries(Object.entries(template.metadata?.labels ?? {}).filter(([key]) => key !== POD_TEMPLATE_HASH))
 	const restored = { ...template, metadata: { ...template.metadata, labels } }
 	if (canonicalJson(restored) === canonicalJson(deployment.spec.template)) return 'reverted'
+	if (from !== undefined && templateAnnotation(deployment, from.annotation) !== from.value) return 'superseded'
 	const metadata = {
 		name,
 		namespace,

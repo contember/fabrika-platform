@@ -24,6 +24,8 @@ const CPU = /^[1-9][0-9]{0,5}m$/
 const MEMORY = /^[1-9][0-9]{0,6}Mi$/
 /** An image reference by digest: a registry path, `@sha256:` and 64 hex characters. */
 const IMAGE_BY_DIGEST = /^[a-z0-9](?:[a-z0-9.-]{0,252})(?::[0-9]{1,5})?(?:\/[a-z0-9](?:[a-z0-9._-]{0,127}))+@sha256:[0-9a-f]{64}$/
+/** An object's `uid` as the API server answers it: a UUID. */
+const UID = /^[A-Za-z0-9-]{1,64}$/
 /** An HTTP path a probe asks. */
 const PROBE_PATH = /^\/[A-Za-z0-9._~/-]{0,255}$/
 /** The largest value of one environment variable or Secret entry, and of all of a Secret's data. */
@@ -343,17 +345,21 @@ export function jobObject(input: {
 
 /**
  * An immutable Secret: its data can never change, so a run writes one of its own and the pods it starts read exactly
- * that run's values. The values travel base64-encoded in `data`, never quoted in an error.
+ * that run's values. The values travel base64-encoded in `data`, never quoted in an error. With a `job`, the Secret
+ * belongs to it: the cluster deletes the Secret once that Job is gone, whoever deletes the Job, its own time limit too.
  */
 export function secretObject(input: {
 	readonly namespace: string
 	readonly name: string
 	readonly labels: Readonly<Record<string, string>>
 	readonly data: Readonly<Record<string, string>>
+	readonly job?: { readonly name: string; readonly uid: string }
 }): Record<string, unknown> {
 	checkName(input.namespace, 'a namespace name')
 	checkName(input.name, 'a Secret name')
 	checkLabels(input.labels, "a Secret's labels")
+	const { job } = input
+	if (job !== undefined && (!KUBERNETES_NAME.test(job.name) || !UID.test(job.uid))) refuse("a Secret's Job")
 	const data: Record<string, string> = {}
 	let total = 0
 	for (const key of Object.keys(input.data).sort()) {
@@ -368,7 +374,12 @@ export function secretObject(input: {
 		kind: 'Secret',
 		type: 'Opaque',
 		immutable: true,
-		metadata: { name: input.name, namespace: input.namespace, labels: { ...input.labels } },
+		metadata: {
+			name: input.name,
+			namespace: input.namespace,
+			labels: { ...input.labels },
+			...(job === undefined ? {} : { ownerReferences: [{ apiVersion: 'batch/v1', kind: 'Job', name: job.name, uid: job.uid }] }),
+		},
 		data,
 	}
 }

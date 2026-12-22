@@ -30,7 +30,7 @@ bun test
 - **`objects.ts`**: the renderers of what Fabrika writes: a namespace, a NetworkPolicy that denies all ingress and one
   that admits named pods (never an empty selector), a Deployment (`RollingUpdate` with `maxUnavailable: 0`, ten
   revisions kept for a revert), a ClusterIP Service, a Job (no retry, a deadline, gone a day after it ends) and an
-  immutable Secret. Every pod runs under the restricted Pod Security Standard as a non-root user, with no service
+  immutable Secret, which can belong to a Job and go with it. Every pod runs under the restricted Pod Security Standard as a non-root user, with no service
   account token mounted and no service links, its image by digest only and its requests equal to its limits. A dollar
   sign in a plain variable or a command is sent as two, since Kubernetes rewrites `$(NAME)` and `$$` there. An input
   of another form is refused by the argument's name, never its value.
@@ -39,7 +39,9 @@ bun test
   observed the generation, failed on `ProgressDeadlineExceeded`), `revertDeployment` (the ReplicaSet that carries the
   recorded revision, as its number or in its `revision-history`, has its template applied back under Fabrika's field
   manager with the read `resourceVersion` as a precondition, so a write in between is a `Conflict`, never lost; a
-  template that is that revision's already is left alone, so a successor never writes it twice) and `readJob` and
+  template that is that revision's already is left alone, so a successor never writes it twice; with `from`, a template
+  written since the caller's read is not taken back), `readIdentity` and `listIdentities` (an object's name, `uid` and
+  labels, never a Secret's data), `unmentionedNames` (which names no kept version refers to) and `readJob` and
   `jobState` (only the `Complete` or `Failed` condition ends a Job; a Job that is gone after its create was requested is
   an unknown outcome, never a reason to create it again).
 - **`json.ts`**: `canonicalJson`, JSON compared by value (keys sorted), for the revert's and the fake's comparisons.
