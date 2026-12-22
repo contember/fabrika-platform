@@ -10,6 +10,7 @@ import {
 	rotateApiKeyUseCase,
 } from './api-keys'
 import { getAppSchemaUseCase, listAppsUseCase, listRolesUseCase, setReturnOriginsUseCase } from './app-schema'
+import { listAppSignInsUseCase } from './app-sign-ins'
 import { listAuditUseCase, listAuthLogUseCase } from './audit'
 import { clearInstallationBrandUseCase, getInstallationBrandUseCase, setInstallationBrandUseCase } from './brand'
 import { type AdminContext } from './context'
@@ -82,6 +83,7 @@ export const adminUseCases = {
 	updateGrant: updateGrantUseCase,
 	deleteGrant: deleteGrantUseCase,
 	listApps: listAppsUseCase,
+	listAppSignIns: listAppSignInsUseCase,
 	listRoles: listRolesUseCase,
 	getAppSchema: getAppSchemaUseCase,
 	setReturnOrigins: setReturnOriginsUseCase,
