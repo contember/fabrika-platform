@@ -61,8 +61,11 @@ The design this page serves is [ADR-0096](../decisions/0096-the-azure-provider-c
     or overwritten blob is kept for 7 days.
     A fifth identity is the database setup's, so that no service can read the administrator's password. Each of the five
     has a **key vault** of its own (`installation/platform-vaults.ts`), named after the registry unless
-    `--key-vault-prefix` says otherwise, which it alone reads and nothing of fabrika writes yet. The services' passwords
-    and keys go there and not into the container apps' own secrets, because a value in an app is gone with the app and
+    `--key-vault-prefix` says otherwise, which it alone reads. What writes them is built and no command runs it yet
+    (`installation/platform-secrets.ts`): it makes each generated secret once, never replaces one, and keeps the
+    install's choices as a record in the setup's vault (`installation/record.ts`), which an upgrade reads. An operator
+    changes a sign-in method or the mail by a new version there; a variable changed on a container app itself is
+    overwritten by the next upgrade. The services' passwords and keys go there and not into the container apps' own secrets, because a value in an app is gone with the app and
     every change of an app sends all its secrets again. There is a vault for each reader because a vault is the unit
     Microsoft advises to assign roles on. Roles alone open one, its endpoint is public, and what is deleted from it, or
     the vault itself, can be brought back for 90 days and purged by nobody before;

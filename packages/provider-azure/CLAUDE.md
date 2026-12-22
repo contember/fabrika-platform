@@ -79,7 +79,9 @@ bun test
   `installation/generated/platform-proxy-manifest.ts` (written by `@fabrika/platform-artifacts`, never by hand).
   **The operator's command acts as the operator, never as Control**: `operator-tokens.ts` takes their tokens from the
   Azure CLI, and `azure/deployments.ts` (a template deployed and waited for) and `azure/key-vault.ts` (a vault's secrets)
-  are its clients alone, so their calls are not in `CONTROL_ACTIONS`. No command uses them yet.
+  are its clients alone, so their calls are not in `CONTROL_ACTIONS`. `platform-secrets.ts` settles what every service
+  reads and writes the vaults: a generated secret is never replaced, and once `record.ts`'s record exists a lost one stops
+  the run. The record, in the setup's vault, holds the install's choices for every upgrade. No command uses them yet.
 - **`platform.Dockerfile`**: the services' image, step for step AWS's with `database-ca.pem` added; a test holds the two
   recipes together, so a change to one goes into both. `bun run platform-image:check` builds it from the commit and
   checks what it holds (needs docker; CI runs it).
