@@ -24,7 +24,7 @@ interface ForwardsTable {
 	created_by: string
 }
 
-interface DB {
+export interface DB {
 	forwards: ForwardsTable
 }
 
@@ -156,6 +156,9 @@ export const upstream = app.relay('/upstream', {
 			const answer = await fetch(`https://${url.searchParams.get('host') ?? ''}/v1`, { redirect: 'manual', signal: ctx.signal })
 			return new Response(await answer.text(), { status: answer.status })
 		}
+		case 'verify':
+			// A relay that declares no issuers gets no `ctx.verify`.
+			return Response.json({ verify: 'verify' in ctx })
 		default:
 			return new Response(null, { status: 404 })
 	}

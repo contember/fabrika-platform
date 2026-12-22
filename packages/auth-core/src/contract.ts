@@ -733,6 +733,51 @@ export interface RelayMountArtifact {
 	/** How long the handler may run, in ms, the body's streaming included. */
 	readonly timeoutMs: number
 	readonly steps: Readonly<Record<string, RelayStepArtifact>>
+	/**
+	 * The external token issuers whose tokens `ctx.verify.<name>` checks (ADR-0100 "Issuers"), by name. Absent unless
+	 * declared, so a relay without issuers keeps its digest.
+	 */
+	readonly issuers?: Readonly<Record<string, RelayIssuerArtifact>>
+}
+
+/** The algorithms a relay's issuer may sign with: RSA and P-256 signatures, nothing symmetric. */
+export const RELAY_ISSUER_ALGORITHMS = ['ES256', 'RS256'] as const
+
+export type RelayIssuerAlgorithm = (typeof RELAY_ISSUER_ALGORITHMS)[number]
+
+/** One issuer a relay trusts: its exact `iss`, where its keys are, what it signs with and the oldest `iat` taken. */
+export interface RelayIssuerArtifact {
+	/** The token's `iss`, compared as a string. */
+	readonly issuer: string
+	/** The `https:` URL of its JSON Web Key Set. */
+	readonly jwks: string
+	/** Sorted, non-empty. */
+	readonly algorithms: readonly RelayIssuerAlgorithm[]
+	/** The oldest `iat` accepted, in ms before now. */
+	readonly maxAgeMs: number
+}
+
+/** The longest `issuer` or `jwks` URL a relay may name. */
+export const RELAY_ISSUER_URL_MAX_LENGTH = 2048
+
+/**
+ * Why `value` is no `issuer` (`role: 'issuer'`) or `jwks` URL of a relay's issuer, or `null`: the one rule the build,
+ * the artifact parser and the checker apply. An absolute `https:` URL of printable ASCII without credentials or a
+ * fragment; an issuer also without a query, as OpenID Connect requires.
+ */
+export function relayIssuerUrlProblem(value: string, role: 'issuer' | 'jwks'): string | null {
+	if (value.length === 0 || value.length > RELAY_ISSUER_URL_MAX_LENGTH || !/^[\x21-\x7e]+$/.test(value)) {
+		return `is not a URL of at most ${RELAY_ISSUER_URL_MAX_LENGTH} printable characters`
+	}
+	if (!URL.canParse(value)) {
+		return 'is not an absolute URL'
+	}
+	const url = new URL(value)
+	if (url.protocol !== 'https:') return "is not an 'https:' URL"
+	if (url.username !== '' || url.password !== '') return 'carries credentials'
+	if (value.includes('#')) return 'carries a fragment'
+	if (role === 'issuer' && value.includes('?')) return 'carries a query, which an issuer never does'
+	return null
 }
 
 /** One step of a relay: strict input and output, and how long it may run in its transaction. */

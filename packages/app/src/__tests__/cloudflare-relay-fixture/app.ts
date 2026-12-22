@@ -11,6 +11,11 @@ import { app, authorize, deps, seen as relaySeen, tables } from '../relay-fixtur
 
 export { relaySeen as stepsSeen, tables }
 
+/** The issuer whose tokens the relay's `verify` path checks; its key set's URL is this fixture's alone. */
+export const WORKER_ISSUER = 'https://token.worker-relay.example'
+export const WORKER_JWKS = 'https://keys.worker-relay.example/jwks.json'
+export const WORKER_AUDIENCE = 'https://relay.worker-relay.example'
+
 /** How often the relay's handler ran: a refusal before it leaves it unchanged. */
 export const seen = { handled: 0 }
 
@@ -45,6 +50,7 @@ const upstream = app.relay('/upstream', {
 	steps: { authorize, record, greet, refuse },
 	limits: { maxBytes: 1024, timeoutMs: 5_000 },
 	egress: ['https://api.example.com'],
+	issuers: { ci: { issuer: WORKER_ISSUER, jwks: WORKER_JWKS } },
 }).handle(async ({ request, ctx }) => {
 	seen.handled += 1
 	const url = new URL(request.url)
@@ -100,6 +106,10 @@ const upstream = app.relay('/upstream', {
 				relay = 'refused'
 			}
 			return json({ relay, step: (await ctx.run.greet({})).greeting })
+		}
+		case 'verify': {
+			const token = (request.headers.get('authorization') ?? '').replace(/^Bearer /, '')
+			return json(await ctx.verify.ci(token, { audience: WORKER_AUDIENCE }))
 		}
 		case 'forward': {
 			const answer = await fetch(`https://${url.searchParams.get('host') ?? ''}/v1`, { redirect: 'manual', signal: ctx.signal })

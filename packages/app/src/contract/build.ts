@@ -70,7 +70,11 @@ import {
 	PUBLIC_EGRESS,
 	READ_ANY,
 	RELAY_CONTENT_TYPE,
+	RELAY_ISSUER_ALGORITHMS,
 	RELAY_METHODS,
+	type RelayIssuerAlgorithm,
+	type RelayIssuerArtifact,
+	relayIssuerUrlProblem,
 	type RelayMethod,
 	relaySite,
 	type RelayStepArtifact,
@@ -152,6 +156,7 @@ import {
 	PUSH_SUBSCRIPTION_ROW_ID,
 	PUSH_WORKER_PATH,
 	PUSH_WORKER_ROW_ID,
+	RELAY_ISSUER_LIMITS,
 	RELAY_LIMITS,
 	RELAY_STEP_NAME,
 	spaMountFiles,
@@ -913,6 +918,7 @@ class ArtifactBuilder {
 		this.#actionList(where, mount.actions)
 		const limits = this.#relayLimits(where, mount.limits)
 		const steps = this.#relaySteps(where, mount.steps)
+		const issuers = this.#relayIssuers(where, mount.issuers)
 		for (const method of methods) {
 			this.#row({
 				id: `${name}.${method.toLowerCase()}`,
@@ -929,7 +935,90 @@ class ArtifactBuilder {
 			})
 		}
 		this.#declareRelay(where, site, mount.declared, mount.actions)
-		return { kind: 'relay', prefix: mount.prefix, methods, timeoutMs: limits.timeoutMs, steps }
+		return { kind: 'relay', prefix: mount.prefix, methods, timeoutMs: limits.timeoutMs, steps, ...(issuers === null ? {} : { issuers }) }
+	}
+
+	/**
+	 * A relay's external token issuers (ADR-0100 "Issuers"), `null` when it declares none: each named as a step is, with
+	 * the exact `iss`, the `https:` URL of its keys, the algorithms it signs with and the oldest `iat` it accepts.
+	 */
+	#relayIssuers(where: string, value: unknown): Record<string, RelayIssuerArtifact> | null {
+		const allowed = "issuers: { <name>: { issuer: 'https://<issuer>', jwks: 'https://<host>/<keys>', algorithms?: ['RS256' | 'ES256'], maxAgeMs? } }"
+		if (value === undefined) {
+			return null
+		}
+		if (!isRecord(value)) {
+			this.#problem(where, `issuers is not an object (allowed: ${allowed})`)
+			return null
+		}
+		const names = Object.keys(value)
+		if (names.length === 0) {
+			this.#problem(where, `declares issuers and names none: remove issuers, or name one (allowed: ${allowed})`)
+			return null
+		}
+		if (names.length > RELAY_ISSUER_LIMITS.maxIssuers) {
+			this.#problem(where, `declares ${names.length} issuers, and a relay trusts at most ${RELAY_ISSUER_LIMITS.maxIssuers}`)
+		}
+		const issuers: Record<string, RelayIssuerArtifact> = {}
+		for (const [name, declared] of Object.entries(value)) {
+			const at = `${where} issuer '${name}'`
+			if (!RELAY_STEP_NAME.test(name)) {
+				this.#problem(at, `is not an issuer name (allowed: ${RELAY_STEP_NAME.source})`)
+			}
+			if (!isRecord(declared)) {
+				this.#problem(at, `is not an object (allowed: ${allowed})`)
+				continue
+			}
+			this.#keys(at, declared, ['issuer', 'jwks', 'algorithms', 'maxAgeMs'])
+			const issuer = this.#issuerUrl(at, 'issuer', declared['issuer'])
+			const jwks = this.#issuerUrl(at, 'jwks', declared['jwks'])
+			const algorithms = this.#issuerAlgorithms(at, declared['algorithms'])
+			const maxAgeMs = this.#bounded(at, 'maxAgeMs', declared['maxAgeMs'], RELAY_ISSUER_LIMITS.defaultMaxAgeMs, RELAY_ISSUER_LIMITS.maxMaxAgeMs, 'ms')
+			if (issuer !== null && jwks !== null && algorithms !== null) {
+				issuers[name] = { issuer, jwks, algorithms, maxAgeMs }
+			}
+		}
+		return issuers
+	}
+
+	/** An issuer's `issuer` or `jwks`: an `https:` URL (`relayIssuerUrlProblem`). */
+	#issuerUrl(where: string, field: 'issuer' | 'jwks', value: unknown): string | null {
+		if (typeof value !== 'string') {
+			this.#problem(where, `${field} is not a string (allowed: ${field}: 'https://…')`)
+			return null
+		}
+		const problem = relayIssuerUrlProblem(value, field)
+		if (problem !== null) {
+			this.#problem(where, `${field} ${JSON.stringify(value)} ${problem}`)
+			return null
+		}
+		return value
+	}
+
+	/** An issuer's algorithms: a non-empty list of the closed set, each once; `RS256` when absent. */
+	#issuerAlgorithms(where: string, value: unknown): RelayIssuerAlgorithm[] | null {
+		const known = `allowed: ${RELAY_ISSUER_ALGORITHMS.map((algorithm) => `'${algorithm}'`).join(', ')}`
+		if (value === undefined) {
+			return [...RELAY_ISSUER_LIMITS.defaultAlgorithms]
+		}
+		if (!Array.isArray(value) || value.length === 0) {
+			this.#problem(where, `algorithms is not a non-empty list (${known})`)
+			return null
+		}
+		const algorithms: RelayIssuerAlgorithm[] = []
+		for (const entry of value) {
+			const algorithm = RELAY_ISSUER_ALGORITHMS.find((candidate) => candidate === entry)
+			if (algorithm === undefined) {
+				this.#problem(where, `${JSON.stringify(entry)} is not an algorithm an issuer may sign with (${known})`)
+				return null
+			}
+			if (algorithms.includes(algorithm)) {
+				this.#problem(where, `algorithms lists '${algorithm}' twice`)
+				return null
+			}
+			algorithms.push(algorithm)
+		}
+		return algorithms
 	}
 
 	/** A relay's methods: at least one, each a relay method, once. */

@@ -19,6 +19,8 @@ import type {
 	NotifyOf,
 	RelayContext,
 	RelayStepContext,
+	RelayTokenVerdict,
+	RelayVerifyOptions,
 	SqlTag,
 	Unavailable,
 	WebhookKitContext,
@@ -43,7 +45,7 @@ import type { app } from './src/app-kit'
 import type { DB } from './src/db/schema.generated'
 import type { tables } from './src/db/tables'
 import type { deals } from './src/deals/endpoints'
-import type { upstream } from './src/relay'
+import type { gate, upstream } from './src/relay'
 import type { ById, CopyDeal, Deal, OrgInput } from './src/schemas'
 
 type Equal<A, B> = (<X>() => X extends A ? 1 : 2) extends <X>() => X extends B ? 1 : 2 ? true : false
@@ -369,6 +371,8 @@ export type Sites = [
 type Relay = typeof upstream
 type RelayCtx = RelayContext<Relay['steps']>
 type StepCtx = RelayStepContext<K, 'crm.read' | 'crm.write'>
+type GateIssuers = { readonly ci: { readonly issuer: 'https://token.ci.example'; readonly jwks: 'https://token.ci.example/.well-known/jwks' } }
+type GateCtx = RelayContext<Relay['steps'], GateIssuers>
 
 /**
  * A relay's handler reaches the data only through its steps, each typed by its schemas; a step acts application-wide
@@ -389,6 +393,16 @@ export type Relays = [
 	Expect<Equal<ReturnType<StepCtx['app']>, AppCapability<'crm.read' | 'crm.write'>>>,
 	Expect<Equal<Parameters<StepCtx['db']['app']>[0], 'crm.read' | 'crm.write'>>,
 	Expect<Equal<StepCtx['requestId'], string>>,
+	Expect<
+		Equal<
+			RelayCtx['verify'],
+			Unavailable<"declare the token's issuer on the relay: issuers: { <name>: { issuer: 'https://…', jwks: 'https://…' } }">
+		>
+	>,
+	Expect<Equal<keyof GateCtx['verify'], 'ci'>>,
+	Expect<Equal<Parameters<GateCtx['verify']['ci']>, [token: string, options: RelayVerifyOptions]>>,
+	Expect<Equal<Awaited<ReturnType<GateCtx['verify']['ci']>>, RelayTokenVerdict>>,
+	Expect<Equal<typeof gate extends AnyMount ? true : false, true>>,
 ]
 
 type Get = typeof deals.endpoints.get

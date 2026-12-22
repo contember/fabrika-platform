@@ -70,7 +70,9 @@ bun test src/__tests__/connect-hardening.test.ts # captured connect methods, a h
 bun test src/__tests__/export-read-only.test.ts # an export handler cannot write (needs FABRIKA_TEST_POSTGRES_URL)
 bun test src/__tests__/cloudflare-runtime.test.ts          # the environment's Durable Object in Lopata: hop, migrations, ctx.db, alarm, R2
 bun test src/__tests__/cloudflare-runtime-adapter.test.ts  # the object's bindings and crash reports, over bun:sqlite
-bun test src/__tests__/cloudflare-relay.test.ts    # the Worker's relay against an object double: the step call, its wire and bounds, the stripped header
+bun test src/__tests__/cloudflare-relay.test.ts    # the Worker's relay against an object double: the step call, its wire and bounds, the stripped header, ctx.verify
+bun test src/__tests__/relay-issuers.test.ts    # ctx.verify: every reason, the exact audience, the key set cache, redirects and bounds, the kit's jwksFetch
+bun test src/__tests__/contract-relay-issuers.test.ts  # a relay's issuers in the artifact: build, refusals, canonical order, the digest without them
 bun test src/__tests__/cloudflare-alarm.test.ts            # the object's alarm and repair tick: crash points, durable retries, the segment deadline
 bun test src/__tests__/cloudflare-ops.test.ts       # the ops channel at the object: authentication, the uniform refusal, inspect
 bun test src/__tests__/cloudflare-maintenance.test.ts  # the barrier: transitions published to R2, the drain, the write fence, cold starts
@@ -276,6 +278,7 @@ src/
     connect.ts        Connector, wireImports, connectContext (ctx.connect per request), connectVariables
     services.ts       servicesContext: ctx.services per request or attempt over the adapter's transport (ADR-0097)
     bounded.ts        readBoundedBytes: a body under a byte budget and a deadline
+    issuers.ts        a relay's ctx.verify (ADR-0100 "Issuers"): the token checks, the per-isolate key set cache, jwksFetch
     attachment.ts     encodeCsv and the response of an attachment output: RFC 4180, formula escape, size bounds
     xlsx.ts           encodeXlsx: one sheet of typed cells in a stored ZIP, the framework's own writer
   files/              c.files: served by boot, never imported by an application
@@ -1067,7 +1070,7 @@ vocabulary (`packages/db/CLAUDE.md`).
   (`<mount>.steps.<step>`) and refuses one without `.handle`; `boot` refuses a relay without its `public`
   `<mount>.relay` key or without a `scoped(tables)` layer. The handler gets the request with every `FABRIKA_HOP_HEADERS`
   name removed (`Authorization` kept), its body a stream bounded by the row's `maxBytes` (a larger declared length is a
-  413 before it runs), `ctx` `{ run, signal, requestId }` and no transaction, under its `egress`; the gate counts it a
+  413 before it runs), `ctx` `{ run, signal, requestId }` (and `verify` when it declares issuers) and no transaction, under its `egress`; the gate counts it a
   `read`. The relay's `timeoutMs` bounds the answer's streaming too: once it passes, the answer's body fails
   (`clearingAtEnd`, which keeps the handler's headers, a `Content-Length` included). On Bun the request's idle timeout is
   extended past the relay's `timeoutMs` (`RequestExecutionContext.idleTimeout`), which Bun caps at 255 s: hence
@@ -1099,6 +1102,24 @@ vocabulary (`packages/db/CLAUDE.md`).
   never reaching the step. A caller whose
   answer crosses that wire passes `StepRunContext.maxOutputBytes`: an encoded `{ result }` above it is the
   `step_output_too_large` fault before the commit, so nothing it wrote is kept. On Cloudflare see "The Cloudflare runtime".
+- **A relay's `issuers` give its handler `ctx.verify`, and nothing else does** (ADR-0100 "Issuers",
+  `implement/issuers.ts`). `answerRelay` adds `verify` to `ctx` only when the approved mount holds `issuers`
+  (`RelayHandler.verifiers`); the types make it an `Unavailable` otherwise, and a step never has it. `boot` (Bun and
+  `bindWorkerRelays`) refuses a relay whose declared issuers, with the build's defaults (`RELAY_ISSUER_LIMITS`), differ
+  from the approved artifact's in any field (`declaredIssuersApproved`). The skew covers `exp`, `nbf` and a future
+  `iat`; `maxAgeMs` is a strict cutoff. A time is a safe integer of ms within `maxTimeSeconds`, else `malformed`, so
+  `acceptedUntil` is always finite. `ctx.verify.<name>(token, { audience })` never
+  throws for the token: every fault is a reason, `unavailable` only when no key set could be had; a missing or empty
+  `audience` rejects with a `TypeError`, the handler's mistake. The algorithm allow-list is checked before a key is
+  looked up, and only keys of a declared algorithm are kept. Never log the token, a claim or a key set answer, and
+  never keep an error's cause: `JwksUnavailable` is thrown fresh. The key set is fetched through `platformCall`, so it
+  is no egress of the relay, with `redirect: 'manual'`, `readBoundedBytes` and a deadline (`JWKS_LIMITS`). The cache
+  (`JwksRegistry`, `isolateJwks()` per isolate) holds received sets only, keyed by the algorithms and the URL, never a
+  request under way (a promise another Workers request started may never settle); with none held, a failed fetch
+  (not one its own request ended) holds the next one back for `refetchIntervalMs`. A refresh replaces a set only with
+  a newer usable one and answers the newest set held. A usable key is an RSA modulus of at least `minRsaBits` or a point
+  on P-256, checked before import. Bun's boot and the Worker's `bindWorkerRelays` take `isolateJwks()`; only the test kit passes
+  `jwksFetch`, a registry private to that boot. Never let a runtime adapter set it.
 
 ## Stored files
 

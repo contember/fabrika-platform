@@ -64,7 +64,7 @@ export const BUILDER_FIELDS: Readonly<Record<Builder, BuilderFields>> = {
 	link: { options: ['spa', 'dimension', 'grants', 'issuedBy', 'maxDays', 'procedures'], owned: ['kind', 'prefix'] },
 	spa: { options: ['dir', 'access', 'browserConfig'], owned: ['kind', 'prefix'] },
 	webhook: { options: ['scheme', 'boundTo', 'actions', 'input', 'limits'], owned: ['kind', 'path'] },
-	relay: { options: ['methods', 'actions', 'steps', 'limits'], owned: ['kind', 'prefix'] },
+	relay: { options: ['methods', 'actions', 'steps', 'limits', 'issuers'], owned: ['kind', 'prefix'] },
 	step: { options: ['input', 'output', 'limits'], owned: [] },
 	fileKind: { options: ['types', 'maxBytes', 'scan', 'inline'], owned: ['kind'] },
 	cron: { options: ['actions', 'limits', 'retries'], owned: ['kind', 'schedule'] },
@@ -340,6 +340,8 @@ export interface RelayMountDeclaration<S> extends OptionsRecord {
 	readonly steps: Readonly<Record<string, RelayStepDeclaration<S>>>
 	/** `{ maxBytes?, timeoutMs? }`, as written; `buildArtifact` checks each against its ceiling. */
 	readonly limits?: unknown
+	/** `{ <name>: { issuer, jwks, algorithms?, maxAgeMs? } }`, as written; `buildArtifact` checks each. */
+	readonly issuers?: unknown
 	/** What a relay of the staged kit declares off the paved road: its `egress` only. */
 	readonly declared?: unknown
 }

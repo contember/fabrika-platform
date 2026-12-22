@@ -67,6 +67,9 @@ const EXPECTED: Readonly<Record<string, string>> = {
 	'67-data-in-a-relay-handler.ts': 'a relay handler runs outside any transaction: read and write the data in a step, ctx.run.<step>(input)',
 	'68-relay-method-no-relay-serves.ts': `Type '"HEAD"' is not assignable to type '"GET" | "POST" | "PUT" | "PATCH" | "DELETE"'`,
 	'69-relay-without-steps.ts': 'a relay reaches the data only through its steps: declare at least one',
+	'70-relay-verify-without-issuers.ts': "declare the token's issuer on the relay: issuers: { <name>: { issuer: 'https://…', jwks: 'https://…' } }",
+	'71-relay-verify-of-an-undeclared-issuer.ts': "Property 'edge' does not exist on type",
+	'72-relay-verify-without-audience.ts': "Property 'audience' is missing in type '{}' but required in type 'RelayVerifyOptions'",
 }
 
 /**
@@ -83,6 +86,7 @@ const ELABORATED = [
 	'39-unscoped-union-mode-of-a-reference-table.ts',
 	'59-input-field-removed-by-capabilities.ts',
 	'66-relay-run-of-an-undeclared-step.ts',
+	'71-relay-verify-of-an-undeclared-issuer.ts',
 ]
 
 describe('the staged kit', () => {

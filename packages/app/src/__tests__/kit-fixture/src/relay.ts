@@ -42,3 +42,19 @@ export const upstream = app.relay('/upstream', {
 	await ctx.run.record({ path: url.pathname, status: answer.status })
 	return answer
 })
+
+// A relay that accepts identity tokens of an external OIDC issuer: it checks one with ctx.verify before any step runs.
+export const gate = app.relay('/gate', {
+	methods: ['POST'],
+	actions: ['crm.read'],
+	steps: { authorize },
+	issuers: { ci: { issuer: 'https://token.ci.example', jwks: 'https://token.ci.example/.well-known/jwks' } },
+}).handle(async ({ request, ctx }) => {
+	const verdict = await ctx.verify.ci(request.headers.get('authorization')?.replace(/^Bearer /, '') ?? '', { audience: 'https://gate.example' })
+	if (!verdict.ok) {
+		return new Response(verdict.reason, { status: verdict.reason === 'unavailable' ? 503 : 401 })
+	}
+	const subject = verdict.claims['sub']
+	const grant = await ctx.run.authorize({ token: typeof subject === 'string' ? subject : '', method: request.method, path: '/gate' })
+	return new Response(null, { status: grant.allowed ? 204 : 403 })
+})

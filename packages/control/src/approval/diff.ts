@@ -51,6 +51,7 @@ import {
 	PUBLIC_EGRESS,
 	READ_ANY,
 	type RedirectShape,
+	type RelayIssuerArtifact,
 	type RelayMountArtifact,
 	relaySite,
 	type RevealsArtifact,
@@ -334,6 +335,11 @@ function compareContracts(changes: Changes, before: ContractArtifact | null, aft
 		removed: (name) => (mountsShown.has(name) ? [] : `Mount \`${name}\` is removed`),
 		changed: mountChanges,
 	})
+	for (const [name, mount] of Object.entries(candidate.mounts)) {
+		if (mount.kind === 'relay' && !Object.hasOwn(baseline.mounts, name)) {
+			changes.add(subjectOf('mount', name), ...issuerChanges(name, {}, mount.issuers ?? {}))
+		}
+	}
 	compareKeyed(changes, 'file-collection', record(baseline.files), record(candidate.files), {
 		added: (name, files) => `New file collection \`${name}\`${files.link === false ? '' : `, reachable through ${linkReach(files.link)}`}`,
 		removed: (name) => `File collection \`${name}\` is removed`,
@@ -2850,16 +2856,19 @@ function servedNames(mount: MountArtifact): readonly string[] {
 function mountChanges(name: string, from: MountArtifact, to: MountArtifact): RuledLine[] {
 	const declaration = (before: unknown, after: unknown) => ruled('mount.declaration', valueChange(`Mount \`${name}\``, before, after))
 	if (from.kind !== to.kind && (from.kind === 'relay' || to.kind === 'relay')) {
-		return ruled('mount.kind', [
-			narrowing(
-				from.kind === 'relay'
-					? `Mount \`${name}\` is no longer a relay: its handler and its step${Object.keys(from.steps).length === 1 ? '' : 's'} ${
-						listOf(Object.keys(from.steps).sort(compareText), 'none')
-					} no longer run`
-					: `Mount \`${name}\` is no longer a ${from.kind} mount`,
-			),
-			widening(`Mount \`${name}\` becomes a ${to.kind} mount${mountPhrase(to)}`),
-		])
+		return [
+			...ruled('mount.kind', [
+				narrowing(
+					from.kind === 'relay'
+						? `Mount \`${name}\` is no longer a relay: its handler and its step${Object.keys(from.steps).length === 1 ? '' : 's'} ${
+							listOf(Object.keys(from.steps).sort(compareText), 'none')
+						} no longer run`
+						: `Mount \`${name}\` is no longer a ${from.kind} mount`,
+				),
+				widening(`Mount \`${name}\` becomes a ${to.kind} mount${mountPhrase(to)}`),
+			]),
+			...(to.kind === 'relay' ? issuerChanges(name, {}, to.issuers ?? {}) : []),
+		]
 	}
 	if (from.kind === 'rpc' && to.kind === 'rpc') {
 		const { compatibility: before, ...fromRest } = from
@@ -2936,7 +2945,54 @@ function relayChanges(name: string, from: RelayMountArtifact, to: RelayMountArti
 		...ruled('mount.relay-methods', setChanges(relay, from.methods, to.methods, 'serves', 'no longer serves')),
 		...ruled('mount.time-limit', timeLimitChange(relay, from.timeoutMs, to.timeoutMs)),
 		...steps,
+		...issuerChanges(name, from.issuers ?? {}, to.issuers ?? {}),
 	]
+}
+
+/**
+ * The external token issuers a relay trusts (ADR-0100 "Issuers"): whoever holds a token of a new authority reaches its
+ * handler as that issuer's subject, so a new issuer, another `iss`, key set or algorithm widens with closer review. A
+ * longer token age widens; a removed issuer and a shorter age narrow.
+ */
+function issuerChanges(
+	name: string,
+	from: Readonly<Record<string, RelayIssuerArtifact>>,
+	to: Readonly<Record<string, RelayIssuerArtifact>>,
+): RuledLine[] {
+	const relay = `Relay \`${name}\``
+	return union(Object.keys(from), Object.keys(to)).flatMap((issuer) => {
+		const before = Object.hasOwn(from, issuer) ? from[issuer] : undefined
+		const after = Object.hasOwn(to, issuer) ? to[issuer] : undefined
+		const subject = `${relay} issuer \`${issuer}\``
+		if (after === undefined) return ruled('mount.relay-issuer', [narrowing(`${relay} no longer accepts tokens of issuer \`${issuer}\``)])
+		if (before === undefined) {
+			return ruled('mount.relay-issuer', [closer('anyone-calls', `${relay} accepts tokens of issuer \`${issuer}\`: ${issuerPhrase(after)}`)])
+		}
+		const trust = (field: string, was: string, now: string): Line[] =>
+			was === now ? [] : [closer('anyone-calls', `${subject} ${field} changes from ${was} to ${now}`)]
+		return [
+			...ruled('mount.relay-issuer', [
+				...trust('`iss`', before.issuer, after.issuer),
+				...trust('key set', before.jwks, after.jwks),
+				...trust('algorithms', andList([...before.algorithms]), andList([...after.algorithms])),
+			]),
+			...ruled(
+				'mount.relay-issuer-age',
+				before.maxAgeMs === after.maxAgeMs ? [] : [
+					(after.maxAgeMs > before.maxAgeMs ? widening : narrowing)(
+						`${subject} oldest token changes from ${seconds(before.maxAgeMs)} to ${seconds(after.maxAgeMs)}`,
+					),
+				],
+			),
+		]
+	})
+}
+
+/** What a relay trusts of an issuer, as one phrase. */
+function issuerPhrase(issuer: RelayIssuerArtifact): string {
+	return `\`iss\` ${issuer.issuer}, keys from ${issuer.jwks}, signed with ${andList([...issuer.algorithms])}, issued at most ${
+		seconds(issuer.maxAgeMs)
+	} before use`
 }
 
 const siteKeyOf = (form: FormMountArtifact): readonly string[] => (form.challenge?.siteKey === undefined ? [] : [form.challenge.siteKey])

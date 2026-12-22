@@ -3,6 +3,7 @@
 // so a group in any module types itself without importing `fabrika.contract.ts`.
 
 import type { JobMailer, RpcCaller } from '@fabrika/auth-core'
+import type { JsonValue } from '@fabrika/db'
 import type { RowRef } from '@fabrika/db/capability'
 import type {
 	AnyDbIndex,
@@ -29,7 +30,7 @@ import type { AgentContext, CapabilityOf, ConnectCall, RequestContext } from '..
 import type { WebhookDelivery, WebhookPrincipal } from '../implement/webhook'
 import type { AppMail, JobContext } from '../jobs/types'
 import type { ConnectSnapshot } from './connect'
-import type { MemberAccess, RelayStep, RelaySteps, Schema, SchemaInput, SchemaOutput } from './define'
+import type { MemberAccess, RelayIssuers, RelayStep, RelaySteps, Schema, SchemaInput, SchemaOutput } from './define'
 import type { App } from './kit'
 import type { TokenPurposes, TokenSigning } from './token'
 import type { WebhookBindings } from './webhook-binding'
@@ -466,12 +467,53 @@ export type PublicContext<K extends KitTypes, Kind extends DataKind, Acts extend
  * What a relay's handler receives (ADR-0100): its steps, which reach the data, each in a transaction of its own; the
  * signal of the request's end or the relay's `timeoutMs`; and the request's id. It runs outside any transaction.
  */
-export interface RelayContext<St extends RelaySteps> {
+export interface RelayContext<St extends RelaySteps, Is extends RelayIssuers = NoRelayIssuers> {
 	readonly run: RelayRun<St>
 	readonly signal: AbortSignal
 	readonly requestId: string
 	readonly db: Unavailable<'a relay handler runs outside any transaction: read and write the data in a step, ctx.run.<step>(input)'>
+	/** `ctx.verify.<issuer>(token, { audience })`: only on a relay that declares `issuers`. */
+	readonly verify: [keyof Is] extends [never]
+		? Unavailable<"declare the token's issuer on the relay: issuers: { <name>: { issuer: 'https://…', jwks: 'https://…' } }">
+		: RelayVerify<Is>
 }
+
+/** The issuers of a relay that declares none. */
+export type NoRelayIssuers = Readonly<Record<never, never>>
+
+/** `ctx.verify.<name>(token, { audience })` of each issuer the relay declares. */
+export type RelayVerify<Is extends RelayIssuers> = {
+	readonly [N in keyof Is]: (token: string, options: RelayVerifyOptions) => Promise<RelayTokenVerdict>
+}
+
+/** `audience` is the one `aud` the token must carry, compared as a string. */
+export interface RelayVerifyOptions {
+	readonly audience: string
+}
+
+/**
+ * What `ctx.verify.<issuer>` answers; it never throws for a token fault. `claims` is the token's payload, checked:
+ * signature, `iss`, the exact `aud`, `exp`, `nbf`, `iat`. `acceptedUntil` (ms) is the first instant the token is refused
+ * (`exp` plus the clock skew): a `jti` the application reserves against a replay must stay reserved until then.
+ */
+export type RelayTokenVerdict =
+	| { readonly ok: true; readonly claims: Readonly<Record<string, JsonValue>>; readonly acceptedUntil: number }
+	| { readonly ok: false; readonly reason: RelayTokenRefusal }
+
+/**
+ * Why a token is refused. `unavailable` is the framework's: the issuer's keys could not be had, so nothing could be
+ * checked. Every other reason is the token's.
+ */
+export type RelayTokenRefusal =
+	| 'malformed'
+	| 'algorithm'
+	| 'signature'
+	| 'issuer'
+	| 'audience'
+	| 'expired'
+	| 'not_yet_valid'
+	| 'too_old'
+	| 'unavailable'
 
 /** `ctx.run.<step>(input)`: the step's input validated, the step run, its validated output. */
 export type RelayRun<St extends RelaySteps> = {
