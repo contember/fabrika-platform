@@ -1,11 +1,21 @@
-// The platform's services' image on Azure: the registry run that builds it, and the certificates it carries. What the
-// built image holds is CI's `platform-image:check` (`helpers/platform-image-check.ts`), which needs docker.
+// The platform's images on Azure: the registry runs that build them, and the certificates the services' carries. What
+// that built image holds is CI's `platform-image:check` (`helpers/platform-image-check.ts`), which needs docker.
 
+import { platformProxySessionOwner } from '@fabrika/installation-init'
 import { describe, expect, test } from 'bun:test'
 import { X509Certificate } from 'node:crypto'
 import { resolve } from 'node:path'
 import { rootCertificates } from 'node:tls'
-import { AZURE_SERVICES_DOCKERFILE, AZURE_SERVICES_TASK, azureServicesBuildRun, azureServicesImageTag } from '../installation/images'
+import {
+	AZURE_PROXY_DOCKERFILE,
+	AZURE_PROXY_MANIFEST_FILE,
+	AZURE_PROXY_TASK,
+	AZURE_SERVICES_DOCKERFILE,
+	AZURE_SERVICES_TASK,
+	azurePlatformImageTag,
+	azureProxyBuildRun,
+	azureServicesBuildRun,
+} from '../installation/images'
 import { AZURE_DATABASE_CA_FILE } from '../installation/platform-database'
 
 const ROOT = resolve(import.meta.dir, '..', '..', '..', '..')
@@ -42,9 +52,72 @@ describe("the services' build run", () => {
 
 	test('refuses a commit or a token of another form', () => {
 		for (const commit of [COMMIT.slice(0, 12), COMMIT.toUpperCase(), `${COMMIT}'`, 'main']) {
-			expect(() => azureServicesImageTag(commit, TOKEN)).toThrow('not a full commit id')
+			expect(() => azurePlatformImageTag(commit, TOKEN)).toThrow('not a full commit id')
 		}
-		expect(() => azureServicesImageTag(COMMIT, 'run-1')).toThrow('not a UUID')
+		expect(() => azurePlatformImageTag(COMMIT, 'run-1')).toThrow('not a UUID')
+	})
+})
+
+describe("the proxy's build run", () => {
+	const input = { commitSha: COMMIT, buildToken: TOKEN, sourcePath: 'source/202612220000/abc.tar.gz', issuerHost: 'iam.example.com' }
+
+	test("is the constant task over the uploaded source, in the proxy's repository, with IAM's host", () => {
+		expect(azureProxyBuildRun(input)).toEqual({
+			kind: 'encodedTask',
+			sourcePath: 'source/202612220000/abc.tar.gz',
+			timeoutSeconds: 1800,
+			cpu: 2,
+			taskYaml: AZURE_PROXY_TASK,
+			values: [
+				{ name: 'image', value: `fabrika/platform/proxy:${COMMIT}-${TOKEN}`, secret: false },
+				{ name: 'issuerHost', value: 'iam.example.com', secret: false },
+			],
+		})
+	})
+
+	test("builds the proxy's own recipe, with the session's owner as the proxy's variable has it", () => {
+		const owner = JSON.stringify(platformProxySessionOwner({
+			scheme: 'https',
+			hosts: { iam: 'iam.example.com', control: 'control.example.com', operations: 'operations.example.com' },
+			iamUpstream: 'iam:3000',
+		}))
+		expect(Bun.YAML.parse(AZURE_PROXY_TASK.replace('{{.Values.issuerHost}}', 'iam.example.com'))).toEqual({
+			version: 'v1.1.0',
+			stepTimeout: 1800,
+			steps: [
+				{
+					build:
+						'--platform linux/amd64 --build-arg FABRIKA_PROXY_SESSION_OWNER_JSON --file packages/proxy/Dockerfile --tag $Registry/{{.Values.image}} .',
+					env: ['DOCKER_BUILDKIT=1', `FABRIKA_PROXY_SESSION_OWNER_JSON=${owner}`],
+				},
+				{ push: ['$Registry/{{.Values.image}}'] },
+			],
+		})
+	})
+
+	test('names the build argument and the manifest the recipe reads', async () => {
+		const recipe = await repoFile(AZURE_PROXY_DOCKERFILE)
+		expect(recipe).toContain('\nARG FABRIKA_PROXY_SESSION_OWNER_JSON=null\n')
+		expect(recipe).toContain(` ./${AZURE_PROXY_MANIFEST_FILE} `)
+	})
+
+	test("refuses a host that is another form, so nothing leaves the task's quotes", () => {
+		for (
+			const issuerHost of [
+				'',
+				'localhost',
+				'example.com',
+				'IAM.example.com',
+				'iam.example.com:443',
+				'iam.example.com.',
+				'https://iam.example.com',
+				"iam.example.com'",
+				'iam.example.com\n',
+				'10.0.0.1',
+			]
+		) {
+			expect(() => azureProxyBuildRun({ ...input, issuerHost })).toThrow('public host')
+		}
 	})
 })
 

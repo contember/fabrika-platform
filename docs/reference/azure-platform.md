@@ -102,7 +102,19 @@ The design this page serves is [ADR-0096](../decisions/0096-the-azure-provider-c
     plain value, and a variable the model does not know unless it goes through the vault.
   - Control's and Operations' identities are available to their code, which asks for tokens; IAM's and the setup's are not.
 
-Not built: the platform's proxy and its image, the namespace's proxy app with its hosts and certificates (a namespace has no public entry
+- `installation/platform-proxy.ts`: the platform's proxy, the one public app, in templates of its own that nothing
+  deploys yet. Its image is built by a registry run too (`images.ts`), from the release's commit with the
+  installation's manifest beside it as `proxy.manifest.json`, so other hosts are another image.
+  - Its ingress is external HTTP: it ends TLS, redirects plain HTTP to HTTPS and ends a request after 240 seconds. The
+    proxy answers 404 on Azure's generated name.
+  - The proxy trusts no `X-Forwarded-For`. Microsoft says only that the rightmost address in it is Azure's, not which
+    address the ingress calls from, so all visitors share one bucket of IAM's limits and IAM records no address.
+  - A host needs a CNAME straight to the app's generated name and a TXT `asuid.<host>` with Azure's verification code,
+    kept for the renewals; it cannot be the apex of its zone, and a CAA record, if the zone has any, must allow
+    `digicert.com`. Its managed certificate takes three deployments: the app with the host unbound, the certificate,
+    and the app with the host bound.
+
+Not built: the namespace's proxy app with its hosts and certificates (a namespace has no public entry
 point yet), the database, jobs and files of a contract, and `platform install`, `upgrade` and `admin`. So no
 installation runs yet. The order they are built in is
 [backlog item 326](../backlog/326-the-azure-provider-to-a-first-real-installation.md).
@@ -304,6 +316,10 @@ verified: whether Azure accepts the identity's token for the container is a live
     That a service answers another one on `http://<name>:3000` over its internal TCP ingress and not from outside the
     environment, how long an idle connection is kept, and that a deploy with a new version of a secret starts a
     revision that reads it.
+    That the proxy's build receives the session's owner from its step's `env` (it fails if not), that the app is
+    accepted with hosts that have no certificate yet, that each certificate is then issued and bound, that a second
+    deployment keeps the binding, and that the proxy sees the visitor's `Host`. Which address the ingress calls the
+    proxy from: only a documented or fixed range could be trusted for `X-Forwarded-For`.
 11. Isolation: from a container in namespace A, an app of namespace B is unreachable by its internal name and by an
     address of B's subnet; and from the internet, no app of either is reachable through its environment's public
     address.

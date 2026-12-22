@@ -1,7 +1,8 @@
 // The platform's services on Azure, rendered from the installation model (ADR-0092) as two templates for the platform's
 // group: the job that sets the database up, and IAM, Control and Operations with their scheduled jobs. The foundation
 // (`platform-template.ts`) has made what they name: the managed environment, the identities, the vaults, the database
-// and the storage. The proxy, the one public service, is not rendered yet, and no command deploys either template.
+// and the storage. The proxy, the one public service, is `platform-proxy.ts`'s, over the parts exported here. No command
+// deploys either template yet.
 //
 // - **The setup before the services, on install and on every upgrade.** Its template is its own, so the operator's
 //   command can deploy it, run the job to its end and only then deploy the services: their migrations need the users
@@ -21,7 +22,9 @@
 // - **Any app of the environment can reach any of the three.** Azure has no rule between two apps of one environment,
 //   as AWS's security groups are. The environment is the platform's alone, and each service checks its caller's key.
 // - **Migrations as each service starts**, `migrate` then `server` in one container, as on the other clouds; the
-//   migration runner's lock makes a second replica wait.
+//   migration runner's lock makes a second replica wait. Azure has no setting for an init process, as ECS has, so a
+//   replica stopped during its migration or a job's pass does not hear the SIGTERM and is killed once Azure's grace
+//   period ends. The server replaces the shell and handles the signal itself.
 // - **A scheduled job for each service's maintenance**, on the model's own schedule in UTC, with the service's identity,
 //   variables and secrets. A pass that starts before a new release's migration ends may fail; the next one follows. A
 //   job's own claims and locks make two passes at once safe, which Azure does not rule out.
@@ -111,11 +114,11 @@ const refuse = (what: string): never => {
 	throw new Error(`azure services: ${what}`)
 }
 
-type Variables = ReadonlyArray<readonly [name: string, value: string]>
+export type Variables = ReadonlyArray<readonly [name: string, value: string]>
 
-/** What every workload of the platform is made of, for one identity. */
-function workloadOf(coordinates: AzureCoordinates, identity: PlatformIdentity, servicesDigest: string) {
-	if (!IMAGE_DIGEST.test(servicesDigest)) refuse("the services image's digest is not one")
+/** What every workload of the platform is made of, for one identity and one image of the installation's registry. */
+export function platformWorkload(coordinates: AzureCoordinates, identity: PlatformIdentity, pushed: { repository: string; digest: string }) {
+	if (!IMAGE_DIGEST.test(pushed.digest)) refuse(`${pushed.repository}'s digest is not one`)
 	const scope = { subscriptionId: coordinates.subscriptionId, resourceGroup: coordinates.platformResourceGroup }
 	const controlIdentity = coordinates.control.identityId.split('/').at(-1) ?? ''
 	const identityId = armResourcePath(scope, 'Microsoft.ManagedIdentity', ['userAssignedIdentities', platformIdentities({ controlIdentity })[identity]])
@@ -126,7 +129,7 @@ function workloadOf(coordinates: AzureCoordinates, identity: PlatformIdentity, s
 	return {
 		/** The identity's client id, which the identity's own resource answers when the template is deployed. */
 		clientId: `[reference('${identityId}', '${IDENTITY_API_VERSION}').clientId]`,
-		image: `${registry}/${AZURE_SERVICES_REPOSITORY}@${servicesDigest}`,
+		image: `${registry}/${pushed.repository}@${pushed.digest}`,
 		resource: (
 			type: 'containerApps' | 'jobs',
 			name: string,
@@ -158,17 +161,18 @@ function workloadOf(coordinates: AzureCoordinates, identity: PlatformIdentity, s
 	}
 }
 
-const container = (
+/** A container; `command` is `undefined` where the image starts itself. */
+export const platformContainer = (
 	name: string,
 	image: string,
 	cpu: number,
-	command: readonly string[],
+	command: readonly string[] | undefined,
 	variables: Variables,
 	secretVersions: ReadonlyMap<string, string>,
 ): Readonly<Record<string, Json>> => ({
 	name,
 	image,
-	command: [...command],
+	...(command === undefined ? {} : { command: [...command] }),
 	env: [
 		...variables.map(([variable, value]) => ({ name: variable, value })),
 		...[...secretVersions.keys()].map((variable) => ({ name: variable, secretRef: azureSecretName(variable) })),
@@ -176,7 +180,8 @@ const container = (
 	resources: { cpu, memory: `${cpu * 2}Gi` },
 })
 
-const groupTemplate = (resources: readonly TemplateResource[]): AzureGroupTemplate => ({
+/** A template for the platform's group, without a parameter or an output. */
+export const platformGroupTemplate = (resources: readonly TemplateResource[]): AzureGroupTemplate => ({
 	$schema: GROUP_SCHEMA,
 	contentVersion: '1.0.0.0',
 	parameters: {},
@@ -200,17 +205,17 @@ export function azureSetupTemplate(input: AzureSetupInput): AzureGroupTemplate {
 	if (missing !== undefined) refuse(`the setup's ${missing} is not given`)
 	const extra = [...versions.keys()].find((variable) => !azureSetupSecretVariables.includes(variable))
 	if (extra !== undefined) refuse(`the setup reads no ${extra}`)
-	const workload = workloadOf(input.coordinates, 'setup', input.servicesDigest)
+	const workload = platformWorkload(input.coordinates, 'setup', { repository: AZURE_SERVICES_REPOSITORY, digest: input.servicesDigest })
 	const variables: Variables = [[AZURE_DATABASE_SETUP_VARIABLES.host, azureDatabaseHost(input.coordinates.databaseServer)]]
 	const command = ['bun', 'packages/provider-azure/src/installation/database-setup-main.ts']
-	return groupTemplate([
+	return platformGroupTemplate([
 		workload.resource('jobs', AZURE_SETUP_JOB, versions, {
 			triggerType: 'Manual',
 			replicaTimeout: AZURE_SETUP_TIMEOUT_SECONDS,
 			// Once: a setup that failed is the install's failure, which the operator reads.
 			replicaRetryLimit: 0,
 			manualTriggerConfig: { parallelism: 1, replicaCompletionCount: 1 },
-		}, { containers: [container('setup', workload.image, AZURE_SERVICE_CPU.setup, command, variables, versions)] }),
+		}, { containers: [platformContainer('setup', workload.image, AZURE_SERVICE_CPU.setup, command, variables, versions)] }),
 	])
 }
 
@@ -241,16 +246,20 @@ function ownVariables(input: AzureServicesInput, service: AzureRenderedService, 
  * A service's variables as given, or an error naming the one that is missing, is the template's own, is unknown, or
  * comes the wrong way: a credential as a value, or a plain variable from the vault. Never a value.
  */
-function checkedVariables(service: AzureRenderedService, given: AzureServiceVariables, own: Variables): AzureServiceVariables {
+export function checkedVariables(service: PlatformService, given: AzureServiceVariables, own: Variables): AzureServiceVariables {
 	const model = azurePlatformModel.services[service].environment
 	const declared = new Map([...model, ...AZURE_PROVIDER_VARIABLES[service]].map((variable) => [variableKey(variable), variable]))
 	const written = new Set([...own.map(([name]) => name), AZURE_SECRET_VERSIONS_DIGEST])
 	const mails = model.some((variable) => 'family' in variable)
+	// `email` and a bucket's prefix are the model's names for several variables and are none themselves.
+	const groups = new Set(model.filter((variable) => 'family' in variable || 'bucket' in variable).map(variableKey))
 	for (const name of [...given.values.keys(), ...given.secretVersions.keys()]) {
 		if (written.has(name)) refuse(`${service}'s ${name} is the template's own`)
+		if (groups.has(name)) refuse(`${service} reads no ${name}`)
 	}
 	for (const name of given.values.keys()) {
 		const variable = declared.get(name)
+		if (variable === undefined && !mails) return refuse(`${service} reads no ${name}`)
 		if (variable === undefined) return refuse(`${service}'s ${name} is not one the model names: it goes through the vault`)
 		if (isAzureSecretVariable(variable)) refuse(`${service}'s ${name} is a credential: it goes through the vault`)
 	}
@@ -271,7 +280,7 @@ function checkedVariables(service: AzureRenderedService, given: AzureServiceVari
  * The server's probes. The startup's five minutes hold the migrations; it asks every half a minute, because Azure takes
  * at most ten failures, and a container that fails them all is started again.
  */
-function probes(service: PlatformService): Json {
+export function platformProbes(service: PlatformService): Json {
 	const { port, path } = azurePlatformModel.services[service].health
 	const httpGet = { path, port, scheme: 'HTTP' }
 	return [
@@ -281,6 +290,12 @@ function probes(service: PlatformService): Json {
 	]
 }
 
+/** The digest a server carries of the secret versions it reads (`checkedVariables` put them in order). */
+export const secretVersionsDigest = (secretVersions: ReadonlyMap<string, string>): readonly [string, string] => [
+	AZURE_SECRET_VERSIONS_DIGEST,
+	createHash('sha256').update([...secretVersions].map((pair) => pair.join('=')).join('\n')).digest('hex'),
+]
+
 /** A service's container app and its scheduled job. */
 function serviceResources(input: AzureServicesInput, service: AzureRenderedService): readonly TemplateResource[] {
 	const { entry, jobs, ports } = azurePlatformModel.services[service]
@@ -289,12 +304,11 @@ function serviceResources(input: AzureServicesInput, service: AzureRenderedServi
 	if (entry?.migrate === undefined || job === undefined || moreJobs.length > 0 || port === undefined || morePorts.length > 0) {
 		return refuse(`${service} is rendered with a migration, one port and one job, which the model does not give`)
 	}
-	const workload = workloadOf(input.coordinates, service, input.servicesDigest)
+	const workload = platformWorkload(input.coordinates, service, { repository: AZURE_SERVICES_REPOSITORY, digest: input.servicesDigest })
 	const own = ownVariables(input, service, workload.clientId)
 	const { values, secretVersions } = checkedVariables(service, input.variables[service], own)
 	const variables: Variables = [...own, ...[...values].map(([name, value]) => [name, templateLiteral(value)] as const)]
 	const cpu = AZURE_SERVICE_CPU[service]
-	const digest = createHash('sha256').update([...secretVersions].map((pair) => pair.join('=')).join('\n')).digest('hex')
 	const server = ['sh', '-c', `bun ${entry.migrate} && exec bun ${entry.server}`]
 	return [
 		workload.resource('containerApps', service, secretVersions, {
@@ -303,8 +317,8 @@ function serviceResources(input: AzureServicesInput, service: AzureRenderedServi
 			ingress: { external: false, transport: 'tcp', targetPort: port.port, exposedPort: port.port },
 		}, {
 			containers: [{
-				...container('server', workload.image, cpu, server, [...variables, [AZURE_SECRET_VERSIONS_DIGEST, digest]], secretVersions),
-				probes: probes(service),
+				...platformContainer('server', workload.image, cpu, server, [...variables, secretVersionsDigest(secretVersions)], secretVersions),
+				probes: platformProbes(service),
 			}],
 			// One replica, always: a service that scaled to none would answer its first caller late.
 			scale: { minReplicas: 1, maxReplicas: 1 },
@@ -316,7 +330,7 @@ function serviceResources(input: AzureServicesInput, service: AzureRenderedServi
 				// A failed pass is not repeated: the next one is on its schedule.
 				replicaRetryLimit: 0,
 				scheduleTriggerConfig: { cronExpression: job.schedule, parallelism: 1, replicaCompletionCount: 1 },
-			}, { containers: [container('job', workload.image, cpu, ['bun', job.command], variables, secretVersions)] }),
+			}, { containers: [platformContainer('job', workload.image, cpu, ['bun', job.command], variables, secretVersions)] }),
 			dependsOn: [`[resourceId('Microsoft.App/containerApps', '${service}')]`],
 		},
 	]
@@ -325,5 +339,5 @@ function serviceResources(input: AzureServicesInput, service: AzureRenderedServi
 /** IAM, Control and Operations with their jobs, deployed after the setup's job has run to its end. */
 export function azureServicesTemplate(input: AzureServicesInput): AzureGroupTemplate {
 	if (!IMAGE_BY_DIGEST.test(input.baseImage)) refuse('the base image is not an image by digest')
-	return groupTemplate(AZURE_RENDERED_SERVICES.flatMap((service) => serviceResources(input, service)))
+	return platformGroupTemplate(AZURE_RENDERED_SERVICES.flatMap((service) => serviceResources(input, service)))
 }

@@ -57,7 +57,9 @@ Public because both provider packages are, and
   provider's own variables beside the model's. `model.test.ts` holds its names equal to what `service-environment.ts`
   writes. It names variables and holds no value but a fixed one.
 - `proxy-manifest.ts` — the platform proxy manifest TEMPLATE type, `resolvePlatformProxyManifest` and
-  `platformServiceTableDigest`. The template itself is a provider's generated data (Zerops: `generated/`).
+  `platformServiceTableDigest`. The template itself is a provider's generated data (its `installation/generated/`).
+- `https-manifest.ts`: `httpsPlatformManifest`, that template on an installation's three https hosts behind one entry,
+  with what the services derive from it. AWS and Azure bake it into their proxy's image.
 - `mcp.ts` — IAM's `FABRIKA_IAM_OAUTH_CONFIG` (`platformIamOAuthConfig`: the composition's OAuth resources and the
   installation's hosts; no clients, which are rows in IAM's registry, ADR-0049, ADR-0089), the MCP authoring switch
   (`parseMcpAuthoring`; unset is off), and `refuseMcpClientsVariable`, the refusal every provider's deploy applies to the

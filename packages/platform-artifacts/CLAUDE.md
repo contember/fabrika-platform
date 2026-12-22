@@ -13,7 +13,7 @@ bun run --filter @fabrika/platform-artifacts gen:schemas    # refetch the pinned
 ## Layout
 
 - `src/render.ts` — writes or checks: the root `zerops.yaml`, `generated/*.zerops-import.yaml`, and
-  `provider-zerops/src/installation/generated/*.ts`. Every Zerops document is schema-validated before it is written.
+  `src/installation/generated/*.ts` of the Zerops, AWS and Azure providers. Every Zerops document is schema-validated before it is written.
 - `src/proxy-manifest.ts` — the three fronted apps and their service tables, typed by `@fabrika/installation-init`'s
   `PlatformProxyManifestTemplate`. The ONE declaration of the platform's app list; `local-stack` imports it through
   `./proxy-manifest`.

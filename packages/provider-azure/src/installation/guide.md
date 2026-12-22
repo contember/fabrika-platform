@@ -28,10 +28,10 @@ are listed in `docs/reference/azure-platform.md`.
 Built: the foundation's template, Control's composition for Azure, the namespace's managed environment, an
 environment's pull identity, and the deploy of a contract application without a database, jobs or files.
 
-Rendered but deployed by no command yet: IAM, Control and Operations with their scheduled jobs, and the job that makes
-their users and databases in the server.
+Rendered but deployed by no command yet: IAM, Control and Operations with their scheduled jobs, the job that makes
+their users and databases in the server, and the platform's proxy with the certificates of its three hosts.
 
-Not built: the platform's proxy, the namespace's proxy with its public hosts and certificates, `install`, `upgrade`,
+Not built: the namespace's proxy with its public hosts and certificates, `install`, `upgrade`,
 `admin`, the sidecar repository and its workflow. So today nothing serves the console, and an application deployed into a namespace is reachable only inside it.
 
 ## The foundation
@@ -99,10 +99,11 @@ account within 14 days at best and does not promise it.
 
 **The key vaults** will hold the passwords and keys of the platform's services, one vault for each, read by that service's
 identity alone. They are empty after this deployment and nothing writes them yet. Owning the subscription does not open
-them. Do not give anyone else `Contributor` on the platform's group: it does not read a vault either, but it can run a
-container as an identity that does. A deleted secret or vault can be brought back for 90 days, and nobody can purge it
-earlier. So the vaults' names stay taken for 90 days after you remove an installation: a new one with the same registry
-name needs another `--key-vault-prefix`.
+them. Do not give anyone else `Contributor` on the platform's group: it does not read a vault either, but it can write a
+secret through Resource Manager and run a container as an identity that reads. A deleted secret or vault can be brought
+back for 90 days, and nobody can purge it earlier. So the vaults' names stay taken for 90 days after you remove an
+installation: a new one with the same registry name needs another `--key-vault-prefix`. A vault you bring back has its
+secrets but not its role assignment: give its identity `Key Vault Secrets User` on it again.
 
 **Deploy the template once.** Whether a second deployment leaves the subnets Control made in place is not verified: a
 virtual network sent without its subnets has removed them in older API versions. Until that is seen on a live

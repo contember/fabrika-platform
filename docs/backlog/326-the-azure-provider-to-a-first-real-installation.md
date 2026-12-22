@@ -35,11 +35,12 @@ In the order an operator meets them; each is done when its part of the reference
    [cloud-providers.md](../ideas/cloud-providers.md)): Control's run logs and Operations' payloads are built, over the
    Blob REST API with the managed identity's tokens. The `FileObjectStore` for an application's files comes with
    item 6.
-3. **The platform's proxy is not rendered**: its image, and its container app with the one external ingress. IAM,
-   Control and Operations with their scheduled jobs, and the job that sets the database up, are rendered from the
-   installation model (ADR-0092); their image and the registry run that builds it are built too.
-4. **No `platform install`, `upgrade`, `admin` or `init`**: the applier (it uploads the release and schedules the
-   image's build, writes the vaults, runs the setup's job to its end and then deploys the services), the sidecar
+3. **The platform's services and its proxy are rendered only**: IAM, Control and Operations with their scheduled jobs,
+   the job that sets the database up, and the proxy with its hosts' certificates come from the installation model
+   (ADR-0092), with the registry runs that build their two images. Nothing deploys them until item 4.
+4. **No `platform install`, `upgrade`, `admin` or `init`**: the applier (it uploads the release, for the proxy with its
+   manifest, and schedules the images' builds, writes the vaults, runs the setup's job to its end, deploys the services
+   and then the proxy, and says which DNS records it needs before it asks for the certificates), the sidecar
    repository and its workflow, the deployer identity with a GitHub OIDC federated credential. The operator needs the
    repository writer role on `fabrika/platform/` and `Key Vault Secrets Officer` on the vaults.
 5. **No namespace proxy**: no public entry to an application, no custom domains or managed certificates, no
