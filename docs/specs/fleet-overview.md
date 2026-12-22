@@ -285,15 +285,18 @@ Slices 1–4 differ from the design above where the code had moved since it was 
 
 - **`fleet.list` needs `app.manage`, `deploy.read` and `namespace.manage`, each held globally**, not `app.manage` alone.
   Its answer names runs, their actors and namespaces, which those actions guard elsewhere, and the page's own rule asked
-  for all three already.
+  for all three already. The backup of an environment is left out for a caller without a global `data.read`, which guards
+  the backup times elsewhere.
 - **State** is `Published`, `Offline` (`apps.environments.suspend`, built after this design) or `Not published`, the
   words the console uses elsewhere for the same states.
 - **The published framework release has a column of its own** (`app_envs.published_framework`), written with each
   publication and filled by the migration from the stored snapshots, so the read never loads a snapshot. An existing
-  environment therefore shows its release at once; **Unknown** is only a snapshot that never named one.
+  environment therefore shows its release at once; **Unknown** is a snapshot that never named one, or one an older Control
+  published after the migration (a rolling upgrade, a rollback), until the next publication.
 - **A fourth standing, refused**: a release the platform deploys no more, whose next deploy is refused already.
 - **Unused** also needs the environment to be older than the 90 days, and is not claimed while IAM did not answer.
-- **`published` beside `lastRelease`**: the published run and the newest one that deployed may differ.
+- **`published` beside `lastRelease`**: the published run and the newest one that deployed may differ. A run that
+  deployed and failed at a later step counts as a release, since it serves.
 - **`sourceSummaries` leaves out the latest release**: nothing on the page reads it.
 - **No `retired` field yet**: it comes with slice 5.
 
