@@ -297,7 +297,8 @@ And before the first application with a database:
   certificate every year under the same authorities, and a new authority needs the applications deployed again.
 - **The recovery times.** Control's right to read an instance must be enough for `getLatestRecoveryTime`: Google's list of
   rights leaves the method out. The latest time must go on on an instance nobody writes to, and pass a given moment within
-  15 minutes, or migrations that may change stored data never run.
+  15 minutes, or migrations that may change stored data never run. What Google answers before the instance's first backup
+  must be an empty window: a refusal (a 4xx) there would fail the first such deploy at once, with a text about rights.
 - **How long a new instance takes.** The first deploy that needs it waits 15 minutes, once; after that no deploy waits, and
   the namespace's page says the instance is late.
 

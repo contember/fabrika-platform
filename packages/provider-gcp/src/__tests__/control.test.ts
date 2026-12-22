@@ -381,8 +381,25 @@ describe('the Google Cloud control provider', () => {
 			expect(log).toContain(`before ${migrations[0]}: the Cloud SQL instance ${NAMESPACE} can be restored to ${new Date(first ?? 0).toISOString()}`)
 		})
 
+		test('take a later moment on an instance whose first backup ends while they wait', async () => {
+			let backup: number | null = null
+			const { calls, databases, log, state } = await run((fake, now) => {
+				if (fake.databases.recovery.looks < 3) return null
+				// It ended between the second look and the third; the log is stored a minute late.
+				backup ??= now - 30_000
+				return { fromMs: backup, toMs: now - 60_000 < backup ? backup : now - 60_000 }
+			})
+			expect(state, log).toBe('succeeded')
+			expect(databases.recovery.looks).toBe(4)
+			expect(calls).toContain('POST jobs')
+			expect(log).toContain(`can be restored to ${new Date((backup ?? 0) + 30_000).toISOString()}`)
+		})
+
 		test('do not run, and change nothing, when it cannot be, or Google does not say', async () => {
 			const cases = [
+				[() => {
+					throw new GoogleError('CloudSql.GetLatestRecoveryTime', 'unavailable', 503, true)
+				}, 'did not say what it can be restored to in time'],
 				[() => null, 'cannot be restored to the moment before them yet'],
 				[(_: unknown, now: number) => ({ fromMs: now + 60_000, toMs: now + 120_000 }), 'cannot be restored to the moment before them yet'],
 				[() => {

@@ -203,7 +203,7 @@ describe('a failed rollout', () => {
 		}
 	})
 
-	test('a run is waited for through its queue, build, migration and rollout', () => {
-		expect(GCP_RUN_DEADLINE_MS).toBe((15 + 60 + 30 + 30) * 60_000)
+	test('a run is waited for through its queue, build, restore point, migration and rollout', () => {
+		expect(GCP_RUN_DEADLINE_MS).toBe((15 + 60 + 15 + 30 + 30) * 60_000)
 	})
 })

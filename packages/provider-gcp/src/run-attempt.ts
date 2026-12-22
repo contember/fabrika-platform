@@ -35,9 +35,14 @@ import { GCP_MIGRATION_TIMEOUT_SECONDS } from './workloads'
 
 /** The time the rollout has after the migration: the apply, a node, the image pull, the probes, and a revert. */
 export const GCP_ROLLOUT_MARGIN_SECONDS = 30 * 60
-/** A run stops waiting for its candidate this long after it started: the queue, the build, the migration, the rollout. */
-export const GCP_RUN_DEADLINE_MS = (GCP_BUILD_QUEUE_SECONDS + GCP_BUILD_TIMEOUT_SECONDS + GCP_MIGRATION_TIMEOUT_SECONDS + GCP_ROLLOUT_MARGIN_SECONDS)
-	* 1000
+/** How long a deploy waits until its restore point is stored: the first backup of a new instance, or the log's last minutes. */
+export const GCP_RESTORE_POINT_WAIT_SECONDS = 15 * 60
+/**
+ * A run stops waiting for its candidate this long after it started: the queue, the build, the restore point, the
+ * migration, the rollout.
+ */
+export const GCP_RUN_DEADLINE_MS = 1000
+	* (GCP_BUILD_QUEUE_SECONDS + GCP_BUILD_TIMEOUT_SECONDS + GCP_RESTORE_POINT_WAIT_SECONDS + GCP_MIGRATION_TIMEOUT_SECONDS + GCP_ROLLOUT_MARGIN_SECONDS)
 /** The run log's word for a submitted run whose write the Deployment does not show. */
 const UNCONFIRMED = 'rollout_unconfirmed'
 
