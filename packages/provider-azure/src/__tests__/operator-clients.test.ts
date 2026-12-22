@@ -6,6 +6,7 @@ import { armResourcePath, AzureError, AzureSignInError } from '../azure/arm'
 import { DEPLOYMENTS_API_VERSION, deploymentsClient } from '../azure/deployments'
 import { KEY_VAULT_DATA_API_VERSION, keyVaultClient, MAX_VAULT_SECRET_BYTES } from '../azure/key-vault'
 import { type AzureCliRunner, azureOperatorTokens } from '../installation/operator-tokens'
+import { platformGroupTemplate } from '../installation/platform-services'
 import { armError, FAKE_SCOPE, fakeArm, type FakeArmResult } from './helpers/fake-arm'
 
 async function failure(call: Promise<unknown>): Promise<Error> {
@@ -18,9 +19,10 @@ async function failure(call: Promise<unknown>): Promise<Error> {
 	throw new Error('the call did not fail')
 }
 
+const TEMPLATE = platformGroupTemplate([])
+
 describe('a deployment', () => {
 	const PATH = armResourcePath(FAKE_SCOPE, 'Microsoft.Resources', ['deployments', 'fabrika-services'])
-	const TEMPLATE = { contentVersion: '1.0.0.0', resources: [] }
 	const state = (provisioningState: string, correlationId = 'ours', error?: unknown) => ({
 		properties: { provisioningState, correlationId, ...(error === undefined ? {} : { error }) },
 	})
@@ -81,6 +83,14 @@ describe('a deployment', () => {
 		expect(await failure(deployments([missing, state('Running')]).deploy())).toMatchObject({ code: 'timeout' })
 	})
 
+	test('a template with a parameter is refused before anything is sent', async () => {
+		const { options, calls } = fakeArm(DEPLOYMENTS_API_VERSION, {})
+		const template = { ...TEMPLATE, parameters: { password: { type: 'securestring' } } } as const
+		const failed = await failure(deploymentsClient(options, FAKE_SCOPE).deploy({ name: 'fabrika-services', template, timeoutMs: 1 }))
+		expect(failed.message).toContain('takes parameters')
+		expect(calls).toEqual([])
+	})
+
 	test('a refused template fails at once, and so does a read refused for good', async () => {
 		const refused = deployments([missing], armError('InvalidTemplate', 400))
 		expect(await failure(refused.deploy())).toMatchObject({ code: 'InvalidTemplate' })
@@ -112,6 +122,14 @@ describe("a key vault's secrets", () => {
 		expect(await reading('SecretNotFound', 404)).toBeNull()
 		expect(await failure(reading('VaultNotFound', 404))).toMatchObject({ code: 'VaultNotFound' })
 		expect(await failure(reading('Forbidden', 403))).toMatchObject({ code: 'Forbidden' })
+	})
+
+	test('a write refused because the secret was deleted says how to recover it', async () => {
+		const { client } = vault({ [`PUT ${PATH}`]: () => armError('Conflict', 409) })
+		const failed = await failure(client.writeSecret('fabrika-iam-rpc-key', 'a-value'))
+		expect(failed).toMatchObject({ code: 'Conflict', status: 409, retryable: false })
+		expect(failed.message).toContain('az keyvault secret recover')
+		expect(failed.message).not.toContain('a-value')
 	})
 
 	test('an answer about another secret or without a version is none', async () => {
@@ -198,7 +216,7 @@ describe("the operator's tokens", () => {
 				return Promise.resolve()
 			},
 		}, FAKE_SCOPE)
-		const failed = await failure(client.deploy({ name: 'fabrika-services', template: {}, timeoutMs: 60_000 }))
+		const failed = await failure(client.deploy({ name: 'fabrika-services', template: TEMPLATE, timeoutMs: 60_000 }))
 		expect(failed).toBeInstanceOf(AzureSignInError)
 		expect(failed.message).toContain('az login')
 		expect([sleeps, calls.length]).toEqual([1, 1])
