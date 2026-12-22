@@ -57,7 +57,7 @@ describe('the Bun version', () => {
 
 	test("the platform services' and the proxy's images run the same Bun, pinned by digest", async () => {
 		const version = (await readRepoFile('.bun-version')).trim()
-		for (const path of ['packages/provider-aws/platform.Dockerfile', 'packages/proxy/Dockerfile']) {
+		for (const path of ['packages/provider-aws/platform.Dockerfile', 'packages/provider-azure/platform.Dockerfile', 'packages/proxy/Dockerfile']) {
 			const images = [...(await readRepoFile(path)).matchAll(/^FROM (oven\/bun\S*)/gm)].map((match) => match[1])
 			expect(images.length, path).toBeGreaterThan(0)
 			for (const image of images) {
@@ -67,10 +67,15 @@ describe('the Bun version', () => {
 	})
 
 	test('one digest across the images that pin one, since Docker follows the digest and not the tag beside it', async () => {
-		const paths = ['packages/provider-zerops/sandbox/Dockerfile', 'packages/provider-aws/platform.Dockerfile', 'packages/proxy/Dockerfile']
+		const paths = [
+			'packages/provider-zerops/sandbox/Dockerfile',
+			'packages/provider-aws/platform.Dockerfile',
+			'packages/provider-azure/platform.Dockerfile',
+			'packages/proxy/Dockerfile',
+		]
 		const recipes = await Promise.all(paths.map(readRepoFile))
 		const digests = recipes.flatMap((recipe) => [...recipe.matchAll(/^FROM oven\/bun\S*@(sha256:[0-9a-f]{64})/gm)].map((match) => match[1]))
-		expect(digests).toHaveLength(4)
+		expect(digests).toHaveLength(6)
 		expect(new Set(digests).size).toBe(1)
 	})
 

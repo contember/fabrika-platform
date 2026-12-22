@@ -69,7 +69,10 @@ bun test
   together. **A new Resource Manager call of any client adds its action to `CONTROL_ACTIONS` in `template.ts`**, or
   Azure refuses it on an installation: the role holds no wildcard on purpose. `coordinates.ts` is the
   `fabrika_coordinates` envelope (ADR-0092 §3) that both the template's deployment and the OpenTofu module answer,
-  and its strict reader.
+  and its strict reader. `images.ts` is the registry run that builds the services' image, scheduled by nothing yet.
+- **`platform.Dockerfile`**: the services' image, step for step AWS's with `database-ca.pem` added; a test holds the two
+  recipes together, so a change to one goes into both. `bun run platform-image:check` builds it from the commit and
+  checks what it holds (needs docker; CI runs it).
 - **The OpenTofu module (`tofu/installation/`) holds what the template holds, and changes with it.** Its role actions,
   conditions and registry settings are `tofu/installation/generated/foundation.json`, generated from the rendered
   template (`src/tofu/foundation.ts`, `bun run tofu:foundation`): a change to the template's rights regenerates it in

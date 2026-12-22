@@ -71,6 +71,7 @@ describe('the task', () => {
 		expect(AZURE_BUILD_TASK).toBe(
 			[
 				'version: v1.1.0',
+				'stepTimeout: 3600',
 				'steps:',
 				'  - cmd: bash -c \'rm -rf -- fabrika.generated.Dockerfile fabrika.generated.Dockerfile.dockerignore && printf "%s\\n" "fabrika.generated.Dockerfile" "fabrika.generated.Dockerfile.dockerignore" > fabrika.generated.Dockerfile.dockerignore && printf "%s" "$FABRIKA_DOCKERFILE" | base64 -d > fabrika.generated.Dockerfile\'',
 				'    env:',

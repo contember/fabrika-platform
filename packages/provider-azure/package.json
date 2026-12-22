@@ -18,6 +18,7 @@
 	"scripts": {
 		"typecheck": "tsrs --build tsconfig.test.json",
 		"test": "bun test",
+		"platform-image:check": "bun src/__tests__/helpers/platform-image-check.ts",
 		"tofu:foundation": "bun src/tofu/foundation.ts",
 		"tofu:check": "FABRIKA_TEST_TOFU_BIN=tofu bun test src/tofu/__tests__/tofu.live.test.ts"
 	},

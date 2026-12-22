@@ -223,6 +223,8 @@ jobs:
       - name: Build and start the proxy image
         run: bun run --filter @fabrika/provider-aws proxy-image:check
 
+  # The platform services' image of each cloud that builds one: AWS's, then Azure's, which shares its layers and so its
+  # job. The name says AWS alone because the ruleset of `main` requires the job by it.
   platform-image:
     name: Build the AWS platform services' image
     needs: nightly-gate
@@ -241,6 +243,9 @@ jobs:
 
       - name: Build the platform services' image and check what it holds
         run: bun run --filter @fabrika/provider-aws platform-image:check
+
+      - name: Build the platform services' image for Azure and check what it holds
+        run: bun run --filter @fabrika/provider-azure platform-image:check
 
   # The Cloudflare deploy runner's image: the commit's archive built by `packages/runner-container/Dockerfile` for
   # linux/amd64, as an installation's sidecar workflow builds it from its pinned checkout, its Node and OpenSSL versions

@@ -58,6 +58,8 @@ function taskYaml(withSecret: boolean): string {
 	const secret = withSecret ? `--secret id=${SOURCE_MAP_UPLOAD_SECRET},env=${SOURCE_MAP_KEY_VARIABLE} ` : ''
 	return [
 		'version: v1.1.0',
+		// Without it the registry stops every step after ten minutes, whatever the run's own limit is.
+		`stepTimeout: ${AZURE_BUILD_TIMEOUT_SECONDS}`,
 		'steps:',
 		// The ignore file first (the two names, so it cannot read as absent), then the Dockerfile from its base64.
 		`  - cmd: bash -c 'rm -rf -- ${BUILD_DOCKERFILE} ${BUILD_IGNORE} && printf "%s\\n" "${BUILD_DOCKERFILE}" "${BUILD_IGNORE}" > ${BUILD_IGNORE} && printf "%s" "$FABRIKA_DOCKERFILE" | base64 -d > ${BUILD_DOCKERFILE}'`,
