@@ -51,7 +51,9 @@ In the order an operator meets them; each is done when its part of the reference
    (its `FileObjectStore`), with the identity endpoint kept from the application's own code.
 7. **No suite runs the module or the checks**: the OpenTofu module planned against a mock provider in CI (as
    provider-aws's `tofu` job does, with the lock file of item 1), and the reference page's live checks as a suite gated on `FABRIKA_LIVE_AZURE_*`
-   that nothing in CI sets.
+   that nothing in CI sets. Nor does CI run the server half of `packages/platform-node`'s `postgres-tls.test.ts`
+   (`FABRIKA_TEST_POSTGRES_TLS_URL` and `_CA`), which holds that Bun checks a database server's certificate and name:
+   a Bun upgrade could change it unseen.
 8. **Parity after a first installation**: the registry run's log relay, a backup before destructive migrations and the
    backup view (N11), a restore runbook, the console's registration form (N10), `claimedResources`, removing a
    namespace's Azure resources, and a record of what an installation pays for at rest (as ADR-0095 for AWS).

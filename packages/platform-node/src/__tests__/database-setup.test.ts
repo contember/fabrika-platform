@@ -90,6 +90,26 @@ describe("the services' users and databases", () => {
 		expect(String(failure)).not.toContain(PASSWORDS.control)
 	})
 
+	test("a failed connection is named by the error's code; a code of another form, which may quote anything, is left out", async () => {
+		const failing = (fields: object): DatabaseSetupSession => ({
+			count: async () => Promise.reject(Object.assign(new Error('to postgres://fabrika_admin:secret@host'), fields)),
+			execute: async () => {},
+		})
+		const cases: readonly (readonly [object, string])[] = [
+			[{ code: 'ERR_TLS_CERT_ALTNAME_INVALID' }, ' (ERR_TLS_CERT_ALTNAME_INVALID)'],
+			[{ errno: -2, code: 'ENOENT' }, ' (ENOENT)'],
+			[{ errno: -1, code: 'EPERM' }, ' (EPERM)'],
+			// The statement's SQLSTATE says more than the driver's own code beside it.
+			[{ errno: '42501', code: 'ERR_POSTGRES_SERVER_ERROR' }, ' (SQLSTATE 42501)'],
+			[{ code: 'postgres://fabrika_admin:secret@host' }, ''],
+			[{}, ''],
+		]
+		for (const [fields, cause] of cases) {
+			const failure = await runDatabaseSetup('cloud', failing(fields), steps()).catch((error: unknown) => error)
+			expect(String(failure)).toBe(`Error: cloud: the database setup failed at the user fabrika_iam${cause}`)
+		}
+	})
+
 	test('a password of another form is refused before any statement is built', () => {
 		expect(() => databaseSetupSteps('cloud', { ...PASSWORDS, operations: "x'; DROP DATABASE fabrika_iam; --" })).toThrow(
 			"cloud: operations's database password is not 32 to 128 letters and digits",

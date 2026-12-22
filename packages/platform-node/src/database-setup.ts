@@ -124,22 +124,28 @@ export interface DatabaseSetupSession {
 	execute(statement: string): Promise<void>
 }
 
-/** A SQLSTATE: five digits or upper-case letters, which never carry a statement's text. */
-const SQLSTATE = /^[0-9A-Z]{5}$/
+/** A SQLSTATE: five digits or upper-case letters, a digit among them (`EPERM` is none), which never carry a statement's text. */
+const SQLSTATE = /^(?=.*\d)[0-9A-Z]{5}$/
 
-/** The SQLSTATE a driver's error carries (Bun's PostgreSQL client in `errno`, others in `code`), or `null`. */
-function sqlState(error: unknown): string | null {
-	if (typeof error !== 'object' || error === null) return null
-	for (const field of ['errno', 'code']) {
-		const value: unknown = Reflect.get(error, field)
-		if (typeof value === 'string' && SQLSTATE.test(value)) return value
-	}
-	return null
+/** A driver's or a system's error code (`ERR_TLS_CERT_ALTNAME_INVALID`, `ENOENT`): a constant, never a message. */
+const ERROR_CODE = /^[A-Z][A-Z0-9_]{2,63}$/
+
+/**
+ * Why a driver's call failed, as far as it can be printed: the SQLSTATE of a refused statement (Bun's PostgreSQL client
+ * holds it in `errno`, others in `code`), else the code of a failed connection, or nothing.
+ */
+function failureCause(error: unknown): string {
+	if (typeof error !== 'object' || error === null) return ''
+	const values: unknown[] = ['errno', 'code'].map((field) => Reflect.get(error, field))
+	for (const value of values) if (typeof value === 'string' && SQLSTATE.test(value)) return ` (SQLSTATE ${value})`
+	for (const value of values) if (typeof value === 'string' && ERROR_CODE.test(value)) return ` (${value})`
+	return ''
 }
 
 /**
- * Runs the setup's steps in order. A failing step is reported by its label and the driver's SQLSTATE alone: a
- * statement carries a verifier, and a driver's error may quote it. A check that answers a row fails the setup.
+ * Runs the setup's steps in order. A failing step is reported by its label and the error's code alone: a statement
+ * carries a verifier, and a driver's error may quote it. The connection opens at the first step, so a failed one is
+ * reported there. A check that answers a row fails the setup.
  */
 export async function runDatabaseSetup(cloud: string, session: DatabaseSetupSession, steps: readonly DatabaseSetupStep[]): Promise<void> {
 	for (const step of steps) {
@@ -149,8 +155,7 @@ export async function runDatabaseSetup(cloud: string, session: DatabaseSetupSess
 			else if (step.kind === 'ensure') await session.execute((await session.count(step.probe, step.params)) > 0 ? step.update : step.create)
 			else held = (await session.count(step.probe, step.params)) === 0
 		} catch (error) {
-			const state = sqlState(error)
-			throw new Error(`${cloud}: the database setup failed at ${step.label}${state === null ? '' : ` (SQLSTATE ${state})`}`)
+			throw new Error(`${cloud}: the database setup failed at ${step.label}${failureCause(error)}`)
 		}
 		if (!held) throw new Error(`${cloud}: the database setup's check of ${step.label} does not hold`)
 	}
