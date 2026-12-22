@@ -38,8 +38,9 @@ In the order an operator meets them; each is done when its part of the reference
 3. **The platform's services and its proxy are built and were never deployed**: IAM, Control and Operations with their
    scheduled jobs, the job that sets the database up, and the proxy with its hosts' certificates come from the
    installation model (ADR-0092), with the registry runs that build their two images.
-4. **No `platform init`**: `install`, `upgrade` and `admin` are built and never run against a subscription. Missing is the
-   sidecar repository with its workflow and the deployer identity with a GitHub OIDC federated credential.
+4. **The installation's commands are built and were never run against a subscription**: `install`, `upgrade`, `admin`, and
+   `init`, which makes the sidecar repository with its workflow and the deployer identity with a GitHub OIDC federated
+   credential.
 5. **No namespace proxy**: no public entry to an application, no custom domains or managed certificates, no
    `republish`. **And no application logs**: a namespace's environment hands its logs to Azure Monitor and nothing makes
    the diagnostic setting that would keep them. Control makes one with the environment, into a workspace of the

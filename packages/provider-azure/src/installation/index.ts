@@ -1,13 +1,23 @@
 // The Azure installation's commands (`fabrika platform <command> --provider=azure`), which the CLI loads from
 // `@fabrika/provider-azure/installation` through the open installation contract. `guide` prints the procedure and `plan`
 // the foundation's template for the operator to deploy: neither calls Azure. `install` and `upgrade` do, with the
-// operator's own sign-in (`run.ts`), and `admin` reads the vaults with it and calls IAM (`admin.ts`).
+// operator's own sign-in (`run.ts`), `admin` reads the vaults with it and calls IAM (`admin.ts`), and `init` makes the
+// sidecar repository whose workflow upgrades from then on (`init.ts`).
 
-import { confirmations } from '@fabrika/installation-init'
+import {
+	configureEnvironment,
+	confirmations,
+	ghRepoExists,
+	githubRepositoryIds,
+	scaffoldSidecarRepository,
+	setGithubSubjectClaims,
+	triggerPlatformWorkflow,
+} from '@fabrika/installation-init'
 import type { InstallationCli, InstallationCommand } from '@fabrika/provider-contract/installation'
 import { fileURLToPath } from 'node:url'
 import { parseAzureAdminArgs, runAzureAdmin } from './admin'
 import { type AzureCoordinates, readAzureCoordinates } from './coordinates'
+import { parseAzureInitArgs, runAzureInit } from './init'
 import { type AzureInstallationChoices, azureInstallationModel } from './model'
 import { parseAzurePlatformArgs } from './options'
 import { azureCheckedOutRelease } from './release'
@@ -30,6 +40,8 @@ Commands:
   fabrika platform upgrade --provider=azure --coordinates=<file> --base-image=<image@sha256:...>
                          [--mcp-authoring=<on|off>] [--yes]
   fabrika platform admin --provider=azure --coordinates=<file> --email=<address> [--reissue]
+  fabrika platform init --provider=azure --coordinates=<file> --base-image=<image@sha256:...> --repo=<owner>/<name>
+                         --tag=<vX.Y.Z> [--checkout=<path>] [--yes]
 
 \`install\` brings the platform up over a deployed foundation, or goes on with one that stopped before its services were
 deployed; \`upgrade\` brings an installation to the release checked out, and finishes an install that stopped after. Both
@@ -55,6 +67,15 @@ and admits the first administrator. It asks nothing, and a second run admits nob
   --reissue                                                          replace an enrollment that is still outstanding
 Where no mail service is set it prints the enrollment URL once, alone on stdout. The URL sets the first password.
 
+\`init\` makes the sidecar repository of an installation that exists: a private repository whose workflow upgrades it at
+the tag \`fabrika.ref\` pins, signed in through GitHub's OIDC tokens with no key stored. It needs your Azure sign-in, with
+the right to make and assign roles in both groups, and \`gh\` signed in. It asks before each step that leaves this machine;
+run again it refreshes the workflow and the rights and keeps the pin.
+  --repo                     FABRIKA_AZURE_SIDECAR_REPO              the sidecar repository, created when it is missing
+  --tag                      FABRIKA_PLATFORM_TAG                    the published release a new sidecar pins
+  --checkout                                                         its local checkout, outside any other repository;
+                                                                     ./fabrika-azure-<name> unless named
+
 \`plan\` prints the Resource Manager template of the installation's foundation (its two resource groups, the virtual
 network, the registry, Control's identity and its rights, and the identities, the network, the managed environment, the
 logs, the database, the storage and the key vaults of the platform's own services) and calls nothing. The template is
@@ -77,7 +98,7 @@ Each option is also read from the variable beside it:
   --control-identity         FABRIKA_AZURE_CONTROL_IDENTITY          fabrika-control unless named
 `
 
-const COMMANDS: readonly InstallationCommand[] = ['plan', 'install', 'upgrade', 'admin', 'guide']
+const COMMANDS: readonly InstallationCommand[] = ['plan', 'install', 'upgrade', 'admin', 'init', 'guide']
 
 /** The operator's guide of this release, shipped beside this module. */
 export const readAzureInstallationGuide = (): Promise<string> => Bun.file(fileURLToPath(new URL('./guide.md', import.meta.url))).text()
@@ -210,6 +231,31 @@ export const installationCli: InstallationCli = {
 				// The run's lines go to stderr, so stdout holds the enrollment URL alone and can be piped into a secret store.
 				log: (line) => console.error(line),
 				print: (line) => process.stdout.write(`${line}\n`),
+			})
+			return
+		}
+		if (command === 'init') {
+			const options = parseAzureInitArgs(argv, process.env)
+			const log = (line: string): void => console.info(line)
+			await runAzureInit({
+				options,
+				coordinates: await readAzureCoordinatesFile(options.coordinatesFile),
+				github: {
+					repositoryExists: (repo) => ghRepoExists(repo),
+					scaffold: (input) => scaffoldSidecarRepository(input),
+					repositoryIds: githubRepositoryIds,
+					setSubjectClaims: setGithubSubjectClaims,
+					configureEnvironment: (config) => configureEnvironment(config),
+					triggerWorkflow: (repo) => triggerPlatformWorkflow(repo),
+				},
+				confirmations: confirmations(
+					options.unattended,
+					process.stdin,
+					log,
+					"creates or pushes the sidecar repository, deploys the identity its workflow signs in as and writes the sidecar's GitHub Environment",
+				),
+				log,
+				action: (title, lines) => log(`\n${title}\n${lines.map((line) => `  ${line}`).join('\n')}\n`),
 			})
 			return
 		}
