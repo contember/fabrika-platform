@@ -67,6 +67,15 @@ export class AzureError extends Error {
 	}
 }
 
+/**
+ * A token source's failure only its reader can mend (`installation/operator-tokens.ts`: sign in with `az login`). A
+ * client passes it on as it is, and it is no `AzureError`, so nothing repeats the call. Its message says what to do and
+ * holds no value.
+ */
+export class AzureSignInError extends Error {
+	override readonly name = 'AzureSignInError'
+}
+
 /** A field path of a schema's refusal as a detail: its names and indices, any segment of another form shown as `?`. */
 export function answerPath(path: readonly PropertyKey[]): string {
 	const shown = path.map((
@@ -313,7 +322,8 @@ export function azureJsonClient(options: ArmClientOptions, isPath: (path: string
 			let token: string
 			try {
 				token = await untilAborted(options.tokens.token(), aborted)
-			} catch {
+			} catch (error) {
+				if (error instanceof AzureSignInError) throw error
 				throw interrupted(0, null, fail('credentials', 0, null, true))
 			}
 			let response: Response
