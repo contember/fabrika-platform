@@ -240,6 +240,7 @@ describe('the foundation template', () => {
 				tenantId: '[subscription().tenantId]',
 				sku: { family: 'A', name: 'standard' },
 				enableRbacAuthorization: true,
+				accessPolicies: [],
 				enableSoftDelete: true,
 				softDeleteRetentionInDays: 90,
 				enablePurgeProtection: true,

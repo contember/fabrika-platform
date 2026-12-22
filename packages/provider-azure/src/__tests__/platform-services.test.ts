@@ -330,6 +330,12 @@ describe("the services' template", () => {
 		refused(withVariables('control', { values: { FABRIKA_AZURE_REGISTRY: 'other' } })).toThrow("the template's own")
 		refused(withVariables('control', { secretVersions: { FABRIKA_CONTROL_RUN_LOGS_BUCKET: VERSION } })).toThrow("the template's own")
 		refused(withVariables('operations', { secretVersions: { FABRIKA_EMAIL_PROVIDER: VERSION } })).toThrow('operations reads no FABRIKA_EMAIL_PROVIDER')
+		refused(withVariables('operations', { values: { FABRIKA_EMAIL_PROVIDER: 'x' } })).toThrow('operations reads no FABRIKA_EMAIL_PROVIDER')
+		// The model's names for several variables, which are none themselves.
+		for (const name of ['email', 'FABRIKA_CONTROL_RUN_LOGS']) {
+			refused(withVariables('control', { values: { [name]: 'x' } })).toThrow(`control reads no ${name}`)
+			refused(withVariables('control', { secretVersions: { [name]: VERSION } })).toThrow(`control reads no ${name}`)
+		}
 		refused(withVariables('iam', { without: 'ISSUER', secretVersions: { ENVIRONMENT: VERSION } })).toThrow('it is a plain value')
 		refused(withVariables('iam', { secretVersions: { FABRIKA_IAM_RPC_KEY: 'latest' } })).toThrow('no version of a secret')
 		refused({ ...input, baseImage: 'docker.io/oven/bun:latest' }).toThrow('base image')
