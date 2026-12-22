@@ -1,7 +1,8 @@
-import { RpcError } from '@fabrika/app'
+import { RpcError, type RpcFetch } from '@fabrika/app'
 import type { PrincipalListItem } from '@fabrika/iam-contract'
 import type { createControlClient } from './api'
 import type { ConsoleCaller } from './console-access'
+import { quietIamClient } from './iam'
 
 /**
  * What IAM says of the person an application names as its owner (`AppDto.ownerId`). Control keeps the id alone and never
@@ -32,9 +33,25 @@ export async function readOwner(
 	}
 }
 
-/** The people the picker offers: a disabled account can answer nobody, and the current owner is no change. */
-export function offeredOwners(people: readonly PrincipalListItem[], ownerId: string | null): PrincipalListItem[] {
-	return people.filter((person) => person.status !== 'disabled' && person.id !== ownerId)
+/** The people the picker offers for a search. `limited` says IAM holds more matches than it returned. */
+export interface OwnerCandidates {
+	readonly people: readonly PrincipalListItem[]
+	readonly limited: boolean
+}
+
+const CANDIDATES_PAGE = 20
+
+/**
+ * Active people whose name or email holds the words, the current owner left out: that is no change. IAM filters by
+ * status, so disabled accounts take no place of the page. Null when IAM refuses or cannot be reached.
+ */
+export async function findOwnerCandidates(query: string, ownerId: string | null, fetcher: RpcFetch = fetch): Promise<OwnerCandidates | null> {
+	try {
+		const page = await quietIamClient(fetcher).principals.list({ type: 'user', status: 'active', q: query, limit: CANDIDATES_PAGE })
+		return { people: page.items.filter((person) => person.id !== ownerId), limited: page.nextCursor !== null }
+	} catch {
+		return null
+	}
 }
 
 /**

@@ -36,7 +36,10 @@ export function useOwner(ownerId: string | null): OwnerRead | null {
 
 /** The owner in a page's head, with the words a person who cannot be named takes. */
 export function OwnerName({ ownerId }: { ownerId: string | null }) {
-	const owner = useOwner(ownerId)
+	return <OwnerLabel ownerId={ownerId} owner={useOwner(ownerId)} />
+}
+
+export function OwnerLabel({ ownerId, owner }: { ownerId: string | null; owner: OwnerRead | null }) {
 	if (ownerId === null) return <>no owner</>
 	if (owner?.kind === 'person') {
 		return (

@@ -3,11 +3,13 @@
 
 import type { PrincipalListItem } from '@fabrika/iam-contract'
 import { describe, expect, test } from 'bun:test'
+import type { ReactNode } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
-import { OwnerSection } from '../components/app-detail/OwnerSection'
+import { OwnerChoices, OwnerLine, OwnerSection } from '../components/app-detail/OwnerSection'
+import { OwnerLabel } from '../components/app/OwnerName'
 import { type AppDto, type ConsoleAccessDto, type ControlFetch, createControlClient } from '../lib/api'
 import { ConsoleAccessContext } from '../lib/console-caller'
-import { offeredOwners, saveOwner } from '../lib/owner'
+import { findOwnerCandidates, type OwnerCandidates, type OwnerRead, saveOwner } from '../lib/owner'
 
 const app = (ownerId: string | null): AppDto => ({
 	id: 'notes',
@@ -50,20 +52,68 @@ describe('the owner controls', () => {
 	test('a caller without app.manage at the application changes nothing', () => {
 		expect(controls('ada', { access: reader })).toEqual([])
 	})
+})
 
-	test('the picker leaves out disabled accounts and the current owner', () => {
-		const person = (id: string, status: PrincipalListItem['status']): PrincipalListItem => ({
-			id,
-			type: 'user',
-			label: id,
-			email: null,
-			externalId: null,
-			status,
-			affiliation: 'internal',
-			createdAt: 1,
+describe('who the owner is', () => {
+	const text = (node: ReactNode) => renderToStaticMarkup(<>{node}</>).replace(/<[^>]+>/g, '')
+	const ada = { kind: 'person', label: 'Ada', email: 'ada@example.test', disabled: false } as const
+	const states: [string, string | null, OwnerRead | null, string, string][] = [
+		['nobody', null, null, 'No owner', 'no owner'],
+		['a name still being read', 'id-1', null, 'id-1 · reading the name…', 'owner…'],
+		['a person', 'id-1', ada, 'Ada ada@example.test', 'owner Ada'],
+		['a disabled account', 'id-1', { ...ada, disabled: true }, 'Ada ada@example.test· the account is disabled', 'owner Ada (account disabled)'],
+		['an account that is gone', 'id-1', { kind: 'gone' }, 'id-1 · the account no longer exists', 'owner’s account is gone'],
+		[
+			'a person IAM did not name',
+			'id-1',
+			{ kind: 'unread', problem: 'forbidden' },
+			'id-1 · the name is not readable',
+			'owner’s name not readable',
+		],
+	]
+	test.each(states)('%s', (_state, ownerId, owner, inSettings, inHead) => {
+		expect(text(<OwnerLine ownerId={ownerId} owner={owner} />)).toBe(inSettings)
+		expect(text(<OwnerLabel ownerId={ownerId} owner={owner} />)).toBe(inHead)
+	})
+})
+
+describe('the picker', () => {
+	const person = (id: string): PrincipalListItem => ({
+		id,
+		type: 'user',
+		label: id,
+		email: `${id}@example.test`,
+		externalId: null,
+		status: 'active',
+		affiliation: 'internal',
+		createdAt: 1,
+	})
+	const choices = (found: OwnerCandidates | null | undefined) =>
+		renderToStaticMarkup(<OwnerChoices found={found} selected="ada" onSelect={() => undefined} />)
+
+	test('asks IAM for active people only and leaves out the current owner', async () => {
+		const bodies: unknown[] = []
+		const found = await findOwnerCandidates('a', 'kim', async (_url, init) => {
+			bodies.push(JSON.parse(String(init?.body)))
+			return Response.json({ result: { items: [person('ada'), person('kim')], nextCursor: 'older' } })
 		})
-		const people = [person('ada', 'active'), person('bob', 'disabled'), person('eve', 'invited'), person('kim', 'active')]
-		expect(offeredOwners(people, 'kim').map(({ id }) => id)).toEqual(['ada', 'eve'])
+		expect(bodies).toEqual([{ method: 'principals.list', input: { type: 'user', status: 'active', q: 'a', limit: 20 } }])
+		expect(found).toEqual({ people: [person('ada')], limited: true })
+	})
+
+	test('a refusal or an outage of IAM is no list', async () => {
+		expect(await findOwnerCandidates('', null, async () => new Response('', { status: 403 }))).toBeNull()
+		expect(choices(null)).toContain('People could not be read')
+		expect(choices(undefined)).toContain('Reading people…')
+	})
+
+	test('a cut list says so and never that nobody matches', () => {
+		expect(choices({ people: [person('ada')], limited: true })).toContain('Search by name or email to find the rest.')
+		expect(choices({ people: [], limited: true })).not.toContain('No other active person')
+		expect(choices({ people: [], limited: false })).toContain('No other active person matches.')
+		const whole = choices({ people: [person('ada'), person('eve')], limited: false })
+		expect(whole).not.toContain('class="hint"')
+		expect(whole.match(/checked=""/g)).toHaveLength(1)
 	})
 })
 
