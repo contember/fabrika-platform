@@ -67,6 +67,11 @@ function withTarget(namespace: ProviderDeploymentNamespace, nextTarget: Provider
 	}
 }
 
+const PUBLIC_ACCESS = {
+	choices: [{ id: 'pier', label: 'Pier', description: 'Reached at the pier.' }],
+	installation: 'pier',
+}
+
 function namespacedProvider(recording: ProviderRecording): ControlProvider {
 	return {
 		id: 'harbor',
@@ -98,6 +103,7 @@ function namespacedProvider(recording: ProviderRecording): ControlProvider {
 				return withTarget(input.namespace, target('reconciled'))
 			},
 			operator: {
+				publicAccess: PUBLIC_ACCESS,
 				presets: [{
 					id: 'shared',
 					label: 'Shared',
@@ -229,8 +235,9 @@ describe('deployment namespace API', () => {
 		const { deps } = makeDeps(namespacedProvider(recording))
 
 		const listed = await rpcResult(rpcRequest('namespaces.list'), deps)
-		const listBody: { operator: { presets: Array<{ id: string }> } } = await listed.json()
+		const listBody: { operator: { presets: Array<{ id: string }>; publicAccess: unknown } } = await listed.json()
 		expect(listBody.operator.presets.map((preset) => preset.id)).toEqual(['shared'])
+		expect(listBody.operator.publicAccess).toEqual(PUBLIC_ACCESS)
 
 		const planned = await rpcResult(
 			rpcRequest('namespaces.plan', { id: 'apps-prod', env: 'prod', preset: 'shared' }),

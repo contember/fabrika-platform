@@ -1,4 +1,4 @@
-// The namespace form asks how a new namespace is reached: it cannot change later, and the wrong one is unreachable.
+// The namespace form asks how a new namespace is reached: it cannot change later.
 
 import { buildRouteTree, createMemoryNavigationAdapter, Router } from '@buzola/router'
 import { BuzolaProvider, Outlet } from '@buzola/router/react'

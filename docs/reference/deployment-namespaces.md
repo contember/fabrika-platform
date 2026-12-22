@@ -629,7 +629,9 @@ asks for it, because it cannot change later, and preselects the installation's o
 On Zerops that is `zerops-subdomain` when Control's address (`FABRIKA_CONTROL_DOMAIN`)
 is a generated `.zerops.app` host, else `custom-domain`. When Control has no usable
 address, the form warns and preselects nothing. The CLI keeps its default,
-`custom-domain`; pass `--public-access=zerops-subdomain` there. A failed placement renders its failure code beside the message.
+`custom-domain`; pass `--public-access=zerops-subdomain` there.
+
+A failed placement renders its failure code beside the message.
 Removal confirms against the provider facts it will leave behind. Its namespace signature renders only provider-authored safe facts and
 instructions. The app detail screen lists compatible `ready` namespaces and
 allows a pre-deploy assignment change without interpreting the app's provider

@@ -151,8 +151,8 @@ export default createPage()
 								<p className="notice notice-bad" role="alert">
 									<Icon name="alert" size={16} />
 									<span>
-										The console could not read how this installation itself is reached, so nothing is preselected. A namespace with the wrong access is
-										unreachable: check with whoever installed fabrika before you create it.
+										The console could not read how this installation itself is reached, so nothing is preselected. The choice is permanent: check with whoever
+										installed fabrika before you create it.
 									</span>
 								</p>
 							)}
