@@ -68,7 +68,7 @@ bun test
 - **The OpenTofu module (`tofu/installation/`) holds what the template holds, and changes with it.** Its role actions,
   conditions and registry settings are `tofu/installation/generated/foundation.json`, generated from the rendered
   template (`src/tofu/foundation.ts`, `bun run tofu:foundation`): a change to the template's rights regenerates it in
-  the same commit, and `foundation.test.ts` fails while it is stale. `tofu.live.test.ts` applies the module to a mock
+  the same commit, and `foundation.test.ts` fails while it is stale. `tofu.live.test.ts` plans the module against a mock
   provider and compares it with the template; it runs only with `FABRIKA_TEST_TOFU_BIN`, and the module has no lock
   file and no CI job yet (`tofu/README.md`).
 - **`azure/identity.ts`**: `managedIdentityTokens(options)`: the bearer tokens of the managed identity the container

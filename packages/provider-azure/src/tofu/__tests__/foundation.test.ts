@@ -1,7 +1,13 @@
 import { describe, expect, test } from 'bun:test'
 import { REPOSITORY_READER_ROLE } from '../../azure/placement'
 import { AZURE_COORDINATES_VERSION } from '../../installation/coordinates'
-import { CONTROL_ACTIONS, REPOSITORY_WRITER_ROLE, repositoryWriteCondition, ROLE_ASSIGNER_ROLE, roleAssignerCondition } from '../../installation/template'
+import {
+	CONTROL_ACTIONS,
+	REPOSITORY_WRITER_ROLE,
+	repositoryWriteCondition,
+	ROLE_ASSIGNER_ROLE,
+	roleAssignerCondition,
+} from '../../installation/template'
 import { azureFoundationFacts, isFoundationFileStale } from '../foundation'
 
 describe("the OpenTofu module's facts", () => {

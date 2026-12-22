@@ -49,7 +49,11 @@ The output `fabrika_coordinates` is the envelope fabrika reads (`readAzureCoordi
 Control's identity. It holds no credential. `tofu output -json` prints it.
 
 Removing the resource group or the registry ends the installation: every namespace's environment and every image is in
-them. Keep both out of any plan that would delete them.
+them. Both are under `prevent_destroy`, so a plan that would delete or replace either (a changed `resource_group`,
+`location` or `registry` among them) stops. Removing the installation on purpose means editing the module.
+
+The registry leaves anonymous pull to the provider's default, off. A precondition stops the plan if
+`generated/foundation.json` ever asks for another tier or for anonymous pull, since the module would not apply it.
 
 ## Generated, never edited
 

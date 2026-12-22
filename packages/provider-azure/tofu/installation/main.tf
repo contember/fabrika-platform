@@ -16,6 +16,11 @@ locals {
 resource "azurerm_resource_group" "installation" {
   name     = var.resource_group
   location = var.location
+
+  # Every namespace's environment and identity is in it. Removing the installation on purpose means editing this.
+  lifecycle {
+    prevent_destroy = true
+  }
 }
 
 resource "azurerm_virtual_network" "installation" {
@@ -39,6 +44,18 @@ resource "azurerm_container_registry" "registry" {
   admin_enabled        = local.foundation.registry.admin_enabled
   role_assignment_mode = local.foundation.registry.role_assignment_mode
   # Anonymous pull stays at its default, off: the provider takes the argument only on the Standard and Premium tiers.
+
+  lifecycle {
+    # Every application's image is in it.
+    prevent_destroy = true
+
+    # The module leaves anonymous pull to the provider's default, which holds only while the template keeps it off on
+    # the Basic tier. A template that changes either is one this module no longer follows.
+    precondition {
+      condition     = local.foundation.registry.sku == "Basic" && local.foundation.registry.anonymous_pull_enabled == false
+      error_message = "generated/foundation.json asks for a registry tier or anonymous pull this module does not apply; change main.tf with the template."
+    }
+  }
 }
 
 resource "azurerm_user_assigned_identity" "control" {

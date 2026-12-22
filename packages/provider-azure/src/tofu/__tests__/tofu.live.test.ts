@@ -1,8 +1,10 @@
-// The OpenTofu module of the installation against the template path, run by OpenTofu itself: `tofu test` applies the
-// module to a mock `azurerm` provider (no subscription is reached, nothing is created) and compares each right and
+// The OpenTofu module of the installation against the template path, run by OpenTofu itself: `tofu test` plans the
+// module against a mock `azurerm` provider (no subscription is reached, nothing is created) and compares each right and
 // setting it would apply with what `azureFoundationTemplate` renders, every expected value taken from the renderer or
-// the coordinates reader. Needs a tofu binary: FABRIKA_TEST_TOFU_BIN names it, at the version `tofu/.opentofu-version`
-// pins (`bun run --filter @fabrika/provider-azure tofu:check`). `tofu init` fetches the provider the module pins.
+// the coordinates reader. Every run is a plan, whose computed values the mock's defaults fill: an apply would end in
+// the test's destroy, which the module's `prevent_destroy` refuses. Needs a tofu binary: FABRIKA_TEST_TOFU_BIN names
+// it, at the version `tofu/.opentofu-version` pins (`bun run --filter @fabrika/provider-azure tofu:check`). `tofu init`
+// fetches the provider the module pins.
 //
 // The module has no lock file yet: it was written where no tofu could run. Until one is committed, `init` resolves the
 // exact pinned version and this test does not run in CI; once it is, `init` reads it read-only, as provider-aws's does.
@@ -81,7 +83,9 @@ const document = (address: string, name: string): string =>
 function expectedDocuments(): Readonly<Record<string, unknown>> {
 	const [definition] = ofType('Microsoft.Authorization/roleDefinitions')
 	const assignment = (role: string): unknown =>
-		ofType('Microsoft.Authorization/roleAssignments').find((resource) => String(field(resource, 'properties', 'roleDefinitionId')).includes(`'${role}'`))
+		ofType('Microsoft.Authorization/roleAssignments').find((resource) =>
+			String(field(resource, 'properties', 'roleDefinitionId')).includes(`'${role}'`)
+		)
 	return {
 		'actions': field(definition, 'properties', 'permissions', 0, 'actions'),
 		'address-space': field(ofType('Microsoft.Network/virtualNetworks')[0], 'properties', 'addressSpace', 'addressPrefixes'),
@@ -91,12 +95,15 @@ function expectedDocuments(): Readonly<Record<string, unknown>> {
 	}
 }
 
-/** The test file: one apply against the mocks with every comparison, and two refusals of a choice. */
+/** The test file: one plan against the mocks with every comparison, and two refusals of a choice. */
 function parityTest(): string {
 	const [registry] = ofType('Microsoft.ContainerRegistry/registries')
 	const assigned = (name: string, role: string, condition: string): string[] => [
 		equal(`azurerm_role_assignment.${name}.scope`, REGISTRY_ID),
-		equal(`azurerm_role_assignment.${name}.role_definition_id`, `/subscriptions/${SUBSCRIPTION}/providers/Microsoft.Authorization/roleDefinitions/${role}`),
+		equal(
+			`azurerm_role_assignment.${name}.role_definition_id`,
+			`/subscriptions/${SUBSCRIPTION}/providers/Microsoft.Authorization/roleDefinitions/${role}`,
+		),
 		equal(`azurerm_role_assignment.${name}.principal_id`, PRINCIPAL_ID),
 		equal(`azurerm_role_assignment.${name}.principal_type`, 'ServicePrincipal'),
 		document(`azurerm_role_assignment.${name}.condition`, condition),
@@ -115,10 +122,10 @@ function parityTest(): string {
 				mock('azurerm_role_definition', { role_definition_resource_id: ROLE_ID }),
 			].join('')
 		}}\n`,
-		`variables {\n  subscription_id = ${hcl(SUBSCRIPTION)}\n  resource_group  = ${hcl(GROUP)}\n  location        = ${hcl(LOCATION)}\n  registry        = ${
-			hcl(REGISTRY)
-		}\n}\n`,
-		`run "parity" {\n  command = apply\n${
+		`variables {\n  subscription_id = ${hcl(SUBSCRIPTION)}\n  resource_group  = ${hcl(GROUP)}\n  location        = ${
+			hcl(LOCATION)
+		}\n  registry        = ${hcl(REGISTRY)}\n}\n`,
+		`run "parity" {\n  command = plan\n${
 			[
 				equal('azurerm_resource_group.installation.name', GROUP),
 				equal('azurerm_resource_group.installation.location', LOCATION),
@@ -169,7 +176,7 @@ describe.skipIf(TOFU === '')('the OpenTofu installation module', () => {
 		expectSuccess(await run(['fmt', '-check', '-recursive', '-diff'], TOFU_DIR))
 	})
 
-	test('applies, against a mock provider, the rights and settings the template renders', async () => {
+	test('plans, against a mock provider, the rights and settings the template renders', async () => {
 		const dir = await mkdtemp(join(tmpdir(), 'fabrika-tofu-azure-'))
 		scratch.push(dir)
 		await cp(MODULE, dir, { recursive: true, filter: (source) => relative(MODULE, source).split(sep)[0] !== '.terraform' })

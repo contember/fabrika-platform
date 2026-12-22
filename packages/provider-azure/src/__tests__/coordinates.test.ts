@@ -14,7 +14,8 @@ import { azureFoundationTemplate } from '../installation/template'
 
 const SUBSCRIPTION = '00000000-1111-4222-8333-444444444444'
 const CLIENT = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee'
-const IDENTITY = `/subscriptions/${SUBSCRIPTION}/resourceGroups/fabrika-prod/providers/Microsoft.ManagedIdentity/userAssignedIdentities/fabrika-control`
+const IDENTITY =
+	`/subscriptions/${SUBSCRIPTION}/resourceGroups/fabrika-prod/providers/Microsoft.ManagedIdentity/userAssignedIdentities/fabrika-control`
 
 const COORDINATES: AzureCoordinates = {
 	subscriptionId: SUBSCRIPTION,
@@ -55,16 +56,24 @@ describe('the coordinates', () => {
 	})
 
 	test("refuse an identity outside the payload's subscription or group", () => {
-		for (const identityId of [IDENTITY.replace(SUBSCRIPTION, CLIENT), IDENTITY.replace('fabrika-prod', 'other'), `${IDENTITY}/extra`, 'fabrika-control']) {
+		for (
+			const identityId of [IDENTITY.replace(SUBSCRIPTION, CLIENT), IDENTITY.replace('fabrika-prod', 'other'), `${IDENTITY}/extra`, 'fabrika-control']
+		) {
 			const payload = { ...COORDINATES, control: { clientId: CLIENT, identityId } }
 			expect(refusal({ ...ENVELOPE, payload })).toContain('payload.control.identityId')
 		}
 	})
 
 	test('are read from what tofu prints and from what a deployment prints, other outputs ignored', () => {
-		const tofu = { other: { sensitive: false, type: 'string', value: 'x' }, [AZURE_COORDINATES_OUTPUT]: { sensitive: false, type: ['object', {}], value: ENVELOPE } }
+		const tofu = {
+			other: { sensitive: false, type: 'string', value: 'x' },
+			[AZURE_COORDINATES_OUTPUT]: { sensitive: false, type: ['object', {}], value: ENVELOPE },
+		}
 		expect(readAzureCoordinates(JSON.stringify(tofu))).toEqual(COORDINATES)
-		const deployment = { FABRIKA_AZURE_REGISTRY: { type: 'String', value: 'fabrikaprod' }, [AZURE_COORDINATES_OUTPUT]: { type: 'Object', value: ENVELOPE } }
+		const deployment = {
+			FABRIKA_AZURE_REGISTRY: { type: 'String', value: 'fabrikaprod' },
+			[AZURE_COORDINATES_OUTPUT]: { type: 'Object', value: ENVELOPE },
+		}
 		expect(readAzureCoordinates(JSON.stringify(deployment))).toEqual(COORDINATES)
 	})
 

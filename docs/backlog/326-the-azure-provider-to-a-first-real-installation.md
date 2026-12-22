@@ -45,7 +45,7 @@ In the order an operator meets them; each is done when its part of the reference
    `republish`.
 6. **A contract with a database, jobs or files is refused**: the environment's database in the Flexible Server, the
    provisioning credential in the migration job, cron in the serving process (N7), files on the N6 store.
-7. **No suite runs the module or the checks**: the OpenTofu module applied to a mock provider in CI (as
+7. **No suite runs the module or the checks**: the OpenTofu module planned against a mock provider in CI (as
    provider-aws's `tofu` job does, with the lock file of item 1), and the reference page's live checks as a suite gated on `FABRIKA_LIVE_AZURE_*`
    that nothing in CI sets.
 8. **Parity after a first installation**: the registry run's log relay, a backup before destructive migrations and the
