@@ -57,7 +57,8 @@ bun test
 - **`control.ts`**: `createGcpControlProvider`, what Control hands a deploy turned into its inputs, and a cancel or a
   reconcile over the same attempt. It refuses every deploy but a dry run while `GCP_BUILD_ISOLATION_CHECKED` is false, a
   contract with a database, jobs or files, a target other than the installation's, and a Kubernetes namespace other than
-  the one derived from the Fabrika namespace (`gcpKubernetesNamespace`). Control does not compose it yet.
+  the one derived from the Fabrika namespace (`gcpKubernetesNamespace`). Control composes it in
+  `packages/control/src/gcp/`, which no installation runs yet.
 
 ## Invariants
 

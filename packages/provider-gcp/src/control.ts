@@ -25,8 +25,8 @@
 // - No dev environment, no workspace sandbox, no managed secrets capability: Control refuses what a provider does not
 //   offer.
 //
-// NOT BUILT YET: the namespace capability (the namespace, its default-deny policy, its proxy), the installation, and
-// Control's composition root.
+// NOT BUILT YET: the namespace capability (the namespace, its default-deny policy, its proxy) and the installation.
+// Control composes this provider in `packages/control/src/gcp/`, which no installation runs.
 
 import { type ContainerImage, containerImage } from '@fabrika/app/build'
 import { FABRIKA_CONTRACT_DIGEST, isFrameworkVariableName, isManagedCredential } from '@fabrika/auth-core'

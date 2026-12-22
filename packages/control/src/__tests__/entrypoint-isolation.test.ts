@@ -92,7 +92,13 @@ const CLOUDFLARE_ONLY = (specifier: string): boolean => specifier.startsWith('cl
 const PROCESS_ONLY = (specifier: string): boolean =>
 	specifier.startsWith('node:') || specifier.startsWith('bun:') || specifier === '@fabrika/platform-node'
 
-const PROVIDERS = new Set(['@fabrika/provider-aws', '@fabrika/provider-azure', '@fabrika/provider-cloudflare', '@fabrika/provider-zerops'])
+const PROVIDERS = new Set([
+	'@fabrika/provider-aws',
+	'@fabrika/provider-azure',
+	'@fabrika/provider-cloudflare',
+	'@fabrika/provider-gcp',
+	'@fabrika/provider-zerops',
+])
 
 /** The package a specifier names, so a subpath import (`@fabrika/provider-cloudflare/runner`) still counts. */
 const packageOf = (specifier: string): string => specifier.split('/').slice(0, specifier.startsWith('@') ? 2 : 1).join('/')
@@ -131,6 +137,7 @@ describe('entrypoint isolation', () => {
 		expect(packagesOf(graph)).not.toContain('@fabrika/provider-zerops')
 		expect(packagesOf(graph)).not.toContain('@fabrika/provider-aws')
 		expect(packagesOf(graph)).not.toContain('@fabrika/provider-azure')
+		expect(packagesOf(graph)).not.toContain('@fabrika/provider-gcp')
 	})
 
 	test('no module of the Worker graph reaches for the Bun global, which workerd does not define', () => {
@@ -148,6 +155,7 @@ describe('entrypoint isolation', () => {
 			expect({ entry, zerops: graph.files.filter((file) => file.startsWith('zerops/')) }).toEqual({ entry, zerops: [] })
 			expect({ entry, aws: graph.files.filter((file) => file.startsWith('aws/')) }).toEqual({ entry, aws: [] })
 			expect({ entry, azure: graph.files.filter((file) => file.startsWith('azure/')) }).toEqual({ entry, azure: [] })
+			expect({ entry, gcp: graph.files.filter((file) => file.startsWith('gcp/')) }).toEqual({ entry, gcp: [] })
 			expect({ entry, providers: packagesOf(graph).filter((name) => name.startsWith('@fabrika/provider-') && name !== '@fabrika/provider-contract') })
 				.toEqual({ entry, providers: [] })
 		}
@@ -172,6 +180,7 @@ describe('entrypoint isolation', () => {
 		expect(packagesOf(graph)).not.toContain('@fabrika/provider-cloudflare')
 		expect(packagesOf(graph)).not.toContain('@fabrika/provider-aws')
 		expect(packagesOf(graph)).not.toContain('@fabrika/provider-azure')
+		expect(packagesOf(graph)).not.toContain('@fabrika/provider-gcp')
 	})
 
 	test('the AWS entrypoints reach neither the Worker nor another provider', () => {
@@ -206,6 +215,23 @@ describe('entrypoint isolation', () => {
 		expect(server.files).toEqual(expect.arrayContaining(['azure/server.ts', 'azure/runtime.ts', 'azure/provider.ts', 'app.ts', 'services.ts']))
 		expect(packagesOf(server)).toContain('@fabrika/provider-azure')
 		expect(walk('azure/cron.ts').files).toContain('cron.ts')
+	})
+
+	test('the Google Cloud entrypoints reach neither the Worker nor another provider', () => {
+		for (const entry of ['gcp/server.ts', 'gcp/cron.ts', 'gcp/migrate.ts']) {
+			const graph = walk(entry)
+			expect([...graph.externals].filter(CLOUDFLARE_ONLY)).toEqual([])
+			expect(graph.files).not.toContain('index.ts')
+			expect(graph.files).not.toContain('platform-cf.ts')
+			expect({ entry, others: graph.files.filter((file) => /^(zerops|aws|azure)\//.test(file)) }).toEqual({ entry, others: [] })
+			expect({ entry, providers: packagesOf(graph).filter((name) => PROVIDERS.has(name) && name !== '@fabrika/provider-gcp') })
+				.toEqual({ entry, providers: [] })
+		}
+		// Not vacuous: the server and the maintenance pass compose the Google Cloud provider over the shared layer.
+		const server = walk('gcp/server.ts')
+		expect(server.files).toEqual(expect.arrayContaining(['gcp/server.ts', 'gcp/runtime.ts', 'gcp/provider.ts', 'app.ts', 'services.ts']))
+		expect(packagesOf(server)).toContain('@fabrika/provider-gcp')
+		expect(walk('gcp/cron.ts').files).toContain('cron.ts')
 	})
 
 	test('the cron command and the migration runner stay on the process side too', () => {

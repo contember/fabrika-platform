@@ -25,6 +25,7 @@
 		{ "path": "../email/tsconfig.lib.json" },
 		{ "path": "../github-app/tsconfig.lib.json" },
 		{ "path": "../iam-contract/tsconfig.lib.json" },
+		{ "path": "../kubernetes/tsconfig.lib.json" },
 		{ "path": "../operations-contract/tsconfig.lib.json" },
 		{ "path": "../platform-node/tsconfig.lib.json" },
 		{ "path": "../platform/tsconfig.lib.json" },
@@ -32,6 +33,7 @@
 		{ "path": "../provider-azure/tsconfig.lib.json" },
 		{ "path": "../provider-cloudflare/tsconfig.lib.json" },
 		{ "path": "../provider-contract/tsconfig.lib.json" },
+		{ "path": "../provider-gcp/tsconfig.lib.json" },
 		{ "path": "../provider-zerops/tsconfig.lib.json" },
 		{ "path": "../proxy-core/tsconfig.lib.json" },
 		{ "path": "../runner-cloudflare/tsconfig.lib.json" }
