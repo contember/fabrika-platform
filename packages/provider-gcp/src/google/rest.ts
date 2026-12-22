@@ -81,8 +81,8 @@ const STATUS_CODE = /^[A-Z][A-Z0-9_]{0,62}$/
 const LEGACY_REASON = /^[a-z][A-Za-z0-9]{0,63}$/
 const ERROR_INFO = 'type.googleapis.com/google.rpc.ErrorInfo'
 const RETRYABLE_STATUS: ReadonlySet<number> = new Set([408, 429, 500, 502, 503, 504])
-/** A refusal for rate that the older error form answers with a 403. */
-const RATE_REASONS: ReadonlySet<string> = new Set(['rateLimitExceeded', 'userRateLimitExceeded'])
+/** The reasons of a refusal for rate that a service answers with a 403, in both error forms. */
+const RATE_REASONS: ReadonlySet<string> = new Set(['RATE_LIMIT_EXCEEDED', 'rateLimitExceeded', 'userRateLimitExceeded'])
 /** The longest wait an answer's `Retry-After` is taken for. */
 const MAX_RETRY_AFTER_MS = 10 * 60_000
 
@@ -107,7 +107,12 @@ export interface GoogleClient {
 
 /** Whether `error` is Google refusing a call for rate: the call was not processed, unlike one that ended in a 5xx. */
 export function isThrottled(error: unknown): boolean {
-	return error instanceof GoogleError && (error.status === 429 || (error.status === 403 && RATE_REASONS.has(error.code)))
+	return error instanceof GoogleError && isRateRefusal(error.status, error.code, error.detail)
+}
+
+/** A 429, or a 403 whose code or reason names a rate limit, whatever status the answer's body carries. */
+function isRateRefusal(status: number, code: string, reason: string | undefined): boolean {
+	return status === 429 || (status === 403 && (RATE_REASONS.has(code) || (reason !== undefined && RATE_REASONS.has(reason))))
 }
 
 /** Whether `error` is Google saying the resource, or one above it, does not exist. */
@@ -150,21 +155,21 @@ function firstOf(list: unknown, form: RegExp, read: (entry: unknown) => unknown)
 }
 
 /**
- * What an error answer says, in names only: `error.status` with the reason of its `ErrorInfo`, or the older form's
- * `error.errors[].reason`.
+ * What an error answer says, in names only: `error.status` with a reason, or the older form's `error.errors[].reason`
+ * alone. An answer may carry both forms: the reason is then the one that names a rate limit, else its `ErrorInfo`'s.
  */
 function errorOf(text: string): { readonly code: string; readonly reason?: string } {
 	const body = parsedJson(text)
 	const error = body.valid ? property(body.value, 'error') : undefined
 	const status = property(error, 'status')
-	if (typeof status !== 'string' || !STATUS_CODE.test(status)) {
-		return { code: firstOf(property(error, 'errors'), LEGACY_REASON, (entry) => property(entry, 'reason')) ?? 'unknown' }
-	}
-	const reason = firstOf(
+	const legacy = firstOf(property(error, 'errors'), LEGACY_REASON, (entry) => property(entry, 'reason'))
+	if (typeof status !== 'string' || !STATUS_CODE.test(status)) return { code: legacy ?? 'unknown' }
+	const info = firstOf(
 		property(error, 'details'),
 		STATUS_CODE,
 		(entry) => (property(entry, '@type') === ERROR_INFO ? property(entry, 'reason') : undefined),
 	)
+	const reason = legacy !== undefined && RATE_REASONS.has(legacy) ? legacy : info ?? legacy
 	return reason === undefined ? { code: status } : { code: status, reason }
 }
 
@@ -242,7 +247,7 @@ export function googleClient(options: GoogleClientOptions): GoogleClient {
 			if (!response.ok) {
 				// An error page past the bound is still that status: a 503 stays retryable.
 				const { code, reason } = errorOf(text ?? '')
-				const retryable = RETRYABLE_STATUS.has(status) || (status === 403 && RATE_REASONS.has(code))
+				const retryable = RETRYABLE_STATUS.has(status) || isRateRefusal(status, code, reason)
 				throw fail(code, status, retryable, reason, retryAfter(response.headers.get('retry-after')))
 			}
 			if (text === null) throw fail('answer_too_large', status, false)

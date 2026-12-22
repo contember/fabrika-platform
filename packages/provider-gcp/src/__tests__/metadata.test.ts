@@ -70,7 +70,7 @@ afterEach(() => {
 })
 
 describe('metadataTokens', () => {
-	test("asks the metadata server's fixed address once, with its header, following no redirect", async () => {
+	test("asks the metadata server's fixed address once, with its header, following no redirect and no proxy", async () => {
 		const state = harness(() => answer('first'))
 		const source = metadataTokens(state.options)
 		expect(await Promise.all([source.token(), source.token()])).toEqual([bearer('first'), bearer('first')])
@@ -78,7 +78,7 @@ describe('metadataTokens', () => {
 		expect(state.requests).toHaveLength(1)
 		expect(METADATA_TOKEN_URL).toBe('http://169.254.169.254/computeMetadata/v1/instance/service-accounts/default/token')
 		expect(state.requests[0]?.url).toBe(METADATA_TOKEN_URL)
-		expect(state.requests[0]?.init).toMatchObject({ method: 'GET', headers: { 'metadata-flavor': 'Google' }, redirect: 'manual' })
+		expect(state.requests[0]?.init).toMatchObject({ method: 'GET', headers: { 'metadata-flavor': 'Google' }, redirect: 'manual', proxy: false })
 	})
 
 	test('replaces a token in the background shortly before it expires, serving the held one meanwhile', async () => {

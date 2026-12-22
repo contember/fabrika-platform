@@ -76,6 +76,16 @@ describe('the Google client', () => {
 		const throttled = await failing(legacyGoogleError(403, 'rateLimitExceeded'))
 		expect(throttled).toMatchObject({ code: 'rateLimitExceeded', retryable: true })
 		expect(isThrottled(throttled)).toBe(true)
+		// A 403 that carries a status too, with the rate limit in either form's reason.
+		const both = { status: 'PERMISSION_DENIED', errors: [{ reason: 'rateLimitExceeded' }] }
+		for (const answer of [new FakeGoogleAnswer(403, { error: both }), googleError(403, 'PERMISSION_DENIED', 'RATE_LIMIT_EXCEEDED')]) {
+			const limited = await failing(answer)
+			expect(limited).toMatchObject({ code: 'PERMISSION_DENIED', retryable: true })
+			expect(isThrottled(limited)).toBe(true)
+		}
+		const denied = await failing(new FakeGoogleAnswer(403, { error: { ...both, errors: [{ reason: 'forbidden' }] } }))
+		expect(denied).toMatchObject({ code: 'PERMISSION_DENIED', detail: 'forbidden', retryable: false })
+		expect(isThrottled(denied)).toBe(false)
 		const exhausted = await failing(googleError(429, 'RESOURCE_EXHAUSTED', undefined, { 'retry-after': '17' }))
 		expect(exhausted).toMatchObject({ retryable: true, retryAfterMs: 17_000 })
 		expect(isThrottled(exhausted)).toBe(true)

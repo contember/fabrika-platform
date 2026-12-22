@@ -36,7 +36,7 @@ const MAX_TOKEN_ANSWER_BYTES = 64 * 1024
 const ACCESS_TOKEN = /^[A-Za-z0-9._~+/-]{16,16384}={0,2}$/
 
 export interface MetadataTokenOptions {
-	readonly fetch?: (input: string, init: RequestInit) => Promise<Response>
+	readonly fetch?: (input: string, init: BunFetchRequestInit) => Promise<Response>
 	readonly now?: () => number
 }
 
@@ -68,7 +68,7 @@ function parseToken(text: string, askedAt: number): HeldToken | null {
  * until a refresh succeeds. The answer is a credential, so no redirect is followed.
  */
 export function metadataTokens(options: MetadataTokenOptions = {}): GoogleTokenSource {
-	const send = options.fetch ?? ((input: string, init: RequestInit) => fetch(input, init))
+	const send = options.fetch ?? ((input: string, init: BunFetchRequestInit) => fetch(input, init))
 	const now = options.now ?? Date.now
 	let held: HeldToken | undefined
 	let refreshing: Promise<void> | undefined
@@ -90,6 +90,9 @@ export function metadataTokens(options: MetadataTokenOptions = {}): GoogleTokenS
 			method: 'GET',
 			headers: { 'metadata-flavor': 'Google' },
 			redirect: 'manual',
+			// Bun sends an `http:` request through `HTTP_PROXY` or `ALL_PROXY` when the pod has one: a proxy would read the
+			// token, or answer with one of its own.
+			proxy: false,
 			signal: AbortSignal.timeout(TOKEN_FETCH_TIMEOUT_MS),
 		})
 		if (!response.ok) {
