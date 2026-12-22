@@ -26,6 +26,11 @@ bun test
   every Kubernetes name of its environments fits.
 - **`google/forms.ts`**: the forms of Google's identifiers (project, region, cluster, repository, build id), one home
   for the codecs and the clients.
+- **`google/metadata.ts`**: `metadataTokens`, the access token of the service account Control's pod runs as, read from
+  the metadata server's fixed address and held until shortly before it expires.
+- **`google/rest.ts`**: `googleClient`, the one transport of the service clients, and `GoogleError`. `GOOGLE_SERVICES`
+  lists the only origins the bearer is sent to; a service client passes a path in segments, never a URL.
+  `google/answer.ts` holds the bounded read both share. Tests run against `__tests__/helpers/fake-google.ts`.
 
 ## Invariants
 
