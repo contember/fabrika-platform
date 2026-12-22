@@ -82,7 +82,10 @@ bun test
   Azure CLI, and `azure/deployments.ts` (a template deployed and waited for) and `azure/key-vault.ts` (a vault's secrets)
   are its clients alone, so their calls are not in `CONTROL_ACTIONS`. `platform-secrets.ts` settles what every service
   reads and writes the vaults: a generated secret is never replaced, and once `record.ts`'s record exists a lost one stops
-  the run. The record, in the setup's vault, holds the install's choices for every upgrade. No command uses them yet.
+  the run. The record, in the setup's vault, holds the install's choices for every upgrade.
+  `apply.ts` is the order of an install and an upgrade: the hosts' DNS records checked first (`host-records.ts`, with
+  `azure/platform-edge.ts`), then the vaults, the images, the database setup, the services, the proxy and its
+  certificates. No command runs it yet.
 - **`platform.Dockerfile`**: the services' image, step for step AWS's with `database-ca.pem` added; a test holds the two
   recipes together, so a change to one goes into both. `bun run platform-image:check` builds it from the commit and
   checks what it holds (needs docker; CI runs it).

@@ -1,0 +1,332 @@
+// The order the platform is brought up and upgraded in, and what stops a run before it changes anything. Azure, the
+// vaults and DNS are in memory; every effect is recorded in the order it happened.
+
+import { describe, expect, test } from 'bun:test'
+import { armResourcePath, AzureError } from '../azure/arm'
+import type { JobExecution } from '../azure/container-apps'
+import type { KeyVaultClient, VaultSecret } from '../azure/key-vault'
+import { type HostCertificate, platformEdgeClient } from '../azure/platform-edge'
+import { applyAzurePlatform, type AzurePlatformApplyInput, type AzurePlatformOperation } from '../installation/apply'
+import type { AzureCoordinates } from '../installation/coordinates'
+import type { AzureGroupTemplate } from '../installation/group-template'
+import { azureProxyCertificateName } from '../installation/platform-proxy'
+import { AZURE_RECORD_SECRET } from '../installation/record'
+import { armError, FAKE_SCOPE, fakeArm } from './helpers/fake-arm'
+
+const GROUP = '/subscriptions/00000000-1111-4222-8333-444444444444/resourceGroups/fabrika-prod-platform/providers'
+const COORDINATES: AzureCoordinates = {
+	subscriptionId: '00000000-1111-4222-8333-444444444444',
+	resourceGroup: 'fabrika-prod',
+	platformResourceGroup: 'fabrika-prod-platform',
+	location: 'germanywestcentral',
+	registry: 'fabrikaprod',
+	virtualNetwork: 'fabrika',
+	databaseServer: 'fabrikaprod-platform',
+	storageAccount: 'fabrikaprod',
+	keyVaultPrefix: 'fabrikaprod',
+	control: {
+		clientId: 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee',
+		identityId: `${GROUP}/Microsoft.ManagedIdentity/userAssignedIdentities/fabrika-control`,
+	},
+}
+const HOSTS = { iam: 'id.apps.example.com', control: 'console.apps.example.com', operations: 'ops.apps.example.com' }
+const SERVICES = ['iam', 'control', 'operations'] as const
+const DOMAIN = 'calmsea-12ab34cd.germanywestcentral.azurecontainerapps.io'
+const VERIFICATION = 'ABCDEF0123456789ABCDEF0123456789'
+const DIGEST = `sha256:${'a'.repeat(64)}`
+const INSTALL: AzurePlatformOperation = {
+	kind: 'install',
+	choices: { environment: 'production', hosts: HOSTS, mcp: false },
+	bringUp: { authentication: { passwordEnabled: true }, email: { kind: 'none' } },
+	databaseAdminPassword: `Admin${'0'.repeat(40)}`,
+}
+
+/** A subscription with the foundation deployed and the hosts' records made. */
+function subscription() {
+	const events: string[] = []
+	const lines: string[] = []
+	const secrets = new Map<string, VaultSecret>()
+	const apps = new Map<string, { latest: number; ready: number }>()
+	const certificates = new Map<string, HostCertificate>()
+	const records = new Map<string, readonly string[]>()
+	for (const host of Object.values(HOSTS)) {
+		records.set(`CNAME ${host}`, [`Proxy.${DOMAIN}.`])
+		records.set(`TXT asuid.${host}`, ['another=value', VERIFICATION])
+	}
+	const executions: { name: string; states: JobExecution['state'][] }[] = []
+	const state: { foundation: boolean; certificateState: HostCertificate['state']; setup: JobExecution['state']; neverReady: string } = {
+		foundation: true,
+		certificateState: 'issued',
+		setup: 'succeeded',
+		neverReady: '',
+	}
+	const templates = new Map<string, AzureGroupTemplate>()
+	let time = 0
+	const execution = (entry: { name: string; states: JobExecution['state'][] }): JobExecution => {
+		const [current = 'unknown', ...rest] = entry.states
+		if (rest.length > 0) entry.states = rest
+		return { name: entry.name, state: current, images: [] }
+	}
+	const input = (operation: AzurePlatformOperation): AzurePlatformApplyInput => ({
+		coordinates: COORDINATES,
+		operation,
+		baseImage: `docker.io/oven/bun@${DIGEST}`,
+		deployments: {
+			deploy: ({ name, template }) => {
+				const bound = JSON.stringify(template).split('SniEnabled').length - 1
+				events.push(name === 'fabrika-proxy' ? `${name} with ${bound} bound` : name)
+				templates.set(name, template)
+				for (const { type, name: resource } of template.resources) {
+					if (type === 'Microsoft.App/containerApps') {
+						const app = apps.get(String(resource)) ?? { latest: 0, ready: 0 }
+						apps.set(String(resource), { ...app, latest: app.latest + 1 })
+					}
+				}
+				if (name === 'fabrika-certificates') {
+					for (const service of SERVICES) {
+						certificates.set(azureProxyCertificateName(service, HOSTS[service]), { host: HOSTS[service], state: state.certificateState })
+					}
+				}
+				return Promise.resolve()
+			},
+		},
+		containerApps: {
+			getContainerApp: (name) => {
+				const app = apps.get(name)
+				if (app === undefined) return Promise.resolve(null)
+				const answer = {
+					provisioningState: 'succeeded',
+					latestRevisionName: `${name}--${app.latest}`,
+					...(app.ready === 0 ? {} : { latestReadyRevisionName: `${name}--${app.ready}` }),
+				} as const
+				// Ready at the next read.
+				if (state.neverReady !== name) app.ready = app.latest
+				return Promise.resolve(answer)
+			},
+			startJob: () => {
+				events.push('setup runs')
+				executions.push({ name: `setup-${executions.length}`, states: ['running', state.setup] })
+				return Promise.resolve(`setup-${executions.length - 1}`)
+			},
+			listJobExecutions: () => Promise.resolve(executions.map((entry) => ({ name: entry.name, state: entry.states[0] ?? 'unknown', images: [] }))),
+			getJobExecution: (_, name) => {
+				const entry = executions.find((candidate) => candidate.name === name)
+				if (entry === undefined) return Promise.resolve(null)
+				const read = execution(entry)
+				if (read.state !== 'running') events.push(`${name} ended`)
+				return Promise.resolve(read)
+			},
+		},
+		edge: {
+			getEdge: () => Promise.resolve(state.foundation ? { defaultDomain: DOMAIN, verificationId: VERIFICATION } : null),
+			getCertificate: (_, name) => Promise.resolve(certificates.get(name) ?? null),
+		},
+		vault: (vault): KeyVaultClient => ({
+			readSecret: (name) => Promise.resolve(secrets.get(`${vault}/${name}`) ?? null),
+			writeSecret: (name, value) => {
+				const version = (secrets.size + 1).toString(16).padStart(32, '0')
+				secrets.set(`${vault}/${name}`, { value, version })
+				if (name === AZURE_RECORD_SECRET) events.push('record')
+				return Promise.resolve(version)
+			},
+		}),
+		lookup: (type, name) => Promise.resolve(records.get(`${type} ${name}`) ?? []),
+		images: ({ hosts, manifest }) => {
+			events.push('images')
+			expect(manifest.json).toContain(hosts.iam)
+			return Promise.resolve({ servicesDigest: DIGEST, proxyDigest: DIGEST })
+		},
+		log: (line) => void lines.push(line),
+		now: () => time,
+		sleep: (ms) => {
+			time += ms
+			return Promise.resolve()
+		},
+	})
+	const run = async (operation: AzurePlatformOperation, more: Partial<AzurePlatformApplyInput> = {}): Promise<readonly string[]> => {
+		events.length = 0
+		await applyAzurePlatform({ ...input(operation), ...more })
+		return [...events]
+	}
+	return { run, events, lines, secrets, apps, certificates, records, executions, state, templates }
+}
+
+async function failure(call: Promise<unknown>): Promise<string> {
+	try {
+		await call
+	} catch (error) {
+		if (error instanceof Error) return error.message
+		throw error
+	}
+	throw new Error('the call did not fail')
+}
+
+describe('an install', () => {
+	test('sets the database up before the services, and binds the hosts once their certificates are issued', async () => {
+		expect(await subscription().run(INSTALL)).toEqual([
+			'record',
+			'images',
+			'fabrika-setup',
+			'setup runs',
+			'setup-0 ended',
+			'fabrika-services',
+			'fabrika-proxy with 0 bound',
+			'fabrika-certificates',
+			'fabrika-proxy with 3 bound',
+		])
+	})
+
+	test('stops before anything is written or built while a DNS record is missing, and names every one', async () => {
+		const azure = subscription()
+		azure.records.delete(`TXT asuid.${HOSTS.iam}`)
+		azure.records.set(`CNAME ${HOSTS.control}`, ['elsewhere.example.net'])
+		const message = await failure(azure.run(INSTALL))
+		expect(message.split('\n').slice(1)).toEqual([
+			`  TXT asuid.${HOSTS.iam} -> ${VERIFICATION}`,
+			`  CNAME ${HOSTS.control} -> proxy.${DOMAIN}`,
+		])
+		expect([azure.events, azure.secrets.size]).toEqual([[], 0])
+	})
+
+	test('stops without the foundation, and where the services already run', async () => {
+		const azure = subscription()
+		azure.state.foundation = false
+		expect(await failure(azure.run(INSTALL))).toContain('deploy the foundation first')
+		azure.state.foundation = true
+		await azure.run(INSTALL)
+		expect(await failure(azure.run(INSTALL))).toContain('`upgrade` changes it')
+		expect(azure.events).toEqual([])
+	})
+
+	test('goes no further than a setup that failed, and is run again as an install', async () => {
+		const azure = subscription()
+		azure.state.setup = 'failed'
+		expect(await failure(azure.run(INSTALL))).toContain('the database setup setup-0 ended as failed')
+		expect(azure.events.at(-1)).toBe('setup-0 ended')
+		azure.state.setup = 'succeeded'
+		expect((await azure.run(INSTALL)).at(-1)).toBe('fabrika-proxy with 3 bound')
+	})
+
+	test('whose certificates are not issued says so, and an upgrade finishes it', async () => {
+		const azure = subscription()
+		azure.state.certificateState = 'failed'
+		const message = await failure(azure.run(INSTALL))
+		expect(message).toContain(HOSTS.operations)
+		expect(message).toContain('run `upgrade`')
+		azure.state.certificateState = 'issued'
+		expect((await azure.run({ kind: 'upgrade' })).at(-1)).toBe('fabrika-proxy with 3 bound')
+	})
+})
+
+describe('an upgrade', () => {
+	test('keeps every host bound and asks for no certificate', async () => {
+		const azure = subscription()
+		await azure.run(INSTALL)
+		expect(await azure.run({ kind: 'upgrade' })).toEqual([
+			'images',
+			'fabrika-setup',
+			'setup runs',
+			'setup-1 ended',
+			'fabrika-services',
+			'fabrika-proxy with 3 bound',
+		])
+	})
+
+	test('waits for a setup an earlier run left running before it starts its own', async () => {
+		const azure = subscription()
+		await azure.run(INSTALL)
+		azure.executions.push({ name: 'setup-left', states: ['running', 'running', 'failed'] })
+		const events = await azure.run({ kind: 'upgrade' })
+		expect(events.slice(1, 5)).toEqual(['fabrika-setup', 'setup-left ended', 'setup runs', 'setup-2 ended'])
+	})
+
+	test('only warns of a missing record once the certificate is issued', async () => {
+		const azure = subscription()
+		await azure.run(INSTALL)
+		azure.records.delete(`CNAME ${HOSTS.iam}`)
+		await azure.run({ kind: 'upgrade' })
+		expect(azure.lines.filter((line) => line.includes('warning'))).toEqual([
+			`azure: warning: a DNS record the certificate's renewal needs is not in place: CNAME ${HOSTS.iam} -> proxy.${DOMAIN}`,
+		])
+	})
+
+	test('changes MCP authoring when it is told to, and keeps it otherwise', async () => {
+		const azure = subscription()
+		await azure.run(INSTALL)
+		const recorded = () => azure.secrets.get(`fabrikaprod-setup/${AZURE_RECORD_SECRET}`)?.value
+		await azure.run({ kind: 'upgrade', mcp: true })
+		expect(recorded()).toContain('"mcp":true')
+		expect(await azure.run({ kind: 'upgrade' })).not.toContain('record')
+		expect(recorded()).toContain('"mcp":true')
+	})
+
+	test('stops without an installation, and where the services lost their record', async () => {
+		const azure = subscription()
+		expect(await failure(azure.run({ kind: 'upgrade' }))).toContain('run `install`')
+		await azure.run(INSTALL)
+		azure.secrets.delete(`fabrikaprod-setup/${AZURE_RECORD_SECRET}`)
+		for (const operation of [INSTALL, { kind: 'upgrade' }] as const) {
+			expect(await failure(azure.run(operation))).toContain("recover the record's secret")
+		}
+		expect(azure.events).toEqual([])
+	})
+
+	test('leaves the proxy alone when a service never gets ready', async () => {
+		const azure = subscription()
+		await azure.run(INSTALL)
+		azure.state.neverReady = 'control'
+		expect(await failure(azure.run({ kind: 'upgrade' }))).toContain("control's new revision was not ready in 15 minutes")
+		expect(azure.events.at(-1)).toBe('fabrika-services')
+	})
+
+	test('a read that failed for a moment is read again; one refused stops the run', async () => {
+		const azure = subscription()
+		await azure.run(INSTALL)
+		let failures = 0
+		const failing = (code: string, retryable: boolean): Partial<AzurePlatformApplyInput> => ({
+			containerApps: {
+				getContainerApp: (name) => {
+					failures += 1
+					// The first four are the run's own check, before anything is deployed.
+					if (failures === 5) return Promise.reject(new AzureError('ContainerApps.Get', code, 503, null, retryable))
+					const app = azure.apps.get(name)
+					return Promise.resolve({
+						provisioningState: 'succeeded',
+						latestRevisionName: `${name}--${app?.latest}`,
+						latestReadyRevisionName: `${name}--${app?.latest}`,
+					})
+				},
+				startJob: () => Promise.resolve('setup-1'),
+				listJobExecutions: () => Promise.resolve([]),
+				getJobExecution: (_, name) => Promise.resolve({ name, state: 'succeeded', images: [] }),
+			},
+		})
+		await azure.run({ kind: 'upgrade' }, failing('ServiceUnavailable', true))
+		failures = 0
+		expect(await failure(azure.run({ kind: 'upgrade' }, failing('AuthorizationFailed', false)))).toContain('AuthorizationFailed')
+	})
+})
+
+describe("the platform's edge", () => {
+	const ENVIRONMENT = armResourcePath(FAKE_SCOPE, 'Microsoft.App', ['managedEnvironments', 'fabrika-platform'])
+	const CERTIFICATE = `${ENVIRONMENT}/managedCertificates/iam-0123456789ab`
+	const client = (handlers: Parameters<typeof fakeArm>[1]) => platformEdgeClient(fakeArm('2026-07-01', handlers).options, FAKE_SCOPE)
+
+	test("is the environment's domain and verification code", async () => {
+		const properties = { defaultDomain: DOMAIN, customDomainConfiguration: { customDomainVerificationId: VERIFICATION } }
+		expect(await client({ [`GET ${ENVIRONMENT}`]: () => ({ properties }) }).getEdge('fabrika-platform')).toEqual({
+			defaultDomain: DOMAIN,
+			verificationId: VERIFICATION,
+		})
+		expect(await client({ [`GET ${ENVIRONMENT}`]: () => armError('ResourceNotFound', 404) }).getEdge('fabrika-platform')).toBeNull()
+	})
+
+	test('reads a certificate as issued only when Azure says that it succeeded', async () => {
+		const read = (provisioningState?: string) =>
+			client({ [`GET ${CERTIFICATE}`]: () => ({ properties: { subjectName: HOSTS.iam, provisioningState } }) })
+				.getCertificate('fabrika-platform', 'iam-0123456789ab')
+		expect(await read('Succeeded')).toEqual({ host: HOSTS.iam, state: 'issued' })
+		for (const pending of ['Pending', 'AWordNobodyListed', undefined]) expect(await read(pending)).toMatchObject({ state: 'pending' })
+		expect(await read('Failed')).toMatchObject({ state: 'failed' })
+	})
+})

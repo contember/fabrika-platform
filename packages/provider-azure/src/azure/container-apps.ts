@@ -36,8 +36,11 @@ const IDENTITY_NAMESPACE = 'Microsoft.ManagedIdentity'
 
 /** A container app's or a job's name: lowercase letters, digits and single hyphens, a letter first, 2 to 32. */
 const APP_NAME = /^(?=.{2,32}$)[a-z](?:-?[a-z0-9])+$/
-/** A revision's name: its app's, `--`, and a suffix of lowercase letters, digits and single hyphens. */
-const REVISION_NAME = /^(?=.{2,32}--)[a-z](?:-?[a-z0-9])+--(?=.{1,64}$)[a-z](?:-?[a-z0-9])*$/
+/**
+ * A revision's name: its app's, `--`, and a suffix of lowercase letters, digits and single hyphens. One Azure chose
+ * itself, as it does for the platform's own apps, may start with a digit.
+ */
+const REVISION_NAME = /^(?=.{2,32}--)[a-z](?:-?[a-z0-9])+--(?=.{1,64}$)[a-z0-9](?:-?[a-z0-9])*$/
 /** A revision's suffix as a deploy derives one. */
 const REVISION_SUFFIX = /^[a-z][a-z0-9]{0,23}$/
 /** A job execution's name, which Container Apps chooses from the job's. */
