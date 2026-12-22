@@ -312,7 +312,9 @@ If the server cannot be made (Azure does not offer the size in the region, or a 
 reconcile fails with Azure's error code. Its proxy and the applications that run keep serving.
 
 The servers of all namespaces are in one subnet (`databases`) with no public endpoint. An application of any namespace
-can open a connection to any of them; what stops it is the server's password, which no application is given.
+can open a connection to any of them; what stops it is that each server has its own passwords. Within one namespace the
+applications are not closed to each other: the job that migrates an application's schema runs that application's image
+with the server administrator's password.
 
 ## An application's domain
 
