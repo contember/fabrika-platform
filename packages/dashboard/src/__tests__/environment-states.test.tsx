@@ -26,7 +26,7 @@ import appPage, { EnvironmentRow } from '../routes/apps/detail'
 import appsPage, { ApplicationStates, environmentsFailure, type EnvironmentsRead, waitingByApp } from '../routes/apps/index'
 import secretsPage from '../routes/apps/secrets'
 import errorsPage from '../routes/operations/errors/index'
-import healthPage from '../routes/operations/health/index'
+import healthPage, { sortedRows, sourceRow } from '../routes/operations/health/index'
 import runsPage from '../routes/runs/index'
 
 const pageRegistry = {
@@ -413,6 +413,22 @@ const errorsCell = (html: string, appId: string, env: string): string => {
 	const row = html.split(/<tr[ >]/).find((candidate) => candidate.includes(`href="/apps/${appId}"`) && candidate.includes(`>${env}<`)) ?? ''
 	return row.slice(row.lastIndexOf('<td>'))
 }
+
+describe('the Health page', () => {
+	test('one lamp per source says its state and why, and the sources in trouble come first', () => {
+		const rows = sortedRows([source('crm', 'prod', 'healthy'), source('crm', 'test', 'failed'), source('notes', 'prod', 'degraded')], 0)
+		expect(rows.map((row) => [row.source.source.id, row.lamp, row.text])).toEqual([
+			['src-crm-test', 'stop', 'Telemetry failed'],
+			['src-notes-prod', 'run', 'Telemetry degraded'],
+			['src-crm-prod', 'ok', 'Telemetry healthy'],
+		])
+	})
+
+	test('a disabled source is quiet, whatever its telemetry said', () => {
+		const disabled = source('crm', 'prod', 'failed')
+		expect(sourceRow({ ...disabled, source: { ...disabled.source, enabled: false } }, 0)).toMatchObject({ lamp: 'idle', text: 'Disabled' })
+	})
+})
 
 describe('a row that opens its application', () => {
 	test('holds exactly one way in, the stretched subject link', async () => {

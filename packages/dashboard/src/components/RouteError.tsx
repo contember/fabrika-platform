@@ -1,4 +1,4 @@
-import { useEffect } from 'react'
+import { useEffect, useState } from 'react'
 import { ApiError } from '../lib/api'
 import { isChunkLoadError, retryChunkLoadOnce } from '../lib/chunk-retry'
 import { GateScreen, type GateTone } from './GateScreen'
@@ -27,6 +27,15 @@ function describe(error: Error): { title: string; body: string; icon: IconName; 
 				tone: 'neutral',
 			}
 		}
+		if (error.httpStatus === 502 || error.httpStatus === 503 || error.httpStatus === 504) {
+			return {
+				title: 'A service is not answering',
+				body:
+					'The console reached the installation, but the service behind this page did not answer: it may be starting, restarting or down. Try again in a minute. If it stays down, its health and its log say why.',
+				icon: 'globe',
+				tone: 'run',
+			}
+		}
 		if (error.httpStatus === 0) {
 			return {
 				title: 'Network error',
@@ -45,8 +54,9 @@ function describe(error: Error): { title: string; body: string; icon: IconName; 
 		}
 	}
 	return {
-		title: 'Something went wrong',
-		body: 'This page failed to load. Try again, and if it keeps happening, contact a fabrika admin.',
+		title: 'This page failed to load',
+		body:
+			'The service behind it answered with an error. Try again; if it keeps failing, the service log holds the cause at the time shown below, which is what an administrator of this installation looks for.',
 		icon: 'alert',
 		tone: 'stop',
 	}
@@ -55,19 +65,23 @@ function describe(error: Error): { title: string; body: string; icon: IconName; 
 /**
  * Styled fallback for loader/render failures, wired as the layout `<Outlet errorFallback>`. Maps the
  * error by type/status. It never renders the raw `error.message`, which can carry an internal server
- * string. A short status hint is shown for `ApiError`s for support. (401 / Access bounces are handled
- * inside the RPC client via a guarded SSO navigation, so they normally never reach here.)
+ * string. For an `ApiError` the status and the time it failed are shown, the two things that find the
+ * failure in a service's log. The error carries no name of the service that failed, so the page names
+ * none. (401 / Access bounces are handled inside the RPC client via a guarded SSO navigation, so they
+ * normally never reach here.)
  */
 export function RouteError({ error }: RouteErrorProps) {
 	const { title, body, icon, tone } = describe(error)
-	const status = error instanceof ApiError && error.httpStatus !== 0 ? error.httpStatus ?? null : null
+	const code = error instanceof ApiError && error.httpStatus !== 0 ? error.httpStatus ?? null : null
+	const [failedAt] = useState(() => new Date().toLocaleTimeString())
+	const status = code === null ? null : `Status ${code} · at ${failedAt}`
 	const chunk = isChunkLoadError(error)
 	useEffect(() => {
 		if (chunk) retryChunkLoadOnce(() => window.sessionStorage, location.pathname, Date.now(), () => location.reload())
 	}, [chunk])
 
 	return (
-		<GateScreen icon={icon} tone={tone} title={title} {...(status === null ? {} : { status: `Status ${status}` })}>
+		<GateScreen icon={icon} tone={tone} title={title} {...(status === null ? {} : { status })}>
 			<p>{body}</p>
 			<button type="button" onClick={() => location.reload()}>
 				<Icon name="refresh" size={14} />

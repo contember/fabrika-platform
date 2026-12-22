@@ -9,6 +9,7 @@ import { EmptyState, Table } from '../../components/Table'
 import { api, ApiError, type CursorList, type MailMessageDto, type MailMessageState, type MailRuleAction, type MailRuleDto } from '../../lib/api'
 import { holdsGlobally } from '../../lib/console-access'
 import { fmtAgo, fmtDate } from '../../lib/format'
+import { mailErrorText } from '../../lib/mail-errors'
 import type { QueryLanguage } from '../../lib/query-search'
 import { consoleSession } from '../../lib/session'
 
@@ -56,7 +57,7 @@ export default createPage()
 				: Promise.resolve({ page: NO_PAGE, refused: null }),
 			managesMail ? api.mail.rules.list().then((list) => list.items) : Promise.resolve(null),
 		])
-		return { held, initialMessages: listed.page, refused: listed.refused, listable, filter, rules, loadedAt: Date.now() }
+		return { held, initialMessages: listed.page, refused: listed.refused, listable, filter, rules, managesMail, loadedAt: Date.now() }
 	})
 	.route('/mail')
 	.render(({ data, invalidate }) => {
@@ -110,7 +111,7 @@ export default createPage()
 							<Icon name="clock" size={15} />
 							<h2>Held</h2>
 						</div>
-						<MessageTable messages={data.held} current={current} />
+						<MessageTable messages={data.held} current={current} {...(data.managesMail ? { onDecided: invalidate } : {})} />
 					</section>
 				)}
 
@@ -159,6 +160,8 @@ function mailLamp(state: MailMessageState): Lamp {
 		case 'failed':
 		case 'unknown':
 			return 'stop'
+		case 'held':
+			return 'wait'
 		default:
 			return 'idle'
 	}
@@ -172,10 +175,18 @@ function mailState(value: string | undefined): MailMessageState | undefined {
 	return MAIL_STATES.find((state) => state === value)
 }
 
-function MessageTable({ messages, current }: { messages: readonly MailMessageDto[]; current: MailFilter }) {
+/**
+ * Messages, one row each. With `onDecided` (the held list, for a caller who manages mail) a row offers its decision in
+ * place: Release, the constructive step, and Drop, each confirmed, as the message's own page offers them.
+ */
+function MessageTable({ messages, current, onDecided }: { messages: readonly MailMessageDto[]; current: MailFilter; onDecided?: () => void }) {
 	return (
 		<Table
-			colSpan={6}
+			colSpan={onDecided === undefined ? 6 : 7}
+			{
+				// The held list carries its decision in the row, so on a phone it stacks rather than hiding the buttons off-screen.
+				...(onDecided === undefined ? {} : { layout: 'stack-narrow' })
+			}
 			isEmpty={messages.length === 0}
 			empty={<EmptyState icon="history" title="No messages match" body="An application sends through the relay once it runs on framework 0.7." />}
 			head={
@@ -186,6 +197,7 @@ function MessageTable({ messages, current }: { messages: readonly MailMessageDto
 					<th>Attempts</th>
 					<th>Error</th>
 					<th>Accepted</th>
+					{onDecided !== undefined && <th aria-label="Decision" />}
 				</tr>
 			}
 		>
@@ -196,7 +208,7 @@ function MessageTable({ messages, current }: { messages: readonly MailMessageDto
 					</td>
 					<td>
 						<Link to="mail" params={{ ...current, sender: message.sender }} title="Filter to this sender" className="filter-link">
-							<Chip>{message.sender}</Chip>
+							{message.sender}
 						</Link>
 					</td>
 					<td>
@@ -204,12 +216,53 @@ function MessageTable({ messages, current }: { messages: readonly MailMessageDto
 							<code>{message.recipientDomain}</code>
 						</Link>
 					</td>
-					<td className="small">{message.attempts}</td>
-					<td className="muted small">{message.errorCode ?? ''}</td>
-					<td className="muted small" title={fmtDate(message.createdAt)}>{fmtAgo(message.createdAt)}</td>
+					<td className="small" data-label="Attempts">{message.attempts}</td>
+					{message.errorCode === null ? <td /> : <td className="muted small" title={message.errorCode}>{mailErrorText(message.errorCode)}</td>}
+					<td className="muted small" title={fmtDate(message.createdAt)} data-label="Accepted">{fmtAgo(message.createdAt)}</td>
+					{onDecided !== undefined && (
+						<td className="row-actions">
+							<HeldDecision message={message} onDone={onDecided} />
+						</td>
+					)}
 				</tr>
 			))}
 		</Table>
+	)
+}
+
+/** Release or drop one held message from its row, confirmed first; the list reloads after. */
+function HeldDecision({ message, onDone }: { message: MailMessageDto; onDone: () => void }) {
+	const [confirming, setConfirming] = useState<'release' | 'drop' | null>(null)
+
+	async function decide(decision: 'release' | 'drop') {
+		if (decision === 'release') await api.mail.messages.release({ id: message.id })
+		else await api.mail.messages.drop({ id: message.id })
+		onDone()
+	}
+
+	return (
+		<>
+			<button type="button" className="accent small" onClick={() => setConfirming('release')}>Release</button>
+			<button type="button" className="ghost small" onClick={() => setConfirming('drop')}>Drop</button>
+			{confirming !== null && (
+				<ConfirmDialog
+					title={confirming === 'release' ? 'Release the message' : 'Drop the message'}
+					confirmLabel={confirming === 'release' ? 'Release' : 'Drop'}
+					tone={confirming === 'release' ? 'primary' : 'danger'}
+					body={
+						<p>
+							{confirming === 'release'
+								? 'Send the message from '
+								: 'Drop the message from '}
+							<strong>{message.sender}</strong> to {message.recipientDomain}?{' '}
+							{confirming === 'release' ? 'It is sent once and cannot be held again.' : 'It is never sent. The sender is not told.'}
+						</p>
+					}
+					onConfirm={() => decide(confirming)}
+					onClose={() => setConfirming(null)}
+				/>
+			)}
+		</>
 	)
 }
 
