@@ -10,6 +10,7 @@ import {
 	denyIngressPolicy,
 	type DeploymentInput,
 	deploymentObject,
+	httpRouteObject,
 	jobObject,
 	namespaceObject,
 	secretObject,
@@ -182,6 +183,28 @@ describe('the network', () => {
 		expect(refusal(() => allowIngressPolicy({ ...input, from: {} }))).toContain("a policy's selectors")
 		expect(refusal(() => allowIngressPolicy({ ...input, to: {} }))).toContain("a policy's selectors")
 		expect(refusal(() => allowIngressPolicy({ ...input, port: 70_000 }))).toContain('a port')
+	})
+
+	test('a route sends one exact host of one listener to one Service, never a wildcard', () => {
+		const input = {
+			namespace: 'ns-acme-prod',
+			name: 'host-1',
+			labels: {},
+			host: 'notes.example.com',
+			gateway: { namespace: 'fabrika', name: 'public', listener: 'https' },
+			service: { name: 'proxy', port: 8080 },
+		}
+		expect(httpRouteObject(input)['spec']).toEqual({
+			parentRefs: [{ group: 'gateway.networking.k8s.io', kind: 'Gateway', namespace: 'fabrika', name: 'public', sectionName: 'https' }],
+			hostnames: ['notes.example.com'],
+			rules: [{
+				matches: [{ path: { type: 'PathPrefix', value: '/' } }],
+				backendRefs: [{ group: '', kind: 'Service', name: 'proxy', port: 8080, weight: 1 }],
+			}],
+		})
+		for (const host of ['*.example.com', '', 'localhost', 'Notes.example.com', 'notes.example.com.']) {
+			expect(() => httpRouteObject({ ...input, host })).toThrow("a route's host")
+		}
 	})
 
 	test('a Service is internal to the cluster, in front of the selected pods', () => {

@@ -115,6 +115,7 @@ function cloud() {
 		proxySource: { repository: { owner: 'example', name: 'platform' }, commitSha: 'd'.repeat(40) },
 		proxyIam: { issuer: 'https://iam.example.com', key: 'iam-key-value' },
 		balancerAddress: '203.0.113.7',
+		gateway: { namespace: 'fabrika', name: 'public' },
 		certificateMap: 'fabrika',
 		installationHosts: ['iam.example.com'],
 		source: {

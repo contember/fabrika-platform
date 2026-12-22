@@ -19,6 +19,8 @@
 // - `FABRIKA_GCP_PROXY_IAM_URL` and `FABRIKA_GCP_PROXY_IAM_KEY`: the IAM every namespace's proxy asks, over https, and the
 //   key IAM knows as the proxies'. The key is a credential: it reaches each proxy through its Kubernetes Secret alone.
 // - `FABRIKA_GCP_BALANCER_ADDRESS`: the IPv4 address of the installation's balancer, which the proxies trust as a hop.
+// - `FABRIKA_GCP_GATEWAY` (`<Kubernetes namespace>/<name>`): the installation's Gateway, which every application's route
+//   attaches to.
 // - `FABRIKA_GCP_CERTIFICATE_MAP`: the certificate map that balancer serves; each application's host gets an entry in it.
 // - `FABRIKA_GCP_INSTALLATION_HOSTS` (comma-separated): the installation's own hosts, which no application is given.
 
@@ -59,6 +61,8 @@ export function gcpControlProvider(source: Record<string, string | undefined>, s
 	const cluster = inClusterCredentials({ environment: source })
 	// Read here, not at the first call, so a process that names no API server fails at start.
 	cluster.origin()
+	const [gatewayNamespace = '', gatewayName = '', ...rest] = required(source, 'FABRIKA_GCP_GATEWAY').split('/')
+	if (rest.length > 0) throw new Error('FABRIKA_GCP_GATEWAY is not <Kubernetes namespace>/<name>')
 	return createGcpControlProvider({
 		tokens: metadataTokens(),
 		cluster,
@@ -81,6 +85,7 @@ export function gcpControlProvider(source: Record<string, string | undefined>, s
 			key: required(source, 'FABRIKA_GCP_PROXY_IAM_KEY'),
 		},
 		balancerAddress: required(source, 'FABRIKA_GCP_BALANCER_ADDRESS'),
+		gateway: { namespace: gatewayNamespace, name: gatewayName },
 		certificateMap: required(source, 'FABRIKA_GCP_CERTIFICATE_MAP'),
 		installationHosts: required(source, 'FABRIKA_GCP_INSTALLATION_HOSTS').split(',').map((host) => host.trim()),
 		source: sourcePort,

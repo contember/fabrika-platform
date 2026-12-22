@@ -62,8 +62,7 @@ bun test
 - **`namespace.ts`**: `gcpNamespaceCapabilities`, a Fabrika namespace as one Kubernetes namespace with its default-deny
   policy. It is created, never applied first, so one somebody else made is refused by its labels; the policy is read back,
   so one edited to admit traffic is refused; a second policy added beside it is not looked for. An environment's claims are
-  its Deployment, Service, NetworkPolicy, the Secrets of its runs and the Jobs that still run. No balancer route
-  or database yet: nothing outside the cluster reaches a namespace.
+  its Deployment, Service, NetworkPolicy, the Secrets of its runs and the Jobs that still run. No database yet.
 - **`proxy-manifest.ts`** and **`proxy.ts`**: a namespace's proxy, rendered: its manifest
   (each member with approved access, routed on its domain to its own Service) and its Deployment, Service, Secret (named
   after its content, so a changed value rolls the pods) and NetworkPolicy, which admits the balancer's ranges alone.
@@ -82,13 +81,17 @@ bun test
   and nothing is deleted: a host that left is shown to the operator. The target's `proxyHosts` is what the last pass read.
   A host no certificate is issued for is `refused` and shown, never a failure; a failed call leaves its host as recorded,
   the other hosts go on, and it is thrown only after the proxy is published.
+- **`proxy-routes.ts`**: one HTTPRoute per host on the HTTPS listener of the installation's Gateway, written once the
+  proxy's rollout completed and only for a host the namespace holds; every other route of its proxy is deleted. Two
+  policies of Google's go with the proxy's Service: the health check on the proxy's health port, and an hour for a whole
+  response instead of 30 seconds.
 
 ## Invariants
 
 - **No Google SDK** (ADR-0101). The clients are this package's own: a token source for the metadata server, a small
   REST transport. Never add `googleapis`, `@google-cloud/*` or `google-auth-library`.
 - **No Kubernetes here.** A call to the API server or a Kubernetes object's shape goes through `@fabrika/kubernetes`,
-  which knows nothing of Google.
+  which knows nothing of Google. The two policies of `proxy-routes.ts` are Google's own kinds, so their shape is here.
 - **Every codec is strict and bounded.** A payload with a field this release does not know is refused, not dropped; a
   refusal names fields, never a value; every identifier has a bounded form, so no state nears Control's 16 KiB
   (`MAX_PROVIDER_STATE_BYTES`). Persisted state holds coordinates only, never a credential.

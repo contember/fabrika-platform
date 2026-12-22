@@ -14,7 +14,7 @@ import type { CloudBuildRequest } from '../google/cloud-build'
 import { GoogleError } from '../google/rest'
 import { gcpNamespaceCapabilities, type GcpProxySource } from '../namespace'
 import { type GcpProxyRepublishContext, republishGcpProxy, withGcpProxyRepublish } from '../proxy-republish'
-import { gcpNamespaceLabels } from '../resources'
+import { gcpHostResource, gcpNamespaceLabels } from '../resources'
 import { fakeCertificates } from './helpers/fake-certificates'
 
 const installation: GcpAppTarget = { projectId: 'fabrika-prod', region: 'europe-west3', cluster: 'fabrika', repository: 'fabrika' }
@@ -23,6 +23,7 @@ const WITHIN = 'n6-shared-prod'
 const NAMESPACE = `/api/v1/namespaces/${WITHIN}`
 const DEPLOYMENT = kubernetesPath(deploymentAddress(WITHIN, 'proxy'))
 const SECRETS = `/api/v1/namespaces/${WITHIN}/secrets/`
+const ROUTES = `/apis/gateway.networking.k8s.io/v1/namespaces/${WITHIN}/httproutes/`
 const signal = new AbortController().signal
 
 const contract = { ...notesArtifact, tables: {}, jobs: {}, files: {}, fileKinds: {} }
@@ -78,6 +79,7 @@ function setup() {
 		build: { serviceAccount: 'fabrika-build@fabrika-prod.iam.gserviceaccount.com', logsBucket: 'fabrika-build-logs' },
 		trustedProxies: '130.211.0.0/22,35.191.0.0/16,203.0.113.7/32',
 		kubernetes,
+		gateway: { namespace: 'fabrika', name: 'public' },
 		certificates: certificates.client,
 		installationHosts: ['iam.example.com'],
 		iam: { issuer: 'https://iam.example.com', key: 'iam-key-value' },
@@ -168,8 +170,17 @@ describe("a proxy's republish", () => {
 		expect(context.cluster.get(kubernetesPath(networkPolicyAddress(WITHIN, 'proxy')))).toBeDefined()
 		expect(context.cluster.get(kubernetesPath(serviceAddress(WITHIN, 'proxy')))).toBeDefined()
 		expect(context.secrets()).toHaveLength(1)
-		// The Deployment comes last, once everything its pods need is there.
-		expect(context.writes().at(-1)).toBe(`PATCH ${DEPLOYMENT}`)
+		// The Deployment comes once everything its pods need is there, and the balancer's side only after its rollout.
+		const kinds = context.writes().map((write) => write.split('/').at(-2))
+		expect(kinds).toEqual([
+			'secrets',
+			'networkpolicies',
+			'services',
+			'deployments',
+			'healthcheckpolicies',
+			'gcpbackendpolicies',
+			'httproutes',
+		])
 
 		const before = JSON.stringify(context.cluster.get(DEPLOYMENT))
 		expect(await context.republish(namespace)).toEqual({ namespace, settled: true })
@@ -265,6 +276,43 @@ describe("a proxy's republish", () => {
 		const facts = context.capabilities.operator?.present(namespace).facts
 		expect(facts).toContainEqual({ label: 'Certificate for localhost', value: 'refused' })
 		expect(facts?.map(({ label }) => label)).toContain('DNS record for notes.example.com')
+		// Only the host the namespace holds is routed.
+		expect(context.cluster.paths().filter((path) => path.startsWith(ROUTES))).toEqual([`${ROUTES}${gcpHostResource('notes.example.com')}`])
+	})
+
+	test("routes each host the namespace holds from the installation's Gateway, and none it lost or never held", async () => {
+		const context = setup()
+		const routes = () => context.cluster.paths().filter((path) => path.startsWith(ROUTES))
+		const route = `${ROUTES}${gcpHostResource('notes.example.com')}`
+		const { namespace } = await context.republish(context.planned)
+		expect(routes()).toEqual([route])
+		expect(context.cluster.get(route)).toMatchObject({
+			spec: {
+				parentRefs: [{ namespace: 'fabrika', name: 'public', sectionName: 'https' }],
+				hostnames: ['notes.example.com'],
+				rules: [{ backendRefs: [{ kind: 'Service', name: 'proxy', port: 8080 }] }],
+			},
+		})
+		expect(context.cluster.get(`/apis/networking.gke.io/v1/namespaces/${WITHIN}/healthcheckpolicies/proxy`)).toMatchObject({
+			spec: { default: { config: { httpHealthCheck: { port: 8081, requestPath: '/healthz' } } }, targetRef: { kind: 'Service', name: 'proxy' } },
+		})
+
+		// Certificate Manager down: what the last pass read still decides.
+		context.certificates.state.failure = new GoogleError('CertificateManager.GetDnsAuthorization', 'UNAVAILABLE', 503, true)
+		await failure(context.republish(namespace))
+		expect(routes()).toEqual([route])
+		context.certificates.state.failure = null
+
+		// The installation's own host is never routed to a namespace, and the host that left loses its route.
+		const moved = await context.republish(namespace, { members: [member('iam.example.com')] })
+		expect(routes()).toEqual([])
+		// Nor is one whose authorization now names another namespace.
+		const name = gcpHostResource('notes.example.com')
+		const authorization = context.certificates.authorizations.get(name)
+		if (authorization === undefined) throw new Error('no authorization')
+		context.certificates.authorizations.set(name, { ...authorization, labels: { ...authorization.labels, 'fabrika-namespace': 'other' } })
+		await context.republish(moved.namespace)
+		expect(routes()).toEqual([])
 	})
 
 	test('shows the operator the DNS records of its hosts', async () => {
