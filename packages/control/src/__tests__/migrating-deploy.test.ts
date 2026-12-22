@@ -1139,7 +1139,7 @@ for (const backend of backends) {
 			expect(target?.resolutions).toEqual(['rollback', 'open'])
 		})
 
-		test('a gate refusal above a maintenance still running names the migration, and its roll back and open leaves nothing stuck', async () => {
+		test('a gate refusal above a maintenance still running names the migration, and its roll back and open opens the environment', async () => {
 			const { b, fake, state, deps, deployFirst, candidateRun, operations, dataDeps } = await open()
 			await deployFirst()
 			state.failure = 'committed'
@@ -1169,7 +1169,8 @@ for (const backend of backends) {
 			expect(rolled).toMatchObject({ kind: 'driven', operation: { state: 'succeeded' } })
 			expect(await recoveryTarget(dataDeps(), TARGET)).toBeNull()
 			expect(await recordedMaintenance(b, TARGET)).toBe('open')
-			// Nothing drives the maintenance on, so it cannot restrict the environment again.
+			// The maintenance is in no chain that recovery retires, so its record stays running; no pass drives it on.
+			expect(await b.repositories.dataOperations.get(maintenance.operation.id)).toMatchObject({ state: 'running' })
 			fake.sent.length = 0
 			expect(await advanceDataOperation(dataDeps(), maintenance.operation.id)).toMatchObject({ kind: 'refused', reason: 'superseded' })
 			expect(fake.requests()).toEqual([])
