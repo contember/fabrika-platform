@@ -61,7 +61,7 @@ export interface AzureFoundationFacts {
 		readonly workspace: { readonly sku: string; readonly retention_days: number; readonly local_authentication: boolean }
 		readonly log_categories: readonly string[]
 	}
-	/** The platform's PostgreSQL server (`installation/platform-database.ts`); its name is a choice, not a fact. */
+	/** The platform's PostgreSQL server (`installation/platform-database.ts`); its name and its backups' second region are choices, not facts. */
 	readonly database: {
 		readonly subnet: SubnetFacts
 		readonly zone: string
@@ -72,7 +72,6 @@ export interface AzureFoundationFacts {
 		readonly storage_mb: number
 		readonly auto_grow: boolean
 		readonly backup_days: number
-		readonly geo_redundant_backup: boolean
 		readonly password_min_length: number
 		readonly password_max_length: number
 		readonly lock: { readonly name: string; readonly level: string; readonly notes: string }
@@ -196,7 +195,6 @@ function databaseFacts(template: AzureGroupTemplate): AzureFoundationFacts['data
 		storage_mb: count(storage['storageSizeGB'], 'database storage') * 1024,
 		auto_grow: enabled(storage['autoGrow'], 'storage growth'),
 		backup_days: count(backup['backupRetentionDays'], 'backup days'),
-		geo_redundant_backup: enabled(backup['geoRedundantBackup'], 'geo-redundant backup'),
 		password_min_length: count(password?.minLength, 'password length'),
 		password_max_length: count(password?.maxLength, 'password length'),
 		lock: {

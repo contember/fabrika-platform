@@ -45,7 +45,7 @@ tofu apply -var-file=installation.tfvars
 
 `installation.tfvars` names `subscription_id`, `resource_group`, `location` and `registry`;
 `platform_resource_group`, `virtual_network`, `address_space`, `platform_address_space`, `database_server`,
-`storage_account` and `control_identity` have the template path's defaults.
+`database_geo_backup`, `storage_account` and `control_identity` have the template path's defaults.
 Each is held to the form the installation model holds it to. Applying needs what the template's deployment needs: the
 right to create resource groups in the subscription and to define and assign roles in them (Owner, or User Access
 Administrator beside Contributor).
@@ -56,9 +56,9 @@ write-only, so neither a plan file nor the state holds it, and every plan asks f
 `database_admin_password_version` in the same apply. Read it into the variable from your secret store: an `export` with
 the value typed in stays in the shell's history.
 
-**Database backups in a second region** have to be chosen before the first apply: `geo_redundant_backup` in
-`generated/foundation.json` is off, and turning it on later replaces the server, which `prevent_destroy` refuses. For an
-installation that needs them, set `geo_redundant_backup_enabled = true` in your copy of `database.tf` first.
+**Database backups in a second region** have to be chosen before the first apply: `database_geo_backup = true` also copies
+them to the location's paired region. Changing it later replaces the server, which `prevent_destroy` refuses. The guide
+(`src/installation/guide.md`) says what it gives and costs.
 
 **Keep the state private all the same.** It holds the two shared keys of the Log Analytics workspace and the two of the
 storage account, which the provider exports. They open nothing while the workspace's local authentication and the

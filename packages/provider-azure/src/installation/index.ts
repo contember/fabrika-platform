@@ -16,7 +16,8 @@ Commands:
   fabrika platform plan  --provider=azure --location=<location> --resource-group=<name> --registry=<name>
                          [--platform-resource-group=<name>] [--virtual-network=<name>]
                          [--address-space=<a /16 to /22>] [--platform-address-space=<a /16 to /22>]
-                         [--database-server=<name>] [--storage-account=<name>] [--control-identity=<name>]
+                         [--database-server=<name>] [--database-geo-backup=<true|false>] [--storage-account=<name>]
+                         [--control-identity=<name>]
 
 \`plan\` prints the Resource Manager template of the installation's foundation (its two resource groups, the virtual
 network, the registry, Control's identity and its rights, and the identities, the network, the managed environment, the
@@ -31,6 +32,8 @@ Each option is also read from the variable beside it:
   --address-space            FABRIKA_AZURE_ADDRESS_SPACE             10.80.0.0/16 unless named
   --platform-address-space   FABRIKA_AZURE_PLATFORM_ADDRESS_SPACE    10.81.0.0/16 unless named, apart from --address-space
   --database-server          FABRIKA_AZURE_DATABASE_SERVER           unique in Azure, <registry>-platform unless named
+  --database-geo-backup      FABRIKA_AZURE_DATABASE_GEO_BACKUP       true copies the backups to the paired region too; false
+                                                                     unless named, and never changed after the deployment
   --storage-account          FABRIKA_AZURE_STORAGE_ACCOUNT           3 to 24 lowercase letters and digits, unique in Azure,
                                                                      the registry's name unless named
   --control-identity         FABRIKA_AZURE_CONTROL_IDENTITY          fabrika-control unless named
@@ -51,6 +54,7 @@ const PLAN_OPTIONS = {
 	'address-space': 'FABRIKA_AZURE_ADDRESS_SPACE',
 	'platform-address-space': 'FABRIKA_AZURE_PLATFORM_ADDRESS_SPACE',
 	'database-server': 'FABRIKA_AZURE_DATABASE_SERVER',
+	'database-geo-backup': 'FABRIKA_AZURE_DATABASE_GEO_BACKUP',
 	'storage-account': 'FABRIKA_AZURE_STORAGE_ACCOUNT',
 	'control-identity': 'FABRIKA_AZURE_CONTROL_IDENTITY',
 } as const
@@ -91,6 +95,11 @@ export function parseAzurePlanArgs(
 	const addressSpace = read('address-space')
 	const platformAddressSpace = read('platform-address-space')
 	const databaseServer = read('database-server')
+	const databaseGeoBackup = read('database-geo-backup')
+	// A word that is neither is refused, never read as `false`: the choice cannot be made again.
+	if (databaseGeoBackup !== undefined && databaseGeoBackup !== 'true' && databaseGeoBackup !== 'false') {
+		throw new Error(`--database-geo-backup (or ${PLAN_OPTIONS['database-geo-backup']}) is true or false`)
+	}
 	const storageAccount = read('storage-account')
 	const controlIdentity = read('control-identity')
 	return {
@@ -102,6 +111,7 @@ export function parseAzurePlanArgs(
 		...(addressSpace === undefined ? {} : { addressSpace }),
 		...(platformAddressSpace === undefined ? {} : { platformAddressSpace }),
 		...(databaseServer === undefined ? {} : { databaseServer }),
+		...(databaseGeoBackup === undefined ? {} : { databaseGeoBackup: databaseGeoBackup === 'true' }),
 		...(storageAccount === undefined ? {} : { storageAccount }),
 		...(controlIdentity === undefined ? {} : { controlIdentity }),
 	}

@@ -48,7 +48,8 @@ The design this page serves is [ADR-0096](../decisions/0096-the-azure-provider-c
     system logs to for 30 days. No workspace key is used, and the workspace takes none.
     In the network's second /24 is the database the services will share (`installation/platform-database.ts`): one
     PostgreSQL 17 Flexible Server (`<registry>-platform` unless named) with a private DNS zone linked to that network
-    alone, no public endpoint, 7 days of backups in the region, and a delete lock on the server, because Azure deletes
+    alone, no public endpoint, 7 days of backups in the region (and in its paired region with `--database-geo-backup`,
+    which Azure takes only when it makes the server), and a delete lock on the server, because Azure deletes
     the backups with it. The deployment asks for its administrator's password as a secure
     parameter; no template, output or coordinate holds it.
     Beside Control's identity are IAM's, Operations' and the proxy's (`installation/platform-storage.ts`), and one

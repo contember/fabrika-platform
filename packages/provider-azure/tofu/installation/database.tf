@@ -62,7 +62,7 @@ resource "azurerm_postgresql_flexible_server" "platform" {
   storage_mb                        = local.database.storage_mb
   auto_grow_enabled                 = local.database.auto_grow
   backup_retention_days             = local.database.backup_days
-  geo_redundant_backup_enabled      = local.database.geo_redundant_backup
+  geo_redundant_backup_enabled      = var.database_geo_backup
 
   authentication {
     password_auth_enabled         = true

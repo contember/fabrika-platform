@@ -51,6 +51,8 @@ export interface AzureInstallationModel {
 	readonly platformAddressSpace: string
 	/** The platform's PostgreSQL Flexible Server, in the platform's group; its name is unique in Azure. */
 	readonly databaseServer: string
+	/** Whether the server's backups are also copied to the location's paired region. Azure takes the choice only when it makes the server. */
+	readonly databaseGeoBackup: boolean
 	/** The platform's storage account, in the platform's group; its name is unique in Azure. The registry's name unless named. */
 	readonly storageAccount: string
 	/** The user-assigned identity Control acts as, in the platform's group. */
@@ -63,6 +65,7 @@ export type AzureInstallationChoices = Pick<AzureInstallationModel, 'location' |
 	readonly addressSpace?: string
 	readonly platformAddressSpace?: string
 	readonly databaseServer?: string
+	readonly databaseGeoBackup?: boolean
 	readonly storageAccount?: string
 	readonly controlIdentity?: string
 }
@@ -100,6 +103,7 @@ export function azureInstallationModel(choices: AzureInstallationChoices): Azure
 		addressSpace: choices.addressSpace ?? AZURE_DEFAULT_ADDRESS_SPACE,
 		platformAddressSpace: choices.platformAddressSpace ?? AZURE_DEFAULT_PLATFORM_ADDRESS_SPACE,
 		databaseServer: choices.databaseServer ?? `${choices.registry}${AZURE_DATABASE_SERVER_SUFFIX}`,
+		databaseGeoBackup: choices.databaseGeoBackup ?? false,
 		storageAccount: choices.storageAccount ?? choices.registry,
 		controlIdentity: choices.controlIdentity ?? AZURE_DEFAULT_CONTROL_IDENTITY,
 	}
