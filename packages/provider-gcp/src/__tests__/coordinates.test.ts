@@ -47,6 +47,14 @@ describe('the coordinates', () => {
 		)
 	})
 
+	test("refuse another project's deployer, one that is the builds' account, and a pool that is none", () => {
+		const { deployer } = COORDINATES
+		for (const serviceAccount of ['fabrika-deployer@other-project.iam.gserviceaccount.com', COORDINATES.buildServiceAccount]) {
+			expect(refusal(withPayload({ deployer: { ...deployer, serviceAccount } }))).toContain('payload.deployer.serviceAccount')
+		}
+		expect(refusal(withPayload({ deployer: { ...deployer, identityPool: 'fabrika-deployer' } }))).toContain('payload.deployer.identityPool')
+	})
+
 	test("refuse a namespace of Control's and a database that an application's namespace could take", () => {
 		expect(refusal(withPayload({ databaseInstance: 'n6-shared-prod' }))).toContain('payload.databaseInstance')
 		expect(refusal(withPayload({ control: { namespace: 'n6-shared-prod', serviceAccount: 'control' } }))).toContain('payload.control.namespace')

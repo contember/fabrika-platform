@@ -33,6 +33,7 @@ describe("the installation's objects in its cluster", () => {
 			'PATCH clusterroles/fabrika-control-namespace',
 			'PATCH clusterroles/fabrika-control',
 			'PATCH clusterrolebindings/fabrika-control',
+			'PATCH clusterrolebindings/fabrika-deployer',
 			'PATCH gcpgatewaypolicies/public',
 			'PATCH gateways/public',
 			'PATCH httproutes/https-redirect',

@@ -133,7 +133,12 @@ bun test
   after the question.
 - **`installation/index.ts`** (`@fabrika/provider-gcp/installation`): the commands `platform install`, `upgrade`, `admin`
   and `guide`. `options.ts` is what they take, `run.ts` the two with the operator's clients, `admin.ts` the registration
-  and the first administrator, `guide.md` the operator's procedure, which changes with them. No `init` yet.
+  and the first administrator, `guide.md` the operator's procedure, which changes with them.
+- **`installation/init.ts`**, **`installation/sidecar.ts`** and **`google/iam.ts`**: `platform init`, the sidecar repository
+  whose workflow upgrades from then on. Its account and rights are the module's (`tofu/installation/deployer.tf`); `init`
+  only says who may use it, one repository's Environment. **A new Google call of an upgrade needs its permission in
+  `deployer.tf`**, and a release that adds one says that the module is applied first. An upgrade writes no choice, so the
+  deployer reads the credentials' secret and cannot write it.
 - **`installation/operator-access.ts`** and **`google/container.ts`**: the operator's tokens, from their own `gcloud`, and
   the cluster's DNS endpoint, which the same token opens. The endpoint's name is checked before the token goes to it.
 

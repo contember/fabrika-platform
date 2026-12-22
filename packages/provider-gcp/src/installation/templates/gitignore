@@ -1,0 +1,5 @@
+# `fabrika platform init --provider=gcp` writes no credential to disk, and the workflow stores none in the repository. These
+# entries exist so that a stray local .env, or the sign-in file Google's action leaves in a run's workspace, is never
+# committed by accident.
+.env
+gha-creds-*.json

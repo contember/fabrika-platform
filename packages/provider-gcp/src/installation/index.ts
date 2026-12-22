@@ -1,13 +1,24 @@
 // The Google Cloud installation's commands (`fabrika platform <command> --provider=gcp`), which the CLI loads from
 // `@fabrika/provider-gcp/installation` through the open installation contract. `guide` prints the procedure and calls
 // nothing. `install` and `upgrade` act on a project whose infrastructure the operator made with the OpenTofu module, with
-// their own sign-in (`run.ts`), and `admin` reads the installation's credentials with it and calls IAM (`admin.ts`).
+// their own sign-in (`run.ts`), `admin` reads the installation's credentials with it and calls IAM (`admin.ts`), and `init`
+// makes the sidecar repository whose workflow upgrades from then on (`init.ts`).
 
-import { checkedOutRelease, confirmations } from '@fabrika/installation-init'
+import {
+	checkedOutRelease,
+	configureEnvironment,
+	confirmations,
+	ghRepoExists,
+	githubRepositoryIds,
+	scaffoldSidecarRepository,
+	setGithubSubjectClaims,
+	triggerPlatformWorkflow,
+} from '@fabrika/installation-init'
 import type { InstallationCli, InstallationCommand } from '@fabrika/provider-contract/installation'
 import { fileURLToPath } from 'node:url'
 import { parseGcpAdminArgs, runGcpAdmin } from './admin'
 import { type GcpCoordinates, readGcpCoordinates } from './coordinates'
+import { parseGcpInitArgs, runGcpInit } from './init'
 import { parseGcpPlatformArgs } from './options'
 import { runGcpPlatform } from './run'
 
@@ -22,6 +33,8 @@ Commands:
   fabrika platform upgrade --provider=gcp --coordinates=<file> --base-image=<image@sha256:...>
                          [--mcp-authoring=<on|off>] [--yes]
   fabrika platform admin --provider=gcp --coordinates=<file> --email=<address> [--reissue]
+  fabrika platform init --provider=gcp --coordinates=<file> --base-image=<image@sha256:...> --repo=<owner>/<name>
+                         --tag=<vX.Y.Z> [--checkout=<path>] [--yes]
 
 \`install\` brings the platform up in a project where the OpenTofu module was applied, or goes on with an install that
 stopped; run over an installation, it changes the choices named below and keeps the platform's keys. \`upgrade\` brings an
@@ -44,9 +57,19 @@ nobody twice.
   --email                    FABRIKA_PLATFORM_ADMIN_EMAIL            the administrator's mailbox
   --reissue                                                          replace an enrollment that is still outstanding
 Where no mail service is set it prints the enrollment URL once, alone on stdout. The URL sets the first password.
+
+\`init\` makes the sidecar repository of an installation that exists: a private repository whose workflow upgrades it at
+the tag \`fabrika.ref\` pins, signed in through GitHub's OIDC tokens with no key stored. It needs your Google sign-in, with
+the right to change who may use a service account of the project, and \`gh\` signed in. It asks before each step that leaves
+this machine; run again it refreshes the workflow and who is let in, and keeps the pin. With --yes the first run starts at
+once, before anyone could add a required reviewer.
+  --repo                     FABRIKA_GCP_SIDECAR_REPO                the sidecar repository, created when it is missing
+  --tag                      FABRIKA_PLATFORM_TAG                    the published release a new sidecar pins
+  --checkout                                                         its local checkout, outside any other repository;
+                                                                     ./fabrika-gcp-<name> unless named
 `
 
-const COMMANDS: readonly InstallationCommand[] = ['install', 'upgrade', 'admin', 'guide']
+const COMMANDS: readonly InstallationCommand[] = ['install', 'upgrade', 'admin', 'init', 'guide']
 
 /** The operator's guide of this release, shipped beside this module. */
 export const readGcpInstallationGuide = (): Promise<string> => Bun.file(fileURLToPath(new URL('./guide.md', import.meta.url))).text()
@@ -92,6 +115,31 @@ export const installationCli: InstallationCli = {
 				// The run's lines go to stderr, so stdout holds the enrollment URL alone and can be piped into a secret store.
 				log: (line) => console.error(line),
 				print: (line) => process.stdout.write(`${line}\n`),
+			})
+			return
+		}
+		if (command === 'init') {
+			const options = parseGcpInitArgs(argv, process.env)
+			const log = (line: string): void => console.info(line)
+			await runGcpInit({
+				options,
+				coordinates: await readGcpCoordinatesFile(options.coordinatesFile),
+				github: {
+					repositoryExists: (repo) => ghRepoExists(repo),
+					scaffold: (input) => scaffoldSidecarRepository(input),
+					repositoryIds: githubRepositoryIds,
+					setSubjectClaims: setGithubSubjectClaims,
+					configureEnvironment: (config) => configureEnvironment(config),
+					triggerWorkflow: (repo) => triggerPlatformWorkflow(repo),
+				},
+				confirmations: confirmations(
+					options.unattended,
+					process.stdin,
+					log,
+					"creates or pushes the sidecar repository, lets its workflow sign in as the deployer and writes the sidecar's GitHub Environment",
+				),
+				log,
+				action: (title, lines) => log(`\n${title}\n${lines.map((line) => `  ${line}`).join('\n')}\n`),
 			})
 			return
 		}

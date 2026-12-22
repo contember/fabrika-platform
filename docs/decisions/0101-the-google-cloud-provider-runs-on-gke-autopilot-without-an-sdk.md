@@ -94,10 +94,12 @@ We will build the Google Cloud provider on GKE Autopilot, with code of our own f
 5. **An application's secrets are a Kubernetes Secret in its namespace**, written by Control per run and read as the
    container's environment, so a changed secret takes effect with the next rollout. The provisioning credential is in a
    Secret only the migration Job mounts.
-6. **The installation is an OpenTofu module** with the Google provider, applied by the operator's pipeline, which signs
-   in through Workload Identity Federation for GitHub (ADR-0025, ADR-0092). It holds the project's services, the
-   network, the cluster, Cloud SQL, the buckets, the Artifact Registry repository and Control's roles. Control creates a
-   namespace's own resources through the Kubernetes and Cloud SQL APIs (ADR-0034).
+6. **The installation is an OpenTofu module** with the Google provider, which the operator applies with their own sign-in
+   (ADR-0092). It holds the project's services, the network, the cluster, Cloud SQL, the buckets, the Artifact Registry
+   repository, Control's roles, and the account of the sidecar's workflow with its rights. That workflow only upgrades the
+   platform (ADR-0025) and signs in through Workload Identity Federation for GitHub; `platform init` admits its one
+   repository, whose id exists only once the repository does. Control creates a namespace's own resources through the
+   Kubernetes and Cloud SQL APIs (ADR-0034).
 7. **A namespace has a Cloud SQL instance of its own**, shared by its applications and made when the first of them needs a
    database (ADR-0014). One instance for several namespaces was rejected: an application's roles are named by its id and
    belong to the whole server (ADR-0017), so the same application in two namespaces would contend for them. The
@@ -167,5 +169,4 @@ code relies on and no live project has confirmed is marked `UNVERIFIED:` beside 
   need; Kubernetes Secrets in the application's namespace are read the way Zerops' variables are.
 - **Deployment Manager, Infrastructure Manager or Config Connector for the installation.** Deployment Manager is being
   shut down (2027-06-30); Infrastructure Manager runs an old free Terraform or a paid newer one; Config Connector puts
-  the installation's infrastructure inside the cluster it creates. OpenTofu matches the AWS provider's module and runs
-  in the operator's pipeline.
+  the installation's infrastructure inside the cluster it creates. OpenTofu matches the AWS provider's module.

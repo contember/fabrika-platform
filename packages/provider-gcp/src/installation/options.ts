@@ -28,7 +28,7 @@ import {
 import type { GcpPlatformOperation } from './apply'
 
 export const GCP_COORDINATES_OPTION = ['--coordinates', 'FABRIKA_GCP_COORDINATES'] as const
-const BASE_IMAGE = ['--base-image', 'FABRIKA_GCP_BASE_IMAGE'] as const
+export const GCP_BASE_IMAGE_OPTION = ['--base-image', 'FABRIKA_GCP_BASE_IMAGE'] as const
 const MCP = ['--mcp-authoring', MCP_AUTHORING_VARIABLE] as const
 const ENVIRONMENT = ['--environment', 'FABRIKA_PLATFORM_ENVIRONMENT'] as const
 const HOSTS = {
@@ -37,7 +37,7 @@ const HOSTS = {
 	operations: ['--operations-host', 'FABRIKA_PLATFORM_OPERATIONS_HOST'],
 } as const
 
-const UPGRADE_FLAGS: readonly string[] = [GCP_COORDINATES_OPTION[0], BASE_IMAGE[0], MCP[0]]
+const UPGRADE_FLAGS: readonly string[] = [GCP_COORDINATES_OPTION[0], GCP_BASE_IMAGE_OPTION[0], MCP[0]]
 const INSTALL_FLAGS: readonly string[] = [
 	...UPGRADE_FLAGS,
 	ENVIRONMENT[0],
@@ -77,6 +77,13 @@ export function checkGcpArguments(argv: readonly string[], flags: readonly strin
 export const requiredGcpOption = (argv: readonly string[], env: CommandEnv, [flag, variable]: readonly [string, string]): string =>
 	requiredSetting(setting(argv, env, flag, variable), flag, variable)
 
+/** The applications' base image, named by its digest. */
+export function requiredGcpBaseImage(argv: readonly string[], env: CommandEnv): string {
+	const image = requiredGcpOption(argv, env, GCP_BASE_IMAGE_OPTION)
+	if (!IMAGE_BY_DIGEST.test(image)) throw new Error(`${GCP_BASE_IMAGE_OPTION[0]} is not an image by digest (<registry>/<name>@sha256:<64 hex>)`)
+	return image
+}
+
 /** The outbound mail. Amazon SES is reached with keys here: Google Cloud has no AWS role to give a service. */
 function readEmail(argv: readonly string[], env: CommandEnv): InstallationEmail {
 	const email = readInstallationEmail(argv, env, { registry: builtinEmailProviders, required: false })
@@ -107,8 +114,7 @@ function readOperation(kind: GcpPlatformOperation['kind'], argv: readonly string
 /** The arguments and environment of `install` or `upgrade`. */
 export function parseGcpPlatformArgs(kind: GcpPlatformOperation['kind'], argv: readonly string[], env: CommandEnv): GcpPlatformOptions {
 	checkGcpArguments(argv, kind === 'install' ? INSTALL_FLAGS : UPGRADE_FLAGS)
-	const baseImage = requiredGcpOption(argv, env, BASE_IMAGE)
-	if (!IMAGE_BY_DIGEST.test(baseImage)) throw new Error(`${BASE_IMAGE[0]} is not an image by digest (<registry>/<name>@sha256:<64 hex>)`)
+	const baseImage = requiredGcpBaseImage(argv, env)
 	return {
 		coordinatesFile: requiredGcpOption(argv, env, GCP_COORDINATES_OPTION),
 		baseImage,

@@ -105,7 +105,7 @@ describe('the arguments', () => {
 			'--reissue',
 		]
 		for (const name of [...flags, ...more, '--yes']) expect(installationCli.usage).toContain(name)
-		expect(installationCli.commands).toEqual(['install', 'upgrade', 'admin', 'guide'])
+		expect(installationCli.commands).toEqual(['install', 'upgrade', 'admin', 'init', 'guide'])
 		expect(await readGcpInstallationGuide()).toContain('# Installing fabrika on Google Cloud')
 		await expect(readGcpCoordinatesFile(`${import.meta.dir}/no-such-file.json`)).rejects.toThrow('there is no file')
 		await expect(readGcpCoordinatesFile(import.meta.path)).rejects.toThrow('gcp: the outputs are not JSON')
@@ -230,6 +230,20 @@ describe('a run', () => {
 		expect(lines).toContain(`gcp: release v1.2.3 (${COMMIT})`)
 		// An install over an installation says that it changes one.
 		expect(lines.join('\n')).toContain('has its credentials already')
+		// And by which sign-in and mail, so a flag left out is seen.
+		expect(lines).toContain('gcp: sign-in by password; mail: none')
+	})
+
+	test('says why a sign-in was lost while it ran, once, though the clients say only that they had none', async () => {
+		const { run, lines } = installation(true, [HELD])
+		let taken = 0
+		const tokens = { token: () => (taken++ === 0 ? Promise.resolve('a-token') : Promise.reject(new Error('gcp: sign in again'))) }
+		const clients: NonNullable<Parameters<typeof runGcpPlatform>[0]['clients']> = async (_, __, source) => {
+			for (let call = 0; call < 2; call += 1) await source.token().catch(() => undefined)
+			throw new Error('credentials')
+		}
+		await expect(run('upgrade', { tokens, clients })).rejects.toThrow('credentials')
+		expect(lines).toEqual(['gcp: sign in again'])
 	})
 
 	test('goes on to its first write on a yes', async () => {

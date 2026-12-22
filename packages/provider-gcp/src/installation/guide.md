@@ -16,7 +16,8 @@ is listed in `packages/provider-gcp/tofu/README.md` and `docs/ideas/gcp-provider
   have a database. None has a public address.
 - **An image repository, four buckets, one public address** with a TLS policy and a certificate map, and one secret in
   Secret Manager, which holds the installation's credentials.
-- **No service account key.** Control and Operations reach Google as their Kubernetes service accounts.
+- **No service account key.** Control and Operations reach Google as their Kubernetes service accounts, and the workflow
+  that upgrades the platform signs in through GitHub's own tokens.
 
 ## The infrastructure
 
@@ -84,9 +85,26 @@ bun install --frozen-lockfile
    administrator signs in with that address. Run it again as often as you need: it admits nobody twice, and replaces an
    enrollment nobody used only with `--reissue`. Run it from the checkout the installation was last brought to.
 
+7. Hand the upgrades to a repository of their own, the sidecar. You need `gh` signed in, and your Google sign-in still has
+   to be an Owner's:
+
+   ```bash
+   bun packages/cli/src/index.ts platform init --provider=gcp --coordinates=outputs.json \
+     --base-image=<image@sha256:...> --repo=<owner>/<name> --tag=<the installed release> \
+     --checkout=<a folder outside this checkout>
+   ```
+
+   It asks before each step: it creates the private repository and pushes its workflow, lets that repository's workflow
+   sign in as `fabrika-deployer`, the account the module made, writes three variables to the repository's GitHub
+   Environment, named after the installation's, and starts the first run. No key is stored anywhere: Google lets in a job
+   of that repository in that Environment alone. **Add the required reviewer** with the command it prints: the deployer
+   administers the cluster, so whoever runs the workflow can run code as any of the platform's services. From then on bump
+   `fabrika.ref` to a newer tag and push. Run `init` again after you apply the module with other names. An `init` for
+   another repository shuts the earlier one out.
+
 **A run that stopped is run again**: every step finds what is there. Do not run two at once.
 
-**An upgrade** takes the file of the outputs and the base image alone. Everything else it reads from the installation's
+**An upgrade from your machine** takes the file of the outputs and the base image alone. Everything else it reads from the installation's
 secret, which the install wrote. Check out the new release's tag first and install its dependencies; the question names
 the tag it found:
 
@@ -97,7 +115,8 @@ bun packages/cli/src/index.ts platform upgrade --provider=gcp --coordinates=outp
 
 It sets the database up again before any service moves, and the old services serve until the new ones are ready. If one
 never gets ready the run stops there, and the old one goes on serving. **When a release's notes name a change of the
-module**, apply the module of that release first and save its outputs again.
+module**, apply the module of that release first and save its outputs again, before the sidecar's workflow runs too: the
+workflow's rights are in the module.
 
 **To change the hosts, how people sign in, or the mail**, run `install` again and name every choice, the unchanged ones
 too: what you leave out is set to its default. The platform's keys and passwords stay. An installation that moves to
@@ -111,5 +130,4 @@ Whoever may read secrets in the project reads all of it, so give that right to t
 ## What is not built
 
 - **Deploying an application**, until the check above has passed.
-- **A pipeline of its own for upgrades** (`init`), which other clouds have. Run `upgrade` from your machine.
 - Applications' files, scheduled jobs, private services, and a backup before a migration that needs one.

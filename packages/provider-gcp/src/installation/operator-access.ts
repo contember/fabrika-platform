@@ -6,8 +6,8 @@
 // the public roots and not the cluster's own.
 //
 // UNVERIFIED: the CLI's JSON (`credential.access_token` and `token_expiry`), which `kubectl` once took its tokens from,
-// follows reports and was not run; that the endpoint's certificate is a public one; and that it takes a call as another
-// user (`Impersonate-User`), which `apply.ts` makes.
+// follows reports and was not run, neither for a person nor for a workflow's federated sign-in; and that the endpoint takes
+// a call as another user (`Impersonate-User`), which `apply.ts` makes.
 
 import type { KubernetesCredentials } from '@fabrika/kubernetes'
 import type { GoogleTokenSource } from '@fabrika/platform-node/google-identity'
@@ -68,6 +68,23 @@ export function gcpOperatorTokens(
 			})
 			return reading
 		},
+	}
+}
+
+/**
+ * `tokens`, whose failure is also told to `log`: a client says only that it had no credentials, and a run long enough to
+ * need a second token has to say what to do about it. The same failure is told once.
+ */
+export function toldTokens(tokens: GoogleTokenSource, log: (line: string) => void): GoogleTokenSource {
+	let told = ''
+	return {
+		token: () =>
+			tokens.token().catch((error: unknown) => {
+				const message = error instanceof Error ? error.message : 'gcp: there is no token'
+				if (message !== told) log(message)
+				told = message
+				throw error
+			}),
 	}
 }
 

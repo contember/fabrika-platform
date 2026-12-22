@@ -44,7 +44,7 @@ Public because both provider packages are, and
   no enrollment (`single-sign-on`): the invited address signs in through the identity provider.
 - `sidecar.ts`: the files of a sidecar whose workflow signs in through GitHub's OIDC tokens, and `runSidecarInit`, the
   order `init` makes one in. A provider brings its templates, what trusts the workflow in its cloud and the
-  Environment's variables. AWS and Azure use it; Zerops' sidecar holds a token as a secret and has its own.
+  Environment's variables. AWS, Azure and Google Cloud use it; Zerops' sidecar holds a token as a secret and has its own.
 - `platform-apps.ts`: `registerPlatformApps` writes the console's and IAM's own vocabulary into the installation's IAM,
   with `IamUnreachableError` for an IAM that gives no answer, and `reportFirstAdministrator` says what `admin.ts`
   found. AWS, Azure and Google Cloud use both; Zerops registers in its deploy and reports in its own log.

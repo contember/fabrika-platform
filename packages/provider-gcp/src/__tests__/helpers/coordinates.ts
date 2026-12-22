@@ -20,4 +20,8 @@ export const COORDINATES: GcpCoordinates = {
 	certificateMap: 'fabrika',
 	balancer: { name: 'fabrika-balancer', address: '203.0.113.7', sslPolicy: 'fabrika-balancer' },
 	control: { namespace: 'fabrika', serviceAccount: 'control' },
+	deployer: {
+		serviceAccount: 'fabrika-deployer@fabrika-prod.iam.gserviceaccount.com',
+		identityPool: 'projects/123456789012/locations/global/workloadIdentityPools/fabrika-deployer',
+	},
 }

@@ -106,6 +106,66 @@ run "control" {
   }
 }
 
+run "deployer" {
+  command = plan
+
+  assert {
+    condition = toset(google_project_iam_custom_role.deployer.permissions) == toset([
+      "certificatemanager.certmapentries.get",
+      "certificatemanager.certs.get",
+      "certificatemanager.dnsauthorizations.get",
+      "cloudbuild.builds.create",
+      "cloudbuild.builds.get",
+      "cloudbuild.builds.list",
+      "cloudbuild.builds.update",
+      "cloudsql.instances.get",
+      "container.clusters.connect",
+      "container.clusters.get",
+    ])
+    error_message = "The deployer's role in the project holds another set of permissions."
+  }
+
+  assert {
+    condition = (
+      "${google_service_account.deployer.account_id}@fabrika-prod.iam.gserviceaccount.com" == output.fabrika_coordinates.payload.deployer.serviceAccount
+      && google_project_iam_member.deployer.role == "projects/fabrika-prod/roles/${google_project_iam_custom_role.deployer.role_id}"
+      && google_project_iam_member.deployer.member == "serviceAccount:${output.fabrika_coordinates.payload.deployer.serviceAccount}"
+      && google_service_account_iam_member.deployer_builds.service_account_id == google_service_account_iam_member.control_builds.service_account_id
+      && google_service_account_iam_member.deployer_builds.member == google_project_iam_member.deployer.member
+    )
+    error_message = "The deployer is another account, or may not start a build as the build account."
+  }
+
+  assert {
+    condition = (
+      toset(google_project_iam_custom_role.deployer_password.permissions) == toset(["cloudsql.users.update"])
+      && google_project_iam_member.deployer_password.role == "projects/fabrika-prod/roles/${google_project_iam_custom_role.deployer_password.role_id}"
+      && google_project_iam_member.deployer_password.member == google_project_iam_member.deployer.member
+      && endswith(google_project_iam_member.deployer_password.condition[0].expression, "resource.name == \"projects/fabrika-prod/instances/fabrika-platform\"")
+    )
+    error_message = "The deployer sets the passwords of another database, or of none."
+  }
+
+  assert {
+    condition = (
+      google_secret_manager_secret_iam_member.deployer.role == "roles/secretmanager.secretAccessor"
+      && google_secret_manager_secret_iam_member.deployer.secret_id == "fabrika-platform"
+      && google_secret_manager_secret_iam_member.deployer.member == google_project_iam_member.deployer.member
+    )
+    error_message = "The deployer does not read the installation's credentials, or may do more with them."
+  }
+
+  assert {
+    condition = (
+      google_iam_workload_identity_pool_provider.github.oidc[0].issuer_uri == "https://token.actions.githubusercontent.com"
+      && google_iam_workload_identity_pool_provider.github.attribute_mapping == tomap({ "google.subject" = "assertion.sub" })
+      && google_iam_workload_identity_pool_provider.github.attribute_condition == "assertion.sub.startsWith('repository_owner_id:')"
+      && endswith(output.fabrika_coordinates.payload.deployer.identityPool, "/${google_iam_workload_identity_pool.deployer.workload_identity_pool_id}")
+    )
+    error_message = "GitHub's tokens come in by another subject, or another issuer's do."
+  }
+}
+
 run "buckets" {
   command = plan
 
@@ -132,11 +192,11 @@ run "buckets" {
     condition = jsondecode(google_storage_bucket_iam_policy.installation["sources"].policy_data) == {
       bindings = [
         { role = "roles/storage.legacyBucketOwner", members = ["projectOwner:fabrika-prod"] },
-        { role = "projects/fabrika-prod/roles/${google_project_iam_custom_role.objects.role_id}", members = [google_project_iam_member.control.member] },
+        { role = "projects/fabrika-prod/roles/${google_project_iam_custom_role.objects.role_id}", members = [google_project_iam_member.control.member, google_project_iam_member.deployer.member] },
         { role = "roles/storage.legacyObjectReader", members = ["serviceAccount:fabrika-build@fabrika-prod.iam.gserviceaccount.com"] },
       ]
     }
-    error_message = "The sources are open to somebody else, or closed to Control or the builds."
+    error_message = "The sources are open to somebody else, or closed to Control, the deployer or the builds."
   }
 
   assert {

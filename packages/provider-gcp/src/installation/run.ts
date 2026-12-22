@@ -21,7 +21,7 @@ import { type GcpRegistration, registerGcpAppsAfterRun } from './admin'
 import { applyGcpPlatform, type GcpPlatformApplyInput } from './apply'
 import type { GcpCoordinates } from './coordinates'
 import { buildGcpPlatformImages } from './images'
-import { gcpClusterCredentials, gcpOperatorTokens } from './operator-access'
+import { gcpClusterCredentials, gcpOperatorTokens, toldTokens } from './operator-access'
 import type { GcpPlatformOptions } from './options'
 
 export type GcpPlatformClients = Pick<
@@ -78,8 +78,9 @@ export interface GcpPlatformRun {
 export async function runGcpPlatform(run: GcpPlatformRun): Promise<boolean> {
 	const { options: { operation, baseImage }, coordinates, release, log } = run
 	const { projectId, region, cluster } = coordinates
-	const tokens = run.tokens ?? gcpOperatorTokens()
-	await tokens.token()
+	const source = run.tokens ?? gcpOperatorTokens()
+	await source.token()
+	const tokens = toldTokens(source, log)
 	const clients = await (run.clients ?? gcpPlatformClients)(coordinates, release, tokens, log)
 	const applied = await applyGcpPlatform({
 		...clients,
@@ -88,7 +89,7 @@ export async function runGcpPlatform(run: GcpPlatformRun): Promise<boolean> {
 		baseImage,
 		commitSha: release.commitSha,
 		log,
-		approve: ({ choices: { environment, hosts, mcp }, installed }) => {
+		approve: ({ choices: { environment, hosts, mcp, authentication, email }, installed }) => {
 			log(`gcp: ${operation.kind} in project ${projectId}, cluster ${cluster} in ${region}`)
 			log(
 				release.tag === undefined
@@ -96,8 +97,12 @@ export async function runGcpPlatform(run: GcpPlatformRun): Promise<boolean> {
 					: `gcp: release ${release.tag} (${release.commitSha})`,
 			)
 			log(`gcp: hosts ${hosts.iam}, ${hosts.control}, ${hosts.operations}; environment ${environment}; MCP authoring ${mcp ? 'on' : 'off'}`)
+			// Shown by name, so a flag left out by mistake is seen before it turns single sign-on or the mail off.
+			const methods = [...(authentication.passwordEnabled ? ['password'] : []), ...(authentication.oidc === undefined ? [] : ['oidc'])]
+			const mail = email.kind === 'none' ? 'none' : email.variables.get('FABRIKA_EMAIL_PROVIDER') ?? 'a provider'
+			log(`gcp: sign-in by ${methods.join(' and ')}; mail: ${mail}`)
 			if (operation.kind === 'install' && installed) {
-				log('gcp: warning: the installation has its credentials already: they stay, and its hosts, sign-in and mail become the ones named now')
+				log('gcp: warning: the installation has its credentials already: they stay, and its hosts, sign-in and mail become the ones above')
 			}
 			return run.confirmations.confirm(
 				operation.kind === 'install'

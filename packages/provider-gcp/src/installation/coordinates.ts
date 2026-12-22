@@ -15,6 +15,7 @@ import {
 	BUCKET,
 	CERTIFICATE_RESOURCE,
 	CLUSTER,
+	IDENTITY_POOL,
 	PROJECT_ID,
 	REGION,
 	SECRET_NAME,
@@ -55,6 +56,8 @@ export interface GcpCoordinates {
 	readonly balancer: { readonly name: string; readonly address: string; readonly sslPolicy: string }
 	/** The Kubernetes service account Google's roles are granted to: Control's pods run as it, in this namespace. */
 	readonly control: { readonly namespace: string; readonly serviceAccount: string }
+	/** The account the sidecar's workflow upgrades as, and the pool its GitHub tokens come in through (`init.ts`). */
+	readonly deployer: { readonly serviceAccount: string; readonly identityPool: string }
 }
 
 /** What an application namespace's Kubernetes namespace and database instance start with (`resources.ts`). */
@@ -86,6 +89,7 @@ const envelopeSchema = z.object({
 			namespace: z.string().refine((name) => isKubernetesName(name) && !APPLICATION_NAMESPACE.test(name)),
 			serviceAccount: z.string().refine((name) => isKubernetesName(name) && !OTHER_ACCOUNTS.includes(name)),
 		}).strict(),
+		deployer: z.object({ serviceAccount: z.string().regex(SERVICE_ACCOUNT), identityPool: z.string().regex(IDENTITY_POOL) }).strict(),
 	}).strict(),
 }).strict()
 
@@ -96,7 +100,7 @@ function refusedFields(error: z.ZodError): string {
 
 /**
  * Reads a coordinates envelope strictly: another provider, another version, a missing or an extra field fails, and so
- * do one bucket named twice, because each is open to others, and a build account of another project than the payload's.
+ * do one bucket named twice, because each is open to others, and an account of another project than the payload's.
  */
 export function parseGcpCoordinates(value: unknown): GcpCoordinates {
 	const parsed = envelopeSchema.safeParse(value)
@@ -108,8 +112,15 @@ export function parseGcpCoordinates(value: unknown): GcpCoordinates {
 			throw new Error(`gcp: the coordinates are refused at payload.${field}: it is another field's bucket too`)
 		}
 	}
-	if (!payload.buildServiceAccount.endsWith(`@${payload.projectId}.iam.gserviceaccount.com`)) {
-		throw new Error('gcp: the coordinates are refused at payload.buildServiceAccount: it is not an account of the project')
+	const accounts = { buildServiceAccount: payload.buildServiceAccount, 'deployer.serviceAccount': payload.deployer.serviceAccount }
+	for (const [field, account] of Object.entries(accounts)) {
+		if (!account.endsWith(`@${payload.projectId}.iam.gserviceaccount.com`)) {
+			throw new Error(`gcp: the coordinates are refused at payload.${field}: it is not an account of the project`)
+		}
+	}
+	// Every application's build runs as the build account, and the deployer is the cluster's administrator.
+	if (payload.deployer.serviceAccount === payload.buildServiceAccount) {
+		throw new Error("gcp: the coordinates are refused at payload.deployer.serviceAccount: it is the builds' account too")
 	}
 	return payload
 }

@@ -29,6 +29,10 @@ output "fabrika_coordinates" {
         namespace      = var.control_namespace
         serviceAccount = var.control_service_account
       }
+      deployer = {
+        serviceAccount = local.deployer_account
+        identityPool   = "projects/${data.google_project.installation.number}/locations/global/workloadIdentityPools/${local.deployer_pool}"
+      }
     }
   }
 
@@ -39,6 +43,9 @@ output "fabrika_coordinates" {
     google_storage_bucket_iam_policy.platform,
     google_project_iam_member.control,
     google_service_account_iam_member.control_builds,
+    google_service_account_iam_member.deployer_builds,
+    google_project_iam_member.deployer,
+    google_iam_workload_identity_pool_provider.github,
     google_artifact_registry_repository_iam_member.build,
     google_network_connectivity_service_connection_policy.databases,
     google_certificate_manager_certificate_map.installation,

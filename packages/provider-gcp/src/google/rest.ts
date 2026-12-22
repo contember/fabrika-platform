@@ -23,6 +23,7 @@ export const GOOGLE_SERVICES = {
 	cloudStorage: 'https://storage.googleapis.com/storage/v1',
 	cloudStorageUpload: 'https://storage.googleapis.com/upload/storage/v1',
 	container: 'https://container.googleapis.com/v1',
+	iam: 'https://iam.googleapis.com/v1',
 	secretManager: 'https://secretmanager.googleapis.com/v1',
 } as const
 export type GoogleService = keyof typeof GOOGLE_SERVICES
@@ -71,9 +72,9 @@ export class GoogleError extends Error {
 const OPERATION = /^[A-Za-z][A-Za-z0-9.]{0,127}$/
 /**
  * One segment of a resource's path: a collection (`builds`) or a name. A letter or digit first, then letters, digits,
- * `_`, `-` and `.`: never `/`, `?`, `#`, `%`, `:` or a segment of dots.
+ * `_`, `-`, `.` and a service account's `@`: never `/`, `?`, `#`, `%`, `:` or a segment of dots.
  */
-const PATH_SEGMENT = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,254}$/
+const PATH_SEGMENT = /^[A-Za-z0-9][A-Za-z0-9_.@-]{0,254}$/
 const MAX_PATH_SEGMENTS = 12
 /** A custom method, written after the path and a colon: `cancel`. */
 const CUSTOM_METHOD = /^[a-z][A-Za-z]{0,63}$/

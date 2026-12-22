@@ -25,7 +25,8 @@ locals {
 
   bucket_bindings = {
     sources = [
-      { role = local.objects_role, members = [local.control_principal] },
+      # The deployer uploads the platform's own sources there.
+      { role = local.objects_role, members = [local.control_principal, local.deployer_member] },
       { role = "roles/storage.legacyObjectReader", members = ["serviceAccount:${local.build_account}"] },
     ]
     build_logs = [
@@ -75,6 +76,7 @@ resource "google_storage_bucket_iam_policy" "installation" {
     google_container_cluster.installation,
     google_project_iam_custom_role.objects,
     google_service_account.build,
+    google_service_account.deployer,
   ]
 }
 

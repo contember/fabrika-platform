@@ -46,7 +46,10 @@ OpenTofu `1.13.2` (`.opentofu-version`), the `hashicorp/google` provider at exac
   give that right to nobody but the platform's operators. A changed choice adds a version, and the older ones stay.
   Never disable or destroy version 1: every run takes the platform's keys from it.
 
-What it does not hold yet: the sign-in of the operator's pipeline.
+- **The deployer** (`deployer.tf`): the account the sidecar's workflow upgrades the platform as, its rights, and the pool
+  GitHub's tokens come in through. The module lets nobody use it; `fabrika platform init` admits one GitHub Environment of
+  one repository. **It is an administrator of the cluster**, so whoever runs that workflow can act as any of the platform's
+  services.
 
 ## Use
 
@@ -91,8 +94,12 @@ network while one of them has an endpoint in it.
   account's for a whole build. Google's guide gives the build account Storage Admin on the log bucket and Object Viewer on
   the sources; here it gets less: it writes, lists and deletes logs but reads none, and does not list the sources.
 - An owner of the project reaches the cluster through its DNS endpoint with the token of `gcloud config config-helper`,
-  whose certificate is one of a public authority, and may ask the API server there as Control's service account
-  (`Impersonate-User`), which Control's start waits on (`src/installation/operator-access.ts`, `apply.ts`).
+  and may ask the API server there as Control's service account (`Impersonate-User`), which Control's start waits on
+  (`src/installation/operator-access.ts`, `apply.ts`).
+- The sidecar's workflow signs in as the deployer, `gcloud config config-helper` answers its token there too, and its
+  rights are enough for a whole upgrade: the password's condition holds for the platform's instance, reading the password's
+  operation needs no more than it has, and the cluster takes the account for its administrator. A job of another
+  repository or without the Environment is refused.
 - An owner of the project uploads an archive to the sources bucket and starts a build as the build account, and both
   images of the platform are built within the hour (`src/installation/images.ts`).
 - A caller that may not list a bucket gets 403 for an object that is not there. Control and Operations may list the buckets
