@@ -1,5 +1,5 @@
 // A namespace's database: one Cloud SQL for PostgreSQL instance that its applications share, as ADR-0014's cheap
-// namespace has one. The Azure provider's `namespace-database.ts` is its model.
+// namespace has one.
 //
 // - **Never shared between two namespaces.** An application's roles are named by its id alone (`app_<id>`, `run_<id>`,
 //   ADR-0017) and belong to the whole server, so the same application in two namespaces would contend for them.
