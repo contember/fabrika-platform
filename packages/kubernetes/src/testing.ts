@@ -345,3 +345,81 @@ export function fakeKubernetes(namespaces: readonly string[] = []): FakeKubernet
 		paths: () => [...objects.keys()].sort(),
 	}
 }
+
+const REVISION_KEY = 'deployment.kubernetes.io/revision'
+
+function recordOf(value: unknown): Record<string, unknown> {
+	return isRecord(value) ? value : {}
+}
+
+/** A short hash of `value`'s JSON in lowercase hexadecimal, as the controller names a ReplicaSet by its template. */
+function templateHash(value: unknown): string {
+	return Bun.hash(JSON.stringify(value)).toString(16).slice(0, 10)
+}
+
+/**
+ * Plays the Deployment controller once for the Deployment at `path`: its template gets a ReplicaSet (a new one with the
+ * next revision, or the existing one of an identical template, which takes the next revision as a rollback's does),
+ * the Deployment gets that revision, and its status says the rollout `ready` (every replica updated and available) or
+ * `stuck` (the progress deadline passed).
+ */
+export function rollOut(fake: FakeKubernetes, path: string, outcome: 'ready' | 'stuck'): void {
+	const deployment = fake.get(path)
+	if (deployment === undefined) throw new Error(`rollOut: no Deployment at ${path}`)
+	const metadata = metadataOf(deployment)
+	const spec = recordOf(deployment['spec'])
+	const template = recordOf(spec['template'])
+	const name = String(metadata['name'])
+	const prefix = `${path.slice(0, path.lastIndexOf('/deployments/'))}/replicasets/${name}-`
+	const revisionOf = (replicaSetPath: string): number => Number(recordOf(metadataOf(fake.get(replicaSetPath) ?? {})['annotations'])[REVISION_KEY] ?? 0)
+	const owned = fake.paths().filter((candidate) => candidate.startsWith(prefix))
+	const latest = Math.max(0, ...owned.map(revisionOf))
+	const hash = templateHash(template)
+	const replicaSetPath = `${prefix}${hash}`
+	const existing = fake.get(replicaSetPath)
+	const revision = existing !== undefined && revisionOf(replicaSetPath) === latest ? latest : latest + 1
+	const templateMetadata = recordOf(template['metadata'])
+	const labels = { ...recordOf(templateMetadata['labels']), 'pod-template-hash': hash }
+	fake.seed(replicaSetPath, {
+		apiVersion: 'apps/v1',
+		kind: 'ReplicaSet',
+		metadata: {
+			name: `${name}-${hash}`,
+			namespace: metadata['namespace'],
+			labels,
+			annotations: { [REVISION_KEY]: String(revision) },
+			ownerReferences: [{ apiVersion: 'apps/v1', kind: 'Deployment', name, uid: metadata['uid'], controller: true }],
+		},
+		spec: { template: { ...template, metadata: { ...templateMetadata, labels } } },
+	})
+	const replicas = typeof spec['replicas'] === 'number' ? spec['replicas'] : 1
+	fake.update(path, (object) => {
+		const current = metadataOf(object)
+		object['metadata'] = { ...current, annotations: { ...recordOf(current['annotations']), [REVISION_KEY]: String(revision) } }
+		object['status'] = outcome === 'ready'
+			? {
+				observedGeneration: current['generation'],
+				replicas,
+				updatedReplicas: replicas,
+				readyReplicas: replicas,
+				availableReplicas: replicas,
+				conditions: [{ type: 'Available', status: 'True' }, { type: 'Progressing', status: 'True', reason: 'NewReplicaSetAvailable' }],
+			}
+			: {
+				observedGeneration: current['generation'],
+				replicas: replicas + 1,
+				updatedReplicas: 1,
+				availableReplicas: replicas,
+				conditions: [{ type: 'Available', status: 'True' }, { type: 'Progressing', status: 'False', reason: 'ProgressDeadlineExceeded' }],
+			}
+	})
+}
+
+/** Plays the Job controller: the Job at `path` finished with `outcome`. */
+export function finishJob(fake: FakeKubernetes, path: string, outcome: 'succeeded' | 'failed'): void {
+	fake.update(path, (job) => {
+		job['status'] = outcome === 'succeeded'
+			? { succeeded: 1, conditions: [{ type: 'SuccessCriteriaMet', status: 'True' }, { type: 'Complete', status: 'True' }] }
+			: { failed: 1, conditions: [{ type: 'FailureTarget', status: 'True' }, { type: 'Failed', status: 'True', reason: 'BackoffLimitExceeded' }] }
+	})
+}
