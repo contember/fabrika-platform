@@ -9,7 +9,7 @@
 // - otherwise: start a build of the current manifest (`startAzureProxyBuild`), replacing one of an older.
 // The DNS records of the members' hosts are recorded before the first step, so an operator can make them meanwhile. The
 // namespace's database server is asked for then too, where a member needs one, and the republish is settled only once it
-// serves (`namespace-database.ts`): Control republishes before a deploy, whose migrations connect to it.
+// serves or is refused (`namespace-database.ts`): Control republishes before a deploy, whose migrations connect to it.
 //
 // `wait: 'started'` answers unsettled once a build is in flight, and Control hands the namespace to a reconcile job;
 // `wait: 'active'` polls until the proxy serves or `AZURE_PROXY_WAIT_MS` ran out. The namespace's `reconcile` republishes
@@ -85,14 +85,10 @@ export async function republishAzureProxy(
 	const database = { ...common, members, clients, databaseKey, virtualNetwork }
 	checkAzureProxyApp({ namespace: input.namespace, installation, iam, members })
 	let namespace = await recordAzureProxyRecords({ ...common, namespace: input.namespace, members, clients })
-	// A server Azure refuses (a size the location has not, a quota) must not keep the proxy from the namespace's other
-	// applications, so its failure waits for the proxy's work to end.
-	let refused: { readonly error: unknown } | undefined
-	try {
-		namespace = await startAzureDatabase({ ...database, namespace })
-	} catch (error) {
-		refused = { error }
-	}
+	// A server Azure refuses (a size the location has not, a quota) is recorded and fails no pass: Control stops every
+	// deploy of a namespace whose republish failed, also one that needs no database.
+	const started = await startAzureDatabase({ ...database, namespace })
+	namespace = started.namespace
 	for (;;) {
 		const target = checkAzureProvisionedNamespace(namespace, installation, proxySource)
 		if (azureProxyImageCurrent(target, manifestSha256)) {
@@ -102,14 +98,15 @@ export async function republishAzureProxy(
 				const { lookup, sleep } = context
 				const hosts = await settleAzureProxyHosts({ ...common, namespace, members, iam, clients, lookup, sleep, now, wait: input.wait })
 				namespace = hosts.namespace
-				if (refused !== undefined) throw refused.error
-				for (;;) {
+				for (let { settled } = started; !settled;) {
 					const server = await followAzureDatabase({ ...database, namespace })
 					namespace = server.namespace
-					if (server.state !== 'pending') return { namespace, settled: hosts.settled || input.wait === 'active' }
+					settled = server.settled
+					if (settled) break
 					if (now() >= giveUpAt) return { namespace, settled: false }
 					await context.sleep(AZURE_PROXY_POLL_MS, signal)
 				}
+				return { namespace, settled: hosts.settled || input.wait === 'active' }
 			}
 		} else if (azureProxyBuildCurrent(target, manifestSha256)) {
 			const build = await followAzureProxyBuild({ ...common, namespace, clients })

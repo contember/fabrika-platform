@@ -321,13 +321,17 @@ describe("a namespace proxy's republish", () => {
 		expect(target.proxyImageDigest).toBe(DIGEST)
 	})
 
-	test('a server Azure refuses fails the reconcile only once the proxy serves', async () => {
+	test('a server Azure refuses is recorded, and fails neither a reconcile nor the republish before a deploy', async () => {
 		const refusal = new AzureError('FlexibleServers.CreateOrUpdate', 'SkuNotAvailable', 400, null, false)
-		const { calls, input, wrapped } = capabilities({
+		const { input, waited, wrapped } = capabilities({
 			databases: { subnetId: () => '', getServer: async () => null, putServer: () => Promise.reject(refusal) },
 		})
-		expect(await failure(wrapped.reconcile(input(PLANNED, [withTable()])))).toMatchObject({ code: 'azureCall', retryable: false })
-		expect(calls.some((call) => call.startsWith('getRevision'))).toBe(true)
+		const target = targetOf(await wrapped.reconcile(input(PLANNED, [withTable()])))
+		expect(target).toMatchObject({ databaseState: 'requested', databaseRefusal: 'SkuNotAvailable', proxyImageDigest: DIGEST })
+		const before = waited()
+		expect((await wrapped.republish?.({ ...input(target, [withTable()]), wait: 'active' }))?.settled).toBe(true)
+		// Nothing more is waited for.
+		expect(waited()).toBe(before)
 	})
 
 	test("a namespace without a member gets no proxy, and one whose last member left gets that member's route taken away", async () => {
