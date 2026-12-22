@@ -58,7 +58,7 @@ The control plane receives one `ControlProvider`. Every provider implements
   databases, and to name the stores it does not back up. Control serves it as `providerBackups` under
   `namespace.manage`, read live on every call, and judges each database: `ok`, `overdue` (the newest backup is older
   than the provider's `expectedSince`), `none`, `pending` (scheduled, first run not come), `unscheduled`,
-  `notBackedUp` or `unreadable`. The console shows it at Settings → Database backups. Absent means the console says the
+  `notBackedUp` or `unreadable`. The console shows it at Settings → Provider backups. Absent means the console says the
   provider reports none. Zerops implements it (`src/backups.ts`, [zerops-platform.md](zerops-platform.md)).
 
 The bound-source inputs and credential-free `ProviderSourceBinding` are declared

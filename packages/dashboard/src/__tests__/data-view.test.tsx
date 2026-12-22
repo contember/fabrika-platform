@@ -1,3 +1,4 @@
+import { buildRouteTree, BuzolaProvider, createMemoryNavigationAdapter, Router } from '@buzola/router'
 import { describe, expect, test } from 'bun:test'
 import { isValidElement, type ReactNode } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
@@ -37,6 +38,7 @@ import {
 	recoveryChoice,
 	RecoveryEffect,
 	RecoveryReadFailed,
+	resolutionSummary,
 	RestoreDialog,
 	RestoreEffect,
 	type RestoreInstant,
@@ -51,6 +53,7 @@ import {
 	StateSection,
 	StuckOperation,
 } from '../routes/apps/data'
+import providerBackupsPage from '../routes/settings/backups'
 
 const view = (overrides: Partial<DataViewDto> = {}): DataViewDto => ({
 	release: '0.9.0',
@@ -159,7 +162,7 @@ const markup = (
 	daily: DataRead<DataBackupScheduleDto> = schedule(),
 	recovery: DataRead<DataRecoveryDto> = newestStuck(operations),
 ): string =>
-	renderToStaticMarkup(
+	routed(
 		<ConsoleAccessContext.Provider value={access}>
 			<DataView
 				appId="notes"
@@ -173,6 +176,16 @@ const markup = (
 			/>
 		</ConsoleAccessContext.Provider>,
 	)
+
+/** Renders inside a router that knows the pages the data view links to. */
+function routed(element: ReactNode): string {
+	const router = new Router({
+		routes: buildRouteTree([{ path: '/', component: () => null, isIndex: true }]),
+		adapter: createMemoryNavigationAdapter(),
+		pageRegistry: { 'settings/backups': providerBackupsPage.route },
+	})
+	return renderToStaticMarkup(<BuzolaProvider router={router}>{element}</BuzolaProvider>)
+}
 
 type Call = { method: string; input: unknown }
 
@@ -391,11 +404,13 @@ describe('controls follow consoleAccess', () => {
 		expect(inspect).toContain('where a restore left it')
 	})
 
-	test('a failed operation leads the page, with its code, and its recovery is the one filled button', () => {
+	test('a failed operation leads the page, its step and code folded under it, and its recovery is the one filled button', () => {
 		const failed = page([operation('op-2', { kind: 'restore', step: 'import', state: 'failed', errorCode: 'import_failed' })])
 		const html = markup(holding(['data.manage']), undefined, failed)
-		expect(html.indexOf('Restore failed at step <code>import</code>')).toBeLessThan(html.indexOf('<h4>Mode</h4>'))
-		expect(html).toContain('<code>import_failed</code>')
+		expect(html.indexOf('Restore failed</h2>')).toBeLessThan(html.indexOf('<h4>Mode</h4>'))
+		// The codes are for whoever reads Control's records: under "Where it stands", not in the account above it.
+		expect(html.indexOf('<code>import</code>')).toBeGreaterThan(html.indexOf('Where it stands'))
+		expect(html.indexOf('<code>import_failed</code>')).toBeGreaterThan(html.indexOf('Where it stands'))
 		expect(html).toContain('class="notice notice-bad"')
 		expect(html.match(/class="primary"/g)).toEqual(['class="primary"'])
 		expect(html).toContain('class="primary">Recover and open</button>')
@@ -446,7 +461,12 @@ describe('recovery', () => {
 		// Control resolves the migration, which the page need not hold: here only the newest refused open is on it.
 		const target: DataRead<DataRecoveryDto> = { kind: 'ok', value: { operation: migration, resolutions: ['rollback', 'open'], stoppedBy: refusedOpen } }
 		const html = markup(holding(['data.manage']), undefined, page([refusedOpen]), undefined, undefined, target)
-		expect(html).toContain('Migration failed at step <code>rewind</code>')
+		expect(html).toContain('Migration failed</h2>')
+		expect(html).toContain('<code>rewind</code>')
+		// The new version's own code is the one fact under "Where it stands" that the step and outcome facts do not carry.
+		expect(html).toContain('The new version answered <code>committed</code>.')
+		// The refused open fenced the migration in another mode than its own account names, so the live mode is said too.
+		expect(html).toContain('The environment is now')
 		expect(html).toContain('The newest operation, recovery <code>-recover</code>, failed with <code>rewound_before_rollback</code>')
 		expect(html).toContain('class="primary">Roll back and open</button>')
 		expect(html).toContain('A later verify confirmed the rewind')
@@ -806,7 +826,7 @@ describe('backups', () => {
 
 	test('no backups reads as none, and a refused list as not allowed', () => {
 		expect(markup(holding(['data.read']), undefined, undefined, backupPage([]))).toContain('No backups yet')
-		const refused = renderToStaticMarkup(
+		const refused = routed(
 			<BackupsSection
 				appId="notes"
 				env="prod"
@@ -1093,12 +1113,13 @@ describe('following a running operation', () => {
 	test('the page shows the running operation with the recovery choices to a data.manage holder only', () => {
 		const running = page([restore({ step: 'point' })])
 		const manager = markup(holding(['data.manage']), undefined, running)
-		expect(manager).toContain('Restore running at step <code>point</code>')
+		expect(manager).toContain('Restore running</h2>')
+		expect(manager).toContain('<code>point</code>')
 		expect(manager.indexOf('Restore running')).toBeLessThan(manager.indexOf('<h4>Mode</h4>'))
 		expect(manager).toContain('Recover and resume')
 		expect(manager).toContain('Recover and open')
 		const reader = markup(holding(['data.read']), undefined, running)
-		expect(reader).toContain('Restore running at step')
+		expect(reader).toContain('Restore running</h2>')
 		expect(reader).not.toContain('Recover and')
 		expect(reader).toContain('Only a holder of data management on this environment can recover it.')
 		expect(markup(holding(['data.manage']), undefined, page([restore({ step: 'check', state: 'succeeded' })]))).not.toContain('Restore running')
@@ -1133,7 +1154,8 @@ describe('following a running operation', () => {
 			['restrict', 'not taken'],
 		])
 		const page_ = markup(holding(['data.manage']), undefined, page([reverted]))
-		expect(page_).toContain('Migration failed at step <code>check</code>')
+		expect(page_).toContain('Migration failed</h2>')
+		expect(page_).toContain('<code>check</code>')
 		expect(page_).toContain('<code>migration_reverted</code>')
 		expect(page_.indexOf('The last succeeded commit serves again')).toBeGreaterThan(-1)
 		expect(page_.indexOf('The last succeeded commit serves again')).toBeLessThan(page_.indexOf('Where it stands'))
@@ -1142,8 +1164,9 @@ describe('following a running operation', () => {
 		// A committed migration that lost data is closed without a rollback deploy.
 		const closed = migration({ step: 'restrict', state: 'failed', errorCode: 'migration_failed', migrationFailure: 'committed' })
 		const closedHtml = renderToStaticMarkup(<MigrationSituation operation={closed} />)
-		expect(closedHtml).toContain('<code>committed</code>')
-		expect(closedHtml).toContain('the data is already migrated')
+		// The answer's code is folded under "Where it stands"; the situation says what it means.
+		expect(closedHtml).not.toContain('<code>committed</code>')
+		expect(closedHtml).toContain('committed before it failed: the data is already migrated')
 		expect(closedHtml).toContain('The environment is closed')
 		expect(stepRows(renderToStaticMarkup(<OperationProgress operation={closed} />))).toEqual([['restrict', 'stopped']])
 
@@ -1163,6 +1186,36 @@ describe('following a running operation', () => {
 		expect(renderToStaticMarkup(<MigrationSituation operation={migration({ migrationFailure: 'record_unwritable', step: 'revert' })} />)).toContain(
 			'nothing migrated',
 		)
+	})
+
+	test('the banner says the live mode too when a recovery that stopped on the migration left another one', () => {
+		const closed = migration({ step: 'restrict', state: 'failed', errorCode: 'migration_failed', migrationFailure: 'rolled_back' })
+		const atMode = (mode: 'closed' | 'inspect') => ({ kind: 'ok' as const, value: view({ maintenance: { mode, generation: 9, published: true } }) })
+		const own: DataRead<DataRecoveryDto> = { kind: 'ok', value: { operation: closed, resolutions: ['rollback', 'open'], stoppedBy: null } }
+		// The migration's own account names the mode the environment is in: said once.
+		const plain = markup(holding(['data.manage']), atMode('closed'), page([closed]), undefined, undefined, own)
+		expect(plain).toContain('The environment is closed, so nothing writes over the data')
+		expect(plain).not.toContain('The environment is now')
+		// "Roll back and open" failed at revert, fenced in inspect: the account still says closed, so the live mode is said.
+		const rollback = operation('0192f1aa-recover', {
+			kind: 'recovery',
+			step: 'revert',
+			targetMode: 'inspect',
+			state: 'failed',
+			errorCode: 'deploy_failed',
+			recoversOperationId: closed.id,
+			resolution: 'rollback',
+		})
+		const stopped: DataRead<DataRecoveryDto> = { kind: 'ok', value: { operation: closed, resolutions: ['rollback', 'open'], stoppedBy: rollback } }
+		const html = markup(holding(['data.manage']), atMode('inspect'), page([rollback]), undefined, undefined, stopped)
+		expect(html).toContain('The environment is now inspect')
+	})
+
+	test("the open's line beside its button says that Control refuses it over rewound data", () => {
+		expect(resolutionSummary(migration({ state: 'failed', errorCode: 'rewind_failed', rewound: true }), 'open')).toContain(
+			'refused while the data is rewound and no roll back has settled',
+		)
+		expect(resolutionSummary(migration({ state: 'failed', errorCode: 'migration_failed' }), 'open')).not.toContain('refused')
 	})
 
 	test('a committed migration rewound in place shows the rewind before the rollback deploy, and what the data is left in', () => {

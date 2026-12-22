@@ -29,7 +29,7 @@ import {
 	type DataRehearsalOutcome,
 	type MaintenanceMode,
 } from '../../lib/api'
-import { holdsAtApp, holdsGlobally, mayDo, opensApplications } from '../../lib/console-access'
+import { holdsAtApp, holdsGlobally, mayDo, mayOpen, opensApplications } from '../../lib/console-access'
 import { useConsoleAccess } from '../../lib/console-caller'
 import { type EnvironmentState, needsDataAttention } from '../../lib/environment-state'
 import { fmtAgo, fmtBytes, fmtDate } from '../../lib/format'
@@ -127,9 +127,9 @@ const MIGRATE_BACK_STEPS: readonly { readonly step: DataOperationStep; readonly 
 
 /** What the new version's failed migration did to the data. */
 const MIGRATION_FAILURES: Readonly<Record<NonNullable<DataOperationDto['migrationFailure']>, string>> = {
-	rolled_back: 'Its migration was rolled back: the data is as it was before the deploy.',
-	record_unwritable: 'Its migration record could not be written, so nothing migrated.',
-	committed: 'Its migration committed before it failed: the data is already migrated.',
+	rolled_back: "The new version's migration failed and was rolled back: the data is as it was before the deploy.",
+	record_unwritable: 'The new version could not write its migration record, so nothing migrated.',
+	committed: "The new version's migration committed before it failed: the data is already migrated.",
 }
 
 /** The restore failures that leave the clone serving and the original in inspect (`packages/control/CLAUDE.md`). */
@@ -579,25 +579,22 @@ export function StuckOperation(
 ) {
 	const { operation } = stuck
 	const failed = operation.state === 'failed'
-	const effect = mode === null ? undefined : MAINTENANCE_MODES.find((entry) => entry.mode === mode)?.effect
+	const entry = mode === null ? undefined : MAINTENANCE_MODES.find((candidate) => candidate.mode === mode)
+	// A migration without a read-only window says what the environment is left in itself, from its own step and code. The
+	// live mode is said too whenever it differs: a recovery that stopped on the migration fences it in another mode.
+	const saysMode = operation.kind === 'migrate' && operation.recordsBookmark && stuck.stoppedBy === null && migrationMode(operation) === mode
 	return (
 		<section className="stuck-operation" aria-labelledby="stuck-operation-title">
 			<div className={failed ? 'notice notice-bad' : 'notice'}>
 				<Icon name={failed ? 'alert' : 'clock'} size={16} />
 				<div className="stuck-operation-body">
-					<h2 id="stuck-operation-title">
-						{operationTitle(operation.kind)} {failed ? 'failed' : 'running'} at step <code>{operation.step}</code>
-					</h2>
+					<h2 id="stuck-operation-title">{`${operationTitle(operation.kind)} ${failed ? 'failed' : 'running'}`}</h2>
 					<p>
-						{failed ? 'Stopped' : 'Started'} {fmtDate(failed ? operation.updatedAt : operation.createdAt)}
-						{operation.errorCode !== null && (
+						{failed ? 'It stopped' : 'It started'} {fmtDate(failed ? operation.updatedAt : operation.createdAt)}.
+						{!saysMode && entry !== undefined && (
 							<>
-								{' '}with <code>{operation.errorCode}</code>
-							</>
-						)}
-						.{mode !== null && effect !== undefined && (
-							<>
-								{' '}The environment is <code>{mode}</code>: the application admits {effect}.
+								{' '}The environment is {operation.kind === 'migrate' && operation.recordsBookmark ? 'now ' : ''}
+								{entry.label.toLowerCase()}: the application admits {entry.effect}.
 							</>
 						)}
 					</p>
@@ -605,11 +602,7 @@ export function StuckOperation(
 					<RestoreSituation operation={operation} />
 					<MigrationSituation operation={operation} />
 					{manages
-						? (
-							<div className="toolbar">
-								<RecoverControl appId={appId} env={env} stuck={stuck} primary={failed} onChanged={onChanged} />
-							</div>
-						)
+						? <RecoverControl appId={appId} env={env} stuck={stuck} primary={failed} onChanged={onChanged} />
 						: <p className="hint">Only a holder of data management on this environment can recover it.</p>}
 				</div>
 			</div>
@@ -617,13 +610,27 @@ export function StuckOperation(
 				<summary>
 					<span className="disclosure-title">Where it stands</span>
 					<span className="muted">
-						its record and{' '}
+						its codes and{' '}
 						{operation.kind === 'restore' ? 'every step of the restore' : operation.recordsBookmark ? 'every step of the migration' : 'its step'}
 					</span>
 				</summary>
+				<OperationCodes operation={operation} />
 				<OperationProgress operation={operation} />
 			</details>
 		</section>
+	)
+}
+
+/**
+ * The new version's own code behind the plain account above, for whoever reads Control's records or asks for help. The
+ * step and the error code are in `OperationProgress`'s facts below.
+ */
+function OperationCodes({ operation }: { operation: DataOperationDto }) {
+	if (operation.kind !== 'migrate' || operation.migrationFailure === null) return null
+	return (
+		<p className="small">
+			The new version answered <code>{operation.migrationFailure}</code>.
+		</p>
 	)
 }
 
@@ -691,9 +698,13 @@ export function StateSection(
 				<Field label="Boot failure">
 					{bootFailure === null ? <span className="muted">none</span> : <Status lamp="stop">{fmtIso(bootFailure.at)}</Status>}
 				</Field>
+				{/* Inside the card, across it, so the message reads as the boot failure's. A new failure, after an invalidation, must not keep the message read for the last one. */}
+				{bootFailure !== null && readsContent && (
+					<div className="detail-grid-wide">
+						<BootFailureMessage key={bootFailure.at} appId={appId} env={env} />
+					</div>
+				)}
 			</div>
-			{/* A new failure, after an invalidation, must not keep the message read for the last one. */}
-			{bootFailure !== null && readsContent && <BootFailureMessage key={bootFailure.at} appId={appId} env={env} />}
 		</section>
 	)
 }
@@ -807,17 +818,21 @@ export function RecoverControl(
 
 	return (
 		<>
-			{stuck.resolutions.map((resolution, index) => (
-				<button
-					key={resolution}
-					type="button"
-					className={primary && index === 0 ? 'primary' : undefined}
-					onClick={() => setConfirming(resolution)}
-					disabled={outcome?.kind === 'not-in-release'}
-				>
-					{RESOLUTION_LABELS[resolution]}
-				</button>
-			))}
+			<ul className="recovery-choices">
+				{stuck.resolutions.map((resolution, index) => (
+					<li key={resolution}>
+						<button
+							type="button"
+							className={primary && index === 0 ? 'primary' : undefined}
+							onClick={() => setConfirming(resolution)}
+							disabled={outcome?.kind === 'not-in-release'}
+						>
+							{RESOLUTION_LABELS[resolution]}
+						</button>
+						<span>{resolutionSummary(stuck.operation, resolution)}</span>
+					</li>
+				))}
+			</ul>
 			{outcome !== null && <ActionOutcome outcome={outcome} />}
 			{confirming !== null && (
 				<ConfirmDialog
@@ -836,6 +851,24 @@ const RESOLUTION_LABELS: Readonly<Record<DataOperationResolution, string>> = {
 	resume: 'Recover and resume',
 	open: 'Recover and open',
 	rollback: 'Roll back and open',
+}
+
+/** What a recovery leaves the environment serving, in one line beside its button; its dialog says how (`RecoveryEffect`). */
+export function resolutionSummary(operation: DataOperationDto, resolution: DataOperationResolution): string {
+	switch (resolution) {
+		case 'rollback':
+			return 'Runs the last successfully deployed version again, on the data as it was before the migration.'
+		case 'resume':
+			return operation.kind === 'maintenance'
+				? `Carries the maintenance on from where it stopped; the environment then admits ${modeEffect(operation.targetMode)}.`
+				: `Carries the ${operation.kind} operation on from where it stopped.`
+		case 'open':
+			if (operation.kind !== 'migrate') return `Opens the environment again, on the data as the stopped ${operation.kind} operation left it.`
+			// `openGate` refuses the open of rewound data until a rollback settled (`rewound_before_rollback`).
+			return operation.rewound
+				? 'Opens the environment as it is, with the version and data the migration left in place; refused while the data is rewound and no roll back has settled.'
+				: 'Opens the environment as it is, with the version and data the migration left in place.'
+	}
 }
 
 /** What a recovery leaves the environment serving, then how Control gets there (ADR-0069 §3). */
@@ -951,11 +984,7 @@ export function MigrationSituation({ operation }: { operation: DataOperationDto 
 	const failure = operation.migrationFailure
 	return (
 		<>
-			{failure !== null && (
-				<p>
-					The new version answered <code>{failure}</code>. {MIGRATION_FAILURES[failure]}
-				</p>
-			)}
+			{failure !== null && <p>{MIGRATION_FAILURES[failure]}</p>}
 			{operation.rewound && <p>The platform rewound the data to just before the migration, so the last succeeded commit meets its own schema.</p>}
 			{operation.rewindRefusal !== null && (
 				<p>
@@ -965,6 +994,27 @@ export function MigrationSituation({ operation }: { operation: DataOperationDto 
 			<p>{migrationEffect(operation)}</p>
 		</>
 	)
+}
+
+/**
+ * The mode `migrationEffect` says the migration left the environment in, read from the migration's own step and code;
+ * null where it names none. A recovery that stopped on the migration, or a step Control left, can leave another mode, so
+ * the banner compares this with the live one.
+ */
+function migrationMode(operation: DataOperationDto): MaintenanceMode | null {
+	if (operation.state === 'running') {
+		if (operation.step === 'rewind' || operation.step === 'verify') return 'inspect'
+		if (operation.step !== 'revert' && operation.step !== 'check') return 'open'
+		return operation.rewound || operation.rewindRefusal !== null ? null : 'open'
+	}
+	switch (operation.errorCode) {
+		case 'rewind_failed':
+			return 'inspect'
+		case 'migration_failed':
+			return 'closed'
+		default:
+			return 'open'
+	}
 }
 
 function migrationEffect(operation: DataOperationDto): string {
@@ -1257,16 +1307,26 @@ export function BackupsSection(
 		onChanged: () => void
 	},
 ) {
+	// The provider's own backups are another kind, of whole databases, on a page with its own rule.
+	const opensProviderBackups = mayOpen({ access: useConsoleAccess(), iam: false, administersPeople: false }, 'settings/backups')
 	return (
 		<section>
 			<div className="section-head">
-				<h2>Backups</h2>
+				<h2>Platform backups</h2>
 			</div>
 			{reachable
 				? (
 					<p className="section-note">
 						The platform backs up this environment's data before each migration and, unless turned off, once a day. A backup counts once a trial import of
-						it passed, or the last one did within 30 days. Each is kept for {RESTORE_WINDOW_DAYS} days, as far back as a restore reaches.
+						it passed, or the last one did within 30 days. Each is kept for {RESTORE_WINDOW_DAYS}{' '}
+						days, as far back as a restore reaches. The provider may keep backups of its own of whole databases, restored outside the
+						platform{opensProviderBackups
+							? (
+								<>
+									; <Link to="settings/backups">Provider backups</Link> shows what it reports
+								</>
+							)
+							: null}.
 					</p>
 				)
 				: (
