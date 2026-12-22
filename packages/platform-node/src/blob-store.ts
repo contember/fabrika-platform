@@ -6,15 +6,20 @@
 import type { BlobStore } from '@fabrika/platform'
 import { AzureBlobStore, MANAGED_IDENTITY_CREDENTIALS, parseAzureStorageConnection } from './blob-azure'
 import { S3BlobStore } from './blob-s3'
-import { parseStorageConnection } from './storage-connection'
+import { parseStorageConnection, StorageConnectionError } from './storage-connection'
 
 /**
  * The store the variables under `prefix` describe, or `undefined` when none of them is set. `environment` is the
  * container's own, which names its credentials' endpoint. An S3 connection without a region signs for `auto`.
  */
 export function openBlobStore(source: Readonly<Record<string, string | undefined>>, prefix: string): BlobStore | undefined {
-	if (source[`${prefix}_CREDENTIALS`]?.trim() === MANAGED_IDENTITY_CREDENTIALS) {
+	const mode = source[`${prefix}_CREDENTIALS`]?.trim() ?? ''
+	if (mode === MANAGED_IDENTITY_CREDENTIALS) {
 		return AzureBlobStore.open(parseAzureStorageConnection(source, prefix, source), source)
+	}
+	// Refused here: the S3 parser would name its own two modes alone, and an operator on Azure needs the third.
+	if (mode !== '' && mode !== 'static' && mode !== 'container') {
+		throw new StorageConnectionError([`${prefix}_CREDENTIALS is 'static', 'container' or '${MANAGED_IDENTITY_CREDENTIALS}'`])
 	}
 	const connection = parseStorageConnection(source, prefix, { defaultRegion: 'auto', endpoint: 'optional', environment: source })
 	return connection === undefined ? undefined : S3BlobStore.open(connection)

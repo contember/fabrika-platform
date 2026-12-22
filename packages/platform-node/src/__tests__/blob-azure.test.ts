@@ -237,7 +237,7 @@ describe('a failed request', () => {
 	})
 })
 
-test.each(['', '/a', 'a/', 'a//b', '.', 'a/../../other/b', 'a\\b', 'a\nb', 'x'.repeat(1025)])(
+test.each(['', '/a', 'a/', 'a//b', '.', 'a/../../other/b', 'a./b', 'a.', 'a\\b', 'a\nb', 'x'.repeat(1025)])(
 	'the key %j is refused before any request',
 	async (key) => {
 		const { store, sent } = harness(created)
@@ -296,7 +296,12 @@ describe('the connection', () => {
 		expect(openBlobStore({}, 'LOGS')).toBeUndefined()
 	})
 
-	test("asks the identity endpoint for a storage token of the named identity, and sends it to the account's container", async () => {
+	test('openBlobStore refuses another word for the credentials, naming all three it takes', () => {
+		const open = () => openBlobStore({ ...variables, ...environment, LOGS_CREDENTIALS: 'managed_identity' }, 'LOGS')
+		expect(open).toThrow("LOGS_CREDENTIALS is 'static', 'container' or 'managed-identity'")
+	})
+
+	test('asks the identity endpoint for a storage token of the named identity, before any request to the account', async () => {
 		const asked: URL[] = []
 		const endpoint = Bun.serve({
 			port: 0,

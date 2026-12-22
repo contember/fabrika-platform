@@ -264,11 +264,11 @@ async function drop(response: Response): Promise<void> {
 /**
  * The key as the URL's path. A segment a URL parser drops or resolves (`.`, `..`, an empty one) is refused, because
  * the request would reach another blob or another container; so are a backslash and a control character, which Blob
- * Storage takes for a separator or refuses.
+ * Storage takes for a separator or refuses, and any segment that ends with a dot, which Microsoft's naming rules exclude.
  */
 function blobPath(key: string): string {
 	const segments = key.split('/')
-	const refused = segments.some((segment) => segment === '' || segment === '.' || segment === '..')
+	const refused = segments.some((segment) => segment === '' || segment.endsWith('.'))
 	// oxlint-disable-next-line no-control-regex -- the control characters are what this refuses
 	if (refused || key.length > 1024 || /[\\\u0000-\u001f\u007f]/.test(key)) throw new Error('Blob Storage: the key is not one a blob can have')
 	return segments.map(encodeURIComponent).join('/')
