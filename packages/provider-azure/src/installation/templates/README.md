@@ -26,7 +26,11 @@ still run code as any of the platform's services, and read what they read. So:
 Bump [`fabrika.ref`](./fabrika.ref) to a newer published tag of `contember/fabrika-platform` and push. The workflow
 refuses anything that is not a tag. If Azure refuses a call of a newer release (`AuthorizationFailed`), that release's
 upgrade needs a right the deployer does not have yet: run `init` of that release with your own sign-in, then the
-workflow again.
+workflow again. Within some ten minutes of `init` a refusal may only mean that Azure does not know the identity or its
+rights yet (`AADSTS70021` at the sign-in): wait and run the workflow again first.
+
+A run signs in once, and its sign-in lasts about an hour. One that ends with "sign in with `az login`" ran out of it:
+start the workflow again, and it goes on from what is there.
 
 [`coordinates.json`](./coordinates.json) names the installation's foundation. It holds no secret. Run `init` again after
 you deploy the foundation with other names.

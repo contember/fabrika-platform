@@ -34,6 +34,12 @@ export const runGit: GitRunner = async (args) => {
 	}
 }
 
+const tagAt = async (git: GitRunner, directory: string): Promise<string | undefined> =>
+	(await git(['-C', directory, 'describe', '--tags', '--exact-match', '--match', 'v*', 'HEAD'])) || undefined
+
+/** The release's tag this command runs from, when its commit has one. */
+export const azureCheckedOutTag = (git: GitRunner = runGit, root: string = ROOT): Promise<string | undefined> => tagAt(git, root)
+
 /** The release checked out at `root`, this module's own checkout but in a test. */
 export async function azureCheckedOutRelease(git: GitRunner = runGit, root: string = ROOT): Promise<AzureRelease> {
 	const directory = await realpath(root)
@@ -49,6 +55,6 @@ export async function azureCheckedOutRelease(git: GitRunner = runGit, root: stri
 	if (tracked === null || tracked.split('\0').some((entry) => entry !== '' && !entry.startsWith('H '))) {
 		throw new Error(`azure: the checkout at ${directory} has files git does not compare (skip-worktree or assume-unchanged): use a full, clean clone`)
 	}
-	const tag = await git(['-C', directory, 'describe', '--tags', '--exact-match', '--match', 'v*', 'HEAD'])
-	return { directory, commitSha, ...(tag === null || tag === '' ? {} : { tag }) }
+	const tag = await tagAt(git, directory)
+	return { directory, commitSha, ...(tag === undefined ? {} : { tag }) }
 }

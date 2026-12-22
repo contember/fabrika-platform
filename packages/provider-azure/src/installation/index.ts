@@ -70,7 +70,8 @@ Where no mail service is set it prints the enrollment URL once, alone on stdout.
 \`init\` makes the sidecar repository of an installation that exists: a private repository whose workflow upgrades it at
 the tag \`fabrika.ref\` pins, signed in through GitHub's OIDC tokens with no key stored. It needs your Azure sign-in, with
 the right to make and assign roles in both groups, and \`gh\` signed in. It asks before each step that leaves this machine;
-run again it refreshes the workflow and the rights and keeps the pin.
+run again it refreshes the workflow and the rights and keeps the pin. With --yes the first run starts at once, before
+anyone could add a required reviewer.
   --repo                     FABRIKA_AZURE_SIDECAR_REPO              the sidecar repository, created when it is missing
   --tag                      FABRIKA_PLATFORM_TAG                    the published release a new sidecar pins
   --checkout                                                         its local checkout, outside any other repository;
