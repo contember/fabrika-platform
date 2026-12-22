@@ -12,6 +12,8 @@ output "fabrika_coordinates" {
       location              = var.location
       registry              = azurerm_container_registry.registry.name
       virtualNetwork        = azurerm_virtual_network.installation.name
+      databaseServer        = azurerm_postgresql_flexible_server.platform.name
+      storageAccount        = azurerm_storage_account.platform.name
       control = {
         clientId   = azurerm_user_assigned_identity.control.client_id
         identityId = azurerm_user_assigned_identity.control.id

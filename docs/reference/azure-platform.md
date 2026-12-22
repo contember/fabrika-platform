@@ -39,12 +39,27 @@ The design this page serves is [ADR-0096](../decisions/0096-the-azure-provider-c
 - `installation/`: the foundation's template (`fabrika platform plan --provider=azure` prints it and calls nothing)
   and the operator's guide (`fabrika platform guide --provider=azure`). The template is deployed at the subscription
   (`az deployment sub create`) and makes **two resource groups**, each filled by a nested deployment of its own:
-  - the platform's group (`<resourceGroup>-platform` unless named) holds Control's identity, and later the platform's
-    own services;
+  - the platform's group (`<resourceGroup>-platform` unless named, `installation/platform-template.ts`) holds Control's
+    identity and what the platform's own services will run in: a virtual network of its own, not peered with the
+    applications' and on a range that does not overlap it (`10.81.0.0/16` unless named), a managed environment in the
+    network's first /24, and a Log Analytics workspace that a diagnostic setting sends the environment's console and
+    system logs to for 30 days. No workspace key is used, and the workspace takes none.
+    In the network's second /24 is the database the services will share (`installation/platform-database.ts`): one
+    PostgreSQL 17 Flexible Server (`<registry>-platform` unless named) with a private DNS zone linked to that network
+    alone, no public endpoint, 7 days of backups in the region, and a delete lock on the server, because Azure deletes
+    the backups with it. The deployment asks for its administrator's password as a secure
+    parameter; no template, output or coordinate holds it.
+    Beside Control's identity are IAM's, Operations' and the proxy's (`installation/platform-storage.ts`), and one
+    storage account (the registry's name unless named) with a container for Control's run logs and one for Operations'
+    objects, each reached by its service's identity alone. The account takes no key and has a public endpoint; a deleted
+    or overwritten blob is kept for 7 days;
   - the applications' group holds the virtual network, the registry in the `AbacRepositoryPermissions` mode, a custom
     role of the group with the actions Control's clients call and no other (`CONTROL_ACTIONS` in
-    `installation/template.ts`), the right to assign one role, the repository reader, on the registry, and the
+    `installation/template.ts`), the right to assign one role, the repository reader, on the registry and never to a
+    platform service's identity (so Control cannot take a service's right to pull its image), and the
     repository writer role on the applications' repositories (`fabrika/apps/`) alone, which a build's run pushes with.
+    Each of the four platform identities also reads the platform's repositories (`fabrika/platform/`), which Control
+    cannot write.
 
   Control's role covers the applications' group alone, so it never reaches its own identity or a platform service's.
   The outputs are Control's `FABRIKA_AZURE_*` variables and `fabrika_coordinates`, the envelope of ADR-0092 §3 that
@@ -54,8 +69,8 @@ The design this page serves is [ADR-0096](../decisions/0096-the-azure-provider-c
   test (`tofu.live.test.ts`, gated on `FABRIKA_TEST_TOFU_BIN`) is in no CI job yet: the lock file and a green
   `tofu test` come before the first live installation.
 
-Not built: the platform's own services on Azure (IAM, Control, Operations, their database and storage), the
-namespace's proxy app with its hosts and certificates (a namespace has no public entry point yet), the database, jobs
+Not built: the platform's own services on Azure (IAM, Control, Operations and the proxy, their users and databases in the
+server, and an object store over the storage account), the namespace's proxy app with its hosts and certificates (a namespace has no public entry point yet), the database, jobs
 and files of a contract, and `platform install`, `upgrade` and `admin`. So no installation runs yet. The order they
 are built in is [backlog item 326](../backlog/326-the-azure-provider-to-a-first-real-installation.md).
 
@@ -84,6 +99,8 @@ Open points of the foundation:
   11 settles the first; a deny rule between namespace subnets is the fix if it fails.
 - Whether a second deployment of the template leaves the subnets Control made (a virtual network sent without its
   subnets has removed them in older API versions), which is why the guide says to deploy it once.
+- A namespace's managed environment also hands its logs to Azure Monitor, but nothing makes a diagnostic setting for it
+  yet, so an application's logs are kept nowhere. The platform's environment has one.
 - Each managed environment in a network of one's own gets one more resource group that Azure manages (`ME_…`), outside
   the installation's two groups and outside Control's role.
 
@@ -206,7 +223,18 @@ Open points of the foundation:
     a role assignment in the applications' group names an identity of the platform's group by its principal id alone,
     that the custom role admits every call
     Control makes (a deploy and a namespace from end to end), that Control can assign the repository reader role and
-    no other, and what a second deployment does to existing subnets.
+    no other, that it is refused when it deletes or rewrites a platform service's reader assignment, and what a second
+    deployment does to existing subnets.
+    In the platform's group: that the managed environment comes up in its subnet, that a container's output arrives in
+    the workspace through the diagnostic setting while local authentication is off, that the environment reaches the
+    internet, and that a second deployment leaves the platform's subnets, which the template does write, in place.
+    That the database comes up in its delegated subnet, that a container of the environment reaches it by
+    `<server>.postgres.database.azure.com` over TLS, and that the applications' network neither resolves nor reaches it.
+    What a second deployment does once Azure has grown the server's storage past the template's 32 GiB.
+    That the server's lock refuses a deletion of the server and of its group, and lets a second deployment through.
+    That a role assignment scoped to a container deploys in the template's relative form, that Control's identity reads
+    and writes `run-logs` and is refused `operations`, that a request signed with an account key is refused, and that a
+    platform service's identity pulls from `fabrika/platform/` and not from `fabrika/apps/`.
 11. Isolation: from a container in namespace A, an app of namespace B is unreachable by its internal name and by an
     address of B's subnet; and from the internet, no app of either is reachable through its environment's public
     address.

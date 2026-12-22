@@ -9,8 +9,10 @@ are listed in `docs/reference/azure-platform.md`.
 
 - **Two resource groups** of its own, in one subscription and one location. The applications' group holds the network,
   the registry and what Control makes for namespaces and applications. Control's role covers every container app, job,
-  managed environment and identity in it, so put nothing else there. The platform's group holds Control's identity and,
-  when they are built, the platform's own services: Control's role does not reach it.
+  managed environment and identity in it, so put nothing else there. The platform's group holds the
+  identities, network, managed environment, logs, database and storage of the platform's own services and, when they are
+  built, those services:
+  Control's role does not reach it.
 - **One more resource group per namespace, which Azure makes and manages** (`ME_…` by default) for each managed
   environment in a network of your own, with a load balancer and public addresses in it. So an installation occupies,
   and is billed for, more than its two groups.
@@ -27,16 +29,19 @@ are listed in `docs/reference/azure-platform.md`.
 Built: the foundation's template, Control's composition for Azure, the namespace's managed environment, an
 environment's pull identity, and the deploy of a contract application without a database, jobs or files.
 
-Not built: the platform's own services on Azure (IAM, Control, Operations, their database and storage), the
-namespace's proxy with its public hosts and certificates, `install`, `upgrade`, `admin`, the sidecar repository and its
+Not built: the platform's own services on Azure (IAM, Control, Operations and the proxy, their users and databases in the
+server, and their use of the storage account), the namespace's proxy with its public hosts and certificates, `install`, `upgrade`, `admin`, the sidecar repository and its
 workflow. So today nothing serves the console, and an application deployed into a namespace is reachable only inside it.
 
 ## The foundation
 
 1. Choose the subscription, the name of a new resource group for the applications, the location and a registry name
    (5 to 50 lowercase letters and digits, unique across Azure). The platform's group is the applications' group's name
-   with `-platform`, the virtual network is `fabrika` on `10.80.0.0/16` and Control's identity is `fabrika-control`
-   unless you name others. Neither group may exist with anything else in it.
+   with `-platform`, the virtual network is `fabrika` on `10.80.0.0/16`, the platform's own network is on
+   `10.81.0.0/16` and Control's identity is `fabrika-control` unless you name others. The two ranges must not overlap.
+   The database server is the registry's name with `-platform`; it is unique across Azure too, so name another with
+   `--database-server` if that one is taken. The storage account has the registry's own name, which has to be free among
+   storage accounts too and 24 characters at most; otherwise name one with `--storage-account`. Neither group may exist with anything else in it.
 2. Print the template. This calls nothing, and the template does not name the subscription: it applies to whichever
    one it is deployed at.
 
@@ -44,15 +49,43 @@ workflow. So today nothing serves the console, and an application deployed into 
    fabrika platform plan --provider=azure --location=<location> --resource-group=<name> --registry=<name> > foundation.json
    ```
 
-3. Read `foundation.json`. It makes the two resource groups and fills each by a nested deployment: the platform's with
-   Control's identity, the applications' with the virtual network, the registry, a custom role for that identity, and
-   three role assignments.
+3. Read `foundation.json`. It makes the two resource groups and fills each by a nested deployment: the platform's with an
+   identity for each of Control, IAM, Operations and the proxy, a network, a managed environment, a Log Analytics
+   workspace, a diagnostic setting between the two, a PostgreSQL server with its private DNS zone and a delete lock, and
+   a storage account with two containers and a role on each; the applications' with the virtual network, the registry, a
+   custom role for Control's identity and three role assignments, and one more for each of the four identities.
 4. Deploy the template at the subscription with your own tools and your own sign-in, for example
    `az deployment sub create --location <location> --template-file foundation.json`. It creates both groups; fabrika
    does not run it for you. The deployment needs the right to create resource groups in the subscription and to define
    and assign roles in them (Owner of the subscription, or User Access Administrator beside Contributor).
+   It asks for `databaseAdminPassword`, the password of the database's administrator (`fabrika_admin`): 32 to 128
+   letters and digits, with a capital letter, a small one and a digit. Generate it and keep it in your own secret store
+   first. Type it at the prompt, not on the command line, which your shell's history keeps. fabrika stores it nowhere,
+   and no output answers it. Another deployment of the template asks again and sets what you type: give the same
+   password unless you mean to change it.
 5. Keep the deployment's outputs. Each `FABRIKA_AZURE_*` output is the variable of that name for Control, answered by
    the deployment itself, and `controlIdentityId` is the identity Control's container app is given.
+
+**The database's backups** are daily, kept 7 days and stay in the installation's region. The days can be raised to 35 at
+any time. A copy in a second region cannot be turned on later: Azure takes that choice only when it makes the server, and
+the template makes it without one. If you need it, set `geoRedundantBackup` to `Enabled` in `foundation.json` before you
+deploy it; afterwards it takes a new server.
+
+**The database server has a delete lock** (`fabrika-database`), because its backups are deleted with it. While the lock is
+there, neither the server nor the platform's resource group can be deleted, by anyone. To remove an installation on
+purpose, delete the lock first.
+
+**The storage account** holds Control's run logs (`run-logs`) and what Operations stores (`operations`), each reached by
+that service's identity alone. It takes no access key and no signature made with one; its address is public, and a request
+without a token of an identity with a role is refused. To look into it yourself, give yourself `Storage Blob Data Reader`
+on it: owning the subscription does not open the data. A deleted or overwritten blob can be brought back for 7 days. The
+data is kept in one datacenter (`Standard_LRS`). Each of the two services can also delete its own container, which can be
+brought back for the same 7 days.
+
+**The storage account has no delete lock**, unlike the database server: a lock would also stop anyone from changing who
+reaches a container. The server's lock keeps the whole resource group, but the account alone can be deleted, by anyone
+with the right to. The 7 days do not help then, because they are the account's own. Microsoft can recover a deleted
+account within 14 days at best and does not promise it.
 
 **Deploy the template once.** Whether a second deployment leaves the subnets Control made in place is not verified: a
 virtual network sent without its subnets has removed them in older API versions. Until that is seen on a live
@@ -73,14 +106,20 @@ installation's whole life.
   no delete, no role assignment, and nothing that writes the registry itself or reads a credential. Each action's name
   is from Microsoft's documentation and unverified: a wrong one refuses a call of Control's and grants nothing more.
   The role still covers every container app, job and identity of that group, whoever made it. It gives nothing in the
-  platform's group, where Control's own identity is.
+  platform's group, where the platform's identities are.
 - `Role Based Access Control Administrator` on the registry, under a condition: Control may assign and remove one
-  role only (`Container Registry Repository Reader`) and only for service principals. Control gives that role to each
-  environment's identity under a second condition that names the environment's own repository.
+  role only (`Container Registry Repository Reader`), only for service principals, and never for a platform service's
+  identity: it cannot take a service's right to pull its image. Control gives that role to each environment's identity
+  under a second condition that names the environment's own repository.
 - `Container Registry Repository Writer` on the registry, under a condition: Control's identity reads and writes the
   applications' repositories (those starting `fabrika/apps/`) and no other. A build runs in the registry as its
   caller, Control, because in this registry's mode a run has no access to the registry of its own; this role is what
   lets it push the image it built.
+- `Container Registry Repository Reader` on the registry, under a condition: the platform's own images (those starting
+  `fabrika/platform/`), which IAM's, Operations' and the proxy's identities may read too. None of the three may do
+  anything else in the registry, and Control cannot write there.
+- `Storage Blob Data Contributor` on the container of the run logs, in the platform's group. Control's identity holds
+  nothing else in that group.
 
 The registry is in the `AbacRepositoryPermissions` role assignment mode, the only one that honours a condition on a
 repository. In that mode the classic `AcrPull` and `AcrPush` roles grant nothing.

@@ -1,6 +1,6 @@
 # The installation's foundation, as `fabrika platform plan --provider=azure` renders it for Resource Manager
 # (`src/installation/template.ts`), for an operator who applies it with OpenTofu instead. The platform's group with
-# Control's identity; the applications' group with the virtual network, the registry in the ABAC repository mode,
+# Control's identity and the platform's network, managed environment and logs (`platform.tf`); the applications' group with the virtual network, the registry in the ABAC repository mode,
 # Control's custom role of that group and its two conditioned roles on the registry (`src/installation/model.ts` says
 # why two groups). The role's actions, the conditions and the registry's settings are the template's, read from
 # `generated/foundation.json`, which the renderer writes (never edit it by hand).
@@ -107,13 +107,14 @@ resource "azurerm_role_assignment" "control" {
   principal_type     = "ServicePrincipal"
 }
 
-# Control may assign one role on the registry, the repository reader, and to service principals only.
+# Control may assign one role on the registry, the repository reader, and to service principals only, none of them a
+# platform service's: it cannot take a service's right to pull its image.
 resource "azurerm_role_assignment" "role_assigner" {
   scope              = azurerm_container_registry.registry.id
   role_definition_id = "${local.builtin_role}/${local.foundation.role_assigner.role_id}"
   principal_id       = azurerm_user_assigned_identity.control.principal_id
   principal_type     = "ServicePrincipal"
-  condition          = local.foundation.role_assigner.condition
+  condition          = replace(local.foundation.role_assigner.condition, "PLATFORM_PRINCIPALS", join(", ", values(local.platform_principals)))
   condition_version  = local.foundation.role_assigner.condition_version
 }
 

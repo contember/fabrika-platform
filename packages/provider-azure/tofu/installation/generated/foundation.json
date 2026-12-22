@@ -30,7 +30,7 @@
 	},
 	"role_assigner": {
 		"role_id": "f58310d9-a9f6-439a-9e8d-f62e7b41a168",
-		"condition": "((!(ActionMatches{'Microsoft.Authorization/roleAssignments/write'})) OR (@Request[Microsoft.Authorization/roleAssignments:RoleDefinitionId] ForAnyOfAnyValues:GuidEquals {b93aa761-3e63-49ed-ac28-beffa264f7ac} AND @Request[Microsoft.Authorization/roleAssignments:PrincipalType] ForAnyOfAnyValues:StringEqualsIgnoreCase {'ServicePrincipal'})) AND ((!(ActionMatches{'Microsoft.Authorization/roleAssignments/delete'})) OR (@Resource[Microsoft.Authorization/roleAssignments:RoleDefinitionId] ForAnyOfAnyValues:GuidEquals {b93aa761-3e63-49ed-ac28-beffa264f7ac} AND @Resource[Microsoft.Authorization/roleAssignments:PrincipalType] ForAnyOfAnyValues:StringEqualsIgnoreCase {'ServicePrincipal'}))",
+		"condition": "((!(ActionMatches{'Microsoft.Authorization/roleAssignments/write'})) OR (@Request[Microsoft.Authorization/roleAssignments:RoleDefinitionId] ForAnyOfAnyValues:GuidEquals {b93aa761-3e63-49ed-ac28-beffa264f7ac} AND @Request[Microsoft.Authorization/roleAssignments:PrincipalType] ForAnyOfAnyValues:StringEqualsIgnoreCase {'ServicePrincipal'} AND @Request[Microsoft.Authorization/roleAssignments:PrincipalId] ForAnyOfAllValues:GuidNotEquals {PLATFORM_PRINCIPALS})) AND ((!(ActionMatches{'Microsoft.Authorization/roleAssignments/delete'})) OR (@Resource[Microsoft.Authorization/roleAssignments:RoleDefinitionId] ForAnyOfAnyValues:GuidEquals {b93aa761-3e63-49ed-ac28-beffa264f7ac} AND @Resource[Microsoft.Authorization/roleAssignments:PrincipalType] ForAnyOfAnyValues:StringEqualsIgnoreCase {'ServicePrincipal'} AND @Resource[Microsoft.Authorization/roleAssignments:PrincipalId] ForAnyOfAllValues:GuidNotEquals {PLATFORM_PRINCIPALS}))",
 		"condition_version": "2.0"
 	},
 	"repository_writer": {
@@ -44,6 +44,86 @@
 		"admin_enabled": false,
 		"anonymous_pull_enabled": false,
 		"role_assignment_mode": "AbacRepositoryPermissions"
+	},
+	"platform": {
+		"name": "fabrika-platform",
+		"environment_subnet": {
+			"name": "environment",
+			"delegation_name": "fabrika-environment",
+			"delegation": "Microsoft.App/environments",
+			"default_outbound_access": true,
+			"service_endpoints": []
+		},
+		"workload_profile": {
+			"name": "Consumption",
+			"type": "Consumption"
+		},
+		"logs_destination": "azure-monitor",
+		"workspace": {
+			"sku": "PerGB2018",
+			"retention_days": 30,
+			"local_authentication": false
+		},
+		"log_categories": [
+			"ContainerAppConsoleLogs",
+			"ContainerAppSystemLogs"
+		]
+	},
+	"database": {
+		"subnet": {
+			"name": "database",
+			"delegation_name": "fabrika-database",
+			"delegation": "Microsoft.DBforPostgreSQL/flexibleServers",
+			"default_outbound_access": true,
+			"service_endpoints": [
+				"Microsoft.Storage"
+			]
+		},
+		"zone": "fabrika-platform.private.postgres.database.azure.com",
+		"admin": "fabrika_admin",
+		"version": "17",
+		"sku": "B_Standard_B2s",
+		"storage_mb": 32768,
+		"auto_grow": true,
+		"backup_days": 7,
+		"geo_redundant_backup": false,
+		"password_min_length": 32,
+		"password_max_length": 128,
+		"lock": {
+			"name": "fabrika-database",
+			"level": "CanNotDelete",
+			"notes": "The fabrika installation: its users, applications and run history. The backups go with the server."
+		}
+	},
+	"identities": {
+		"iam": "fabrika-iam",
+		"operations": "fabrika-operations",
+		"proxy": "fabrika-proxy"
+	},
+	"platform_reader": {
+		"role_id": "b93aa761-3e63-49ed-ac28-beffa264f7ac",
+		"condition": "((!(ActionMatches{'Microsoft.ContainerRegistry/registries/repositories/content/read'}) AND !(ActionMatches{'Microsoft.ContainerRegistry/registries/repositories/metadata/read'})) OR (@Request[Microsoft.ContainerRegistry/registries/repositories:name] StringStartsWithIgnoreCase 'fabrika/platform/'))",
+		"condition_version": "2.0"
+	},
+	"storage": {
+		"kind": "StorageV2",
+		"tier": "Standard",
+		"replication": "LRS",
+		"access_tier": "Hot",
+		"shared_access_key": false,
+		"public_blobs": false,
+		"cross_tenant_replication": false,
+		"local_users": false,
+		"min_tls_version": "TLS1_2",
+		"https_only": true,
+		"public_network_access": "Enabled",
+		"blob_retention_days": 7,
+		"container_retention_days": 7,
+		"role_id": "ba92f5b4-2d11-453d-a403-e96b0029c9fe",
+		"containers": {
+			"run-logs": "control",
+			"operations": "operations"
+		}
 	},
 	"coordinates_version": 1
 }

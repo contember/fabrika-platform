@@ -74,10 +74,76 @@ variable "address_space" {
   }
 }
 
+variable "platform_address_space" {
+  description = "The IPv4 range of the platform's own network, a /16 to /22 on its network address, apart from address_space."
+  type        = string
+  default     = "10.81.0.0/16"
+
+  validation {
+    condition     = can(regex("^([0-9]{1,3}\\.){3}[0-9]{1,3}/(1[6-9]|2[0-2])$", var.platform_address_space)) && can(cidrhost(var.platform_address_space, 0)) && try(cidrhost(var.platform_address_space, 0) == split("/", var.platform_address_space)[0], false)
+    error_message = "platform_address_space is an IPv4 range of /16 to /22 on its network address, such as 10.81.0.0/16."
+  }
+}
+
+variable "database_server" {
+  description = "The platform's PostgreSQL server, whose name is unique in Azure. The registry's name with -platform unless named."
+  type        = string
+  default     = null
+
+  validation {
+    condition     = var.database_server == null || can(regex("^[a-z0-9]+(-[a-z0-9]+)*$", var.database_server)) && try(length(var.database_server) >= 3 && length(var.database_server) <= 63, false)
+    error_message = "database_server is 3 to 63 lowercase letters, digits and single hyphens."
+  }
+}
+
+# Ephemeral, so neither a plan file nor the state holds it. Give it in TF_VAR_database_admin_password, never in a file.
+variable "database_admin_password" {
+  description = "The database administrator's password, which the operator keeps: fabrika stores it nowhere."
+  type        = string
+  sensitive   = true
+  ephemeral   = true
+
+  # The lengths are the template's parameter's.
+  validation {
+    condition     = length(var.database_admin_password) >= local.database.password_min_length && length(var.database_admin_password) <= local.database.password_max_length
+    error_message = "database_admin_password is 32 to 128 characters."
+  }
+
+  # No character a connection URL would have to escape, and the three kinds Azure asks for.
+  validation {
+    condition     = can(regex("^[A-Za-z0-9]+$", var.database_admin_password)) && can(regex("[A-Z]", var.database_admin_password)) && can(regex("[a-z]", var.database_admin_password)) && can(regex("[0-9]", var.database_admin_password))
+    error_message = "database_admin_password is letters and digits alone, with a capital letter, a small one and a digit."
+  }
+}
+
+variable "database_admin_password_version" {
+  description = "Raise it by one whenever database_admin_password changes: a write-only value is not compared."
+  type        = number
+  default     = 1
+}
+
+variable "storage_account" {
+  description = "The platform's storage account, whose name is unique in Azure. The registry's name unless named."
+  type        = string
+  default     = null
+
+  # The registry's name may be longer than an account's: the default is checked as a name given here is.
+  validation {
+    condition     = can(regex("^[a-z0-9]{3,24}$", coalesce(var.storage_account, var.registry)))
+    error_message = "storage_account is 3 to 24 lowercase letters and digits; name it when the registry's name is longer."
+  }
+}
+
 variable "control_identity" {
   description = "The user-assigned identity Control acts as."
   type        = string
   default     = "fabrika-control"
+
+  # One identity for two services would join their rights.
+  validation {
+    condition     = !contains(values(local.foundation.identities), lower(var.control_identity))
+    error_message = "control_identity has the name of another platform service's identity."
+  }
 
   validation {
     condition     = can(regex("^[A-Za-z0-9][A-Za-z0-9_-]{2,127}$", var.control_identity))
