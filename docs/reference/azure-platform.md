@@ -121,6 +121,20 @@ The design this page serves is [ADR-0096](../decisions/0096-the-azure-provider-c
     its ingress by address. Its managed certificate takes three deployments: the app with the host unbound, the certificate,
     and the app with the host bound.
 
+- `installation/apply.ts`: what an install and an upgrade do over the deployed foundation, in this order. No command runs
+  it yet.
+  1. The checks that stop a run before it changes anything, the hosts' DNS records among them: Azure takes a host on an
+     app only once its records are there. Where a host's certificate is issued, a missing record is a warning, since only
+     the renewal needs it.
+  2. The vaults and the record, then the images.
+  3. The database setup's job, run to its end.
+  4. The services, until the newest revision of each is ready. The old one serves until then.
+  5. The proxy. A host without an issued certificate is deployed unbound, then the certificates, then the proxy again
+     with every host bound.
+
+  An installation is known by its record and its services: an install that stopped once its services exist is finished
+  by an upgrade, and services without a record stop every run.
+
 Not built: the namespace's proxy app with its hosts and certificates (a namespace has no public entry
 point yet), the database, jobs and files of a contract, and `platform install`, `upgrade` and `admin`. So no
 installation runs yet. The order they are built in is

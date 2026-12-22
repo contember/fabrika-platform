@@ -37,13 +37,10 @@ In the order an operator meets them; each is done when its part of the reference
    item 6.
 3. **The platform's services and its proxy are rendered only**: IAM, Control and Operations with their scheduled jobs,
    the job that sets the database up, and the proxy with its hosts' certificates come from the installation model
-   (ADR-0092), with the registry runs that build their two images. Nothing deploys them until item 4.
-4. **No `platform install`, `upgrade`, `admin` or `init`**: the applier (it uploads the release, for the proxy with its
-   manifest, and schedules the images' builds, writes the vaults, runs the setup's job to its end, deploys the services
-   and then the proxy, and says which DNS records it needs before it asks for the certificates; built are the clients it
-   stands on (a template's deployment, a vault's secrets, the operator's tokens from the Azure CLI), what it writes
-   into the vaults, with the record of the install's choices, and the images' builds), the sidecar
-   repository and its workflow, the deployer identity with a GitHub OIDC federated credential. The operator needs the
+   (ADR-0092), with the registry runs that build their two images. No command deploys them until item 4.
+4. **No `platform install`, `upgrade`, `admin` or `init`**: the applier is built (`installation/apply.ts`, from the
+   DNS records' check to the bound certificates) and no command runs it. Missing are the commands, with the first
+   administrator, the sidecar repository and its workflow, the deployer identity with a GitHub OIDC federated credential. The operator needs the
    repository writer role on `fabrika/platform/` and `Key Vault Secrets Officer` on the vaults.
 5. **No namespace proxy**: no public entry to an application, no custom domains or managed certificates, no
    `republish`. **And no application logs**: a namespace's environment hands its logs to Azure Monitor and nothing makes

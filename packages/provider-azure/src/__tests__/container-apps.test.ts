@@ -158,7 +158,7 @@ describe('the Container Apps client: a container app', () => {
 	})
 
 	test('reads an app, its revisions named, and answers null for one that is not there', async () => {
-		const properties = { provisioningState: 'Succeeded', latestRevisionName: 'notes-prod--r2', latestReadyRevisionName: 'notes-prod--r1' }
+		const properties = { provisioningState: 'Succeeded', latestRevisionName: 'notes-prod--r2', latestReadyRevisionName: 'notes-prod--0wlqy09' }
 		const { apps } = client({
 			[`GET ${APP}`]: () => ({ properties }),
 			[`GET ${APP.replace('notes-prod', 'gone')}`]: () => armError('ResourceNotFound', 404),
@@ -166,7 +166,8 @@ describe('the Container Apps client: a container app', () => {
 		expect(await apps.getContainerApp('notes-prod')).toEqual({
 			provisioningState: 'succeeded',
 			latestRevisionName: 'notes-prod--r2',
-			latestReadyRevisionName: 'notes-prod--r1',
+			// Azure's own suffix, of a revision nobody named.
+			latestReadyRevisionName: 'notes-prod--0wlqy09',
 		})
 		expect(await apps.getContainerApp('gone')).toBeNull()
 	})
