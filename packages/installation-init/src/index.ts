@@ -123,6 +123,7 @@ export {
 	platformServiceTableDigest,
 	resolvePlatformProxyManifest,
 } from './proxy-manifest'
+export { type ReleaseArchive, releaseArchive } from './release-archive'
 export {
 	INITIAL_SCAFFOLD_COMMIT_MESSAGE,
 	REFRESH_SCAFFOLD_COMMIT_MESSAGE,

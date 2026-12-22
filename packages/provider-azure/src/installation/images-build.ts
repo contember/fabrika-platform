@@ -1,9 +1,8 @@
 // Builds the platform's two images in the installation's registry with the operator's own credentials, and answers each
 // one's digest, which the templates name (`images.ts` has the runs themselves).
 //
-// - **The source is the release's commit from the operator's checkout** (`git archive`), never its working tree: an
-//   uncommitted change or a file left beside the sources is not in it. The proxy's archive has the installation's
-//   manifest beside the commit. Each archive goes to a location of its own that the registry names.
+// - **The source is the release's commit from the operator's checkout** (`releaseArchive`). The proxy's archive has the
+//   installation's manifest beside the commit. Each archive goes to a location of its own that the registry names.
 // - **Every run builds.** An image's tag carries the run's own token, so nothing is looked up and an interrupted run
 //   leaves at most an image nothing names. A build takes minutes, and an upgrade is where they are spent.
 // - **Both at once.** The first to fail ends the other, whose registry run is canceled, so that it does not go on being
@@ -16,7 +15,7 @@
 // UNVERIFIED: how long a run waits in the registry's queue, which this gives a quarter of an hour, and all that
 // `images.ts`, `azure/acr.ts` and `azure/blob-upload.ts` list.
 
-import type { HttpsPlatformManifest, PlatformHosts } from '@fabrika/installation-init'
+import type { HttpsPlatformManifest, PlatformHosts, ReleaseArchive } from '@fabrika/installation-init'
 import type { AcrClient, AcrEncodedTask, AcrRun } from '../azure/acr'
 import { AzureError } from '../azure/arm'
 import type { BlobBlockWriter } from '../azure/blob-upload'
@@ -36,39 +35,13 @@ export const AZURE_IMAGES_POLL_MS = 15_000
 /** How long a run is waited for: its own limit, and the queue before it. */
 export const AZURE_IMAGES_WAIT_MS = AZURE_SERVICES_BUILD_TIMEOUT_SECONDS * 1000 + 15 * 60_000
 
-/** The commit as a gzipped tar with its files at the root, and one more file beside them when there is one. */
-export type AzureReleaseArchive = (
-	commitSha: string,
-	extra: { readonly name: string; readonly text: string } | null,
-	signal: AbortSignal,
-) => Promise<Uint8Array>
-
-/** Archives of the repository checked out in `directory`. */
-export const azureReleaseArchive = (directory: string): AzureReleaseArchive => async (commitSha, extra, signal) => {
-	const added = extra === null ? [] : [`--add-virtual-file=${extra.name}:${extra.text}`]
-	// Without the operator's own line endings, which `git archive` would write as a checkout does.
-	const asCommitted = ['-c', 'core.autocrlf=false', '-c', 'core.eol=lf']
-	const child = Bun.spawn(['git', '-C', directory, ...asCommitted, 'archive', '--format=tar.gz', ...added, commitSha], {
-		stdin: 'ignore',
-		stdout: 'pipe',
-		stderr: 'ignore',
-		signal,
-	})
-	const [archive, exitCode] = await Promise.all([new Response(child.stdout).bytes(), child.exited])
-	signal.throwIfAborted()
-	if (exitCode !== 0) {
-		throw new Error(`azure: git made no archive of ${commitSha} in ${directory}: the checkout needs that commit, and git has to be 2.38 or newer`)
-	}
-	return archive
-}
-
 export interface AzureImagesBuildInput {
 	readonly coordinates: Pick<AzureCoordinates, 'registry'>
 	readonly release: { readonly commitSha: string }
 	readonly hosts: PlatformHosts
 	/** The manifest of the same hosts (`azurePlatformManifest`). */
 	readonly manifest: Pick<HttpsPlatformManifest, 'json'>
-	readonly archive: AzureReleaseArchive
+	readonly archive: ReleaseArchive
 	readonly registry: Pick<AcrClient, 'sourceUploadUrl' | 'scheduleRun' | 'getRun' | 'cancelRun'>
 	/** A writer of the blob at an upload URL (`blobBlockWriter`). */
 	readonly writer: (uploadUrl: string) => Pick<BlobBlockWriter, 'partBytes' | 'writePart' | 'complete'>
@@ -89,7 +62,7 @@ export interface AzurePlatformImages {
 interface Image {
 	readonly name: 'services' | 'proxy'
 	readonly repository: string
-	readonly extra: Parameters<AzureReleaseArchive>[1]
+	readonly extra: Parameters<ReleaseArchive>[1]
 	readonly run: (sourcePath: string, buildToken: string) => AcrEncodedTask
 }
 

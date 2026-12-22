@@ -8,7 +8,7 @@
 //
 // UNVERIFIED: the whole run against a subscription.
 
-import type { Confirmations } from '@fabrika/installation-init'
+import { type Confirmations, releaseArchive } from '@fabrika/installation-init'
 import { ARM_TOKEN_RESOURCE, type AzureTokenSource } from '@fabrika/platform-node/azure-identity'
 import { acrClient } from '../azure/acr'
 import { blobBlockWriter } from '../azure/blob-upload'
@@ -20,7 +20,7 @@ import { lookupHostRecord } from '../host-records'
 import { type AzureRegistration, registerAzureAppsAfterRun } from './admin'
 import { applyAzurePlatform, type AzurePlatformApplyInput } from './apply'
 import type { AzureCoordinates } from './coordinates'
-import { azureReleaseArchive, buildAzurePlatformImages } from './images-build'
+import { buildAzurePlatformImages } from './images-build'
 import { azureOperatorTokens, type AzureOperatorTokenSource } from './operator-tokens'
 import type { AzurePlatformOptions } from './options'
 import type { AzureRelease } from './release'
@@ -62,7 +62,7 @@ export function azurePlatformClients(
 			buildAzurePlatformImages({
 				...input,
 				release,
-				archive: azureReleaseArchive(release.directory),
+				archive: releaseArchive(release.directory),
 				registry,
 				writer: (url) => blobBlockWriter(url),
 				log,

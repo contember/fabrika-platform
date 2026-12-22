@@ -1,11 +1,10 @@
 // The builds of the platform's two images as the operator's command runs them: what is archived and uploaded, which run
-// is scheduled for it, and whose digest is answered. The registry and the blobs are in memory; the archive is git's own.
+// is scheduled for it, and whose digest is answered. The archives, the registry and the blobs are in memory.
 
 import { describe, expect, test } from 'bun:test'
-import { fileURLToPath } from 'node:url'
 import type { AcrRun, AcrRunState } from '../azure/acr'
 import { AzureError, AzureSignInError } from '../azure/arm'
-import { type AzureImagesBuildInput, azureReleaseArchive, buildAzurePlatformImages } from '../installation/images-build'
+import { type AzureImagesBuildInput, buildAzurePlatformImages } from '../installation/images-build'
 import { azurePlatformManifest } from '../installation/platform-proxy'
 
 const COMMIT = '0123456789abcdef0123456789abcdef01234567'
@@ -171,23 +170,5 @@ describe("the platform's images", () => {
 		}
 		expect((await failure(buildAzurePlatformImages({ ...input, sleep, signal: stop.signal }))).message).toBe('stopped by the operator')
 		expect(canceled.sort()).toEqual(['proxy1', 'services1'])
-	})
-})
-
-describe('the archive', () => {
-	const ROOT = fileURLToPath(new URL('../../../..', import.meta.url))
-	const signal = new AbortController().signal
-
-	test('is the commit at its root, with the one file beside it', async () => {
-		const git = Bun.spawnSync(['git', '-C', ROOT, 'rev-parse', 'HEAD'])
-		const archive = await azureReleaseArchive(ROOT)(git.stdout.toString().trim(), { name: 'proxy.manifest.json', text: MANIFEST.json }, signal)
-		const files = await new Bun.Archive(archive).files()
-		// With the commit's line endings, where the machine's git has `core.autocrlf` too.
-		expect(await files.get('packages/proxy/Dockerfile')?.text()).toMatch(/^[^\r]+$/)
-		expect(await files.get('proxy.manifest.json')?.text()).toBe(MANIFEST.json)
-	})
-
-	test('of a commit the checkout lacks is an error that says so', async () => {
-		expect((await failure(azureReleaseArchive(ROOT)('f'.repeat(40), null, signal))).message).toContain('the checkout needs that commit')
 	})
 })
