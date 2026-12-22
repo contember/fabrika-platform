@@ -86,6 +86,7 @@ export type {
 	OperatorOccurrenceCursor,
 	OperatorOccurrenceRow,
 	OperatorReleaseRow,
+	OperatorSourceActivityRow,
 } from './repositories/operator.js'
 export { OperatorRepository } from './repositories/operator.js'
 export type { SecurityAlertConfigRow } from './repositories/security.js'
