@@ -41,7 +41,8 @@ describe('the coordinates', () => {
 		)
 	})
 
-	test("refuse a namespace of Control's that an application's could take", () => {
+	test("refuse a namespace of Control's and a database that an application's namespace could take", () => {
+		expect(refusal(withPayload({ databaseInstance: 'n6-shared-prod' }))).toContain('payload.databaseInstance')
 		expect(refusal(withPayload({ control: { namespace: 'n6-shared-prod', serviceAccount: 'control' } }))).toContain('payload.control.namespace')
 	})
 

@@ -20,7 +20,7 @@ import { PROVISIONING_DATABASE_URL, RUNTIME_DATABASE_URL } from './workloads'
  * versions of one at once beside its migrations.
  */
 export const GCP_APP_DATABASE_CONNECTIONS = 5
-/** Where an application's image has the authorities both URLs name. */
+/** Where an application's image, and the platform's, has the authorities every URL names. */
 export const GCP_DATABASE_CA_FILE = '/etc/fabrika/database-ca.pem'
 
 /**
@@ -50,17 +50,23 @@ export interface GcpDatabaseValues {
 	readonly migration: Readonly<Record<string, string>>
 }
 
-export function gcpDatabaseValues(appId: string, databaseKey: string, instance: string, host: string): GcpDatabaseValues {
-	const url = new URL(`postgres://postgres:${gcpDatabasePassword(databaseKey, instance)}@${host}:5432/postgres`)
+/** `user`'s URL to `database` on an instance's `host`: TLS, its certificate and name checked. A credential. */
+export function gcpDatabaseUrl(host: string, user: string, password: string, database: string): string {
+	const url = new URL(`postgres://${user}:${password}@${host}:5432/${database}`)
 	url.searchParams.set('sslmode', 'verify-full')
 	url.searchParams.set('sslrootcert', GCP_DATABASE_CA_FILE)
+	return url.href
+}
+
+export function gcpDatabaseValues(appId: string, databaseKey: string, instance: string, host: string): GcpDatabaseValues {
+	const url = gcpDatabaseUrl(host, 'postgres', gcpDatabasePassword(databaseKey, instance), 'postgres')
 	return {
 		server: {
-			[RUNTIME_DATABASE_URL]: applicationRuntimeUrl(url.href, appId),
+			[RUNTIME_DATABASE_URL]: applicationRuntimeUrl(url, appId),
 			// No secret, but a framework name not known to be public is written as one (`isManagedCredential`).
 			FABRIKA_APP_DATABASE_CONNECTIONS: String(GCP_APP_DATABASE_CONNECTIONS),
 		},
-		migration: { [PROVISIONING_DATABASE_URL]: url.href },
+		migration: { [PROVISIONING_DATABASE_URL]: url },
 	}
 }
 

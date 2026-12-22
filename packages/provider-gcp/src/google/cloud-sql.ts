@@ -28,6 +28,7 @@ const AUTHORITIES = 'https://storage.googleapis.com/cloudsql-ca-bundles'
 const CERTIFICATE = /-----BEGIN CERTIFICATE-----\r?\n[A-Za-z0-9+/=\r\n]+-----END CERTIFICATE-----/g
 /** An instance's name in Google's own zone, the only host its credential is sent to. */
 const DATABASE_HOST = /^[a-z0-9](?:[a-z0-9-]{0,62}\.){1,8}sql\.goog$/
+export const isDatabaseHost = (host: string): boolean => DATABASE_HOST.test(host)
 
 /** The major version an application's build checks its schema on (`packages/app/src/build-recipe.ts`). */
 export const NAMESPACE_DATABASE_VERSION = 'POSTGRES_18'
@@ -99,7 +100,7 @@ const DOWN: ReadonlySet<string> = new Set(['SUSPENDED', 'PENDING_DELETE', 'FAILE
 function hostOf(names: z.infer<typeof instanceSchema>['dnsNames']): string | null {
 	const own = names?.find(({ connectionType, dnsScope }) => connectionType === 'PRIVATE_SERVICE_CONNECT' && dnsScope !== 'CLUSTER')
 	const host = own?.name.replace(/\.$/, '') ?? ''
-	return DATABASE_HOST.test(host) ? host : null
+	return isDatabaseHost(host) ? host : null
 }
 
 function stateOf(state: string | undefined, activationPolicy: string | undefined): DatabaseInstance['state'] {

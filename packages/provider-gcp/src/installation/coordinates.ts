@@ -10,7 +10,17 @@ import { PLATFORM_SERVICES } from '@fabrika/installation-init'
 import { isKubernetesName } from '@fabrika/kubernetes'
 import { isIPv4 } from 'node:net'
 import { z } from 'zod'
-import { ARTIFACT_REPOSITORY, BUCKET, CERTIFICATE_RESOURCE, CLUSTER, PROJECT_ID, REGION, SERVICE_ACCOUNT, VPC_NETWORK } from '../google/forms'
+import {
+	ARTIFACT_REPOSITORY,
+	BUCKET,
+	CERTIFICATE_RESOURCE,
+	CLUSTER,
+	PROJECT_ID,
+	REGION,
+	SERVICE_ACCOUNT,
+	SQL_INSTANCE,
+	VPC_NETWORK,
+} from '../google/forms'
 
 export const GCP_COORDINATES_VERSION = 1
 /** The output the OpenTofu module answers (ADR-0092 §3). */
@@ -33,6 +43,8 @@ export interface GcpCoordinates {
 	/** Control's own bucket, of its runs' logs, and Operations' own. */
 	readonly runLogsBucket: string
 	readonly operationsBucket: string
+	/** The Cloud SQL instance of the platform's own database. Its host is Google's to say, so whoever connects asks. */
+	readonly databaseInstance: string
 	readonly certificateMap: string
 	/** The balancer's reserved address: its name, which the Gateway takes it by, and the address itself. And its TLS policy. */
 	readonly balancer: { readonly name: string; readonly address: string; readonly sslPolicy: string }
@@ -40,7 +52,7 @@ export interface GcpCoordinates {
 	readonly control: { readonly namespace: string; readonly serviceAccount: string }
 }
 
-/** What an application namespace's Kubernetes namespace starts with (`gcpKubernetesNamespace`). */
+/** What an application namespace's Kubernetes namespace and database instance start with (`resources.ts`). */
 const APPLICATION_NAMESPACE = /^n[0-9]/
 /** The accounts of other pods in the platform's namespace: one that is Control's too would give them Control's rights. */
 const OTHER_ACCOUNTS: readonly string[] = ['default', ...PLATFORM_SERVICES.filter((service) => service !== 'control')]
@@ -59,6 +71,7 @@ const envelopeSchema = z.object({
 		buildLogsBucket: z.string().regex(BUCKET),
 		runLogsBucket: z.string().regex(BUCKET),
 		operationsBucket: z.string().regex(BUCKET),
+		databaseInstance: z.string().regex(SQL_INSTANCE).refine((name) => !APPLICATION_NAMESPACE.test(name)),
 		certificateMap: z.string().regex(CERTIFICATE_RESOURCE),
 		// The address's and the policy's name have the form of every Compute Engine resource's.
 		balancer: z.object({ name: z.string().regex(VPC_NETWORK), address: z.string().refine(isIPv4), sslPolicy: z.string().regex(VPC_NETWORK) }).strict(),

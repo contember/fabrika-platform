@@ -26,6 +26,10 @@ OpenTofu `1.13.2` (`.opentofu-version`), the `hashicorp/google` provider at exac
   maps too and leave database rows that point at nothing.
 - All four are closed: each policy is written whole, because a new bucket lets every viewer of the project read it. None
   keeps a deleted or overwritten object.
+- **The platform's database**: one Cloud SQL for PostgreSQL instance for IAM, Control and Operations, with daily backups
+  and a restore to any point of the last seven days. It has no public address and takes TLS alone, but its endpoint
+  answers in the whole network: what stops an application's pod is the password. The module sets none, so nobody can sign
+  in before the installation does it. `database_availability = "REGIONAL"` adds a standby in another zone.
 - **The build account**: reads a source archive, writes a log, pushes an image. Every application's build runs as it.
 - **Control's rights**: the calls its clients make and no other (`access.tf`), granted to its Kubernetes service account.
   There is no service account key.
@@ -33,7 +37,7 @@ OpenTofu `1.13.2` (`.opentofu-version`), the `hashicorp/google` provider at exac
   the cluster, so it is not here: `src/installation/cluster.ts` renders it with Control's rights in the cluster, and no
   command applies it yet.
 
-What it does not hold yet: the platform's own database and secrets, and the sign-in of the operator's pipeline.
+What it does not hold yet: the platform's own secrets, and the sign-in of the operator's pipeline.
 
 ## Use
 
@@ -50,7 +54,8 @@ tofu apply -var-file=installation.tfvars
 `installation.tfvars` names `project_id` and `region`; everything else has a default. The project exists already, with
 billing on, and holds nothing else: Control's role covers all of it, and a second cluster in it could name a pod that
 Google takes for Control. Applying needs Owner of the project, or the rights to manage its services, its IAM policy and
-custom roles, its service accounts, and the storage, network, cluster, registry and certificate resources.
+custom roles, its service accounts, and the storage, network, cluster, database, registry and certificate
+resources.
 
 Keep the state in a bucket of another project, so nobody with a role in this one reads or changes it. It holds no
 password and no key.
@@ -61,10 +66,11 @@ connected to.
 The output `fabrika_coordinates` is the envelope fabrika reads (`readGcpCoordinates` in
 `src/installation/coordinates.ts`). It holds names and one public address, no credential. `tofu output -json` prints it.
 
-The network, the cluster, the image repository, the platform's two buckets, the balancer's address and the certificate map
-are under `prevent_destroy`, so a plan that would delete or replace one (a changed `region`, `network`, `node_range`,
-`cluster`, `repository`, `bucket_prefix` or `certificate_map` among them) stops. A changed `pod_range` is not among them: the plan shows it as an
-update in place, so leave it as it was installed. The databases are Control's, not in this module: Google keeps the
+The network, the cluster, the image repository, the platform's two buckets and its database, the balancer's address and
+the certificate map are under `prevent_destroy`, so a plan that would delete or replace one (a changed `region`,
+`network`, `node_range`, `cluster`, `repository`, `bucket_prefix`, `database_instance` or `certificate_map` among them)
+stops. A changed `pod_range` is not among them: the plan shows it as an
+update in place, so leave it as it was installed. The namespaces' databases are Control's, not in this module: Google keeps the
 network while one of them has an endpoint in it.
 
 ## To check on the first installation
@@ -83,7 +89,9 @@ network while one of them has an endpoint in it.
 - As Control's service account, `kubectl auth can-i` says no to reading a Secret of the platform's namespace. Creating a
   namespace `test`, or binding `fabrika-control-namespace` in `kube-system` or to another account, is refused by the
   admission policy.
-- A database's endpoint appears in `<network>-databases`.
+- A database's endpoint appears in `<network>-databases`, the platform's own among them.
+- The `postgres` user of the platform's database cannot sign in until it is given a password, and then may do all the setup
+  asks (`src/installation/database-setup-main.ts`), a password sent as a SCRAM verifier among it.
 - Control cannot start a build as another account. In a project where Cloud Build's legacy account is on,
   `cloudbuild.builds.create` alone starts a build as it.
 - A viewer of the project reads none of the buckets.

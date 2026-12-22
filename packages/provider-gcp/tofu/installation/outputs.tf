@@ -16,6 +16,7 @@ output "fabrika_coordinates" {
       buildLogsBucket     = local.buckets.build_logs.name
       runLogsBucket       = local.platform_buckets.run_logs.name
       operationsBucket    = local.platform_buckets.operations.name
+      databaseInstance    = google_sql_database_instance.platform.name
       certificateMap      = var.certificate_map
       balancer = {
         name      = google_compute_global_address.balancer.name

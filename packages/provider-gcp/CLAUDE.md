@@ -109,7 +109,10 @@ bun test
   a Deployment, a Service, a CronJob, a Secret named after its content and the NetworkPolicies of its callers. **A new
   variable of `packages/control/src/gcp/provider.ts` needs its entry in `GCP_PROVIDER_VARIABLES`**; a test compares them.
   Control and Operations each keep their objects in a bucket only their account opens; its variables are the renderer's.
-  The platform's database and the proxy are not rendered yet, and no command applies any of it.
+  The proxy is not rendered yet, and no command applies any of it.
+- **`installation/platform-database.ts`** and **`installation/database-setup-main.ts`**: the URLs the three services reach
+  the platform's one Cloud SQL instance by, and the Job that makes each a user and a database there before they start. The
+  module makes the instance without a password, so none is in its state; nothing sets one yet.
 
 ## Invariants
 

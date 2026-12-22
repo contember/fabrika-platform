@@ -109,6 +109,40 @@ variable "bucket_prefix" {
   }
 }
 
+variable "database_instance" {
+  description = "The Cloud SQL instance of the platform's own database. Google keeps a deleted instance's name taken for a week."
+  type        = string
+  default     = "fabrika-platform"
+
+  # Control names a namespace's instance n<length>-<id>-<environment>.
+  validation {
+    condition     = can(regex("^[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?$", var.database_instance)) && !can(regex("^n[0-9]", var.database_instance))
+    error_message = "database_instance is 1 to 63 lowercase letters, digits and hyphens, a letter first, no hyphen last, and not starting with n and a digit."
+  }
+}
+
+variable "database_tier" {
+  description = "The machine of the platform's database, as db-custom-<vCPUs>-<MB of memory>. The default takes 100 connections. A change restarts the database."
+  type        = string
+  default     = "db-custom-1-3840"
+
+  validation {
+    condition     = can(regex("^db-custom-[1-9][0-9]?-[1-9][0-9]{3,5}$", var.database_tier))
+    error_message = "database_tier is a custom machine, such as db-custom-1-3840."
+  }
+}
+
+variable "database_availability" {
+  description = "ZONAL, or REGIONAL for a standby in another zone at about twice the price. A change restarts the database."
+  type        = string
+  default     = "ZONAL"
+
+  validation {
+    condition     = contains(["ZONAL", "REGIONAL"], var.database_availability)
+    error_message = "database_availability is ZONAL or REGIONAL."
+  }
+}
+
 variable "certificate_map" {
   description = "The certificate map the balancer serves. Control adds an entry for each application's host."
   type        = string

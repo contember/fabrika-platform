@@ -181,6 +181,52 @@ run "platform_buckets" {
   }
 }
 
+run "platform_database" {
+  command = plan
+
+  assert {
+    condition = (
+      google_sql_database_instance.platform.deletion_protection
+      && google_sql_database_instance.platform.settings[0].deletion_protection_enabled
+      && google_sql_database_instance.platform.settings[0].retain_backups_on_delete
+      && google_sql_database_instance.platform.settings[0].backup_configuration[0].enabled
+      && google_sql_database_instance.platform.settings[0].backup_configuration[0].point_in_time_recovery_enabled
+    )
+    error_message = "The platform's database can be deleted by mistake, or keeps no backup."
+  }
+
+  assert {
+    condition = (
+      !google_sql_database_instance.platform.settings[0].ip_configuration[0].ipv4_enabled
+      && google_sql_database_instance.platform.settings[0].ip_configuration[0].ssl_mode == "ENCRYPTED_ONLY"
+      && google_sql_database_instance.platform.settings[0].ip_configuration[0].server_ca_mode == "GOOGLE_MANAGED_CAS_CA"
+      && google_sql_database_instance.platform.root_password == null
+    )
+    error_message = "The platform's database has a public address, takes a connection without TLS, or its password is in the state."
+  }
+
+  assert {
+    condition = alltrue([
+      for config in google_sql_database_instance.platform.settings[0].ip_configuration[0].psc_config :
+      config.psc_enabled
+      && config.psc_auto_dns_enabled
+      && toset(config.allowed_consumer_projects) == toset(["fabrika-prod"])
+      && config.psc_auto_connections[0].consumer_network == "projects/fabrika-prod/global/networks/fabrika"
+    ])
+    error_message = "The platform's database is not reached in the installation's network, or is in another."
+  }
+}
+
+run "refuses_the_instance_of_a_namespace" {
+  command = plan
+
+  variables {
+    database_instance = "n6-shared-prod"
+  }
+
+  expect_failures = [var.database_instance]
+}
+
 run "cluster" {
   command = plan
 

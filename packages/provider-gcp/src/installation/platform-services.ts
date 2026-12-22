@@ -24,8 +24,8 @@
 // - **Control and Operations keep their objects in a bucket each**, which only that service's account may open; no key for
 //   it exists.
 //
-// NOT HERE YET, and nothing applies these objects until it is: the platform's database, and the settling of the values
-// and secrets this module is given.
+// NOT HERE YET, and nothing applies these objects until it is: the settling of the values and secrets this module is
+// given, the URLs of the platform's database (`platform-database.ts`) among them.
 //
 // UNVERIFIED: that Autopilot takes the requested CPU and memory as they are, and starts a pod every minute for
 // Operations' maintenance soon enough and cheaply enough; no cluster was used.
