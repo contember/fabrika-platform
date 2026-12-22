@@ -6,7 +6,8 @@ are decided ([ADR-0101](../decisions/0101-the-google-cloud-provider-runs-on-gke-
 Autopilot, no SDK), and the provider is being built against fakes ([the checklist](#b-the-google-cloud-package-in-order)
 says how far), so "Open questions before any code" now reads as the questions the first test installation settles. Not
 decided as a platform target. The prerequisites every cloud shares, and how Google Cloud
-compares with AWS and Azure, are in [Fabrika on the big three clouds](cloud-providers.md); this page holds what is true
+compares with AWS and Azure, are in [Fabrika on the big three clouds](cloud-providers.md); what never ran and what the
+first installation must check is in [`gcp-platform.md`](../reference/gcp-platform.md); this page holds what is true
 of Google Cloud.
 
 ## The short answer

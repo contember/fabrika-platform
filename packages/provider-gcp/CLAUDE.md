@@ -181,7 +181,8 @@ bun test
 - **A build's log is not public.** It holds what every application's install scripts print. Only the build account writes
   the log bucket and only Control's account reads it. The module writes every bucket's policy whole, because Google lets
   every viewer of the project read a new bucket.
-- **Unverified facts stay marked `UNVERIFIED:`.** The identifier forms and API shapes follow Google's published
+- **Unverified facts stay marked `UNVERIFIED:`**, and those a person must check live are on
+  [`gcp-platform.md`](../../docs/reference/gcp-platform.md). The identifier forms and API shapes follow Google's published
   references; none was checked against a project. Promote one only after a live check.
 - **No real project, resource or spend in tests**: fakes at the HTTP level. A live suite runs only behind its
   `FABRIKA_LIVE_GCP_*` variables.
