@@ -80,7 +80,7 @@ import { azureNamespaceCapabilities, type AzureNamespaceClients, type AzureProxy
 import { checkAzureDatabaseKey, contractHasDatabase } from './namespace-database'
 import { type AzureProxyIam, checkAzureProxyIam } from './proxy-app'
 import { type AzureProxyRepublishContext, withAzureProxyRepublish } from './proxy-republish'
-import { type AzureEnvironmentResources, azureEnvironmentResources, azureNamespaceDatabaseServer } from './resources'
+import { azureEnvironmentFiles, type AzureEnvironmentResources, azureEnvironmentResources, azureNamespaceDatabaseServer } from './resources'
 import { azureRunAttempt } from './run-attempt'
 import { azureSecretName } from './workloads'
 
@@ -447,8 +447,9 @@ export function createAzureControlProvider(options: AzureControlProviderOptions)
 				await requireAzureDatabase({ namespace: placement, installation, virtualNetwork: options.virtualNetwork, clients, signal: input.signal })
 			}
 			// Before the build, whose minutes the identity's new right needs to take effect. The same calls again change nothing.
-			const files = hasFiles && !input.dryRun
-				? await prepareAzureFiles({ installation, filesAccount, resources, clients, signal: input.signal })
+			const fileNames = hasFiles ? azureEnvironmentFiles(placement, input.environment.appId, input.environment.env) : null
+			const files = fileNames !== null && !input.dryRun
+				? await prepareAzureFiles({ installation, filesAccount, names: fileNames, clients, signal: input.signal })
 				: { plain: {}, secret: {} }
 			const commitSha = input.app.source.ref
 			const result = await azureDeploy({
@@ -470,7 +471,7 @@ export function createAzureControlProvider(options: AzureControlProviderOptions)
 						...files.plain,
 					},
 					secrets: { ...values.secret, ...database.server, ...files.secret },
-					files: hasFiles,
+					filesIdentity: fileNames?.identity ?? null,
 					// The migrations read nothing of the application's own secrets.
 					initSecrets: database.init,
 					cpu: AZURE_APP_CPU,

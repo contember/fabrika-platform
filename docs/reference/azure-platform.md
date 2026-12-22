@@ -79,7 +79,8 @@ The design this page serves is [ADR-0096](../decisions/0096-the-azure-provider-c
   identity (`lifecycle: 'Main'`, so the app's container gets its tokens), and the migration job does not. The process
   also keeps the schedule of the framework's own job, which deletes the objects of removed files. A framework release
   before 0.9.0-dev.110, which cannot open Blob Storage, is refused at publication and at the deploy. Nothing deletes a
-  container or an identity.
+  container or an identity, so both names carry the namespace (`azureEnvironmentFiles`): one account serves them all, and
+  an application of a removed one's id in another namespace must not find its files.
 - `packages/control/src/azure/`: Control's composition for Azure, its variables listed at the top of `provider.ts`.
 - `installation/`: the foundation's template (`fabrika platform plan --provider=azure` prints it and calls nothing)
   and the operator's guide (`fabrika platform guide --provider=azure`). The template is deployed at the subscription

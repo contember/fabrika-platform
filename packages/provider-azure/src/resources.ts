@@ -1,6 +1,6 @@
 // The names of one application environment's own Azure resources, each derived from its application id and
-// environment alone, never registered (the deploy, the run attempt and the environment's template read them here), so
-// no registration can aim Control's calls at another environment's resources.
+// environment (its files' from its namespace too), never registered: the deploy, the run attempt and the environment's
+// template read them here, so no registration can aim Control's calls at another environment's resources.
 
 import { sha256Hex } from '@fabrika/auth-core'
 
@@ -35,18 +35,10 @@ export interface AzureEnvironmentResources {
 	/**
 	 * The user-assigned identity the platform pulls the app's and the job's image with,
 	 * `fabrika-app-<length of app>-<app>-<env>`. It is kept from the containers (`identitySettings`, lifecycle `None`), so
-	 * the application's code runs as no identity. One per environment, so whatever creates it (the namespace step, not
-	 * built) scopes its pull role to the environment's own repository, never to the whole registry: a second layer under
-	 * the first.
+	 * the application's code cannot run as it. One per environment: the registration scopes its pull role to the
+	 * environment's own repository, never to the whole registry, a second layer under the first.
 	 */
 	readonly identity: string
-	/** The container of the environment's files, in the account of the applications' files: the container app's own name. */
-	readonly filesContainer: string
-	/**
-	 * The identity the application's process opens that container as, `fabrika-files-<length of app>-<app>-<env>`: the one
-	 * identity its code can ask a token of, and its one right is on the container.
-	 */
-	readonly filesIdentity: string
 }
 
 /**
@@ -64,9 +56,34 @@ export function azureEnvironmentResources(appId: string, env: string): AzureEnvi
 		job: `j${joined}`,
 		repository: `fabrika/apps/${appId}/${env}`,
 		identity: `fabrika-app-${joined}`,
-		filesContainer: `e${joined}`,
-		filesIdentity: `fabrika-files-${joined}`,
 	}
+}
+
+/** What an environment's files are kept in and opened as. Both outlive the environment. */
+export interface AzureEnvironmentFiles {
+	/** The container in the account of the applications' files, `<container app>-<16 digits of the namespace's sha256>`. */
+	readonly container: string
+	/**
+	 * The identity the application's process opens that container as, `fabrika-files-<length of app>-<app>-<env>-<the same
+	 * digits>`: the one identity its code can ask a token of, and its one right is on the container.
+	 */
+	readonly identity: string
+}
+
+/**
+ * The names of an environment's files in one namespace. One account serves every namespace, and nothing deletes a
+ * container or takes its identity's right back, so the namespace is in both names: an application registered under a
+ * removed one's id in another namespace gets neither its files nor the identity that still opens them. Digits stand for
+ * it, because a container's name has no room for the namespace's own.
+ */
+export function azureEnvironmentFiles(
+	namespace: { readonly id: string; readonly env: string },
+	appId: string,
+	env: string,
+): AzureEnvironmentFiles {
+	const { containerApp } = azureEnvironmentResources(appId, env)
+	const digits = sha256Hex(azureNamespaceResources(namespace.id, namespace.env).managedEnvironment).slice(0, 16)
+	return { container: `${containerApp}-${digits}`, identity: `fabrika-files-${containerApp.slice(1)}-${digits}` }
 }
 
 /**

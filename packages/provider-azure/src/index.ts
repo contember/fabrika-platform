@@ -90,6 +90,8 @@ export {
 } from './namespace'
 export type { AzureProxyIam } from './proxy-app'
 export {
+	type AzureEnvironmentFiles,
+	azureEnvironmentFiles,
 	type AzureEnvironmentResources,
 	azureEnvironmentResources,
 	azureImageReference,
