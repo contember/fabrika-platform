@@ -13,7 +13,8 @@
 // NOT BUILT YET: the image's build, the calls that write these objects, and the balancer's route and certificates.
 //
 // UNVERIFIED: the balancer's ranges are the ones Google documents for its external Application Load Balancer and its
-// health checks, and that the kubelet's probes pass a policy that does not name them follows GKE's documentation; no
+// health checks, and that the kubelet's probes pass a policy that does not name them follows GKE's documentation. Nor
+// was it seen that the drain is long enough, or that the balancer has a new pod as healthy before the old one goes. No
 // cluster was used.
 
 import { appEnvironmentId, proxySecretVariable } from '@fabrika/auth-core'
@@ -28,8 +29,18 @@ export const GCP_PROXY_HEALTH_PORT = 8081
 export const GCP_PROXY_HEALTH_PATH = '/healthz'
 /** The user the proxy's image runs as (`packages/proxy/Dockerfile`). */
 export const GCP_PROXY_USER = { uid: 65_534, gid: 65_534 } as const
-/** Where Google's external balancer and its health checks connect from; Caddy trusts forwarding headers from the same. */
+/**
+ * Where Google's global external balancer and its health checks connect from; a regional balancer connects from
+ * elsewhere. They are not all Caddy has to trust: the balancer appends the client's address and then its own forwarding
+ * rule's to `X-Forwarded-For`, and Caddy takes the last address it does not trust as the client. So the proxy's build has
+ * to add the forwarding rule's address to these, or every client is that one address.
+ */
 export const GCP_BALANCER_RANGES: readonly string[] = ['130.211.0.0/22', '35.191.0.0/16']
+/**
+ * How long a stopping proxy goes on serving: the balancer is told of it only as it stops, and sends it requests until it
+ * has heard. Caddy stops accepting at once when it is told to end, so without this each roll would fail some.
+ */
+export const GCP_PROXY_DRAIN_SECONDS = 60
 /** The name of the proxy's Deployment, Service and NetworkPolicy: no environment's object starts so. */
 export const GCP_PROXY_NAME = 'proxy'
 /** The variables the proxy reads (`packages/proxy/src/env.ts`): the IAM issuer, a plain value, and the key, a secret. */
@@ -110,6 +121,7 @@ export function gcpProxyObjects(input: GcpProxyInput): GcpProxyObjects {
 			podAnnotations: {},
 			replicas: 1,
 			progressDeadlineSeconds: GCP_PROGRESS_DEADLINE_SECONDS,
+			drainSeconds: GCP_PROXY_DRAIN_SECONDS,
 			container: {
 				name: GCP_PROXY_NAME,
 				image: input.image,

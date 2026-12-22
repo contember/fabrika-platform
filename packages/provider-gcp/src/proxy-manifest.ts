@@ -5,30 +5,36 @@
 //
 // - The entry's id is the environment's IAM application id (`appEnvironmentId`, ADR-0022 rule 6), its table the approved
 //   contract's alone (ADR-0050): a member without approved access is not routed.
-// - Its upstream is its Service's name on the application's port, `e<n>-<app>-<env>:3000`: a Caddy dial address, derived
-//   from the application id and environment, never read from a registration. A name without a namespace is the proxy's own
-//   namespace's to resolve, so no entry reaches another one's Service.
+// - Its upstream is its Service's whole name in this namespace, on the application's port: a Caddy dial address, derived
+//   from the ids, never read from a registration. The final dot ends the name, so the resolver tries no search domain: a
+//   short name of a Service that is not there yet would go on to the project's own domain, where a virtual machine of
+//   that name would be sent the caller's token and the proxy secret.
 // - The scheme is `https`: the installation's balancer terminates TLS and reaches the proxy over plain HTTP.
 // - A member needs a domain to be routed; two members on one host, or a dev member, are refused. The proxy secrets are
 //   not in the manifest: the proxy's pod holds them (`proxy.ts`).
 //
-// UNVERIFIED: that Caddy resolves a Service's short name through the pod's search domains; no cluster was used.
+// UNVERIFIED: that an Autopilot cluster's domain is `cluster.local` and that Caddy dials a name with its final dot; no
+// cluster was used.
 
 import { appEnvironmentId } from '@fabrika/auth-core'
 import {
 	decodeEnvelope,
 	type ProviderApprovedAccess,
+	type ProviderDeploymentNamespace,
 	type ProviderNamespaceMember,
 	type ProviderNamespaceMemberRouting,
 } from '@fabrika/provider-contract'
 import { contractProxyEntry, contractProxyTable, type ProxyManifest } from '@fabrika/proxy-core/manifest'
 import { GCP_PROVIDER, gcpAppArtifactCodec } from './codecs'
-import { gcpEnvironmentResources } from './resources'
+import { gcpEnvironmentResources, gcpKubernetesNamespace } from './resources'
 import { GCP_APPLICATION_PORT } from './workloads'
 
-/** The dial address (`host:port`) the namespace's proxy reaches one environment's Service at. */
-export function gcpProxyUpstream(appId: string, env: string): string {
-	return `${gcpEnvironmentResources(appId, env).service}:${GCP_APPLICATION_PORT}`
+/** The Kubernetes DNS domain of the installation's cluster. */
+const CLUSTER_DOMAIN = 'cluster.local'
+
+/** The dial address (`host:port`) of one environment's Service in the Kubernetes namespace `within`. */
+export function gcpProxyUpstream(within: string, appId: string, env: string): string {
+	return `${gcpEnvironmentResources(appId, env).service}.${within}.svc.${CLUSTER_DOMAIN}.:${GCP_APPLICATION_PORT}`
 }
 
 /** A member the proxy routes: on its domain, lower-cased, with its approved access; undefined for one it does not. */
@@ -44,7 +50,11 @@ function routed(member: ProviderNamespaceMemberRouting): { readonly host: string
 }
 
 /** Compiles every routed member of one namespace into its strict proxy manifest. */
-export function gcpNamespaceProxyManifest(namespaceId: string, members: readonly ProviderNamespaceMember[]): ProxyManifest {
+export function gcpNamespaceProxyManifest(
+	namespace: Pick<ProviderDeploymentNamespace, 'id' | 'env'>,
+	members: readonly ProviderNamespaceMember[],
+): ProxyManifest {
+	const within = gcpKubernetesNamespace(namespace.id, namespace.env)
 	const apps: ProxyManifest['apps'] = []
 	const ids = new Set<string>()
 	const hosts = new Set<string>()
@@ -52,14 +62,14 @@ export function gcpNamespaceProxyManifest(namespaceId: string, members: readonly
 		const entry = routed(member)
 		if (entry === undefined) continue
 		const id = appEnvironmentId(member.appId, member.env)
-		if (ids.has(id)) throw new Error(`gcp: the namespace ${namespaceId} holds ${id} twice`)
-		if (hosts.has(entry.host)) throw new Error(`gcp: two members of the namespace ${namespaceId} are routed on ${entry.host}`)
+		if (ids.has(id)) throw new Error(`gcp: the namespace ${namespace.id} holds ${id} twice`)
+		if (hosts.has(entry.host)) throw new Error(`gcp: two members of the namespace ${namespace.id} are routed on ${entry.host}`)
 		ids.add(id)
 		hosts.add(entry.host)
 		apps.push(contractProxyEntry({
 			id,
 			hosts: [entry.host],
-			upstream: gcpProxyUpstream(member.appId, member.env),
+			upstream: gcpProxyUpstream(within, member.appId, member.env),
 			scheme: 'https',
 			suspended: member.suspended === true,
 			table: contractProxyTable(entry.access.contract, entry.access.contractDigest),

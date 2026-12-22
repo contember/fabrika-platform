@@ -30,7 +30,7 @@ bun test
 - **`objects.ts`**: the renderers of what Fabrika writes: a namespace (labelled so that the API server refuses a pod
   outside the restricted Pod Security Standard), a NetworkPolicy that denies all ingress, one
   that admits named pods (never an empty selector) and one that admits address blocks (never the whole internet), a Deployment (`RollingUpdate` with `maxUnavailable: 0`, ten
-  revisions kept for a revert), a ClusterIP Service, a Job (no retry, a deadline, gone a day after it ends) and an
+  revisions kept for a revert, and with `drainSeconds` a stopping pod that serves on for so long), a ClusterIP Service, a Job (no retry, a deadline, gone a day after it ends) and an
   immutable Secret, which can belong to a Job and go with it. Every pod runs under the restricted Pod Security Standard as a non-root user, with no service
   account token mounted and no service links, its image by digest only and its requests equal to its limits. A dollar
   sign in a plain variable or a command is sent as two, since Kubernetes rewrites `$(NAME)` and `$$` there. An input
