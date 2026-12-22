@@ -59,7 +59,9 @@ The design this page serves is [ADR-0096](../decisions/0096-the-azure-provider-c
 - `application-database.ts`: a deploy of an application with a table. It is refused before the build unless Azure
   answers that the server serves. The init job runs the application's image with the administrator's credential
   (`FABRIKA_APP_DATABASE_URL`), makes the application's schema and two roles (ADR-0017), migrates it and checks the
-  committed schema types; the app gets the runtime role's URL alone and opens at most 5 connections. The image carries
+  committed schema types. That credential opens every application's data on the server, so the job is given it and
+  nothing else: no variable or secret of the application, one of which (`BUN_OPTIONS`) could run code beside it. The app
+  gets the runtime role's URL alone and opens at most 5 connections. The image carries
   `/etc/fabrika/database-ca.pem`, which both URLs check the server by. Migrations that may change stored data are
   refused until a backup before them is built.
 
