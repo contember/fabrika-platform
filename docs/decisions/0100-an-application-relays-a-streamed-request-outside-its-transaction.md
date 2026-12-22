@@ -180,10 +180,12 @@ and the framework checks the token: the relay's handler never fetches a key set 
   that declares one deploys only to an installation whose platform release knows it. A stored approval classification
   with issuer lines uses an existing subject kind and review reason, so an older Control reads it. `keysUnavailable`
   is additive in the same way: an issuer without it compiles to the artifact and digest it had. An application that
-  declares it pins a framework release that has it, and an older platform's Control refuses that pin before reading
-  the contract (`readerFor`: a framework release newer than the platform is refused, upgrade the platform first,
-  ADR-0062). That check is the gate; the older artifact reader's strict issuer schema, which refuses the field, is the
-  backstop. No installation file, variable or provider state changes.
+  declares it pins a framework release that has it. An older platform's Control refuses that pin before it reads the
+  contract only when the pin's `major.minor.patch` is newer (`readerFor`, ADR-0062). Between prereleases of one version
+  it does not: a platform on `0.9.0-dev.108` accepts a `0.9.0-dev.109` pin. There the platform's own contract reader is
+  the only gate: it knows every field of an issuer, refuses `keysUnavailable` as an unknown one, and the run fails as
+  `contract-invalid` before anything publishes. That refusal names no release, and the remedy is the same: upgrade the
+  platform first. No installation file, variable or provider state changes.
 
 ## Alternatives considered
 
