@@ -113,7 +113,15 @@ export function gcpHostResource(host: string): string {
 	return `host-${new Bun.CryptoHasher('sha256').update(host).digest('hex').slice(0, 40)}`
 }
 
-/** The labels of a host's Certificate Manager resources: the namespace that holds it. Google's label keys take no slash. */
+/**
+ * The Cloud SQL instance of the Fabrika namespace `id` in `env`, named like its Kubernetes namespace. An instance of the
+ * installation's own never has a name of that form (`n`, a digit).
+ */
+export function gcpDatabaseInstance(id: string, env: string): string {
+	return gcpKubernetesNamespace(id, env)
+}
+
+/** The labels of a namespace's own Google Cloud resources: which one holds them. Google's label keys take no slash. */
 export function gcpHostLabels(id: string, env: string): Readonly<Record<string, string>> {
 	gcpKubernetesNamespace(id, env)
 	return { 'managed-by': 'fabrika', 'fabrika-namespace': id, 'fabrika-environment': env }

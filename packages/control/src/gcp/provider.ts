@@ -23,6 +23,9 @@
 //   attaches to.
 // - `FABRIKA_GCP_CERTIFICATE_MAP`: the certificate map that balancer serves; each application's host gets an entry in it.
 // - `FABRIKA_GCP_INSTALLATION_HOSTS` (comma-separated): the installation's own hosts, which no application is given.
+// - `FABRIKA_GCP_NETWORK`: the installation's VPC network, by name, which a namespace's database is reached from.
+// - `FABRIKA_GCP_DATABASE_KEY` (64 hexadecimal digits): what the passwords of the namespaces' databases are derived from.
+//   A credential, and one that must never change while such a database lives.
 
 import { inClusterCredentials } from '@fabrika/kubernetes'
 import type { ControlProvider } from '@fabrika/provider-contract'
@@ -86,6 +89,8 @@ export function gcpControlProvider(source: Record<string, string | undefined>, s
 		},
 		balancerAddress: required(source, 'FABRIKA_GCP_BALANCER_ADDRESS'),
 		gateway: { namespace: gatewayNamespace, name: gatewayName },
+		network: required(source, 'FABRIKA_GCP_NETWORK'),
+		databaseKey: required(source, 'FABRIKA_GCP_DATABASE_KEY'),
 		certificateMap: required(source, 'FABRIKA_GCP_CERTIFICATE_MAP'),
 		installationHosts: required(source, 'FABRIKA_GCP_INSTALLATION_HOSTS').split(',').map((host) => host.trim()),
 		source: sourcePort,

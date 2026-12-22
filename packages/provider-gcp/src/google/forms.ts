@@ -30,6 +30,10 @@ export const SECRET_VERSION = /^projects\/[a-z0-9-]{1,30}\/secrets\/[A-Za-z0-9_-
 export const CERTIFICATE_RESOURCE = /^[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?$/
 /** A public host a certificate is asked for: a lowercase DNS name of two labels or more, no wildcard, no IP address. Never a path segment. */
 export const HOST = /^(?=.{4,253}$)(?!.*\.[0-9]+$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])$/
+/** A Cloud SQL instance's name: with a project's id of 30 characters it stays under the 98 Google takes for both. */
+export const SQL_INSTANCE = /^[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?$/
+/** A VPC network's name. */
+export const VPC_NETWORK = /^[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?$/
 /** An image's digest. */
 export const IMAGE_DIGEST = /^sha256:[0-9a-f]{64}$/
 /** A Cloud Build build's id: a lowercase UUID. */

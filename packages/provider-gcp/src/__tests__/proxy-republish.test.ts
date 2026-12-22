@@ -16,6 +16,7 @@ import { gcpNamespaceCapabilities, type GcpProxySource } from '../namespace'
 import { type GcpProxyRepublishContext, republishGcpProxy, withGcpProxyRepublish } from '../proxy-republish'
 import { gcpHostResource, gcpNamespaceLabels } from '../resources'
 import { fakeCertificates } from './helpers/fake-certificates'
+import { fakeDatabases } from './helpers/fake-databases'
 
 const installation: GcpAppTarget = { projectId: 'fabrika-prod', region: 'europe-west3', cluster: 'fabrika', repository: 'fabrika' }
 const proxySource: GcpProxySource = { repository: { owner: 'example', name: 'platform' }, commitSha: 'd'.repeat(40) }
@@ -44,6 +45,7 @@ function setup() {
 		object['metadata'] = { name: WITHIN, uid: 'c0f1b0de-0000-4000-8000-000000000001', labels: gcpNamespaceLabels('shared', 'prod') }
 	})
 	const certificates = fakeCertificates()
+	const databases = fakeDatabases()
 	const requests: CloudBuildRequest[] = []
 	const state: {
 		outcome: 'ready' | 'stuck' | 'slow'
@@ -81,6 +83,8 @@ function setup() {
 		kubernetes,
 		gateway: { namespace: 'fabrika', name: 'public' },
 		certificates: certificates.client,
+		databases: databases.client,
+		databaseKey: '5'.repeat(64),
 		installationHosts: ['iam.example.com'],
 		iam: { issuer: 'https://iam.example.com', key: 'iam-key-value' },
 		builds: {
@@ -116,7 +120,7 @@ function setup() {
 		},
 		now: () => state.clock,
 	}
-	const capabilities = withGcpProxyRepublish(gcpNamespaceCapabilities({ installation, proxySource, kubernetes }), context)
+	const capabilities = withGcpProxyRepublish(gcpNamespaceCapabilities({ installation, proxySource, kubernetes, databases: databases.client }), context)
 	const planned = capabilities.operator?.plan({ id: 'shared', env: 'prod', preset: 'cheap' }).namespace
 	if (planned === undefined) throw new Error('the provider offers no plan')
 	const events = {
@@ -144,7 +148,7 @@ function setup() {
 			headers: { authorization: `Bearer ${await cluster.credentials.token()}`, accept: 'application/json' },
 			tls: { ca: await cluster.credentials.ca() },
 		})
-	return { deleteNamespace, cluster, certificates, state, requests, capabilities, planned, republish, reconcile, secrets, writes }
+	return { deleteNamespace, cluster, certificates, databases, state, requests, capabilities, planned, republish, reconcile, secrets, writes }
 }
 
 async function failure(call: Promise<unknown>): Promise<ProviderNamespaceError> {
@@ -313,6 +317,31 @@ describe("a proxy's republish", () => {
 		context.certificates.authorizations.set(name, { ...authorization, labels: { ...authorization.labels, 'fabrika-namespace': 'other' } })
 		await context.republish(moved.namespace)
 		expect(routes()).toEqual([])
+	})
+
+	test('is settled once the database a member needs serves or is refused, and is published before that', async () => {
+		const stateful = (): ProviderNamespaceMember => {
+			const withTables = { ...contract, tables: notesArtifact.tables }
+			const contractDigestOf = contractDigest(withTables)
+			return {
+				...member(),
+				artifact: { provider: 'gcp', version: 1, payload: gcpAppArtifactCodec.encode({ contractDigest: contractDigestOf, healthPath: '/healthz' }) },
+				access: { contract: withTables, contractDigest: contractDigestOf, schema: schemaFromContract(withTables), checker: '0.9.1' },
+			}
+		}
+		const context = setup()
+		const pending = await context.republish(context.planned, { members: [stateful()] })
+		expect(pending.settled).toBe(false)
+		expect(context.cluster.get(DEPLOYMENT)).toBeDefined()
+		context.state.meanwhile = () => context.databases.settle(WITHIN)
+		expect((await context.republish(pending.namespace, { members: [stateful()] })).settled).toBe(true)
+		expect(context.databases.creates).toHaveLength(1)
+
+		const refused = setup()
+		refused.databases.state.createFailure = new GoogleError('CloudSql.CreateInstance', 'quotaExceeded', 403, false)
+		const { namespace, settled } = await refused.republish(refused.planned, { members: [stateful()] })
+		expect(settled).toBe(true)
+		expect(refused.capabilities.operator?.present(namespace).instructions.join('\n')).toContain('quotaExceeded')
 	})
 
 	test('shows the operator the DNS records of its hosts', async () => {

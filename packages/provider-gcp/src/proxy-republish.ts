@@ -22,6 +22,8 @@
 //   fails, the proxy is published all the same and the failure is thrown after it: a member that lost its access must not
 //   stay routed because a certificate could not be read.
 //
+// - A pass asks for the namespace's database before the proxy's work, where a member needs one, and is settled only once it
+//   serves or is refused (`namespace-database.ts`): Control republishes before a deploy, whose migrations connect to it.
 // - Once the rollout completed, the balancer's routes follow the hosts the namespace holds (`proxy-routes.ts`).
 //
 // UNVERIFIED: that an Autopilot cluster replaces the one pod without a gap (the surge and the drain) follows the
@@ -52,6 +54,7 @@ import { gcpImageRepository } from './build'
 import { gcpNamespaceTargetCodec } from './codecs'
 import { GoogleError } from './google/rest'
 import { checkGcpProvisionedTarget, gcpNamespaceFailure, requireGcpKubernetesNamespace } from './namespace'
+import { followGcpDatabase, type GcpDatabaseContext, startGcpDatabase } from './namespace-database'
 import { GCP_PROXY_NAME, type GcpProxyIam, gcpProxyObjects, gcpProxySecretName, gcpProxySecrets } from './proxy'
 import { followGcpProxyBuild, type GcpProxyBuildContext, gcpProxyBuildInputs, gcpProxyManifestFile, startGcpProxyBuild } from './proxy-attempt'
 import { ensureGcpProxyHosts, type GcpProxyHostsContext, withGcpProxyHosts } from './proxy-hosts'
@@ -68,7 +71,7 @@ export const GCP_PROXY_ROLLOUT_FAILED = 'gcpProxyRollout'
 /** The code of a reconcile whose proxy was still moving when its wait ran out: a later one carries on. */
 export const GCP_PROXY_PENDING = 'gcpProxyPending'
 
-export interface GcpProxyRepublishContext extends GcpProxyBuildContext, GcpProxyHostsContext, GcpProxyRoutesContext {
+export interface GcpProxyRepublishContext extends GcpProxyBuildContext, GcpProxyHostsContext, GcpProxyRoutesContext, GcpDatabaseContext {
 	readonly iam: GcpProxyIam
 	readonly now?: () => number
 }
@@ -140,7 +143,9 @@ async function republish(context: GcpProxyRepublishContext, input: RepublishInpu
 	const manifest = gcpProxyManifestFile(input.namespace, members)
 	const repository = gcpImageRepository(installation, gcpProxyImage(input.namespace.id, input.namespace.env))
 	const hosts = await ensureGcpProxyHosts(context, input)
-	let namespace: ProviderDeploymentNamespace = hosts.namespace
+	const database = await startGcpDatabase(context, { namespace: hosts.namespace, members, events, signal })
+	let namespace: ProviderDeploymentNamespace = database.namespace
+	let databaseSettled = database.settled
 	let applied = false
 	let failedReads = 0
 	/** What `read` answers, or `null` for a call that may answer later, while there is time to ask again. */
@@ -166,8 +171,11 @@ async function republish(context: GcpProxyRepublishContext, input: RepublishInpu
 				return read
 			})
 			if (state === 'complete') {
-				if (hosts.failure !== null) throw hosts.failure
-				return { namespace, settled: true }
+				if (!databaseSettled) ({ namespace, settled: databaseSettled } = await followGcpDatabase(context, { namespace, members, events, signal }))
+				if (databaseSettled) {
+					if (hosts.failure !== null) throw hosts.failure
+					return { namespace, settled: true }
+				}
 			}
 			if (state !== null) failedReads = state === 'failed' ? failedReads + 1 : 0
 			if (failedReads > 1) {
@@ -212,7 +220,11 @@ export function withGcpProxyRepublish(base: ProviderNamespaceCapabilities, conte
 			if (input.members.length === 0 && !recorded) return namespace
 			const result = await republishGcpProxy(context, { ...input, namespace, wait: 'active' })
 			if (result.settled) return result.namespace
-			throw new ProviderNamespaceError("gcp: the namespace's proxy is still being published; a later reconcile carries on", GCP_PROXY_PENDING, true)
+			throw new ProviderNamespaceError(
+				"gcp: the namespace's proxy or its database is still being made; a later reconcile carries on",
+				GCP_PROXY_PENDING,
+				true,
+			)
 		},
 	}
 }

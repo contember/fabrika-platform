@@ -47,10 +47,12 @@ import { COMMIT_SHA, GCP_PROVIDER, type GcpAppArtifact, gcpAppArtifactCodec, typ
 import { gcpDeploy, type GcpDeployClients } from './deploy'
 import { type CertificateManagerClient, certificateManagerClient } from './google/certificate-manager'
 import { cloudBuildClient } from './google/cloud-build'
+import { type CloudSqlClient, cloudSqlClient } from './google/cloud-sql'
 import { BUCKET, HOST, SERVICE_ACCOUNT } from './google/forms'
 import type { GoogleTokenSource } from './google/metadata'
 import { type StoragePartWriter, storagePartWriter } from './google/storage'
 import { checkGcpNamespaceTarget, gcpNamespaceCapabilities, gcpProxyRepositoryName, type GcpProxySource } from './namespace'
+import { checkGcpDatabaseKey } from './namespace-database'
 import type { GcpProxyIam } from './proxy'
 import { gcpTrustedProxies } from './proxy-build'
 import { withGcpProxyRepublish } from './proxy-republish'
@@ -134,9 +136,13 @@ export interface GcpControlProviderOptions {
 	readonly gateway: GcpGateway
 	/** The installation's own hosts (IAM's, the console's), at least one: no namespace is given one of them. */
 	readonly installationHosts: readonly string[]
+	/** The installation's VPC network, by name: a namespace's database is reached from it. */
+	readonly network: string
+	/** What the passwords of the namespaces' databases are derived from: 64 hexadecimal digits, a credential. */
+	readonly databaseKey: string
 	readonly source: GcpSourcePort
 	/** The provider's clients; absent, the package's own. Tests pass fakes. */
-	readonly clients?: GcpDeployClients & { readonly certificates: CertificateManagerClient }
+	readonly clients?: GcpDeployClients & { readonly certificates: CertificateManagerClient; readonly databases: CloudSqlClient }
 	readonly now?: () => number
 	readonly sleep?: (ms: number, signal: AbortSignal) => Promise<void>
 }
@@ -284,7 +290,9 @@ export function gcpControlProviderWith(options: GcpControlProviderOptions, build
 	}
 	const { gateway } = options
 	if (!isKubernetesName(gateway.namespace) || !isKubernetesName(gateway.name)) throw new Error("gcp: the installation's Gateway is not named in full")
+	const databaseKey = checkGcpDatabaseKey(options.databaseKey)
 	const clients = options.clients ?? {
+		databases: cloudSqlClient(google, { projectId: installation.projectId, network: options.network }),
 		certificates: certificateManagerClient(google, { projectId: installation.projectId, certificateMap: options.certificateMap }),
 		builds: cloudBuildClient(google, { projectId: installation.projectId, region: installation.region }),
 		kubernetes: kubernetesClient({ credentials: options.cluster ?? inClusterCredentials() }),
@@ -416,24 +424,29 @@ export function gcpControlProviderWith(options: GcpControlProviderOptions, build
 			input.signal.throwIfAborted()
 			return reconcileRun(attemptOf(input.environment), input)
 		},
-		namespaces: withGcpProxyRepublish(gcpNamespaceCapabilities({ installation, proxySource, kubernetes: clients.kubernetes }), {
-			installation,
-			proxySource,
-			build: { serviceAccount: buildServiceAccount, logsBucket },
-			trustedProxies,
-			certificates: clients.certificates,
-			installationHosts,
-			gateway,
-			builds: clients.builds,
-			kubernetes: clients.kubernetes,
-			sourceWriter: clients.sourceWriter,
-			iam: proxyIam,
-			// The pinned platform commit is public, so its source has no binding.
-			source: {
-				upload: ({ dataFile, ...upload }) => options.source.upload({ ...upload, archive: { kind: 'platform', dataFile } }),
+		namespaces: withGcpProxyRepublish(
+			gcpNamespaceCapabilities({ installation, proxySource, kubernetes: clients.kubernetes, databases: clients.databases }),
+			{
+				databases: clients.databases,
+				databaseKey,
+				installation,
+				proxySource,
+				build: { serviceAccount: buildServiceAccount, logsBucket },
+				trustedProxies,
+				certificates: clients.certificates,
+				installationHosts,
+				gateway,
+				builds: clients.builds,
+				kubernetes: clients.kubernetes,
+				sourceWriter: clients.sourceWriter,
+				iam: proxyIam,
+				// The pinned platform commit is public, so its source has no binding.
+				source: {
+					upload: ({ dataFile, ...upload }) => options.source.upload({ ...upload, archive: { kind: 'platform', dataFile } }),
+				},
+				sleep: options.sleep ?? abortableWait,
+				now,
 			},
-			sleep: options.sleep ?? abortableWait,
-			now,
-		}),
+		),
 	}
 }

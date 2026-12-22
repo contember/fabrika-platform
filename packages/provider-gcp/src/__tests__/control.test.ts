@@ -32,6 +32,7 @@ import type { StoragePartWriter } from '../google/storage'
 import { checkGcpNamespaceTarget } from '../namespace'
 import { GCP_DENY_POLICY, gcpKubernetesNamespace } from '../resources'
 import { fakeCertificates } from './helpers/fake-certificates'
+import { fakeDatabases } from './helpers/fake-databases'
 
 const COMMIT = 'c'.repeat(40)
 const RUN = '01900000-0000-7000-8000-000000000009'
@@ -116,6 +117,8 @@ function cloud() {
 		proxyIam: { issuer: 'https://iam.example.com', key: 'iam-key-value' },
 		balancerAddress: '203.0.113.7',
 		gateway: { namespace: 'fabrika', name: 'public' },
+		network: 'fabrika',
+		databaseKey: '5'.repeat(64),
 		certificateMap: 'fabrika',
 		installationHosts: ['iam.example.com'],
 		source: {
@@ -143,6 +146,7 @@ function cloud() {
 			}),
 			sourceWriter: () => writer,
 			certificates: fakeCertificates().client,
+			databases: fakeDatabases().client,
 			builds: {
 				createBuild: async (request) => {
 					calls.push('createBuild')

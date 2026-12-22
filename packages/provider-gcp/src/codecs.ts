@@ -93,6 +93,10 @@ export interface GcpNamespaceTarget {
 	readonly proxyImageDigest?: string
 	readonly proxyImageInputs?: string
 	readonly proxyHosts?: readonly GcpProxyHost[]
+	/** The namespace's database instance: asked for, or seen serving. Absent while no member has needed one. */
+	readonly databaseState?: 'requested' | 'ready'
+	/** Why the last pass left the namespace without a usable instance: Google's code, or one of `namespace-database.ts`. */
+	readonly databaseRefusal?: string
 }
 
 /**
@@ -201,6 +205,8 @@ const namespaceTargetSchema = z.object({
 	proxyHosts: z.array(proxyHostSchema).min(1).max(GCP_MAX_PROXY_HOSTS).refine(
 		(hosts) => new Set(hosts.map(({ host }) => host)).size === hosts.length,
 	).optional(),
+	databaseState: z.enum(['requested', 'ready']).optional(),
+	databaseRefusal: z.string().regex(/^[A-Za-z][A-Za-z0-9_]{0,63}$/).optional(),
 }).strict().refine((target) => (target.proxyBuildToken === undefined) === (target.proxyBuildInputs === undefined), {
 	message: "a proxy build's token is recorded with what it is built from",
 	path: ['proxyBuildInputs'],

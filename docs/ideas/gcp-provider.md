@@ -126,6 +126,14 @@ previous pod template back, which is the circuit breaker ECS has built in. Cance
 
 ### PostgreSQL: Cloud SQL Enterprise
 
+- **One instance per namespace, shared by its applications, made when the first of them needs a database (decided).** This
+  page first planned one instance for every `cheap` namespace. That does not hold: an application's roles are named by
+  its id alone (`app_<id>`, `run_<id>`, ADR-0017) and belong to the whole server, so the same application in two
+  namespaces, staging and production say, would contend for one pair. It is ADR-0014's cheap namespace, as on Zerops and
+  Azure. The cost: about $51 a month for each namespace with a database, from the US list prices below ($49 for the
+  machine, the rest for the first 10 GB of disk), without backups, logs and the endpoint's own fee. **The europe-west3
+  price is higher and was not verified.** A namespace whose applications keep nothing pays nothing.
+
 - **Cloud SQL for PostgreSQL 18 (the default version), Enterprise edition, `db-custom-1-3840` (chosen).**
   PostgreSQL 16 and later default to Enterprise Plus in the API, so the edition is set explicitly
   ([instance settings](https://docs.cloud.google.com/sql/docs/postgres/instance-settings)). One vCPU and 3.75 GB
@@ -226,7 +234,7 @@ server CA; N5's store is the S3 one pointed at the XML API with an HMAC key.
 Steps 1 and 2 have their packages (`packages/kubernetes` and `packages/provider-gcp`, both private until the provider
 can deploy), steps 3, 4, 6 and 7 are built, of step 5 the token source, the transport, its fake and the Cloud Build
 client are, and of step 8 `src/deploy.ts` and a first `src/control.ts`: applications without a database, jobs or files,
-and none deployed before the check below. Of step 9 all but the databases is: the Kubernetes namespace, its policy and the claims (`src/namespace.ts`), the proxy, its hosts' certificates and the balancer's routes (`src/proxy-republish.ts`). Step 11 is there, and no installation runs it. Step 5 needs no Artifact Registry client: a build's results carry the digest of the image it pushed. Where the
+and none deployed before the check below. Of step 9 the `cheap` namespace is: the Kubernetes namespace, its policy and the claims (`src/namespace.ts`), the proxy, its hosts' certificates and the balancer's routes (`src/proxy-republish.ts`), and the database instance (`src/namespace-database.ts`), which no deploy uses yet. Step 11 is there, and no installation runs it. Step 5 needs no Artifact Registry client: a build's results carry the digest of the image it pushed. Where the
 AWS and Azure providers, built since this page was written, learned something this list did not know, their code wins: an environment's own resources are derived from its ids and never registered, and a marker is
 recorded before each submitting call.
 
@@ -247,8 +255,8 @@ recorded before each submitting call.
    `ControlProvider` (`deploy`, `reconcile`, `cancel`, `secrets` writing the namespace's Secret, `declaredVariables`,
    `normalizeRegistration`, `lockfileRefusal`, the `backupBeforeMigrations` backup).
 9. **`src/namespace/`**: the namespace with its default-deny NetworkPolicy, the proxy Deployment and Service, the
-   HTTPRoute and certificate map entry, the application databases in the shared Cloud SQL instance (`cheap`) or an
-   instance of their own (`full`), the proxy manifest in the proxy's build (ADR-0045), `claimedResources`.
+   HTTPRoute and certificate map entry, the namespace's Cloud SQL instance, shared by its applications (`cheap`), or an
+   instance for each (`full`), the proxy manifest in the proxy's build (ADR-0045), `claimedResources`.
 10. **`src/installation/`**: the Terraform rendered from the installation model (N9), `platform install`, `plan`,
     `deploy`, `upgrade`, `admin`, the federation for the pipeline, Control's ClusterRole, the closed bucket of the build logs, the
     guide.
@@ -274,6 +282,20 @@ and one build account serves the whole installation: it reads every application'
 - **The build log's bucket is closed.** The build account writes it, Control's account reads it, nobody else by default;
   public access is prevented and a lifecycle rule deletes a log after 30 days. The installation's module creates it so
   (step 10).
+
+And before the first application with a database:
+
+- **The `postgres` user is enough, and no more than its instance.** Google makes it no superuser but a member of
+  `cloudsqlsuperuser` with `CREATEROLE` and `CREATEDB`. Run `fabrika db migrate` with it on a new instance: it must create
+  both roles and the schema, and the check of the role family (ADR-0017) must pass beside what Cloud SQL itself installs
+  (its own schemas, its `SECURITY DEFINER` routines, the rights of `PUBLIC`). The two roles must not end up members of
+  `cloudsqlsuperuser`.
+- **The create is accepted as it is sent**: the shared certificate authority, Private Service Connect with an automatic
+  endpoint and an automatic DNS record, and the edition, together. Control's account has no right to the network.
+- **A missing instance answers 404** to Control's account. If Google answers 403 instead, as for one the caller may not
+  see, Control records a refusal and never makes one.
+- **`verify-full` holds** from a pod to the instance's DNS name, and the endpoint is there once the instance is `RUNNABLE`.
+- **How long a new instance takes.** A deploy waits 15 minutes for it; a later one carries on.
 
 ## Effort
 
@@ -309,6 +331,9 @@ the one of [the comparison](cloud-providers.md#running-cost-of-one-small-install
 | Outbound traffic                  | 20 GiB to Europe                                  | first GiB free, then $0.12/GiB             |      2.28 |
 | Artifact Registry, Build, Logging | 5 GB of images, a few builds a day, 5 GiB of logs | $0.10/GiB; inside the free minutes and GiB |      0.45 |
 | **Total**                         |                                                   |                                            | **≈ 147** |
+
+The Cloud SQL line is the platform's own instance. Each namespace with a database adds one of its own, about $51 at these
+US prices.
 
 On Cloud Run the compute line alone would be about $300 for the same services, because each always-on service needs a
 full vCPU. A second installation on the same billing account adds the cluster fee, about $73.
