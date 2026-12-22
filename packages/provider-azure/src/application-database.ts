@@ -72,9 +72,12 @@ export function azureRestorePoint(input: AzureRestorePointInput): (signal: Abort
 			input.log(`  before ${files}: the database server ${name} can be restored to ${new Date(nowMs).toISOString()}${days}`)
 			return { state: 'active' }
 		}
-		if (nowMs < giveUpAtMs) return { state: 'pending', status: 'the server has no backup yet' }
-		const reason = `azure: the migrations ${files} may change stored data, and the database server ${name} has no backup to restore from yet`
-		return { state: 'failed', reason: `${reason}: deploy again once Azure shows its earliest restore point` }
+		const working = server.state === 'working'
+		if (nowMs < giveUpAtMs) return { state: 'pending', status: working ? 'the server is being changed' : 'the server has no backup yet' }
+		const why = working
+			? 'is still being changed: deploy again once it is ready'
+			: 'has no backup to restore from yet: deploy again once Azure shows its earliest restore point'
+		return { state: 'failed', reason: `azure: the migrations ${files} may change stored data, and the database server ${name} ${why}` }
 	}
 }
 

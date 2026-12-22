@@ -54,7 +54,8 @@ In the order an operator meets them; each is done when its part of the reference
 8. **Parity after a first installation**: the refusal of a deploy whose contract holds a form the namespace's older
    proxy may not read (Zerops' `assertNamespaceProxyReads`; it matters from the second release that runs on Azure), a
    deploy of the previous release after a rollout that failed (ADR-0080 item 3), the
-   backup view (N11), a restore runbook, the console's registration form (N10),
+   backup view (N11; Control's role reads no server of the platform's group, so its database needs a right first), a
+   rehearsal of the [restore runbook](../reference/restoring-on-azure.md), the console's registration form (N10),
    removing a namespace's Azure resources, and a record of what an installation pays for at rest (as ADR-0095 for AWS).
 
 ## Touch points

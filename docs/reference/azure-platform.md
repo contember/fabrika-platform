@@ -72,7 +72,8 @@ The design this page serves is [ADR-0096](../decisions/0096-the-azure-provider-c
   that moment, waits at most 15 minutes for the first backup of a new server, and writes the moment into the run log.
   It takes no backup of its own: the server's own is continuous, and an on-demand one is not offered at the burstable
   sizes ([backup and restore](https://learn.microsoft.com/en-us/azure/postgresql/backup-restore/concepts-backup-restore)).
-  A restore makes a new server with every application of the namespace as it was.
+  A restore makes a new server with every application of the namespace as it was, and one application's schema is copied
+  back from it ([restoring-on-azure.md](restoring-on-azure.md)).
 - **Jobs** run in the application's serving process, which keeps their schedule in the application's database
   ([ADR-0080](../decisions/0080-the-serving-process-keeps-the-job-schedule-where-no-crontab-runs.md)): the deploy writes
   `FABRIKA_JOBS_SCHEDULE=process` and its run's id as the generation, and one replica always runs. A framework release
