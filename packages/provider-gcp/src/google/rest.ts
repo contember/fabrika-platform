@@ -20,6 +20,7 @@ export const GOOGLE_SERVICES = {
 	cloudBuild: 'https://cloudbuild.googleapis.com/v1',
 	cloudSql: 'https://sqladmin.googleapis.com/v1',
 	cloudStorage: 'https://storage.googleapis.com/storage/v1',
+	cloudStorageUpload: 'https://storage.googleapis.com/upload/storage/v1',
 } as const
 export type GoogleService = keyof typeof GOOGLE_SERVICES
 
@@ -92,6 +93,11 @@ export interface GoogleRequest {
 	readonly service: GoogleService
 	/** `['projects', project, 'locations', region, 'builds', id]`. */
 	readonly path: readonly string[]
+	/**
+	 * A Cloud Storage object's name, sent after `path` as one encoded segment: its slashes are part of the name. Each part
+	 * between them has the form of a path segment.
+	 */
+	readonly objectName?: string
 	/** The custom method on the resource (`cancel`), sent as `:cancel` after the path. */
 	readonly customMethod?: string
 	/** Query parameters, encoded by the client. */
@@ -132,8 +138,9 @@ function untilAborted<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
 
 /** The URL of `request`, or the name of the part that is not of its form. */
 function requestUrl(request: GoogleRequest): { readonly url: string } | { readonly refused: string } {
-	const { path, customMethod } = request
+	const { path, objectName, customMethod } = request
 	if (path.length === 0 || path.length > MAX_PATH_SEGMENTS || !path.every((segment) => PATH_SEGMENT.test(segment))) return { refused: 'path' }
+	if (objectName !== undefined && !isObjectName(objectName)) return { refused: 'objectName' }
 	if (customMethod !== undefined && !CUSTOM_METHOD.test(customMethod)) return { refused: 'customMethod' }
 	const query = new URLSearchParams()
 	for (const [name, value] of request.query ?? []) {
@@ -141,7 +148,13 @@ function requestUrl(request: GoogleRequest): { readonly url: string } | { readon
 		query.append(name, value)
 	}
 	const search = query.size === 0 ? '' : `?${query.toString()}`
-	return { url: `${GOOGLE_SERVICES[request.service]}/${path.join('/')}${customMethod === undefined ? '' : `:${customMethod}`}${search}` }
+	const resource = objectName === undefined ? path : [...path, encodeURIComponent(objectName)]
+	return { url: `${GOOGLE_SERVICES[request.service]}/${resource.join('/')}${customMethod === undefined ? '' : `:${customMethod}`}${search}` }
+}
+
+/** Whether `name` is an object's name this provider writes: path segments joined by slashes, at most 1024 characters. */
+export function isObjectName(name: string): boolean {
+	return name.length <= 1024 && name.split('/').every((segment) => PATH_SEGMENT.test(segment))
 }
 
 /** The first entry of `list` that `read` finds a string of `form` in. */
@@ -184,85 +197,127 @@ function answerPath(path: readonly PropertyKey[]): string {
 	return shown.length === 0 ? '(answer)' : shown.join('.')
 }
 
+/** What an answer was: its status, its headers, and its body as text, `null` when it was longer than the bound. */
+export interface GoogleAnswer {
+	readonly status: number
+	readonly headers: Headers
+	readonly text: string | null
+}
+
+/** The bounds of one call: its deadline joined with the caller's signal, and what a failure in flight then was. */
+export interface CallBound {
+	readonly signal: AbortSignal
+	/** The caller's abort, the deadline, or else `code`. */
+	interrupted(status: number, code: string): GoogleError
+}
+
+export function callBound(operation: string, timeoutMs: number, signal: AbortSignal | undefined): CallBound {
+	const deadline = AbortSignal.timeout(timeoutMs)
+	return {
+		signal: signal === undefined ? deadline : AbortSignal.any([signal, deadline]),
+		interrupted(status, code) {
+			if (signal?.aborted === true) return new GoogleError(operation, 'aborted', status, false)
+			return new GoogleError(operation, deadline.aborted ? 'timeout' : code, status, true)
+		},
+	}
+}
+
+/**
+ * One request to `url`, its answer read up to `maxAnswerBytes`. No redirect is followed and no status is judged here:
+ * Cloud Storage answers a stored chunk with a 308. The URL may be a credential (an upload session's), so no error
+ * carries it.
+ */
+export async function sendOnce(
+	options: Pick<GoogleClientOptions, 'fetch' | 'maxAnswerBytes'>,
+	url: string,
+	init: Pick<RequestInit, 'method' | 'headers' | 'body'>,
+	bound: CallBound,
+): Promise<GoogleAnswer> {
+	const send = options.fetch ?? ((input: string, request: RequestInit) => fetch(input, request))
+	let response: Response
+	try {
+		response = await send(url, { ...init, redirect: 'manual', signal: bound.signal })
+	} catch {
+		throw bound.interrupted(0, 'unreachable')
+	}
+	try {
+		const text = await boundedText(response, options.maxAnswerBytes ?? GOOGLE_MAX_ANSWER_BYTES)
+		return { status: response.status, headers: response.headers, text }
+	} catch {
+		throw bound.interrupted(response.status, 'unreachable')
+	}
+}
+
+/** The error an answer that is not a success is: a redirect, or Google's own code and reason. */
+export function refusal(operation: string, answer: GoogleAnswer): GoogleError {
+	const { status } = answer
+	if (status >= 300 && status < 400) return new GoogleError(operation, 'redirect', status, false)
+	// An error page past the bound is still that status: a 503 stays retryable.
+	const { code, reason } = errorOf(answer.text ?? '')
+	const retryable = RETRYABLE_STATUS.has(status) || isRateRefusal(status, code, reason)
+	return new GoogleError(operation, code, status, retryable, reason, retryAfter(answer.headers.get('retry-after')))
+}
+
+/** The success `answer`'s value under `schema`; `invalid_answer` names the fields it refused, never a value. */
+export function readAnswer<T>(operation: string, answer: GoogleAnswer, schema: z.ZodType<T>): T {
+	const { status, text } = answer
+	const invalid = (detail: string): GoogleError => new GoogleError(operation, 'invalid_answer', status, false, detail)
+	if (text === null) throw new GoogleError(operation, 'answer_too_large', status, false)
+	// Google answers an empty message as `{}`; only a `204` has no body. Any other empty answer is a cut-off one, never a
+	// resource with nothing set.
+	if (text === '' && status !== 204) throw invalid('empty')
+	const content: ParsedJson = text === '' ? { valid: true, value: {} } : parsedJson(text)
+	if (!content.valid) throw invalid('not JSON')
+	const read = schema.safeParse(content.value)
+	if (read.success) return read.data
+	// The fields the schema refused, by name: which one an answer lacked is what a live run has to tell.
+	const fields = [...new Set(read.error.issues.map((issue) => answerPath(issue.path)))].slice(0, 5)
+	throw invalid(`schema: ${fields.join(', ')}`)
+}
+
+/** The success answer to `request`, sent with the token current at that moment; anything else is a `GoogleError`. */
+export async function googleAnswer(
+	options: GoogleClientOptions,
+	operation: string,
+	request: GoogleRequest,
+	signal?: AbortSignal,
+): Promise<GoogleAnswer> {
+	if (!OPERATION.test(operation)) throw new GoogleError('(operation)', 'invalid_operation', 0, false)
+	const refused = (part: string): GoogleError => new GoogleError(operation, 'invalid_request', 0, false, part)
+	if (signal?.aborted === true) throw new GoogleError(operation, 'aborted', 0, false)
+	const target = requestUrl(request)
+	if ('refused' in target) throw refused(target.refused)
+	if (request.body !== undefined && (request.method === 'GET' || request.method === 'DELETE')) throw refused('body')
+	// Serialized once, before the token is awaited: the body sent is the body the caller gave. An input JSON cannot write
+	// (a BigInt, a cycle) is the caller's mistake.
+	let body: string | undefined
+	try {
+		body = request.body === undefined ? undefined : JSON.stringify(request.body)
+	} catch {
+		throw refused('body')
+	}
+	const bound = callBound(operation, options.timeoutMs ?? GOOGLE_CALL_TIMEOUT_MS, signal)
+	let token: string
+	try {
+		token = await untilAborted(options.tokens.token(), bound.signal)
+	} catch {
+		throw bound.interrupted(0, 'credentials')
+	}
+	const headers = {
+		authorization: `Bearer ${token}`,
+		accept: 'application/json',
+		...(body === undefined ? {} : { 'content-type': 'application/json' }),
+	}
+	const answer = await sendOnce(options, target.url, { method: request.method, headers, ...(body === undefined ? {} : { body }) }, bound)
+	if (answer.status < 200 || answer.status >= 300) throw refusal(operation, answer)
+	return answer
+}
+
 /** A client of `GOOGLE_SERVICES`, sending each call with the token current at that moment. */
 export function googleClient(options: GoogleClientOptions): GoogleClient {
-	const send = options.fetch ?? ((input: string, init: RequestInit) => fetch(input, init))
 	return {
-		async call<T>(operation: string, request: GoogleRequest, answer: z.ZodType<T>, signal?: AbortSignal): Promise<T> {
-			if (!OPERATION.test(operation)) throw new GoogleError('(operation)', 'invalid_operation', 0, false)
-			const fail = (code: string, status: number, retryable: boolean, detail?: string, wait?: number): GoogleError =>
-				new GoogleError(operation, code, status, retryable, detail, wait)
-			if (signal?.aborted === true) throw fail('aborted', 0, false)
-			const target = requestUrl(request)
-			if ('refused' in target) throw fail('invalid_request', 0, false, target.refused)
-			if (request.body !== undefined && (request.method === 'GET' || request.method === 'DELETE')) throw fail('invalid_request', 0, false, 'body')
-			// Serialized once, before the token is awaited: the body sent is the body the caller gave. An input JSON cannot
-			// write (a BigInt, a cycle) is the caller's mistake.
-			let body: string | undefined
-			try {
-				body = request.body === undefined ? undefined : JSON.stringify(request.body)
-			} catch {
-				throw fail('invalid_request', 0, false, 'body')
-			}
-			const deadline = AbortSignal.timeout(options.timeoutMs ?? GOOGLE_CALL_TIMEOUT_MS)
-			const aborted = signal === undefined ? deadline : AbortSignal.any([signal, deadline])
-			/** What a failure in flight was: the caller's abort, the deadline, or else `code`. */
-			const interrupted = (status: number, code: string): GoogleError => {
-				if (signal?.aborted === true) return fail('aborted', status, false)
-				return fail(deadline.aborted ? 'timeout' : code, status, true)
-			}
-			let token: string
-			try {
-				token = await untilAborted(options.tokens.token(), aborted)
-			} catch {
-				throw interrupted(0, 'credentials')
-			}
-			let response: Response
-			try {
-				response = await send(target.url, {
-					method: request.method,
-					headers: {
-						authorization: `Bearer ${token}`,
-						accept: 'application/json',
-						...(body === undefined ? {} : { 'content-type': 'application/json' }),
-					},
-					...(body === undefined ? {} : { body }),
-					redirect: 'manual',
-					signal: aborted,
-				})
-			} catch {
-				throw interrupted(0, 'unreachable')
-			}
-			const { status } = response
-			if (status >= 300 && status < 400) {
-				await response.body?.cancel().catch(() => {})
-				throw fail('redirect', status, false)
-			}
-			let text: string | null
-			try {
-				text = await boundedText(response, options.maxAnswerBytes ?? GOOGLE_MAX_ANSWER_BYTES)
-			} catch {
-				throw interrupted(status, 'unreachable')
-			}
-			if (!response.ok) {
-				// An error page past the bound is still that status: a 503 stays retryable.
-				const { code, reason } = errorOf(text ?? '')
-				const retryable = RETRYABLE_STATUS.has(status) || isRateRefusal(status, code, reason)
-				throw fail(code, status, retryable, reason, retryAfter(response.headers.get('retry-after')))
-			}
-			if (text === null) throw fail('answer_too_large', status, false)
-			// Google answers an empty message as `{}`; only a `204` has no body. Any other empty answer is a cut-off one, never
-			// a resource with nothing set.
-			if (text === '' && status !== 204) throw fail('invalid_answer', status, false, 'empty')
-			const content: ParsedJson = text === '' ? { valid: true, value: {} } : parsedJson(text)
-			if (!content.valid) throw fail('invalid_answer', status, false, 'not JSON')
-			const read = answer.safeParse(content.value)
-			if (!read.success) {
-				// The fields the schema refused, by name: which one an answer lacked is what a live run has to tell.
-				const fields = [...new Set(read.error.issues.map((issue) => answerPath(issue.path)))].slice(0, 5)
-				throw fail('invalid_answer', status, false, `schema: ${fields.join(', ')}`)
-			}
-			return read.data
+		async call(operation, request, answer, signal) {
+			return readAnswer(operation, await googleAnswer(options, operation, request, signal), answer)
 		},
 	}
 }
