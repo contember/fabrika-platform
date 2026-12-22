@@ -3,7 +3,7 @@
 // environment only. Errors name flags and variables, never a value.
 //
 // - **Both** name the foundation's coordinates, as a file of what its deployment or `tofu output -json` printed, and the
-//   applications' base image. Neither names a release: it is the checkout the command runs from (`release.ts`).
+//   applications' base image. Neither names a release: it is the checkout the command runs from (`checkedOutRelease`).
 // - **An install** names where the installation answers, its environment, how people sign in and the outbound mail, all
 //   of which its record keeps (`record.ts`).
 // - **An upgrade** takes them from the record and may change MCP authoring. Sign-in and mail stay as the install or an

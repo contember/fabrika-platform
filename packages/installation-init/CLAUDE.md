@@ -48,6 +48,8 @@ Public because both provider packages are, and
 - `platform-apps.ts`: `registerPlatformApps` writes the console's and IAM's own vocabulary into the installation's IAM,
   with `IamUnreachableError` for an IAM that gives no answer, and `reportFirstAdministrator` says what `admin.ts`
   found. AWS and Azure use both; Zerops registers in its deploy and reports in its own log.
+- `release.ts`: `checkedOutRelease`, the release a command brings the platform to: the clean checkout it runs from, never an
+  option. Azure and Google Cloud use it.
 - `release-archive.ts`: `releaseArchive`, the release's commit from the operator's checkout as a gzipped tar, with one more
   file beside it when a recipe reads one. Azure and Google Cloud build their images from it.
 - `pin.ts` — `assertPinnedTag`: a sidecar pins a published tag, never a branch (ADR-0025).

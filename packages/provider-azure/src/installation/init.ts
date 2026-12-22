@@ -14,6 +14,7 @@
 
 import {
 	assertPinnedTag,
+	checkedOutTag,
 	CHECKOUT_FLAG,
 	type CommandEnv,
 	GITHUB_REPOSITORY,
@@ -36,7 +37,6 @@ import { AZURE_BASE_IMAGE_OPTION, AZURE_COORDINATES_OPTION, checkAzureArguments,
 import { azureNoRecord } from './platform-secrets'
 import { platformVaultName } from './platform-vaults'
 import { readAzureRecord } from './record'
-import { azureCheckedOutTag } from './release'
 import { azureSignedInTokens } from './run'
 import { AZURE_SIDECAR_FILES, materializeAzureSidecar } from './sidecar'
 
@@ -87,7 +87,7 @@ export interface AzureInitRun extends Pick<SidecarInit, 'github' | 'confirmation
 	readonly tokensFor?: AzureOperatorTokenSource
 	/** `azureInitClients` but in a test. */
 	readonly clients?: typeof azureInitClients
-	/** `azureCheckedOutTag` but in a test. */
+	/** `checkedOutTag` of this checkout but in a test. */
 	readonly checkedOutTag?: () => Promise<string | undefined>
 }
 
@@ -113,7 +113,7 @@ export async function runAzureInit(run: AzureInitRun): Promise<{ readonly trigge
 	log(`azure: the sidecar ${repo} for the installation in subscription ${subscriptionId}, resource group ${platformResourceGroup}`)
 	log(`azure: its GitHub Environment is ${environment}, and it pins ${fabrikaRef}`)
 	// Said and not refused: the operator may pin another release on purpose, and a mistyped older one is rolled back to.
-	const tag = await (run.checkedOutTag ?? azureCheckedOutTag)()
+	const tag = await (run.checkedOutTag ?? checkedOutTag)()
 	if (tag !== fabrikaRef) {
 		log(`azure: WARNING: this checkout is at ${tag ?? 'no release tag'}, not ${fabrikaRef}: the first run brings the installation to ${fabrikaRef}`)
 	}
