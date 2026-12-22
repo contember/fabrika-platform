@@ -20,7 +20,10 @@ OpenTofu `1.13.2` (`.opentofu-version`), the `hashicorp/google` provider at exac
 - **The image repository**, without a cleanup policy: Google cannot tell which images still run.
 - **Two buckets of the builds**, for the source archives (deleted after 3 days) and the builds' logs (after 30).
 - **Two buckets of the platform**, for Control's runs' logs and for Operations' objects. Each is open to that service's
-  Kubernetes service account alone, and the service itself deletes what it no longer keeps.
+  Kubernetes service account alone. **Nothing in them expires yet**, neither by a rule nor by the service, the payloads of
+  applications' errors included, which can hold personal data
+  ([backlog 199](../../../docs/backlog/199-operations-keeps-every-event-forever.md)). A rule by age would delete source
+  maps too and leave database rows that point at nothing.
 - All four are closed: each policy is written whole, because a new bucket lets every viewer of the project read it. None
   keeps a deleted or overwritten object.
 - **The build account**: reads a source archive, writes a log, pushes an image. Every application's build runs as it.

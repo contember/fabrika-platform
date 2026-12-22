@@ -80,7 +80,9 @@ resource "google_storage_bucket_iam_policy" "installation" {
 
 # --- The platform's -----------------------------------------------------------------------------------------------------
 
-# No rule deletes by age: the service's database says how long each object is kept, and the service deletes it.
+# Nothing expires here. Control deletes no run's log and Operations nothing at all, so the payloads of applications'
+# errors, which can hold personal data, stay for good (docs/backlog/199-operations-keeps-every-event-forever.md). No rule
+# deletes by age either: one would take the source maps too, and leave database rows that point at nothing.
 resource "google_storage_bucket" "platform" {
   for_each = local.platform_buckets
 
