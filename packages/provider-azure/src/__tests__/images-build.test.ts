@@ -151,6 +151,17 @@ describe("the platform's images", () => {
 		expect((await failure(buildAzurePlatformImages(nameless))).message).toContain('names no digest')
 	})
 
+	test('a stop is noticed while a build is waited for, not at the next read', async () => {
+		const stop = new AbortController()
+		const { input, canceled } = registry({ services: ['running'], proxy: ['running'] })
+		const sleep = () => {
+			queueMicrotask(() => stop.abort(new Error('stopped by the operator')))
+			return new Promise<void>(() => {})
+		}
+		expect((await failure(buildAzurePlatformImages({ ...input, sleep, signal: stop.signal }))).message).toBe('stopped by the operator')
+		expect(canceled.sort()).toEqual(['proxy1', 'services1'])
+	})
+
 	test("the caller's own stop ends both and is the error", async () => {
 		const stop = new AbortController()
 		const { input, canceled } = registry({ services: ['running'], proxy: ['running'] })
@@ -171,7 +182,8 @@ describe('the archive', () => {
 		const git = Bun.spawnSync(['git', '-C', ROOT, 'rev-parse', 'HEAD'])
 		const archive = await azureReleaseArchive(ROOT)(git.stdout.toString().trim(), { name: 'proxy.manifest.json', text: MANIFEST.json }, signal)
 		const files = await new Bun.Archive(archive).files()
-		expect(files.has('packages/proxy/Dockerfile')).toBeTrue()
+		// With the commit's line endings, where the machine's git has `core.autocrlf` too.
+		expect(await files.get('packages/proxy/Dockerfile')?.text()).toMatch(/^[^\r]+$/)
 		expect(await files.get('proxy.manifest.json')?.text()).toBe(MANIFEST.json)
 	})
 
