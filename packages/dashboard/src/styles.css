@@ -3835,13 +3835,6 @@ td.row-actions > * + * {
 	flex-wrap: wrap;
 }
 
-.environment-deploy {
-	display: grid;
-	justify-items: end;
-	gap: var(--s-1);
-	max-width: 16rem;
-}
-
 .environment-url {
 	display: inline-flex;
 	align-items: baseline;
@@ -5516,4 +5509,24 @@ pre.request-result {
 	overflow-wrap: anywhere;
 	max-height: 16rem;
 	overflow: auto;
+}
+
+/* An application's environment row: under its name, the one thing that asks a person to act, with its link, and the
+   rest folded behind a count, so the State cell keeps one lamp and one word. */
+.env-issue {
+	color: var(--ink-2);
+}
+
+.env-issue.muted {
+	color: var(--ink-3);
+}
+
+.env-issue-more > summary {
+	width: fit-content;
+	cursor: pointer;
+	color: var(--ink-3);
+}
+
+.env-issue-more[open] > summary {
+	margin-bottom: var(--s-1);
 }

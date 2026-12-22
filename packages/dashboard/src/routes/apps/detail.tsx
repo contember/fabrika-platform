@@ -2,13 +2,14 @@ import { createPage, Link } from '@buzola/router'
 import { CONTROL_ACTIONS } from '@fabrika/control-contract'
 import { OPERATIONS_ACTIONS } from '@fabrika/operations-contract/access'
 import type { OperationsSourceHealthDto } from '@fabrika/operations-contract/operator-api'
+import type { ReactNode } from 'react'
 import { RecentRunsSection } from '../../components/app-detail/RecentRunsSection'
 import { AppFrame, loadAppFrame, useEnvironmentStates } from '../../components/app/AppFrame'
 import { DeployButton } from '../../components/app/DeployButton'
 import { WaitingApprovals } from '../../components/app/WaitingApprovals'
 import { RunStatus, Status } from '../../components/Status'
 import { EmptyState, Table } from '../../components/Table'
-import { api, type AppEnvDto, type RunDto } from '../../lib/api'
+import { api, type AppDto, type AppEnvDto, type RunDto } from '../../lib/api'
 import { holdsAtApp, mayDo } from '../../lib/console-access'
 import { type EnvironmentState, stateLabel, stateLamp, stateNote } from '../../lib/environment-state'
 import { fmtAgo, fmtDate, shortSha } from '../../lib/format'
@@ -107,8 +108,8 @@ export default createPage()
 						}
 						head={
 							<tr>
-								<th>Environment</th>
-								<th className="grow">State</th>
+								<th className="grow">Environment</th>
+								<th>State</th>
 								<th>Runtime health</th>
 								<th>Running</th>
 								<th>Last run</th>
@@ -120,6 +121,7 @@ export default createPage()
 						{envs.map((env) => (
 							<EnvironmentRow
 								key={env.env}
+								app={app}
 								env={env}
 								state={states.get(env.env) ?? { kind: 'reading' }}
 								published={perEnv.get(env.env)?.published ?? null}
@@ -148,7 +150,8 @@ async function publishedRun(env: AppEnvDto): Promise<RunDto | null> {
  * One environment's row. A deploy waiting for a decision is listed once, in "Waiting for a decision" below the table,
  * not here again; a missing secret has no other place on the page, so its row names it.
  */
-export function EnvironmentRow({ env, state, published, last, errors, missingSecrets, secretsUnavailable, loadedAt }: {
+export function EnvironmentRow({ app, env, state, published, last, errors, missingSecrets, secretsUnavailable, loadedAt }: {
+	app: Pick<AppDto, 'id' | 'defaultBranch'>
 	env: AppEnvDto
 	state: EnvironmentState
 	published: RunDto | null
@@ -169,20 +172,11 @@ export function EnvironmentRow({ env, state, published, last, errors, missingSec
 				<div className="cell-stack">
 					<strong>{env.env}</strong>
 					<span className="muted small">{env.publicOrigin?.replace(/^https?:\/\//, '') ?? env.domain ?? 'No public address'}</span>
+					<EnvironmentIssues issues={environmentIssues({ appId: env.appId, env: env.env, state, missingSecrets, secretsUnavailable })} />
 				</div>
 			</td>
 			<td>
-				<div className="cell-stack">
-					<Status lamp={stateLamp(state)}>{stateLabel(state)}</Status>
-					<StateCause appId={env.appId} env={env.env} state={state} />
-					{missingSecrets.length > 0 && (
-						<span className="small">
-							{missingSecrets.length === 1 ? 'Secret' : 'Secrets'} <code>{missingSecrets.join(', ')}</code> missing here, set on another environment.{' '}
-							<Link to="apps/secrets" params={{ id: env.appId }}>Set secrets</Link>
-						</span>
-					)}
-					{secretsUnavailable && <span className="small muted">Missing secrets could not be checked.</span>}
-				</div>
+				<Status lamp={stateLamp(state)}>{stateLabel(state)}</Status>
 			</td>
 			<td>
 				<div className="cell-stack">
@@ -225,43 +219,95 @@ export function EnvironmentRow({ env, state, published, last, errors, missingSec
 				</div>
 			</td>
 			<td>
-				<DeployButton appId={env.appId} env={env.env} />
+				<DeployButton app={app} env={env} running={published?.commitSha ?? null} />
 			</td>
 		</tr>
 	)
 }
 
-/** One line under the lamp naming why it is not green, with the tab that acts on it. */
-function StateCause({ appId, env, state }: { appId: string; env: string; state: EnvironmentState }) {
+/** One thing about an environment that asks a person to act, or that the state's word leaves out (`quiet`). */
+interface EnvironmentIssue {
+	key: string
+	text: ReactNode
+	action: ReactNode | null
+	quiet: boolean
+}
+
+/**
+ * What the environment's row says beyond its state's lamp and word, most pressing first: why the data is not live, with
+ * the tab that acts on it, then the secrets it lacks. The row shows the first and counts the rest, so the State cell
+ * keeps one lamp and one word however much is wrong.
+ */
+export function environmentIssues({ appId, env, state, missingSecrets, secretsUnavailable }: {
+	appId: string
+	env: string
+	state: EnvironmentState
+	missingSecrets: readonly string[]
+	secretsUnavailable: boolean
+}): EnvironmentIssue[] {
+	const issues: EnvironmentIssue[] = []
+	const data = (label: string) => <Link to="apps/data" params={{ id: appId, env }}>{label}</Link>
 	switch (state.kind) {
 		case 'operation':
-			return (
-				<span className="small">
-					{state.operation.state === 'running' ? 'Started' : 'Failed'} {fmtAgo(state.operation.updatedAt)} at step {state.operation.step}.{' '}
-					<Link to="apps/data" params={{ id: appId, env }}>Open Data to recover</Link>
-				</span>
-			)
+			issues.push({
+				key: 'data',
+				text: `${state.operation.state === 'running' ? 'Started' : 'Failed'} ${fmtAgo(state.operation.updatedAt)} at step ${state.operation.step}`,
+				action: data(state.operation.state === 'running' ? 'Open Data' : 'Recover in Data'),
+				quiet: false,
+			})
+			break
 		case 'boot-failure':
-			return (
-				<span className="small">
-					The application failed to boot. <Link to="apps/data" params={{ id: appId, env }}>Open Data</Link>
-				</span>
-			)
+			issues.push({ key: 'data', text: 'The application failed to boot', action: data('Open Data'), quiet: false })
+			break
 		case 'mode':
-			return (
-				<span className="small">
-					Maintenance is on. <Link to="apps/data" params={{ id: appId, env }}>Open Data</Link>
-				</span>
-			)
+			issues.push({ key: 'data', text: 'Maintenance is on', action: data('Open Data'), quiet: false })
+			break
 		case 'suspended':
-			return <span className="small muted">Control took it offline {fmtAgo(state.at)}.</span>
+			issues.push({ key: 'data', text: `Control took it offline ${fmtAgo(state.at)}`, action: null, quiet: false })
+			break
 		default: {
 			const note = stateNote(state)
-			return note === null ? null : (
-				<span className="small muted">
-					{note}. <Link to="apps/data" params={{ id: appId, env }}>Open Data</Link>
-				</span>
-			)
+			if (note !== null) issues.push({ key: 'data', text: note, action: data('Open Data'), quiet: true })
 		}
 	}
+	if (missingSecrets.length > 0) {
+		const shown = missingSecrets.slice(0, 2)
+		issues.push({
+			key: 'secrets',
+			text: (
+				<>
+					{missingSecrets.length === 1 ? 'Secret' : `${missingSecrets.length} secrets`} <code>{shown.join(', ')}</code>
+					{`${missingSecrets.length > shown.length ? ' and more' : ''} missing here, set on another environment`}
+				</>
+			),
+			action: <Link to="apps/secrets" params={{ id: appId }}>Set secrets</Link>,
+			quiet: false,
+		})
+	}
+	if (secretsUnavailable) issues.push({ key: 'secrets-unknown', text: 'Missing secrets could not be checked', action: null, quiet: true })
+	// What asks a person to act leads; a note on what the console cannot read follows it.
+	return [...issues.filter((issue) => !issue.quiet), ...issues.filter((issue) => issue.quiet)]
+}
+
+/** Under the environment's name: its first issue with the link that acts on it, and the others folded behind a count. */
+function EnvironmentIssues({ issues }: { issues: readonly EnvironmentIssue[] }) {
+	const [first, ...rest] = issues
+	if (first === undefined) return null
+	const line = (issue: EnvironmentIssue) => (
+		<span className={`env-issue small${issue.quiet ? ' muted' : ''}`}>
+			{issue.text}
+			{issue.action !== null && <>{' · '}{issue.action}</>}
+		</span>
+	)
+	return (
+		<>
+			{line(first)}
+			{rest.length > 0 && (
+				<details className="env-issue-more small">
+					<summary>{rest.length} more</summary>
+					{rest.map((issue) => <div key={issue.key}>{line(issue)}</div>)}
+				</details>
+			)}
+		</>
+	)
 }

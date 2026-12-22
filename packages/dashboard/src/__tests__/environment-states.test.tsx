@@ -451,6 +451,7 @@ const row = (props: Partial<Parameters<typeof EnvironmentRow>[0]> = {}) =>
 		<table>
 			<tbody>
 				<EnvironmentRow
+					app={{ id: 'notes', defaultBranch: 'main' }}
 					env={environment('notes', 'test')}
 					state={{ kind: 'serving', published: true, source: 'control' }}
 					published={null}
@@ -471,7 +472,21 @@ describe("the application overview's environment row", () => {
 		expect(html).toContain('<code>PAYMENT_API_KEY</code> missing here')
 		expect(html).toContain('href="/apps/notes/secrets"')
 		expect(row()).not.toContain('missing here')
-		expect(row({ secretsUnavailable: true })).toContain('Missing secrets could not be checked.')
+		expect(row({ secretsUnavailable: true })).toContain('Missing secrets could not be checked')
+	})
+
+	test('keeps the State cell to one lamp and one word, and puts the first issue under the name with the rest counted', () => {
+		const cells = (html: string) => html.split('<td>')
+		const html = row({
+			state: { kind: 'boot-failure', at: '2026-10-24T11:00:00Z' },
+			missingSecrets: ['PAYMENT_API_KEY', 'LEGACY_EXPORT_TOKEN', 'SMTP_PASSWORD'],
+		})
+		expect(cells(html)[2]).not.toContain('failed to boot')
+		expect(cells(html)[1]).toContain('The application failed to boot')
+		expect(cells(html)[1]).toContain('<summary>1 more</summary>')
+		expect(cells(html)[1]).toContain('3 secrets <code>PAYMENT_API_KEY, LEGACY_EXPORT_TOKEN</code> and more missing here')
+		// The failing boot leads; the secrets wait behind the count.
+		expect(cells(html)[1]?.indexOf('failed to boot')).toBeLessThan(cells(html)[1]?.indexOf('<summary>') ?? 0)
 	})
 
 	test('says the console cannot read the data state of a published environment, and links Data', () => {
