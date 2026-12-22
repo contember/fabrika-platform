@@ -1,3 +1,4 @@
+import { useNavigate } from '@buzola/router'
 import type { PrincipalDetail } from '@fabrika/iam-contract'
 import { useState } from 'react'
 import { ConfirmDialog } from '../../../components/ConfirmDialog'
@@ -6,8 +7,9 @@ import { useAdministration } from '../../lib/administration'
 import { api } from '../../lib/api'
 
 export function UserAccount({ principal, onDone }: { principal: PrincipalDetail; onDone: () => void }) {
-	const [action, setAction] = useState<'toggle' | 'promote' | null>(null)
+	const [action, setAction] = useState<'toggle' | 'promote' | 'erase' | null>(null)
 	const administration = useAdministration()
+	const navigate = useNavigate()
 	const disabled = principal.status === 'disabled'
 	return (
 		<>
@@ -76,7 +78,32 @@ export function UserAccount({ principal, onDone }: { principal: PrincipalDetail;
 					{disabled ? 'Enable account' : 'Disable account'}
 				</button>
 			</div>
-			{action !== null && (
+			{disabled && principal.management.account && administration.kind === 'installation' && (
+				<div className="danger-zone">
+					<div className="danger-zone-copy">
+						<strong>Erase account</strong>
+						{principal.bootstrapMailbox
+							? 'This address is an installation administrator in configuration, so its next sign-in would create the account again. Remove it from IAM_BOOTSTRAP_ADMINS first.'
+							: 'Delete this person and everything that is theirs. Records of what they did stay, without their IP address and browser.'}
+					</div>
+					<button type="button" className="danger" disabled={principal.bootstrapMailbox} onClick={() => setAction('erase')}>
+						Erase account
+					</button>
+				</div>
+			)}
+			{action === 'erase' && (
+				<ConfirmDialog
+					title={`Erase ${principal.label} permanently?`}
+					confirmLabel={`Erase ${principal.label}`}
+					onClose={() => setAction(null)}
+					body={<EraseConsequences label={principal.label} />}
+					onConfirm={async () => {
+						await api.principals.erase({ principalId: principal.id })
+						navigate('access/users')
+					}}
+				/>
+			)}
+			{action !== null && action !== 'erase' && (
 				<ConfirmDialog
 					title={action === 'promote' ? 'Make user internal' : disabled ? 'Enable account' : 'Disable account'}
 					confirmLabel={action === 'promote' ? 'Make internal' : disabled ? 'Enable account' : 'Disable account'}
@@ -108,6 +135,22 @@ export function UserAccount({ principal, onDone }: { principal: PrincipalDetail;
 					}}
 				/>
 			)}
+		</>
+	)
+}
+
+/** What erasing an account removes and what it keeps, as `principals.erase` does it. */
+export function EraseConsequences({ label }: { label: string }) {
+	return (
+		<>
+			<p>
+				<strong>{label}</strong>{' '}
+				and everything that is theirs is deleted: sign-ins, passwords, passkeys, second factors, keys, access assignments, linked identities, and the
+				invitations they sent. This cannot be undone.
+			</p>
+			<p>
+				Access and keys they gave to other people stay. The audit trail keeps what they did under their user ID, without their IP address and browser.
+			</p>
 		</>
 	)
 }

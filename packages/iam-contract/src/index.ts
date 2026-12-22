@@ -972,6 +972,11 @@ export interface SetInstallationBrandRequest {
 	brand: InstallationBrand
 }
 
+/** What `principals.erase` answers: the id of the principal that no longer exists. */
+export interface PrincipalEraseDto {
+	readonly principalId: string
+}
+
 export interface IamAdminRpcContract {
 	me: RpcProcedure<void, MeDto>
 	principals: {
@@ -984,6 +989,13 @@ export interface IamAdminRpcContract {
 		 * an installation admin. There is no way back; promoting an internal principal is a 409.
 		 */
 		promote: RpcProcedure<PrincipalIdInput, PrincipalListItem>
+		/**
+		 * Permanently erase a disabled user: its sessions, credentials, grants and sign-in methods go with it; grants and
+		 * keys it issued for others stay without an issuer; its audit and sign-in rows stay without its IP address and
+		 * user agent. An installation administrator's alone; an enabled account, a service, the caller and a bootstrap
+		 * mailbox are a 409.
+		 */
+		erase: RpcProcedure<PrincipalIdInput, PrincipalEraseDto>
 	}
 	/**
 	 * Sessions an operator no longer trusts. Revoking an IAM session also ends every app session

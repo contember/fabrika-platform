@@ -107,6 +107,11 @@ export const adminRpcRouter: RpcRouterFor<IamAppContext, IamAdminRpcContract> = 
 			.input(principalIdInput)
 			.require(ADMIN_ACTION)
 			.mutation(({ ctx, input }) => adminUseCases.promotePrincipal(context(ctx), input)),
+		// Permanent, so an installation administrator's alone, as promotion is.
+		erase: t.procedure
+			.input(principalIdInput)
+			.require(ADMIN_ACTION)
+			.mutation(({ ctx, input }) => adminUseCases.erasePrincipal(context(ctx), input)),
 	}),
 	// Revoking a PARENT already cascades to every app session derived from it, so `revoke` is one
 	// call and never a sweep — see `SessionRepository.revokeSessionById`.

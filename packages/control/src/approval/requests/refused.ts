@@ -38,6 +38,7 @@ const REFUSED: Readonly<Record<string, string>> = {
 	'iam.principals.invite': INSTALLATION,
 	'iam.principals.update': INSTALLATION,
 	'iam.principals.promote': INSTALLATION,
+	'iam.principals.erase': INSTALLATION,
 	'iam.passwords.issueEnrollment': INSTALLATION,
 	'iam.passwords.issueReset': INSTALLATION,
 	'iam.apps.setReturnOrigins': INSTALLATION,

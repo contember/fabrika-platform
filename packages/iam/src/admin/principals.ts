@@ -228,6 +228,34 @@ export async function promotePrincipalUseCase(c: AdminContext, input: PrincipalI
 	return toPrincipalListItem(updated)
 }
 
+/**
+ * Permanently erase a disabled user, an installation administrator's operation. Only a user already disabled can be
+ * erased, so erasing is always a second, deliberate step after the account stopped working; a principal the caller
+ * acts as, a service, and a mailbox listed in `IAM_BOOTSTRAP_ADMINS` (its next login would recreate it as an
+ * installation admin) are refused. What goes and what stays is `PrincipalRepository.erasePrincipal`'s; the record
+ * names the erased principal by its id only.
+ */
+export async function erasePrincipalUseCase(c: AdminContext, input: PrincipalIdInput): Promise<{ principalId: string }> {
+	const id = input.principalId
+	const row = await c.services.repositories.principals.getPrincipalById(id)
+	if (!row) {
+		return fail(404, 'principal not found')
+	}
+	if (row.type !== 'user') return fail(409, 'only a user account can be erased')
+	if (row.disabled_at === null) return fail(409, 'disable the account before erasing it')
+	if (id === c.admin.id) return fail(409, 'you cannot erase your own account')
+	await requireActableTarget(c, row)
+	if (bootstrapMailbox(c, row)) return fail(409, 'the mailbox is listed in IAM_BOOTSTRAP_ADMINS: remove it there first')
+	const erased = await c.services.repositories.principals.erasePrincipal(
+		id,
+		adminEvent(c, { action: 'iam.principal.erase', resourceType: 'principal', resourceId: id }),
+	)
+	if (!erased) {
+		return fail(409, 'the account changed meanwhile: it is no longer a disabled user')
+	}
+	return { principalId: id }
+}
+
 /** Whether the user's mailbox is listed in `IAM_BOOTSTRAP_ADMINS`: internal, it is an installation admin. */
 function bootstrapMailbox(c: AdminContext, row: PrincipalRow): boolean {
 	return row.type === 'user' && row.email !== null && c.services.config.bootstrapAdmins.has(normalizeEmailIdentity(row.email))
