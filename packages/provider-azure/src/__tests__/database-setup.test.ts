@@ -48,5 +48,7 @@ describe("the platform's database on Azure", () => {
 		await expect(runAzureDatabaseSetup({ ...variables, FABRIKA_AZURE_DATABASE_IAM_PASSWORD: 'short' })).rejects.toThrow(
 			"azure: iam's database password",
 		)
+		// Only the platform's image holds the certificates, so here a whole set of variables stops at them.
+		await expect(runAzureDatabaseSetup(variables)).rejects.toThrow(`azure: ${AZURE_DATABASE_CA_FILE} is not in this image`)
 	})
 })

@@ -13,7 +13,7 @@ import {
 	runDatabaseSetup,
 } from '@fabrika/platform-node/database-setup'
 import { SQL } from 'bun'
-import { azureDatabaseAdminUrl } from './platform-database'
+import { AZURE_DATABASE_CA_FILE, azureDatabaseAdminUrl } from './platform-database'
 
 /** The setup job's variables: the server's host in the clear, every password a secret of the job. */
 export const AZURE_DATABASE_SETUP_VARIABLES = {
@@ -39,6 +39,10 @@ export async function runAzureDatabaseSetup(variables: Readonly<Record<string, s
 	const passwords: Record<PlatformDatabaseService, string> = { iam: '', control: '', operations: '' }
 	for (const service of PLATFORM_DATABASE_SERVICES) passwords[service] = required(variables, azureDatabaseSetupPasswordVariable(service))
 	const steps = databaseSetupSteps('azure', passwords)
+	// Bun's client would refuse the connection too, but with an error that names no file.
+	if (!await Bun.file(AZURE_DATABASE_CA_FILE).exists()) {
+		throw new Error(`azure: ${AZURE_DATABASE_CA_FILE} is not in this image: without it the database server cannot be checked`)
+	}
 	const sql = new SQL({ url, adapter: 'postgres', max: 1 })
 	try {
 		await runDatabaseSetup('azure', databaseSetupSession(sql), steps)

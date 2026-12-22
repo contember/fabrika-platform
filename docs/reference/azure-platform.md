@@ -54,7 +54,7 @@ The design this page serves is [ADR-0096](../decisions/0096-the-azure-provider-c
     parameter; no template, output or coordinate holds it. `installation/database-setup-main.ts` makes a user and a
     database in it for IAM, Control and Operations, each closed to the others, with the setup AWS runs too
     (`@fabrika/platform-node/database-setup`). Every connection checks the server's certificate and name against
-    `/etc/fabrika/database-ca.pem`, a file the platform's images have to carry; without it the connection fails.
+    `/etc/fabrika/database-ca.pem`, which the services' image carries; without it the connection fails.
     Beside Control's identity are IAM's, Operations' and the proxy's (`installation/platform-storage.ts`), and one
     storage account (the registry's name unless named) with a container for Control's run logs and one for Operations'
     objects, each reached by its service's identity alone. The account takes no key and has a public endpoint; a deleted
@@ -74,9 +74,16 @@ The design this page serves is [ADR-0096](../decisions/0096-the-azure-provider-c
   registry settings generated from the template (`tofu/README.md`). Never applied, without a lock file, and its parity
   test (`tofu.live.test.ts`, gated on `FABRIKA_TEST_TOFU_BIN`) is in no CI job yet: the lock file and a green
   `tofu test` come before the first live installation.
+- `platform.Dockerfile` and `installation/images.ts`: one image for IAM, Control with the console, Operations and the
+  database setup, and the registry run that builds it from the operator's upload of the release's commit into
+  `fabrika/platform/services`. It is AWS's image with `database-ca.pem` added: the two roots Microsoft names for
+  Azure Database for PostgreSQL, DigiCert Global Root G2 (valid until 2038) and Microsoft RSA Root Certificate
+  Authority 2017 (until 2042), and no intermediate, because Microsoft changes those unannounced. It says it announces
+  a change of root ahead; the file then changes in a release, before Azure's servers do. CI builds the image and checks
+  what it holds. Nothing uploads the source or schedules the run yet.
 
-Not built: the platform's own services on Azure (IAM, Control, Operations and the proxy), their images and the job that
-runs the database setup, the namespace's proxy app with its hosts and certificates (a namespace has no public entry
+Not built: the platform's own services on Azure (IAM, Control, Operations and the proxy), the proxy's image and the job
+that runs the database setup, the namespace's proxy app with its hosts and certificates (a namespace has no public entry
 point yet), the database, jobs and files of a contract, and `platform install`, `upgrade` and `admin`. So no
 installation runs yet. The order they are built in is
 [backlog item 326](../backlog/326-the-azure-provider-to-a-first-real-installation.md).
@@ -161,6 +168,8 @@ Open points of the foundation:
   as their working directory; that the `bash` image carries `base64`; that a `build` step passes `--secret` and
   `--file` through and honours `DOCKER_BUILDKIT=1` from its `env`; that a secret value in a step's `env` stays out of
   the run's log; that a `cmd` step leaves `$NAME` to its shell; and the `{{.Values.…}}` and `$Registry` forms.
+- A step runs for at most 600 seconds unless the task sets `stepTimeout`, and the run's own `timeout` wins when it is
+  smaller (Microsoft's YAML reference). Both tasks set `stepTimeout` to the run's limit.
 
 ## Blob Storage (the upload)
 

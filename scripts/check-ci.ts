@@ -71,7 +71,8 @@ export const BUILD_STEPS: readonly CiStep[] = [
 
 /**
  * These need docker, each built from the committed tree (`git archive HEAD`): the namespace proxy's image, started
- * once, the AWS platform services' image, checked for what it holds, and the Cloudflare runner's image, smoke-tested.
+ * once, the platform services' images of AWS and of Azure, checked for what they hold, and the Cloudflare runner's image,
+ * smoke-tested.
  */
 export const PROXY_IMAGE_STEPS: readonly CiStep[] = [
 	{ job: 'proxy-image', name: 'Build and start the proxy image', run: 'bun run --filter @fabrika/provider-aws proxy-image:check' },
@@ -79,6 +80,11 @@ export const PROXY_IMAGE_STEPS: readonly CiStep[] = [
 		job: 'platform-image',
 		name: "Build the platform services' image and check what it holds",
 		run: 'bun run --filter @fabrika/provider-aws platform-image:check',
+	},
+	{
+		job: 'platform-image',
+		name: "Build the platform services' image for Azure and check what it holds",
+		run: 'bun run --filter @fabrika/provider-azure platform-image:check',
 	},
 	{ job: 'runner-image', name: 'Build the runner image and run its smoke', run: 'bun run --filter @fabrika/runner-container docker:check' },
 ]

@@ -36,10 +36,11 @@ In the order an operator meets them; each is done when its part of the reference
    Blob REST API with the managed identity's tokens. The `FileObjectStore` for an application's files comes with
    item 6.
 3. **The platform's services are not rendered** from the installation model (ADR-0092): IAM, Control, Operations and
-   the platform proxy as container apps (internal ingress for three, external for the proxy, probes, secrets), their
-   images built in the operator's registry for `linux/amd64` with the certificates of the authorities behind Azure's
-   database servers at `/etc/fabrika/database-ca.pem`, and the job that runs the database setup before the services on
-   install and every upgrade. The setup itself (users, databases, grants) is built.
+   the platform proxy as container apps (internal ingress for three, external for the proxy, probes, secrets), the
+   proxy's image, and the job that runs the database setup before the services on install and every upgrade. The setup
+   itself (users, databases, grants) is built, and so are the services' image and the registry run that builds it;
+   what uploads the release and schedules that run comes with item 4, whose operator needs the repository writer role on
+   `fabrika/platform/`.
 4. **No `platform install`, `upgrade`, `admin` or `init`**: the applier, the sidecar repository and its workflow, the
    deployer identity with a GitHub OIDC federated credential.
 5. **No namespace proxy**: no public entry to an application, no custom domains or managed certificates, no
