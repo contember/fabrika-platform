@@ -1,11 +1,13 @@
-// The bearer tokens of the service account Control's pod runs as (ADR-0101): one `GET` to the GKE metadata server, which
-// Workload Identity answers with a short-lived access token, so no service account key exists. The token is held until
-// shortly before it expires. Nothing here logs or quotes a token.
+// The bearer tokens of the service account a pod runs as (ADR-0101): what Control's requests to Google and a service's
+// requests to Cloud Storage (`blob-google.ts`) carry. One `GET` to the GKE metadata server, which Workload Identity
+// answers with a short-lived access token, so no service account key exists. The token is held until shortly before it
+// expires. Nothing here logs or quotes a token. `@fabrika/provider-gcp` imports this module alone
+// (`@fabrika/platform-node/google-identity`).
 //
 // UNVERIFIED: the server's address, the `Metadata-Flavor` header, the answer's fields, its caching of tokens and its late
 // start on a new pod follow Google's reference; none of it was checked in a running cluster.
 
-import { boundedText, parsedJson, property } from './answer'
+import { boundedText } from './bounded-text'
 
 /** Where the bearer of the next request comes from. */
 export interface GoogleTokenSource {
@@ -16,7 +18,7 @@ export interface GoogleTokenSource {
 /**
  * The one address a token is read from, over plain `http:` because the server has no other: a link-local address the
  * node answers itself, so the request never leaves it. An address, not `metadata.google.internal`, so no DNS answer can
- * name another host. Never an option: a configurable address would be a way to feed Control another token.
+ * name another host. Never an option: a configurable address would be a way to feed a service another token.
  */
 export const METADATA_TOKEN_URL = 'http://169.254.169.254/computeMetadata/v1/instance/service-accounts/default/token'
 /** How long before its expiry a token is replaced: what Google's own libraries use, against the server's cache. */
@@ -48,11 +50,16 @@ interface HeldToken {
 
 /** The server's answer, strictly: a bearer `access_token` and `expires_in` in seconds, counted from `askedAt`. */
 function parseToken(text: string, askedAt: number): HeldToken | null {
-	const body = parsedJson(text)
-	if (!body.valid) return null
-	const token = property(body.value, 'access_token')
-	const type = property(body.value, 'token_type')
-	const seconds = property(body.value, 'expires_in')
+	let body: unknown
+	try {
+		body = JSON.parse(text)
+	} catch {
+		return null
+	}
+	if (typeof body !== 'object' || body === null) return null
+	const token: unknown = Reflect.get(body, 'access_token')
+	const type: unknown = Reflect.get(body, 'token_type')
+	const seconds: unknown = Reflect.get(body, 'expires_in')
 	if (typeof token !== 'string' || !ACCESS_TOKEN.test(token)) return null
 	if (typeof type !== 'string' || type.toLowerCase() !== 'bearer') return null
 	if (typeof seconds !== 'number' || !Number.isSafeInteger(seconds) || seconds <= 0) return null

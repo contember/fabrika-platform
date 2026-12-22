@@ -10,9 +10,9 @@
 // UNVERIFIED: the services' roots, the two forms of an error body and the retryable statuses follow Google's published
 // references; none was checked against a project.
 
+import type { GoogleTokenSource } from '@fabrika/platform-node/google-identity'
 import type { z } from 'zod'
 import { boundedBytes, type ParsedJson, parsedJson, property } from './answer'
-import type { GoogleTokenSource } from './metadata'
 
 /** The services this provider calls, each with its origin and API version: the only places the bearer is sent. */
 export const GOOGLE_SERVICES = {

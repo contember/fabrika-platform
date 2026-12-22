@@ -402,9 +402,9 @@ describe('the connection', () => {
 		expect(openBlobStore({}, 'LOGS')).toBeUndefined()
 	})
 
-	test('openBlobStore refuses another word for the credentials, naming all three it takes', () => {
+	test('openBlobStore refuses another word for the credentials, naming all it takes', () => {
 		const open = () => openBlobStore({ ...variables, ...environment, LOGS_CREDENTIALS: 'managed_identity' }, 'LOGS')
-		expect(open).toThrow("LOGS_CREDENTIALS is 'static', 'container' or 'managed-identity'")
+		expect(open).toThrow("LOGS_CREDENTIALS is 'static', 'container', 'managed-identity' or 'workload-identity'")
 	})
 
 	test('asks the identity endpoint for a storage token of the named identity, before any request to the account', async () => {

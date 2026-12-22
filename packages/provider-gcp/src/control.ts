@@ -34,6 +34,7 @@
 import { type ContainerImage, containerImage } from '@fabrika/app/build'
 import { FABRIKA_CONTRACT_DIGEST, isFrameworkVariableName, isManagedCredential } from '@fabrika/auth-core'
 import { inClusterCredentials, isKubernetesName, kubernetesClient, type KubernetesCredentials, type ServiceAccountName } from '@fabrika/kubernetes'
+import type { GoogleTokenSource } from '@fabrika/platform-node/google-identity'
 import {
 	abortableWait,
 	cancelRun,
@@ -52,7 +53,6 @@ import { type CertificateManagerClient, certificateManagerClient } from './googl
 import { cloudBuildClient } from './google/cloud-build'
 import { type CloudSqlClient, cloudSqlClient } from './google/cloud-sql'
 import { BUCKET, HOST, SERVICE_ACCOUNT } from './google/forms'
-import type { GoogleTokenSource } from './google/metadata'
 import { type StoragePartWriter, storagePartWriter } from './google/storage'
 import { checkGcpNamespaceTarget, gcpNamespaceCapabilities, gcpProxyRepositoryName, type GcpProxySource } from './namespace'
 import { checkGcpDatabaseKey } from './namespace-database'

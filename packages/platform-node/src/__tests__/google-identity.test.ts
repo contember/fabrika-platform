@@ -11,7 +11,7 @@ import {
 	TOKEN_MAX_LIFETIME_MS,
 	TOKEN_REFRESH_BEFORE_MS,
 	TOKEN_RETRY_MS,
-} from '../google/metadata'
+} from '../google-identity'
 
 const START = 1_800_000_000_000
 const HOUR = 3_600_000

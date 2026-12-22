@@ -1,5 +1,4 @@
-// How the package reads an answer of Google's: up to a bound, and never past it. One home for the token source and the
-// transport.
+// How the transport (`rest.ts`) reads an answer of Google's: up to a bound, and never past it.
 
 /** The body, read up to `max` bytes; `null` past it, the rest of the stream cancelled. */
 export async function boundedBytes(response: Response, max: number): Promise<Uint8Array | null> {
@@ -24,12 +23,6 @@ export async function boundedBytes(response: Response, max: number): Promise<Uin
 		offset += chunk.byteLength
 	}
 	return joined
-}
-
-/** The body as text, under the same bound. */
-export async function boundedText(response: Response, max: number): Promise<string | null> {
-	const bytes = await boundedBytes(response, max)
-	return bytes === null ? null : new TextDecoder().decode(bytes)
 }
 
 export type ParsedJson = { readonly valid: true; readonly value: unknown } | { readonly valid: false }

@@ -22,9 +22,8 @@
 // - **A pass of a service's maintenance** runs on the model's schedule with the service's account, variables and secrets.
 //   One that starts before a new release's migration ends may fail; the next one follows.
 //
-// NOT HERE YET, and nothing applies these objects until it is: the variables of the two buckets, which need a Cloud
-// Storage implementation of the blob store in `@fabrika/platform-node`; the platform's database; and the settling of the
-// values and secrets this module is given.
+// NOT HERE YET, and nothing applies these objects until it is: the two buckets, which the OpenTofu module does not
+// make yet, and their variables; the platform's database; and the settling of the values and secrets this module is given.
 //
 // UNVERIFIED: that Autopilot takes the requested CPU and memory as they are, and starts a pod every minute for
 // Operations' maintenance soon enough and cheaply enough; no cluster was used.
