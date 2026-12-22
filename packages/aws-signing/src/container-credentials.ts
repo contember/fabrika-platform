@@ -17,7 +17,8 @@ export interface AwsCredentialSource {
 export interface ContainerCredentialOptions {
 	/** The endpoint's origin; ECS serves it at this link-local address. Tests point it elsewhere. */
 	readonly origin?: string
-	readonly fetch?: (input: string, init: RequestInit) => Promise<Response>
+	/** `proxy` is Bun's option, which other runtimes ignore; it is declared here because this package assumes no runtime. */
+	readonly fetch?: (input: string, init: RequestInit & { readonly proxy?: false }) => Promise<Response>
 	readonly now?: () => number
 }
 
@@ -65,7 +66,9 @@ export function containerCredentials(relativeUri: string, options: ContainerCred
 		const deadline = new AbortController()
 		const timer = setTimeout(() => deadline.abort(), CREDENTIAL_FETCH_TIMEOUT_MS)
 		try {
-			const response = await fetcher(url, { redirect: 'manual', signal: deadline.signal })
+			// No proxy: Bun sends an `http:` request through `HTTP_PROXY` or `ALL_PROXY` when the task has one, and a proxy
+			// would read the credentials, or answer with its own.
+			const response = await fetcher(url, { redirect: 'manual', proxy: false, signal: deadline.signal })
 			if (!response.ok) {
 				await response.body?.cancel()
 				throw new Error(`the container credentials endpoint answered ${response.status}`)
