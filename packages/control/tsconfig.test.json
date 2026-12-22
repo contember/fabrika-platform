@@ -40,6 +40,7 @@
 		{ "path": "../provider-azure/tsconfig.lib.json" },
 		{ "path": "../provider-cloudflare/tsconfig.lib.json" },
 		{ "path": "../provider-contract/tsconfig.lib.json" },
+		{ "path": "../provider-gcp/tsconfig.lib.json" },
 		{ "path": "../provider-zerops/tsconfig.lib.json" },
 		{ "path": "../proxy-core/tsconfig.lib.json" },
 		{ "path": "../runner-cloudflare/tsconfig.lib.json" },
