@@ -55,6 +55,17 @@ describe('the Bun version', () => {
 		expect(images[0]).toMatch(new RegExp(`^oven/bun:${version.replaceAll('.', '\\.')}-alpine@sha256:[0-9a-f]{64}$`))
 	})
 
+	test("the platform services' and the proxy's images run the same Bun, pinned by digest", async () => {
+		const version = (await readRepoFile('.bun-version')).trim()
+		for (const path of ['packages/provider-aws/platform.Dockerfile', 'packages/proxy/Dockerfile']) {
+			const images = [...(await readRepoFile(path)).matchAll(/^FROM (oven\/bun\S*)/gm)].map((match) => match[1])
+			expect(images.length, path).toBeGreaterThan(0)
+			for (const image of images) {
+				expect(image, path).toMatch(new RegExp(`^oven/bun:${version.replaceAll('.', '\\.')}-alpine@sha256:[0-9a-f]{64}$`))
+			}
+		}
+	})
+
 	test('the runner image installs the release .bun-version names', async () => {
 		const dockerfile = await readRepoFile('packages/runner-container/Dockerfile')
 		expect(dockerfile).toContain('COPY .bun-version /tmp/.bun-version')
