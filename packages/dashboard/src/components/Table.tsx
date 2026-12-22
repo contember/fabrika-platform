@@ -8,12 +8,14 @@ interface TableProps {
 	empty?: ReactNode
 	isEmpty?: boolean
 	colSpan?: number
+	/** `stack-narrow`: below 860px each row stacks as an entry instead of the table scrolling sideways (`styles.css`). */
+	layout?: 'stack-narrow'
 }
 
 /** A tiny semantic table wrapper with a built-in empty state. */
-export function Table({ head, children, empty, isEmpty, colSpan = 1 }: TableProps) {
+export function Table({ head, children, empty, isEmpty, colSpan = 1, layout }: TableProps) {
 	return (
-		<div className="table-wrap">
+		<div className={layout === undefined ? 'table-wrap' : `table-wrap ${layout}`}>
 			<table>
 				<thead>{head}</thead>
 				<tbody>

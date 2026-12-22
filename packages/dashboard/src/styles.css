@@ -2891,6 +2891,15 @@ button.icon-btn:hover:not(:disabled) {
 	color: var(--lamp-idle);
 }
 
+/* Held for a person: the run colour without the pulse, and the label at full ink, because it asks for the reader. */
+.status-wait .lamp {
+	color: var(--lamp-run);
+}
+
+.status-wait {
+	color: var(--ink);
+}
+
 .status-idle {
 	color: var(--ink-3);
 }
@@ -3354,7 +3363,7 @@ td code {
 }
 
 /* A table of blue links scans as a wall of colour. The identifier stays ink and earns its underline
-   on hover; the row highlight already says the whole row is live. */
+   on hover. Ink alone does not say a cell opens anything: a row that is a way in says so with `row-link` below. */
 td a {
 	color: var(--ink);
 	font-weight: 500;
@@ -3369,6 +3378,125 @@ td a:hover {
 td a > code,
 td a:hover > code {
 	color: inherit;
+}
+
+/* A row that opens one thing: its subject link (`row-link-target`) stretches over the whole row, so a click anywhere
+   in it opens the item, and the subject turns blueprint while the pointer is anywhere on the row, so the row says it is
+   a way in before it is clicked. Another control in the row (a button, a second link) stands above the stretch and
+   keeps its own click. */
+tr.row-link {
+	position: relative;
+}
+
+tr.row-link a.row-link-target::after {
+	content: '';
+	position: absolute;
+	inset: 0;
+}
+
+/* A cell with a tooltip (the exact time behind "2h ago") stands above the stretch too, so the tooltip shows. */
+tr.row-link :is(a, button):not(.row-link-target),
+tr.row-link td[title] {
+	position: relative;
+	z-index: 1;
+}
+
+tr.row-link:hover a.row-link-target,
+tr.row-link a.row-link-target:focus-visible {
+	color: var(--blueprint);
+	text-decoration: underline;
+	text-underline-offset: 2px;
+}
+
+tr.row-link:has(a.row-link-target:focus-visible) > td {
+	background: var(--rule-soft);
+}
+
+/* A count beside a section's title: how many of its items wait. */
+.section-count {
+	min-width: 1.25rem;
+	padding: 0 var(--s-1);
+	border-radius: var(--r-1);
+	background: var(--rule-soft);
+	font-family: var(--font-mono);
+	font-size: var(--t-xs);
+	line-height: 1.25rem;
+	text-align: center;
+	color: var(--ink-2);
+}
+
+/* One line under a page's title that sums up what the page holds for the reader. */
+.page-tally {
+	margin: var(--s-2) 0 0;
+	font-size: var(--t-sm);
+	color: var(--ink);
+}
+
+[data-folded='true'] .page-head .page-tally {
+	display: none;
+}
+
+/* A list that reads as a table on a wide screen and as a stack of entries on a narrow one, where a table would hide
+   its decision past the right edge: each row becomes one entry of its cells in reading order, a cell marked
+   `stack-full` takes a line of its own, its actions stretch to the width, and nothing scrolls sideways. */
+@media (max-width: 860px) {
+	.table-wrap.stack-narrow {
+		overflow-x: visible;
+		animation: none;
+	}
+
+	.table-wrap.stack-narrow > table,
+	.table-wrap.stack-narrow > table > tbody {
+		display: block;
+	}
+
+	.table-wrap.stack-narrow > table > thead {
+		display: none;
+	}
+
+	.table-wrap.stack-narrow > table > tbody > tr {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		gap: var(--s-1) var(--s-3);
+		padding: var(--s-3) 0;
+		border-bottom: 1px solid var(--rule-soft);
+	}
+
+	.table-wrap.stack-narrow > table > tbody > tr:last-child {
+		border-bottom: none;
+	}
+
+	.table-wrap.stack-narrow > table > tbody > tr > td {
+		display: block;
+		height: auto;
+		padding: 0;
+		border: none;
+		background: none;
+		white-space: normal;
+	}
+
+	.table-wrap.stack-narrow > table > tbody > tr > td.stack-full {
+		flex-basis: 100%;
+	}
+
+	/* Without its column heading a bare value (a name, a date) says what it is itself. */
+	.table-wrap.stack-narrow > table > tbody > tr > td[data-label]::before {
+		content: attr(data-label) ' ';
+		color: var(--ink-3);
+	}
+
+	.table-wrap.stack-narrow > table > tbody > tr > td.row-actions {
+		display: flex;
+		gap: var(--s-2);
+		margin-top: var(--s-1);
+	}
+
+	.table-wrap.stack-narrow > table > tbody > tr > td.row-actions > :is(a, button) {
+		flex: 1;
+		min-height: 2.25rem;
+		margin-left: 0;
+	}
 }
 
 /* An empty table says so on its first row, where a value would start: inset like a cell, not centred in a void. */

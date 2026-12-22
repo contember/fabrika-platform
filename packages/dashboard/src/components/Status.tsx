@@ -6,8 +6,11 @@ import type { ReactNode } from 'react'
 // Aliased: the components below carry the plain names, the wire types are the values they map from.
 import type { DeploymentNamespaceState, RunStatus as RunStatusValue } from '../lib/api'
 
-/** ok = settled good · run = in flight (the lamp pulses) · stop = failed · idle = nothing happening. */
-export type Lamp = 'ok' | 'run' | 'stop' | 'idle'
+/**
+ * ok = settled good · run = in flight (the lamp pulses) · stop = failed · idle = nothing happening · wait = held for a
+ * person's decision (the run colour, steady: an annunciator's attention light, nothing is moving until someone acts).
+ */
+export type Lamp = 'ok' | 'run' | 'stop' | 'idle' | 'wait'
 
 /** A lamp on its own, for tight spots (feed rows, table cells with their own label). */
 export function StatusLamp({ lamp }: { lamp: Lamp }) {
@@ -41,6 +44,8 @@ export function runLamp(status: RunStatusValue): Lamp {
 			return 'stop'
 		case 'running':
 			return 'run'
+		case 'awaiting_approval':
+			return 'wait'
 		default:
 			return 'idle'
 	}

@@ -239,6 +239,9 @@ describe('the approval plan page', () => {
 		const html = render(createElement(ApprovalPlansSection, { plans: [PLAN] }))
 		expect(html).toContain(`/approvals/plans/${PLAN.id}`)
 		expect(html).toContain('1 subject · more access in 3 places')
-		expect(html).toContain('Waiting for a decision')
+		expect(html).toContain('Needs your decision')
+		expect(html).toContain('>Review</a>')
+		const first = { ...PLAN, approvers: 2 as const, partialApproval: { principalId: 'user-bo', label: 'Bo', at: 1 } }
+		expect(render(createElement(ApprovalPlansSection, { plans: [first], viewerId: 'user-bo' }))).toContain('You approved, a second person decides')
 	})
 })

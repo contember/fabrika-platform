@@ -1,9 +1,9 @@
-import { RpcError } from '@fabrika/app'
 import type { GrantRequestDto } from '@fabrika/iam-contract'
 import { useState } from 'react'
 import { fmtAgo, fmtDate } from '../lib/format'
 import { quietIamClient } from '../lib/iam'
-import { Chip } from './Status'
+import { ConfirmDialog } from './ConfirmDialog'
+import { Chip, Status } from './Status'
 import { EmptyState, Table } from './Table'
 
 const KIND_WORDS: Record<GrantRequestDto['kind'], string> = { create: 'Grant', update: 'Change grant to', revoke: 'Revoke' }
@@ -18,49 +18,51 @@ export function grantRequestChange(request: GrantRequestDto): string {
 	return `${KIND_WORDS[request.kind]} ${what} ${where}, ${until}`
 }
 
+type Decision = 'approve' | 'reject'
+
+/** The words of each decision a row offers: its button, and the dialog that confirms it. */
+const DECISION_WORDS: Record<Decision | 'withdraw', { button: string; title: string; confirm: string }> = {
+	approve: { button: 'Approve', title: 'Approve the grant request', confirm: 'Approve' },
+	reject: { button: 'Reject', title: 'Reject the grant request', confirm: 'Reject' },
+	withdraw: { button: 'Withdraw', title: 'Withdraw your grant request', confirm: 'Withdraw' },
+}
+
 /**
  * The grant requests the viewer administers (ADR-0083 §4): each waits for an administrator other than its requester.
- * IAM decides who may approve and runs the change's checks again; the page only asks.
+ * IAM decides who may approve and runs the change's checks again; the page only asks. A decision is confirmed in a
+ * dialog that repeats the change, as every other decision on the Approvals page is read before it is made.
  */
-export function GrantRequests({ initial, viewerId }: { initial: readonly GrantRequestDto[]; viewerId: string | null }) {
-	const [requests, setRequests] = useState<readonly GrantRequestDto[]>(initial)
-	const [busy, setBusy] = useState<string | null>(null)
-	const [error, setError] = useState<string | null>(null)
+export function GrantRequests({ requests, viewerId, onDecided }: {
+	requests: readonly GrantRequestDto[]
+	viewerId: string | null
+	/** A request was decided or withdrawn: the page drops it, so its tally follows. */
+	onDecided: (id: string) => void
+}) {
+	const [confirming, setConfirming] = useState<{ request: GrantRequestDto; decision: Decision } | null>(null)
 
-	async function decide(request: GrantRequestDto, decision: 'approve' | 'reject') {
-		setBusy(request.id)
-		setError(null)
-		try {
-			await quietIamClient(fetch).grantRequests.decide({ id: request.id, decision })
-			setRequests((current) => current.filter((other) => other.id !== request.id))
-		} catch (cause) {
-			setError(cause instanceof RpcError ? cause.message : 'Deciding the request failed.')
-		} finally {
-			setBusy(null)
-		}
+	async function decide(request: GrantRequestDto, decision: Decision) {
+		await quietIamClient(fetch).grantRequests.decide({ id: request.id, decision })
+		onDecided(request.id)
 	}
 
 	return (
 		<section>
 			<div className="section-head">
 				<h2>Grant requests</h2>
+				{requests.length > 0 && <span className="section-count">{requests.length}</span>}
 			</div>
-			<p className="hint">
-				Console grants and revocations at an environment that approves them. Nothing changes until another administrator of the application approves; the
-				requester may withdraw their own.
-			</p>
-			{error && <div className="error-text small" role="alert">{error}</div>}
+			<p className="section-note">Console grants and revocations that wait for another administrator of the application.</p>
 			<Table
-				colSpan={5}
+				colSpan={4}
+				layout="stack-narrow"
 				isEmpty={requests.length === 0}
 				empty={<EmptyState icon="shield" title="No grant waits for approval" body="An environment that approves console grants lists them here." />}
 				head={
 					<tr>
-						<th>App</th>
+						<th>Status</th>
 						<th className="grow">Change</th>
-						<th>Requested by</th>
-						<th>Request expires</th>
-						<th />
+						<th>Requested</th>
+						<th aria-label="Actions" />
 					</tr>
 				}
 			>
@@ -69,37 +71,91 @@ export function GrantRequests({ initial, viewerId }: { initial: readonly GrantRe
 					return (
 						<tr key={request.id}>
 							<td>
-								<Chip>{request.app}</Chip>
+								<Status lamp={own ? 'idle' : 'wait'}>{own ? 'You asked, another administrator decides' : 'Needs your decision'}</Status>
 							</td>
-							<td>
+							<td className="stack-full">
 								<div className="cell-stack">
-									<span>{grantRequestChange(request)}</span>
+									<span>
+										{grantRequestChange(request)} <Chip>{request.app}</Chip>
+									</span>
 									<span className="muted small">for {request.principalLabel ?? request.principalId}</span>
 								</div>
 							</td>
 							<td>
 								<div className="cell-stack">
-									<span className="small">{request.requestedByLabel ?? request.requestedBy}</span>
+									<span className="small">{own ? 'by you' : `by ${request.requestedByLabel ?? request.requestedBy}`}</span>
 									<span className="muted small" title={fmtDate(request.requestedAt)}>{fmtAgo(request.requestedAt)}</span>
+									<span className="muted small">lapses {fmtDate(request.expiresAt)}</span>
 								</div>
 							</td>
-							<td className="muted small nowrap">{fmtDate(request.expiresAt)}</td>
-							<td className="row-actions nowrap">
-								<div className="toolbar">
-									{!own && (
-										<button type="button" className="btn small" disabled={busy !== null} onClick={() => void decide(request, 'approve')}>
-											Approve
+							<td className="row-actions stack-full">
+								{own
+									? (
+										<button type="button" className="ghost small" onClick={() => setConfirming({ request, decision: 'reject' })}>
+											{DECISION_WORDS.withdraw.button}
 										</button>
+									)
+									: (
+										<>
+											<button type="button" className="accent small" onClick={() => setConfirming({ request, decision: 'approve' })}>
+												{DECISION_WORDS.approve.button}
+											</button>
+											<button type="button" className="ghost small" onClick={() => setConfirming({ request, decision: 'reject' })}>
+												{DECISION_WORDS.reject.button}
+											</button>
+										</>
 									)}
-									<button type="button" className="btn small" disabled={busy !== null} onClick={() => void decide(request, 'reject')}>
-										{own ? 'Withdraw' : 'Reject'}
-									</button>
-								</div>
 							</td>
 						</tr>
 					)
 				})}
 			</Table>
+			{confirming !== null && (
+				<GrantDecisionDialog
+					request={confirming.request}
+					decision={confirming.decision}
+					own={confirming.request.requestedBy === viewerId}
+					onConfirm={() => decide(confirming.request, confirming.decision)}
+					onClose={() => setConfirming(null)}
+				/>
+			)}
 		</section>
+	)
+}
+
+function GrantDecisionDialog(
+	{ request, decision, own, onConfirm, onClose }: {
+		request: GrantRequestDto
+		decision: Decision
+		own: boolean
+		onConfirm: () => Promise<void>
+		onClose: () => void
+	},
+) {
+	const words = DECISION_WORDS[own ? 'withdraw' : decision]
+	const principal = request.principalLabel ?? request.principalId
+	const consequence = decision === 'approve'
+		? 'IAM checks the change again and writes it at once.'
+		: own
+		? 'Nothing changes; you can ask again.'
+		: 'Nothing changes; the requester can ask again.'
+	return (
+		<ConfirmDialog
+			title={words.title}
+			tone={decision === 'approve' ? 'primary' : 'danger'}
+			confirmLabel={words.confirm}
+			onConfirm={onConfirm}
+			onClose={onClose}
+			body={
+				<>
+					<p>
+						<strong>{grantRequestChange(request)}</strong> for {principal} at <Chip>{request.app}</Chip>
+					</p>
+					<p className="muted small">
+						{own ? 'You' : request.requestedByLabel ?? request.requestedBy} asked {fmtAgo(request.requestedAt)}. {consequence}
+					</p>
+				</>
+			}
+		/>
 	)
 }

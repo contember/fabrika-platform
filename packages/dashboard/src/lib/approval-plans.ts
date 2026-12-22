@@ -26,7 +26,7 @@ export function planLamp(state: ApprovalPlanState): Lamp {
 		case 'approved':
 			return 'ok'
 		case 'pending':
-			return 'idle'
+			return 'wait'
 		case 'rejected':
 		case 'expired':
 		case 'revoked':

@@ -42,11 +42,17 @@ export function changesWith(changes: readonly AccessChangeDto[], effect: AccessE
 	return changes.filter((change) => change.effect === effect)
 }
 
-/** `more access in 2 places, access unchanged in 1 place`, leaving out an effect no line has; the same on every page. */
+/**
+ * `more access in 2 places, less access in 1 place`, leaving out an effect no line has, and the unchanged lines unless
+ * they are all there is; the same on every page.
+ */
 export function effectCounts(changes: readonly AccessChangeDto[]): string {
-	return EFFECT_SECTIONS
-		.map((section) => ({ count: changesWith(changes, section.effect).length, words: section.words }))
+	const counts = EFFECT_SECTIONS
+		.map((section) => ({ effect: section.effect, count: changesWith(changes, section.effect).length, words: section.words }))
 		.filter(({ count }) => count > 0)
+	// Lines that leave access as it was are news only when nothing else changes: a summary leads with what a person weighs.
+	const weighed = counts.some(({ effect }) => effect !== 'neutral') ? counts.filter(({ effect }) => effect !== 'neutral') : counts
+	return weighed
 		.map(({ count, words }) => `${words} in ${count} ${count === 1 ? 'place' : 'places'}`)
 		.join(', ')
 }
@@ -139,7 +145,7 @@ export function approvalStage(approval: ApprovalDto): { readonly lamp: Lamp; rea
 	if (run.status === 'awaiting_approval') {
 		return approval.approval?.holds === false
 			? { lamp: 'stop', text: 'Approval lapsed: an older run published another change first, and this one still widens access against it' }
-			: { lamp: 'run', text: 'Waiting for a decision' }
+			: { lamp: 'wait', text: 'Waiting for a decision' }
 	}
 	if (!approved) return unapproved(approval)
 	switch (run.status) {
@@ -171,6 +177,6 @@ function unapproved(approval: ApprovalDto): { readonly lamp: Lamp; readonly text
 		case 'failed':
 			return { lamp: 'stop', text: 'Failed without waiting for approval' }
 		case 'awaiting_approval':
-			return { lamp: 'run', text: 'Waiting for a decision' }
+			return { lamp: 'wait', text: 'Waiting for a decision' }
 	}
 }
