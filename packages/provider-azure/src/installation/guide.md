@@ -36,11 +36,14 @@ serves each application on its domain, with a certificate Azure manages, once th
 ("An application's domain").
 
 An application's scheduled jobs run in its own process, which Azure keeps running all the time; nothing else is made for
-them. The application must use `@fabrika/app` 0.9.0-dev.34 or newer. After a deploy that failed while the new version was
-starting, deploy the application again, also when you go back to the previous commit: a job that only the previous
-version has may not run until then. Never activate an older revision in Azure by hand.
+them. The application must use `@fabrika/app` 0.9.0-dev.34 or newer.
 
-Not built: files, and the backup before migrations that may change stored data. Control refuses a deploy that brings
+**After a deploy that failed while the new version was starting, deploy the application again soon**, also when you go
+back to the previous commit. Until then the failed version may still be running: it gets no requests, but its jobs may
+run on the application's data with its code, in turns with the previous version's. A job that only the previous version
+has may not run at all. Never activate an older revision in Azure by hand.
+
+Not built: files, private services, applications that own their database, and the backup before migrations that may change stored data. Control refuses a deploy that brings
 such a migration, also an application's first one when any of its migrations drops, empties or rewrites something.
 
 ## The foundation
@@ -294,7 +297,8 @@ other Log Analytics workspace into that group: Control's role lets it read the k
 ## A namespace's database
 
 A namespace has one PostgreSQL 18 Flexible Server, shared by its applications, and gets it only when the first of them
-has a table or a scheduled job; a namespace without one pays for none. Azure takes minutes to make it. Its name is on the namespace's page
+needs a database: for its own tables, or for scheduled jobs, webhooks, relays, rate limits or notifications, which the
+framework keeps there. A namespace without one pays for none. Azure takes minutes to make it. Its name is on the namespace's page
 in the console. Two applications that must not share a server belong in two namespaces.
 
 **What it costs.** At Microsoft's list prices for Germany West Central (an estimate, without tax or discounts; check the

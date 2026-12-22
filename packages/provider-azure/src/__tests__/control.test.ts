@@ -57,8 +57,9 @@ const namespaceOf = (change: Partial<AzureNamespaceTarget> = {}): ProviderDeploy
 	env: 'prod',
 	target: { provider: 'azure', version: 1, payload: azureNamespaceTargetCodec.encode({ ...namespaceTarget, ...change }) },
 })
-/** The notes contract without files, which this version refuses, and without a database and jobs, which `withTables` and `withJobs` add. */
-const contract = { ...notesArtifact, tables: {}, jobs: {}, files: {}, fileKinds: {} }
+/** The notes contract without files, which this version refuses, and without what needs a database: `withTables` and `withJobs` add some. */
+const { github: _, ...mounts } = notesArtifact.mounts
+const contract = { ...notesArtifact, tables: {}, jobs: {}, files: {}, fileKinds: {}, mounts }
 const access: ProviderApprovedAccess = { contract, contractDigest: contractDigest(contract), schema: schemaFromContract(contract), checker: '0.9.1' }
 const artifactPayload = azureAppArtifactCodec.encode({ contractDigest: contractDigest(contract), healthPath: '/healthz' })
 
@@ -406,6 +407,8 @@ describe('the Azure control provider', () => {
 		expect(() => validate({ environment: environmentOf(), access })).not.toThrow()
 		const files = { ...access, contract: { ...contract, files: notesArtifact.files } }
 		expect(() => validate({ environment: environmentOf(), access: files })).toThrow('not deployed on Azure yet')
+		const owned: ProviderApprovedAccess = { ...access, contract: { ...contract, database: 'owned' } }
+		expect(() => validate({ environment: environmentOf(), access: owned })).toThrow('owns its database')
 		expect(() => validate({ environment: environmentOf(), access: { ...access, contract: notesArtifact } })).toThrow('raise its pin')
 		expect(() => validate({ environment: environmentOf({ namespace: namespaceOf({ location: 'westeurope' }) }), access })).toThrow('another location')
 	})

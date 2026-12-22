@@ -125,8 +125,9 @@ We will let the Bun serving process keep the schedule when the platform says no 
 - Jobs share the serving process's database pool and CPU with requests, which on Zerops they did not: a crontab line is
   its own process. `FABRIKA_APP_DATABASE_CONNECTIONS` must be sized for the requests and the jobs a container runs at
   once; the job count `sizeDatabase` reads on Zerops (`zeropsJobProcesses`) becomes a per-container one.
-- **Rollout of an existing installation.** None: no provider writes the variable today, Zerops keeps the crontab and
-  never writes it, and Cloudflare's object keeps its alarm. The variable is additive platform protocol (ADR-0062): an
+- **Rollout of an existing installation.** None: only the Azure provider writes the variable, and it has no installation
+  yet (its item 3 deploy of the previous release is not built). Zerops keeps the crontab and never writes it, and
+  Cloudflare's object keeps its alarm. The variable is additive platform protocol (ADR-0062): an
   older framework ignores it, which item 8 makes a refusal rather than a silent loss of every job.
 - Both variables join `FRAMEWORK_VARIABLE_NAMES`, and the job scrubber's and the managed environment's public names.
   The highest generation and its deploy's cron keys need one row in the application's framework schema, written in

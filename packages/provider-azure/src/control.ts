@@ -7,8 +7,8 @@
 //   would serve it is not built. No source maps either: the deploy reports its artifacts `not_applicable`.
 // - One with jobs runs them in its serving process (ADR-0080), of which one replica always runs. A framework release
 //   that would ignore the schedule is refused. A rollout that failed is not followed by a deploy of the previous release
-//   (item 3 there): the operator deploys again.
-// - One with a database (a table or a job) uses its namespace's server (`application-database.ts`). Migrations that may change stored data
+//   (item 3 there): until the operator deploys again, the failed revision may run jobs too.
+// - One that needs a database uses its namespace's server (`application-database.ts`). Migrations that may change stored data
 //   are refused, because the backup Control asks for before them is not built.
 // - The target holds only what the installation shares (subscription, resource group, location, registry), and those
 //   come from Control's composition (`installation`), never from a registrant: `normalizeRegistration` replaces a
@@ -194,6 +194,8 @@ const jobSchedule = (contract: Pick<ContractArtifact, 'jobs'>, runId: string): R
 function refuseUnsupported(access: ProviderEnvironment['access']): NonNullable<ProviderEnvironment['access']> {
 	if (access === undefined) throw new Error('azure: the environment has no approved contract to deploy')
 	const { contract } = access
+	if (contract.database === 'owned') throw new Error('azure: an application that owns its database is not deployed on Azure yet')
+	if (Object.keys(contract.services ?? {}).length > 0) throw new Error('azure: a contract with private services is not deployed on Azure yet')
 	// An older release ignores the schedule's variables, so none of its jobs would ever run (ADR-0080 item 8).
 	if (Object.keys(contract.jobs).length > 0 && !releaseFrom(applicationRelease(access), KEEPS_JOB_SCHEDULE_SINCE)) {
 		throw new Error(`azure: an application with jobs is deployed on Azure from @fabrika/app ${KEEPS_JOB_SCHEDULE_SINCE} on: raise its pin`)
