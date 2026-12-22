@@ -454,6 +454,6 @@ export const createZeropsNamespaceCapabilities = (options: ZeropsNamespaceOption
 		},
 		claimedResources: (input) => claimedResources(options.api, input),
 		updates: createZeropsNamespaceUpdates(options),
-		operator: createZeropsNamespaceOperator({ proxySource: options.proxySource }),
+		operator: createZeropsNamespaceOperator(options),
 	}
 }

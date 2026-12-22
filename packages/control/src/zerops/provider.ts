@@ -21,6 +21,7 @@ import {
 	isZeropsUploadDestination,
 	ZEROPS_SOURCE_DESCRIPTOR_MAX_BYTES,
 	type ZeropsNamespaceProxySource,
+	type ZeropsNamespacePublicAccess,
 	type ZeropsSourcePort,
 	ZeropsSourceRateLimitedError,
 } from '@fabrika/provider-zerops'
@@ -29,6 +30,7 @@ import type { Env } from '../env'
 import { gitHubAppClientFactory, vaultGitHubCredentials } from '../github/connections/credentials'
 import { createGitHubSource, SourceRateLimited } from '../github/source'
 import type { CommitSource } from '../github/source/commit-files'
+import { controlPublicOrigin } from '../iam'
 import { ZEROPS_MAIL_REMEDY } from '../mail-transport'
 import { OLDER_PROXY_READERS } from './older-proxies'
 
@@ -46,6 +48,7 @@ export interface ZeropsNamespaceProcessConfig {
 	readonly iamUrl: string
 	readonly iamKey: string
 	readonly installationProjectId?: string
+	readonly installationPublicAccess?: ZeropsNamespacePublicAccess
 }
 
 /** Read the installation-specific namespace inputs without hiding any behind provider defaults. */
@@ -61,7 +64,17 @@ export const zeropsNamespaceProcessConfig = (
 		const installationProjectId = source['FABRIKA_ZEROPS_PLATFORM_PROJECT_ID']
 		return installationProjectId === undefined || installationProjectId === '' ? {} : { installationProjectId }
 	})(),
+	...((): { installationPublicAccess?: ZeropsNamespacePublicAccess } => {
+		const installationPublicAccess = publicAccessOf(controlPublicOrigin(source))
+		return installationPublicAccess === undefined ? {} : { installationPublicAccess }
+	})(),
 })
+
+/** How the installation is reached: `platform install` gives Control a generated `.zerops.app` host or the operator's own. */
+function publicAccessOf(origin: string | undefined): ZeropsNamespacePublicAccess | undefined {
+	if (origin === undefined) return undefined
+	return ZEROPS_APP_SUBDOMAIN.test(new URL(origin).hostname) ? 'zerops-subdomain' : 'custom-domain'
+}
 
 function readProxySource(raw: string): ZeropsNamespaceProxySource {
 	try {

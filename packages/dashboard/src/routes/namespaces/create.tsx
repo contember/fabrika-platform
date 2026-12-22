@@ -27,6 +27,8 @@ export default createPage()
 		const [env, setEnv] = useState('prod')
 		const [preset, setPreset] = useState(firstPreset)
 		const [exclusiveAppId, setExclusiveAppId] = useState('')
+		const access = data.operator?.publicAccess
+		const [publicAccess, setPublicAccess] = useState(access?.installation ?? '')
 		const [plan, setPlan] = useState<PlanDeploymentNamespaceResponse | null>(null)
 		const [busy, setBusy] = useState<'plan' | 'provision' | null>(null)
 		const [error, setError] = useState<string | null>(null)
@@ -45,6 +47,7 @@ export default createPage()
 			|| env.trim() === ''
 			|| selectedPreset === undefined
 			|| (selectedPreset.requiresExclusiveApp && exclusiveAppId === '')
+			|| (access !== undefined && publicAccess === '')
 
 		function change(setter: (value: string) => void, value: string) {
 			setter(value)
@@ -62,6 +65,7 @@ export default createPage()
 				env: env.trim(),
 				preset: selectedPreset.id,
 				...(selectedPreset.requiresExclusiveApp ? { exclusiveAppId } : {}),
+				...(access === undefined ? {} : { options: { publicAccess } }),
 			}
 			try {
 				setPlan(await api.namespaces.plan(body))
@@ -130,6 +134,29 @@ export default createPage()
 							</select>
 							<span className="hint">Only this app can be assigned to the placement.</span>
 						</label>
+					)}
+					{access !== undefined && (
+						<>
+							<label>
+								Public access
+								<select required value={publicAccess} onChange={(event) => change(setPublicAccess, event.target.value)}>
+									{access.installation === null && <option value="">Select how it is reached</option>}
+									{access.choices.map((item) => <option key={item.id} value={item.id}>{item.label}</option>)}
+								</select>
+								<span className="hint">
+									{access.choices.find((item) => item.id === publicAccess)?.description} It cannot be changed later.
+								</span>
+							</label>
+							{access.installation === null && (
+								<p className="notice notice-bad" role="alert">
+									<Icon name="alert" size={16} />
+									<span>
+										The console could not read how this installation itself is reached, so nothing is preselected. The choice is permanent: check with whoever
+										installed fabrika before you create it.
+									</span>
+								</p>
+							)}
+						</>
 					)}
 					{error && <p className="error-text" role="alert">{error}</p>}
 					<div className="form-actions">

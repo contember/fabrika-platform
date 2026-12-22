@@ -6,11 +6,12 @@ import type {
 	ProviderNamespacePlanInput,
 	ProviderNamespacePresentation,
 	ProviderNamespacePreset,
+	ProviderNamespacePublicAccessChoice,
 } from '@fabrika/provider-contract'
 import { z } from 'zod'
 import { decodeEnvelope, envelope, postgresSchema } from './codec'
 import { zeropsNamespacePreset } from './topology'
-import type { ZeropsNamespaceOperatorOptions, ZeropsNamespacePlanOptions, ZeropsNamespaceTarget } from './types'
+import type { ZeropsNamespaceOperatorOptions, ZeropsNamespacePlanOptions, ZeropsNamespacePublicAccess, ZeropsNamespaceTarget } from './types'
 
 const ZEROPS_NAMESPACE_PRESETS: readonly ProviderNamespacePreset[] = [
 	{
@@ -30,6 +31,19 @@ const ZEROPS_NAMESPACE_PRESETS: readonly ProviderNamespacePreset[] = [
 		label: 'Full',
 		description: 'One project and proxy are reserved for exactly one app.',
 		requiresExclusiveApp: true,
+	},
+]
+
+const ZEROPS_NAMESPACE_PUBLIC_ACCESS: readonly (ProviderNamespacePublicAccessChoice & { readonly id: ZeropsNamespacePublicAccess })[] = [
+	{
+		id: 'custom-domain',
+		label: 'Custom domain',
+		description: 'Its applications answer on domains you bind to its proxy in Zerops. Until one is bound, nothing in the namespace is reachable.',
+	},
+	{
+		id: 'zerops-subdomain',
+		label: 'Zerops subdomain',
+		description: 'Its proxy answers on generated zerops.app hosts, one application per host. For non-production use; it runs no dev environment.',
 	},
 ]
 
@@ -116,6 +130,7 @@ export const createZeropsNamespaceOperator = (
 ): ProviderNamespaceOperator => {
 	return {
 		presets: ZEROPS_NAMESPACE_PRESETS,
+		publicAccess: { choices: ZEROPS_NAMESPACE_PUBLIC_ACCESS, installation: options.installationPublicAccess ?? null },
 		plan(input: ProviderNamespacePlanInput) {
 			if (input.id.trim() === '' || input.env.trim() === '') {
 				throw new Error('Zerops namespace plan id and env must be non-empty')
