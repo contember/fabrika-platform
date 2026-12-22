@@ -45,7 +45,7 @@ bun test
   once it completed, else the first made of the versions with an available pod), `hasKeptVersion` (a write landed, told
   by the ReplicaSet made of it), `deniesAllIngress` (a default-deny policy checked by content), `readIdentity` and
   `listIdentities` (an object's name, `uid`, labels and whether it is being deleted, read as metadata alone, so a Secret's data never leaves the
-  server), `unmentionedNames` (which names no kept version refers to) and `readJob` and
+  server), `unmentionedNames` (which names no kept version refers to) and `readJob`, `listJobs` and
   `jobState` (only the `Complete` or `Failed` condition ends a Job; a Job that is gone after its create was requested is
   an unknown outcome, never a reason to create it again).
 - **`json.ts`**: `canonicalJson`, JSON compared by value (keys sorted), for the revert's and the fake's comparisons.

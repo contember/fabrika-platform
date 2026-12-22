@@ -279,6 +279,10 @@ export function fakeKubernetes(namespaces: readonly string[] = []): FakeKubernet
 				if (typeof precondition !== 'string' || stored === undefined) return status(400, FAKE_KUBERNETES_REFUSAL)
 				if (precondition !== metadataOf(stored)['resourceVersion']) return status(409, 'Conflict')
 			}
+			// A `uid` in the body names one object: an absent one is not created under it (the API server's `patch.go`), and
+			// one with another `uid` is refused (UNVERIFIED: with this answer).
+			const uidSent = metadata['uid']
+			if (uidSent !== undefined && (stored === undefined || uidSent !== metadataOf(stored)['uid'])) return status(409, 'Conflict')
 			if (stored === undefined) {
 				const object = created(parsed, body, parsed.name)
 				objects.set(parsed.path, object)

@@ -2,8 +2,16 @@
 // policy, a second one changes nothing, one somebody else made is never taken over, a policy that admits traffic is
 // refused, and an environment's claims are answered from the cluster without a write.
 
-import { deploymentAddress, kubernetesClient, kubernetesPath, namespaceAddress, networkPolicyAddress, secretAddress } from '@fabrika/kubernetes'
-import { fakeKubernetes } from '@fabrika/kubernetes/testing'
+import {
+	deploymentAddress,
+	jobAddress,
+	kubernetesClient,
+	kubernetesPath,
+	namespaceAddress,
+	networkPolicyAddress,
+	secretAddress,
+} from '@fabrika/kubernetes'
+import { FAKE_KUBERNETES_TOKEN, fakeKubernetes, finishJob } from '@fabrika/kubernetes/testing'
 import {
 	type ProviderDeploymentNamespace,
 	ProviderNamespaceError,
@@ -22,6 +30,8 @@ const NAME = 'n6-shared-prod'
 const NAMESPACE = kubernetesPath(namespaceAddress(NAME))
 const POLICY = kubernetesPath(networkPolicyAddress(NAME, GCP_DENY_POLICY))
 const signal = new AbortController().signal
+/** What a delete somebody else sends carries, as the fake checks it. */
+const DELETE_HEADERS = { authorization: `Bearer ${FAKE_KUBERNETES_TOKEN}`, accept: 'application/json' }
 
 function setup() {
 	const cluster = fakeKubernetes()
@@ -154,6 +164,32 @@ describe('a Google Cloud namespace', () => {
 		expect(cluster.get(POLICY)).toBeUndefined()
 	})
 
+	test('one deleted, or replaced by somebody else, after its labels were read is not written to', async () => {
+		for (const replaced of [true, false]) {
+			const { cluster } = setup()
+			const metadata = { name: NAME, uid: 'uid-made', resourceVersion: '1', labels: gcpNamespaceLabels('shared', 'prod') }
+			cluster.seed(NAMESPACE, { apiVersion: 'v1', kind: 'Namespace', metadata })
+			const other = { apiVersion: 'v1', kind: 'Namespace', metadata: { name: NAME, uid: 'uid-other', resourceVersion: '2' } }
+			const raced = gcpNamespaceCapabilities({
+				installation,
+				kubernetes: kubernetesClient({
+					credentials: cluster.credentials,
+					fetch: async (url, init) => {
+						if (init.method === 'PATCH' && new URL(url).pathname === NAMESPACE) {
+							await cluster.fetch(url, { ...init, method: 'DELETE', body: undefined, headers: DELETE_HEADERS })
+							if (replaced) cluster.seed(NAMESPACE, other)
+						}
+						return cluster.fetch(url, init)
+					},
+				}),
+			})
+			const error = await failure(raced.reconcile(mutation(planned({ capabilities: raced }))))
+			expect(error).toMatchObject({ code: 'gcpNamespaceReplaced', retryable: true })
+			expect(cluster.get(NAMESPACE)).toEqual(replaced ? other : undefined)
+			expect(cluster.get(POLICY)).toBeUndefined()
+		}
+	})
+
 	test('a policy edited to admit traffic is refused, not reported as closed', async () => {
 		const context = setup()
 		const namespace = planned(context)
@@ -218,7 +254,7 @@ describe("an environment's claims", () => {
 			artifact: { provider: 'gcp', version: 1, payload: {} },
 		},
 	}
-	const claims = ['deployment:e5-notes-prod', 'service:e5-notes-prod', 'networkpolicy:e5-notes-prod', 'secrets:e5-notes-prod']
+	const claims = ['deployment', 'service', 'networkpolicy', 'secrets', 'jobs'].map((kind) => `${kind}:e5-notes-prod`)
 
 	test('are each answered from the cluster, without a write', async () => {
 		const context = setup()
@@ -227,7 +263,7 @@ describe("an environment's claims", () => {
 		expect(capabilities.registrationResourceClaims(registration)).toEqual(claims)
 		const answered = async () => (await capabilities.claimedResources?.({ namespace, resourceKeys: claims, signal }))?.map(({ exists }) => exists)
 		// Without its Kubernetes namespace nothing of the environment is there.
-		expect(await answered()).toEqual([false, false, false, false])
+		expect(await answered()).toEqual([false, false, false, false, false])
 
 		const { labels } = gcpEnvironmentResources('notes', 'prod')
 		const object = (name: string, of: Readonly<Record<string, string>>) => ({
@@ -236,10 +272,22 @@ describe("an environment's claims", () => {
 		cluster.seed(kubernetesPath(deploymentAddress(NAME, 'e5-notes-prod')), object('e5-notes-prod', labels))
 		// Another environment's Secret is not this one's.
 		cluster.seed(kubernetesPath(secretAddress(NAME, 's4-crm-prod')), object('s4-crm-prod', gcpEnvironmentResources('crm', 'prod').labels))
-		expect(await answered()).toEqual([true, false, false, false])
+		expect(await answered()).toEqual([true, false, false, false, false])
 		cluster.seed(kubernetesPath(secretAddress(NAME, 's5-notes-prod-8e4b1f07')), object('s5-notes-prod-8e4b1f07', labels))
-		expect(await answered()).toEqual([true, false, false, true])
+		expect(await answered()).toEqual([true, false, false, true, false])
 		expect(context.writes()).toEqual([])
+	})
+
+	test('hold its names while a migration of a cancelled run still runs, and no longer once it ended', async () => {
+		const context = setup()
+		const namespace = planned(context)
+		const job = kubernetesPath(jobAddress(NAME, 'm5-notes-prod-8e4b1f07'))
+		const { labels } = gcpEnvironmentResources('notes', 'prod')
+		context.cluster.seed(job, { metadata: { name: 'm5-notes-prod-8e4b1f07', uid: 'uid-job', resourceVersion: '1', labels } })
+		const exists = async () => (await context.capabilities.claimedResources?.({ namespace, resourceKeys: claims, signal }))?.map((one) => one.exists)
+		expect(await exists()).toEqual([false, false, false, false, true])
+		finishJob(context.cluster, job, 'failed')
+		expect(await exists()).toEqual([false, false, false, false, false])
 	})
 
 	test('of a kind or name this provider does not make have no answer', async () => {
