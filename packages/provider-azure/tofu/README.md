@@ -69,8 +69,8 @@ The output `fabrika_coordinates` is the envelope fabrika reads (`readAzureCoordi
 names of the database server and the storage account, and Control's identity. It holds no credential. `tofu output -json` prints it.
 
 Removing either resource group, the registry, the database server or the storage account ends the installation or loses
-its data: every namespace's environment, every image, Control's identity and the platform's data are in them. All five
-are under `prevent_destroy`, so a plan that would delete or replace one (a changed `resource_group`,
+its data: every namespace's environment, every image, Control's identity and the platform's data are in them. All five,
+and the storage account's containers, are under `prevent_destroy`, so a plan that would delete or replace one (a changed `resource_group`,
 `platform_resource_group`, `location`, `registry`, `database_server` or `storage_account` among them) stops. The database server also has a delete lock, which stops a deletion
 from outside the module, its resource group's included. Removing the installation on purpose means editing the module.
 

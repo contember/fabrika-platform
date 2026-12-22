@@ -79,7 +79,13 @@ purpose, delete the lock first.
 that service's identity alone. It takes no access key and no signature made with one; its address is public, and a request
 without a token of an identity with a role is refused. To look into it yourself, give yourself `Storage Blob Data Reader`
 on it: owning the subscription does not open the data. A deleted or overwritten blob can be brought back for 7 days. The
-data is kept in one datacenter (`Standard_LRS`).
+data is kept in one datacenter (`Standard_LRS`). Each of the two services can also delete its own container, which can be
+brought back for the same 7 days.
+
+**The storage account has no delete lock**, unlike the database server: a lock would also stop anyone from changing who
+reaches a container. The server's lock keeps the whole resource group, but the account alone can be deleted, by anyone
+with the right to. The 7 days do not help then, because they are the account's own. Microsoft can recover a deleted
+account within 14 days at best and does not promise it.
 
 **Deploy the template once.** Whether a second deployment leaves the subnets Control made in place is not verified: a
 virtual network sent without its subnets has removed them in older API versions. Until that is seen on a live
@@ -102,8 +108,9 @@ installation's whole life.
   The role still covers every container app, job and identity of that group, whoever made it. It gives nothing in the
   platform's group, where the platform's identities are.
 - `Role Based Access Control Administrator` on the registry, under a condition: Control may assign and remove one
-  role only (`Container Registry Repository Reader`) and only for service principals. Control gives that role to each
-  environment's identity under a second condition that names the environment's own repository.
+  role only (`Container Registry Repository Reader`), only for service principals, and never for a platform service's
+  identity: it cannot take a service's right to pull its image. Control gives that role to each environment's identity
+  under a second condition that names the environment's own repository.
 - `Container Registry Repository Writer` on the registry, under a condition: Control's identity reads and writes the
   applications' repositories (those starting `fabrika/apps/`) and no other. A build runs in the registry as its
   caller, Control, because in this registry's mode a run has no access to the registry of its own; this role is what

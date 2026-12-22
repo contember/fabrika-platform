@@ -385,10 +385,16 @@ describe('the foundation template', () => {
 				roleDefinitionId: `[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', '${ROLE_ASSIGNER_ROLE}')]`,
 				principalId: principal,
 				principalType: 'ServicePrincipal',
-				condition: roleAssignerCondition(),
 				conditionVersion: '2.0',
 			},
 		})
+		// The condition is an expression that puts the four principals into the text, whose quotes are doubled in it.
+		const services = ['controlPrincipalId', 'iamPrincipalId', 'operationsPrincipalId', 'proxyPrincipalId']
+		const condition = roleAssignerCondition(['PLATFORM_PRINCIPALS']).replaceAll("'", "''")
+		expect(assigner).toHaveProperty(
+			['properties', 'condition'],
+			`[replace('${condition}', 'PLATFORM_PRINCIPALS', join(createArray(${services.map((name) => `parameters('${name}')`).join(', ')}), ', '))]`,
+		)
 		// A build's run pushes as Control: the writer role on the registry, held to the applications' repositories.
 		expect(writer).toMatchObject({
 			scope: 'Microsoft.ContainerRegistry/registries/fabrikaprod',
@@ -415,10 +421,13 @@ describe('the foundation template', () => {
 		expect(CONTROL_REPOSITORY_PREFIX.endsWith('/')).toBe(true)
 	})
 
-	test('the condition admits a write and a delete for the repository reader and a service principal only', () => {
-		const condition = roleAssignerCondition()
+	test("the condition admits a write and a delete for the repository reader and a service principal that is no platform service's", () => {
+		const principals = ['00000000-0000-4000-8000-000000000001', '00000000-0000-4000-8000-000000000002']
+		const condition = roleAssignerCondition(principals)
 		const constrained = (attribute: string): string =>
-			`(${attribute}[Microsoft.Authorization/roleAssignments:RoleDefinitionId] ForAnyOfAnyValues:GuidEquals {${REPOSITORY_READER_ROLE}} AND ${attribute}[Microsoft.Authorization/roleAssignments:PrincipalType] ForAnyOfAnyValues:StringEqualsIgnoreCase {'ServicePrincipal'})`
+			`(${attribute}[Microsoft.Authorization/roleAssignments:RoleDefinitionId] ForAnyOfAnyValues:GuidEquals {${REPOSITORY_READER_ROLE}} AND ${attribute}[Microsoft.Authorization/roleAssignments:PrincipalType] ForAnyOfAnyValues:StringEqualsIgnoreCase {'ServicePrincipal'} AND ${attribute}[Microsoft.Authorization/roleAssignments:PrincipalId] ForAnyOfAllValues:GuidNotEquals {${
+				principals[0]
+			}, ${principals[1]}})`
 		const guarded = (action: string, attribute: string): string =>
 			`((!(ActionMatches{'Microsoft.Authorization/roleAssignments/${action}'})) OR ${constrained(attribute)})`
 		expect(condition).toBe([guarded('write', '@Request'), guarded('delete', '@Resource')].join(' AND '))

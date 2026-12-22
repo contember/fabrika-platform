@@ -24,7 +24,10 @@ import type { TemplateResource } from './group-template'
 import { AZURE_SERVICE_IDENTITIES, type AzureInstallationModel } from './model'
 
 export const STORAGE_API_VERSION = '2026-09-01'
-/** `Storage Blob Data Contributor`: reads, writes and deletes blobs, here of one container. */
+/**
+ * `Storage Blob Data Contributor`: reads, writes and deletes blobs, here of one container. It also covers the container
+ * itself, so a service can delete its own; the soft delete brings it back for a week.
+ */
 export const BLOB_CONTRIBUTOR_ROLE = 'ba92f5b4-2d11-453d-a403-e96b0029c9fe'
 /** How long a deleted or overwritten blob, and a deleted container, can be brought back. */
 export const PLATFORM_STORAGE_SOFT_DELETE_DAYS = 7

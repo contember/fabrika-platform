@@ -55,7 +55,8 @@ The design this page serves is [ADR-0096](../decisions/0096-the-azure-provider-c
     or overwritten blob is kept for 7 days;
   - the applications' group holds the virtual network, the registry in the `AbacRepositoryPermissions` mode, a custom
     role of the group with the actions Control's clients call and no other (`CONTROL_ACTIONS` in
-    `installation/template.ts`), the right to assign one role, the repository reader, on the registry, and the
+    `installation/template.ts`), the right to assign one role, the repository reader, on the registry and never to a
+    platform service's identity (so Control cannot take a service's right to pull its image), and the
     repository writer role on the applications' repositories (`fabrika/apps/`) alone, which a build's run pushes with.
     Each of the four platform identities also reads the platform's repositories (`fabrika/platform/`), which Control
     cannot write.
@@ -222,7 +223,8 @@ Open points of the foundation:
     a role assignment in the applications' group names an identity of the platform's group by its principal id alone,
     that the custom role admits every call
     Control makes (a deploy and a namespace from end to end), that Control can assign the repository reader role and
-    no other, and what a second deployment does to existing subnets.
+    no other, that it is refused when it deletes or rewrites a platform service's reader assignment, and what a second
+    deployment does to existing subnets.
     In the platform's group: that the managed environment comes up in its subnet, that a container's output arrives in
     the workspace through the diagnostic setting while local authentication is off, that the environment reaches the
     internet, and that a second deployment leaves the platform's subnets, which the template does write, in place.

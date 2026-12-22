@@ -85,6 +85,11 @@ resource "azurerm_storage_container" "platform" {
   name                  = each.key
   storage_account_id    = azurerm_storage_account.platform.id
   container_access_type = "private"
+
+  lifecycle {
+    # A container that is renamed or dropped goes with everything in it; the account's own guard does not cover it.
+    prevent_destroy = true
+  }
 }
 
 # Each container is one service's, and no other's identity reaches it.

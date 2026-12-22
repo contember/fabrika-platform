@@ -117,15 +117,24 @@ export type AzureFoundationTemplate = {
 const SUBSCRIPTION_SCHEMA = 'https://schema.management.azure.com/schemas/2018-05-01/subscriptionDeploymentTemplate.json#'
 
 /**
- * The condition of Control's right to assign roles: a write or a delete of a role assignment is allowed only for the
- * repository reader role and a service principal. Microsoft's form for "constrain roles and principal types".
+ * What stands for the platform services' principals in the assigner's condition until Azure has made them. The template
+ * replaces it at the deployment, and the OpenTofu module at the plan.
  */
-export function roleAssignerCondition(): string {
+export const PLATFORM_PRINCIPALS_PLACEHOLDER = 'PLATFORM_PRINCIPALS'
+
+/**
+ * The condition of Control's right to assign roles: a write or a delete of a role assignment is allowed only for the
+ * repository reader role and a service principal that is none of `platformPrincipals`. Without the last part Control
+ * could take a platform service's right to pull its image, by deleting the assignment or by writing another condition
+ * over it. Microsoft's forms for "constrain roles and principal types" and "allow all except specific".
+ */
+export function roleAssignerCondition(platformPrincipals: readonly string[]): string {
 	const constrained = (attribute: '@Request' | '@Resource'): string => {
 		const of = `${attribute}[Microsoft.Authorization/roleAssignments`
 		const role = `${of}:RoleDefinitionId] ForAnyOfAnyValues:GuidEquals {${REPOSITORY_READER_ROLE}}`
-		const principal = `${of}:PrincipalType] ForAnyOfAnyValues:StringEqualsIgnoreCase {'ServicePrincipal'}`
-		return `(${role} AND ${principal})`
+		const type = `${of}:PrincipalType] ForAnyOfAnyValues:StringEqualsIgnoreCase {'ServicePrincipal'}`
+		const principal = `${of}:PrincipalId] ForAnyOfAllValues:GuidNotEquals {${platformPrincipals.join(', ')}}`
+		return `(${role} AND ${type} AND ${principal})`
 	}
 	const write = `((!(ActionMatches{'Microsoft.Authorization/roleAssignments/write'})) OR ${constrained('@Request')})`
 	const remove = `((!(ActionMatches{'Microsoft.Authorization/roleAssignments/delete'})) OR ${constrained('@Resource')})`
@@ -150,6 +159,14 @@ function repositoryPrefixCondition(actions: readonly string[], prefix: string): 
  * them the repository's name starts with the platform's prefix. So no service reads an application's image.
  */
 export const platformReadCondition = (): string => repositoryPrefixCondition(['content/read', 'metadata/read'], PLATFORM_REPOSITORY_PREFIX)
+
+/** The assigner's condition as the applications' template holds it: an expression over the four principals it is given. */
+function roleAssignerConditionExpression(): string {
+	// A quote inside a string of the template language is doubled.
+	const condition = roleAssignerCondition([PLATFORM_PRINCIPALS_PLACEHOLDER]).replaceAll("'", "''")
+	const principals = PLATFORM_IDENTITIES.map((service) => `parameters('${platformPrincipalName(service)}')`)
+	return `[replace('${condition}', '${PLATFORM_PRINCIPALS_PLACEHOLDER}', join(createArray(${principals.join(', ')}), ', '))]`
+}
 
 /** The parameter of the applications' group's template that carries Control's principal, from the platform's deployment. */
 export const CONTROL_PRINCIPAL_PARAMETER = platformPrincipalName('control')
@@ -217,7 +234,7 @@ export function azureApplicationsGroupTemplate(model: AzureInstallationModel): A
 					roleDefinitionId: role(ROLE_ASSIGNER_ROLE),
 					principalId: principal,
 					principalType: 'ServicePrincipal',
-					condition: roleAssignerCondition(),
+					condition: roleAssignerConditionExpression(),
 					conditionVersion: '2.0',
 				},
 			},

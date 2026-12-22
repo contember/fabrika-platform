@@ -18,7 +18,13 @@ import { AZURE_COORDINATES_OUTPUT, type AzureCoordinates, parseAzureCoordinates 
 import { azureInstallationModel } from '../../installation/model'
 import { BLOB_CONTRIBUTOR_ROLE, PLATFORM_IDENTITIES, platformIdentities, type PlatformIdentity } from '../../installation/platform-storage'
 import { azurePlatformGroupTemplate } from '../../installation/platform-template'
-import { azureApplicationsGroupTemplate, azureFoundationTemplate, REPOSITORY_WRITER_ROLE, ROLE_ASSIGNER_ROLE } from '../../installation/template'
+import {
+	azureApplicationsGroupTemplate,
+	azureFoundationTemplate,
+	REPOSITORY_WRITER_ROLE,
+	ROLE_ASSIGNER_ROLE,
+	roleAssignerCondition,
+} from '../../installation/template'
 
 const TOFU = process.env['FABRIKA_TEST_TOFU_BIN'] ?? ''
 const TOFU_DIR = resolve(import.meta.dir, '../../../tofu')
@@ -117,7 +123,8 @@ function expectedDocuments(): Readonly<Record<string, unknown>> {
 		'actions': field(definition, 'properties', 'permissions', 0, 'actions'),
 		'address-space': field(ofType('Microsoft.Network/virtualNetworks')[0], 'properties', 'addressSpace', 'addressPrefixes'),
 		'coordinates': { provider: 'azure', version: 1, payload: EXPECTED },
-		'role-assigner': field(assignment(ROLE_ASSIGNER_ROLE), 'properties', 'condition'),
+		// The template's is an expression over the principals; `installation.test.ts` holds that it comes to this.
+		'role-assigner': roleAssignerCondition(PLATFORM_IDENTITIES.map((identity) => PRINCIPALS[identity])),
 		'repository-writer': field(assignment(REPOSITORY_WRITER_ROLE), 'properties', 'condition'),
 		'platform-reader': field(assignment(REPOSITORY_READER_ROLE), 'properties', 'condition'),
 	}

@@ -107,13 +107,14 @@ resource "azurerm_role_assignment" "control" {
   principal_type     = "ServicePrincipal"
 }
 
-# Control may assign one role on the registry, the repository reader, and to service principals only.
+# Control may assign one role on the registry, the repository reader, and to service principals only, none of them a
+# platform service's: it cannot take a service's right to pull its image.
 resource "azurerm_role_assignment" "role_assigner" {
   scope              = azurerm_container_registry.registry.id
   role_definition_id = "${local.builtin_role}/${local.foundation.role_assigner.role_id}"
   principal_id       = azurerm_user_assigned_identity.control.principal_id
   principal_type     = "ServicePrincipal"
-  condition          = local.foundation.role_assigner.condition
+  condition          = replace(local.foundation.role_assigner.condition, "PLATFORM_PRINCIPALS", join(", ", values(local.platform_principals)))
   condition_version  = local.foundation.role_assigner.condition_version
 }
 

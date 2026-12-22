@@ -22,7 +22,7 @@ import {
 	platformPrincipalName,
 } from '../installation/platform-storage'
 import { azurePlatformGroupTemplate, PLATFORM_ENVIRONMENT_SUBNET } from '../installation/platform-template'
-import { azureApplicationsGroupTemplate, REPOSITORY_WRITER_ROLE, ROLE_ASSIGNER_ROLE } from '../installation/template'
+import { azureApplicationsGroupTemplate, PLATFORM_PRINCIPALS_PLACEHOLDER, REPOSITORY_WRITER_ROLE, ROLE_ASSIGNER_ROLE } from '../installation/template'
 
 export const FOUNDATION_FILE = resolve(import.meta.dir, '../../tofu/installation/generated/foundation.json')
 
@@ -41,6 +41,7 @@ export interface AzureFoundationFacts {
 		readonly description: string
 		readonly actions: readonly string[]
 	}
+	/** Its condition names the platform services' principals by `PLATFORM_PRINCIPALS`, which the module replaces. */
 	readonly role_assigner: { readonly role_id: string; readonly condition: string; readonly condition_version: string }
 	readonly repository_writer: { readonly role_id: string; readonly condition: string; readonly condition_version: string }
 	/** The role Control may assign under the assigner's condition: the reader of an environment's own repository. */
@@ -286,6 +287,20 @@ function platformFacts(template: AzureGroupTemplate): AzureFoundationFacts['plat
 	}
 }
 
+/**
+ * The assigner's condition with its placeholder, out of the template's expression. The module puts every platform
+ * service's principal in the placeholder's place, so an expression that puts anything else there is refused.
+ */
+function assignerCondition(expression: string): string {
+	const every = PLATFORM_IDENTITIES.map((service) => `parameters('${platformPrincipalName(service)}')`).join(', ')
+	const start = "[replace('"
+	const end = `', '${PLATFORM_PRINCIPALS_PLACEHOLDER}', join(createArray(${every}), ', '))]`
+	if (!expression.startsWith(start) || !expression.endsWith(end)) {
+		throw new Error("tofu: the assigner's condition does not name every platform service as the module does")
+	}
+	return expression.slice(start.length, -end.length).replaceAll("''", "'")
+}
+
 /** The facts, read out of the template rendered for a witness model: none of them depends on the model's values. */
 export function azureFoundationFacts(): AzureFoundationFacts {
 	const witness = azureInstallationModel({ location: 'westeurope', resourceGroup: 'fabrika-witness', registry: 'fabrikawitness' })
@@ -320,12 +335,13 @@ export function azureFoundationFacts(): AzureFoundationFacts {
 			condition_version: text(properties['conditionVersion'], 'condition version'),
 		}
 	}
+	const assigner = assignment(ROLE_ASSIGNER_ROLE, ['control'])
 	return {
 		control_role: {
 			description: text(role['description'], 'role description'),
 			actions: texts(record(permissions, 'permissions')['actions'], 'actions'),
 		},
-		role_assigner: assignment(ROLE_ASSIGNER_ROLE, ['control']),
+		role_assigner: { ...assigner, condition: assignerCondition(assigner.condition) },
 		repository_writer: assignment(REPOSITORY_WRITER_ROLE, ['control']),
 		repository_reader_role_id: REPOSITORY_READER_ROLE,
 		registry: {
