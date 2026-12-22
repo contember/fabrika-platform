@@ -3,8 +3,8 @@
 The infrastructure of a Google Cloud installation. On Google Cloud this module is the only way to make it
 ([ADR-0101](../../../docs/decisions/0101-the-google-cloud-provider-runs-on-gke-autopilot-without-an-sdk.md), decision 6).
 
-**Not usable on its own yet, and never applied.** No installation runs on Google Cloud, and no `fabrika platform` command
-reads what this module makes. CI checks that it is formatted and valid, and plans it with a mock Google provider
+**Never applied.** No installation runs on Google Cloud. `fabrika platform install --provider=gcp` brings the platform up on
+what this module makes; `fabrika platform guide --provider=gcp` has the whole procedure. CI checks that it is formatted and valid, and plans it with a mock Google provider
 (`installation/tests/`), which reaches no project. Whether Google takes each setting, role and permission is for the first
 installation to show; [what to check](#to-check-on-the-first-installation) is listed below.
 
@@ -38,7 +38,7 @@ OpenTofu `1.13.2` (`.opentofu-version`), the `hashicorp/google` provider at exac
   service account key.
 - **The balancer's address, TLS policy** (1.2 at least) **and certificate map.** The Gateway that uses them is an object of
   the cluster, so it is not here: `src/installation/cluster.ts` renders it with Control's rights in the cluster, and
-  `src/installation/apply.ts` applies both. No command runs that yet.
+  `src/installation/apply.ts`, which `platform install` and `upgrade` run, applies both.
 
 - **The secret of the installation's credentials**, in Secret Manager and in the installation's region alone. The module
   makes it empty; the installation writes one document into it (`src/installation/platform-credentials.ts`), which is the
@@ -73,7 +73,8 @@ The ranges (`node_range`, `pod_range`, `database_range`) must not overlap each o
 connected to. No application's pod reaches `database_range`, except its own database there: put nothing else in it.
 
 The output `fabrika_coordinates` is the envelope fabrika reads (`readGcpCoordinates` in
-`src/installation/coordinates.ts`). It holds names and one public address, no credential. `tofu output -json` prints it.
+`src/installation/coordinates.ts`). It holds names and one public address, no credential. Save what `tofu output -json`
+prints in a file, which `install`, `upgrade` and `admin` take as `--coordinates`.
 
 The network, the cluster, the image repository, the platform's two buckets, its database and its credentials' secret, the
 balancer's address and the certificate map are under `prevent_destroy`, so a plan that would delete or replace one (a changed `region`,
@@ -89,6 +90,9 @@ network while one of them has an endpoint in it.
 - Control's role is enough for a build and its cancel, a certificate with its map entry, and a database, and the build
   account's for a whole build. Google's guide gives the build account Storage Admin on the log bucket and Object Viewer on
   the sources; here it gets less: it writes, lists and deletes logs but reads none, and does not list the sources.
+- An owner of the project reaches the cluster through its DNS endpoint with the token of `gcloud config config-helper`,
+  whose certificate is one of a public authority, and may ask the API server there as Control's service account
+  (`Impersonate-User`), which Control's start waits on (`src/installation/operator-access.ts`, `apply.ts`).
 - An owner of the project uploads an archive to the sources bucket and starts a build as the build account, and both
   images of the platform are built within the hour (`src/installation/images.ts`).
 - A caller that may not list a bucket gets 403 for an object that is not there. Control and Operations may list the buckets

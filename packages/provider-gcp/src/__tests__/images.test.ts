@@ -144,7 +144,9 @@ describe("the platform's images", () => {
 
 	test('one that fails cancels the other, and is the error', async () => {
 		const { input, cancelled } = project({ services: ['running'], proxy: ['running', 'failed'] })
-		await expect(buildGcpPlatformImages(input)).rejects.toThrow(
+		// Even while Google's list does not show it yet.
+		const builds = { ...input.builds, findBuilds: async () => [] }
+		await expect(buildGcpPlatformImages({ ...input, builds })).rejects.toThrow(
 			"the proxy image's build proxy-1 ended as failed (USER_BUILD_STEP). Its log is gs://fabrika-prod-build-logs/log-proxy-1.txt",
 		)
 		expect(cancelled).toEqual(['services-1'])

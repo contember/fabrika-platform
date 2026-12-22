@@ -1,10 +1,11 @@
 // Brings the platform up on Google Cloud, or to another release, in the order each step needs the one before: what
-// `platform install` and `platform upgrade` will both run, with the operator's own credentials. The infrastructure is not
-// in it: the operator applies the OpenTofu module themselves, and its coordinates name everything here. Every step may be
-// run again, so a run that stopped part way is.
+// `platform install` and `platform upgrade` both run (`run.ts`), with the operator's own credentials. The infrastructure is
+// not in it: the operator applies the OpenTofu module themselves, and its coordinates name everything here. Every step may
+// be run again, so a run that stopped part way is.
 //
-// 1. **What stops a run before it changes anything**: a platform database that does not serve, and services whose
-//    credentials are gone from Secret Manager, which an install would replace with new ones that open nothing.
+// 1. **What stops a run before it changes anything**: a platform database that does not serve, a cluster that does not let
+//    the operator in, and services whose credentials are gone from Secret Manager, which an install would replace with new
+//    ones that open nothing. Then the operator is asked, once.
 // 2. **The hosts' certificates and the credentials** (`platform-hosts.ts`, `platform-credentials.ts`). An install's hosts
 //    come first, so one that an application holds is refused before the choices are written.
 // 3. **The images**, which the caller builds, and every object rendered, so an input one of them refuses stops the run
@@ -56,7 +57,13 @@ import type { SecretManagerClient } from '../google/secret-manager'
 import { GCP_PROXY_NAME } from '../proxy'
 import { GCP_CONTROL_PROBE, type GcpClusterObject, gcpClusterObjects } from './cluster'
 import type { GcpCoordinates } from './coordinates'
-import { type GcpInstallationChoices, gcpPlatformVariables, type GcpVariablesInput, settleGcpCredentials } from './platform-credentials'
+import {
+	type GcpInstallationChoices,
+	gcpPlatformVariables,
+	type GcpVariablesInput,
+	readGcpCredentials,
+	settleGcpCredentials,
+} from './platform-credentials'
 import {
 	GCP_DATABASE_SETUP_LABELS,
 	GCP_DATABASE_SETUP_PREFIX,
@@ -93,10 +100,23 @@ export interface GcpPlatformImages {
 	readonly deployed: GcpVariablesInput['deployed']
 }
 
+/** An install names every choice. An upgrade keeps those of the installation's document, but for MCP authoring if it names it. */
+export type GcpPlatformOperation =
+	| { readonly kind: 'install'; readonly choices: GcpInstallationChoices }
+	| { readonly kind: 'upgrade'; readonly mcp?: boolean }
+
+/** What the operator is asked about. */
+export interface GcpPlatformPlan {
+	readonly choices: GcpInstallationChoices
+	/** The installation has its credentials already, so an install changes the choices of one that is there. */
+	readonly installed: boolean
+}
+
 export interface GcpPlatformApplyInput {
 	readonly coordinates: GcpCoordinates
-	/** An install's. An upgrade leaves them out, and those of the installation's document stand. */
-	readonly choices?: GcpInstallationChoices
+	readonly operation: GcpPlatformOperation
+	/** Asked once, after every check and before the first change. */
+	readonly approve: (plan: GcpPlatformPlan) => Promise<boolean>
 	/** The Bun image an application's build starts from, by digest. */
 	readonly baseImage: string
 	/** The release's commit, which the images are built from. */
@@ -157,18 +177,27 @@ function startRun(input: GcpPlatformApplyInput): Run {
 	}
 }
 
-/** The host of the platform's database, once it is sure that a run may go on. */
-async function checkedDatabase({ input, namespace, signal, sent }: Run): Promise<string> {
+/** The host of the platform's database, once it is sure that a run may go on, and whether the installation has its credentials. */
+async function checkedDatabase({ input, namespace, signal, sent }: Run): Promise<{ readonly host: string; readonly installed: boolean }> {
 	const { coordinates: { databaseInstance, credentialsSecret }, databases, secrets, kubernetes } = input
 	const instance = await sent(() => databases.getInstance(databaseInstance, signal))
 	if (instance === null) throw new Error(`gcp: there is no Cloud SQL instance ${databaseInstance}: apply the OpenTofu module first`)
 	if (instance.state !== 'ready' || instance.host === null) throw new Error(`gcp: the Cloud SQL instance ${databaseInstance} does not serve yet`)
 	const held = await sent(() => secrets.readVersion(credentialsSecret, 1, signal))
-	// IAM is the first service a run writes, and none is written before the credentials.
-	if (held === null && await sent(() => readDeployment(kubernetes, namespace, 'iam', signal)) !== null) {
+	// IAM is the first service a run writes, and none is written before the credentials. Asked in any case, so an operator the
+	// cluster does not let in learns it here and not after the images are built.
+	const iam = await sent(() => readDeployment(kubernetes, namespace, 'iam', signal))
+	if (held === null && iam !== null) {
 		throw new Error(`gcp: the platform's services exist and the secret ${credentialsSecret} holds none of their credentials: restore it`)
 	}
-	return instance.host
+	return { host: instance.host, installed: held !== null }
+}
+
+/** The choices the run is for, read and not written. */
+async function plannedChoices({ input: { operation, secrets, coordinates }, signal, sent }: Run): Promise<GcpInstallationChoices> {
+	if (operation.kind === 'install') return operation.choices
+	const { choices } = await sent(() => readGcpCredentials({ secrets, secret: coordinates.credentialsSecret, signal }))
+	return operation.mcp === undefined ? choices : { ...choices, mcp: operation.mcp }
 }
 
 /** Where each host's certificate is, and what the operator has to add for those that wait. */
@@ -316,24 +345,24 @@ async function pruneSecrets({ input: { kubernetes }, namespace, signal, sent }: 
 	}
 }
 
-/** Installs the platform over its infrastructure, or upgrades it, and answers where the certificate of each host is. */
-export async function applyGcpPlatform(input: GcpPlatformApplyInput): Promise<readonly GcpPlatformHost[]> {
+/**
+ * Installs the platform over its infrastructure, or upgrades it, and answers where the certificate of each host is; `null`
+ * when the operator said no, and nothing was changed.
+ */
+export async function applyGcpPlatform(input: GcpPlatformApplyInput): Promise<readonly GcpPlatformHost[] | null> {
 	const { coordinates, baseImage, commitSha, log } = input
 	const run = startRun(input)
 	const { signal } = run
 
-	const databaseHost = await checkedDatabase(run)
-	if (input.choices !== undefined) await lookAtHosts(run, input.choices.hosts)
-	const credentials = await settleGcpCredentials({
-		secrets: input.secrets,
-		secret: coordinates.credentialsSecret,
-		log,
-		signal,
-		...(input.choices === undefined ? {} : { choices: input.choices }),
-	})
-	const { choices, generated } = credentials
+	const { host: databaseHost, installed } = await checkedDatabase(run)
+	const choices = await plannedChoices(run)
 	const { hosts } = choices
-	if (input.choices === undefined) await lookAtHosts(run, hosts)
+	if (!await input.approve({ choices, installed })) return null
+
+	await lookAtHosts(run, hosts)
+	// The choices the operator approved, so a run that wrote others meanwhile is not taken for this one's.
+	const credentials = await settleGcpCredentials({ secrets: input.secrets, secret: coordinates.credentialsSecret, log, signal, choices })
+	const { generated } = credentials
 
 	const { servicesDigest, proxyDigest, deployed } = await input.images(choices)
 	const variables = gcpPlatformVariables({ credentials, databaseHost, deployed })

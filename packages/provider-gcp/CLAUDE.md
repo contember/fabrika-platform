@@ -97,7 +97,7 @@ bun test
   response instead of 30 seconds.
 - **`tofu/`** ([its README](tofu/README.md)) and **`installation/coordinates.ts`**: the installation's infrastructure as
   one OpenTofu root module, the only path on Google Cloud, and the strict reader of the one output it answers
-  (`readGcpCoordinates`, and `gcpControlVariables` for Control's container). Nothing runs either yet. **A client that
+  (`readGcpCoordinates`, and `gcpControlVariables` for Control's container). **A client that
   makes a new kind of call needs its permission in `tofu/installation/access.tf`**, and the module's tests list it again.
   `bun run tofu:check` plans the module with a mock provider; it needs `tofu`, so CI's `tofu` job is where it always runs.
 - **`installation/cluster.ts`**: what the installation needs inside the cluster (`gcpClusterObjects`): the platform's own
@@ -128,8 +128,14 @@ bun test
   reads it; a service gets its own credentials in a Secret of the cluster.
 - **`installation/apply.ts`**: the platform's run (`applyGcpPlatform`), an install's and an upgrade's alike: it applies
   all of the above in the order its header gives, and every step may be run again. **It starts no Control before the
-  cluster refused Control a namespace that is no application's**: keep that check ahead of the services. No command calls
-  it yet.
+  cluster refused Control a namespace that is no application's**: keep that check ahead of the services. The operator is
+  asked once, after the checks that change nothing and before the first change: a new step that changes something goes
+  after the question.
+- **`installation/index.ts`** (`@fabrika/provider-gcp/installation`): the commands `platform install`, `upgrade`, `admin`
+  and `guide`. `options.ts` is what they take, `run.ts` the two with the operator's clients, `admin.ts` the registration
+  and the first administrator, `guide.md` the operator's procedure, which changes with them. No `init` yet.
+- **`installation/operator-access.ts`** and **`google/container.ts`**: the operator's tokens, from their own `gcloud`, and
+  the cluster's DNS endpoint, which the same token opens. The endpoint's name is checked before the token goes to it.
 
 ## Invariants
 

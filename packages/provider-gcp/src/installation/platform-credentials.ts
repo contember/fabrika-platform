@@ -176,8 +176,8 @@ export interface GcpCredentialsInput {
 	readonly secrets: SecretManagerClient
 	/** The secret the module made (`GcpCoordinates.credentialsSecret`). */
 	readonly secret: string
-	/** An install's; left out, the document's stand. */
-	readonly choices?: GcpInstallationChoices
+	/** What the document is to say: an install's own, or for an upgrade what `readGcpCredentials` answered. */
+	readonly choices: GcpInstallationChoices
 	readonly log: (line: string) => void
 	readonly signal?: AbortSignal
 	/** What a fresh installation is given; a test's own. */
@@ -185,7 +185,9 @@ export interface GcpCredentialsInput {
 }
 
 /** The secret's first version and its newest, or `null` when it has none. Both are read by their number. */
-async function heldVersions({ secrets, secret, signal }: GcpCredentialsInput): Promise<{ first: SecretVersion; newest: SecretVersion } | null> {
+async function heldVersions(
+	{ secrets, secret, signal }: Pick<GcpCredentialsInput, 'secrets' | 'secret' | 'signal'>,
+): Promise<{ first: SecretVersion; newest: SecretVersion } | null> {
 	const first = await secrets.readVersion(secret, 1, signal)
 	if (first === null) return null
 	// `latest` may lag, so it only saves reading the versions before it.
@@ -197,19 +199,27 @@ async function heldVersions({ secrets, secret, signal }: GcpCredentialsInput): P
 	}
 }
 
+/** The credentials the installation has, from its document. Nothing is written; without a document it throws. */
+export async function readGcpCredentials(input: Pick<GcpCredentialsInput, 'secrets' | 'secret' | 'signal'>): Promise<GcpPlatformCredentials> {
+	const versions = await heldVersions(input)
+	if (versions === null) {
+		throw new Error(
+			`gcp: the secret ${input.secret} is empty. Where the platform was installed before, check the project and restore the secret; run \`install\` only where no install has finished`,
+		)
+	}
+	return {
+		choices: parseCredentials(input.secret, versions.newest.text).choices,
+		generated: parseCredentials(input.secret, versions.first.text).generated,
+	}
+}
+
 /** The installation's credentials: the document's, or on the first install new ones, written before anything uses them. */
 export async function settleGcpCredentials(input: GcpCredentialsInput): Promise<GcpPlatformCredentials> {
 	const { secrets, secret, choices, signal } = input
 	const versions = await heldVersions(input)
 	const held = versions === null ? null : parseCredentials(secret, versions.newest.text)
 	const generated = versions === null ? (input.generate ?? generateGcpCredentials)() : parseCredentials(secret, versions.first.text).generated
-	const settledChoices = choices ?? held?.choices
-	if (settledChoices === undefined) {
-		throw new Error(
-			`gcp: the secret ${secret} is empty. Where the platform was installed before, check the project and restore the secret; run \`install\` only where no install has finished`,
-		)
-	}
-	const settled: GcpPlatformCredentials = { choices: settledChoices, generated }
+	const settled: GcpPlatformCredentials = { choices, generated }
 	const written = encodeGcpCredentials(settled)
 	if (held !== null && encodeGcpCredentials(held) === written) return held
 	const number = await secrets.addVersion(secret, written, signal)

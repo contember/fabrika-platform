@@ -3,8 +3,8 @@
 // one envelope under one output, `fabrika_coordinates`. The envelope holds names and one public address, never a
 // credential: no service account key exists, and Control's principal is a name.
 //
-// `platform install` and `upgrade` will read it and give Control's container the `FABRIKA_GCP_*` variables of
-// `gcpControlVariables`; neither exists yet.
+// `platform install` and `upgrade` read it from the file its output was saved in, and give Control's container the
+// `FABRIKA_GCP_*` variables of `gcpControlVariables`.
 
 import { PLATFORM_SERVICES } from '@fabrika/installation-init'
 import { isIPv4Block, isKubernetesName } from '@fabrika/kubernetes'

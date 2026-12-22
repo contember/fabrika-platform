@@ -28,6 +28,8 @@ const NAMESPACE = '/api/v1/namespaces/fabrika'
 const JOBS = '/apis/batch/v1/namespaces/fabrika/jobs/'
 const DEPLOYMENTS = '/apis/apps/v1/namespaces/fabrika/deployments/'
 
+type More = Partial<GcpPlatformApplyInput> & { readonly choices?: GcpInstallationChoices }
+
 /** An installation's project and cluster, whose controllers act whenever the run waits. */
 function platform() {
 	const databases = fakeDatabases()
@@ -67,8 +69,11 @@ function platform() {
 		}
 	}
 	let runs = 0
-	const release = (letter: string, more: Partial<GcpPlatformApplyInput> = {}): GcpPlatformApplyInput => ({
+	/** A run of `letter`'s release: an install with `choices`, an upgrade without. */
+	const release = (letter: string, { choices: installs, ...more }: More = {}): GcpPlatformApplyInput => ({
 		coordinates: COORDINATES,
+		operation: installs === undefined ? { kind: 'upgrade' } : { kind: 'install', choices: installs },
+		approve: async () => true,
 		baseImage: `docker.io/oven/bun@${digest('b')}`,
 		commitSha: letter.repeat(40),
 		kubernetes: kubernetesClient({
@@ -110,7 +115,7 @@ describe("the platform's run", () => {
 	test('installs in the order each step needs the one before', async () => {
 		const { cluster, changes, passwords, lines, versions, release } = platform()
 		const states = await applyGcpPlatform(release('a', { choices }))
-		expect(states.map(({ host, state }) => [host, state])).toEqual(Object.values(hosts).map((host) => [host, 'provisioning']))
+		expect(states?.map(({ host, state }) => [host, state])).toEqual(Object.values(hosts).map((host) => [host, 'provisioning']))
 		const at = (change: string): number => {
 			const index = changes.indexOf(change)
 			if (index === -1) throw new Error(`no ${change} in ${changes.join(', ')}`)
@@ -160,6 +165,32 @@ describe("the platform's run", () => {
 		expect(JSON.stringify(cluster.get(`${DEPLOYMENTS}control`))).toContain(digest('c'))
 		expect(versions).toHaveLength(1)
 		expect(new Set(passwords).size).toBe(1)
+	})
+
+	test('asks once what the run is for, and a no changes nothing', async () => {
+		const { changes, certificates, versions, release } = platform()
+		const asked: unknown[] = []
+		const ask = (answer: boolean): Partial<GcpPlatformApplyInput> => ({
+			approve: async (plan) => {
+				asked.push(plan)
+				return answer
+			},
+		})
+		expect(await applyGcpPlatform(release('a', { choices, ...ask(false) }))).toBeNull()
+		expect([changes.length, versions.length]).toEqual([0, 0])
+		expect(await certificates.client.getAuthorization(gcpHostResource(hosts.iam))).toBeNull()
+		await applyGcpPlatform(release('a', { choices, ...ask(true) }))
+
+		// An upgrade shows the document's choices, and changes MCP authoring alone.
+		const before = changes.length
+		expect(await applyGcpPlatform(release('c', { operation: { kind: 'upgrade', mcp: true }, ...ask(false) }))).toBeNull()
+		expect([changes.length, versions.length]).toEqual([before, 1])
+		await applyGcpPlatform(release('c', { operation: { kind: 'upgrade', mcp: true }, ...ask(true) }))
+		expect(versions).toHaveLength(2)
+		await applyGcpPlatform(release('c', ask(true)))
+		expect(versions).toHaveLength(2)
+		const changed = { choices: { ...choices, mcp: true }, installed: true }
+		expect(asked).toEqual([{ choices, installed: false }, { choices, installed: false }, changed, changed, changed])
 	})
 
 	test("deletes the route of a host given up and a Secret no version names, and nothing of anybody else's", async () => {
@@ -281,7 +312,7 @@ describe("the platform's run", () => {
 
 describe('what stops the run', () => {
 	/** Refused, with nothing changed anywhere. */
-	async function refused(given: ReturnType<typeof platform>, says: string, more: Partial<GcpPlatformApplyInput> = { choices }) {
+	async function refused(given: ReturnType<typeof platform>, says: string, more: More = { choices }) {
 		const { changes, versions } = given
 		const before = [changes.length, versions.length]
 		await expect(applyGcpPlatform(given.release('a', more))).rejects.toThrow(says)

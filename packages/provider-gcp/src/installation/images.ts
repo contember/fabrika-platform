@@ -155,18 +155,19 @@ async function build(input: GcpImagesBuildInput, image: Image, signal: AbortSign
 		image.variables,
 	)
 	let what = `the build of the ${image.name} image`
+	let started: CloudBuild | undefined
 	let ended: CloudBuild
 	try {
-		const started = await startGcpBuild(builds, request, input.sleep ?? abortableWait, signal)
+		started = await startGcpBuild(builds, request, input.sleep ?? abortableWait, signal)
 		what = `the ${image.name} image's build ${started.id}`
 		log(`gcp: building the ${image.name} image (build ${started.id})`)
 		ended = await finished(input, started, what, signal)
 	} catch (error) {
-		// Found by its tag, so one whose create got no answer is cancelled too. A courtesy: a build has its own limit.
+		// By its id, because the list may not show a new build yet; one whose create got no answer has only its tag to be
+		// found by. A courtesy: a build has its own limit.
 		const cleanup = AbortSignal.timeout(CLEANUP_TIMEOUT_MS)
-		await builds.findBuilds(gcpBuildTag(buildToken), cleanup)
-			.then((left) => Promise.all(left.map(({ id }) => builds.cancelBuild(id, cleanup))))
-			.catch(() => undefined)
+		const left = started === undefined ? builds.findBuilds(gcpBuildTag(buildToken), cleanup) : Promise.resolve([started])
+		await left.then((found) => Promise.all(found.map(({ id }) => builds.cancelBuild(id, cleanup)))).catch(() => undefined)
 		throw error
 	}
 	if (ended.state !== 'succeeded') {

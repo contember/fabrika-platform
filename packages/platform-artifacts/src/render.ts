@@ -15,7 +15,12 @@
 import { type Artifact, assertArtifactMatchesSchema, generatedArtifacts } from '@fabrika/provider-zerops/installation/topology'
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
-import { AWS_PLATFORM_CONSOLE_SCHEMA_PATH, AZURE_PLATFORM_CONSOLE_SCHEMA_PATH, platformConsoleSchemaArtifact } from './console-schema'
+import {
+	AWS_PLATFORM_CONSOLE_SCHEMA_PATH,
+	AZURE_PLATFORM_CONSOLE_SCHEMA_PATH,
+	GCP_PLATFORM_CONSOLE_SCHEMA_PATH,
+	platformConsoleSchemaArtifact,
+} from './console-schema'
 import {
 	AWS_PLATFORM_PROXY_MANIFEST_PATH,
 	AZURE_PLATFORM_PROXY_MANIFEST_PATH,
@@ -55,6 +60,7 @@ export const renderZeropsInstallation = (check: boolean): void => {
 		platformConsoleSchemaArtifact(),
 		platformConsoleSchemaArtifact(AWS_PLATFORM_CONSOLE_SCHEMA_PATH),
 		platformConsoleSchemaArtifact(AZURE_PLATFORM_CONSOLE_SCHEMA_PATH),
+		platformConsoleSchemaArtifact(GCP_PLATFORM_CONSOLE_SCHEMA_PATH),
 	]
 	const stale: string[] = []
 	for (const artifact of artifacts) {

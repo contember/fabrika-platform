@@ -7,6 +7,7 @@ import {
 	type GcpInstallationChoices,
 	gcpPlatformVariables,
 	generateGcpCredentials,
+	readGcpCredentials,
 	settleGcpCredentials,
 } from '../installation/platform-credentials'
 import { gcpDatabaseSetup } from '../installation/platform-database'
@@ -59,8 +60,11 @@ function fakeSecrets(versions: string[] = [], before: (request: string) => void 
 }
 
 const lines: string[] = []
-const settle = (secrets: GcpCredentialsInput['secrets'], more: Partial<GcpCredentialsInput> = {}) =>
-	settleGcpCredentials({ secrets, secret: SECRET, log: (line) => lines.push(line), ...more })
+/** An install's with `choices`, and an upgrade's, which reads them first, without. */
+const settle = async (secrets: GcpCredentialsInput['secrets'], more: Partial<GcpCredentialsInput> = {}) => {
+	const settled = more.choices ?? (await readGcpCredentials({ secrets, secret: SECRET })).choices
+	return settleGcpCredentials({ secrets, secret: SECRET, log: (line) => lines.push(line), ...more, choices: settled })
+}
 
 describe("the installation's credentials", () => {
 	test('an install writes them whole, and an upgrade reads the same and writes nothing', async () => {
