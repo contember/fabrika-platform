@@ -329,7 +329,9 @@ days, so the deploy takes nothing. Right before the first migration it checks th
 waits for the first backup of a new server, writes the moment into the run log, and otherwise fails the run with
 nothing deployed. An on-demand backup would add nothing to that, and Azure offers none at the burstable sizes, the
 default among them. Azure stores the last minutes of the server's log with a delay of up to five, so they would be lost
-only together with the server ([`azure-platform.md`](../reference/azure-platform.md)). On Cloudflare the
+only together with the server ([`azure-platform.md`](../reference/azure-platform.md)). On Google Cloud it is a moment too, and the deploy waits until
+Google says that the namespace's instance can be restored to it, at most 15 minutes. An on-demand backup there stays
+until somebody deletes it, and Control has no right to delete one. On Cloudflare the
 restore point is the bookmark the new version's migrating boot records just before its one transaction
 ([ADR-0069](0069-control-reaches-an-application-environments-object.md) §3), with no backup and no read-only window;
 for a candidate whose release does not record it, the read-only migration phase takes a backup

@@ -41,6 +41,20 @@ describe('a database instance', () => {
 		})
 	})
 
+	test('says what it can be restored to, or nothing yet', async () => {
+		const read = (answer: Readonly<Record<string, unknown>>) => {
+			const { options } = fakeGoogle({ [`GET ${ROOT}/n6-shared-prod/getLatestRecoveryTime`]: () => answer })
+			return cloudSqlClient(options, SCOPE).readRecoveryWindow('n6-shared-prod')
+		}
+		expect(await read({ earliestRecoveryTime: '2026-12-01T00:00:00Z', latestRecoveryTime: '2026-12-02T00:00:00.648821586Z' })).toEqual({
+			fromMs: Date.UTC(2026, 11, 1),
+			toMs: Date.UTC(2026, 11, 2) + 648,
+		})
+		for (const answer of [{}, { latestRecoveryTime: '2026-12-02T00:00:00Z' }, { earliestRecoveryTime: 'soon', latestRecoveryTime: 'now' }]) {
+			expect(await read(answer)).toBeNull()
+		}
+	})
+
 	test('whose name is taken is no failure of the create; any other refusal is, and quotes no password', async () => {
 		const taken = fakeGoogle({ [`POST ${ROOT}`]: () => legacyGoogleError(409, 'instanceAlreadyExists') })
 		await cloudSqlClient(taken.options, SCOPE).createInstance('n6-shared-prod', request)

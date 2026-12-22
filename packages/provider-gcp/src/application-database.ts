@@ -8,8 +8,9 @@
 // carries.
 
 import { applicationRuntimeUrl } from '@fabrika/platform-node'
-import type { ProviderDeploymentNamespace } from '@fabrika/provider-contract'
-import type { CloudSqlClient } from './google/cloud-sql'
+import type { ProviderDeploymentNamespace, RunObservation } from '@fabrika/provider-contract'
+import type { CloudSqlClient, RecoveryWindow } from './google/cloud-sql'
+import { GoogleError } from './google/rest'
 import { gcpDatabaseRefusalText } from './namespace'
 import { type GcpDatabaseContext, gcpDatabasePassword, lookAtGcpDatabase } from './namespace-database'
 import { gcpDatabaseInstance } from './resources'
@@ -41,6 +42,53 @@ export async function requireGcpDatabase(
 			? `gcp: the namespace's Cloud SQL instance ${name} is still being made, which takes minutes: deploy again once it is ready`
 			: `gcp: the namespace has no Cloud SQL instance ${name}: reconcile it, and its page in the console says why if there is still none`,
 	)
+}
+
+/** How long a deploy waits until its restore point is stored: the first backup of a new instance, or the log's last minutes. */
+const RESTORE_POINT_WAIT_MS = 15 * 60 * 1000
+
+export interface GcpRestorePointInput {
+	/** The namespace's instance, by name. */
+	readonly instance: string
+	readonly databases: Pick<CloudSqlClient, 'readRecoveryWindow'>
+	/** The files that may change stored data. */
+	readonly migrations: readonly string[]
+	readonly log: (line: string) => void
+	readonly now: () => number
+}
+
+/**
+ * The restore point from before migrations that may change stored data (ADR-0050): the moment of the first look. The
+ * instance is backed up continuously and restores, into a new one, to any moment of its last days, so nothing is taken:
+ * the migrations wait until Google says it can restore to that moment. An on-demand backup would stay until somebody
+ * deletes it, which Control has no right to. What an application writes while the deploy waits is in the log that is
+ * stored next.
+ */
+export function gcpRestorePoint(input: GcpRestorePointInput): (signal: AbortSignal) => Promise<RunObservation> {
+	const { databases, instance, now } = input
+	const files = input.migrations.join(', ')
+	const failed = (why: string): RunObservation => ({
+		state: 'failed',
+		reason: `gcp: the migrations ${files} may change stored data, and the Cloud SQL instance ${instance} ${why}`,
+	})
+	let momentMs: number | null = null
+	return async (signal) => {
+		momentMs ??= now()
+		let window: RecoveryWindow | null
+		try {
+			window = await databases.readRecoveryWindow(instance, signal)
+		} catch (error) {
+			// A refusal stays one; anything else is asked again.
+			if (!(error instanceof GoogleError) || error.retryable || error.status < 400) throw error
+			return failed(`does not say what it can be restored to (${error.code}): check that its point-in-time recovery is on and that Control may read it`)
+		}
+		if (window !== null && window.fromMs <= momentMs && window.toMs >= momentMs) {
+			input.log(`  before ${files}: the Cloud SQL instance ${instance} can be restored to ${new Date(momentMs).toISOString()}`)
+			return { state: 'active' }
+		}
+		if (now() - momentMs < RESTORE_POINT_WAIT_MS) return { state: 'pending', status: 'the moment before the migrations is not stored yet' }
+		return failed('cannot be restored to the moment before them yet: deploy again once Google Cloud shows a later recovery time')
+	}
 }
 
 /** The variables of an application with a database, by who reads them. Both URLs are credentials. */

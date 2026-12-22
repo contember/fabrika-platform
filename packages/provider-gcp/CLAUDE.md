@@ -56,7 +56,7 @@ bun test
   `runDeploy`. It refuses a namespace whose default-deny policy is missing or edited.
 - **`control.ts`**: `createGcpControlProvider`, what Control hands a deploy turned into its inputs, and a cancel or a
   reconcile over the same attempt. It refuses every deploy but a dry run while `GCP_BUILD_ISOLATION_CHECKED` is false, a
-  contract with private services or a database of its own, jobs or files on a framework release that cannot run them here, migrations that need a backup first, a target other than the installation's, and a Kubernetes namespace other than
+  contract with private services or a database of its own, jobs or files on a framework release that cannot run them here, a target other than the installation's, and a Kubernetes namespace other than
   the one derived from the Fabrika namespace (`gcpKubernetesNamespace`). Control composes it in
   `packages/control/src/gcp/`, which no installation runs yet.
 - **`application-files.ts`** and **`google/storage-buckets.ts`**: a bucket for each environment with files, and the

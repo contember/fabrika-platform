@@ -212,7 +212,7 @@ from the right.
 | ------------------------------ | ---------------------------------------------------------------------------------- |
 | PostgreSQL                     | Daily backups kept 1–365; PITR up to 7 days (Enterprise) or 35 (Enterprise Plus)   |
 | A restore                      | A clone or restore into an instance; the same repoint step as on AWS               |
-| Before a destructive migration | An on-demand backup (`backupRuns.insert`) from `backupBeforeMigrations` (N11)      |
+| Before a destructive migration | A wait until the moment before it can be restored to (`gcpRestorePoint`, N11)      |
 | Files                          | Object versioning and lifecycle rules; soft delete keeps deleted objects 7–90 days |
 | The backup view (`backups`)    | The instance's backup configuration and the list of backup runs                    |
 
@@ -228,8 +228,8 @@ authorities of the region; the store is the native one above.
 
 Steps 1 and 2 have their packages (`packages/kubernetes` and `packages/provider-gcp`, both private until the provider
 can deploy), steps 3, 4, 6 and 7 are built, of step 5 the token source, the transport, its fake and the Cloud Build
-client are, and of step 8 `src/deploy.ts` and a first `src/control.ts`: no private services, no migration
-that needs a backup first, and none deployed before the check below. Of step 9 the `cheap` namespace is: the Kubernetes namespace, its policy and the claims (`src/namespace.ts`), the proxy, its hosts' certificates and the balancer's routes (`src/proxy-republish.ts`), and the database instance (`src/namespace-database.ts`), which a deploy connects its application to (`src/application-database.ts`). Of step 10 the infrastructure is, as a written OpenTofu module nobody has applied (`tofu/installation/`), and so are the objects in the cluster, Control's rights and the Gateway among them (`src/installation/cluster.ts`), and IAM, Control and Operations rendered for it (`src/installation/platform-services.ts`), with their buckets and the database they share (`src/installation/platform-database.ts`). The run that applies all of it is written too (`src/installation/apply.ts`), so is the build of its images (`src/installation/images.ts`), and `platform install`, `upgrade` and `admin` run them (`src/installation/index.ts`), with `init` for the sidecar that upgrades from then on (`src/installation/init.ts`), against no project yet. Step 11 is there, and no installation runs it. Step 5 needs no Artifact Registry client: a build's results carry the digest of the image it pushed. Where the
+client are, and of step 8 `src/deploy.ts` and a first `src/control.ts`: no private services,
+and none deployed before the check below. Of step 9 the `cheap` namespace is: the Kubernetes namespace, its policy and the claims (`src/namespace.ts`), the proxy, its hosts' certificates and the balancer's routes (`src/proxy-republish.ts`), and the database instance (`src/namespace-database.ts`), which a deploy connects its application to (`src/application-database.ts`). Of step 10 the infrastructure is, as a written OpenTofu module nobody has applied (`tofu/installation/`), and so are the objects in the cluster, Control's rights and the Gateway among them (`src/installation/cluster.ts`), and IAM, Control and Operations rendered for it (`src/installation/platform-services.ts`), with their buckets and the database they share (`src/installation/platform-database.ts`). The run that applies all of it is written too (`src/installation/apply.ts`), so is the build of its images (`src/installation/images.ts`), and `platform install`, `upgrade` and `admin` run them (`src/installation/index.ts`), with `init` for the sidecar that upgrades from then on (`src/installation/init.ts`), against no project yet. Step 11 is there, and no installation runs it. Step 5 needs no Artifact Registry client: a build's results carry the digest of the image it pushed. Where the
 AWS and Azure providers, built since this page was written, learned something this list did not know, their code wins: an environment's own resources are derived from its ids and never registered, and a marker is
 recorded before each submitting call.
 
@@ -295,6 +295,9 @@ And before the first application with a database:
 - **The region's file of authorities** (`storage.googleapis.com/cloudsql-ca-bundles/<region>.pem`) verifies the instance, and
   fits an image's recipe, which takes 32 KB in all. An image keeps the file it was built with: Google replaces an instance's
   certificate every year under the same authorities, and a new authority needs the applications deployed again.
+- **The recovery times.** Control's right to read an instance must be enough for `getLatestRecoveryTime`: Google's list of
+  rights leaves the method out. The latest time must go on on an instance nobody writes to, and pass a given moment within
+  15 minutes, or migrations that may change stored data never run.
 - **How long a new instance takes.** The first deploy that needs it waits 15 minutes, once; after that no deploy waits, and
   the namespace's page says the instance is late.
 

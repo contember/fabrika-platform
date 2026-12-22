@@ -16,7 +16,9 @@
 //
 // UNVERIFIED, from Google's published references and never called: the create's fields and that they go together (the
 // shared authority with Private Service Connect among them), the states' words, that a missing instance is a 404 and not
-// the 403 Google gives for one the caller may not see, that a taken name is a 409, and the authorities' file.
+// the 403 Google gives for one the caller may not see, that a taken name is a 409, and the authorities' file. Also that
+// the right to read an instance is enough for its recovery times (Google's list of rights leaves that method out), what
+// it answers before the first backup, and that the last of them goes on while no application writes.
 
 import { X509Certificate } from 'node:crypto'
 import { isIPv4 } from 'node:net'
@@ -63,11 +65,19 @@ export interface DatabaseInstanceRequest {
 	readonly password: string
 }
 
+/** In epoch milliseconds: from the first backup kept to the last of the write-ahead log that is stored. */
+export interface RecoveryWindow {
+	readonly fromMs: number
+	readonly toMs: number
+}
+
 export interface CloudSqlClient {
 	/** `null` when there is no instance of that name. */
 	getInstance(name: string, signal?: AbortSignal): Promise<DatabaseInstance | null>
 	/** Asks for a new instance. Google makes it for minutes after its answer, so the caller reads it. */
 	createInstance(name: string, request: DatabaseInstanceRequest, signal?: AbortSignal): Promise<void>
+	/** The moments the instance `name` can be restored between; `null` while Google names none. */
+	readRecoveryWindow(name: string, signal?: AbortSignal): Promise<RecoveryWindow | null>
 	/** The authorities that sign the instances' certificates in `region`, each once, in PEM. */
 	readAuthorities(region: string, signal?: AbortSignal): Promise<readonly string[]>
 }
@@ -96,6 +106,7 @@ const instanceSchema = z.object({
 		}).optional(),
 	}),
 })
+const recoverySchema = z.object({ earliestRecoveryTime: z.string().max(64).optional(), latestRecoveryTime: z.string().max(64).optional() })
 const DOWN: ReadonlySet<string> = new Set(['SUSPENDED', 'PENDING_DELETE', 'FAILED'])
 
 /** The instance's own name over Private Service Connect. */
@@ -196,6 +207,13 @@ export function cloudSqlClient(
 			} catch (error) {
 				if (!(error instanceof GoogleError) || error.status !== 409) throw error
 			}
+		},
+
+		async readRecoveryWindow(name, signal) {
+			const request = { method: 'GET', service: 'cloudSql', path: [...instances, nameOf(name), 'getLatestRecoveryTime'] } as const
+			const { earliestRecoveryTime, latestRecoveryTime } = await google.call('CloudSql.GetLatestRecoveryTime', request, recoverySchema, signal)
+			const [fromMs, toMs] = [Date.parse(earliestRecoveryTime ?? ''), Date.parse(latestRecoveryTime ?? '')]
+			return Number.isNaN(fromMs) || Number.isNaN(toMs) ? null : { fromMs, toMs }
 		},
 
 		async readAuthorities(region, signal) {

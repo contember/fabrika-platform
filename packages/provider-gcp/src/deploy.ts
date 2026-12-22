@@ -9,7 +9,8 @@
 // - `upload`: Control streams the commit's archive into the sources bucket, under a name of this run's own.
 // - `build`: the build is created once and found by its tag when the answer was lost (`startGcpBuild`), its id recorded,
 //   and polled to its end, its log relayed into the run log. The image's digest comes from the build's results.
-// - `migrate`: `migrationRequested` is recorded, then the run's Job and its Secret are created, never applied, and the Job
+// - `migrate`: before migrations that may change stored data, the database must be restorable to that moment
+//   (`restorePoint`). Then `migrationRequested` is recorded, then the run's Job and its Secret are created, never applied, and the Job
 //   must succeed. The Secret holds the credential that creates roles, so it goes as soon as the Job has ended, whatever
 //   the outcome. The Job comes first and owns the Secret: a run cut off at any point leaves no credential behind its Job,
 //   which the cluster deletes a day after it ended. The Job's pod starts once the Secret is there.
@@ -135,6 +136,11 @@ export interface GcpDeployInput {
 	readonly denyPolicy: string
 	/** Where the namespace's database answers, for an application that has one: its pods are let through to it alone. */
 	readonly databaseAddress?: string
+	/**
+	 * Present when the migrations may change stored data: polled right before their Job is made, which happens once it is
+	 * `active` (`gcpRestorePoint`). Anything else fails the run with no migration run and the server untouched.
+	 */
+	readonly restorePoint?: (signal: AbortSignal) => Promise<RunObservation>
 	readonly clients: GcpDeployClients
 	readonly source: GcpSourceUpload
 	readonly events: ProviderRunEvents
@@ -381,6 +387,8 @@ export async function gcpDeploy(input: GcpDeployInput): Promise<GcpDeployResult>
 				log('  no init command')
 				return
 			}
+			// The last thing before the migrations: what the old version writes until then is in the restore point.
+			if (input.restorePoint !== undefined) await settle(waitingOn("the database's restore point"), recorded(context), input.restorePoint)
 			// Before the Job: a run cut off here never creates it again (its Job may have run and gone).
 			const checkpoint: RecordedCheckpoint = { ...recorded(context), migrationRequested: true }
 			await context.record(checkpoint)

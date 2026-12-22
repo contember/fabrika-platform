@@ -29,7 +29,8 @@ import {
 	gcpSourceRepository,
 } from '../control'
 import type { CloudBuildRequest } from '../google/cloud-build'
-import type { DatabaseInstance } from '../google/cloud-sql'
+import type { DatabaseInstance, RecoveryWindow } from '../google/cloud-sql'
+import { GoogleError } from '../google/rest'
 import type { StoragePartWriter } from '../google/storage'
 import { checkGcpNamespaceTarget } from '../namespace'
 import { GCP_DATABASE_POLICY, GCP_DENY_POLICY, gcpFilesBucket, gcpHostLabels, gcpKubernetesNamespace } from '../resources'
@@ -344,6 +345,67 @@ describe('the Google Cloud control provider', () => {
 		}
 	})
 
+	describe('migrations that may change stored data', () => {
+		const migrations = ['20260101000000_drop.sql']
+		/** A deploy of them, on a clock that goes a minute on with every wait. */
+		const run = async (window: (fake: ReturnType<typeof cloud>, now: number) => RecoveryWindow | null) => {
+			const fake = cloud()
+			instance(fake.databases)
+			let clock = Date.now()
+			fake.databases.recovery.window = () => window(fake, clock)
+			const events = new Recorder()
+			const provider = fake.provider({
+				now: () => clock,
+				sleep: async () => {
+					clock += 60_000
+				},
+			})
+			const outcome = await provider.deploy(deployInput({ environment: withJobs('0.9.0-dev.34'), backupBeforeMigrations: { migrations }, events }))
+			return { ...fake, state: outcome.state, log: events.lines.join('\n') }
+		}
+
+		test('wait until the database can be restored to the moment before them', async () => {
+			let first: number | null = null
+			const before: string[][] = []
+			const { calls, databases, log, state } = await run((fake, now) => {
+				first ??= now
+				before.push([...fake.calls])
+				// The log is stored a while after it is written.
+				return { fromMs: 0, toMs: first + (fake.databases.recovery.looks < 3 ? -1 : 0) }
+			})
+			expect(state, log).toBe('succeeded')
+			expect(databases.recovery.looks).toBe(3)
+			expect(before.at(-1)).toContain('createBuild')
+			expect(before.at(-1)).not.toContain('POST jobs')
+			expect(calls).toContain('POST jobs')
+			expect(log).toContain(`before ${migrations[0]}: the Cloud SQL instance ${NAMESPACE} can be restored to ${new Date(first ?? 0).toISOString()}`)
+		})
+
+		test('do not run, and change nothing, when it cannot be, or Google does not say', async () => {
+			const cases = [
+				[() => null, 'cannot be restored to the moment before them yet'],
+				[(_: unknown, now: number) => ({ fromMs: now + 60_000, toMs: now + 120_000 }), 'cannot be restored to the moment before them yet'],
+				[() => {
+					throw new GoogleError('CloudSql.GetLatestRecoveryTime', 'forbidden', 403, false)
+				}, 'does not say what it can be restored to (forbidden)'],
+			] as const
+			for (const [window, message] of cases) {
+				const { calls, cluster, log, state } = await run(window)
+				expect(state).toBe('failed')
+				expect(log).toContain(message)
+				expect(calls).not.toContain('POST jobs')
+				expect(cluster.get(DEPLOYMENT)).toBeUndefined()
+			}
+		})
+
+		test('of any other kind are not held up', async () => {
+			const { databases, provider } = cloud()
+			instance(databases)
+			await provider().deploy(deployInput({ environment: withJobs('0.9.0-dev.34') }))
+			expect(databases.recovery.looks).toBe(0)
+		})
+	})
+
 	/** With one file collection alone, scanned or not, by an application that pins `framework`. */
 	const withFiles = (scan: boolean, framework = '0.9.0-dev.110'): ProviderEnvironment => {
 		const [[name, collection] = []] = Object.entries(notesArtifact.files)
@@ -492,7 +554,6 @@ describe('the Google Cloud control provider', () => {
 			{ input: deployInput({ vars: { BUN_OPTIONS: '--smol' } }), message: 'read by the runtime itself' },
 			{ input: deployInput({ secrets: { NODE_TLS_REJECT_UNAUTHORIZED: '0' } }), message: 'read by the runtime itself' },
 			{ input: deployInput({ environment: environmentOf({ kind: 'dev' }) }), message: 'dev environment' },
-			{ input: deployInput({ backupBeforeMigrations: { migrations: ['20260101000000_drop.sql'] } }), message: '20260101000000_drop.sql' },
 			{ input: deployInput({ app: { id: 'notes', source: { repoUrl: 'https://github.com/example/notes', ref: 'main' } } }), message: 'exact commit' },
 			{ input: deployInput({ app: { id: 'notes', source: { repoUrl: 'https://gitlab.com/example/notes', ref: COMMIT } } }), message: 'GitHub' },
 			{ input: deployInput({ vars: { API_TOKEN: 'also-a-variable' } }), message: 'both a variable and a secret' },

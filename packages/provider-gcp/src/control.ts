@@ -14,7 +14,7 @@
 // - One with jobs runs them in its serving process (`job-schedule.ts`), of which one always runs. A framework release that
 //   would ignore the schedule is refused.
 // - One that needs a database uses its namespace's instance (`application-database.ts`). Migrations that may change stored data
-//   are refused, because the backup Control asks for before them is not built.
+//   wait until the instance can be restored to the moment before them (`gcpRestorePoint`).
 // - The target holds only what the installation shares (project, region, cluster, repository), and those come from
 //   Control's composition (`installation`), never from a registrant: `normalizeRegistration` replaces a submitted target
 //   with them, and a stored one that differs is refused. Everything of one environment's own is derived from its
@@ -57,7 +57,7 @@ import {
 	type ProviderSourceBinding,
 	reconcileRun,
 } from '@fabrika/provider-contract'
-import { gcpDatabaseAuthorities, type GcpDatabaseValues, gcpDatabaseValues, requireGcpDatabase } from './application-database'
+import { gcpDatabaseAuthorities, type GcpDatabaseValues, gcpDatabaseValues, gcpRestorePoint, requireGcpDatabase } from './application-database'
 import { contractHasFiles, contractScansFiles, prepareGcpFiles } from './application-files'
 import { COMMIT_SHA, GCP_PROVIDER, type GcpAppArtifact, gcpAppArtifactCodec, type GcpAppTarget, gcpAppTargetCodec, GITHUB_REPOSITORY } from './codecs'
 import { gcpDeploy, type GcpDeployClients } from './deploy'
@@ -441,12 +441,6 @@ export function gcpControlProviderWith(options: GcpControlProviderOptions, build
 			if (environment.kind === 'dev' || input.devSandbox !== undefined) {
 				throw new Error('gcp: a dev environment is not deployed on Google Cloud yet')
 			}
-			if (input.backupBeforeMigrations !== undefined) {
-				const files = input.backupBeforeMigrations.migrations.join(', ')
-				throw new Error(
-					`gcp: the migrations ${files} may change stored data, which needs a backup first, and backups before a deploy are not built on Google Cloud yet`,
-				)
-			}
 			if (app.id !== environment.appId) throw new Error('gcp: the environment belongs to another application')
 			checkTarget(environment)
 			const artifact = artifactOf(environment)
@@ -460,6 +454,7 @@ export function gcpControlProviderWith(options: GcpControlProviderOptions, build
 			const scansFiles = contractScansFiles(access.contract)
 			let database: GcpDatabaseValues = { server: {}, migration: {} }
 			let databaseAddress: string | undefined
+			let restorePoint: ReturnType<typeof gcpRestorePoint> | undefined
 			let runtimeFiles: readonly RuntimeFile[] = []
 			if (hasDatabase && environment.namespace !== undefined) {
 				const instance = gcpDatabaseInstance(environment.namespace.id, environment.namespace.env)
@@ -471,6 +466,11 @@ export function gcpControlProviderWith(options: GcpControlProviderOptions, build
 				if (!input.dryRun) runtimeFiles = [await gcpDatabaseAuthorities(clients.databases, installation.region, input.signal)]
 				databaseAddress = address
 				database = gcpDatabaseValues(app.id, databaseKey, instance, host)
+				const migrations = input.backupBeforeMigrations?.migrations
+				if (migrations !== undefined) {
+					const log = (line: string): void => input.events.log(line)
+					restorePoint = gcpRestorePoint({ instance, databases: clients.databases, migrations, log, now })
+				}
 			}
 			const image = applicationImage(options.baseImage, app.id, access.checker, { hasDatabase, files: hasFiles, scan: scansFiles, runtimeFiles })
 			const commitSha = app.source.ref
@@ -512,6 +512,7 @@ export function gcpControlProviderWith(options: GcpControlProviderOptions, build
 				},
 				denyPolicy: GCP_DENY_POLICY,
 				...(databaseAddress === undefined ? {} : { databaseAddress }),
+				...(restorePoint === undefined ? {} : { restorePoint }),
 				clients,
 				source: {
 					upload: async (parts, signal) => {

@@ -127,7 +127,13 @@ make the new records as soon as the run prints them.
 cluster. Never disable or destroy its version 1: every run takes the keys from it, and nothing makes a lost one anew.
 Whoever may read secrets in the project reads all of it, so give that right to the platform's operators alone.
 
+**Before a migration that may change stored data** the deploy waits until the namespace's Cloud SQL instance can be
+restored to that moment, and writes the moment into the run's log. To go back to it, restore the instance to a new one at
+that time in Google Cloud. The instance is shared by all applications of the namespace, so take from the copy only what
+the migration changed. Google keeps the log for 7 days. If the instance's point-in-time recovery is turned off, such a
+migration does not run.
+
 ## What is not built
 
 - **Deploying an application**, until the check above has passed.
-- Private services, a backup of applications' files beyond the seven days Google keeps a deleted one, and a backup before a migration that needs one.
+- Private services, and a backup of applications' files beyond the seven days Google keeps a deleted one.
