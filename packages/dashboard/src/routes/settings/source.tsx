@@ -411,21 +411,23 @@ function SourceAction(
 				<CheckpointHead lamp="stop" title="Connection repair required" />
 				<p>{repairCopy(status.reason)}</p>
 				{status.app !== undefined && <AppFacts app={status.app} />}
-				<ConnectionMutation
-					primary
-					label="Repair connection"
-					ariaLabel={`Repair GitHub source connection ${status.app?.owner.login ?? status.connectionId}`}
-					connectionId={status.connectionId}
-					pending="Repairing…"
-					action={() => api.sourceConnection.repair(sourceConnectionInput(status.connectionId))}
-					onDone={invalidate}
-				/>
-				<DiscardSetup
-					connectionId={status.connectionId}
-					account={status.app?.owner.login ?? null}
-					appSlug={status.app?.slug ?? null}
-					onDone={invalidate}
-				/>
+				<div className="form-actions">
+					<ConnectionMutation
+						primary
+						label="Repair connection"
+						ariaLabel={`Repair GitHub source connection ${status.app?.owner.login ?? status.connectionId}`}
+						connectionId={status.connectionId}
+						pending="Repairing…"
+						action={() => api.sourceConnection.repair(sourceConnectionInput(status.connectionId))}
+						onDone={invalidate}
+					/>
+					<DiscardSetup
+						connectionId={status.connectionId}
+						account={status.app?.owner.login ?? null}
+						appSlug={status.app?.slug ?? null}
+						onDone={invalidate}
+					/>
+				</div>
 			</section>
 		)
 	}
