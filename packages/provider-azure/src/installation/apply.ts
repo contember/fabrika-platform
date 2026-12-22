@@ -83,6 +83,8 @@ export interface AzurePlatformApplyInput {
 	readonly operation: AzurePlatformOperation
 	/** The Bun image an application's build starts from, by digest. */
 	readonly baseImage: string
+	/** The release's commit, which the images are built from. */
+	readonly commitSha: string
 	/** Clients of the platform's group, with the operator's tokens. */
 	readonly deployments: DeploymentsClient
 	readonly containerApps: Pick<ContainerAppsClient, 'getContainerApp' | 'startJob' | 'listJobExecutions' | 'getJobExecution'>
@@ -273,7 +275,10 @@ export async function applyAzurePlatform(input: AzurePlatformApplyInput): Promis
 
 	const { iam, control, operations, proxy } = written.variables
 	const variables = { iam, control, operations }
-	await deploy(AZURE_DEPLOYMENTS.services, azureServicesTemplate({ coordinates, servicesDigest, baseImage: input.baseImage, variables }))
+	await deploy(
+		AZURE_DEPLOYMENTS.services,
+		azureServicesTemplate({ coordinates, servicesDigest, baseImage: input.baseImage, commitSha: input.commitSha, variables }),
+	)
 	await ready(input, AZURE_RENDERED_SERVICES)
 
 	const deployProxy = async (bound: Settled['certified']): Promise<void> => {

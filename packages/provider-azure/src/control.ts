@@ -58,7 +58,7 @@ import {
 	azureNamespaceTargetCodec,
 } from './codecs'
 import { azureDeploy, type AzureDeployClients, pause } from './deploy'
-import { azureNamespaceCapabilities, type AzureNamespaceClients } from './namespace'
+import { azureNamespaceCapabilities, type AzureNamespaceClients, type AzureProxySource } from './namespace'
 import { type AzureEnvironmentResources, azureEnvironmentResources } from './resources'
 import { azureRunAttempt } from './run-attempt'
 import { azureSecretName } from './workloads'
@@ -95,10 +95,13 @@ export interface AzureSourcePort {
 	upload(input: {
 		readonly repository: AzureSourceRepository
 		readonly commitSha: string
-		readonly archive: { readonly kind: 'application'; readonly privateBinding?: ProviderSourceBinding }
+		/** An application's commit; or a namespace proxy's, a public platform commit with one file beside it (ADR-0045). */
+		readonly archive:
+			| { readonly kind: 'application'; readonly privateBinding?: ProviderSourceBinding }
+			| { readonly kind: 'platform'; readonly dataFile: { readonly path: string; readonly contents: string } }
 		readonly parts: BlobBlockWriter
 		readonly signal: AbortSignal
-	}): Promise<{ readonly commitSha: string }>
+	}): Promise<{ readonly commitSha: string; readonly dataFileSha256?: string }>
 }
 
 /** The calls of one target: the deploy's. */
@@ -122,6 +125,8 @@ export interface AzureControlProviderOptions {
 	readonly clients?: (target: AzureAppTarget) => AzureControlClients
 	/** The installation's virtual network, by name: every namespace's subnet is made in it. */
 	readonly virtualNetwork: string
+	/** What a new namespace's proxy is pinned to: the installation's platform repository and its release's commit. */
+	readonly proxySource: AzureProxySource
 	/** The clients of the namespace capability; absent, the package's own over `fetch`. Tests pass fakes. */
 	readonly namespaceClients?: AzureNamespaceClients
 	readonly now?: () => number
@@ -266,6 +271,7 @@ export function createAzureControlProvider(options: AzureControlProviderOptions)
 			installation,
 			virtualNetwork: options.virtualNetwork,
 			clients: namespaceClients,
+			proxySource: options.proxySource,
 			sleep: options.sleep ?? pause,
 		}),
 		// The target a registrant submits is replaced by the installation's; nothing in it is theirs to choose. The artifact

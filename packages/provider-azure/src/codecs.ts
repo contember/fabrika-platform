@@ -32,6 +32,14 @@ const JOB_EXECUTION = /^(?=.{2,63}$)[a-z](?:-?[a-z0-9])+$/
 const TOKEN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 /** The contract digest the framework computes: `sha256:<64 hex>`. */
 const CONTRACT_DIGEST = /^sha256:[0-9a-f]{64}$/
+/** `<owner>/<name>` of a GitHub repository, lowercased, and a full commit of it. */
+export const GITHUB_REPOSITORY = /^[a-z0-9][a-z0-9._-]{0,99}\/[a-z0-9][a-z0-9._-]{0,99}$/
+export const COMMIT_SHA = /^[0-9a-f]{40}$/
+/** A sha256 in lowercase hex, and the same as an image's digest. */
+const SHA256 = /^[0-9a-f]{64}$/
+const IMAGE_DIGEST = /^sha256:[0-9a-f]{64}$/
+/** Fields that are recorded together. */
+const allOrNone = (...fields: readonly unknown[]): boolean => fields.every((field) => field === undefined) || !fields.includes(undefined)
 /** The contract's health endpoint: an absolute path the framework serves. */
 const HEALTH_PATH = /^\/[A-Za-z0-9._~/-]{0,255}$/
 
@@ -81,6 +89,23 @@ export interface AzureNamespaceTarget {
 	 * plan. Absent only in a target no namespace step made; the namespace capability provisions none without it.
 	 */
 	readonly subnetPrefix?: string
+	/**
+	 * The namespace's pinned proxy source (ADR-0045): `<owner>/<name>` of the installation's public platform repository
+	 * and a full commit of it. Absent only where `subnetPrefix` is.
+	 */
+	readonly proxyRepository?: string
+	readonly proxyCommitSha?: string
+	/**
+	 * The proxy build in flight, recorded once the registry named its run: the tag of its image, the sha256 of the
+	 * manifest it is built with, and the run. `scheduleRun` takes no idempotency token, so one whose answer was lost is
+	 * recorded nowhere: another build is started, and the lost one's image runs nowhere.
+	 */
+	readonly proxyBuildToken?: string
+	readonly proxyBuildManifestSha256?: string
+	readonly proxyRunId?: string
+	/** The last image built, by digest, and the sha256 of its manifest. */
+	readonly proxyImageDigest?: string
+	readonly proxyImageManifestSha256?: string
 }
 
 /**
@@ -136,7 +161,23 @@ const namespaceTargetSchema = z.object({
 	managedEnvironment: z.string().regex(MANAGED_ENVIRONMENT),
 	sizing: z.enum(['cheap', 'full']),
 	subnetPrefix: z.string().regex(SUBNET_PREFIX).optional(),
-}).strict()
+	proxyRepository: z.string().regex(GITHUB_REPOSITORY).optional(),
+	proxyCommitSha: z.string().regex(COMMIT_SHA).optional(),
+	proxyBuildToken: z.string().regex(TOKEN).optional(),
+	proxyBuildManifestSha256: z.string().regex(SHA256).optional(),
+	proxyRunId: z.string().regex(RUN_ID).optional(),
+	proxyImageDigest: z.string().regex(IMAGE_DIGEST).optional(),
+	proxyImageManifestSha256: z.string().regex(SHA256).optional(),
+}).strict().refine((target) => allOrNone(target.proxyRepository, target.proxyCommitSha), {
+	message: 'the proxy source is a repository and a commit',
+	path: ['proxyCommitSha'],
+}).refine((target) => allOrNone(target.proxyBuildToken, target.proxyBuildManifestSha256, target.proxyRunId), {
+	message: 'a proxy build is its token, its manifest and its run',
+	path: ['proxyRunId'],
+}).refine((target) => allOrNone(target.proxyImageDigest, target.proxyImageManifestSha256), {
+	message: 'a proxy image is its digest and its manifest',
+	path: ['proxyImageDigest'],
+})
 
 const runCheckpointSchema = z.object({
 	buildToken: z.string().regex(TOKEN).optional(),

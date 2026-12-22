@@ -84,6 +84,8 @@ export interface AzureNamespaceResources {
 	 * write to, and by its underscore a name no application's repository can have.
 	 */
 	readonly proxyRepository: string
+	/** The identity the proxy's image is pulled with, `fabrika-proxy-<length of id>-<id>-<env>`: it reads that repository alone. */
+	readonly proxyIdentity: string
 }
 
 /** The names of a namespace's resources, by the rule of an environment's: never shortened or hashed. */
@@ -94,7 +96,13 @@ export function azureNamespaceResources(id: string, env: string): AzureNamespace
 	const joined = `${id.length}-${id}-${env}`
 	const name = `n${joined}`
 	if (name.length > MAX_APP_NAME) throw new Error('azure: the namespace id and environment name are too long for a managed environment name')
-	return { managedEnvironment: name, subnet: name, proxyApp: `p${joined}`, proxyRepository: `fabrika/apps/namespace_proxy/${name}` }
+	return {
+		managedEnvironment: name,
+		subnet: name,
+		proxyApp: `p${joined}`,
+		proxyRepository: `fabrika/apps/namespace_proxy/${name}`,
+		proxyIdentity: `fabrika-proxy-${joined}`,
+	}
 }
 
 /** An image of a registry by digest, the only form a container app or a job is given: `<registry>.azurecr.io/<repository>@<digest>`. */

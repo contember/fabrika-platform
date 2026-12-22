@@ -95,6 +95,7 @@ describe('an install', () => {
 				coordinates: COORDINATES,
 				servicesDigest: DIGEST,
 				baseImage: `docker.io/oven/bun@${DIGEST}`,
+				commitSha: 'c'.repeat(40),
 				variables: { iam, control, operations },
 			}),
 			azureProxyTemplate({

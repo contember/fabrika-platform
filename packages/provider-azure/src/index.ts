@@ -83,6 +83,8 @@ export {
 	type AzureNamespaceClients,
 	azureNamespaceFailure,
 	type AzureNamespaceOptions,
+	type AzureProvisionedTarget,
+	type AzureProxySource,
 	checkAzureProvisionedNamespace,
 } from './namespace'
 export {

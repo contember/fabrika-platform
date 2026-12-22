@@ -66,10 +66,12 @@ function variablesOf(service: AzureRenderedService): AzureServiceVariables {
 	}
 }
 
+const COMMIT = 'c'.repeat(40)
 const input: AzureServicesInput = {
 	coordinates: COORDINATES,
 	servicesDigest: DIGEST,
 	baseImage: BASE_IMAGE,
+	commitSha: COMMIT,
 	variables: { iam: variablesOf('iam'), control: variablesOf('control'), operations: variablesOf('operations') },
 }
 
@@ -263,6 +265,8 @@ describe("the services' template", () => {
 			FABRIKA_AZURE_CLIENT_ID: CLIENT,
 			FABRIKA_AZURE_RESOURCE_GROUP: 'fabrika-prod',
 			FABRIKA_AZURE_BASE_IMAGE: BASE_IMAGE,
+			FABRIKA_AZURE_PROXY_REPOSITORY: 'https://github.com/contember/fabrika-platform',
+			FABRIKA_AZURE_PROXY_COMMIT_SHA: COMMIT,
 		})
 		// What the provider declares is what the template writes.
 		const written = Object.keys(control).filter((name) => name.startsWith('FABRIKA_AZURE_') && name !== AZURE_SECRET_VERSIONS_DIGEST)
@@ -339,6 +343,7 @@ describe("the services' template", () => {
 		refused(withVariables('iam', { without: 'ISSUER', secretVersions: { ENVIRONMENT: VERSION } })).toThrow('it is a plain value')
 		refused(withVariables('iam', { secretVersions: { FABRIKA_IAM_RPC_KEY: 'latest' } })).toThrow('no version of a secret')
 		refused({ ...input, baseImage: 'docker.io/oven/bun:latest' }).toThrow('base image')
+		refused({ ...input, commitSha: 'main' }).toThrow('not a full commit id')
 		refused({ ...input, servicesDigest: 'latest' }).toThrow('digest')
 	})
 

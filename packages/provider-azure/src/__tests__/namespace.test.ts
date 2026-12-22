@@ -24,6 +24,13 @@ const PREFIX = '10.20.1.0/27'
 const NAME = 'n6-shared-prod'
 const SUBNET_ID = `/subnets/${NAME}`
 const PRINCIPAL = '25cc773c-7f05-40fc-a104-32d2300754ad'
+const PROXY_SOURCE = { repository: 'contember/fabrika-platform', commitSha: 'd'.repeat(40) }
+/** What every pass over a ready managed environment ends with: its logs, and the proxy's right to pull its image. */
+const SETTLED = [
+	`putEnvironmentLogs ${NAME} fabrika-applications`,
+	'putIdentity fabrika-proxy-6-shared-prod germanywestcentral',
+	`putRepositoryRead fabrikaprod fabrika/apps/namespace_proxy/${NAME} ${PRINCIPAL}`,
+]
 
 interface Scenario {
 	subnet?: Subnet | null
@@ -88,6 +95,7 @@ function setup(scenario: Scenario = {}) {
 	const capabilities = azureNamespaceCapabilities({
 		installation,
 		virtualNetwork: 'fabrika',
+		proxySource: PROXY_SOURCE,
 		clients: {
 			placement,
 			apps: {
@@ -137,9 +145,16 @@ describe('an Azure namespace', () => {
 			managedEnvironment: NAME,
 			sizing: 'cheap',
 			subnetPrefix: PREFIX,
+			proxyRepository: PROXY_SOURCE.repository,
+			proxyCommitSha: PROXY_SOURCE.commitSha,
 		})
 		expect(capabilities.normalize(namespace)).toEqual(namespace)
-		expect(capabilities.namespaceResourceClaims(namespace)).toEqual([`subnet:${NAME}`, `environment:${NAME}`])
+		expect(capabilities.namespaceResourceClaims(namespace)).toEqual([
+			`subnet:${NAME}`,
+			`environment:${NAME}`,
+			'app:p6-shared-prod',
+			'identity:fabrika-proxy-6-shared-prod',
+		])
 		const input: ProviderNamespacePlanInput = { id: 'shared', env: 'prod', preset: 'cheap' }
 		const plan = (change: Partial<ProviderNamespacePlanInput>) => () => capabilities.operator?.plan({ ...input, ...change })
 		expect(plan({})).toThrow('subnetPrefix')
@@ -164,6 +179,23 @@ describe('an Azure namespace', () => {
 		expect(() => capabilities.normalize(withTarget(withoutPrefix))).toThrow('no subnet prefix')
 	})
 
+	test('a caller chooses neither the proxy pin nor what is built of it, and a stored pin and image outlive a pass', async () => {
+		const { capabilities } = setup()
+		const namespace = planned(capabilities)
+		const target = azureNamespaceTargetCodec.decode(namespace.target.payload)
+		const withTarget = (change: Partial<AzureNamespaceTarget>): ProviderDeploymentNamespace => ({
+			...namespace,
+			target: { ...namespace.target, payload: azureNamespaceTargetCodec.encode({ ...target, ...change }) },
+		})
+		const older = { proxyCommitSha: 'e'.repeat(40) }
+		const image = { proxyImageDigest: `sha256:${'a'.repeat(64)}`, proxyImageManifestSha256: 'b'.repeat(64) }
+		expect(() => capabilities.normalize(withTarget(older))).toThrow('not one a caller chooses')
+		expect(() => capabilities.normalize(withTarget(image))).toThrow('never submitted')
+		expect(() => capabilities.normalize(withTarget({ proxyRepository: 'someone/else' }))).toThrow('another repository')
+		const stored = withTarget({ ...older, ...image })
+		expect(await capabilities.reconcile(mutation(stored))).toEqual(stored)
+	})
+
 	test('provisions the subnet, then the managed environment in it, and waits for it', async () => {
 		const { capabilities, calls } = setup({ states: ['inProgress', 'succeeded'] })
 		const namespace = planned(capabilities)
@@ -177,7 +209,7 @@ describe('an Azure namespace', () => {
 			`getManagedEnvironment ${NAME}`,
 			'sleep',
 			`getManagedEnvironment ${NAME}`,
-			`putEnvironmentLogs ${NAME} fabrika-applications`,
+			...SETTLED,
 		])
 	})
 
@@ -211,12 +243,12 @@ describe('an Azure namespace', () => {
 		expect(await provisioned('NetcfgSubnetRangesOverlap')).toMatchObject({ code: 'azureCall', retryable: false })
 	})
 
-	test("writes nothing that exists but the logs' setting, which a namespace made before it lacks", async () => {
+	test("writes nothing that exists but the logs' setting and the proxy's right to pull, which change nothing again", async () => {
 		const subnet: Subnet = { addressPrefix: PREFIX, delegated: true, state: 'succeeded' }
 		const environment: ManagedEnvironment = { location: 'germanywestcentral', subnetId: SUBNET_ID, state: 'succeeded' }
 		const { capabilities, calls } = setup({ subnet, environment })
 		await capabilities.reconcile(mutation(planned(capabilities)))
-		expect(calls).toEqual([`getSubnet ${NAME}`, `getManagedEnvironment ${NAME}`, `putEnvironmentLogs ${NAME} fabrika-applications`])
+		expect(calls).toEqual([`getSubnet ${NAME}`, `getManagedEnvironment ${NAME}`, ...SETTLED])
 	})
 
 	test('an environment still being set up when the wait ends is left to a reconcile', async () => {

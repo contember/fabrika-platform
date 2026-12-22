@@ -105,6 +105,23 @@ describe('the Azure codecs', () => {
 		expect(refused(azureNamespaceTargetCodec, { ...namespace, stackName: 'aws' })).toContain('(stackName)')
 	})
 
+	test("a namespace's proxy pin, build and image are each recorded whole or not at all", () => {
+		const parts = [
+			{ proxyRepository: 'contember/fabrika-platform', proxyCommitSha: 'd'.repeat(40) },
+			{ proxyBuildToken: token, proxyBuildManifestSha256: 'b'.repeat(64), proxyRunId: 'cf1' },
+			{ proxyImageDigest: `sha256:${'a'.repeat(64)}`, proxyImageManifestSha256: 'b'.repeat(64) },
+		]
+		const whole: AzureNamespaceTarget = { ...namespace, ...parts[0], ...parts[1], ...parts[2] }
+		expect(roundTrip(azureNamespaceTargetCodec, whole)).toEqual({ decoded: whole, json: whole })
+		for (const part of parts) {
+			expect(azureNamespaceTargetCodec.decode({ ...namespace, ...part })).toEqual({ ...namespace, ...part })
+			for (const field of Object.keys(part)) {
+				expect(refused(azureNamespaceTargetCodec, { ...namespace, ...part, [field]: undefined })).toContain('(proxy')
+				expect(refused(azureNamespaceTargetCodec, { ...namespace, ...part, [field]: 'a b' })).toContain(`(${field})`)
+			}
+		}
+	})
+
 	test("an artifact as `fabrika app register` sends it, with its manifest's version, decodes without it", () => {
 		expect(azureAppArtifactCodec.decode({ manifestVersion: AZURE_APP_ARTIFACT_VERSION, ...artifact })).toEqual(artifact)
 		expect(azureAppArtifactCodec.encode({ ...artifact })).toEqual({ ...artifact })

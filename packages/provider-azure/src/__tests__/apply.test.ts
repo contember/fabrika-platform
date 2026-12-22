@@ -81,6 +81,7 @@ function subscription() {
 		coordinates: COORDINATES,
 		operation,
 		baseImage: `docker.io/oven/bun@${DIGEST}`,
+		commitSha: 'c'.repeat(40),
 		deployments: {
 			deploy: ({ name, template }) => {
 				const bound = JSON.stringify(template).split('SniEnabled').length - 1
