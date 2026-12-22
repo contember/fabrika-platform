@@ -130,4 +130,4 @@ Whoever may read secrets in the project reads all of it, so give that right to t
 ## What is not built
 
 - **Deploying an application**, until the check above has passed.
-- Applications' files, private services, and a backup before a migration that needs one.
+- Private services, a backup of applications' files beyond the seven days Google keeps a deleted one, and a backup before a migration that needs one.
