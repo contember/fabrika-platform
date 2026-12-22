@@ -156,7 +156,8 @@ and the framework checks the token: the relay's handler never fetches a key set 
   stand-in for the key set's network (`jwksFetch`), which no production adapter sets.
 - The approval diff shows each issuer the relay trusts. An issuer added, or its `iss`, key set or algorithms changed,
   widens with closer review: whoever holds such a token reaches the handler. A longer `maxAgeMs` widens; a removed
-  issuer and a shorter `maxAgeMs` narrow.
+  issuer and a shorter `maxAgeMs` narrow. `keysUnavailable: 'refuse'` added narrows; removed, it widens, as stale keys
+  verify again for up to 24 h after a failed refresh.
 
 ## Consequences
 

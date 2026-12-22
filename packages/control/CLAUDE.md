@@ -1124,7 +1124,8 @@ other environment, before the provider prepares anything, and the write maps a r
   The relay's `issuers` (`issuerChanges`, under the mount's subject): an issuer added, or its `iss`, key set or
   algorithms changed, widens with closer review (`anyone-calls`, rule `mount.relay-issuer`), since whoever holds such a
   token reaches the handler; a longer `maxAgeMs` widens and a shorter one narrows (`mount.relay-issuer-age`); a removed
-  issuer narrows. A new relay, or a mount that becomes one, shows each of its issuers as added. They use an existing
+  issuer narrows. `keysUnavailable: 'refuse'` added narrows and removed widens (`mount.relay-issuer`), and a new
+  issuer's line names it. A new relay, or a mount that becomes one, shows each of its issuers as added. They use an existing
   subject kind and review reason, so an older Control reads the stored classification.
 - **An opaque root is derived from the artifact, never a field of it (`opaqueRoots`, `diff.ts`).** A root dimension
   (`in: null`) that no `dimension`-mode table owns has no row to check a value against: an application-wide grant admits
