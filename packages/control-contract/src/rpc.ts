@@ -56,6 +56,7 @@ import type {
 	GitHubSourceConnectionHandoffInput,
 	GitHubSourceConnectionListInput,
 	GitHubSourceConnectionListResponse,
+	GitHubSourceConnectionRemoveDto,
 	GitHubSourceConnectionStatusDto,
 	InspectOnboardingRepositoryRequest,
 	InstallationDto,
@@ -213,6 +214,8 @@ export interface GitHubSourceConnectionRpcContract {
 	verifyInstallation: RpcProcedure<GitHubSourceConnectionInput, GitHubSourceConnectionStatusDto>
 	repair: RpcProcedure<GitHubSourceConnectionInput, GitHubSourceConnectionStatusDto>
 	reconcile: RpcProcedure<GitHubSourceConnectionInput, GitHubSourceConnectionStatusDto>
+	/** Removes a connection no application is bound to (409 otherwise), so its account can be connected again; a person. */
+	remove: RpcProcedure<GitHubSourceConnectionInput, GitHubSourceConnectionRemoveDto>
 	/** Stores the App's client secret, so its user authorization links people's GitHub accounts; a person in the console. */
 	setUserAuthorization: RpcProcedure<SetGitHubUserAuthorizationInput, OkResponse>
 }

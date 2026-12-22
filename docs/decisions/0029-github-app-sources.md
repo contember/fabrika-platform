@@ -259,8 +259,13 @@ them.
   environment's manifest has it.
 - An orphan window remains between GitHub accepting the manifest conversion and the vault write. An
   App lost in that window must be deleted and recreated.
-- Deleting or disconnecting a connection, rotating a private key, moving an application to another
-  connection, public cross-organization Apps and GitHub Enterprise are not supported.
+- A connection is removed only while no application builds from it, and the removal forgets what Control stored
+  (the App key, webhook and client secrets, and links still in progress; accounts already linked live in IAM and stay
+  linked) but leaves the App and its installation on GitHub for the
+  account's owner to delete. Refusing it beats removing it under a bound application: an application cannot be moved
+  to another connection, so it would only fail closed with an incomplete source binding.
+- Rotating a private key, moving an application to another connection, public cross-organization Apps and GitHub
+  Enterprise are not supported.
 
 ## Alternatives considered
 

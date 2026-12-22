@@ -36,6 +36,7 @@ const CONTROL: Readonly<Record<string, Judged>> = {
 	'sourceConnection.verifyInstallation': { exempt: `source connections: ${ALWAYS_A_PERSON}` },
 	'sourceConnection.repair': { exempt: `source connections: ${ALWAYS_A_PERSON}` },
 	'sourceConnection.reconcile': { exempt: `source connections: ${ALWAYS_A_PERSON}` },
+	'sourceConnection.remove': { exempt: `source connections: ${ALWAYS_A_PERSON}` },
 	'sourceConnection.setUserAuthorization': { exempt: `source connections: ${ALWAYS_A_PERSON}` },
 	'githubAccount.start': { exempt: `a person's own GitHub account: ${ALWAYS_A_PERSON}` },
 	'githubAccount.complete': { exempt: `a person's own GitHub account: ${ALWAYS_A_PERSON}` },

@@ -34,8 +34,12 @@ export function requireControlOrigin(env: Env): string {
 	return expected
 }
 
-export async function audit(auth: AuthContext, action: string, resourceId: string): Promise<void> {
-	await auth.audit({ action, resourceType: 'source_connection', resourceId })
+export async function audit(auth: AuthContext, action: string, resourceId: string, metadata?: Record<string, string>): Promise<void> {
+	await auth.audit(
+		metadata === undefined
+			? { action, resourceType: 'source_connection', resourceId }
+			: { action, resourceType: 'source_connection', resourceId, metadata },
+	)
 }
 
 export function throwIfAborted(signal: AbortSignal): void {

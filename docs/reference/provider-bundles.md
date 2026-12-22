@@ -444,9 +444,21 @@ of letting its deploys fail later at GitHub; the onboarding repository list name
 GitHub. An `unsuspend` lifts only a suspension, and a reconcile records what it reads (active, suspended, or missing,
 which is `deleted`), only over the state it read before asking GitHub, so a delivery that lands meanwhile stands. A
 deleted installation is final for the connection: reinstalling the App creates another installation, which this
-connection never adopts, so its only repair is removing the connection and connecting the account again. No console,
-RPC or CLI action removes a connection yet, and a new connection for the same account is refused while the old one
-exists. An installation upgraded to this release reads every connection `active` until a delivery or a reconcile
+connection never adopts, so its only repair is removing the connection and connecting the account again; a new
+connection for the same account is refused while the old one exists.
+
+`sourceConnection.remove` (Settings → Source, Remove, behind a confirmation naming the account) removes a connection in
+one batch: its row (its open pull requests and account link states still in progress go with it by cascade), its App's
+client id and secret row (`github_user_authorizations`), its App private key, webhook secret and client secret in the
+vault, and the completed setup attempt that published it. Accounts people already linked live in IAM and stay linked.
+It is refused (409) while an application builds from the connection: one bound to it (`apps.github_connection_id`), or
+one without a binding whose repository the account owns, which a provider that refuses anonymous reads reads through it.
+The batch refuses a connection an application row binds when it runs; `apps.github_connection_id` has no foreign key,
+so an application bound in the moment after the removal commits is not refused. It fails closed: its source binding no
+longer resolves and no credential is left to read through. An application cannot be moved to another connection, so an
+application bound to an uninstalled App keeps the connection until that application is deleted. The App and its
+installation stay on GitHub: the account's owner deletes them there. It reads only the connection's owner, so a
+connection whose stored record no longer decodes (listed `repair-required`) is removable too. An installation upgraded to this release reads every connection `active` until a delivery or a reconcile
 records otherwise: reconcile each connection once after the upgrade.
 
 **Linking a person's GitHub account** ([ADR-0083](../decisions/0083-an-environment-chooses-what-waits-for-approval.md)).
