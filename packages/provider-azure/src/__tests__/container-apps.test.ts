@@ -179,6 +179,7 @@ describe('the Container Apps client: a container app', () => {
 			{ name: 'new.example.com', bindingType: 'Disabled' },
 			{ name: 'bare.example.com' },
 			{ name: 'auto.example.com', bindingType: 'Auto' },
+			{ name: 'off.example.com', bindingType: 'Disabled', certificateId: '/subscriptions/x/managedCertificates/off' },
 		]
 		const properties = { provisioningState: 'Succeeded', configuration: { ingress: { customDomains } } }
 		const { apps } = client({ [`GET ${APP}`]: () => ({ properties }) })
@@ -192,7 +193,9 @@ describe('the Container Apps client: a container app', () => {
 			{ host: 'notes.example.com', certificateId: '/subscriptions/x/managedCertificates/Notes-1' },
 			{ host: 'new.example.com' },
 			{ host: 'bare.example.com' },
-			{ host: 'auto.example.com' },
+			{ host: 'auto.example.com', auto: true },
+			// A certificate a host is not bound with is not its own.
+			{ host: 'off.example.com' },
 		])
 	})
 
@@ -200,7 +203,10 @@ describe('the Container Apps client: a container app', () => {
 		const { apps, calls } = client({ [`PUT ${APP}`]: () => ({ properties: { provisioningState: 'InProgress' } }) })
 		const certificateId = `${ENVIRONMENT_ID}/managedCertificates/h-0123456789ab`
 		const withHosts = (hosts: readonly AppHost[], external = true): ContainerAppSpec => ({ ...app, ingress: { external, targetPort: 3000, hosts } })
-		await apps.putContainerApp('notes-prod', withHosts([{ host: 'new.example.com' }, { host: 'notes.example.com', certificateId }]))
+		await apps.putContainerApp(
+			'notes-prod',
+			withHosts([{ host: 'new.example.com' }, { host: 'notes.example.com', certificateId }, { host: 'auto.example.com', auto: true }]),
+		)
 		expect(calls[0]?.body).toMatchObject({
 			properties: {
 				configuration: {
@@ -208,6 +214,7 @@ describe('the Container Apps client: a container app', () => {
 						customDomains: [
 							{ name: 'new.example.com', bindingType: 'Disabled' },
 							{ name: 'notes.example.com', bindingType: 'SniEnabled', certificateId },
+							{ name: 'auto.example.com', bindingType: 'Auto' },
 						],
 					},
 				},

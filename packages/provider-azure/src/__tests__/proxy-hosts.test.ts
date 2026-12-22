@@ -45,6 +45,7 @@ interface Scenario {
 	readonly put?: (hosts: readonly AppHost[]) => AzureError | 'ignored' | undefined
 	/** Whether the app is still at work whenever it is read. */
 	readonly busy?: boolean
+	readonly signal?: AbortSignal
 }
 
 function setup(scenario: Scenario = {}) {
@@ -98,7 +99,7 @@ function setup(scenario: Scenario = {}) {
 			},
 			lookup,
 			events,
-			signal: new AbortController().signal,
+			signal: scenario.signal ?? new AbortController().signal,
 			wait,
 			sleep: async (ms) => {
 				clock += ms
@@ -190,6 +191,25 @@ describe("the hosts of a namespace's proxy", () => {
 		const older = setup({ live: [{ host: NOTES }], certificates: { [NOTES]: 'pending' } })
 		expect((await older.settle(SERVING, [NOTES])).settled).toBe(true)
 		expect(older.waited()).toBe(0)
+	})
+
+	test('a host bound with a certificate Azure chose is served, and is left as it is', async () => {
+		const { calls, settle } = setup({ live: [{ host: NOTES, auto: true }] })
+		expect(await recordedOf(settle(SERVING, [NOTES]))).toEqual([{ host: NOTES, state: 'served' }])
+		expect(calls).toEqual([])
+	})
+
+	test('a pass that is cut off records no refusal of the host it was at', async () => {
+		const controller = new AbortController()
+		const { events, settle } = setup({
+			signal: controller.signal,
+			put: () => {
+				controller.abort()
+				return refusal('aborted', 0)
+			},
+		})
+		expect(await settle(SERVING, [NOTES]).then(() => '', String)).toContain('aborted')
+		expect(events.targets.flatMap(({ proxyHosts }) => proxyHosts ?? []).map(({ state }) => state)).not.toContain('refused')
 	})
 
 	test('a pass that may not wait makes one change and answers unsettled', async () => {
