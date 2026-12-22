@@ -17,8 +17,9 @@
 // - A registration needs nothing made for it: the cluster's nodes pull every image of the installation's repository, and
 //   a deploy writes the environment's objects. So there is no `prepareRegistration`.
 //
-// NOT BUILT YET: the namespace's proxy (the one workload the balancer reaches), its hosts and certificates, its database
-// and `republish`. A namespace made here has no entry point, so its applications are reachable by nobody.
+// The namespace's proxy, the one workload the balancer is to reach, is `proxy-republish.ts`'s, which wraps these
+// capabilities. NOT BUILT YET: the balancer's route to it, its certificates and the namespace's database, so the
+// applications of a namespace are reachable by nobody outside.
 //
 // UNVERIFIED: that a create in a namespace right after its own create succeeds, that GKE Autopilot admits the
 // `restricted` Pod Security label, and that the API server refuses an apply whose `uid` is not the stored one; no cluster
@@ -186,9 +187,9 @@ export function gcpNamespaceCapabilities({ installation, proxySource, kubernetes
 				{ label: 'Proxy source', value: `${proxyRepository}@${proxyCommitSha}` },
 			],
 			instructions: [
-				'Control creates the Kubernetes namespace and the network policy that closes it. Removing the namespace leaves both in place.',
+				'Control creates the Kubernetes namespace, the network policy that closes it and its proxy. Removing the namespace leaves them in place.',
 				`When no environment uses it, delete the Kubernetes namespace ${name}, which deletes everything in it.`,
-				'The namespace has no public entry point yet: its applications are reachable by nobody.',
+				"No balancer leads to the namespace's proxy yet: its applications are reachable by nobody outside.",
 			],
 		}
 	}

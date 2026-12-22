@@ -112,11 +112,17 @@ function cloud() {
 		sourcesBucket: 'fabrika-sources',
 		logsBucket: 'fabrika-build-logs',
 		proxySource: { repository: { owner: 'example', name: 'platform' }, commitSha: 'd'.repeat(40) },
+		proxyIam: { issuer: 'https://iam.example.com', key: 'iam-key-value' },
+		balancerAddress: '203.0.113.7',
 		source: {
 			resolve: async () => ({ commitSha: state.resolved }),
 			upload: async (input) => {
 				calls.push(input.parts === writer ? 'upload' : 'upload to another writer')
-				state.uploaded = { ...input.repository, commitSha: input.commitSha, binding: input.archive.privateBinding }
+				state.uploaded = {
+					...input.repository,
+					commitSha: input.commitSha,
+					binding: input.archive.kind === 'application' ? input.archive.privateBinding : undefined,
+				}
 				return { commitSha: input.commitSha }
 			},
 		},

@@ -16,6 +16,9 @@
 //   two buckets of the installation.
 // - `FABRIKA_GCP_PROXY_REPOSITORY` (an HTTPS GitHub URL) and `FABRIKA_GCP_PROXY_COMMIT_SHA` (a full commit): the
 //   installation's release of the public platform repository, which a new namespace's proxy is pinned to (ADR-0045).
+// - `FABRIKA_GCP_PROXY_IAM_URL` and `FABRIKA_GCP_PROXY_IAM_KEY`: the IAM every namespace's proxy asks, over https, and the
+//   key IAM knows as the proxies'. The key is a credential: it reaches each proxy through its Kubernetes Secret alone.
+// - `FABRIKA_GCP_BALANCER_ADDRESS`: the IPv4 address of the installation's balancer, which the proxies trust as a hop.
 
 import { inClusterCredentials } from '@fabrika/kubernetes'
 import type { ControlProvider } from '@fabrika/provider-contract'
@@ -71,6 +74,11 @@ export function gcpControlProvider(source: Record<string, string | undefined>, s
 			repository: gcpSourceRepository(required(source, 'FABRIKA_GCP_PROXY_REPOSITORY')),
 			commitSha: required(source, 'FABRIKA_GCP_PROXY_COMMIT_SHA'),
 		},
+		proxyIam: {
+			issuer: required(source, 'FABRIKA_GCP_PROXY_IAM_URL'),
+			key: required(source, 'FABRIKA_GCP_PROXY_IAM_KEY'),
+		},
+		balancerAddress: required(source, 'FABRIKA_GCP_BALANCER_ADDRESS'),
 		source: sourcePort,
 	})
 }

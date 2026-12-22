@@ -5,12 +5,13 @@
 // - The image is the namespace's own, built from its pinned commit with its manifest inside (ADR-0045), and it runs the
 //   image's own command: only the commit knows how its proxy starts.
 // - Its secrets are the IAM key and each routed member's proxy secret (ADR-0022 rule 5), in one immutable Secret. The
-//   Secret is named after its content, so a changed value is a new name, which rolls the pods, and a revert finds the old
-//   values under the old name. The values are random credentials, so the digest in the name tells none of them.
+//   Secret is named after its content, so a changed value is a new name, which rolls the pods, and the pods of the earlier
+//   version keep reading theirs until the new ones serve. The values are random credentials, so the digest in the name tells none of them.
 // - The network admits the balancer's address ranges alone, on the public port and the health port. No pod of the cluster
 //   reaches the proxy, an application's included: it calls another application through that one's public host.
 //
-// The image's build is `proxy-build.ts`'s. NOT BUILT YET: the calls that write these objects, and the balancer's route and certificates.
+// The image's build is `proxy-build.ts`'s, the calls that write these objects `proxy-republish.ts`'s. NOT BUILT YET: the
+// balancer's route and certificates.
 //
 // UNVERIFIED: the balancer's ranges are the ones Google documents for its external Application Load Balancer and its
 // health checks, and that the kubelet's probes pass a policy that does not name them follows GKE's documentation. Nor
