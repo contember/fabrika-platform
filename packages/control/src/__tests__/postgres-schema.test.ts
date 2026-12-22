@@ -1568,14 +1568,16 @@ describe.skipIf(!hasPostgres)('GitHub source connection persistence on Postgres'
 			expect(await store.recordInstallationState(started.id, 45, 'deleted')).toBe(true)
 			expect(await store.recordInstallationState(started.id, 45, 'active')).toBe(false)
 			expect(await installationState()).toBe('deleted')
-			// A reconcile that read the installation before the uninstall leaves it deleted.
-			await store.recordAppAccess(started.id, {
-				appEvents: ['push'],
-				appChecks: false,
-				checkRuns: 'off',
-				installationState: { from: 'active', to: 'active' },
-			})
-			expect(await installationState()).toBe('deleted')
+			// A reconcile leaves it deleted, whether it read the installation before the uninstall or after.
+			for (const readAtVersion of [1, 4]) {
+				await store.recordAppAccess(started.id, {
+					appEvents: ['push'],
+					appChecks: false,
+					checkRuns: 'off',
+					installationState: { readAtVersion, to: 'active' },
+				})
+				expect(await store.getConnectionById(started.id)).toMatchObject({ installationState: 'deleted', version: 4 })
+			}
 			await expect(
 				raw.prepare(`UPDATE github_source_connections_keyed SET installation_state = 'gone' WHERE connection_id = ?`).bind(started.id).run(),
 			).rejects.toThrow()

@@ -1017,6 +1017,38 @@ describe('GitHub source connection workflow', () => {
 		expect(await connections.getConnectionById(connectionId)).toMatchObject({ installationState: 'deleted' })
 	})
 
+	test('two deliveries that end on the state a reconcile started from still outrank what it read between them', async () => {
+		const env = environment()
+		const source = new FakeSourceConnection()
+		const connectionId = await connectKeyed(env, source)
+		const connections = env.REPOSITORIES.githubConnections
+		const installed = source.installation
+		if (installed.status !== 'installed') throw new Error('the fake connects an installed App')
+		const reconcile = () => reconcileSourceConnection(deps(env, source, mutationRequest('/api/rpc')), connectionId)
+		const flipAroundRead = (during: 'suspended' | 'active', after: 'suspended' | 'active') => {
+			source.readInstallation = async () => {
+				await connections.recordInstallationState(connectionId, installed.installationId, during)
+				const answer = { ...installed, suspended: during === 'suspended' }
+				await connections.recordInstallationState(connectionId, installed.installationId, after)
+				return answer
+			}
+		}
+
+		// GitHub answers suspended between a suspension and its lift: the row is active again, and stays so.
+		flipAroundRead('suspended', 'active')
+		expect(await reconcile()).toMatchObject({ installation: { state: 'active' } })
+		expect(await connections.getConnectionById(connectionId)).toMatchObject({ installationState: 'active' })
+
+		// The reverse, from a suspended row: the answer read between the lift and the new suspension is stale.
+		await connections.recordInstallationState(connectionId, installed.installationId, 'suspended')
+		flipAroundRead('active', 'suspended')
+		expect(await reconcile()).toMatchObject({ installation: { state: 'suspended' } })
+
+		// With no delivery in between, the next reconcile records what it reads.
+		source.readInstallation = () => Promise.resolve(installed)
+		expect(await reconcile()).toMatchObject({ installation: { state: 'active' } })
+	})
+
 	test('a connection to a suspended installation is recorded suspended', async () => {
 		const env = environment()
 		const source = new FakeSourceConnection()

@@ -638,20 +638,23 @@ export class GitHubConnectionStore {
 
 	/**
 	 * Record what a reconcile verified of the connection's App and installation; null when the connection is gone. The
-	 * installation state changes only from the one the reconcile read before asking GitHub, so a delivery recorded
-	 * meanwhile stands, and never from `deleted`.
+	 * installation state changes only at the version the reconcile read before asking GitHub, so any delivery recorded
+	 * meanwhile stands, and never from `deleted`. Each change of the state is a new version.
 	 */
 	async recordAppAccess(connectionId: string, access: GitHubConnectionAppAccess): Promise<GitHubSourceConnection | null> {
 		if (!access.appEvents.includes('push')) throw new Error('a connection App always subscribes to push')
 		const row = await this.db.prepare(`UPDATE github_source_connections_keyed SET
 			app_events_json = ?, app_checks = ?, check_runs = ?,
-			installation_state = CASE WHEN installation_state = ? AND installation_state <> 'deleted' THEN ? ELSE installation_state END
+			installation_state = CASE WHEN version = ? AND installation_state <> 'deleted' THEN ? ELSE installation_state END,
+			version = CASE WHEN version = ? AND installation_state NOT IN ('deleted', ?) THEN version + 1 ELSE version END
 			WHERE connection_id = ? RETURNING *`)
 			.bind(
 				JSON.stringify(access.appEvents),
 				access.appChecks ? 1 : 0,
 				access.checkRuns,
-				access.installationState.from,
+				access.installationState.readAtVersion,
+				access.installationState.to,
+				access.installationState.readAtVersion,
 				access.installationState.to,
 				connectionId,
 			)
@@ -678,11 +681,12 @@ export class GitHubConnectionStore {
 	/**
 	 * What an `installation` delivery said of the connection's installation, only while the connection is still bound to
 	 * it. `deleted` is final for the installation; `suspended` never overwrites it, and `active` (an unsuspend) only
-	 * lifts a suspension. Answers whether a row changed.
+	 * lifts a suspension. A change is a new version, which a reconcile that read before it loses to. Answers whether a row
+	 * changed.
 	 */
 	async recordInstallationState(connectionId: string, installationId: number, state: GitHubInstallationState): Promise<boolean> {
 		const from = state === 'deleted' ? ['active', 'suspended'] : state === 'suspended' ? ['active'] : ['suspended']
-		const row = await this.db.prepare(`UPDATE github_source_connections_keyed SET installation_state = ?
+		const row = await this.db.prepare(`UPDATE github_source_connections_keyed SET installation_state = ?, version = version + 1
 			WHERE connection_id = ? AND installation_id = ? AND installation_state IN (?, ?) RETURNING connection_id`)
 			.bind(state, connectionId, installationId, from[0], from[1] ?? from[0])
 			.first<{ connection_id: string }>()

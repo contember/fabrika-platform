@@ -203,8 +203,8 @@ export interface GitHubConnectionAppAccess {
 	appEvents: readonly GitHubSourceAppEvent[]
 	appChecks: boolean
 	checkRuns: GitHubCheckRunsState
-	/** The state the reconcile read before asking GitHub, and the one GitHub's answer implies. */
-	installationState: { readonly from: GitHubInstallationState; readonly to: GitHubInstallationState }
+	/** The connection version the reconcile read before asking GitHub, and the state GitHub's answer implies. */
+	installationState: { readonly readAtVersion: number; readonly to: GitHubInstallationState }
 }
 
 export type GitHubSetupSecretKind = 'app-credential' | 'webhook'

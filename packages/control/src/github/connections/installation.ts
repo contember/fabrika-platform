@@ -214,7 +214,7 @@ export async function reconcileSourceConnection(deps: SourceConnectionWorkflowDe
 				appEvents: app.events,
 				appChecks,
 				checkRuns: checkRunsState({ appChecks, appEvents: app.events }, installation),
-				installationState: { from: connection.installationState, to: verifiedInstallationState(installation) },
+				installationState: { readAtVersion: connection.version, to: verifiedInstallationState(installation) },
 			}) ?? connection
 		}
 		const secretVault = await vault(deps.env)
