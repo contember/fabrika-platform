@@ -4374,6 +4374,53 @@ th.layer-head {
 	margin: 0;
 }
 
+/* Each way out with what it leaves the environment serving beside it, so the choice is read here, not in a dialog. */
+.recovery-choices {
+	display: grid;
+	gap: var(--s-2);
+	margin: var(--s-2) 0 0;
+	padding: 0;
+	list-style: none;
+}
+
+.recovery-choices li {
+	display: grid;
+	grid-template-columns: 11rem 1fr;
+	align-items: center;
+	gap: var(--s-3);
+}
+
+.recovery-choices li > button {
+	justify-content: center;
+}
+
+@media (max-width: 640px) {
+	.recovery-choices li {
+		grid-template-columns: 1fr;
+		gap: var(--s-1);
+	}
+	.recovery-choices li > button {
+		justify-self: start;
+	}
+}
+
+/* What to check on an overdue provider backup: wraps under its lamp, though the status cell keeps the lamp on one line. */
+.backup-next-step {
+	max-width: 16rem;
+	white-space: normal;
+}
+
+/* A fact grid's row across all its columns: the boot failure's message, under its fact, inside the card. */
+.detail-grid > .detail-grid-wide {
+	grid-column: 1 / -1;
+}
+
+.detail-grid-wide pre {
+	margin: 0;
+	max-height: 20rem;
+	overflow: auto;
+}
+
 /* A section folded under one summary line: diagnostic detail off the main path. */
 .disclosure {
 	margin-top: var(--s-3);

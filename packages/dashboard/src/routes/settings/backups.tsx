@@ -18,10 +18,11 @@ export default createPage()
 		<>
 			<div className="page-head">
 				<SettingsBackLink />
-				<h1>Database backups</h1>
+				<h1>Provider backups</h1>
 				<p className="hint">
-					The backups the provider takes on its own of each database, read{' '}
-					{fmtDate(isoSeconds(data.backups.readAt))}. Restoring one is done in the provider's console.
+					The backups the provider takes on its own of each whole database, read{' '}
+					{fmtDate(isoSeconds(data.backups.readAt))}. Restoring one is done in the provider's console. The platform's own backups of an environment's data,
+					and its restores, are on that application's Data tab.
 				</p>
 			</div>
 			<ProviderBackupsView backups={data.backups} />
@@ -105,6 +106,9 @@ function StoreRow({ store }: { store: ProviderBackupStoreDto }) {
 				<Status lamp={backupLamp(store.status)}>{backupLabel(store.status)}</Status>
 				{store.status === 'overdue' && store.expectedSince !== null && (
 					<div className="muted small">expected one since {fmtDate(isoSeconds(store.expectedSince))}</div>
+				)}
+				{store.status === 'overdue' && (
+					<div className="small backup-next-step">Check the backup schedule and recent backup jobs of this store in the provider's console.</div>
 				)}
 			</td>
 			<StoreDetail store={store} />

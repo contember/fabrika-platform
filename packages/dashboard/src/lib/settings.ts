@@ -23,7 +23,7 @@ export const SETTINGS_GROUPS: readonly SettingsGroup[] = [
 			{ to: 'namespaces', title: 'Namespaces', description: 'The runtime boundaries applications are placed into', icon: 'bay', match: '/namespaces' },
 			{
 				to: 'settings/backups',
-				title: 'Database backups',
+				title: 'Provider backups',
 				description: "The provider's own backups of each database, and what it does not back up",
 				icon: 'history',
 				match: '/settings/backups',
