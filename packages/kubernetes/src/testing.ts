@@ -389,7 +389,7 @@ function recordOf(value: unknown): Record<string, unknown> {
 
 /** A short hash of `value`'s JSON in lowercase hexadecimal, as the controller names a ReplicaSet by its template. */
 function templateHash(value: unknown): string {
-	return Bun.hash(JSON.stringify(value)).toString(16).slice(0, 10)
+	return Bun.hash(canonical(value)).toString(16).slice(0, 10)
 }
 
 /**

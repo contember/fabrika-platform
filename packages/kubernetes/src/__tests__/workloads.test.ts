@@ -49,7 +49,7 @@ const container = (image: string): ContainerInput & { readonly port: number } =>
 	runAs: { uid: 1000, gid: 1000 },
 	port: 3000,
 })
-const deployment = (image: string, run: string) =>
+const deployment = (image: string, run: string, env: ContainerInput['env'] = []) =>
 	deploymentObject({
 		namespace: NAMESPACE,
 		name: NAME,
@@ -58,7 +58,7 @@ const deployment = (image: string, run: string) =>
 		podAnnotations: { [RUN]: run },
 		replicas: 1,
 		progressDeadlineSeconds: 600,
-		container: container(image),
+		container: { ...container(image), env },
 	})
 const path = kubernetesPath(deploymentAddress(NAMESPACE, NAME))
 
@@ -203,6 +203,35 @@ describe('a revert', () => {
 		}
 		expect(error instanceof KubernetesError && isConflict(error)).toBe(true)
 		expect(templateAnnotation(await read(client), RUN)).toBe('run-1')
+	})
+
+	test('raises a ranked variable above every kept version, once, and only where the restored one has it below', async () => {
+		const ranked = { variable: 'RANK', next: (highest: string) => `${highest}+` }
+		const address = deploymentAddress(NAMESPACE, NAME)
+		const versions = async (ranks: readonly (string | null)[]) => {
+			const { fake, client } = setup()
+			for (const [index, rank] of ranks.entries()) {
+				const env = rank === null ? [] : [{ name: 'OTHER', value: 'kept' }, { name: 'RANK', value: rank }]
+				await applyObject(client, 'Deployments.Apply', address, deployment(digest('a'), `run-${index + 1}`, env))
+				rollOut(fake, path, 'ready')
+			}
+			const revert = () => revertDeployment(client, NAMESPACE, NAME, '1', undefined, undefined, ranked)
+			const envOf = async () => (await read(client)).spec.template.spec?.containers?.[0]?.env ?? []
+			return { fake, revert, envOf }
+		}
+		// The highest is a version in between, not the one that is replaced.
+		const raised = await versions(['1', '3', '2'])
+		expect(await raised.revert()).toBe('reverted')
+		expect(await raised.envOf()).toEqual([{ name: 'OTHER', value: 'kept' }, { name: 'RANK', value: '3+' }])
+		const written = writes(raised.fake).length
+		expect(await raised.revert()).toBe('reverted')
+		expect(writes(raised.fake)).toHaveLength(written)
+		// Nothing outranks it, or it has no such variable.
+		for (const [ranks, env] of [[['1', null], '1'], [[null, '2'], undefined]] as const) {
+			const { revert, envOf } = await versions(ranks)
+			expect(await revert()).toBe('reverted')
+			expect((await envOf()).find(({ name }) => name === 'RANK')?.value).toBe(env)
+		}
 	})
 
 	test('a ReplicaSet another Deployment owns is never taken', async () => {

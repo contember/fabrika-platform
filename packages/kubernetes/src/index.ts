@@ -92,6 +92,7 @@ export {
 	namespaceAddress,
 	networkPolicyAddress,
 	type ObjectIdentity,
+	type RankedVariable,
 	readDeployment,
 	readIdentity,
 	readJob,
