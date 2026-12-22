@@ -63,9 +63,9 @@ export default createPage()
 					}
 				>
 					{namespaces.items.map((namespace) => (
-						<tr key={namespace.id}>
+						<tr key={namespace.id} className="row-link">
 							<td>
-								<Link to="namespaces/detail" params={{ id: namespace.id }}>
+								<Link to="namespaces/detail" params={{ id: namespace.id }} className="row-link-target">
 									<strong>{namespace.id}</strong>
 								</Link>
 							</td>

@@ -348,7 +348,7 @@ export function ErrorsView(
 									</td>
 									<td>
 										<Link to="operations/errors/detail" params={{ issueId: issue.id }} className="row-link-target">{issue.title}</Link>
-										{issue.culprit !== null && <div className="cell-note">{issue.culprit}</div>}
+										{issue.culprit !== null && <div className="cell-note row-link-lift">{issue.culprit}</div>}
 									</td>
 									<td>
 										<span className="linked-value">

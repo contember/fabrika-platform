@@ -27,9 +27,9 @@ export function SourcesView({ sources }: { sources: readonly OperationsSourceSum
 							</tr>
 						)
 						: sources.map((source) => (
-							<tr key={source.id}>
+							<tr key={source.id} className="row-link">
 								<td>
-									<Link to="operations/sources/detail" params={{ sourceId: source.id }}>
+									<Link to="operations/sources/detail" params={{ sourceId: source.id }} className="row-link-target">
 										<strong>{source.displayName}</strong>
 									</Link>
 								</td>

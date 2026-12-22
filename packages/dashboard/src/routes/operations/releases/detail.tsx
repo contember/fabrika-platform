@@ -53,11 +53,11 @@ export default createPage()
 									</tr>
 								)
 								: data.detail.issues.map((issue) => (
-									<tr key={issue.id}>
+									<tr key={issue.id} className="row-link">
 										<td>{issue.level}</td>
 										<td>
-											<Link to="operations/errors/detail" params={{ issueId: issue.id }}>{issue.title}</Link>
-											{issue.culprit !== null && <div className="cell-note">{issue.culprit}</div>}
+											<Link to="operations/errors/detail" params={{ issueId: issue.id }} className="row-link-target">{issue.title}</Link>
+											{issue.culprit !== null && <div className="cell-note row-link-lift">{issue.culprit}</div>}
 										</td>
 										<td>{issue.status}</td>
 										<td className="numeric">{issue.count}</td>

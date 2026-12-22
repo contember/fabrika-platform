@@ -122,7 +122,9 @@ export default createPage()
 									</>
 								)}
 								{/* An invited user's label is the address: said once. The external id is on the person's page. */}
-								{user.email !== null && user.email.toLowerCase() !== user.label.toLowerCase() && <div className="muted small">{user.email}</div>}
+								{user.email !== null && user.email.toLowerCase() !== user.label.toLowerCase() && (
+									<div className="muted small row-link-lift">{user.email}</div>
+								)}
 							</td>
 							<td>
 								<button type="button" className="filter-value" title="Filter to this status" onClick={() => setStatus(user.status)}>
