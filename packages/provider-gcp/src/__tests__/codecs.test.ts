@@ -37,7 +37,6 @@ const checkpoint: GcpRunCheckpoint = {
 	rolloutRequested: true,
 	previousRevision: '7',
 	generation: 12,
-	revertRequested: true,
 }
 
 /** The message a decode of `payload` fails with. */
@@ -94,10 +93,6 @@ describe('the Google Cloud codecs', () => {
 		expect(refused(gcpRunCheckpointCodec, { buildToken: token, rolloutRequested: true })).toContain('(buildId)')
 		expect(refused(gcpRunCheckpointCodec, { buildToken: token, buildId, generation: 3 })).toContain('(rolloutRequested)')
 		expect(refused(gcpRunCheckpointCodec, { buildToken: token, buildId, previousRevision: '2' })).toContain('(rolloutRequested)')
-		// A revert needs a revision to go back to.
-		expect(refused(gcpRunCheckpointCodec, { buildToken: token, buildId, rolloutRequested: true, revertRequested: true })).toContain(
-			'(previousRevision)',
-		)
 		expect(refused(gcpRunCheckpointCodec, { migrationRequested: false })).toContain('(migrationRequested)')
 		// The migration Job's name is derived from the token, never stored.
 		expect(refused(gcpRunCheckpointCodec, { buildToken: token, jobName: 'm5-notes-prod-11111111' })).toContain('(jobName)')

@@ -82,10 +82,12 @@ export interface GcpNamespaceTarget {
  *   a create whose answer was lost is found by its name, and a second create is refused by Kubernetes, never run twice.
  * - `rolloutRequested`, written before the Deployment is written, together with `previousRevision`: the Deployment's
  *   revision that served before, which a failed rollout is reverted to (absent for an environment's first rollout,
- *   which has nothing to revert to). `generation` once Kubernetes answered the write. The pod template carries the
- *   run's token, so a successor that finds the request without a generation reads whether its write took effect.
- * - `revertRequested`, written before the previous template is written back; only after a recorded rollout with a
- *   revision to revert to.
+ *   which has nothing to revert to). `generation` once Kubernetes answered the write: the proof that it landed. The pod
+ *   template carries the run's token, so a successor that finds the request without a generation reads whether its write
+ *   took effect.
+ *
+ * A revert needs no marker: the Deployment itself says whether it still carries the run's template, so whoever finds it
+ * failed writes the previous one back, once (`gcpRunAttempt`).
  *
  * UNVERIFIED: that `builds.list` finds a build by its tag at once after its create, and that a Deployment's revision
  * annotation names the ReplicaSet the revert reads, come from Google's and Kubernetes' references; the deploy steps
@@ -98,7 +100,6 @@ export interface GcpRunCheckpoint {
 	readonly rolloutRequested?: true
 	readonly previousRevision?: string
 	readonly generation?: number
-	readonly revertRequested?: true
 }
 
 const appTargetSchema = z.object({
@@ -137,7 +138,6 @@ const runCheckpointSchema = z.object({
 	rolloutRequested: z.literal(true).optional(),
 	previousRevision: z.string().regex(REVISION).optional(),
 	generation: z.number().int().min(1).max(MAX_GENERATION).optional(),
-	revertRequested: z.literal(true).optional(),
 }).strict().refine((checkpoint) => checkpoint.buildId === undefined || checkpoint.buildToken !== undefined, {
 	message: "a build's id is recorded after its token",
 	path: ['buildToken'],
@@ -154,10 +154,7 @@ const runCheckpointSchema = z.object({
 		message: "a rollout's revision and generation are recorded with or after its request",
 		path: ['rolloutRequested'],
 	},
-).refine((checkpoint) => checkpoint.revertRequested === undefined || checkpoint.previousRevision !== undefined, {
-	message: 'a revert is requested only to a recorded revision',
-	path: ['previousRevision'],
-})
+)
 
 // The helpers below and the two contract forms above are copies of the AWS and Azure providers'. No private provider
 // can hold a shared copy; they belong in `@fabrika/provider-contract`, beside `ProviderCodec`, so the rule "an issue

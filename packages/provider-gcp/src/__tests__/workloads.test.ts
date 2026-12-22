@@ -104,7 +104,12 @@ describe('the objects of a deploy', () => {
 		const { migration, serverSecret, ...rest } = workloads
 		expect(serverSecret).toMatchObject({ immutable: true, metadata: { name: run.serverSecret, labels: { 'fabrika/run': TOKEN } } })
 		expect(text(serverSecret)).toContain(encoded(RUNTIME_URL))
-		expect(text(migration?.secret)).toContain(encoded(OWNER_URL))
+		const migrationSecret = migration?.secret?.('0accec26-d6de-4757-8e74-d080f38eaaab')
+		expect(text(migrationSecret)).toContain(encoded(OWNER_URL))
+		// It belongs to the Job, so the cluster deletes it with the Job whatever became of the run.
+		expect(migrationSecret).toMatchObject({
+			metadata: { name: run.migrationSecret, ownerReferences: [{ kind: 'Job', name: run.migrationJob, uid: '0accec26-d6de-4757-8e74-d080f38eaaab' }] },
+		})
 		for (const object of [migration?.job, rest]) {
 			for (const value of [OWNER_URL, RUNTIME_URL, 'key-value']) {
 				expect(text(object)).not.toContain(value)
@@ -112,7 +117,7 @@ describe('the objects of a deploy', () => {
 			}
 		}
 		expect(text([serverSecret, rest])).not.toContain('"FABRIKA_APP_DATABASE_URL"')
-		expect(text(migration)).not.toContain('FABRIKA_APP_RUNTIME_DATABASE_URL')
+		expect(text([migration?.job, migrationSecret])).not.toContain('FABRIKA_APP_RUNTIME_DATABASE_URL')
 	})
 
 	test("under the namespace's default-deny, only its proxy reaches the server and nothing reaches the migration", () => {

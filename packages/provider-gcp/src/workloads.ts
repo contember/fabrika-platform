@@ -14,7 +14,8 @@
 // - Every run writes Secrets of its own, and a Secret never changes. A pod that restarts reads the values its version was
 //   deployed with, and a revert brings the old values back with the old template. The deploy removes the
 //   server's ones no kept version names. No version names the migration's, which holds the credential that creates roles:
-//   the deploy deletes it as soon as the Job has ended, whatever the outcome, and a later one what a cut-off run left.
+//   the deploy deletes it as soon as the Job has ended, whatever the outcome. It belongs to the Job, so the cluster
+//   deletes the one a cut-off run left with its Job, a day after that ended, whether or not anything is deployed again.
 // - The namespace's default-deny policy (`denyIngressPolicy`) is a condition of these objects, not one of them: it comes
 //   with the namespace, and no deploy runs without it. Under it the server's pods admit their namespace's proxy only
 //   (ADR-0022), on the server's port, and the migration's pods admit nothing, because this policy does not name them.
@@ -76,8 +77,11 @@ export interface GcpWorkloadInput {
 
 /** The objects, in the order the deploy writes them. */
 export interface GcpWorkloads {
-	/** `null` when the recipe has no init command (an application without a database). */
-	readonly migration: { readonly secret: KubernetesObject | null; readonly job: KubernetesObject } | null
+	/**
+	 * `null` when the recipe has no init command (an application without a database). The Job comes first: its Secret,
+	 * `null` when it has none, is rendered for the `uid` the created Job got, and the Job's pod waits for it.
+	 */
+	readonly migration: { readonly job: KubernetesObject; readonly secret: ((jobUid: string) => KubernetesObject) | null } | null
 	/** `null` when the server has no secret. */
 	readonly serverSecret: KubernetesObject | null
 	readonly ingressPolicy: KubernetesObject
@@ -150,11 +154,11 @@ export function gcpWorkloads(input: GcpWorkloadInput): GcpWorkloads {
 		memory: input.memory,
 		runAs: GCP_RUNTIME_USER,
 	})
-	const secretOf = (name: string, data: Values): KubernetesObject | null =>
-		Object.keys(data).length === 0 ? null : secretObject({ namespace, name, labels, data })
+	const migrationSecret = (jobUid: string): KubernetesObject =>
+		secretObject({ namespace, name: run.migrationSecret, labels, data: input.migrationSecrets, job: { name: run.migrationJob, uid: jobUid } })
 
 	const migration = rendered.init.length === 0 ? null : {
-		secret: secretOf(run.migrationSecret, input.migrationSecrets),
+		secret: Object.keys(input.migrationSecrets).length === 0 ? null : migrationSecret,
 		job: jobObject({
 			namespace,
 			name: run.migrationJob,
@@ -165,7 +169,9 @@ export function gcpWorkloads(input: GcpWorkloadInput): GcpWorkloads {
 	}
 	return {
 		migration,
-		serverSecret: secretOf(run.serverSecret, input.secrets),
+		serverSecret: Object.keys(input.secrets).length === 0
+			? null
+			: secretObject({ namespace, name: run.serverSecret, labels, data: input.secrets }),
 		ingressPolicy: allowIngressPolicy({
 			namespace,
 			name: resources.ingressPolicy,
