@@ -4,6 +4,7 @@
 
 import { describe, expect, test } from 'bun:test'
 import {
+	allowAddressesPolicy,
 	allowIngressPolicy,
 	type ContainerInput,
 	denyIngressPolicy,
@@ -158,6 +159,20 @@ describe('the network', () => {
 				ingress: [{ from: [{ podSelector: { matchLabels: from } }], ports: [{ protocol: 'TCP', port: 3000 }] }],
 			},
 		})
+	})
+
+	test('an allowance of address blocks names them and its ports, never everyone', () => {
+		const input = { namespace: 'ns-acme-prod', name: 'proxy', labels: {}, to: { role: 'proxy' }, from: ['35.191.0.0/16'], ports: [8080, 8081] }
+		expect(allowAddressesPolicy(input)['spec']).toEqual({
+			podSelector: { matchLabels: { role: 'proxy' } },
+			policyTypes: ['Ingress'],
+			ingress: [{ from: [{ ipBlock: { cidr: '35.191.0.0/16' } }], ports: [{ protocol: 'TCP', port: 8080 }, { protocol: 'TCP', port: 8081 }] }],
+		})
+		for (const from of [[], ['0.0.0.0/0'], ['35.191.0.0'], ['300.1.1.0/24'], ['35.191.0.0/16', '::/0']]) {
+			expect(refusal(() => allowAddressesPolicy({ ...input, from }))).toContain("a policy's address blocks")
+		}
+		expect(refusal(() => allowAddressesPolicy({ ...input, ports: [] }))).toContain("a policy's ports")
+		expect(refusal(() => allowAddressesPolicy({ ...input, to: {} }))).toContain("a policy's selectors")
 	})
 
 	test('an allowance that selects everyone is refused', () => {

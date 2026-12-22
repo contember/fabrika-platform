@@ -63,9 +63,11 @@ export type EnvVar =
 	| { readonly name: string; readonly value: string }
 	| { readonly name: string; readonly secret: { readonly name: string; readonly key: string } }
 
-/** An HTTP probe of the container's own port. */
+/** An HTTP probe of the container. */
 export interface HttpProbe {
 	readonly path: string
+	/** The port it asks, for a server whose health has a listener of its own; absent, the container's. */
+	readonly port?: number
 	readonly periodSeconds: number
 	readonly failureThreshold: number
 	readonly timeoutSeconds: number
@@ -76,7 +78,8 @@ export interface ContainerInput {
 	readonly name: string
 	/** By digest only: a tag can move under a running Deployment. */
 	readonly image: string
-	readonly command: readonly string[]
+	/** Absent, the image's own. */
+	readonly command?: readonly string[]
 	readonly env: readonly EnvVar[]
 	/** What the pod requests; on GKE Autopilot also its limit and what is billed. */
 	readonly cpu: string
@@ -90,6 +93,7 @@ export interface ContainerInput {
 
 function checkProbe(probe: HttpProbe): void {
 	if (!PROBE_PATH.test(probe.path) || probe.path.split('/').some((segment) => segment === '..')) refuse('a probe path')
+	if (probe.port !== undefined) checkPort(probe.port)
 	for (const value of [probe.periodSeconds, probe.failureThreshold, probe.timeoutSeconds]) {
 		if (!Number.isInteger(value) || value < 1 || value > 3600) refuse('a probe timing')
 	}
@@ -97,7 +101,7 @@ function checkProbe(probe: HttpProbe): void {
 
 function renderProbe(probe: HttpProbe, port: number): Record<string, unknown> {
 	return {
-		httpGet: { path: probe.path, port },
+		httpGet: { path: probe.path, port: probe.port ?? port },
 		periodSeconds: probe.periodSeconds,
 		failureThreshold: probe.failureThreshold,
 		timeoutSeconds: probe.timeoutSeconds,
@@ -133,7 +137,8 @@ function renderEnv(env: readonly EnvVar[]): readonly Record<string, unknown>[] {
 function renderContainer(container: ContainerInput): Record<string, unknown> {
 	checkName(container.name, 'a container name')
 	if (!IMAGE_BY_DIGEST.test(container.image)) refuse('an image (by digest)')
-	if (container.command.length === 0 || container.command.some((part) => part.length === 0 || part.length > 4096)) refuse('a command')
+	const { command } = container
+	if (command !== undefined && (command.length === 0 || command.some((part) => part.length === 0 || part.length > 4096))) refuse('a command')
 	if (!CPU.test(container.cpu) || !MEMORY.test(container.memory)) refuse('a resource request')
 	const { uid, gid } = container.runAs
 	if (!Number.isInteger(uid) || !Number.isInteger(gid) || uid < 1 || gid < 1 || uid > 2_147_483_647 || gid > 2_147_483_647) refuse('a non-root user')
@@ -146,7 +151,7 @@ function renderContainer(container: ContainerInput): Record<string, unknown> {
 	return {
 		name: container.name,
 		image: container.image,
-		command: container.command.map(literal),
+		...(command === undefined ? {} : { command: command.map(literal) }),
 		env: renderEnv(container.env),
 		// Requests and limits alike: Autopilot sets limits to the requests, and saying so keeps the object as applied.
 		resources: { requests: resources, limits: resources },
@@ -244,6 +249,45 @@ export function allowIngressPolicy(input: {
 			podSelector: { matchLabels: { ...input.to } },
 			policyTypes: ['Ingress'],
 			ingress: [{ from: [{ podSelector: { matchLabels: { ...input.from } } }], ports: [{ protocol: 'TCP', port: input.port }] }],
+		},
+	}
+}
+
+/** An IPv4 block that is not the whole internet: a prefix of 8 at least. */
+const IPV4_BLOCK = /^(?:(?:25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|1?\d?\d)\/(?:[89]|[12]\d|3[0-2])$/
+
+/**
+ * Admits traffic to the pods `to` selects, on `ports`, from the address blocks `from`: for the pods a load balancer
+ * outside the cluster reaches, which no label can name.
+ */
+export function allowAddressesPolicy(input: {
+	readonly namespace: string
+	readonly name: string
+	readonly labels: Readonly<Record<string, string>>
+	readonly to: Readonly<Record<string, string>>
+	readonly from: readonly string[]
+	readonly ports: readonly number[]
+}): Record<string, unknown> {
+	checkName(input.namespace, 'a namespace name')
+	checkName(input.name, 'a policy name')
+	checkLabels(input.labels, "a policy's labels")
+	checkLabels(input.to, "a policy's target labels")
+	// An empty list of peers or ports admits every one of them, and an empty selector selects every pod.
+	if (Object.keys(input.to).length === 0) refuse("a policy's selectors")
+	if (input.from.length === 0 || input.from.some((block) => !IPV4_BLOCK.test(block))) refuse("a policy's address blocks")
+	if (input.ports.length === 0) refuse("a policy's ports")
+	for (const port of input.ports) checkPort(port)
+	return {
+		apiVersion: 'networking.k8s.io/v1',
+		kind: 'NetworkPolicy',
+		metadata: { name: input.name, namespace: input.namespace, labels: { ...input.labels } },
+		spec: {
+			podSelector: { matchLabels: { ...input.to } },
+			policyTypes: ['Ingress'],
+			ingress: [{
+				from: input.from.map((cidr) => ({ ipBlock: { cidr } })),
+				ports: input.ports.map((port) => ({ protocol: 'TCP', port })),
+			}],
 		},
 	}
 }
