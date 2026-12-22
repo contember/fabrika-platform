@@ -83,13 +83,18 @@ describe('the app', () => {
 })
 
 describe('the job', () => {
+	test("is given no variable and no secret of the server's: one alone could run code beside the administrator's credential", () => {
+		const { app, init } = azureWorkloads(input({ environment: { BUN_OPTIONS: '--eval=plain' }, secrets: { BUN_CONFIG_PRELOAD: './secret.ts' } }))
+		expect(app.containers[0]?.env.map(({ name }) => name)).toEqual(['BUN_OPTIONS', 'BUN_CONFIG_PRELOAD'])
+		for (const { containers } of [...(init === null ? [] : [init.job]), ...(init?.executions ?? [])]) {
+			expect(containers.map(({ env }) => env)).toEqual([[{ name: 'FABRIKA_APP_DATABASE_URL', secret: 'fabrika-app-database-url' }]])
+		}
+		expect(JSON.stringify(init)).not.toContain('BUN_')
+	})
+
 	test('holds the init secrets and runs each init command as one execution, in order', () => {
 		const { init } = azureWorkloads(input())
-		const env = [
-			{ name: 'FABRIKA_APP_ID', value: 'notes' },
-			{ name: 'LOG_LEVEL', value: 'info' },
-			{ name: 'FABRIKA_APP_DATABASE_URL', secret: 'fabrika-app-database-url' },
-		]
+		const env = [{ name: 'FABRIKA_APP_DATABASE_URL', secret: 'fabrika-app-database-url' }]
 		expect(init?.job).toEqual({
 			location: 'germanywestcentral',
 			managedEnvironment: 'fabrika-prod',

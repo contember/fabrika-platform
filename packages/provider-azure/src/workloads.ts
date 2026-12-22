@@ -16,7 +16,9 @@
 //   plain values.
 // - The provisioning credential (`FABRIKA_APP_DATABASE_URL`, ADR-0017) reaches the job only: each resource takes its
 //   own secrets, and the app's may not hold it. The server reads `FABRIKA_APP_RUNTIME_DATABASE_URL`, so no application
-//   process ever holds the credential that creates roles.
+//   process ever holds the credential that creates roles. The job is given nothing else, no variable of the application's
+//   among it: that credential opens every application's data on the server, and who may set one application's variables
+//   may not read the others'. The init scripts set `FABRIKA_APP_ID` themselves and read no other variable.
 // - The recipe's jobs are not here: the image runs none of them, and their schedule is the provider's (ADR-0080).
 //
 // UNVERIFIED: that a probe of Container Apps reaches the health endpoint as the loopback request of the AWS health
@@ -62,7 +64,7 @@ export interface AzureWorkloadInput {
 	readonly rendered: Pick<ContainerImage, 'init' | 'start'>
 	/** The contract's health endpoint (`AzureAppArtifact.healthPath`). */
 	readonly healthPath: string
-	/** Plain values: the managed variables that carry no credential, and the application's own. */
+	/** The server's plain values: the managed variables that carry no credential, and the application's own. The job gets none. */
 	readonly environment: Readonly<Record<string, string>>
 	/**
 	 * The server's secrets, by variable name. Never the provisioning credential: with a database,
@@ -175,7 +177,8 @@ export function azureWorkloads(input: AzureWorkloadInput): AzureWorkloads {
 		name: INIT_CONTAINER,
 		image: input.image,
 		command: [...command],
-		env: variables(input.environment, input.initSecrets),
+		// Never the server's variables: `BUN_OPTIONS=--eval=…` alone would run code beside the administrator's credential.
+		env: variables({}, input.initSecrets),
 		cpu: input.cpu,
 	})
 	const held = secretValues(input.initSecrets)

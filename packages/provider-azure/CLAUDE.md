@@ -49,6 +49,7 @@ bun test
   startup, readiness and liveness probes on the contract's health endpoint) and the job with one execution per init
   command of `containerImage`, pure. A variable is a plain value or names a secret (`azureSecretName`); a framework
   credential among the plain values, a `PORT`, and the provisioning credential among the server's secrets are refused.
+  **The job gets its own secrets and no variable of the application's**: `BUN_OPTIONS` alone runs code beside them.
 - **`build.ts`**: `azureBuildRun(input)`: the registry run of one build, a multi-step task (one of two constant YAMLs)
   that writes the rendered `Dockerfile` beside an ignore file of its own, builds with BuildKit and pushes
   `<repository>:run-<buildToken>`. The source-map bearer is a secret value of the run and a BuildKit secret of the

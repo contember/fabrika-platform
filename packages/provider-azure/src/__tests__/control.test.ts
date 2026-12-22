@@ -256,6 +256,8 @@ describe('the Azure control provider', () => {
 		])
 		const [provisioning, ...others] = fake.job?.secrets ?? []
 		expect([provisioning?.name, others]).toEqual(['fabrika-app-database-url', []])
+		// Nothing of the application's beside it: `GREETING` and `API_TOKEN` are the server's.
+		expect(fake.job?.containers.map(({ env }) => env)).toEqual([[{ name: 'FABRIKA_APP_DATABASE_URL', secret: 'fabrika-app-database-url' }]])
 		const url = new URL(provisioning?.value ?? '')
 		expect([url.username, url.host, url.pathname]).toEqual(['fabrika_admin', `${DATABASE}.postgres.database.azure.com:5432`, '/postgres'])
 		expect(url.searchParams.get('sslmode')).toBe('verify-full')
