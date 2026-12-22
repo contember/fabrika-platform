@@ -70,11 +70,13 @@ bun test
   together. **A new Resource Manager call of any client adds its action to `CONTROL_ACTIONS` in `template.ts`**, or
   Azure refuses it on an installation: the role holds no wildcard on purpose. `coordinates.ts` is the
   `fabrika_coordinates` envelope (ADR-0092 §3) that both the template's deployment and the OpenTofu module answer,
-  and its strict reader. `images.ts` is the registry run that builds the services' image, scheduled by nothing yet.
+  and its strict reader. `images.ts` is the registry runs that build the services' image and the proxy's, scheduled by nothing yet.
   `platform-model.ts` is the installation model (ADR-0092) with Azure's entry points and variables, and
   `platform-services.ts` renders it: the setup's job in a template of its own, then IAM, Control and Operations with
   their scheduled jobs, deployed by nothing yet. **A credential is never a value there**: it is a versioned reference to
-  the service's vault, and the renderer refuses it any other way.
+  the service's vault, and the renderer refuses it any other way. `platform-proxy.ts` renders the proxy, the one app
+  with external ingress, its hosts' certificates and the manifest its image is built with, from
+  `installation/generated/platform-proxy-manifest.ts` (written by `@fabrika/platform-artifacts`, never by hand).
 - **`platform.Dockerfile`**: the services' image, step for step AWS's with `database-ca.pem` added; a test holds the two
   recipes together, so a change to one goes into both. `bun run platform-image:check` builds it from the commit and
   checks what it holds (needs docker; CI runs it).

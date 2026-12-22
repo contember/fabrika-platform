@@ -16,7 +16,7 @@ import { type Artifact, assertArtifactMatchesSchema, generatedArtifacts } from '
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
 import { AWS_PLATFORM_CONSOLE_SCHEMA_PATH, platformConsoleSchemaArtifact } from './console-schema'
-import { AWS_PLATFORM_PROXY_MANIFEST_PATH, platformProxyManifestArtifact } from './proxy-manifest'
+import { AWS_PLATFORM_PROXY_MANIFEST_PATH, AZURE_PLATFORM_PROXY_MANIFEST_PATH, platformProxyManifestArtifact } from './proxy-manifest'
 
 /** Repository root, from this file's own location. */
 export const REPO_ROOT = resolve(import.meta.dir, '../../..')
@@ -45,6 +45,7 @@ export const renderZeropsInstallation = (check: boolean): void => {
 		...zeropsDocuments,
 		platformProxyManifestArtifact(),
 		platformProxyManifestArtifact(AWS_PLATFORM_PROXY_MANIFEST_PATH),
+		platformProxyManifestArtifact(AZURE_PLATFORM_PROXY_MANIFEST_PATH),
 		platformConsoleSchemaArtifact(),
 		platformConsoleSchemaArtifact(AWS_PLATFORM_CONSOLE_SCHEMA_PATH),
 	]

@@ -35,6 +35,7 @@ export {
 	triggerPlatformWorkflow,
 } from './environment'
 export { ghRepoExists, hasGhCli } from './gh'
+export { type HttpsPlatformManifest, httpsPlatformManifest } from './https-manifest'
 export { action, detail, fail, info, ok, step, url, warn } from './log'
 export {
 	type IamOAuthConfig,

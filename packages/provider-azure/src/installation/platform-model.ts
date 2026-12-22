@@ -2,9 +2,15 @@
 // Azure provider's own variables with the model's kinds. What stays Azure's own (sizes, probes, ingress, which variable
 // goes through a vault) is in `platform-services.ts`. The operator's choices are another model, `model.ts`.
 
-import { checkProviderVariables, type ModelVariable, type PlatformInstallationModel, platformInstallationModel } from '@fabrika/installation-init'
+import {
+	checkProviderVariables,
+	type ModelVariable,
+	type PlatformInstallationModel,
+	platformInstallationModel,
+	type PlatformService,
+} from '@fabrika/installation-init'
 
-/** The platform's services rendered here. The proxy has an image and an ingress of its own, and is not rendered yet. */
+/** The services of the one image (`platform-services.ts`). The proxy has an image and an ingress of its own (`platform-proxy.ts`). */
 export const AZURE_RENDERED_SERVICES = ['iam', 'control', 'operations'] as const
 export type AzureRenderedService = (typeof AZURE_RENDERED_SERVICES)[number]
 
@@ -24,9 +30,10 @@ const derived = (name: string): ModelVariable => ({ kind: 'derived', name, sensi
  * (`azureControlVariables`) and the image an application's build starts from; the template writes every one itself. A
  * bucket's `_CREDENTIALS` and `_CLIENT_ID` are under the model's bucket prefixes (`data`), not here.
  */
-export const AZURE_PROVIDER_VARIABLES: Readonly<Record<AzureRenderedService, readonly ModelVariable[]>> = {
+export const AZURE_PROVIDER_VARIABLES: Readonly<Record<PlatformService, readonly ModelVariable[]>> = {
 	iam: [],
 	operations: [],
+	proxy: [],
 	control: checkProviderVariables(azurePlatformModel, 'control', [
 		derived('FABRIKA_AZURE_CLIENT_ID'),
 		derived('FABRIKA_AZURE_SUBSCRIPTION_ID'),
