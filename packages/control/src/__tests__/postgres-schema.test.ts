@@ -717,6 +717,7 @@ describe.skipIf(!hasPostgres)('src/db.ts — the whole query surface, unmodified
 			published_run_id: first.id,
 			published_snapshot_json: snapshot,
 			published_framework: '0.8.1',
+			published_framework_run_id: first.id,
 			generation: 1,
 		})
 		await owned.finish(first.id, 'succeeded', 0)

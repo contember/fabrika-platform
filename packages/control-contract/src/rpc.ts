@@ -290,7 +290,7 @@ export interface ControlRpcContract {
 		}
 	}
 	fleet: {
-		/** `app.manage`, `deploy.read` and `namespace.manage`, each held globally: the answer names every environment's runs and namespaces. */
+		/** `app.manage`, `deploy.read` and `namespace.manage`, each held globally: the answer names every environment's runs and namespaces. Its `backup` takes a global `data.read` too. */
 		list: RpcProcedure<void, FleetDto>
 	}
 	vault: {

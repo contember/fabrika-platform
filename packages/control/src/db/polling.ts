@@ -73,7 +73,7 @@ export class RepoPollingRepository {
 						e.authoring AS e_authoring, e.kind AS e_kind,
 						e.published_run_id AS e_published_run_id, e.generation AS e_generation, e.protected AS e_protected,
 						e.protection_revision AS e_protection_revision, e.approval_categories AS e_approval_categories, e.approval_policy AS e_approval_policy, e.approval_settings AS e_approval_settings, e.published_snapshot_json AS e_published_snapshot_json,
-						e.published_framework AS e_published_framework,
+						e.published_framework AS e_published_framework, e.published_framework_run_id AS e_published_framework_run_id,
 						e.namespace_id AS e_namespace_id,
 						e.provider AS e_provider, e.provider_target_json AS e_provider_target_json,
 						e.provider_artifact_json AS e_provider_artifact_json,
@@ -115,6 +115,7 @@ export class RepoPollingRepository {
 				approval_settings: r.e_approval_settings,
 				published_snapshot_json: r.e_published_snapshot_json,
 				published_framework: r.e_published_framework,
+				published_framework_run_id: r.e_published_framework_run_id,
 				namespace_id: r.e_namespace_id,
 				provider: r.e_provider,
 				provider_target_json: r.e_provider_target_json,
@@ -191,6 +192,7 @@ interface PollEligibleJoinRow {
 	e_approval_settings: string | null
 	e_published_snapshot_json: string | null
 	e_published_framework: string | null
+	e_published_framework_run_id: string | null
 	e_namespace_id: string | null
 	e_provider: string
 	e_provider_target_json: string

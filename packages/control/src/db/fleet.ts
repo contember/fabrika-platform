@@ -1,5 +1,6 @@
 import type { AppEnvKind } from '@fabrika/control-contract'
 import type { SqlDatabase } from '@fabrika/platform'
+import { DEPLOYED_RUN_SQL } from './runs'
 
 /** One environment as the fleet list reads it, with the few run and backup columns it shows. */
 export interface FleetEnvironmentRow {
@@ -15,6 +16,7 @@ export interface FleetEnvironmentRow {
 	provider: string
 	created_at: number
 	suspended_at: number | null
+	/** NULL too when an older Control published since, which leaves the column behind. */
 	published_framework: string | null
 	published_id: string | null
 	published_commit_sha: string | null
@@ -55,14 +57,16 @@ export class FleetRepository {
 	constructor(private readonly d1: SqlDatabase) {}
 
 	/**
-	 * Every environment, by application, then environment. `released_*` is the newest succeeded run that deployed: a dry
-	 * run has neither `deployed_at` nor a snapshot, an older Control's success only the snapshot. The newest run and the
+	 * Every environment, by application, then environment. `released_*` is the newest run that deployed it. Runs outlive
+	 * their environment, so those from before it was created are a deleted one's of the same name; one of the same second
+	 * is its own, since the deleted one's ended before the environment could be created again. The newest run and the
 	 * newest backup are each found walking one environment's part of an index from its end.
 	 */
 	async listEnvironments(): Promise<FleetEnvironmentRow[]> {
 		const { results } = await this.d1
 			.prepare(`SELECT e.app_id, e.env, e.kind, e.domain, e.public_origin, e.protected, e.authoring, a.owner_id, e.namespace_id, e.provider,
-					e.created_at, e.suspended_at, e.published_framework,
+					e.created_at, e.suspended_at,
+					CASE WHEN e.published_framework_run_id = e.published_run_id THEN e.published_framework END AS published_framework,
 					published.id AS published_id, published.commit_sha AS published_commit_sha, published.actor AS published_actor,
 					published.finished_at AS published_finished_at,
 					released.id AS released_id, released.commit_sha AS released_commit_sha, released.actor AS released_actor,
@@ -75,7 +79,7 @@ export class FleetRepository {
 				JOIN apps a ON a.id = e.app_id
 				LEFT JOIN runs published ON published.id = e.published_run_id
 				LEFT JOIN runs released ON released.id = (SELECT r.id FROM runs r
-					WHERE r.app_id = e.app_id AND r.env = e.env AND r.status = 'succeeded' AND (r.deployed_at IS NOT NULL OR r.snapshot_json IS NOT NULL)
+					WHERE r.app_id = e.app_id AND r.env = e.env AND r.created_at >= e.created_at AND ${DEPLOYED_RUN_SQL}
 					ORDER BY r.id DESC LIMIT 1)
 				LEFT JOIN app_env_backup_schedules s ON s.app_id = e.app_id AND s.env = e.env
 				ORDER BY e.app_id, e.env`)

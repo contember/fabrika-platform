@@ -10,7 +10,7 @@ import { toAppEnvDto } from '../api/registry/registration'
 import { EMPTY_SNAPSHOT, serializeSnapshot } from '../approval/snapshot'
 import { applyMigrations, postgresMigrations } from '../bun/migrate'
 import { createHarness, migrationsText } from './helpers/harness'
-import { hasPostgres, postgresUrl, skipReason } from './helpers/postgres'
+import { hasPostgres, POSTGRES_SETUP_TIMEOUT_MS, postgresUrl, skipReason } from './helpers/postgres'
 import { providerEnvironment } from './helpers/provider'
 
 if (!hasPostgres) console.warn(`published-framework.test.ts Postgres half ${skipReason}`)
@@ -45,14 +45,18 @@ describe(`${MIGRATION} takes the framework out of each published snapshot`, () =
 		['nul', JSON.stringify({ ...text('a\u0000b \\u0000 \\'), framework: '0.8.1-dev.2' }), '0.8.1-dev.2'],
 		['surrogate', JSON.stringify({ ...text('a\ud800b é "\\"'), framework: '0.8.0' }), '0.8.0'],
 	]
-	const expected = Object.fromEntries(SEEDED.map(([env, , framework]) => [env, framework]))
+	const expected = Object.fromEntries(SEEDED.map(([env, snapshot, framework]) => [env, [framework, snapshot === null ? null : 'run-1']]))
 	const SEED_APP = "INSERT INTO apps (id, repo_url) VALUES ('notes', 'github.com/acme/notes')"
 	const SEED_ENV =
 		`INSERT INTO app_envs (app_id, env, provider, provider_target_json, provider_artifact_json, published_run_id, published_snapshot_json)
 		VALUES ('notes', ?, 'harbor', '{}', '{}', ?, ?)`
-	const READ = 'SELECT env, published_framework FROM app_envs'
-	const byEnv = (rows: { env: string; published_framework: string | null }[]) =>
-		Object.fromEntries(rows.map((row) => [row.env, row.published_framework]))
+	const READ = 'SELECT env, published_framework, published_framework_run_id FROM app_envs'
+	interface Read {
+		env: string
+		published_framework: string | null
+		published_framework_run_id: string | null
+	}
+	const byEnv = (rows: Read[]) => Object.fromEntries(rows.map((row) => [row.env, [row.published_framework, row.published_framework_run_id]]))
 
 	test('on SQLite', () => {
 		const sqlite = new Database(':memory:')
@@ -61,7 +65,7 @@ describe(`${MIGRATION} takes the framework out of each published snapshot`, () =
 		sqlite.exec(SEED_APP)
 		for (const [env, snapshot] of SEEDED) sqlite.query(SEED_ENV).run(env, snapshot === null ? null : 'run-1', snapshot)
 		sqlite.exec(migrationsText((name) => name === MIGRATION))
-		expect(byEnv(sqlite.query<{ env: string; published_framework: string | null }, []>(READ).all())).toEqual(expected)
+		expect(byEnv(sqlite.query<Read, []>(READ).all())).toEqual(expected)
 		expect(sqlite.query<{ owner_id: string | null }, []>('SELECT owner_id FROM apps').all()).toEqual([{ owner_id: null }])
 		sqlite.close()
 	})
@@ -78,12 +82,12 @@ describe(`${MIGRATION} takes the framework out of each published snapshot`, () =
 			await db.prepare(SEED_APP).run()
 			for (const [env, snapshot] of SEEDED) await db.prepare(SEED_ENV).bind(env, snapshot === null ? null : 'run-1', snapshot).run()
 			await applyMigrations(db)
-			const { results } = await db.prepare(READ).all<{ env: string; published_framework: string | null }>()
+			const { results } = await db.prepare(READ).all<Read>()
 			expect(byEnv(results)).toEqual(expected)
 		} finally {
 			await db.close()
 			await admin.prepare(`DROP SCHEMA ${schema} CASCADE`).run()
 			await admin.close()
 		}
-	})
+	}, POSTGRES_SETUP_TIMEOUT_MS)
 })

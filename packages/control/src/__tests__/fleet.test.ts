@@ -3,19 +3,28 @@
 
 import type { AuthContext } from '@fabrika/auth'
 import type { FleetDto, FleetEnvironmentDto } from '@fabrika/control-contract'
-import { type SqlDatabase, uuidv7 } from '@fabrika/platform'
+import { type SqlDatabase, SqlDeployLocks, uuidv7 } from '@fabrika/platform'
 import type { ControlProvider } from '@fabrika/provider-contract'
-import { afterEach, describe, expect, test } from 'bun:test'
+import { afterAll, afterEach, beforeAll, describe, expect, test } from 'bun:test'
 import { PLATFORM_WINDOW } from '../approval/readers'
 import { createControlRepositories } from '../db'
 import type { ControlRpcDeps } from '../services'
 import { createHarness } from './helpers/harness'
 import { authWithActions, authWithPermissions } from './helpers/iam'
-import { createPostgres, hasPostgres, skipReason } from './helpers/postgres'
+import { fixtureRuns } from './helpers/lock'
+import { createPostgres, emptyRegistry, hasPostgres, POSTGRES_SETUP_TIMEOUT_MS, type PostgresFixture, skipReason } from './helpers/postgres'
 import { fakeControlProvider, providerEnvironment, TEST_PROVIDER_ID } from './helpers/provider'
 import { rpcRequest, rpcResult } from './helpers/rpc'
 
 if (!hasPostgres) console.warn(`fleet.test.ts Postgres half ${skipReason}`)
+
+let postgres: PostgresFixture | null = null
+beforeAll(async () => {
+	if (hasPostgres) postgres = await createPostgres('control_fleet')
+}, POSTGRES_SETUP_TIMEOUT_MS)
+afterAll(async () => {
+	await postgres?.close()
+})
 
 interface Backend {
 	db: SqlDatabase
@@ -35,14 +44,16 @@ const backends: { name: string; skip: boolean; open(): Promise<Backend> }[] = [
 		name: 'postgres',
 		skip: !hasPostgres,
 		open: async () => {
-			const fixture = await createPostgres('control_fleet')
-			return { db: fixture.db, close: () => fixture.close() }
+			if (postgres === null) throw new Error('no Postgres fixture')
+			await emptyRegistry(postgres.db)
+			return { db: postgres.db, close: () => Promise.resolve() }
 		},
 	},
 ]
 
 const backingUp: ControlProvider = { ...fakeControlProvider, dataOperations: () => true }
-const operator = authWithActions(['app.manage', 'deploy.read', 'namespace.manage'])
+const REQUIRED = ['app.manage', 'deploy.read', 'namespace.manage']
+const reader = authWithActions([...REQUIRED, 'data.read'])
 
 /** The older minors of the window, its newest first. */
 const OLDER = PLATFORM_WINDOW.readers.map((reader) => reader.minor).slice(1)
@@ -69,8 +80,12 @@ for (const backend of backends) {
 				const set = Object.keys(row).map((column) => `${column} = ?`).join(', ')
 				await db.prepare(`UPDATE app_envs SET ${set} WHERE app_id = ? AND env = ?`).bind(...Object.values(row), appId, env).run()
 			}
-			/** A run in the order it is seeded; `deployed` is what tells it from a dry run. */
-			const run = async (appId: string, env: string, row: { finishedAt: number; status?: string; deployedAt?: number; snapshot?: string }) => {
+			/** A run in the order it is seeded, created now unless it says when. */
+			const run = async (
+				appId: string,
+				env: string,
+				row: { finishedAt: number; status?: string; deployedAt?: number; snapshot?: string; createdAt?: number },
+			) => {
 				const id = uuidv7()
 				await insert('runs', {
 					id,
@@ -84,6 +99,7 @@ for (const backend of backends) {
 					finished_at: row.finishedAt,
 					deployed_at: row.deployedAt ?? null,
 					snapshot_json: row.snapshot ?? null,
+					...(row.createdAt === undefined ? {} : { created_at: row.createdAt }),
 				})
 				return id
 			}
@@ -132,7 +148,7 @@ for (const backend of backends) {
 				})
 				return id
 			}
-			const list = async (auth: AuthContext = operator, provider: ControlProvider = backingUp): Promise<Response> => {
+			const list = async (auth: AuthContext = reader, provider: ControlProvider = backingUp): Promise<Response> => {
 				const deps: ControlRpcDeps = {
 					repositories,
 					auth,
@@ -144,7 +160,7 @@ for (const backend of backends) {
 				return rpcResult(rpcRequest('fleet.list'), deps)
 			}
 			const fleet = async (provider?: ControlProvider): Promise<FleetDto> => {
-				const response = await list(operator, provider)
+				const response = await list(reader, provider)
 				expect(response.status).toBe(200)
 				return response.json()
 			}
@@ -166,7 +182,7 @@ for (const backend of backends) {
 			framework: null,
 			sandboxes: null,
 			workspaces: { open: 0, oldestCreatedAt: null },
-			backup: { lastSucceededAt: null, daily: true },
+			backup: { lastSucceededAt: null, daily: false },
 		})
 
 		test('answers every environment of every application, by application and environment, with what Control knows of each', async () => {
@@ -190,16 +206,18 @@ for (const backend of backends) {
 			})
 			await registry.upsertAppEnv({ ...providerEnvironment('notes', 'qa'), authoring: true })
 
-			// A rollback published an older run than the newest that deployed; the runs after both deployed nothing.
+			// A rollback published an older run than the newest that deployed, which failed at a later step and serves all the
+			// same; the runs after both deployed nothing.
 			const published = await w.run('notes', 'prod', { finishedAt: 100, deployedAt: 99 })
-			const released = await w.run('notes', 'prod', { finishedAt: 200, deployedAt: 199 })
+			await w.run('notes', 'prod', { finishedAt: 150, deployedAt: 149 })
+			const released = await w.run('notes', 'prod', { finishedAt: 200, status: 'failed', deployedAt: 199 })
 			await w.run('notes', 'prod', { finishedAt: 300 })
-			await w.run('notes', 'prod', { finishedAt: 400, status: 'failed' })
-			await w.run('notes', 'prod', { finishedAt: 500, status: 'failed', deployedAt: 499 })
+			await w.run('notes', 'prod', { finishedAt: 400, status: 'failed', snapshot: '{}' })
 			await w.update('notes', 'prod', {
 				published_run_id: published,
 				published_snapshot_json: '{}',
 				published_framework: `${FLOOR}.2`,
+				published_framework_run_id: published,
 				created_at: 10,
 				suspended_at: 600,
 			})
@@ -259,9 +277,77 @@ for (const backend of backends) {
 			]
 			for (const [env, pin] of pins) {
 				await w.repositories.registry.upsertAppEnv(providerEnvironment('notes', env))
-				await w.update('notes', env, { published_framework: pin })
+				await w.update('notes', env, { published_run_id: `run-${env}`, published_framework: pin, published_framework_run_id: `run-${env}` })
 			}
 			expect((await w.fleet()).items.map((item) => [item.env, item.framework])).toEqual(pins.map(([env, , framework]) => [env, framework]))
+		})
+
+		test('names no framework once a Control from before the column published, until the next publication names it again', async () => {
+			const w = await world()
+			await w.repositories.registry.createApp({ id: 'notes', repoUrl: 'github.com/acme/notes' })
+			await w.repositories.registry.upsertAppEnv(providerEnvironment('notes', 'stage'))
+			const owned = fixtureRuns(w.repositories.runs, new SqlDeployLocks(w.db))
+			const publish = async (generation: number, framework: string) => {
+				const { id } = await w.repositories.runs.createRun({
+					id: uuidv7(),
+					appId: 'notes',
+					env: 'stage',
+					ref: 'main',
+					trigger: 'manual',
+					actor: 'user:ada',
+				})
+				await owned.start(id, 'logs')
+				await owned.snapshot(id, '{}')
+				expect(await owned.publish(id, { generation, protectionRevision: 0 }, '{}', framework)).toBe(true)
+				await owned.finish(id, 'succeeded', 0)
+			}
+			const framework = async () => (await w.fleet()).items[0]?.framework
+
+			await publish(0, `${FLOOR}.1`)
+			expect(await framework()).toEqual({ release: `${FLOOR}.1`, standing: 'floor' })
+
+			const older = await w.run('notes', 'stage', { finishedAt: 100, deployedAt: 99, snapshot: '{}' })
+			await w.db.prepare(`UPDATE app_envs SET published_run_id = ?, published_snapshot_json = ?, generation = generation + 1 WHERE app_id = 'notes'`)
+				.bind(older, '{}').run()
+			expect((await w.fleet()).items[0]).toMatchObject({ published: { runId: older }, framework: null })
+
+			await publish(2, PLATFORM_WINDOW.platform)
+			expect(await framework()).toEqual({ release: PLATFORM_WINDOW.platform, standing: 'current' })
+		})
+
+		test('the last release is the newest run that deployed, also one from before Control recorded when', async () => {
+			const w = await world()
+			await w.repositories.registry.createApp({ id: 'notes', repoUrl: 'github.com/acme/notes' })
+			const seeded: [string, Parameters<typeof w.run>[2], boolean][] = [
+				['a-marked', { finishedAt: 100, deployedAt: 0, snapshot: '{}' }, true],
+				['b-snapshot', { finishedAt: 100, snapshot: '{}' }, true],
+				['c-failed-later', { finishedAt: 100, status: 'failed', deployedAt: 99 }, true],
+				['d-failed', { finishedAt: 100, status: 'failed', snapshot: '{}' }, false],
+				['e-dry', { finishedAt: 100 }, false],
+			]
+			const expected: [string, string | undefined][] = []
+			for (const [env, row, deployed] of seeded) {
+				await w.repositories.registry.upsertAppEnv(providerEnvironment('notes', env))
+				const id = await w.run('notes', env, row)
+				expected.push([env, deployed ? id : undefined])
+			}
+			expect((await w.fleet()).items.map((item) => [item.env, item.lastRelease?.runId])).toEqual(expected)
+		})
+
+		test("a recreated environment does not answer the deleted one's last release", async () => {
+			const w = await world()
+			const { registry } = w.repositories
+			await registry.createApp({ id: 'notes', repoUrl: 'github.com/acme/notes' })
+			await registry.upsertAppEnv(providerEnvironment('notes', 'stage'))
+			await w.run('notes', 'stage', { finishedAt: 100, deployedAt: 99, createdAt: 90 })
+			expect(await registry.deleteAppEnv('notes', 'stage')).toBe(true)
+			await registry.upsertAppEnv(providerEnvironment('notes', 'stage'))
+			await w.update('notes', 'stage', { created_at: 200 })
+			expect((await w.fleet()).items[0]?.lastRelease).toBeNull()
+
+			// Its own first run may be created in the same second.
+			const own = await w.run('notes', 'stage', { finishedAt: 300, deployedAt: 299, createdAt: 200 })
+			expect((await w.fleet()).items[0]?.lastRelease?.runId).toBe(own)
 		})
 
 		test('counts the sandboxes of a dev environment, and says none of any other', async () => {
@@ -331,23 +417,63 @@ for (const backend of backends) {
 			const w = await world()
 			await w.repositories.registry.createApp({ id: 'notes', repoUrl: 'github.com/acme/notes' })
 			await w.repositories.registry.upsertAppEnv(providerEnvironment('notes', 'stage'))
-			expect((await w.fleet()).items[0]?.backup).toEqual({ lastSucceededAt: null, daily: true })
+			expect((await w.fleet()).items[0]?.backup).toEqual({ lastSucceededAt: null, daily: false })
 			expect((await w.fleet(fakeControlProvider)).items[0]?.backup).toBeNull()
 			expect((await w.fleet({ ...backingUp, id: 'other' })).items[0]?.backup).toBeNull()
 		})
 
-		test('takes a caller who holds all three actions globally, and refuses any other', async () => {
+		test('says daily where the schedule covers the environment: a domain, a published run and no opt-out', async () => {
 			const w = await world()
-			const actions = ['app.manage', 'deploy.read', 'namespace.manage']
-			expect((await w.list()).status).toBe(200)
-			for (const lacking of actions) {
-				const rest = actions.filter((action) => action !== lacking)
-				expect({ lacking, status: (await w.list(authWithActions(rest))).status }).toEqual({ lacking, status: 403 })
-				const scoped = authWithPermissions([
-					...rest.map((action) => ({ action, scope: null })),
-					{ action: lacking, scope: { type: 'app', value: 'notes' } },
-				])
-				expect({ scoped: lacking, status: (await w.list(scoped)).status }).toEqual({ scoped: lacking, status: 403 })
+			await w.repositories.registry.createApp({ id: 'notes', repoUrl: 'github.com/acme/notes' })
+			const covered: [string, { domain: string | null; published: boolean; daily: number | null }, boolean][] = [
+				['a', { domain: 'a.example.test', published: true, daily: null }, true],
+				['b', { domain: 'b.example.test', published: true, daily: 1 }, true],
+				['c', { domain: 'c.example.test', published: true, daily: 0 }, false],
+				['d', { domain: 'd.example.test', published: false, daily: null }, false],
+				['e', { domain: null, published: true, daily: 1 }, false],
+				['f', { domain: '', published: true, daily: 1 }, false],
+			]
+			for (const [env, { domain, published, daily }] of covered) {
+				await w.repositories.registry.upsertAppEnv(providerEnvironment('notes', env))
+				await w.update('notes', env, { domain })
+				if (published) await w.update('notes', env, { published_run_id: await w.run('notes', env, { finishedAt: 100, deployedAt: 99 }) })
+				if (daily !== null) await w.insert('app_env_backup_schedules', { app_id: 'notes', env, daily, actor: 'user:ada', updated_at: 1 })
+			}
+			expect((await w.fleet()).items.map((item) => [item.env, item.backup?.daily])).toEqual(covered.map(([env, , daily]) => [env, daily]))
+		})
+
+		test('answers the backup only to a caller who reads data everywhere', async () => {
+			const w = await world()
+			await w.repositories.registry.createApp({ id: 'notes', repoUrl: 'github.com/acme/notes' })
+			await w.repositories.registry.upsertAppEnv(providerEnvironment('notes', 'stage'))
+			const scoped = authWithPermissions([
+				...REQUIRED.map((action) => ({ action, scope: null })),
+				{ action: 'data.read', scope: { type: 'app', value: 'notes' } },
+			])
+			for (const auth of [authWithActions(REQUIRED), scoped]) {
+				for (const provider of [backingUp, fakeControlProvider]) {
+					const answer: FleetDto = await (await w.list(auth, provider)).json()
+					expect(answer.items.map((item) => item.env)).toEqual(['stage'])
+					expect(answer.items[0]).not.toHaveProperty('backup')
+				}
+			}
+		})
+
+		test('takes a caller who holds all three actions globally, a client acting for a person included, and refuses any other', async () => {
+			const w = await world()
+			const oauth = { app: 'vozka', clientId: 'https://agent.example.test/client.json', scopes: ['operate'], grantId: 'g', tokenId: 't' }
+			const callers: [string, (auth: AuthContext) => AuthContext][] = [['person', (auth) => auth], ['client', (auth) => ({ ...auth, oauth })]]
+			for (const [caller, as] of callers) {
+				expect({ caller, status: (await w.list(as(authWithActions(REQUIRED)))).status }).toEqual({ caller, status: 200 })
+				for (const lacking of REQUIRED) {
+					const rest = REQUIRED.filter((action) => action !== lacking)
+					const scoped = authWithPermissions([
+						...rest.map((action) => ({ action, scope: null })),
+						{ action: lacking, scope: { type: 'app', value: 'notes' } },
+					])
+					expect({ caller, lacking, status: (await w.list(as(authWithActions(rest)))).status }).toEqual({ caller, lacking, status: 403 })
+					expect({ caller, scoped: lacking, status: (await w.list(as(scoped))).status }).toEqual({ caller, scoped: lacking, status: 403 })
+				}
 			}
 		})
 	})

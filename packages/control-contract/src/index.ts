@@ -448,15 +448,25 @@ export interface FleetEnvironmentDto {
 	suspendedAt?: number
 	/** The run whose snapshot is the environment's active access; null until a run publishes one. */
 	published: FleetRunDto | null
-	/** The newest run that deployed the environment, which need not be the published one. */
+	/**
+	 * The newest run that deployed the environment, which need not be the published one; it may have failed at a later step.
+	 * Null also for a recreated environment that only its deleted predecessor's runs deployed.
+	 */
 	lastRelease: FleetRunDto | null
-	/** The published framework release; null while nothing is published, or for a snapshot that does not name one. */
+	/**
+	 * The published framework release; null while nothing is published, for a snapshot that does not name one, and for
+	 * one that a Control from before this field published.
+	 */
 	framework: { release: string; standing: FrameworkStanding } | null
 	/** The environment's sandboxes; null for one that is not `dev`. */
 	sandboxes: FleetSandboxesDto | null
 	/** The workspaces not abandoned that author the environment, and when the oldest was created. */
 	workspaces: { open: number; oldestCreatedAt: number | null }
-	/** The platform's own backups; null where the provider's data is not Control's to back up. */
+	/**
+	 * The platform's own backups: absent for a caller without a global `data.read`, null where the provider's data is not
+	 * Control's to back up. `daily`: the daily schedule covers the environment, which has a domain, a published run and no
+	 * opt-out. It stays true for a published contract with no data to back up, which this list does not read.
+	 */
 	backup?: { lastSucceededAt: number | null; daily: boolean } | null
 }
 

@@ -1006,8 +1006,8 @@ other environment, before the provider prepares anything, and the write maps a r
   nothing. A fresh snapshot read also hands the commit's `bun.lock` to the provider's optional, pure `lockfileRefusal`
   (Zerops: can the build base install from it); an answer fails the run with it, before anything publishes. A stored snapshot's legacy `artifact` field is dropped when it parses, and a publication without a contract
   reads as the empty baseline (`approvedSnapshot`). `runs.pending_access_json` is no longer read or written. The
-  published snapshot lives in `app_envs.published_snapshot_json`, and its `framework` beside it in `published_framework`
-  (`DATABASE.md`). A snapshot whose plain JSON exceeds
+  published snapshot lives in `app_envs.published_snapshot_json`, and its `framework` beside it in `published_framework`,
+  current only while `published_framework_run_id` is the published run (`DATABASE.md`). A snapshot whose plain JSON exceeds
   `STORED_SNAPSHOT_BYTES` (a D1 row holds 2,000,000 bytes) stores its contract in the shared encoding (`encodeArtifact`),
   which `parseStoredArtifact` decodes to the same artifact and digests; one that fits stays plain, so a Control rolled
   back below the encoding still reads it. The encoding still costs each distinct field its name: `readAccessSnapshot`
@@ -1297,9 +1297,9 @@ other environment, before the provider prepares anything, and the write maps a r
   a builder receipt never holds it (`toBuilderAppDto`): released builders parse both strictly. The `registry` gate
   still judges a non-person's change, with the rest of `apps.update`.
 - **`fleet.list` answers every environment of the installation at once** (`src/api/fleet.ts`, `src/db/fleet.ts`), so it
-  needs `app.manage`, `deploy.read` and `namespace.manage`, each global, and filters nothing. It runs four statements
-  whatever the number of environments: add a fact to one of them, never a read per row, and never select a snapshot or
-  provider JSON column there. `frameworkStanding` (`approval/readers.ts`) shares its judgment with `readerFor`, so
+  needs `app.manage`, `deploy.read` and `namespace.manage`, each global, and filters nothing; a caller without a
+  global `data.read` is answered no `backup`. It runs four statements whatever the number of environments: add a fact to
+  one of them, never a read per row, and never select a snapshot or provider JSON column there. `frameworkStanding` (`approval/readers.ts`) shares its judgment with `readerFor`, so
   `refused` is exactly what a deploy would refuse.
 - **Never log a secret/credential** (see root). The run row is written before the queue is touched (durable trigger).
 - **`fabrika.config.ts` is the source of truth** for fabrika's own resources; keep `oblaka.ts` a thin shim (see root).

@@ -1,4 +1,5 @@
-import type { FleetDto, FleetEnvironmentDto, FleetRunDto, FleetSandboxesDto } from '@fabrika/control-contract'
+import type { AuthContext } from '@fabrika/auth'
+import { CONTROL_ACTIONS, type FleetDto, type FleetEnvironmentDto, type FleetRunDto, type FleetSandboxesDto } from '@fabrika/control-contract'
 import type { ControlProvider } from '@fabrika/provider-contract'
 import { frameworkStanding, PLATFORM_WINDOW, windowFloor } from '../approval/readers'
 import type { ControlRepositories, FleetEnvironmentRow, FleetSandboxesRow, FleetWorkspacesRow } from '../db'
@@ -6,9 +7,13 @@ import type { ControlRepositories, FleetEnvironmentRow, FleetSandboxesRow, Fleet
 export interface FleetUseCaseContext {
 	readonly repositories: Pick<ControlRepositories, 'fleet'>
 	readonly provider: Pick<ControlProvider, 'id' | 'dataOperations'>
+	readonly auth: Pick<AuthContext, 'can'>
 }
 
-/** Every environment of the installation in one answer. The caller holds each action it needs globally, so no row is filtered. */
+/**
+ * Every environment of the installation in one answer. The caller holds each action it needs globally, so no row is
+ * filtered; one without a global `data.read` is answered no `backup`.
+ */
 export async function listFleetUseCase(c: FleetUseCaseContext): Promise<FleetDto> {
 	const { fleet } = c.repositories
 	const [environments, sandboxes, workspaces, orphanedSandboxHosts] = await Promise.all([
@@ -19,9 +24,13 @@ export async function listFleetUseCase(c: FleetUseCaseContext): Promise<FleetDto
 	])
 	const sandboxesOf = byCoordinates(sandboxes)
 	const workspacesOf = byCoordinates(workspaces)
+	const readsData = c.auth.can(CONTROL_ACTIONS.DATA_READ)
 	return {
 		platform: { release: PLATFORM_WINDOW.platform, floor: windowFloor() },
-		items: environments.map((row) => toFleetEnvironmentDto(c.provider, row, sandboxesOf(row), workspacesOf(row))),
+		items: environments.map((row) => ({
+			...toFleetEnvironmentDto(row, sandboxesOf(row), workspacesOf(row)),
+			...(readsData ? { backup: toFleetBackupDto(c.provider, row) } : {}),
+		})),
 		orphanedSandboxHosts,
 	}
 }
@@ -38,7 +47,6 @@ function byCoordinates<T extends Coordinates>(rows: readonly T[]): (at: Coordina
 }
 
 function toFleetEnvironmentDto(
-	provider: FleetUseCaseContext['provider'],
 	row: FleetEnvironmentRow,
 	sandboxes: FleetSandboxesRow | undefined,
 	workspaces: FleetWorkspacesRow | undefined,
@@ -62,10 +70,15 @@ function toFleetEnvironmentDto(
 			: { release: row.published_framework, standing: frameworkStanding(row.published_framework) },
 		sandboxes: row.kind === 'dev' ? toFleetSandboxesDto(sandboxes) : null,
 		workspaces: { open: workspaces?.open ?? 0, oldestCreatedAt: workspaces?.oldest_created_at ?? null },
-		// Whether the published contract has data to back up is in its snapshot, which this list does not read.
-		backup: provider.dataOperations === undefined || row.provider !== provider.id
-			? null
-			: { lastSucceededAt: row.backup_finished_at, daily: row.backup_daily !== 0 },
+	}
+}
+
+/** `daily` is the schedule's `due` (`backups.ts`) without what the published contract decides, whose snapshot this list does not read. */
+function toFleetBackupDto(provider: FleetUseCaseContext['provider'], row: FleetEnvironmentRow): FleetEnvironmentDto['backup'] {
+	if (provider.dataOperations === undefined || row.provider !== provider.id) return null
+	return {
+		lastSucceededAt: row.backup_finished_at,
+		daily: row.backup_daily !== 0 && row.domain !== null && row.domain !== '' && row.published_id !== null,
 	}
 }
 

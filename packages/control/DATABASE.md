@@ -63,8 +63,11 @@ lifecycle stay in `CLAUDE.md`.
   `keys_expire_at` (`0030_dev_sandbox_keys_expiry.sql`) is when the first IAM key the last bootstrap handed expires;
   `bind_dev` bootstraps the sandbox again inside the rotation margin.
 - **`app_envs.published_framework` repeats `published_snapshot_json`'s `framework`** (`0068_fleet_overview.sql`), because
-  the snapshot holds up to 1.5 MB and `fleet.list` reads every environment. A write of one writes the other in the same
-  statement (`publishRunSnapshot`, the only one); a deleted environment takes both with it, and its tombstone keeps neither.
+  the snapshot holds up to 1.5 MB and `fleet.list` reads every environment. `publishRunSnapshot`, the only
+  writer, writes both in one statement, with the run in `published_framework_run_id`. A Control from before the columns
+  (during a rolling upgrade, or after a rollback) publishes without them and leaves the old value, so read the framework
+  only where `published_framework_run_id = published_run_id`; elsewhere it is unknown until the next publication. A
+  deleted environment takes them all with it, and its tombstone keeps none.
 - **A workspace's `source` key goes with its workspace** (`platform_transport_keys.workspace_id`, `ON DELETE CASCADE`
   since `0028_workspace_key_cascade.sql`, which rebuilds the table on SQLite). Such a key is recorded only while the
   workspace has a sandbox row that is not `removing` (`PlatformTransportKeyRepository.insert`), because the removal
