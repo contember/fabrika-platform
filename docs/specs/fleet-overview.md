@@ -286,7 +286,8 @@ Slices 1–4 differ from the design above where the code had moved since it was 
 - **`fleet.list` needs `app.manage`, `deploy.read` and `namespace.manage`, each held globally**, not `app.manage` alone.
   Its answer names runs, their actors and namespaces, which those actions guard elsewhere, and the page's own rule asked
   for all three already.
-- **State** is `Serving`, `Offline` (`apps.environments.suspend`, built after this design) or `Not published`.
+- **State** is `Published`, `Offline` (`apps.environments.suspend`, built after this design) or `Not published`, the
+  words the console uses elsewhere for the same states.
 - **The published framework release has a column of its own** (`app_envs.published_framework`), written with each
   publication and filled by the migration from the stored snapshots, so the read never loads a snapshot. An existing
   environment therefore shows its release at once; **Unknown** is only a snapshot that never named one.

@@ -278,7 +278,7 @@ function State({ env, now }: { env: FleetRow['env']; now: number }) {
 			</Status>
 		)
 	}
-	return env.published === null ? <Status lamp="idle">Not published</Status> : <Status lamp="idle">Serving</Status>
+	return env.published === null ? <Status lamp="idle">Not published</Status> : <Status lamp="idle">Published</Status>
 }
 
 function Owner({ owner, id }: { owner: OwnerRead | null; id: string | null }) {

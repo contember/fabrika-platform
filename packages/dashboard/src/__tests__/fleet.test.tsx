@@ -392,7 +392,7 @@ describe('a row', () => {
 	})
 
 	test("states Control's facts of its state and framework", async () => {
-		expect(cell(await row({}), 'State and framework')).toBe('Serving1.2.0')
+		expect(cell(await row({}), 'State and framework')).toBe('Published1.2.0')
 		expect(cell(await row({ suspendedAt: NOW - 3 * DAY }), 'State and framework')).toContain('Offline · 3d ago')
 		expect(cell(await row({ published: null, framework: null }), 'State and framework')).toBe('Not published')
 		expect(cell(await row({ framework: null }), 'State and framework')).toContain('framework unknown')
