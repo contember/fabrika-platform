@@ -95,7 +95,11 @@ export async function runAzurePlatform(run: AzurePlatformRun): Promise<boolean> 
 		log,
 		approve: ({ environment, hosts, mcp }) => {
 			log(`azure: ${operation.kind} in subscription ${subscriptionId}, resource groups ${platformResourceGroup} and ${resourceGroup}`)
-			log(`azure: release ${release.commitSha}`)
+			log(
+				release.tag === undefined
+					? `azure: warning: the checkout is at ${release.commitSha}, which has no release's tag: is it the release you mean?`
+					: `azure: release ${release.tag} (${release.commitSha})`,
+			)
 			log(`azure: hosts ${hosts.iam}, ${hosts.control}, ${hosts.operations}; environment ${environment}; MCP authoring ${mcp ? 'on' : 'off'}`)
 			return run.confirmations.confirm(
 				operation.kind === 'install'

@@ -163,24 +163,37 @@ async function settledSecrets(input: AzureSecretsInput, vaults: RunVaults): Prom
 	return settled
 }
 
+/**
+ * The database administrator's password: the one given, or else the setup's vault's, in the form a password has. A run
+ * calls it before it asks anything, and again when it writes the vaults.
+ */
+export async function azureAdminPassword(given: string | undefined, readSetup: (name: string) => Promise<VaultSecret | null>): Promise<string> {
+	const variable = AZURE_DATABASE_SETUP_VARIABLES.adminPassword
+	const name = azureSecretName(variable)
+	const password = given ?? (await readSetup(name))?.value
+	if (password === undefined) {
+		throw new Error(
+			`azure: the setup's vault has no ${name}, the password the foundation was deployed with: \`install\` takes it from ${variable}, and an upgrade needs it written into that vault`,
+		)
+	}
+	return checkDatabasePassword('azure', password, "the administrator's")
+}
+
 /** The setup's passwords, and each service's own for its database URL. */
 async function settledPasswords(input: AzureSecretsInput, vaults: RunVaults) {
 	const setup = new Map<string, string>()
-	const settle = async (variable: string, whose: string, given: string | undefined, fresh?: () => string): Promise<string> => {
-		const name = azureSecretName(variable)
-		const password = given ?? (await vaults.read('setup', name))?.value ?? fresh?.()
-		if (password === undefined) {
-			throw new Error(`azure: the setup's vault has no ${name}: give the password the foundation was deployed with in ${variable}`)
-		}
-		setup.set(variable, await vaults.put('setup', name, checkDatabasePassword('azure', password, whose)))
+	const readSetup = (name: string): Promise<VaultSecret | null> => vaults.read('setup', name)
+	const put = async (variable: string, password: string): Promise<string> => {
+		setup.set(variable, await vaults.put('setup', azureSecretName(variable), password))
 		return password
 	}
-	await settle(AZURE_DATABASE_SETUP_VARIABLES.adminPassword, "the administrator's", input.databaseAdminPassword)
+	await put(AZURE_DATABASE_SETUP_VARIABLES.adminPassword, await azureAdminPassword(input.databaseAdminPassword, readSetup))
 	const host = azureDatabaseHost(input.coordinates.databaseServer)
 	const urls: Record<PlatformDatabaseService, string> = { iam: '', control: '', operations: '' }
 	for (const service of PLATFORM_DATABASE_SERVICES) {
 		const variable = azureDatabaseSetupPasswordVariable(service)
-		urls[service] = azureDatabaseUrl(host, service, await settle(variable, `${service}'s`, undefined, input.newPassword ?? newDatabasePassword))
+		const password = (await readSetup(azureSecretName(variable)))?.value ?? (input.newPassword ?? newDatabasePassword)()
+		urls[service] = azureDatabaseUrl(host, service, await put(variable, checkDatabasePassword('azure', password, `${service}'s`)))
 	}
 	return { setup, urls }
 }

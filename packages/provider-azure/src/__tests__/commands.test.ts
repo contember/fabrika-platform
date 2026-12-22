@@ -10,7 +10,7 @@ import { AzureSignInError } from '../azure/arm'
 import { type AzureCoordinates, readAzureCoordinates } from '../installation/coordinates'
 import { installationCli, readAzureCoordinatesFile } from '../installation/index'
 import { parseAzurePlatformArgs } from '../installation/options'
-import { azureCheckedOutRelease, type GitRunner } from '../installation/release'
+import { azureCheckedOutRelease, type GitRunner, runGit } from '../installation/release'
 import { type AzurePlatformClients, runAzurePlatform } from '../installation/run'
 
 const DIGEST = `sha256:${'a'.repeat(64)}`
@@ -122,13 +122,29 @@ describe('the arguments', () => {
 
 describe('the release', () => {
 	const ROOT = realpathSync(import.meta.dir)
-	const git = (answers: { readonly top?: string | null; readonly head?: string | null; readonly changed?: string | null }): GitRunner => (args) => {
-		const { top = ROOT, head = COMMIT, changed = '' } = answers
-		return Promise.resolve(args.includes('--show-toplevel') ? top : args.includes('HEAD') ? head : changed)
+	const git = (answers: Partial<Record<'top' | 'head' | 'changed' | 'tracked' | 'tag', string | null>>): GitRunner => (args) => {
+		const { top = ROOT, head = COMMIT, changed = '', tracked = 'H package.json\0', tag = null } = answers
+		const asked = new Map([['rev-parse', args.includes('--show-toplevel') ? top : head], ['status', changed], ['ls-files', tracked], ['describe', tag]])
+		return Promise.resolve(asked.get(args[2] ?? '') ?? null)
 	}
 
-	test('is the commit of the clean checkout the command runs from', async () => {
+	test('is the commit of the clean checkout the command runs from, with its tag when it has one', async () => {
 		expect(await azureCheckedOutRelease(git({}), ROOT)).toEqual({ directory: ROOT, commitSha: COMMIT })
+		expect(await azureCheckedOutRelease(git({ tag: 'v1.2.3' }), ROOT)).toEqual({ directory: ROOT, commitSha: COMMIT, tag: 'v1.2.3' })
+	})
+
+	test("is this repository's own, with the real git", async () => {
+		// Only what a developer's edits would change is answered here; the root and the commit are git's.
+		const real: GitRunner = (args) => (args.includes('status') ? Promise.resolve('') : runGit(args))
+		const release = await azureCheckedOutRelease(real)
+		expect(await Bun.file(`${release.directory}/packages/provider-azure/package.json`).exists()).toBe(true)
+		expect(release.commitSha).toBe((await runGit(['-C', import.meta.dir, 'rev-parse', 'HEAD'])) ?? '')
+	})
+
+	test('refuses a checkout with files git was told not to compare', async () => {
+		for (const tracked of ['H package.json\0S bun.lock\0', 'h package.json\0', null]) {
+			expect((await failure(azureCheckedOutRelease(git({ tracked }), ROOT))).message).toContain('files git does not compare')
+		}
 	})
 
 	test('refuses a copy that is no checkout of its own, and one with changes', async () => {
@@ -216,7 +232,20 @@ describe('a run', () => {
 			expect(text).toContain(part)
 		}
 		expect(text).not.toContain(PASSWORD)
+		expect(text).toContain("which has no release's tag")
 		expect(lines.at(-1)).toBe('azure: nothing was changed')
+		await run({ release: { directory: '/checkout', commitSha: COMMIT, tag: 'v1.2.3' } })
+		expect(lines).toContain(`azure: release v1.2.3 (${COMMIT})`)
+	})
+
+	test("asks nothing without the administrator's password, or with one of another form", async () => {
+		const { run, events } = installation(true)
+		for (const [password, message] of [[undefined, 'takes it from FABRIKA_AZURE_DATABASE_ADMIN_PASSWORD'], ['short', "the administrator's"]] as const) {
+			const options = parseAzurePlatformArgs('install', INSTALL, { FABRIKA_AZURE_DATABASE_ADMIN_PASSWORD: password })
+			expect((await failure(run({ options }))).message).toContain(message)
+		}
+		expect(events).not.toContain('asked')
+		expect(events).not.toContain('write')
 	})
 
 	test('goes on to its first write on a yes', async () => {

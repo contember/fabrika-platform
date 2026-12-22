@@ -41,7 +41,7 @@ import {
 	azureProxyCertificatesTemplate,
 	azureProxyTemplate,
 } from './platform-proxy'
-import { azureNoRecord, type AzureSecretsInput, writeAzureSecrets } from './platform-secrets'
+import { azureAdminPassword, azureNoRecord, type AzureSecretsInput, writeAzureSecrets } from './platform-secrets'
 import { AZURE_SETUP_JOB, AZURE_SETUP_TIMEOUT_SECONDS, azureServicesTemplate, azureSetupTemplate } from './platform-services'
 import { AZURE_PLATFORM_RESOURCE } from './platform-template'
 import { platformVaultName } from './platform-vaults'
@@ -175,13 +175,15 @@ async function settledChoices(input: AzurePlatformApplyInput, record: AzureInsta
 
 /** Everything that may stop the run, before it changes anything. */
 async function settle(input: AzurePlatformApplyInput): Promise<Settled> {
-	const { coordinates, signal, log } = input
+	const { coordinates, operation, signal, log } = input
 	const edge = await input.edge.getEdge(AZURE_PLATFORM_RESOURCE, signal)
 	if (edge === null) throw new Error(`azure: ${coordinates.platformResourceGroup} has no managed environment: deploy the foundation first`)
-	const record = await readAzureRecord(input.vault(platformVaultName(coordinates.keyVaultPrefix, 'setup')), signal)
+	const setupVault = input.vault(platformVaultName(coordinates.keyVaultPrefix, 'setup'))
+	const record = await readAzureRecord(setupVault, signal)
 	const choices = await settledChoices(input, record)
 	// Refuses hosts of another form, before one is looked up.
 	azurePlatformManifest(choices.hosts, { mcp: choices.mcp })
+	await azureAdminPassword(operation.kind === 'install' ? operation.databaseAdminPassword : undefined, (name) => setupVault.readSecret(name, signal))
 	const certified = await certifiedHosts(input, choices.hosts)
 	const records = azureHostRecords(choices.hosts, edge)
 	const needed = await missingHostRecords(records.filter(({ service }) => !certified[service]), input.lookup)
