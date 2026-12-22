@@ -96,6 +96,12 @@ export function platformSubnetPrefix(model: Pick<AzureInstallationModel, 'platfo
 	return `${first}.${second}.${Number(third) + PLATFORM_SUBNETS[subnet]}.0/24`
 }
 
+/**
+ * The subnet of the namespaces' database servers in the applications' network: the range's first /24, which no namespace
+ * may take. A server takes one address of it, so it holds more servers than the network holds namespaces.
+ */
+export const namespaceDatabaseSubnetPrefix = (model: Pick<AzureInstallationModel, 'addressSpace'>): string => `${model.addressSpace.split('/')[0]}/24`
+
 /** Whether two ranges, each on its network address, share an address: whether they agree under the shorter prefix. */
 function overlap(one: string, other: string): boolean {
 	const parsed = [one, other].map((range) => {

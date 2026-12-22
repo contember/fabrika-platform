@@ -24,6 +24,10 @@
 			"Microsoft.Network/virtualNetworks/subnets/read",
 			"Microsoft.Network/virtualNetworks/subnets/write",
 			"Microsoft.Network/virtualNetworks/subnets/join/action",
+			"Microsoft.DBforPostgreSQL/flexibleServers/read",
+			"Microsoft.DBforPostgreSQL/flexibleServers/write",
+			"Microsoft.Network/privateDnsZones/read",
+			"Microsoft.Network/privateDnsZones/join/action",
 			"Microsoft.ManagedIdentity/userAssignedIdentities/read",
 			"Microsoft.ManagedIdentity/userAssignedIdentities/write",
 			"Microsoft.ManagedIdentity/userAssignedIdentities/assign/action",
@@ -81,6 +85,18 @@
 			"ContainerAppConsoleLogs",
 			"ContainerAppSystemLogs"
 		]
+	},
+	"namespace_databases": {
+		"subnet": {
+			"name": "databases",
+			"delegation_name": "fabrika-database",
+			"delegation": "Microsoft.DBforPostgreSQL/flexibleServers",
+			"default_outbound_access": true,
+			"service_endpoints": [
+				"Microsoft.Storage"
+			]
+		},
+		"zone": "fabrika-applications.private.postgres.database.azure.com"
 	},
 	"database": {
 		"subnet": {

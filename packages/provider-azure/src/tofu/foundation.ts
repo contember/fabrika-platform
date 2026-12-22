@@ -9,6 +9,7 @@
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { dirname, resolve } from 'node:path'
 import { REPOSITORY_READER_ROLE } from '../azure/placement'
+import { NAMESPACE_DATABASE_SUBNET } from '../azure/postgres'
 import { AZURE_COORDINATES_VERSION } from '../installation/coordinates'
 import type { AzureGroupTemplate } from '../installation/group-template'
 import { type AzureInstallationModel, azureInstallationModel } from '../installation/model'
@@ -71,6 +72,8 @@ export interface AzureFoundationFacts {
 		readonly workspace: WorkspaceFacts
 		readonly log_categories: readonly string[]
 	}
+	/** The subnet and the zone of the namespaces' database servers, which Control makes. */
+	readonly namespace_databases: { readonly subnet: SubnetFacts; readonly zone: string }
 	/** The platform's PostgreSQL server (`installation/platform-database.ts`); its name and its backups' second region are choices, not facts. */
 	readonly database: {
 		readonly subnet: SubnetFacts
@@ -162,7 +165,12 @@ function subnetFacts(template: AzureGroupTemplate, name: string): SubnetFacts {
 	const subnets = list(record(platformResource(template, 'Microsoft.Network/virtualNetworks')['properties'], 'network')['subnets'], 'platform subnets')
 		.map((entry) => record(entry, 'subnet'))
 	if (subnets.length !== 2) throw new Error("tofu: the platform's network holds other than two subnets")
-	const properties = record(only(subnets.filter((entry) => entry['name'] === name), `subnet ${name}`)['properties'], `subnet ${name}`)
+	return settingsOf(only(subnets.filter((entry) => entry['name'] === name), `subnet ${name}`), name)
+}
+
+/** A subnet's settings but its prefix, which each module computes from its own network's range. */
+function settingsOf(subnet: Resource, name: string): SubnetFacts {
+	const properties = record(subnet['properties'], `subnet ${name}`)
 	const delegation = only(properties['delegations'], 'subnet delegations')
 	return {
 		name,
@@ -433,6 +441,10 @@ export function azureFoundationFacts(): AzureFoundationFacts {
 		},
 		applications_workspace: applicationsWorkspaceFacts(azureApplicationsGroupTemplate(witness)),
 		platform: platformFacts(azurePlatformGroupTemplate(witness)),
+		namespace_databases: {
+			subnet: settingsOf(platformResource(template, 'Microsoft.Network/virtualNetworks/subnets'), NAMESPACE_DATABASE_SUBNET),
+			zone: text(platformResource(template, 'Microsoft.Network/privateDnsZones')['name'], "the namespaces' zone name"),
+		},
 		database: databaseFacts(azurePlatformGroupTemplate(witness)),
 		identities: { iam, operations, proxy, setup },
 		platform_reader: assignment(REPOSITORY_READER_ROLE, PLATFORM_IDENTITIES),

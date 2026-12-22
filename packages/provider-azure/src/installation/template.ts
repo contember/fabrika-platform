@@ -51,7 +51,7 @@ import {
 	type TemplateResource,
 } from './group-template'
 import type { AzureInstallationModel } from './model'
-import { DATABASE_PASSWORD_PARAMETER, DATABASE_PASSWORD_PARAMETER_TYPE } from './platform-database'
+import { DATABASE_PASSWORD_PARAMETER, DATABASE_PASSWORD_PARAMETER_TYPE, namespaceDatabaseResources } from './platform-database'
 import { PLATFORM_IDENTITIES, platformIdentities, platformPrincipalName } from './platform-storage'
 import { azurePlatformGroupTemplate, workspaceResource } from './platform-template'
 
@@ -113,6 +113,11 @@ export const CONTROL_ACTIONS: readonly string[] = [
 	'Microsoft.Network/virtualNetworks/subnets/read',
 	'Microsoft.Network/virtualNetworks/subnets/write',
 	'Microsoft.Network/virtualNetworks/subnets/join/action',
+	// A namespace's database server, in the foundation's subnet and zone (`azure/postgres.ts`).
+	'Microsoft.DBforPostgreSQL/flexibleServers/read',
+	'Microsoft.DBforPostgreSQL/flexibleServers/write',
+	'Microsoft.Network/privateDnsZones/read',
+	'Microsoft.Network/privateDnsZones/join/action',
 	'Microsoft.ManagedIdentity/userAssignedIdentities/read',
 	'Microsoft.ManagedIdentity/userAssignedIdentities/write',
 	'Microsoft.ManagedIdentity/userAssignedIdentities/assign/action',
@@ -212,6 +217,7 @@ export function azureApplicationsGroupTemplate(model: AzureInstallationModel): A
 				location: model.location,
 				properties: { addressSpace: { addressPrefixes: [model.addressSpace] } },
 			},
+			...namespaceDatabaseResources(model),
 			// Every namespace's logs; Control makes the setting that sends them (`namespace.ts`).
 			workspaceResource(APPLICATIONS_WORKSPACE, model.location),
 			{

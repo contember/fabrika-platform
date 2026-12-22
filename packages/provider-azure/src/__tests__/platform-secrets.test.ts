@@ -224,6 +224,19 @@ describe('an upgrade', () => {
 		expect(vaults.writes).toHaveLength(writes)
 	})
 
+	test("Control's key of the namespaces' databases is made once, and a lost one stops a run", async () => {
+		const vaults = memoryVaults()
+		const { written } = await install(vaults)
+		const key = 'fabrikaprod-control/fabrika-azure-database-key'
+		const held = vaults.value(key)
+		expect(held).toMatch(/^[0-9a-f]{64}$/)
+		expect(written.variables.control.values.has('FABRIKA_AZURE_DATABASE_KEY')).toBe(false)
+		await run(vaults)
+		expect(vaults.value(key)).toBe(held)
+		vaults.secrets.delete(key)
+		expect(await failure(run(vaults))).toContain('the control vault has no fabrika-azure-database-key')
+	})
+
 	test('stops at two vaults that hold different ones, naming where and never a value', async () => {
 		const vaults = memoryVaults()
 		await install(vaults)

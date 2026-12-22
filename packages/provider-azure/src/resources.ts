@@ -107,6 +107,18 @@ export function azureNamespaceResources(id: string, env: string): AzureNamespace
 	}
 }
 
+/**
+ * The namespace's PostgreSQL server, `<managed environment>-<12 digits of the group's sha256>`. A server's name is a host
+ * under Azure's one domain, unique in all of Azure, so the installation's subscription and group are in it.
+ */
+export function azureNamespaceDatabaseServer(
+	installation: { readonly subscriptionId: string; readonly resourceGroup: string },
+	namespace: { readonly id: string; readonly env: string },
+): string {
+	const group = sha256Hex(`${installation.subscriptionId}/${installation.resourceGroup}`.toLowerCase()).slice(0, 12)
+	return `${azureNamespaceResources(namespace.id, namespace.env).managedEnvironment}-${group}`
+}
+
 /** The certificate of one of a namespace's hosts in its managed environment, `h-<12 digits of the host's sha256>`. */
 export const azureNamespaceCertificateName = (host: string): string => `h-${sha256Hex(host).slice(0, 12)}`
 

@@ -55,6 +55,8 @@ const NETWORK_ID = `${PLATFORM_GROUP_ID}/providers/Microsoft.Network/virtualNetw
 const SUBNET_ID = `${NETWORK_ID}/subnets/environment`
 const DATABASE_SUBNET_ID = `${NETWORK_ID}/subnets/database`
 const ZONE_ID = `${PLATFORM_GROUP_ID}/providers/Microsoft.Network/privateDnsZones/fabrika-platform.private.postgres.database.azure.com`
+const NAMESPACE_NETWORK_ID = `${GROUP_ID}/providers/Microsoft.Network/virtualNetworks/fabrika`
+const NAMESPACE_ZONE_ID = `${GROUP_ID}/providers/Microsoft.Network/privateDnsZones/fabrika-applications.private.postgres.database.azure.com`
 const SERVER_ID = `${PLATFORM_GROUP_ID}/providers/Microsoft.DBforPostgreSQL/flexibleServers/${MODEL.databaseServer}`
 const STORAGE_ID = `${PLATFORM_GROUP_ID}/providers/Microsoft.Storage/storageAccounts/${MODEL.storageAccount}`
 const CONTAINER_ID = `${STORAGE_ID}/blobServices/default/containers/mocked`
@@ -140,13 +142,16 @@ function subnetAssertions(name: string): string[] {
 	const subnets = field(ofType('Microsoft.Network/virtualNetworks', PLATFORM)[0], 'properties', 'subnets')
 	const subnet: unknown = Array.isArray(subnets) ? subnets.find((entry) => field(entry, 'name') === name) : undefined
 	if (subnet === undefined) throw new Error(`tofu.live.test.ts: the template holds no subnet ${name}`)
-	const address = `azurerm_subnet.${name}`
+	return subnetSettings(`azurerm_subnet.${name}`, name, MODEL.platformResourceGroup, subnet)
+}
+
+function subnetSettings(address: string, name: string, group: string, subnet: unknown): string[] {
 	const delegation = field(subnet, 'properties', 'delegations', 0)
 	const endpoints = field(subnet, 'properties', 'serviceEndpoints') ?? []
 	if (!Array.isArray(endpoints)) throw new Error(`tofu.live.test.ts: the endpoints of ${name} are not a list`)
 	return [
 		equal(`${address}.name`, name),
-		equal(`${address}.resource_group_name`, MODEL.platformResourceGroup),
+		equal(`${address}.resource_group_name`, group),
 		equal(`one(${address}.address_prefixes)`, String(field(subnet, 'properties', 'addressPrefix'))),
 		equal(`${address}.default_outbound_access_enabled`, Boolean(field(subnet, 'properties', 'defaultOutboundAccess'))),
 		equal(`${address}.delegation[0].name`, String(field(delegation, 'name'))),
@@ -157,6 +162,18 @@ function subnetAssertions(name: string): string[] {
 			}])`,
 			`the service endpoints of ${name} differ from the template's`,
 		),
+	]
+}
+
+/** The subnet and the zone of the namespaces' database servers, against the applications' group's template. */
+function namespaceDatabaseAssertions(): string[] {
+	const link = 'azurerm_private_dns_zone_virtual_network_link.namespace_databases'
+	return [
+		...subnetSettings('azurerm_subnet.namespace_databases', 'databases', GROUP, ofType('Microsoft.Network/virtualNetworks/subnets')[0]),
+		equal('azurerm_private_dns_zone.namespace_databases.name', String(field(ofType('Microsoft.Network/privateDnsZones')[0], 'name'))),
+		equal('azurerm_private_dns_zone.namespace_databases.resource_group_name', GROUP),
+		equal(`${link}.private_dns_zone_id`, NAMESPACE_ZONE_ID),
+		equal(`${link}.virtual_network_id`, NAMESPACE_NETWORK_ID),
 	]
 }
 
@@ -400,6 +417,8 @@ function parityTest(): string {
 		// A mock's defaults hold for every resource group; the platform's gets its own id.
 		`override_resource {\n  target = azurerm_resource_group.platform\n  values = {\n    id = ${hcl(PLATFORM_GROUP_ID)}\n  }\n}\n`,
 		`override_resource {\n  target = azurerm_subnet.database\n  values = {\n    id = ${hcl(DATABASE_SUBNET_ID)}\n  }\n}\n`,
+		`override_resource {\n  target = azurerm_virtual_network.installation\n  values = {\n    id = ${hcl(NAMESPACE_NETWORK_ID)}\n  }\n}\n`,
+		`override_resource {\n  target = azurerm_private_dns_zone.namespace_databases\n  values = {\n    id = ${hcl(NAMESPACE_ZONE_ID)}\n  }\n}\n`,
 		...(['iam', 'operations', 'proxy', 'setup'] as const).map((identity) =>
 			`override_resource {\n  target = azurerm_user_assigned_identity.${identity}\n  values = {\n    principal_id = ${
 				hcl(PRINCIPALS[identity])
@@ -450,6 +469,7 @@ function parityTest(): string {
 				...assigned('repository_writer', REPOSITORY_WRITER_ROLE, 'repository-writer'),
 				...platformAssertions(),
 				...databaseAssertions(),
+				...namespaceDatabaseAssertions(),
 				...storageAssertions(),
 				...vaultAssertions(),
 				document(`output.${AZURE_COORDINATES_OUTPUT}`, 'coordinates'),

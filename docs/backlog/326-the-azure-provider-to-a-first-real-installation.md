@@ -44,9 +44,10 @@ In the order an operator meets them; each is done when its part of the reference
 5. **The public entry to applications is built and was never run**: a namespace's proxy, built from its pinned commit and
    its members' contracts, with their domains and managed certificates. Nothing moves the pin of a namespace that
    exists yet (item 8). An application's logs are kept, in a workspace of the applications' group.
-6. **A contract with a database, jobs or files is refused**: the environment's database in the Flexible Server, the
-   provisioning credential in the migration job, cron in the serving process (N7), files on the N6 store
-   (its `FileObjectStore`), with the identity endpoint kept from the application's own code.
+6. **A contract with a database, jobs or files is refused.** The namespace's Flexible Server is made for a contract with a
+   table; still to do are the environment's database and roles in it (ADR-0017), the provisioning credential in the
+   migration job, cron in the serving process (N7), files on the N6 store (its `FileObjectStore`), with the identity
+   endpoint kept from the application's own code.
 7. **No suite runs the module or the checks**: the OpenTofu module planned against a mock provider in CI (as
    provider-aws's `tofu` job does, with the lock file of item 1), and the reference page's live checks as a suite gated on `FABRIKA_LIVE_AZURE_*`
    that nothing in CI sets. Nor does CI run the server half of `packages/platform-node`'s `postgres-tls.test.ts`

@@ -49,6 +49,7 @@ import { type BlobBlockWriter, blobBlockWriter } from './azure/blob-upload'
 import { containerAppsClient } from './azure/container-apps'
 import { placementClient } from './azure/placement'
 import { platformEdgeClient } from './azure/platform-edge'
+import { postgresClient } from './azure/postgres'
 import {
 	AZURE_PROVIDER,
 	type AzureAppArtifact,
@@ -61,6 +62,7 @@ import {
 import { azureDeploy, type AzureDeployClients, pause } from './deploy'
 import { type HostRecordLookup, lookupHostRecord } from './host-records'
 import { azureNamespaceCapabilities, type AzureNamespaceClients, type AzureProxySource } from './namespace'
+import { checkAzureDatabaseKey } from './namespace-database'
 import { type AzureProxyIam, checkAzureProxyIam } from './proxy-app'
 import { type AzureProxyRepublishContext, withAzureProxyRepublish } from './proxy-republish'
 import { type AzureEnvironmentResources, azureEnvironmentResources } from './resources'
@@ -133,6 +135,8 @@ export interface AzureControlProviderOptions {
 	readonly proxySource: AzureProxySource
 	/** The IAM every namespace's proxy asks, and the key IAM knows a proxy by. */
 	readonly proxyIam: AzureProxyIam
+	/** What the passwords of the namespaces' database servers are derived from: 64 hexadecimal digits, a credential. */
+	readonly databaseKey: string
 	/** The clients of the namespace capability; absent, the package's own over `fetch`. Tests pass fakes. */
 	readonly namespaceClients?: AzureNamespaceClients
 	/** Looks up the DNS records of the namespaces' hosts; absent, the process's own resolver. */
@@ -243,6 +247,7 @@ export function createAzureControlProvider(options: AzureControlProviderOptions)
 			acr: acrClient(arm, scope, target.registry),
 			apps: containerAppsClient(arm, scope),
 			edge: platformEdgeClient(arm, scope),
+			databases: postgresClient(arm, scope),
 			// The upload's URL is its own credential: no bearer goes to the storage account.
 			blobWriter: (uploadUrl) => blobBlockWriter(uploadUrl, options.fetch === undefined ? {} : { fetch: options.fetch }),
 		}
@@ -273,7 +278,11 @@ export function createAzureControlProvider(options: AzureControlProviderOptions)
 	const sleep = options.sleep ?? pause
 	const installationScope = { subscriptionId: installation.subscriptionId, resourceGroup: installation.resourceGroup }
 	const namespaceClients = options.namespaceClients
-		?? { placement: placementClient(arm, installationScope), apps: containerAppsClient(arm, installationScope) }
+		?? {
+			placement: placementClient(arm, installationScope),
+			apps: containerAppsClient(arm, installationScope),
+			databases: postgresClient(arm, installationScope),
+		}
 
 	return {
 		id: AZURE_PROVIDER,
@@ -285,6 +294,8 @@ export function createAzureControlProvider(options: AzureControlProviderOptions)
 				proxySource,
 				iam: checkAzureProxyIam(options.proxyIam),
 				clients: clientsOf(installation),
+				virtualNetwork: options.virtualNetwork,
+				databaseKey: checkAzureDatabaseKey(options.databaseKey),
 				source: { upload: ({ dataFile, ...input }) => options.source.upload({ ...input, archive: { kind: 'platform', dataFile } }) },
 				lookup: options.lookup ?? lookupHostRecord,
 				sleep,

@@ -117,6 +117,12 @@ generate the migration command yet (part A, work unit A9; part B, work unit B7).
 **Invariant:** Fabrika never resolves, persists, or logs the shared PostgreSQL
 connection value, and never copies it into project-level environment variables.
 
+The two paragraphs above on the shared credential are about Zerops, whose platform issues it. On Azure a cheap
+namespace has one PostgreSQL server of its own as well, made with the first application that needs a database, but no
+platform issues its credential: Control derives the administrator's password from a key in its vault and stores it
+nowhere. An application is to get its own roles and database in that server (ADR-0017), never that password. The
+namespace is still the trust boundary: its applications share the server's capacity, its backups and its failures.
+
 Failure boundaries follow ownership:
 
 - A namespace proxy failure affects every app in that namespace.

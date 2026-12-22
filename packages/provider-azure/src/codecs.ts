@@ -16,6 +16,7 @@ import { REGISTRY, RUN_ID } from './azure/acr'
 import { RESOURCE_GROUP, SUBSCRIPTION_ID } from './azure/arm'
 import { SUBNET_PREFIX } from './azure/placement'
 import { DOMAIN, VERIFICATION_ID } from './azure/platform-edge'
+import { DATABASE_SKU } from './azure/postgres'
 
 /** The provider id an envelope and an authored config carry. */
 export const AZURE_PROVIDER = 'azure'
@@ -118,6 +119,10 @@ export interface AzureNamespaceTarget {
 	/** What the DNS records of the namespace's hosts hold: its environment's generated domain and verification code. */
 	readonly proxyDomain?: string
 	readonly proxyVerificationId?: string
+	/** The size of the namespace's database server, chosen at the plan; the smallest one when absent. */
+	readonly databaseSku?: string
+	/** The namespace's database server: asked for, or seen serving. Absent while no member has needed one. */
+	readonly databaseState?: 'requested' | 'ready'
 	/** The members' hosts as the last pass left them, for the operator to read; no pass decides by it. */
 	readonly proxyHosts?: readonly AzureProxyHost[]
 }
@@ -196,6 +201,8 @@ const namespaceTargetSchema = z.object({
 	proxyAppToken: z.string().regex(TOKEN).optional(),
 	proxyDomain: z.string().regex(DOMAIN).optional(),
 	proxyVerificationId: z.string().regex(VERIFICATION_ID).optional(),
+	databaseSku: z.string().regex(DATABASE_SKU).optional(),
+	databaseState: z.enum(['requested', 'ready']).optional(),
 	proxyHosts: z.array(
 		z.object({
 			host: z.string().regex(DOMAIN),

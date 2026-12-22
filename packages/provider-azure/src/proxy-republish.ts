@@ -7,7 +7,9 @@
 //   the republish is settled, whatever a host still waits for;
 // - a build of the current manifest is in flight: follow it (`followAzureProxyBuild`);
 // - otherwise: start a build of the current manifest (`startAzureProxyBuild`), replacing one of an older.
-// The DNS records of the members' hosts are recorded before the first step, so an operator can make them meanwhile.
+// The DNS records of the members' hosts are recorded before the first step, so an operator can make them meanwhile. The
+// namespace's database server is asked for then too, where a member needs one, and the republish is settled only once it
+// serves (`namespace-database.ts`): Control republishes before a deploy, whose migrations connect to it.
 //
 // `wait: 'started'` answers unsettled once a build is in flight, and Control hands the namespace to a reconcile job;
 // `wait: 'active'` polls until the proxy serves or `AZURE_PROXY_WAIT_MS` ran out. The namespace's `reconcile` republishes
@@ -26,6 +28,7 @@ import {
 import type { AzureAppTarget } from './codecs'
 import type { HostRecordLookup } from './host-records'
 import { azureNamespaceFailure, type AzureProxySource, checkAzureProvisionedNamespace } from './namespace'
+import { type AzureDatabaseStepInput, followAzureDatabase, startAzureDatabase } from './namespace-database'
 import { type AzureProxyIam, checkAzureProxyApp, ensureAzureProxyApp } from './proxy-app'
 import {
 	azureProxyBuildCurrent,
@@ -56,6 +59,11 @@ export interface AzureProxyRepublishContext {
 		& AzureProxyBuildFollowInput['clients']
 		& AzureProxyRecordsInput['clients']
 		& AzureProxyHostsInput['clients']
+		& AzureDatabaseStepInput['clients']
+	/** The installation's virtual network, by name: the namespaces' database servers are in it. */
+	readonly virtualNetwork: string
+	/** What the database servers' passwords are derived from: a credential. */
+	readonly databaseKey: string
 	readonly source: AzureProxySourceUpload
 	/** DNS as Control sees it: whether a host's records are in place. */
 	readonly lookup: HostRecordLookup
@@ -73,8 +81,18 @@ export async function republishAzureProxy(
 	const giveUpAt = now() + (input.wait === 'active' ? AZURE_PROXY_WAIT_MS : 0)
 	const manifestSha256 = sha256Hex(azureProxyManifestFile(input.namespace.id, members))
 	const common = { installation, proxySource, events: input.events, signal }
+	const { databaseKey, virtualNetwork } = context
+	const database = { ...common, members, clients, databaseKey, virtualNetwork }
 	checkAzureProxyApp({ namespace: input.namespace, installation, iam, members })
 	let namespace = await recordAzureProxyRecords({ ...common, namespace: input.namespace, members, clients })
+	// A server Azure refuses (a size the location has not, a quota) must not keep the proxy from the namespace's other
+	// applications, so its failure waits for the proxy's work to end.
+	let refused: { readonly error: unknown } | undefined
+	try {
+		namespace = await startAzureDatabase({ ...database, namespace })
+	} catch (error) {
+		refused = { error }
+	}
 	for (;;) {
 		const target = checkAzureProvisionedNamespace(namespace, installation, proxySource)
 		if (azureProxyImageCurrent(target, manifestSha256)) {
@@ -83,7 +101,15 @@ export async function republishAzureProxy(
 			if (app.state === 'serving') {
 				const { lookup, sleep } = context
 				const hosts = await settleAzureProxyHosts({ ...common, namespace, members, iam, clients, lookup, sleep, now, wait: input.wait })
-				return { namespace: hosts.namespace, settled: hosts.settled || input.wait === 'active' }
+				namespace = hosts.namespace
+				if (refused !== undefined) throw refused.error
+				for (;;) {
+					const server = await followAzureDatabase({ ...database, namespace })
+					namespace = server.namespace
+					if (server.state !== 'pending') return { namespace, settled: hosts.settled || input.wait === 'active' }
+					if (now() >= giveUpAt) return { namespace, settled: false }
+					await context.sleep(AZURE_PROXY_POLL_MS, signal)
+				}
 			}
 		} else if (azureProxyBuildCurrent(target, manifestSha256)) {
 			const build = await followAzureProxyBuild({ ...common, namespace, clients })
@@ -123,7 +149,7 @@ export function withAzureProxyRepublish(base: ProviderNamespaceCapabilities, con
 			const result = await republish({ ...input, namespace, wait: 'active' })
 			if (result.settled) return result.namespace
 			throw new ProviderNamespaceError(
-				"azure: the namespace's proxy is still being built or started; a later reconcile carries on",
+				"azure: the namespace's proxy or its database server is still being made or started; a later reconcile carries on",
 				AZURE_PROXY_PENDING,
 				true,
 			)
