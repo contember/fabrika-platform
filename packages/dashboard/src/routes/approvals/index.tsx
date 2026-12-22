@@ -9,7 +9,7 @@ import { EmptyState, Table } from '../../components/Table'
 import { effectCounts } from '../../lib/access-changes'
 import { api, type ApprovalDto, type ApprovalPlanDto, type ApprovalRequestDto } from '../../lib/api'
 import { deployTurn, planTurn, requestTurn } from '../../lib/approval-turn'
-import { fmtAgo, fmtDate, shortSha } from '../../lib/format'
+import { fmtAgo, fmtDate, fmtStamp, shortSha } from '../../lib/format'
 import { quietIamClient } from '../../lib/iam'
 import { consoleSession } from '../../lib/session'
 import { requestCategoryLabel, requestEnvLabel, RequestSummary } from './requests/detail'
@@ -205,7 +205,7 @@ function WaitingDeploys({ approvals, viewerId }: { approvals: readonly ApprovalD
 								<Chip>{approval.run.env}</Chip>
 								<div className="small muted">{effectCounts(approval.changes)}</div>
 							</td>
-							<td className="muted small" title={fmtDate(started)} data-label="Waiting since">{fmtAgo(started)}</td>
+							<td className="muted small" title={fmtStamp(started)} data-label="Waiting since">{fmtAgo(started)}</td>
 							<td className="row-actions stack-full">
 								<ReviewLink to="approvals/detail" id={approval.run.id} yours={turn.lamp === 'wait'} />
 							</td>

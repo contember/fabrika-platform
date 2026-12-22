@@ -196,6 +196,39 @@ function controlOutcomeLabel(action: string, label: string, metadata: ControlMet
 	return null
 }
 
+/** What an audit row's `resourceType` names, in the console's words; a type not listed here reads with spaces for underscores. */
+const RESOURCE_TYPE_LABELS: ReadonlyMap<string, string> = new Map([
+	['app', 'application'],
+	['app_env', 'environment'],
+	['app_secret', 'secret'],
+	['app_var', 'variable'],
+	['approval_plan', 'approval plan'],
+	['approval_request', 'approval request'],
+	['admin_route', 'admin route'],
+	['credential', 'credential'],
+	['deployment_namespace', 'namespace'],
+	['external_app', 'external application'],
+	['grant', 'grant'],
+	['grant_request', 'access request'],
+	['installation_brand', 'branding'],
+	['membership', 'group membership'],
+	['membership_transport_key', 'group sync key'],
+	['oauth_client', 'connected client'],
+	['oauth_grant', 'client sign-in'],
+	['password_policy', 'password policy'],
+	['principal', 'account'],
+	['run', 'deploy run'],
+	['scim_token', 'directory sync token'],
+	['session', 'session'],
+	['source_connection', 'source connection'],
+	['terminal', 'terminal'],
+	['workspace', 'workspace'],
+])
+
+export function resourceTypeLabel(resourceType: string): string {
+	return RESOURCE_TYPE_LABELS.get(resourceType) ?? resourceType.replaceAll('_', ' ')
+}
+
 /** The resources whose id Control writes as `<app>/<env>` or `<app>/<env or *>/<name>`. */
 const CONTROL_RESOURCE_PARTS: ReadonlyMap<string, number> = new Map([['app_env', 2], ['app_secret', 3], ['app_var', 3]])
 
@@ -289,7 +322,10 @@ export function grantHolderIds(events: readonly GrantEvent[]): string[] {
 }
 
 /** `notes@prod` as `notes / prod`; an installation service keeps its id. */
-export function iamAppText(app: string): string {
+/** An IAM application id in words: its display name where `names` has one (the console's app reads "Console"), else the id. */
+export function iamAppText(app: string, names: ReadonlyMap<string, string> = new Map()): string {
+	const named = names.get(app)
+	if (named !== undefined) return named
 	const parsed = parseAppEnvironmentId(app)
 	return parsed === null ? app : `${parsed.app} / ${parsed.env}`
 }
@@ -298,7 +334,11 @@ export function iamAppText(app: string): string {
  * What a grant change was about, in words: `Admin at notes / prod for Alice`, `editor in project p1 at notes / prod for
  * Alice`. Null for any other event, and for a grant record that names neither a role nor a holder.
  */
-export function grantSubject(event: GrantEvent, people: ReadonlyMap<string, PrincipalListItem>): string | null {
+export function grantSubject(
+	event: GrantEvent,
+	people: ReadonlyMap<string, PrincipalListItem>,
+	names: ReadonlyMap<string, string> = new Map(),
+): string | null {
 	const metadata = parseGrantMetadata(event)
 	if (metadata === null) return null
 	const role = metadata.roleKey === 'admin'
@@ -316,10 +356,10 @@ export function grantSubject(event: GrantEvent, people: ReadonlyMap<string, Prin
 	const app = metadata.app === null
 		? 'every application'
 		: metadata.app !== undefined
-		? iamAppText(metadata.app)
+		? iamAppText(metadata.app, names)
 		: event.app === IAM_APP_ID
 		? null
-		: iamAppText(event.app)
+		: iamAppText(event.app, names)
 	return `${role ?? 'Access'}${scope}${app === null ? '' : ` at ${app}`}${holder === null ? '' : ` for ${holder}`}`
 }
 
@@ -370,8 +410,12 @@ export function protectionChanges(event: Pick<AuditEventDto, 'action' | 'metadat
  * approval-rules change changed), or a grant change's role, place and holder. Null when the event names neither, and
  * the caller shows what it has.
  */
-export function auditSubject(event: AuditEventDto, people: ReadonlyMap<string, PrincipalListItem>): string | null {
-	const grant = grantSubject(event, people)
+export function auditSubject(
+	event: AuditEventDto,
+	people: ReadonlyMap<string, PrincipalListItem>,
+	names: ReadonlyMap<string, string> = new Map(),
+): string | null {
+	const grant = grantSubject(event, people, names)
 	if (grant !== null) return grant
 	const where = controlAuditSubject(event)
 	const [first, ...rest] = protectionChanges(event)

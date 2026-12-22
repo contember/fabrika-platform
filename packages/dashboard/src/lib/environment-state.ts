@@ -97,7 +97,8 @@ export function stateLabel(state: EnvironmentState): string {
 			return state.mode === 'read-only' ? 'Read-only' : state.mode === 'closed' ? 'Closed' : 'Inspect only'
 		case 'serving':
 			// Without an ops channel only Control's facts are known: published, not whether the object admits everything.
-			return !state.published ? 'Not published' : state.source === 'object' ? 'Open' : 'Published'
+			// "Live", not "Open": an open error is an unresolved one, and the console says the two words in one place.
+			return !state.published ? 'Not published' : state.source === 'object' ? 'Live' : 'Published'
 		case 'unknown':
 			return state.reason === 'not-allowed' ? 'State not readable' : 'State unavailable'
 	}

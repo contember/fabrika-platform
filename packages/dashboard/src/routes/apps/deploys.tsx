@@ -6,8 +6,9 @@ import { Icon } from '../../components/Icon'
 import { RunDuration, RunReview } from '../../components/RunDuration'
 import { RunStatus } from '../../components/Status'
 import { EmptyState, Table } from '../../components/Table'
+import { When } from '../../components/When'
 import { api } from '../../lib/api'
-import { fmtAgo, fmtDate, shortRef, shortSha } from '../../lib/format'
+import { shortRef, shortSha } from '../../lib/format'
 
 // An application's runs, newest first, narrowed to one environment by the address (`?env=`); the global Deploy runs
 // list holds every application's, with its paging.
@@ -93,7 +94,9 @@ export default createPage()
 							<td className="muted small nowrap">
 								<RunDuration run={run} />
 							</td>
-							<td className="muted small nowrap" title={fmtDate(run.createdAt)}>{fmtAgo(run.createdAt)}</td>
+							<td className="muted small nowrap">
+								<When at={run.createdAt} />
+							</td>
 						</tr>
 					))}
 				</Table>

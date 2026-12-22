@@ -124,38 +124,45 @@ export function forgetEnvironmentState(appId: string, env: string) {
 }
 
 /**
- * Each environment's name and state lamp, linked to its Data tab where the caller reads its data; `states` by name.
- * `waiting` names, by environment, the run of a deploy that waits for a decision, which gets a link of its own.
+ * Each environment's name and state lamp; `states` by name. The state is the environment's data state, so it links to the
+ * Data tab where the caller reads its data. With `linkName`, the name links to the application's Overview: someone who
+ * clicks "prod" wants the environment, not its database. `waiting` names, by environment, the run of a deploy that
+ * waits for a decision, which gets a link of its own.
  */
-export function EnvironmentStates({ appId, envs, readable, states, label, waiting }: {
+export function EnvironmentStates({ appId, envs, readable, states, label, waiting, linkName = false }: {
 	appId: string
 	envs: readonly AppEnvDto[]
 	readable: readonly AppEnvDto[]
 	states: ReadonlyMap<string, EnvironmentState>
 	label: string
 	waiting?: ReadonlyMap<string, string>
+	linkName?: boolean
 }) {
 	return (
 		<ul className="app-env-states" aria-label={label}>
 			{envs.map((env) => {
 				const state = states.get(env.env) ?? { kind: 'reading' }
 				const waitingRun = waiting?.get(env.env)
-				const content = (
-					<>
-						<strong>{env.env}</strong>
-						<Status lamp={stateLamp(state)}>{stateLabel(state)}</Status>
-					</>
-				)
+				const status = <Status lamp={stateLamp(state)}>{stateLabel(state)}</Status>
 				return (
 					<li key={env.env}>
-						{readable.includes(env)
-							? (
-								<Link to="apps/data" params={{ id: appId, env: env.env }} className="app-env-state" title={`Open the data of ${env.env}`}>
-									{content}
-									<span className="sr-only">, open its data</span>
-								</Link>
-							)
-							: <span className="app-env-state">{content}</span>}
+						<span className="app-env-state">
+							{linkName
+								? (
+									<Link to="apps/detail" params={{ id: appId }} title={`Open ${appId} on its overview`}>
+										<strong>{env.env}</strong>
+									</Link>
+								)
+								: <strong>{env.env}</strong>}
+							{readable.includes(env)
+								? (
+									<Link to="apps/data" params={{ id: appId, env: env.env }} title={`Open the data of ${env.env}`}>
+										{status}
+										<span className="sr-only">: open the data of {env.env}</span>
+									</Link>
+								)
+								: status}
+						</span>
 						{waitingRun !== undefined && (
 							<Link to="approvals/detail" params={{ id: waitingRun }} className="app-env-waiting small">
 								<StatusLamp lamp="run" />

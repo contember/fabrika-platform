@@ -4,11 +4,12 @@ import { useState } from 'react'
 import { SecretModal } from '../../../access/components/SecretModal'
 import { api } from '../../../access/lib/api'
 import { AppName } from '../../../access/lib/app-names'
-import { fmtExpiry, fmtGrantScope, shareLinkState } from '../../../access/lib/format'
+import { fmtGrantScope, shareLinkState } from '../../../access/lib/format'
 import { ConfirmDialog } from '../../../components/ConfirmDialog'
 import { Icon } from '../../../components/Icon'
 import { PrincipalStatus, Status } from '../../../components/Status'
 import { EmptyState, Table } from '../../../components/Table'
+import { Expires, When } from '../../../components/When'
 
 // Every non-human way in, on one page. Both kinds are `px_…` credentials resolved by IAM and both
 // are shown exactly once at issue; they differ in what they are bound to. An API key belongs to a
@@ -32,8 +33,8 @@ export default createPage()
 			<div className="page-head">
 				<h1>Credentials</h1>
 				<p className="hint">
-					The ways in that are not a person signing in. Both kinds are <code>px_…</code> tokens matched by <code>permits()</code>{' '}
-					at use time, and the plaintext is shown once at issue and never stored.
+					Keys that let a service act on its own, and links that let someone in without an account. The secret of each is shown once, when it is issued,
+					and never stored.
 				</p>
 			</div>
 
@@ -122,7 +123,7 @@ function GrantSummary({ grants }: { grants: GrantDto[] }) {
 				return (
 					<div key={grant.id} className="grant-chip">
 						<code>{grant.roleKey ?? (grant.permissions ?? []).join(', ')}</code> on {grant.app === null ? 'all apps' : <AppName app={grant.app} />} ·{' '}
-						{scope} · expires {fmtExpiry(grant.expiresAt).toLowerCase()}
+						{scope} · <Expires at={grant.expiresAt} />
 					</div>
 				)
 			})}
@@ -245,7 +246,9 @@ function ShareLinkRow({ link, onDone }: { link: ShareLinkListItem; onDone: () =>
 					))}
 				</div>
 			</td>
-			<td className="nowrap">{fmtExpiry(link.expiresAt)}</td>
+			<td className="nowrap">
+				<When at={link.expiresAt} missing="Never" />
+			</td>
 			<td>
 				<Status lamp={state === 'active' ? 'ok' : state === 'revoked' ? 'stop' : 'idle'}>{state}</Status>
 			</td>

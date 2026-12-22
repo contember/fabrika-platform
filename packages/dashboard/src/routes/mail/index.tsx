@@ -8,7 +8,7 @@ import { Chip, type Lamp, Status } from '../../components/Status'
 import { EmptyState, Table } from '../../components/Table'
 import { api, ApiError, type CursorList, type MailMessageDto, type MailMessageState, type MailRuleAction, type MailRuleDto } from '../../lib/api'
 import { holdsGlobally } from '../../lib/console-access'
-import { fmtAgo, fmtDate } from '../../lib/format'
+import { fmtAgo, fmtStamp } from '../../lib/format'
 import { mailErrorText } from '../../lib/mail-errors'
 import type { QueryLanguage } from '../../lib/query-search'
 import { consoleSession } from '../../lib/session'
@@ -218,7 +218,7 @@ export function MessageTable({ messages, current, onDecided }: { messages: reado
 					</td>
 					<td className="small" data-label="Attempts">{message.attempts}</td>
 					{message.errorCode === null ? <td /> : <td className="muted small" title={message.errorCode}>{mailErrorText(message.errorCode)}</td>}
-					<td className="muted small" title={fmtDate(message.createdAt)} data-label="Accepted">{fmtAgo(message.createdAt)}</td>
+					<td className="muted small" title={fmtStamp(message.createdAt)} data-label="Accepted">{fmtAgo(message.createdAt)}</td>
 					{onDecided !== undefined && (
 						<td className="row-actions">
 							<HeldDecision message={message} onDone={onDecided} />
@@ -277,8 +277,8 @@ function RulesSection({ rules, onDone }: { rules: readonly MailRuleDto[]; onDone
 				<h2>Rules</h2>
 			</div>
 			<p className="section-note">
-				The most specific rule decides an application's message when the relay accepts it: the sender's own rule before{' '}
-				<code>*</code>, and the exact recipient domain before <code>*</code>. With no rule the message is sent. Installation services are never held.
+				Choose which application mail is sent, which waits for a person first, and which is dropped unsent. A sender's own rule wins over{' '}
+				<code>*</code>, and an exact recipient domain over <code>*</code>; with no rule, mail is sent. Mail from installation services is never held.
 			</p>
 			<Table
 				colSpan={4}

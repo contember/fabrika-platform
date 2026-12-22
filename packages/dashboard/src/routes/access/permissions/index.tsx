@@ -71,8 +71,8 @@ export default createPage()
 				<div className="page-head">
 					<h1>Permissions</h1>
 					<p className="hint">
-						What a grant actually means. Built-in roles are cross-app; an app declares its own roles, actions and scope dimensions in code, and you compose
-						policies on top of that catalog.
+						Look up what a role lets someone do, and compose a policy when no role fits. Built-in roles hold in every app; each app declares its own roles,
+						actions and scopes in its code.
 					</p>
 				</div>
 

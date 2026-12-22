@@ -2,7 +2,7 @@ import { createPage, Link } from '@buzola/router'
 import type { OperationsReleaseSummaryDto, OperationsSourceSummaryDto } from '@fabrika/operations-contract/operator-api'
 import { useMemo, useState } from 'react'
 import { QuerySearch } from '../../../components/QuerySearch'
-import { fmtAgo, fmtDate } from '../../../lib/format'
+import { fmtAgo, fmtStamp } from '../../../lib/format'
 import type { QueryFilters, QueryLanguage } from '../../../lib/query-search'
 import { operationsClient } from '../../../operations/client'
 import { PageHead } from '../../../operations/components/PageHead'
@@ -121,7 +121,7 @@ export default createPage()
 										</td>
 										<td className={release.newIssueCount === 0 ? 'numeric muted' : 'numeric'}>{release.newIssueCount}</td>
 										<td className={release.regressionCount === 0 ? 'numeric muted' : 'numeric'}>{release.regressionCount}</td>
-										<td className="muted small nowrap" title={fmtDate(release.finishedAt === null ? null : release.finishedAt / 1000)}>
+										<td className="muted small nowrap" title={fmtStamp(release.finishedAt === null ? null : release.finishedAt / 1000)}>
 											{release.finishedAt === null ? 'not finished' : fmtAgo(release.finishedAt / 1000)}
 										</td>
 									</tr>

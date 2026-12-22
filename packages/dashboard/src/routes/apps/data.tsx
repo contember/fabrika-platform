@@ -32,7 +32,7 @@ import {
 import { holdsAtApp, holdsGlobally, mayDo, mayOpen, opensApplications } from '../../lib/console-access'
 import { useConsoleAccess } from '../../lib/console-caller'
 import { type EnvironmentState, needsDataAttention } from '../../lib/environment-state'
-import { fmtAgo, fmtBytes, fmtDate } from '../../lib/format'
+import { fmtAgo, fmtBytes, fmtDate, fmtStamp } from '../../lib/format'
 import { consoleSession } from '../../lib/session'
 
 // An application environment's data (ADR-0069, ADR-0070): what its object reports, its backups, the operations Control
@@ -136,7 +136,8 @@ const MIGRATION_FAILURES: Readonly<Record<NonNullable<DataOperationDto['migratio
 const CLONE_SERVING_CODES: readonly string[] = ['bookmark_unavailable', 'rewind_failed', 'unexpected_schema', 'export_failed']
 
 const MAINTENANCE_MODES: readonly { readonly mode: MaintenanceMode; readonly label: string; readonly effect: string; readonly offered: boolean }[] = [
-	{ mode: 'open', label: 'Open', effect: 'everything, as usual', offered: true },
+	// The mode is `open` on the wire; the console says "Live", because an open error is an unresolved one.
+	{ mode: 'open', label: 'Live', effect: 'everything, as usual', offered: true },
 	{ mode: 'read-only', label: 'Read-only', effect: 'reads only: a writing endpoint answers 503, and no job runs', offered: true },
 	{ mode: 'closed', label: 'Closed', effect: "nothing but the platform's ops requests", offered: true },
 	{ mode: 'inspect', label: 'Inspect', effect: 'nothing: a restore keeps it for inspection', offered: false },
@@ -745,7 +746,7 @@ function LastBackup({ backups, schedule }: { backups: DataRead<CursorList<DataBa
 		<>
 			{last === undefined
 				? <span className="muted">none yet</span>
-				: <span title={fmtDate(last.createdAt)}>{fmtAgo(last.createdAt)}</span>}
+				: <span title={fmtStamp(last.createdAt)}>{fmtAgo(last.createdAt)}</span>}
 			{daily}
 		</>
 	)

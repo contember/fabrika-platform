@@ -3,6 +3,7 @@ import { type AppEnvDto, type AppSecretDto, CONTROL_ACTIONS, type RunDto } from 
 import type { ApiKeyDetail, IamAdminRpcContract } from '@fabrika/iam-contract'
 import { OPERATIONS_ACTIONS } from '@fabrika/operations-contract/access'
 import type { OperationsSourceHealthDto } from '@fabrika/operations-contract/operator-api'
+import { type AppNames, appNames as appNamesOf } from '../access/lib/app-names'
 import { actorIdsToResolve, resolveActors } from '../access/lib/audit-actors'
 import { grantHolderIds } from '../access/lib/audit-labels'
 import { createOperationsClient } from '../operations/client'
@@ -51,7 +52,7 @@ async function readAccess(allowed: boolean, readsGrants: boolean, viewer: string
 	// IAM's 401 starts no sign-in: Control and Operations answer the same expired session, and their clients do.
 	const iam = createRpcClient<IamAdminRpcContract>({ baseUrl: '/iam/admin/rpc', fetch: fetcher, bounceOnAuth: false })
 	const auditPromise = overviewRead(allowed, () => recentAuditChangePage(OVERVIEW_CHANGE_LIMIT, fetcher))
-	const [keys, audit, auditActors, grantRequests] = await Promise.all([
+	const [keys, audit, auditActors, grantRequests, appNames] = await Promise.all([
 		overviewRead(allowed, async () => {
 			// Each row carries its live credential, so expiry costs no read per key: every IAM read is an audited one.
 			const page = await iam.apiKeys.list({ limit: OVERVIEW_KEY_LIMIT })
@@ -68,8 +69,18 @@ async function readAccess(allowed: boolean, readsGrants: boolean, viewer: string
 			readsGrants,
 			() => sharedGrantRequests(viewer, fetcher, OVERVIEW_GRANTS_SHARED_MS, () => iam.grantRequests.list({}).then((list) => list.items)),
 		),
+		auditPromise.then(async (read): Promise<AppNames> => {
+			// The names of the applications the feed names, as the Access pages show them: one more audited read, and none
+			// when the feed is empty. Failing, every application keeps its id.
+			if ((read.data?.items.length ?? 0) === 0) return new Map()
+			try {
+				return appNamesOf((await iam.apps.list()).items)
+			} catch {
+				return new Map()
+			}
+		}),
 	])
-	return { keys, audit, auditActors, grantRequests, readAt: Date.now() }
+	return { keys, audit, auditActors, grantRequests, appNames, readAt: Date.now() }
 }
 
 export type OverviewAccess = Awaited<ReturnType<typeof readAccess>>

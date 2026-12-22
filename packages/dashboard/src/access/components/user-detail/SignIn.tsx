@@ -14,7 +14,7 @@ import { useState } from 'react'
 import { ConfirmDialog } from '../../../components/ConfirmDialog'
 import { Status } from '../../../components/Status'
 import { EmptyState } from '../../../components/Table'
-import { fmtAgo, fmtDate } from '../../../lib/format'
+import { fmtAgo, fmtDate, fmtStamp } from '../../../lib/format'
 import { api } from '../../lib/api'
 import { AppName, appOptionLabel, appText, useAppNames } from '../../lib/app-names'
 import { passwordLinkApps, passwordLinkFailure } from '../../lib/password-link'
@@ -438,7 +438,7 @@ function SessionLine({ session, canManage, onDone }: { session: SessionDto; canM
 		<div className="user-item-row">
 			<div className="user-item-title">
 				<strong>{session.app === null ? methodLabels[session.authenticationMethod] : <AppName app={session.app} />}</strong>
-				<span className="muted small" title={fmtDate(session.createdAt)}>
+				<span className="muted small" title={fmtStamp(session.createdAt)}>
 					Signed in {fmtAgo(session.createdAt)} · expires {fmtDate(session.expiresAt)}
 				</span>
 			</div>

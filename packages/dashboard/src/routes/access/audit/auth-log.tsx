@@ -6,7 +6,7 @@ import { Icon } from '../../../components/Icon'
 import { QuerySearch } from '../../../components/QuerySearch'
 import { Status } from '../../../components/Status'
 import { EmptyState, Table } from '../../../components/Table'
-import { fmtDate } from '../../../lib/format'
+import { fmtStamp } from '../../../lib/format'
 import type { QueryLanguage } from '../../../lib/query-search'
 
 const LIMIT = 50
@@ -95,7 +95,7 @@ export default createPage()
 				>
 					{rows.map((row) => (
 						<tr key={row.id}>
-							<td className="nowrap">{fmtDate(row.createdAt)}</td>
+							<td className="nowrap">{fmtStamp(row.createdAt)}</td>
 							<td>
 								<AppName app={row.app} />
 							</td>

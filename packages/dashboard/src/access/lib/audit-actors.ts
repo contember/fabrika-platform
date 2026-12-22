@@ -2,7 +2,7 @@ import type { AuditEventDto, PrincipalListItem } from '@fabrika/iam-contract'
 
 /** Who an audit row says acted, as the page shows it. */
 export type AuditActor =
-	| { kind: 'credential'; credentialId: string }
+	| { kind: 'credential'; credentialId: string; owner: string | null }
 	| { kind: 'principal'; principalId: string; label: string; isUser: boolean }
 	| { kind: 'label'; label: string }
 
@@ -34,15 +34,27 @@ export async function resolveActors(
 }
 
 export function auditActor(event: AuditEventDto, resolved: ReadonlyMap<string, PrincipalListItem>): AuditActor {
-	if (event.credentialId !== null) return { kind: 'credential', credentialId: event.credentialId }
+	if (event.credentialId !== null) {
+		const owner = event.principalId === null ? null : resolved.get(event.principalId)?.label ?? event.principalLabel
+		return { kind: 'credential', credentialId: event.credentialId, owner }
+	}
 	if (event.principalId === null) return { kind: 'label', label: event.principalLabel }
 	const principal = resolved.get(event.principalId)
 	if (principal === undefined) return { kind: 'principal', principalId: event.principalId, label: event.principalLabel, isUser: false }
 	return { kind: 'principal', principalId: principal.id, label: principal.label, isUser: principal.type === 'user' }
 }
 
+/**
+ * A credential in words: the key of the principal it belongs to, or one without an owner. That is a share link or a
+ * standalone key an application issued (`IssueKeyInput` without a principal), and the event does not say which, so the
+ * words do not either. It stays the credential's act, never the owner's own; its id is the tooltip.
+ */
+export function credentialLabel(actor: Extract<AuditActor, { kind: 'credential' }>): string {
+	return actor.owner === null ? 'A credential without an owner' : `A key of ${actor.owner}`
+}
+
 /** The same actor identity in a compact feed, without a separate link to the person. */
 export function auditActorLabel(event: AuditEventDto, resolved: ReadonlyMap<string, PrincipalListItem>): string {
 	const actor = auditActor(event, resolved)
-	return actor.kind === 'credential' ? `Credential ${actor.credentialId}` : actor.label
+	return actor.kind === 'credential' ? credentialLabel(actor) : actor.label
 }

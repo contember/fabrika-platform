@@ -4,10 +4,24 @@
 export const NONE = 'none'
 
 /**
- * Format an epoch-**seconds** timestamp as a readable local date-time. The control plane stores
- * and returns every timestamp in seconds (SQLite `unixepoch()`), so we scale to millis for `Date`.
+ * Format an epoch-**seconds** timestamp as a short local date-time: `Dec 27, 01:05`, with the year only when it is not
+ * this year's. The control plane stores and returns every timestamp in seconds (SQLite `unixepoch()`), so we scale to
+ * millis for `Date`. The seconds and the time zone are in `fmtStamp`, which `When` shows as the tooltip.
  */
-export function fmtDate(seconds: number | null | undefined, missing = NONE): string {
+export function fmtDate(seconds: number | null | undefined, missing = NONE, nowMs: number = Date.now()): string {
+	if (seconds === null || seconds === undefined) return missing
+	const date = new Date(seconds * 1000)
+	return date.toLocaleString(undefined, {
+		year: date.getFullYear() === new Date(nowMs).getFullYear() ? undefined : 'numeric',
+		month: 'short',
+		day: 'numeric',
+		hour: '2-digit',
+		minute: '2-digit',
+	})
+}
+
+/** The full stamp of an epoch-**seconds** timestamp, to the second and with its time zone: a tooltip's text. */
+export function fmtStamp(seconds: number | null | undefined, missing = NONE): string {
 	if (seconds === null || seconds === undefined) return missing
 	return new Date(seconds * 1000).toLocaleString(undefined, {
 		year: 'numeric',
@@ -18,6 +32,27 @@ export function fmtDate(seconds: number | null | undefined, missing = NONE): str
 		second: '2-digit',
 		timeZoneName: 'short',
 	})
+}
+
+const WEEK_SECONDS = 604_800
+const RELATIVE_UNITS: readonly [Intl.RelativeTimeFormatUnit, number][] = [['day', 86_400], ['hour', 3600], ['minute', 60]]
+// English, as the words around it are, whatever the browser's language. `always`, so a span of 24 to 47 hours reads
+// "1 day ago" (an elapsed time) and never "yesterday" (a calendar day it may not have been).
+const RELATIVE = new Intl.RelativeTimeFormat('en', { numeric: 'always' })
+
+/**
+ * An epoch-**seconds** timestamp within a week of now, past or future, in words (`3 hours ago`, `in 2 days`); further
+ * away, the short date of `fmtDate`. The one rule every date on a page follows; `When` renders it with the full stamp.
+ */
+export function fmtWhen(seconds: number, nowMs: number = Date.now()): string {
+	const delta = seconds - Math.floor(nowMs / 1000)
+	const distance = Math.abs(delta)
+	if (distance >= WEEK_SECONDS) return fmtDate(seconds, NONE, nowMs)
+	if (distance < 45) return delta < 0 ? 'just now' : 'in a moment'
+	for (const [unit, size] of RELATIVE_UNITS) {
+		if (distance >= size) return RELATIVE.format(Math.trunc(delta / size), unit)
+	}
+	return RELATIVE.format(Math.sign(delta), 'minute')
 }
 
 /** Format an epoch-**milliseconds** timestamp (log lines carry `ts` in ms) as a local time. */

@@ -5,7 +5,7 @@ import { Icon } from '../../../components/Icon'
 import { SettingsBackLink } from '../../../components/SettingsBackLink'
 import { Chip } from '../../../components/Status'
 import { EmptyState, Table } from '../../../components/Table'
-import { fmtAgo, fmtDate } from '../../../lib/format'
+import { fmtAgo, fmtStamp } from '../../../lib/format'
 
 // Applications outside the installation that sign people in through IAM (ADR-0089): an installation administrator
 // registers them here, with no deploy. The MCP authoring clients are listed read-only: only the operator's provisioning
@@ -100,7 +100,7 @@ function ExternalAppRow({ app }: { app: ExternalAppDto }) {
 					: app.roles.length}
 			</td>
 			<td className="nowrap">{app.clients.length === 0 ? <span className="muted">none</span> : app.clients.length}</td>
-			<td className="muted small nowrap" title={fmtDate(app.updatedAt)}>{fmtAgo(app.updatedAt)}</td>
+			<td className="muted small nowrap" title={fmtStamp(app.updatedAt)}>{fmtAgo(app.updatedAt)}</td>
 		</tr>
 	)
 }
@@ -117,7 +117,7 @@ function AuthoringClientRow({ client }: { client: OAuthClientDto }) {
 			<td>
 				<Chip>{CLIENT_KINDS[client.label]}</Chip>
 			</td>
-			<td className="muted small nowrap" title={fmtDate(client.updatedAt)}>{fmtAgo(client.updatedAt)}</td>
+			<td className="muted small nowrap" title={fmtStamp(client.updatedAt)}>{fmtAgo(client.updatedAt)}</td>
 		</tr>
 	)
 }

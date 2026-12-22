@@ -11,7 +11,7 @@ import type {
 	OperationsReleaseSummaryDto,
 } from '@fabrika/operations-contract/operator-api'
 import { type ReactNode, useEffect, useState } from 'react'
-import { fmtAgo, fmtDate } from '../../lib/format'
+import { fmtAgo, fmtDate, fmtStamp } from '../../lib/format'
 
 export interface ErrorDetailViewProps {
 	issue: OperationsIssueDetailDto
@@ -198,7 +198,7 @@ export function ErrorDetailView({
 							Occurrence
 							<select value={event?.occurrenceId ?? ''} disabled={busy} onChange={(change) => void selectOccurrence(change.target.value)}>
 								{occurrences.map((occurrence) => (
-									<option key={occurrence.id} value={occurrence.id}>{fmtDate(occurrence.receivedAt / 1000)} · {occurrence.release ?? 'no release'}</option>
+									<option key={occurrence.id} value={occurrence.id}>{fmtStamp(occurrence.receivedAt / 1000)} · {occurrence.release ?? 'no release'}</option>
 								))}
 							</select>
 						</label>

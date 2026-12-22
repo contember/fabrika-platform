@@ -3,12 +3,13 @@ import type { ApiKeyDto, AuditEventDto, PrincipalListItem, ShareLinkListItem } f
 import { api } from '../../access/lib/api'
 import { type AppNames, appText, useAppNames } from '../../access/lib/app-names'
 import { actorIdsToResolve, auditActorLabel, resolveActors } from '../../access/lib/audit-actors'
-import { auditActionLabel } from '../../access/lib/audit-labels'
-import { fmtExpiry, shareLinkState } from '../../access/lib/format'
+import { auditActionLabel, resourceTypeLabel } from '../../access/lib/audit-labels'
+import { shareLinkState } from '../../access/lib/format'
 import { Icon } from '../../components/Icon'
 import { Reading } from '../../components/Reading'
 import { Chip, principalLamp, Status, StatusLamp } from '../../components/Status'
 import { EmptyState } from '../../components/Table'
+import { Expires } from '../../components/When'
 import { fmtAgo, fmtDate } from '../../lib/format'
 import { recentAuditChanges } from '../../lib/iam'
 
@@ -300,7 +301,9 @@ export default createPage()
 														</span>
 														<span className="feed-meta">
 															{link.grants.length} grant{link.grants.length === 1 ? '' : 's'}
-															<span className="dot-sep">expires {fmtExpiry(link.expiresAt).toLowerCase()}</span>
+															<span className="dot-sep">
+																<Expires at={link.expiresAt} />
+															</span>
 														</span>
 													</span>
 												</Link>
@@ -383,8 +386,8 @@ function AuditRow({ event, actors }: { event: AuditEventDto; actors: ReadonlyMap
 				</span>
 				<span className="feed-meta">
 					<span className="truncate">{auditActorLabel(event, actors)}</span>
-					<span className="dot-sep">
-						<code>{event.resourceType}</code>
+					<span className="dot-sep" title={event.resourceType}>
+						{resourceTypeLabel(event.resourceType)}
 					</span>
 				</span>
 			</span>

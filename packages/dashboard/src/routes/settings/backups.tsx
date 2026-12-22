@@ -4,7 +4,7 @@ import { SettingsBackLink } from '../../components/SettingsBackLink'
 import { Status } from '../../components/Status'
 import { Table } from '../../components/Table'
 import { api, type ProviderBackupsResponse, type ProviderBackupStoreDto } from '../../lib/api'
-import { fmtAgo, fmtBytes, fmtDate } from '../../lib/format'
+import { fmtAgo, fmtBytes, fmtDate, fmtStamp } from '../../lib/format'
 import { backupLabel, backupLamp, backupPlacements, isoSeconds, needsAttention } from '../../lib/provider-backups'
 
 /**
@@ -128,7 +128,7 @@ function StoreDetail({ store }: { store: ProviderBackupStoreDto }) {
 			<td className="nowrap">
 				{store.newestAt === null ? <span className="muted">none</span> : (
 					<>
-						<span title={fmtDate(isoSeconds(store.newestAt))}>{fmtAgo(isoSeconds(store.newestAt))}</span>
+						<span title={fmtStamp(isoSeconds(store.newestAt))}>{fmtAgo(isoSeconds(store.newestAt))}</span>
 						{store.newestBytes !== null && <div className="muted small">{fmtBytes(store.newestBytes)}</div>}
 					</>
 				)}

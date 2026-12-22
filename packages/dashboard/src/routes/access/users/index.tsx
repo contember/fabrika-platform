@@ -6,7 +6,7 @@ import { Icon } from '../../../components/Icon'
 import { QuerySearch } from '../../../components/QuerySearch'
 import { Chip, PrincipalStatus } from '../../../components/Status'
 import { EmptyState, Table } from '../../../components/Table'
-import { fmtAgo, fmtDate } from '../../../lib/format'
+import { When } from '../../../components/When'
 import type { QueryLanguage } from '../../../lib/query-search'
 
 // People. A service principal is a machine with a key, so it is listed where that key is managed
@@ -131,7 +131,9 @@ export default createPage()
 									<PrincipalStatus status={user.status} />
 								</button>
 							</td>
-							<td className="muted small nowrap" title={fmtDate(user.createdAt)}>{fmtAgo(user.createdAt)}</td>
+							<td className="muted small nowrap">
+								<When at={user.createdAt} />
+							</td>
 						</tr>
 					))}
 				</Table>

@@ -1,6 +1,6 @@
 import type { GrantRequestDto } from '@fabrika/iam-contract'
 import { useState } from 'react'
-import { fmtAgo, fmtDate } from '../lib/format'
+import { fmtAgo, fmtDate, fmtStamp } from '../lib/format'
 import { quietIamClient } from '../lib/iam'
 import { announceDecision } from '../lib/waiting-decisions'
 import { ConfirmDialog } from './ConfirmDialog'
@@ -86,7 +86,7 @@ export function GrantRequests({ requests, viewerId, onDecided }: {
 							<td>
 								<div className="cell-stack">
 									<span className="small">{own ? 'by you' : `by ${request.requestedByLabel ?? request.requestedBy}`}</span>
-									<span className="muted small" title={fmtDate(request.requestedAt)}>{fmtAgo(request.requestedAt)}</span>
+									<span className="muted small" title={fmtStamp(request.requestedAt)}>{fmtAgo(request.requestedAt)}</span>
 									<span className="muted small">lapses {fmtDate(request.expiresAt)}</span>
 								</div>
 							</td>

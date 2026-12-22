@@ -7,7 +7,7 @@ import { ConfirmDialog } from '../../components/ConfirmDialog'
 import { Chip } from '../../components/Status'
 import { EmptyState, Table } from '../../components/Table'
 import { ApiError } from '../../lib/api'
-import { fmtAgo, fmtDate } from '../../lib/format'
+import { fmtAgo, fmtStamp } from '../../lib/format'
 
 // The people of the applications the signed-in person administers: whoever holds an application's `members.manage`
 // globally grants and revokes its global roles here, without being an IAM administrator. IAM decides and audits each
@@ -195,7 +195,7 @@ function PeopleTable({ app, members, onDone }: { app: AdministeredAppDto; member
 								</div>
 							))}
 						</td>
-						<td className="muted small nowrap" title={member.lastSignInAt === null ? undefined : fmtDate(member.lastSignInAt)}>
+						<td className="muted small nowrap" title={member.lastSignInAt === null ? undefined : fmtStamp(member.lastSignInAt)}>
 							{member.lastSignInAt === null ? 'never' : fmtAgo(member.lastSignInAt)}
 						</td>
 					</tr>

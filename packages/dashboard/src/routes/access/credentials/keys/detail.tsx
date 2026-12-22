@@ -2,11 +2,10 @@ import { createPage, Link } from '@buzola/router'
 import { GrantRow, GrantTableHead } from '../../../../access/components/GrantRow'
 import { api } from '../../../../access/lib/api'
 import { AppName } from '../../../../access/lib/app-names'
-import { fmtExpiry } from '../../../../access/lib/format'
 import { Icon } from '../../../../components/Icon'
 import { PrincipalStatus } from '../../../../components/Status'
 import { EmptyState, Table } from '../../../../components/Table'
-import { fmtDate } from '../../../../lib/format'
+import { Expires, When } from '../../../../components/When'
 
 /**
  * One API key and what it may do. Its permissions are its service principal's grants, so changing them is a grant
@@ -44,8 +43,14 @@ export default createPage()
 									</>
 								)}
 						</span>
-						{credential !== null && <span className="dot-sep">key expires {fmtExpiry(credential.expiresAt).toLowerCase()}</span>}
-						<span className="dot-sep">created {fmtDate(apiKey.createdAt)}</span>
+						{credential !== null && (
+							<span className="dot-sep">
+								key <Expires at={credential.expiresAt} />
+							</span>
+						)}
+						<span className="dot-sep">
+							created <When at={apiKey.createdAt} />
+						</span>
 					</div>
 				</div>
 

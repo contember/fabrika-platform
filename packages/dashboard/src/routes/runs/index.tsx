@@ -7,9 +7,10 @@ import { QuerySearch } from '../../components/QuerySearch'
 import { RunDuration, RunReview } from '../../components/RunDuration'
 import { Chip, RunStatus } from '../../components/Status'
 import { EmptyState, Table } from '../../components/Table'
+import { When } from '../../components/When'
 import { api, ApiError, type RunDto } from '../../lib/api'
 import { holdsGlobally, opensApplications, scopedRunReads } from '../../lib/console-access'
-import { fmtAgo, fmtDate, shortRef, shortSha } from '../../lib/format'
+import { shortRef, shortSha } from '../../lib/format'
 import type { QueryLanguage } from '../../lib/query-search'
 import { consoleSession } from '../../lib/session'
 
@@ -186,7 +187,9 @@ export default createPage()
 							<td className="small">
 								<RunDuration run={run} />
 							</td>
-							<td className="muted small" title={fmtDate(run.createdAt)}>{fmtAgo(run.createdAt)}</td>
+							<td className="muted small">
+								<When at={run.createdAt} />
+							</td>
 						</tr>
 					))}
 				</Table>

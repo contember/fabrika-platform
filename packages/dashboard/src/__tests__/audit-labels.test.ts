@@ -3,7 +3,7 @@
 import { STRICT_POLICY, STRICT_SETTINGS } from '@fabrika/control-contract'
 import { IAM_APP_ID, type PrincipalListItem } from '@fabrika/iam-contract'
 import { describe, expect, test } from 'bun:test'
-import { auditActionLabel, auditSubject, controlAuditSubject, grantHolderIds, protectionChanges } from '../access/lib/audit-labels'
+import { auditActionLabel, auditSubject, controlAuditSubject, grantHolderIds, protectionChanges, resourceTypeLabel } from '../access/lib/audit-labels'
 import { categoryLabel, modeLabel } from '../lib/environment-protection'
 import { filtersReadAction, includesReads } from '../lib/iam'
 
@@ -114,6 +114,18 @@ describe("IAM's grant changes and Control's approval rules, in words", () => {
 		// A holder the page could not read keeps its id.
 		expect(auditSubject(scoped, people)).toBe('editor in project p1 at notes / prod for p-bob')
 		expect(grantHolderIds([added, scoped, grant('iam.principal.disable', { principalId: 'p-carol' })])).toEqual(['p-alice', 'p-bob'])
+	})
+
+	test("an application with a display name reads by it, so the console's own app is Console, not its id", () => {
+		const onConsole = grant('iam.grant.create', { principalId: 'p-alice', roleKey: 'operator', app: 'console-app' })
+		expect(auditSubject(onConsole, people)).toBe('operator at console-app for alice@example.test')
+		expect(auditSubject(onConsole, people, new Map([['console-app', 'Console']]))).toBe('operator at Console for alice@example.test')
+	})
+
+	test('a resource type reads as words, and one not listed loses its underscores', () => {
+		expect(resourceTypeLabel('app_env')).toBe('environment')
+		expect(resourceTypeLabel('grant_request')).toBe('access request')
+		expect(resourceTypeLabel('some_new_thing')).toBe('some new thing')
 	})
 
 	test("a revoke that names no application takes the event's, unless the event is IAM's own", () => {

@@ -109,7 +109,9 @@ describe("the Applications list's State column", () => {
 		expect(html).toContain('href="/apps/notes/data/prod"')
 		expect(html).toContain('href="/apps/notes/data/test"')
 		expect(html).toContain('title="Open the data of prod"')
-		expect(html).toContain('<span class="sr-only">, open its data</span>')
+		expect(html).toContain('<span class="sr-only">: open the data of prod</span>')
+		// The name opens the application, not its database: a first click on "prod" means the environment.
+		expect(html).toContain('<a href="/apps/notes" title="Open notes on its overview"><strong>prod</strong></a>')
 		expect(html).toContain('status-stop')
 		expect(html).toContain('Closed')
 		// An environment whose state has not answered reads as such, and holds nothing else.
@@ -228,7 +230,9 @@ describe('the console overview', () => {
 		expect(html).toContain('Closed')
 		expect(html).toContain('Restore failed')
 		expect(html).toContain('Fails to boot')
-		expect(html).toContain('Open')
+		// A serving environment is "Live": "open" is what Errors calls an unresolved issue.
+		expect(html).toContain('Live')
+		expect(html).not.toContain('>Open<')
 	})
 
 	test('a state the caller may not read is not a link to its Data tab', async () => {

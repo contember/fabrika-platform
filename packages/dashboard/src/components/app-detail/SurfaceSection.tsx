@@ -2,7 +2,7 @@ import { Link } from '@buzola/router'
 import { SURFACE_REACHES, type SurfaceNoteTopic, type SurfaceReach } from '@fabrika/control-contract'
 import { type ShownNote, surfaceNotes } from '../../lib/access-changes'
 import type { AppEnvDto, RunDto, SurfaceEndpointDto } from '../../lib/api'
-import { fmtAgo, fmtDate, shortSha } from '../../lib/format'
+import { fmtAgo, fmtStamp, shortSha } from '../../lib/format'
 import { Chip } from '../Status'
 import { Table } from '../Table'
 import { Words } from '../Words'
@@ -100,7 +100,7 @@ function EnvironmentSurface({ env, published }: { env: AppEnvDto; published: Run
 									</>
 								)}
 							</Link>
-							{published?.finishedAt != null && <span title={fmtDate(published.finishedAt)}>{`, ${fmtAgo(published.finishedAt)}`}</span>}
+							{published?.finishedAt != null && <span title={fmtStamp(published.finishedAt)}>{`, ${fmtAgo(published.finishedAt)}`}</span>}
 						</>
 					)}
 				</span>
