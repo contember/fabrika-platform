@@ -76,7 +76,7 @@ export interface GcpNamespaceTarget {
  *
  * - `buildToken`, written before the upload and `builds.create`: the name of the source object, a tag of the build and
  *   the tag of the image it pushes. `buildId` once Cloud Build answered. A successor that finds the token without an id
- *   looks the build up by its tag before it creates another.
+ *   looks the build up by its tag and never creates another.
  * - `migrationRequested`, written before the migration Job is created, only once `buildId` is: the Job and the
  *   Deployment run the image by the digest the build pushed. The Job's name is derived from `buildToken`, so
  *   a create whose answer was lost is found by its name, and a second create is refused by Kubernetes, never run twice.

@@ -11,7 +11,7 @@
 // references; none was checked against a project.
 
 import type { z } from 'zod'
-import { boundedText, type ParsedJson, parsedJson, property } from './answer'
+import { boundedBytes, type ParsedJson, parsedJson, property } from './answer'
 import type { GoogleTokenSource } from './metadata'
 
 /** The services this provider calls, each with its origin and API version: the only places the bearer is sent. */
@@ -104,6 +104,8 @@ export interface GoogleRequest {
 	readonly query?: readonly (readonly [string, string])[]
 	/** Sent as JSON. A `POST` without one sends no body. */
 	readonly body?: Readonly<Record<string, unknown>>
+	/** The bytes asked for, first and last included: of an object's content (`alt=media`), whose answer is no JSON. */
+	readonly range?: { readonly first: number; readonly last: number }
 }
 
 /** A call of one operation; the answer is read with `answer`. A `204` is read as `{}`. */
@@ -197,11 +199,11 @@ function answerPath(path: readonly PropertyKey[]): string {
 	return shown.length === 0 ? '(answer)' : shown.join('.')
 }
 
-/** What an answer was: its status, its headers, and its body as text, `null` when it was longer than the bound. */
+/** What an answer was: its status, its headers, and its body, `null` when it was longer than the bound. */
 export interface GoogleAnswer {
 	readonly status: number
 	readonly headers: Headers
-	readonly text: string | null
+	readonly body: Uint8Array | null
 }
 
 /** The bounds of one call: its deadline joined with the caller's signal, and what a failure in flight then was. */
@@ -241,8 +243,8 @@ export async function sendOnce(
 		throw bound.interrupted(0, 'unreachable')
 	}
 	try {
-		const text = await boundedText(response, options.maxAnswerBytes ?? GOOGLE_MAX_ANSWER_BYTES)
-		return { status: response.status, headers: response.headers, text }
+		const body = await boundedBytes(response, options.maxAnswerBytes ?? GOOGLE_MAX_ANSWER_BYTES)
+		return { status: response.status, headers: response.headers, body }
 	} catch {
 		throw bound.interrupted(response.status, 'unreachable')
 	}
@@ -253,16 +255,17 @@ export function refusal(operation: string, answer: GoogleAnswer): GoogleError {
 	const { status } = answer
 	if (status >= 300 && status < 400) return new GoogleError(operation, 'redirect', status, false)
 	// An error page past the bound is still that status: a 503 stays retryable.
-	const { code, reason } = errorOf(answer.text ?? '')
+	const { code, reason } = errorOf(answer.body === null ? '' : new TextDecoder().decode(answer.body))
 	const retryable = RETRYABLE_STATUS.has(status) || isRateRefusal(status, code, reason)
 	return new GoogleError(operation, code, status, retryable, reason, retryAfter(answer.headers.get('retry-after')))
 }
 
 /** The success `answer`'s value under `schema`; `invalid_answer` names the fields it refused, never a value. */
 export function readAnswer<T>(operation: string, answer: GoogleAnswer, schema: z.ZodType<T>): T {
-	const { status, text } = answer
+	const { status, body } = answer
 	const invalid = (detail: string): GoogleError => new GoogleError(operation, 'invalid_answer', status, false, detail)
-	if (text === null) throw new GoogleError(operation, 'answer_too_large', status, false)
+	if (body === null) throw new GoogleError(operation, 'answer_too_large', status, false)
+	const text = new TextDecoder().decode(body)
 	// Google answers an empty message as `{}`; only a `204` has no body. Any other empty answer is a cut-off one, never a
 	// resource with nothing set.
 	if (text === '' && status !== 204) throw invalid('empty')
@@ -288,6 +291,14 @@ export async function googleAnswer(
 	const target = requestUrl(request)
 	if ('refused' in target) throw refused(target.refused)
 	if (request.body !== undefined && (request.method === 'GET' || request.method === 'DELETE')) throw refused('body')
+	const { range } = request
+	if (
+		range !== undefined
+		&& !(request.method === 'GET' && Number.isSafeInteger(range.first) && Number.isSafeInteger(range.last) && range.first >= 0
+			&& range.last >= range.first)
+	) {
+		throw refused('range')
+	}
 	// Serialized once, before the token is awaited: the body sent is the body the caller gave. An input JSON cannot write
 	// (a BigInt, a cycle) is the caller's mistake.
 	let body: string | undefined
@@ -305,7 +316,8 @@ export async function googleAnswer(
 	}
 	const headers = {
 		authorization: `Bearer ${token}`,
-		accept: 'application/json',
+		// A range counts the bytes as they are stored, so they are asked for uncompressed.
+		...(range === undefined ? { accept: 'application/json' } : { 'accept-encoding': 'identity', range: `bytes=${range.first}-${range.last}` }),
 		...(body === undefined ? {} : { 'content-type': 'application/json' }),
 	}
 	const answer = await sendOnce(options, target.url, { method: request.method, headers, ...(body === undefined ? {} : { body }) }, bound)
