@@ -59,6 +59,18 @@ brief): its personas and tasks are approved by a person, and a screen is judged 
   rule (`PAGES` in `_layout.tsx`), never Settings', and the rail's Settings item stays lit on all of them. Mail stays
   in the rail: it is a message log with a held-mail queue. Provider backups sits beside Namespaces, whose stores it
   reads: a status read, but of what the installation is set up with. A new page that is configured once goes to `SETTINGS_GROUPS`.
+- **The rail stands in a 1440×900 window.** Home (the console overview), then the planes' sections; Settings and the
+  person are pinned at its foot outside its scroll (`nav[aria-label="Installation settings"]`), and the scroll fades at
+  its foot when items run on below it (`useScrollMore`). The drawer lists Settings last instead. Every item has its own
+  icon. A new rail item costs 33px: check the full rail still fits before adding one. A "Skip to content" link is the
+  page's first focusable element.
+- **What waits for the viewer's decision is counted once, by `lib/waiting-decisions.ts`**: parked deploys, pending
+  requests and plans, and other administrators' grant requests, less the ones the viewer cannot move on (their own
+  first approval of two, their own request when its requester may not approve). The rail's count beside Approvals and
+  the overview's first tile, "Waiting for you", both use it; the overview's "Needs attention" lists those decisions
+  first. The rail reads Control's three lists on load, on a navigation at most every 15 seconds and once a minute while
+  visible, with no sign-in bounce; IAM's grant requests no more often than `OVERVIEW_ACCESS_REFRESH_MS`, as IAM audits
+  every read. The console decides nothing: each decision is checked again where it is made.
 - **Settings → Branding edits the installation's client logo, which IAM keeps (ADR-0066).** The page calls IAM's
   `brand.set` / `brand.clear`, then Control's `namespaces.republishAll` when the caller holds `namespace.manage`, so the
   proxies of every namespace publish it; IAM's pages show it at once. `lib/branding.ts` holds a chosen file to

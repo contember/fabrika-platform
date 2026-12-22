@@ -11,6 +11,7 @@ import { cellAt, layersByName } from './config-layers'
 import { type ConsoleCaller, holdsAtApp, holdsGlobally, mayDo, mayOpen } from './console-access'
 import { runtimeHealth } from './health'
 import { recentAuditChangePage } from './iam'
+import { type WaitingDecisions, waitingDecisions } from './waiting-decisions'
 
 export type OverviewRead<T> = { data: T; problem: null } | { data: null; problem: 'unavailable' | 'forbidden' }
 
@@ -39,12 +40,15 @@ export const OVERVIEW_APP_LIMIT = 8
  */
 export const OVERVIEW_ACCESS_REFRESH_MS = 10 * 60_000
 
-/** The Access half of the overview: everything it reads from IAM, and when. */
-async function readAccess(allowed: boolean, fetcher: RpcFetch) {
+/**
+ * The Access half of the overview: everything it reads from IAM, and when. `readsGrants` asks for the grant requests
+ * the caller administers or made, which the Approvals page lists; IAM answers them to more callers than its Access pages.
+ */
+async function readAccess(allowed: boolean, readsGrants: boolean, fetcher: RpcFetch) {
 	// IAM's 401 starts no sign-in: Control and Operations answer the same expired session, and their clients do.
 	const iam = createRpcClient<IamAdminRpcContract>({ baseUrl: '/iam/admin/rpc', fetch: fetcher, bounceOnAuth: false })
 	const auditPromise = overviewRead(allowed, () => recentAuditChangePage(OVERVIEW_CHANGE_LIMIT, fetcher))
-	const [keys, audit, auditActors] = await Promise.all([
+	const [keys, audit, auditActors, grantRequests] = await Promise.all([
 		overviewRead(allowed, async () => {
 			// Each row carries its live credential, so expiry costs no read per key: every IAM read is an audited one.
 			const page = await iam.apiKeys.list({ limit: OVERVIEW_KEY_LIMIT })
@@ -57,8 +61,9 @@ async function readAccess(allowed: boolean, fetcher: RpcFetch) {
 			const ids = [...new Set([...actorIdsToResolve(items), ...grantHolderIds(items)])]
 			return resolveActors(ids, (principalId) => iam.principals.get({ principalId }))
 		}),
+		overviewRead(readsGrants, () => iam.grantRequests.list({}).then((list) => list.items)),
 	])
-	return { keys, audit, auditActors, readAt: Date.now() }
+	return { keys, audit, auditActors, grantRequests, readAt: Date.now() }
 }
 
 export type OverviewAccess = Awaited<ReturnType<typeof readAccess>>
@@ -76,9 +81,10 @@ export async function loadOverview(caller: ConsoleCaller, fetcher: RpcFetch = fe
 	const readsMail = caller.access === null || holdsGlobally(caller.access, CONTROL_ACTIONS.MAIL_READ)
 	// The installation-wide run lists need `deploy.read` held globally, which the page itself requires.
 	const readsRuns = caller.access === null || holdsGlobally(caller.access, CONTROL_ACTIONS.DEPLOY_READ)
+	const readsApprovals = mayOpen(caller, 'approvals')
 	const accessPromise = previous !== null && Date.now() - previous.readAt < OVERVIEW_ACCESS_REFRESH_MS
 		? Promise.resolve(previous)
-		: readAccess(readsAccess, fetcher)
+		: readAccess(readsAccess, readsApprovals, fetcher)
 	const appsPromise = overviewRead(mayOpen(caller, 'apps'), () => control.apps.list())
 	const environmentsPromise = appsPromise.then(async (apps) => {
 		const environments = new Map<string, OverviewRead<Awaited<ReturnType<typeof control.apps.environments.list>>>>()
@@ -100,7 +106,22 @@ export async function loadOverview(caller: ConsoleCaller, fetcher: RpcFetch = fe
 		)
 		return secrets
 	})
-	const [apps, environments, namespaces, runs, activeRuns, failures, approvals, health, issues, mailHeld, mailFailed, access] = await Promise.all(
+	const [
+		apps,
+		environments,
+		namespaces,
+		runs,
+		activeRuns,
+		failures,
+		approvals,
+		approvalRequests,
+		approvalPlans,
+		health,
+		issues,
+		mailHeld,
+		mailFailed,
+		access,
+	] = await Promise.all(
 		[
 			appsPromise,
 			environmentsPromise,
@@ -108,7 +129,9 @@ export async function loadOverview(caller: ConsoleCaller, fetcher: RpcFetch = fe
 			overviewRead(readsRuns, () => control.runs.list({ limit: OVERVIEW_RUN_LIMIT })),
 			overviewRead(readsRuns, () => control.runs.list({ statuses: ['pending', 'running'], limit: OVERVIEW_RUN_LIMIT })),
 			overviewRead(readsRuns, () => control.runs.latestFailures()),
-			overviewRead(mayOpen(caller, 'approvals'), () => control.approvals.list()),
+			overviewRead(readsApprovals, () => control.approvals.list()),
+			overviewRead(readsApprovals, () => control.approvals.requests.list().then((list) => list.items)),
+			overviewRead(readsApprovals, () => control.approvals.plans.list().then((list) => list.items)),
 			overviewRead(readsOperations, () => operations.health()),
 			overviewRead(readsOperations, () => operations.issues({ status: 'open', window: 'all', sort: 'recent', limit: OVERVIEW_ISSUE_LIMIT })),
 			overviewRead(readsMail, () => control.mail.messages.list({ state: 'held' })),
@@ -136,6 +159,9 @@ export async function loadOverview(caller: ConsoleCaller, fetcher: RpcFetch = fe
 		publishedRuns,
 		failures,
 		approvals,
+		approvalRequests,
+		approvalPlans,
+		grantRequests: access.grantRequests,
 		health,
 		issues,
 		mailHeld,
@@ -149,6 +175,26 @@ export async function loadOverview(caller: ConsoleCaller, fetcher: RpcFetch = fe
 }
 
 export type OverviewData = Awaited<ReturnType<typeof loadOverview>>
+
+/** Who the overview reads for, as Control names them; null for a credential bound to no principal, or Control unknown. */
+export function overviewViewer(data: Pick<OverviewData, 'caller'>): string | null {
+	return data.caller.access?.principal?.id ?? null
+}
+
+/**
+ * What waits for the viewer's decision, for the first tile. Null when one of Control's three lists was not read: a
+ * partial count would claim fewer than wait. IAM's grant requests are counted when IAM answered them.
+ */
+export function overviewWaiting(
+	data: Pick<OverviewData, 'caller' | 'approvals' | 'approvalRequests' | 'approvalPlans' | 'grantRequests' | 'loadedAt'>,
+): WaitingDecisions | null {
+	if (data.approvals.data === null || data.approvalRequests.data === null || data.approvalPlans.data === null) return null
+	return waitingDecisions(
+		{ approvals: data.approvals.data.items, requests: data.approvalRequests.data, plans: data.approvalPlans.data, grants: data.grantRequests.data },
+		overviewViewer(data),
+		data.loadedAt / 1000,
+	)
+}
 
 /** Every environment the overview read, of the applications whose environments it reads. */
 export function overviewEnvironments(data: Pick<OverviewData, 'environments'>): AppEnvDto[] {

@@ -19,9 +19,11 @@ import {
 	type OverviewData,
 	overviewEnvironments,
 	type OverviewRead,
+	overviewWaiting,
 	productionHealth,
 } from '../lib/overview'
 import { consoleSession } from '../lib/session'
+import { waitingBreakdown } from '../lib/waiting-decisions'
 
 /**
  * Set by the minute timer just before it reloads, so that load keeps the Access half of the last one (`loadOverview`'s
@@ -150,13 +152,30 @@ export function Readings({ data }: { data: OverviewData }) {
 	const production = productionHealth(data)
 	const issues = data.issues.data
 	const inFlight = data.activeRuns.data?.items.length ?? 0
-	const awaiting = data.approvals.data?.items.length
 	const held = data.mailHeld.data
 	const failed = data.mailFailed.data
 	const mailKnown = held !== null && failed !== null
 	const issueRegressions = issues?.items.filter((issue) => issue.regressedAt !== null).length ?? 0
+	// Decisions lead: they are the one reading that only this person can move. A caller who may decide nothing has no tile.
+	const decides = mayOpen(data.caller, 'approvals')
+	const waiting = overviewWaiting(data)
 	return (
-		<section className="instrument-cluster readings ov-readings" aria-label="Installation at a glance">
+		<section className={`instrument-cluster readings ov-readings${decides ? ' ov-readings-five' : ''}`} aria-label="Installation at a glance">
+			{decides && (
+				<Link to="approvals" className="instrument">
+					<Reading
+						label="Waiting for you"
+						value={waiting === null
+							? unavailableValue([data.approvals, data.approvalRequests, data.approvalPlans].find((read) => read.data === null) ?? data.approvals)
+							: waiting.total}
+						note={waiting === null
+							? 'Approvals not readable'
+							: waiting.total === 0
+							? 'Nothing waits for your decision'
+							: <Status lamp="run">{waitingBreakdown(waiting)}</Status>}
+					/>
+				</Link>
+			)}
 			{data.health.data === null
 				? (
 					<div className="instrument">
@@ -198,9 +217,11 @@ export function Readings({ data }: { data: OverviewData }) {
 				<Reading
 					label="In flight"
 					value={data.activeRuns.data === null ? unavailableValue(data.activeRuns) : boundedCount(inFlight, data.activeRuns.data.nextCursor !== null)}
-					note={awaiting === undefined
-						? 'Approval count not readable'
-						: <Status lamp={awaiting > 0 ? 'run' : 'idle'}>{awaiting} more {awaiting === 1 ? 'awaits' : 'await'} your approval</Status>}
+					note={data.activeRuns.data === null
+						? 'Deploys not readable'
+						: inFlight === 0
+						? 'No deploy queued or running'
+						: <Status lamp="run">Deploys queued or running</Status>}
 				/>
 			</Link>
 			{!mailKnown
@@ -240,6 +261,8 @@ function readNotices(data: OverviewData): string[] {
 		['Active deploys', data.activeRuns],
 		['Failed deploys', data.failures],
 		['Approvals', data.approvals],
+		['Requests', data.approvalRequests],
+		['Plans', data.approvalPlans],
 		['Health', data.health],
 		['Errors', data.issues],
 		['Held mail', data.mailHeld],

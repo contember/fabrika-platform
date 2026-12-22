@@ -19,6 +19,7 @@ import dataPage from '../routes/apps/data'
 import appPage from '../routes/apps/detail'
 import appsPage from '../routes/apps/index'
 import { Readings } from '../routes/index'
+import approvalsPage from '../routes/approvals/index'
 import mailPage from '../routes/mail/index'
 import errorPage from '../routes/operations/errors/detail'
 import errorsPage from '../routes/operations/errors/index'
@@ -29,6 +30,7 @@ import runsPage from '../routes/runs/index'
 // Read the real paths without depending on codegen having run before the test suite.
 const pageRegistry = {
 	'access/audit': auditPage.route,
+	approvals: approvalsPage.route,
 	apps: appsPage.route,
 	'apps/detail': appPage.route,
 	'apps/data': dataPage.route,
@@ -227,6 +229,29 @@ describe('overview data boundaries', () => {
 		data.health = { data: { sources: [source] }, problem: null }
 		expect(readings()).not.toContain('Not monitored')
 		expect(readings()).toContain('1 visible environments monitored')
+	})
+
+	test('decisions lead the readings for a caller who may make them, and a list not read is not counted as none', async () => {
+		const router = new Router({
+			routes: buildRouteTree([{ path: '/', component: () => null, isIndex: true }]),
+			adapter: createMemoryNavigationAdapter(),
+			pageRegistry,
+		})
+		const readings = (data: Awaited<ReturnType<typeof loadOverview>>) =>
+			renderToStaticMarkup(createElement(BuzolaProvider, { router }, createElement(Readings, { data })))
+		const calls: string[] = []
+		const data = await loadOverview(caller, fetchOverview({}, calls))
+		expect(calls).toContain('/api/rpc:approvals.requests.list')
+		expect(calls).toContain('/api/rpc:approvals.plans.list')
+		expect(calls).toContain('/iam/admin/rpc:grantRequests.list')
+		expect(readings(data).indexOf('Waiting for you')).toBeLessThan(readings(data).indexOf('Production incidents'))
+		expect(readings(data)).toContain('Nothing waits for your decision')
+
+		const unread = await loadOverview(caller, fetchOverview({}, [], ['approvals.plans.list']))
+		expect(readings(unread)).toContain('Approvals not readable')
+
+		const operator: ConsoleCaller = { access: { principal: null, global: ['operations.read'], scopes: [] }, iam: false, administersPeople: false }
+		expect(readings(await loadOverview(operator, fetchOverview()))).not.toContain('Waiting for you')
 	})
 
 	test('a source omitted by scoped authorization is unknown, not unmonitored', async () => {

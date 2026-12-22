@@ -2,7 +2,7 @@ import { Link } from '@buzola/router'
 import { type ReactNode, useState } from 'react'
 import { waitingDeploySummary } from '../../lib/access-changes'
 import { type EnvironmentState, needsDataAttention, stateLabel, stateLamp } from '../../lib/environment-state'
-import { fmtAgo, fmtDate } from '../../lib/format'
+import { fmtAgo, fmtDate, shortSha } from '../../lib/format'
 import { runtimeHealth, unhealthyTelemetry } from '../../lib/health'
 import {
 	boundedCount,
@@ -14,8 +14,12 @@ import {
 	OVERVIEW_KEY_LIMIT,
 	type OverviewData,
 	overviewEnvironments,
+	overviewViewer,
 } from '../../lib/overview'
+import { mayDecideDeploy, mayDecideGrant, mayDecideItem } from '../../lib/waiting-decisions'
+import { requestCategoryLabel, requestEnvLabel } from '../../routes/approvals/requests/detail'
 import { environmentStateOf } from '../app/AppFrame'
+import { grantRequestChange } from '../GrantRequests'
 import { FilterGroup } from '../FilterGroup'
 import { Icon } from '../Icon'
 import { type Lamp, StatusLamp } from '../Status'
@@ -24,7 +28,9 @@ import { Panel } from './Panel'
 type Destination =
 	| { to: 'operations/sources/detail'; params: { sourceId: string } }
 	| { to: 'operations/errors/detail'; params: { issueId: string } }
-	| { to: 'approvals/detail' | 'runs/detail' | 'namespaces/detail' | 'access/credentials/keys/detail'; params: { id: string } }
+	| { to: 'approvals/detail' | 'approvals/plans/detail' | 'approvals/requests/detail'; params: { id: string } }
+	| { to: 'runs/detail' | 'namespaces/detail' | 'access/credentials/keys/detail'; params: { id: string } }
+	| { to: 'approvals' }
 	| { to: 'mail'; params: { state: string } }
 	| { to: 'apps/data'; params: { id: string; env: string } }
 	| { to: 'apps/secrets'; params: { id: string } }
@@ -56,7 +62,11 @@ function TargetLink({ target, children, className }: { target: Destination; chil
 			return <Link to={target.to} params={target.params} className={className}>{children}</Link>
 		case 'operations/errors/detail':
 			return <Link to={target.to} params={target.params} className={className}>{children}</Link>
+		case 'approvals':
+			return <Link to={target.to} className={className}>{children}</Link>
 		case 'approvals/detail':
+		case 'approvals/plans/detail':
+		case 'approvals/requests/detail':
 		case 'runs/detail':
 		case 'namespaces/detail':
 		case 'access/credentials/keys/detail':
@@ -170,17 +180,68 @@ export function attentionItems(data: OverviewData, states: ReadonlyMap<string, E
 			priority: issue.regressedAt !== null ? 1 : 4,
 		})
 	}
+	// A decision only this person can make leads the list, ahead of outages others may already be on; one that waits for
+	// someone else is still listed, lower, so the person sees it has not moved.
+	const viewer = overviewViewer(data)
+	const decisionPriority = (mine: boolean) => (mine ? -1 : 4)
 	for (const approval of data.approvals.data?.items ?? []) {
+		// Control lists waiting runs; one that moved on between its reads is not someone else's to decide either.
+		const mine = approval.run.status !== 'awaiting_approval' || mayDecideDeploy(approval, viewer)
 		items.push({
 			id: `approval:${approval.run.id}`,
 			kind: 'delivery',
 			lamp: 'run',
-			title: 'A deploy needs your approval',
+			title: mine ? 'A deploy needs your approval' : 'A deploy waits for another approver',
 			context: `${approval.run.appId} / ${approval.run.env} · ${waitingDeploySummary(approval)}`,
 			time: approval.run.startedAt ?? approval.run.createdAt,
 			action: 'Review change',
 			target: { to: 'approvals/detail', params: { id: approval.run.id } },
-			priority: 2,
+			priority: decisionPriority(mine),
+		})
+	}
+	for (const plan of data.approvalPlans.data ?? []) {
+		if (plan.state !== 'pending') continue
+		const mine = mayDecideItem(plan, viewer)
+		items.push({
+			id: `plan:${plan.id}`,
+			kind: 'delivery',
+			lamp: 'run',
+			title: mine ? 'A plan needs your approval' : 'A plan waits for another approver',
+			context: `${plan.appId} / ${plan.env} · Commit ${shortSha(plan.commitSha)}, asked by ${plan.requester.principal.label}`,
+			time: plan.createdAt,
+			action: 'Review plan',
+			target: { to: 'approvals/plans/detail', params: { id: plan.id } },
+			priority: decisionPriority(mine),
+		})
+	}
+	for (const request of data.approvalRequests.data ?? []) {
+		if (request.state !== 'pending') continue
+		const mine = mayDecideItem(request, viewer)
+		items.push({
+			id: `request:${request.id}`,
+			kind: 'delivery',
+			lamp: 'run',
+			title: mine ? `A request needs your approval: ${requestCategoryLabel(request.category)}` : 'A request waits for another approver',
+			context: `${request.appId} / ${requestEnvLabel(request.env)} · asked by ${request.requester.principal.label}`,
+			time: request.createdAt,
+			action: 'Review request',
+			target: { to: 'approvals/requests/detail', params: { id: request.id } },
+			priority: decisionPriority(mine),
+		})
+	}
+	for (const request of data.grantRequests.data ?? []) {
+		// The viewer's own request waits for another administrator; it is theirs to withdraw on the Approvals page, not news.
+		if (!mayDecideGrant(request, viewer, data.loadedAt / 1000)) continue
+		items.push({
+			id: `grant:${request.id}`,
+			kind: 'access',
+			lamp: 'run',
+			title: 'A grant needs your approval',
+			context: `${request.app} · ${grantRequestChange(request)}, for ${request.principalLabel ?? request.principalId}`,
+			time: request.requestedAt,
+			action: 'Review grant',
+			target: { to: 'approvals' },
+			priority: decisionPriority(true),
 		})
 	}
 	for (const run of data.failures.data?.items ?? []) {
@@ -252,9 +313,9 @@ export function Attention({ data, states }: { data: OverviewData; states: Readon
 	const items = attentionItems(data, states)
 	const matching = items.filter((item) => filter === 'all' || item.kind === filter)
 	const visible = expanded ? matching : matching.slice(0, 8)
-	const unavailable =
-		[data.health, data.issues, data.approvals, data.failures, data.namespaces, data.mailHeld, data.mailFailed, data.keys, ...data.secrets.values()]
-			.some((read) => read.problem === 'unavailable')
+	const decisions = [data.approvals, data.approvalRequests, data.approvalPlans, data.grantRequests]
+	const reads = [data.health, data.issues, ...decisions, data.failures, data.namespaces]
+	const unavailable = [...reads, data.mailHeld, data.mailFailed, data.keys, ...data.secrets.values()].some((read) => read.problem === 'unavailable')
 		|| [...states.values()].some((state) => state.kind === 'unknown' && state.reason === 'unavailable')
 	const checking = [...states.values()].some((state) => state.kind === 'reading')
 	return (

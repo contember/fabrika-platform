@@ -367,27 +367,34 @@ p a:not(.btn) {
 	scrollbar-color: var(--rail-scrollbar) transparent;
 }
 
+/* Items run on below the rail's foot (`useScrollMore`): the last ones fade out, so a cut list reads as "more below"
+   rather than as its end. */
+.sidebar-scroll[data-more] {
+	mask-image: linear-gradient(to bottom, #000 calc(100% - 3rem), transparent);
+}
+
+/* Sized so the whole rail, Settings and the person included, stands in a 900px-tall laptop window. */
 :is(.sidebar, .console-drawer) nav {
 	display: flex;
 	flex-direction: column;
-	gap: var(--s-3);
-	padding: var(--s-5) 0 var(--s-5);
+	gap: var(--s-1);
+	padding: var(--s-3) 0 var(--s-2);
 	flex: none;
 }
 
 :is(.sidebar, .console-drawer) .nav-section {
 	display: flex;
 	flex-direction: column;
-	gap: 2px;
+	gap: 1px;
 }
 
 /* The frame draws no lines: sections are set apart by their labels and the space above them. */
 :is(.sidebar, .console-drawer) .nav-section + .nav-section {
-	padding-top: var(--s-3);
+	padding-top: var(--s-2);
 }
 
 :is(.sidebar, .console-drawer) .nav-section-label {
-	padding: 0 var(--s-3) var(--s-2);
+	padding: var(--s-1) var(--s-3) 0.375rem;
 	font-family: var(--font-mono);
 	font-size: 0.625rem;
 	font-weight: 500;
@@ -400,7 +407,8 @@ p a:not(.btn) {
 	display: flex;
 	align-items: center;
 	gap: var(--s-3);
-	padding: 0.4375rem var(--s-3);
+	min-height: 2rem;
+	padding: 0.3125rem var(--s-3);
 	border-radius: var(--r-2);
 	color: var(--rail-ink-2);
 	font-size: var(--t-base);
@@ -440,10 +448,60 @@ p a:not(.btn) {
 	outline-color: var(--rail-ink);
 }
 
-/* The rail's last band, outside its scroll so it is always there: the person. */
+:is(.sidebar, .console-drawer) .nav-item-label {
+	flex: 1;
+	min-width: 0;
+}
+
+/* Decisions waiting for this person, beside Approvals: the attention lamp's amber as a tint and its ink, the number
+   in the rail's mono voice. It is not a lamp: it counts, and it is gone when nothing waits. */
+:is(.sidebar, .console-drawer) .nav-count {
+	flex: none;
+	min-width: 1.375rem;
+	padding: 0.0625rem 0.375rem;
+	border-radius: 999px;
+	background: var(--wash-run);
+	color: var(--lamp-run);
+	font-family: var(--font-mono);
+	font-size: var(--t-xxs);
+	font-weight: 600;
+	line-height: 1.4;
+	text-align: center;
+	font-variant-numeric: tabular-nums;
+}
+
+/* The rail's last band, outside its scroll so it is always there: Settings, then the person. */
 .sidebar-account {
 	flex: none;
-	padding: var(--s-3) 0 var(--s-4);
+	padding: var(--s-1) 0 var(--s-3);
+}
+
+.sidebar .sidebar-settings {
+	padding: 0 0 var(--s-2);
+}
+
+/* Off-screen until a keyboard reaches it, then over the rail's head, where the eye already is. */
+.skip-link {
+	position: fixed;
+	top: var(--s-2);
+	left: var(--s-2);
+	z-index: 100;
+	padding: var(--s-2) var(--s-3);
+	border-radius: var(--r-2);
+	background: var(--blueprint);
+	color: var(--blueprint-on);
+	font-weight: 600;
+	transform: translateY(-200%);
+}
+
+.skip-link:focus {
+	transform: none;
+	text-decoration: none;
+}
+
+/* The workspace takes focus from the skip link only; it draws no ring of its own. */
+.content:focus {
+	outline: none;
 }
 
 /* The spotlight's way in for a mouse: a quiet row under the logo that names its shortcut. */
@@ -1625,8 +1683,44 @@ a.instrument:hover .instrument-label {
 	margin-bottom: 16px;
 }
 
+/* With "Waiting for you" leading, five tiles: one row on a laptop, three over two where that gets narrow. */
+.ov-readings-five {
+	grid-template-columns: repeat(5, minmax(0, 1fr));
+}
+
+@media (max-width: 1280px) {
+	.ov-readings-five {
+		grid-template-columns: repeat(6, minmax(0, 1fr));
+	}
+	.ov-readings-five > .instrument {
+		grid-column: span 2;
+	}
+	.ov-readings-five > .instrument:nth-child(n + 4) {
+		grid-column: span 3;
+	}
+}
+
+/* Two columns, as the overview's other tiles: the decisions take the whole first row. */
+@media (max-width: 950px) {
+	.ov-readings-five {
+		grid-template-columns: 1fr 1fr;
+	}
+	.ov-readings-five > .instrument,
+	.ov-readings-five > .instrument:nth-child(n + 4) {
+		grid-column: auto;
+	}
+	.ov-readings-five > .instrument:first-child {
+		grid-column: 1 / -1;
+	}
+}
+
 .ov-readings .instrument {
 	padding-inline: var(--ov-panel-inset);
+}
+
+/* A narrow tile's note wraps rather than running under its neighbour. */
+.ov-readings .instrument-note .status {
+	white-space: normal;
 }
 
 .ov-readings .instrument-value {
@@ -5238,6 +5332,11 @@ th.numeric {
 		top: var(--s-2);
 		right: var(--s-4);
 		padding: 0;
+	}
+
+	/* The drawer lists Settings last, with the rest of the navigation. */
+	.sidebar .sidebar-settings {
+		display: none;
 	}
 
 	.sidebar .account-trigger {

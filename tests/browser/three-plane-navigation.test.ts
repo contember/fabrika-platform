@@ -73,7 +73,8 @@ browserTest(
 			const navigation = byRole('navigation', 'Console navigation')
 			await expect(navigation.getByRole('link', { name: 'Namespaces', exact: true })).toHaveCount(0)
 			await expect(navigation.getByRole('link', { name: 'Mail', exact: true })).toBeVisible()
-			await navigation.getByRole('link', { name: 'Settings', exact: true }).click()
+			// Settings is pinned at the rail's foot, outside its scrolling navigation, so a short window never hides it.
+			await byRole('navigation', 'Installation settings').getByRole('link', { name: 'Settings', exact: true }).click()
 			await expect(getPage()).toHaveURL(`${BASE_URL}/settings`)
 			await expect(byRole('heading', 'Settings', { exact: true, level: 1 })).toBeVisible()
 
@@ -94,7 +95,8 @@ browserTest(
 			await main.getByRole('link', { name: /^Namespaces\b/ }).click()
 			await expect(getPage()).toHaveURL(`${BASE_URL}/namespaces`)
 			await expect(byRole('heading', 'Namespaces', { exact: true, level: 1 })).toBeVisible()
-			await expect(navigation.getByRole('link', { name: 'Settings', exact: true })).toHaveAttribute('aria-current', 'true')
+			const settings = byRole('navigation', 'Installation settings').getByRole('link', { name: 'Settings', exact: true })
+			await expect(settings).toHaveAttribute('aria-current', 'true')
 			await main.getByRole('link', { name: 'Settings', exact: true }).click()
 			await expect(getPage()).toHaveURL(`${BASE_URL}/settings`)
 			await expectConsoleShell()
