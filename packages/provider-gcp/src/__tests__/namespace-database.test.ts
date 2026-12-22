@@ -147,10 +147,26 @@ describe("a namespace's database", () => {
 		const refused = await pass(planned)
 		expect([refused.settled, ...recordOf(refused.namespace)]).toEqual([true, 'requested', 'quotaExceeded'])
 		google.state.createFailure = null
-		expect(recordOf((await pass(refused.namespace)).namespace)).toEqual(['requested', undefined])
+		const requested = (await pass(refused.namespace)).namespace
+		expect(recordOf(requested)).toEqual(['requested', undefined])
 		google.state.getFailure = googleFailure('backendError', 503, true)
-		const unanswered = await pass(refused.namespace)
-		expect([unanswered.settled, unanswered.namespace]).toEqual([false, refused.namespace])
+		expect(await pass(requested)).toEqual({ namespace: requested, settled: false })
+	})
+
+	test('that has served, or was refused, is waited for no more: no answer and a maintenance leave what is recorded', async () => {
+		const { google, pass } = setup()
+		const requested = (await pass(planned)).namespace
+		google.settle(NAME)
+		const served = (await pass(requested)).namespace
+		google.settle(NAME, { state: 'down' })
+		const refused = (await pass(requested)).namespace
+		for (const namespace of [served, refused]) {
+			google.settle(NAME, { state: 'working' })
+			expect(await pass(namespace)).toEqual({ namespace, settled: true })
+			google.state.getFailure = googleFailure('backendError', 503, true)
+			expect(await pass(namespace)).toEqual({ namespace, settled: true })
+			google.state.getFailure = null
+		}
 	})
 
 	test('is not asked for once the lease is lost', async () => {

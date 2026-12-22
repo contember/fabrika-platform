@@ -22,8 +22,9 @@
 //   fails, the proxy is published all the same and the failure is thrown after it: a member that lost its access must not
 //   stay routed because a certificate could not be read.
 //
-// - A pass asks for the namespace's database before the proxy's work, where a member needs one, and is settled only once it
-//   serves or is refused (`namespace-database.ts`): Control republishes before a deploy, whose migrations connect to it.
+// - A pass asks for the namespace's database before the proxy's work, where a member needs one, and waits after it for one
+//   that is being made (`namespace-database.ts`): Control republishes before a deploy, whose migrations connect to it. The
+//   proxy is done by then, and one that takes longer than the pass is recorded and leaves the namespace ready.
 // - Once the rollout completed, the balancer's routes follow the hosts the namespace holds (`proxy-routes.ts`).
 //
 // UNVERIFIED: that an Autopilot cluster replaces the one pod without a gap (the surge and the drain) follows the
@@ -54,7 +55,7 @@ import { gcpImageRepository } from './build'
 import { gcpNamespaceTargetCodec } from './codecs'
 import { GoogleError } from './google/rest'
 import { checkGcpProvisionedTarget, gcpNamespaceFailure, requireGcpKubernetesNamespace } from './namespace'
-import { followGcpDatabase, type GcpDatabaseContext, startGcpDatabase } from './namespace-database'
+import { followGcpDatabase, type GcpDatabaseContext, giveUpGcpDatabase, startGcpDatabase } from './namespace-database'
 import { GCP_PROXY_NAME, type GcpProxyIam, gcpProxyObjects, gcpProxySecretName, gcpProxySecrets } from './proxy'
 import { followGcpProxyBuild, type GcpProxyBuildContext, gcpProxyBuildInputs, gcpProxyManifestFile, startGcpProxyBuild } from './proxy-attempt'
 import { ensureGcpProxyHosts, type GcpProxyHostsContext, withGcpProxyHosts } from './proxy-hosts'
@@ -145,7 +146,7 @@ async function republish(context: GcpProxyRepublishContext, input: RepublishInpu
 	const hosts = await ensureGcpProxyHosts(context, input)
 	const database = await startGcpDatabase(context, { namespace: hosts.namespace, members, events, signal })
 	let namespace: ProviderDeploymentNamespace = database.namespace
-	let databaseSettled = database.settled
+	let { settled: databaseSettled } = database
 	let applied = false
 	let failedReads = 0
 	/** What `read` answers, or `null` for a call that may answer later, while there is time to ask again. */
@@ -170,13 +171,8 @@ async function republish(context: GcpProxyRepublishContext, input: RepublishInpu
 				if (read === 'complete') await ensureGcpProxyRoutes(context, { ...following, target })
 				return read
 			})
-			if (state === 'complete') {
-				if (!databaseSettled) ({ namespace, settled: databaseSettled } = await followGcpDatabase(context, { namespace, members, events, signal }))
-				if (databaseSettled) {
-					if (hosts.failure !== null) throw hosts.failure
-					return { namespace, settled: true }
-				}
-			}
+			// The proxy is done; what is left to wait for is the database alone.
+			if (state === 'complete') break
 			if (state !== null) failedReads = state === 'failed' ? failedReads + 1 : 0
 			if (failedReads > 1) {
 				const message = "gcp: the proxy's new version did not become ready within its deadline; the earlier one, if any, serves on"
@@ -194,6 +190,20 @@ async function republish(context: GcpProxyRepublishContext, input: RepublishInpu
 		if (now() >= giveUpAt) return { namespace, settled: false }
 		await context.sleep(GCP_PROXY_POLL_MS, signal)
 	}
+	while (!databaseSettled) {
+		const following = { namespace, members, events, signal }
+		;({ namespace, settled: databaseSettled } = await followGcpDatabase(context, following))
+		if (databaseSettled) break
+		if (now() >= giveUpAt) {
+			// A pass that was not to wait says nothing of how long the instance takes.
+			if (wait !== 'active') return { namespace, settled: false }
+			namespace = await giveUpGcpDatabase(context, { ...following, namespace })
+			break
+		}
+		await context.sleep(GCP_PROXY_POLL_MS, signal)
+	}
+	if (hosts.failure !== null) throw hosts.failure
+	return { namespace, settled: true }
 }
 
 /**

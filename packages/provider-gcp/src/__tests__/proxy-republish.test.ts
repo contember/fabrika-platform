@@ -319,7 +319,7 @@ describe("a proxy's republish", () => {
 		expect(routes()).toEqual([])
 	})
 
-	test('is settled once the database a member needs serves or is refused, and is published before that', async () => {
+	test('waits for the database a member needs once, and is published before that', async () => {
 		const stateful = (): ProviderNamespaceMember => {
 			const withTables = { ...contract, tables: notesArtifact.tables }
 			const contractDigestOf = contractDigest(withTables)
@@ -329,19 +329,35 @@ describe("a proxy's republish", () => {
 				access: { contract: withTables, contractDigest: contractDigestOf, schema: schemaFromContract(withTables), checker: '0.9.1' },
 			}
 		}
-		const context = setup()
-		const pending = await context.republish(context.planned, { members: [stateful()] })
-		expect(pending.settled).toBe(false)
-		expect(context.cluster.get(DEPLOYMENT)).toBeDefined()
-		context.state.meanwhile = () => context.databases.settle(WITHIN)
-		expect((await context.republish(pending.namespace, { members: [stateful()] })).settled).toBe(true)
-		expect(context.databases.creates).toHaveLength(1)
+		const shown = ({ capabilities }: ReturnType<typeof setup>, namespace: ProviderDeploymentNamespace) =>
+			capabilities.operator?.present(namespace).instructions.join('\n')
+		const served = setup()
+		// It comes up while the pass waits for it, long after the proxy is done; nothing is written meanwhile.
+		const writesAt: number[] = []
+		served.state.meanwhile = () => {
+			if (served.databases.creates.length === 0 || served.cluster.get(DEPLOYMENT) === undefined) return
+			writesAt.push(served.writes().length)
+			if (writesAt.length === 20) served.databases.settle(WITHIN)
+		}
+		const made = await served.republish(served.planned, { members: [stateful()] })
+		expect([made.settled, writesAt.length, new Set(writesAt.slice(2)).size]).toEqual([true, 20, 1])
+		expect(shown(served, made.namespace)).not.toContain('No application with a database')
+
+		// One that takes longer than the pass is recorded, and the next pass does not wait for it.
+		const late = setup()
+		const first = await late.republish(late.planned, { members: [stateful()] })
+		expect(first.settled).toBe(true)
+		expect(shown(late, first.namespace)).toContain('did not come up')
+		const before = late.state.clock
+		expect((await late.republish(first.namespace, { members: [stateful()] })).settled).toBe(true)
+		expect(late.state.clock).toBe(before)
+		expect(late.databases.creates).toHaveLength(1)
 
 		const refused = setup()
 		refused.databases.state.createFailure = new GoogleError('CloudSql.CreateInstance', 'quotaExceeded', 403, false)
 		const { namespace, settled } = await refused.republish(refused.planned, { members: [stateful()] })
 		expect(settled).toBe(true)
-		expect(refused.capabilities.operator?.present(namespace).instructions.join('\n')).toContain('quotaExceeded')
+		expect(shown(refused, namespace)).toContain('quotaExceeded')
 	})
 
 	test('shows the operator the DNS records of its hosts', async () => {

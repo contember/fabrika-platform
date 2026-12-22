@@ -295,7 +295,8 @@ And before the first application with a database:
 - **A missing instance answers 404** to Control's account. If Google answers 403 instead, as for one the caller may not
   see, Control records a refusal and never makes one.
 - **`verify-full` holds** from a pod to the instance's DNS name, and the endpoint is there once the instance is `RUNNABLE`.
-- **How long a new instance takes.** A deploy waits 15 minutes for it; a later one carries on.
+- **How long a new instance takes.** The first deploy that needs it waits 15 minutes, once; after that no deploy waits, and
+  the namespace's page says the instance is late.
 
 ## Effort
 

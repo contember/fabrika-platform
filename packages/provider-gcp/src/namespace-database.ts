@@ -8,6 +8,10 @@
 // - **Its failure is its own.** An instance Google refuses, or one Control cannot use, is recorded and shown to the
 //   operator and fails no pass: the namespace's other applications deploy, and a route is taken away, without it. Every
 //   pass tries again.
+// - **Waited for once.** While a new instance is being made a pass waits for it, the namespace's other applications too,
+//   so the deploy that needs it finds it. One that takes longer than a pass is recorded as late, and from then on, as
+//   once it has served, no pass waits: an Admin API that does not answer or a maintenance holds nobody up. The deploy that
+//   uses the instance asks Google itself.
 // - **Recorded before it is asked for** (ADR-0044), and once more when it first served. One that served and is gone is
 //   never replaced by an empty one: the operator restores it.
 // - **Made once and left alone.** An operator who changes its size, backups or availability in Google Cloud keeps the
@@ -61,7 +65,13 @@ export interface GcpDatabaseInput {
 	readonly signal: AbortSignal
 }
 
-/** Where a pass left the instance: `settled` when it serves, is refused, or no member needs one. */
+/** The refusal of an instance that did not serve within the time a pass waits. */
+const LATE = 'InstanceLate'
+
+/** Whether a pass waits for the instance: only while it is being made, and never was refused or late. */
+const isAwaited = ({ databaseState, databaseRefusal }: DatabaseRecord): boolean => databaseState !== 'ready' && databaseRefusal === undefined
+
+/** Where a pass left the instance: `settled` when nothing is to be waited for. */
 export interface GcpDatabaseStep {
 	readonly namespace: ProviderDeploymentNamespace
 	readonly settled: boolean
@@ -112,34 +122,42 @@ export async function startGcpDatabase(context: GcpDatabaseContext, input: GcpDa
 		}, input.signal)
 	} catch (error) {
 		const refusal = refusalOf(error, input.signal)
-		if (refusal === undefined) return { namespace, settled: false }
+		if (refusal === undefined) return { namespace, settled: !isAwaited({ databaseState, databaseRefusal }) }
 		const state = checkGcpProvisionedTarget(namespace, context.installation, context.proxySource).databaseState
 		const record = { ...(state === undefined ? {} : { databaseState: state }), databaseRefusal: refusal }
 		return { namespace: await recorded(context, { ...input, namespace }, record), settled: true }
 	}
-	return { namespace: await recorded(context, { ...input, namespace }, { databaseState: 'requested' }), settled: false }
+	// Google took the request, so an earlier refusal is over. A late one stays: a second request is not waited for either.
+	const record: DatabaseRecord = { databaseState: 'requested', ...(databaseRefusal === LATE ? { databaseRefusal } : {}) }
+	return { namespace: await recorded(context, { ...input, namespace }, record), settled: false }
+}
+
+/** Records that the instance did not serve within the pass's wait, so that no later pass waits for it. */
+export async function giveUpGcpDatabase(context: GcpDatabaseContext, input: GcpDatabaseInput): Promise<ProviderDeploymentNamespace> {
+	return recorded(context, input, { databaseState: 'requested', databaseRefusal: LATE })
 }
 
 /** One look at the instance `startGcpDatabase` asked for, recorded. */
 export async function followGcpDatabase(context: GcpDatabaseContext, input: GcpDatabaseInput): Promise<GcpDatabaseStep> {
 	const { namespace } = input
 	if (!needsGcpDatabase(input.members)) return { namespace, settled: true }
-	const { databaseState } = checkGcpProvisionedTarget(namespace, context.installation, context.proxySource)
+	const { databaseState, databaseRefusal } = checkGcpProvisionedTarget(namespace, context.installation, context.proxySource)
+	/** Not there yet, a request that was lost, a maintenance or no answer: what is recorded stands. */
+	const unchanged: GcpDatabaseStep = { namespace, settled: !isAwaited({ databaseState, databaseRefusal }) }
 	let refusal: string | undefined
 	try {
 		const instance = await context.databases.getInstance(gcpDatabaseInstance(namespace.id, namespace.env), input.signal)
-		// Not there yet, or a request that was lost: the next pass asks again.
-		if (instance === null) return { namespace, settled: false }
+		if (instance === null) return unchanged
 		const labels = Object.entries(gcpHostLabels(namespace.id, namespace.env))
 		if (labels.some(([key, value]) => instance.labels[key] !== value)) refusal = 'InstanceOfOther'
 		else if (instance.region !== context.installation.region) refusal = 'InstanceInOtherRegion'
 		else if (instance.state === 'down') refusal = 'InstanceDown'
-		else if (instance.state === 'working') return { namespace, settled: false }
+		else if (instance.state === 'working') return unchanged
 		else if (!instance.connected) refusal = 'InstanceNotConnected'
 		else return { namespace: await recorded(context, input, { databaseState: 'ready' }), settled: true }
 	} catch (error) {
 		refusal = refusalOf(error, input.signal)
-		if (refusal === undefined) return { namespace, settled: false }
+		if (refusal === undefined) return unchanged
 	}
 	const record = { ...(databaseState === undefined ? {} : { databaseState }), databaseRefusal: refusal }
 	return { namespace: await recorded(context, input, record), settled: true }

@@ -231,6 +231,8 @@ function databaseRefusalText(instance: string, reason: string): string {
 			return `the Cloud SQL instance ${instance} is in another region than the installation.`
 		case 'InstanceDown':
 			return `the Cloud SQL instance ${instance} is stopped, suspended, being deleted, or could not be made. Google Cloud says which; start it, or delete one that was never made.`
+		case 'InstanceLate':
+			return `the Cloud SQL instance ${instance} did not come up in the time Control waits for a new one. Look at it in Google Cloud; once it serves, reconcile the namespace.`
 		case 'InstanceNotConnected':
 			return `the Cloud SQL instance ${instance} has no endpoint in the installation's network. If that lasts, check the network's service connection policy for Cloud SQL.`
 		default:

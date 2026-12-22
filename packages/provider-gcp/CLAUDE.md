@@ -66,7 +66,8 @@ bun test
 - **`google/cloud-sql.ts`** and **`namespace-database.ts`**: the namespace's one Cloud SQL instance, made when a member's
   contract first has a table, asked for before the proxy's work and followed after it. Never shared between namespaces
   (role names are the server's), never changed, deleted or replaced by an empty one here. A refused instance is recorded and
-  shown and fails no pass. Its password is derived from the installation's database key, never stored. No deploy uses it
+  shown and fails no pass; one being made is waited for by one pass, and one that has served, was refused or was late by
+  none. Its password is derived from the installation's database key, never stored. No deploy uses it
   yet: a contract with a table is still refused.
 - **`proxy-manifest.ts`** and **`proxy.ts`**: a namespace's proxy, rendered: its manifest
   (each member with approved access, routed on its domain to its own Service) and its Deployment, Service, Secret (named
