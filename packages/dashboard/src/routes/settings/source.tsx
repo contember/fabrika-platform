@@ -648,7 +648,7 @@ function ConnectionForm({ onCancel }: { onCancel?: () => void }) {
 export function removeConnectionError(cause: unknown): string {
 	if (cause instanceof ApiError && cause.httpStatus === 409) {
 		return 'An application still builds from this connection: it is bound to it, or its repository belongs to this account. '
-			+ 'Delete or move that application first.'
+			+ 'Delete that application, or point an unbound one at another repository, first.'
 	}
 	if (cause instanceof ApiError && cause.httpStatus === 404) return 'This connection is already gone. Reload the page.'
 	return cause instanceof ApiError ? cause.message : 'The connection could not be removed.'
@@ -669,8 +669,8 @@ function RemoveConnection({ connectionId, account, onDone }: { connectionId: str
 						<>
 							<p>
 								Control forgets{' '}
-								<strong>{account}</strong>'s GitHub App: its stored private key, webhook secret and client secret, and the GitHub accounts people linked
-								through it. Deploys and pull request checks from this account stop until it is connected again.
+								<strong>{account}</strong>'s GitHub App: its stored private key, webhook secret and client secret. Deploys and pull request checks from this
+								account stop, and nobody can link a GitHub account through it, until the account is connected again. Accounts already linked stay linked.
 							</p>
 							<p>
 								The App and its installation stay on GitHub. Delete them in the account's GitHub settings, or connect the account again here to create a new

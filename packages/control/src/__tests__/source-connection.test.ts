@@ -1678,10 +1678,21 @@ describe('removing a connection', () => {
 		const env = environment()
 		const source = new FakeSourceConnection()
 		const connectionId = await connectKeyed(env, source)
+		await env.DB.prepare(`INSERT INTO open_pull_requests (connection_id, repo_url, pull_number, installation_id, head_sha, base_ref, updated_at)
+			VALUES (?, 'https://github.com/acme/notes.git', 7, 1, 'abc123', 'main', 1)`).bind(connectionId).run()
+		await env.DB.prepare(`INSERT INTO github_account_link_states (state_hash, principal_id, connection_id, code_verifier, created_at, expires_at)
+			VALUES ('state-1', 'user-1', ?, 'verifier', 1, 9999999999)`).bind(connectionId).run()
 		const caller = auth()
 		expect(await remove(env, source, connectionId, caller)).toEqual({ connectionId, owner: 'acme' })
-		expect(caller.events).toEqual([{ action: 'source.connection.remove', resourceType: 'source_connection', resourceId: connectionId }])
+		expect(caller.events).toEqual([{
+			action: 'source.connection.remove',
+			resourceType: 'source_connection',
+			resourceId: connectionId,
+			metadata: { owner: 'acme' },
+		}])
 		expect(await env.REPOSITORIES.githubConnections.getConnectionById(connectionId)).toBeNull()
+		expect(await queryRowsFromEnv(env, `SELECT pull_number FROM open_pull_requests WHERE connection_id = '${connectionId}'`)).toEqual([])
+		expect(await queryRowsFromEnv(env, `SELECT state_hash FROM github_account_link_states WHERE connection_id = '${connectionId}'`)).toEqual([])
 		expect(await queryRowsFromEnv(env, `SELECT label FROM vault WHERE label LIKE 'platform:github-source:${connectionId}:%'`)).toEqual([])
 		expect(await queryRowsFromEnv(env, `SELECT connection_id FROM github_user_authorizations WHERE connection_id = '${connectionId}'`)).toEqual([])
 		expect(await queryRowsFromEnv(env, `SELECT id FROM github_source_setup_attempts WHERE id = '${connectionId}'`)).toEqual([])

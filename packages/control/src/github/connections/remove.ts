@@ -21,9 +21,16 @@ export async function removeSourceConnection(deps: SourceConnectionWorkflowDeps,
 	const owner = account.toLowerCase()
 	const readThrough = (await connections.unboundAppRepositories()).some((url) => parseGitHubRepo(url)?.owner.toLowerCase() === owner)
 	if (readThrough) throw new SourceConnectionWorkflowError(409, 'an application still reads its repository through this connection')
-	// The batch refuses a connection an application is bound to on its own, so one bound since the check is not removed.
+	// The batch refuses a connection an application row already binds when it runs. It does not close the race with a
+	// binding written after this removal commits (`apps.github_connection_id` has no foreign key): such an application
+	// fails closed, because its source binding no longer resolves and no credential is left to read through.
 	const removed = await connections.removeUnboundConnection(connectionId)
-	if (removed === null) throw new SourceConnectionWorkflowError(409, 'an application is still bound to this connection')
-	await audit(deps.auth, 'source.connection.remove', removed.connectionId)
+	if (removed === null) {
+		// Gone meanwhile (a second removal won) is a 404; still present means an application is bound to it.
+		if ((await connections.getConnectionOwner(connectionId)) === null) throw new SourceConnectionWorkflowError(404)
+		throw new SourceConnectionWorkflowError(409, 'an application is still bound to this connection')
+	}
+	// The row is gone after this, so the record keeps the account it belonged to.
+	await audit(deps.auth, 'source.connection.remove', removed.connectionId, { owner: removed.owner })
 	return removed
 }
