@@ -8,6 +8,7 @@ import {
 	allowIngressPolicy,
 	type ContainerInput,
 	denyIngressPolicy,
+	type DeploymentInput,
 	deploymentObject,
 	jobObject,
 	namespaceObject,
@@ -118,7 +119,7 @@ describe('a Deployment', () => {
 
 	test('refuses what it would not run, naming the argument and never a value', () => {
 		const secretValue = 'sk_live_must_not_be_quoted'
-		const cases: readonly [Partial<typeof deployment> | { readonly container: ContainerInput & { readonly port: number } }, string][] = [
+		const cases: readonly [Partial<DeploymentInput>, string][] = [
 			[{ container: { ...container, image: image.replace(/@sha256:.*/, ':latest') } }, 'an image (by digest)'],
 			[{ container: { ...container, runAs: { uid: 0, gid: 0 } } }, 'a non-root user'],
 			[{ container: { ...container, cpu: '0.25' } }, 'a resource request'],
@@ -132,6 +133,7 @@ describe('a Deployment', () => {
 			[{ namespace: 'ns/other' }, 'a namespace name'],
 			[{ replicas: 0 }, 'a replica count'],
 			[{ progressDeadlineSeconds: 5 }, 'a progress deadline'],
+			[{ drainSeconds: 0 }, 'a drain'],
 		]
 		for (const [change, what] of cases) {
 			const message = refusal(() => deploymentObject({ ...deployment, ...change }))

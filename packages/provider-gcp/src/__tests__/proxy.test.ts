@@ -15,6 +15,7 @@ import { PROXY_SELECTOR } from '../resources'
 
 const contract = { ...notesArtifact, tables: {}, jobs: {}, files: {}, fileKinds: {} }
 const access: ProviderApprovedAccess = { contract, contractDigest: contractDigest(contract), schema: schemaFromContract(contract), checker: '0.9.1' }
+const namespace = { id: 'shared', env: 'prod' }
 const IAM_KEY = 'iam-key-value'
 const PROXY_SECRET = 'proxy-secret-value'
 
@@ -34,7 +35,7 @@ const unapproved = (): ProviderNamespaceMember => {
 
 describe("the proxy's manifest", () => {
 	test("routes a member on its domain to its own Service, with the approved contract's table", () => {
-		const manifest = gcpNamespaceProxyManifest('shared', [
+		const manifest = gcpNamespaceProxyManifest(namespace, [
 			member({ operationsOrigin: 'https://ops.example.com' }),
 			member({ env: 'stage', domain: 'stage.example.com', suspended: true }),
 			unapproved(),
@@ -44,20 +45,21 @@ describe("the proxy's manifest", () => {
 		expect(entry).toMatchObject({
 			id: 'notes@prod',
 			hosts: ['notes.example.com'],
-			upstream: 'e5-notes-prod:3000',
+			// The whole name with its final dot: no search domain is tried for a Service that is not there yet.
+			upstream: 'e5-notes-prod.n6-shared-prod.svc.cluster.local.:3000',
 			scheme: 'https',
 			operationsOrigin: 'https://ops.example.com',
 		})
 		expect(entry).not.toHaveProperty('suspended')
 		expect(entry && 'endpoints' in entry ? entry.endpoints : null).toEqual(contractProxyTable(access.contract, access.contractDigest).endpoints)
-		expect(stage).toMatchObject({ upstream: 'e5-notes-stage:3000', suspended: true })
+		expect(stage).toMatchObject({ upstream: 'e5-notes-stage.n6-shared-prod.svc.cluster.local.:3000', suspended: true })
 		// The proxy's own parser takes it as it is, and no secret is in it.
 		expect(parseProxyManifest(JSON.parse(JSON.stringify(manifest)))).toEqual(manifest)
 		expect(JSON.stringify(manifest)).not.toContain(PROXY_SECRET)
 	})
 
 	test('a member it cannot route is refused, by the rule that answers its hosts', () => {
-		const compile = (...members: ProviderNamespaceMember[]) => () => gcpNamespaceProxyManifest('shared', members)
+		const compile = (...members: ProviderNamespaceMember[]) => () => gcpNamespaceProxyManifest(namespace, members)
 		expect(compile(member({ domain: '' }))).toThrow('has no domain for its proxy to route')
 		expect(compile(member(), member({ env: 'stage', domain: 'notes.example.com' }))).toThrow('are routed on notes.example.com')
 		expect(compile(member(), member())).toThrow('holds notes@prod twice')
@@ -72,7 +74,7 @@ describe("the proxy's manifest", () => {
 describe("the proxy's objects", () => {
 	const image = `europe-west3-docker.pkg.dev/fabrika-prod/fabrika/namespaces/shared/prod@sha256:${'a'.repeat(64)}`
 	const input: GcpProxyInput = {
-		namespace: { id: 'shared', env: 'prod' },
+		namespace,
 		image,
 		members: [member(), unapproved()],
 		iam: { issuer: 'https://iam.example.com', key: IAM_KEY },
@@ -92,7 +94,10 @@ describe("the proxy's objects", () => {
 					metadata: { labels: PROXY_SELECTOR },
 					spec: {
 						automountServiceAccountToken: false,
+						// It serves on while the balancer learns that it stops, and has Caddy's own time to end after that.
+						terminationGracePeriodSeconds: 90,
 						containers: [{
+							lifecycle: { preStop: { sleep: { seconds: 60 } } },
 							image,
 							env: [{ name: 'FABRIKA_IAM_ISSUER', value: 'https://iam.example.com' }, ...['FABRIKA_IAM_KEY', secretVariable].sort().map(reference)],
 							ports: [{ containerPort: 8080 }],

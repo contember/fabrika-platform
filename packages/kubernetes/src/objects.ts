@@ -173,13 +173,16 @@ function renderContainer(container: ContainerInput): Record<string, unknown> {
 }
 
 /** The pod spec every Fabrika pod shares: one container, no service account token. */
-function renderPodSpec(container: ContainerInput, restartPolicy: 'Always' | 'Never'): Record<string, unknown> {
+function renderPodSpec(container: ContainerInput, restartPolicy: 'Always' | 'Never', drainSeconds?: number): Record<string, unknown> {
+	const rendered = renderContainer(container)
 	return {
+		// The grace period counts from the pod's deletion, the wait included.
+		...(drainSeconds === undefined ? {} : { terminationGracePeriodSeconds: drainSeconds + STOP_SECONDS }),
 		automountServiceAccountToken: false,
 		enableServiceLinks: false,
 		restartPolicy,
 		securityContext: { runAsNonRoot: true, seccompProfile: { type: 'RuntimeDefault' } },
-		containers: [renderContainer(container)],
+		containers: [drainSeconds === undefined ? rendered : { ...rendered, lifecycle: { preStop: { sleep: { seconds: drainSeconds } } } }],
 	}
 }
 
@@ -305,8 +308,16 @@ export interface DeploymentInput {
 	readonly replicas: number
 	/** How long a rollout may make no progress before the Deployment reports it failed. */
 	readonly progressDeadlineSeconds: number
+	/**
+	 * How long a stopping pod goes on serving before its process is told to end, for whoever sends it requests to learn
+	 * that it goes; absent, it is told at once. The kubelet waits (`preStop.sleep`), so the image needs no `sleep`.
+	 */
+	readonly drainSeconds?: number
 	readonly container: ContainerInput & { readonly port: number }
 }
+
+/** How long a process has to end once it is told to: Kubernetes' own default. */
+const STOP_SECONDS = 30
 
 /**
  * A Deployment that rolls with no pod down: a new pod comes up beside the old ones and an old one goes only once a new
@@ -324,6 +335,8 @@ export function deploymentObject(input: DeploymentInput): Record<string, unknown
 	if (!Number.isInteger(input.progressDeadlineSeconds) || input.progressDeadlineSeconds < 60 || input.progressDeadlineSeconds > 3600) {
 		refuse('a progress deadline')
 	}
+	const { drainSeconds } = input
+	if (drainSeconds !== undefined && (!Number.isInteger(drainSeconds) || drainSeconds < 1 || drainSeconds > 300)) refuse('a drain')
 	const labels = { ...input.labels, ...input.selector }
 	return {
 		apiVersion: 'apps/v1',
@@ -337,7 +350,7 @@ export function deploymentObject(input: DeploymentInput): Record<string, unknown
 			strategy: { type: 'RollingUpdate', rollingUpdate: { maxUnavailable: 0, maxSurge: 1 } },
 			template: {
 				metadata: { labels, annotations: { ...input.podAnnotations } },
-				spec: renderPodSpec(input.container, 'Always'),
+				spec: renderPodSpec(input.container, 'Always', drainSeconds),
 			},
 		},
 	}
