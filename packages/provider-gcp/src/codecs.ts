@@ -56,6 +56,10 @@ export type GcpNamespaceSizing = 'cheap' | 'full'
  * A namespace (ADR-0014): the Kubernetes namespace, in the installation's cluster, that holds its proxy and its
  * applications. Its default-deny NetworkPolicy is the boundary: an application's pods admit traffic only from their
  * namespace proxy's pods (ADR-0101).
+ *
+ * `kubernetesNamespace` takes any DNS label here, `default`, `kube-system` and the installation's own included. The
+ * namespace capability derives it from the Fabrika namespace with a prefix of its own and refuses a stored one that
+ * differs, so no target puts an application inside the installation's boundary or another namespace's.
  */
 export interface GcpNamespaceTarget {
 	readonly projectId: string
@@ -73,7 +77,8 @@ export interface GcpNamespaceTarget {
  * - `buildToken`, written before the upload and `builds.create`: the name of the source object, a tag of the build and
  *   the tag of the image it pushes. `buildId` once Cloud Build answered. A successor that finds the token without an id
  *   looks the build up by its tag before it creates another.
- * - `migrationRequested`, written before the migration Job is created. The Job's name is derived from `buildToken`, so
+ * - `migrationRequested`, written before the migration Job is created, only once `buildId` is: the Job and the
+ *   Deployment run the image by the digest the build pushed. The Job's name is derived from `buildToken`, so
  *   a create whose answer was lost is found by its name, and a second create is refused by Kubernetes, never run twice.
  * - `rolloutRequested`, written before the Deployment is written, together with `previousRevision`: the Deployment's
  *   revision that served before, which a failed rollout is reverted to (absent for an environment's first rollout,
@@ -136,12 +141,13 @@ const runCheckpointSchema = z.object({
 }).strict().refine((checkpoint) => checkpoint.buildId === undefined || checkpoint.buildToken !== undefined, {
 	message: "a build's id is recorded after its token",
 	path: ['buildToken'],
-}).refine((checkpoint) => checkpoint.migrationRequested === undefined || checkpoint.buildToken !== undefined, {
-	message: "the migration's request is recorded after the build's token",
-	path: ['buildToken'],
-}).refine((checkpoint) => checkpoint.rolloutRequested === undefined || checkpoint.buildToken !== undefined, {
-	message: "the rollout's request is recorded after the build's token",
-	path: ['buildToken'],
+}).refine((checkpoint) => checkpoint.migrationRequested === undefined || checkpoint.buildId !== undefined, {
+	// The Job runs the image by its digest, which exists once the build is known.
+	message: "the migration's request is recorded after the build's id",
+	path: ['buildId'],
+}).refine((checkpoint) => checkpoint.rolloutRequested === undefined || checkpoint.buildId !== undefined, {
+	message: "the rollout's request is recorded after the build's id",
+	path: ['buildId'],
 }).refine(
 	(checkpoint) => (checkpoint.previousRevision === undefined && checkpoint.generation === undefined) || checkpoint.rolloutRequested === true,
 	{

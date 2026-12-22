@@ -77,8 +77,9 @@ describe('the Google Cloud codecs', () => {
 		expect(gcpRunCheckpointCodec.decode({ buildToken: token })).toEqual({ buildToken: token })
 		expect(gcpRunCheckpointCodec.encode({ buildToken: token, buildId })).toEqual({ buildToken: token, buildId })
 		// An environment's first rollout has no revision to revert to.
-		expect(gcpRunCheckpointCodec.decode({ buildToken: token, rolloutRequested: true, generation: 1 })).toEqual({
+		expect(gcpRunCheckpointCodec.decode({ buildToken: token, buildId, rolloutRequested: true, generation: 1 })).toEqual({
 			buildToken: token,
+			buildId,
 			rolloutRequested: true,
 			generation: 1,
 		})
@@ -86,12 +87,17 @@ describe('the Google Cloud codecs', () => {
 
 	test('an id Google or Kubernetes answered is never recorded without the marker written before its call', () => {
 		expect(refused(gcpRunCheckpointCodec, { buildId })).toContain('(buildToken)')
-		expect(refused(gcpRunCheckpointCodec, { migrationRequested: true })).toContain('(buildToken)')
-		expect(refused(gcpRunCheckpointCodec, { rolloutRequested: true })).toContain('(buildToken)')
-		expect(refused(gcpRunCheckpointCodec, { buildToken: token, generation: 3 })).toContain('(rolloutRequested)')
-		expect(refused(gcpRunCheckpointCodec, { buildToken: token, previousRevision: '2' })).toContain('(rolloutRequested)')
+		// The Job and the Deployment run the image by its digest, known once the build is: neither is requested before.
+		expect(refused(gcpRunCheckpointCodec, { migrationRequested: true })).toContain('(buildId)')
+		expect(refused(gcpRunCheckpointCodec, { buildToken: token, migrationRequested: true })).toContain('(buildId)')
+		expect(refused(gcpRunCheckpointCodec, { rolloutRequested: true })).toContain('(buildId)')
+		expect(refused(gcpRunCheckpointCodec, { buildToken: token, rolloutRequested: true })).toContain('(buildId)')
+		expect(refused(gcpRunCheckpointCodec, { buildToken: token, buildId, generation: 3 })).toContain('(rolloutRequested)')
+		expect(refused(gcpRunCheckpointCodec, { buildToken: token, buildId, previousRevision: '2' })).toContain('(rolloutRequested)')
 		// A revert needs a revision to go back to.
-		expect(refused(gcpRunCheckpointCodec, { buildToken: token, rolloutRequested: true, revertRequested: true })).toContain('(previousRevision)')
+		expect(refused(gcpRunCheckpointCodec, { buildToken: token, buildId, rolloutRequested: true, revertRequested: true })).toContain(
+			'(previousRevision)',
+		)
 		expect(refused(gcpRunCheckpointCodec, { migrationRequested: false })).toContain('(migrationRequested)')
 		// The migration Job's name is derived from the token, never stored.
 		expect(refused(gcpRunCheckpointCodec, { buildToken: token, jobName: 'm5-notes-prod-11111111' })).toContain('(jobName)')
@@ -141,7 +147,11 @@ describe('the Google Cloud codecs', () => {
 			{ codec: gcpAppArtifactCodec, payload: { ...artifact, healthPath: '/a/../b' }, field: 'healthPath' },
 			{ codec: gcpRunCheckpointCodec, payload: { buildToken: 'not-a-uuid' }, field: 'buildToken' },
 			{ codec: gcpRunCheckpointCodec, payload: { buildToken: token, buildId: 'builds/1' }, field: 'buildId' },
-			{ codec: gcpRunCheckpointCodec, payload: { buildToken: token, rolloutRequested: true, previousRevision: '07' }, field: 'previousRevision' },
+			{
+				codec: gcpRunCheckpointCodec,
+				payload: { buildToken: token, buildId, rolloutRequested: true, previousRevision: '07' },
+				field: 'previousRevision',
+			},
 		]
 		for (const { codec, payload, field } of cases) {
 			const message = refused(codec, { ...payload })
@@ -151,7 +161,7 @@ describe('the Google Cloud codecs', () => {
 	})
 
 	test('a generation is a positive integer JSON holds exactly', () => {
-		const rollout = { buildToken: token, rolloutRequested: true }
+		const rollout = { buildToken: token, buildId, rolloutRequested: true }
 		expect(gcpRunCheckpointCodec.decode({ ...rollout, generation: Number.MAX_SAFE_INTEGER })).toMatchObject({ generation: Number.MAX_SAFE_INTEGER })
 		for (const generation of [0, -1, 1.5, '3', Number.MAX_SAFE_INTEGER + 2]) {
 			expect(refused(gcpRunCheckpointCodec, { ...rollout, generation })).toContain('(generation)')
@@ -165,7 +175,7 @@ describe('the Google Cloud codecs', () => {
 		expect(gcpAppTargetCodec.decode({ ...target, projectId: `f${'a'.repeat(29)}` })).toMatchObject({ projectId: `f${'a'.repeat(29)}` })
 		expect(gcpNamespaceTargetCodec.decode({ ...namespace, kubernetesNamespace: 'n'.repeat(63) })).toMatchObject({ sizing: 'cheap' })
 		expect(refused(gcpNamespaceTargetCodec, { ...namespace, kubernetesNamespace: 'n'.repeat(64) })).toContain('(kubernetesNamespace)')
-		expect(refused(gcpRunCheckpointCodec, { buildToken: token, rolloutRequested: true, previousRevision: '1'.repeat(11) })).toContain(
+		expect(refused(gcpRunCheckpointCodec, { buildToken: token, buildId, rolloutRequested: true, previousRevision: '1'.repeat(11) })).toContain(
 			'(previousRevision)',
 		)
 		// The largest checkpoint this release writes is far below Control's limit.
@@ -189,6 +199,12 @@ describe('defineApp', () => {
 		expect(defineApp({ id: 'n'.repeat(GCP_APP_ID_MAX) }).id).toHaveLength(GCP_APP_ID_MAX)
 		// A DNS label takes a double hyphen, so the contract's rule is not narrowed there.
 		expect(defineApp({ id: 'a--b' }).id).toBe('a--b')
+		// A label value ends with a letter or a digit, and the id is the value of its environments' labels.
+		expect(() => defineApp({ id: 'notes-' })).toThrow('does not end with a hyphen')
 		expect(isGcpAppConfig({ id: 'notes' })).toBe(false)
+		// A config built without `defineApp` is held to the same rule.
+		const marked = defineApp({ id: 'notes' })
+		expect(isGcpAppConfig({ ...marked, id: 'notes-' })).toBe(false)
+		expect(isGcpAppConfig({ ...marked, id: 'n'.repeat(GCP_APP_ID_MAX + 1) })).toBe(false)
 	})
 })
