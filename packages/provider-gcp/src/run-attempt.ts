@@ -11,17 +11,20 @@
 // - A migration is never stopped, by a cancel or by a run given up: it runs to its end under the application's migration
 //   lock, which a later deploy's migration waits for (as on AWS and Azure).
 // - The verdict of a submitted run is its own rollout's: the Deployment's, while its pod template carries the run's
-//   token. A Deployment that carries another token is no verdict before the run's write is known to have landed
-//   (`generation`), and means the run's version was replaced after it.
+//   token. A Deployment that carries another token is no verdict before the run's write is known to have landed (its
+//   `generation` was recorded, or a kept ReplicaSet carries the token), and means the run's version was replaced after it.
 // - Kubernetes never rolls back by itself, so whoever reads the run's rollout as failed writes the previous revision back
 //   (`previousRevision`), the live run or a recovery alike, and then answers that the run failed. The Deployment is the
 //   record of it: once reverted it no longer carries the run's token, so nobody reverts twice, and one that carries
 //   another run's token is never taken back. A revert that fails keeps the run unsettled, and the next read tries again.
+// - A rollout still moving at the run's deadline is given up and stays as it is: the run fails, nothing is put back, and
+//   nobody reads it again. The earlier version keeps its pods while the new one is not ready, and the next deploy records
+//   that one as the revision to go back to (`servingRevision`), never the version given up.
 // - Cancellation never implies a rollback: a cancel during a rollout waits for the rollout's own verdict.
 //
 // UNVERIFIED: as `@fabrika/kubernetes`' `workloads.ts` says of the rollout's status and the revert; no cluster was used.
 
-import { type KubernetesClient, readDeployment, revertDeployment, rolloutState, templateAnnotation } from '@fabrika/kubernetes'
+import { hasKeptVersion, type KubernetesClient, readDeployment, revertDeployment, rolloutState, templateAnnotation } from '@fabrika/kubernetes'
 import type { JsonValue, RunAttempt, RunObservation } from '@fabrika/provider-contract'
 import { GCP_BUILD_QUEUE_SECONDS, GCP_BUILD_TIMEOUT_SECONDS, gcpBuildTag } from './build'
 import { type GcpRunCheckpoint, gcpRunCheckpointCodec } from './codecs'
@@ -99,7 +102,9 @@ export function gcpRunAttempt(input: GcpRunAttemptInput): RunAttempt<RecordedChe
 		// A write whose answer was lost may still land, so only a landed one is ever missed.
 		if (deployment === null) return landed ? { state: 'absent' } : { state: 'pending', status: UNCONFIRMED }
 		if (templateAnnotation(deployment, GCP_LABELS.run) !== checkpoint.buildToken) {
-			if (!landed) return { state: 'pending', status: UNCONFIRMED }
+			// A kept version with the run's token shows a write that landed and was put back, though its answer was lost.
+			const written = landed || await hasKeptVersion(kubernetes, namespace, deployment, GCP_LABELS.run, checkpoint.buildToken, signal)
+			if (!written) return { state: 'pending', status: UNCONFIRMED }
 			return { state: 'failed', reason: `gcp: the Deployment ${name} no longer runs this version: it was put back or replaced` }
 		}
 		switch (rolloutState(deployment)) {

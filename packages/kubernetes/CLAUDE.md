@@ -40,8 +40,11 @@ bun test
   recorded revision, as its number or in its `revision-history`, has its template applied back under Fabrika's field
   manager with the read `resourceVersion` as a precondition, so a write in between is a `Conflict`, never lost; a
   template that is that revision's already is left alone, so a successor never writes it twice; with `from`, a template
-  written since the caller's read is not taken back), `readIdentity` and `listIdentities` (an object's name, `uid` and
-  labels, never a Secret's data), `unmentionedNames` (which names no kept version refers to) and `readJob` and
+  written since the caller's read is not taken back), `servingRevision` (the revision to go back to: the Deployment's own
+  once it completed, else the first made of the versions with an available pod), `hasKeptVersion` (a write landed, told
+  by the ReplicaSet made of it), `deniesAllIngress` (a default-deny policy checked by content), `readIdentity` and
+  `listIdentities` (an object's name, `uid` and labels, read as metadata alone, so a Secret's data never leaves the
+  server), `unmentionedNames` (which names no kept version refers to) and `readJob` and
   `jobState` (only the `Complete` or `Failed` condition ends a Job; a Job that is gone after its create was requested is
   an unknown outcome, never a reason to create it again).
 - **`json.ts`**: `canonicalJson`, JSON compared by value (keys sorted), for the revert's and the fake's comparisons.
