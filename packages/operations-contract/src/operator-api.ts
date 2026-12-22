@@ -12,9 +12,17 @@ export type OperationsAlertKind =
 
 export type OperationsHealthState = 'healthy' | 'degraded' | 'failed' | 'stale' | 'unavailable'
 
+/**
+ * The environment of the installation's own source, for signals that belong to no application. The leading underscore
+ * is outside the catalog's coordinate pattern, so no application environment can ever have it; a console names this
+ * source instead of showing the coordinate.
+ */
+export const INSTALLATION_ENVIRONMENT = '_installation'
+
 export interface OperationsSourceSummaryDto {
 	id: string
 	appId: string
+	/** An application's environment, or `INSTALLATION_ENVIRONMENT` for the installation's own source. */
 	environment: string
 	serviceKey: string
 	displayName: string

@@ -5,7 +5,13 @@ import { buildRouteTree, createMemoryNavigationAdapter, Router } from '@buzola/r
 import { BuzolaProvider } from '@buzola/router/react'
 import type { RpcFetch } from '@fabrika/app'
 import type { AppDto, AppEnvDto, AppSecretDto, ConsoleAccessDto, DataOperationDto } from '@fabrika/control-contract'
-import type { OperationsHealthState, OperationsIssueSummaryDto, OperationsSourceHealthDto } from '@fabrika/operations-contract/operator-api'
+import {
+	INSTALLATION_ENVIRONMENT,
+	type OperationsHealthCheckDto,
+	type OperationsHealthState,
+	type OperationsIssueSummaryDto,
+	type OperationsSourceHealthDto,
+} from '@fabrika/operations-contract/operator-api'
 import { describe, expect, test } from 'bun:test'
 import type { ReactNode } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
@@ -26,7 +32,7 @@ import appPage, { EnvironmentRow } from '../routes/apps/detail'
 import appsPage, { ApplicationStates, environmentsFailure, type EnvironmentsRead, waitingByApp } from '../routes/apps/index'
 import secretsPage from '../routes/apps/secrets'
 import errorsPage from '../routes/operations/errors/index'
-import healthPage from '../routes/operations/health/index'
+import healthPage, { sortedRows, sourceNote, sourceRow } from '../routes/operations/health/index'
 import runsPage from '../routes/runs/index'
 
 const pageRegistry = {
@@ -413,6 +419,52 @@ const errorsCell = (html: string, appId: string, env: string): string => {
 	const row = html.split(/<tr[ >]/).find((candidate) => candidate.includes(`href="/apps/${appId}"`) && candidate.includes(`>${env}<`)) ?? ''
 	return row.slice(row.lastIndexOf('<td>'))
 }
+
+describe('the Health page', () => {
+	test('one lamp per source says its state and why, and the sources in trouble come first', () => {
+		const rows = sortedRows([source('crm', 'prod', 'healthy'), source('crm', 'test', 'failed'), source('notes', 'prod', 'degraded')], 0)
+		expect(rows.map((row) => [row.source.source.id, row.lamp, row.text])).toEqual([
+			['src-crm-test', 'stop', 'Telemetry failed'],
+			['src-notes-prod', 'run', 'Telemetry degraded'],
+			['src-crm-prod', 'ok', 'Telemetry healthy'],
+		])
+	})
+
+	test('a stale signal is trouble and sorts ahead of a disabled source listed before it', () => {
+		const disabled = source('crm', 'prod', 'healthy')
+		const rows = sortedRows([{ ...disabled, source: { ...disabled.source, enabled: false } }, source('notes', 'prod', 'stale')], 0)
+		expect(rows.map((row) => row.text)).toEqual(['Telemetry stale', 'Disabled'])
+	})
+
+	test('an HTTP check worse than the telemetry is the reason the lamp gives', () => {
+		const check: OperationsHealthCheckDto = {
+			id: 'check',
+			sourceId: 'src-crm-prod',
+			path: '/healthz',
+			enabled: true,
+			intervalMs: 30_000,
+			timeoutMs: 5_000,
+			expectedStatus: 200,
+			failureThreshold: 3,
+			recoveryThreshold: 2,
+			staleAfterMs: 90_000,
+			current: { state: 'failed', observedAt: 1_000, latencyMs: 2, detailCode: 'http_500', consecutiveFailures: 3, consecutiveSuccesses: 0 },
+			history: [],
+		}
+		const failing = { ...source('crm', 'prod', 'healthy'), httpChecks: [check] }
+		expect(sourceRow(failing, 2_000)).toMatchObject({ lamp: 'stop', text: 'HTTP failing', telemetry: 'healthy' })
+	})
+
+	test("the installation's own source is named, not shown by its reserved coordinate", () => {
+		expect(sourceNote(source('iam', INSTALLATION_ENVIRONMENT, 'healthy'))).toBe('the installation itself')
+		expect(sourceNote(source('crm', 'prod', 'healthy'))).toBe('prod · app')
+	})
+
+	test('a disabled source is quiet, whatever its telemetry said', () => {
+		const disabled = source('crm', 'prod', 'failed')
+		expect(sourceRow({ ...disabled, source: { ...disabled.source, enabled: false } }, 0)).toMatchObject({ lamp: 'idle', text: 'Disabled' })
+	})
+})
 
 describe('a row that opens its application', () => {
 	test('holds exactly one way in, the stretched subject link', async () => {
