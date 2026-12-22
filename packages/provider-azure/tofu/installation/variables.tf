@@ -74,6 +74,17 @@ variable "address_space" {
   }
 }
 
+variable "platform_address_space" {
+  description = "The IPv4 range of the platform's own network, a /16 to /22 on its network address, apart from address_space."
+  type        = string
+  default     = "10.81.0.0/16"
+
+  validation {
+    condition     = can(regex("^([0-9]{1,3}\\.){3}[0-9]{1,3}/(1[6-9]|2[0-2])$", var.platform_address_space)) && can(cidrhost(var.platform_address_space, 0)) && try(cidrhost(var.platform_address_space, 0) == split("/", var.platform_address_space)[0], false)
+    error_message = "platform_address_space is an IPv4 range of /16 to /22 on its network address, such as 10.81.0.0/16."
+  }
+}
+
 variable "control_identity" {
   description = "The user-assigned identity Control acts as."
   type        = string

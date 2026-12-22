@@ -52,6 +52,15 @@ export function isNetworkAddress(range: string): boolean {
 	return address % 2 ** (32 - length) === 0
 }
 
+/** A managed environment's properties in the subnet `subnetId`: a namespace's here, the platform's own in its template. */
+export const managedEnvironmentProperties = (subnetId: string) => ({
+	// Not internal: a proxy is the one app with external ingress; every other app's is internal.
+	vnetConfiguration: { infrastructureSubnetId: subnetId, internal: false },
+	workloadProfiles: [{ name: 'Consumption', workloadProfileType: 'Consumption' }],
+	appLogsConfiguration: { destination: 'azure-monitor' },
+	zoneRedundant: false,
+})
+
 export type PlacementState = 'succeeded' | 'inProgress' | 'failed'
 
 export interface Subnet {
@@ -207,16 +216,7 @@ export function placementClient(options: ArmClientOptions, scope: ArmScope): Pla
 		},
 		async putManagedEnvironment(name, spec, signal) {
 			if (!LOCATION.test(spec.location)) throw new Error('placement: the location is not a name')
-			const body = {
-				location: spec.location,
-				properties: {
-					// Not internal: the namespace's proxy is the one app with external ingress; every application's is internal.
-					vnetConfiguration: { infrastructureSubnetId: spec.subnetId, internal: false },
-					workloadProfiles: [{ name: 'Consumption', workloadProfileType: 'Consumption' }],
-					appLogsConfiguration: { destination: 'azure-monitor' },
-					zoneRedundant: false,
-				},
-			}
+			const body = { location: spec.location, properties: managedEnvironmentProperties(spec.subnetId) }
 			const request = { method: 'PUT', path: environmentPath(name), apiVersion: MANAGED_ENVIRONMENT_API_VERSION, body } as const
 			return environmentOf((await arm.call('ManagedEnvironments.CreateOrUpdate', request, environmentSchema, signal)).value)
 		},

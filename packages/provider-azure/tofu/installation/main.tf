@@ -1,6 +1,6 @@
 # The installation's foundation, as `fabrika platform plan --provider=azure` renders it for Resource Manager
 # (`src/installation/template.ts`), for an operator who applies it with OpenTofu instead. The platform's group with
-# Control's identity; the applications' group with the virtual network, the registry in the ABAC repository mode,
+# Control's identity and the platform's network, managed environment and logs (`platform.tf`); the applications' group with the virtual network, the registry in the ABAC repository mode,
 # Control's custom role of that group and its two conditioned roles on the registry (`src/installation/model.ts` says
 # why two groups). The role's actions, the conditions and the registry's settings are the template's, read from
 # `generated/foundation.json`, which the renderer writes (never edit it by hand).

@@ -23,7 +23,8 @@ The foundation the template holds:
 
 - the applications' resource group, which holds nothing else: Control's role covers every container app, job and
   identity in it;
-- the platform's resource group, which Control's role does not reach, with Control's user-assigned identity in it;
+- the platform's resource group, which Control's role does not reach, with Control's user-assigned identity in it and, in
+  `platform.tf`, the platform's own network, managed environment, Log Analytics workspace and diagnostic setting;
 - the virtual network with no subnet of its own; every subnet in it is a namespace's, made by Control, and the module
   ignores them (`ignore_changes = [subnet]`) so an apply never removes one;
 - the registry, in the ABAC repository mode, with no admin user and no anonymous pull;
@@ -40,7 +41,8 @@ tofu apply -var-file=installation.tfvars
 ```
 
 `installation.tfvars` names `subscription_id`, `resource_group`, `location` and `registry`;
-`platform_resource_group`, `virtual_network`, `address_space` and `control_identity` have the template path's defaults.
+`platform_resource_group`, `virtual_network`, `address_space`, `platform_address_space` and `control_identity` have the
+template path's defaults.
 Each is held to the form the installation model holds it to. Applying needs what the template's deployment needs: the
 right to create resource groups in the subscription and to define and assign roles in them (Owner, or User Access
 Administrator beside Contributor).
@@ -58,7 +60,7 @@ The registry leaves anonymous pull to the provider's default, off. A preconditio
 
 ## Generated, never edited
 
-`installation/generated/foundation.json` holds the custom role's actions, both conditions, the built-in role ids and
-the registry's settings, read out of the rendered template; `bun run --filter @fabrika/provider-azure tofu:foundation`
+`installation/generated/foundation.json` holds the custom role's actions, both conditions, the built-in role ids,
+the registry's settings and those of the platform's network, environment and logs, read out of the rendered template; `bun run --filter @fabrika/provider-azure tofu:foundation`
 rewrites it, and `src/tofu/__tests__/foundation.test.ts` fails while it is stale. A change to the template's rights
 regenerates it in the same commit.

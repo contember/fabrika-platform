@@ -14,6 +14,7 @@ import { IDENTITY_NAME, isNetworkAddress, LOCATION, NETWORK_NAME } from '../azur
 
 export const AZURE_DEFAULT_VIRTUAL_NETWORK = 'fabrika'
 export const AZURE_DEFAULT_ADDRESS_SPACE = '10.80.0.0/16'
+export const AZURE_DEFAULT_PLATFORM_ADDRESS_SPACE = '10.81.0.0/16'
 export const AZURE_DEFAULT_CONTROL_IDENTITY = 'fabrika-control'
 /** The platform's group, when the operator names none: the applications' group's name with this suffix. */
 export const AZURE_PLATFORM_GROUP_SUFFIX = '-platform'
@@ -32,6 +33,11 @@ export interface AzureInstallationModel {
 	readonly virtualNetwork: string
 	/** The virtual network's address range. Every namespace's subnet is a prefix inside it. */
 	readonly addressSpace: string
+	/**
+	 * The address range of the platform's own network, apart from the applications': a network's range is hard to change
+	 * once it holds a database, and two that overlap can never be peered.
+	 */
+	readonly platformAddressSpace: string
 	/** The user-assigned identity Control acts as, in the platform's group. */
 	readonly controlIdentity: string
 }
@@ -40,7 +46,27 @@ export type AzureInstallationChoices = Pick<AzureInstallationModel, 'location' |
 	readonly platformResourceGroup?: string
 	readonly virtualNetwork?: string
 	readonly addressSpace?: string
+	readonly platformAddressSpace?: string
 	readonly controlIdentity?: string
+}
+
+/** The /24 subnets of the platform's network, by their place in its range. A /22, the smallest range, holds four. */
+const PLATFORM_SUBNETS = { environment: 0 } as const
+
+/** The prefix of one of the platform's subnets: the range is on its network address, so the third octet has room for all. */
+export function platformSubnetPrefix(model: Pick<AzureInstallationModel, 'platformAddressSpace'>, subnet: keyof typeof PLATFORM_SUBNETS): string {
+	const [first, second, third] = model.platformAddressSpace.split('.')
+	return `${first}.${second}.${Number(third) + PLATFORM_SUBNETS[subnet]}.0/24`
+}
+
+/** Whether two ranges, each on its network address, share an address: whether they agree under the shorter prefix. */
+function overlap(one: string, other: string): boolean {
+	const parsed = [one, other].map((range) => {
+		const [address = '', length = ''] = range.split('/')
+		return { address: address.split('.').reduce((sum, octet) => sum * 256 + Number(octet), 0), length: Number(length) }
+	})
+	const size = 2 ** (32 - Math.min(...parsed.map((range) => range.length)))
+	return new Set(parsed.map((range) => Math.floor(range.address / size))).size === 1
 }
 
 /** Whether `range` is an IPv4 range of the accepted sizes whose address has no bit set below its prefix. */
@@ -55,6 +81,7 @@ export function azureInstallationModel(choices: AzureInstallationChoices): Azure
 		registry: choices.registry,
 		virtualNetwork: choices.virtualNetwork ?? AZURE_DEFAULT_VIRTUAL_NETWORK,
 		addressSpace: choices.addressSpace ?? AZURE_DEFAULT_ADDRESS_SPACE,
+		platformAddressSpace: choices.platformAddressSpace ?? AZURE_DEFAULT_PLATFORM_ADDRESS_SPACE,
 		controlIdentity: choices.controlIdentity ?? AZURE_DEFAULT_CONTROL_IDENTITY,
 	}
 	const refuse = (what: string): never => {
@@ -76,6 +103,12 @@ export function azureInstallationModel(choices: AzureInstallationChoices): Azure
 	if (!REGISTRY.test(model.registry)) refuse('the registry is not 5 to 50 lowercase letters and digits')
 	if (!NETWORK_NAME.test(model.virtualNetwork)) refuse('the virtual network is not a name')
 	if (!isAddressSpace(model.addressSpace)) refuse('the address space is not an IPv4 range of /16 to /22 on its network address')
+	if (!isAddressSpace(model.platformAddressSpace)) {
+		refuse("the platform's address space is not an IPv4 range of /16 to /22 on its network address")
+	}
+	if (overlap(model.addressSpace, model.platformAddressSpace)) {
+		refuse("the platform's address space overlaps the applications': name a range apart from it")
+	}
 	if (!IDENTITY_NAME.test(model.controlIdentity)) refuse("Control's identity is not a name")
 	return model
 }

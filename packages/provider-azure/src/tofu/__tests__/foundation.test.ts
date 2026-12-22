@@ -22,6 +22,14 @@ describe("the OpenTofu module's facts", () => {
 			repository_writer: { role_id: REPOSITORY_WRITER_ROLE, condition: repositoryWriteCondition(), condition_version: '2.0' },
 			repository_reader_role_id: REPOSITORY_READER_ROLE,
 			registry: { sku: 'Basic', admin_enabled: false, anonymous_pull_enabled: false, role_assignment_mode: 'AbacRepositoryPermissions' },
+			platform: {
+				name: 'fabrika-platform',
+				environment_subnet: { name: 'environment', delegation: 'Microsoft.App/environments', default_outbound_access: true },
+				workload_profile: { name: 'Consumption', type: 'Consumption' },
+				logs_destination: 'azure-monitor',
+				workspace: { sku: 'PerGB2018', retention_days: 30, local_authentication: false },
+				log_categories: ['ContainerAppConsoleLogs', 'ContainerAppSystemLogs'],
+			},
 			coordinates_version: AZURE_COORDINATES_VERSION,
 		})
 	})

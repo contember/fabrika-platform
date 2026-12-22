@@ -9,8 +9,9 @@ are listed in `docs/reference/azure-platform.md`.
 
 - **Two resource groups** of its own, in one subscription and one location. The applications' group holds the network,
   the registry and what Control makes for namespaces and applications. Control's role covers every container app, job,
-  managed environment and identity in it, so put nothing else there. The platform's group holds Control's identity and,
-  when they are built, the platform's own services: Control's role does not reach it.
+  managed environment and identity in it, so put nothing else there. The platform's group holds Control's identity, the
+  network, managed environment and logs of the platform's own services and, when they are built, those services:
+  Control's role does not reach it.
 - **One more resource group per namespace, which Azure makes and manages** (`ME_…` by default) for each managed
   environment in a network of your own, with a load balancer and public addresses in it. So an installation occupies,
   and is billed for, more than its two groups.
@@ -35,8 +36,8 @@ workflow. So today nothing serves the console, and an application deployed into 
 
 1. Choose the subscription, the name of a new resource group for the applications, the location and a registry name
    (5 to 50 lowercase letters and digits, unique across Azure). The platform's group is the applications' group's name
-   with `-platform`, the virtual network is `fabrika` on `10.80.0.0/16` and Control's identity is `fabrika-control`
-   unless you name others. Neither group may exist with anything else in it.
+   with `-platform`, the virtual network is `fabrika` on `10.80.0.0/16`, the platform's own network is on
+   `10.81.0.0/16` and Control's identity is `fabrika-control` unless you name others. The two ranges must not overlap. Neither group may exist with anything else in it.
 2. Print the template. This calls nothing, and the template does not name the subscription: it applies to whichever
    one it is deployed at.
 
@@ -45,7 +46,8 @@ workflow. So today nothing serves the console, and an application deployed into 
    ```
 
 3. Read `foundation.json`. It makes the two resource groups and fills each by a nested deployment: the platform's with
-   Control's identity, the applications' with the virtual network, the registry, a custom role for that identity, and
+   Control's identity, a network, a managed environment, a Log Analytics workspace and a diagnostic setting between the
+   two, the applications' with the virtual network, the registry, a custom role for that identity, and
    three role assignments.
 4. Deploy the template at the subscription with your own tools and your own sign-in, for example
    `az deployment sub create --location <location> --template-file foundation.json`. It creates both groups; fabrika

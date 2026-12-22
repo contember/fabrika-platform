@@ -45,5 +45,27 @@
 		"anonymous_pull_enabled": false,
 		"role_assignment_mode": "AbacRepositoryPermissions"
 	},
+	"platform": {
+		"name": "fabrika-platform",
+		"environment_subnet": {
+			"name": "environment",
+			"delegation": "Microsoft.App/environments",
+			"default_outbound_access": true
+		},
+		"workload_profile": {
+			"name": "Consumption",
+			"type": "Consumption"
+		},
+		"logs_destination": "azure-monitor",
+		"workspace": {
+			"sku": "PerGB2018",
+			"retention_days": 30,
+			"local_authentication": false
+		},
+		"log_categories": [
+			"ContainerAppConsoleLogs",
+			"ContainerAppSystemLogs"
+		]
+	},
 	"coordinates_version": 1
 }

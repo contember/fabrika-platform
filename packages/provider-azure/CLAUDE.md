@@ -57,8 +57,9 @@ bun test
   identities and the conditioned role assignment, each provisioning state an open word.
 - **`installation/`** (`@fabrika/provider-azure/installation`): `installationCli` with `plan` and `guide` only, neither
   of which calls Azure. `model.ts` checks an operator's choices, `template.ts` renders the foundation's Resource
-  Manager template from them, deployed at the subscription into two resource groups: the platform's (Control's identity)
-  and the applications' (network, registry, Control's custom role and three role assignments: the role, the conditioned
+  Manager template from them, deployed at the subscription into two resource groups: the platform's
+  (`platform-template.ts`: Control's identity, and the platform services' network, managed environment and logs) and the
+  applications' (network, registry, Control's custom role and three role assignments: the role, the conditioned
   right to assign the repository reader, and the repository writer on `fabrika/apps/` that a build pushes with).
   **A platform resource goes into the platform's group, never the applications'**: Control's role covers every app, job
   and identity of the latter. `guide.md` is the operator's procedure and says plainly what is not built. A new command goes into `COMMANDS` and the usage

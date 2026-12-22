@@ -15,10 +15,12 @@ Commands:
   fabrika platform guide --provider=azure
   fabrika platform plan  --provider=azure --location=<location> --resource-group=<name> --registry=<name>
                          [--platform-resource-group=<name>] [--virtual-network=<name>]
-                         [--address-space=<a /16 to /22>] [--control-identity=<name>]
+                         [--address-space=<a /16 to /22>] [--platform-address-space=<a /16 to /22>]
+                         [--control-identity=<name>]
 
 \`plan\` prints the Resource Manager template of the installation's foundation (its two resource groups, the virtual
-network, the registry, Control's identity and its rights) and calls nothing. The template is deployed at the
+network, the registry, Control's identity and its rights, and the network, the managed environment and the logs of the
+platform's own services) and calls nothing. The template is deployed at the
 subscription, names none, and its outputs name it. Each option is also read from the variable beside it:
   --location                 FABRIKA_AZURE_LOCATION                  such as germanywestcentral
   --resource-group           FABRIKA_AZURE_RESOURCE_GROUP            the applications' group, which Control acts in
@@ -26,6 +28,7 @@ subscription, names none, and its outputs name it. Each option is also read from
   --platform-resource-group  FABRIKA_AZURE_PLATFORM_RESOURCE_GROUP   the platform's group, <resource group>-platform unless named
   --virtual-network          FABRIKA_AZURE_VIRTUAL_NETWORK           fabrika unless named
   --address-space            FABRIKA_AZURE_ADDRESS_SPACE             10.80.0.0/16 unless named
+  --platform-address-space   FABRIKA_AZURE_PLATFORM_ADDRESS_SPACE    10.81.0.0/16 unless named, apart from --address-space
   --control-identity         FABRIKA_AZURE_CONTROL_IDENTITY          fabrika-control unless named
 `
 
@@ -42,6 +45,7 @@ const PLAN_OPTIONS = {
 	registry: 'FABRIKA_AZURE_REGISTRY',
 	'virtual-network': 'FABRIKA_AZURE_VIRTUAL_NETWORK',
 	'address-space': 'FABRIKA_AZURE_ADDRESS_SPACE',
+	'platform-address-space': 'FABRIKA_AZURE_PLATFORM_ADDRESS_SPACE',
 	'control-identity': 'FABRIKA_AZURE_CONTROL_IDENTITY',
 } as const
 
@@ -79,6 +83,7 @@ export function parseAzurePlanArgs(
 	const platformResourceGroup = read('platform-resource-group')
 	const virtualNetwork = read('virtual-network')
 	const addressSpace = read('address-space')
+	const platformAddressSpace = read('platform-address-space')
 	const controlIdentity = read('control-identity')
 	return {
 		location: required('location'),
@@ -87,6 +92,7 @@ export function parseAzurePlanArgs(
 		...(platformResourceGroup === undefined ? {} : { platformResourceGroup }),
 		...(virtualNetwork === undefined ? {} : { virtualNetwork }),
 		...(addressSpace === undefined ? {} : { addressSpace }),
+		...(platformAddressSpace === undefined ? {} : { platformAddressSpace }),
 		...(controlIdentity === undefined ? {} : { controlIdentity }),
 	}
 }
@@ -115,13 +121,13 @@ export const installationCli: InstallationCli = {
 	},
 }
 
+export type { AzureGroupTemplate } from './group-template'
 export { type AzureInstallationChoices, type AzureInstallationModel, azureInstallationModel } from './model'
+export { azurePlatformGroupTemplate } from './platform-template'
 export {
 	azureApplicationsGroupTemplate,
 	type AzureFoundationTemplate,
 	azureFoundationTemplate,
-	type AzureGroupTemplate,
-	azurePlatformGroupTemplate,
 	CONTROL_ACTIONS,
 	roleAssignerCondition,
 } from './template'

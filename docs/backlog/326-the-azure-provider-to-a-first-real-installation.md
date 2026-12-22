@@ -28,9 +28,9 @@ In the order an operator meets them; each is done when its part of the reference
    (`packages/provider-azure/tofu/`) and both forms answer the `fabrika_coordinates` envelope, read strictly; the
    module still needs its lock file and its parity test in CI's `tofu` job, which need a machine where tofu reaches
    the registry. The platform has a resource group of its own, which Control's custom role does not reach, with
-   Control's identity in it. Missing in that group: the platform's network, its Container Apps environment and subnet, PostgreSQL Flexible Server (VNet-integrated, its delegated subnet and private DNS zone), the storage
-   account with Control's run logs and Operations' blobs, one identity per platform service with its roles, Log
-   Analytics, each in both forms with the module's rights generated from the same renderer.
+   Control's identity in it, the platform's network, its Container Apps environment and its logs. Missing in that
+   group: PostgreSQL Flexible Server (VNet-integrated, its delegated subnet and private DNS zone), the storage account
+   with Control's run logs and Operations' blobs, one identity per platform service with its roles, each in both forms with the module's rights generated from the same renderer.
 2. **No object store on Blob Storage** (shared prerequisite N6 in [cloud-providers.md](../ideas/cloud-providers.md)):
    the platform's run logs and Operations' payloads have no Azure `BlobStore`, so the platform's services cannot start
    on Azure. Over the Blob REST API with the managed identity's Entra tokens.

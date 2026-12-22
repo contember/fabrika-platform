@@ -4,15 +4,15 @@
 import { describe, expect, test } from 'bun:test'
 import { REPOSITORY_READER_ROLE } from '../azure/placement'
 import { azurePlanOutput, installationCli, parseAzurePlanArgs, readAzureInstallationGuide } from '../installation'
-import { type AzureInstallationChoices, azureInstallationModel } from '../installation/model'
+import type { AzureGroupTemplate } from '../installation/group-template'
+import { type AzureInstallationChoices, azureInstallationModel, platformSubnetPrefix } from '../installation/model'
+import { azurePlatformGroupTemplate } from '../installation/platform-template'
 import {
 	AZURE_APPLICATIONS_DEPLOYMENT,
 	AZURE_PLATFORM_DEPLOYMENT,
 	azureApplicationsGroupTemplate,
 	type AzureFoundationTemplate,
 	azureFoundationTemplate,
-	type AzureGroupTemplate,
-	azurePlatformGroupTemplate,
 	CONTROL_ACTIONS,
 	CONTROL_PRINCIPAL_PARAMETER,
 	CONTROL_REPOSITORY_PREFIX,
@@ -35,6 +35,7 @@ describe('the installation model', () => {
 			platformResourceGroup: 'fabrika-prod-platform',
 			virtualNetwork: 'fabrika',
 			addressSpace: '10.80.0.0/16',
+			platformAddressSpace: '10.81.0.0/16',
 			controlIdentity: 'fabrika-control',
 		})
 		expect(azureInstallationModel({ ...choices, platformResourceGroup: 'fabrika-core' }).platformResourceGroup).toBe('fabrika-core')
@@ -52,6 +53,12 @@ describe('the installation model', () => {
 			[{ addressSpace: '10.80.0.0/8' }, 'address space'],
 			[{ addressSpace: '10.80.1.0/16' }, 'address space'],
 			[{ addressSpace: '300.80.0.0/16' }, 'address space'],
+			[{ platformAddressSpace: '10.81.0.0/23' }, "the platform's address space is not"],
+			[{ platformAddressSpace: '10.81.1.0/22' }, "the platform's address space is not"],
+			// The same range, one inside the other either way round, and the applications' moved onto the platform's default.
+			[{ platformAddressSpace: '10.80.0.0/16' }, 'overlaps'],
+			[{ platformAddressSpace: '10.80.252.0/22' }, 'overlaps'],
+			[{ addressSpace: '10.81.252.0/22' }, 'overlaps'],
 			[{ controlIdentity: "id']" }, "Control's identity"],
 		]
 		for (const [change, named] of cases) {
@@ -65,6 +72,12 @@ describe('the installation model', () => {
 			for (const value of Object.values(change)) expect(message).not.toContain(value)
 		}
 		expect(azureInstallationModel({ ...choices, addressSpace: '10.80.4.0/22' }).addressSpace).toBe('10.80.4.0/22')
+	})
+
+	test("takes neighbouring ranges and gives the platform's subnet the first /24 of its own", () => {
+		const model = azureInstallationModel({ ...choices, addressSpace: '10.80.0.0/22', platformAddressSpace: '10.80.4.0/22' })
+		expect(platformSubnetPrefix(model, 'environment')).toBe('10.80.4.0/24')
+		expect(platformSubnetPrefix(azureInstallationModel(choices), 'environment')).toBe('10.81.0.0/24')
 	})
 
 	test("asks for the platform's group by name when the default would be too long", () => {
@@ -124,10 +137,57 @@ describe('the foundation template', () => {
 	})
 
 	test("holds Control's identity in the platform's group, out of the applications' group", () => {
-		expect(platform.resources).toHaveLength(1)
+		expect(platform.resources).toHaveLength(5)
 		expect(ofType('Microsoft.ManagedIdentity/userAssignedIdentities', platform)).toMatchObject([{ name: 'fabrika-control' }])
 		expect(ofType('Microsoft.ManagedIdentity/userAssignedIdentities')).toEqual([])
 		expect(Object.keys(platform.outputs).sort()).toEqual(['controlClientId', 'controlIdentityId', 'controlPrincipalId'])
+	})
+
+	test("holds the platform's environment in a network of its own and sends its logs to a workspace without a key", () => {
+		const network = "resourceId('Microsoft.Network/virtualNetworks', 'fabrika-platform')"
+		const environment = "resourceId('Microsoft.App/managedEnvironments', 'fabrika-platform')"
+		const workspace = "resourceId('Microsoft.OperationalInsights/workspaces', 'fabrika-platform')"
+		expect(ofType('Microsoft.Network/virtualNetworks', platform)).toMatchObject([
+			{
+				name: 'fabrika-platform',
+				properties: {
+					addressSpace: { addressPrefixes: ['10.81.0.0/16'] },
+					subnets: [
+						{
+							name: 'environment',
+							properties: { addressPrefix: '10.81.0.0/24', delegations: [{ properties: { serviceName: 'Microsoft.App/environments' } }] },
+						},
+					],
+				},
+			},
+		])
+		expect(ofType('Microsoft.App/managedEnvironments', platform)).toMatchObject([
+			{
+				dependsOn: [`[${network}]`],
+				properties: {
+					vnetConfiguration: {
+						infrastructureSubnetId: "[resourceId('Microsoft.Network/virtualNetworks/subnets', 'fabrika-platform', 'environment')]",
+						internal: false,
+					},
+					appLogsConfiguration: { destination: 'azure-monitor' },
+				},
+			},
+		])
+		expect(ofType('Microsoft.OperationalInsights/workspaces', platform)).toMatchObject([
+			{ properties: { retentionInDays: 30, features: { disableLocalAuth: true } } },
+		])
+		expect(ofType('Microsoft.Insights/diagnosticSettings', platform)).toMatchObject([
+			{
+				scope: 'Microsoft.App/managedEnvironments/fabrika-platform',
+				dependsOn: [`[${environment}]`, `[${workspace}]`],
+				properties: {
+					workspaceId: `[${workspace}]`,
+					logs: [{ category: 'ContainerAppConsoleLogs', enabled: true }, { category: 'ContainerAppSystemLogs', enabled: true }],
+				},
+			},
+		])
+		// No key of the workspace is read anywhere in the template.
+		expect(JSON.stringify(foundation)).not.toMatch(/listKeys|sharedKey/i)
 	})
 
 	test('holds the network without a subnet and the registry in the conditioned mode', () => {
@@ -228,6 +288,7 @@ describe('the commands', () => {
 		expect(parseAzurePlanArgs([...ARGV, '--address-space=10.90.0.0/16'], variables).addressSpace).toBe('10.90.0.0/16')
 		expect(parseAzurePlanArgs([...ARGV, '--platform-resource-group=fabrika-core'], variables).platformResourceGroup).toBe('fabrika-core')
 		expect(parseAzurePlanArgs(ARGV, { ...variables, FABRIKA_AZURE_PLATFORM_RESOURCE_GROUP: 'core' }).platformResourceGroup).toBe('core')
+		expect(parseAzurePlanArgs([...ARGV, '--platform-address-space=10.91.0.0/16'], variables).platformAddressSpace).toBe('10.91.0.0/16')
 		expect(parseAzurePlanArgs(ARGV, variables)).not.toHaveProperty('platformResourceGroup')
 	})
 

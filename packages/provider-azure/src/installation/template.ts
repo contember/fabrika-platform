@@ -3,9 +3,8 @@
 // deploys it at the subscription (`az deployment sub create`); nothing here calls Azure. It makes the installation's
 // two resource groups (`model.ts` says why two) and deploys one nested template into each, the platform's first.
 //
-// The platform's group (`azurePlatformGroupTemplate`):
-// - Control's user-assigned identity. Here and not in the applications' group, so Control's role, which covers every
-//   identity of that group, never reaches its own identity.
+// The platform's group (`azurePlatformGroupTemplate`, in `platform-template.ts`): Control's identity, and the network,
+// the managed environment and the logs of the platform's own services.
 //
 // The applications' group (`azureApplicationsGroupTemplate`), given Control's principal by the platform's deployment:
 // - The virtual network, with no subnet of its own: every namespace's subnet is made in it by Control.
@@ -21,8 +20,8 @@
 //   applications' repositories (`fabrika/apps/`): a build's run reaches the registry as its caller, Control
 //   (`azure/acr.ts`), because a registry in this mode gives a run no access to itself of its own.
 //
-// NOT IN IT YET: the platform's own services (IAM, Control, Operations and their network, database, storage and
-// container apps), so this template makes no running installation. They go into the platform's group.
+// NOT IN IT YET: the platform's own services (IAM, Control, Operations and their database, storage and container
+// apps), so this template makes no running installation. They go into the platform's group.
 //
 // UNVERIFIED, from Microsoft's template reference and none deployed: the resource groups' and deployments' API version,
 // that a nested deployment's outputs are read at the subscription by the deployment's resource id, and that an
@@ -37,9 +36,11 @@
 // virtual network sent without `subnets` has removed them in older API versions). Until that last one is seen, the
 // template is deployed once and not again.
 
-import { IDENTITY_API_VERSION, NETWORK_API_VERSION, REPOSITORY_READER_ROLE, ROLE_ASSIGNMENT_API_VERSION } from '../azure/placement'
+import { NETWORK_API_VERSION, REPOSITORY_READER_ROLE, ROLE_ASSIGNMENT_API_VERSION } from '../azure/placement'
 import { AZURE_COORDINATES_OUTPUT, AZURE_COORDINATES_VERSION } from './coordinates'
+import { type AzureGroupTemplate, GROUP_SCHEMA, type Json, type TemplateOutputs, type TemplateResource } from './group-template'
 import type { AzureInstallationModel } from './model'
+import { azurePlatformGroupTemplate } from './platform-template'
 
 export const REGISTRY_TEMPLATE_API_VERSION = '2026-11-01'
 /** `Microsoft.Resources`: the resource groups and the nested deployments. */
@@ -89,30 +90,14 @@ export const CONTROL_ACTIONS: readonly string[] = [
 	'Microsoft.ContainerRegistry/registries/runs/listLogSasUrl/action',
 ]
 
-type Json = string | number | boolean | null | readonly Json[] | { readonly [key: string]: Json }
-
-type Resource = { readonly [key: string]: Json }
-type Outputs = { readonly [name: string]: { readonly type: string; readonly value: Json } }
-
-// Both are type aliases, not interfaces, so a group's template is itself a `Json` value its deployment carries.
-/** A template deployed into one resource group: each group's nested template. */
-export type AzureGroupTemplate = {
-	readonly $schema: string
-	readonly contentVersion: string
-	readonly parameters: { readonly [name: string]: { readonly type: string } }
-	readonly resources: readonly Resource[]
-	readonly outputs: Outputs
-}
-
 /** The template the operator deploys at the subscription: the two groups and a deployment into each. */
 export type AzureFoundationTemplate = {
 	readonly $schema: string
 	readonly contentVersion: string
-	readonly resources: readonly Resource[]
-	readonly outputs: Outputs
+	readonly resources: readonly TemplateResource[]
+	readonly outputs: TemplateOutputs
 }
 
-const GROUP_SCHEMA = 'https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#'
 const SUBSCRIPTION_SCHEMA = 'https://schema.management.azure.com/schemas/2018-05-01/subscriptionDeploymentTemplate.json#'
 
 /**
@@ -144,33 +129,6 @@ export function repositoryWriteCondition(): string {
 
 /** The parameter the applications' group's template takes: Control's principal, from the platform's deployment. */
 export const CONTROL_PRINCIPAL_PARAMETER = 'controlPrincipalId'
-
-/**
- * The platform's group: Control's identity. Its outputs are what the subscription's template and the applications'
- * group read of it. `model` is one `azureInstallationModel` checked, so every name is in its one form.
- */
-export function azurePlatformGroupTemplate(model: AzureInstallationModel): AzureGroupTemplate {
-	const identityId = `resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', '${model.controlIdentity}')`
-	const identity = (property: string): string => `[reference(${identityId}, '${IDENTITY_API_VERSION}').${property}]`
-	return {
-		$schema: GROUP_SCHEMA,
-		contentVersion: '1.0.0.0',
-		parameters: {},
-		resources: [
-			{
-				type: 'Microsoft.ManagedIdentity/userAssignedIdentities',
-				apiVersion: IDENTITY_API_VERSION,
-				name: model.controlIdentity,
-				location: model.location,
-			},
-		],
-		outputs: {
-			controlPrincipalId: { type: 'string', value: identity('principalId') },
-			controlClientId: { type: 'string', value: identity('clientId') },
-			controlIdentityId: { type: 'string', value: `[${identityId}]` },
-		},
-	}
-}
 
 /** The applications' group: the network, the registry and Control's rights, for the principal it is given. */
 export function azureApplicationsGroupTemplate(model: AzureInstallationModel): AzureGroupTemplate {
@@ -259,7 +217,7 @@ export function azureApplicationsGroupTemplate(model: AzureInstallationModel): A
  * applications' with the principal the platform's answered.
  */
 export function azureFoundationTemplate(model: AzureInstallationModel): AzureFoundationTemplate {
-	const group = (name: string): Resource => ({
+	const group = (name: string): TemplateResource => ({
 		type: 'Microsoft.Resources/resourceGroups',
 		apiVersion: RESOURCES_API_VERSION,
 		name,
@@ -271,7 +229,13 @@ export function azureFoundationTemplate(model: AzureInstallationModel): AzureFou
 	const platformGroup = `format('/subscriptions/{0}/resourceGroups/{1}', subscription().subscriptionId, '${model.platformResourceGroup}')`
 	const platformDeployment = `extensionResourceId(${platformGroup}, 'Microsoft.Resources/deployments', '${AZURE_PLATFORM_DEPLOYMENT}')`
 	const platform = (output: string): string => `[reference(${platformDeployment}, '${RESOURCES_API_VERSION}').outputs.${output}.value]`
-	const deployment = (name: string, into: string, template: AzureGroupTemplate, dependsOn: readonly string[], parameters: Json): Resource => ({
+	const deployment = (
+		name: string,
+		into: string,
+		template: AzureGroupTemplate,
+		dependsOn: readonly string[],
+		parameters: Json,
+	): TemplateResource => ({
 		type: 'Microsoft.Resources/deployments',
 		apiVersion: RESOURCES_API_VERSION,
 		name,

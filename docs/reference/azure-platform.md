@@ -39,8 +39,11 @@ The design this page serves is [ADR-0096](../decisions/0096-the-azure-provider-c
 - `installation/`: the foundation's template (`fabrika platform plan --provider=azure` prints it and calls nothing)
   and the operator's guide (`fabrika platform guide --provider=azure`). The template is deployed at the subscription
   (`az deployment sub create`) and makes **two resource groups**, each filled by a nested deployment of its own:
-  - the platform's group (`<resourceGroup>-platform` unless named) holds Control's identity, and later the platform's
-    own services;
+  - the platform's group (`<resourceGroup>-platform` unless named, `installation/platform-template.ts`) holds Control's
+    identity and what the platform's own services will run in: a virtual network of its own, not peered with the
+    applications' and on a range that does not overlap it (`10.81.0.0/16` unless named), a managed environment in the
+    network's first /24, and a Log Analytics workspace that a diagnostic setting sends the environment's console and
+    system logs to for 30 days. No workspace key is used, and the workspace takes none;
   - the applications' group holds the virtual network, the registry in the `AbacRepositoryPermissions` mode, a custom
     role of the group with the actions Control's clients call and no other (`CONTROL_ACTIONS` in
     `installation/template.ts`), the right to assign one role, the repository reader, on the registry, and the
@@ -84,6 +87,8 @@ Open points of the foundation:
   11 settles the first; a deny rule between namespace subnets is the fix if it fails.
 - Whether a second deployment of the template leaves the subnets Control made (a virtual network sent without its
   subnets has removed them in older API versions), which is why the guide says to deploy it once.
+- A namespace's managed environment also hands its logs to Azure Monitor, but nothing makes a diagnostic setting for it
+  yet, so an application's logs are kept nowhere. The platform's environment has one.
 - Each managed environment in a network of one's own gets one more resource group that Azure manages (`ME_…`), outside
   the installation's two groups and outside Control's role.
 
@@ -207,6 +212,9 @@ Open points of the foundation:
     that the custom role admits every call
     Control makes (a deploy and a namespace from end to end), that Control can assign the repository reader role and
     no other, and what a second deployment does to existing subnets.
+    In the platform's group: that the managed environment comes up in its subnet, that a container's output arrives in
+    the workspace through the diagnostic setting while local authentication is off, that the environment reaches the
+    internet, and that a second deployment leaves the platform's subnet, which the template does write, in place.
 11. Isolation: from a container in namespace A, an app of namespace B is unreachable by its internal name and by an
     address of B's subnet; and from the internet, no app of either is reachable through its environment's public
     address.

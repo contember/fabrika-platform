@@ -15,13 +15,8 @@ import { tmpdir } from 'node:os'
 import { join, relative, resolve, sep } from 'node:path'
 import { AZURE_COORDINATES_OUTPUT, type AzureCoordinates, parseAzureCoordinates } from '../../installation/coordinates'
 import { azureInstallationModel } from '../../installation/model'
-import {
-	azureApplicationsGroupTemplate,
-	azureFoundationTemplate,
-	azurePlatformGroupTemplate,
-	REPOSITORY_WRITER_ROLE,
-	ROLE_ASSIGNER_ROLE,
-} from '../../installation/template'
+import { azurePlatformGroupTemplate } from '../../installation/platform-template'
+import { azureApplicationsGroupTemplate, azureFoundationTemplate, REPOSITORY_WRITER_ROLE, ROLE_ASSIGNER_ROLE } from '../../installation/template'
 
 const TOFU = process.env['FABRIKA_TEST_TOFU_BIN'] ?? ''
 const TOFU_DIR = resolve(import.meta.dir, '../../../tofu')
@@ -38,6 +33,9 @@ const GROUP_ID = `/subscriptions/${SUBSCRIPTION}/resourceGroups/${GROUP}`
 const PLATFORM_GROUP_ID = `/subscriptions/${SUBSCRIPTION}/resourceGroups/${MODEL.platformResourceGroup}`
 const REGISTRY_ID = `${GROUP_ID}/providers/Microsoft.ContainerRegistry/registries/${REGISTRY}`
 const IDENTITY_ID = `${PLATFORM_GROUP_ID}/providers/Microsoft.ManagedIdentity/userAssignedIdentities/fabrika-control`
+const SUBNET_ID = `${PLATFORM_GROUP_ID}/providers/Microsoft.Network/virtualNetworks/fabrika-platform/subnets/environment`
+const ENVIRONMENT_ID = `${PLATFORM_GROUP_ID}/providers/Microsoft.App/managedEnvironments/fabrika-platform`
+const WORKSPACE_ID = `${PLATFORM_GROUP_ID}/providers/Microsoft.OperationalInsights/workspaces/fabrika-platform`
 const ROLE_ID = `/subscriptions/${SUBSCRIPTION}/providers/Microsoft.Authorization/roleDefinitions/11111111-2222-4333-8444-555555555555`
 
 if (TOFU === '') {
@@ -107,7 +105,58 @@ function expectedDocuments(): Readonly<Record<string, unknown>> {
 	}
 }
 
-/** The test file: one plan against the mocks with every comparison, and three refusals of a choice. */
+/** The platform's network, environment and logs, each argument against the platform's group's template. */
+function platformAssertions(): string[] {
+	const properties = (type: string): unknown => field(ofType(type, PLATFORM)[0], 'properties')
+	const network = properties('Microsoft.Network/virtualNetworks')
+	const subnet = field(network, 'subnets', 0)
+	const delegation = field(subnet, 'properties', 'delegations', 0)
+	const environment = properties('Microsoft.App/managedEnvironments')
+	const workspace = properties('Microsoft.OperationalInsights/workspaces')
+	const categories = field(properties('Microsoft.Insights/diagnosticSettings'), 'logs')
+	if (!Array.isArray(categories)) throw new Error('tofu.live.test.ts: the diagnostic setting holds no logs')
+	const named = [
+		['azurerm_virtual_network', 'Microsoft.Network/virtualNetworks'],
+		['azurerm_container_app_environment', 'Microsoft.App/managedEnvironments'],
+		['azurerm_log_analytics_workspace', 'Microsoft.OperationalInsights/workspaces'],
+		['azurerm_monitor_diagnostic_setting', 'Microsoft.Insights/diagnosticSettings'],
+	] as const
+	return [
+		...named.map(([resource, type]) => equal(`${resource}.platform.name`, String(field(ofType(type, PLATFORM)[0], 'name')))),
+		...['azurerm_virtual_network', 'azurerm_container_app_environment', 'azurerm_log_analytics_workspace'].map((resource) =>
+			equal(`${resource}.platform.resource_group_name`, MODEL.platformResourceGroup)
+		),
+		equal('one(azurerm_virtual_network.platform.address_space)', String(field(network, 'addressSpace', 'addressPrefixes', 0))),
+		equal('azurerm_subnet.environment.name', String(field(subnet, 'name'))),
+		equal('azurerm_subnet.environment.resource_group_name', MODEL.platformResourceGroup),
+		equal('one(azurerm_subnet.environment.address_prefixes)', String(field(subnet, 'properties', 'addressPrefix'))),
+		equal('azurerm_subnet.environment.default_outbound_access_enabled', Boolean(field(subnet, 'properties', 'defaultOutboundAccess'))),
+		equal('azurerm_subnet.environment.delegation[0].name', String(field(delegation, 'name'))),
+		equal('azurerm_subnet.environment.delegation[0].service_delegation[0].name', String(field(delegation, 'properties', 'serviceName'))),
+		equal('azurerm_container_app_environment.platform.infrastructure_subnet_id', SUBNET_ID),
+		equal('azurerm_container_app_environment.platform.internal_load_balancer_enabled', Boolean(field(environment, 'vnetConfiguration', 'internal'))),
+		equal('azurerm_container_app_environment.platform.zone_redundancy_enabled', Boolean(field(environment, 'zoneRedundant'))),
+		equal('azurerm_container_app_environment.platform.logs_destination', String(field(environment, 'appLogsConfiguration', 'destination'))),
+		equal('one(azurerm_container_app_environment.platform.workload_profile).name', String(field(environment, 'workloadProfiles', 0, 'name'))),
+		equal(
+			'one(azurerm_container_app_environment.platform.workload_profile).workload_profile_type',
+			String(field(environment, 'workloadProfiles', 0, 'workloadProfileType')),
+		),
+		equal('azurerm_log_analytics_workspace.platform.sku', String(field(workspace, 'sku', 'name'))),
+		equal('azurerm_log_analytics_workspace.platform.retention_in_days', Number(field(workspace, 'retentionInDays'))),
+		equal('azurerm_log_analytics_workspace.platform.local_authentication_enabled', !field(workspace, 'features', 'disableLocalAuth')),
+		equal('azurerm_monitor_diagnostic_setting.platform.target_resource_id', ENVIRONMENT_ID),
+		equal('azurerm_monitor_diagnostic_setting.platform.log_analytics_workspace_id', WORKSPACE_ID),
+		assertion(
+			`toset(azurerm_monitor_diagnostic_setting.platform.enabled_log[*].category) == toset([${
+				categories.map((entry) => hcl(String(field(entry, 'category')))).join(', ')
+			}])`,
+			"the environment's log categories differ from the template's",
+		),
+	]
+}
+
+/** The test file: one plan against the mocks with every comparison, and four refusals of a choice. */
 function parityTest(): string {
 	const [registry] = ofType('Microsoft.ContainerRegistry/registries')
 	// The template's two groups, the applications' first, each to the module's resource of it.
@@ -135,6 +184,9 @@ function parityTest(): string {
 				mock('azurerm_container_registry', { id: REGISTRY_ID }),
 				mock('azurerm_user_assigned_identity', { id: IDENTITY_ID, client_id: CLIENT_ID, principal_id: PRINCIPAL_ID }),
 				mock('azurerm_role_definition', { role_definition_resource_id: ROLE_ID }),
+				mock('azurerm_subnet', { id: SUBNET_ID }),
+				mock('azurerm_container_app_environment', { id: ENVIRONMENT_ID }),
+				mock('azurerm_log_analytics_workspace', { id: WORKSPACE_ID }),
 			].join('')
 		}}\n`,
 		// A mock's defaults hold for every resource group; the platform's gets its own id.
@@ -174,6 +226,7 @@ function parityTest(): string {
 				assertion('azurerm_role_assignment.control.condition == null', "Control's role in the group carries a condition"),
 				...assigned('role_assigner', ROLE_ASSIGNER_ROLE, 'role-assigner'),
 				...assigned('repository_writer', REPOSITORY_WRITER_ROLE, 'repository-writer'),
+				...platformAssertions(),
 				document(`output.${AZURE_COORDINATES_OUTPUT}`, 'coordinates'),
 			].join('')
 		}}\n`,
@@ -183,6 +236,8 @@ function parityTest(): string {
 		`run "refuses_one_group_for_both" {\n  command = plan\n  variables {\n    platform_resource_group = ${
 			hcl(GROUP.toUpperCase())
 		}\n  }\n  expect_failures = [azurerm_resource_group.platform]\n}\n`,
+		// Inside the applications' default range, under its own longer prefix.
+		`run "refuses_overlapping_networks" {\n  command = plan\n  variables {\n    platform_address_space = "10.80.4.0/22"\n  }\n  expect_failures = [azurerm_virtual_network.platform]\n}\n`,
 	].join('\n')
 }
 
@@ -219,6 +274,6 @@ describe.skipIf(TOFU === '')('the OpenTofu installation module', () => {
 		expectSuccess(await run(['validate'], dir))
 		const tested = await run(['test'], dir)
 		expectSuccess(tested)
-		expect(tested.output).toContain('4 passed, 0 failed')
+		expect(tested.output).toContain('5 passed, 0 failed')
 	}, 600_000)
 })
