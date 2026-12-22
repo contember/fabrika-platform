@@ -149,7 +149,8 @@ brief): its personas and tasks are approved by a person, and a screen is judged 
 - The console Overview reads independent planes through `lib/overview.ts`. Control and Operations use their shared
   clients, so an expired session signs in again; IAM's reads stay without a bounce. A refusal, an outage and an empty
   answer stay distinct. Runtime health comes from enabled HTTP checks; publication comes
-  from the environment's `publishedRunId`, never a recent-run guess. Active runs use the server-side status filter.
+  from the environment's `published` run, never a recent-run guess. One `fleet.list` answers every environment; the table
+  shows the first `OVERVIEW_APP_LIMIT` applications, and only their secrets and live data states are read. Active runs use the server-side status filter.
   Bounded histories disclose their limits. The error chart covers received occurrences of visible open errors over
   24 hours, the series Operations actually returns. Refresh runs once a minute while the page is visible; IAM audits every admin read,
   so the timed refresh reads Access again only every `OVERVIEW_ACCESS_REFRESH_MS` (navigation and the refresh button

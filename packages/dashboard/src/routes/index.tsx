@@ -56,7 +56,7 @@ export function Overview({ data, refresh }: { data: OverviewData; refresh: () =>
 	}, [data.loadedAt, refresh])
 	const notices = readNotices(data)
 	// Each environment's data state is read after the page, on its own, and shared with the application's page.
-	const envs = useMemo(() => overviewEnvironments(data), [data])
+	const envs = useMemo(() => overviewEnvironments(data).map((env) => ({ ...env, publishedRunId: env.published?.runId ?? null })), [data])
 	const states = useEnvironmentStatesAcross(envs)
 	// An installation with no application yet leads with its getting-started path; a refused or failed list does not.
 	const fresh = data.apps.data?.items.length === 0
@@ -256,6 +256,7 @@ export function Readings({ data }: { data: OverviewData }) {
 function readNotices(data: OverviewData): string[] {
 	const reads: [string, OverviewRead<unknown>][] = [
 		['Applications', data.apps],
+		['Environments', data.fleet],
 		['Namespaces', data.namespaces],
 		['Deploys', data.runs],
 		['Active deploys', data.activeRuns],

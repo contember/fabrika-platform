@@ -1,7 +1,7 @@
 import { buildRouteTree, createMemoryNavigationAdapter, Router } from '@buzola/router'
 import { BuzolaProvider } from '@buzola/router/react'
 import type { RpcFetch } from '@fabrika/app'
-import type { AppDto, AppEnvDto, RunDto } from '@fabrika/control-contract'
+import type { AppDto, FleetDto, FleetEnvironmentDto, RunDto } from '@fabrika/control-contract'
 import type { ApiKeyDetail, AuditEventDto, GrantDto, PrincipalListItem } from '@fabrika/iam-contract'
 import type { OperationsHealthCheckDto, OperationsSourceHealthDto } from '@fabrika/operations-contract/operator-api'
 import { describe, expect, test } from 'bun:test'
@@ -12,13 +12,22 @@ import { RecentChanges } from '../components/overview/Activity'
 import { Applications } from '../components/overview/Applications'
 import type { ConsoleCaller } from '../lib/console-access'
 import { healthCheckState, healthLamp, needsMonitoringAttention, runtimeHealth } from '../lib/health'
-import { deployHistory, environmentSources, expiringKey, loadOverview, OVERVIEW_ACCESS_REFRESH_MS, OVERVIEW_APP_LIMIT } from '../lib/overview'
+import {
+	deployHistory,
+	environmentSources,
+	expiringKey,
+	loadOverview,
+	OVERVIEW_ACCESS_REFRESH_MS,
+	OVERVIEW_APP_LIMIT,
+	overviewEnvironments,
+} from '../lib/overview'
 import { DEFAULT_ISSUE_FILTERS, ErrorsView } from '../operations/views/Errors'
 import auditPage from '../routes/access/audit'
 import approvalsPage from '../routes/approvals/index'
 import dataPage from '../routes/apps/data'
 import appPage from '../routes/apps/detail'
 import appsPage from '../routes/apps/index'
+import fleetPage from '../routes/fleet'
 import { Readings } from '../routes/index'
 import mailPage from '../routes/mail/index'
 import errorPage from '../routes/operations/errors/detail'
@@ -34,6 +43,7 @@ const pageRegistry = {
 	apps: appsPage.route,
 	'apps/detail': appPage.route,
 	'apps/data': dataPage.route,
+	fleet: fleetPage.route,
 	mail: mailPage.route,
 	'operations/errors': errorsPage.route,
 	'operations/errors/detail': errorPage.route,
@@ -54,24 +64,25 @@ const app: AppDto = {
 	githubInstallationId: null,
 	createdAt: 1,
 }
-const env: AppEnvDto = {
+const env: FleetEnvironmentDto = {
 	appId: 'crm',
 	env: 'prod',
+	kind: 'standard',
 	domain: 'crm.example.test',
 	publicOrigin: null,
-	crossOrigins: [],
-	triggerRef: null,
-	authoring: false,
 	protected: true,
-	publishedRunId: 'old-publication',
-	deviationSubjects: [],
-	surface: [],
+	authoring: false,
+	ownerId: null,
 	namespaceId: null,
-	provider: 'test',
-	target: { provider: 'test', version: 1, payload: {} },
-	artifact: { provider: 'test', version: 1, payload: {} },
 	createdAt: 1,
+	published: { runId: 'old-publication', commitSha: 'abc123', actor: null, finishedAt: 1 },
+	lastRelease: null,
+	framework: null,
+	sandboxes: null,
+	workspaces: { open: 0, oldestCreatedAt: null },
+	backup: null,
 }
+const fleetOf = (items: FleetEnvironmentDto[]): FleetDto => ({ platform: { release: '1.2.0', floor: '1.0' }, items, orphanedSandboxHosts: [] })
 const check: OperationsHealthCheckDto = {
 	id: 'check',
 	sourceId: 'source',
@@ -146,10 +157,8 @@ function fetchOverview(overrides: Record<string, unknown> = {}, calls: string[] 
 		switch (body.method) {
 			case 'apps.list':
 				return Response.json({ result: { items: [app] } })
-			case 'apps.environments.list':
-				return Response.json({ result: { items: [env] } })
-			case 'runs.get':
-				return Response.json({ result: { ...run, id: 'old-publication' } })
+			case 'fleet.list':
+				return Response.json({ result: fleetOf([env]) })
 			case 'health':
 				return Response.json({ result: { sources: [source] } })
 			case 'issues':
@@ -179,12 +188,13 @@ describe('overview data boundaries', () => {
 			iam: false,
 			administersPeople: false,
 		}
-		const data = await loadOverview(restricted, fetchOverview({}, calls, ['apps.environments.list']))
+		const data = await loadOverview(restricted, fetchOverview({}, calls, ['fleet.list']))
 		expect(calls.every((call) => call.startsWith('/api/rpc:'))).toBe(true)
 		expect(calls).not.toContain('/api/rpc:approvals.list')
 		expect(calls).not.toContain('/api/rpc:mail.messages.list')
 		expect(data.health.problem).toBe('forbidden')
-		expect(data.environments.get('crm')?.problem).toBe('forbidden')
+		expect(data.fleet.problem).toBe('forbidden')
+		expect(renderTable(data)).toContain('Environments could not be read')
 	})
 
 	test('active runs are requested separately with a server-side status filter', async () => {
@@ -198,7 +208,7 @@ describe('overview data boundaries', () => {
 		expect(inputs).toContainEqual({ statuses: ['pending', 'running'], limit: 200 })
 	})
 
-	test('a publication outside the run window remains published and links to its own run', async () => {
+	test('a publication links to its own run, which the fleet answer already names', async () => {
 		const calls: string[] = []
 		const data = await loadOverview(caller, fetchOverview({}, calls))
 		const markup = renderToStaticMarkup(createElement(BuzolaProvider, {
@@ -209,7 +219,7 @@ describe('overview data boundaries', () => {
 			}),
 		}, createElement(Applications, { data, states: new Map() })))
 		expect(markup).toContain('href="/runs/old-publication"')
-		expect(calls).toContain('/api/rpc:runs.get')
+		expect(calls).not.toContain('/api/rpc:runs.get')
 		expect(markup).toContain('abc123')
 		expect(markup).not.toContain('Not published')
 		expect(markup).not.toContain('never')
@@ -299,18 +309,29 @@ describe('overview data boundaries', () => {
 		expect(table).not.toContain('operations/errors')
 	})
 
-	test('the table reads the environments of the first applications only, and links to the rest', async () => {
+	test('one fleet read answers every environment; the table and its secret reads stop at the first applications', async () => {
 		const apps = Array.from({ length: OVERVIEW_APP_LIMIT + 2 }, (_, index) => ({ ...app, id: `app-${index}` }))
 		const calls: string[] = []
-		const data = await loadOverview(caller, fetchOverview({ '/api/rpc:apps.list': { items: apps } }, calls))
-		expect(calls.filter((call) => call === '/api/rpc:apps.environments.list')).toHaveLength(OVERVIEW_APP_LIMIT)
+		const data = await loadOverview(
+			caller,
+			fetchOverview({
+				'/api/rpc:apps.list': { items: apps },
+				'/api/rpc:fleet.list': fleetOf(apps.map(({ id }) => ({ ...env, appId: id }))),
+			}, calls),
+		)
+		const made = (method: string) => calls.filter((call) => call === `/api/rpc:${method}`).length
+		expect([made('fleet.list'), made('apps.environments.list'), made('runs.get')]).toEqual([1, 0, 0])
+		expect(made('apps.secrets.list')).toBe(OVERVIEW_APP_LIMIT)
 		const table = renderTable(data)
 		expect(table).toContain(`All ${apps.length} applications`)
-		expect(table).not.toContain('app-9')
+		expect(table).toContain(`${apps.length} environments`)
+		expect(table).toContain('>app-7<')
+		expect(table).not.toContain('>app-8<')
+		expect(overviewEnvironments(data)).toHaveLength(OVERVIEW_APP_LIMIT)
 	})
 
 	test('Production leaves out an application with no environment to show', async () => {
-		const data = await loadOverview(caller, fetchOverview({ '/api/rpc:apps.environments.list': { items: [] } }))
+		const data = await loadOverview(caller, fetchOverview({ '/api/rpc:fleet.list': fleetOf([]) }))
 		expect(renderTable(data)).toContain('No environments configured')
 		expect(renderTable(data, 'production')).not.toContain('No environments configured')
 	})
