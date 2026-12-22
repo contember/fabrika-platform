@@ -247,6 +247,11 @@ jobs:
       - name: Build the platform services' image for Azure and check what it holds
         run: bun run --filter @fabrika/provider-azure platform-image:check
 
+      # No image: the platform's services reach a managed database over TLS, and this holds that Bun refuses a wrong
+      # server. It is here because the job is required and has docker.
+      - name: Check that a database server's certificate and name are checked
+        run: bun run --filter @fabrika/platform-node postgres-tls:check
+
   # The Cloudflare deploy runner's image: the commit's archive built by `packages/runner-container/Dockerfile` for
   # linux/amd64, as an installation's sidecar workflow builds it from its pinned checkout, its Node and OpenSSL versions
   # printed, then the build sandbox's smoke (which builds a Worker with wrangler on that Node). Nothing is pushed and no

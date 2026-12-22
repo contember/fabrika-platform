@@ -48,9 +48,7 @@ In the order an operator meets them; each is done when its part of the reference
    container of its own that its app alone opens (N6), and their virus scan in the same process, with ClamAV in the image.
 7. **No suite runs the module or the checks**: the OpenTofu module planned against a mock provider in CI (as
    provider-aws's `tofu` job does, with the lock file of item 1), and the reference page's live checks as a suite gated on `FABRIKA_LIVE_AZURE_*`
-   that nothing in CI sets. Nor does CI run the server half of `packages/platform-node`'s `postgres-tls.test.ts`
-   (`FABRIKA_TEST_POSTGRES_TLS_URL` and `_CA`), which holds that Bun checks a database server's certificate and name:
-   a Bun upgrade could change it unseen.
+   that nothing in CI sets.
 8. **Parity after a first installation**: the refusal of a deploy whose contract holds a form the namespace's older
    proxy may not read (Zerops' `assertNamespaceProxyReads`; it matters from the second release that runs on Azure), a
    deploy of the previous release after a rollout that failed (ADR-0080 item 3), the
