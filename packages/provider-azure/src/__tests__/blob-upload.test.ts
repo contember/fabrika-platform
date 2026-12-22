@@ -162,7 +162,7 @@ describe('blobBlockWriter', () => {
 		expect(performance.now() - started).toBeGreaterThanOrEqual(55)
 
 		const down = recording(() => new Response(null, { status: 503, headers: { 'x-ms-error-code': 'ServerBusy', 'x-ms-request-id': 'req-1' } }))
-		const busy = await failure(blobBlockWriter(UPLOAD_URL, down.options).writePart(0, part(1), live))
+		const busy = await failure(blobBlockWriter(UPLOAD_URL, { ...down.options, retryBackoffMs: 1 }).writePart(0, part(1), live))
 		expect(busy).toMatchObject({ operation: 'Blob.PutBlock', code: 'ServerBusy', status: 503, requestId: 'req-1', retryable: true })
 		expect(down.sent).toHaveLength(BLOB_BLOCK_ATTEMPTS)
 
@@ -182,7 +182,7 @@ describe('blobBlockWriter', () => {
 		]
 		const codes: string[] = []
 		for (const respond of answers) {
-			const options: BlobBlockWriterOptions = { fetch: () => Promise.resolve().then(respond) }
+			const options: BlobBlockWriterOptions = { fetch: () => Promise.resolve().then(respond), retryBackoffMs: 1 }
 			const error = await failure(blobBlockWriter(UPLOAD_URL, options).complete({ last: part(1, 5), parts: 1, bytes: 5 }, live))
 			expect(error.message).not.toContain(SIGNATURE)
 			expect(error.message).not.toContain('acrtaskprodweu042')
