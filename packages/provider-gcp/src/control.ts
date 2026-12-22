@@ -422,7 +422,7 @@ export function gcpControlProviderWith(options: GcpControlProviderOptions, build
 					// Control hands the id only with its error reporting on; the data layer names its schema and role by it.
 					environment: hasDatabase ? { ...values.plain, FABRIKA_APP_ID: app.id } : values.plain,
 					secrets: { ...values.secret, ...database.server },
-					// The migrations read nothing of the application's own secrets.
+					// The migration gets this alone: none of the application's own secrets or variables (`workloads.ts`).
 					migrationSecrets: database.migration,
 					cpu: GCP_APP_CPU,
 					memory: GCP_APP_MEMORY,

@@ -69,7 +69,8 @@ bun test
   shown and fails no pass; one being made is waited for by one pass, and one that has served, was refused or was late by
   none. Its password is derived from the installation's database key, never stored.
 - **`application-database.ts`**: what a deploy takes of that instance. **The provisioning URL goes into the migration Job's
-  Secret alone**; the server gets the runtime role's. A deploy whose instance does not serve is refused before it builds, by
+  Secret alone**, and that Job gets none of the application's variables, because one (`BUN_OPTIONS`) could run code beside
+  it; the server gets the runtime role's. A deploy whose instance does not serve is refused before it builds, by
   what Google answers, because the placement it is given predates Control's republish. Both URLs verify the instance's name
   and certificate by the region's published authorities, which the image carries.
 - **`proxy-manifest.ts`** and **`proxy.ts`**: a namespace's proxy, rendered: its manifest

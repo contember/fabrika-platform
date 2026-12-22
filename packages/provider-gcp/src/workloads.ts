@@ -11,6 +11,7 @@
 //   variable that carries a credential (`isManagedCredential`, failing closed) is refused among the plain values.
 // - The provisioning credential (`FABRIKA_APP_DATABASE_URL`, ADR-0017) is in the migration's Secret only. The server
 //   reads `FABRIKA_APP_RUNTIME_DATABASE_URL`, so no application process holds the credential that creates roles.
+//   Whoever sets an application's variables must not reach it either, so the migration gets none of them.
 // - Every run writes Secrets of its own, and a Secret never changes. A pod that restarts reads the values its version was
 //   deployed with, and a revert brings the old values back with the old template. The deploy removes the
 //   server's ones no kept version names. No version names the migration's, which holds the credential that creates roles:
@@ -71,7 +72,7 @@ export interface GcpWorkloadInput {
 	readonly rendered: Pick<ContainerImage, 'init' | 'start'>
 	/** The contract's health endpoint (`GcpAppArtifact.healthPath`). */
 	readonly healthPath: string
-	/** Plain values: the managed variables that carry no credential, and the application's own. */
+	/** The server's plain values: the managed variables that carry no credential, and the application's own. */
 	readonly environment: Values
 	/** The server's secrets, by variable name. Never the provisioning credential. */
 	readonly secrets: Values
@@ -153,11 +154,11 @@ export function gcpWorkloads(input: GcpWorkloadInput): GcpWorkloads {
 	checkVariables(input)
 
 	const labels = { ...resources.labels, ...run.labels }
-	const container = (name: GcpComponent, command: readonly string[], secrets: Values, secret: string): ContainerInput => ({
+	const container = (name: GcpComponent, command: readonly string[], env: readonly EnvVar[]): ContainerInput => ({
 		name,
 		image: input.image,
 		command,
-		env: variables(input.environment, secrets, secret),
+		env,
 		cpu: input.cpu,
 		memory: input.memory,
 		runAs: GCP_RUNTIME_USER,
@@ -172,7 +173,9 @@ export function gcpWorkloads(input: GcpWorkloadInput): GcpWorkloads {
 			name: run.migrationJob,
 			labels: { ...labels, [GCP_LABELS.component]: 'migration' satisfies GcpComponent },
 			activeDeadlineSeconds: GCP_MIGRATION_TIMEOUT_SECONDS,
-			container: container('migration', commandInOrder(rendered.init), input.migrationSecrets, run.migrationSecret),
+			// None of the application's variables: `BUN_OPTIONS` alone would run code beside the provisioning credential. The
+			// recipe's init commands set the application's id themselves.
+			container: container('migration', commandInOrder(rendered.init), variables({}, input.migrationSecrets, run.migrationSecret)),
 		}),
 	}
 	return {
@@ -207,7 +210,7 @@ export function gcpWorkloads(input: GcpWorkloadInput): GcpWorkloads {
 			progressDeadlineSeconds: GCP_PROGRESS_DEADLINE_SECONDS,
 			drainSeconds: GCP_SERVER_DRAIN_SECONDS,
 			container: {
-				...container('server', rendered.start, input.secrets, run.serverSecret),
+				...container('server', rendered.start, variables(input.environment, input.secrets, run.serverSecret)),
 				port: GCP_APPLICATION_PORT,
 				probes: probes(input.healthPath),
 			},

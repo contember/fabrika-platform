@@ -288,7 +288,8 @@ And before the first application with a database:
 - **The `postgres` user is enough, and no more than its instance.** Google makes it no superuser but a member of
   `cloudsqlsuperuser` with `CREATEROLE` and `CREATEDB`. Run `fabrika db migrate` with it on a new instance: it must create
   both roles and the schema, and the check of the role family (ADR-0017) must pass beside what Cloud SQL itself installs
-  (its own schemas, its `SECURITY DEFINER` routines, the rights of `PUBLIC`). The two roles must not end up members of
+  (its own schemas, its `SECURITY DEFINER` routines, the rights of `PUBLIC`). The roles are created with a ready-made SCRAM
+  verifier in place of a password, which Cloud SQL must take. The two roles must not end up members of
   `cloudsqlsuperuser`.
 - **The create is accepted as it is sent**: the shared certificate authority, Private Service Connect with an automatic
   endpoint and an automatic DNS record, and the edition, together. Control's account has no right to the network.

@@ -123,6 +123,26 @@ describe('the objects of a deploy', () => {
 		expect(text([migration?.job, migrationSecret])).not.toContain('FABRIKA_APP_RUNTIME_DATABASE_URL')
 	})
 
+	test("the migration gets its own Secret and none of the application's variables, which could run code beside it", () => {
+		const { migration, deployment } = gcpWorkloads(input({ environment: { BUN_OPTIONS: '--eval=1', LD_PRELOAD: '/tmp/x.so' } }))
+		expect(migration?.job).toMatchObject({
+			spec: {
+				template: {
+					spec: {
+						containers: [{
+							env: [{
+								name: 'FABRIKA_APP_DATABASE_URL',
+								valueFrom: { secretKeyRef: { name: run.migrationSecret, key: 'FABRIKA_APP_DATABASE_URL' } },
+							}],
+						}],
+					},
+				},
+			},
+		})
+		expect(text(migration?.job)).not.toContain('BUN_OPTIONS')
+		expect(text(deployment)).toContain('BUN_OPTIONS')
+	})
+
 	test("under the namespace's default-deny, only its proxy reaches the server and nothing reaches the migration", () => {
 		expect(workloads.ingressPolicy).toMatchObject({
 			metadata: { labels: resources.labels },

@@ -1,5 +1,4 @@
-// What the deploy of an application with a database takes of its namespace's instance (`namespace-database.ts`). The
-// Azure provider's `application-database.ts` is its model.
+// What the deploy of an application with a database takes of its namespace's instance (`namespace-database.ts`).
 //
 // The application has a schema of its own in the instance's `postgres` database and two roles (ADR-0017), all made by its
 // migration Job, which runs the application's image with the provisioning credential: the `postgres` user's. The server's
