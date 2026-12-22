@@ -29,7 +29,10 @@ export const JWKS_LIMITS = {
 	refetchIntervalMs: 60_000,
 	/** A set older than this is fetched again before it verifies, so a key the issuer withdrew stops verifying. */
 	maxAgeMs: 3_600_000,
-	/** How long past `maxAgeMs` a set whose refreshes keep failing still verifies; then every token is `unavailable`. */
+	/**
+	 * How long past `maxAgeMs` a set whose refreshes keep failing still verifies; then every token is `unavailable`. An
+	 * issuer that declares `keysUnavailable: 'refuse'` has none.
+	 */
 	staleGraceMs: 86_400_000,
 	maxKeys: 32,
 	/** The shortest RSA modulus kept; jose refuses to verify with a shorter one. */
@@ -130,8 +133,9 @@ export function declaredIssuersApproved(approved: Readonly<Record<string, RelayI
 		const jwks: unknown = Reflect.get(value, 'jwks')
 		const algorithms: unknown = Reflect.get(value, 'algorithms') ?? RELAY_ISSUER_LIMITS.defaultAlgorithms
 		const maxAgeMs: unknown = Reflect.get(value, 'maxAgeMs') ?? RELAY_ISSUER_LIMITS.defaultMaxAgeMs
+		const keysUnavailable: unknown = Reflect.get(value, 'keysUnavailable')
 		return issuer === expected.issuer && jwks === expected.jwks && maxAgeMs === expected.maxAgeMs
-			&& sameAlgorithms(algorithms, expected.algorithms)
+			&& keysUnavailable === expected.keysUnavailable && sameAlgorithms(algorithms, expected.algorithms)
 	})
 }
 
@@ -271,7 +275,8 @@ function matching(set: HeldSet, algorithm: RelayIssuerAlgorithm, kid: string | n
 }
 
 function stateOf(registry: JwksRegistry, issuer: RelayIssuerArtifact): SourceState {
-	// The kept keys depend on the declared algorithms, so two issuers that share a URL but not those keep apart.
+	// The kept keys depend on the declared algorithms, so two issuers that share a URL but not those keep apart. The
+	// stale grace is no part of the key: it is applied when the set is read, so issuers of either policy share a set.
 	const key = `${issuer.algorithms.join(',')} ${issuer.jwks}`
 	let state = registry.sources.get(key)
 	if (state === undefined) {
@@ -283,7 +288,8 @@ function stateOf(registry: JwksRegistry, issuer: RelayIssuerArtifact): SourceSta
 
 /**
  * The set to verify with: fetched when none was received, unless a fetch failed within the interval; refreshed when
- * past its age (at most once an interval), and kept when the refresh fails, until it is `staleGraceMs` past its age.
+ * past its age (at most once an interval), and kept when the refresh fails, until it is `staleGraceMs` past its age,
+ * or not at all for an issuer that declares `keysUnavailable: 'refuse'`.
  */
 async function currentSet(
 	registry: JwksRegistry,
@@ -302,7 +308,8 @@ async function currentSet(
 			if (!(error instanceof JwksUnavailable)) throw error
 		}
 	}
-	if (registry.now() - set.fetchedAt > JWKS_LIMITS.maxAgeMs + JWKS_LIMITS.staleGraceMs) {
+	const staleGraceMs = issuer.keysUnavailable === 'refuse' ? 0 : JWKS_LIMITS.staleGraceMs
+	if (registry.now() - set.fetchedAt > JWKS_LIMITS.maxAgeMs + staleGraceMs) {
 		throw new JwksUnavailable()
 	}
 	return set

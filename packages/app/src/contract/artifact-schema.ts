@@ -359,6 +359,7 @@ const relayIssuer = z.strictObject({
 		'an issuer names each algorithm once',
 	),
 	maxAgeMs: z.int().positive().max(RELAY_ISSUER_LIMITS.maxMaxAgeMs),
+	keysUnavailable: z.literal('refuse').optional(),
 })
 
 /** The mounts, whose relay steps' schemas `shape` parses. */

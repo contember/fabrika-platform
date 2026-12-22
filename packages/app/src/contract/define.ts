@@ -403,6 +403,11 @@ export interface RelayIssuer {
 	readonly jwks: `https://${string}`
 	readonly algorithms?: readonly ('ES256' | 'RS256')[]
 	readonly maxAgeMs?: number
+	/**
+	 * What a key set older than an hour answers while its refresh fails. By default it keeps verifying for a day;
+	 * `'refuse'` makes every token `unavailable` until a refresh succeeds.
+	 */
+	readonly keysUnavailable?: 'refuse'
 }
 
 /** A relay's issuers, by the name its handler verifies under (`ctx.verify.<name>`). */

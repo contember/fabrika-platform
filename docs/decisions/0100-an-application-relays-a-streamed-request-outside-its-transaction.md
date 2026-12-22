@@ -116,12 +116,16 @@ one step and one action.
 A relay that accepts identity tokens of an external OIDC issuer (a CI system's job tokens, for example) declares it,
 and the framework checks the token: the relay's handler never fetches a key set or verifies a signature itself.
 
-- `issuers: { <name>: { issuer, jwks, algorithms?, maxAgeMs? } }`, at most 4 per relay, each named as a step is.
+- `issuers: { <name>: { issuer, jwks, algorithms?, maxAgeMs?, keysUnavailable? } }`, at most 4 per relay, each named
+  as a step is.
   `issuer` is the token's exact `iss`, an `https:` URL without credentials, query or fragment, compared as a string.
   `jwks` is the `https:` URL of its key set, on any origin. `algorithms` is a non-empty subset of `RS256` and `ES256`,
   `RS256` by default. `maxAgeMs` is the oldest `iat` the relay accepts, 10 min by default and at most 1 h.
+  `keysUnavailable: 'refuse'`, the only value, is opt-in for an application that must not accept a token on stored
+  keys while the issuer's key set cannot be loaded (below).
 - The mount's artifact holds `issuers` only when the relay declares it, each issuer with every field and its
-  algorithms sorted, so a relay without issuers keeps its canonical form and digest. The build, the artifact parser
+  algorithms sorted, so a relay without issuers keeps its canonical form and digest. An issuer holds
+  `keysUnavailable` only when it declares it, so an issuer without it keeps its canonical form and digest too. The build, the artifact parser
   and the checker's static reader refuse the same declarations.
 - The handler's `ctx` gains `verify` only then: `ctx.verify.<name>(token, { audience })` answers
   `{ ok: true, claims, acceptedUntil }` or `{ ok: false, reason }`, and never throws for a fault of the token. It
@@ -138,7 +142,13 @@ and the framework checks the token: the relay's handler never fetches a key set 
   never shares a request under way. With no set held, a fetch that failed is not repeated for a minute, and tokens
   meanwhile are `unavailable` (a fetch its own request ended does not count). A token whose `kid` the set lacks
   refetches at most once a minute; a set older than 1 h is refreshed; a refresh that fails or answers no usable key
-  keeps the set it had, which still verifies for 24 h past its age, then answers `unavailable`. Of two fetches, the
+  keeps the set it had, which still verifies for 24 h past its age, then answers `unavailable`. An issuer that
+  declares `keysUnavailable: 'refuse'` has no such grace: once its set is older than 1 h, a refresh that fails, or one
+  held back because the last attempt was less than a minute ago, makes every token `unavailable` until a refresh
+  succeeds. Even then a fetched set stays valid for up to 1 h without contacting the issuer, so a key the issuer
+  withdraws, or an outage that starts, takes up to an hour to show. During an outage the handler gets `unavailable`
+  and answers as it chooses, a 503 for example, so a caller retries. The policy is applied when the set is read, not
+  when it is kept: two issuers of one key set URL and algorithms share the set and each answers by its own policy. Of two fetches, the
   newer set is kept and answered, whichever finishes last. A set keeps only usable keys of a declared algorithm: an
   RSA key of at least 2048 bits, a point on P-256.
 - It runs where the handler runs: in process on Bun, in the Worker on Cloudflare. Both refuse to start a relay whose
@@ -166,7 +176,11 @@ and the framework checks the token: the relay's handler never fetches a key set 
 - **Rollout of issuers:** additive as well. A relay without issuers compiles to the artifact and digest it had; an
   older platform's artifact reader refuses a relay mount with `issuers` (its strict mount schema), so an application
   that declares one deploys only to an installation whose platform release knows it. A stored approval classification
-  with issuer lines uses an existing subject kind and review reason, so an older Control reads it.
+  with issuer lines uses an existing subject kind and review reason, so an older Control reads it. `keysUnavailable`
+  is additive in the same way: an issuer without it compiles to the artifact and digest it had, and an older
+  platform's artifact reader refuses an issuer with it (its strict issuer schema), so an application that declares it
+  deploys only to an installation whose platform release parses it. No installation file, variable or provider state
+  changes.
 
 ## Alternatives considered
 

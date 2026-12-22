@@ -340,7 +340,7 @@ export interface RelayMountDeclaration<S> extends OptionsRecord {
 	readonly steps: Readonly<Record<string, RelayStepDeclaration<S>>>
 	/** `{ maxBytes?, timeoutMs? }`, as written; `buildArtifact` checks each against its ceiling. */
 	readonly limits?: unknown
-	/** `{ <name>: { issuer, jwks, algorithms?, maxAgeMs? } }`, as written; `buildArtifact` checks each. */
+	/** `{ <name>: { issuer, jwks, algorithms?, maxAgeMs?, keysUnavailable? } }`, as written; `buildArtifact` checks each. */
 	readonly issuers?: unknown
 	/** What a relay of the staged kit declares off the paved road: its `egress` only. */
 	readonly declared?: unknown

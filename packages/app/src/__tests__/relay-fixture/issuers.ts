@@ -21,7 +21,7 @@ export const deploys = app.relay('/deploys', {
 	steps: { probe },
 	issuers: {
 		ci: { issuer: CI_ISSUER, jwks: CI_JWKS },
-		edge: { issuer: EDGE_ISSUER, jwks: EDGE_JWKS, algorithms: ['ES256'], maxAgeMs: 60_000 },
+		edge: { issuer: EDGE_ISSUER, jwks: EDGE_JWKS, algorithms: ['ES256'], maxAgeMs: 60_000, keysUnavailable: 'refuse' },
 	},
 }).handle(async ({ request, ctx }) => {
 	const url = new URL(request.url)
