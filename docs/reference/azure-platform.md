@@ -144,6 +144,14 @@ The design this page serves is [ADR-0096](../decisions/0096-the-azure-provider-c
   administrator. It takes the hosts from the record and the provisioning key from IAM's vault, with the operator's
   sign-in, and never logs the key or the enrollment URL.
 
+- The sidecar workflow's identity (`installation/deployer.ts`), which nothing deploys yet: `platform init` will. A
+  user-assigned identity in the platform's group whose federated credential lets in one GitHub Actions job alone, by
+  GitHub's ids of the repository and by its Environment. It holds what an upgrade calls: a custom role on the platform's
+  group without a delete, a wildcard, a role assignment or a setting of the network, the database, the storage or a
+  vault; the secrets of that group's vaults; and in the registry a build and the `fabrika/platform/` repositories. It can
+  still run code as any of the platform's identities, because it writes the platform's apps. So a person has to approve
+  each run in GitHub's Environment.
+
 Not built: the namespace's proxy app with its hosts and certificates (a namespace has no public entry
 point yet), the database, jobs and files of a contract, and `platform init`. The order they are built in is
 [backlog item 326](../backlog/326-the-azure-provider-to-a-first-real-installation.md).

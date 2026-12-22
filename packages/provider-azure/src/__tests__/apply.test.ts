@@ -8,6 +8,7 @@ import type { KeyVaultClient, VaultSecret } from '../azure/key-vault'
 import { type HostCertificate, platformEdgeClient } from '../azure/platform-edge'
 import { applyAzurePlatform, type AzurePlatformApplyInput, type AzurePlatformOperation } from '../installation/apply'
 import type { AzureCoordinates } from '../installation/coordinates'
+import { DEPLOYER_ACTIONS } from '../installation/deployer'
 import type { AzureGroupTemplate } from '../installation/group-template'
 import { azureProxyCertificateName } from '../installation/platform-proxy'
 import { AZURE_RECORD_SECRET } from '../installation/record'
@@ -188,6 +189,14 @@ describe('an install', () => {
 			'fabrika-certificates',
 			'fabrika-proxy with 3 bound',
 		])
+	})
+
+	test("deploys nothing the sidecar's deployer may not write", async () => {
+		const azure = subscription()
+		await azure.run(INSTALL)
+		const types = new Set([...azure.templates.values()].flatMap(({ resources }) => resources.map((resource) => String(resource['type']))))
+		expect(types.size).toBeGreaterThan(2)
+		for (const type of types) expect(DEPLOYER_ACTIONS).toContain(`${type}/write`)
 	})
 
 	test('registers the console and IAM with IAM once everything serves, and so does an upgrade', async () => {

@@ -10,7 +10,7 @@
 // 2. **The sidecar repository** is created (private) or refreshed with the workflow, its README and `fabrika.ref`
 //    (`sidecar.ts`, over `installation-init`'s scaffold).
 // 3. **The role.** The repository's OIDC subject is customized to its owner's and its own numeric ids and the job's
-//    context (`AWS_DEPLOYER_SUBJECT_CLAIMS`), then GitHub's provider and the deployer stack are applied (`deployer.ts`):
+//    context (`GITHUB_SUBJECT_CLAIMS`), then GitHub's provider and the deployer stack are applied (`deployer.ts`):
 //    AWS gives the role to a job of that repository in the installation's GitHub Environment alone.
 // 4. **The GitHub Environment**, named after the installation's environment, is written with four variables (the
 //    account, the region, the role's ARN, the base image) and no secret: there is none. The deployment-branch policy is
@@ -24,7 +24,6 @@ import {
 	action,
 	assertPinnedTag,
 	branchProtectionCommand,
-	capture,
 	CHECKOUT_FLAG,
 	type CommandEnv,
 	type Confirmations,
@@ -32,10 +31,12 @@ import {
 	type EnvironmentConfig,
 	environmentPolicyCommand,
 	environmentReviewerCommand,
+	GITHUB_REPOSITORY,
+	GITHUB_SUBJECT_CLAIMS,
+	type GithubRepositoryIds,
 	type ProtectionOutcome,
 	readFlag,
 	requiredSetting,
-	run,
 	setting,
 	sidecarCheckoutDir,
 	type SidecarScaffoldInput,
@@ -47,7 +48,7 @@ import type { SsmPlatformSecrets } from '../aws/ssm'
 import type { StsClient } from '../aws/sts'
 import type { EnsureStackInput } from '../stack'
 import { AWS_CEILINGS_STACK } from './ceilings'
-import { applyAwsDeployer, AWS_DEPLOYER_SUBJECT_CLAIMS, awsDeployerRoleArn } from './deployer'
+import { applyAwsDeployer, awsDeployerRoleArn } from './deployer'
 import { AWS_BASE_IMAGE_FORM } from './options'
 import { AWS_INSTALLATION_RECORD, parseAwsInstallationRecord } from './record'
 import { AWS_ACCOUNT_ID_FORM, AWS_REGION_FORM } from './runtime'
@@ -76,7 +77,6 @@ const FLAGS: readonly (readonly [string, string])[] = [
 	['--tag', 'FABRIKA_PLATFORM_TAG'],
 	['--base-image', 'FABRIKA_AWS_BASE_IMAGE'],
 ]
-const REPOSITORY = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})\/[A-Za-z0-9._-]{1,100}$/
 
 /** `init`'s arguments: every value as `--flag=value` or from its variable, `--yes` bare, nothing else. */
 export function parseAwsInitArgs(argv: readonly string[], env: CommandEnv, cwd: string = process.cwd()): AwsInitOptions {
@@ -94,7 +94,7 @@ export function parseAwsInitArgs(argv: readonly string[], env: CommandEnv, cwd: 
 	}
 	if (!AWS_ACCOUNT_ID_FORM.test(accountId)) throw new Error('--account-id is not an account id (12 digits)')
 	if (!AWS_REGION_FORM.test(region)) throw new Error('--region is not a region name (eu-central-1)')
-	if (!REPOSITORY.test(repo)) throw new Error('--repo is not <owner>/<name>')
+	if (!GITHUB_REPOSITORY.test(repo)) throw new Error('--repo is not <owner>/<name>')
 	if (!AWS_BASE_IMAGE_FORM.test(baseImage)) throw new Error('--base-image is not an image by digest (<registry>/<name>@sha256:<64 hex>)')
 	const name = repo.split('/')[1] ?? repo
 	return {
@@ -113,7 +113,7 @@ export interface AwsInitGithub {
 	repositoryExists(repo: string): Promise<boolean>
 	scaffold(input: SidecarScaffoldInput): Promise<SidecarScaffoldResult>
 	/** The repository's owner's and its own numeric ids. */
-	repositoryIds(repo: string): Promise<{ readonly ownerId: string; readonly repositoryId: string }>
+	repositoryIds(repo: string): Promise<GithubRepositoryIds>
 	/** Customizes the `sub` of the repository's OIDC tokens to `claims`. */
 	setSubjectClaims(repo: string, claims: readonly string[]): Promise<void>
 	configureEnvironment(config: EnvironmentConfig): Promise<void>
@@ -198,7 +198,7 @@ export async function runAwsInit(input: AwsInitRun): Promise<AwsInitResult | nul
 		log('aws: the repository is pushed; no role was made, so its workflow cannot run yet. Run init again when ready')
 		return null
 	}
-	await input.github.setSubjectClaims(options.repo, AWS_DEPLOYER_SUBJECT_CLAIMS)
+	await input.github.setSubjectClaims(options.repo, GITHUB_SUBJECT_CLAIMS)
 	const applied = await applyAwsDeployer({
 		input: { accountId: options.accountId, repository: options.repo, repositoryOwnerId: ids.ownerId, repositoryId: ids.repositoryId, environment },
 		iam: input.iam,
@@ -281,31 +281,6 @@ export function awsProtectionLines(
 		)
 	}
 	return lines
-}
-
-const ANCHOR = process.cwd()
-const IDS = /^([1-9]\d{0,19})\t([1-9]\d{0,19})$/
-
-/** The real GitHub side: `gh`, git and installation-init's scaffold and Environment. */
-export function ghAwsInitGithub(
-	base: Pick<AwsInitGithub, 'repositoryExists' | 'scaffold' | 'configureEnvironment' | 'triggerWorkflow'>,
-): AwsInitGithub {
-	return {
-		...base,
-		async repositoryIds(repo) {
-			const answer = (await capture({ command: 'gh', args: ['api', `repos/${repo}`, '--jq', '[.owner.id, .id] | @tsv'], cwd: ANCHOR })).trim()
-			const [, ownerId, repositoryId] = IDS.exec(answer) ?? []
-			if (ownerId === undefined || repositoryId === undefined) throw new Error(`aws: GitHub named no ids for ${repo}`)
-			return { ownerId, repositoryId }
-		},
-		setSubjectClaims: (repo, claims) =>
-			run({
-				command: 'gh',
-				args: ['api', '-X', 'PUT', `repos/${repo}/actions/oidc/customization/sub`, '--input', '-'],
-				cwd: ANCHOR,
-				stdin: JSON.stringify({ use_default: false, include_claim_keys: [...claims] }),
-			}),
-	}
 }
 
 /** A block the operator acts on, as the console prints it. */

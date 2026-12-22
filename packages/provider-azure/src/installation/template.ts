@@ -71,6 +71,15 @@ export const CONTROL_REPOSITORY_PREFIX = 'fabrika/apps/'
 export const PLATFORM_REPOSITORY_PREFIX = 'fabrika/platform/'
 /** The writer role's data actions, each of which its condition holds to `CONTROL_REPOSITORY_PREFIX`. */
 const REPOSITORY_WRITER_ACTIONS = ['content/read', 'metadata/read', 'content/write', 'metadata/write'] as const
+/** A build (`azure/acr.ts`): the source's upload URL, the run, its state and its log. Control's, and the deployer's. */
+export const REGISTRY_BUILD_ACTIONS: readonly string[] = [
+	'Microsoft.ContainerRegistry/registries/read',
+	'Microsoft.ContainerRegistry/registries/listBuildSourceUploadUrl/action',
+	'Microsoft.ContainerRegistry/registries/scheduleRun/action',
+	'Microsoft.ContainerRegistry/registries/runs/read',
+	'Microsoft.ContainerRegistry/registries/runs/cancel/action',
+	'Microsoft.ContainerRegistry/registries/runs/listLogSasUrl/action',
+]
 /**
  * What Control's identity may do in the applications' resource group: one line per call a client of this package
  * makes. A new call of a client adds its action here, or Azure refuses it.
@@ -96,13 +105,7 @@ export const CONTROL_ACTIONS: readonly string[] = [
 	'Microsoft.ManagedIdentity/userAssignedIdentities/read',
 	'Microsoft.ManagedIdentity/userAssignedIdentities/write',
 	'Microsoft.ManagedIdentity/userAssignedIdentities/assign/action',
-	// The build (`azure/acr.ts`): the source's upload URL, the run, its state and its log.
-	'Microsoft.ContainerRegistry/registries/read',
-	'Microsoft.ContainerRegistry/registries/listBuildSourceUploadUrl/action',
-	'Microsoft.ContainerRegistry/registries/scheduleRun/action',
-	'Microsoft.ContainerRegistry/registries/runs/read',
-	'Microsoft.ContainerRegistry/registries/runs/cancel/action',
-	'Microsoft.ContainerRegistry/registries/runs/listLogSasUrl/action',
+	...REGISTRY_BUILD_ACTIONS,
 ]
 
 /** The template the operator deploys at the subscription: the two groups and a deployment into each. */
@@ -159,6 +162,9 @@ function repositoryPrefixCondition(actions: readonly string[], prefix: string): 
  * them the repository's name starts with the platform's prefix. So no service reads an application's image.
  */
 export const platformReadCondition = (): string => repositoryPrefixCondition(['content/read', 'metadata/read'], PLATFORM_REPOSITORY_PREFIX)
+
+/** The condition of the deployer's writer role (`deployer.ts`): the platform's repositories, and no application's. */
+export const platformWriteCondition = (): string => repositoryPrefixCondition(REPOSITORY_WRITER_ACTIONS, PLATFORM_REPOSITORY_PREFIX)
 
 /** The assigner's condition as the applications' template holds it: an expression over the principals it is given. */
 function roleAssignerConditionExpression(): string {
