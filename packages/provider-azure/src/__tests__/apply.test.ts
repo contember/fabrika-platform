@@ -191,7 +191,8 @@ describe('an install', () => {
 		])
 	})
 
-	test("deploys nothing the sidecar's deployer may not write", async () => {
+	// The templates' resource types only. The calls the clients make are not compared: `DEPLOYER_ACTIONS` is kept by hand.
+	test("its templates hold no resource type the sidecar's deployer may not write", async () => {
 		const azure = subscription()
 		await azure.run(INSTALL)
 		const types = new Set([...azure.templates.values()].flatMap(({ resources }) => resources.map((resource) => String(resource['type']))))

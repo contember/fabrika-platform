@@ -6,12 +6,16 @@
 //   compares the token's whole `sub`, which carries GitHub's numeric ids (`installation-init`'s `github-oidc.ts`). Which
 //   branches may use the Environment, and a person approving each run, are GitHub's settings on it.
 // - **What it holds is what an upgrade calls, and no more.** A custom role on the platform's group (`DEPLOYER_ACTIONS`:
-//   the deployments, the apps, the jobs, the certificates), the secrets of that group's vaults, and in the registry a
-//   build and the platform's own repositories. No delete, no network, database, storage or vault setting, no role
-//   assignment, and no federated credential, so it can neither widen itself nor let anyone else in.
-// - **What remains.** It writes the platform's services and their secrets, so whoever takes it can run code as any of the
-//   platform's identities, Control's among them, and read what they read. The Environment's reviewer is what stands in
-//   front of that, and the sidecar's README says so.
+//   the deployments, the apps, the jobs, the certificates; `DEPLOYER_DATA_ACTIONS`: a secret read and set, never deleted
+//   or backed up, which the built-in `Key Vault Secrets Officer` would add), and in the registry a build and the
+//   platform's own repositories. No delete, no network, database, storage or vault setting, no role assignment, and no
+//   federated credential, so it cannot widen itself.
+// - **It gives an app the identities of the platform's five services, never its own.** Attaching an identity
+//   (`userAssignedIdentities/assign/action`) is a role of its own, assigned on each of the five and not on the group: an
+//   app that carried the deployer's identity would hold its rights with no GitHub job and no reviewer.
+// - **What remains.** It writes the platform's services and their secrets, so whoever takes it can run code as any of
+//   those five, Control's among them, and read what they read. The Environment's reviewer is what stands in front of
+//   that, and the sidecar's README says so.
 // - **Out of Control's reach**: Control's role covers the applications' group only.
 //
 // An upgrade that needs a new action is refused by Azure: the operator then runs `init` again, or that one upgrade
@@ -27,14 +31,12 @@ import { armClient, armResourcePath, isNotFound } from '../azure/arm'
 import { IDENTITY_API_VERSION, ROLE_ASSIGNMENT_API_VERSION } from '../azure/placement'
 import type { AzureCoordinates } from './coordinates'
 import { type AzureGroupTemplate, GROUP_SCHEMA, type TemplateResource } from './group-template'
-import { platformIdentityId, platformPrincipalId } from './platform-storage'
+import { platformIdentities, platformIdentityId, platformPrincipalId } from './platform-storage'
 import { platformWriteCondition, REGISTRY_BUILD_ACTIONS, REPOSITORY_WRITER_ROLE, RESOURCES_API_VERSION } from './template'
 
 export const AZURE_DEPLOYER_IDENTITY = 'fabrika-deployer'
 /** The deployment in the platform's group, and the one it nests into the applications'. */
 export const AZURE_DEPLOYER_DEPLOYMENT = 'fabrika-deployer'
-/** `Key Vault Secrets Officer`: reads and writes a vault's secrets, and none of its settings. */
-export const VAULT_OFFICER_ROLE = 'b86a8fe4-44ce-4948-aee5-eccb2c155cd7'
 export const GITHUB_OIDC_ISSUER = 'https://token.actions.githubusercontent.com'
 /** The audience `azure/login` asks GitHub for, and Azure's own name for the exchange. */
 export const AZURE_FEDERATION_AUDIENCE = 'api://AzureADTokenExchange'
@@ -53,17 +55,30 @@ export const DEPLOYER_ACTIONS: readonly string[] = [
 	'Microsoft.App/jobs/write',
 	'Microsoft.App/jobs/start/action',
 	'Microsoft.App/jobs/executions/read',
+	'Microsoft.App/jobs/execution/read',
 	'Microsoft.App/managedEnvironments/read',
 	'Microsoft.App/managedEnvironments/join/action',
 	'Microsoft.App/managedEnvironments/managedCertificates/read',
 	'Microsoft.App/managedEnvironments/managedCertificates/write',
 	'Microsoft.ManagedIdentity/userAssignedIdentities/read',
-	'Microsoft.ManagedIdentity/userAssignedIdentities/assign/action',
 ]
+/** What an upgrade calls in the group's vaults (`azure/key-vault.ts`): one secret read, and one set. */
+export const DEPLOYER_DATA_ACTIONS: readonly string[] = [
+	'Microsoft.KeyVault/vaults/secrets/getSecret/action',
+	'Microsoft.KeyVault/vaults/secrets/setSecret/action',
+]
+/** What attaches an identity to an app or a job, held on the five services' identities only. */
+export const DEPLOYER_IDENTITY_ACTIONS: readonly string[] = ['Microsoft.ManagedIdentity/userAssignedIdentities/assign/action']
 
-type Coordinates = Pick<AzureCoordinates, 'location' | 'resourceGroup' | 'registry'>
+type Coordinates = Pick<AzureCoordinates, 'location' | 'resourceGroup' | 'registry' | 'control'>
 
-const customRole = (nameExpression: string, title: string, description: string, actions: readonly string[]): TemplateResource => ({
+const customRole = (
+	nameExpression: string,
+	title: string,
+	description: string,
+	actions: readonly string[],
+	dataActions: readonly string[] = [],
+): TemplateResource => ({
 	type: 'Microsoft.Authorization/roleDefinitions',
 	apiVersion: ROLE_ASSIGNMENT_API_VERSION,
 	name: `[${nameExpression}]`,
@@ -72,7 +87,7 @@ const customRole = (nameExpression: string, title: string, description: string, 
 		roleName: `[concat('${title} of ', resourceGroup().name, ' in ', subscription().subscriptionId)]`,
 		description,
 		type: 'CustomRole',
-		permissions: [{ actions, notActions: [], dataActions: [], notDataActions: [] }],
+		permissions: [{ actions, notActions: [], dataActions, notDataActions: [] }],
 		assignableScopes: ['[resourceGroup().id]'],
 	},
 })
@@ -124,15 +139,27 @@ function registryRights(registry: string): AzureGroupTemplate {
 export function azureDeployerTemplate(coordinates: Coordinates, subject: string): AzureGroupTemplate {
 	const identityId = `[${platformIdentityId(AZURE_DEPLOYER_IDENTITY)}]`
 	const principalId = `[${platformPrincipalId(AZURE_DEPLOYER_IDENTITY)}]`
-	const roleName = `guid(resourceGroup().id, '${AZURE_DEPLOYER_IDENTITY}', 'role')`
-	const roleId = `resourceId('Microsoft.Authorization/roleDefinitions', ${roleName})`
-	const assignment = (name: string, roleDefinitionId: string, dependsOn: readonly string[]): TemplateResource => ({
+	const role = (name: string) => {
+		const nameExpression = `guid(resourceGroup().id, '${AZURE_DEPLOYER_IDENTITY}', '${name}')`
+		return { nameExpression, id: `[resourceId('Microsoft.Authorization/roleDefinitions', ${nameExpression})]` }
+	}
+	const upgrade = role('role')
+	const attach = role('identities-role')
+	/** `scope` is a resource of the group; the group itself without one. */
+	const assignment = (name: string, roleDefinitionId: string, scope?: string): TemplateResource => ({
 		type: 'Microsoft.Authorization/roleAssignments',
 		apiVersion: ROLE_ASSIGNMENT_API_VERSION,
 		name: `[guid(resourceGroup().id, '${AZURE_DEPLOYER_IDENTITY}', '${name}')]`,
-		dependsOn: [identityId, ...dependsOn],
+		...(scope === undefined ? {} : { scope }),
+		dependsOn: [identityId, roleDefinitionId],
 		properties: { roleDefinitionId, principalId, principalType: 'ServicePrincipal' },
 	})
+	// The coordinates are checked to name an identity of the platform's group (`parseAzureCoordinates`).
+	const controlIdentity = coordinates.control.identityId.split('/').at(-1) ?? ''
+	const services = platformIdentities({ controlIdentity })
+	if (controlIdentity.toLowerCase() === AZURE_DEPLOYER_IDENTITY) {
+		throw new Error(`azure: Control's identity is named ${AZURE_DEPLOYER_IDENTITY}, which is the sidecar's: Control would hold its rights`)
+	}
 	return {
 		$schema: GROUP_SCHEMA,
 		contentVersion: '1.0.0.0',
@@ -151,9 +178,21 @@ export function azureDeployerTemplate(coordinates: Coordinates, subject: string)
 				dependsOn: [identityId],
 				properties: { issuer: GITHUB_OIDC_ISSUER, subject, audiences: [AZURE_FEDERATION_AUDIENCE] },
 			},
-			customRole(roleName, 'fabrika deployer', "What an upgrade from fabrika's sidecar calls in its installation's platform group.", DEPLOYER_ACTIONS),
-			assignment('upgrade', `[${roleId}]`, [`[${roleId}]`]),
-			assignment('secrets', `[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', '${VAULT_OFFICER_ROLE}')]`, []),
+			customRole(
+				upgrade.nameExpression,
+				'fabrika deployer',
+				"What an upgrade from fabrika's sidecar calls in its installation's platform group.",
+				DEPLOYER_ACTIONS,
+				DEPLOYER_DATA_ACTIONS,
+			),
+			assignment('upgrade', upgrade.id),
+			customRole(
+				attach.nameExpression,
+				'fabrika deployer identities',
+				"Attaches an identity of the platform's services to its app or job. Assigned on those identities only.",
+				DEPLOYER_IDENTITY_ACTIONS,
+			),
+			...Object.values(services).map((name) => assignment(`identity-${name}`, attach.id, `Microsoft.ManagedIdentity/userAssignedIdentities/${name}`)),
 			{
 				type: 'Microsoft.Resources/deployments',
 				apiVersion: RESOURCES_API_VERSION,

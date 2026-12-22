@@ -93,7 +93,9 @@ export const CONTROL_ACTIONS: readonly string[] = [
 	'Microsoft.App/jobs/write',
 	'Microsoft.App/jobs/start/action',
 	'Microsoft.App/jobs/stop/action',
+	// A job's executions, and one of them: Microsoft lists the two apart.
 	'Microsoft.App/jobs/executions/read',
+	'Microsoft.App/jobs/execution/read',
 	// A namespace's managed environment in its subnet, and an environment's pull identity (`azure/placement.ts`).
 	'Microsoft.App/managedEnvironments/read',
 	'Microsoft.App/managedEnvironments/write',

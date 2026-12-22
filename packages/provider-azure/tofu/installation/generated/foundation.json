@@ -10,6 +10,7 @@
 			"Microsoft.App/jobs/start/action",
 			"Microsoft.App/jobs/stop/action",
 			"Microsoft.App/jobs/executions/read",
+			"Microsoft.App/jobs/execution/read",
 			"Microsoft.App/managedEnvironments/read",
 			"Microsoft.App/managedEnvironments/write",
 			"Microsoft.App/managedEnvironments/join/action",
