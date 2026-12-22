@@ -41,7 +41,12 @@ The design this page serves is [ADR-0096](../decisions/0096-the-azure-provider-c
   registry in the `AbacRepositoryPermissions` mode, Control's identity, a custom role of the group with the actions
   Control's clients call and no other (`CONTROL_ACTIONS` in `installation/template.ts`), the right to assign one
   role, the repository reader, on the registry, and the repository writer role on the applications' repositories
-  (`fabrika/apps/`) alone, which a build's run pushes with. Its outputs are Control's `FABRIKA_AZURE_*` variables.
+  (`fabrika/apps/`) alone, which a build's run pushes with. Its outputs are Control's `FABRIKA_AZURE_*` variables
+  and `fabrika_coordinates`, the envelope of ADR-0092 §3 that `installation/coordinates.ts` reads strictly.
+- `tofu/installation/`: the same foundation as an OpenTofu root module, the resource group included, its rights and
+  registry settings generated from the template (`tofu/README.md`). Never applied, without a lock file, and its parity
+  test (`tofu.live.test.ts`, gated on `FABRIKA_TEST_TOFU_BIN`) is in no CI job yet: the lock file and a green
+  `tofu test` come before the first live installation.
 
 Not built: the platform's own services on Azure (IAM, Control, Operations, their database and storage), the
 namespace's proxy app with its hosts and certificates (a namespace has no public entry point yet), the database, jobs

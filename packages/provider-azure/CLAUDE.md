@@ -62,7 +62,15 @@ bun test
   build pushes with), `guide.md` is
   the operator's procedure and says plainly what is not built. A new command goes into `COMMANDS` and the usage
   together. **A new Resource Manager call of any client adds its action to `CONTROL_ACTIONS` in `template.ts`**, or
-  Azure refuses it on an installation: the role holds no wildcard on purpose.
+  Azure refuses it on an installation: the role holds no wildcard on purpose. `coordinates.ts` is the
+  `fabrika_coordinates` envelope (ADR-0092 §3) that both the template's deployment and the OpenTofu module answer,
+  and its strict reader.
+- **The OpenTofu module (`tofu/installation/`) holds what the template holds, and changes with it.** Its role actions,
+  conditions and registry settings are `tofu/installation/generated/foundation.json`, generated from the rendered
+  template (`src/tofu/foundation.ts`, `bun run tofu:foundation`): a change to the template's rights regenerates it in
+  the same commit, and `foundation.test.ts` fails while it is stale. `tofu.live.test.ts` plans the module against a mock
+  provider and compares it with the template; it runs only with `FABRIKA_TEST_TOFU_BIN`, and the module has no lock
+  file and no CI job yet (`tofu/README.md`).
 - **`azure/identity.ts`**: `managedIdentityTokens(options)`: the bearer tokens of the managed identity the container
   runs as, for one resource (`ARM_TOKEN_RESOURCE`). One `GET` to `IDENTITY_ENDPOINT` with `IDENTITY_HEADER`, both read
   from the environment at each fetch; `http:` only to the loopback or a link-local address (`isIdentityEndpoint`). A

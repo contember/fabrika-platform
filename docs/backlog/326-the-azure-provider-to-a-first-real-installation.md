@@ -24,14 +24,14 @@ the namespace's environment, a foundation template, and a build that pushes as C
 In the order an operator meets them; each is done when its part of the reference page moves from "Not built" to
 "What is built":
 
-1. **The installation's infrastructure is a foundation only, and has no OpenTofu form.** Missing: the platform's own
-   resource group (Control's custom role covers every app, job and identity of the installation's group, so the
-   platform's services cannot share it), the platform's Container Apps environment and subnet, PostgreSQL Flexible
-   Server (VNet-integrated, its delegated subnet and private DNS zone), the storage account with Control's run logs
-   and Operations' blobs, one identity per platform service with its roles, Log Analytics; an OpenTofu module of all
-   of it whose role definitions and conditions are generated from the same renderer and checked against it; and the
-   `fabrika_coordinates` envelope read strictly. In steps: the foundation's module and its parity check, then the
-   platform's infrastructure in both forms, then the coordinates reader.
+1. **The installation's infrastructure is a foundation only.** The foundation has its OpenTofu form
+   (`packages/provider-azure/tofu/`) and both forms answer the `fabrika_coordinates` envelope, read strictly; the
+   module still needs its lock file and its parity test in CI's `tofu` job, which need a machine where tofu reaches
+   the registry. Missing: the platform's own resource group (Control's custom role covers every app, job and identity
+   of the installation's group, so the platform's services cannot share it), the platform's Container Apps environment
+   and subnet, PostgreSQL Flexible Server (VNet-integrated, its delegated subnet and private DNS zone), the storage
+   account with Control's run logs and Operations' blobs, one identity per platform service with its roles, Log
+   Analytics, each in both forms with the module's rights generated from the same renderer.
 2. **No object store on Blob Storage** (shared prerequisite N6 in [cloud-providers.md](../ideas/cloud-providers.md)):
    the platform's run logs and Operations' payloads have no Azure `BlobStore`, so the platform's services cannot start
    on Azure. Over the Blob REST API with the managed identity's Entra tokens.
@@ -46,7 +46,7 @@ In the order an operator meets them; each is done when its part of the reference
 6. **A contract with a database, jobs or files is refused**: the environment's database in the Flexible Server, the
    provisioning credential in the migration job, cron in the serving process (N7), files on the N6 store.
 7. **No suite runs the module or the checks**: the OpenTofu module planned against a mock provider in CI (as
-   provider-aws's `tofu` job does), and the reference page's live checks as a suite gated on `FABRIKA_LIVE_AZURE_*`
+   provider-aws's `tofu` job does, with the lock file of item 1), and the reference page's live checks as a suite gated on `FABRIKA_LIVE_AZURE_*`
    that nothing in CI sets.
 8. **Parity after a first installation**: the registry run's log relay, a backup before destructive migrations and the
    backup view (N11), a restore runbook, the console's registration form (N10), `claimedResources`, removing a

@@ -31,6 +31,7 @@
 // template is deployed once and not again.
 
 import { IDENTITY_API_VERSION, NETWORK_API_VERSION, REPOSITORY_READER_ROLE, ROLE_ASSIGNMENT_API_VERSION } from '../azure/placement'
+import { AZURE_COORDINATES_OUTPUT, AZURE_COORDINATES_VERSION } from './coordinates'
 import type { AzureInstallationModel } from './model'
 
 export const REGISTRY_TEMPLATE_API_VERSION = '2026-11-01'
@@ -82,7 +83,7 @@ export interface AzureFoundationTemplate {
 	readonly $schema: string
 	readonly contentVersion: string
 	readonly resources: readonly { readonly [key: string]: Json }[]
-	readonly outputs: { readonly [name: string]: { readonly type: string; readonly value: string } }
+	readonly outputs: { readonly [name: string]: { readonly type: string; readonly value: Json } }
 }
 
 /**
@@ -207,6 +208,22 @@ export function azureFoundationTemplate(model: AzureInstallationModel): AzureFou
 			FABRIKA_AZURE_VIRTUAL_NETWORK: { type: 'string', value: model.virtualNetwork },
 			// The identity Control's container app is given.
 			controlIdentityId: { type: 'string', value: `[${identityId}]` },
+			// The same, as the one envelope the OpenTofu module answers too (`coordinates.ts`, ADR-0092 §3).
+			[AZURE_COORDINATES_OUTPUT]: {
+				type: 'object',
+				value: {
+					provider: 'azure',
+					version: AZURE_COORDINATES_VERSION,
+					payload: {
+						subscriptionId: '[subscription().subscriptionId]',
+						resourceGroup: '[resourceGroup().name]',
+						location: model.location,
+						registry: model.registry,
+						virtualNetwork: model.virtualNetwork,
+						control: { clientId: `[reference(${identityId}, '${IDENTITY_API_VERSION}').clientId]`, identityId: `[${identityId}]` },
+					},
+				},
+			},
 		},
 	}
 }
