@@ -23,8 +23,8 @@
 // updated stops its work (`runDeploy` discards it); one whose update was sent is settled by polling, never by a
 // rollback. A dry run calls nothing.
 //
-// The run's log is not relayed into the run log yet: the registry hands it out as a signed blob URL, and reading it
-// is a client of its own.
+// The registry run's log is relayed into the run log while the build runs, and its rest once it ended, however it
+// ended (`azure/run-log.ts`). A log that cannot be read fails nothing.
 
 import type { ContainerImage } from '@fabrika/app/build'
 import {
@@ -40,6 +40,7 @@ import type { AcrClient, AcrRun } from './azure/acr'
 import { AzureError, isThrottled } from './azure/arm'
 import type { BlobBlockWriter } from './azure/blob-upload'
 import { checkWorkloadSpecs, type ContainerAppsClient, type JobExecution, type ProvisioningState } from './azure/container-apps'
+import type { RunLogReader } from './azure/run-log'
 import { azureBuildRun, azureImageTag } from './build'
 import { type AzureEnvironmentResources, azureImageReference, azureRevisionSuffix } from './resources'
 import { AZURE_RUN_DEADLINE_MS, azureRunAttempt, type RecordedCheckpoint } from './run-attempt'
@@ -51,6 +52,9 @@ export const AZURE_POLL_INTERVAL_MS = 10_000
 export const AZURE_CALL_ATTEMPTS = 4
 /** The backoff before the first repeat, doubled for each further one. */
 const REPEAT_BACKOFF_MS = 1000
+/** How many pages of a build's log are read after it ended, and for how long at most. */
+const DRAIN_PAGES = 16
+const DRAIN_TIMEOUT_MS = 15_000
 
 export type AzureDeployStepId = 'token' | 'upload' | 'build' | 'init' | 'update' | 'rollout'
 
@@ -80,6 +84,8 @@ export interface AzureDeployClients {
 	readonly apps: Pick<ContainerAppsClient, 'putContainerApp' | 'getRevision' | 'putJob' | 'getJob' | 'startJob' | 'getJobExecution'>
 	/** The block writer of one upload location (`blobBlockWriter`). */
 	readonly blobWriter: (uploadUrl: string) => BlobBlockWriter
+	/** The log of one registry run (`runLogReader`). */
+	readonly runLog: (runId: string) => RunLogReader
 }
 
 export interface AzureDeployInput {
@@ -290,12 +296,27 @@ export async function azureDeploy(input: AzureDeployInput): Promise<AzureDeployR
 			log(`  registry run ${scheduled.runId}`)
 			// The run as last read: its output images are there once it succeeded.
 			const last = { run: scheduled }
-			await settle(attempt, checkpoint, async (read) => {
-				const current = await clients.acr.getRun(scheduled.runId, read)
-				if (current === null) return { state: 'absent' }
-				last.run = current
-				return runObservation(current)
-			})
+			const runLog = clients.runLog(scheduled.runId)
+			const relay = async (ended: boolean, read: AbortSignal): Promise<boolean> => {
+				const page = await runLog.next(ended, read)
+				for (const line of page.lines) log(`  │ ${line}`)
+				return page.atEnd
+			}
+			try {
+				await settle(attempt, checkpoint, async (read) => {
+					const current = await clients.acr.getRun(scheduled.runId, read)
+					if (current === null) return { state: 'absent' }
+					last.run = current
+					if (current.state === 'running') await relay(false, read)
+					return runObservation(current)
+				})
+			} finally {
+				// Under a deadline of its own: a cancelled run's signal has aborted, and its log says how far it came.
+				const drain = AbortSignal.timeout(DRAIN_TIMEOUT_MS)
+				let atEnd = false
+				for (let page = 0; page < DRAIN_PAGES && !atEnd; page += 1) atEnd = await relay(true, drain)
+				if (!atEnd) log(`  [warn] the build's log goes on; registry run ${scheduled.runId} has all of it`)
+			}
 			const tag = azureImageTag(token)
 			const pushed = last.run.images.find((candidate) => candidate.repository === resources.repository && candidate.tag === tag)
 			if (pushed === undefined) throw new Error(`azure: registry run ${scheduled.runId} pushed no image tagged ${tag}`)
