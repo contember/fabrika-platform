@@ -6,7 +6,8 @@
 //   installation's own coordinates: a caller chooses one thing, the subnet's address prefix, at the plan. Azure itself
 //   refuses a prefix that overlaps another subnet's, so nothing here allocates addresses.
 // - `provision` and `reconcile` are one idempotent pass: read the subnet and make it when it is absent, read the
-//   managed environment and make it when it is absent, then wait for it. A resource that exists is never written again
+//   managed environment and make it when it is absent, wait for it, then send its logs to the applications' workspace.
+//   But for that setting, a resource that exists is never written again
 //   (a second PUT on an environment Azure is still setting up may be refused), and one that exists with another prefix,
 //   subnet or location is refused, never moved. An environment still being set up when the wait ends is a retryable
 //   failure (`azureEnvironmentPending`): Control leaves the namespace provisioning and a later reconcile settles it.
@@ -29,7 +30,7 @@ import {
 } from '@fabrika/provider-contract'
 import { AzureError } from './azure/arm'
 import type { ContainerAppsClient } from './azure/container-apps'
-import { isNetworkAddress, type PlacementClient } from './azure/placement'
+import { APPLICATIONS_WORKSPACE, isNetworkAddress, type PlacementClient } from './azure/placement'
 import { AZURE_PROVIDER, type AzureAppTarget, type AzureNamespaceTarget, azureNamespaceTargetCodec } from './codecs'
 import { azureEnvironmentResources, azureNamespaceResources } from './resources'
 
@@ -141,6 +142,7 @@ export function azureNamespaceCapabilities(options: AzureNamespaceOptions): Prov
 				{ label: 'Resource group', value: installation.resourceGroup },
 				{ label: 'Managed environment', value: resources.managedEnvironment, resource: true },
 				{ label: 'Subnet', value: `${virtualNetwork}/${resources.subnet}`, resource: true },
+				{ label: 'Logs', value: APPLICATIONS_WORKSPACE, resource: true },
 				...(target.subnetPrefix === undefined ? [] : [{ label: 'Subnet prefix', value: target.subnetPrefix }]),
 			],
 			instructions: [
@@ -191,6 +193,8 @@ export function azureNamespaceCapabilities(options: AzureNamespaceOptions): Prov
 			if (environment.subnetId?.toLowerCase() !== subnetId.toLowerCase()) throw refused(`azure: ${named} exists in another subnet than the namespace's`)
 			if (environment.state === 'failed') throw refused(`azure: ${named} failed to provision`)
 			if (environment.state !== 'succeeded') throw pending(named)
+			// Written on every pass: it is what keeps the applications' logs, and the same setting again changes nothing.
+			await placement.putEnvironmentLogs(resources.managedEnvironment, APPLICATIONS_WORKSPACE, input.signal)
 		} catch (error) {
 			throw azureNamespaceFailure(error)
 		}

@@ -25,6 +25,7 @@ describe("the OpenTofu module's facts", () => {
 			repository_writer: { role_id: REPOSITORY_WRITER_ROLE, condition: repositoryWriteCondition(), condition_version: '2.0' },
 			repository_reader_role_id: REPOSITORY_READER_ROLE,
 			registry: { sku: 'Basic', admin_enabled: false, anonymous_pull_enabled: false, role_assignment_mode: 'AbacRepositoryPermissions' },
+			applications_workspace: { name: 'fabrika-applications', sku: 'PerGB2018', retention_days: 30, local_authentication: false },
 			platform: {
 				name: 'fabrika-platform',
 				environment_subnet: {

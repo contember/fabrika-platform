@@ -40,7 +40,7 @@
 // virtual network sent without `subnets` has removed them in older API versions). Until that last one is seen, the
 // template is deployed once and not again.
 
-import { NETWORK_API_VERSION, REPOSITORY_READER_ROLE, ROLE_ASSIGNMENT_API_VERSION } from '../azure/placement'
+import { APPLICATIONS_WORKSPACE, NETWORK_API_VERSION, REPOSITORY_READER_ROLE, ROLE_ASSIGNMENT_API_VERSION } from '../azure/placement'
 import { AZURE_COORDINATES_OUTPUT, AZURE_COORDINATES_VERSION } from './coordinates'
 import {
 	type AzureGroupTemplate,
@@ -53,7 +53,7 @@ import {
 import type { AzureInstallationModel } from './model'
 import { DATABASE_PASSWORD_PARAMETER, DATABASE_PASSWORD_PARAMETER_TYPE } from './platform-database'
 import { PLATFORM_IDENTITIES, platformIdentities, platformPrincipalName } from './platform-storage'
-import { azurePlatformGroupTemplate } from './platform-template'
+import { azurePlatformGroupTemplate, workspaceResource } from './platform-template'
 
 export const REGISTRY_TEMPLATE_API_VERSION = '2026-11-01'
 /** `Microsoft.Resources`: the resource groups and the nested deployments. */
@@ -100,6 +100,12 @@ export const CONTROL_ACTIONS: readonly string[] = [
 	'Microsoft.App/managedEnvironments/read',
 	'Microsoft.App/managedEnvironments/write',
 	'Microsoft.App/managedEnvironments/join/action',
+	// Its logs into the group's one workspace. Azure asks for the last action of whoever names a workspace in a setting; the
+	// keys it reads open nothing, because the workspace takes none.
+	'Microsoft.Insights/diagnosticSettings/read',
+	'Microsoft.Insights/diagnosticSettings/write',
+	'Microsoft.OperationalInsights/workspaces/read',
+	'Microsoft.OperationalInsights/workspaces/sharedKeys/action',
 	'Microsoft.Network/virtualNetworks/read',
 	'Microsoft.Network/virtualNetworks/subnets/read',
 	'Microsoft.Network/virtualNetworks/subnets/write',
@@ -203,6 +209,8 @@ export function azureApplicationsGroupTemplate(model: AzureInstallationModel): A
 				location: model.location,
 				properties: { addressSpace: { addressPrefixes: [model.addressSpace] } },
 			},
+			// Every namespace's logs; Control makes the setting that sends them (`namespace.ts`).
+			workspaceResource(APPLICATIONS_WORKSPACE, model.location),
 			{
 				type: 'Microsoft.ContainerRegistry/registries',
 				apiVersion: REGISTRY_TEMPLATE_API_VERSION,

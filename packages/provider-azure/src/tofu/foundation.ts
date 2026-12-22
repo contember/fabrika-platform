@@ -36,6 +36,13 @@ interface SubnetFacts {
 	readonly service_endpoints: readonly string[]
 }
 
+/** A Log Analytics workspace. */
+interface WorkspaceFacts {
+	readonly sku: string
+	readonly retention_days: number
+	readonly local_authentication: boolean
+}
+
 /** What the module reads. Names are the module's (snake case), values the template's. */
 export interface AzureFoundationFacts {
 	readonly control_role: {
@@ -53,13 +60,15 @@ export interface AzureFoundationFacts {
 		readonly anonymous_pull_enabled: boolean
 		readonly role_assignment_mode: string
 	}
+	/** Where every namespace's logs go (`installation/template.ts`). */
+	readonly applications_workspace: WorkspaceFacts & { readonly name: string }
 	/** The platform's network, managed environment and logs (`installation/platform-template.ts`), all of one name. */
 	readonly platform: {
 		readonly name: string
 		readonly environment_subnet: SubnetFacts
 		readonly workload_profile: { readonly name: string; readonly type: string }
 		readonly logs_destination: string
-		readonly workspace: { readonly sku: string; readonly retention_days: number; readonly local_authentication: boolean }
+		readonly workspace: WorkspaceFacts
 		readonly log_categories: readonly string[]
 	}
 	/** The platform's PostgreSQL server (`installation/platform-database.ts`); its name and its backups' second region are choices, not facts. */
@@ -144,7 +153,7 @@ const only = (value: unknown, what: string): Resource => {
 	return record(entries[0], what)
 }
 
-/** The one resource of `type` in the platform's group. */
+/** The one resource of `type` in a group's template. */
 const platformResource = (template: AzureGroupTemplate, type: string): Resource =>
 	only(template.resources.filter((entry) => entry['type'] === type), type)
 
@@ -323,6 +332,19 @@ function storageFacts(template: AzureGroupTemplate, model: AzureInstallationMode
 	}
 }
 
+/** A Log Analytics workspace's settings. */
+const workspaceFacts = (properties: Resource): WorkspaceFacts => ({
+	sku: text(record(properties['sku'], 'workspace sku')['name'], 'workspace sku'),
+	retention_days: count(properties['retentionInDays'], 'log retention'),
+	local_authentication: !flag(record(properties['features'], 'workspace features')['disableLocalAuth'], 'local authentication'),
+})
+
+/** The workspace of the applications' logs, in the applications' group. */
+function applicationsWorkspaceFacts(template: AzureGroupTemplate): AzureFoundationFacts['applications_workspace'] {
+	const workspace = platformResource(template, 'Microsoft.OperationalInsights/workspaces')
+	return { name: text(workspace['name'], 'workspace name'), ...workspaceFacts(record(workspace['properties'], 'workspace')) }
+}
+
 /** The platform's network, environment and logs, read out of the platform's group's template. */
 function platformFacts(template: AzureGroupTemplate): AzureFoundationFacts['platform'] {
 	const one = (type: string): { readonly name: string; readonly properties: Resource } => {
@@ -341,11 +363,7 @@ function platformFacts(template: AzureGroupTemplate): AzureFoundationFacts['plat
 		environment_subnet: subnetFacts(template, PLATFORM_ENVIRONMENT_SUBNET),
 		workload_profile: { name: text(profile['name'], 'profile name'), type: text(profile['workloadProfileType'], 'profile type') },
 		logs_destination: text(record(environment.properties['appLogsConfiguration'], 'logs configuration')['destination'], 'logs destination'),
-		workspace: {
-			sku: text(record(workspace.properties['sku'], 'workspace sku')['name'], 'workspace sku'),
-			retention_days: count(workspace.properties['retentionInDays'], 'log retention'),
-			local_authentication: !flag(record(workspace.properties['features'], 'workspace features')['disableLocalAuth'], 'local authentication'),
-		},
+		workspace: workspaceFacts(workspace.properties),
 		log_categories: list(setting.properties['logs'], 'logs').map((entry) => text(record(entry, 'log')['category'], 'log category')),
 	}
 }
@@ -413,6 +431,7 @@ export function azureFoundationFacts(): AzureFoundationFacts {
 			anonymous_pull_enabled: flag(registryProperties['anonymousPullEnabled'], 'anonymous pull'),
 			role_assignment_mode: text(registryProperties['roleAssignmentMode'], 'role assignment mode'),
 		},
+		applications_workspace: applicationsWorkspaceFacts(azureApplicationsGroupTemplate(witness)),
 		platform: platformFacts(azurePlatformGroupTemplate(witness)),
 		database: databaseFacts(azurePlatformGroupTemplate(witness)),
 		identities: { iam, operations, proxy, setup },

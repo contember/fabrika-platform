@@ -187,8 +187,12 @@ Open points of the foundation:
   11 settles the first; a deny rule between namespace subnets is the fix if it fails.
 - Whether a second deployment of the template leaves the subnets Control made (a virtual network sent without its
   subnets has removed them in older API versions), which is why the guide says to deploy it once.
-- A namespace's managed environment also hands its logs to Azure Monitor, but nothing makes a diagnostic setting for it
-  yet, so an application's logs are kept nowhere. The platform's environment has one.
+- **An application's logs** go to one Log Analytics workspace of the applications' group (`fabrika-applications`, 30 days),
+  which the foundation makes. Control writes the diagnostic setting that sends a namespace's console and system logs
+  there on every pass over the namespace. By reports of others, not by Microsoft's page on the setting, Azure asks
+  whoever names a workspace in one for `workspaces/sharedKeys/action`, so Control's role holds it: it reads the
+  workspace's keys, and the workspace takes no key. Every namespace's logs are in that one workspace, for whoever may
+  read the group; Fabrika shows none of them itself. Unverified until a live installation.
 - Each managed environment in a network of one's own gets one more resource group that Azure manages (`ME_…`), outside
   the installation's two groups and outside Control's role.
 

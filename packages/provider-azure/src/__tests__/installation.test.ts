@@ -349,8 +349,11 @@ describe('the foundation template', () => {
 				},
 			},
 		])
-		// No key, of the workspace or the storage account, is read anywhere in the template; one setting turns keys off.
-		expect(JSON.stringify(foundation)).not.toMatch(/listKeys|sharedKey(?!Access)/i)
+		// No key, of a workspace or the storage account, is read anywhere in the template; one setting turns keys off. The
+		// one mention is Control's action for the applications' workspace, which takes none either.
+		const action = 'Microsoft.OperationalInsights/workspaces/sharedKeys/action'
+		expect(CONTROL_ACTIONS).toContain(action)
+		expect(JSON.stringify(foundation).replace(action, '')).not.toMatch(/listKeys|sharedKey(?!Access)/i)
 	})
 
 	test("holds the database in the platform's network, with its zone linked first", () => {
@@ -402,7 +405,7 @@ describe('the foundation template', () => {
 	})
 
 	test('holds the network without a subnet and the registry in the conditioned mode', () => {
-		expect(template.resources).toHaveLength(11)
+		expect(template.resources).toHaveLength(12)
 		expect(template.parameters).toEqual({
 			controlPrincipalId: { type: 'string' },
 			iamPrincipalId: { type: 'string' },
@@ -412,6 +415,10 @@ describe('the foundation template', () => {
 		})
 		expect(ofType('Microsoft.Network/virtualNetworks')).toMatchObject([
 			{ name: 'fabrika', location: 'germanywestcentral', properties: { addressSpace: { addressPrefixes: ['10.80.0.0/16'] } } },
+		])
+		// Every namespace's logs. Control may read its keys, so it must take none.
+		expect(ofType('Microsoft.OperationalInsights/workspaces')).toMatchObject([
+			{ name: 'fabrika-applications', properties: { retentionInDays: 30, features: { disableLocalAuth: true } } },
 		])
 		expect(ofType('Microsoft.ContainerRegistry/registries')).toMatchObject([
 			{
