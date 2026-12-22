@@ -269,6 +269,14 @@ describe('the Azure control provider', () => {
 		for (const password of [url.password, new URL(runtime).password]) expect(written).not.toContain(password)
 	})
 
+	test('an application with a database is told its id where Control hands none', async () => {
+		const fake = new Fake()
+		fake.database = READY
+		const managedEnvironment = { ...deployInput().managedEnvironment, FABRIKA_APP_ID: { value: null, credential: false } }
+		expect((await fake.provider().deploy(deployInput({ environment: withTables, managedEnvironment }))).state).toBe('succeeded')
+		expect(fake.app?.containers[0]?.env).toContainEqual({ name: 'FABRIKA_APP_ID', value: 'notes' })
+	})
+
 	test("the image of an application with a database carries the certificates its URLs name, as the platform's image does", async () => {
 		const { path, lines } = await azureDatabaseCertificates()
 		expect(path).toBe(AZURE_DATABASE_CA_FILE)

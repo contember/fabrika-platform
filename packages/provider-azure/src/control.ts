@@ -404,7 +404,8 @@ export function createAzureControlProvider(options: AzureControlProviderOptions)
 					location: target.location,
 					managedEnvironment: namespace.managedEnvironment,
 					healthPath: artifact.healthPath,
-					environment: values.plain,
+					// Control hands the id only with its error reporting on; the data layer names its schema and role by it.
+					environment: hasDatabase ? { ...values.plain, FABRIKA_APP_ID: input.app.id } : values.plain,
 					secrets: { ...values.secret, ...database.server },
 					// The migrations read nothing of the application's own secrets.
 					initSecrets: database.init,
