@@ -1592,6 +1592,7 @@ async function environmentOccupied(
 	const deployed = await deps.repositories.runs.getLatestSucceededRunWithSnapshot({ appId: environment.appId, env: environment.env })
 	if (deployed !== null) return `run ${deployed.id} already deployed it`
 	if (deps.provider.environmentRemains === undefined) return 'this provider cannot confirm it'
+	signal.throwIfAborted()
 	const timeoutMs = deps.environmentRemainsTimeoutMs ?? ENVIRONMENT_REMAINS_TIMEOUT_MS
 	const bounded = AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)])
 	// Raced, not only signalled: a provider that ignores its signal neither holds the run nor answers late.

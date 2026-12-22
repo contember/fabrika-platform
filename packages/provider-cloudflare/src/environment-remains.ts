@@ -67,7 +67,7 @@ export async function environmentRemains(options: WorkerSecretsOptions, input: E
 	if (object !== undefined) return `a Durable Object namespace of the Worker \`${object}\``
 	const reachable = objects.find(({ holder, application }) => application && holder.startsWith(`${env}-`) && !isForeign(holder))
 	if (reachable !== undefined) {
-		return `the application database of the Worker \`${reachable.holder}\`, which no registered application is named after, so this deploy could run on it`
+		return `the application database of the Worker \`${reachable.holder}\`, which another application may use: this deploy could run on it if its config names that Worker`
 	}
 	const bucket = own(await bucketNames(options, prefix, signal))
 	if (bucket !== undefined) return `the R2 bucket \`${bucket}\``

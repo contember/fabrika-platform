@@ -91,7 +91,7 @@ describe('what a Cloudflare account holds of an environment', () => {
 	describe('an application database this deploy could take over under a Worker name its config authors', () => {
 		const namespaces = [{ id: 'n', script: 'prod-website', class: CLOUDFLARE_APPLICATION_CLASS }]
 		const website =
-			'the application database of the Worker `prod-website`, which no registered application is named after, so this deploy could run on it'
+			'the application database of the Worker `prod-website`, which another application may use: this deploy could run on it if its config names that Worker'
 
 		test('is found when its application was deleted, and when it is still registered under another id', async () => {
 			const account = { workers: { 'prod-website': ISSUER, 'prod-old-proxy': ISSUER }, namespaces }

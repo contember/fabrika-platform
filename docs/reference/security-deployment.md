@@ -87,10 +87,12 @@ installation:
 
 A name that belongs to another registered application (`<env>-<app>-api` of `<app>-api`) does not count; the deploy
 refuses to touch it. An application's config may author its Worker's name, which Control does not know, and a deploy
-takes over any Worker of that name that this installation deployed. So an application database left in the same
-environment by a deleted application, or held under an authored name, counts for every new application there: delete that
-Worker, or deploy in two steps. A private service's container is not looked for: it stores nothing, and the deploy
-refuses one that another Worker left.
+takes over any Worker of that name that this installation deployed. So an application database counts for every new
+application of the environment when no other registered application is named after its Worker: one a deleted application
+left, one a registered application holds under an authored name, or, in an account shared without a name prefix, another
+installation's. Such a Worker may be in use, so deploy in two steps; delete it only after confirming that no application
+runs on it. A private service's container is not looked for: it stores nothing, and the deploy refuses one that another
+Worker left.
 
 The run is refused, as before, when any of these exists, when a read fails, is refused, does not parse or takes over 60
 seconds in all, and on a provider without the check. The refusal names what was found, or why the provider could not
