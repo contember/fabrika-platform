@@ -24,8 +24,9 @@
 // - **Control and Operations keep their objects in a bucket each**, which only that service's account may open; no key for
 //   it exists.
 //
-// NOT HERE YET, and nothing applies these objects until it is: the settling of the values and secrets this module is
-// given, the URLs of the platform's database (`platform-database.ts`) among them.
+// The values and secrets this module is given are settled in `platform-credentials.ts`.
+//
+// NOT HERE YET: what applies these objects.
 //
 // UNVERIFIED: that Autopilot takes the requested CPU and memory as they are, and starts a pod every minute for
 // Operations' maintenance soon enough and cheaply enough; no cluster was used.
@@ -81,6 +82,8 @@ export interface GcpServiceVariables {
 	readonly values: ReadonlyMap<string, string>
 	/** The credentials, with their values: they go into the service's Secret and into no error. */
 	readonly secrets: ReadonlyMap<string, string>
+	/** The outbound mail's, which the model does not name. They go into the Secret as well. */
+	readonly mail: ReadonlyMap<string, string>
 }
 
 export interface GcpServicesInput {
@@ -139,14 +142,17 @@ function checkVariables(service: GcpRenderedService, given: GcpServiceVariables,
 	)
 	const buckets = model.flatMap((variable) => ('bucket' in variable ? [variable.prefix] : []))
 	const mails = model.some((variable) => 'family' in variable)
-	for (const name of [...given.values.keys(), ...given.secrets.keys()]) {
+	for (const name of [...given.values.keys(), ...given.secrets.keys(), ...given.mail.keys()]) {
 		if (own.has(name) || buckets.some((prefix) => name.startsWith(`${prefix}_`))) refuse(`${service}'s ${name} is the renderer's own`)
-		if (!declared.has(name) && !mails) refuse(`${service} reads no ${name}`)
+	}
+	for (const name of [...given.values.keys(), ...given.secrets.keys()]) if (!declared.has(name)) refuse(`${service} reads no ${name}`)
+	for (const name of given.mail.keys()) {
+		if (!mails) refuse(`${service} sends no mail, so it reads no ${name}`)
+		if (declared.has(name)) refuse(`${service}'s ${name} is not the mail's`)
 	}
 	for (const name of given.values.keys()) {
 		const variable = declared.get(name)
-		if (variable === undefined) return refuse(`${service}'s ${name} is not one the model names: it goes into the Secret`)
-		if (isGcpSecretVariable(variable)) refuse(`${service}'s ${name} is a credential: it goes into the Secret`)
+		if (variable !== undefined && isGcpSecretVariable(variable)) refuse(`${service}'s ${name} is a credential: it goes into the Secret`)
 	}
 	for (const name of given.secrets.keys()) {
 		const variable = declared.get(name)
@@ -184,8 +190,10 @@ function serviceObjects(input: GcpServicesInput, service: GcpRenderedService): r
 	}
 	const { control: { namespace, serviceAccount } } = input.coordinates
 	const own = ownVariables(input, service)
-	const { values, secrets } = input.variables[service]
-	checkVariables(service, { values, secrets }, own)
+	const given = input.variables[service]
+	checkVariables(service, given, own)
+	const { values } = given
+	const secrets = new Map([...given.secrets, ...given.mail])
 
 	const labels = { [GCP_LABELS.managedBy]: 'fabrika', ...podsOf(service) }
 	const secret = secretName(service, secrets)

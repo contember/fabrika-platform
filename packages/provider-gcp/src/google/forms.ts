@@ -32,6 +32,8 @@ export const CERTIFICATE_RESOURCE = /^[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?$/
 export const HOST = /^(?=.{4,253}$)(?!.*\.[0-9]+$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])$/
 /** A Cloud SQL instance's name: with a project's id of 30 characters it stays under the 98 Google takes for both. */
 export const SQL_INSTANCE = /^[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?$/
+/** A secret's name in Secret Manager, a letter first as every name the installation gives. */
+export const SECRET_NAME = /^[a-z][a-z0-9-]{0,254}$/
 /** A VPC network's name. */
 export const VPC_NETWORK = /^[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?$/
 /** An image's digest. */

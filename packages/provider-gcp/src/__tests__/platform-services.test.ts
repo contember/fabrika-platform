@@ -37,6 +37,7 @@ function variablesOf(service: GcpRenderedService): GcpServiceVariables {
 	return {
 		values: valued(given.filter((variable) => !isGcpSecretVariable(variable)), 'the'),
 		secrets: valued(given.filter(isGcpSecretVariable), 'hidden'),
+		mail: new Map(),
 	}
 }
 
@@ -51,15 +52,13 @@ const input: GcpServicesInput = {
 /** `input` with some of one service's variables changed; `undefined` takes one out. */
 function changed(
 	service: GcpRenderedService,
-	change: { readonly values?: Readonly<Record<string, string>>; readonly secrets?: Readonly<Record<string, string>>; readonly without?: string },
+	change: { readonly [kind in keyof GcpServiceVariables]?: Readonly<Record<string, string>> } & { readonly without?: string },
 ): GcpServicesInput {
 	const merged = (base: ReadonlyMap<string, string>, more: Readonly<Record<string, string>> = {}) =>
 		new Map([...base, ...Object.entries(more)].filter(([name]) => name !== change.without))
-	const { values, secrets } = input.variables[service]
-	return {
-		...input,
-		variables: { ...input.variables, [service]: { values: merged(values, change.values), secrets: merged(secrets, change.secrets) } },
-	}
+	const { values, secrets, mail } = input.variables[service]
+	const variables = { values: merged(values, change.values), secrets: merged(secrets, change.secrets), mail: merged(mail, change.mail) }
+	return { ...input, variables: { ...input.variables, [service]: variables } }
 }
 
 const podSchema = z.object({
@@ -158,8 +157,8 @@ describe("the platform's services in the cluster", () => {
 			environmentOf(serverPod('iam', from)).find(({ valueFrom }) => valueFrom !== undefined)?.valueFrom?.secretKeyRef.name
 		const before = secretOf(input)
 		expect(secretOf(changed('iam', { secrets: { FABRIKA_IAM_RPC_KEY: 'another' } }))).not.toBe(before)
-		const { values, secrets } = input.variables.iam
-		const reversed = { ...input, variables: { ...input.variables, iam: { values, secrets: new Map([...secrets].reverse()) } } }
+		const { secrets } = input.variables.iam
+		const reversed = { ...input, variables: { ...input.variables, iam: { ...input.variables.iam, secrets: new Map([...secrets].reverse()) } } }
 		expect(secretOf(reversed)).toBe(before)
 	})
 
@@ -248,9 +247,14 @@ describe("the platform's services in the cluster", () => {
 		for (const name of ['FABRIKA_CONTROL_RUN_LOGS_BUCKET', 'FABRIKA_CONTROL_RUN_LOGS_SECRET_ACCESS_KEY']) {
 			expect(refusal('control', { secrets: { [name]: 'private' } })).toBe(`gcp services: control's ${name} is the renderer's own`)
 		}
-		// The mail's variables have no name in the model, so each goes into the Secret.
-		expect(refusal('iam', { values: { SMTP_HOST: 'private' } })).toContain('it goes into the Secret')
-		expect(environmentOf(serverPod('iam', changed('iam', { secrets: { SMTP_HOST: 'private' } }))).map(({ name }) => name)).toContain('SMTP_HOST')
+		// The mail's variables have no name in the model, so they come apart, and each goes into the Secret.
+		expect(refusal('iam', { values: { SMTP_HOST: 'private' } })).toBe('gcp services: iam reads no SMTP_HOST')
+		expect(refusal('iam', { secrets: { SMTP_HOST: 'private' } })).toBe('gcp services: iam reads no SMTP_HOST')
+		expect(refusal('iam', { mail: { ISSUER: 'private' } })).toBe("gcp services: iam's ISSUER is not the mail's")
+		expect(refusal('operations', { mail: { SMTP_HOST: 'private' } })).toBe('gcp services: operations sends no mail, so it reads no SMTP_HOST')
+		const sent = environmentOf(serverPod('iam', changed('iam', { mail: { SMTP_HOST: 'private' } }))).find(({ name }) => name === 'SMTP_HOST')
+		expect(sent).toBeDefined()
+		expect(JSON.stringify(sent)).not.toContain('private')
 	})
 
 	test('an image without a digest and a release without a full commit are refused', () => {

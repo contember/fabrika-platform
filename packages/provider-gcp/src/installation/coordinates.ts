@@ -17,6 +17,7 @@ import {
 	CLUSTER,
 	PROJECT_ID,
 	REGION,
+	SECRET_NAME,
 	SERVICE_ACCOUNT,
 	SQL_INSTANCE,
 	VPC_NETWORK,
@@ -47,6 +48,8 @@ export interface GcpCoordinates {
 	readonly databaseInstance: string
 	/** The IPv4 block every database's endpoint is in, the platform's and the namespaces'. Applications are kept out of it. */
 	readonly databaseRange: string
+	/** The secret in Secret Manager that holds the installation's credentials (`platform-credentials.ts`): its name alone. */
+	readonly credentialsSecret: string
 	readonly certificateMap: string
 	/** The balancer's reserved address: its name, which the Gateway takes it by, and the address itself. And its TLS policy. */
 	readonly balancer: { readonly name: string; readonly address: string; readonly sslPolicy: string }
@@ -75,6 +78,7 @@ const envelopeSchema = z.object({
 		operationsBucket: z.string().regex(BUCKET),
 		databaseInstance: z.string().regex(SQL_INSTANCE).refine((name) => !APPLICATION_NAMESPACE.test(name)),
 		databaseRange: z.string().refine(isIPv4Block),
+		credentialsSecret: z.string().regex(SECRET_NAME),
 		certificateMap: z.string().regex(CERTIFICATE_RESOURCE),
 		// The address's and the policy's name have the form of every Compute Engine resource's.
 		balancer: z.object({ name: z.string().regex(VPC_NETWORK), address: z.string().refine(isIPv4), sslPolicy: z.string().regex(VPC_NETWORK) }).strict(),

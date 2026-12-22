@@ -57,7 +57,7 @@ resource "google_project_iam_member" "control" {
 # instances (`n<length>-<id>-<environment>`) and has no right to the platform's own. A clone or a restore of a backup asks
 # for permissions of its own, which are not here. A replica is made by a create that names its primary: Google does not
 # document whether the condition is asked about the primary too. If not, a replica of the platform's instance still opens
-# only to the platform's passwords, and Control may set none (no `cloudsql.users.*`).
+# only to the platform's passwords: Google says a replica takes its primary's, and that its users cannot be changed there.
 resource "google_project_iam_custom_role" "control_databases" {
   role_id     = "fabrikaControlDatabases"
   title       = "Fabrika Control databases"

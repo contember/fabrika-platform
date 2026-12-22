@@ -296,6 +296,19 @@ run "bucket_prefix" {
   }
 }
 
+run "credentials" {
+  command = plan
+
+  assert {
+    condition = (
+      google_secret_manager_secret.platform.secret_id == "fabrika-platform"
+      && google_secret_manager_secret.platform.replication[0].user_managed[0].replicas[0].location == "europe-west3"
+      && length(google_secret_manager_secret.platform.replication[0].user_managed[0].replicas) == 1
+    )
+    error_message = "The installation's credentials are not kept in its region alone."
+  }
+}
+
 run "refuses_an_application_namespace" {
   command = plan
 

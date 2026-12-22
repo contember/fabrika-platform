@@ -18,6 +18,7 @@ output "fabrika_coordinates" {
       operationsBucket    = local.platform_buckets.operations.name
       databaseInstance    = google_sql_database_instance.platform.name
       databaseRange       = var.database_range
+      credentialsSecret   = google_secret_manager_secret.platform.secret_id
       certificateMap      = var.certificate_map
       balancer = {
         name      = google_compute_global_address.balancer.name

@@ -10,7 +10,7 @@
 // - **No application's pod reaches the instance**: the policy of its namespace keeps it out of the databases' range
 //   (`namespace.ts`). The platform's own pods are under no such policy.
 //
-// NOT HERE YET: who gives the `postgres` user its password, which the module leaves unset, what runs the Job, and the
+// NOT HERE YET: who gives the `postgres` user the password `platform-credentials.ts` settles, which the module leaves unset, what runs the Job, and the
 // services' image for Google Cloud, which has to carry the authorities at `/etc/fabrika/database-ca.pem`.
 //
 // UNVERIFIED: that Cloud SQL's `postgres` user, no superuser, may do what the setup asks of it, and that Cloud SQL takes a

@@ -39,7 +39,12 @@ OpenTofu `1.13.2` (`.opentofu-version`), the `hashicorp/google` provider at exac
   the cluster, so it is not here: `src/installation/cluster.ts` renders it with Control's rights in the cluster, and no
   command applies it yet.
 
-What it does not hold yet: the platform's own secrets, and the sign-in of the operator's pipeline.
+- **The secret of the installation's credentials**, in Secret Manager and in the installation's region alone. The module
+  makes it empty; the installation writes one document into it (`src/installation/platform-credentials.ts`), which is the
+  only copy of the platform's keys once the cluster is gone. Whoever may read secrets in the project reads all of it, so
+  give that right to nobody but the platform's operators. A changed choice adds a version, and the older ones stay.
+
+What it does not hold yet: the sign-in of the operator's pipeline.
 
 ## Use
 
@@ -68,8 +73,8 @@ connected to. No application's pod reaches `database_range`, except its own data
 The output `fabrika_coordinates` is the envelope fabrika reads (`readGcpCoordinates` in
 `src/installation/coordinates.ts`). It holds names and one public address, no credential. `tofu output -json` prints it.
 
-The network, the cluster, the image repository, the platform's two buckets and its database, the balancer's address and
-the certificate map are under `prevent_destroy`, so a plan that would delete or replace one (a changed `region`,
+The network, the cluster, the image repository, the platform's two buckets, its database and its credentials' secret, the
+balancer's address and the certificate map are under `prevent_destroy`, so a plan that would delete or replace one (a changed `region`,
 `network`, `node_range`, `cluster`, `repository`, `bucket_prefix`, `database_instance` or `certificate_map` among them)
 stops. A changed `pod_range` is not among them: the plan shows it as an
 update in place, so leave it as it was installed. The namespaces' databases are Control's, not in this module: Google keeps the
@@ -96,13 +101,14 @@ network while one of them has an endpoint in it.
   opens one to its own. Names still resolve and the internet still answers it. The same holds for a migration's pod in
   the first seconds of its life.
 - As Control, making and reading an instance named like a namespace's works, and reading the platform's is refused. So is
-  making a replica of it under a namespace's name. If Google allows that one, the platform's database needs a project of
+  making a replica of it under a namespace's name, with a `rootPassword` of the caller's in the request. If Google allows that one, the platform's database needs a project of
   its own, where Control has no right.
 - The `postgres` user of the platform's database cannot sign in until it is given a password, and then may do all the setup
   asks (`src/installation/database-setup-main.ts`), a password sent as a SCRAM verifier among it.
 - Control cannot start a build as another account. In a project where Cloud Build's legacy account is on,
   `cloudbuild.builds.create` alone starts a build as it.
-- A viewer of the project reads none of the buckets.
+- A viewer of the project reads none of the buckets, and not the secret of the installation's credentials.
+- With the newest version of a secret disabled, reading `latest` is refused, and does not answer with an older one.
 
 The checks a build and a database wait for are in
 [the Google Cloud idea](../../../docs/ideas/gcp-provider.md#before-the-first-deploy).

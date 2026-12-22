@@ -121,6 +121,17 @@ variable "database_instance" {
   }
 }
 
+variable "credentials_secret" {
+  description = "The secret in Secret Manager the installation keeps its own credentials in."
+  type        = string
+  default     = "fabrika-platform"
+
+  validation {
+    condition     = can(regex("^[a-z][a-z0-9-]{0,254}$", var.credentials_secret))
+    error_message = "credentials_secret is 1 to 255 lowercase letters, digits and hyphens, a letter first."
+  }
+}
+
 variable "database_tier" {
   description = "The machine of the platform's database, as db-custom-<vCPUs>-<MB of memory>. The default takes 100 connections. A change restarts the database."
   type        = string

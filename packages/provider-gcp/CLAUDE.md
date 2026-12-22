@@ -113,6 +113,10 @@ bun test
 - **`installation/platform-database.ts`** and **`installation/database-setup-main.ts`**: the URLs the three services reach
   the platform's one Cloud SQL instance by, and the Job that makes each a user and a database there before they start. The
   module makes the instance without a password, so none is in its state; nothing sets one yet.
+- **`installation/platform-credentials.ts`** and **`google/secret-manager.ts`**: the installation's choices and everything
+  generated for it, one document in Secret Manager written whole, and each service's variables derived from it on every
+  run. **What was generated is never made again**: an upgrade without the document stops. Only the operator's command
+  reads it; a service gets its own credentials in a Secret of the cluster.
 
 ## Invariants
 
