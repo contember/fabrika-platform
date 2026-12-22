@@ -21,7 +21,8 @@
 //   (ADR-0022), on the server's port, and the migration's pods admit nothing, because this policy does not name them.
 //
 // UNVERIFIED: that the kubelet's probes pass a NetworkPolicy that does not name them (GKE's documentation says a node
-// always reaches its own pods), and that Autopilot takes the requested CPU and memory as they are; no cluster was used.
+// always reaches its own pods), that Autopilot takes the requested CPU and memory as they are, and that five seconds are
+// enough for every node to stop sending a stopping pod requests; no cluster was used.
 
 import type { ContainerImage } from '@fabrika/app/build'
 import { isManagedCredential } from '@fabrika/auth-core'
@@ -48,6 +49,11 @@ export const PROVISIONING_DATABASE_URL = 'FABRIKA_APP_DATABASE_URL'
 export const GCP_MIGRATION_TIMEOUT_SECONDS = 30 * 60
 /** How long a rollout may make no progress: Autopilot may first add a node, and the image is pulled there. */
 export const GCP_PROGRESS_DEADLINE_SECONDS = 10 * 60
+/**
+ * How long a stopping server serves on before it is told: until every node stopped sending it the proxy's requests. The
+ * adapter stops taking connections once it is told, so without this wait a deploy would refuse some of them.
+ */
+export const GCP_SERVER_DRAIN_SECONDS = 5
 
 type Values = Readonly<Record<string, string>>
 type KubernetesObject = Readonly<Record<string, unknown>>
@@ -197,6 +203,7 @@ export function gcpWorkloads(input: GcpWorkloadInput): GcpWorkloads {
 			podAnnotations: run.labels,
 			replicas: input.replicas,
 			progressDeadlineSeconds: GCP_PROGRESS_DEADLINE_SECONDS,
+			drainSeconds: GCP_SERVER_DRAIN_SECONDS,
 			container: {
 				...container('server', rendered.start, input.secrets, run.serverSecret),
 				port: GCP_APPLICATION_PORT,

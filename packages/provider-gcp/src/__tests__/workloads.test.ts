@@ -79,8 +79,11 @@ describe('the objects of a deploy', () => {
 				template: {
 					metadata: { annotations: { 'fabrika/run': TOKEN } },
 					spec: {
+						// It serves on for a moment, then has the time the adapter's own shutdown takes.
+						terminationGracePeriodSeconds: 35,
 						containers: [{
 							name: 'server',
+							lifecycle: { preStop: { sleep: { seconds: 5 } } },
 							command: ['bun', 'server.js'],
 							ports: [{ containerPort: 3000 }],
 							readinessProbe: { httpGet: { path: '/__fabrika/health', port: 3000 } },
