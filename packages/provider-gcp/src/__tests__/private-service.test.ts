@@ -22,7 +22,7 @@ describe('a private service', () => {
 			spec: {
 				podSelector: { matchLabels: pods },
 				policyTypes: ['Ingress', 'Egress'],
-				ingress: [{ from: [{ podSelector: { matchLabels: resources.selector } }], ports: [{ protocol: 'TCP', port: 8080 }] }],
+				ingress: [{ from: [{ podSelector: { matchLabels: resources.selector } }] }],
 			},
 		})
 		expect(JSON.stringify(objects?.policy)).not.toContain('"egress"')
@@ -30,6 +30,7 @@ describe('a private service', () => {
 		expect(objects?.deployment).toMatchObject({
 			spec: {
 				replicas: 2,
+				strategy: { rollingUpdate: { maxUnavailable: 0, maxSurge: 2 } },
 				template: {
 					metadata: { labels: pods },
 					spec: {
@@ -45,7 +46,17 @@ describe('a private service', () => {
 				},
 			},
 		})
-		expect(gcpServiceOrigins(of(), resources)).toEqual({ FABRIKA_SERVICE_ORIGINS: '{"solver":"http://v5-notes-prod:8080"}' })
+		expect(gcpServiceOrigins(of(), resources)).toEqual({ FABRIKA_SERVICE_ORIGINS: '{"solver":"http://v5-notes-prod"}' })
+	})
+
+	test('keeps its address when the image moves to another port, so the version that serves still reaches the old pods', () => {
+		const [before, after] = [8080, 9090].map((port) => gcpPrivateService(of({ port }), NAMESPACE, resources))
+		// Each pod answers on the port its own container names `http`.
+		expect(before?.service).toMatchObject({ spec: { ports: [{ port: 80, targetPort: 'http' }] } })
+		expect(before?.deployment).toMatchObject({ spec: { template: { spec: { containers: [{ ports: [{ name: 'http', containerPort: 8080 }] }] } } } })
+		expect(after?.deployment).toMatchObject({ spec: { template: { spec: { containers: [{ ports: [{ name: 'http', containerPort: 9090 }] }] } } } })
+		expect([after?.service, after?.policy]).toEqual([before?.service, before?.policy])
+		expect(gcpServiceOrigins(of({ port: 9090 }), resources)).toEqual(gcpServiceOrigins(of(), resources))
 	})
 
 	test('is left out by the policies that open the namespace', () => {

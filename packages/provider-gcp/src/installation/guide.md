@@ -133,7 +133,12 @@ that time in Google Cloud. The instance is shared by all applications of the nam
 the migration changed. Google keeps the log for 7 days. If the instance's point-in-time recovery is turned off, such a
 migration does not run.
 
+**A private service** (an image an application declares under `services`) runs beside it, closed to everyone but that
+application, and reaches nothing. All its `maxInstances` pods run all the time and are billed so. An image in an Artifact
+Registry of another project needs the cluster's node account to be able to read it.
+
 ## What is not built
 
 - **Deploying an application**, until the check above has passed.
-- Private services, and a backup of applications' files beyond the seven days Google keeps a deleted one.
+- Calls out of a private service: a contract whose service declares `egress` is refused.
+- A backup of applications' files beyond the seven days Google keeps a deleted one.

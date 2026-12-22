@@ -107,7 +107,7 @@ export const GCP_DEPLOY_STEPS: readonly GcpDeployStep[] = [
 	{ id: 'token', description: "check the deploy's inputs and record the run's build token" },
 	{ id: 'upload', description: "upload the commit's archive to the sources bucket" },
 	{ id: 'build', description: 'build and push the image' },
-	{ id: 'migrate', description: 'run the init commands once (the migrations)' },
+	{ id: 'migrate', description: 'bring the private service up, then run the init commands once (the migrations)' },
 	{ id: 'update', description: 'write the Deployment with the new version' },
 	{ id: 'rollout', description: 'wait for the rollout, and put the previous version back if it fails' },
 ]
@@ -328,7 +328,7 @@ export async function gcpDeploy(input: GcpDeployInput): Promise<GcpDeployResult>
 		for (const name of unneeded) await repeated(() => deleteObject(kubernetes, 'Secrets.Delete', secretAddress(namespace, name), signal))
 	}
 
-	/** Writes the private service, closed before its first pod, and waits until it serves: only then the server changes. */
+	/** Writes the private service, closed before its first pod, and waits until it serves: only then the data and the server change. */
 	const bringUp = async (wanted: GcpPrivateService, checkpoint: RecordedCheckpoint): Promise<void> => {
 		const { privateService } = resources
 		await apply('NetworkPolicies.Apply', networkPolicyAddress(namespace, privateService), wanted.policy)
@@ -409,6 +409,8 @@ export async function gcpDeploy(input: GcpDeployInput): Promise<GcpDeployResult>
 
 		async migrate(context) {
 			const { migration } = workloads()
+			// An image the nodes cannot read, or one that needs root, fails the run here, with the data untouched.
+			if (input.privateService !== undefined) await bringUp(input.privateService, recorded(context))
 			// First: the migration is what connects first. Every deploy writes it, so it follows an instance whose address changed.
 			if (input.databaseAddress !== undefined) {
 				const policy = allowAddressPolicy({
@@ -457,7 +459,6 @@ export async function gcpDeploy(input: GcpDeployInput): Promise<GcpDeployResult>
 
 		async update(context) {
 			const { account, ingressPolicy, service, serverSecret } = workloads()
-			if (input.privateService !== undefined) await bringUp(input.privateService, recorded(context))
 			if (account !== null) await apply('ServiceAccounts.Apply', serviceAccountAddress({ namespace, name: resources.account }), account)
 			await apply('NetworkPolicies.Apply', networkPolicyAddress(namespace, resources.ingressPolicy), ingressPolicy)
 			await apply('Services.Apply', serviceAddress(namespace, resources.service), service)

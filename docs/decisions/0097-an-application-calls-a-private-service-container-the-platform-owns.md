@@ -163,8 +163,9 @@ registry. The platform writes and owns the container; the application reaches it
      - `maxInstances` pods run all the time, since nothing there starts one on a call.
      - It refuses what it cannot keep: declared egress, because a NetworkPolicy knows no host names, and a private ECR
        image, which its nodes cannot read. The image must run as a user other than root.
-     - The service changes before the server, so for the length of a rollout the old version calls the new image, and a
-       rollout that is put back leaves the new image in place.
+     - The service changes before the migrations and the server, so an image that cannot start fails the deploy with the
+       data untouched. Until the server's rollout ends the old version calls the new image, and a rollout that is put
+       back leaves the new image in place. The service's address does not depend on the declared port.
    - **Older pins.** On Cloudflare, `assertCloudflareContract` also refuses `services` on a pin below the gate, in
      Control and in the deployer.
 10. **Local.** The local composition binds the service object as a deploy does, but the local run starts no

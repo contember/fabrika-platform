@@ -295,7 +295,7 @@ describe('a deploy', () => {
 })
 
 describe('a private service', () => {
-	test('is closed first and serves before the server changes, and goes once no version declares it', async () => {
+	test('is closed first and serves before the data and the server change, and goes once no version declares it', async () => {
 		const { fake, deploy } = cluster()
 		const { calls, result } = await deploy({ service: 'ready' })
 		expect(result.status).toBe('succeeded')
@@ -305,6 +305,7 @@ describe('a private service', () => {
 			`PATCH services/${name}`,
 			`PATCH deployments/${name}`,
 			`GET deployments/${name}`,
+			'POST jobs',
 			`PATCH deployments/${resources.deployment}`,
 		]
 		expect(calls.filter((call) => order.includes(call))).toEqual(order)
@@ -316,9 +317,10 @@ describe('a private service', () => {
 		expect(fake.get(PRIVATE_SERVICE)).toBeUndefined()
 	})
 
-	test('that does not come up fails the run, and the server stays as it was', async () => {
+	test('that does not come up fails the run, and the data and the server stay as they were', async () => {
 		const { fake, deploy } = cluster()
-		const { error, result } = await deploy({ service: 'stuck' })
+		const { calls, error, result } = await deploy({ service: 'stuck' })
+		expect(calls).not.toContain('POST jobs')
 		expect(result.status).toBe('failed')
 		expect(error).toContain("the private service 'solver' did not come up")
 		expect(fake.get(DEPLOYMENT)).toBeUndefined()

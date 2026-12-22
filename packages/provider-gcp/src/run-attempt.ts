@@ -37,12 +37,16 @@ import { GCP_MIGRATION_TIMEOUT_SECONDS } from './workloads'
 export const GCP_ROLLOUT_MARGIN_SECONDS = 30 * 60
 /** How long a deploy waits until its restore point is stored: the first backup of a new instance, or the log's last minutes. */
 export const GCP_RESTORE_POINT_WAIT_SECONDS = 15 * 60
+/** The time a private service has to come up before the migration: its progress deadline, and the last pods after it. */
+export const GCP_PRIVATE_SERVICE_SECONDS = 15 * 60
 /**
- * A run stops waiting for its candidate this long after it started: the queue, the build, the restore point, the
- * migration, the rollout.
+ * A run stops waiting for its candidate this long after it started: the queue, the build, the private service, the
+ * restore point, the migration, the rollout.
  */
-export const GCP_RUN_DEADLINE_MS = 1000
-	* (GCP_BUILD_QUEUE_SECONDS + GCP_BUILD_TIMEOUT_SECONDS + GCP_RESTORE_POINT_WAIT_SECONDS + GCP_MIGRATION_TIMEOUT_SECONDS + GCP_ROLLOUT_MARGIN_SECONDS)
+export const GCP_RUN_DEADLINE_MS = 1000 * (
+	GCP_BUILD_QUEUE_SECONDS + GCP_BUILD_TIMEOUT_SECONDS + GCP_PRIVATE_SERVICE_SECONDS + GCP_RESTORE_POINT_WAIT_SECONDS
+	+ GCP_MIGRATION_TIMEOUT_SECONDS + GCP_ROLLOUT_MARGIN_SECONDS
+)
 /** The run log's word for a submitted run whose write the Deployment does not show. */
 const UNCONFIRMED = 'rollout_unconfirmed'
 

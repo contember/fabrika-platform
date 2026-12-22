@@ -75,6 +75,9 @@ export interface HttpProbe {
 	readonly timeoutSeconds: number
 }
 
+/** The name of every container's port. */
+const CONTAINER_PORT_NAME = 'http'
+
 /** The one container of a Deployment's or a Job's pod. */
 export interface ContainerInput {
 	readonly name: string
@@ -158,7 +161,7 @@ function renderContainer(container: ContainerInput): Record<string, unknown> {
 		env: renderEnv(container.env),
 		// Requests and limits alike: Autopilot sets limits to the requests, and saying so keeps the object as applied.
 		resources: { requests: resources, limits: resources },
-		...(container.port === undefined ? {} : { ports: [{ name: 'http', containerPort: container.port, protocol: 'TCP' }] }),
+		...(container.port === undefined ? {} : { ports: [{ name: CONTAINER_PORT_NAME, containerPort: container.port, protocol: 'TCP' }] }),
 		...(container.probes === undefined || container.port === undefined ? {} : {
 			startupProbe: renderProbe(container.probes.startup, container.port),
 			readinessProbe: renderProbe(container.probes.readiness, container.port),
@@ -264,7 +267,8 @@ export function allowIngressPolicy(input: {
 	readonly labels: Readonly<Record<string, string>>
 	readonly to: Readonly<Record<string, string>>
 	readonly from: Readonly<Record<string, string>>
-	readonly port: number
+	/** `null` for every port of the pods. */
+	readonly port: number | null
 	readonly noEgress?: true
 }): Record<string, unknown> {
 	checkName(input.namespace, 'a namespace name')
@@ -274,7 +278,7 @@ export function allowIngressPolicy(input: {
 	checkLabels(input.from, "a policy's source labels")
 	// An empty selector selects every pod: a policy that names nobody is a mistake, never "everyone".
 	if (Object.keys(input.to).length === 0 || Object.keys(input.from).length === 0) refuse("a policy's selectors")
-	checkPort(input.port)
+	if (input.port !== null) checkPort(input.port)
 	return {
 		apiVersion: 'networking.k8s.io/v1',
 		kind: 'NetworkPolicy',
@@ -282,7 +286,10 @@ export function allowIngressPolicy(input: {
 		spec: {
 			podSelector: { matchLabels: { ...input.to } },
 			policyTypes: input.noEgress === true ? ['Ingress', 'Egress'] : ['Ingress'],
-			ingress: [{ from: [{ podSelector: { matchLabels: { ...input.from } } }], ports: [{ protocol: 'TCP', port: input.port }] }],
+			ingress: [{
+				from: [{ podSelector: { matchLabels: { ...input.from } } }],
+				...(input.port === null ? {} : { ports: [{ protocol: 'TCP', port: input.port }] }),
+			}],
 		},
 	}
 }
@@ -388,6 +395,8 @@ export interface DeploymentInput {
 	/** The pod template's annotations: a change of one rolls the pods. */
 	readonly podAnnotations: Readonly<Record<string, string>>
 	readonly replicas: number
+	/** How many new pods come up beside the old ones at once; absent, one. */
+	readonly surge?: number
 	/** How long a rollout may make no progress before the Deployment reports it failed. */
 	readonly progressDeadlineSeconds: number
 	/**
@@ -403,8 +412,8 @@ export interface DeploymentInput {
 const STOP_SECONDS = 30
 
 /**
- * A Deployment that rolls with no pod down: a new pod comes up beside the old ones and an old one goes only once a new
- * one is ready (`maxUnavailable: 0`, `maxSurge: 1`). Ten old ReplicaSets are kept, so a revert finds the revision it
+ * A Deployment that rolls with no pod down: `surge` new pods come up beside the old ones and an old one goes only once a
+ * new one is ready (`maxUnavailable: 0`). Ten old ReplicaSets are kept, so a revert finds the revision it
  * goes back to.
  */
 export function deploymentObject(input: DeploymentInput): Record<string, unknown> {
@@ -418,7 +427,8 @@ export function deploymentObject(input: DeploymentInput): Record<string, unknown
 	if (!Number.isInteger(input.progressDeadlineSeconds) || input.progressDeadlineSeconds < 60 || input.progressDeadlineSeconds > 3600) {
 		refuse('a progress deadline')
 	}
-	const { drainSeconds } = input
+	const { drainSeconds, surge = 1 } = input
+	if (!Number.isInteger(surge) || surge < 1 || surge > 100) refuse('a surge')
 	if (drainSeconds !== undefined && (!Number.isInteger(drainSeconds) || drainSeconds < 1 || drainSeconds > 300)) refuse('a drain')
 	const labels = { ...input.labels, ...input.selector }
 	return {
@@ -430,7 +440,7 @@ export function deploymentObject(input: DeploymentInput): Record<string, unknown
 			revisionHistoryLimit: 10,
 			progressDeadlineSeconds: input.progressDeadlineSeconds,
 			selector: { matchLabels: { ...input.selector } },
-			strategy: { type: 'RollingUpdate', rollingUpdate: { maxUnavailable: 0, maxSurge: 1 } },
+			strategy: { type: 'RollingUpdate', rollingUpdate: { maxUnavailable: 0, maxSurge: surge } },
 			template: {
 				metadata: { labels, annotations: { ...input.podAnnotations } },
 				spec: renderPodSpec(input.container, 'Always', { account: input.account, drainSeconds }),
@@ -446,7 +456,8 @@ export function serviceObject(input: {
 	readonly labels: Readonly<Record<string, string>>
 	readonly selector: Readonly<Record<string, string>>
 	readonly port: number
-	readonly targetPort: number
+	/** `'container'` for the port each pod's own container names, which may differ between two versions behind the Service. */
+	readonly targetPort: number | 'container'
 }): Record<string, unknown> {
 	checkName(input.namespace, 'a namespace name')
 	checkName(input.name, 'a Service name')
@@ -454,7 +465,8 @@ export function serviceObject(input: {
 	checkLabels(input.selector, "a Service's selector")
 	if (Object.keys(input.selector).length === 0) refuse("a Service's selector")
 	checkPort(input.port)
-	checkPort(input.targetPort)
+	const targetPort = input.targetPort === 'container' ? CONTAINER_PORT_NAME : input.targetPort
+	if (typeof targetPort === 'number') checkPort(targetPort)
 	return {
 		apiVersion: 'v1',
 		kind: 'Service',
@@ -462,7 +474,7 @@ export function serviceObject(input: {
 		spec: {
 			type: 'ClusterIP',
 			selector: { ...input.selector },
-			ports: [{ name: 'http', protocol: 'TCP', port: input.port, targetPort: input.targetPort }],
+			ports: [{ name: 'http', protocol: 'TCP', port: input.port, targetPort }],
 		},
 	}
 }
