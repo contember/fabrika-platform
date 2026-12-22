@@ -36,11 +36,12 @@ export interface AzureInstallationRecord {
 }
 
 const VARIABLE = z.string().regex(/^[A-Z][A-Z0-9_]{0,99}$/)
-const bringUpSchema = z.object({ values: z.record(VARIABLE, z.string()), secrets: z.array(VARIABLE) })
-const recordSchema = z.object({
+const bringUpSchema = z.strictObject({ values: z.record(VARIABLE, z.string()), secrets: z.array(VARIABLE) })
+// Strict: a run writes the record back, and would drop a choice of a later release that it did not know.
+const recordSchema = z.strictObject({
 	version: z.literal(1),
 	environment: z.string().min(1),
-	hosts: z.object({ iam: z.string(), control: z.string(), operations: z.string() }),
+	hosts: z.strictObject({ iam: z.string(), control: z.string(), operations: z.string() }),
 	mcp: z.boolean(),
 	bringUp: z.object({ iam: bringUpSchema, control: bringUpSchema, operations: bringUpSchema, proxy: bringUpSchema }),
 })
