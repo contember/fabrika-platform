@@ -22,6 +22,7 @@ import {
 import { describe, expect, test } from 'bun:test'
 import { GCP_APP_ID_MAX } from '../authoring'
 import { type GcpAppTarget, type GcpNamespaceTarget, gcpNamespaceTargetCodec } from '../codecs'
+import type { DatabaseInstance } from '../google/cloud-sql'
 import { gcpNamespaceCapabilities, type GcpProxySource } from '../namespace'
 import { GCP_DENY_POLICY, gcpEnvironmentOf, gcpEnvironmentResources, gcpNamespaceLabels } from '../resources'
 
@@ -34,11 +35,15 @@ const signal = new AbortController().signal
 /** What a delete somebody else sends carries, as the fake checks it. */
 const DELETE_HEADERS = { authorization: `Bearer ${FAKE_KUBERNETES_TOKEN}`, accept: 'application/json' }
 
+/** The database instances of the project, by name: none but in the test that adds one. */
+const instances = new Map<string, DatabaseInstance>()
+
 function setup() {
 	const cluster = fakeKubernetes()
 	const capabilities = gcpNamespaceCapabilities({
 		installation,
 		proxySource,
+		databases: { getInstance: async (name) => instances.get(name) ?? null },
 		kubernetes: kubernetesClient({ credentials: cluster.credentials, fetch: cluster.fetch }),
 	})
 	const writes = () => cluster.calls.filter(({ method }) => method !== 'GET').map(({ method, path }) => `${method} ${path}`)
@@ -77,7 +82,7 @@ describe('a Google Cloud namespace', () => {
 			proxyCommitSha: proxySource.commitSha,
 		})
 		expect(capabilities.normalize(namespace)).toEqual(namespace)
-		expect(capabilities.namespaceResourceClaims(namespace)).toEqual([`namespace:${NAME}`])
+		expect(capabilities.namespaceResourceClaims(namespace)).toEqual([`namespace:${NAME}`, `database:${NAME}`])
 		const input: ProviderNamespacePlanInput = { id: 'shared', env: 'prod', preset: 'cheap' }
 		const plan = (change: Partial<ProviderNamespacePlanInput>) => () => capabilities.operator?.plan({ ...input, ...change })
 		expect(plan({ options: {} })).not.toThrow()
@@ -140,6 +145,24 @@ describe('a Google Cloud namespace', () => {
 		expect(context.writes().filter((write) => write.startsWith('POST'))).toHaveLength(1)
 	})
 
+	test('holds its name for as long as its database is there, and says what it costs and what stops it', async () => {
+		const { capabilities } = setup()
+		const namespace = planned({ capabilities })
+		const claimed = () => capabilities.claimedResources?.({ namespace, resourceKeys: [`database:${NAME}`], signal })
+		expect(await claimed()).toEqual([{ resourceKey: `database:${NAME}`, exists: false }])
+		instances.set(NAME, { state: 'ready', region: 'europe-west3', labels: {}, connected: true })
+		expect(await claimed()).toEqual([{ resourceKey: `database:${NAME}`, exists: true }])
+		instances.clear()
+
+		const target = gcpNamespaceTargetCodec.decode(namespace.target.payload)
+		const payload = gcpNamespaceTargetCodec.encode({ ...target, databaseState: 'ready', databaseRefusal: 'InstanceGone' })
+		const gone = { ...namespace, target: { ...namespace.target, payload } }
+		expect(() => capabilities.normalize(gone)).toThrow('never submitted')
+		const text = (shown: ProviderDeploymentNamespace) => capabilities.operator?.present(shown).instructions.join('\n')
+		expect(text(namespace)).toContain('billed from then on')
+		expect(text(gone)).toContain('restore it from a backup')
+	})
+
 	test('a policy that is gone is written again', async () => {
 		const context = setup()
 		const namespace = planned(context)
@@ -170,6 +193,7 @@ describe('a Google Cloud namespace', () => {
 		const raced = gcpNamespaceCapabilities({
 			installation,
 			proxySource,
+			databases: { getInstance: async (name) => instances.get(name) ?? null },
 			kubernetes: kubernetesClient({
 				credentials: cluster.credentials,
 				fetch: (url, init) => {
@@ -194,6 +218,7 @@ describe('a Google Cloud namespace', () => {
 			const raced = gcpNamespaceCapabilities({
 				installation,
 				proxySource,
+				databases: { getInstance: async (name) => instances.get(name) ?? null },
 				kubernetes: kubernetesClient({
 					credentials: cluster.credentials,
 					fetch: async (url, init) => {
@@ -221,6 +246,7 @@ describe('a Google Cloud namespace', () => {
 		const edited = gcpNamespaceCapabilities({
 			installation,
 			proxySource,
+			databases: { getInstance: async (name) => instances.get(name) ?? null },
 			kubernetes: kubernetesClient({
 				credentials: context.cluster.credentials,
 				fetch: (url, init) => {

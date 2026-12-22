@@ -18,7 +18,8 @@
 //   a deploy writes the environment's objects. So there is no `prepareRegistration`.
 //
 // The namespace's proxy, the one workload the balancer reaches, its hosts' certificates and the balancer's routes are
-// `proxy-republish.ts`'s, which wraps these capabilities. NOT BUILT YET: the namespace's database.
+// `proxy-republish.ts`'s, which wraps these capabilities, and so is its database (`namespace-database.ts`), which is only
+// presented and looked for here. The database's claim holds the namespace's name for as long as its data is there.
 //
 // UNVERIFIED: that a create in a namespace right after its own create succeeds, that GKE Autopilot admits the
 // `restricted` Pod Security label, and that the API server refuses an apply whose `uid` is not the stored one; no cluster
@@ -54,12 +55,22 @@ import {
 	type ProviderNamespacePresentation,
 } from '@fabrika/provider-contract'
 import { GCP_PROVIDER, type GcpAppTarget, type GcpNamespaceTarget, gcpNamespaceTargetCodec } from './codecs'
+import { type CloudSqlClient, NAMESPACE_DATABASE_TIER } from './google/cloud-sql'
 import { GoogleError } from './google/rest'
-import { GCP_DENY_POLICY, gcpEnvironmentOf, gcpEnvironmentResources, gcpKubernetesNamespace, gcpNamespaceLabels } from './resources'
+import {
+	GCP_DENY_POLICY,
+	gcpDatabaseInstance,
+	gcpEnvironmentOf,
+	gcpEnvironmentResources,
+	gcpKubernetesNamespace,
+	gcpNamespaceLabels,
+} from './resources'
 
 export const GCP_CHEAP_PRESET = 'cheap'
 
 const NAMESPACE_CLAIM = 'namespace:'
+/** The namespace's database instance, named like its Kubernetes namespace. */
+const DATABASE_CLAIM = 'database:'
 /** The Secrets of an environment's runs, claimed as one: each run names its own, and they hold the application's values. */
 const SECRETS_CLAIM = 'secrets:'
 /**
@@ -86,16 +97,19 @@ export interface GcpNamespaceOptions {
 	/** A new namespace's pin, and the only repository any pin may name. */
 	readonly proxySource: GcpProxySource
 	readonly kubernetes: KubernetesClient
+	readonly databases: Pick<CloudSqlClient, 'getInstance'>
 }
 
-/** What the provider alone records in a namespace's target: its proxy's build and image, and its hosts' certificates. */
-const PROXY_STATE = [
+/** What the provider alone records in a namespace's target: its proxy's build and image, its hosts' certificates, its database. */
+const PROVIDER_STATE = [
 	'proxyBuildToken',
 	'proxyBuildInputs',
 	'proxyBuildId',
 	'proxyImageDigest',
 	'proxyImageInputs',
 	'proxyHosts',
+	'databaseState',
+	'databaseRefusal',
 ] as const satisfies readonly (keyof GcpNamespaceTarget)[]
 
 /** The fields a namespace shares with the installation it belongs to. */
@@ -206,11 +220,31 @@ export async function requireGcpKubernetesNamespace(
 	checkKubernetesNamespace(await readKubernetesNamespace(kubernetes, namespace, signal), namespace)
 }
 
+/** What the operator is told of a namespace's database `instance`, by the reason the last pass left it unusable for. */
+function databaseRefusalText(instance: string, reason: string): string {
+	switch (reason) {
+		case 'InstanceGone':
+			return `the Cloud SQL instance ${instance} served and is gone. Control makes no empty one in its place: restore it from a backup under that name.`
+		case 'InstanceOfOther':
+			return `a Cloud SQL instance ${instance} exists and was not made for this namespace.`
+		case 'InstanceInOtherRegion':
+			return `the Cloud SQL instance ${instance} is in another region than the installation.`
+		case 'InstanceDown':
+			return `the Cloud SQL instance ${instance} is stopped, suspended, being deleted, or could not be made. Google Cloud says which; start it, or delete one that was never made.`
+		case 'InstanceNotConnected':
+			return `the Cloud SQL instance ${instance} has no endpoint in the installation's network. If that lasts, check the network's service connection policy for Cloud SQL.`
+		default:
+			return `Google refused the Cloud SQL instance ${instance} (${reason}).`
+	}
+}
+
 /** The namespace capabilities over this installation's cluster. */
-export function gcpNamespaceCapabilities({ installation, proxySource, kubernetes }: GcpNamespaceOptions): ProviderNamespaceCapabilities {
+export function gcpNamespaceCapabilities({ installation, proxySource, kubernetes, databases }: GcpNamespaceOptions): ProviderNamespaceCapabilities {
 	const present = (namespace: ProviderDeploymentNamespace): ProviderNamespacePresentation => {
 		const name = gcpKubernetesNamespace(namespace.id, namespace.env)
-		const { proxyRepository, proxyCommitSha } = decodeEnvelope('namespace target', GCP_PROVIDER, namespace.target, gcpNamespaceTargetCodec)
+		const target = decodeEnvelope('namespace target', GCP_PROVIDER, namespace.target, gcpNamespaceTargetCodec)
+		const { proxyRepository, proxyCommitSha, databaseState, databaseRefusal } = target
+		const instance = gcpDatabaseInstance(namespace.id, namespace.env)
 		return {
 			preset: GCP_CHEAP_PRESET,
 			title: `Google Cloud namespace ${namespace.id}`,
@@ -220,10 +254,17 @@ export function gcpNamespaceCapabilities({ installation, proxySource, kubernetes
 				{ label: 'Cluster', value: installation.cluster },
 				{ label: 'Kubernetes namespace', value: name, resource: true },
 				{ label: 'Proxy source', value: `${proxyRepository}@${proxyCommitSha}` },
+				...(databaseState === undefined ? [] : [{ label: 'Database instance', value: instance, resource: true } as const]),
 			],
 			instructions: [
 				'Control creates the Kubernetes namespace, the network policy that closes it and its proxy. Removing the namespace leaves them in place.',
 				`When no environment uses it, delete the Kubernetes namespace ${name}, which deletes everything in it.`,
+				databaseState === undefined
+					? `The first application here that needs a database makes a Cloud SQL instance ${instance} (${NAMESPACE_DATABASE_TIER}) for all of them, billed from then on.`
+					: `The Cloud SQL instance ${instance} is billed for as long as it exists and holds the data of every application here. Its size can be changed in Google Cloud: Control leaves it as it is, and never deletes it.`,
+				...(databaseRefusal === undefined
+					? []
+					: [`No application with a database can be deployed here: ${databaseRefusalText(instance, databaseRefusal)}`]),
 			],
 		}
 	}
@@ -273,6 +314,10 @@ export function gcpNamespaceCapabilities({ installation, proxySource, kubernetes
 			if (key.slice(NAMESPACE_CLAIM.length) !== within) throw unknown()
 			return (await readIdentity(kubernetes, 'Namespaces.Get', namespaceAddress(within), signal)) !== null
 		}
+		if (key.startsWith(DATABASE_CLAIM)) {
+			if (key.slice(DATABASE_CLAIM.length) !== within) throw unknown()
+			return (await databases.getInstance(within, signal)) !== null
+		}
 		const name = key.slice(key.indexOf(':') + 1)
 		const environment = gcpEnvironmentOf(name)
 		if (environment === null) throw unknown()
@@ -292,12 +337,15 @@ export function gcpNamespaceCapabilities({ installation, proxySource, kubernetes
 			if (submitted.proxyCommitSha !== proxySource.commitSha) {
 				throw new Error("gcp: a namespace is pinned to the installation's proxy commit; another commit is not one a caller chooses")
 			}
-			if (PROXY_STATE.some((field) => submitted[field] !== undefined)) {
-				throw new Error("gcp: a namespace's proxy build, image and hosts are recorded by its provider, never submitted")
+			if (PROVIDER_STATE.some((field) => submitted[field] !== undefined)) {
+				throw new Error("gcp: a namespace's proxy build, image, hosts and database are recorded by its provider, never submitted")
 			}
 			return { ...namespace, target: targetOf(namespace, installation, proxySource) }
 		},
-		namespaceResourceClaims: (namespace) => [`${NAMESPACE_CLAIM}${gcpKubernetesNamespace(namespace.id, namespace.env)}`],
+		namespaceResourceClaims: (namespace) => [
+			`${NAMESPACE_CLAIM}${gcpKubernetesNamespace(namespace.id, namespace.env)}`,
+			`${DATABASE_CLAIM}${gcpDatabaseInstance(namespace.id, namespace.env)}`,
+		],
 		registrationResourceClaims: ({ environment }) => {
 			// The Deployment, its Service and its policy share one name (`gcpEnvironmentResources`).
 			const { deployment } = gcpEnvironmentResources(environment.appId, environment.env)

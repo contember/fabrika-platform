@@ -244,6 +244,8 @@ test('the most hosts a namespace records fit what Control stores, every field at
 		proxyBuildId: '0accec26-d6de-4757-8e74-d080f38eaaab',
 		proxyImageDigest: `sha256:${'2'.repeat(64)}`,
 		proxyImageInputs: '3'.repeat(64),
+		databaseState: 'requested' as const,
+		databaseRefusal: 'r'.repeat(64),
 		proxyHosts,
 	}
 	expect(gcpNamespaceTargetCodec.decode(gcpNamespaceTargetCodec.encode(target))).toEqual(target)
