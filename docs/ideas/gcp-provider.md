@@ -224,7 +224,7 @@ server CA; N5's store is the S3 one pointed at the XML API with an HMAC key.
 ### B. The Google Cloud package, in order
 
 Steps 1 and 2 have their packages (`packages/kubernetes` and `packages/provider-gcp`, both private until the provider
-can deploy), and steps 3 and 4 are built. Where the AWS and Azure providers, built since this page was written, learned something this list did not
+can deploy), steps 3 and 4 are built, and of step 5 the token source, the transport and its fake are. Where the AWS and Azure providers, built since this page was written, learned something this list did not
 know, their code wins: an environment's own resources are derived from its ids and never registered, and a marker is
 recorded before each submitting call.
 
