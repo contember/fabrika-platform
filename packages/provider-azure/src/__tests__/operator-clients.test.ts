@@ -2,7 +2,7 @@
 // tokens from the Azure CLI. The fakes check each request's form; nothing leaves the process.
 
 import { describe, expect, test } from 'bun:test'
-import { armResourcePath, AzureError } from '../azure/arm'
+import { armResourcePath, AzureError, AzureSignInError } from '../azure/arm'
 import { DEPLOYMENTS_API_VERSION, deploymentsClient } from '../azure/deployments'
 import { KEY_VAULT_DATA_API_VERSION, keyVaultClient, MAX_VAULT_SECRET_BYTES } from '../azure/key-vault'
 import { type AzureCliRunner, azureOperatorTokens } from '../installation/operator-tokens'
@@ -181,6 +181,27 @@ describe("the operator's tokens", () => {
 			expect(message).toContain(expected)
 			expect(message).not.toContain(TOKEN)
 		}
+	})
+
+	test('a sign-in lost while a deployment is waited for ends the wait at once, and says what to do', async () => {
+		const path = armResourcePath(FAKE_SCOPE, 'Microsoft.Resources', ['deployments', 'fabrika-services'])
+		const running = { properties: { provisioningState: 'Running', correlationId: 'ours' } }
+		const { options, calls } = fakeArm(DEPLOYMENTS_API_VERSION, { [`GET ${path}`]: () => running })
+		let sleeps = 0
+		const signedOut = tokens(() => Promise.resolve({ exitCode: 1, stdout: '' }))
+		const client = deploymentsClient({
+			...options,
+			tokens: { token: () => (sleeps === 0 ? options.tokens.token() : signedOut.token()) },
+			now: () => 0,
+			sleep: () => {
+				sleeps += 1
+				return Promise.resolve()
+			},
+		}, FAKE_SCOPE)
+		const failed = await failure(client.deploy({ name: 'fabrika-services', template: {}, timeoutMs: 60_000 }))
+		expect(failed).toBeInstanceOf(AzureSignInError)
+		expect(failed.message).toContain('az login')
+		expect([sleeps, calls.length]).toEqual([1, 1])
 	})
 
 	test('a failed read is not held: the next request asks again', async () => {

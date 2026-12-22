@@ -7,7 +7,7 @@
 
 import type { AzureTokenSource } from '@fabrika/platform-node/azure-identity'
 import { z } from 'zod'
-import { SUBSCRIPTION_ID } from '../azure/arm'
+import { AzureSignInError, SUBSCRIPTION_ID } from '../azure/arm'
 
 /** How long before its expiry a token is replaced: the CLI may answer one it holds, valid for five minutes at least. */
 const REPLACE_BEFORE_MS = 2 * 60_000
@@ -52,10 +52,10 @@ export function azureOperatorTokens(options: OperatorTokensOptions): AzureTokenS
 		try {
 			result = await run(args)
 		} catch {
-			throw new Error('azure: the Azure CLI (az) could not be started: install it and sign in with `az login`')
+			throw new AzureSignInError('azure: the Azure CLI (az) could not be started: install it and sign in with `az login`')
 		}
 		if (result.exitCode !== 0) {
-			throw new Error('azure: the Azure CLI gave no token for the subscription: sign in with `az login` to its tenant')
+			throw new AzureSignInError('azure: the Azure CLI gave no token for the subscription: sign in with `az login` to its tenant')
 		}
 		let body: unknown
 		try {
@@ -64,10 +64,14 @@ export function azureOperatorTokens(options: OperatorTokensOptions): AzureTokenS
 			body = undefined
 		}
 		const answer = answerSchema.safeParse(body)
-		if (!answer.success) throw new Error("azure: the Azure CLI's answer is no token: fabrika needs a version that answers `expires_on`")
-		if (answer.data.subscription.toLowerCase() !== subscriptionId) throw new Error('azure: the Azure CLI gave a token of another subscription')
+		if (!answer.success) {
+			throw new AzureSignInError("azure: the Azure CLI's answer is no token: fabrika needs a version that answers `expires_on`")
+		}
+		if (answer.data.subscription.toLowerCase() !== subscriptionId) {
+			throw new AzureSignInError('azure: the Azure CLI gave a token of another subscription')
+		}
 		const until = answer.data.expires_on * 1000 - REPLACE_BEFORE_MS
-		if (until <= now()) throw new Error('azure: the Azure CLI gave a token that is about to expire')
+		if (until <= now()) throw new AzureSignInError('azure: the Azure CLI gave a token that is about to expire')
 		held = { token: answer.data.accessToken, until }
 		return answer.data.accessToken
 	}
