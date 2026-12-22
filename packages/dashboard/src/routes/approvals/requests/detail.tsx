@@ -82,9 +82,10 @@ function RequestPage({ request, me, onDecided }: { request: ApprovalRequestDto; 
 					<Icon name="check" size={16} />
 					<p>
 						<strong>
-							{DECIDED_TEXT[
-								decidedOutcome(decided, { stillWaiting: request.state === 'pending', firstApproverId: request.partialApproval?.principalId ?? null }, me)
-							]}
+							{decidedRequestText(
+								decidedOutcome(decided, { stillWaiting: request.state === 'pending', firstApproverId: request.partialApproval?.principalId ?? null }, me),
+								request.state,
+							)}
 						</strong>{' '}
 						<Link to="approvals">Back to Approvals</Link>
 					</p>
@@ -113,6 +114,18 @@ const DECIDED_TEXT: Record<DecidedOutcome, string> = {
 	approved: 'Approved. It is being carried out now.',
 	first: 'Your approval is recorded. A second, different person carries it out.',
 	recorded: 'Your approval is recorded.',
+}
+
+/** After an approval that completed it, what became of the request, as refetched: it may already have failed. */
+const APPROVED_TEXT: Readonly<Partial<Record<ApprovalRequestState, string>>> = {
+	executed: 'Approved. It is done.',
+	failed: 'Approved, but carrying it out failed. The outcome below says why.',
+	stale: 'Approved, but it went out of date before it ran, so it changed nothing.',
+	unknown: 'Approved. Whether it was carried out is not known yet; the outcome below says more.',
+}
+
+export function decidedRequestText(outcome: DecidedOutcome, state: ApprovalRequestState): string {
+	return (outcome === 'approved' ? APPROVED_TEXT[state] : undefined) ?? DECIDED_TEXT[outcome]
 }
 
 export const REQUEST_STATE_TEXT: Readonly<Record<ApprovalRequestState, string>> = {

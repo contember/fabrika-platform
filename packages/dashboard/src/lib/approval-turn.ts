@@ -45,13 +45,15 @@ export function requestTurn(request: ApprovalRequestDto, viewerId: string | null
 
 /**
  * A request's turn on its own page. Unlike the list, the page is open to its requester too, who may read it without the
- * right to decide (Control admits the requester to the read), and nothing on the page says whether this reader holds
- * that right. So the requester is never told it is their turn: the plate still offers what the environment allows, and
+ * right to decide, and nothing on the page says whether this reader holds that right. Control's requester is the same
+ * principal through the same OAuth client, and a console session has none, so only a request asked with a key the
+ * reader holds lets the reader in as its requester; an agent's request reaches the console only through the right to
+ * decide. That requester is never told it is their turn: the plate still offers what the environment allows, and
  * Control answers it.
  */
 export function requestPageTurn(request: ApprovalRequestDto, viewerId: string | null): { readonly lamp: Lamp; readonly text: string } {
 	const turn = requestTurn(request, viewerId)
-	if (turn.lamp === 'wait' && viewerId !== null && request.requester.personId === viewerId) {
+	if (turn.lamp === 'wait' && viewerId !== null && request.requester.credential === 'key' && request.requester.principal.id === viewerId) {
 		return { lamp: 'idle', text: 'You asked, an approver decides' }
 	}
 	return turn

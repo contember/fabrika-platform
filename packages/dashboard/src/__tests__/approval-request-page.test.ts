@@ -8,7 +8,7 @@ import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import type { ApprovalRequestDto } from '../lib/api'
 import { fmtDate } from '../lib/format'
-import { ApprovalRequestView, RequestDecision, RequestOutcome } from '../routes/approvals/requests/detail'
+import { ApprovalRequestView, decidedRequestText, RequestDecision, RequestOutcome } from '../routes/approvals/requests/detail'
 
 const NOW = 1_800_000_000
 
@@ -54,10 +54,16 @@ describe('whose turn the decision plate names', () => {
 		expect(decision(REQUEST, 'user-bo')).toContain('Needs your decision')
 	})
 
-	test('the requester, who may read the request without the right to decide, is never told it is their turn', () => {
-		const html = decision(REQUEST, 'user-ana')
+	test('a key requester, who may read the request without the right to decide, is never told it is their turn', () => {
+		const byKey: ApprovalRequestDto = { ...REQUEST, requester: { ...REQUEST.requester, credential: 'key' } }
+		const html = decision(byKey, 'user-ana')
 		expect(html).toContain('You asked, an approver decides')
 		expect(html).not.toContain('Needs your decision')
+		expect(decision({ ...byKey, requesterMayApprove: false }, 'user-ana')).toContain('You asked, another person decides')
+	})
+
+	test("the person behind an agent's request reads it in the console only with the right to decide, so it is their turn", () => {
+		expect(decision(REQUEST, 'user-ana')).toContain('Needs your decision')
 		expect(decision({ ...REQUEST, requesterMayApprove: false }, 'user-ana')).toContain('You asked, another person decides')
 	})
 
@@ -65,6 +71,13 @@ describe('whose turn the decision plate names', () => {
 		const html = decision({ ...REQUEST, approvers: 2, partialApproval: { principalId: 'user-bo', label: 'Bo', at: NOW - 30 } }, 'user-bo')
 		expect(html).toContain('You approved, a second person decides')
 		expect(html).not.toContain('Needs your decision')
+	})
+
+	test('after an approval that completed it, the notice says what became of the request, failure included', () => {
+		expect(decidedRequestText('approved', 'executing')).toBe('Approved. It is being carried out now.')
+		expect(decidedRequestText('approved', 'failed')).toContain('carrying it out failed')
+		expect(decidedRequestText('approved', 'stale')).toContain('changed nothing')
+		expect(decidedRequestText('refused', 'rejected')).toBe('Refused. Nothing it asks for happens.')
 	})
 
 	test('an expired request still answers on the plate the head points at', () => {
