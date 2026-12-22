@@ -108,11 +108,15 @@ function fakeBucket(
 				return cancel ? new Response(null, { status: 499 }) : receive(range, chunk, disturbance?.keep ?? chunk.byteLength)
 			}
 			expect(bearer).toBe(`Bearer ${FAKE_GOOGLE_TOKEN}`)
-			const request = input === OBJECT && init.method === 'DELETE' ? 'delete' : 'start'
+			const request = input === OBJECT && init.method === 'DELETE' ? 'delete' : input === `${OBJECT}?generation=1760000000000001` ? 'read' : 'start'
 			log.push(request)
 			const disturbance = disturb(request, log.length)
 			if (disturbance?.answer !== undefined) return disturbance.answer()
 			if (request === 'delete') return new Response(null, { status: finished === null ? 404 : 204 })
+			if (request === 'read' && finished !== null) {
+				expect(init.method).toBe('GET')
+				return Response.json({ md5Hash: new Bun.CryptoHasher('md5').update(finished).digest('base64') })
+			}
 			expect(init.method).toBe('POST')
 			expect(input).toBe(`${UPLOADS}?${new URLSearchParams({ uploadType: 'resumable', name: NAME }).toString()}`)
 			expect(init.body).toBe('{"contentType":"application/gzip"}')
@@ -284,9 +288,21 @@ describe('storagePartWriter', () => {
 			expect(await failure(upload(writer, archive(10)))).toMatchObject({ code: 'invalid_answer', detail })
 			expect(writer.stored()).toBeNull()
 		}
-		const encrypted = storagePartWriter(fakeBucket(undefined, { md5Hash: undefined }).options, BUCKET, NAME)
-		await upload(encrypted, archive(10))
-		expect(encrypted.stored()).not.toBeNull()
+	})
+
+	test('an answer without a digest is followed by a read of the metadata, which must have the right one', async () => {
+		const without = { md5Hash: undefined }
+		const bucket = fakeBucket((_request, count) => (count === 3 ? { answer: () => new Response(null, { status: 503 }) } : undefined), without)
+		const writer = storagePartWriter(bucket.options, BUCKET, NAME)
+		await upload(writer, archive(10))
+		expect(bucket.log).toEqual(['start', 'bytes 0-9/10', 'read', 'read'])
+		expect(writer.stored()).not.toBeNull()
+		for (const [metadata, detail] of [[{}, 'schema: md5Hash'], [{ md5Hash: 'AAAAAAAAAAAAAAAAAAAAAA==' }, 'md5Hash']] as const) {
+			const wrong = fakeBucket((request) => (request === 'read' ? { answer: () => Response.json(metadata) } : undefined), without)
+			const refused = storagePartWriter(wrong.options, BUCKET, NAME)
+			expect(await failure(upload(refused, archive(10)))).toMatchObject({ code: 'invalid_answer', detail })
+			expect(refused.stored()).toBeNull()
+		}
 	})
 
 	test('calls out of order are refused before anything is sent', async () => {
@@ -323,6 +339,63 @@ describe('storagePartWriter', () => {
 		await failure(upload(third, archive(10)))
 		expect(await failure(third.abort(live))).toMatchObject({ operation: 'CloudStorage.CancelUpload', status: 503 })
 		expect(down.log.slice(-2)).toEqual(['cancel', 'delete'])
+
+		// An object reported before the last part is deleted too.
+		const hasty = fakeBucket((request) => (request === LARGE_FIRST ? { answer: () => Response.json({}) } : undefined))
+		const fourth = storagePartWriter(hasty.options, BUCKET, NAME)
+		expect(await failure(upload(fourth, LARGE))).toMatchObject({ detail: 'finished early' })
+		await fourth.abort(live)
+		expect(hasty.log).toEqual(['start', LARGE_FIRST, 'cancel', 'delete'])
+	})
+
+	test('a cancellation refused for rate or time was not carried out; one refused because the session is gone is done', async () => {
+		for (const [status, open] of [[408, true], [429, true], [404, false], [410, false]] as const) {
+			const bucket = fakeBucket((request) => (request === 'cancel' ? { answer: () => new Response(null, { status }) } : undefined))
+			const writer = storagePartWriter(bucket.options, BUCKET, NAME)
+			await writer.writePart(0, archive(P), live)
+			if (open) expect(await failure(writer.abort(live))).toMatchObject({ operation: 'CloudStorage.CancelUpload', status })
+			else await writer.abort(live)
+		}
+	})
+
+	test('over a connection: Bun hands a 308 without a location back, and an empty request states its length', async () => {
+		const bucket = fakeBucket((_request, count) => (count === 3 ? { answer: () => new Response(null, { status: 503 }) } : undefined))
+		const lengths: string[] = []
+		const server = Bun.serve({
+			hostname: '127.0.0.1',
+			port: 0,
+			fetch: async (request) => {
+				const { pathname, search } = new URL(request.url)
+				const body = new Uint8Array(await request.arrayBuffer())
+				if (body.byteLength === 0) lengths.push(`${request.method} ${request.headers.get('content-length')}`)
+				const answer = await bucket.options.fetch?.(`https://storage.googleapis.com${pathname}${search}`, {
+					method: request.method,
+					headers: request.headers,
+					body: request.method === 'POST' ? new TextDecoder().decode(body) : body,
+					redirect: 'manual',
+				})
+				return answer ?? new Response(null, { status: 500 })
+			},
+		})
+		try {
+			const writer = storagePartWriter(
+				{
+					...bucket.options,
+					fetch: (input, init) => fetch(input.replace('https://storage.googleapis.com', `http://127.0.0.1:${server.port}`), { ...init, proxy: false }),
+				},
+				BUCKET,
+				NAME,
+			)
+			await writer.writePart(0, LARGE.slice(0, P), live)
+			// The second part fails once, so the session is asked with an empty request.
+			await writer.complete({ last: LARGE.slice(P), parts: 2, bytes: LARGE.byteLength }, live)
+			expect(bucket.object()).toEqual(LARGE)
+			await writer.abort(live)
+			expect(bucket.log).toEqual(['start', LARGE_FIRST, LARGE_LAST, `bytes */${LARGE.byteLength}`, LARGE_LAST, 'cancel', 'delete'])
+			expect(lengths.slice(0, 2)).toEqual(['PUT 0', 'DELETE 0'])
+		} finally {
+			await server.stop(true)
+		}
 	})
 
 	test("the caller's abort stops a chunk and is not sent again", async () => {
