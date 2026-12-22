@@ -330,6 +330,11 @@ async function refresh(registry: JwksRegistry, state: SourceState, issuer: Relay
 	}
 }
 
+/** The combined signal keeps the reason of whichever aborted first: the caller's, or the deadline's. */
+function endedByCaller(combined: AbortSignal, caller: AbortSignal | undefined): boolean {
+	return caller !== undefined && caller.aborted && combined.aborted && combined.reason === caller.reason
+}
+
 async function fetchSet(registry: JwksRegistry, state: SourceState, issuer: RelayIssuerArtifact, signal: AbortSignal | undefined): Promise<HeldSet> {
 	const started = ++state.fetches
 	state.lastAttemptAt = registry.now()
@@ -352,7 +357,7 @@ async function fetchSet(registry: JwksRegistry, state: SourceState, issuer: Rela
 		// The issuer's own answer (a status) stays a failure whoever cancels afterwards.
 		if (error instanceof JwksUnavailable) throw error
 		// Never keep the cause: it may name the URL's answer, and nothing about it changes the outcome.
-		throw new JwksUnavailable(signal?.aborted === true)
+		throw new JwksUnavailable(endedByCaller(budget.signal, signal))
 	} finally {
 		budget.clear()
 	}

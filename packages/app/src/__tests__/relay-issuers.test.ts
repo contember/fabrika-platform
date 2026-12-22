@@ -396,6 +396,31 @@ describe("an issuer's key set", () => {
 		expect(net.calls).toHaveLength(2)
 	})
 
+	test('a fetch past its deadline stays a failure when the request ends before the failure is read', async () => {
+		const request = new AbortController()
+		let mode: 'answer' | 'hang' = 'answer'
+		let calls = 0
+		const fetch: JwksFetch = async (_, init) => {
+			calls++
+			if (mode === 'answer') return jwksAnswer([RSA_JWK, ROTATED_JWK].slice(0, calls))
+			// The issuer does not answer within the deadline; the request ends after it, before the fetch rejects.
+			const signal = init.signal
+			if (signal == null) throw new Error('the fetch carries no signal')
+			await new Promise((resolve) => signal.addEventListener('abort', resolve, { once: true }))
+			request.abort()
+			throw new DOMException('aborted', 'AbortError')
+		}
+		const { registry, clock } = registryAt(fetch)
+		expect((await verifyToken(registry, CI, await sign(claimsAt(clock.now)), AUDIENCE)).ok).toBe(true)
+		clock.now += MINUTE
+		mode = 'hang'
+		const rotatedToken = () => sign(claimsAt(clock.now), { key: rotated.privateKey, kid: 'rsa-2' })
+		expect(await verifyToken(registry, CI, await rotatedToken(), AUDIENCE, request.signal)).toEqual({ ok: false, reason: 'unavailable' })
+		mode = 'answer'
+		expect(await verifyToken(registry, CI, await rotatedToken(), AUDIENCE)).toEqual({ ok: false, reason: 'signature' })
+		expect(calls).toBe(2)
+	}, 10_000)
+
 	test('a cancelled request with an aged set and an unknown kid fetches once', async () => {
 		const net = network(() => jwksAnswer([RSA_JWK]))
 		const { registry, clock } = registryAt(net.fetch)
