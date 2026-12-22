@@ -417,7 +417,9 @@ const errorsCell = (html: string, appId: string, env: string): string => {
 describe('a row that opens its application', () => {
 	test('holds exactly one way in, the stretched subject link', async () => {
 		const data = await loadOverview(caller, fetchOverview)
-		const rows = render(<Applications data={data} states={new Map()} />).split('<tr class="row-link"').slice(1).map((row) => row.slice(0, row.indexOf('</tr>')))
+		const rows = render(<Applications data={data} states={new Map()} />).split('<tr class="row-link"').slice(1).map((row) =>
+			row.slice(0, row.indexOf('</tr>'))
+		)
 		expect(rows.length).toBeGreaterThan(0)
 		for (const row of rows) expect(row.split('row-link-target').length - 1).toBe(1)
 	})
