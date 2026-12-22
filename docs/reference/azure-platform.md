@@ -471,7 +471,9 @@ verified: whether Azure accepts the identity's token for the container is a live
     in Azure, may create schemas in the `postgres` database and the two roles from SCRAM verifiers, that nothing Azure
     puts into that database fails the check of the roles' reach (ADR-0017), and that the image's Bun accepts the
     server's certificate. Then a deploy with a migration that empties a table: what `earliestRestoreDate` says from the
-    server's first minutes on, and that a restore to the moment the run log names holds the table's rows.
+    server's first minutes on, and that a restore to the moment the run log names holds the table's rows. Then the
+    restore runbook: that Azure lets the only active revision of an app in single revision mode be deactivated, and
+    activated again.
 18. A deploy with a file kind: that Control's role is enough to make the container, a second time as well, and its
     assigner role to give the identity its right on it, how long that right takes against the build's minutes, that the
     app gets a token of this identity while it still gets none of its pull identity (check 1, now with both on one app),
