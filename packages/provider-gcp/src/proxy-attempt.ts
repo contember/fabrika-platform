@@ -134,18 +134,25 @@ async function start(context: GcpProxyBuildContext, input: GcpProxyBuildAttemptI
 		if (stored.proxyBuildId !== undefined) return current()
 		const [found] = await builds.findBuilds(gcpBuildTag(stored.proxyBuildToken), signal)
 		if (found !== undefined) return await record({ ...stored, proxyBuildId: found.id })
-	} else if (stored.proxyBuildId !== undefined) {
+	}
+	/** Cancels the build of other inputs. Only after a checkpoint, which proves the lease and no longer names the build. */
+	const cancelReplaced = async (): Promise<void> => {
+		if (stored.proxyBuildId === undefined) return
 		await builds.cancelBuild(stored.proxyBuildId, AbortSignal.any([signal, AbortSignal.timeout(CANCEL_TIMEOUT_MS)])).catch(() => null)
 		signal.throwIfAborted()
 	}
 	if (stored.proxyImageInputs === inputs) {
-		// Built already: an attempt of other inputs, given up above, is all there may be to clear.
-		return stored.proxyBuildToken === undefined ? current() : await record(withoutBuild(stored))
+		// Built already: an attempt of other inputs is all there may be to clear.
+		if (stored.proxyBuildToken === undefined) return current()
+		const cleared = await record(withoutBuild(stored))
+		await cancelReplaced()
+		return cleared
 	}
 
 	const token = (context.newToken ?? (() => crypto.randomUUID()))()
 	const attempt: GcpNamespaceTarget = { ...withoutBuild(stored), proxyBuildToken: token, proxyBuildInputs: inputs }
 	await record(attempt)
+	await cancelReplaced()
 	await events.boundary()
 	const parts = context.sourceWriter(gcpProxySourceObject(id, env, token))
 	const uploaded = await context.source.upload({
@@ -189,7 +196,7 @@ export interface GcpProxyBuildFollowed {
 	readonly state: 'pending' | 'built'
 }
 
-/** Reads the namespace's recorded build once, and records the image it pushed. */
+/** Reads the namespace's recorded build once, and records the image it pushed; `built` too when only an image is recorded. */
 export async function followGcpProxyBuild(
 	context: Pick<GcpProxyBuildContext, 'installation' | 'proxySource'> & { readonly builds: Pick<CloudBuildClient, 'getBuild'> },
 	input: Omit<GcpProxyBuildAttemptInput, 'members'>,
@@ -209,6 +216,8 @@ async function follow(
 	const stored = checkGcpProvisionedTarget(namespace, installation, proxySource)
 	const { proxyBuildToken: token, proxyBuildInputs: inputs, proxyBuildId: buildId } = stored
 	if (token === undefined || inputs === undefined || buildId === undefined) {
+		// A start that found the image of its inputs built records no attempt.
+		if (token === undefined && stored.proxyImageDigest !== undefined) return { namespace, state: 'built' }
 		throw new Error("gcp: the namespace's proxy has no build to follow")
 	}
 	const { record } = recorder(input)

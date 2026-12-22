@@ -174,6 +174,8 @@ describe("a proxy's build", () => {
 		expect(targetOf(built.namespace)).toMatchObject({ proxyImageDigest: DIGEST, proxyImageInputs: targetOf(started).proxyBuildInputs })
 		expect(targetOf(built.namespace)).not.toHaveProperty('proxyBuildToken')
 		expect(await context.start(built.namespace)).toEqual(built.namespace)
+		// With nothing to build, whoever follows the start is told the image is there.
+		expect(await context.follow(built.namespace)).toEqual(built)
 		expect(context.taken()).toEqual(['record image'])
 	})
 
@@ -188,7 +190,7 @@ describe("a proxy's build", () => {
 		for (const change of changes) {
 			context.taken()
 			const next = await change()
-			expect(context.taken()).toEqual([`cancel ${BUILDS[0]}`, 'record token', 'upload', 'create', 'record id'])
+			expect(context.taken()).toEqual(['record token', `cancel ${BUILDS[0]}`, 'upload', 'create', 'record id'])
 			expect(targetOf(next).proxyBuildToken).not.toBe(TOKENS[0])
 		}
 		expect(context.uploads.at(-1)?.commitSha).toBe('e'.repeat(40))
@@ -204,7 +206,7 @@ describe("a proxy's build", () => {
 		const second = await context.start(built, [member('other.example.com')])
 		context.taken()
 		expect(await context.start(second)).toEqual(built)
-		expect(context.taken()).toEqual([`cancel ${BUILDS[1]}`, 'record image'])
+		expect(context.taken()).toEqual(['record image', `cancel ${BUILDS[1]}`])
 	})
 
 	test('whose create was lost is found by its tag, and one that does not show is made anew under another token', async () => {
