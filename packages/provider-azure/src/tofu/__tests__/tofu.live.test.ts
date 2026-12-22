@@ -1,0 +1,190 @@
+// The OpenTofu module of the installation against the template path, run by OpenTofu itself: `tofu test` applies the
+// module to a mock `azurerm` provider (no subscription is reached, nothing is created) and compares each right and
+// setting it would apply with what `azureFoundationTemplate` renders, every expected value taken from the renderer or
+// the coordinates reader. Needs a tofu binary: FABRIKA_TEST_TOFU_BIN names it, at the version `tofu/.opentofu-version`
+// pins (`bun run --filter @fabrika/provider-azure tofu:check`). `tofu init` fetches the provider the module pins.
+//
+// The module has no lock file yet: it was written where no tofu could run. Until one is committed, `init` resolves the
+// exact pinned version and this test does not run in CI; once it is, `init` reads it read-only, as provider-aws's does.
+
+import { afterAll, describe, expect, test } from 'bun:test'
+import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join, relative, resolve, sep } from 'node:path'
+import { AZURE_COORDINATES_OUTPUT, type AzureCoordinates, parseAzureCoordinates } from '../../installation/coordinates'
+import { azureInstallationModel } from '../../installation/model'
+import { azureFoundationTemplate, REPOSITORY_WRITER_ROLE, ROLE_ASSIGNER_ROLE } from '../../installation/template'
+
+const TOFU = process.env['FABRIKA_TEST_TOFU_BIN'] ?? ''
+const TOFU_DIR = resolve(import.meta.dir, '../../../tofu')
+const MODULE = join(TOFU_DIR, 'installation')
+
+const SUBSCRIPTION = '00000000-1111-4222-8333-444444444444'
+const GROUP = 'fabrika-prod'
+const LOCATION = 'germanywestcentral'
+const REGISTRY = 'fabrikaprod'
+const CLIENT_ID = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee'
+const PRINCIPAL_ID = 'bbbbbbbb-cccc-4ddd-8eee-ffffffffffff'
+const GROUP_ID = `/subscriptions/${SUBSCRIPTION}/resourceGroups/${GROUP}`
+const REGISTRY_ID = `${GROUP_ID}/providers/Microsoft.ContainerRegistry/registries/${REGISTRY}`
+const IDENTITY_ID = `${GROUP_ID}/providers/Microsoft.ManagedIdentity/userAssignedIdentities/fabrika-control`
+const ROLE_ID = `/subscriptions/${SUBSCRIPTION}/providers/Microsoft.Authorization/roleDefinitions/11111111-2222-4333-8444-555555555555`
+
+if (TOFU === '') {
+	console.info('tofu.live.test.ts: skipped; set FABRIKA_TEST_TOFU_BIN to a tofu binary (tofu/.opentofu-version) to run it')
+}
+
+const TEMPLATE = azureFoundationTemplate(azureInstallationModel({ location: LOCATION, registry: REGISTRY }))
+type Resource = (typeof TEMPLATE.resources)[number]
+
+const ofType = (type: string): readonly Resource[] => TEMPLATE.resources.filter((resource) => resource['type'] === type)
+const field = (value: unknown, ...path: readonly (string | number)[]): unknown =>
+	path.reduce<unknown>((at, key) => (typeof at === 'object' && at !== null ? Reflect.get(at, key) : undefined), value)
+
+/** The coordinates the module should answer with the mock provider's ids: what the template's deployment would. */
+const EXPECTED: AzureCoordinates = parseAzureCoordinates({
+	provider: 'azure',
+	version: 1,
+	payload: {
+		subscriptionId: SUBSCRIPTION,
+		resourceGroup: GROUP,
+		location: LOCATION,
+		registry: REGISTRY,
+		virtualNetwork: 'fabrika',
+		control: { clientId: CLIENT_ID, identityId: IDENTITY_ID },
+	},
+})
+
+const run = async (args: readonly string[], cwd: string): Promise<{ readonly code: number; readonly output: string }> => {
+	const child = Bun.spawn([TOFU, ...args], { cwd, stdout: 'pipe', stderr: 'pipe', env: { ...process.env, TF_IN_AUTOMATION: '1', NO_COLOR: '1' } })
+	const [stdout, stderr, code] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited])
+	return { code, output: `${stdout}${stderr}` }
+}
+
+const expectSuccess = (result: { readonly code: number; readonly output: string }): void => {
+	if (result.code !== 0) throw new Error(result.output)
+	expect(result.code).toBe(0)
+}
+
+/** An HCL literal: JSON's quoting, with HCL's own template syntax escaped. */
+const hcl = (value: string | number | boolean): string =>
+	typeof value === 'string' ? JSON.stringify(value).replaceAll('${', '$${').replaceAll('%{', '%%{') : String(value)
+
+const assertion = (condition: string, message: string): string =>
+	`  assert {\n    condition     = ${condition}\n    error_message = ${hcl(message)}\n  }\n`
+const equal = (address: string, expected: string | number | boolean): string =>
+	assertion(`${address} == ${hcl(expected)}`, `${address} differs from the template's`)
+const document = (address: string, name: string): string =>
+	assertion(`jsonencode(${address}) == jsonencode(jsondecode(file("expected/${name}.json")))`, `${address} differs from the template's ${name}`)
+
+/** The expected documents, each read out of the rendered template. */
+function expectedDocuments(): Readonly<Record<string, unknown>> {
+	const [definition] = ofType('Microsoft.Authorization/roleDefinitions')
+	const assignment = (role: string): unknown =>
+		ofType('Microsoft.Authorization/roleAssignments').find((resource) => String(field(resource, 'properties', 'roleDefinitionId')).includes(`'${role}'`))
+	return {
+		'actions': field(definition, 'properties', 'permissions', 0, 'actions'),
+		'address-space': field(ofType('Microsoft.Network/virtualNetworks')[0], 'properties', 'addressSpace', 'addressPrefixes'),
+		'coordinates': { provider: 'azure', version: 1, payload: EXPECTED },
+		'role-assigner': field(assignment(ROLE_ASSIGNER_ROLE), 'properties', 'condition'),
+		'repository-writer': field(assignment(REPOSITORY_WRITER_ROLE), 'properties', 'condition'),
+	}
+}
+
+/** The test file: one apply against the mocks with every comparison, and two refusals of a choice. */
+function parityTest(): string {
+	const [registry] = ofType('Microsoft.ContainerRegistry/registries')
+	const assigned = (name: string, role: string, condition: string): string[] => [
+		equal(`azurerm_role_assignment.${name}.scope`, REGISTRY_ID),
+		equal(`azurerm_role_assignment.${name}.role_definition_id`, `/subscriptions/${SUBSCRIPTION}/providers/Microsoft.Authorization/roleDefinitions/${role}`),
+		equal(`azurerm_role_assignment.${name}.principal_id`, PRINCIPAL_ID),
+		equal(`azurerm_role_assignment.${name}.principal_type`, 'ServicePrincipal'),
+		document(`azurerm_role_assignment.${name}.condition`, condition),
+		equal(`azurerm_role_assignment.${name}.condition_version`, '2.0'),
+	]
+	const mock = (type: string, defaults: Readonly<Record<string, string>>): string =>
+		`  mock_resource ${hcl(type)} {\n    defaults = {\n${
+			Object.entries(defaults).map(([key, value]) => `      ${key} = ${hcl(value)}\n`).join('')
+		}    }\n  }\n`
+	return [
+		`mock_provider "azurerm" {\n${
+			[
+				mock('azurerm_resource_group', { id: GROUP_ID }),
+				mock('azurerm_container_registry', { id: REGISTRY_ID }),
+				mock('azurerm_user_assigned_identity', { id: IDENTITY_ID, client_id: CLIENT_ID, principal_id: PRINCIPAL_ID }),
+				mock('azurerm_role_definition', { role_definition_resource_id: ROLE_ID }),
+			].join('')
+		}}\n`,
+		`variables {\n  subscription_id = ${hcl(SUBSCRIPTION)}\n  resource_group  = ${hcl(GROUP)}\n  location        = ${hcl(LOCATION)}\n  registry        = ${
+			hcl(REGISTRY)
+		}\n}\n`,
+		`run "parity" {\n  command = apply\n${
+			[
+				equal('azurerm_resource_group.installation.name', GROUP),
+				equal('azurerm_resource_group.installation.location', LOCATION),
+				equal('azurerm_virtual_network.installation.name', String(field(ofType('Microsoft.Network/virtualNetworks')[0], 'name'))),
+				document('azurerm_virtual_network.installation.address_space', 'address-space'),
+				equal('azurerm_container_registry.registry.name', REGISTRY),
+				equal('azurerm_container_registry.registry.sku', String(field(registry, 'sku', 'name'))),
+				equal('azurerm_container_registry.registry.admin_enabled', Boolean(field(registry, 'properties', 'adminUserEnabled'))),
+				equal('azurerm_container_registry.registry.role_assignment_mode', String(field(registry, 'properties', 'roleAssignmentMode'))),
+				assertion('!coalesce(azurerm_container_registry.registry.anonymous_pull_enabled, false)', 'the registry admits an anonymous pull'),
+				equal('azurerm_user_assigned_identity.control.name', 'fabrika-control'),
+				equal('azurerm_role_definition.control.name', `fabrika Control of ${GROUP} in ${SUBSCRIPTION}`),
+				equal('azurerm_role_definition.control.scope', GROUP_ID),
+				document('azurerm_role_definition.control.permissions[0].actions', 'actions'),
+				assertion(
+					'length(azurerm_role_definition.control.permissions[0].data_actions) == 0 && length(azurerm_role_definition.control.permissions[0].not_actions) == 0',
+					"Control's role holds a data action or an exclusion the template's does not",
+				),
+				assertion(`toset(azurerm_role_definition.control.assignable_scopes) == toset([${hcl(GROUP_ID)}])`, "the role's assignable scopes differ"),
+				equal('azurerm_role_assignment.control.scope', GROUP_ID),
+				equal('azurerm_role_assignment.control.role_definition_id', ROLE_ID),
+				equal('azurerm_role_assignment.control.principal_id', PRINCIPAL_ID),
+				assertion('azurerm_role_assignment.control.condition == null', "Control's role in the group carries a condition"),
+				...assigned('role_assigner', ROLE_ASSIGNER_ROLE, 'role-assigner'),
+				...assigned('repository_writer', REPOSITORY_WRITER_ROLE, 'repository-writer'),
+				document(`output.${AZURE_COORDINATES_OUTPUT}`, 'coordinates'),
+			].join('')
+		}}\n`,
+		`run "refuses_a_registry_name" {\n  command = plan\n  variables {\n    registry = "Not-A-Registry"\n  }\n  expect_failures = [var.registry]\n}\n`,
+		`run "refuses_a_range_off_its_network_address" {\n  command = plan\n  variables {\n    address_space = "10.80.1.0/16"\n  }\n  expect_failures = [var.address_space]\n}\n`,
+	].join('\n')
+}
+
+const scratch: string[] = []
+
+afterAll(async () => {
+	await Promise.all(scratch.map((path) => rm(path, { recursive: true, force: true })))
+})
+
+describe.skipIf(TOFU === '')('the OpenTofu installation module', () => {
+	test('runs the pinned OpenTofu', async () => {
+		const pinned = (await readFile(join(TOFU_DIR, '.opentofu-version'), 'utf8')).trim()
+		const version = await run(['version'], TOFU_DIR)
+		expect(version.output.split('\n')[0]).toBe(`OpenTofu v${pinned}`)
+	})
+
+	test('is formatted', async () => {
+		expectSuccess(await run(['fmt', '-check', '-recursive', '-diff'], TOFU_DIR))
+	})
+
+	test('applies, against a mock provider, the rights and settings the template renders', async () => {
+		const dir = await mkdtemp(join(tmpdir(), 'fabrika-tofu-azure-'))
+		scratch.push(dir)
+		await cp(MODULE, dir, { recursive: true, filter: (source) => relative(MODULE, source).split(sep)[0] !== '.terraform' })
+		await mkdir(join(dir, 'expected'))
+		await mkdir(join(dir, 'tests'))
+		for (const [name, value] of Object.entries(expectedDocuments())) {
+			if (value === undefined) throw new Error(`tofu.live.test.ts: the template holds no ${name}`)
+			await writeFile(join(dir, 'expected', `${name}.json`), JSON.stringify(value))
+		}
+		await writeFile(join(dir, 'tests', 'parity.tftest.hcl'), parityTest())
+		const locked = await Bun.file(join(MODULE, '.terraform.lock.hcl')).exists()
+		expectSuccess(await run(['init', '-backend=false', '-input=false', ...(locked ? ['-lockfile=readonly'] : [])], dir))
+		expectSuccess(await run(['validate'], dir))
+		const tested = await run(['test'], dir)
+		expectSuccess(tested)
+		expect(tested.output).toContain('3 passed, 0 failed')
+	}, 600_000)
+})

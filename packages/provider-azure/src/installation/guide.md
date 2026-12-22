@@ -55,6 +55,13 @@ workflow. So today nothing serves the console, and an application deployed into 
 virtual network sent without its subnets has removed them in older API versions. Until that is seen on a live
 installation, change the foundation by hand, not by deploying the template again.
 
+**With OpenTofu instead.** `packages/provider-azure/tofu/installation/` in fabrika's repository, at the release tag
+the installation runs, is the same foundation as an OpenTofu root module, the resource group included. Its role actions,
+conditions and registry settings are generated from this template, so both paths hold the same rights. Its one output,
+`fabrika_coordinates`, carries what the template's `FABRIKA_AZURE_*` outputs carry, and the template's deployment answers
+the same output; no `fabrika platform` command reads it yet. Its `README.md` says how to apply it. Use one path for the
+installation's whole life.
+
 ## Control's rights
 
 - A custom role on the resource group, made by the template, with the actions Control's clients call and no other:

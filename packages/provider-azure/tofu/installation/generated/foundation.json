@@ -1,0 +1,49 @@
+{
+	"control_role": {
+		"description": "What fabrika's Control calls in its installation's resource group.",
+		"actions": [
+			"Microsoft.App/containerApps/read",
+			"Microsoft.App/containerApps/write",
+			"Microsoft.App/containerApps/revisions/read",
+			"Microsoft.App/jobs/read",
+			"Microsoft.App/jobs/write",
+			"Microsoft.App/jobs/start/action",
+			"Microsoft.App/jobs/stop/action",
+			"Microsoft.App/jobs/executions/read",
+			"Microsoft.App/managedEnvironments/read",
+			"Microsoft.App/managedEnvironments/write",
+			"Microsoft.App/managedEnvironments/join/action",
+			"Microsoft.Network/virtualNetworks/read",
+			"Microsoft.Network/virtualNetworks/subnets/read",
+			"Microsoft.Network/virtualNetworks/subnets/write",
+			"Microsoft.Network/virtualNetworks/subnets/join/action",
+			"Microsoft.ManagedIdentity/userAssignedIdentities/read",
+			"Microsoft.ManagedIdentity/userAssignedIdentities/write",
+			"Microsoft.ManagedIdentity/userAssignedIdentities/assign/action",
+			"Microsoft.ContainerRegistry/registries/read",
+			"Microsoft.ContainerRegistry/registries/listBuildSourceUploadUrl/action",
+			"Microsoft.ContainerRegistry/registries/scheduleRun/action",
+			"Microsoft.ContainerRegistry/registries/runs/read",
+			"Microsoft.ContainerRegistry/registries/runs/cancel/action",
+			"Microsoft.ContainerRegistry/registries/runs/listLogSasUrl/action"
+		]
+	},
+	"role_assigner": {
+		"role_id": "f58310d9-a9f6-439a-9e8d-f62e7b41a168",
+		"condition": "((!(ActionMatches{'Microsoft.Authorization/roleAssignments/write'})) OR (@Request[Microsoft.Authorization/roleAssignments:RoleDefinitionId] ForAnyOfAnyValues:GuidEquals {b93aa761-3e63-49ed-ac28-beffa264f7ac} AND @Request[Microsoft.Authorization/roleAssignments:PrincipalType] ForAnyOfAnyValues:StringEqualsIgnoreCase {'ServicePrincipal'})) AND ((!(ActionMatches{'Microsoft.Authorization/roleAssignments/delete'})) OR (@Resource[Microsoft.Authorization/roleAssignments:RoleDefinitionId] ForAnyOfAnyValues:GuidEquals {b93aa761-3e63-49ed-ac28-beffa264f7ac} AND @Resource[Microsoft.Authorization/roleAssignments:PrincipalType] ForAnyOfAnyValues:StringEqualsIgnoreCase {'ServicePrincipal'}))",
+		"condition_version": "2.0"
+	},
+	"repository_writer": {
+		"role_id": "2a1e307c-b015-4ebd-883e-5b7698a07328",
+		"condition": "((!(ActionMatches{'Microsoft.ContainerRegistry/registries/repositories/content/read'}) AND !(ActionMatches{'Microsoft.ContainerRegistry/registries/repositories/metadata/read'}) AND !(ActionMatches{'Microsoft.ContainerRegistry/registries/repositories/content/write'}) AND !(ActionMatches{'Microsoft.ContainerRegistry/registries/repositories/metadata/write'})) OR (@Request[Microsoft.ContainerRegistry/registries/repositories:name] StringStartsWithIgnoreCase 'fabrika/apps/'))",
+		"condition_version": "2.0"
+	},
+	"repository_reader_role_id": "b93aa761-3e63-49ed-ac28-beffa264f7ac",
+	"registry": {
+		"sku": "Basic",
+		"admin_enabled": false,
+		"anonymous_pull_enabled": false,
+		"role_assignment_mode": "AbacRepositoryPermissions"
+	},
+	"coordinates_version": 1
+}
