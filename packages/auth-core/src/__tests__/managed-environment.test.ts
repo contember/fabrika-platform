@@ -34,6 +34,8 @@ describe('the credential rule', () => {
 				// A mode word and a deploy's generation (ADR-0080).
 				'FABRIKA_JOBS_SCHEDULE',
 				'FABRIKA_JOBS_SCHEDULE_GENERATION',
+				// Where a private service answers inside the cluster (ADR-0097).
+				'FABRIKA_SERVICE_ORIGINS',
 			]
 		) {
 			expect(isManagedCredential(name)).toBe(false)

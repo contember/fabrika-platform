@@ -23,6 +23,7 @@ import { type CrashEvents, environmentCrashReporter, type ProcessCrashKind, repo
 import { type CapturedEnvironment, captureEnvironment } from './implement/environment.js'
 import { issuerJwks } from './implement/hop.js'
 import { type ContractImplementation, isContractImplementation } from './implement/implement.js'
+import { originServices } from './implement/service-origins.js'
 import { issuerWorkloadTokens, type WorkloadTokenSource } from './implement/workload.js'
 import { type ContractJobs, JOB_CHECK_INTERVAL_MS, type JobRunOptions, type JobRunResult, type ProcessSchedule } from './jobs/runner.js'
 import { makeProcessUndumpable } from './undumpable.js'
@@ -589,6 +590,7 @@ async function startContractServer(
 		localEmailProviders: LOCAL_EMAIL_PROVIDERS,
 		connections: databaseConnections(environment.framework[DATABASE_CONNECTIONS]) ?? DEFAULT_DATABASE_CONNECTIONS,
 		projectWakes: wakes.project,
+		...originServices(environment.framework),
 		...scheduledJobs(jobSchedule),
 		...(operationsFetch === undefined ? {} : { operationsFetch }),
 	})
@@ -700,6 +702,7 @@ export async function runContractJob(
 			presentsClientCertificates: true,
 			requireProxySecret: true,
 			localEmailProviders: LOCAL_EMAIL_PROVIDERS,
+			...originServices(environment.framework),
 			// ClamAV on PATH, as the provider's build installs it for a `scan: true` file kind; missing, the scan fails closed.
 			scanner: clamscanScanner(),
 		})

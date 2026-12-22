@@ -112,6 +112,8 @@ export const FRAMEWORK_VARIABLE_NAMES = [
 	// jobs' keys, and a deploy removes a member of it that Control no longer hands it.
 	'FABRIKA_JOBS_SCHEDULE',
 	'FABRIKA_JOBS_SCHEDULE_GENERATION',
+	// Where a container cloud runs the contract's private services (ADR-0097): a JSON object of origins by service name.
+	'FABRIKA_SERVICE_ORIGINS',
 	FABRIKA_PROXY_SECRET,
 	'FABRIKA_IAM_RPC_URL',
 	'FABRIKA_IAM_RPC_KEY',

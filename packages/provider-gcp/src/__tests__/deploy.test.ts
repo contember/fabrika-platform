@@ -17,6 +17,7 @@ import { GCP_CALL_ATTEMPTS, GCP_DEPLOY_STEPS, gcpDeploy, type GcpDeployInput } f
 import type { CloudBuild } from '../google/cloud-build'
 import { gcpSourceObject, type StoragePartWriter } from '../google/storage'
 import { JOB_SCHEDULE_GENERATION } from '../job-schedule'
+import { gcpPrivateService } from '../private-service'
 import { gcpEnvironmentResources, gcpRunResources } from '../resources'
 import type { RecordedCheckpoint } from '../run-attempt'
 import { asControl, grantControl } from './helpers/control-rights'
@@ -34,8 +35,13 @@ const OWNER_URL = 'postgres://owner:owner-password@db.internal/notes'
 const RUNTIME_URL = 'postgres://runtime:runtime-password@db.internal/notes'
 const resources = gcpEnvironmentResources('notes', 'prod')
 const DEPLOYMENT = kubernetesPath(deploymentAddress(NAMESPACE, resources.deployment))
+const PRIVATE_SERVICE = kubernetesPath(deploymentAddress(NAMESPACE, resources.privateService))
 const secretPath = (name: string): string => kubernetesPath(secretAddress(NAMESPACE, name))
 const jobPath = (name: string): string => kubernetesPath(jobAddress(NAMESPACE, name))
+
+const image = `docker.io/acme/solver@${DIGEST}`
+const services = { solver: { image, port: 8080, vcpu: null, memoryMib: null, maxInstances: 1, egress: [] } }
+const solver = gcpPrivateService({ services }, NAMESPACE, resources)
 
 /** What a deploy changes of a cloud that answers every call well. */
 interface Scenario {
@@ -44,6 +50,8 @@ interface Scenario {
 	/** `null` leaves the Job running. */
 	readonly job?: 'succeeded' | 'failed' | null
 	readonly rollout?: 'ready' | 'stuck' | 'slow'
+	/** The application's private service, and how its own rollout ends. */
+	readonly service?: 'ready' | 'stuck'
 	/** Called with each request to Kubernetes before it is sent. */
 	readonly onKubernetes?: (method: string | undefined, path: string) => void
 	readonly init?: readonly (readonly string[])[]
@@ -95,6 +103,7 @@ function cluster() {
 				if (!answer.ok) return answer
 				const { migrationJob } = gcpRunResources('notes', 'prod', token)
 				if (init.method === 'POST' && path.endsWith('/jobs') && scenario.job !== null) finishJob(fake, jobPath(migrationJob), scenario.job ?? 'succeeded')
+				if (init.method === 'PATCH' && path === PRIVATE_SERVICE) rollOut(fake, path, scenario.service ?? 'ready')
 				if (init.method === 'PATCH' && path === DEPLOYMENT) {
 					// A revert's write is ready: the version it brings back served before.
 					const own = JSON.stringify(fake.get(DEPLOYMENT)).includes(token)
@@ -137,6 +146,7 @@ function cluster() {
 				ownAccount: false,
 			},
 			denyPolicy: DENY,
+			...(scenario.service === undefined || solver === null ? {} : { privateService: solver }),
 			clients: {
 				kubernetes,
 				sourceWriter: (name) => {
@@ -230,6 +240,8 @@ describe('a deploy', () => {
 			'checkpoint',
 			`GET deployments/${resources.deployment}`,
 			'GET secrets',
+			// Whether an earlier version left a private service.
+			`GET deployments/${resources.privateService}`,
 		])
 		const built = { buildToken: TOKENS[0], buildId: BUILD }
 		expect(checkpoints).toEqual([
@@ -279,6 +291,37 @@ describe('a deploy', () => {
 		const { result, calls } = await deploy({ init: [] })
 		expect(result.status).toBe('succeeded')
 		expect(calls.some((call) => call.includes('jobs'))).toBe(false)
+	})
+})
+
+describe('a private service', () => {
+	test('is closed first and serves before the server changes, and goes once no version declares it', async () => {
+		const { fake, deploy } = cluster()
+		const { calls, result } = await deploy({ service: 'ready' })
+		expect(result.status).toBe('succeeded')
+		const name = resources.privateService
+		const order = [
+			`PATCH networkpolicies/${name}`,
+			`PATCH services/${name}`,
+			`PATCH deployments/${name}`,
+			`GET deployments/${name}`,
+			`PATCH deployments/${resources.deployment}`,
+		]
+		expect(calls.filter((call) => order.includes(call))).toEqual(order)
+		expect(fake.get(PRIVATE_SERVICE)).toBeDefined()
+
+		const without = await deploy({ token: TOKENS[1] })
+		expect(without.result.status).toBe('succeeded')
+		expect(without.calls.slice(-2)).toEqual([`DELETE services/${name}`, `DELETE deployments/${name}`])
+		expect(fake.get(PRIVATE_SERVICE)).toBeUndefined()
+	})
+
+	test('that does not come up fails the run, and the server stays as it was', async () => {
+		const { fake, deploy } = cluster()
+		const { error, result } = await deploy({ service: 'stuck' })
+		expect(result.status).toBe('failed')
+		expect(error).toContain("the private service 'solver' did not come up")
+		expect(fake.get(DEPLOYMENT)).toBeUndefined()
 	})
 })
 

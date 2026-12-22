@@ -70,6 +70,7 @@ import {
 import { GCP_PROVIDER, type GcpAppTarget, type GcpNamespaceTarget, gcpNamespaceTargetCodec } from './codecs'
 import { type CloudSqlClient, NAMESPACE_DATABASE_TIER } from './google/cloud-sql'
 import { GoogleError } from './google/rest'
+import { EXCEPT_PRIVATE_SERVICES } from './private-service'
 import {
 	GCP_CONTROL_NAMESPACE_ROLE,
 	GCP_DENY_POLICY,
@@ -348,7 +349,7 @@ export function gcpNamespaceCapabilities(options: GcpNamespaceOptions): Provider
 				const message = `gcp: the network policy ${GCP_DENY_POLICY} of ${name} was changed to admit traffic; remove what was added to it, then reconcile`
 				throw new ProviderNamespaceError(message, 'gcpNamespace', false)
 			}
-			const egress = limitEgressPolicy({ namespace: name, name: GCP_EGRESS_POLICY, except: databaseRange })
+			const egress = limitEgressPolicy({ namespace: name, name: GCP_EGRESS_POLICY, except: databaseRange, exceptPods: EXCEPT_PRIVATE_SERVICES })
 			await withNewRight(
 				() => applyObject(kubernetes, 'NetworkPolicies.Apply', networkPolicyAddress(name, GCP_EGRESS_POLICY), egress, signal),
 				signal,

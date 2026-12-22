@@ -70,6 +70,7 @@ import { type StorageBucketsClient, storageBucketsClient } from './google/storag
 import { gcpJobSchedule, KEEPS_JOB_SCHEDULE_SINCE } from './job-schedule'
 import { checkGcpNamespaceTarget, gcpNamespaceCapabilities, gcpProxyRepositoryName, type GcpProxySource } from './namespace'
 import { checkGcpDatabaseKey, contractHasDatabase } from './namespace-database'
+import { gcpPrivateService, gcpServiceOrigins, privateServiceRefusal } from './private-service'
 import type { GcpProxyIam } from './proxy'
 import { gcpTrustedProxies } from './proxy-build'
 import { withGcpProxyRepublish } from './proxy-republish'
@@ -99,6 +100,8 @@ export const GCP_SCAN_MEMORY = '2048Mi'
  * source version when this lands.
  */
 const STORES_FILES_ON_GOOGLE_SINCE = '0.9.0-dev.110'
+/** The first framework release whose Bun server reads `FABRIKA_SERVICE_ORIGINS`: the same one. */
+const CALLS_SERVICES_SINCE = '0.9.0-dev.110'
 /** Where the build unpacks the source and where the image runs it. */
 const SOURCE_ROOT = '/src'
 const RUNTIME_ROOT = '/app'
@@ -222,7 +225,14 @@ function refuseUnsupported(access: ProviderEnvironment['access']): NonNullable<P
 	if (access === undefined) throw new Error('gcp: the environment has no approved contract to deploy')
 	const { contract } = access
 	if (contract.database === 'owned') throw new Error('gcp: an application that owns its database is not deployed on Google Cloud yet')
-	if (Object.keys(contract.services ?? {}).length > 0) throw new Error('gcp: a contract with private services is not deployed on Google Cloud yet')
+	const refusal = privateServiceRefusal(contract)
+	if (refusal !== null) throw new Error(`gcp: ${refusal}`)
+	// An older release has no way to its services on Bun and refuses to boot.
+	if (Object.keys(contract.services ?? {}).length > 0 && !releaseFrom(applicationRelease(access), CALLS_SERVICES_SINCE)) {
+		throw new Error(
+			`gcp: an application with a private service is deployed on Google Cloud from @fabrika/app ${CALLS_SERVICES_SINCE} on: raise its pin`,
+		)
+	}
 	// An older release refuses the storage's variables at boot.
 	if (contractHasFiles(contract) && !releaseFrom(applicationRelease(access), STORES_FILES_ON_GOOGLE_SINCE)) {
 		throw new Error(`gcp: an application with files is deployed on Google Cloud from @fabrika/app ${STORES_FILES_ON_GOOGLE_SINCE} on: raise its pin`)
@@ -396,6 +406,8 @@ export function gcpControlProviderWith(options: GcpControlProviderOptions, build
 
 	return {
 		id: GCP_PROVIDER,
+		// A contract's private service runs beside the application (ADR-0097); `refuseUnsupported` says which one does not.
+		servesServices: true,
 		// The target a registrant submits is replaced by the installation's; nothing in it is theirs to choose. The artifact
 		// is stored as this release encodes it: a malformed one is refused here, not at its first deploy, and the
 		// `manifestVersion` that `fabrika app register` sends is dropped, so Control never stores it.
@@ -474,6 +486,8 @@ export function gcpControlProviderWith(options: GcpControlProviderOptions, build
 			}
 			const image = applicationImage(options.baseImage, app.id, access.checker, { hasDatabase, files: hasFiles, scan: scansFiles, runtimeFiles })
 			const commitSha = app.source.ref
+			const resources = gcpEnvironmentResources(app.id, environment.env)
+			const privateService = gcpPrivateService(access.contract, namespace, resources)
 			// Last before the run, once nothing else refuses it: a bucket is never deleted again.
 			const files = hasFiles && environment.namespace !== undefined && !input.dryRun
 				? await prepareGcpFiles({
@@ -481,7 +495,7 @@ export function gcpControlProviderWith(options: GcpControlProviderOptions, build
 					namespace: environment.namespace,
 					appId: app.id,
 					env: environment.env,
-					account: { namespace, name: gcpEnvironmentResources(app.id, environment.env).account },
+					account: { namespace, name: resources.account },
 					buckets: clients.buckets,
 					signal: input.signal,
 				})
@@ -500,6 +514,7 @@ export function gcpControlProviderWith(options: GcpControlProviderOptions, build
 						...values.plain,
 						...(hasDatabase ? { FABRIKA_APP_ID: app.id } : {}),
 						...gcpJobSchedule(access.contract, input.runId),
+						...gcpServiceOrigins(access.contract, resources),
 						...files.plain,
 					},
 					secrets: { ...values.secret, ...database.server, ...files.secret },
@@ -513,6 +528,7 @@ export function gcpControlProviderWith(options: GcpControlProviderOptions, build
 				denyPolicy: GCP_DENY_POLICY,
 				...(databaseAddress === undefined ? {} : { databaseAddress }),
 				...(restorePoint === undefined ? {} : { restorePoint }),
+				...(privateService === null ? {} : { privateService }),
 				clients,
 				source: {
 					upload: async (parts, signal) => {

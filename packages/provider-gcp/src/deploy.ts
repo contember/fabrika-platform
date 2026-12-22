@@ -53,6 +53,7 @@ import {
 	readDeployment,
 	readIdentity,
 	readJob,
+	rolloutState,
 	secretAddress,
 	serviceAccountAddress,
 	serviceAddress,
@@ -74,6 +75,7 @@ import type { CloudBuild, CloudBuildClient } from './google/cloud-build'
 import { MAX_RETRY_WAIT_MS } from './google/rest'
 import { gcpSourceObject, type StoragePartWriter, type StoredObject } from './google/storage'
 import { deployGeneration, JOB_SCHEDULE_GENERATION } from './job-schedule'
+import { EXCEPT_PRIVATE_SERVICES, type GcpPrivateService } from './private-service'
 import { GCP_DATABASE_POLICY, GCP_LABELS, gcpEnvironmentResources, gcpRunResources, isGcpRunToken } from './resources'
 import { GCP_RUN_DEADLINE_MS, gcpRunAttempt, type RecordedCheckpoint } from './run-attempt'
 import { type GcpWorkloadInput, gcpWorkloads } from './workloads'
@@ -141,6 +143,8 @@ export interface GcpDeployInput {
 	 * `active` (`gcpRestorePoint`). Anything else fails the run with no migration run and the server untouched.
 	 */
 	readonly restorePoint?: (signal: AbortSignal) => Promise<RunObservation>
+	/** The contract's private service (`gcpPrivateService`), up before the version that calls it; absent, an earlier one goes. */
+	readonly privateService?: GcpPrivateService
 	readonly clients: GcpDeployClients
 	readonly source: GcpSourceUpload
 	readonly events: ProviderRunEvents
@@ -324,6 +328,33 @@ export async function gcpDeploy(input: GcpDeployInput): Promise<GcpDeployResult>
 		for (const name of unneeded) await repeated(() => deleteObject(kubernetes, 'Secrets.Delete', secretAddress(namespace, name), signal))
 	}
 
+	/** Writes the private service, closed before its first pod, and waits until it serves: only then the server changes. */
+	const bringUp = async (wanted: GcpPrivateService, checkpoint: RecordedCheckpoint): Promise<void> => {
+		const { privateService } = resources
+		await apply('NetworkPolicies.Apply', networkPolicyAddress(namespace, privateService), wanted.policy)
+		await apply('Services.Apply', serviceAddress(namespace, privateService), wanted.service)
+		await apply('Deployments.Apply', deploymentAddress(namespace, privateService), wanted.deployment)
+		await settle(waitingOn(`the private service '${wanted.name}'`), checkpoint, async (read) => {
+			const found = await readDeployment(kubernetes, namespace, privateService, read)
+			if (found === null) return { state: 'absent' }
+			const state = rolloutState(found)
+			if (state === 'progressing') return { state: 'pending', status: state }
+			if (state === 'complete') return { state: 'active' }
+			const reason =
+				`gcp: the private service '${wanted.name}' did not come up: its image must be readable by the cluster, run as a user other than root and listen on its port`
+			return { state: 'failed', reason }
+		})
+	}
+
+	/** Deletes the private service of an earlier version, once no pod of this one calls it. Its policy stays: it selects nothing. */
+	const retireService = async (): Promise<void> => {
+		const { privateService } = resources
+		if (await repeated(() => readDeployment(kubernetes, namespace, privateService, signal)) === null) return
+		// The Deployment last: while it is there, the next deploy finds what is left.
+		await repeated(() => deleteObject(kubernetes, 'Services.Delete', serviceAddress(namespace, privateService), signal))
+		await repeated(() => deleteObject(kubernetes, 'Deployments.Delete', deploymentAddress(namespace, privateService), signal))
+	}
+
 	const steps: Record<GcpDeployStepId, (context: DeployRunContext<RecordedCheckpoint>) => Promise<void>> = {
 		async token(context) {
 			// Everything the build or an object would be refused for (a variable `PORT`, an oversized `Dockerfile`, a name's
@@ -380,7 +411,13 @@ export async function gcpDeploy(input: GcpDeployInput): Promise<GcpDeployResult>
 			const { migration } = workloads()
 			// First: the migration is what connects first. Every deploy writes it, so it follows an instance whose address changed.
 			if (input.databaseAddress !== undefined) {
-				const policy = allowAddressPolicy({ namespace, name: GCP_DATABASE_POLICY, address: input.databaseAddress, port: 5432 })
+				const policy = allowAddressPolicy({
+					namespace,
+					name: GCP_DATABASE_POLICY,
+					address: input.databaseAddress,
+					port: 5432,
+					exceptPods: EXCEPT_PRIVATE_SERVICES,
+				})
 				await apply('NetworkPolicies.Apply', networkPolicyAddress(namespace, GCP_DATABASE_POLICY), policy)
 			}
 			if (migration === null) {
@@ -420,6 +457,7 @@ export async function gcpDeploy(input: GcpDeployInput): Promise<GcpDeployResult>
 
 		async update(context) {
 			const { account, ingressPolicy, service, serverSecret } = workloads()
+			if (input.privateService !== undefined) await bringUp(input.privateService, recorded(context))
 			if (account !== null) await apply('ServiceAccounts.Apply', serviceAccountAddress({ namespace, name: resources.account }), account)
 			await apply('NetworkPolicies.Apply', networkPolicyAddress(namespace, resources.ingressPolicy), ingressPolicy)
 			await apply('Services.Apply', serviceAddress(namespace, resources.service), service)
@@ -464,6 +502,10 @@ export async function gcpDeploy(input: GcpDeployInput): Promise<GcpDeployResult>
 			await settle(attempt, checkpoint, (read) => attempt.observe(checkpoint, read))
 			await prune().catch(() => {
 				log('  [warn] the Secrets of earlier versions could not all be deleted; the next deploy tries again')
+			})
+			if (input.privateService !== undefined) return
+			await retireService().catch(() => {
+				log('  [warn] the private service of an earlier version could not be deleted; the next deploy tries again')
 			})
 		},
 	}

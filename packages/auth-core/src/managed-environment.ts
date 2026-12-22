@@ -68,6 +68,8 @@ const PUBLIC_VARIABLES: ReadonlySet<string> = new Set<FrameworkVariableName>([
 	// A mode word and a deploy's generation: neither opens anything.
 	'FABRIKA_JOBS_SCHEDULE',
 	'FABRIKA_JOBS_SCHEDULE_GENERATION',
+	// Addresses inside the cluster, which the network closes to every pod but the application's own.
+	'FABRIKA_SERVICE_ORIGINS',
 ])
 
 const PLATFORM_URL_VARIABLES: ReadonlySet<string> = new Set(PLATFORM_RECEIVERS.map((receiver) => platformTransportVariables(receiver).url))

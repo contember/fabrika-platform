@@ -20,8 +20,11 @@ export function isGcpRunToken(value: string): boolean {
 	return TOKEN.test(value)
 }
 
-/** What a pod is: a server, a run's migration, a namespace's proxy, or a pass of a platform service's maintenance. */
-export type GcpComponent = 'server' | 'migration' | 'proxy' | 'job'
+/**
+ * What a pod is: a server, a run's migration, a namespace's proxy, a pass of a platform service's maintenance, or an
+ * application's private service, which every policy that opens egress leaves out.
+ */
+export type GcpComponent = 'server' | 'migration' | 'proxy' | 'job' | 'service'
 
 /** The labels Fabrika tells its objects by. */
 export const GCP_LABELS = {
@@ -50,6 +53,8 @@ export interface GcpEnvironmentResources {
 	readonly ingressPolicy: string
 	/** The service account of a server that stores files, under the same name. */
 	readonly account: string
+	/** The Deployment, Service and NetworkPolicy of the application's private service, `v…` in the same form. */
+	readonly privateService: string
 	/** The environment's image in the installation's Artifact Registry repository, `apps/<app>/<env>`. */
 	readonly image: string
 	/** What selects the server's pods, and no migration's. */
@@ -185,6 +190,7 @@ export function gcpEnvironmentResources(appId: string, env: string): GcpEnvironm
 		service: name,
 		ingressPolicy: name,
 		account: name,
+		privateService: objectName(`v${joinedName(appId, env)}`),
 		image: `apps/${appId}/${env}`,
 		selector: { ...identity, [GCP_LABELS.component]: 'server' satisfies GcpComponent },
 		labels: { [GCP_LABELS.managedBy]: 'fabrika', ...identity },

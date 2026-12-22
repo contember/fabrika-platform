@@ -69,9 +69,10 @@ export const GCP_CONTROL_CLUSTER_RULES: readonly AccessRule[] = [
 /** What Control may do in an application namespace. A server-side apply takes `patch`, and `create` when the object is new. */
 export const GCP_CONTROL_NAMESPACE_RULES: readonly AccessRule[] = [
 	{ group: '', resources: ['secrets'], verbs: ['create', 'delete', 'get', 'list', 'patch'] },
-	{ group: '', resources: ['services'], verbs: ['create', 'get', 'patch'] },
+	// The deletes are for a private service its application no longer declares.
+	{ group: '', resources: ['services'], verbs: ['create', 'delete', 'get', 'patch'] },
 	{ group: '', resources: ['serviceaccounts'], verbs: ['create', 'patch'] },
-	{ group: 'apps', resources: ['deployments'], verbs: ['create', 'get', 'patch'] },
+	{ group: 'apps', resources: ['deployments'], verbs: ['create', 'delete', 'get', 'patch'] },
 	{ group: 'apps', resources: ['replicasets'], verbs: ['list'] },
 	{ group: 'batch', resources: ['jobs'], verbs: ['create', 'get', 'list'] },
 	{ group: 'networking.k8s.io', resources: ['networkpolicies'], verbs: ['create', 'get', 'patch'] },

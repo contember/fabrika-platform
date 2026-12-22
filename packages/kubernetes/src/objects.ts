@@ -64,9 +64,10 @@ export type EnvVar =
 	| { readonly name: string; readonly value: string }
 	| { readonly name: string; readonly secret: { readonly name: string; readonly key: string } }
 
-/** An HTTP probe of the container. */
+/** A probe of the container: an HTTP request. */
 export interface HttpProbe {
-	readonly path: string
+	/** `null` for a server that names no health endpoint: a connection to the port is enough. */
+	readonly path: string | null
 	/** The port it asks, for a server whose health has a listener of its own; absent, the container's. */
 	readonly port?: number
 	readonly periodSeconds: number
@@ -93,7 +94,8 @@ export interface ContainerInput {
 }
 
 function checkProbe(probe: HttpProbe): void {
-	if (!PROBE_PATH.test(probe.path) || probe.path.split('/').some((segment) => segment === '..')) refuse('a probe path')
+	const { path } = probe
+	if (path !== null && (!PROBE_PATH.test(path) || path.split('/').some((segment) => segment === '..'))) refuse('a probe path')
 	if (probe.port !== undefined) checkPort(probe.port)
 	for (const value of [probe.periodSeconds, probe.failureThreshold, probe.timeoutSeconds]) {
 		if (!Number.isInteger(value) || value < 1 || value > 3600) refuse('a probe timing')
@@ -102,7 +104,7 @@ function checkProbe(probe: HttpProbe): void {
 
 function renderProbe(probe: HttpProbe, port: number): Record<string, unknown> {
 	return {
-		httpGet: { path: probe.path, port: probe.port ?? port },
+		...(probe.path === null ? { tcpSocket: { port: probe.port ?? port } } : { httpGet: { path: probe.path, port: probe.port ?? port } }),
 		periodSeconds: probe.periodSeconds,
 		failureThreshold: probe.failureThreshold,
 		timeoutSeconds: probe.timeoutSeconds,
@@ -238,9 +240,23 @@ export function denyIngressPolicy(input: { readonly namespace: string; readonly 
 	}
 }
 
+/** Pods an egress policy of the whole namespace leaves out, by one label: what such a policy opens adds up with theirs. */
+export interface ExceptPods {
+	readonly label: string
+	readonly value: string
+}
+
+/** Every pod of the namespace, or every one but those `except` names; a pod without the label is not one of them. */
+function podsBut(except: ExceptPods | undefined): Record<string, unknown> {
+	if (except === undefined) return {}
+	checkLabels({ [except.label]: except.value }, "a policy's exception")
+	return { matchExpressions: [{ key: except.label, operator: 'NotIn', values: [except.value] }] }
+}
+
 /**
  * Admits traffic to the pods `to` selects, on `port`, from the pods `from` selects in the same namespace and nothing
- * else. With the default-deny this is the whole of what reaches them.
+ * else. With the default-deny this is the whole of what reaches them. `noEgress` also closes everything those pods would
+ * reach, name resolution included; it holds only while no other egress policy selects them (`ExceptPods`).
  */
 export function allowIngressPolicy(input: {
 	readonly namespace: string
@@ -249,6 +265,7 @@ export function allowIngressPolicy(input: {
 	readonly to: Readonly<Record<string, string>>
 	readonly from: Readonly<Record<string, string>>
 	readonly port: number
+	readonly noEgress?: true
 }): Record<string, unknown> {
 	checkName(input.namespace, 'a namespace name')
 	checkName(input.name, 'a policy name')
@@ -264,7 +281,7 @@ export function allowIngressPolicy(input: {
 		metadata: { name: input.name, namespace: input.namespace, labels: { ...input.labels } },
 		spec: {
 			podSelector: { matchLabels: { ...input.to } },
-			policyTypes: ['Ingress'],
+			policyTypes: input.noEgress === true ? ['Ingress', 'Egress'] : ['Ingress'],
 			ingress: [{ from: [{ podSelector: { matchLabels: { ...input.from } } }], ports: [{ protocol: 'TCP', port: input.port }] }],
 		},
 	}
@@ -317,7 +334,9 @@ export const isIPv4Block = (block: string): boolean => IPV4_BLOCK.test(block)
  * of the cluster, the DNS server's among them. The pods are named apart, because a dataplane may not count a pod's
  * address into a block. `allowAddressPolicy` opens one address of the block again, since policies add up.
  */
-export function limitEgressPolicy(input: { readonly namespace: string; readonly name: string; readonly except: string }): Record<string, unknown> {
+export function limitEgressPolicy(
+	input: { readonly namespace: string; readonly name: string; readonly except: string; readonly exceptPods?: ExceptPods },
+): Record<string, unknown> {
 	checkName(input.namespace, 'a namespace name')
 	checkName(input.name, 'a policy name')
 	if (!isIPv4Block(input.except)) refuse("a policy's address blocks")
@@ -326,7 +345,7 @@ export function limitEgressPolicy(input: { readonly namespace: string; readonly 
 		kind: 'NetworkPolicy',
 		metadata: { name: input.name, namespace: input.namespace },
 		spec: {
-			podSelector: {},
+			podSelector: podsBut(input.exceptPods),
 			policyTypes: ['Egress'],
 			egress: [{ to: [{ ipBlock: { cidr: '0.0.0.0/0', except: [input.except] } }, { namespaceSelector: {} }] }],
 		},
@@ -339,6 +358,7 @@ export function allowAddressPolicy(input: {
 	readonly name: string
 	readonly address: string
 	readonly port: number
+	readonly exceptPods?: ExceptPods
 }): Record<string, unknown> {
 	checkName(input.namespace, 'a namespace name')
 	checkName(input.name, 'a policy name')
@@ -349,7 +369,11 @@ export function allowAddressPolicy(input: {
 		apiVersion: 'networking.k8s.io/v1',
 		kind: 'NetworkPolicy',
 		metadata: { name: input.name, namespace: input.namespace },
-		spec: { podSelector: {}, policyTypes: ['Egress'], egress: [{ to: [{ ipBlock: { cidr } }], ports: [{ protocol: 'TCP', port: input.port }] }] },
+		spec: {
+			podSelector: podsBut(input.exceptPods),
+			policyTypes: ['Egress'],
+			egress: [{ to: [{ ipBlock: { cidr } }], ports: [{ protocol: 'TCP', port: input.port }] }],
+		},
 	}
 }
 

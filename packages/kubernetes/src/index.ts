@@ -49,6 +49,7 @@ export {
 	type DeploymentInput,
 	deploymentObject,
 	type EnvVar,
+	type ExceptPods,
 	gatewayObject,
 	type HttpProbe,
 	httpRouteObject,
