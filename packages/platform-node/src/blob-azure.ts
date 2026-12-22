@@ -198,8 +198,10 @@ export class AzureBlobStore implements BlobStore, FileObjectStore {
 			const exists = error.code === 'BlobAlreadyExists' || error.status === 412
 			// An answer that was lost may have stored the object, and the repeat is then refused by this write's own object.
 			if (!exists && error.status !== 0 && error.status < 500) throw error
-			const stored = await this.#send({ operation: 'Get Blob Properties', method: 'HEAD', key, expected: 200 })
-			if (stored?.headers.get(WRITE_MARK) !== mark) throw exists ? new ObjectExistsError() : error
+			// A taken key stays one when this look fails: the caller deletes the object of any other failed write.
+			const refusal = exists ? new ObjectExistsError() : error
+			const stored = await this.#send({ operation: 'Get Blob Properties', method: 'HEAD', key, expected: 200 }).catch(() => null)
+			if (stored?.headers.get(WRITE_MARK) !== mark) throw refusal
 		}
 		return { size, contentType: options.contentType }
 	}
