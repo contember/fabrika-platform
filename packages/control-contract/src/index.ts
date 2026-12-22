@@ -324,6 +324,11 @@ export interface AppDto {
 	configPath: string | null
 	githubConnectionId?: string | null
 	githubInstallationId: number | null
+	/**
+	 * The IAM principal to ask about the application; null while nobody is named, absent from a Control released before
+	 * it. It grants nothing, no check reads it, and Control does not look the id up.
+	 */
+	ownerId?: string | null
 	createdAt: number
 }
 
@@ -340,6 +345,8 @@ export interface AppOptionalFields {
 
 export interface UpdateAppRequest extends AppOptionalFields {
 	repoUrl?: string
+	/** `null` removes the owner; absent keeps it. */
+	ownerId?: string | null
 }
 
 /**
@@ -387,6 +394,11 @@ export interface AppEnvDto {
 	 */
 	accessMap?: AccessMapDto
 	/**
+	 * The `@fabrika/app` release the published snapshot pins; absent while nothing is published, for a snapshot published
+	 * before Control recorded it, and from a Control released before this field.
+	 */
+	framework?: string
+	/**
 	 * When Control took the environment offline (`apps.environments.suspend`), in Unix seconds; absent while it serves,
 	 * and from a Control released before it.
 	 */
@@ -396,6 +408,73 @@ export interface AppEnvDto {
 	target: ProviderEnvelopeDto
 	artifact: ProviderEnvelopeDto
 	createdAt: number
+}
+
+/** Every application environment of the installation in one answer: what Control knows of each (`fleet.list`). */
+export interface FleetDto {
+	platform: {
+		/** The platform's own release. */
+		release: string
+		/** The oldest framework minor this platform deploys, `<major>.<minor>` (ADR-0062). */
+		floor: string
+	}
+	/** By application, then environment. */
+	items: FleetEnvironmentDto[]
+	/** Namespaces that keep a dev sandbox host though no `dev` environment is a member of them. */
+	orphanedSandboxHosts: string[]
+}
+
+/**
+ * Where a pinned framework release stands in the platform's window: `current` pins the platform's own minor, `behind` an
+ * older one, `floor` the oldest one, which the next release may drop, and `refused` one the platform deploys no more.
+ */
+export type FrameworkStanding = 'current' | 'behind' | 'floor' | 'refused'
+
+export interface FleetEnvironmentDto {
+	appId: string
+	env: string
+	kind: AppEnvKind
+	domain: string | null
+	publicOrigin: string | null
+	protected: boolean
+	/** An MCP authoring target (ADR-0049). */
+	authoring: boolean
+	/** `AppDto.ownerId` of the application. */
+	ownerId: string | null
+	namespaceId: string | null
+	createdAt: number
+	/** When Control took the environment offline, in Unix seconds; absent while it serves. */
+	suspendedAt?: number
+	/** The run whose snapshot is the environment's active access; null until a run publishes one. */
+	published: FleetRunDto | null
+	/** The newest run that deployed the environment, which need not be the published one. */
+	lastRelease: FleetRunDto | null
+	/** The published framework release; null while nothing is published, or for a snapshot that does not name one. */
+	framework: { release: string; standing: FrameworkStanding } | null
+	/** The environment's sandboxes; null for one that is not `dev`. */
+	sandboxes: FleetSandboxesDto | null
+	/** The workspaces not abandoned that author the environment, and when the oldest was created. */
+	workspaces: { open: number; oldestCreatedAt: number | null }
+	/** The platform's own backups; null where the provider's data is not Control's to back up. */
+	backup: { lastSucceededAt: number | null; daily: boolean } | null
+}
+
+export interface FleetRunDto {
+	runId: string
+	commitSha: string | null
+	/** As in `RunDto.actor`. */
+	actor: string | null
+	finishedAt: number | null
+}
+
+export interface FleetSandboxesDto {
+	creating: number
+	ready: number
+	removing: number
+	/** How many of the `ready` ones are parked. */
+	parked: number
+	/** When the longest idle one was last used; null without a sandbox. */
+	oldestActivityAt: number | null
 }
 
 /**
