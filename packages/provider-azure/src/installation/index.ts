@@ -70,7 +70,8 @@ export function parseAzurePlanArgs(
 ): AzureInstallationChoices {
 	const given = new Map<PlanOption, string>()
 	for (const argument of argv) {
-		const match = /^--([a-z-]+)=(.+)$/.exec(argument)
+		// An option without a value is refused, never read as one that was not given.
+		const match = /^--([a-z-]+)=(.*\S.*)$/.exec(argument)
 		const name = match?.[1]
 		const value = match?.[2]
 		// The argument's name alone is repeated, and only when it has the form of one: a value may be anything.

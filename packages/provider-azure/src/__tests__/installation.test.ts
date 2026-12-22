@@ -471,6 +471,11 @@ describe('the commands', () => {
 		for (const word of ['yes', 'True', '1']) {
 			expect(() => parseAzurePlanArgs([...ARGV, '--registry=one11', `--database-geo-backup=${word}`], {})).toThrow('is true or false')
 		}
+		// Nor is an option without a value, as a shell's unset variable leaves it, whatever its own variable says.
+		for (const blank of ['', ' ']) {
+			const variables = { FABRIKA_AZURE_REGISTRY: 'fabrikaprod', FABRIKA_AZURE_DATABASE_GEO_BACKUP: 'true' }
+			expect(() => parseAzurePlanArgs([...ARGV, `--database-geo-backup=${blank}`], variables)).toThrow('Unexpected Azure plan argument')
+		}
 	})
 
 	test('the installation offers plan and guide, and its guide ships beside it', async () => {

@@ -72,8 +72,9 @@ any time.
 **Decide before you deploy whether the backups are also kept in a second region.** `--database-geo-backup=true` has Azure
 copy them to the location's paired region, which you cannot choose, and it takes the choice only when it makes the
 server: afterwards it takes a new one. Without it, losing the region loses the installation's users, applications and run
-history. With it, the server can be restored in the paired region alone, as it was up to an hour before, and the copies
-count as backup storage a second time. A location without a pair does not offer it.
+history. With it, the server can also be restored in the paired region, and in no other, as it was up to an hour before.
+That makes a new server, in a virtual network you make in that region first. The copies count as backup storage a second
+time. A location without a pair does not offer it.
 
 **The database server has a delete lock** (`fabrika-database`), because its backups are deleted with it. While the lock is
 there, neither the server nor the platform's resource group can be deleted, by anyone. To remove an installation on
