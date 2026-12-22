@@ -148,9 +148,10 @@ The design this page serves is [ADR-0096](../decisions/0096-the-azure-provider-c
   user-assigned identity in the platform's group whose federated credential lets in one GitHub Actions job alone, by
   GitHub's ids of the repository and by its Environment. It holds what an upgrade calls: a custom role on the platform's
   group without a delete, a wildcard, a role assignment or a setting of the network, the database, the storage or a
-  vault; the secrets of that group's vaults; and in the registry a build and the `fabrika/platform/` repositories. It can
-  still run code as any of the platform's identities, because it writes the platform's apps. So a person has to approve
-  each run in GitHub's Environment.
+  vault, which reads and sets a secret of that group's vaults but deletes and backs up none; and in the registry a build
+  and the `fabrika/platform/` repositories. It attaches the identities of the platform's five services to an app, by a
+  role assigned on each of them, and never its own. It can still run code as any of those five, because it writes the
+  platform's apps. So a person has to approve each run in GitHub's Environment.
 
 Not built: the namespace's proxy app with its hosts and certificates (a namespace has no public entry
 point yet), the database, jobs and files of a contract, and `platform init`. The order they are built in is
