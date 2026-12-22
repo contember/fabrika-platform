@@ -427,6 +427,23 @@ fails if that stops being true — it is the guard, not documentation of one.
   known-principal bypass admits only an internal one. Only `principals.promote` (installation admin, audited) makes one
   internal, and it revokes the principal's sessions and spends its pending password actions in the same statement
   group (`promoteToInternal`): promotion widens what it reaches, a bootstrap mailbox to installation admin. No demotion.
+  `principals.erase` (installation admin, audited by id only) deletes a DISABLED user (`erasePrincipal`), never an
+  enabled one, a service, the caller or a bootstrap mailbox, and only `ERASE_AFTER_DISABLED_SECONDS` (in
+  `@fabrika/iam-contract`, so the console waits the same) after the disabling: the revocation feed names a subject only
+  from rows erasure deletes, so every proxy must have read the disabling first. Under the principal lock and only while
+  the row is still such a user, it nulls `grants.granted_by` (grants it gave stay), REVOKES every key it issued for
+  someone else before nulling `credentials.issued_by` (a key with no issuer resolves as self-issued, uncapped; a
+  workload's key only loses its issuer, its authority never depended on one), DELETES every `membership_invitations` row
+  sent to its mailbox (an open one would otherwise offer `create` on the same link, a new account with the invited
+  role), clears `client_ip` and `user_agent` on its own `audit_events` and
+  `auth_log` rows and sets their `principal_label` to the id (an application's `ctx.audit()` wrote the mailbox there;
+  the rows stay, unlinked by `ON DELETE SET NULL`), deletes pending `grant_requests` about it, and lets the delete cascade
+  to the rest, including `membership_invitations` it sent. A row an audit sink already received keeps its client there,
+  and an application's own `diff` and `metadata` are beyond reach: erasure does not reach either (ADR-0094). A new table that references `principals` without an `ON DELETE` rule
+  makes erasure fail until `erasePrincipal` handles it. Erasure keeps no tombstone, by decision: erasing forgets the
+  person, so if single sign-on still signs them in and `admitted()` admits the mailbox, their next sign-in creates a new
+  user with no grants, as for any newcomer. The confirmation tells the administrator to remove them at the identity
+  provider first.
   On Postgres every transaction that writes more than one of a principal's rows among `principals`, `password_accounts`,
   `password_credentials`, `password_action_tokens` and `sessions` locks the principal row first
   (`principalLockStatements`): `promoteToInternal`, `upsertCredential` (enrollment and login rehash), `disableCredential`,

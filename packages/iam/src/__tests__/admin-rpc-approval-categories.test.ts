@@ -32,6 +32,7 @@ const IAM: Readonly<Record<string, Judged>> = {
 	// it issued for others hold, so a machine caller meets the mode of where they act; disabling narrows.
 	'principals.update': { category: 'credentials' },
 	'principals.promote': { exempt: INSTALLATION },
+	'principals.erase': { exempt: INSTALLATION },
 	'sessions.revoke': { exempt: NARROWS },
 	'sessions.revokeAll': { exempt: NARROWS },
 	'passwords.issueEnrollment': { exempt: INSTALLATION },

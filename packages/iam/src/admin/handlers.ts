@@ -19,7 +19,15 @@ import { issueMembershipKeyUseCase } from './membership-keys'
 import { getPasswordPolicyUseCase, setPasswordPolicyUseCase } from './password-policy'
 import { disablePasswordUseCase, issuePasswordEnrollmentUseCase, issuePasswordResetUseCase } from './passwords'
 import { createPolicyUseCase, deletePolicyUseCase, listPoliciesUseCase, updatePolicyUseCase } from './policies'
-import { getPrincipalUseCase, invitePrincipalUseCase, listPrincipalsUseCase, me, promotePrincipalUseCase, updatePrincipalUseCase } from './principals'
+import {
+	erasePrincipalUseCase,
+	getPrincipalUseCase,
+	invitePrincipalUseCase,
+	listPrincipalsUseCase,
+	me,
+	promotePrincipalUseCase,
+	updatePrincipalUseCase,
+} from './principals'
 import { getScimSettingsUseCase, revokeScimTokenUseCase, rotateScimTokenUseCase } from './scim'
 import { getSecondFactorUseCase, resetSecondFactorUseCase } from './second-factor'
 import { listSessionsUseCase, revokeSessionsForPrincipalUseCase, revokeSessionUseCase } from './sessions'
@@ -63,6 +71,7 @@ export const adminUseCases = {
 	invitePrincipal: invitePrincipalUseCase,
 	updatePrincipal: updatePrincipalUseCase,
 	promotePrincipal: promotePrincipalUseCase,
+	erasePrincipal: erasePrincipalUseCase,
 	listSessions: listSessionsUseCase,
 	revokeSession: revokeSessionUseCase,
 	revokeSessionsForPrincipal: revokeSessionsForPrincipalUseCase,

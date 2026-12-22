@@ -105,6 +105,7 @@ const INPUTS: Record<string, unknown> = {
 	'principals.invite': { email: 'nobody@example.com' },
 	'principals.update': { principalId: 'nobody', disabled: true },
 	'principals.promote': { principalId: 'nobody' },
+	'principals.erase': { principalId: 'nobody' },
 	'sessions.list': { principalId: 'nobody' },
 	'sessions.revoke': { id: 'nobody' },
 	'sessions.revokeAll': { principalId: 'nobody' },
