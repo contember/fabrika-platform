@@ -12,7 +12,8 @@ import { GCP_APP_ID_MAX } from './authoring'
 const APP_ID = /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/
 /** An environment's name: with it and an application id of `GCP_APP_ID_MAX`, a run's names fill a DNS label exactly. */
 const ENVIRONMENT = /^(?=.{1,13}$)[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/
-const TOKEN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
+/** A UUID of version 4 or 7: the ones that end in random digits. */
+const TOKEN = /^[0-9a-f]{8}-[0-9a-f]{4}-[47][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
 
 /** What a pod of an environment is: its server, or a run's migration. A namespace's proxy is the third. */
 export type GcpComponent = 'server' | 'migration' | 'proxy'
@@ -86,12 +87,12 @@ export function gcpEnvironmentResources(appId: string, env: string): GcpEnvironm
 }
 
 /**
- * The names of what the run of `runToken` makes. The suffix is the token's last eight hexadecimal digits, random in every
- * UUID version (the first ones of a version 7 are a clock two runs share). Two runs could still draw the same: whoever
+ * The names of what the run of `runToken` makes. The suffix is the token's last eight hexadecimal digits, random in
+ * versions 4 and 7 (the first ones of a version 7 are a clock two runs share); a token of another version is refused. Two runs could still draw the same: whoever
  * finds an object under such a name compares its `GCP_LABELS.run` before taking it for its own.
  */
 export function gcpRunResources(appId: string, env: string, runToken: string): GcpRunResources {
-	if (!TOKEN.test(runToken)) throw new Error('gcp: the run token is not a UUID')
+	if (!TOKEN.test(runToken)) throw new Error('gcp: the run token is not a UUID of version 4 or 7')
 	const rest = `${joinedName(appId, env)}-${runToken.slice(-8)}`
 	return {
 		serverSecret: objectName(`s${rest}`),

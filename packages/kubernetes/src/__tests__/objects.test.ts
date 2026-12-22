@@ -103,6 +103,18 @@ describe('a Deployment', () => {
 		})
 	})
 
+	test('sends every dollar sign of a plain value and of the command as two, which Kubernetes reads as one', () => {
+		const texts = ['a$$b', '$(API_KEY)', 'cost: 5$', 'no dollar']
+		const sent = ['a$$$$b', '$$(API_KEY)', 'cost: 5$$', 'no dollar']
+		const env = texts.map((value, index) => ({ name: `V${index}`, value }))
+		expect(deploymentObject({ ...deployment, container: { ...container, command: texts, env } })).toMatchObject({
+			spec: { template: { spec: { containers: [{ command: sent, env: sent.map((value, index) => ({ name: `V${index}`, value })) }] } } },
+		})
+		// A Secret's value is not rewritten, so it goes as it is.
+		const secret = secretObject({ namespace: 'ns-acme-prod', name: 's5-notes', labels: {}, data: { KEY: 'a$$b' } })
+		expect(secret).toMatchObject({ data: { KEY: Buffer.from('a$$b').toString('base64') } })
+	})
+
 	test('refuses what it would not run, naming the argument and never a value', () => {
 		const secretValue = 'sk_live_must_not_be_quoted'
 		const cases: readonly [Partial<typeof deployment> | { readonly container: ContainerInput & { readonly port: number } }, string][] = [
@@ -137,15 +149,19 @@ describe('the network', () => {
 			spec: { podSelector: {}, policyTypes: ['Ingress'] },
 		})
 		const from = { 'fabrika/role': 'proxy' }
-		expect(allowIngressPolicy({ namespace: 'ns-acme-prod', name: 'e5-notes-prod', to: selector, from, port: 3000 })['spec']).toEqual({
-			podSelector: { matchLabels: selector },
-			policyTypes: ['Ingress'],
-			ingress: [{ from: [{ podSelector: { matchLabels: from } }], ports: [{ protocol: 'TCP', port: 3000 }] }],
+		const labels = { app: 'notes' }
+		expect(allowIngressPolicy({ namespace: 'ns-acme-prod', name: 'e5-notes-prod', labels, to: selector, from, port: 3000 })).toMatchObject({
+			metadata: { name: 'e5-notes-prod', labels },
+			spec: {
+				podSelector: { matchLabels: selector },
+				policyTypes: ['Ingress'],
+				ingress: [{ from: [{ podSelector: { matchLabels: from } }], ports: [{ protocol: 'TCP', port: 3000 }] }],
+			},
 		})
 	})
 
 	test('an allowance that selects everyone is refused', () => {
-		const input = { namespace: 'ns-acme-prod', name: 'e5-notes-prod', to: selector, from: { 'fabrika/role': 'proxy' }, port: 3000 }
+		const input = { namespace: 'ns-acme-prod', name: 'e5-notes-prod', labels: {}, to: selector, from: { 'fabrika/role': 'proxy' }, port: 3000 }
 		expect(refusal(() => allowIngressPolicy({ ...input, from: {} }))).toContain("a policy's selectors")
 		expect(refusal(() => allowIngressPolicy({ ...input, to: {} }))).toContain("a policy's selectors")
 		expect(refusal(() => allowIngressPolicy({ ...input, port: 70_000 }))).toContain('a port')

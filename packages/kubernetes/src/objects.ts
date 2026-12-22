@@ -102,6 +102,16 @@ function renderProbe(probe: HttpProbe, port: number): Record<string, unknown> {
 	}
 }
 
+/**
+ * `text` as the container receives it unchanged. Kubernetes rewrites a plain variable's value and a command before the
+ * process starts: `$(NAME)` becomes that variable's value and `$$` a dollar sign, so every dollar sign is sent as two. A
+ * Secret's value is not rewritten. A template read back from the cluster (a revert's) is in this form already and never
+ * comes through here.
+ */
+function literal(text: string): string {
+	return text.replaceAll('$', () => '$$')
+}
+
 function renderEnv(env: readonly EnvVar[]): readonly Record<string, unknown>[] {
 	const seen = new Set<string>()
 	return env.map((variable) => {
@@ -109,7 +119,7 @@ function renderEnv(env: readonly EnvVar[]): readonly Record<string, unknown>[] {
 		seen.add(variable.name)
 		if ('value' in variable) {
 			if (new TextEncoder().encode(variable.value).byteLength > MAX_VALUE_BYTES) refuse('an environment variable value')
-			return { name: variable.name, value: variable.value }
+			return { name: variable.name, value: literal(variable.value) }
 		}
 		checkName(variable.secret.name, "an environment variable's Secret")
 		if (!VARIABLE.test(variable.secret.key)) refuse("an environment variable's Secret key")
@@ -134,7 +144,7 @@ function renderContainer(container: ContainerInput): Record<string, unknown> {
 	return {
 		name: container.name,
 		image: container.image,
-		command: [...container.command],
+		command: container.command.map(literal),
 		env: renderEnv(container.env),
 		// Requests and limits alike: Autopilot sets limits to the requests, and saying so keeps the object as applied.
 		resources: { requests: resources, limits: resources },
@@ -197,12 +207,14 @@ export function denyIngressPolicy(input: { readonly namespace: string; readonly 
 export function allowIngressPolicy(input: {
 	readonly namespace: string
 	readonly name: string
+	readonly labels: Readonly<Record<string, string>>
 	readonly to: Readonly<Record<string, string>>
 	readonly from: Readonly<Record<string, string>>
 	readonly port: number
 }): Record<string, unknown> {
 	checkName(input.namespace, 'a namespace name')
 	checkName(input.name, 'a policy name')
+	checkLabels(input.labels, "a policy's labels")
 	checkLabels(input.to, "a policy's target labels")
 	checkLabels(input.from, "a policy's source labels")
 	// An empty selector selects every pod: a policy that names nobody is a mistake, never "everyone".
@@ -211,7 +223,7 @@ export function allowIngressPolicy(input: {
 	return {
 		apiVersion: 'networking.k8s.io/v1',
 		kind: 'NetworkPolicy',
-		metadata: { name: input.name, namespace: input.namespace },
+		metadata: { name: input.name, namespace: input.namespace, labels: { ...input.labels } },
 		spec: {
 			podSelector: { matchLabels: { ...input.to } },
 			policyTypes: ['Ingress'],
