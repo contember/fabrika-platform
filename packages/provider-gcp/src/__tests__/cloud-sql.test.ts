@@ -62,6 +62,7 @@ describe('a database instance', () => {
 			[`GET ${ROOT}/creating`]: answer('PENDING_CREATE', 'ALWAYS', []),
 			[`GET ${ROOT}/failed`]: answer('FAILED'),
 			[`GET ${ROOT}/elsewhere`]: answer('RUNNABLE', 'ALWAYS', [{ ...endpoint, consumerNetwork: 'projects/other/global/networks/fabrika' }]),
+			[`GET ${ROOT}/numbered`]: answer('RUNNABLE', 'ALWAYS', [{ ...endpoint, consumerNetwork: 'projects/123456789012/global/networks/fabrika' }]),
 			[`GET ${ROOT}/missing`]: () => legacyGoogleError(404, 'instanceDoesNotExist'),
 			[`GET ${ROOT}/odd`]: () => new FakeGoogleAnswer(200, { state: 'RUNNABLE' }),
 		})
@@ -71,6 +72,7 @@ describe('a database instance', () => {
 		expect(await client.getInstance('creating')).toMatchObject({ state: 'working', connected: false })
 		expect(await client.getInstance('failed')).toMatchObject({ state: 'down' })
 		expect(await client.getInstance('elsewhere')).toMatchObject({ connected: false })
+		expect(await client.getInstance('numbered')).toMatchObject({ connected: true })
 		expect(await client.getInstance('missing')).toBeNull()
 		await expect(client.getInstance('odd')).rejects.toMatchObject({ code: 'invalid_answer' })
 	})

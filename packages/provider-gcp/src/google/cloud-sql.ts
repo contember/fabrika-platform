@@ -88,6 +88,8 @@ export function cloudSqlClient(
 	if (!VPC_NETWORK.test(network)) refuse('the network')
 	const google = googleClient(options)
 	const consumerNetwork = `projects/${projectId}/global/networks/${network}`
+	/** Google may answer with the project's number in place of its id; the instance admits no project but this one. */
+	const isOurs = (answered: string | undefined): boolean => answered?.replace(/^projects\/\d+\//, `projects/${projectId}/`) === consumerNetwork
 	const instances = ['projects', projectId, 'instances'] as const
 	const nameOf = (name: string): string => (SQL_INSTANCE.test(name) ? name : refuse("the instance's name"))
 	return {
@@ -100,7 +102,7 @@ export function cloudSqlClient(
 					state: stateOf(state, settings.activationPolicy),
 					region,
 					labels: settings.userLabels ?? {},
-					connected: endpoints.some((endpoint) => endpoint.consumerNetwork === consumerNetwork && endpoint.ipAddress !== undefined),
+					connected: endpoints.some((endpoint) => isOurs(endpoint.consumerNetwork) && endpoint.ipAddress !== undefined),
 				}
 			} catch (error) {
 				if (isNotFound(error)) return null
