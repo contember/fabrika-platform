@@ -5,18 +5,26 @@ import type { AuthContext, DomainEvent } from '@fabrika/auth'
 import { ALL_ENVIRONMENTS, type AppDto, STRICT_POLICY } from '@fabrika/control-contract'
 import { type SqlDatabase, SqlDeployLocks } from '@fabrika/platform'
 import type { JsonValue } from '@fabrika/provider-contract'
-import { afterEach, describe, expect, test } from 'bun:test'
+import { afterAll, afterEach, beforeAll, describe, expect, test } from 'bun:test'
 import { storedPolicy } from '../approval/categories'
 import { createControlRepositories } from '../db'
 import type { ControlRpcDeps } from '../services'
 import { createHarness } from './helpers/harness'
 import { authWithActions, authWithPermissions } from './helpers/iam'
 import { fixtureProtect } from './helpers/lock'
-import { createPostgres, hasPostgres, skipReason } from './helpers/postgres'
+import { createPostgres, emptyRegistry, hasPostgres, POSTGRES_SETUP_TIMEOUT_MS, type PostgresFixture, skipReason } from './helpers/postgres'
 import { fakeControlProvider, providerEnvironment } from './helpers/provider'
 import { rpcRequest, rpcResult } from './helpers/rpc'
 
 if (!hasPostgres) console.warn(`app-owner.test.ts Postgres half ${skipReason}`)
+
+let postgres: PostgresFixture | null = null
+beforeAll(async () => {
+	if (hasPostgres) postgres = await createPostgres('control_app_owner')
+}, POSTGRES_SETUP_TIMEOUT_MS)
+afterAll(async () => {
+	await postgres?.close()
+})
 
 interface Backend {
 	db: SqlDatabase
@@ -36,8 +44,9 @@ const backends: { name: string; skip: boolean; open(): Promise<Backend> }[] = [
 		name: 'postgres',
 		skip: !hasPostgres,
 		open: async () => {
-			const fixture = await createPostgres('control_app_owner')
-			return { db: fixture.db, close: () => fixture.close() }
+			if (postgres === null) throw new Error('no Postgres fixture')
+			await emptyRegistry(postgres.db)
+			return { db: postgres.db, close: () => Promise.resolve() }
 		},
 	},
 ]
