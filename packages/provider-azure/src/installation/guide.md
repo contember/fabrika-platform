@@ -277,7 +277,8 @@ foundation's outputs:
   deployment's outputs of the same names.
 - `FABRIKA_AZURE_BASE_IMAGE`: the Bun image applications build from, pinned by digest.
 - `FABRIKA_AZURE_PROXY_REPOSITORY`, `FABRIKA_AZURE_PROXY_COMMIT_SHA`: the public platform repository and the commit of
-  the release being installed. A new namespace's proxy is pinned to them, and an upgrade does not move that pin.
+  the release being installed. A new namespace's proxy is pinned to them, and an upgrade does not move that pin
+  ("A namespace").
 - `FABRIKA_AZURE_PROXY_IAM_URL`, `FABRIKA_AZURE_PROXY_IAM_KEY`: IAM's public origin, which every namespace's proxy asks,
   and the key IAM knows a proxy by. The key is a credential: `install` puts it into Control's vault, and Control writes
   it into each proxy's app as a secret.
@@ -294,6 +295,17 @@ preset and the address prefix of its subnet, `{ "subnetPrefix": "10.80.1.0/27" }
 virtual network's range that no other subnet overlaps (Azure refuses an overlap). The range's first /24 is taken by the
 namespaces' databases. Control makes the subnet and the managed environment and waits for it, which takes minutes. A
 second option, `databaseSku`, is the size of the namespace's database server (see below).
+
+**After each upgrade of the platform, move every namespace's proxy to it.** The upgrade itself leaves the proxies as they
+are, so a fix of the proxy reaches your applications only then:
+
+```bash
+fabrika control namespaces update --namespace=<id> --proxy-source=current
+```
+
+Control builds the proxy from the installation's commit and starts it, which takes minutes; the old one is meant to
+serve until the new one is ready (not tried on Azure yet). No application of the namespace can be deployed meanwhile. The
+command also repairs a namespace that failed on its old proxy. There is no way back to an older commit.
 
 Removing a namespace deletes nothing in Azure: delete its proxy's app first (`p…`), then the managed environment, the
 subnet, the pull identity of the proxy (`fabrika-proxy-…`), and its database server if it has one. **Azure deletes a

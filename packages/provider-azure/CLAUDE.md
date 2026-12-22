@@ -31,6 +31,9 @@ bun test
 - **`proxy-attempt.ts`**: `startAzureProxyBuild(input)` and `followAzureProxyBuild(input)`: that build started over the
   namespace's pinned commit and followed to the digest in its own run's output, each step recorded in the namespace's
   target. Never take the proxy's image by a tag: every application's build may push into its repository.
+- **`namespace-update.ts`**: `azureNamespaceUpdates(installation, source)`: the operator's move of a namespace's proxy pin
+  to the installation's own commit (ADR-0045), stored alone; a reconcile builds it. **Every move of a pin goes through
+  `withAzureProxyPin`**, which drops the old commit's image and build: both are matched by their manifest alone.
 - **`proxy-app.ts`**: `azureProxyApp(input)`, pure, and `ensureAzureProxyApp(input)`: the proxy's container app, the
   namespace's only one with external ingress. Its revision is named by a token recorded before the PUT, so a repeated
   PUT is the same revision; the verdict is that revision's own.

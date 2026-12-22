@@ -36,8 +36,10 @@ The design this page serves is [ADR-0096](../decisions/0096-the-azure-provider-c
   with another prefix, subnet or location. Registering an environment makes its pull identity and lets it read its own
   repository alone, by a role assignment under a condition, which only a registry in the `rbac-abac` role assignment
   mode honours. A pass over a namespace makes the same for its proxy. A new namespace's proxy is pinned to the
-  installation's own platform commit (ADR-0045); nothing moves a pin yet, so a fix of the proxy reaches no namespace
-  that exists.
+  installation's own platform commit (ADR-0045), and an upgrade does not move it. An operator does
+  (`namespace-update.ts`, `fabrika control namespaces update --proxy-source=current`), to the installation's current
+  commit alone: the stored pin moves, the image of the old commit is forgotten, and the reconcile Control queues builds
+  the new one while the old revision serves. No other field of a namespace changes in place.
 - `proxy-manifest.ts`, `proxy-build.ts` and `proxy-attempt.ts`: the build of a namespace's proxy from its pin and its
   members' approved contracts, recorded in the namespace's target and followed to the digest its own run answered.
 - `proxy-app.ts` and `proxy-republish.ts`: that image run as the namespace's one app with external ingress, `p…`, and
@@ -446,7 +448,8 @@ verified: whether Azure accepts the identity's token for the container is a live
 14. A namespace's proxy: that its app comes up on the image its build pushed, that it reaches IAM at its public host and
     an application at `<container app>:3000`, that a second PUT with the suffix of an existing revision and the same
     template is accepted and changes nothing, what a PUT meets while another one of the same app is still at work (read
-    as a 409, waited for), and that dropping a departed member's secret is accepted (as in check 7).
+    as a 409, waited for), that dropping a departed member's secret is accepted (as in check 7), and that after a move of
+    the pin the old revision serves until the new one is ready.
 15. A namespace's hosts: that Azure refuses a host in the answer of its own PUT, that a PUT which changes the hosts alone
     makes no revision, that a host is served without a break while its app gets a new revision, that the certificate is
     issued by the CNAME and bound, and that Control's role is enough to request it.

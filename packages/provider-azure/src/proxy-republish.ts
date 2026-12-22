@@ -29,6 +29,7 @@ import type { AzureAppTarget } from './codecs'
 import type { HostRecordLookup } from './host-records'
 import { azureNamespaceFailure, type AzureProxySource, checkAzureProvisionedNamespace } from './namespace'
 import { type AzureDatabaseStepInput, followAzureDatabase, startAzureDatabase } from './namespace-database'
+import { azureNamespaceUpdates } from './namespace-update'
 import { type AzureProxyIam, checkAzureProxyApp, ensureAzureProxyApp } from './proxy-app'
 import {
 	azureProxyBuildCurrent,
@@ -122,7 +123,8 @@ export async function republishAzureProxy(
 }
 
 /**
- * The namespace capabilities with the proxy's republish. A reconcile republishes whenever the namespace has members or
+ * The namespace capabilities with the proxy's republish and the move of its pin (`namespace-update.ts`), which a
+ * reconcile then builds. A reconcile republishes whenever the namespace has members or
  * its target records something of a proxy, so the last member's removal converges too; `provision` builds none.
  */
 export function withAzureProxyRepublish(base: ProviderNamespaceCapabilities, context: AzureProxyRepublishContext): ProviderNamespaceCapabilities {
@@ -135,10 +137,14 @@ export function withAzureProxyRepublish(base: ProviderNamespaceCapabilities, con
 	}
 	const recorded = (namespace: ProviderDeploymentNamespace): boolean => {
 		const target = checkAzureProvisionedNamespace(namespace, context.installation, context.proxySource)
-		return target.proxyBuildToken !== undefined || target.proxyImageDigest !== undefined
+		// A pin that moved has dropped the build and the image: the proxy that runs is then known by its revision, or, once
+		// that failed, by what its hosts' records hold.
+		return target.proxyBuildToken !== undefined || target.proxyImageDigest !== undefined || target.proxyAppToken !== undefined
+			|| target.proxyDomain !== undefined
 	}
 	return {
 		...base,
+		updates: azureNamespaceUpdates(context.installation, context.proxySource),
 		memberHosts: azureNamespaceMemberHosts,
 		republish,
 		reconcile: async (input) => {
