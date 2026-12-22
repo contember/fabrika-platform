@@ -15,6 +15,8 @@ import type { AzureGroupTemplate } from '../installation/group-template'
 import { AZURE_DATABASE_CA_FILE, azureDatabaseUrl } from '../installation/platform-database'
 import {
 	AZURE_PROVIDER_VARIABLES,
+	AZURE_PROXY_IAM_KEY,
+	AZURE_PROXY_IAM_URL,
 	AZURE_RENDERED_SERVICES,
 	azurePlatformModel,
 	type AzureRenderedService,
@@ -53,9 +55,17 @@ const VERSION = 'c'.repeat(32)
 const OTHER_VERSION = 'd'.repeat(32)
 const IMAGE = `fabrikaprod.azurecr.io/fabrika/platform/services@${DIGEST}`
 
+/** The two of the provider's variables that `writeAzureSecrets` settles; the template writes the others. */
+const SETTLED: readonly string[] = [AZURE_PROXY_IAM_URL, AZURE_PROXY_IAM_KEY]
+const PROXY_IAM: Readonly<Record<AzureRenderedService, readonly ModelVariable[]>> = {
+	iam: [],
+	control: AZURE_PROVIDER_VARIABLES.control.filter((variable) => SETTLED.includes(variableKey(variable))),
+	operations: [],
+}
+
 /** Every variable the model and the provider declare without a condition, but the ones the template writes. */
 function variablesOf(service: AzureRenderedService): AzureServiceVariables {
-	const given = azurePlatformModel.services[service].environment.filter((variable: ModelVariable) =>
+	const given = [...azurePlatformModel.services[service].environment, ...PROXY_IAM[service]].filter((variable: ModelVariable) =>
 		variable.kind !== 'fixed' && variable.kind !== 'address' && !('bucket' in variable) && !('when' in variable && variable.when !== undefined)
 	)
 	return {
@@ -402,6 +412,10 @@ test('the variables an installation is given are the ones the renderer takes', (
 			if (variable === undefined) expect(name).toMatch(/^FABRIKA_(CONTROL_RUN_LOGS|OPERATIONS_BLOB)_/)
 			else if (isAzureSecretVariable(variable)) secretVersions.set(name, VERSION)
 			else values.set(name, value)
+		}
+		if (service === 'control') {
+			values.set(AZURE_PROXY_IAM_URL, `https://${placement.hosts.iam}`)
+			secretVersions.set(AZURE_PROXY_IAM_KEY, VERSION)
 		}
 		return { values, secretVersions }
 	}

@@ -25,9 +25,14 @@ export const azurePlatformModel: PlatformInstallationModel = platformInstallatio
 
 const derived = (name: string): ModelVariable => ({ kind: 'derived', name, sensitive: false })
 
+/** The IAM a namespace's proxy asks, and the key IAM knows a proxy by: Control hands both to every proxy it runs. */
+export const AZURE_PROXY_IAM_URL = 'FABRIKA_AZURE_PROXY_IAM_URL'
+export const AZURE_PROXY_IAM_KEY = 'FABRIKA_AZURE_PROXY_IAM_KEY'
+
 /**
  * Each service's Azure variables beside the model's. Control's are the installation's coordinates
- * (`azureControlVariables`) and the image an application's build starts from; the template writes every one itself. A
+ * (`azureControlVariables`), the image an application's build starts from and what a namespace's proxy is built from and
+ * asks; the template writes every one itself but the last two, which `platform-secrets.ts` settles. A
  * bucket's `_CREDENTIALS` and `_CLIENT_ID` are under the model's bucket prefixes (`data`), not here.
  */
 export const AZURE_PROVIDER_VARIABLES: Readonly<Record<PlatformService, readonly ModelVariable[]>> = {
@@ -44,6 +49,8 @@ export const AZURE_PROVIDER_VARIABLES: Readonly<Record<PlatformService, readonly
 		derived('FABRIKA_AZURE_BASE_IMAGE'),
 		derived('FABRIKA_AZURE_PROXY_REPOSITORY'),
 		derived('FABRIKA_AZURE_PROXY_COMMIT_SHA'),
+		derived(AZURE_PROXY_IAM_URL),
+		{ kind: 'generated', name: AZURE_PROXY_IAM_KEY, secret: 'proxyKey' },
 	]),
 }
 

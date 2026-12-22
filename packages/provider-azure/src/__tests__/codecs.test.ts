@@ -105,13 +105,14 @@ describe('the Azure codecs', () => {
 		expect(refused(azureNamespaceTargetCodec, { ...namespace, stackName: 'aws' })).toContain('(stackName)')
 	})
 
-	test("a namespace's proxy pin, build and image are each recorded whole or not at all", () => {
+	test("a namespace's proxy pin, build, image and revision are each recorded whole or not at all", () => {
 		const parts = [
 			{ proxyRepository: 'contember/fabrika-platform', proxyCommitSha: 'd'.repeat(40) },
 			{ proxyBuildToken: token, proxyBuildManifestSha256: 'b'.repeat(64), proxyRunId: 'cf1' },
 			{ proxyImageDigest: `sha256:${'a'.repeat(64)}`, proxyImageManifestSha256: 'b'.repeat(64) },
+			{ proxyAppFingerprint: 'c'.repeat(64), proxyAppToken: token },
 		]
-		const whole: AzureNamespaceTarget = { ...namespace, ...parts[0], ...parts[1], ...parts[2] }
+		const whole: AzureNamespaceTarget = { ...namespace, ...parts[0], ...parts[1], ...parts[2], ...parts[3] }
 		expect(roundTrip(azureNamespaceTargetCodec, whole)).toEqual({ decoded: whole, json: whole })
 		for (const part of parts) {
 			expect(azureNamespaceTargetCodec.decode({ ...namespace, ...part })).toEqual({ ...namespace, ...part })

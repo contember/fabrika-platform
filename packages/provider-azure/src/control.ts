@@ -59,6 +59,8 @@ import {
 } from './codecs'
 import { azureDeploy, type AzureDeployClients, pause } from './deploy'
 import { azureNamespaceCapabilities, type AzureNamespaceClients, type AzureProxySource } from './namespace'
+import { type AzureProxyIam, checkAzureProxyIam } from './proxy-app'
+import { type AzureProxyRepublishContext, withAzureProxyRepublish } from './proxy-republish'
 import { type AzureEnvironmentResources, azureEnvironmentResources } from './resources'
 import { azureRunAttempt } from './run-attempt'
 import { azureSecretName } from './workloads'
@@ -104,8 +106,8 @@ export interface AzureSourcePort {
 	}): Promise<{ readonly commitSha: string; readonly dataFileSha256?: string }>
 }
 
-/** The calls of one target: the deploy's. */
-export type AzureControlClients = AzureDeployClients
+/** The calls of one target: the deploy's, and its namespaces' proxies'. */
+export type AzureControlClients = AzureDeployClients & AzureProxyRepublishContext['clients']
 
 export interface AzureControlProviderOptions {
 	/** What every Resource Manager call is authorized with: Control's managed identity. */
@@ -127,6 +129,8 @@ export interface AzureControlProviderOptions {
 	readonly virtualNetwork: string
 	/** What a new namespace's proxy is pinned to: the installation's platform repository and its release's commit. */
 	readonly proxySource: AzureProxySource
+	/** The IAM every namespace's proxy asks, and the key IAM knows a proxy by. */
+	readonly proxyIam: AzureProxyIam
 	/** The clients of the namespace capability; absent, the package's own over `fetch`. Tests pass fakes. */
 	readonly namespaceClients?: AzureNamespaceClients
 	readonly now?: () => number
@@ -260,6 +264,8 @@ export function createAzureControlProvider(options: AzureControlProviderOptions)
 		return azureRunAttempt({ acr: clients.acr, apps: clients.apps, resources: resourcesOf(environment) })
 	}
 
+	const { proxySource } = options
+	const sleep = options.sleep ?? pause
 	const installationScope = { subscriptionId: installation.subscriptionId, resourceGroup: installation.resourceGroup }
 	const namespaceClients = options.namespaceClients
 		?? { placement: placementClient(arm, installationScope), apps: containerAppsClient(arm, installationScope) }
@@ -267,13 +273,18 @@ export function createAzureControlProvider(options: AzureControlProviderOptions)
 	return {
 		id: AZURE_PROVIDER,
 		// Every environment is placed in a namespace: its managed environment is the only network an application runs in.
-		namespaces: azureNamespaceCapabilities({
-			installation,
-			virtualNetwork: options.virtualNetwork,
-			clients: namespaceClients,
-			proxySource: options.proxySource,
-			sleep: options.sleep ?? pause,
-		}),
+		namespaces: withAzureProxyRepublish(
+			azureNamespaceCapabilities({ installation, virtualNetwork: options.virtualNetwork, clients: namespaceClients, proxySource, sleep }),
+			{
+				installation,
+				proxySource,
+				iam: checkAzureProxyIam(options.proxyIam),
+				clients: clientsOf(installation),
+				source: { upload: ({ dataFile, ...input }) => options.source.upload({ ...input, archive: { kind: 'platform', dataFile } }) },
+				sleep,
+				now,
+			},
+		),
 		// The target a registrant submits is replaced by the installation's; nothing in it is theirs to choose. The artifact
 		// is stored as this release encodes it: a malformed one is refused here, not at its first deploy, and the
 		// `manifestVersion` that `fabrika app register` sends is dropped, so Control never stores it.

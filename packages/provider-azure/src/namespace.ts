@@ -19,8 +19,8 @@
 //   the proxy reaches no namespace that exists.
 // - Control deletes nothing: `claimedResources` only reads whether a claimed resource is still there.
 //
-// NOT BUILT YET: the namespace's proxy (the one app with external ingress), its hosts and certificates, and
-// `republish`. A namespace made here has no entry point, so its applications are reachable only inside it.
+// The proxy itself, the one app with external ingress, is `withAzureProxyRepublish`'s (`proxy-republish.ts`), over these
+// capabilities. NOT BUILT YET: its hosts and certificates, so no application is reachable on its domain.
 
 import {
 	decodeEnvelope,
@@ -183,6 +183,7 @@ export function azureNamespaceCapabilities(options: AzureNamespaceOptions): Prov
 			facts: [
 				{ label: 'Location', value: installation.location },
 				{ label: 'Resource group', value: installation.resourceGroup },
+				{ label: 'Proxy app', value: resources.proxyApp, resource: true },
 				{ label: 'Managed environment', value: resources.managedEnvironment, resource: true },
 				{ label: 'Subnet', value: `${virtualNetwork}/${resources.subnet}`, resource: true },
 				// Not marked as a resource: the console lists those for the operator to delete, and this one holds every namespace's logs.
@@ -194,9 +195,9 @@ export function azureNamespaceCapabilities(options: AzureNamespaceOptions): Prov
 				...(target.subnetPrefix === undefined ? [] : [{ label: 'Subnet prefix', value: target.subnetPrefix }]),
 			],
 			instructions: [
-				'Control creates the subnet and the managed environment. Removing the namespace leaves them in place.',
-				`When no environment uses it, delete the managed environment ${resources.managedEnvironment}, then the subnet ${resources.subnet}.`,
-				'The namespace has no public entry point yet: its applications are reachable only inside its managed environment.',
+				"Control creates the subnet, the managed environment, and the proxy with its first member's registration. Removing the namespace leaves them in place.",
+				`When no environment uses it, delete the proxy app ${resources.proxyApp}, the managed environment ${resources.managedEnvironment}, the subnet ${resources.subnet} and the identity ${resources.proxyIdentity}, in this order.`,
+				"The proxy serves no application's domain yet: hosts and certificates are not built.",
 			],
 		}
 	}
@@ -275,8 +276,8 @@ export function azureNamespaceCapabilities(options: AzureNamespaceOptions): Prov
 			if (submitted.proxyCommitSha !== proxySource.commitSha) {
 				throw new Error("azure: a namespace is pinned to the installation's proxy commit; another commit is not one a caller chooses")
 			}
-			if (submitted.proxyBuildToken !== undefined || submitted.proxyImageDigest !== undefined) {
-				throw new Error("azure: a namespace's proxy build and image are recorded by its provider, never submitted")
+			if ([submitted.proxyBuildToken, submitted.proxyImageDigest, submitted.proxyAppToken].some((field) => field !== undefined)) {
+				throw new Error("azure: a namespace's proxy build, image and revision are recorded by its provider, never submitted")
 			}
 			return { ...namespace, target }
 		},

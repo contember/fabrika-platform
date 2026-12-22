@@ -85,6 +85,7 @@ class Recorder implements ProviderRunEvents {
 /** Fakes of every call, each recorded: an Azure that builds the image and serves the revision at once. */
 class Fake {
 	readonly calls: string[] = []
+	/** The provider's own for its namespaces' proxies, then one for each call on an environment. */
 	readonly targets: AzureAppTarget[] = []
 	request: AcrRunRequest | undefined
 	app: ContainerAppSpec | undefined
@@ -131,6 +132,7 @@ class Fake {
 					this.app = spec
 					return { provisioningState: 'inProgress' }
 				},
+				getContainerApp: async () => ({ provisioningState: 'succeeded' }),
 				getRevision: async (name) => {
 					this.calls.push(`getRevision ${name}`)
 					return { provisioningState: 'provisioned', runningState: 'running', healthState: 'healthy', active: true, trafficWeight: 100 }
@@ -147,6 +149,7 @@ class Fake {
 			installation: target,
 			virtualNetwork: 'fabrika',
 			proxySource: { repository: 'contember/fabrika-platform', commitSha: 'd'.repeat(40) },
+			proxyIam: { issuer: 'https://iam.example.com', key: 'px_never_logged' },
 			source: {
 				resolve: async () => ({ commitSha: this.resolved }),
 				upload: async (input) => {
@@ -201,7 +204,7 @@ describe('the Azure control provider', () => {
 		expect(fake.calls).toEqual(['sourceUploadUrl', 'upload', 'scheduleRun', 'putContainerApp e5-notes-prod', 'getRevision e5-notes-prod'])
 		// The repository lowercased, the exact commit, and the binding Control named.
 		expect(fake.uploaded).toEqual({ owner: 'example', name: 'notes', commitSha: COMMIT, binding: { connectionId: 'conn-1', installationId: 7 } })
-		expect(fake.targets).toEqual([target])
+		expect(fake.targets).toEqual([target, target])
 		expect(fake.app).toMatchObject({ location: 'germanywestcentral', managedEnvironment: 'ns-shared-prod', ingress: { external: false } })
 		expect(fake.app?.containers[0]?.image).toBe(`fabrikaprod.azurecr.io/fabrika/apps/notes/prod@${DIGEST}`)
 		// No secret's value reaches a log line or a checkpoint.
@@ -301,7 +304,7 @@ describe('the Azure control provider', () => {
 		})
 		expect(outcome?.state).toBe('settled')
 		expect(fake.calls).toEqual(['cancelRun cf1'])
-		expect(fake.targets).toEqual([target])
+		expect(fake.targets).toEqual([target, target])
 	})
 
 	const TOKEN = '019b0d2e-7c4a-7f3e-9a61-5d2c8e4b1f07'
@@ -327,7 +330,7 @@ describe('the Azure control provider', () => {
 		const outcome = await fake.provider().reconcile?.(later(submitted))
 		expect(outcome).toMatchObject({ state: 'succeeded' })
 		expect(fake.calls).toEqual(['getRevision e5-notes-prod'])
-		expect(fake.targets).toEqual([target])
+		expect(fake.targets).toEqual([target, target])
 	})
 
 	test('an application id and environment name too long for a container app are refused at registration and at approval', () => {
@@ -343,6 +346,7 @@ describe('the Azure control provider', () => {
 		const plan = provider.namespaces?.operator?.plan({ id: 'shared', env: 'prod', preset: 'cheap', options: { subnetPrefix: '10.20.1.0/27' } })
 		// The console lists the marked facts for the operator to delete, so what the namespaces share is not among them.
 		expect(plan?.presentation.facts.filter((fact) => fact.resource === true)).toEqual([
+			{ label: 'Proxy app', value: 'p6-shared-prod', resource: true },
 			{ label: 'Managed environment', value: 'n6-shared-prod', resource: true },
 			{ label: 'Subnet', value: 'fabrika/n6-shared-prod', resource: true },
 			{ label: 'Proxy identity', value: 'fabrika-proxy-6-shared-prod', resource: true },

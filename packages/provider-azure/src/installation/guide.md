@@ -31,8 +31,10 @@ environment's pull identity, and the deploy of a contract application without a 
 the certificates of its three hosts, `admin` admits the first administrator, and `init` makes the sidecar repository
 whose workflow upgrades the installation from then on.
 
-Not built: the namespace's proxy with its public hosts and certificates. So today an application deployed into a
-namespace is reachable only inside it.
+A namespace's proxy is built from the release's public commit and run as soon as the namespace has an application.
+
+Not built: the public hosts of that proxy and their certificates. So today an application deployed into a namespace is
+not reachable on its domain: the proxy answers under Azure's generated name only, and every request there with a 404.
 
 ## The foundation
 
@@ -253,6 +255,9 @@ foundation's outputs:
 - `FABRIKA_AZURE_BASE_IMAGE`: the Bun image applications build from, pinned by digest.
 - `FABRIKA_AZURE_PROXY_REPOSITORY`, `FABRIKA_AZURE_PROXY_COMMIT_SHA`: the public platform repository and the commit of
   the release being installed. A new namespace's proxy is pinned to them, and an upgrade does not move that pin.
+- `FABRIKA_AZURE_PROXY_IAM_URL`, `FABRIKA_AZURE_PROXY_IAM_KEY`: IAM's public origin, which every namespace's proxy asks,
+  and the key IAM knows a proxy by. The key is a credential: `install` puts it into Control's vault, and Control writes
+  it into each proxy's app as a secret.
 - `IDENTITY_ENDPOINT` and `IDENTITY_HEADER`: Container Apps sets both in a container whose app holds an identity.
 
 ## A namespace
@@ -260,9 +265,9 @@ foundation's outputs:
 A namespace is created through Control (the console; `fabrika namespace` has no Azure options yet), with the `cheap`
 preset and one option: the address prefix of its subnet, `{ "subnetPrefix": "10.80.1.0/27" }`, a /23 to /27 inside the virtual network's range that no
 other subnet overlaps (Azure refuses an overlap). Control makes the subnet and the managed environment and waits for
-it, which takes minutes. Removing a namespace deletes nothing in Azure: delete the managed environment first, then the
-subnet, then the pull identity of its proxy (`fabrika-proxy-…`). Removing an application environment likewise leaves its
-pull identity. Deleting either identity by hand leaves its role assignment on the registry: delete the assignment too
+it, which takes minutes. Removing a namespace deletes nothing in Azure: delete its proxy's app first (`p…`), then the
+managed environment, the subnet, and the pull identity of the proxy (`fabrika-proxy-…`). Removing an application
+environment likewise leaves its pull identity. Deleting either identity by hand leaves its role assignment on the registry: delete the assignment too
 (it shows there as an unknown principal).
 
 The logs of every namespace go to one Log Analytics workspace of the applications' group, `fabrika-applications`. Put no
@@ -272,8 +277,8 @@ other Log Analytics workspace into that group: Control's role lets it read the k
 
 Not the network. Every namespace's subnet is in the one virtual network, with no network security group, and subnets
 of one network route to each other by default. Each managed environment is external, so it has a public inbound
-address from its first day. What keeps an application from being reached is only that every app Control renders has
-internal ingress, which Container Apps limits to the app's own managed environment. That is from Microsoft's
+address from its first day. What keeps an application from being reached is only that every app Control renders,
+except the namespace's proxy, has internal ingress, which Container Apps limits to the app's own managed environment. That is from Microsoft's
 documentation and nobody has seen it here. If the live check fails, the fix is a deny rule between namespace subnets.
 
 Outbound traffic of an application is not restricted: it reaches the internet, and anything else that is ever put

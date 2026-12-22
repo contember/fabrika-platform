@@ -40,7 +40,10 @@ The design this page serves is [ADR-0096](../decisions/0096-the-azure-provider-c
   that exists.
 - `proxy-manifest.ts`, `proxy-build.ts` and `proxy-attempt.ts`: the build of a namespace's proxy from its pin and its
   members' approved contracts, recorded in the namespace's target and followed to the digest its own run answered.
-  Nothing calls it yet.
+- `proxy-app.ts` and `proxy-republish.ts`: that image run as the namespace's one app with external ingress, `p…`, and
+  the two steps driven to the current members by Control's `republish` and by every reconcile. The proxy holds the IAM
+  key and each member's proxy secret as secrets of its app, at most 100 of them, so a namespace routes 99 members. A
+  new manifest, key or secret is a new revision, and the old one serves until its probes pass.
 
 - `packages/control/src/azure/`: Control's composition for Azure, its variables listed at the top of `provider.ts`.
 - `installation/`: the foundation's template (`fabrika platform plan --provider=azure` prints it and calls nothing)
@@ -163,9 +166,8 @@ The design this page serves is [ADR-0096](../decisions/0096-the-azure-provider-c
   role assigned on each of them, and never its own. It can still run code as any of those five, because it writes the
   platform's apps. So a person has to approve each run in GitHub's Environment.
 
-Not built: the namespace's proxy app with its hosts and certificates (a namespace has no public entry
-point yet), and the database, jobs and files of a contract. The order they are built in is
-[backlog item 326](../backlog/326-the-azure-provider-to-a-first-real-installation.md).
+Not built: the hosts and certificates of a namespace's proxy (no application is reachable on its domain yet), and the
+database, jobs and files of a contract. The order they are built in is [backlog item 326](../backlog/326-the-azure-provider-to-a-first-real-installation.md).
 
 **The build's push runs as Control.** By Microsoft's page "Azure ABAC repository permissions in Azure Container
 Registry", a registry in the `AbacRepositoryPermissions` mode gives a quick run no data plane access to its own
@@ -187,8 +189,8 @@ Open points of the foundation:
 - Each action's name in the custom role is from Microsoft's documentation. A wrong or missing one refuses a call of
   Control's; it grants nothing more. A new call of a client adds its action to `CONTROL_ACTIONS`.
 - What keeps a namespace closed is not the network: every subnet is in one virtual network with no network security
-  group, and each managed environment is external. It rests on every rendered app having internal ingress, which
-  Container Apps limits to the app's own environment. Outbound traffic of an application is not restricted. Live check
+  group, and each managed environment is external. It rests on every rendered app but the
+  namespace's proxy having internal ingress, which Container Apps limits to the app's own environment. Outbound traffic of an application is not restricted. Live check
   11 settles the first; a deny rule between namespace subnets is the fix if it fails.
 - Whether a second deployment of the template leaves the subnets Control made (a virtual network sent without its
   subnets has removed them in older API versions), which is why the guide says to deploy it once.
@@ -385,5 +387,9 @@ verified: whether Azure accepts the identity's token for the container is a live
 13. A deploy of an application under traffic through its namespace's proxy: a TCP ingress routes each connection, not
     each request, so what a connection the proxy keeps open meets when the old revision stops, and whether a request
     is lost.
-14. The sidecar's workflow: that Azure accepts the customized `sub` of GitHub's token, that the deployer's rights are
+14. A namespace's proxy: that its app comes up on the image its build pushed, that it reaches IAM at its public host and
+    an application at `<container app>:3000`, that a second PUT with the suffix of an existing revision and the same
+    template is accepted and changes nothing, what a PUT meets while another one of the same app is still at work (read
+    as a 409, waited for), and that dropping a departed member's secret is accepted (as in check 7).
+15. The sidecar's workflow: that Azure accepts the customized `sub` of GitHub's token, that the deployer's rights are
     enough for a whole upgrade, and how long the upgrade runs against the life of its one sign-in (about an hour).

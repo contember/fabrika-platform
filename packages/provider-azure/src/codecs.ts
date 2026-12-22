@@ -106,6 +106,12 @@ export interface AzureNamespaceTarget {
 	/** The last image built, by digest, and the sha256 of its manifest. */
 	readonly proxyImageDigest?: string
 	readonly proxyImageManifestSha256?: string
+	/**
+	 * The proxy's revision, recorded before the app is put to it: what it is made of (`azureProxyAppFingerprint`) and the
+	 * token its suffix derives from (`azureRevisionSuffix`). Cleared once it failed.
+	 */
+	readonly proxyAppFingerprint?: string
+	readonly proxyAppToken?: string
 }
 
 /**
@@ -168,6 +174,8 @@ const namespaceTargetSchema = z.object({
 	proxyRunId: z.string().regex(RUN_ID).optional(),
 	proxyImageDigest: z.string().regex(IMAGE_DIGEST).optional(),
 	proxyImageManifestSha256: z.string().regex(SHA256).optional(),
+	proxyAppFingerprint: z.string().regex(SHA256).optional(),
+	proxyAppToken: z.string().regex(TOKEN).optional(),
 }).strict().refine((target) => allOrNone(target.proxyRepository, target.proxyCommitSha), {
 	message: 'the proxy source is a repository and a commit',
 	path: ['proxyCommitSha'],
@@ -177,6 +185,9 @@ const namespaceTargetSchema = z.object({
 }).refine((target) => allOrNone(target.proxyImageDigest, target.proxyImageManifestSha256), {
 	message: 'a proxy image is its digest and its manifest',
 	path: ['proxyImageDigest'],
+}).refine((target) => allOrNone(target.proxyAppFingerprint, target.proxyAppToken), {
+	message: 'a proxy revision is its fingerprint and its token',
+	path: ['proxyAppToken'],
 })
 
 const runCheckpointSchema = z.object({
