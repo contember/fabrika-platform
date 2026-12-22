@@ -3,7 +3,8 @@
 //
 // - **A database and a user for each service** (`@fabrika/platform-node/database-setup`), closed to the other two, as on
 //   the other clouds. The `postgres` user makes them and is no service's.
-// - **Every connection checks the instance's certificate and name**, by the authorities the services' image carries.
+// - **Every connection checks the instance's certificate and name**, by the authorities the services' image carries
+//   (`images.ts`).
 // - **The setup is a Job of one run**, of an install or an upgrade, before the services start. Its Secret holds all four
 //   passwords and belongs to the Job, so the cluster deletes both a day after it finished.
 //
@@ -12,8 +13,6 @@
 //
 // `apply.ts` gives the `postgres` user the password `platform-credentials.ts` settles, which the module leaves unset, and
 // runs the Job.
-//
-// NOT HERE YET: the services' image for Google Cloud, which has to carry the authorities at `/etc/fabrika/database-ca.pem`.
 //
 // UNVERIFIED: that Cloud SQL's `postgres` user, no superuser, may do what the setup asks of it, and that Cloud SQL takes a
 // password as a SCRAM verifier. The setup's own checks fail it otherwise.

@@ -110,7 +110,13 @@ bun test
   Control and Operations each keep their objects in a bucket only their account opens; its variables are the renderer's.
 - **`installation/platform-proxy.ts`** and **`installation/platform-hosts.ts`**: the platform's own proxy, a namespace's in
   all but its variables and image, with one route a host; and the certificates of the three hosts, which the operator's
-  command makes and which are told from a namespace's by their labels. The image and its manifest are not here yet.
+  command makes and which are told from a namespace's by their labels.
+- **`installation/images.ts`** and **`platform.Dockerfile`**: the platform's two images, built by Cloud Build with the
+  operator's credentials from the release's commit and one data file beside it: the region's database authorities for the
+  services', the platform's manifest (`gcpPlatformManifest`) for the proxy's. The recipe is Azure's but for the
+  authorities; a test compares the two. `installation/generated/` is written by
+  `bun run --filter @fabrika/platform-artifacts gen`; never edit it. `bun run platform-image:check` builds the services'
+  image (it needs docker; CI runs it).
 - **`installation/platform-database.ts`** and **`installation/database-setup-main.ts`**: the URLs the three services reach
   the platform's one Cloud SQL instance by, and the Job that makes each a user and a database there before they start. The
   module makes the instance without a password, so none is in its state; the run sets it (`google/cloud-sql-admin.ts`, a
@@ -123,7 +129,7 @@ bun test
 - **`installation/apply.ts`**: the platform's run (`applyGcpPlatform`), an install's and an upgrade's alike: it applies
   all of the above in the order its header gives, and every step may be run again. **It starts no Control before the
   cluster refused Control a namespace that is no application's**: keep that check ahead of the services. No command calls
-  it yet, and its images are the caller's.
+  it yet.
 
 ## Invariants
 

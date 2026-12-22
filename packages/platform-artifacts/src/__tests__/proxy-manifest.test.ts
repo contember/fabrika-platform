@@ -36,6 +36,7 @@ import { APP, FakeIam, HOST, ISSUER, signToken, verifyRequest } from '../../../p
 import {
 	AWS_PLATFORM_PROXY_MANIFEST_PATH,
 	AZURE_PLATFORM_PROXY_MANIFEST_PATH,
+	GCP_PLATFORM_PROXY_MANIFEST_PATH,
 	PLATFORM_IAM_APP_ID,
 	PLATFORM_PROXY_APPS,
 	type PlatformProxyComposition,
@@ -343,8 +344,8 @@ describe('OAuth on the console, resolved', () => {
 })
 
 describe('the committed artifact', () => {
-	test('is what the declaration produces, in the Zerops, the AWS and the Azure provider alike', () => {
-		for (const path of [undefined, AWS_PLATFORM_PROXY_MANIFEST_PATH, AZURE_PLATFORM_PROXY_MANIFEST_PATH]) {
+	test('is what the declaration produces, in the provider of every cloud alike', () => {
+		for (const path of [undefined, AWS_PLATFORM_PROXY_MANIFEST_PATH, AZURE_PLATFORM_PROXY_MANIFEST_PATH, GCP_PLATFORM_PROXY_MANIFEST_PATH]) {
 			const artifact = platformProxyManifestArtifact(path)
 			expect(readFileSync(resolve(REPO_ROOT, artifact.path), 'utf8')).toBe(artifact.content)
 		}

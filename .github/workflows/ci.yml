@@ -223,8 +223,8 @@ jobs:
       - name: Build and start the proxy image
         run: bun run --filter @fabrika/provider-aws proxy-image:check
 
-  # The platform services' image of each cloud that builds one: AWS's, then Azure's, which shares its layers and so its
-  # job. The name says AWS alone because the ruleset of `main` requires the job by it.
+  # The platform services' image of each cloud that builds one: AWS's, then Azure's, which shares its layers, and Google
+  # Cloud's, which shares only the base image, because its context has one file more. The name says AWS alone because the ruleset of `main` requires the job by it.
   platform-image:
     name: Build the AWS platform services' image
     needs: nightly-gate
@@ -246,6 +246,9 @@ jobs:
 
       - name: Build the platform services' image for Azure and check what it holds
         run: bun run --filter @fabrika/provider-azure platform-image:check
+
+      - name: Build the platform services' image for Google Cloud and check what it holds
+        run: bun run --filter @fabrika/provider-gcp platform-image:check
 
       # No image: the platform's services reach a managed database over TLS, and this holds that Bun refuses a wrong
       # server. It is here because the job is required and has docker.

@@ -67,6 +67,11 @@ export function gcpProxySourceObject(namespaceId: string, env: string, buildToke
 	return archiveObject('proxies', namespaceId, env, buildToken)
 }
 
+/** The name of the archive one build of the platform's own images reads, under a prefix of theirs alone. */
+export function gcpPlatformSourceObject(image: 'services' | 'proxy', commitSha: string, buildToken: string): string {
+	return archiveObject('platform', image, commitSha, buildToken)
+}
+
 function archiveObject(prefix: string, id: string, env: string, buildToken: string): string {
 	if (!NAME_PART.test(id) || !NAME_PART.test(env) || !TOKEN.test(buildToken)) {
 		throw new Error('Cloud Storage: the source object is not one this provider names')

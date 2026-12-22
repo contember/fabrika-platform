@@ -118,13 +118,55 @@ export function gcpBuildRequest(input: GcpBuildInput): CloudBuildRequest {
 	}
 }
 
-/** The image `build` pushed for `request`, by digest: what the migration and the Deployment run. */
-export function gcpBuiltImage(request: Pick<CloudBuildRequest, 'image' | 'tag'>, build: CloudBuild): string {
+/**
+ * The script of an image of the platform's own code: the recipe `dockerfile` of the archived commit, with `dataFile`
+ * beside the commit at the archive's root. Docker reads a build argument without a value from the environment.
+ */
+export function gcpRecipeScript(dockerfile: string, dataFile: string, buildArguments: readonly string[]): string {
+	const named = buildArguments.map((name) => `--build-arg ${name} `).join('')
+	return [
+		'set -euo pipefail',
+		// A commit from before the recipe, or an archive without its data file, fails here by name.
+		...[dataFile, dockerfile].map((path) => `test -f /workspace/${path} || { echo 'the archive holds no ${path}' >&2; exit 1; }`),
+		`docker build --platform linux/amd64 ${named}--file /workspace/${dockerfile} --tag "$${BUILD_VARIABLES.image}" /workspace`,
+	].join('\n')
+}
+
+/** The build of such an image, `variables` holding the script's build arguments. */
+export function gcpRecipeBuildRequest(
+	input: Pick<GcpBuildInput, 'target' | 'buildToken' | 'source' | 'imageName' | 'serviceAccount' | 'logsBucket'>,
+	script: string,
+	variables: Readonly<Record<string, string>>,
+): CloudBuildRequest {
+	const tag = gcpBuildTag(input.buildToken)
+	const image = `${gcpImageRepository(input.target, input.imageName)}:${tag}`
+	return {
+		tag,
+		source: input.source,
+		builder: GCP_BUILDER,
+		script,
+		variables: { DOCKER_BUILDKIT: '1', [BUILD_VARIABLES.image]: image, ...variables },
+		secrets: {},
+		image,
+		serviceAccount: input.serviceAccount,
+		logsBucket: input.logsBucket,
+		timeoutSeconds: GCP_BUILD_TIMEOUT_SECONDS,
+		queueSeconds: GCP_BUILD_QUEUE_SECONDS,
+	}
+}
+
+/** The digest `build` pushed the image of `request` under. */
+export function gcpBuiltDigest(request: Pick<CloudBuildRequest, 'image' | 'tag'>, build: CloudBuild): string {
 	const pushed = build.images.find((image) => image.name === request.image)
 	if (pushed === undefined || !IMAGE_DIGEST.test(pushed.digest)) {
 		throw new Error(`Google Cloud build: build ${build.id} pushed no image tagged ${request.tag}`)
 	}
-	return `${request.image.slice(0, -(request.tag.length + 1))}@${pushed.digest}`
+	return pushed.digest
+}
+
+/** The image `build` pushed for `request`, by digest: what the migration and the Deployment run. */
+export function gcpBuiltImage(request: Pick<CloudBuildRequest, 'image' | 'tag'>, build: CloudBuild): string {
+	return `${request.image.slice(0, -(request.tag.length + 1))}@${gcpBuiltDigest(request, build)}`
 }
 
 /** How often a create refused for rate is sent in all, and how often a build whose create's answer was lost is looked for. */

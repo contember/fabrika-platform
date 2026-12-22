@@ -13,15 +13,7 @@
 // hour on this machine type; no project was used.
 
 import { isIPv4 } from 'node:net'
-import {
-	BUILD_VARIABLES,
-	GCP_BUILD_QUEUE_SECONDS,
-	GCP_BUILD_TIMEOUT_SECONDS,
-	GCP_BUILDER,
-	type GcpBuildInput,
-	gcpBuildTag,
-	gcpImageRepository,
-} from './build'
+import { type GcpBuildInput, gcpRecipeBuildRequest, gcpRecipeScript } from './build'
 import type { CloudBuildRequest } from './google/cloud-build'
 import { GCP_BALANCER_RANGES } from './proxy'
 
@@ -29,20 +21,13 @@ import { GCP_BALANCER_RANGES } from './proxy'
 export const GCP_PROXY_DOCKERFILE = 'packages/proxy/Dockerfile'
 /** The archive's one data file, at a path the commit does not hold. */
 export const GCP_PROXY_MANIFEST_PATH = 'proxy.manifest.json'
-/** The recipe's build argument for the ranges Caddy trusts; Docker reads one without a value from the environment. */
-const TRUSTED_PROXIES = 'FABRIKA_PROXY_TRUSTED_PROXIES'
+/** The recipe's build argument for the ranges Caddy trusts. */
+export const GCP_TRUSTED_PROXIES = 'FABRIKA_PROXY_TRUSTED_PROXIES'
 /** Blocks joined by commas: nothing a shell or the recipe would read as more. */
 const RANGES = /^[0-9./]+(?:,[0-9./]+)*$/
 
 /** The script of every proxy build. */
-export const GCP_PROXY_BUILD_SCRIPT = [
-	'set -euo pipefail',
-	// A commit from before the recipe, or an archive without its data file, fails here by name.
-	...[GCP_PROXY_MANIFEST_PATH, GCP_PROXY_DOCKERFILE].map((path) =>
-		`test -f /workspace/${path} || { echo 'the archive holds no ${path}' >&2; exit 1; }`
-	),
-	`docker build --platform linux/amd64 --build-arg ${TRUSTED_PROXIES} --file /workspace/${GCP_PROXY_DOCKERFILE} --tag "$${BUILD_VARIABLES.image}" /workspace`,
-].join('\n')
+export const GCP_PROXY_BUILD_SCRIPT = gcpRecipeScript(GCP_PROXY_DOCKERFILE, GCP_PROXY_MANIFEST_PATH, [GCP_TRUSTED_PROXIES])
 
 /**
  * What the proxy trusts `X-Forwarded-For` from: the balancer's own ranges, and `balancerAddress`, the address of its
@@ -61,19 +46,5 @@ export interface GcpProxyBuildInput extends Pick<GcpBuildInput, 'target' | 'buil
 /** The build of one namespace's proxy, as `cloudBuildClient(…).createBuild` takes it. */
 export function gcpProxyBuildRequest(input: GcpProxyBuildInput): CloudBuildRequest {
 	if (!RANGES.test(input.trustedProxies)) throw new Error("gcp: the proxy's trusted ranges are not address blocks")
-	const tag = gcpBuildTag(input.buildToken)
-	const image = `${gcpImageRepository(input.target, input.imageName)}:${tag}`
-	return {
-		tag,
-		source: input.source,
-		builder: GCP_BUILDER,
-		script: GCP_PROXY_BUILD_SCRIPT,
-		variables: { DOCKER_BUILDKIT: '1', [BUILD_VARIABLES.image]: image, [TRUSTED_PROXIES]: input.trustedProxies },
-		secrets: {},
-		image,
-		serviceAccount: input.serviceAccount,
-		logsBucket: input.logsBucket,
-		timeoutSeconds: GCP_BUILD_TIMEOUT_SECONDS,
-		queueSeconds: GCP_BUILD_QUEUE_SECONDS,
-	}
+	return gcpRecipeBuildRequest(input, GCP_PROXY_BUILD_SCRIPT, { [GCP_TRUSTED_PROXIES]: input.trustedProxies })
 }

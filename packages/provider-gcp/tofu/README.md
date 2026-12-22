@@ -31,7 +31,8 @@ OpenTofu `1.13.2` (`.opentofu-version`), the `hashicorp/google` provider at exac
   answers in the whole network, so Control keeps every application's pods out of `database_range` with a network policy
   and opens to them only their own namespace's database. The module sets no password, so nobody can sign in before the
   installation does it. `database_availability = "REGIONAL"` adds a standby in another zone.
-- **The build account**: reads a source archive, writes a log, pushes an image. Every application's build runs as it.
+- **The build account**: reads a source archive, writes a log, pushes an image. Every application's build runs as it,
+  and so do the builds of the platform's own images, which the operator's command starts.
 - **Control's rights**: the calls its clients make and no other (`access.tf`), granted to its Kubernetes service account.
   The two for databases hold only for instances named like a namespace's, so none reaches the platform's own. There is no
   service account key.
@@ -88,6 +89,8 @@ network while one of them has an endpoint in it.
 - Control's role is enough for a build and its cancel, a certificate with its map entry, and a database, and the build
   account's for a whole build. Google's guide gives the build account Storage Admin on the log bucket and Object Viewer on
   the sources; here it gets less: it writes, lists and deletes logs but reads none, and does not list the sources.
+- An owner of the project uploads an archive to the sources bucket and starts a build as the build account, and both
+  images of the platform are built within the hour (`src/installation/images.ts`).
 - A caller that may not list a bucket gets 403 for an object that is not there. Control and Operations may list the buckets
   they read, so nothing breaks if Google answers 404 all the same.
 - Control's pod writes, overwrites, reads and deletes an object in its runs' bucket and is refused in Operations', and
