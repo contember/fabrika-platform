@@ -40,7 +40,8 @@ In the order an operator meets them; each is done when its part of the reference
    (ADR-0092), with the registry runs that build their two images. Nothing deploys them until item 4.
 4. **No `platform install`, `upgrade`, `admin` or `init`**: the applier (it uploads the release, for the proxy with its
    manifest, and schedules the images' builds, writes the vaults, runs the setup's job to its end, deploys the services
-   and then the proxy, and says which DNS records it needs before it asks for the certificates), the sidecar
+   and then the proxy, and says which DNS records it needs before it asks for the certificates; the clients it stands on are built: a
+   template's deployment, a vault's secrets and the operator's tokens from the Azure CLI), the sidecar
    repository and its workflow, the deployer identity with a GitHub OIDC federated credential. The operator needs the
    repository writer role on `fabrika/platform/` and `Key Vault Secrets Officer` on the vaults.
 5. **No namespace proxy**: no public entry to an application, no custom domains or managed certificates, no
