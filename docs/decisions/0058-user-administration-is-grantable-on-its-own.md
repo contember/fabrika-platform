@@ -98,7 +98,7 @@ administrators admits a caller that holds `iam.admin` globally, or holds `iam.us
 
 | Opened to `iam.users.manage`                                         | Stays `iam.admin` only                          |
 | -------------------------------------------------------------------- | ----------------------------------------------- |
-| `me`                                                                 | `principals.promote`                            |
+| `me`                                                                 | `principals.promote`, `erase`                   |
 | `principals.list`, `get`, `invite`, `update`                         | `apps.setReturnOrigins`                         |
 | `sessions.list`, `revoke`, `revokeAll`                               | `policies.create`, `update`, `delete`           |
 | `passwords.issueEnrollment`, `issueReset`, `disable`                 | `apiKeys.*`, `workloads.*`, `membershipKeys.*`  |

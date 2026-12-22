@@ -1,3 +1,4 @@
+import { REVOCATION_FEED_WINDOW_SECONDS } from '@fabrika/auth-core'
 import {
 	type CursorList,
 	type InviteRequest,
@@ -229,6 +230,12 @@ export async function promotePrincipalUseCase(c: AdminContext, input: PrincipalI
 }
 
 /**
+ * How long after it was disabled an account becomes erasable: the revocation feed's window (a token's lifetime) and a
+ * margin over the feed's slack and interval, so no proxy can still be serving a token issued before the disabling.
+ */
+export const ERASE_AFTER_DISABLED_SECONDS = REVOCATION_FEED_WINDOW_SECONDS + 60
+
+/**
  * Permanently erase a disabled user, an installation administrator's operation. Only a user already disabled can be
  * erased, so erasing is always a second, deliberate step after the account stopped working; a principal the caller
  * acts as, a service, and a mailbox listed in `IAM_BOOTSTRAP_ADMINS` (its next login would recreate it as an
@@ -246,8 +253,15 @@ export async function erasePrincipalUseCase(c: AdminContext, input: PrincipalIdI
 	if (id === c.admin.id) return fail(409, 'you cannot erase your own account')
 	await requireActableTarget(c, row)
 	if (bootstrapMailbox(c, row)) return fail(409, 'the mailbox is listed in IAM_BOOTSTRAP_ADMINS: remove it there first')
+	// The proxies' revocation feed names a subject only from the rows erasure deletes, so erasure waits until every proxy
+	// has read the disabling.
+	const disabledBefore = Math.floor(Date.now() / 1000) - ERASE_AFTER_DISABLED_SECONDS
+	if (row.disabled_at > disabledBefore) {
+		return fail(409, `the account can be erased ${ERASE_AFTER_DISABLED_SECONDS / 60} minutes after it was disabled`, 'erase_too_soon')
+	}
 	const erased = await c.services.repositories.principals.erasePrincipal(
 		id,
+		disabledBefore,
 		adminEvent(c, { action: 'iam.principal.erase', resourceType: 'principal', resourceId: id }),
 	)
 	if (!erased) {

@@ -394,33 +394,46 @@ export class PrincipalRepository {
 	}
 
 	/**
-	 * Permanently erase a disabled user, an installation administrator's operation. Returns whether this call erased it;
-	 * `audit` is written only then. Everything else happens in the same transaction and only while the principal is still
-	 * a disabled user, so a principal enabled or changed in between keeps every row:
+	 * Permanently erase a user disabled at or before `disabledBefore`, an installation administrator's operation. Returns
+	 * whether this call erased it; `audit` is written only then. Everything else happens in the same transaction and only
+	 * while the principal is still such a user, so a principal enabled or changed in between keeps every row:
 	 *
-	 * - grants and credentials it issued for others lose their issuer (`granted_by`, `issued_by` become NULL) and stay;
-	 * - the request client (`client_ip`, `user_agent`) of its own audit and sign-in rows is cleared; the rows stay, and the
-	 *   schema's `ON DELETE SET NULL` unlinks them, so they keep only the label they were written with;
+	 * - grants it gave others stay without their issuer (`granted_by` becomes NULL);
+	 * - keys it issued for others are revoked, then lose their issuer (`issued_by` becomes NULL);
+	 * - the request client (`client_ip`, `user_agent`) of its own audit and sign-in rows is cleared and its audit rows'
+	 *   label becomes its id; the rows stay, and the schema's `ON DELETE SET NULL` unlinks them;
 	 * - pending grant requests about it are deleted (the table has no foreign key), because none can be approved any more;
 	 * - the delete cascades to its own sessions, credentials, grants, passwords, passkeys, second factors, OAuth grants
 	 *   and device authorizations, identity links, and the membership invitations it sent.
 	 *
 	 * On Postgres the principal row is locked first (`principalLockStatements`), so the guard holds for every statement.
 	 */
-	async erasePrincipal(id: string, audit?: AuditEventInput): Promise<boolean> {
-		const erasable = `EXISTS (SELECT 1 FROM principals WHERE id = ? AND type = 'user' AND disabled_at IS NOT NULL)`
+	async erasePrincipal(id: string, disabledBefore: number, audit?: AuditEventInput): Promise<boolean> {
+		const now = unixNow()
+		const erasable = `EXISTS (SELECT 1 FROM principals WHERE id = ? AND type = 'user' AND disabled_at IS NOT NULL AND disabled_at <= ?)`
+		const guard = [id, disabledBefore]
 		const lock = principalLockStatements(this.db, this.writer.dialect, { sql: '?', binds: [id] })
 		const detach = [
-			this.db.prepare(`UPDATE grants SET granted_by = NULL WHERE granted_by = ? AND ${erasable}`).bind(id, id),
-			this.db.prepare(`UPDATE credentials SET issued_by = NULL WHERE issued_by = ? AND ${erasable}`).bind(id, id),
+			this.db.prepare(`UPDATE grants SET granted_by = NULL WHERE granted_by = ? AND ${erasable}`).bind(id, ...guard),
+			// A key it issued for someone else is revoked, not orphaned: a key with no issuer resolves as self-issued, with no
+			// issuer cap, so nulling the issuer alone would bring back to life a key its disabled issuer had stopped.
 			this.db
-				.prepare(`UPDATE audit_events SET client_ip = NULL, user_agent = NULL WHERE principal_id = ? AND ${erasable}`)
-				.bind(id, id),
-			this.db.prepare(`UPDATE auth_log SET client_ip = NULL, user_agent = NULL WHERE principal_id = ? AND ${erasable}`).bind(id, id),
-			this.db.prepare(`DELETE FROM grant_requests WHERE principal_id = ? AND status = 'pending' AND ${erasable}`).bind(id, id),
+				.prepare(`UPDATE credentials SET revoked_at = ? WHERE issued_by = ? AND revoked_at IS NULL
+					AND (principal_id IS NULL OR principal_id <> ?) AND ${erasable}`)
+				.bind(now, id, id, ...guard),
+			this.db.prepare(`UPDATE credentials SET issued_by = NULL WHERE issued_by = ? AND ${erasable}`).bind(id, ...guard),
+			// An application's own rows were written with the token's label, the person's mailbox: the id replaces it.
+			this.db
+				.prepare(`UPDATE audit_events SET client_ip = NULL, user_agent = NULL, principal_label = ? WHERE principal_id = ? AND ${erasable}`)
+				.bind(id, id, ...guard),
+			this.db.prepare(`UPDATE auth_log SET client_ip = NULL, user_agent = NULL WHERE principal_id = ? AND ${erasable}`).bind(id, ...guard),
+			this.db.prepare(`DELETE FROM grant_requests WHERE principal_id = ? AND status = 'pending' AND ${erasable}`).bind(id, ...guard),
 		]
 		const erasure = this.writer.changed([
-			{ sql: `DELETE FROM principals WHERE id = ? AND type = 'user' AND disabled_at IS NOT NULL RETURNING id`, binds: [id] },
+			{
+				sql: `DELETE FROM principals WHERE id = ? AND type = 'user' AND disabled_at IS NOT NULL AND disabled_at <= ? RETURNING id`,
+				binds: [id, disabledBefore],
+			},
 		], audit)
 		const results = await this.db.batch([...lock, ...detach, ...erasure.statements])
 		return erasure.rows(results, lock.length + detach.length).length > 0
