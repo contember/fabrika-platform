@@ -125,9 +125,9 @@ describe('the foundation template', () => {
 
 	test("the writer's condition holds each of its reads and writes to the applications' repositories", () => {
 		const action = (name: string): string => `!(ActionMatches{'Microsoft.ContainerRegistry/registries/repositories/${name}'})`
-		expect(repositoryWriteCondition()).toBe(
-			`((${action('content/read')} AND ${action('metadata/read')} AND ${action('content/write')} AND ${action('metadata/write')}) OR (@Request[Microsoft.ContainerRegistry/registries/repositories:name] StringStartsWithIgnoreCase 'fabrika/apps/'))`,
-		)
+		const actions = ['content/read', 'metadata/read', 'content/write', 'metadata/write'].map(action).join(' AND ')
+		const named = "@Request[Microsoft.ContainerRegistry/registries/repositories:name] StringStartsWithIgnoreCase 'fabrika/apps/'"
+		expect(repositoryWriteCondition()).toBe(`((${actions}) OR (${named}))`)
 		// The prefix is the one every environment's repository is named under, with its trailing slash.
 		expect(azureEnvironmentResources('notes', 'prod').repository.startsWith(CONTROL_REPOSITORY_PREFIX)).toBe(true)
 		expect(CONTROL_REPOSITORY_PREFIX.endsWith('/')).toBe(true)

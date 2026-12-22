@@ -45,7 +45,8 @@ The design this page serves is [ADR-0096](../decisions/0096-the-azure-provider-c
 
 Not built: the platform's own services on Azure (IAM, Control, Operations, their database and storage), the
 namespace's proxy app with its hosts and certificates (a namespace has no public entry point yet), the database, jobs
-and files of a contract, and `platform install`, `upgrade` and `admin`. So no installation runs yet.
+and files of a contract, and `platform install`, `upgrade` and `admin`. So no installation runs yet. The order they
+are built in is [backlog item 326](../backlog/326-the-azure-provider-to-a-first-real-installation.md).
 
 **The build's push runs as Control.** By Microsoft's page "Azure ABAC repository permissions in Azure Container
 Registry", a registry in the `AbacRepositoryPermissions` mode gives a quick run no data plane access to its own
@@ -102,8 +103,16 @@ Open points of the foundation:
   token scheduled it, and pushes with that identity's repository roles. From the preview specification's field
   description and the Azure CLI's `--source-acr-auth-id [caller]`; no reference page describes the effect.
 - `Container Registry Repository Writer` is `2a1e307c-b015-4ebd-883e-5b7698a07328`, its data actions
-  `repositories/{content,metadata}/{read,write}`, and a condition on `@Request[…repositories:name]` holds its write
-  actions as Microsoft's examples show it holding the reader's read actions. The examples condition reads only.
+  `repositories/{content,metadata}/{read,write}`. Microsoft's ABAC page lists it among the "ABAC-enabled built-in
+  roles" whose assignment a condition on `@Request[…repositories:name]` scopes to repositories, and its portal steps
+  "select all actions to limit all actions performed by identities with this role to the repository scope": the
+  template's condition names all four.
+- **The run's registry login is Control's, so it reaches every repository under `fabrika/apps/`.** A `RUN` step of an
+  application's build executes the application's code, and if that code can reach the login it can push to another
+  application's repository. A registry outside the ABAC mode gives a run a token for the whole registry, so this is no
+  wider than the default. Every deploy takes the image by the digest in its own run's `outputImages`, never by a tag,
+  so a tag pushed into another application's repository is not deployed. Live check 3 settles whether a `RUN` step can
+  reach the login at all: that is the boundary between two applications here.
 
 - `listBuildSourceUploadUrl` answers a signed blob URL and a relative path that `scheduleRun` takes as its source.
 - The upload URL's host is `<account>.blob.core.windows.net` and its signature allows writing blocks and committing
@@ -165,6 +174,8 @@ Open points of the foundation:
 2. A token from Control's identity endpoint, and `expires_on`'s form.
 3. One `scheduleRun` of the multi-step task with a secret, and the run's log for the secret's value. That the run,
    scheduled as its caller, pushes to `fabrika/apps/…`, and that a push to a repository outside that prefix is refused.
+   That a `RUN` step of the build cannot reach the run's registry login (no credential in the build's environment, its
+   files or the Docker configuration it can read).
 4. A job's `start` with an override, and that its answer names the execution.
 5. A container app's `PUT` twice with one suffix, and the revision's states through a failed start.
 6. A `PUT` that changes a secret's value while the old revision serves: what the old revision reads before and after

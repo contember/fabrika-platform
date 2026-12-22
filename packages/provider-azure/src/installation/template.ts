@@ -23,8 +23,9 @@
 // UNVERIFIED, from Microsoft's template reference and none deployed: the registry's API version and the mode's value;
 // each action's name in the custom role (a wrong one refuses a call of Control's, it grants nothing more); that a
 // role definition deploys into a resource group and is assigned by that id; the conditions' text (Microsoft's own
-// examples for one role and one principal type, and for a repository prefix on the reader's two read actions, which
-// the writer's condition extends to its two write actions); that a run scheduled as its caller pushes with the
+// examples for one role and one principal type, and for a repository prefix; the ABAC page lists the writer among the
+// "ABAC-enabled built-in roles" and says to select all its actions to hold them to the prefix, which the writer's
+// condition does); that a run scheduled as its caller pushes with the
 // caller's repository roles; and that deploying this template again leaves the subnets Control made in place (a
 // virtual network sent without `subnets` has removed them in older API versions). Until that last one is seen, the
 // template is deployed once and not again.

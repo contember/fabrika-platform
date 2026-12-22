@@ -34,8 +34,20 @@ function run(runId: string, status: string, outputImages?: readonly Record<strin
 	}
 }
 
+/**
+ * A client against `handlers`, each of which answers only at its call's own version: the run request at the preview,
+ * every other call at the stable one. A call sent at the other version is refused, so every test pins its version.
+ */
 function client(handlers: Readonly<Record<string, FakeArmHandler>>): { readonly acr: ReturnType<typeof acrClient>; readonly calls: unknown[] } {
-	const { options, calls } = fakeArm([ACR_API_VERSION, ACR_RUN_API_VERSION], handlers)
+	const pinned: Record<string, FakeArmHandler> = {}
+	for (const [route, handler] of Object.entries(handlers)) {
+		const version = route === `POST ${BASE}/scheduleRun` ? ACR_RUN_API_VERSION : ACR_API_VERSION
+		pinned[route] = (call, calls) => {
+			if (call.apiVersion !== version) return armError('UnexpectedApiVersion', 400)
+			return handler(call, calls)
+		}
+	}
+	const { options, calls } = fakeArm([ACR_API_VERSION, ACR_RUN_API_VERSION], pinned)
 	return { acr: acrClient(options, FAKE_SCOPE, REGISTRY), calls }
 }
 
