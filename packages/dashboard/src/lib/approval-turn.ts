@@ -1,3 +1,4 @@
+import { requesterPersonId } from '@fabrika/control-contract'
 import type { Lamp } from '../components/Status'
 import type { ApprovalDto, ApprovalPlanDto, ApprovalRequestDto } from './api'
 
@@ -25,11 +26,11 @@ export function waitingTurn(item: WaitingTurn, viewerId: string | null): { reado
 	return { lamp: 'wait', text: 'Needs your decision' }
 }
 
-/** A parked deploy's turn; its requester is the person the asking credential acts for. */
+/** A parked deploy's turn; its requester is the person the asking credential acts for, by Control's own rule. */
 export function deployTurn(approval: ApprovalDto, viewerId: string | null) {
 	return waitingTurn({
 		requesterMayApprove: approval.requesterMayApprove,
-		requesterPersonId: approval.request?.principal.id ?? null,
+		requesterPersonId: approval.request === undefined ? null : requesterPersonId(approval.request.principal),
 		firstApproverId: approval.partialApproval?.principalId ?? null,
 	}, viewerId)
 }

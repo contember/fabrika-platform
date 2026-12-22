@@ -1,13 +1,13 @@
 import { createPage, Link } from '@buzola/router'
 import type { GrantRequestDto } from '@fabrika/iam-contract'
-import { Fragment, type ReactNode } from 'react'
+import { Fragment, type ReactNode, useState } from 'react'
 import { ApprovalPlansSection } from '../../components/ApprovalPlansSection'
 import { GrantRequests } from '../../components/GrantRequests'
 import { ReviewLink } from '../../components/ReviewLink'
 import { Chip, RunStatus, Status } from '../../components/Status'
 import { EmptyState, Table } from '../../components/Table'
 import { effectCounts } from '../../lib/access-changes'
-import { type ApprovalDto, type ApprovalPlanDto, type ApprovalRequestDto, api } from '../../lib/api'
+import { api, type ApprovalDto, type ApprovalPlanDto, type ApprovalRequestDto } from '../../lib/api'
 import { deployTurn, planTurn, requestTurn } from '../../lib/approval-turn'
 import { fmtAgo, fmtDate, shortSha } from '../../lib/format'
 import { quietIamClient } from '../../lib/iam'
@@ -42,50 +42,68 @@ export default createPage()
 		}
 	})
 	.route('/approvals')
-	.render(({ data }) => {
-		const sections: { readonly key: string; readonly count: number; readonly node: ReactNode }[] = [
-			{ key: 'deploys', count: data.approvals.length, node: <WaitingDeploys approvals={data.approvals} viewerId={data.me} /> },
-			{
-				key: 'plans',
-				count: data.plans.filter((plan) => plan.state === 'pending').length,
-				node: data.plans.length > 0 && <ApprovalPlansSection plans={data.plans} viewerId={data.me} />,
-			},
-			{
-				key: 'requests',
-				count: data.requests.length,
-				node: (
-					<>
-						{data.requests.length > 0 && <PendingRequests requests={data.requests} viewerId={data.me} />}
-						{data.requestsIamUnreachable && (
-							<p className="hint">
-								Control could not reach IAM, so a request that an IAM administrator decides, such as an agent's grant, may be missing here. Reload to try
-								again.
-							</p>
-						)}
-					</>
-				),
-			},
-			{
-				key: 'grants',
-				count: data.grantRequests?.length ?? 0,
-				node: data.grantRequests !== null && <GrantRequests initial={data.grantRequests} viewerId={data.me} />,
-			},
-		]
-		// Sorting is stable: sections keep their order among those with items, and among those without.
-		const ordered = [...sections].sort((a, b) => Number(b.count > 0) - Number(a.count > 0))
-		return (
-			<>
-				<div className="page-head">
-					<h1>Approvals</h1>
-					<p className="hint">Changes that wait for a person to read them and decide.</p>
-					<p className="page-tally">
-						{waitingTally(data.approvals, data.plans, data.requests, data.grantRequests, data.me)}
-					</p>
-				</div>
-				{ordered.map((section) => <Fragment key={section.key}>{section.node}</Fragment>)}
-			</>
-		)
-	})
+	.render(({ data }) => <ApprovalsPage {...data} />)
+
+/**
+ * The page holds the grant requests itself: one decided in place leaves the list, and the tally, the section count and
+ * the section order follow it, so the line under the title and the rows never disagree.
+ */
+function ApprovalsPage({ approvals, requests, plans, requestsIamUnreachable, grantRequests: loaded, me }: {
+	approvals: readonly ApprovalDto[]
+	requests: readonly ApprovalRequestDto[]
+	plans: readonly ApprovalPlanDto[]
+	requestsIamUnreachable: boolean
+	grantRequests: readonly GrantRequestDto[] | null
+	me: string | null
+}) {
+	const [grantRequests, setGrantRequests] = useState(loaded)
+	const sections: { readonly key: string; readonly count: number; readonly node: ReactNode }[] = [
+		{ key: 'deploys', count: approvals.length, node: <WaitingDeploys approvals={approvals} viewerId={me} /> },
+		{
+			key: 'plans',
+			count: plans.filter((plan) => plan.state === 'pending').length,
+			node: plans.length > 0 && <ApprovalPlansSection plans={plans} viewerId={me} />,
+		},
+		{
+			key: 'requests',
+			count: requests.length,
+			node: (
+				<>
+					{requests.length > 0 && <PendingRequests requests={requests} viewerId={me} />}
+					{requestsIamUnreachable && (
+						<p className="hint">
+							Control could not reach IAM, so a request that an IAM administrator decides, such as an agent's grant, may be missing here. Reload to try
+							again.
+						</p>
+					)}
+				</>
+			),
+		},
+		{
+			key: 'grants',
+			count: grantRequests?.length ?? 0,
+			node: grantRequests !== null && (
+				<GrantRequests
+					requests={grantRequests}
+					viewerId={me}
+					onDecided={(id) => setGrantRequests((current) => current?.filter((request) => request.id !== id) ?? null)}
+				/>
+			),
+		},
+	]
+	// Sorting is stable: sections keep their order among those with items, and among those without.
+	const ordered = [...sections].sort((a, b) => Number(b.count > 0) - Number(a.count > 0))
+	return (
+		<>
+			<div className="page-head">
+				<h1>Approvals</h1>
+				<p className="hint">Changes that wait for a person to read them and decide.</p>
+				<p className="page-tally">{waitingTally(approvals, plans, requests, grantRequests, me)}</p>
+			</div>
+			{ordered.map((section) => <Fragment key={section.key}>{section.node}</Fragment>)}
+		</>
+	)
+}
 
 /**
  * One line under the title: how many items wait for the viewer's decision, by kind, and how many wait for somebody else.
@@ -99,7 +117,7 @@ export function waitingTally(
 	viewerId: string | null,
 ): string {
 	const pending = plans.filter((plan) => plan.state === 'pending')
-	const kinds: readonly { readonly one: string; readonly many: string; readonly mine: number; readonly all: number }[] = [
+	const kinds: readonly TallyKind[] = [
 		{
 			one: 'deploy',
 			many: 'deploys',
@@ -120,6 +138,19 @@ export function waitingTally(
 			mine: (grants ?? []).filter((grant) => grant.requestedBy !== viewerId).length,
 		},
 	]
+	return tallyLine(kinds)
+}
+
+/** One kind of waiting item in the tally: its noun, how many wait for the viewer, and how many there are. */
+export interface TallyKind {
+	readonly one: string
+	readonly many: string
+	readonly mine: number
+	readonly all: number
+}
+
+/** The tally's words: the viewer's share by kind, then how many wait for somebody else. */
+export function tallyLine(kinds: readonly TallyKind[]): string {
 	const mine = kinds.reduce((sum, kind) => sum + kind.mine, 0)
 	const others = kinds.reduce((sum, kind) => sum + kind.all - kind.mine, 0)
 	if (mine === 0 && others === 0) return 'Nothing waits for a decision.'
@@ -169,7 +200,7 @@ function WaitingDeploys({ approvals, viewerId }: { approvals: readonly ApprovalD
 								<Chip>{approval.run.env}</Chip>
 								<div className="small muted">{effectCounts(approval.changes)}</div>
 							</td>
-							<td className="muted small" title={fmtDate(started)}>{fmtAgo(started)}</td>
+							<td className="muted small" title={fmtDate(started)} data-label="Waiting since">{fmtAgo(started)}</td>
 							<td className="row-actions stack-full">
 								<ReviewLink to="approvals/detail" id={approval.run.id} yours={turn.lamp === 'wait'} />
 							</td>
@@ -219,8 +250,8 @@ function PendingRequests({ requests, viewerId }: { requests: readonly ApprovalRe
 									<RequestSummary request={request} />
 								</div>
 							</td>
-							<td className="small nowrap">{request.requester.principal.label}</td>
-							<td className="muted small nowrap">{fmtDate(request.deadline)}</td>
+							<td className="small nowrap" data-label="Asked by">{request.requester.principal.label}</td>
+							<td className="muted small nowrap" data-label="Decide by">{fmtDate(request.deadline)}</td>
 							<td className="row-actions stack-full">
 								<ReviewLink to="approvals/requests/detail" id={request.id} yours={turn.lamp === 'wait'} />
 							</td>

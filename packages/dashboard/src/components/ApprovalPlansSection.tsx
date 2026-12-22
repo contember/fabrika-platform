@@ -64,8 +64,8 @@ function PlanRow({ plan, viewerId }: { plan: ApprovalPlanDto; viewerId: string |
 					{effectCounts(plan.lines.map((line) => line.change))}
 				</div>
 			</td>
-			<td className="small nowrap">{plan.requester.principal.label}</td>
-			<td className="muted small nowrap">{until === undefined ? '—' : fmtDate(until)}</td>
+			<td className="small nowrap" data-label="Asked by">{plan.requester.principal.label}</td>
+			<td className="muted small nowrap" data-label="Until">{until === undefined ? '—' : fmtDate(until)}</td>
 			<td className="row-actions stack-full">
 				<ReviewLink to="approvals/plans/detail" id={plan.id} yours={turn.lamp === 'wait'} />
 			</td>

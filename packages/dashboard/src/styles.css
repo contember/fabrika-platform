@@ -3394,7 +3394,9 @@ tr.row-link a.row-link-target::after {
 	inset: 0;
 }
 
-tr.row-link :is(a, button):not(.row-link-target) {
+/* A cell with a tooltip (the exact time behind "2h ago") stands above the stretch too, so the tooltip shows. */
+tr.row-link :is(a, button):not(.row-link-target),
+tr.row-link td[title] {
 	position: relative;
 	z-index: 1;
 }
@@ -3476,6 +3478,12 @@ tr.row-link:has(a.row-link-target:focus-visible) > td {
 
 	.table-wrap.stack-narrow > table > tbody > tr > td.stack-full {
 		flex-basis: 100%;
+	}
+
+	/* Without its column heading a bare value (a name, a date) says what it is itself. */
+	.table-wrap.stack-narrow > table > tbody > tr > td[data-label]::before {
+		content: attr(data-label) ' ';
+		color: var(--ink-3);
 	}
 
 	.table-wrap.stack-narrow > table > tbody > tr > td.row-actions {

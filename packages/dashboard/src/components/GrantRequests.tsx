@@ -32,13 +32,17 @@ const DECISION_WORDS: Record<Decision | 'withdraw', { button: string; title: str
  * IAM decides who may approve and runs the change's checks again; the page only asks. A decision is confirmed in a
  * dialog that repeats the change, as every other decision on the Approvals page is read before it is made.
  */
-export function GrantRequests({ initial, viewerId }: { initial: readonly GrantRequestDto[]; viewerId: string | null }) {
-	const [requests, setRequests] = useState<readonly GrantRequestDto[]>(initial)
+export function GrantRequests({ requests, viewerId, onDecided }: {
+	requests: readonly GrantRequestDto[]
+	viewerId: string | null
+	/** A request was decided or withdrawn: the page drops it, so its tally follows. */
+	onDecided: (id: string) => void
+}) {
 	const [confirming, setConfirming] = useState<{ request: GrantRequestDto; decision: Decision } | null>(null)
 
 	async function decide(request: GrantRequestDto, decision: Decision) {
 		await quietIamClient(fetch).grantRequests.decide({ id: request.id, decision })
-		setRequests((current) => current.filter((other) => other.id !== request.id))
+		onDecided(request.id)
 	}
 
 	return (
@@ -80,9 +84,8 @@ export function GrantRequests({ initial, viewerId }: { initial: readonly GrantRe
 							<td>
 								<div className="cell-stack">
 									<span className="small">{own ? 'by you' : `by ${request.requestedByLabel ?? request.requestedBy}`}</span>
-									<span className="muted small" title={`Requested ${fmtDate(request.requestedAt)}, lapses ${fmtDate(request.expiresAt)}`}>
-										{fmtAgo(request.requestedAt)}
-									</span>
+									<span className="muted small" title={fmtDate(request.requestedAt)}>{fmtAgo(request.requestedAt)}</span>
+									<span className="muted small">lapses {fmtDate(request.expiresAt)}</span>
 								</div>
 							</td>
 							<td className="row-actions stack-full">
@@ -139,7 +142,7 @@ function GrantDecisionDialog(
 	return (
 		<ConfirmDialog
 			title={words.title}
-			tone={decision === 'approve' ? 'accent' : 'danger'}
+			tone={decision === 'approve' ? 'primary' : 'danger'}
 			confirmLabel={words.confirm}
 			onConfirm={onConfirm}
 			onClose={onClose}

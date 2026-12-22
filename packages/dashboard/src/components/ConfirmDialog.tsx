@@ -12,8 +12,8 @@ interface ConfirmDialogProps {
 	onClose: () => void
 	/** The message a failed confirm shows; by default an RPC error's own. */
 	describeError?: (cause: unknown) => ReactNode
-	/** `danger` (the default) for a destructive act; `accent` for a constructive decision, such as an approval. */
-	tone?: 'danger' | 'accent'
+	/** `danger` (the default) for a destructive act; `primary` for a constructive decision, such as an approval. */
+	tone?: 'danger' | 'primary'
 }
 
 /**
@@ -44,7 +44,7 @@ export function ConfirmDialog(
 			{error !== null && <p className="error-text" role="alert">{error}</p>}
 			<div className="modal-actions">
 				<button type="button" onClick={onClose} disabled={busy} data-autofocus>Cancel</button>
-				<button type="button" className={tone === 'danger' ? 'danger strong' : 'accent'} onClick={confirm} disabled={busy}>
+				<button type="button" className={tone === 'danger' ? 'danger strong' : 'primary'} onClick={confirm} disabled={busy}>
 					{busy ? 'Working…' : confirmLabel}
 				</button>
 			</div>
