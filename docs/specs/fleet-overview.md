@@ -2,8 +2,8 @@
 
 **Summary.** One console page that lists every application environment with its owner, last human sign-in, open
 issues, last release, framework lag and idle dev sandboxes, and a **retire** action that takes an unused environment out
-of service before it is deleted. Size: M (the view) + M (retire). The view (PRs 1–4) is scheduled now; retire waits
-("Decisions").
+of service before it is deleted. Size: M (the view) + M (retire). The view (slices 1–4) is built, with the changes
+under "As built"; retire waits ("Decisions").
 
 - **Depends on:** [backlog 203](../backlog/203-deleting-an-app-or-env-leaves-its-secrets-and-iam-keys.md) for the final
   delete of a retired environment (PR 6 only). Nothing else.
@@ -28,8 +28,8 @@ Applications are cheap to start, so an installation collects them. Nobody can an
 - Which dev sandboxes sit idle? `dev_sandboxes` holds `activity_at` and `parked_at`
   (`packages/control/migrations/0025_dev_sandboxes.sql:24`), shown only per workspace through MCP.
 
-The console overview has an applications panel, but it reads each application's environments with a separate call and
-stops at 8 applications (`OVERVIEW_APP_LIMIT`, `packages/dashboard/src/lib/overview.ts:34`; backlog 190).
+The console overview had an applications panel, but it read each application's environments with a separate call and
+stopped at 8 applications.
 
 And there is no way to take an unused environment out of service short of deleting it. A delete is immediate, keeps
 no backup, and on Zerops is refused with 409 while a resource the environment claims still exists at the provider
@@ -139,7 +139,6 @@ and the retire confirmation on Zerops says so; an operator who wants silence sto
 | Item                                                                                   | Relation                                                                                                                           |
 | -------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------- |
 | [172](../backlog/172-a-list-of-values-cannot-show-each-values-last-sign-in.md)         | Left. 172 is a per-value aggregate inside an application, for its staff; this is per environment, for installation administrators. |
-| [190](../backlog/190-the-overview-reads-each-applications-environments-separately.md)  | Consumed. `fleet.list` answers every environment in one call; the overview's applications panel moves onto it and 190 is deleted.  |
 | [203](../backlog/203-deleting-an-app-or-env-leaves-its-secrets-and-iam-keys.md)        | Item 3 consumed by retire (PR 5). Items 1–2 (vault rows) stay 203's and block PR 6.                                                |
 | [245](../backlog/245-a-namespace-keeps-its-box-host-after-its-last-dev-environment.md) | Left. The page flags an orphaned host; 245 removes it.                                                                             |
 | [247](../backlog/247-dev-sandbox-size-is-not-a-namespace-policy.md)                    | Left. The page shows counts, not sizes.                                                                                            |
@@ -249,7 +248,7 @@ the field. The migration is additive on both dialects.
 1. **Owner field (S).** Migration, `AppDto.ownerId`, create/register/update, the console picker. Witness: the registry
    test on both dialects.
 2. **`fleet.list` and the framework column (M).** The Control read, `AppEnvDto.framework`, the platform window in the
-   answer; the overview's applications panel moves onto it and backlog 190 is deleted. Witness: the flag fixture test.
+   answer; the overview's applications panel moves onto it. Witness: the flag fixture test.
 3. **IAM sign-in aggregates and Operations summaries (S).** `apps.signIns`, `sourceSummaries`. Witness: their tests.
 4. **The fleet page (M).** `/fleet`, flags as filters. Witness: the dashboard test of per-plane failure states.
 5. **Retire and restore (M–L).** The job, the record, the Cloudflare backup and `closed` path, the Zerops member
@@ -279,6 +278,23 @@ When PR 5 is built, PR 1's migration carries only `apps.owner_id`, so PR 5 adds 
 7. **An ADR.** Retirement is a new lifecycle state of an environment and constrains every deploy path. Default: write
    one with PR 5 ("An application environment is retired before it is deleted"), naming ADR-0034's no-provider-delete
    rule as unchanged.
+
+## As built
+
+Slices 1–4 differ from the design above where the code had moved since it was written, or a closer look asked for it:
+
+- **`fleet.list` needs `app.manage`, `deploy.read` and `namespace.manage`, each held globally**, not `app.manage` alone.
+  Its answer names runs, their actors and namespaces, which those actions guard elsewhere, and the page's own rule asked
+  for all three already.
+- **State** is `Serving`, `Offline` (`apps.environments.suspend`, built after this design) or `Not published`.
+- **The published framework release has a column of its own** (`app_envs.published_framework`), written with each
+  publication and filled by the migration from the stored snapshots, so the read never loads a snapshot. An existing
+  environment therefore shows its release at once; **Unknown** is only a snapshot that never named one.
+- **A fourth standing, refused**: a release the platform deploys no more, whose next deploy is refused already.
+- **Unused** also needs the environment to be older than the 90 days, and is not claimed while IAM did not answer.
+- **`published` beside `lastRelease`**: the published run and the newest one that deployed may differ.
+- **`sourceSummaries` leaves out the latest release**: nothing on the page reads it.
+- **No `retired` field yet**: it comes with slice 5.
 
 ## Decisions
 
