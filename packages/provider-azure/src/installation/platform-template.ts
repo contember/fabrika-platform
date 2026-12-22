@@ -9,8 +9,10 @@
 //   external, as a namespace's is: the platform's proxy is the one app with a public ingress.
 // - The Log Analytics workspace, and the diagnostic setting that sends the environment's logs there. The environment
 //   hands its logs to Azure Monitor and holds no workspace key, and the workspace takes no key either.
+// - The database the services share, in a second subnet of the network (`platform-database.ts`).
 //
-// The resources' names are fixed: the group is the platform's alone, so nothing else can hold them.
+// The resources' names are fixed, since the group is the platform's alone, but the database server's: it is unique in
+// Azure, so the operator may name it.
 //
 // UNVERIFIED, from Microsoft's template reference and none deployed: the workspace's API version and its
 // `disableLocalAuth`; the diagnostic setting's form and its two categories; that a diagnostic setting still delivers
@@ -26,6 +28,7 @@ import {
 } from '../azure/placement'
 import { type AzureGroupTemplate, GROUP_SCHEMA } from './group-template'
 import { type AzureInstallationModel, platformSubnetPrefix } from './model'
+import { DATABASE_PASSWORD_PARAMETER, DATABASE_PASSWORD_PARAMETER_TYPE, platformDatabaseResources, platformDatabaseSubnet } from './platform-database'
 
 export const WORKSPACE_API_VERSION = '2023-09-01'
 export const DIAGNOSTIC_SETTING_API_VERSION = '2021-05-01-preview'
@@ -35,7 +38,7 @@ export const AZURE_PLATFORM_RESOURCE = 'fabrika-platform'
 export const PLATFORM_ENVIRONMENT_SUBNET = 'environment'
 /** The environment's log categories: what the services print, and what the environment says of them. */
 export const PLATFORM_LOG_CATEGORIES = ['ContainerAppConsoleLogs', 'ContainerAppSystemLogs'] as const
-/** The shortest retention a workspace takes, and the longest that is part of its ingestion price. */
+/** A workspace's default; the first 31 days are part of the ingestion price. */
 export const PLATFORM_LOG_RETENTION_DAYS = 30
 
 /**
@@ -53,7 +56,7 @@ export function azurePlatformGroupTemplate(model: AzureInstallationModel): Azure
 	return {
 		$schema: GROUP_SCHEMA,
 		contentVersion: '1.0.0.0',
-		parameters: {},
+		parameters: { [DATABASE_PASSWORD_PARAMETER]: DATABASE_PASSWORD_PARAMETER_TYPE },
 		resources: [
 			{
 				type: 'Microsoft.ManagedIdentity/userAssignedIdentities',
@@ -78,6 +81,7 @@ export function azurePlatformGroupTemplate(model: AzureInstallationModel): Azure
 								delegations: [{ name: 'fabrika-environment', properties: { serviceName: ENVIRONMENT_DELEGATION } }],
 							},
 						},
+						platformDatabaseSubnet(platformSubnetPrefix(model, 'database')),
 					],
 				},
 			},
@@ -108,6 +112,7 @@ export function azurePlatformGroupTemplate(model: AzureInstallationModel): Azure
 				dependsOn: [environmentId, workspaceId],
 				properties: { workspaceId, logs: PLATFORM_LOG_CATEGORIES.map((category) => ({ category, enabled: true })) },
 			},
+			...platformDatabaseResources(model, AZURE_PLATFORM_RESOURCE),
 		],
 		outputs: {
 			controlPrincipalId: { type: 'string', value: identity('principalId') },

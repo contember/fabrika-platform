@@ -10,7 +10,7 @@ are listed in `docs/reference/azure-platform.md`.
 - **Two resource groups** of its own, in one subscription and one location. The applications' group holds the network,
   the registry and what Control makes for namespaces and applications. Control's role covers every container app, job,
   managed environment and identity in it, so put nothing else there. The platform's group holds Control's identity, the
-  network, managed environment and logs of the platform's own services and, when they are built, those services:
+  network, managed environment, logs and database of the platform's own services and, when they are built, those services:
   Control's role does not reach it.
 - **One more resource group per namespace, which Azure makes and manages** (`ME_…` by default) for each managed
   environment in a network of your own, with a load balancer and public addresses in it. So an installation occupies,
@@ -28,7 +28,8 @@ are listed in `docs/reference/azure-platform.md`.
 Built: the foundation's template, Control's composition for Azure, the namespace's managed environment, an
 environment's pull identity, and the deploy of a contract application without a database, jobs or files.
 
-Not built: the platform's own services on Azure (IAM, Control, Operations, their database and storage), the
+Not built: the platform's own services on Azure (IAM, Control, Operations, their users and databases in the server, and
+their storage), the
 namespace's proxy with its public hosts and certificates, `install`, `upgrade`, `admin`, the sidecar repository and its
 workflow. So today nothing serves the console, and an application deployed into a namespace is reachable only inside it.
 
@@ -37,7 +38,9 @@ workflow. So today nothing serves the console, and an application deployed into 
 1. Choose the subscription, the name of a new resource group for the applications, the location and a registry name
    (5 to 50 lowercase letters and digits, unique across Azure). The platform's group is the applications' group's name
    with `-platform`, the virtual network is `fabrika` on `10.80.0.0/16`, the platform's own network is on
-   `10.81.0.0/16` and Control's identity is `fabrika-control` unless you name others. The two ranges must not overlap. Neither group may exist with anything else in it.
+   `10.81.0.0/16` and Control's identity is `fabrika-control` unless you name others. The two ranges must not overlap.
+   The database server is the registry's name with `-platform`; it is unique across Azure too, so name another with
+   `--database-server` if that one is taken. Neither group may exist with anything else in it.
 2. Print the template. This calls nothing, and the template does not name the subscription: it applies to whichever
    one it is deployed at.
 
@@ -46,13 +49,17 @@ workflow. So today nothing serves the console, and an application deployed into 
    ```
 
 3. Read `foundation.json`. It makes the two resource groups and fills each by a nested deployment: the platform's with
-   Control's identity, a network, a managed environment, a Log Analytics workspace and a diagnostic setting between the
-   two, the applications' with the virtual network, the registry, a custom role for that identity, and
-   three role assignments.
+   Control's identity, a network, a managed environment, a Log Analytics workspace, a diagnostic setting between the
+   two, and a PostgreSQL server with its private DNS zone; the applications' with the virtual network, the registry, a
+   custom role for that identity, and three role assignments.
 4. Deploy the template at the subscription with your own tools and your own sign-in, for example
    `az deployment sub create --location <location> --template-file foundation.json`. It creates both groups; fabrika
    does not run it for you. The deployment needs the right to create resource groups in the subscription and to define
    and assign roles in them (Owner of the subscription, or User Access Administrator beside Contributor).
+   It asks for `databaseAdminPassword`, the password of the database's administrator (`fabrika_admin`): 32 to 128
+   letters and digits, with a capital letter, a small one and a digit. Generate it and keep it in your own secret store
+   first. Type it at the prompt, not on the command line, which your shell's history keeps. fabrika stores it nowhere,
+   and no output answers it.
 5. Keep the deployment's outputs. Each `FABRIKA_AZURE_*` output is the variable of that name for Control, answered by
    the deployment itself, and `controlIdentityId` is the identity Control's container app is given.
 

@@ -1,7 +1,7 @@
 // What the OpenTofu module of the installation (`tofu/installation/`) takes from the Resource Manager template's
 // renderer (`installation/template.ts`), written as one file the module reads (`generated/foundation.json`): Control's
 // custom role, the three roles it is assigned and their conditions, the registry's settings, and those of the platform's
-// network, managed environment and logs. Each value is read out of the two groups' templates rendered for a witness
+// network, managed environment, logs and database. Each value is read out of the two groups' templates rendered for a witness
 // model, never restated, so the module holds what the template holds or the check below fails. `bun run --filter @fabrika/provider-azure tofu:foundation` rewrites the file; `--check` and
 // `foundation.test.ts` fail while it is stale. Never edit the file by hand.
 
@@ -9,11 +9,22 @@ import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { dirname, resolve } from 'node:path'
 import { REPOSITORY_READER_ROLE } from '../azure/placement'
 import { AZURE_COORDINATES_VERSION } from '../installation/coordinates'
-import { type AzureInstallationModel, azureInstallationModel } from '../installation/model'
-import { azurePlatformGroupTemplate } from '../installation/platform-template'
+import type { AzureGroupTemplate } from '../installation/group-template'
+import { azureInstallationModel } from '../installation/model'
+import { DATABASE_PASSWORD_PARAMETER, PLATFORM_DATABASE_SUBNET } from '../installation/platform-database'
+import { azurePlatformGroupTemplate, PLATFORM_ENVIRONMENT_SUBNET } from '../installation/platform-template'
 import { azureApplicationsGroupTemplate, REPOSITORY_WRITER_ROLE, ROLE_ASSIGNER_ROLE } from '../installation/template'
 
 export const FOUNDATION_FILE = resolve(import.meta.dir, '../../tofu/installation/generated/foundation.json')
+
+/** A subnet of the platform's network. */
+interface SubnetFacts {
+	readonly name: string
+	readonly delegation_name: string
+	readonly delegation: string
+	readonly default_outbound_access: boolean
+	readonly service_endpoints: readonly string[]
+}
 
 /** What the module reads. Names are the module's (snake case), values the template's. */
 export interface AzureFoundationFacts {
@@ -34,11 +45,26 @@ export interface AzureFoundationFacts {
 	/** The platform's network, managed environment and logs (`installation/platform-template.ts`), all of one name. */
 	readonly platform: {
 		readonly name: string
-		readonly environment_subnet: { readonly name: string; readonly delegation: string; readonly default_outbound_access: boolean }
+		readonly environment_subnet: SubnetFacts
 		readonly workload_profile: { readonly name: string; readonly type: string }
 		readonly logs_destination: string
 		readonly workspace: { readonly sku: string; readonly retention_days: number; readonly local_authentication: boolean }
 		readonly log_categories: readonly string[]
+	}
+	/** The platform's PostgreSQL server (`installation/platform-database.ts`); its name is a choice, not a fact. */
+	readonly database: {
+		readonly subnet: SubnetFacts
+		readonly zone: string
+		readonly admin: string
+		readonly version: string
+		/** The size as the module's provider names it: the tier's prefix and the size. */
+		readonly sku: string
+		readonly storage_mb: number
+		readonly auto_grow: boolean
+		readonly backup_days: number
+		readonly geo_redundant_backup: boolean
+		readonly password_min_length: number
+		readonly password_max_length: number
 	}
 	/** The version of the `fabrika_coordinates` envelope the module answers (`installation/coordinates.ts`). */
 	readonly coordinates_version: number
@@ -74,11 +100,72 @@ const only = (value: unknown, what: string): Resource => {
 	return record(entries[0], what)
 }
 
-/** The platform's group's settings, read out of its template. */
-function platformFacts(model: AzureInstallationModel): AzureFoundationFacts['platform'] {
-	const { resources } = azurePlatformGroupTemplate(model)
+/** The one resource of `type` in the platform's group. */
+const platformResource = (template: AzureGroupTemplate, type: string): Resource =>
+	only(template.resources.filter((entry) => entry['type'] === type), type)
+
+/** The subnet `name` of the platform's network, which holds the two the module makes and no other. */
+function subnetFacts(template: AzureGroupTemplate, name: string): SubnetFacts {
+	const subnets = list(record(platformResource(template, 'Microsoft.Network/virtualNetworks')['properties'], 'network')['subnets'], 'platform subnets')
+		.map((entry) => record(entry, 'subnet'))
+	if (subnets.length !== 2) throw new Error("tofu: the platform's network holds other than two subnets")
+	const properties = record(only(subnets.filter((entry) => entry['name'] === name), `subnet ${name}`)['properties'], `subnet ${name}`)
+	const delegation = only(properties['delegations'], 'subnet delegations')
+	return {
+		name,
+		delegation_name: text(delegation['name'], 'delegation name'),
+		delegation: text(record(delegation['properties'], 'subnet delegation')['serviceName'], 'delegated service'),
+		default_outbound_access: flag(properties['defaultOutboundAccess'], 'outbound access'),
+		service_endpoints: list(properties['serviceEndpoints'] ?? [], 'service endpoints').map((entry) =>
+			text(record(entry, 'service endpoint')['service'], 'service endpoint')
+		),
+	}
+}
+
+/** The prefix of a compute tier in the module's provider's name of a size. */
+const DATABASE_TIERS: Readonly<Record<string, string>> = { Burstable: 'B', GeneralPurpose: 'GP', MemoryOptimized: 'MO' }
+
+/** A setting the template writes as `Enabled` or `Disabled`. */
+const enabled = (value: unknown, what: string): boolean => {
+	if (value !== 'Enabled' && value !== 'Disabled') throw new Error(`tofu: the template's ${what} is neither Enabled nor Disabled`)
+	return value === 'Enabled'
+}
+
+/** The database's settings, read out of the platform's group's template. */
+function databaseFacts(template: AzureGroupTemplate): AzureFoundationFacts['database'] {
+	const server = platformResource(template, 'Microsoft.DBforPostgreSQL/flexibleServers')
+	const properties = record(server['properties'], 'database server')
+	const sku = record(server['sku'], 'database size')
+	const tier = DATABASE_TIERS[text(sku['tier'], 'database tier')]
+	if (tier === undefined) throw new Error("tofu: the database's tier is not one the module's provider names")
+	const storage = record(properties['storage'], 'database storage')
+	const backup = record(properties['backup'], 'database backup')
+	const auth = record(properties['authConfig'], 'database sign-in')
+	// The module writes neither: a template that turns one on is one it no longer follows.
+	if (record(properties['highAvailability'], 'database availability')['mode'] !== 'Disabled') throw new Error('tofu: the database has a standby')
+	if (!enabled(auth['passwordAuth'], 'password sign-in') || enabled(auth['activeDirectoryAuth'], 'directory sign-in')) {
+		throw new Error('tofu: the database takes another sign-in than a password')
+	}
+	const password = template.parameters[DATABASE_PASSWORD_PARAMETER]
+	return {
+		subnet: subnetFacts(template, PLATFORM_DATABASE_SUBNET),
+		zone: text(platformResource(template, 'Microsoft.Network/privateDnsZones')['name'], 'zone name'),
+		admin: text(properties['administratorLogin'], 'database administrator'),
+		version: text(properties['version'], 'database version'),
+		sku: `${tier}_${text(sku['name'], 'database size')}`,
+		storage_mb: count(storage['storageSizeGB'], 'database storage') * 1024,
+		auto_grow: enabled(storage['autoGrow'], 'storage growth'),
+		backup_days: count(backup['backupRetentionDays'], 'backup days'),
+		geo_redundant_backup: enabled(backup['geoRedundantBackup'], 'geo-redundant backup'),
+		password_min_length: count(password?.minLength, 'password length'),
+		password_max_length: count(password?.maxLength, 'password length'),
+	}
+}
+
+/** The platform's network, environment and logs, read out of the platform's group's template. */
+function platformFacts(template: AzureGroupTemplate): AzureFoundationFacts['platform'] {
 	const one = (type: string): { readonly name: string; readonly properties: Resource } => {
-		const resource = only(resources.filter((entry) => entry['type'] === type), type)
+		const resource = platformResource(template, type)
 		return { name: text(resource['name'], `${type} name`), properties: record(resource['properties'], type) }
 	}
 	const network = one('Microsoft.Network/virtualNetworks')
@@ -87,17 +174,10 @@ function platformFacts(model: AzureInstallationModel): AzureFoundationFacts['pla
 	const setting = one('Microsoft.Insights/diagnosticSettings')
 	const names = new Set([network, environment, workspace, setting].map((resource) => resource.name))
 	if (names.size !== 1) throw new Error("tofu: the platform's resources have more than one name")
-	const subnet = only(network.properties['subnets'], 'platform subnets')
-	const subnetProperties = record(subnet['properties'], 'environment subnet')
-	const delegation = record(only(subnetProperties['delegations'], 'subnet delegations')['properties'], 'subnet delegation')
 	const profile = only(environment.properties['workloadProfiles'], 'workload profiles')
 	return {
 		name: network.name,
-		environment_subnet: {
-			name: text(subnet['name'], 'subnet name'),
-			delegation: text(delegation['serviceName'], 'delegated service'),
-			default_outbound_access: flag(subnetProperties['defaultOutboundAccess'], 'outbound access'),
-		},
+		environment_subnet: subnetFacts(template, PLATFORM_ENVIRONMENT_SUBNET),
 		workload_profile: { name: text(profile['name'], 'profile name'), type: text(profile['workloadProfileType'], 'profile type') },
 		logs_destination: text(record(environment.properties['appLogsConfiguration'], 'logs configuration')['destination'], 'logs destination'),
 		workspace: {
@@ -147,7 +227,8 @@ export function azureFoundationFacts(): AzureFoundationFacts {
 			anonymous_pull_enabled: flag(registryProperties['anonymousPullEnabled'], 'anonymous pull'),
 			role_assignment_mode: text(registryProperties['roleAssignmentMode'], 'role assignment mode'),
 		},
-		platform: platformFacts(witness),
+		platform: platformFacts(azurePlatformGroupTemplate(witness)),
+		database: databaseFacts(azurePlatformGroupTemplate(witness)),
 		coordinates_version: AZURE_COORDINATES_VERSION,
 	}
 }

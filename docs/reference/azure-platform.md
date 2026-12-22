@@ -43,7 +43,11 @@ The design this page serves is [ADR-0096](../decisions/0096-the-azure-provider-c
     identity and what the platform's own services will run in: a virtual network of its own, not peered with the
     applications' and on a range that does not overlap it (`10.81.0.0/16` unless named), a managed environment in the
     network's first /24, and a Log Analytics workspace that a diagnostic setting sends the environment's console and
-    system logs to for 30 days. No workspace key is used, and the workspace takes none;
+    system logs to for 30 days. No workspace key is used, and the workspace takes none.
+    In the network's second /24 is the database the services will share (`installation/platform-database.ts`): one
+    PostgreSQL 17 Flexible Server (`<registry>-platform` unless named) with a private DNS zone linked to that network
+    alone, no public endpoint and 7 days of backups. The deployment asks for its administrator's password as a secure
+    parameter; no template, output or coordinate holds it;
   - the applications' group holds the virtual network, the registry in the `AbacRepositoryPermissions` mode, a custom
     role of the group with the actions Control's clients call and no other (`CONTROL_ACTIONS` in
     `installation/template.ts`), the right to assign one role, the repository reader, on the registry, and the
@@ -57,7 +61,8 @@ The design this page serves is [ADR-0096](../decisions/0096-the-azure-provider-c
   test (`tofu.live.test.ts`, gated on `FABRIKA_TEST_TOFU_BIN`) is in no CI job yet: the lock file and a green
   `tofu test` come before the first live installation.
 
-Not built: the platform's own services on Azure (IAM, Control, Operations, their database and storage), the
+Not built: the platform's own services on Azure (IAM, Control, Operations, their users and databases in the server, and
+their storage), the
 namespace's proxy app with its hosts and certificates (a namespace has no public entry point yet), the database, jobs
 and files of a contract, and `platform install`, `upgrade` and `admin`. So no installation runs yet. The order they
 are built in is [backlog item 326](../backlog/326-the-azure-provider-to-a-first-real-installation.md).
@@ -214,7 +219,10 @@ Open points of the foundation:
     no other, and what a second deployment does to existing subnets.
     In the platform's group: that the managed environment comes up in its subnet, that a container's output arrives in
     the workspace through the diagnostic setting while local authentication is off, that the environment reaches the
-    internet, and that a second deployment leaves the platform's subnet, which the template does write, in place.
+    internet, and that a second deployment leaves the platform's subnets, which the template does write, in place.
+    That the database comes up in its delegated subnet, that a container of the environment reaches it by
+    `<server>.postgres.database.azure.com` over TLS, and that the applications' network neither resolves nor reaches it.
+    What a second deployment does once Azure has grown the server's storage past the template's 32 GiB.
 11. Isolation: from a container in namespace A, an app of namespace B is unreachable by its internal name and by an
     address of B's subnet; and from the internet, no app of either is reachable through its environment's public
     address.

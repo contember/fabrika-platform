@@ -85,6 +85,37 @@ variable "platform_address_space" {
   }
 }
 
+variable "database_server" {
+  description = "The platform's PostgreSQL server, whose name is unique in Azure. The registry's name with -platform unless named."
+  type        = string
+  default     = null
+
+  validation {
+    condition     = var.database_server == null || can(regex("^[a-z0-9]+(-[a-z0-9]+)*$", var.database_server)) && try(length(var.database_server) >= 3 && length(var.database_server) <= 63, false)
+    error_message = "database_server is 3 to 63 lowercase letters, digits and single hyphens."
+  }
+}
+
+# Ephemeral, so neither a plan file nor the state holds it. Give it in TF_VAR_database_admin_password, never in a file.
+variable "database_admin_password" {
+  description = "The database administrator's password, which the operator keeps: fabrika stores it nowhere."
+  type        = string
+  sensitive   = true
+  ephemeral   = true
+
+  # The lengths are the template's parameter's.
+  validation {
+    condition     = length(var.database_admin_password) >= local.database.password_min_length && length(var.database_admin_password) <= local.database.password_max_length
+    error_message = "database_admin_password is 32 to 128 characters."
+  }
+}
+
+variable "database_admin_password_version" {
+  description = "Raise it by one whenever database_admin_password changes: a write-only value is not compared."
+  type        = number
+  default     = 1
+}
+
 variable "control_identity" {
   description = "The user-assigned identity Control acts as."
   type        = string

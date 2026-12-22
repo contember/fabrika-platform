@@ -31,7 +31,7 @@ resource "azurerm_subnet" "environment" {
   default_outbound_access_enabled = local.platform.environment_subnet.default_outbound_access
 
   delegation {
-    name = "fabrika-environment"
+    name = local.platform.environment_subnet.delegation_name
 
     service_delegation {
       name    = local.platform.environment_subnet.delegation
@@ -40,6 +40,8 @@ resource "azurerm_subnet" "environment" {
   }
 }
 
+# Its two shared keys are in the state: the provider exports them with the resource. They open nothing while local
+# authentication is off, and they would again if someone turned it on.
 resource "azurerm_log_analytics_workspace" "platform" {
   name                         = local.platform.name
   location                     = var.location
@@ -50,7 +52,7 @@ resource "azurerm_log_analytics_workspace" "platform" {
 }
 
 # External, as a namespace's: the platform's proxy is the one app with a public ingress. It hands its logs to Azure
-# Monitor, so no workspace key is in it or in the state on its account.
+# Monitor and holds no workspace key.
 resource "azurerm_container_app_environment" "platform" {
   name                           = local.platform.name
   location                       = var.location

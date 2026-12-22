@@ -33,7 +33,10 @@ const GROUP_ID = `/subscriptions/${SUBSCRIPTION}/resourceGroups/${GROUP}`
 const PLATFORM_GROUP_ID = `/subscriptions/${SUBSCRIPTION}/resourceGroups/${MODEL.platformResourceGroup}`
 const REGISTRY_ID = `${GROUP_ID}/providers/Microsoft.ContainerRegistry/registries/${REGISTRY}`
 const IDENTITY_ID = `${PLATFORM_GROUP_ID}/providers/Microsoft.ManagedIdentity/userAssignedIdentities/fabrika-control`
-const SUBNET_ID = `${PLATFORM_GROUP_ID}/providers/Microsoft.Network/virtualNetworks/fabrika-platform/subnets/environment`
+const NETWORK_ID = `${PLATFORM_GROUP_ID}/providers/Microsoft.Network/virtualNetworks/fabrika-platform`
+const SUBNET_ID = `${NETWORK_ID}/subnets/environment`
+const DATABASE_SUBNET_ID = `${NETWORK_ID}/subnets/database`
+const ZONE_ID = `${PLATFORM_GROUP_ID}/providers/Microsoft.Network/privateDnsZones/fabrika-platform.private.postgres.database.azure.com`
 const ENVIRONMENT_ID = `${PLATFORM_GROUP_ID}/providers/Microsoft.App/managedEnvironments/fabrika-platform`
 const WORKSPACE_ID = `${PLATFORM_GROUP_ID}/providers/Microsoft.OperationalInsights/workspaces/fabrika-platform`
 const ROLE_ID = `/subscriptions/${SUBSCRIPTION}/providers/Microsoft.Authorization/roleDefinitions/11111111-2222-4333-8444-555555555555`
@@ -63,6 +66,7 @@ const EXPECTED: AzureCoordinates = parseAzureCoordinates({
 		location: LOCATION,
 		registry: REGISTRY,
 		virtualNetwork: 'fabrika',
+		databaseServer: MODEL.databaseServer,
 		control: { clientId: CLIENT_ID, identityId: IDENTITY_ID },
 	},
 })
@@ -105,12 +109,62 @@ function expectedDocuments(): Readonly<Record<string, unknown>> {
 	}
 }
 
+/** A subnet of the platform's network against the one of that name in the template. */
+function subnetAssertions(name: string): string[] {
+	const subnets = field(ofType('Microsoft.Network/virtualNetworks', PLATFORM)[0], 'properties', 'subnets')
+	const subnet: unknown = Array.isArray(subnets) ? subnets.find((entry) => field(entry, 'name') === name) : undefined
+	if (subnet === undefined) throw new Error(`tofu.live.test.ts: the template holds no subnet ${name}`)
+	const address = `azurerm_subnet.${name}`
+	const delegation = field(subnet, 'properties', 'delegations', 0)
+	const endpoints = field(subnet, 'properties', 'serviceEndpoints') ?? []
+	if (!Array.isArray(endpoints)) throw new Error(`tofu.live.test.ts: the endpoints of ${name} are not a list`)
+	return [
+		equal(`${address}.name`, name),
+		equal(`${address}.resource_group_name`, MODEL.platformResourceGroup),
+		equal(`one(${address}.address_prefixes)`, String(field(subnet, 'properties', 'addressPrefix'))),
+		equal(`${address}.default_outbound_access_enabled`, Boolean(field(subnet, 'properties', 'defaultOutboundAccess'))),
+		equal(`${address}.delegation[0].name`, String(field(delegation, 'name'))),
+		equal(`${address}.delegation[0].service_delegation[0].name`, String(field(delegation, 'properties', 'serviceName'))),
+		assertion(
+			`toset([for endpoint in ${address}.service_endpoint : endpoint.service]) == toset([${
+				endpoints.map((entry) => hcl(String(field(entry, 'service')))).join(', ')
+			}])`,
+			`the service endpoints of ${name} differ from the template's`,
+		),
+	]
+}
+
+/** The database, its zone and its subnet, each argument against the platform's group's template. */
+function databaseAssertions(): string[] {
+	const server = ofType('Microsoft.DBforPostgreSQL/flexibleServers', PLATFORM)[0]
+	const properties = (...path: readonly string[]): unknown => field(server, 'properties', ...path)
+	const address = 'azurerm_postgresql_flexible_server.platform'
+	return [
+		...subnetAssertions('database'),
+		equal('azurerm_private_dns_zone.database.name', String(field(ofType('Microsoft.Network/privateDnsZones', PLATFORM)[0], 'name'))),
+		equal('azurerm_private_dns_zone.database.resource_group_name', MODEL.platformResourceGroup),
+		equal('azurerm_private_dns_zone_virtual_network_link.database.private_dns_zone_id', ZONE_ID),
+		equal('azurerm_private_dns_zone_virtual_network_link.database.virtual_network_id', NETWORK_ID),
+		equal(`${address}.name`, String(field(server, 'name'))),
+		equal(`${address}.resource_group_name`, MODEL.platformResourceGroup),
+		equal(`${address}.sku_name`, `B_${String(field(server, 'sku', 'name'))}`),
+		equal(`${address}.version`, String(properties('version'))),
+		equal(`${address}.administrator_login`, String(properties('administratorLogin'))),
+		equal(`${address}.storage_mb`, Number(properties('storage', 'storageSizeGB')) * 1024),
+		equal(`${address}.auto_grow_enabled`, properties('storage', 'autoGrow') === 'Enabled'),
+		equal(`${address}.backup_retention_days`, Number(properties('backup', 'backupRetentionDays'))),
+		equal(`${address}.geo_redundant_backup_enabled`, properties('backup', 'geoRedundantBackup') === 'Enabled'),
+		equal(`${address}.delegated_subnet_id`, DATABASE_SUBNET_ID),
+		equal(`${address}.private_dns_zone_id`, ZONE_ID),
+		equal(`${address}.public_network_access_enabled`, false),
+		assertion(`${address}.administrator_password == null`, "the administrator's password is in the state"),
+	]
+}
+
 /** The platform's network, environment and logs, each argument against the platform's group's template. */
 function platformAssertions(): string[] {
 	const properties = (type: string): unknown => field(ofType(type, PLATFORM)[0], 'properties')
 	const network = properties('Microsoft.Network/virtualNetworks')
-	const subnet = field(network, 'subnets', 0)
-	const delegation = field(subnet, 'properties', 'delegations', 0)
 	const environment = properties('Microsoft.App/managedEnvironments')
 	const workspace = properties('Microsoft.OperationalInsights/workspaces')
 	const categories = field(properties('Microsoft.Insights/diagnosticSettings'), 'logs')
@@ -127,12 +181,7 @@ function platformAssertions(): string[] {
 			equal(`${resource}.platform.resource_group_name`, MODEL.platformResourceGroup)
 		),
 		equal('one(azurerm_virtual_network.platform.address_space)', String(field(network, 'addressSpace', 'addressPrefixes', 0))),
-		equal('azurerm_subnet.environment.name', String(field(subnet, 'name'))),
-		equal('azurerm_subnet.environment.resource_group_name', MODEL.platformResourceGroup),
-		equal('one(azurerm_subnet.environment.address_prefixes)', String(field(subnet, 'properties', 'addressPrefix'))),
-		equal('azurerm_subnet.environment.default_outbound_access_enabled', Boolean(field(subnet, 'properties', 'defaultOutboundAccess'))),
-		equal('azurerm_subnet.environment.delegation[0].name', String(field(delegation, 'name'))),
-		equal('azurerm_subnet.environment.delegation[0].service_delegation[0].name', String(field(delegation, 'properties', 'serviceName'))),
+		...subnetAssertions('environment'),
 		equal('azurerm_container_app_environment.platform.infrastructure_subnet_id', SUBNET_ID),
 		equal('azurerm_container_app_environment.platform.internal_load_balancer_enabled', Boolean(field(environment, 'vnetConfiguration', 'internal'))),
 		equal('azurerm_container_app_environment.platform.zone_redundancy_enabled', Boolean(field(environment, 'zoneRedundant'))),
@@ -156,7 +205,7 @@ function platformAssertions(): string[] {
 	]
 }
 
-/** The test file: one plan against the mocks with every comparison, and four refusals of a choice. */
+/** The test file: one plan against the mocks with every comparison, and five refusals of a choice. */
 function parityTest(): string {
 	const [registry] = ofType('Microsoft.ContainerRegistry/registries')
 	// The template's two groups, the applications' first, each to the module's resource of it.
@@ -184,6 +233,8 @@ function parityTest(): string {
 				mock('azurerm_container_registry', { id: REGISTRY_ID }),
 				mock('azurerm_user_assigned_identity', { id: IDENTITY_ID, client_id: CLIENT_ID, principal_id: PRINCIPAL_ID }),
 				mock('azurerm_role_definition', { role_definition_resource_id: ROLE_ID }),
+				mock('azurerm_virtual_network', { id: NETWORK_ID }),
+				mock('azurerm_private_dns_zone', { id: ZONE_ID }),
 				mock('azurerm_subnet', { id: SUBNET_ID }),
 				mock('azurerm_container_app_environment', { id: ENVIRONMENT_ID }),
 				mock('azurerm_log_analytics_workspace', { id: WORKSPACE_ID }),
@@ -191,9 +242,10 @@ function parityTest(): string {
 		}}\n`,
 		// A mock's defaults hold for every resource group; the platform's gets its own id.
 		`override_resource {\n  target = azurerm_resource_group.platform\n  values = {\n    id = ${hcl(PLATFORM_GROUP_ID)}\n  }\n}\n`,
+		`override_resource {\n  target = azurerm_subnet.database\n  values = {\n    id = ${hcl(DATABASE_SUBNET_ID)}\n  }\n}\n`,
 		`variables {\n  subscription_id = ${hcl(SUBSCRIPTION)}\n  resource_group  = ${hcl(GROUP)}\n  location        = ${
 			hcl(LOCATION)
-		}\n  registry        = ${hcl(REGISTRY)}\n}\n`,
+		}\n  registry        = ${hcl(REGISTRY)}\n  database_admin_password = ${hcl('Aa1'.repeat(12))}\n}\n`,
 		`run "parity" {\n  command = plan\n${
 			[
 				...groups.flatMap((group) => [
@@ -227,6 +279,7 @@ function parityTest(): string {
 				...assigned('role_assigner', ROLE_ASSIGNER_ROLE, 'role-assigner'),
 				...assigned('repository_writer', REPOSITORY_WRITER_ROLE, 'repository-writer'),
 				...platformAssertions(),
+				...databaseAssertions(),
 				document(`output.${AZURE_COORDINATES_OUTPUT}`, 'coordinates'),
 			].join('')
 		}}\n`,
@@ -238,6 +291,7 @@ function parityTest(): string {
 		}\n  }\n  expect_failures = [azurerm_resource_group.platform]\n}\n`,
 		// Inside the applications' default range, under its own longer prefix.
 		`run "refuses_overlapping_networks" {\n  command = plan\n  variables {\n    platform_address_space = "10.80.4.0/22"\n  }\n  expect_failures = [azurerm_virtual_network.platform]\n}\n`,
+		`run "refuses_a_short_database_password" {\n  command = plan\n  variables {\n    database_admin_password = "Aa1Aa1Aa1"\n  }\n  expect_failures = [var.database_admin_password]\n}\n`,
 	].join('\n')
 }
 
@@ -274,6 +328,6 @@ describe.skipIf(TOFU === '')('the OpenTofu installation module', () => {
 		expectSuccess(await run(['validate'], dir))
 		const tested = await run(['test'], dir)
 		expectSuccess(tested)
-		expect(tested.output).toContain('5 passed, 0 failed')
+		expect(tested.output).toContain('6 passed, 0 failed')
 	}, 600_000)
 })

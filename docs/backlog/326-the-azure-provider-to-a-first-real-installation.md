@@ -28,9 +28,10 @@ In the order an operator meets them; each is done when its part of the reference
    (`packages/provider-azure/tofu/`) and both forms answer the `fabrika_coordinates` envelope, read strictly; the
    module still needs its lock file and its parity test in CI's `tofu` job, which need a machine where tofu reaches
    the registry. The platform has a resource group of its own, which Control's custom role does not reach, with
-   Control's identity in it, the platform's network, its Container Apps environment and its logs. Missing in that
-   group: PostgreSQL Flexible Server (VNet-integrated, its delegated subnet and private DNS zone), the storage account
-   with Control's run logs and Operations' blobs, one identity per platform service with its roles, each in both forms with the module's rights generated from the same renderer.
+   Control's identity in it, the platform's network, its Container Apps environment, its logs and its PostgreSQL
+   Flexible Server. Missing in that group: the storage account with Control's run logs and Operations' blobs, and one
+   identity per platform service with its roles, each in both forms with the module's rights generated from the same
+   renderer.
 2. **No object store on Blob Storage** (shared prerequisite N6 in [cloud-providers.md](../ideas/cloud-providers.md)):
    the platform's run logs and Operations' payloads have no Azure `BlobStore`, so the platform's services cannot start
    on Azure. Over the Blob REST API with the managed identity's Entra tokens.
@@ -41,7 +42,9 @@ In the order an operator meets them; each is done when its part of the reference
 4. **No `platform install`, `upgrade`, `admin` or `init`**: the applier, the sidecar repository and its workflow, the
    deployer identity with a GitHub OIDC federated credential.
 5. **No namespace proxy**: no public entry to an application, no custom domains or managed certificates, no
-   `republish`.
+   `republish`. **And no application logs**: a namespace's environment hands its logs to Azure Monitor and nothing makes
+   the diagnostic setting that would keep them. Control makes one with the environment, into a workspace of the
+   applications' group, with the actions that takes in its role.
 6. **A contract with a database, jobs or files is refused**: the environment's database in the Flexible Server, the
    provisioning credential in the migration job, cron in the serving process (N7), files on the N6 store.
 7. **No suite runs the module or the checks**: the OpenTofu module planned against a mock provider in CI (as

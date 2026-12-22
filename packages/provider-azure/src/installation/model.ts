@@ -19,6 +19,11 @@ export const AZURE_DEFAULT_CONTROL_IDENTITY = 'fabrika-control'
 /** The platform's group, when the operator names none: the applications' group's name with this suffix. */
 export const AZURE_PLATFORM_GROUP_SUFFIX = '-platform'
 
+/** The database server, when the operator names none: the registry's name, unique in Azure already, with this suffix. */
+export const AZURE_DATABASE_SERVER_SUFFIX = '-platform'
+/** A Flexible Server's name: 3 to 63 lowercase letters, digits and single hyphens. */
+export const DATABASE_SERVER = /^(?=.{3,63}$)[a-z0-9]+(?:-[a-z0-9]+)*$/
+
 /** An IPv4 range of /16 to /22 on a network address: room for 32 to 2048 namespaces of a /27 each. */
 const ADDRESS_SPACE = /^(?:\d{1,3}\.){3}\d{1,3}\/(?:1[6-9]|2[0-2])$/
 
@@ -38,6 +43,8 @@ export interface AzureInstallationModel {
 	 * once it holds a database, and two that overlap can never be peered.
 	 */
 	readonly platformAddressSpace: string
+	/** The platform's PostgreSQL Flexible Server, in the platform's group; its name is unique in Azure. */
+	readonly databaseServer: string
 	/** The user-assigned identity Control acts as, in the platform's group. */
 	readonly controlIdentity: string
 }
@@ -47,11 +54,12 @@ export type AzureInstallationChoices = Pick<AzureInstallationModel, 'location' |
 	readonly virtualNetwork?: string
 	readonly addressSpace?: string
 	readonly platformAddressSpace?: string
+	readonly databaseServer?: string
 	readonly controlIdentity?: string
 }
 
 /** The /24 subnets of the platform's network, by their place in its range. A /22, the smallest range, holds four. */
-const PLATFORM_SUBNETS = { environment: 0 } as const
+const PLATFORM_SUBNETS = { environment: 0, database: 1 } as const
 
 /** The prefix of one of the platform's subnets: the range is on its network address, so the third octet has room for all. */
 export function platformSubnetPrefix(model: Pick<AzureInstallationModel, 'platformAddressSpace'>, subnet: keyof typeof PLATFORM_SUBNETS): string {
@@ -82,6 +90,7 @@ export function azureInstallationModel(choices: AzureInstallationChoices): Azure
 		virtualNetwork: choices.virtualNetwork ?? AZURE_DEFAULT_VIRTUAL_NETWORK,
 		addressSpace: choices.addressSpace ?? AZURE_DEFAULT_ADDRESS_SPACE,
 		platformAddressSpace: choices.platformAddressSpace ?? AZURE_DEFAULT_PLATFORM_ADDRESS_SPACE,
+		databaseServer: choices.databaseServer ?? `${choices.registry}${AZURE_DATABASE_SERVER_SUFFIX}`,
 		controlIdentity: choices.controlIdentity ?? AZURE_DEFAULT_CONTROL_IDENTITY,
 	}
 	const refuse = (what: string): never => {
@@ -109,6 +118,7 @@ export function azureInstallationModel(choices: AzureInstallationChoices): Azure
 	if (overlap(model.addressSpace, model.platformAddressSpace)) {
 		refuse("the platform's address space overlaps the applications': name a range apart from it")
 	}
+	if (!DATABASE_SERVER.test(model.databaseServer)) refuse('the database server is not 3 to 63 lowercase letters, digits and single hyphens')
 	if (!IDENTITY_NAME.test(model.controlIdentity)) refuse("Control's identity is not a name")
 	return model
 }

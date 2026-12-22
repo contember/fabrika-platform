@@ -16,12 +16,13 @@ Commands:
   fabrika platform plan  --provider=azure --location=<location> --resource-group=<name> --registry=<name>
                          [--platform-resource-group=<name>] [--virtual-network=<name>]
                          [--address-space=<a /16 to /22>] [--platform-address-space=<a /16 to /22>]
-                         [--control-identity=<name>]
+                         [--database-server=<name>] [--control-identity=<name>]
 
 \`plan\` prints the Resource Manager template of the installation's foundation (its two resource groups, the virtual
-network, the registry, Control's identity and its rights, and the network, the managed environment and the logs of the
-platform's own services) and calls nothing. The template is deployed at the
-subscription, names none, and its outputs name it. Each option is also read from the variable beside it:
+network, the registry, Control's identity and its rights, and the network, the managed environment, the logs and the
+database of the platform's own services) and calls nothing. The template is deployed at the subscription, names none,
+and its outputs name it. The deployment asks for the database administrator's password; \`plan\` never does.
+Each option is also read from the variable beside it:
   --location                 FABRIKA_AZURE_LOCATION                  such as germanywestcentral
   --resource-group           FABRIKA_AZURE_RESOURCE_GROUP            the applications' group, which Control acts in
   --registry                 FABRIKA_AZURE_REGISTRY                  5 to 50 lowercase letters and digits, unique in Azure
@@ -29,6 +30,7 @@ subscription, names none, and its outputs name it. Each option is also read from
   --virtual-network          FABRIKA_AZURE_VIRTUAL_NETWORK           fabrika unless named
   --address-space            FABRIKA_AZURE_ADDRESS_SPACE             10.80.0.0/16 unless named
   --platform-address-space   FABRIKA_AZURE_PLATFORM_ADDRESS_SPACE    10.81.0.0/16 unless named, apart from --address-space
+  --database-server          FABRIKA_AZURE_DATABASE_SERVER           unique in Azure, <registry>-platform unless named
   --control-identity         FABRIKA_AZURE_CONTROL_IDENTITY          fabrika-control unless named
 `
 
@@ -46,6 +48,7 @@ const PLAN_OPTIONS = {
 	'virtual-network': 'FABRIKA_AZURE_VIRTUAL_NETWORK',
 	'address-space': 'FABRIKA_AZURE_ADDRESS_SPACE',
 	'platform-address-space': 'FABRIKA_AZURE_PLATFORM_ADDRESS_SPACE',
+	'database-server': 'FABRIKA_AZURE_DATABASE_SERVER',
 	'control-identity': 'FABRIKA_AZURE_CONTROL_IDENTITY',
 } as const
 
@@ -84,6 +87,7 @@ export function parseAzurePlanArgs(
 	const virtualNetwork = read('virtual-network')
 	const addressSpace = read('address-space')
 	const platformAddressSpace = read('platform-address-space')
+	const databaseServer = read('database-server')
 	const controlIdentity = read('control-identity')
 	return {
 		location: required('location'),
@@ -93,6 +97,7 @@ export function parseAzurePlanArgs(
 		...(virtualNetwork === undefined ? {} : { virtualNetwork }),
 		...(addressSpace === undefined ? {} : { addressSpace }),
 		...(platformAddressSpace === undefined ? {} : { platformAddressSpace }),
+		...(databaseServer === undefined ? {} : { databaseServer }),
 		...(controlIdentity === undefined ? {} : { controlIdentity }),
 	}
 }

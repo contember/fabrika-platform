@@ -6,12 +6,17 @@ export type Json = string | number | boolean | null | readonly Json[] | { readon
 export type TemplateResource = { readonly [key: string]: Json }
 export type TemplateOutputs = { readonly [name: string]: { readonly type: string; readonly value: Json } }
 
-// A type alias, not an interface, so a group's template is itself a `Json` value its deployment carries.
+/** A template's parameters. A `securestring`'s value stays out of the deployment's history. */
+export type TemplateParameters = {
+	readonly [name: string]: { readonly type: 'string' | 'securestring'; readonly minLength?: number; readonly maxLength?: number }
+}
+
+// Type aliases, not interfaces, so a group's template is itself a `Json` value its deployment carries.
 /** A template deployed into one resource group: each group's nested template. */
 export type AzureGroupTemplate = {
 	readonly $schema: string
 	readonly contentVersion: string
-	readonly parameters: { readonly [name: string]: { readonly type: string } }
+	readonly parameters: TemplateParameters
 	readonly resources: readonly TemplateResource[]
 	readonly outputs: TemplateOutputs
 }

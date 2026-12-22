@@ -24,7 +24,8 @@ The foundation the template holds:
 - the applications' resource group, which holds nothing else: Control's role covers every container app, job and
   identity in it;
 - the platform's resource group, which Control's role does not reach, with Control's user-assigned identity in it and, in
-  `platform.tf`, the platform's own network, managed environment, Log Analytics workspace and diagnostic setting;
+  `platform.tf`, the platform's own network, managed environment, Log Analytics workspace and diagnostic setting,
+  and in `database.tf` its PostgreSQL server with the server's subnet and private DNS zone;
 - the virtual network with no subnet of its own; every subnet in it is a namespace's, made by Control, and the module
   ignores them (`ignore_changes = [subnet]`) so an apply never removes one;
 - the registry, in the ABAC repository mode, with no admin user and no anonymous pull;
@@ -41,19 +42,28 @@ tofu apply -var-file=installation.tfvars
 ```
 
 `installation.tfvars` names `subscription_id`, `resource_group`, `location` and `registry`;
-`platform_resource_group`, `virtual_network`, `address_space`, `platform_address_space` and `control_identity` have the
-template path's defaults.
+`platform_resource_group`, `virtual_network`, `address_space`, `platform_address_space`, `database_server` and
+`control_identity` have the template path's defaults.
 Each is held to the form the installation model holds it to. Applying needs what the template's deployment needs: the
 right to create resource groups in the subscription and to define and assign roles in them (Owner, or User Access
 Administrator beside Contributor).
 
-The output `fabrika_coordinates` is the envelope fabrika reads (`readAzureCoordinates` in
-`src/installation/coordinates.ts`): the subscription, both groups, the location, the registry, the virtual network and
-Control's identity. It holds no credential. `tofu output -json` prints it.
+**The database administrator's password** comes from `TF_VAR_database_admin_password`, never from a file: 32 to 128
+letters and digits, with a capital letter, a small one and a digit. The variable is ephemeral and the server's argument
+write-only, so neither a plan file nor the state holds it, and every plan asks for it. To change it, raise
+`database_admin_password_version` in the same apply.
 
-Removing either resource group or the registry ends the installation: every namespace's environment, every image and
-Control's identity are in them. All three are under `prevent_destroy`, so a plan that would delete or replace one (a
-changed `resource_group`, `platform_resource_group`, `location` or `registry` among them) stops. Removing the installation on purpose means editing the module.
+**Keep the state private all the same.** It holds the Log Analytics workspace's two shared keys, which the provider
+exports. They open nothing while the workspace's local authentication is off, as the module keeps it.
+
+The output `fabrika_coordinates` is the envelope fabrika reads (`readAzureCoordinates` in
+`src/installation/coordinates.ts`): the subscription, both groups, the location, the registry, the virtual network, the
+database server's name and Control's identity. It holds no credential. `tofu output -json` prints it.
+
+Removing either resource group, the registry or the database server ends the installation: every namespace's
+environment, every image, Control's identity and the platform's data are in them. All four are under `prevent_destroy`,
+so a plan that would delete or replace one (a changed `resource_group`, `platform_resource_group`, `location`,
+`registry` or `database_server` among them) stops. Removing the installation on purpose means editing the module.
 
 The registry leaves anonymous pull to the provider's default, off. A precondition stops the plan if
 `generated/foundation.json` ever asks for another tier or for anonymous pull, since the module would not apply it.
@@ -61,6 +71,6 @@ The registry leaves anonymous pull to the provider's default, off. A preconditio
 ## Generated, never edited
 
 `installation/generated/foundation.json` holds the custom role's actions, both conditions, the built-in role ids,
-the registry's settings and those of the platform's network, environment and logs, read out of the rendered template; `bun run --filter @fabrika/provider-azure tofu:foundation`
+the registry's settings and those of the platform's network, environment, logs and database, read out of the rendered template; `bun run --filter @fabrika/provider-azure tofu:foundation`
 rewrites it, and `src/tofu/__tests__/foundation.test.ts` fails while it is stale. A change to the template's rights
 regenerates it in the same commit.

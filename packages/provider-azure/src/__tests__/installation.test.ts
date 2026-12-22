@@ -6,6 +6,7 @@ import { REPOSITORY_READER_ROLE } from '../azure/placement'
 import { azurePlanOutput, installationCli, parseAzurePlanArgs, readAzureInstallationGuide } from '../installation'
 import type { AzureGroupTemplate } from '../installation/group-template'
 import { type AzureInstallationChoices, azureInstallationModel, platformSubnetPrefix } from '../installation/model'
+import { azureDatabaseHost } from '../installation/platform-database'
 import { azurePlatformGroupTemplate } from '../installation/platform-template'
 import {
 	AZURE_APPLICATIONS_DEPLOYMENT,
@@ -36,6 +37,7 @@ describe('the installation model', () => {
 			virtualNetwork: 'fabrika',
 			addressSpace: '10.80.0.0/16',
 			platformAddressSpace: '10.81.0.0/16',
+			databaseServer: 'fabrikaprod-platform',
 			controlIdentity: 'fabrika-control',
 		})
 		expect(azureInstallationModel({ ...choices, platformResourceGroup: 'fabrika-core' }).platformResourceGroup).toBe('fabrika-core')
@@ -59,6 +61,9 @@ describe('the installation model', () => {
 			[{ platformAddressSpace: '10.80.0.0/16' }, 'overlaps'],
 			[{ platformAddressSpace: '10.80.252.0/22' }, 'overlaps'],
 			[{ addressSpace: '10.81.252.0/22' }, 'overlaps'],
+			[{ databaseServer: 'Fabrika_DB' }, 'database server'],
+			[{ databaseServer: 'db--one' }, 'database server'],
+			[{ databaseServer: 'd'.repeat(64) }, 'database server'],
 			[{ controlIdentity: "id']" }, "Control's identity"],
 		]
 		for (const [change, named] of cases) {
@@ -106,7 +111,7 @@ describe('the foundation template', () => {
 			name: AZURE_PLATFORM_DEPLOYMENT,
 			resourceGroup: 'fabrika-prod-platform',
 			dependsOn: ["[subscriptionResourceId('Microsoft.Resources/resourceGroups', 'fabrika-prod-platform')]"],
-			properties: { mode: 'Incremental', expressionEvaluationOptions: { scope: 'inner' }, parameters: {} },
+			properties: { mode: 'Incremental', expressionEvaluationOptions: { scope: 'inner' } },
 		})
 		expect(JSON.stringify(first?.['properties'])).toContain(JSON.stringify(platform))
 		const platformGroup = "format('/subscriptions/{0}/resourceGroups/{1}', subscription().subscriptionId, 'fabrika-prod-platform')"
@@ -137,7 +142,7 @@ describe('the foundation template', () => {
 	})
 
 	test("holds Control's identity in the platform's group, out of the applications' group", () => {
-		expect(platform.resources).toHaveLength(5)
+		expect(platform.resources).toHaveLength(8)
 		expect(ofType('Microsoft.ManagedIdentity/userAssignedIdentities', platform)).toMatchObject([{ name: 'fabrika-control' }])
 		expect(ofType('Microsoft.ManagedIdentity/userAssignedIdentities')).toEqual([])
 		expect(Object.keys(platform.outputs).sort()).toEqual(['controlClientId', 'controlIdentityId', 'controlPrincipalId'])
@@ -156,6 +161,14 @@ describe('the foundation template', () => {
 						{
 							name: 'environment',
 							properties: { addressPrefix: '10.81.0.0/24', delegations: [{ properties: { serviceName: 'Microsoft.App/environments' } }] },
+						},
+						{
+							name: 'database',
+							properties: {
+								addressPrefix: '10.81.1.0/24',
+								serviceEndpoints: [{ service: 'Microsoft.Storage' }],
+								delegations: [{ properties: { serviceName: 'Microsoft.DBforPostgreSQL/flexibleServers' } }],
+							},
 						},
 					],
 				},
@@ -188,6 +201,42 @@ describe('the foundation template', () => {
 		])
 		// No key of the workspace is read anywhere in the template.
 		expect(JSON.stringify(foundation)).not.toMatch(/listKeys|sharedKey/i)
+	})
+
+	test("holds the database in the platform's network, with its zone linked first", () => {
+		const zone = 'fabrika-platform.private.postgres.database.azure.com'
+		const network = "[resourceId('Microsoft.Network/virtualNetworks', 'fabrika-platform')]"
+		const link = `[resourceId('Microsoft.Network/privateDnsZones/virtualNetworkLinks', '${zone}', 'fabrika-platform')]`
+		expect(ofType('Microsoft.Network/privateDnsZones', platform)).toMatchObject([{ name: zone, location: 'global' }])
+		expect(ofType('Microsoft.Network/privateDnsZones/virtualNetworkLinks', platform)).toMatchObject([
+			{ name: `${zone}/fabrika-platform`, properties: { registrationEnabled: false, virtualNetwork: { id: network } } },
+		])
+		const [server] = ofType('Microsoft.DBforPostgreSQL/flexibleServers', platform)
+		expect(server).toMatchObject({
+			name: 'fabrikaprod-platform',
+			dependsOn: [network, link],
+			properties: {
+				backup: { backupRetentionDays: 7 },
+				network: {
+					delegatedSubnetResourceId: "[resourceId('Microsoft.Network/virtualNetworks/subnets', 'fabrika-platform', 'database')]",
+					privateDnsZoneArmResourceId: `[resourceId('Microsoft.Network/privateDnsZones', '${zone}')]`,
+				},
+			},
+		})
+		// Azure refuses a zone named as its server, and no server's name has a dot.
+		expect(zone).toBe(`fabrika-platform.${azureDatabaseHost('private')}`)
+	})
+
+	test("takes the database administrator's password as a secure parameter alone, and answers it nowhere", () => {
+		const parameter: AzureGroupTemplate['parameters'] = { databaseAdminPassword: { type: 'securestring', minLength: 32, maxLength: 128 } }
+		expect(foundation.parameters).toEqual(parameter)
+		expect(platform.parameters).toEqual(parameter)
+		const passed = "[parameters('databaseAdminPassword')]"
+		const [first, second] = ofType('Microsoft.Resources/deployments', foundation)
+		expect(first).toMatchObject({ properties: { parameters: { databaseAdminPassword: { value: passed } } } })
+		expect(ofType('Microsoft.DBforPostgreSQL/flexibleServers', platform)).toMatchObject([{ properties: { administratorLoginPassword: passed } }])
+		// Neither the applications' deployment nor any output names it: a secure value in an output is readable afterwards.
+		for (const place of [second, foundation.outputs, platform.outputs]) expect(JSON.stringify(place)).not.toContain('databaseAdminPassword')
 	})
 
 	test('holds the network without a subnet and the registry in the conditioned mode', () => {
@@ -289,6 +338,7 @@ describe('the commands', () => {
 		expect(parseAzurePlanArgs([...ARGV, '--platform-resource-group=fabrika-core'], variables).platformResourceGroup).toBe('fabrika-core')
 		expect(parseAzurePlanArgs(ARGV, { ...variables, FABRIKA_AZURE_PLATFORM_RESOURCE_GROUP: 'core' }).platformResourceGroup).toBe('core')
 		expect(parseAzurePlanArgs([...ARGV, '--platform-address-space=10.91.0.0/16'], variables).platformAddressSpace).toBe('10.91.0.0/16')
+		expect(parseAzurePlanArgs([...ARGV, '--database-server=fabrika-db'], variables).databaseServer).toBe('fabrika-db')
 		expect(parseAzurePlanArgs(ARGV, variables)).not.toHaveProperty('platformResourceGroup')
 	})
 

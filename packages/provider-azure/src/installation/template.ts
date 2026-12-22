@@ -4,7 +4,7 @@
 // two resource groups (`model.ts` says why two) and deploys one nested template into each, the platform's first.
 //
 // The platform's group (`azurePlatformGroupTemplate`, in `platform-template.ts`): Control's identity, and the network,
-// the managed environment and the logs of the platform's own services.
+// the managed environment, the logs and the database of the platform's own services.
 //
 // The applications' group (`azureApplicationsGroupTemplate`), given Control's principal by the platform's deployment:
 // - The virtual network, with no subnet of its own: every namespace's subnet is made in it by Control.
@@ -20,8 +20,7 @@
 //   applications' repositories (`fabrika/apps/`): a build's run reaches the registry as its caller, Control
 //   (`azure/acr.ts`), because a registry in this mode gives a run no access to itself of its own.
 //
-// NOT IN IT YET: the platform's own services (IAM, Control, Operations and their database, storage and container
-// apps), so this template makes no running installation. They go into the platform's group.
+// NOT IN IT YET: the platform's own services (IAM, Control, Operations: their storage and container apps), so this template makes no running installation. They go into the platform's group.
 //
 // UNVERIFIED, from Microsoft's template reference and none deployed: the resource groups' and deployments' API version,
 // that a nested deployment's outputs are read at the subscription by the deployment's resource id, and that an
@@ -38,8 +37,16 @@
 
 import { NETWORK_API_VERSION, REPOSITORY_READER_ROLE, ROLE_ASSIGNMENT_API_VERSION } from '../azure/placement'
 import { AZURE_COORDINATES_OUTPUT, AZURE_COORDINATES_VERSION } from './coordinates'
-import { type AzureGroupTemplate, GROUP_SCHEMA, type Json, type TemplateOutputs, type TemplateResource } from './group-template'
+import {
+	type AzureGroupTemplate,
+	GROUP_SCHEMA,
+	type Json,
+	type TemplateOutputs,
+	type TemplateParameters,
+	type TemplateResource,
+} from './group-template'
 import type { AzureInstallationModel } from './model'
+import { DATABASE_PASSWORD_PARAMETER, DATABASE_PASSWORD_PARAMETER_TYPE } from './platform-database'
 import { azurePlatformGroupTemplate } from './platform-template'
 
 export const REGISTRY_TEMPLATE_API_VERSION = '2026-11-01'
@@ -94,6 +101,7 @@ export const CONTROL_ACTIONS: readonly string[] = [
 export type AzureFoundationTemplate = {
 	readonly $schema: string
 	readonly contentVersion: string
+	readonly parameters: TemplateParameters
 	readonly resources: readonly TemplateResource[]
 	readonly outputs: TemplateOutputs
 }
@@ -252,10 +260,18 @@ export function azureFoundationTemplate(model: AzureInstallationModel): AzureFou
 	return {
 		$schema: SUBSCRIPTION_SCHEMA,
 		contentVersion: '1.0.0.0',
+		// The one value the operator gives at the deployment and not at the plan: it is a secret, so no printed template has it.
+		parameters: { [DATABASE_PASSWORD_PARAMETER]: DATABASE_PASSWORD_PARAMETER_TYPE },
 		resources: [
 			group(model.resourceGroup),
 			group(model.platformResourceGroup),
-			deployment(AZURE_PLATFORM_DEPLOYMENT, model.platformResourceGroup, azurePlatformGroupTemplate(model), [groupId(model.platformResourceGroup)], {}),
+			deployment(
+				AZURE_PLATFORM_DEPLOYMENT,
+				model.platformResourceGroup,
+				azurePlatformGroupTemplate(model),
+				[groupId(model.platformResourceGroup)],
+				{ [DATABASE_PASSWORD_PARAMETER]: { value: `[parameters('${DATABASE_PASSWORD_PARAMETER}')]` } },
+			),
 			deployment(
 				AZURE_APPLICATIONS_DEPLOYMENT,
 				model.resourceGroup,
@@ -288,6 +304,7 @@ export function azureFoundationTemplate(model: AzureInstallationModel): AzureFou
 						location: model.location,
 						registry: model.registry,
 						virtualNetwork: model.virtualNetwork,
+						databaseServer: model.databaseServer,
 						control: { clientId: platform('controlClientId'), identityId: platform('controlIdentityId') },
 					},
 				},
