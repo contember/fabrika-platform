@@ -326,7 +326,8 @@ export interface AppDto {
 	githubInstallationId: number | null
 	/**
 	 * The IAM principal to ask about the application; null while nobody is named, absent from a Control released before
-	 * it. It grants nothing, no check reads it, and Control does not look the id up.
+	 * it. It grants nothing, no check reads it, and Control does not look the id up. `apps.get` answers it to a person only
+	 * and a builder's receipt never holds it: a released builder parses both strictly.
 	 */
 	ownerId?: string | null
 	createdAt: number

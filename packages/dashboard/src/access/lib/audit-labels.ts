@@ -83,6 +83,7 @@ const ACTION_LABELS = new Map<string, string>([
 const CONTROL_ACTION_LABELS = new Map<string, string>([
 	['app.create', 'Application registered'],
 	['app.update', 'Application source changed'],
+	['app.owner.set', 'Application owner changed'],
 	['app.delete', 'Application deleted'],
 	['app.env.upsert', 'Environment saved'],
 	['app.env.delete', 'Environment deleted'],
