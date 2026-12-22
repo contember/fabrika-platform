@@ -205,7 +205,7 @@ function instructionOf(entry: GcpProxyHost): string | null {
 		case 'refused':
 			return `No certificate is issued for ${host}: only a public DNS name gets one. Give its application another host.`
 		case 'taken':
-			return `${host} is held by the installation, another namespace or somebody else, so this namespace does not get it. To move it here from another namespace, delete ${three}, then reconcile this one.`
+			return `${host} is held by the installation, another namespace or somebody else, so this namespace does not get it. To move it here from another namespace, delete the HTTPRoute ${name} in that one's Kubernetes namespace (the balancer follows the oldest route of a host), then ${three}, then reconcile this one.`
 		case 'failed':
 			return `Google gave up on the certificate of ${host}. Check its DNS record, delete its entry in the certificate map and then its certificate in Certificate Manager, both named ${name}, and reconcile the namespace to request a new one.`
 		case 'requested':
