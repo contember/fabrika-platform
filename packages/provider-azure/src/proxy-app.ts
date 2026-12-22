@@ -29,6 +29,7 @@ import { type AppHost, checkWorkloadSpecs, type ContainerAppsClient, type Contai
 import type { AzureAppTarget, AzureNamespaceTarget } from './codecs'
 import { azureNamespaceFailure, azureNamespaceTargetEnvelope, checkAzureProvisionedNamespace } from './namespace'
 import type { AzureProxyStepInput } from './proxy-attempt'
+import { azureNamespaceMemberHosts } from './proxy-manifest'
 import { azureImageReference, azureNamespaceResources, azureRevisionSuffix } from './resources'
 import { revisionObservation } from './run-attempt'
 import { azureSecretName } from './workloads'
@@ -187,8 +188,11 @@ export async function ensureAzureProxyApp(input: AzureProxyAppStepInput): Promis
 			return recorded
 		}
 		const put = async (token: string): Promise<void> => {
-			// The hosts the app has now, certificates and all: a PUT without them would take them off (`proxy-hosts.ts`).
-			const hosts = (await apps.getContainerApp(proxyApp, signal))?.hosts ?? []
+			// The members' hosts the app has now, certificates and all: a PUT without them would take them off
+			// (`proxy-hosts.ts`). Any other leaves with it: one added by hand may be of a form the client refuses, and it
+			// must not hold up a revision that takes a route away.
+			const routed = new Set(members.flatMap((member) => azureNamespaceMemberHosts(member)))
+			const hosts = ((await apps.getContainerApp(proxyApp, signal))?.hosts ?? []).filter(({ host }) => routed.has(host))
 			await input.events.boundary()
 			try {
 				await apps.putContainerApp(proxyApp, azureProxyAppSpec(app, token, hosts), signal)

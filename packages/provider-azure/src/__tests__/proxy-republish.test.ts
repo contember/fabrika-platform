@@ -151,9 +151,10 @@ describe("the rollout of a namespace proxy's app", () => {
 		}
 	})
 
-	test('a new revision keeps the hosts the app has, certificates and all', async () => {
-		const hosts: readonly AppHost[] = [{ host: 'notes.example.com', certificateId: '/a/certificate' }, { host: 'new.example.com' }]
-		const { specs, ensure } = setup({ app: 'succeeded', hosts })
+	test("a new revision keeps the members' hosts the app has, certificates and all, and no other", async () => {
+		const hosts: readonly AppHost[] = [{ host: 'notes.example.com', certificateId: '/a/certificate' }]
+		// One added by hand, of a form the client refuses, must not stop the revision.
+		const { specs, ensure } = setup({ app: 'succeeded', hosts: [...hosts, { host: '*.example.com' }] })
 		await ensure(BUILT)
 		expect(specs.map(({ ingress }) => ingress)).toEqual([{ external: true, targetPort: AZURE_PROXY_PORT, hosts }])
 	})

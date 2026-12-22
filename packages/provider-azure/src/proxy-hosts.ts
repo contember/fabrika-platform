@@ -131,7 +131,8 @@ export async function settleAzureProxyHosts(
 		try {
 			return await call()
 		} catch (error) {
-			if (!(error instanceof AzureError)) throw error
+			// A pass that was cut off says nothing of the host.
+			if (!(error instanceof AzureError) || signal.aborted) throw error
 			if (!error.retryable && error.status !== 409) refused.set(host, error.code)
 			return undefined
 		}
@@ -159,7 +160,7 @@ export async function settleAzureProxyHosts(
 			if (on === undefined) {
 				state = (await hasRecords(host)) ? 'certificate' : 'records'
 				if (state === 'certificate' && !refused.has(host)) change ??= { host, hosts: [...kept, { host }] }
-			} else if (on.certificateId === undefined && !refused.has(host)) {
+			} else if (on.certificateId === undefined && on.auto !== true && !refused.has(host)) {
 				const found = await certificate(host)
 				state = typeof found === 'string' ? found : 'certificate'
 				if (typeof found !== 'string') {

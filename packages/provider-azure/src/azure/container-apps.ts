@@ -157,6 +157,8 @@ export interface AppHost {
 	readonly host: string
 	/** The resource id of the certificate the host is bound with; absent while it is served without one. */
 	readonly certificateId?: string
+	/** Bound with a certificate Azure chooses (`Auto`), which only a hand in Azure asks for: a PUT repeats it. */
+	readonly auto?: true
 }
 
 export interface BoundHost {
@@ -289,12 +291,14 @@ function appOf(resource: z.infer<typeof appSchema>): ContainerApp {
 	const { provisioningState, latestRevisionName, latestReadyRevisionName, configuration } = resource.properties
 	// `Disabled` and no word at all are the two ways to have no binding; any other word is one.
 	const customDomains = configuration?.ingress?.customDomains ?? []
-	const hosts = customDomains.map(({ name, certificateId }): AppHost => ({
-		host: name.toLowerCase(),
-		...(certificateId == null || certificateId === '' ? {} : { certificateId }),
+	const isBound = ({ bindingType }: z.infer<typeof customDomainSchema>): boolean => (bindingType ?? 'Disabled') !== 'Disabled'
+	const hosts = customDomains.map((domain): AppHost => ({
+		host: domain.name.toLowerCase(),
+		...(isBound(domain) && domain.certificateId != null && domain.certificateId !== '' ? { certificateId: domain.certificateId } : {}),
+		...(domain.bindingType === 'Auto' ? { auto: true } : {}),
 	}))
 	const boundHosts = customDomains
-		.filter(({ bindingType }) => (bindingType ?? 'Disabled') !== 'Disabled')
+		.filter(isBound)
 		.map(({ name, certificateId }) => ({ host: name.toLowerCase(), certificate: (certificateId ?? '').split('/').at(-1)?.toLowerCase() ?? '' }))
 	return {
 		provisioningState: PROVISIONING_STATES[provisioningState],
@@ -416,12 +420,12 @@ function workload(scope: ArmScope, spec: WorkloadSpec): {
 /** An app's custom hosts as its ingress takes them: each unbound, or bound with its certificate. */
 function customDomainsBody(hosts: readonly AppHost[]): readonly Readonly<Record<string, unknown>>[] {
 	const names = new Set<string>()
-	return hosts.map(({ host, certificateId }) => {
+	return hosts.map(({ auto, certificateId, host }) => {
 		if (!DOMAIN.test(host) || names.has(host)) throw new Error('Container Apps: a custom host is not one, or is there twice')
 		names.add(host)
-		if (certificateId === undefined) return { name: host, bindingType: 'Disabled' }
+		if (certificateId === undefined) return { name: host, bindingType: auto === true ? 'Auto' : 'Disabled' }
 		if (!CERTIFICATE_ID.test(certificateId)) throw new Error("Container Apps: a custom host's certificate is not one of an environment")
-		return { name: host, bindingType: 'SniEnabled', certificateId }
+		return { name: host, bindingType: auto === true ? 'Auto' : 'SniEnabled', certificateId }
 	})
 }
 
