@@ -89,8 +89,20 @@ The design this page serves is [ADR-0096](../decisions/0096-the-azure-provider-c
   a change of root ahead; the file then changes in a release, before Azure's servers do. CI builds the image and checks
   what it holds. Nothing uploads the source or schedules the run yet.
 
-Not built: the platform's own services on Azure (IAM, Control, Operations and the proxy), the proxy's image and the job
-that runs the database setup, the namespace's proxy app with its hosts and certificates (a namespace has no public entry
+- `installation/platform-services.ts`, over the installation model in `installation/platform-model.ts`: two templates for
+  the platform's group, which nothing deploys yet. The first is the manual job that sets the database up, to be run
+  before the second on install and on every upgrade. The second is IAM, Control and Operations, each a container app
+  that migrates and then serves, and a scheduled job for its maintenance.
+  - Each app has internal **TCP** ingress on port 3000, so the others dial `http://iam:3000` as on every cloud. HTTP
+    ingress would cut a request after 240 seconds and pick the app by the `Host` header, which the proxy passes on from
+    the browser. Any app of the platform's environment can reach any of the three; each checks its caller's key.
+  - A credential is named by its vault's address **with the secret's version**, so a value changed in the vault takes
+    effect with a deploy, not on its own. Azure makes no new revision for a changed secret alone, so each server carries
+    a digest of the versions it reads (`FABRIKA_AZURE_SECRET_VERSIONS`). The renderer refuses a credential given as a
+    plain value, and a variable the model does not know unless it goes through the vault.
+  - Control's and Operations' identities are available to their code, which asks for tokens; IAM's and the setup's are not.
+
+Not built: the platform's proxy and its image, the namespace's proxy app with its hosts and certificates (a namespace has no public entry
 point yet), the database, jobs and files of a contract, and `platform install`, `upgrade` and `admin`. So no
 installation runs yet. The order they are built in is
 [backlog item 326](../backlog/326-the-azure-provider-to-a-first-real-installation.md).
@@ -289,6 +301,9 @@ verified: whether Azure accepts the identity's token for the container is a live
     platform service's identity pulls from `fabrika/platform/` and not from `fabrika/apps/`.
     That a role assignment on a key vault deploys in the relative form, that a container app of the platform's reads a
     secret of its own vault through its identity, and that the same app is refused another service's vault.
+    That a service answers another one on `http://<name>:3000` over its internal TCP ingress and not from outside the
+    environment, how long an idle connection is kept, and that a deploy with a new version of a secret starts a
+    revision that reads it.
 11. Isolation: from a container in namespace A, an app of namespace B is unreachable by its internal name and by an
     address of B's subnet; and from the internet, no app of either is reachable through its environment's public
     address.

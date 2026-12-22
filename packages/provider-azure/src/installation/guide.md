@@ -28,9 +28,11 @@ are listed in `docs/reference/azure-platform.md`.
 Built: the foundation's template, Control's composition for Azure, the namespace's managed environment, an
 environment's pull identity, and the deploy of a contract application without a database, jobs or files.
 
-Not built: the platform's own services on Azure (IAM, Control, Operations and the proxy, their users and databases in the
-server, and their use of the storage account), the namespace's proxy with its public hosts and certificates, `install`, `upgrade`, `admin`, the sidecar repository and its
-workflow. So today nothing serves the console, and an application deployed into a namespace is reachable only inside it.
+Rendered but deployed by no command yet: IAM, Control and Operations with their scheduled jobs, and the job that makes
+their users and databases in the server.
+
+Not built: the platform's proxy, the namespace's proxy with its public hosts and certificates, `install`, `upgrade`,
+`admin`, the sidecar repository and its workflow. So today nothing serves the console, and an application deployed into a namespace is reachable only inside it.
 
 ## The foundation
 
