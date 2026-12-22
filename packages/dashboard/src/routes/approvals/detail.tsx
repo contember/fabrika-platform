@@ -115,8 +115,7 @@ function ApprovalPage({ approval, me, onDecided }: { approval: ApprovalDto; me: 
 				<div ref={notice} tabIndex={-1} className="notice decided-notice" role="status">
 					<Icon name="check" size={16} />
 					<p>
-						<strong>{decidedText(decided)}</strong>{' '}
-						<Link to="approvals">Back to Approvals</Link>
+						<strong>{decidedText(decided)}</strong> <Link to="approvals">Back to Approvals</Link>
 					</p>
 				</div>
 			)}
@@ -874,8 +873,9 @@ export function Decision({ approval, me, now, onDone }: {
 					{approval.deadline !== undefined && <span className="muted small">Decide by {fmtDate(approval.deadline)}</span>}
 				</div>
 				<p className="hint">
-					Approving deploys this change to <strong>{approval.run.env}</strong>. It holds only for the lines below: if an older run publishes another change
-					first, this one waits again, and once a newer run publishes, this one does not deploy. Refusing fails the run and publishes nothing.
+					Approving deploys this change to{' '}
+					<strong>{approval.run.env}</strong>. It holds only for the lines below: if an older run publishes another change first, this one waits again, and
+					once a newer run publishes, this one does not deploy. Refusing fails the run and publishes nothing.
 				</p>
 				<StepUpHint stepUp={approval.stepUp} item="deploy" />
 				{check !== null
