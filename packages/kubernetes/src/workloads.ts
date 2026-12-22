@@ -182,7 +182,7 @@ export async function tryCreateAs(
 	}
 }
 
-/** What tells an object and whose it is.The server is asked for the metadata alone, so a Secret's data never comes back. */
+/** What tells an object and whose it is. The server is asked for the metadata alone, so a Secret's data never comes back. */
 export interface ObjectIdentity {
 	readonly name: string
 	readonly uid: string

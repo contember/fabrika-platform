@@ -132,9 +132,8 @@ describe("the platform's run", () => {
 			`PATCH httproutes/${gcpHostResource(hosts.iam)}`,
 		]
 		expect([...order].sort((one, other) => at(one) - at(other))).toEqual(order)
-		expect(cluster.calls.filter(({ user }) => user !== undefined)).toEqual([
-			expect.objectContaining({ user: 'system:serviceaccount:fabrika:control', query: { dryRun: 'All' }, path: '/api/v1/namespaces' }),
-		])
+		const probe = { user: 'system:serviceaccount:fabrika:control', query: { dryRun: 'All' }, path: '/api/v1/namespaces' }
+		expect(cluster.calls.filter(({ user }) => user !== undefined)).toEqual(Array.from({ length: 3 }, () => expect.objectContaining(probe)))
 		expect(cluster.paths()).not.toContain('/api/v1/namespaces/fabrika-probe')
 		const said = lines.join('\n')
 		expect(said).toContain('id.example.com. A 203.0.113.7')
@@ -179,14 +178,15 @@ describe("the platform's run", () => {
 
 	test("starts no Control until the cluster refuses it a namespace that is no application's", async () => {
 		const { cluster, play, changes, release } = platform()
-		const answers = [{ code: 403, reason: 'Forbidden' }, null, null]
+		// One replica of the API server refuses already while another does not: only refusals in a row count.
+		const answers = [{ code: 403, reason: 'Forbidden' }, null, { code: 422, reason: 'Invalid' }, null]
 		const asked: unknown[] = []
 		play.admission = (_, object) => {
 			asked.push(object)
 			return answers.length > 0 ? answers.shift() ?? null : { code: 422, reason: 'Invalid' }
 		}
 		await applyGcpPlatform(release('a', { choices }))
-		expect(asked).toHaveLength(4)
+		expect(asked).toHaveLength(7)
 		// Refused for its name alone: it has the label the policy asks for too.
 		expect(asked[0]).toMatchObject({ metadata: { name: 'fabrika-probe', labels: { 'pod-security.kubernetes.io/enforce': 'restricted' } } })
 		expect(changes.lastIndexOf('POST v1/namespaces')).toBeLessThan(changes.indexOf('password'))
@@ -222,12 +222,21 @@ describe("the platform's run", () => {
 		expect(named(cluster.paths(), DEPLOYMENTS)).toEqual([])
 		expect(named(cluster.paths(), `${NAMESPACE}/secrets/`)).toEqual([])
 
-		// What a run cut off during its setup leaves behind.
-		cluster.update(`${JOBS}database-setup-run-1`, (job) => {
-			delete job['status']
-		})
 		play.job = 'succeeded'
-		await applyGcpPlatform(release('a'))
+		const next = release('a')
+		await applyGcpPlatform({
+			...next,
+			databaseAdmin: {
+				...next.databaseAdmin,
+				setAdminPassword: (instance, password, signal) => {
+					// What a run cut off during its setup leaves behind, still running when this one gets to its own.
+					cluster.update(`${JOBS}database-setup-run-1`, (job) => {
+						delete job['status']
+					})
+					return next.databaseAdmin.setAdminPassword(instance, password, signal)
+				},
+			},
+		})
 		expect(lines).toContain('gcp: waiting for database-setup-run-1, which an earlier run started')
 		expect(changes.filter((change) => change === 'POST fabrika/jobs')).toHaveLength(2)
 	})
@@ -247,6 +256,26 @@ describe("the platform's run", () => {
 		const refused = platform()
 		refused.cluster.failNext('PATCH', NAMESPACE, 403, 'Forbidden')
 		await expect(applyGcpPlatform(refused.release('a', { choices }))).rejects.toMatchObject({ reason: 'Forbidden' })
+	})
+
+	test('a passing failure of the last look at the certificates does not fail a run that is done', async () => {
+		const { certificates, lines, release } = platform()
+		const input = release('a', { choices })
+		let failed = 0
+		await applyGcpPlatform({
+			...input,
+			log: (line) => {
+				input.log(line)
+				if (line === 'gcp: proxy is running') certificates.state.failure = new GoogleError('CertificateManager.Get', 'UNAVAILABLE', 503, true)
+			},
+			sleep: async (ms, signal) => {
+				if (certificates.state.failure !== null) failed += 1
+				certificates.state.failure = null
+				await input.sleep?.(ms, signal)
+			},
+		})
+		expect(failed).toBe(1)
+		expect(lines.at(-1)).toContain('the platform runs')
 	})
 })
 
@@ -303,7 +332,7 @@ describe("the postgres user's password", () => {
 		})
 		const client = cloudSqlAdminClient(options, 'fabrika-prod')
 		const operation = await client.setAdminPassword('fabrika-platform', PASSWORD)
-		expect(calls).toEqual([expect.objectContaining({ query: { name: 'postgres' }, body: { password: PASSWORD } })])
+		expect(calls).toEqual([expect.objectContaining({ query: { name: 'postgres' }, body: { name: 'postgres', password: PASSWORD } })])
 		expect(await client.readOperation(operation)).toEqual({ state: 'running' })
 		expect(await client.readOperation(operation)).toEqual({ state: 'done' })
 		expect(await client.readOperation(operation)).toEqual({ state: 'failed', code: 'INTERNAL' })

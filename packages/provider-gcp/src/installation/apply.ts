@@ -75,6 +75,7 @@ export const GCP_APPLY_POLL_MS = 10_000
 export const GCP_APPLY_CALL_MS = 2 * MINUTE
 /** How long the admission policy is waited for: the API server takes a new one up within seconds, as a rule. */
 export const GCP_APPLY_POLICY_MS = 5 * MINUTE
+export const GCP_APPLY_REFUSALS = 3
 /** How long the password's operation is waited for, and one of the instance's own that runs before it. */
 export const GCP_APPLY_PASSWORD_MS = 15 * MINUTE
 /** How long the setup's Job is waited for: its own limit, and the start of its pod on a node Autopilot has yet to add. */
@@ -171,8 +172,8 @@ async function checkedDatabase({ input, namespace, signal, sent }: Run): Promise
 }
 
 /** Where each host's certificate is, and what the operator has to add for those that wait. */
-async function lookAtHosts({ input, signal }: Run, hosts: GcpInstallationChoices['hosts']): Promise<readonly GcpPlatformHost[]> {
-	const states = await ensureGcpPlatformHosts(input.certificates, hosts, signal)
+async function lookAtHosts({ input, signal, sent }: Run, hosts: GcpInstallationChoices['hosts']): Promise<readonly GcpPlatformHost[]> {
+	const states = await sent(() => ensureGcpPlatformHosts(input.certificates, hosts, signal))
 	for (const { host, state, record, issue } of states) {
 		if (state === 'active') continue
 		input.log(`gcp: the certificate of ${host} is ${state}${issue === null ? '' : ` (${issue})`}. Its DNS needs:`)
@@ -186,10 +187,15 @@ async function applyAll({ input, signal, sent }: Run, objects: readonly GcpClust
 	for (const { operation, address, object } of objects) await sent(() => applyObject(input.kubernetes, operation, address, object, signal))
 }
 
-/** Waits until the API server holds Control to the namespaces of applications. */
+/**
+ * Waits until the API server holds Control to the namespaces of applications: `GCP_APPLY_REFUSALS` refusals in a row,
+ * because each replica of the API server takes a policy up for itself. Which replica answers is not ours to say, so one
+ * that lags behind all of them can still be missed.
+ */
 async function controlHeld({ input, signal, until }: Run): Promise<void> {
 	const { namespace, serviceAccount } = input.coordinates.control
 	let last = ''
+	let refusals = 0
 	const late = (): string =>
 		last === 'taken'
 			? `gcp: the cluster lets Control make any namespace ${
@@ -205,7 +211,8 @@ async function controlHeld({ input, signal, until }: Run): Promise<void> {
 			GCP_CONTROL_PROBE,
 			signal,
 		)
-		return last === 'refused' ? true : undefined
+		refusals = last === 'refused' ? refusals + 1 : 0
+		return refusals === GCP_APPLY_REFUSALS ? true : undefined
 	})
 }
 

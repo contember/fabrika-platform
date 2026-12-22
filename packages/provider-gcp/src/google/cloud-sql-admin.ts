@@ -41,7 +41,8 @@ export function cloudSqlAdminClient(options: GoogleClientOptions, projectId: str
 	return {
 		async setAdminPassword(instance, password, signal) {
 			const path = [...project, 'instances', checked(instance, SQL_INSTANCE, "the instance's name"), 'users']
-			const body = { password: checked(password, PASSWORD, 'the password') }
+			// Google's own example names the user in the body as well.
+			const body = { name: 'postgres', password: checked(password, PASSWORD, 'the password') }
 			const request = { method: 'PUT', service: 'cloudSql', path, query: [['name', 'postgres']], body } as const
 			return (await google.call('CloudSql.SetAdminPassword', request, startedSchema, signal)).name
 		},
