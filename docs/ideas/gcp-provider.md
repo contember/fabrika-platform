@@ -234,7 +234,7 @@ authorities of the region; N5's store is the S3 one pointed at the XML API with 
 Steps 1 and 2 have their packages (`packages/kubernetes` and `packages/provider-gcp`, both private until the provider
 can deploy), steps 3, 4, 6 and 7 are built, of step 5 the token source, the transport, its fake and the Cloud Build
 client are, and of step 8 `src/deploy.ts` and a first `src/control.ts`: applications without jobs or files, no migration
-that needs a backup first, and none deployed before the check below. Of step 9 the `cheap` namespace is: the Kubernetes namespace, its policy and the claims (`src/namespace.ts`), the proxy, its hosts' certificates and the balancer's routes (`src/proxy-republish.ts`), and the database instance (`src/namespace-database.ts`), which a deploy connects its application to (`src/application-database.ts`). Step 11 is there, and no installation runs it. Step 5 needs no Artifact Registry client: a build's results carry the digest of the image it pushed. Where the
+that needs a backup first, and none deployed before the check below. Of step 9 the `cheap` namespace is: the Kubernetes namespace, its policy and the claims (`src/namespace.ts`), the proxy, its hosts' certificates and the balancer's routes (`src/proxy-republish.ts`), and the database instance (`src/namespace-database.ts`), which a deploy connects its application to (`src/application-database.ts`). Of step 10 the infrastructure is, as a written OpenTofu module nobody has applied (`tofu/installation/`). Step 11 is there, and no installation runs it. Step 5 needs no Artifact Registry client: a build's results carry the digest of the image it pushed. Where the
 AWS and Azure providers, built since this page was written, learned something this list did not know, their code wins: an environment's own resources are derived from its ids and never registered, and a marker is
 recorded before each submitting call.
 
@@ -257,7 +257,7 @@ recorded before each submitting call.
 9. **`src/namespace/`**: the namespace with its default-deny NetworkPolicy, the proxy Deployment and Service, the
    HTTPRoute and certificate map entry, the namespace's Cloud SQL instance, shared by its applications (`cheap`), or an
    instance for each (`full`), the proxy manifest in the proxy's build (ADR-0045), `claimedResources`.
-10. **`src/installation/`**: the Terraform rendered from the installation model (N9), `platform install`, `plan`,
+10. **`tofu/installation/`** and **`src/installation/`**: the OpenTofu module, `platform install`, `plan`,
     `deploy`, `upgrade`, `admin`, the federation for the pipeline, Control's ClusterRole, the closed bucket of the build logs, the
     guide.
 11. **`packages/control/src/gcp/`**: the composition root over the Bun host.
