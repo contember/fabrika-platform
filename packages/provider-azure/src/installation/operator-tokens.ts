@@ -42,6 +42,9 @@ export interface OperatorTokensOptions {
 	readonly now?: () => number
 }
 
+/** The operator's tokens for one resource, in the installation's subscription. */
+export type AzureOperatorTokenSource = (resource: string) => AzureTokenSource
+
 /** The operator's tokens for one resource. Requests made at once share one call of the CLI. */
 export function azureOperatorTokens(options: OperatorTokensOptions): AzureTokenSource {
 	const { subscriptionId, resource, run = runAzureCli, now = Date.now } = options

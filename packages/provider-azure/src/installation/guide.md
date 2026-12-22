@@ -1,9 +1,9 @@
 # Installing fabrika on Azure
 
-**Under construction.** Nothing here has been run against a subscription. The steps below make the foundation and bring
-the platform's services up on it, but nobody can sign in yet, because the command that admits the first administrator is
-not built. Do not plan a production installation on this page. What the provider takes from Microsoft's documentation alone, and the checks a first live installation owes,
-are listed in `docs/reference/azure-platform.md`.
+**Under construction.** Nothing here has been run against a subscription. The steps below make the foundation, bring
+the platform's services up on it and admit the first administrator. An application has no public address yet. Do not
+plan a production installation on this page. What the provider takes from Microsoft's documentation alone, and the
+checks a first live installation owes, are listed in `docs/reference/azure-platform.md`.
 
 ## What an installation is on Azure
 
@@ -28,11 +28,10 @@ are listed in `docs/reference/azure-platform.md`.
 Built: the foundation's template, Control's composition for Azure, the namespace's managed environment, an
 environment's pull identity, and the deploy of a contract application without a database, jobs or files. `install` and
 `upgrade` bring up IAM, Control and Operations with their scheduled jobs and databases, and the platform's proxy with
-the certificates of its three hosts.
+the certificates of its three hosts, and `admin` admits the first administrator.
 
-Not built: the namespace's proxy with its public hosts and certificates, `admin`, the sidecar repository and its
-workflow. So today nobody can sign in to the console, and an application deployed into a namespace is reachable only
-inside it.
+Not built: the namespace's proxy with its public hosts and certificates, the sidecar repository and its workflow. So
+today an application deployed into a namespace is reachable only inside it.
 
 ## The foundation
 
@@ -160,7 +159,18 @@ Without `--frozen-lockfile` the install may change `bun.lock`, and the command t
    allow `digicert.com`.
 6. Run it again once the records answer. It says what it will do and asks once, then writes the vaults, builds the two
    images, sets the database up, deploys the services and the proxy, and waits for the certificates. The
-   images and the certificates take most of the time.
+   images and the certificates take most of the time. Last, it registers the console and IAM with IAM.
+7. Admit the first administrator:
+
+   ```bash
+   bun packages/cli/src/index.ts platform admin --provider=azure --coordinates=outputs.json --email=<address>
+   ```
+
+   It reads IAM's provisioning key from IAM's key vault with your sign-in and calls IAM at its public host. With a mail
+   service the enrollment is emailed. Without one its URL is printed once, alone on the standard output: it sets the
+   first password, so hand it over as you would a password. With single sign-on alone there is none, and the
+   administrator signs in with that address. Run it again as often as you need: it admits nobody twice, and replaces an
+   enrollment nobody used only with `--reissue`.
 
 **A run that stopped is run again**: every step finds what is there. Once the services exist `install` refuses and names
 `upgrade`, which finishes it. Do not run two at once.

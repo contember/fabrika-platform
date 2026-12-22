@@ -40,6 +40,9 @@ Public because both provider packages are, and
   `ensureFirstAdministrator` — list-or-invite the mailbox, ensure the CROSS-APP `admin` grant, issue one
   enrollment. It returns the URL and never prints it. An installation without passwords but with single sign-on gets
   no enrollment (`single-sign-on`): the invited address signs in through the identity provider.
+- `platform-apps.ts`: `registerPlatformApps` writes the console's and IAM's own vocabulary into the installation's IAM,
+  with `IamUnreachableError` for an IAM that gives no answer, and `reportFirstAdministrator` says what `admin.ts`
+  found. AWS and Azure use both; Zerops registers in its deploy and reports in its own log.
 - `pin.ts` — `assertPinnedTag`: a sidecar pins a published tag, never a branch (ADR-0025).
 - `secrets.ts` — the generators (`randomSecret`, `randomPxKey`, `generateSigningKeys`, `generateVaultKey`) and the seven
   values a container installation is seeded with (`generateInstallationSecrets`). Both providers generate through it.

@@ -74,6 +74,15 @@ export {
 } from './model'
 export { type CommandEnv, describeArgument, readEnv, readFlag, requiredSetting, setting, shellWord } from './options'
 export { assertPinnedTag } from './pin'
+export {
+	IamUnreachableError,
+	type PlatformAppRegistration,
+	type RegisterPlatformApp,
+	registerPlatformApp,
+	registerPlatformApps,
+	REISSUE_ENROLLMENT_FLAG,
+	reportFirstAdministrator,
+} from './platform-apps'
 export { confirm } from './prompt'
 export {
 	branchProtectionCommand,

@@ -6,13 +6,14 @@ import {
 	confirmations,
 	describeArgument,
 	ghRepoExists,
+	registerPlatformApp,
 	scaffoldSidecarRepository,
 	triggerPlatformWorkflow,
 	UNATTENDED_FLAG,
 } from '@fabrika/installation-init'
 import type { InstallationCli, InstallationCommand } from '@fabrika/provider-contract/installation'
 import { fileURLToPath } from 'node:url'
-import { awsAdmitFirstAdministrator, awsSchemaReconciler, parseAwsAdminArgs, runAwsAdmin } from './admin'
+import { awsAdmitFirstAdministrator, parseAwsAdminArgs, runAwsAdmin } from './admin'
 import { consoleAction, ghAwsInitGithub, parseAwsInitArgs, runAwsInit } from './init'
 import { parseAwsInstallArgs, parseAwsUpgradeArgs } from './options'
 import { parseAwsRestoreArgs, runAwsRestore } from './restore'
@@ -236,7 +237,7 @@ export const installationCli: InstallationCli = {
 				options,
 				sts: clients.sts,
 				secrets: clients.secrets,
-				reconcile: awsSchemaReconciler,
+				reconcile: registerPlatformApp,
 				admit: awsAdmitFirstAdministrator,
 				signal: new AbortController().signal,
 				log: (line) => console.info(line),

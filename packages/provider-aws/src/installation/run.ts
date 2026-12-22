@@ -32,8 +32,7 @@
 //
 // UNVERIFIED: the whole run against an account; the live check (step 13) is its first.
 
-import type { Confirmations } from '@fabrika/installation-init'
-import type { SchemaReconciler } from '@fabrika/provider-contract'
+import { type Confirmations, IamUnreachableError, type RegisterPlatformApp, registerPlatformApp } from '@fabrika/installation-init'
 import { z } from 'zod'
 import { ACM, type AcmPlatformCertificates, acmPlatformCertificates } from '../aws/acm'
 import { type CloudFormationClient, cloudFormationClient } from '../aws/cloudformation'
@@ -59,7 +58,7 @@ import { STS, type StsClient, stsClient } from '../aws/sts'
 import { type AwsClientOptions, type AwsCredentialSource, awsServiceOrigin } from '../aws/transport'
 import { readStackOutputs } from '../stack'
 import { awsSourcesBucket } from './access'
-import { AwsIamUnreachableError, awsProvisioningKey, awsSchemaReconciler, registerAwsPlatformApps } from './admin'
+import { awsProvisioningKey, registerAwsPlatformApps } from './admin'
 import { applyAwsPlatform, type AwsPlatformApplied, type AwsPlatformApplyInput, type AwsPlatformPlan } from './apply'
 import { AWS_BACKUP_COMPLIANCE_GRACE_DAYS, AWS_BACKUP_STACK } from './backup'
 import { AWS_BALANCERS_STACK, awsInstallationHosts, awsPlatformHostsTarget } from './balancers'
@@ -179,8 +178,8 @@ interface AwsPlatformRunShared {
 	readonly log: (line: string) => void
 	/** The run itself; `applyAwsPlatform` but in a test. */
 	readonly apply?: (input: AwsPlatformApplyInput) => Promise<AwsPlatformApplied>
-	/** IAM's provisioning surface; `@fabrika/auth`'s but in a test. */
-	readonly reconcile?: SchemaReconciler
+	/** IAM's provisioning surface; `registerPlatformApp` but in a test. */
+	readonly reconcile?: RegisterPlatformApp
 }
 
 export type AwsPlatformRunInput =
@@ -622,13 +621,13 @@ export async function runAwsPlatform(input: AwsPlatformRunInput): Promise<AwsPla
 			await registerAwsPlatformApps({
 				plan,
 				provisioningKey: await awsProvisioningKey(clients.secrets, signal),
-				reconcile: input.reconcile ?? awsSchemaReconciler,
+				reconcile: input.reconcile ?? registerPlatformApp,
 				signal,
 				log,
 			})
 		} catch (error) {
-			if (!(error instanceof AwsIamUnreachableError)) throw error
-			log(`${error.message}; the release is applied, but the console and IAM's vocabulary are not registered`)
+			if (!(error instanceof IamUnreachableError)) throw error
+			log(`aws: ${error.message}; the release is applied, but the console and IAM's vocabulary are not registered`)
 			log(
 				`aws: next, point the hosts at ${
 					awsPlatformHostsTarget(applied.balancers, applied.plan.platformBalancer)

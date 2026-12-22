@@ -11,6 +11,7 @@ import type { AzureCoordinates } from '../installation/coordinates'
 import type { AzureGroupTemplate } from '../installation/group-template'
 import { azureProxyCertificateName } from '../installation/platform-proxy'
 import { AZURE_RECORD_SECRET } from '../installation/record'
+import { runAzurePlatform } from '../installation/run'
 import { armError, FAKE_SCOPE, fakeArm } from './helpers/fake-arm'
 
 const GROUP = '/subscriptions/00000000-1111-4222-8333-444444444444/resourceGroups/fabrika-prod-platform/providers'
@@ -161,7 +162,7 @@ function subscription() {
 		await applyAzurePlatform({ ...input(operation), ...more })
 		return [...events]
 	}
-	return { run, events, lines, secrets, apps, certificates, records, executions, state, templates }
+	return { input, run, events, lines, secrets, apps, certificates, records, executions, state, templates }
 }
 
 async function failure(call: Promise<unknown>): Promise<string> {
@@ -187,6 +188,32 @@ describe('an install', () => {
 			'fabrika-certificates',
 			'fabrika-proxy with 3 bound',
 		])
+	})
+
+	test('registers the console and IAM with IAM once everything serves, and so does an upgrade', async () => {
+		const azure = subscription()
+		// The console's and IAM's app ids.
+		const registered = async (operation: AzurePlatformOperation): Promise<readonly string[]> => {
+			azure.events.length = 0
+			await runAzurePlatform({
+				options: { coordinatesFile: 'outputs.json', baseImage: `docker.io/oven/bun@${DIGEST}`, unattended: true, operation },
+				coordinates: COORDINATES,
+				release: { directory: '/checkout', commitSha: 'a'.repeat(40) },
+				confirmations: { confirm: () => Promise.resolve(true) },
+				log: (line) => void azure.lines.push(line),
+				tokensFor: () => ({ token: () => Promise.resolve('a-token') }),
+				clients: () => azure.input(operation),
+				register: ({ app, adminKey }) => {
+					const key = azure.secrets.get('fabrikaprod-iam/fabrika-iam-provisioning-key')?.value
+					azure.events.push(`register ${app}${adminKey === key ? '' : ' with another key'}`)
+					return Promise.resolve()
+				},
+			})
+			return azure.events.slice(-3)
+		}
+		expect(await registered(INSTALL)).toEqual(['fabrika-proxy with 3 bound', 'register vozka', 'register propustka'])
+		expect(azure.lines.at(-1)).toContain('`platform admin --provider=azure`')
+		expect(await registered({ kind: 'upgrade' })).toEqual(['fabrika-proxy with 3 bound', 'register vozka', 'register propustka'])
 	})
 
 	test('stops before anything is written or built while a DNS record is missing, and names every one', async () => {

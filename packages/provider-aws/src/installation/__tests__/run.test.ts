@@ -7,14 +7,14 @@
 
 import { ReconcileSchemaError } from '@fabrika/auth'
 import { IAM_APP_ID } from '@fabrika/iam-contract'
-import { type Confirmations, platformProxyAppFor } from '@fabrika/installation-init'
+import { type Confirmations, IamUnreachableError, platformProxyAppFor } from '@fabrika/installation-init'
 import type { SchemaReconcileInput } from '@fabrika/provider-contract'
 import { isInstallationCli } from '@fabrika/provider-contract/installation'
 import { describe, expect, test } from 'bun:test'
 import type { Certificate, CertificateSummary } from '../../aws/acm'
 import type { StackStatus } from '../../aws/cloudformation'
 import type { SsmPlatformSecrets } from '../../aws/ssm'
-import { AWS_PROVISIONING_KEY_PARAMETER, AwsIamUnreachableError } from '../admin'
+import { AWS_PROVISIONING_KEY_PARAMETER } from '../admin'
 import type { AwsPlatformApplied, AwsPlatformApplyInput, AwsPlatformPlan } from '../apply'
 import { AWS_BACKUP_STACK, type AwsBackupSettings, awsBackupStack } from '../backup'
 import { AWS_BALANCERS_STACK, awsBalancersStack } from '../balancers'
@@ -617,7 +617,7 @@ describe("the AWS installation's commands", () => {
 		account.store.set(AWS_INSTALLATION_RECORD, RECORD)
 		// The hosts point nowhere yet: an upgrade that finishes a stopped install.
 		const unreachable = run('upgrade', WHERE, account, yes, async (call) => {
-			throw new AwsIamUnreachableError(call.url, 'Unable to connect')
+			throw new IamUnreachableError(call.url, 'Unable to connect')
 		})
 		expect(await unreachable.result).not.toBeNull()
 		expect(unreachable.applied).toHaveLength(1)
