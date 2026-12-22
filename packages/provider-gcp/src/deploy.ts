@@ -25,7 +25,7 @@
 //
 // NO application may be deployed through this before the live check of "Before the first deploy" in
 // `docs/ideas/gcp-provider.md` has passed: an image build runs the application's code, and that it cannot reach the build
-// account's token is not shown yet. Nothing calls this module so far; the control step that will is where that holds.
+// account's token is not shown yet. `control.ts`, its one caller, refuses every deploy but a dry run until then.
 //
 // The migration's own output is not relayed: a pod's log is read through another API than the client's JSON calls.
 //

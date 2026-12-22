@@ -53,7 +53,11 @@ bun test
   the Deployment's run annotation keeps it from happening twice or to another run's version. A rollout still moving at
   the run's deadline is given up and left as it is; the next deploy goes back to the version that serves, not to it.
 - **`deploy.ts`**: `gcpDeploy`, the steps `token`, `upload`, `build`, `migrate`, `update`, `rollout` over the shared
-  `runDeploy`. It refuses a namespace whose default-deny policy is missing or edited. Nothing calls it yet.
+  `runDeploy`. It refuses a namespace whose default-deny policy is missing or edited.
+- **`control.ts`**: `createGcpControlProvider`, what Control hands a deploy turned into its inputs, and a cancel or a
+  reconcile over the same attempt. It refuses every deploy but a dry run while `GCP_BUILD_ISOLATION_CHECKED` is false, a
+  contract with a database, jobs or files, a target other than the installation's, and a Kubernetes namespace other than
+  the one derived from the Fabrika namespace (`gcpKubernetesNamespace`). Control does not compose it yet.
 
 ## Invariants
 
@@ -67,7 +71,8 @@ bun test
 - **A name is a path segment.** Google's APIs address a resource by a path built from names, so every name is checked
   against its form before it is put into one; a form never admits `/`, `?`, `#` or `%`.
 - **An image build never gets `--network=cloudbuild`**, where Google serves the build account's tokens: it runs the
-  application's own code. Not yet shown to be enough, so no application is deployed before the live check passes
+  application's own code. Not yet shown to be enough, so no application is deployed before the live check passes: only a commit
+  that names its result sets `GCP_BUILD_ISOLATION_CHECKED`, never a variable or a flag (the provider's option of that name is the tests')
   ([Before the first deploy](../../docs/ideas/gcp-provider.md#before-the-first-deploy)).
 - **A build's log is not public.** It holds what every application's install scripts print. Only the build account writes
   the log bucket and only Control's account reads it.
