@@ -25,13 +25,15 @@
 // - No dev environment, no workspace sandbox, no managed secrets capability: Control refuses what a provider does not
 //   offer.
 //
-// The namespaces themselves are `namespace.ts`'s. NOT BUILT YET: a namespace's proxy and the installation. Control
-// composes this provider in `packages/control/src/gcp/`, which no installation runs.
+// The namespaces themselves are `namespace.ts`'s, and their proxies `proxy-republish.ts`'s. A proxy's build is not held
+// back by the check above: it runs the platform's own pinned commit, never an application's code. NOT BUILT YET: the
+// balancer's route to a proxy, its certificates, and the installation. Control composes this provider in `packages/control/src/gcp/`, which no installation runs.
 
 import { type ContainerImage, containerImage } from '@fabrika/app/build'
 import { FABRIKA_CONTRACT_DIGEST, isFrameworkVariableName, isManagedCredential } from '@fabrika/auth-core'
 import { inClusterCredentials, kubernetesClient, type KubernetesCredentials } from '@fabrika/kubernetes'
 import {
+	abortableWait,
 	cancelRun,
 	type ControlProvider,
 	decodeEnvelope,
@@ -48,6 +50,9 @@ import { BUCKET, SERVICE_ACCOUNT } from './google/forms'
 import type { GoogleTokenSource } from './google/metadata'
 import { type StoragePartWriter, storagePartWriter } from './google/storage'
 import { checkGcpNamespaceTarget, gcpNamespaceCapabilities, gcpProxyRepositoryName, type GcpProxySource } from './namespace'
+import type { GcpProxyIam } from './proxy'
+import { gcpTrustedProxies } from './proxy-build'
+import { withGcpProxyRepublish } from './proxy-republish'
 import { GCP_DENY_POLICY, gcpEnvironmentResources } from './resources'
 import { gcpRunAttempt } from './run-attempt'
 import { GCP_RUNTIME_USER } from './workloads'
@@ -90,10 +95,13 @@ export interface GcpSourcePort {
 	upload(input: {
 		readonly repository: GcpSourceRepository
 		readonly commitSha: string
-		readonly archive: { readonly kind: 'application'; readonly privateBinding?: ProviderSourceBinding }
+		/** An application's archive, or the public platform's with the proxy manifest beside it (ADR-0045). */
+		readonly archive:
+			| { readonly kind: 'application'; readonly privateBinding?: ProviderSourceBinding }
+			| { readonly kind: 'platform'; readonly dataFile: { readonly path: string; readonly contents: string } }
 		readonly parts: StoragePartWriter
 		readonly signal: AbortSignal
-	}): Promise<{ readonly commitSha: string }>
+	}): Promise<{ readonly commitSha: string; readonly dataFileSha256?: string }>
 }
 
 export interface GcpControlProviderOptions {
@@ -114,6 +122,10 @@ export interface GcpControlProviderOptions {
 	readonly logsBucket: string
 	/** The installation's release of the public platform repository: what a new namespace's proxy is pinned to (ADR-0045). */
 	readonly proxySource: GcpProxySource
+	/** The IAM every namespace's proxy asks; its key is a credential, which goes into the proxy's Secret alone. */
+	readonly proxyIam: GcpProxyIam
+	/** The IPv4 address of the installation's balancer, which every proxy trusts as the last hop before Google's own ranges. */
+	readonly balancerAddress: string
 	readonly source: GcpSourcePort
 	/** The deploy's clients; absent, the package's own. Tests pass fakes. */
 	readonly clients?: GcpDeployClients
@@ -139,6 +151,16 @@ export function gcpSourceRepository(repoUrl: string): GcpSourceRepository {
 		throw new Error(refusal)
 	}
 	return { owner, name }
+}
+
+/** The proxies' IAM as Control's configuration names it. A proxy sends its key to the issuer, so only over https. */
+function checkGcpProxyIam(iam: GcpProxyIam): GcpProxyIam {
+	const issuer = URL.parse(iam.issuer)
+	if (issuer === null || issuer.protocol !== 'https:' || issuer.username !== '' || issuer.password !== '') {
+		throw new Error("gcp: the proxies' IAM issuer is not an https URL without credentials")
+	}
+	if (iam.key.trim() === '') throw new Error("gcp: the proxies' IAM key is empty")
+	return iam
 }
 
 /** The private binding the source reads a repository with, as the source takes it. */
@@ -237,6 +259,8 @@ export function gcpControlProviderWith(options: GcpControlProviderOptions, build
 	if (!GITHUB_REPOSITORY.test(gcpProxyRepositoryName(proxySource)) || !COMMIT_SHA.test(proxySource.commitSha)) {
 		throw new Error("gcp: the proxy's source is not a GitHub repository and a full commit of it")
 	}
+	const proxyIam = checkGcpProxyIam(options.proxyIam)
+	const trustedProxies = gcpTrustedProxies(options.balancerAddress)
 	// Rendered once for no application: it refuses a base image that is not pinned by digest.
 	applicationImage(options.baseImage, 'none', '0.0.0')
 	// The installation's coordinates are Control's own (its composition), never a registrant's: a registration's target is
@@ -377,6 +401,21 @@ export function gcpControlProviderWith(options: GcpControlProviderOptions, build
 			input.signal.throwIfAborted()
 			return reconcileRun(attemptOf(input.environment), input)
 		},
-		namespaces: gcpNamespaceCapabilities({ installation, proxySource, kubernetes: clients.kubernetes }),
+		namespaces: withGcpProxyRepublish(gcpNamespaceCapabilities({ installation, proxySource, kubernetes: clients.kubernetes }), {
+			installation,
+			proxySource,
+			build: { serviceAccount: buildServiceAccount, logsBucket },
+			trustedProxies,
+			builds: clients.builds,
+			kubernetes: clients.kubernetes,
+			sourceWriter: clients.sourceWriter,
+			iam: proxyIam,
+			// The pinned platform commit is public, so its source has no binding.
+			source: {
+				upload: ({ dataFile, ...upload }) => options.source.upload({ ...upload, archive: { kind: 'platform', dataFile } }),
+			},
+			sleep: options.sleep ?? abortableWait,
+			now,
+		}),
 	}
 }

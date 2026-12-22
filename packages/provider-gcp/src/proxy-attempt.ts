@@ -12,7 +12,7 @@
 // - `followGcpProxyBuild` reads the build once. An image is recorded with the inputs it was built from; a build that
 //   ended without one clears the attempt and fails with `GCP_PROXY_BUILD_FAILED`, so the next start builds again.
 //
-// Nothing calls these yet: `republish`, which will, and the write of the proxy's objects (`proxy.ts`) are the next part.
+// `proxy-republish.ts` drives both.
 
 import {
 	type ProviderDeploymentNamespace,

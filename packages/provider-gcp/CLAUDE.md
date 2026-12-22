@@ -62,16 +62,20 @@ bun test
 - **`namespace.ts`**: `gcpNamespaceCapabilities`, a Fabrika namespace as one Kubernetes namespace with its default-deny
   policy. It is created, never applied first, so one somebody else made is refused by its labels; the policy is read back,
   so one edited to admit traffic is refused; a second policy added beside it is not looked for. An environment's claims are
-  its Deployment, Service, NetworkPolicy, the Secrets of its runs and the Jobs that still run. No proxy, host,
-  certificate or database yet: a namespace has no entry point.
-- **`proxy-manifest.ts`** and **`proxy.ts`**: a namespace's proxy, rendered and not yet written by anything: its manifest
+  its Deployment, Service, NetworkPolicy, the Secrets of its runs and the Jobs that still run. No balancer route,
+  certificate or database yet: nothing outside the cluster reaches a namespace.
+- **`proxy-manifest.ts`** and **`proxy.ts`**: a namespace's proxy, rendered: its manifest
   (each member with approved access, routed on its domain to its own Service) and its Deployment, Service, Secret (named
   after its content, so a changed value rolls the pods) and NetworkPolicy, which admits the balancer's ranges alone.
 - **`proxy-build.ts`** and **`proxy-attempt.ts`**: the build of the proxy's image from the namespace's pinned platform
   commit, by that commit's own `packages/proxy/Dockerfile`, with the manifest beside it. `gcpProxyBuildInputs` digests all
   that decides the image (pin, manifest, trusted ranges): the same inputs never build twice, changed ones build anew. The
   token and the inputs are recorded in the namespace's target before the upload, the build's id after its create, the
-  image's digest from the build's results. Nothing calls them yet.
+  image's digest from the build's results.
+- **`proxy-republish.ts`**: `withGcpProxyRepublish`, the namespace capabilities with the proxy: its image built for the
+  current members, its objects applied (the Deployment last) and its rollout followed. The cluster's Deployment is the
+  record of the rollout, so a pass that finds nothing changed starts nothing. A failed rollout is reported, not reverted:
+  the earlier pods serve on. Once one completes, every earlier Secret of the proxy is deleted. A reconcile republishes too.
 
 ## Invariants
 

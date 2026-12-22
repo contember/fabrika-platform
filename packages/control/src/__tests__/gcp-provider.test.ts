@@ -22,6 +22,9 @@ const variables: Readonly<Record<string, string>> = {
 	FABRIKA_GCP_BUILD_LOGS_BUCKET: 'fabrika-prod-build-logs',
 	FABRIKA_GCP_PROXY_REPOSITORY: 'https://github.com/example/platform',
 	FABRIKA_GCP_PROXY_COMMIT_SHA: 'd'.repeat(40),
+	FABRIKA_GCP_PROXY_IAM_URL: 'https://iam.example.com',
+	FABRIKA_GCP_PROXY_IAM_KEY: 'iam-key-value',
+	FABRIKA_GCP_BALANCER_ADDRESS: '203.0.113.7',
 }
 const source: GcpSourcePort = {
 	resolve: async () => ({ commitSha: 'c'.repeat(40) }),
@@ -89,6 +92,8 @@ describe('the Google Cloud composition', () => {
 			FABRIKA_GCP_BUILD_LOGS_BUCKET: 'fabrika-prod-sources',
 			FABRIKA_GCP_PROXY_REPOSITORY: 'https://example.com/example/platform',
 			FABRIKA_GCP_PROXY_COMMIT_SHA: 'main',
+			FABRIKA_GCP_PROXY_IAM_URL: 'http://iam.example.com',
+			FABRIKA_GCP_BALANCER_ADDRESS: '0.0.0.0/0',
 		}
 		for (const [name, value] of Object.entries(malformed)) {
 			expect(() => gcpControlProvider({ ...variables, [name]: value }, source)).toThrow()
