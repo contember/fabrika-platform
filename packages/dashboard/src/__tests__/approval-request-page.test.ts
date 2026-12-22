@@ -108,7 +108,7 @@ describe('the approval request page', () => {
 
 	test('a second person completes a two-person approval', () => {
 		const html = decision({ ...REQUEST, approvers: 2, partialApproval: { principalId: 'user-bo', label: 'Bo', at: NOW - 10 } }, 'user-cy')
-		expect(html).toContain('Bo approved it')
+		expect(html).toContain('1 of 2 approvals given, by Bo')
 		expect(html).toContain('>Approve</button>')
 	})
 

@@ -72,10 +72,10 @@ describe('deviations in the console', () => {
 		expect(markup).toContain('<h2>Off the paved road</h2>')
 		expect(markup).toContain('3 steps beyond what prod&#x27;s endpoints declare as capabilities')
 		expect(markup).toContain(
-			'<li>Endpoint `api.notes.summary`<ul class="change-list"><li>declares raw SQL (`read`)</li><li>declares table `notes` unscoped (`read`)</li></ul></li>',
+			'<li>Endpoint <code>api.notes.summary</code><ul class="change-list"><li>declares raw SQL (<code>read</code>)</li><li>declares table <code>notes</code> unscoped (<code>read</code>)</li></ul></li>',
 		)
 		expect(markup).toContain(
-			'<li>Migration `20261012100000_audit.sql`<ul class="change-list"><li>declares trigger `notes.audit_retitle`</li></ul></li>',
+			'<li>Migration <code>20261012100000_audit.sql</code><ul class="change-list"><li>declares trigger <code>notes.audit_retitle</code></li></ul></li>',
 		)
 		expect(section(environment('stage', [{ subject: 'Job `digest`', steps: ["sends e-mail through the installation's mail transport"] }]))).toContain(
 			'1 step beyond',

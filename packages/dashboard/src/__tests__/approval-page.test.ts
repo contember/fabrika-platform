@@ -143,7 +143,7 @@ describe('the approval page', () => {
 	test('a heading counts its endpoints and points to the ones for closer review', () => {
 		expect(markup).toContain('1 endpoint, it widens access')
 		expect(markup).toContain('4 endpoints, none widens access')
-		expect(markup).toContain('1 endpoint needs closer review, below')
+		expect(markup).toContain('<span class="small closer-count">1 endpoint needs closer review</span>')
 	})
 
 	test('a row of machines and signed-in people says so, renders its requirement, and says no fact twice', () => {

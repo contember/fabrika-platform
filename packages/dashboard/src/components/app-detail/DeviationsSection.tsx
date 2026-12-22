@@ -1,4 +1,5 @@
 import type { AppEnvDto } from '../../lib/api'
+import { Words } from '../Words'
 
 /**
  * What one environment's published access reaches off the paved road, protected or not; nothing when it stays on it. An
@@ -20,9 +21,13 @@ export function DeviationsSection({ env }: { env: AppEnvDto }) {
 			<ul className="deviation-subjects">
 				{env.deviationSubjects.map((subject) => (
 					<li key={subject.subject}>
-						{subject.subject}
+						<Words text={subject.subject} />
 						<ul className="change-list">
-							{subject.steps.map((step) => <li key={step}>{step}</li>)}
+							{subject.steps.map((step) => (
+								<li key={step}>
+									<Words text={step} />
+								</li>
+							))}
 						</ul>
 					</li>
 				))}
