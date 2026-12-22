@@ -143,8 +143,18 @@ function ApiKeyRow({ apiKey, onDone }: { apiKey: ApiKeyDto; onDone: () => void }
 				<PrincipalStatus status={apiKey.status} />
 			</td>
 			<td className="row-actions">
-				<RotateButton apiKey={apiKey} />
-				<RevokeKeyButton apiKey={apiKey} onDone={onDone} />
+				{
+					/* A disabled key mints nothing, so it is not rotated. Revoking deletes its grants, disables it and revokes its secret; a
+				    disabled key that still holds grants is offered that, one with none has nothing left. */
+				}
+				{apiKey.status === 'disabled'
+					? apiKey.grants.length > 0 ? <RevokeKeyButton apiKey={apiKey} onDone={onDone} /> : <span className="muted small">Revoked</span>
+					: (
+						<>
+							<RotateButton apiKey={apiKey} />
+							<RevokeKeyButton apiKey={apiKey} onDone={onDone} />
+						</>
+					)}
 			</td>
 		</tr>
 	)

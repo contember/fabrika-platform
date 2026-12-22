@@ -1,4 +1,5 @@
 import { createPage, Link } from '@buzola/router'
+import type { PrincipalListItem } from '@fabrika/iam-contract'
 import { useState } from 'react'
 import { api } from '../../../access/lib/api'
 import { Icon } from '../../../components/Icon'
@@ -18,6 +19,23 @@ const USERS_QUERY: QueryLanguage<'status'> = {
 	freeText: true,
 }
 
+/**
+ * The users the list shows: a status filter and words against name, e-mail and external id. Disabled accounts are left
+ * out unless `showDisabled` is on or the status filter asks for them.
+ */
+export function visibleUsers(
+	users: readonly PrincipalListItem[],
+	{ status, query, showDisabled }: { status: string; query: string; showDisabled: boolean },
+): PrincipalListItem[] {
+	const q = query.trim().toLowerCase()
+	return users.filter((user) => {
+		if (status !== '' && user.status !== status) return false
+		if (status === '' && !showDisabled && user.status === 'disabled') return false
+		if (q === '') return true
+		return [user.label, user.email, user.externalId].some((value) => value !== null && value.toLowerCase().includes(q))
+	})
+}
+
 export default createPage()
 	.loader(async () => {
 		const principals = await api.principals.list({ type: 'user' })
@@ -27,13 +45,10 @@ export default createPage()
 	.render(({ data }) => {
 		const [status, setStatus] = useState('')
 		const [query, setQuery] = useState('')
+		const [showDisabled, setShowDisabled] = useState(false)
 
-		const q = query.trim().toLowerCase()
-		const filtered = data.users.filter((user) => {
-			if (status !== '' && user.status !== status) return false
-			if (q === '') return true
-			return [user.label, user.email, user.externalId].some((value) => value !== null && value !== undefined && value.toLowerCase().includes(q))
-		})
+		const shown = visibleUsers(data.users, { status, query, showDisabled })
+		const disabled = data.users.filter((user) => user.status === 'disabled').length
 
 		return (
 			<>
@@ -64,13 +79,21 @@ export default createPage()
 					}}
 					placeholder="status:invited ada"
 					live
-					aside={`${filtered.length} of ${data.users.length}`}
+					aside={`${shown.length} of ${data.users.length}`}
 				/>
+				{/* A disabled account is kept, not gone: hidden by default so the list is the people who can sign in, one click away. */}
+				{disabled > 0 && status !== 'disabled' && (
+					<p className="hint">
+						<button type="button" className="link-btn" aria-pressed={showDisabled} onClick={() => setShowDisabled((value) => !value)}>
+							{showDisabled ? `Hide ${disabled} disabled` : `Show ${disabled} disabled`}
+						</button>
+					</p>
+				)}
 
 				{/* The page head already carries the filled Invite button, so this repeat of it stays outline. */}
 				<Table
-					colSpan={4}
-					isEmpty={filtered.length === 0}
+					colSpan={3}
+					isEmpty={shown.length === 0}
 					empty={data.users.length === 0
 						? (
 							<EmptyState
@@ -83,20 +106,24 @@ export default createPage()
 					head={
 						<tr>
 							<th className="grow">User</th>
-							<th>External id</th>
 							<th>Status</th>
 							<th>Created</th>
 						</tr>
 					}
 				>
-					{filtered.map((user) => (
+					{shown.map((user) => (
 						<tr key={user.id}>
 							<td>
 								<Link to="access/users/detail" params={{ id: user.id }}>{user.label}</Link>
-								{user.affiliation === 'external' && <Chip title="A person from outside the organization">external</Chip>}
-								{user.email && <div className="muted small">{user.email}</div>}
+								{user.affiliation === 'external' && (
+									<>
+										{' '}
+										<Chip title="A person from outside the organization, who holds only partner roles">partner</Chip>
+									</>
+								)}
+								{/* An invited user's label is the address: said once. The external id is on the person's page. */}
+								{user.email !== null && user.email.toLowerCase() !== user.label.toLowerCase() && <div className="muted small">{user.email}</div>}
 							</td>
-							<td className="nowrap">{user.externalId ?? <span className="muted">none</span>}</td>
 							<td>
 								<button type="button" className="filter-value" title="Filter to this status" onClick={() => setStatus(user.status)}>
 									<PrincipalStatus status={user.status} />

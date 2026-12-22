@@ -319,7 +319,8 @@ export default createPage()
 function secondaryIdentity(user: PrincipalListItem): string {
 	if (user.email !== null && user.email !== user.label) return user.email
 	if (user.externalId !== null && user.externalId !== user.label) return user.externalId
-	return user.id
+	// Never the id: a UUID tells a reader nothing the name above did not.
+	return user.status === 'invited' ? 'Invited, not signed in yet' : user.status === 'disabled' ? 'Disabled' : ''
 }
 
 /** Newest first: an overview reports what just happened, not what has been there longest. */

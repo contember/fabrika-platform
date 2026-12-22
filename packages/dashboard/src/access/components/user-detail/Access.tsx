@@ -140,9 +140,14 @@ function AccessAssignment({ grant, disabled, onDone }: { grant: PrincipalGrantDt
 						{label} <span className="muted">· {scope}</span>
 					</span>
 				</div>
-				<Status lamp={expired || disabled ? 'idle' : grant.dangling ? 'stop' : 'ok'}>
-					{expired ? 'Expired' : grant.dangling ? 'Role no longer exists' : disabled ? 'Account disabled' : 'Assigned'}
-				</Status>
+				{/* The ordinary state carries no lamp: only a grant that does not work as assigned is marked. */}
+				{expired || grant.dangling || disabled
+					? (
+						<Status lamp={expired || disabled ? 'idle' : 'stop'}>
+							{expired ? 'Expired' : grant.dangling ? 'Role no longer exists' : 'Account disabled'}
+						</Status>
+					)
+					: <span />}
 				<div className="user-item-actions">
 					{grant.canManage
 						? (
