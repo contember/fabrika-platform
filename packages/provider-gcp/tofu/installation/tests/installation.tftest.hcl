@@ -70,6 +70,31 @@ run "control" {
 
   assert {
     condition = (
+      toset(google_project_iam_custom_role.control_buckets.permissions) == toset(["storage.buckets.create", "storage.buckets.list"])
+      && google_project_iam_member.control_buckets.role == "projects/fabrika-prod/roles/${google_project_iam_custom_role.control_buckets.role_id}"
+      && google_project_iam_member.control_buckets.member == google_project_iam_member.control.member
+    )
+    error_message = "Control's right to make buckets is another one, or not its own."
+  }
+
+  assert {
+    condition = (
+      toset(google_project_iam_custom_role.control_bucket_access.permissions) == toset(["storage.buckets.getIamPolicy", "storage.buckets.setIamPolicy"])
+      && google_project_iam_member.control_bucket_access.role == "projects/fabrika-prod/roles/${google_project_iam_custom_role.control_bucket_access.role_id}"
+      && google_project_iam_member.control_bucket_access.member == google_project_iam_member.control.member
+      && google_project_iam_member.control_bucket_access.condition[0].expression == "resource.service == \"storage.googleapis.com\" && resource.name.startsWith(\"projects/_/buckets/fabrika-prod-files-\")"
+    )
+    error_message = "Control may open another bucket than one of an application's files."
+  }
+
+  assert {
+    # `src/application-files.ts` grants the role by this name.
+    condition     = google_project_iam_custom_role.objects.role_id == "fabrikaObjects"
+    error_message = "The role an application gets on its files' bucket has another name than Control grants."
+  }
+
+  assert {
+    condition = (
       google_project_iam_member.control.role == "projects/fabrika-prod/roles/${google_project_iam_custom_role.control.role_id}"
       && google_project_iam_member.control.member == "principal://iam.googleapis.com/projects/123456789012/locations/global/workloadIdentityPools/fabrika-prod.svc.id.goog/subject/ns/fabrika/sa/control"
     )
@@ -354,6 +379,16 @@ run "bucket_prefix" {
     )
     error_message = "The buckets are not named after the prefix."
   }
+}
+
+run "bucket_prefix_of_the_applications" {
+  command = plan
+
+  variables {
+    bucket_prefix = "fabrika-prod-files"
+  }
+
+  expect_failures = [google_project_iam_member.control_bucket_access]
 }
 
 run "credentials" {

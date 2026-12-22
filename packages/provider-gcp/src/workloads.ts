@@ -35,6 +35,7 @@ import {
 	type HttpProbe,
 	jobObject,
 	secretObject,
+	serviceAccountObject,
 	serviceObject,
 } from '@fabrika/kubernetes'
 import { isHealthPath } from './codecs'
@@ -82,6 +83,8 @@ export interface GcpWorkloadInput {
 	readonly cpu: string
 	readonly memory: string
 	readonly replicas: number
+	/** The server runs as a service account of its own, which its files are opened to (`application-files.ts`). */
+	readonly ownAccount: boolean
 }
 
 /** The objects, in the order the deploy writes them. */
@@ -93,6 +96,8 @@ export interface GcpWorkloads {
 	readonly migration: { readonly job: KubernetesObject; readonly secret: ((jobUid: string) => KubernetesObject) | null } | null
 	/** `null` when the server has no secret. */
 	readonly serverSecret: KubernetesObject | null
+	/** `null` when the server runs as the namespace's default account, like every migration. */
+	readonly account: KubernetesObject | null
 	readonly ingressPolicy: KubernetesObject
 	readonly service: KubernetesObject
 	readonly deployment: KubernetesObject
@@ -183,6 +188,7 @@ export function gcpWorkloads(input: GcpWorkloadInput): GcpWorkloads {
 		serverSecret: Object.keys(input.secrets).length === 0
 			? null
 			: secretObject({ namespace, name: run.serverSecret, labels, data: input.secrets }),
+		account: input.ownAccount ? serviceAccountObject({ namespace, name: resources.account }, resources.labels) : null,
 		ingressPolicy: allowIngressPolicy({
 			namespace,
 			name: resources.ingressPolicy,
@@ -209,6 +215,7 @@ export function gcpWorkloads(input: GcpWorkloadInput): GcpWorkloads {
 			replicas: input.replicas,
 			progressDeadlineSeconds: GCP_PROGRESS_DEADLINE_SECONDS,
 			drainSeconds: GCP_SERVER_DRAIN_SECONDS,
+			...(input.ownAccount ? { account: { name: resources.account } } : {}),
 			container: {
 				...container('server', rendered.start, variables(input.environment, input.secrets, run.serverSecret)),
 				port: GCP_APPLICATION_PORT,

@@ -51,9 +51,10 @@ describe("the installation's objects in its cluster", () => {
 			{ group: 'rbac.authorization.k8s.io', resources: ['rolebindings'], verbs: ['create', 'patch'] },
 			{ group: 'rbac.authorization.k8s.io', resources: ['clusterroles'], verbs: ['bind'], names: ['fabrika-control-namespace'] },
 		])
-		// In a namespace it grants nothing on, neither to itself nor to a pod.
+		// In a namespace it grants nothing on, neither to itself nor to a pod. An account it makes there has no right in the
+		// cluster, and Control takes no token of it.
 		const resources = GCP_CONTROL_NAMESPACE_RULES.flatMap((rule) => rule.resources)
-		for (const resource of ['roles', 'rolebindings', 'serviceaccounts', 'pods']) expect(resources).not.toContain(resource)
+		for (const resource of ['roles', 'rolebindings', 'serviceaccounts/token', 'pods']) expect(resources).not.toContain(resource)
 	})
 
 	test("hold Control's namespaces and bindings to the applications' and to itself", () => {

@@ -32,9 +32,10 @@ import type { CloudBuildRequest } from '../google/cloud-build'
 import type { DatabaseInstance } from '../google/cloud-sql'
 import type { StoragePartWriter } from '../google/storage'
 import { checkGcpNamespaceTarget } from '../namespace'
-import { GCP_DATABASE_POLICY, GCP_DENY_POLICY, gcpHostLabels, gcpKubernetesNamespace } from '../resources'
+import { GCP_DATABASE_POLICY, GCP_DENY_POLICY, gcpFilesBucket, gcpHostLabels, gcpKubernetesNamespace } from '../resources'
 import { TEST_AUTHORITY } from './helpers/certificates'
 import { asControl, CONTROL_ACCOUNT, grantControl } from './helpers/control-rights'
+import { FAKE_PROJECT_NUMBER, fakeBuckets } from './helpers/fake-buckets'
 import { fakeCertificates } from './helpers/fake-certificates'
 import { FAKE_DATABASE_ADDRESS, FAKE_DATABASE_HOST, fakeDatabases } from './helpers/fake-databases'
 
@@ -62,7 +63,7 @@ const namespaceOf = (change: Partial<GcpNamespaceTarget> = {}): ProviderDeployme
 	env: 'prod',
 	target: { provider: 'gcp', version: 1, payload: gcpNamespaceTargetCodec.encode({ ...namespaceTarget, ...change }) },
 })
-/** The notes contract without what needs a database: tables, jobs, its webhook, and file collections, which are refused. */
+/** The notes contract without what needs a database: tables, jobs, its webhook and file collections. */
 const { github: _, ...mounts } = notesArtifact.mounts
 const contract = { ...notesArtifact, tables: {}, jobs: {}, files: {}, fileKinds: {}, mounts }
 const access: ProviderApprovedAccess = { contract, contractDigest: contractDigest(contract), schema: schemaFromContract(contract), checker: '0.9.1' }
@@ -105,6 +106,7 @@ function cloud() {
 	grantControl(cluster, NAMESPACE)
 	const calls: string[] = []
 	const databases = fakeDatabases()
+	const buckets = fakeBuckets()
 	/** Every object as it was sent to the cluster. */
 	const bodies: string[] = []
 	const state: { request?: CloudBuildRequest; uploaded?: unknown; resolved: string } = { resolved: COMMIT }
@@ -164,6 +166,7 @@ function cloud() {
 			sourceWriter: () => writer,
 			certificates: fakeCertificates().client,
 			databases: databases.client,
+			buckets: buckets.client,
 			builds: {
 				createBuild: async (request) => {
 					calls.push('createBuild')
@@ -188,7 +191,7 @@ function cloud() {
 	}
 	/** The provider as it will be once the live check has passed. */
 	const provider = (change: Partial<GcpControlProviderOptions> = {}) => gcpControlProviderWith({ ...options, ...change }, true)
-	return { cluster, calls, bodies, databases, state, options, provider }
+	return { buckets, cluster, calls, bodies, databases, state, options, provider }
 }
 
 const deployInput = (change: Partial<ProviderDeployInput> = {}): ProviderDeployInput => ({
@@ -341,6 +344,82 @@ describe('the Google Cloud control provider', () => {
 		}
 	})
 
+	/** With one file collection alone, scanned or not, by an application that pins `framework`. */
+	const withFiles = (scan: boolean, framework = '0.9.0-dev.110'): ProviderEnvironment => {
+		const [[name, collection] = []] = Object.entries(notesArtifact.files)
+		if (name === undefined || collection === undefined) throw new Error('the notes contract has no file collection')
+		return environmentOf({
+			access: { ...access, contract: { ...contract, files: { [name]: { ...collection, ...(scan ? { scan } : {}) } } }, framework },
+		})
+	}
+	const accountPath = `/api/v1/namespaces/${NAMESPACE}/serviceaccounts/e5-notes-prod`
+
+	test('an application with files gets a bucket of its own, open to the account its server alone runs as', async () => {
+		const { buckets, cluster, calls, databases, provider } = cloud()
+		instance(databases)
+		const events = new Recorder()
+		const outcome = await provider().deploy(deployInput({ environment: withFiles(false), events }))
+		expect(outcome.state, events.lines.join('\n')).toBe('succeeded')
+		const [name = ''] = buckets.buckets.keys()
+		expect(name).toMatch(/^fabrika-prod-files-[0-9a-f]{24}$/)
+		expect(buckets.buckets.get(name)).toMatchObject({
+			location: 'europe-west3',
+			labels: { 'fabrika-namespace': 'shared', 'fabrika-environment': 'prod', 'fabrika-app': 'notes', 'fabrika-app-environment': 'prod' },
+		})
+		const pool = `projects/${FAKE_PROJECT_NUMBER}/locations/global/workloadIdentityPools/fabrika-prod.svc.id.goog`
+		expect(buckets.access.get(name)).toEqual([{
+			role: 'projects/fabrika-prod/roles/fabrikaObjects',
+			members: [`principal://iam.googleapis.com/${pool}/subject/ns/${NAMESPACE}/sa/e5-notes-prod`],
+		}])
+		expect(cluster.get(accountPath)).toMatchObject({ automountServiceAccountToken: false })
+		expect(calls.indexOf('PATCH serviceaccounts/e5-notes-prod')).toBeLessThan(calls.indexOf('PATCH deployments/e5-notes-prod'))
+		const deployed = JSON.stringify(cluster.get(DEPLOYMENT))
+		expect(deployed).toContain('"serviceAccountName":"e5-notes-prod","automountServiceAccountToken":false')
+		expect(deployed).toContain('{"name":"FABRIKA_APP_STORAGE_CREDENTIALS","value":"workload-identity"}')
+		expect(deployed).toContain('"name":"FABRIKA_APP_STORAGE_BUCKET"')
+		// The framework's own job deletes the objects of removed files.
+		expect(deployed).toContain('{"name":"FABRIKA_JOBS_SCHEDULE","value":"process"}')
+		expect(deployed).toContain('"memory":"512Mi"')
+		const jobs = cluster.paths().filter((path) => path.includes('/jobs/')).map((path) => JSON.stringify(cluster.get(path)))
+		expect(jobs).toHaveLength(1)
+		expect(jobs.join()).not.toContain('serviceAccountName')
+	})
+
+	test('scanned files get the scanner and its memory; without files there is no bucket and no account', async () => {
+		const scanned = cloud()
+		instance(scanned.databases)
+		const events = new Recorder()
+		const outcome = await scanned.provider().deploy(deployInput({ environment: withFiles(true), events }))
+		expect(outcome.state, events.lines.join('\n')).toBe('succeeded')
+		expect(JSON.stringify(scanned.cluster.get(DEPLOYMENT))).toContain('"memory":"2048Mi"')
+		const plain = cloud()
+		await plain.provider().deploy(deployInput())
+		expect(plain.buckets.buckets.size).toBe(0)
+		expect(plain.cluster.get(accountPath)).toBeUndefined()
+		expect(JSON.stringify(plain.cluster.get(DEPLOYMENT))).not.toContain('serviceAccountName')
+	})
+
+	test('files on a framework release that cannot open them are refused, and a dry run makes no bucket', async () => {
+		const old = cloud()
+		const refused = await refusalOf(() => old.provider().deploy(deployInput({ environment: withFiles(false, '0.9.0-dev.109') })))
+		expect(refused).toContain('raise its pin')
+		const dry = cloud()
+		expect((await dry.provider().deploy(deployInput({ environment: withFiles(false), dryRun: true }))).state).toBe('succeeded')
+		for (const { buckets, calls } of [old, dry]) expect([calls, buckets.buckets.size]).toEqual([[], 0])
+	})
+
+	test("a files' bucket is named after the namespace too, and a hyphen moves no name to another", () => {
+		const names = [
+			gcpFilesBucket('fabrika-prod', { id: 'shared', env: 'prod' }, 'notes', 'prod'),
+			gcpFilesBucket('fabrika-prod', { id: 'other', env: 'prod' }, 'notes', 'prod'),
+			gcpFilesBucket('fabrika-prod', { id: 'shared', env: 'stage' }, 'notes', 'prod'),
+			gcpFilesBucket('fabrika-prod', { id: 'shared', env: 'prod' }, 'notes-eu', 'prod'),
+			gcpFilesBucket('fabrika-prod', { id: 'shared', env: 'prod' }, 'notes', 'eu-prod'),
+		]
+		expect(new Set(names).size).toBe(names.length)
+		expect(gcpFilesBucket('p'.repeat(30), { id: 'shared', env: 'prod' }, 'notes', 'prod').length).toBeLessThanOrEqual(63)
+	})
+
 	test('a deploy whose database instance does not serve is refused before anything is built', async () => {
 		const cases = [
 			[null, 'has no Cloud SQL instance'],
@@ -405,7 +484,7 @@ describe('the Google Cloud control provider', () => {
 	test('what this version does not deploy is refused before any call', async () => {
 		const cases = [
 			{ input: deployInput({ environment: environmentOf({ access: undefined }) }), message: 'no approved contract' },
-			{ input: deployInput({ environment: environmentOf({ access: { ...access, contract: notesArtifact } }) }), message: 'file collections' },
+			{ input: deployInput({ environment: environmentOf({ access: { ...access, contract: notesArtifact } }) }), message: 'an application with files' },
 			{
 				input: deployInput({ environment: environmentOf({ access: { ...access, contract: { ...contract, database: 'owned' } } }) }),
 				message: 'owns its database',
@@ -438,7 +517,7 @@ describe('the Google Cloud control provider', () => {
 		const provider = cloud().provider()
 		const validate = (input: { environment: ProviderEnvironment; access: ProviderApprovedAccess }) => provider.validateAccess?.(input)
 		expect(() => validate({ environment: environmentOf(), access })).not.toThrow()
-		expect(() => validate({ environment: environmentOf(), access: { ...access, contract: notesArtifact } })).toThrow('not deployed on Google Cloud yet')
+		expect(() => validate({ environment: environmentOf(), access: { ...access, contract: notesArtifact } })).toThrow('raise its pin')
 		expect(() => validate({ environment: environmentOf({ namespace: namespaceOf({ region: 'us-central1' }) }), access })).toThrow('another region')
 	})
 

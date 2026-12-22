@@ -70,6 +70,7 @@ export const GCP_CONTROL_CLUSTER_RULES: readonly AccessRule[] = [
 export const GCP_CONTROL_NAMESPACE_RULES: readonly AccessRule[] = [
 	{ group: '', resources: ['secrets'], verbs: ['create', 'delete', 'get', 'list', 'patch'] },
 	{ group: '', resources: ['services'], verbs: ['create', 'get', 'patch'] },
+	{ group: '', resources: ['serviceaccounts'], verbs: ['create', 'patch'] },
 	{ group: 'apps', resources: ['deployments'], verbs: ['create', 'get', 'patch'] },
 	{ group: 'apps', resources: ['replicasets'], verbs: ['list'] },
 	{ group: 'batch', resources: ['jobs'], verbs: ['create', 'get', 'list'] },

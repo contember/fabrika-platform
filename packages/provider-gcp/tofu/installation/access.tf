@@ -13,9 +13,11 @@ locals {
   # The account `src/installation/platform-services.ts` runs Operations as.
   operations_principal = "${local.platform_principals}/operations"
 
-  control_role           = "projects/${var.project_id}/roles/fabrikaControl"
-  control_databases_role = "projects/${var.project_id}/roles/fabrikaControlDatabases"
-  objects_role           = "projects/${var.project_id}/roles/fabrikaObjects"
+  control_role               = "projects/${var.project_id}/roles/fabrikaControl"
+  control_databases_role     = "projects/${var.project_id}/roles/fabrikaControlDatabases"
+  control_buckets_role       = "projects/${var.project_id}/roles/fabrikaControlBuckets"
+  control_bucket_access_role = "projects/${var.project_id}/roles/fabrikaControlBucketAccess"
+  objects_role               = "projects/${var.project_id}/roles/fabrikaObjects"
 }
 
 # --- Control -----------------------------------------------------------------------------------------------------------
@@ -88,7 +90,69 @@ resource "google_project_iam_member" "control_databases" {
   depends_on = [google_container_cluster.installation, google_project_iam_custom_role.control_databases]
 }
 
-# Granted on single buckets only (storage.tf): to Control on the sources and its runs' logs, to Operations on its own.
+# The buckets of applications' files, one for each environment. Control makes one and opens it to the application's own
+# account. Google asks for the rights to make and to list buckets on the project, which has no name to limit them by. A
+# list shows the names and settings of every bucket of the project, and no object.
+resource "google_project_iam_custom_role" "control_buckets" {
+  role_id     = "fabrikaControlBuckets"
+  title       = "Fabrika Control buckets"
+  description = "Makes the buckets of the applications' files and lists the project's."
+  permissions = [
+    "storage.buckets.create",
+    "storage.buckets.list",
+  ]
+
+  depends_on = [google_project_service.installation]
+}
+
+resource "google_project_iam_member" "control_buckets" {
+  project = var.project_id
+  role    = local.control_buckets_role
+  member  = local.control_principal
+
+  depends_on = [google_container_cluster.installation, google_project_iam_custom_role.control_buckets]
+}
+
+# Who may write a bucket's policy may open it to anybody, themselves included, so the name matters here: `<project>-files-`
+# begins every bucket of applications' files (`gcpFilesBucket`) and none of the platform's (storage.tf).
+resource "google_project_iam_custom_role" "control_bucket_access" {
+  role_id     = "fabrikaControlBucketAccess"
+  title       = "Fabrika Control bucket access"
+  description = "Opens the bucket of an application's files to that application."
+  permissions = [
+    "storage.buckets.getIamPolicy",
+    "storage.buckets.setIamPolicy",
+  ]
+
+  depends_on = [google_project_service.installation]
+}
+
+resource "google_project_iam_member" "control_bucket_access" {
+  project = var.project_id
+  role    = local.control_bucket_access_role
+  member  = local.control_principal
+
+  condition {
+    title       = "Applications' files"
+    description = "Buckets named as Control names an application's, never the platform's own."
+    expression = join(" && ", [
+      "resource.service == \"storage.googleapis.com\"",
+      "resource.name.startsWith(\"projects/_/buckets/${var.project_id}-files-\")",
+    ])
+  }
+
+  depends_on = [google_container_cluster.installation, google_project_iam_custom_role.control_bucket_access]
+
+  lifecycle {
+    precondition {
+      condition     = !startswith("${local.bucket_prefix}-", "${var.project_id}-files-")
+      error_message = "bucket_prefix would put the platform's buckets under Control's right to the applications' ones."
+    }
+  }
+}
+
+# Granted on single buckets only: to Control on the sources and its runs' logs and to Operations on its own (storage.tf),
+# and by Control to each application with files on its own (`src/application-files.ts`, which names this role).
 # Replacing an object takes the right to delete it. The right to list is there for the answer to a missing object, which
 # both expect to be 404. UNVERIFIED: that Google answers 403 to a caller without it.
 resource "google_project_iam_custom_role" "objects" {

@@ -48,6 +48,8 @@ export interface GcpEnvironmentResources {
 	readonly service: string
 	/** The NetworkPolicy that admits the proxy, under the same name. */
 	readonly ingressPolicy: string
+	/** The service account of a server that stores files, under the same name. */
+	readonly account: string
 	/** The environment's image in the installation's Artifact Registry repository, `apps/<app>/<env>`. */
 	readonly image: string
 	/** What selects the server's pods, and no migration's. */
@@ -138,6 +140,23 @@ export function gcpHostLabels(id: string, env: string): Readonly<Record<string, 
 	return { 'managed-by': 'fabrika', 'fabrika-namespace': id, 'fabrika-environment': env }
 }
 
+/**
+ * The bucket of the files of the application `appId` in `env`, inside the Fabrika namespace `namespace`:
+ * `<project>-files-<digest>`. The prefix is what Control's right to buckets is limited to (`tofu/installation/access.tf`),
+ * and none of the installation's own has it. The digest covers the namespace, the application and the environment, since
+ * their names together are longer than a bucket's may be; the bucket's labels say them.
+ */
+export function gcpFilesBucket(
+	projectId: string,
+	namespace: { readonly id: string; readonly env: string },
+	appId: string,
+	env: string,
+): string {
+	const kubernetesNamespace = gcpKubernetesNamespace(namespace.id, namespace.env)
+	const digest = new Bun.CryptoHasher('sha256').update(`${kubernetesNamespace}/${joinedName(appId, env)}`).digest('hex')
+	return `${projectId}-files-${digest.slice(0, 24)}`
+}
+
 /** The labels of the installation's own Google Cloud resources, which no namespace's are (`gcpHostLabels`). */
 export const GCP_INSTALLATION_LABELS: Readonly<Record<string, string>> = { 'managed-by': 'fabrika', 'fabrika-installation': 'platform' }
 
@@ -165,6 +184,7 @@ export function gcpEnvironmentResources(appId: string, env: string): GcpEnvironm
 		deployment: name,
 		service: name,
 		ingressPolicy: name,
+		account: name,
 		image: `apps/${appId}/${env}`,
 		selector: { ...identity, [GCP_LABELS.component]: 'server' satisfies GcpComponent },
 		labels: { [GCP_LABELS.managedBy]: 'fabrika', ...identity },

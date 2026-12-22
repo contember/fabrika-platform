@@ -134,6 +134,7 @@ function cluster() {
 				cpu: '250m',
 				memory: '512Mi',
 				replicas: 1,
+				ownAccount: false,
 			},
 			denyPolicy: DENY,
 			clients: {

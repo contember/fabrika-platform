@@ -67,7 +67,7 @@ We will build the Google Cloud provider on GKE Autopilot, with code of our own f
    Fabrika namespace (ADR-0014) is a Kubernetes namespace with a default-deny NetworkPolicy; an application's pods admit
    traffic only from their namespace proxy's pods, on the application's port. An application environment is a
    Deployment behind a ClusterIP Service. Its pods run under a service account of their own namespace that holds no
-   Google role and no RBAC binding, with `automountServiceAccountToken: false`; no Google role is ever granted to a
+   RBAC binding and no Google role but, with files, the one on their bucket, with `automountServiceAccountToken: false`; no Google role is ever granted to a
    principal set that takes in a namespace's service accounts. Its migration is a Job with the new image, run to completion before the
    Deployment changes; a failed Job fails the run and changes nothing that serves. The Deployment rolls with
    `maxUnavailable: 0` and the contract's health endpoint as its readiness probe. A rollout that fails (past its
@@ -144,7 +144,11 @@ code relies on and no live project has confirmed is marked `UNVERIFIED:` beside 
 - The object store is a native one over Cloud Storage's XML API (`GoogleBlobStore` in `@fabrika/platform-node`), for the
   platform's own objects and applications' files. It asks for the pod's own short-lived token, so no HMAC key exists: such a
   key lasts until somebody deletes it, and an organization policy can forbid it. A key is taken once by Cloud Storage's own
-  condition on the object's generation, which its documentation does not promise for a resumable upload: a live check.
+  condition on the object's generation; when a resumable upload checks it is not documented: a live check.
+- Each environment with files has a bucket of its own, and its server a Kubernetes service account whose one Google role
+  is on that bucket. Control may make and list the project's buckets, and write the policy only of those whose name
+  begins as an application's does. Such a right could open those buckets to anybody, so Control holds the applications'
+  files as it already holds their secrets.
 - No installation changes: both packages are private and build nothing an existing installation runs.
 
 ## Alternatives considered

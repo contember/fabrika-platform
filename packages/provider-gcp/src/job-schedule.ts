@@ -13,6 +13,7 @@
 // (no capacity), the earlier pod serves on under its old generation, and the same holds.
 
 import type { ContractArtifact } from '@fabrika/auth-core'
+import { contractHasFiles } from './application-files'
 
 /** The first framework release whose serving process keeps the jobs' schedule (`FABRIKA_JOBS_SCHEDULE=process`). */
 export const KEEPS_JOB_SCHEDULE_SINCE = '0.9.0-dev.34'
@@ -20,9 +21,12 @@ export const KEEPS_JOB_SCHEDULE_SINCE = '0.9.0-dev.34'
 /** Which deploy owns the schedule: the highest one the application's database has seen. */
 export const JOB_SCHEDULE_GENERATION = 'FABRIKA_JOBS_SCHEDULE_GENERATION'
 
-/** What the serving process of an application with jobs is told; nothing for one without. */
-export const gcpJobSchedule = ({ jobs }: Pick<ContractArtifact, 'jobs'>, runId: string): Readonly<Record<string, string>> =>
-	Object.keys(jobs).length === 0 ? {} : { FABRIKA_JOBS_SCHEDULE: 'process', [JOB_SCHEDULE_GENERATION]: runId }
+/**
+ * What the serving process of an application with jobs is told; nothing for one without. One with files has a job of the
+ * framework's, which deletes the objects of removed files.
+ */
+export const gcpJobSchedule = (contract: Pick<ContractArtifact, 'jobs' | 'files' | 'fileKinds'>, runId: string): Readonly<Record<string, string>> =>
+	Object.keys(contract.jobs).length === 0 && !contractHasFiles(contract) ? {} : { FABRIKA_JOBS_SCHEDULE: 'process', [JOB_SCHEDULE_GENERATION]: runId }
 
 /** The generation a deploy writes: its run's own, or the one just above the `highest` kept where that one is higher. */
 export const deployGeneration = (own: string, highest: string | undefined): string =>

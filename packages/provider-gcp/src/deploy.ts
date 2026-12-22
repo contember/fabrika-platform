@@ -13,7 +13,7 @@
 //   must succeed. The Secret holds the credential that creates roles, so it goes as soon as the Job has ended, whatever
 //   the outcome. The Job comes first and owns the Secret: a run cut off at any point leaves no credential behind its Job,
 //   which the cluster deletes a day after it ended. The Job's pod starts once the Secret is there.
-// - `update`: the policy, the Service and the server's Secret first, which activate nothing; then `rolloutRequested` with
+// - `update`: the service account of a server with files, the policy, the Service and the server's Secret first, which activate nothing; then `rolloutRequested` with
 //   the revision that serves now, before the one call that activates anything, the Deployment's apply.
 // - `rollout`: the run's own rollout is polled to its verdict, and reverted when it failed (`gcpRunAttempt`'s `observe`).
 //   After a success the servers' Secrets of earlier runs that no kept version names are deleted.
@@ -53,6 +53,7 @@ import {
 	readIdentity,
 	readJob,
 	secretAddress,
+	serviceAccountAddress,
 	serviceAddress,
 	servingRevision,
 	unmentionedNames,
@@ -410,7 +411,8 @@ export async function gcpDeploy(input: GcpDeployInput): Promise<GcpDeployResult>
 		},
 
 		async update(context) {
-			const { ingressPolicy, service, serverSecret } = workloads()
+			const { account, ingressPolicy, service, serverSecret } = workloads()
+			if (account !== null) await apply('ServiceAccounts.Apply', serviceAccountAddress({ namespace, name: resources.account }), account)
 			await apply('NetworkPolicies.Apply', networkPolicyAddress(namespace, resources.ingressPolicy), ingressPolicy)
 			await apply('Services.Apply', serviceAddress(namespace, resources.service), service)
 			if (serverSecret !== null) await create('Secrets', secretAddress, run.serverSecret, serverSecret)

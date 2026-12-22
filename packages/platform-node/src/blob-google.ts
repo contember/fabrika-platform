@@ -17,9 +17,9 @@
 //   taken. When the answer is lost, the object's metadata tells whose it is. An object's version is its generation.
 // - No request follows a redirect, and no error holds the URL, the key, the token or the answer's text.
 //
-// UNVERIFIED: that a session takes the condition and the metadata of the request that opened it, and holds the condition
-// when it finishes: Google's pages do not say. Two writers of one long file at once are what would show it, and the
-// framework gives every file a key of its own. Also the statuses, the error codes, the session's protocol and the form of its URL follow Google's published
+// UNVERIFIED: that a session checks its condition when it finishes. Google documents the condition and the metadata on the
+// request that opens a session, and not when the condition is checked: two sessions open under one key at once would show
+// it. The framework gives every file a key of its own. Also the statuses, the error codes, the session's protocol and the form of its URL follow Google's published
 // references; none was checked against a bucket. A caller without the right to list the bucket is said to be answered 403
 // for a missing object, so the service's role needs `storage.objects.list`.
 

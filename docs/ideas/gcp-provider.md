@@ -352,8 +352,10 @@ full vCPU. A second installation on the same billing account adds the cluster fe
 
 ## Open questions before any code
 
-- Does a resumable upload keep the condition and the metadata of the request that opened it (`GoogleBlobStore.write` of a
-  long file, twice under one key, against a bucket)?
+- When does a resumable upload check the condition it was opened with? Open two sessions under one key before either
+  finishes, against a bucket: the second to finish must be refused. Two writes one after the other do not show it.
+- Does a project's list show a bucket right after its create, and does Google take a right for a Kubernetes service
+  account that does not exist yet (`google/storage-buckets.ts`, `application-files.ts`)?
 - Does `verify-full` hold against Cloud SQL's shared CA over Private Service Connect from Autopilot?
 - What are the europe-west3 prices of Autopilot, Cloud SQL and the balancer?
 - How does the balancer's `X-Forwarded-For` look at the pod behind a Gateway, and which entry is the client?

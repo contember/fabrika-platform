@@ -224,8 +224,8 @@ export function namespaceObject(input: {
 /**
  * A namespace's default-deny for ingress: every pod of it admits nothing that another policy does not admit. Egress it
  * leaves open (`limitEgressPolicy` closes one block): an application reaches the platform and the web. That includes the
- * node's metadata server, deliberately: an application's pods run under a service account that holds no cloud role (ADR-0101), so a
- * token the metadata server hands them grants nothing.
+ * node's metadata server, deliberately: a pod gets a token of its own service account there, which holds no cloud role but
+ * an application's on the bucket of its own files (ADR-0101).
  */
 export function denyIngressPolicy(input: { readonly namespace: string; readonly name: string }): Record<string, unknown> {
 	checkName(input.namespace, 'a namespace name')

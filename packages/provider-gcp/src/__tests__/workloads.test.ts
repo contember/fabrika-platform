@@ -30,6 +30,7 @@ const input = (over: Partial<GcpWorkloadInput> = {}): GcpWorkloadInput => ({
 	cpu: '250m',
 	memory: '512Mi',
 	replicas: 1,
+	ownAccount: false,
 	...over,
 })
 

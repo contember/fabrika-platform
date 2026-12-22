@@ -319,6 +319,25 @@ describe('a file', () => {
 		expect((await refusal(harness(() => new Response('text')).store.read('a'))).code).toBe('invalid_answer')
 	})
 
+	test('a read stopped after its headers stops the body', async () => {
+		const stop = new AbortController()
+		const store = new GoogleBlobStore({
+			bucket: 'files',
+			tokens: { token: async () => 'token' },
+			// The body stays open until the request's signal ends it, as a real one does.
+			fetch: async (_, init) => {
+				const body = new ReadableStream({
+					start: (controller) => init.signal?.addEventListener('abort', () => controller.error(new Error('aborted'))),
+				})
+				return new Response(body, { headers: HEADERS })
+			},
+		})
+		const object = await store.read('a', stop.signal)
+		const reading = new Response(object?.body).text()
+		stop.abort()
+		await expect(reading).rejects.toThrow('aborted')
+	})
+
 	test('a stopped read is not repeated', async () => {
 		const stop = new AbortController()
 		const { store, sent } = harness(() => {

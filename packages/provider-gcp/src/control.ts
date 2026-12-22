@@ -7,8 +7,10 @@
 // `docs/ideas/gcp-provider.md`). A dry run, which calls nothing, is the one deploy that passes.
 //
 // What this first version would deploy, and what it refuses before anything is sent:
-// - A contract application with no files: a contract with a file collection is refused, because the bucket that would hold
-//   them is not built. No source maps either: the deploy reports its artifacts `not_applicable`.
+// - A contract application, with no source maps: the deploy reports its artifacts `not_applicable`.
+// - One with files keeps them in a bucket of its own (`application-files.ts`), which its server opens as a service account
+//   of its own. A framework release that cannot is refused. Files with `scan: true` are scanned in that process by the
+//   ClamAV in the image.
 // - One with jobs runs them in its serving process (`job-schedule.ts`), of which one always runs. A framework release that
 //   would ignore the schedule is refused.
 // - One that needs a database uses its namespace's instance (`application-database.ts`). Migrations that may change stored data
@@ -56,6 +58,7 @@ import {
 	reconcileRun,
 } from '@fabrika/provider-contract'
 import { gcpDatabaseAuthorities, type GcpDatabaseValues, gcpDatabaseValues, requireGcpDatabase } from './application-database'
+import { contractHasFiles, contractScansFiles, prepareGcpFiles } from './application-files'
 import { COMMIT_SHA, GCP_PROVIDER, type GcpAppArtifact, gcpAppArtifactCodec, type GcpAppTarget, gcpAppTargetCodec, GITHUB_REPOSITORY } from './codecs'
 import { gcpDeploy, type GcpDeployClients } from './deploy'
 import { type CertificateManagerClient, certificateManagerClient } from './google/certificate-manager'
@@ -63,6 +66,7 @@ import { cloudBuildClient } from './google/cloud-build'
 import { type CloudSqlClient, cloudSqlClient } from './google/cloud-sql'
 import { BUCKET, HOST, SERVICE_ACCOUNT } from './google/forms'
 import { type StoragePartWriter, storagePartWriter } from './google/storage'
+import { type StorageBucketsClient, storageBucketsClient } from './google/storage-buckets'
 import { gcpJobSchedule, KEEPS_JOB_SCHEDULE_SINCE } from './job-schedule'
 import { checkGcpNamespaceTarget, gcpNamespaceCapabilities, gcpProxyRepositoryName, type GcpProxySource } from './namespace'
 import { checkGcpDatabaseKey, contractHasDatabase } from './namespace-database'
@@ -84,6 +88,17 @@ export const GCP_BUILD_ISOLATION_CHECKED: boolean = false
 export const GCP_APP_CPU = '250m'
 export const GCP_APP_MEMORY = '512Mi'
 export const GCP_APP_REPLICAS = 1
+/**
+ * The same of an application whose files are scanned: one `clamscan` loads about 1 GB of signatures beside the
+ * application, and one killed for memory leaves every file quarantined.
+ */
+export const GCP_SCAN_CPU = '1000m'
+export const GCP_SCAN_MEMORY = '2048Mi'
+/**
+ * The first framework release that opens files in Cloud Storage as the pod's service account. It is the release after the
+ * source version when this lands.
+ */
+const STORES_FILES_ON_GOOGLE_SINCE = '0.9.0-dev.110'
 /** Where the build unpacks the source and where the image runs it. */
 const SOURCE_ROOT = '/src'
 const RUNTIME_ROOT = '/app'
@@ -159,7 +174,11 @@ export interface GcpControlProviderOptions {
 	readonly databaseRange: string
 	readonly source: GcpSourcePort
 	/** The provider's clients; absent, the package's own. Tests pass fakes. */
-	readonly clients?: GcpDeployClients & { readonly certificates: CertificateManagerClient; readonly databases: CloudSqlClient }
+	readonly clients?: GcpDeployClients & {
+		readonly buckets: StorageBucketsClient
+		readonly certificates: CertificateManagerClient
+		readonly databases: CloudSqlClient
+	}
 	readonly now?: () => number
 	readonly sleep?: (ms: number, signal: AbortSignal) => Promise<void>
 }
@@ -204,8 +223,9 @@ function refuseUnsupported(access: ProviderEnvironment['access']): NonNullable<P
 	const { contract } = access
 	if (contract.database === 'owned') throw new Error('gcp: an application that owns its database is not deployed on Google Cloud yet')
 	if (Object.keys(contract.services ?? {}).length > 0) throw new Error('gcp: a contract with private services is not deployed on Google Cloud yet')
-	if (Object.keys(contract.files).length > 0 || Object.keys(contract.fileKinds ?? {}).length > 0) {
-		throw new Error('gcp: a contract with file collections is not deployed on Google Cloud yet')
+	// An older release refuses the storage's variables at boot.
+	if (contractHasFiles(contract) && !releaseFrom(applicationRelease(access), STORES_FILES_ON_GOOGLE_SINCE)) {
+		throw new Error(`gcp: an application with files is deployed on Google Cloud from @fabrika/app ${STORES_FILES_ON_GOOGLE_SINCE} on: raise its pin`)
 	}
 	// An older release ignores the schedule's variables, so none of its jobs would ever run (ADR-0080 item 8).
 	if (Object.keys(contract.jobs).length > 0 && !releaseFrom(applicationRelease(access), KEEPS_JOB_SCHEDULE_SINCE)) {
@@ -262,12 +282,19 @@ const TARGET_FIELDS: readonly (keyof GcpAppTarget)[] = ['projectId', 'region', '
 /** A file the runtime image has beside the application. */
 type RuntimeFile = Awaited<ReturnType<typeof gcpDatabaseAuthorities>>
 
-/** The image of an application this version deploys: no files or source maps, and its jobs are its serving process's. */
+interface ImageNeeds {
+	readonly hasDatabase: boolean
+	readonly files: boolean
+	readonly scan: boolean
+	readonly runtimeFiles: readonly RuntimeFile[]
+}
+
+/** The image of an application this version deploys: no source maps, and its jobs are its serving process's. */
 function applicationImage(
 	baseImage: string,
 	appId: string,
 	checkRelease: string,
-	{ hasDatabase, runtimeFiles }: { readonly hasDatabase: boolean; readonly runtimeFiles: readonly RuntimeFile[] },
+	{ hasDatabase, files, scan, runtimeFiles }: ImageNeeds,
 ): ContainerImage {
 	return containerImage({
 		recipe: {
@@ -279,8 +306,8 @@ function applicationImage(
 			database: hasDatabase && { schemaChecks: 'init' },
 			sourceMaps: false,
 			jobs: [],
-			files: false,
-			scan: false,
+			files,
+			scan,
 		},
 		baseImage,
 		spaCommands: [],
@@ -314,7 +341,7 @@ export function gcpControlProviderWith(options: GcpControlProviderOptions, build
 	const proxyIam = checkGcpProxyIam(options.proxyIam)
 	const trustedProxies = gcpTrustedProxies(options.balancerAddress)
 	// Rendered once for no application: it refuses a base image that is not pinned by digest.
-	applicationImage(options.baseImage, 'none', '0.0.0', { hasDatabase: false, runtimeFiles: [] })
+	applicationImage(options.baseImage, 'none', '0.0.0', { hasDatabase: false, files: false, scan: false, runtimeFiles: [] })
 	// The installation's coordinates are Control's own (its composition), never a registrant's: a registration's target is
 	// replaced by them (`normalizeRegistration`), and a stored one that differs is refused before any call.
 	const installationPayload = gcpAppTargetCodec.encode(options.installation)
@@ -335,6 +362,7 @@ export function gcpControlProviderWith(options: GcpControlProviderOptions, build
 	const { databaseRange } = options
 	if (!isIPv4Block(databaseRange)) throw new Error("gcp: the databases' range is not an IPv4 block")
 	const clients = options.clients ?? {
+		buckets: storageBucketsClient(google, { projectId: installation.projectId }),
 		databases: cloudSqlClient(google, { projectId: installation.projectId, network: options.network }),
 		certificates: certificateManagerClient(google, { projectId: installation.projectId, certificateMap: options.certificateMap }),
 		builds: cloudBuildClient(google, { projectId: installation.projectId, region: installation.region }),
@@ -428,6 +456,8 @@ export function gcpControlProviderWith(options: GcpControlProviderOptions, build
 			const repository = gcpSourceRepository(app.source.repoUrl)
 			if (!input.dryRun && !IMMUTABLE_GIT_OBJECT.test(app.source.ref)) throw new Error('gcp: a deploy takes an exact commit')
 			const hasDatabase = contractHasDatabase(access.contract)
+			const hasFiles = contractHasFiles(access.contract)
+			const scansFiles = contractScansFiles(access.contract)
 			let database: GcpDatabaseValues = { server: {}, migration: {} }
 			let databaseAddress: string | undefined
 			let runtimeFiles: readonly RuntimeFile[] = []
@@ -442,8 +472,20 @@ export function gcpControlProviderWith(options: GcpControlProviderOptions, build
 				databaseAddress = address
 				database = gcpDatabaseValues(app.id, databaseKey, instance, host)
 			}
-			const image = applicationImage(options.baseImage, app.id, access.checker, { hasDatabase, runtimeFiles })
+			const image = applicationImage(options.baseImage, app.id, access.checker, { hasDatabase, files: hasFiles, scan: scansFiles, runtimeFiles })
 			const commitSha = app.source.ref
+			// Last before the run, once nothing else refuses it: a bucket is never deleted again.
+			const files = hasFiles && environment.namespace !== undefined && !input.dryRun
+				? await prepareGcpFiles({
+					installation,
+					namespace: environment.namespace,
+					appId: app.id,
+					env: environment.env,
+					account: { namespace, name: gcpEnvironmentResources(app.id, environment.env).account },
+					buckets: clients.buckets,
+					signal: input.signal,
+				})
+				: { plain: {}, secret: {} }
 			const result = await gcpDeploy({
 				appId: app.id,
 				env: environment.env,
@@ -458,12 +500,14 @@ export function gcpControlProviderWith(options: GcpControlProviderOptions, build
 						...values.plain,
 						...(hasDatabase ? { FABRIKA_APP_ID: app.id } : {}),
 						...gcpJobSchedule(access.contract, input.runId),
+						...files.plain,
 					},
-					secrets: { ...values.secret, ...database.server },
+					secrets: { ...values.secret, ...database.server, ...files.secret },
+					ownAccount: hasFiles,
 					// The migration gets this alone: none of the application's own secrets or variables (`workloads.ts`).
 					migrationSecrets: database.migration,
-					cpu: GCP_APP_CPU,
-					memory: GCP_APP_MEMORY,
+					cpu: scansFiles ? GCP_SCAN_CPU : GCP_APP_CPU,
+					memory: scansFiles ? GCP_SCAN_MEMORY : GCP_APP_MEMORY,
 					replicas: GCP_APP_REPLICAS,
 				},
 				denyPolicy: GCP_DENY_POLICY,

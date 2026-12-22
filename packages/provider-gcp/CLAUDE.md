@@ -56,9 +56,13 @@ bun test
   `runDeploy`. It refuses a namespace whose default-deny policy is missing or edited.
 - **`control.ts`**: `createGcpControlProvider`, what Control hands a deploy turned into its inputs, and a cancel or a
   reconcile over the same attempt. It refuses every deploy but a dry run while `GCP_BUILD_ISOLATION_CHECKED` is false, a
-  contract with jobs or files, migrations that need a backup first, a target other than the installation's, and a Kubernetes namespace other than
+  contract with private services or a database of its own, jobs or files on a framework release that cannot run them here, migrations that need a backup first, a target other than the installation's, and a Kubernetes namespace other than
   the one derived from the Fabrika namespace (`gcpKubernetesNamespace`). Control composes it in
   `packages/control/src/gcp/`, which no installation runs yet.
+- **`application-files.ts`** and **`google/storage-buckets.ts`**: a bucket for each environment with files, and the
+  Kubernetes service account its server alone runs as, whose one Google role is on that bucket. **A bucket is taken only
+  from the list of this project's own**: names are global, so another project may hold a derived one to receive the files.
+  The policy is written whole on every deploy that finds another one.
 - **`namespace.ts`**: `gcpNamespaceCapabilities`, a Fabrika namespace as one Kubernetes namespace with its default-deny
   policy and Control's role bound in it. It is created, never applied first, so one somebody else made is refused by its labels; the policy is read back,
   so one edited to admit traffic is refused; a second policy added beside it is not looked for. An environment's claims are
@@ -167,7 +171,7 @@ bun test
 - **What outlives an application is named after its namespace too.** A namespace is the trust boundary (ADR-0014): the
   same application id registered in another one must find nothing of the earlier one's. The database instance carries the
   namespace in its name, and so in every password derived from it; objects in the cluster are in the namespace's own
-  Kubernetes namespace. Whatever holds an application's files does the same.
+  Kubernetes namespace. The bucket of an application's files has the namespace in its name's digest and in its labels.
 - **An image build never gets `--network=cloudbuild`**, where Google serves the build account's tokens: it runs the
   application's own code. Not yet shown to be enough, so no application is deployed before the live check passes: only a commit
   that names its result sets `GCP_BUILD_ISOLATION_CHECKED`, never an option, a variable or a flag (`gcpControlProviderWith`, which takes it as an argument, is the tests' and not exported)
