@@ -43,6 +43,12 @@ bun test
   outside the source, the source-map bearer a Secret Manager version. `startGcpBuild` creates it once and finds a lost
   one by its tag; `gcpBuiltImage` names the pushed image by digest.
 
+- **`resources.ts`**: the names and labels of one environment's objects (`gcpEnvironmentResources`) and of what one run
+  makes (`gcpRunResources`), derived from the ids and the run's token alone, never shortened.
+- **`workloads.ts`**: `gcpWorkloads`, the objects of one deploy over `@fabrika/kubernetes`' renderers: the Deployment, its
+  Service and NetworkPolicy, the migration Job (every init command in order) and the run's own immutable Secrets. The
+  provisioning credential is in the migration's Secret only.
+
 ## Invariants
 
 - **No Google SDK** (ADR-0101). The clients are this package's own: a token source for the metadata server, a small

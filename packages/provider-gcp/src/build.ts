@@ -60,8 +60,8 @@ export const GCP_BUILD_QUEUE_SECONDS = 15 * 60
 export const MAX_DOCKERFILE_BYTES = 32 * 1024
 
 const TOKEN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
-/** An image's name inside the repository: lowercase words joined by one `.`, `_` or `-`, in segments. */
-const IMAGE_NAME = /^(?=.{1,128}$)[a-z0-9]+(?:[._-][a-z0-9]+)*(?:\/[a-z0-9]+(?:[._-][a-z0-9]+)*)*$/
+/** An image's name inside the repository: lowercase words joined by `.`, `_`, `__` or hyphens, in segments. */
+const IMAGE_NAME = /^(?=.{1,128}$)[a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*(?:\/[a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*)*$/
 
 /** The tag of a run's build and of the image it pushes: its build token, so both can be found whatever happened to an answer. */
 export function gcpBuildTag(buildToken: string): string {

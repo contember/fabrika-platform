@@ -31,7 +31,7 @@ const TAG = /^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$/
 const VARIABLE = /^[A-Z][A-Z0-9_]{0,127}$/
 /** An image to push: `<region>-docker.pkg.dev/<project>/<repository>/<name>:<tag>`. */
 const IMAGE =
-	/^([a-z0-9-]{1,40})-docker\.pkg\.dev\/([a-z0-9-]{1,30})\/([a-z0-9-]{1,63})\/[a-z0-9]+(?:[._-][a-z0-9]+)*(?:\/[a-z0-9]+(?:[._-][a-z0-9]+)*)*:[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$/
+	/^([a-z0-9-]{1,40})-docker\.pkg\.dev\/([a-z0-9-]{1,30})\/([a-z0-9-]{1,63})\/[a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*(?:\/[a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*)*:[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$/
 /** The image a step runs in: a repository path with an optional tag or digest. */
 const BUILDER = /^[a-z0-9][a-z0-9./_-]{0,254}(?::[A-Za-z0-9_][A-Za-z0-9_.-]{0,127})?(?:@sha256:[0-9a-f]{64})?$/
 const GENERATION = /^[1-9]\d{0,18}$/
