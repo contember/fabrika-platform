@@ -41,7 +41,7 @@ import {
 	azureProxyCertificatesTemplate,
 	azureProxyTemplate,
 } from './platform-proxy'
-import { type AzureSecretsInput, writeAzureSecrets } from './platform-secrets'
+import { azureNoRecord, type AzureSecretsInput, writeAzureSecrets } from './platform-secrets'
 import { AZURE_SETUP_JOB, AZURE_SETUP_TIMEOUT_SECONDS, azureServicesTemplate, azureSetupTemplate } from './platform-services'
 import { AZURE_PLATFORM_RESOURCE } from './platform-template'
 import { platformVaultName } from './platform-vaults'
@@ -167,7 +167,7 @@ async function settledChoices(input: AzurePlatformApplyInput, record: AzureInsta
 		if (running) throw new Error('azure: the platform is already installed here: `upgrade` changes it, and finishes an install that stopped')
 		return operation.choices
 	}
-	if (record === null) throw new Error('azure: there is no installation here to upgrade: run `install`, again if one stopped before its services')
+	if (record === null) throw new Error(azureNoRecord(input.coordinates.keyVaultPrefix))
 	return { environment: record.environment, hosts: record.hosts, mcp: operation.mcp ?? record.mcp }
 }
 

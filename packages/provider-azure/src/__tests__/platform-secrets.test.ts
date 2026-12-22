@@ -204,12 +204,14 @@ describe('an upgrade', () => {
 		expect((await readAzureRecord(vaults.vault('fabrikaprod-setup')))?.hosts).toEqual(hosts)
 	})
 
-	test('never makes a lost secret anew, but for the one the model allows', async () => {
+	test("never makes a lost secret anew, IAM's data key included", async () => {
 		const vaults = memoryVaults()
 		await install(vaults)
-		vaults.secrets.delete('fabrikaprod-iam/fabrika-iam-data-key')
-		await run(vaults)
-		expect(vaults.secrets.has('fabrikaprod-iam/fabrika-iam-data-key')).toBeTrue()
+		const key = 'fabrikaprod-iam/fabrika-iam-data-key'
+		const held = vaults.value(key) ?? ''
+		vaults.secrets.delete(key)
+		expect(await failure(run(vaults))).toContain('dataKey is lost (fabrika-iam-data-key in the iam vault)')
+		vaults.write(key, held)
 		vaults.secrets.delete('fabrikaprod-control/fabrika-control-vault-key')
 		const writes = vaults.writes.length
 		expect(await failure(run(vaults))).toContain('vaultKey is lost (fabrika-control-vault-key in the control vault)')
@@ -233,8 +235,41 @@ describe('an upgrade', () => {
 		await install(vaults)
 		vaults.secrets.delete('fabrikaprod-control/resend-api-key')
 		expect(await failure(run(vaults))).toContain('the control vault has no resend-api-key')
-		expect(await failure(run(memoryVaults()))).toContain('no record')
+		expect(await failure(run(memoryVaults()))).toContain(
+			"fabrikaprod-setup has no installation-record. Where the platform was installed before, check the vaults' prefix",
+		)
 	})
+
+	test('refuses a record that sets what is derived', async () => {
+		const vaults = memoryVaults()
+		await install(vaults)
+		const record = await readAzureRecord(vaults.vault('fabrikaprod-setup'))
+		if (record === null) throw new Error('no record')
+		const { iam } = record.bringUp
+		const writes = vaults.writes.length
+		for (
+			const changed of [{ ...iam, values: { ...iam.values, ISSUER: 'https://else.example.com' } }, { ...iam, secrets: ['FABRIKA_IAM_DATABASE_URL'] }]
+		) {
+			const message = await failure(run(vaults, { record: { ...record, bringUp: { ...record.bringUp, iam: changed } } }))
+			expect(message).toContain('of the iam service, which is not one of its choices')
+			expect(message).not.toContain('else.example.com')
+		}
+		expect(vaults.writes).toHaveLength(writes)
+	})
+})
+
+test('a run stops before it writes a secret another one has made since it looked', async () => {
+	const vaults = memoryVaults()
+	let read = 0
+	const racing: AzureSecretsInput['vault'] = (name) => ({
+		...vaults.vault(name),
+		readSecret: (secret) => {
+			if (secret === 'fabrika-control-vault-key' && ++read === 2) vaults.write(`${name}/${secret}`, 'the other run')
+			return Promise.resolve(vaults.secrets.get(`${name}/${secret}`) ?? null)
+		},
+	})
+	expect(await failure(install(vaults, { vault: racing }))).toContain('another run wrote fabrika-control-vault-key into the control vault')
+	expect(vaults.value('fabrikaprod-control/fabrika-control-vault-key')).toBe('the other run')
 })
 
 test("a run stops when another one wrote over its secret, and leaves the record to that one's end", async () => {
@@ -261,11 +296,14 @@ test('no value is in a log line', async () => {
 
 test('a record of another form is refused without quoting it', () => {
 	const record = { ...CHOICES, bringUp: { iam: { values: {}, secrets: [] } } }
-	for (const text of ['not json', '{}', JSON.stringify({ version: 1, ...record }), JSON.stringify({ ...record, version: 2, environment: 'quoted' })]) {
+	const none = { values: {}, secrets: [] }
+	const whole = { ...CHOICES, bringUp: { iam: none, control: none, operations: none, proxy: none } }
+	const later = JSON.stringify({ version: 1, ...whole, choiceOfALaterRelease: 'quoted' })
+	for (
+		const text of ['not json', '{}', JSON.stringify({ version: 1, ...record }), JSON.stringify({ ...record, version: 2, environment: 'quoted' }), later]
+	) {
 		expect(() => parseAzureRecord(text)).toThrow('is not an installation record this release reads')
 		expect(() => parseAzureRecord(text)).not.toThrow('quoted')
 	}
-	const none = { values: {}, secrets: [] }
-	const whole = { ...CHOICES, bringUp: { iam: none, control: none, operations: none, proxy: none } }
 	expect(parseAzureRecord(encodeAzureRecord(whole))).toEqual(whole)
 })
