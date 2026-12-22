@@ -990,10 +990,11 @@ export interface IamAdminRpcContract {
 		 */
 		promote: RpcProcedure<PrincipalIdInput, PrincipalListItem>
 		/**
-		 * Permanently erase a disabled user: its sessions, credentials, grants and sign-in methods go with it; grants and
-		 * keys it issued for others stay without an issuer; its audit and sign-in rows stay without its IP address and
-		 * user agent. An installation administrator's alone; an enabled account, a service, the caller and a bootstrap
-		 * mailbox are a 409.
+		 * Permanently erase a disabled user: its sessions, credentials, grants and sign-in methods go with it; grants it
+		 * gave others stay without an issuer; keys and share links it issued for others are revoked; its audit and sign-in
+		 * rows stay without its IP address and user agent, its audit rows labelled with its id. An installation
+		 * administrator's alone; an enabled account, a service, the caller and a bootstrap mailbox are a 409, and so is an
+		 * account disabled less than six minutes ago (`erase_too_soon`), until every proxy has read the disabling.
 		 */
 		erase: RpcProcedure<PrincipalIdInput, PrincipalEraseDto>
 	}
