@@ -42,6 +42,8 @@ export const AZURE_PROVIDER_VARIABLES: Readonly<Record<PlatformService, readonly
 		derived('FABRIKA_AZURE_REGISTRY'),
 		derived('FABRIKA_AZURE_VIRTUAL_NETWORK'),
 		derived('FABRIKA_AZURE_BASE_IMAGE'),
+		derived('FABRIKA_AZURE_PROXY_REPOSITORY'),
+		derived('FABRIKA_AZURE_PROXY_COMMIT_SHA'),
 	]),
 }
 

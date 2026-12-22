@@ -14,6 +14,9 @@
 // - `prepareRegistration` makes the environment's pull identity and lets it read the environment's own repository, by
 //   a role assignment under a condition that names that repository. It needs a registry in the `rbac-abac` role
 //   assignment mode (the installation's template sets it); in another mode the role grants nothing and a pull fails.
+// - The namespace's proxy is pinned to the installation's own platform commit when the namespace is planned, and keeps
+//   that commit through an upgrade of the platform (ADR-0045). NOT BUILT YET: the operator's move of a pin, so a fix of
+//   the proxy reaches no namespace that exists.
 // - Control deletes nothing: `claimedResources` only reads whether a claimed resource is still there.
 //
 // NOT BUILT YET: the namespace's proxy (the one app with external ingress), its hosts and certificates, and
@@ -31,7 +34,7 @@ import {
 import { AzureError } from './azure/arm'
 import type { ContainerAppsClient } from './azure/container-apps'
 import { APPLICATIONS_WORKSPACE, isNetworkAddress, type PlacementClient } from './azure/placement'
-import { AZURE_PROVIDER, type AzureAppTarget, type AzureNamespaceTarget, azureNamespaceTargetCodec } from './codecs'
+import { AZURE_PROVIDER, type AzureAppTarget, type AzureNamespaceTarget, azureNamespaceTargetCodec, COMMIT_SHA, GITHUB_REPOSITORY } from './codecs'
 import { azureEnvironmentResources, azureNamespaceResources } from './resources'
 
 export const AZURE_CHEAP_PRESET = 'cheap'
@@ -59,14 +62,37 @@ export interface AzureNamespaceOptions {
 	/** The installation's virtual network, by name: every namespace's subnet is made in it. */
 	readonly virtualNetwork: string
 	readonly clients: AzureNamespaceClients
+	/** What a new namespace's proxy is pinned to (ADR-0045). */
+	readonly proxySource: AzureProxySource
 	readonly sleep: (ms: number, signal: AbortSignal) => Promise<void>
 }
+
+/** The installation's proxy source: its public platform repository, and the commit of its release. */
+export interface AzureProxySource {
+	/** `<owner>/<name>` on GitHub, lowercased. */
+	readonly repository: string
+	/** A full commit. */
+	readonly commitSha: string
+}
+
+/** The proxy source as Control's configuration names it; a repository or commit of another form is refused. */
+export function checkAzureProxySource({ repository, commitSha }: AzureProxySource): AzureProxySource {
+	if (!GITHUB_REPOSITORY.test(repository)) throw new Error("azure: the installation's proxy repository is not a GitHub repository this provider names")
+	if (!COMMIT_SHA.test(commitSha)) throw new Error("azure: the installation's proxy commit is not a full commit")
+	return { repository, commitSha }
+}
+
+/** A target the namespace step made: its subnet's prefix and its proxy's pin are there. */
+export type AzureProvisionedTarget =
+	& AzureNamespaceTarget
+	& Required<Pick<AzureNamespaceTarget, 'subnetPrefix' | 'proxyRepository' | 'proxyCommitSha'>>
 
 /** A namespace's target as this installation must hold it, or an error naming what differs. */
 export function checkAzureProvisionedNamespace(
 	namespace: ProviderDeploymentNamespace,
 	installation: AzureAppTarget,
-): Required<AzureNamespaceTarget> {
+	proxySource: AzureProxySource,
+): AzureProvisionedTarget {
 	const target = decodeEnvelope('namespace target', AZURE_PROVIDER, namespace.target, azureNamespaceTargetCodec)
 	if (target.subscriptionId !== installation.subscriptionId || target.resourceGroup !== installation.resourceGroup) {
 		throw new Error("azure: the namespace's target names another subscription or resource group than this installation's")
@@ -79,25 +105,41 @@ export function checkAzureProvisionedNamespace(
 	const { subnetPrefix } = target
 	if (subnetPrefix === undefined) throw new Error("azure: the namespace's target names no subnet prefix")
 	if (!isNetworkAddress(subnetPrefix)) throw new Error("azure: the namespace's subnet prefix is not on its network address")
-	return { ...target, subnetPrefix }
+	const { proxyRepository, proxyCommitSha } = target
+	if (proxyRepository === undefined || proxyCommitSha === undefined) throw new Error("azure: the namespace's target pins no proxy source")
+	// The proxy is the installation's enforcement point: it is built from the installation's platform repository alone. The
+	// commit may be older than the installation's own, because a pin outlives an upgrade (ADR-0045).
+	if (proxyRepository !== proxySource.repository) {
+		throw new Error("azure: the namespace's proxy is pinned to another repository than this installation's platform repository")
+	}
+	return { ...target, subnetPrefix, proxyRepository, proxyCommitSha }
 }
 
-/** The canonical target of a namespace of this installation with `subnetPrefix`. */
+/** The target of a new namespace of this installation with `subnetPrefix`: nothing of its proxy is built yet. */
 function targetOf(
 	namespace: Pick<ProviderDeploymentNamespace, 'id' | 'env'>,
 	installation: AzureAppTarget,
+	proxySource: AzureProxySource,
 	subnetPrefix: string,
 ): ProviderDeploymentNamespace['target'] {
-	const target: AzureNamespaceTarget = {
+	return azureNamespaceTargetEnvelope({
 		subscriptionId: installation.subscriptionId,
 		resourceGroup: installation.resourceGroup,
 		location: installation.location,
 		managedEnvironment: azureNamespaceResources(namespace.id, namespace.env).managedEnvironment,
 		sizing: AZURE_CHEAP_PRESET,
 		subnetPrefix,
-	}
-	return { provider: AZURE_PROVIDER, version: azureNamespaceTargetCodec.version, payload: azureNamespaceTargetCodec.encode(target) }
+		proxyRepository: proxySource.repository,
+		proxyCommitSha: proxySource.commitSha,
+	})
 }
+
+/** A namespace target as Control stores it. */
+export const azureNamespaceTargetEnvelope = (target: AzureNamespaceTarget): ProviderDeploymentNamespace['target'] => ({
+	provider: AZURE_PROVIDER,
+	version: azureNamespaceTargetCodec.version,
+	payload: azureNamespaceTargetCodec.encode(target),
+})
 
 /** A lifecycle failure as Control records it: a stable code and a summary, never an error object. */
 export function azureNamespaceFailure(error: unknown): ProviderNamespaceError {
@@ -130,6 +172,7 @@ function plannedPrefix(options: unknown): string {
 export function azureNamespaceCapabilities(options: AzureNamespaceOptions): ProviderNamespaceCapabilities {
 	const { installation, virtualNetwork, clients } = options
 	const { placement } = clients
+	const proxySource = checkAzureProxySource(options.proxySource)
 
 	const present = (namespace: ProviderDeploymentNamespace): ProviderNamespacePresentation => {
 		const resources = azureNamespaceResources(namespace.id, namespace.env)
@@ -144,6 +187,10 @@ export function azureNamespaceCapabilities(options: AzureNamespaceOptions): Prov
 				{ label: 'Subnet', value: `${virtualNetwork}/${resources.subnet}`, resource: true },
 				// Not marked as a resource: the console lists those for the operator to delete, and this one holds every namespace's logs.
 				{ label: 'Logs', value: APPLICATIONS_WORKSPACE },
+				{ label: 'Proxy identity', value: resources.proxyIdentity, resource: true },
+				...(target.proxyRepository === undefined || target.proxyCommitSha === undefined
+					? []
+					: [{ label: 'Proxy source', value: `${target.proxyRepository}@${target.proxyCommitSha}` }]),
 				...(target.subnetPrefix === undefined ? [] : [{ label: 'Subnet prefix', value: target.subnetPrefix }]),
 			],
 			instructions: [
@@ -155,9 +202,9 @@ export function azureNamespaceCapabilities(options: AzureNamespaceOptions): Prov
 	}
 
 	const apply = async (input: ProviderNamespaceMutationInput): Promise<ProviderDeploymentNamespace> => {
-		let target: Required<AzureNamespaceTarget>
+		let target: AzureProvisionedTarget
 		try {
-			target = checkAzureProvisionedNamespace(input.namespace, installation)
+			target = checkAzureProvisionedNamespace(input.namespace, installation, proxySource)
 		} catch (error) {
 			throw new ProviderNamespaceError(error instanceof Error ? error.message : 'azure: the namespace target is refused', 'azureTarget', false)
 		}
@@ -198,10 +245,14 @@ export function azureNamespaceCapabilities(options: AzureNamespaceOptions): Prov
 			// refusal fails the namespace on purpose, rather than losing its logs in silence: the operator then sees
 			// `DiagnosticSettings.CreateOrUpdate failed (…)`, and most likely Control's role lacks an action.
 			await placement.putEnvironmentLogs(resources.managedEnvironment, APPLICATIONS_WORKSPACE, input.signal)
+			// The proxy's pull identity here, long before its first image: Azure may need minutes to honour a new assignment.
+			const identity = await placement.putIdentity(resources.proxyIdentity, installation.location, input.signal)
+			await placement.putRepositoryRead(installation.registry, resources.proxyRepository, identity.principalId, input.signal)
 		} catch (error) {
 			throw azureNamespaceFailure(error)
 		}
-		return { ...input.namespace, target: targetOf(input.namespace, installation, target.subnetPrefix) }
+		// What the target records of the proxy stays: this pass builds none of it.
+		return { ...input.namespace, target: azureNamespaceTargetEnvelope(target) }
 	}
 
 	const claimGone = async (key: string, signal: AbortSignal): Promise<boolean> => {
@@ -218,12 +269,25 @@ export function azureNamespaceCapabilities(options: AzureNamespaceOptions): Prov
 		// Control normalizes only what a caller submits: the target is the installation's, never a caller's, and the one
 		// thing a caller chose, the subnet's prefix, is kept in its checked form.
 		normalize: (namespace) => {
-			const submitted = checkAzureProvisionedNamespace(namespace, installation)
-			return { ...namespace, target: targetOf(namespace, installation, submitted.subnetPrefix) }
+			const submitted = checkAzureProvisionedNamespace(namespace, installation, proxySource)
+			// A new namespace is pinned to the installation's own commit, and only its provider records a build or an image.
+			const target = targetOf(namespace, installation, proxySource, submitted.subnetPrefix)
+			if (submitted.proxyCommitSha !== proxySource.commitSha) {
+				throw new Error("azure: a namespace is pinned to the installation's proxy commit; another commit is not one a caller chooses")
+			}
+			if (submitted.proxyBuildToken !== undefined || submitted.proxyImageDigest !== undefined) {
+				throw new Error("azure: a namespace's proxy build and image are recorded by its provider, never submitted")
+			}
+			return { ...namespace, target }
 		},
 		namespaceResourceClaims: (namespace) => {
 			const resources = azureNamespaceResources(namespace.id, namespace.env)
-			return [`${SUBNET_CLAIM}${resources.subnet}`, `${ENVIRONMENT_CLAIM}${resources.managedEnvironment}`]
+			return [
+				`${SUBNET_CLAIM}${resources.subnet}`,
+				`${ENVIRONMENT_CLAIM}${resources.managedEnvironment}`,
+				`${APP_CLAIM}${resources.proxyApp}`,
+				`${IDENTITY_CLAIM}${resources.proxyIdentity}`,
+			]
 		},
 		registrationResourceClaims: (registration) => {
 			const resources = azureEnvironmentResources(registration.environment.appId, registration.environment.env)
@@ -261,7 +325,7 @@ export function azureNamespaceCapabilities(options: AzureNamespaceOptions): Prov
 					id: input.id,
 					env: input.env,
 					...(input.exclusiveAppId === undefined ? {} : { exclusiveAppId: input.exclusiveAppId }),
-					target: targetOf(input, installation, plannedPrefix(input.options)),
+					target: targetOf(input, installation, proxySource, plannedPrefix(input.options)),
 				}
 				return { namespace, presentation: present(namespace) }
 			},

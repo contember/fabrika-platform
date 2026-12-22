@@ -251,6 +251,8 @@ foundation's outputs:
   `FABRIKA_AZURE_LOCATION`, `FABRIKA_AZURE_REGISTRY`, `FABRIKA_AZURE_VIRTUAL_NETWORK`: the deployment's outputs of the
   same names.
 - `FABRIKA_AZURE_BASE_IMAGE`: the Bun image applications build from, pinned by digest.
+- `FABRIKA_AZURE_PROXY_REPOSITORY`, `FABRIKA_AZURE_PROXY_COMMIT_SHA`: the public platform repository and the commit of
+  the release being installed. A new namespace's proxy is pinned to them, and an upgrade does not move that pin.
 - `IDENTITY_ENDPOINT` and `IDENTITY_HEADER`: Container Apps sets both in a container whose app holds an identity.
 
 ## A namespace
@@ -259,8 +261,12 @@ A namespace is created through Control (the console; `fabrika namespace` has no 
 preset and one option: the address prefix of its subnet, `{ "subnetPrefix": "10.80.1.0/27" }`, a /23 to /27 inside the virtual network's range that no
 other subnet overlaps (Azure refuses an overlap). Control makes the subnet and the managed environment and waits for
 it, which takes minutes. Removing a namespace deletes nothing in Azure: delete the managed environment first, then the
-subnet. Removing an application environment likewise leaves its pull identity, and deleting that identity by hand
-leaves its role assignment on the registry: delete the assignment too (it shows there as an unknown principal).
+subnet, then the pull identity of its proxy (`fabrika-proxy-…`). Removing an application environment likewise leaves its
+pull identity. Deleting either identity by hand leaves its role assignment on the registry: delete the assignment too
+(it shows there as an unknown principal).
+
+The logs of every namespace go to one Log Analytics workspace of the applications' group, `fabrika-applications`. Put no
+other Log Analytics workspace into that group: Control's role lets it read the keys of any workspace there.
 
 ## What keeps a namespace closed
 

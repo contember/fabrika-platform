@@ -35,7 +35,12 @@ The design this page serves is [ADR-0096](../decisions/0096-the-azure-provider-c
   to /27; Azure refuses an overlap). A pass makes what is absent, writes nothing that exists, and refuses what exists
   with another prefix, subnet or location. Registering an environment makes its pull identity and lets it read its own
   repository alone, by a role assignment under a condition, which only a registry in the `rbac-abac` role assignment
-  mode honours.
+  mode honours. A pass over a namespace makes the same for its proxy. A new namespace's proxy is pinned to the
+  installation's own platform commit (ADR-0045); nothing moves a pin yet, so a fix of the proxy reaches no namespace
+  that exists.
+- `proxy-manifest.ts`, `proxy-build.ts` and `proxy-attempt.ts`: the build of a namespace's proxy from its pin and its
+  members' approved contracts, recorded in the namespace's target and followed to the digest its own run answered.
+  Nothing calls it yet.
 
 - `packages/control/src/azure/`: Control's composition for Azure, its variables listed at the top of `provider.ts`.
 - `installation/`: the foundation's template (`fabrika platform plan --provider=azure` prints it and calls nothing)

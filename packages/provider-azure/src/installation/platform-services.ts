@@ -42,6 +42,7 @@ import { createHash } from 'node:crypto'
 import { armResourcePath } from '../azure/arm'
 import { CONTAINER_APPS_API_VERSION } from '../azure/container-apps'
 import { IDENTITY_API_VERSION } from '../azure/placement'
+import { COMMIT_SHA } from '../codecs'
 import { azureSecretName } from '../workloads'
 import { azureControlVariables, type AzureCoordinates } from './coordinates'
 import { AZURE_DATABASE_SETUP_VARIABLES, azureDatabaseSetupPasswordVariable } from './database-setup-main'
@@ -65,6 +66,8 @@ export const AZURE_SETUP_JOB = 'setup'
 export const azureServiceJob = (service: AzureRenderedService): string => `${service}-job`
 /** The variable with the digest of the secret versions a server reads: nothing reads it, its change makes a revision. */
 export const AZURE_SECRET_VERSIONS_DIGEST = 'FABRIKA_AZURE_SECRET_VERSIONS'
+/** The public repository a namespace's proxy is built from: Control reads it without a credential. */
+export const AZURE_PLATFORM_REPOSITORY_URL = 'https://github.com/contember/fabrika-platform'
 
 /** vCPU; the memory is twice as many GiB. Control serves the console and drives the deploys. */
 export const AZURE_SERVICE_CPU: Readonly<Record<AzureRenderedService | 'setup', number>> = { iam: 0.25, control: 0.5, operations: 0.25, setup: 0.25 }
@@ -91,6 +94,8 @@ export interface AzureServicesInput {
 	readonly servicesDigest: string
 	/** The Bun image an application's build starts from, by digest. */
 	readonly baseImage: string
+	/** The release's commit, which the proxy of a namespace made from now on is pinned to (ADR-0045). */
+	readonly commitSha: string
 	readonly variables: Readonly<Record<AzureRenderedService, AzureServiceVariables>>
 }
 
@@ -233,7 +238,12 @@ function bucketVariables(coordinates: AzureCoordinates, variable: ModelVariable,
 /** The variables the template writes itself: the model's fixed ones and addresses, the buckets, and Azure's own. */
 function ownVariables(input: AzureServicesInput, service: AzureRenderedService, clientId: string): Variables {
 	const provider: Readonly<Record<string, string>> = service === 'control'
-		? { ...azureControlVariables(input.coordinates), FABRIKA_AZURE_BASE_IMAGE: input.baseImage }
+		? {
+			...azureControlVariables(input.coordinates),
+			FABRIKA_AZURE_BASE_IMAGE: input.baseImage,
+			FABRIKA_AZURE_PROXY_REPOSITORY: AZURE_PLATFORM_REPOSITORY_URL,
+			FABRIKA_AZURE_PROXY_COMMIT_SHA: input.commitSha,
+		}
 		: {}
 	return [
 		...staticEnvironment(azurePlatformModel, service),
@@ -339,5 +349,6 @@ function serviceResources(input: AzureServicesInput, service: AzureRenderedServi
 /** IAM, Control and Operations with their jobs, deployed after the setup's job has run to its end. */
 export function azureServicesTemplate(input: AzureServicesInput): AzureGroupTemplate {
 	if (!IMAGE_BY_DIGEST.test(input.baseImage)) refuse('the base image is not an image by digest')
+	if (!COMMIT_SHA.test(input.commitSha)) refuse("the release's commit is not a full commit id")
 	return platformGroupTemplate(AZURE_RENDERED_SERVICES.flatMap((service) => serviceResources(input, service)))
 }

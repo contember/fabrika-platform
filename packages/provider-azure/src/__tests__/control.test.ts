@@ -146,11 +146,13 @@ class Fake {
 			baseImage: BASE_IMAGE,
 			installation: target,
 			virtualNetwork: 'fabrika',
+			proxySource: { repository: 'contember/fabrika-platform', commitSha: 'd'.repeat(40) },
 			source: {
 				resolve: async () => ({ commitSha: this.resolved }),
 				upload: async (input) => {
 					this.calls.push(input.parts === this.writer ? 'upload' : 'upload to another writer')
-					this.uploaded = { ...input.repository, commitSha: input.commitSha, binding: input.archive.privateBinding }
+					const binding = input.archive.kind === 'application' ? input.archive.privateBinding : 'none: a platform commit'
+					this.uploaded = { ...input.repository, commitSha: input.commitSha, binding }
 					return { commitSha: input.commitSha }
 				},
 			},
@@ -343,6 +345,7 @@ describe('the Azure control provider', () => {
 		expect(plan?.presentation.facts.filter((fact) => fact.resource === true)).toEqual([
 			{ label: 'Managed environment', value: 'n6-shared-prod', resource: true },
 			{ label: 'Subnet', value: 'fabrika/n6-shared-prod', resource: true },
+			{ label: 'Proxy identity', value: 'fabrika-proxy-6-shared-prod', resource: true },
 		])
 		expect(plan?.presentation.facts).toContainEqual({ label: 'Logs', value: 'fabrika-applications' })
 		// The namespace it plans is one a deploy accepts as the environment's placement.

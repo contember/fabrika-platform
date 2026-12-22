@@ -95,6 +95,7 @@ export async function runAzurePlatform(run: AzurePlatformRun): Promise<boolean> 
 		coordinates,
 		operation,
 		baseImage,
+		commitSha: release.commitSha,
 		log,
 		approve: ({ environment, hosts, mcp }) => {
 			log(`azure: ${operation.kind} in subscription ${subscriptionId}, resource groups ${platformResourceGroup} and ${resourceGroup}`)
