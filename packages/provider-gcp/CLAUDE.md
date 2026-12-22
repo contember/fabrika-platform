@@ -115,7 +115,8 @@ bun test
   module makes the instance without a password, so none is in its state; nothing sets one yet.
 - **`installation/platform-credentials.ts`** and **`google/secret-manager.ts`**: the installation's choices and everything
   generated for it, one document in Secret Manager written whole, and each service's variables derived from it on every
-  run. **What was generated is never made again**: an upgrade without the document stops. Only the operator's command
+  run. **What was generated is never made again**: it is taken from the secret's version 1, and an upgrade without one
+  stops. Decide nothing by `latest`, which Google lets lag for hours: read a version by its number. Only the operator's command
   reads it; a service gets its own credentials in a Secret of the cluster.
 
 ## Invariants

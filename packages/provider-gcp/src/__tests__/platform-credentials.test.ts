@@ -31,8 +31,11 @@ const choices: GcpInstallationChoices = {
 	email,
 }
 
-/** Secret Manager with one secret, over the real client. `before` runs ahead of each request, as another run would. */
-function fakeSecrets(versions: string[] = [], before: (request: string) => void = () => undefined) {
+/**
+ * Secret Manager with one secret, over the real client. `before` runs ahead of each request, as another run would. The
+ * alias `latest` lags: it names the version `latest`, and with 0 answers as if none was made.
+ */
+function fakeSecrets(versions: string[] = [], before: (request: string) => void = () => undefined, latest = 0) {
 	const requests: string[] = []
 	const secrets = secretManagerClient({
 		tokens: { token: async () => 'token' },
@@ -45,9 +48,11 @@ function fakeSecrets(versions: string[] = [], before: (request: string) => void 
 				versions.push(Buffer.from(payload.data, 'base64').toString())
 				return Response.json({ name: `projects/1/secrets/${SECRET}/versions/${versions.length}` })
 			}
-			const latest = versions.at(-1)
-			if (latest === undefined) return Response.json({ error: { status: 'NOT_FOUND', message: 'none' } }, { status: 404 })
-			return Response.json({ name: 'latest', payload: { data: Buffer.from(latest).toString('base64') } })
+			const asked = /^GET \/versions\/(latest|\d+):access$/.exec(request)?.[1]
+			const number = asked === 'latest' ? latest : Number(asked)
+			const text = versions[number - 1]
+			if (text === undefined) return Response.json({ error: { status: 'NOT_FOUND', message: 'none' } }, { status: 404 })
+			return Response.json({ name: `projects/1/secrets/${SECRET}/versions/${number}`, payload: { data: Buffer.from(text).toString('base64') } })
 		},
 	}, COORDINATES.projectId)
 	return { secrets, versions, requests }
@@ -62,9 +67,9 @@ describe("the installation's credentials", () => {
 		const { secrets, versions, requests } = fakeSecrets()
 		const installed = await settle(secrets, { choices })
 		expect(versions).toHaveLength(1)
-		const written = requests.length
 		expect(await settle(secrets)).toEqual(installed)
-		expect(requests.slice(written)).toEqual(['GET /versions/latest:access'])
+		expect(await settle(secrets, { choices })).toEqual(installed)
+		expect(requests.filter((request) => request.startsWith('POST'))).toHaveLength(1)
 		for (const secret of ['oidc-secret', 'mail-secret', installed.generated.adminPassword]) expect(lines.join('\n')).not.toContain(secret)
 	})
 
@@ -74,7 +79,20 @@ describe("the installation's credentials", () => {
 		const second = await settle(secrets, { choices: { ...choices, mcp: true, email: { kind: 'none' }, authentication: { passwordEnabled: true } } })
 		expect(second.generated).toEqual(first.generated)
 		expect(versions).toHaveLength(2)
-		expect((await settle(secrets)).choices).toMatchObject({ mcp: true, email: { kind: 'none' } })
+		// The newest choices, however far behind `latest` is.
+		for (const latest of [0, 1, 2]) {
+			const upgraded = await settle(fakeSecrets(versions, undefined, latest).secrets)
+			expect(upgraded).toEqual(second)
+		}
+	})
+
+	test('the generated part is version 1, whatever a later version says', async () => {
+		const generated = generateGcpCredentials()
+		const other = encodeGcpCredentials({ choices: { ...choices, mcp: true }, generated: generateGcpCredentials() })
+		const { secrets, versions } = fakeSecrets([encodeGcpCredentials({ choices, generated }), other])
+		const settled = await settle(secrets)
+		expect(settled).toEqual({ choices: { ...choices, mcp: true }, generated })
+		expect(versions.at(-1)).toBe(encodeGcpCredentials(settled))
 	})
 
 	test('an upgrade without a document makes nothing', async () => {
@@ -93,17 +111,14 @@ describe("the installation's credentials", () => {
 		}
 	})
 
-	test('a run stops where another wrote before it or after it', async () => {
-		for (const at of [2, 4]) {
-			const versions: string[] = []
-			let count = 0
-			const { secrets } = fakeSecrets(versions, () => {
-				count += 1
-				if (count === at) versions.push('of another run')
-			})
-			await expect(settle(secrets, { choices })).rejects.toThrow('another run wrote')
-			expect(versions).toHaveLength(at === 2 ? 1 : 2)
-		}
+	test('of two first installs at once one stops, and the credentials of the other stand', async () => {
+		const versions: string[] = []
+		const winner = { choices, generated: generateGcpCredentials() }
+		const { secrets } = fakeSecrets(versions, (request) => {
+			if (request.startsWith('POST') && versions.length === 0) versions.push(encodeGcpCredentials(winner))
+		})
+		await expect(settle(secrets, { choices })).rejects.toThrow('another run wrote')
+		expect(await settle(fakeSecrets(versions).secrets)).toEqual(winner)
 	})
 
 	test('a refusal of Google stops the run and is no empty secret', async () => {

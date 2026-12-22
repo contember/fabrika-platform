@@ -8,14 +8,17 @@
 //   made from this document by the run, so nothing in the cluster has to read it and no service may.
 // - **It outlives the cluster.** The vault key, the database key and IAM's keys exist nowhere else once the cluster's
 //   Secrets are gone, and what they seal cannot be opened without them.
-// - **What was generated is never made again.** A run with a document takes it as it is. A release that adds a generated
-//   secret has to say here how an older document gets it.
+// - **What was generated is never made again.** Every run takes it from the secret's version 1, whatever a later version
+//   says, so that version must never be disabled or destroyed: a run would stop. A release that adds a generated secret,
+//   or replaces one, has to say here which version it is then taken from.
 // - **The choices** (the environment's name, the hosts, how people sign in, the mail) are an install's. An upgrade takes
-//   them from the document, and an install over a document replaces them and keeps the rest.
+//   them from the newest version, and an install over a document replaces them and keeps the rest. The newest is found by
+//   number, because Google's `latest` may lag for hours (`google/secret-manager.ts`).
 // - **Everything else is derived on every run**, a service's database URL among it, so nothing derived is stored.
-// - **Two runs at once** can each write a document, because Secret Manager has no conditional write. A run reads the
-//   secret once more right before it writes and once after, and stops where another run wrote. What is left is the moment
-//   between that read and the write: do not run two installs at once. The older version stays in the secret.
+// - **Two runs at once** can each write a version, because Secret Manager has no conditional write. The number Google
+//   answers tells a run that another one wrote since it read, and it stops. Of two first installs one gets number 1 and
+//   goes on, and the other's credentials are never used. The choices the stopped run wrote stay the newest: the next run
+//   takes them, so it has to be the one that is meant.
 //
 // No value reaches an error: each names the secret, the service or the variable.
 //
@@ -39,7 +42,7 @@ import {
 import type { PlatformDatabaseService } from '@fabrika/platform-node/database-setup'
 import { randomBytes } from 'node:crypto'
 import { z } from 'zod'
-import type { SecretManagerClient } from '../google/secret-manager'
+import type { SecretManagerClient, SecretVersion } from '../google/secret-manager'
 import { checkGcpDatabaseKey } from '../namespace-database'
 import { gcpPlatformDatabaseUrl } from './platform-database'
 import {
@@ -182,25 +185,38 @@ export interface GcpCredentialsInput {
 	readonly generate?: () => GcpGeneratedCredentials
 }
 
+/** The secret's first version and its newest, or `null` when it has none. Both are read by their number. */
+async function heldVersions({ secrets, secret, signal }: GcpCredentialsInput): Promise<{ first: SecretVersion; newest: SecretVersion } | null> {
+	const first = await secrets.readVersion(secret, 1, signal)
+	if (first === null) return null
+	// `latest` may lag, so it only saves reading the versions before it.
+	let newest = await secrets.readVersion(secret, 'latest', signal) ?? first
+	for (;;) {
+		const next = await secrets.readVersion(secret, newest.number + 1, signal)
+		if (next === null) return { first, newest }
+		newest = next
+	}
+}
+
 /** The installation's credentials: the document's, or on the first install new ones, written before anything uses them. */
 export async function settleGcpCredentials(input: GcpCredentialsInput): Promise<GcpPlatformCredentials> {
 	const { secrets, secret, choices, signal } = input
-	const read = (): Promise<string | null> => secrets.readLatest(secret, signal)
-	const text = await read()
-	const held = text === null ? null : parseCredentials(secret, text)
+	const versions = await heldVersions(input)
+	const held = versions === null ? null : parseCredentials(secret, versions.newest.text)
+	const generated = versions === null ? (input.generate ?? generateGcpCredentials)() : parseCredentials(secret, versions.first.text).generated
 	const settledChoices = choices ?? held?.choices
 	if (settledChoices === undefined) {
 		throw new Error(
 			`gcp: the secret ${secret} is empty. Where the platform was installed before, check the project and restore the secret; run \`install\` only where no install has finished`,
 		)
 	}
-	const settled: GcpPlatformCredentials = { choices: settledChoices, generated: held?.generated ?? (input.generate ?? generateGcpCredentials)() }
+	const settled: GcpPlatformCredentials = { choices: settledChoices, generated }
 	const written = encodeGcpCredentials(settled)
 	if (held !== null && encodeGcpCredentials(held) === written) return held
-	const overwritten = (): Error => new Error(`gcp: another run wrote the secret ${secret} at the same time; run again once no other run does`)
-	if (await read() !== text) throw overwritten()
-	await secrets.addVersion(secret, written, signal)
-	if (await read() !== written) throw overwritten()
+	const number = await secrets.addVersion(secret, written, signal)
+	if (number !== (versions?.newest.number ?? 0) + 1) {
+		throw new Error(`gcp: another run wrote the secret ${secret} at the same time; run again once no other run does`)
+	}
 	input.log(`gcp: wrote ${held === null ? "the installation's credentials" : "the installation's changed choices"} into the secret ${secret}`)
 	return settled
 }

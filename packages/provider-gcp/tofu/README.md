@@ -43,6 +43,7 @@ OpenTofu `1.13.2` (`.opentofu-version`), the `hashicorp/google` provider at exac
   makes it empty; the installation writes one document into it (`src/installation/platform-credentials.ts`), which is the
   only copy of the platform's keys once the cluster is gone. Whoever may read secrets in the project reads all of it, so
   give that right to nobody but the platform's operators. A changed choice adds a version, and the older ones stay.
+  Never disable or destroy version 1: every run takes the platform's keys from it.
 
 What it does not hold yet: the sign-in of the operator's pipeline.
 
@@ -108,7 +109,8 @@ network while one of them has an endpoint in it.
 - Control cannot start a build as another account. In a project where Cloud Build's legacy account is on,
   `cloudbuild.builds.create` alone starts a build as it.
 - A viewer of the project reads none of the buckets, and not the secret of the installation's credentials.
-- With the newest version of a secret disabled, reading `latest` is refused, and does not answer with an older one.
+- A secret's versions are numbered 1, 2, 3, and reading a disabled or a destroyed one by its number is refused with
+  another status than the 404 of one that was never made.
 
 The checks a build and a database wait for are in
 [the Google Cloud idea](../../../docs/ideas/gcp-provider.md#before-the-first-deploy).
