@@ -11,12 +11,15 @@ import { schemaFromContract } from '../../../app/src/contract/platform'
 import { notesArtifact } from '../../../auth-core/src/__tests__/fixtures/notes-artifact'
 import { gcpAppArtifactCodec, type GcpAppTarget, gcpNamespaceTargetCodec } from '../codecs'
 import type { CloudBuildRequest } from '../google/cloud-build'
+import { GoogleError } from '../google/rest'
 import { gcpNamespaceCapabilities, type GcpProxySource } from '../namespace'
 import { type GcpProxyRepublishContext, republishGcpProxy, withGcpProxyRepublish } from '../proxy-republish'
+import { gcpNamespaceLabels } from '../resources'
 
 const installation: GcpAppTarget = { projectId: 'fabrika-prod', region: 'europe-west3', cluster: 'fabrika', repository: 'fabrika' }
 const proxySource: GcpProxySource = { repository: { owner: 'example', name: 'platform' }, commitSha: 'd'.repeat(40) }
 const WITHIN = 'n6-shared-prod'
+const NAMESPACE = `/api/v1/namespaces/${WITHIN}`
 const DEPLOYMENT = kubernetesPath(deploymentAddress(WITHIN, 'proxy'))
 const SECRETS = `/api/v1/namespaces/${WITHIN}/secrets/`
 const signal = new AbortController().signal
@@ -35,18 +38,31 @@ const member = (domain = 'notes.example.com'): ProviderNamespaceMember => ({
 /** A cluster whose controller answers each write of the Deployment with `outcome`, and builds that end as `build` says. */
 function setup() {
 	const cluster = fakeKubernetes([WITHIN])
+	cluster.update(NAMESPACE, (object) => {
+		object['metadata'] = { name: WITHIN, uid: 'c0f1b0de-0000-4000-8000-000000000001', labels: gcpNamespaceLabels('shared', 'prod') }
+	})
 	const requests: CloudBuildRequest[] = []
-	const state: { outcome: 'ready' | 'stuck' | 'slow'; build: 'succeeded' | 'running'; clock: number; held: boolean } = {
-		outcome: 'ready',
-		build: 'succeeded',
-		clock: 0,
-		held: true,
+	const state: {
+		outcome: 'ready' | 'stuck' | 'slow'
+		build: 'succeeded' | 'running'
+		clock: number
+		held: boolean
+		/** How many reads of the Deployment and of a build answer 503 or fail the same way. */
+		unavailable: number
+		/** What happens while a wait sleeps. */
+		meanwhile: () => void
+	} = { outcome: 'ready', build: 'succeeded', clock: 0, held: true, unavailable: 0, meanwhile: () => {} }
+	const isUnavailable = (): boolean => {
+		if (state.unavailable === 0) return false
+		state.unavailable -= 1
+		return true
 	}
 	const buildId = (index: number) => `0accec26-d6de-4757-8e74-d080f38eaaa${index}`
 	const kubernetes = kubernetesClient({
 		credentials: cluster.credentials,
 		fetch: async (url, init) => {
 			const before = JSON.stringify(cluster.get(DEPLOYMENT))
+			if (init.method === 'GET' && new URL(url).pathname === DEPLOYMENT && isUnavailable()) return new Response('{}', { status: 503 })
 			const answer = await cluster.fetch(url, init)
 			const wrote = answer.ok && init.method === 'PATCH' && new URL(url).pathname === DEPLOYMENT
 			// The controller acts on a change only.
@@ -68,6 +84,7 @@ function setup() {
 			},
 			findBuilds: async () => [],
 			getBuild: async (id) => {
+				if (isUnavailable()) throw new GoogleError('CloudBuild.GetBuild', 'UNAVAILABLE', 503, true)
 				const request = requests[Number(id.slice(-1)) - 1]
 				const images = request === undefined || state.build === 'running' ? [] : [{ name: request.image, digest: `sha256:${id.slice(-1).repeat(64)}` }]
 				return { id, state: state.build, failure: null, images }
@@ -89,6 +106,7 @@ function setup() {
 		},
 		sleep: async (ms) => {
 			state.clock += ms
+			state.meanwhile()
 		},
 		now: () => state.clock,
 	}
@@ -113,7 +131,14 @@ function setup() {
 		capabilities.reconcile({ namespace, members, events, signal })
 	const secrets = () => cluster.paths().filter((path) => path.startsWith(SECRETS))
 	const writes = () => cluster.calls.filter(({ method }) => method !== 'GET').map(({ method, path }) => `${method} ${path}`)
-	return { cluster, state, requests, capabilities, planned, republish, reconcile, secrets, writes }
+	const deleteNamespace = async () =>
+		cluster.fetch(`https://10.0.0.1:443${NAMESPACE}`, {
+			method: 'DELETE',
+			redirect: 'manual',
+			headers: { authorization: `Bearer ${await cluster.credentials.token()}`, accept: 'application/json' },
+			tls: { ca: await cluster.credentials.ca() },
+		})
+	return { deleteNamespace, cluster, state, requests, capabilities, planned, republish, reconcile, secrets, writes }
 }
 
 async function failure(call: Promise<unknown>): Promise<ProviderNamespaceError> {
@@ -175,6 +200,39 @@ describe("a proxy's republish", () => {
 		expect(context.secrets()).toHaveLength(1)
 	})
 
+	test('that goes back to the earlier version is not failed by the failure before it', async () => {
+		const context = setup()
+		const { namespace } = await context.republish(context.planned)
+		context.state.outcome = 'stuck'
+		await failure(context.republish(namespace, { key: 'another-key' }))
+		// The controller still says so of the restored version, until the failed one's pod is gone.
+		context.state.meanwhile = () => rollOut(context.cluster, DEPLOYMENT, 'ready')
+		expect((await context.republish(namespace)).settled).toBe(true)
+	})
+
+	test('asks again when a poll fails for a moment, and gives up with the wait', async () => {
+		const context = setup()
+		// The first read is the build's; once there is an image, every one is the Deployment's.
+		context.state.unavailable = 1
+		const { namespace, settled } = await context.republish(context.planned)
+		expect(settled).toBe(true)
+		context.state.unavailable = 2
+		expect((await context.republish(namespace)).settled).toBe(true)
+		context.state.unavailable = 1000
+		expect(await failure(context.republish(namespace))).toMatchObject({ code: 'kubernetesCall', retryable: true })
+	})
+
+	test('writes no secret into a Kubernetes namespace that is gone or that somebody else made', async () => {
+		const context = setup()
+		context.cluster.update(NAMESPACE, (object) => {
+			object['metadata'] = { name: WITHIN, uid: 'c0f1b0de-0000-4000-8000-000000000002', labels: { team: 'another' } }
+		})
+		expect(await failure(context.republish(context.planned))).toMatchObject({ code: 'gcpNamespace', retryable: false })
+		await context.deleteNamespace()
+		expect(await failure(context.republish(context.planned))).toMatchObject({ code: 'gcpNamespaceDeleting', retryable: true })
+		expect(context.writes().filter((write) => !write.startsWith('DELETE'))).toEqual([])
+	})
+
 	test('answers once the build is submitted, or when its wait runs out, and a later pass goes on from there', async () => {
 		const context = setup()
 		context.state.build = 'running'
@@ -201,13 +259,6 @@ describe("a proxy's republish", () => {
 describe("a namespace's reconcile", () => {
 	test('publishes its members, and one that never had any builds no proxy', async () => {
 		const context = setup()
-		// The Kubernetes namespace of the fake was not made by the provider.
-		await context.cluster.fetch(`https://10.0.0.1:443/api/v1/namespaces/${WITHIN}`, {
-			method: 'DELETE',
-			redirect: 'manual',
-			headers: { authorization: `Bearer ${await context.cluster.credentials.token()}`, accept: 'application/json' },
-			tls: { ca: await context.cluster.credentials.ca() },
-		})
 		expect(await context.reconcile(context.planned, [])).toEqual(context.planned)
 		expect(context.requests).toEqual([])
 

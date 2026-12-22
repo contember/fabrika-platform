@@ -171,6 +171,41 @@ export function gcpNamespaceFailure(error: unknown): ProviderNamespaceError {
 	return new ProviderNamespaceError(error instanceof Error ? error.message : 'gcp: the namespace could not be applied', 'gcpNamespace', false)
 }
 
+/** Reads the Kubernetes namespace of `namespace`; `null` when there is none. */
+function readKubernetesNamespace(
+	kubernetes: KubernetesClient,
+	namespace: Pick<ProviderDeploymentNamespace, 'id' | 'env'>,
+	signal: AbortSignal,
+): Promise<ObjectIdentity | null> {
+	return readIdentity(kubernetes, 'Namespaces.Get', namespaceAddress(gcpKubernetesNamespace(namespace.id, namespace.env)), signal)
+}
+
+/**
+ * The `uid` of the Kubernetes namespace that was made for `namespace`. One that is absent or being deleted is refused for
+ * now, and one without the namespace's labels, which somebody else made under its name, for good: nothing is written there.
+ */
+function checkKubernetesNamespace(found: ObjectIdentity | null, namespace: Pick<ProviderDeploymentNamespace, 'id' | 'env'>): string {
+	const name = gcpKubernetesNamespace(namespace.id, namespace.env)
+	if (found === null || found.deleting === true) {
+		const message = `gcp: the Kubernetes namespace ${name} is gone or being deleted; the next reconcile makes it again once it is gone`
+		throw new ProviderNamespaceError(message, 'gcpNamespaceDeleting', true)
+	}
+	const labels = gcpNamespaceLabels(namespace.id, namespace.env)
+	if (Object.entries(labels).some(([key, value]) => found.labels[key] !== value)) {
+		throw new ProviderNamespaceError(`gcp: the Kubernetes namespace ${name} exists and was not made for this namespace`, 'gcpNamespace', false)
+	}
+	return found.uid
+}
+
+/** Refuses to go on unless the Kubernetes namespace of `namespace` is there and was made for it. */
+export async function requireGcpKubernetesNamespace(
+	kubernetes: KubernetesClient,
+	namespace: Pick<ProviderDeploymentNamespace, 'id' | 'env'>,
+	signal: AbortSignal,
+): Promise<void> {
+	checkKubernetesNamespace(await readKubernetesNamespace(kubernetes, namespace, signal), namespace)
+}
+
 /** The namespace capabilities over this installation's cluster. */
 export function gcpNamespaceCapabilities({ installation, proxySource, kubernetes }: GcpNamespaceOptions): ProviderNamespaceCapabilities {
 	const present = (namespace: ProviderDeploymentNamespace): ProviderNamespacePresentation => {
@@ -194,9 +229,6 @@ export function gcpNamespaceCapabilities({ installation, proxySource, kubernetes
 		}
 	}
 
-	const readNamespace = (name: string, signal: AbortSignal): Promise<ObjectIdentity | null> =>
-		readIdentity(kubernetes, 'Namespaces.Get', namespaceAddress(name), signal)
-
 	const apply = async (input: ProviderNamespaceMutationInput): Promise<ProviderDeploymentNamespace> => {
 		const { namespace, signal } = input
 		let name: string
@@ -205,23 +237,15 @@ export function gcpNamespaceCapabilities({ installation, proxySource, kubernetes
 		} catch (error) {
 			throw new ProviderNamespaceError(error instanceof Error ? error.message : 'gcp: the namespace target is refused', 'gcpTarget', false)
 		}
-		const refused = (message: string): ProviderNamespaceError => new ProviderNamespaceError(message, 'gcpNamespace', false)
 		try {
 			const labels = gcpNamespaceLabels(namespace.id, namespace.env)
-			let found = await readNamespace(name, signal)
+			let found = await readKubernetesNamespace(kubernetes, namespace, signal)
 			if (found === null) {
 				await createObject(kubernetes, 'Namespaces.Create', namespaceAddress(), namespaceObject({ name, labels }), signal)
 				// Read again whoever created it: a namespace made in between is told by its labels like any other.
-				found = await readNamespace(name, signal)
+				found = await readKubernetesNamespace(kubernetes, namespace, signal)
 			}
-			if (found === null || found.deleting === true) {
-				const message = `gcp: the Kubernetes namespace ${name} is being deleted; the next reconcile makes it again once it is gone`
-				throw new ProviderNamespaceError(message, 'gcpNamespaceDeleting', true)
-			}
-			const { labels: carried, uid } = found
-			if (Object.entries(labels).some(([key, value]) => carried[key] !== value)) {
-				throw refused(`gcp: the Kubernetes namespace ${name} exists and was not made for this namespace`)
-			}
+			const uid = checkKubernetesNamespace(found, namespace)
 			try {
 				await applyObject(kubernetes, 'Namespaces.Apply', namespaceAddress(name), namespaceObject({ name, labels, uid }), signal)
 			} catch (error) {
@@ -233,7 +257,8 @@ export function gcpNamespaceCapabilities({ installation, proxySource, kubernetes
 			await applyObject(kubernetes, 'NetworkPolicies.Apply', networkPolicyAddress(name, GCP_DENY_POLICY), policy, signal)
 			if (!(await deniesAllIngress(kubernetes, name, GCP_DENY_POLICY, signal))) {
 				// Never "delete it": until the next pass nothing would close the namespace.
-				throw refused(`gcp: the network policy ${GCP_DENY_POLICY} of ${name} was changed to admit traffic; remove what was added to it, then reconcile`)
+				const message = `gcp: the network policy ${GCP_DENY_POLICY} of ${name} was changed to admit traffic; remove what was added to it, then reconcile`
+				throw new ProviderNamespaceError(message, 'gcpNamespace', false)
 			}
 		} catch (error) {
 			throw gcpNamespaceFailure(error)
@@ -247,7 +272,7 @@ export function gcpNamespaceCapabilities({ installation, proxySource, kubernetes
 		const unknown = (): Error => new Error('gcp: a claim of a kind this provider does not make')
 		if (key.startsWith(NAMESPACE_CLAIM)) {
 			if (key.slice(NAMESPACE_CLAIM.length) !== within) throw unknown()
-			return (await readNamespace(within, signal)) !== null
+			return (await readIdentity(kubernetes, 'Namespaces.Get', namespaceAddress(within), signal)) !== null
 		}
 		const name = key.slice(key.indexOf(':') + 1)
 		const environment = gcpEnvironmentOf(name)
