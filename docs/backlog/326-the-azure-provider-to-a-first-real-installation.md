@@ -42,9 +42,7 @@ In the order an operator meets them; each is done when its part of the reference
    `init`, which makes the sidecar repository with its workflow and the deployer identity with a GitHub OIDC federated
    credential.
 5. **No namespace proxy**: no public entry to an application, no custom domains or managed certificates, no
-   `republish`. **And no application logs**: a namespace's environment hands its logs to Azure Monitor and nothing makes
-   the diagnostic setting that would keep them. Control makes one with the environment, into a workspace of the
-   applications' group, with the actions that takes in its role.
+   `republish`. An application's logs are kept, in a workspace of the applications' group.
 6. **A contract with a database, jobs or files is refused**: the environment's database in the Flexible Server, the
    provisioning credential in the migration job, cron in the serving process (N7), files on the N6 store
    (its `FileObjectStore`), with the identity endpoint kept from the application's own code.

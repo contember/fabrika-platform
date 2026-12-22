@@ -12,6 +12,8 @@
 //   whose role assignment mode is `rbac-abac`; in the default mode the role grants nothing, so a pull fails closed.
 //   That a container app's pull through a managed identity works in that mode is listed in Microsoft's role overview
 //   and is the first thing to see on a live installation.
+// - a diagnostic setting's PUT on a managed environment (`Microsoft.Insights`, 2021-05-01-preview), and that the same
+//   PUT again changes nothing.
 //
 // A provisioning state is read as an open word: `Succeeded` is done, the words known to mean an end without success
 // are failed, and any other one is still in progress, so a word no reference lists keeps a caller waiting and never
@@ -24,6 +26,19 @@ export const NETWORK_API_VERSION = '2026-03-01'
 export const MANAGED_ENVIRONMENT_API_VERSION = '2026-07-01'
 export const IDENTITY_API_VERSION = '2024-11-30'
 export const ROLE_ASSIGNMENT_API_VERSION = '2022-04-01'
+export const DIAGNOSTIC_SETTING_API_VERSION = '2021-05-01-preview'
+
+/** A managed environment's log categories: what its containers print, and what the environment says of them. */
+export const ENVIRONMENT_LOG_CATEGORIES = ['ContainerAppConsoleLogs', 'ContainerAppSystemLogs'] as const
+/** The Log Analytics workspace of the applications' group, made by the installation's template: every namespace's logs. */
+export const APPLICATIONS_WORKSPACE = 'fabrika-applications'
+const LOG_SETTING = 'fabrika-logs'
+
+/** A diagnostic setting that sends a managed environment's logs to `workspaceId`: a namespace's here, the platform's in its template. */
+export const environmentLogProperties = (workspaceId: string) => ({
+	workspaceId,
+	logs: ENVIRONMENT_LOG_CATEGORIES.map((category) => ({ category, enabled: true })),
+})
 
 /** `Container Registry Repository Reader`: reads images, tags and metadata of repositories, under a condition. */
 export const REPOSITORY_READER_ROLE = 'b93aa761-3e63-49ed-ac28-beffa264f7ac'
@@ -95,6 +110,8 @@ export interface PlacementClient {
 	putSubnet(virtualNetwork: string, name: string, addressPrefix: string, signal?: AbortSignal): Promise<Subnet>
 	getManagedEnvironment(name: string, signal?: AbortSignal): Promise<ManagedEnvironment | null>
 	putManagedEnvironment(name: string, spec: ManagedEnvironmentSpec, signal?: AbortSignal): Promise<ManagedEnvironment>
+	/** Sends the managed environment's logs to `workspace` of the same group. The same call again changes nothing. */
+	putEnvironmentLogs(name: string, workspace: string, signal?: AbortSignal): Promise<void>
 	getIdentity(name: string, signal?: AbortSignal): Promise<PullIdentity | null>
 	putIdentity(name: string, location: string, signal?: AbortSignal): Promise<PullIdentity>
 	/** Lets `principalId` read `repository` of `registry` and nothing else of it. The same call again changes nothing. */
@@ -219,6 +236,19 @@ export function placementClient(options: ArmClientOptions, scope: ArmScope): Pla
 			const body = { location: spec.location, properties: managedEnvironmentProperties(spec.subnetId) }
 			const request = { method: 'PUT', path: environmentPath(name), apiVersion: MANAGED_ENVIRONMENT_API_VERSION, body } as const
 			return environmentOf((await arm.call('ManagedEnvironments.CreateOrUpdate', request, environmentSchema, signal)).value)
+		},
+		async putEnvironmentLogs(name, workspace, signal) {
+			const workspaceId = armResourcePath(scope, 'Microsoft.OperationalInsights', ['workspaces', named('workspace', NAME, workspace)])
+			// The setting's scope is the environment: `<environment>/providers/Microsoft.Insights/diagnosticSettings/<name>`.
+			const setting = ['providers', 'Microsoft.Insights', 'diagnosticSettings', LOG_SETTING]
+			const path = armResourcePath(scope, 'Microsoft.App', ['managedEnvironments', named('environment', NAME, name), ...setting])
+			const body = { properties: environmentLogProperties(workspaceId) }
+			await arm.call(
+				'DiagnosticSettings.CreateOrUpdate',
+				{ method: 'PUT', path, apiVersion: DIAGNOSTIC_SETTING_API_VERSION, body },
+				anything,
+				signal,
+			)
 		},
 		async getIdentity(name, signal) {
 			const request = { method: 'GET', path: identityPath(name), apiVersion: IDENTITY_API_VERSION } as const

@@ -23,13 +23,15 @@
 // changed with newer API versions.
 
 import {
+	DIAGNOSTIC_SETTING_API_VERSION,
 	ENVIRONMENT_DELEGATION,
+	environmentLogProperties,
 	IDENTITY_API_VERSION,
 	MANAGED_ENVIRONMENT_API_VERSION,
 	managedEnvironmentProperties,
 	NETWORK_API_VERSION,
 } from '../azure/placement'
-import { type AzureGroupTemplate, GROUP_SCHEMA } from './group-template'
+import { type AzureGroupTemplate, GROUP_SCHEMA, type TemplateResource } from './group-template'
 import { type AzureInstallationModel, platformSubnetPrefix } from './model'
 import { DATABASE_PASSWORD_PARAMETER, DATABASE_PASSWORD_PARAMETER_TYPE, platformDatabaseResources, platformDatabaseSubnet } from './platform-database'
 import {
@@ -44,15 +46,21 @@ import {
 import { platformVaultResources } from './platform-vaults'
 
 export const WORKSPACE_API_VERSION = '2023-09-01'
-export const DIAGNOSTIC_SETTING_API_VERSION = '2021-05-01-preview'
 
 /** The name of the platform's network, managed environment, workspace and diagnostic setting, each its kind's only one. */
 export const AZURE_PLATFORM_RESOURCE = 'fabrika-platform'
 export const PLATFORM_ENVIRONMENT_SUBNET = 'environment'
-/** The environment's log categories: what the services print, and what the environment says of them. */
-export const PLATFORM_LOG_CATEGORIES = ['ContainerAppConsoleLogs', 'ContainerAppSystemLogs'] as const
 /** A workspace's default; the first 31 days are part of the ingestion price. */
-export const PLATFORM_LOG_RETENTION_DAYS = 30
+export const LOG_RETENTION_DAYS = 30
+
+/** A Log Analytics workspace that takes no key: the platform's here, the applications' in their group's template. */
+export const workspaceResource = (name: string, location: string): TemplateResource => ({
+	type: 'Microsoft.OperationalInsights/workspaces',
+	apiVersion: WORKSPACE_API_VERSION,
+	name,
+	location,
+	properties: { sku: { name: 'PerGB2018' }, retentionInDays: LOG_RETENTION_DAYS, features: { disableLocalAuth: true } },
+})
 
 /**
  * The platform's group. Its outputs are what the subscription's template and the applications' group read of it.
@@ -93,17 +101,7 @@ export function azurePlatformGroupTemplate(model: AzureInstallationModel): Azure
 					],
 				},
 			},
-			{
-				type: 'Microsoft.OperationalInsights/workspaces',
-				apiVersion: WORKSPACE_API_VERSION,
-				name: AZURE_PLATFORM_RESOURCE,
-				location: model.location,
-				properties: {
-					sku: { name: 'PerGB2018' },
-					retentionInDays: PLATFORM_LOG_RETENTION_DAYS,
-					features: { disableLocalAuth: true },
-				},
-			},
+			workspaceResource(AZURE_PLATFORM_RESOURCE, model.location),
 			{
 				type: 'Microsoft.App/managedEnvironments',
 				apiVersion: MANAGED_ENVIRONMENT_API_VERSION,
@@ -118,7 +116,7 @@ export function azurePlatformGroupTemplate(model: AzureInstallationModel): Azure
 				name: AZURE_PLATFORM_RESOURCE,
 				scope: `Microsoft.App/managedEnvironments/${AZURE_PLATFORM_RESOURCE}`,
 				dependsOn: [environmentId, workspaceId],
-				properties: { workspaceId, logs: PLATFORM_LOG_CATEGORIES.map((category) => ({ category, enabled: true })) },
+				properties: environmentLogProperties(workspaceId),
 			},
 			...platformDatabaseResources(model, AZURE_PLATFORM_RESOURCE),
 			...platformStorageResources(model),

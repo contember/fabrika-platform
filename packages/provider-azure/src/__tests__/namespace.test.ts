@@ -70,6 +70,9 @@ function setup(scenario: Scenario = {}) {
 			environment = { location: spec.location, subnetId: spec.subnetId.toUpperCase(), state: 'inProgress' }
 			return environment
 		},
+		putEnvironmentLogs: async (name, workspace) => {
+			calls.push(`putEnvironmentLogs ${name} ${workspace}`)
+		},
 		getIdentity: async (name) => {
 			calls.push(`getIdentity ${name}`)
 			return null
@@ -174,6 +177,7 @@ describe('an Azure namespace', () => {
 			`getManagedEnvironment ${NAME}`,
 			'sleep',
 			`getManagedEnvironment ${NAME}`,
+			`putEnvironmentLogs ${NAME} fabrika-applications`,
 		])
 	})
 
@@ -207,12 +211,12 @@ describe('an Azure namespace', () => {
 		expect(await provisioned('NetcfgSubnetRangesOverlap')).toMatchObject({ code: 'azureCall', retryable: false })
 	})
 
-	test('writes nothing that exists, and a second pass is the same reads', async () => {
+	test("writes nothing that exists but the logs' setting, which a namespace made before it lacks", async () => {
 		const subnet: Subnet = { addressPrefix: PREFIX, delegated: true, state: 'succeeded' }
 		const environment: ManagedEnvironment = { location: 'germanywestcentral', subnetId: SUBNET_ID, state: 'succeeded' }
 		const { capabilities, calls } = setup({ subnet, environment })
 		await capabilities.reconcile(mutation(planned(capabilities)))
-		expect(calls).toEqual([`getSubnet ${NAME}`, `getManagedEnvironment ${NAME}`])
+		expect(calls).toEqual([`getSubnet ${NAME}`, `getManagedEnvironment ${NAME}`, `putEnvironmentLogs ${NAME} fabrika-applications`])
 	})
 
 	test('an environment still being set up when the wait ends is left to a reconcile', async () => {

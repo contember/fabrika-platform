@@ -359,6 +359,7 @@ function platformAssertions(): string[] {
 /** The test file: one plan against the mocks with every comparison, one with the backups' choice, and nine refusals. */
 function parityTest(): string {
 	const [registry] = ofType('Microsoft.ContainerRegistry/registries')
+	const [workspace] = ofType('Microsoft.OperationalInsights/workspaces')
 	// The template's two groups, the applications' first, each to the module's resource of it.
 	const [applications, platform] = ofType('Microsoft.Resources/resourceGroups', FOUNDATION)
 	const groups = [{ address: 'installation', resource: applications }, { address: 'platform', resource: platform }]
@@ -417,6 +418,14 @@ function parityTest(): string {
 				equal('azurerm_virtual_network.installation.name', String(field(ofType('Microsoft.Network/virtualNetworks')[0], 'name'))),
 				document('azurerm_virtual_network.installation.address_space', 'address-space'),
 				equal('azurerm_container_registry.registry.name', REGISTRY),
+				equal('azurerm_log_analytics_workspace.applications.name', String(field(workspace, 'name'))),
+				equal('azurerm_log_analytics_workspace.applications.resource_group_name', GROUP),
+				equal('azurerm_log_analytics_workspace.applications.sku', String(field(workspace, 'properties', 'sku', 'name'))),
+				equal('azurerm_log_analytics_workspace.applications.retention_in_days', Number(field(workspace, 'properties', 'retentionInDays'))),
+				equal(
+					'azurerm_log_analytics_workspace.applications.local_authentication_enabled',
+					!field(workspace, 'properties', 'features', 'disableLocalAuth'),
+				),
 				equal('azurerm_container_registry.registry.sku', String(field(registry, 'sku', 'name'))),
 				equal('azurerm_container_registry.registry.admin_enabled', Boolean(field(registry, 'properties', 'adminUserEnabled'))),
 				equal('azurerm_container_registry.registry.role_assignment_mode', String(field(registry, 'properties', 'roleAssignmentMode'))),

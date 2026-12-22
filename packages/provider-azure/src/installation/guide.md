@@ -57,8 +57,8 @@ namespace is reachable only inside it.
    identity for each of Control, IAM, Operations, the proxy and the database's setup, a network, a managed environment, a
    Log Analytics workspace, a diagnostic setting between the two, a PostgreSQL server with its private DNS zone and a
    delete lock, a storage account with two containers and a role on each, and a key vault for each identity with a role
-   on it; the applications' with the virtual network, the registry, a custom role for Control's identity and three role
-   assignments, and one more for each of the five identities.
+   on it; the applications' with the virtual network, a Log Analytics workspace for the applications' logs, the registry,
+   a custom role for Control's identity and three role assignments, and one more for each of the five identities.
 4. Deploy the template at the subscription with your own tools and your own sign-in, for example
    `az deployment sub create --location <location> --template-file foundation.json`. It creates both groups; fabrika
    does not run it for you. The deployment needs the right to create resource groups in the subscription and to define
@@ -216,8 +216,10 @@ restored database cannot be read, and no run makes a lost one anew.
 
 - A custom role on the applications' resource group, made by the template, with the actions Control's clients call and no other:
   reading and writing container apps and jobs, starting and stopping a job, managed environments, subnets of the
-  network, user-assigned identities, and the registry's runs with their source upload and log. It holds no wildcard,
-  no delete, no role assignment, and nothing that writes the registry itself or reads a credential. Each action's name
+  network, user-assigned identities, the setting that sends a namespace's logs to the group's workspace, and the
+  registry's runs with their source upload and log. It holds no wildcard, no delete, no role assignment, and nothing
+  that writes the registry itself or reads a credential of it. It may read the workspace's shared keys, which Azure asks
+  for with that setting; the workspace takes no key, and Control may not change that. Each action's name
   is from Microsoft's documentation and unverified: a wrong one refuses a call of Control's and grants nothing more.
   The role still covers every container app, job and identity of that group, whoever made it. It gives nothing in the
   platform's group, where the platform's identities are.
