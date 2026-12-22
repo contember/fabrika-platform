@@ -1,7 +1,7 @@
 // What the OpenTofu module of the installation (`tofu/installation/`) takes from the Resource Manager template's
 // renderer (`installation/template.ts`), written as one file the module reads (`generated/foundation.json`): Control's
 // custom role, the roles it and the platform's other services are assigned and their conditions, the registry's
-// settings, and those of the platform's network, managed environment, logs, database and storage. Each value is read
+// settings, and those of the platform's network, managed environment, logs, database, storage and key vaults. Each value is read
 // out of the two groups' templates rendered for a witness model, never restated, so the module holds what the template
 // holds or the check below fails. `bun run --filter @fabrika/provider-azure tofu:foundation` rewrites the file;
 // `--check` and `foundation.test.ts` fail while it is stale. Never edit the file by hand.
@@ -22,6 +22,7 @@ import {
 	platformPrincipalName,
 } from '../installation/platform-storage'
 import { azurePlatformGroupTemplate, PLATFORM_ENVIRONMENT_SUBNET } from '../installation/platform-template'
+import { VAULT_READER_ROLE } from '../installation/platform-vaults'
 import { azureApplicationsGroupTemplate, PLATFORM_PRINCIPALS_PLACEHOLDER, REPOSITORY_WRITER_ROLE, ROLE_ASSIGNER_ROLE } from '../installation/template'
 
 export const FOUNDATION_FILE = resolve(import.meta.dir, '../../tofu/installation/generated/foundation.json')
@@ -77,8 +78,8 @@ export interface AzureFoundationFacts {
 		readonly lock: { readonly name: string; readonly level: string; readonly notes: string }
 	}
 	/** The names of the platform services' identities; Control's is a choice, not a fact. */
-	readonly identities: { readonly iam: string; readonly operations: string; readonly proxy: string }
-	/** The right of each platform service, Control among them, to read the platform's images. */
+	readonly identities: { readonly iam: string; readonly operations: string; readonly proxy: string; readonly setup: string }
+	/** The right of each platform identity, Control's among them, to read the platform's images. */
 	readonly platform_reader: { readonly role_id: string; readonly condition: string; readonly condition_version: string }
 	/** The platform's storage account (`installation/platform-storage.ts`); its name is a choice, not a fact. */
 	readonly storage: {
@@ -98,6 +99,16 @@ export interface AzureFoundationFacts {
 		readonly role_id: string
 		/** Each container with the service whose identity holds the role on it. */
 		readonly containers: Readonly<Record<string, PlatformIdentity>>
+	}
+	/** The platform's key vaults (`installation/platform-vaults.ts`); what their names start with is a choice, not a fact. */
+	readonly vaults: {
+		readonly sku: string
+		readonly soft_delete_days: number
+		readonly purge_protection: boolean
+		readonly public_network_access: boolean
+		readonly role_id: string
+		/** What follows the prefix in the name of each identity's own vault. */
+		readonly suffixes: Readonly<Record<string, string>>
 	}
 	/** The version of the `fabrika_coordinates` envelope the module answers (`installation/coordinates.ts`). */
 	readonly coordinates_version: number
@@ -205,6 +216,60 @@ function databaseFacts(template: AzureGroupTemplate): AzureFoundationFacts['data
 	}
 }
 
+/** The role assignments of the platform's group whose scope is a resource of `provider`: each is a container's or a vault's. */
+function assignmentsUnder(template: AzureGroupTemplate, provider: 'Microsoft.Storage/' | 'Microsoft.KeyVault/'): readonly Resource[] {
+	const every = template.resources.filter((entry) => entry['type'] === 'Microsoft.Authorization/roleAssignments')
+	const under = (prefix: string): readonly Resource[] => every.filter((entry) => text(entry['scope'], 'role scope').startsWith(prefix))
+	if (under('Microsoft.Storage/').length + under('Microsoft.KeyVault/').length !== every.length) {
+		throw new Error('tofu: the platform assigns a role on something the module does not')
+	}
+	return under(provider)
+}
+
+/** The key vaults' one set of settings and each one's reader, read out of the platform's group's template. */
+function vaultFacts(template: AzureGroupTemplate, model: AzureInstallationModel): AzureFoundationFacts['vaults'] {
+	const vaults = template.resources.filter((entry) => entry['type'] === 'Microsoft.KeyVault/vaults')
+	const assignments = assignmentsUnder(template, 'Microsoft.KeyVault/')
+	if (vaults.length !== PLATFORM_IDENTITIES.length || assignments.length !== vaults.length) {
+		throw new Error('tofu: the platform holds other than one vault, with one reader, for each identity')
+	}
+	const [first] = vaults
+	if (first === undefined || new Set(vaults.map((entry) => JSON.stringify(entry['properties']))).size !== 1) {
+		throw new Error("tofu: the platform's vaults differ in their settings")
+	}
+	const properties = record(first['properties'], 'vault')
+	// The module writes none of these: a template that changes one is one it no longer follows.
+	if (!flag(properties['enableRbacAuthorization'], 'vault roles') || !flag(properties['enableSoftDelete'], 'vault soft delete')) {
+		throw new Error('tofu: a vault is opened by access policies or keeps nothing deleted')
+	}
+	for (const name of ['enabledForDeployment', 'enabledForDiskEncryption', 'enabledForTemplateDeployment']) {
+		if (flag(properties[name], name)) throw new Error(`tofu: a vault is ${name}`)
+	}
+	const names = platformIdentities(model)
+	const suffixes = Object.fromEntries(PLATFORM_IDENTITIES.map((identity) => {
+		const held = only(
+			assignments.filter((entry) => record(entry['properties'], 'vault role')['principalId'] === `[${platformPrincipalId(names[identity])}]`),
+			`role of ${identity} on a vault`,
+		)
+		if (!text(record(held['properties'], 'vault role')['roleDefinitionId'], 'vault role').includes(`'${VAULT_READER_ROLE}'`)) {
+			throw new Error('tofu: a vault has another role')
+		}
+		const name = text(held['scope'], 'vault scope').slice('Microsoft.KeyVault/vaults/'.length)
+		if (!vaults.some((entry) => entry['name'] === name) || !name.startsWith(`${model.keyVaultPrefix}-`)) {
+			throw new Error(`tofu: the role of ${identity} is on no vault of the platform's`)
+		}
+		return [identity, name.slice(model.keyVaultPrefix.length + 1)] as const
+	}))
+	return {
+		sku: text(record(properties['sku'], 'vault sku')['name'], 'vault sku'),
+		soft_delete_days: count(properties['softDeleteRetentionInDays'], 'vault soft delete'),
+		purge_protection: flag(properties['enablePurgeProtection'], 'purge protection'),
+		public_network_access: enabled(properties['publicNetworkAccess'], 'vault network access'),
+		role_id: VAULT_READER_ROLE,
+		suffixes,
+	}
+}
+
 /** The storage account's settings and who reaches each container, read out of the platform's group's template. */
 function storageFacts(template: AzureGroupTemplate, model: AzureInstallationModel): AzureFoundationFacts['storage'] {
 	const account = platformResource(template, 'Microsoft.Storage/storageAccounts')
@@ -220,7 +285,7 @@ function storageFacts(template: AzureGroupTemplate, model: AzureInstallationMode
 		return count(policy['days'], name)
 	}
 	const names = platformIdentities(model)
-	const assignments = template.resources.filter((entry) => entry['type'] === 'Microsoft.Authorization/roleAssignments')
+	const assignments = assignmentsUnder(template, 'Microsoft.Storage/')
 	const containers = template.resources.filter((entry) => entry['type'] === 'Microsoft.Storage/storageAccounts/blobServices/containers')
 	if (assignments.length !== containers.length) throw new Error('tofu: the platform assigns other than one role for each container')
 	const roles = new Set<string>()
@@ -303,7 +368,7 @@ function assignerCondition(expression: string): string {
 export function azureFoundationFacts(): AzureFoundationFacts {
 	const witness = azureInstallationModel({ location: 'westeurope', resourceGroup: 'fabrika-witness', registry: 'fabrikawitness' })
 	const template = azureApplicationsGroupTemplate(witness)
-	const { iam, operations, proxy } = platformIdentities(witness)
+	const { iam, operations, proxy, setup } = platformIdentities(witness)
 	const ofType = (type: string): readonly Resource[] => template.resources.filter((resource) => resource['type'] === type)
 	const [definition] = ofType('Microsoft.Authorization/roleDefinitions')
 	const [registry] = ofType('Microsoft.ContainerRegistry/registries')
@@ -350,9 +415,10 @@ export function azureFoundationFacts(): AzureFoundationFacts {
 		},
 		platform: platformFacts(azurePlatformGroupTemplate(witness)),
 		database: databaseFacts(azurePlatformGroupTemplate(witness)),
-		identities: { iam, operations, proxy },
+		identities: { iam, operations, proxy, setup },
 		platform_reader: assignment(REPOSITORY_READER_ROLE, PLATFORM_IDENTITIES),
 		storage: storageFacts(azurePlatformGroupTemplate(witness), witness),
+		vaults: vaultFacts(azurePlatformGroupTemplate(witness), witness),
 		coordinates_version: AZURE_COORDINATES_VERSION,
 	}
 }

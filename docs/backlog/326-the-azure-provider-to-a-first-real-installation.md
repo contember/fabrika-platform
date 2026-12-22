@@ -29,8 +29,8 @@ In the order an operator meets them; each is done when its part of the reference
    module still needs its lock file and its parity test in CI's `tofu` job, which need a machine where tofu reaches
    the registry. The platform has a resource group of its own, which Control's custom role does not reach, with an
    identity for each platform service, the platform's network, its Container Apps environment, its logs, its PostgreSQL
-   Flexible Server (with its backups in a second region, if the operator chooses so), and the storage account with
-   Control's run logs and Operations' blobs.
+   Flexible Server (with its backups in a second region, if the operator chooses so), the storage account with
+   Control's run logs and Operations' blobs, and a key vault for each identity, empty until item 4 writes it.
 2. **The object store on Blob Storage keeps the platform's objects only** (shared prerequisite N6 in
    [cloud-providers.md](../ideas/cloud-providers.md)): Control's run logs and Operations' payloads are built, over the
    Blob REST API with the managed identity's tokens. The `FileObjectStore` for an application's files comes with

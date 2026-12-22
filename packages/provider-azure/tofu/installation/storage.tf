@@ -11,6 +11,7 @@ locals {
     iam        = azurerm_user_assigned_identity.iam.principal_id
     operations = azurerm_user_assigned_identity.operations.principal_id
     proxy      = azurerm_user_assigned_identity.proxy.principal_id
+    setup      = azurerm_user_assigned_identity.setup.principal_id
   }
 }
 
@@ -28,6 +29,13 @@ resource "azurerm_user_assigned_identity" "operations" {
 
 resource "azurerm_user_assigned_identity" "proxy" {
   name                = local.foundation.identities.proxy
+  location            = var.location
+  resource_group_name = azurerm_resource_group.platform.name
+}
+
+# The job that sets the services' database up runs as it, and no service does.
+resource "azurerm_user_assigned_identity" "setup" {
+  name                = local.foundation.identities.setup
   location            = var.location
   resource_group_name = azurerm_resource_group.platform.name
 }

@@ -26,6 +26,7 @@ const COORDINATES: AzureCoordinates = {
 	virtualNetwork: 'fabrika',
 	databaseServer: 'fabrikaprod-platform',
 	storageAccount: 'fabrikaprod',
+	keyVaultPrefix: 'fabrikaprod',
 	control: { clientId: CLIENT, identityId: IDENTITY },
 }
 const ENVELOPE = { provider: 'azure', version: 1, payload: COORDINATES }

@@ -154,7 +154,7 @@ A provider's installation is in two layers, and the renderer has a function for 
 
 **Invariant: a renderer is a pure function of the model, the provider's options and, for the release, the
 coordinates; it reads no secret value, and nothing it renders holds one.** A secret reaches a service only through the
-applier, by the provider's secret mechanism (Zerops' sensitive variables, AWS's Parameter Store).
+applier, by the provider's secret mechanism (Zerops' sensitive variables, AWS's Parameter Store, Azure's Key Vault).
 
 ### 3. Infrastructure the operator owns
 

@@ -17,12 +17,12 @@ Commands:
                          [--platform-resource-group=<name>] [--virtual-network=<name>]
                          [--address-space=<a /16 to /22>] [--platform-address-space=<a /16 to /22>]
                          [--database-server=<name>] [--database-geo-backup=<true|false>] [--storage-account=<name>]
-                         [--control-identity=<name>]
+                         [--key-vault-prefix=<name>] [--control-identity=<name>]
 
 \`plan\` prints the Resource Manager template of the installation's foundation (its two resource groups, the virtual
 network, the registry, Control's identity and its rights, and the identities, the network, the managed environment, the
-logs, the database and the storage of the platform's own services) and calls nothing. The template is deployed at the subscription, names none,
-and its outputs name it. The deployment asks for the database administrator's password; \`plan\` never does.
+logs, the database, the storage and the key vaults of the platform's own services) and calls nothing. The template is
+deployed at the subscription, names none, and its outputs name it. The deployment asks for the database administrator's password; \`plan\` never does.
 Each option is also read from the variable beside it:
   --location                 FABRIKA_AZURE_LOCATION                  such as germanywestcentral
   --resource-group           FABRIKA_AZURE_RESOURCE_GROUP            the applications' group, which Control acts in
@@ -36,6 +36,8 @@ Each option is also read from the variable beside it:
                                                                      unless named, and never changed after the deployment
   --storage-account          FABRIKA_AZURE_STORAGE_ACCOUNT           3 to 24 lowercase letters and digits, unique in Azure,
                                                                      the registry's name unless named
+  --key-vault-prefix         FABRIKA_AZURE_KEY_VAULT_PREFIX          what the five vaults' names start with, 3 to 16
+                                                                     characters, the registry's name unless named
   --control-identity         FABRIKA_AZURE_CONTROL_IDENTITY          fabrika-control unless named
 `
 
@@ -56,6 +58,7 @@ const PLAN_OPTIONS = {
 	'database-server': 'FABRIKA_AZURE_DATABASE_SERVER',
 	'database-geo-backup': 'FABRIKA_AZURE_DATABASE_GEO_BACKUP',
 	'storage-account': 'FABRIKA_AZURE_STORAGE_ACCOUNT',
+	'key-vault-prefix': 'FABRIKA_AZURE_KEY_VAULT_PREFIX',
 	'control-identity': 'FABRIKA_AZURE_CONTROL_IDENTITY',
 } as const
 
@@ -102,6 +105,7 @@ export function parseAzurePlanArgs(
 		throw new Error(`--database-geo-backup (or ${PLAN_OPTIONS['database-geo-backup']}) is true or false`)
 	}
 	const storageAccount = read('storage-account')
+	const keyVaultPrefix = read('key-vault-prefix')
 	const controlIdentity = read('control-identity')
 	return {
 		location: required('location'),
@@ -114,6 +118,7 @@ export function parseAzurePlanArgs(
 		...(databaseServer === undefined ? {} : { databaseServer }),
 		...(databaseGeoBackup === undefined ? {} : { databaseGeoBackup: databaseGeoBackup === 'true' }),
 		...(storageAccount === undefined ? {} : { storageAccount }),
+		...(keyVaultPrefix === undefined ? {} : { keyVaultPrefix }),
 		...(controlIdentity === undefined ? {} : { controlIdentity }),
 	}
 }
