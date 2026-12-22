@@ -3395,7 +3395,7 @@ tr.row-link a.row-link-target::after {
 }
 
 /* A cell with a tooltip (the exact time behind "2h ago") stands above the stretch too, so the tooltip shows. */
-tr.row-link :is(a, button):not(.row-link-target),
+tr.row-link :is(a, button, input, select, label, summary):not(.row-link-target),
 tr.row-link td[title] {
 	position: relative;
 	z-index: 1;

@@ -149,12 +149,10 @@ export default createPage()
 					}
 				>
 					{runs.map((run) => (
-						<tr key={run.id}>
+						<tr key={run.id} className="row-link">
 							<td>
 								<div className="cell-stack">
-									<Link to="runs/detail" params={{ id: run.id }}>
-										<RunStatus status={run.status} />
-									</Link>
+									<RunStatus status={run.status} />
 									<RunReview run={run} />
 								</div>
 							</td>
@@ -179,7 +177,10 @@ export default createPage()
 								<Clip code value={shortRef(run.ref)} />
 							</td>
 							<td>
-								<code>{shortSha(run.commitSha)}</code>
+								{/* The run's name is its commit: the row's link, stretched over the row. */}
+								<Link to="runs/detail" params={{ id: run.id }} className="row-link-target" aria-label={`Run of ${shortSha(run.commitSha)}`}>
+									<code>{shortSha(run.commitSha)}</code>
+								</Link>
 							</td>
 							<td className="muted small">{run.trigger}</td>
 							<td className="small">

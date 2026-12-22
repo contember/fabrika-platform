@@ -33,18 +33,18 @@ export function RecentRunsSection({ appId, runs }: { appId: string; runs: readon
 				}
 			>
 				{runs.map((run) => (
-					<tr key={run.id}>
+					<tr key={run.id} className="row-link">
 						<td>
-							<Link to="runs/detail" params={{ id: run.id }}>
-								<RunStatus status={run.status} />
-							</Link>
+							<RunStatus status={run.status} />
 						</td>
 						<td>{run.env}</td>
 						<td>
 							<Clip code value={shortRef(run.ref)} />
 						</td>
 						<td>
-							<code>{shortSha(run.commitSha)}</code>
+							<Link to="runs/detail" params={{ id: run.id }} className="row-link-target" aria-label={`Run of ${shortSha(run.commitSha)}`}>
+								<code>{shortSha(run.commitSha)}</code>
+							</Link>
 						</td>
 						<td className="muted small nowrap" title={fmtDate(run.createdAt)}>{fmtAgo(run.createdAt)}</td>
 					</tr>

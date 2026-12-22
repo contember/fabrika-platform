@@ -190,11 +190,9 @@ function MessageTable({ messages, current }: { messages: readonly MailMessageDto
 			}
 		>
 			{messages.map((message) => (
-				<tr key={message.id}>
+				<tr key={message.id} className="row-link">
 					<td>
-						<Link to="mail/detail" params={{ id: message.id }}>
-							<MailState state={message.state} />
-						</Link>
+						<MailState state={message.state} />
 					</td>
 					<td>
 						<Link to="mail" params={{ ...current, sender: message.sender }} title="Filter to this sender" className="filter-link">
@@ -202,7 +200,9 @@ function MessageTable({ messages, current }: { messages: readonly MailMessageDto
 						</Link>
 					</td>
 					<td>
-						<code>{message.recipientDomain}</code>
+						<Link to="mail/detail" params={{ id: message.id }} className="row-link-target" aria-label={`Message to ${message.recipientDomain}`}>
+							<code>{message.recipientDomain}</code>
+						</Link>
 					</td>
 					<td className="small">{message.attempts}</td>
 					<td className="muted small">{message.errorCode ?? ''}</td>

@@ -330,7 +330,7 @@ export function ErrorsView(
 								</tr>
 							)
 							: page.items.map((issue) => (
-								<tr key={issue.id}>
+								<tr key={issue.id} className="row-link">
 									{onMutate !== undefined && (
 										<td>
 											<input type="checkbox" checked={selected.includes(issue.id)} onChange={() => toggle(issue.id)} aria-label={`Select ${issue.title}`} />
@@ -347,7 +347,7 @@ export function ErrorsView(
 											)}
 									</td>
 									<td>
-										<Link to="operations/errors/detail" params={{ issueId: issue.id }}>{issue.title}</Link>
+										<Link to="operations/errors/detail" params={{ issueId: issue.id }} className="row-link-target">{issue.title}</Link>
 										{issue.culprit !== null && <div className="cell-note">{issue.culprit}</div>}
 									</td>
 									<td>

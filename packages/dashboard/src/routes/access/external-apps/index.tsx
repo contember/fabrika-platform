@@ -85,9 +85,9 @@ export default createPage()
 
 function ExternalAppRow({ app }: { app: ExternalAppDto }) {
 	return (
-		<tr>
+		<tr className="row-link">
 			<td>
-				<Link to="access/external-apps/detail" params={{ app: app.app }}>
+				<Link to="access/external-apps/detail" params={{ app: app.app }} className="row-link-target">
 					<strong>{app.name ?? app.app}</strong>
 				</Link>
 				<div className="muted small">

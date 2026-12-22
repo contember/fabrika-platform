@@ -112,9 +112,9 @@ export default createPage()
 					}
 				>
 					{shown.map((user) => (
-						<tr key={user.id}>
+						<tr key={user.id} className="row-link">
 							<td>
-								<Link to="access/users/detail" params={{ id: user.id }}>{user.label}</Link>
+								<Link to="access/users/detail" params={{ id: user.id }} className="row-link-target">{user.label}</Link>
 								{user.affiliation === 'external' && (
 									<>
 										{' '}
