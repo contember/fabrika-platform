@@ -30,7 +30,7 @@ export async function requireAzureDatabase(input: AzureDatabaseLookInput): Promi
 	throw new Error(
 		look.state === 'working'
 			? `azure: the namespace's database server ${name} is still being made, which takes minutes: deploy again once it is ready`
-			: `azure: the namespace has no database server ${name}: its page in the console says why; reconcile it and deploy again`,
+			: `azure: the namespace has no database server ${name}: reconcile it, and its page in the console says why if there is still none`,
 	)
 }
 
