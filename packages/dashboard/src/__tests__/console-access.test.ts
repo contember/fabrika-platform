@@ -41,7 +41,7 @@ function caller(
 function rail(of: ConsoleCaller): string[] {
 	const { lead, sections, settings } = visibleNav(of)
 	return [
-		...(lead === null ? [] : ['Overview']),
+		...(lead === null ? [] : [lead.label]),
 		...sections.map((section) => `${section.label}: ${section.items.map((item) => item.label).join(', ')}`),
 		...(settings === null ? [] : ['Settings']),
 	]
@@ -59,7 +59,7 @@ describe('the console shows what its caller may use', () => {
 
 	test('an admin of the console and of IAM sees every section', () => {
 		expect(rail(caller({ global: EVERYTHING }, { iam: { kind: 'installation' } }))).toEqual([
-			'Overview',
+			'Home',
 			'Delivery: Applications, Deploy runs, Approvals, Mail',
 			'Access: Overview, Users, Credentials, Permissions, Audit',
 			'Operations: Overview, Errors, Releases, Health',

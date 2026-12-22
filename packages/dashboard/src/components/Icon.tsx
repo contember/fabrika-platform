@@ -6,7 +6,12 @@ import type { ReactNode } from 'react'
 
 export type IconName =
 	// Navigation
+	| 'home'
 	| 'gauge'
+	| 'stamp'
+	| 'mail'
+	| 'heart'
+	| 'id-card'
 	| 'app'
 	| 'bay'
 	| 'runs'
@@ -48,6 +53,44 @@ export type IconName =
 	| 'moon'
 
 const GLYPHS: Record<IconName, ReactNode> = {
+	// The console's own front door: a hall under a pitched roof, its gate open, as in the mark.
+	home: (
+		<>
+			<path d="M3.75 10.6 12 3.75l8.25 6.85" />
+			<path d="M5.75 9.1v10.15a1 1 0 0 0 1 1h3.5v-5.5h3.5v5.5h3.5a1 1 0 0 0 1-1V9.1" />
+		</>
+	),
+	// What a person signs off: a rubber stamp over its print.
+	stamp: (
+		<>
+			<circle cx="12" cy="5.9" r="2.55" />
+			<path d="M10.75 8.3 10.1 12.75h3.8L13.25 8.3" />
+			<rect x="4.6" y="12.75" width="14.8" height="4" rx="1.2" />
+			<path d="M6 20.4h12" />
+		</>
+	),
+	mail: (
+		<>
+			<rect x="3.25" y="5.4" width="17.5" height="13.2" rx="2" />
+			<path d="m4 7.1 8 5.9 8-5.9" />
+		</>
+	),
+	// The runtime's pulse, kept apart from the deploy log's trace (`runs`).
+	heart: (
+		<>
+			<path d="M12 20.1s-7.85-4.55-7.85-10.3A4.3 4.3 0 0 1 12 7.45a4.3 4.3 0 0 1 7.85 2.35c0 5.75-7.85 10.3-7.85 10.3z" />
+			<path d="M7.6 12.6h2.3l1.3-2.2 1.9 4 1.25-1.8h2.05" />
+		</>
+	),
+	// The people of the applications you run: a badge with its holder.
+	'id-card': (
+		<>
+			<rect x="3.25" y="5.25" width="17.5" height="13.5" rx="2" />
+			<circle cx="9" cy="10.85" r="2.15" />
+			<path d="M5.9 15.9a3.4 3.4 0 0 1 6.2 0" />
+			<path d="M14.6 10.1h3.65M14.6 13.4h2.65" />
+		</>
+	),
 	gauge: (
 		<>
 			<path d="M3.5 16.25a8.5 8.5 0 1 1 17 0" />

@@ -2,6 +2,7 @@ import type { GrantRequestDto } from '@fabrika/iam-contract'
 import { useState } from 'react'
 import { fmtAgo, fmtDate } from '../lib/format'
 import { quietIamClient } from '../lib/iam'
+import { announceDecision } from '../lib/waiting-decisions'
 import { ConfirmDialog } from './ConfirmDialog'
 import { Chip, Status } from './Status'
 import { EmptyState, Table } from './Table'
@@ -43,6 +44,7 @@ export function GrantRequests({ requests, viewerId, onDecided }: {
 	async function decide(request: GrantRequestDto, decision: Decision) {
 		await quietIamClient(fetch).grantRequests.decide({ id: request.id, decision })
 		onDecided(request.id)
+		announceDecision('grant')
 	}
 
 	return (

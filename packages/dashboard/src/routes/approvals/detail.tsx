@@ -43,6 +43,7 @@ import { type DecisionFailure, decisionFailure, type PasskeyCheck, startDecision
 import { changeWaits, requesterBlocks, requesterBlockText } from '../../lib/environment-protection'
 import { fmtAgo, fmtDate, shortRef, shortSha } from '../../lib/format'
 import { consoleSession } from '../../lib/session'
+import { announceDecision } from '../../lib/waiting-decisions'
 
 // One access change (ADR-0050 §7): who gains access first, grouped by caller, then what changes in data and runtime,
 // built from the facts each line of the diff carries; every line stays one step away, and the decision follows.
@@ -134,6 +135,7 @@ function ApprovalPage({ approval, me, onDecided }: { approval: ApprovalDto; me: 
 					now={now}
 					onDone={(decision) => {
 						setDecided(decision)
+						announceDecision('deploy')
 						onDecided()
 					}}
 				/>

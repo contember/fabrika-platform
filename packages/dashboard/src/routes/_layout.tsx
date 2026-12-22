@@ -1,7 +1,8 @@
 import { Link, Outlet, useNavigate, useRoute } from '@buzola/router'
-import { CONTROL_ACTIONS } from '@fabrika/control-contract'
+import { createRpcClient } from '@fabrika/app'
+import { CONTROL_ACTIONS, type ControlRpcContract } from '@fabrika/control-contract'
 import { NavDrawer } from '@fabrika/ui'
-import { useCallback, useEffect, useId, useRef, useState } from 'react'
+import { type RefObject, useCallback, useEffect, useId, useRef, useState } from 'react'
 // The console ships from the installation's own checkout, whose packages carry the release's version
 // (`release:validate` holds every package and the tag to it), so the console's version is the installation's.
 import { version as fabrikaVersion } from '../../package.json'
@@ -12,10 +13,13 @@ import { RouteError } from '../components/RouteError'
 import { api } from '../lib/api'
 import { type ConsoleCaller, holdsAtApp, mayOpen, type NavPage, opensDataView } from '../lib/console-access'
 import { ConsoleAccessContext } from '../lib/console-caller'
-import { findPeople } from '../lib/iam'
+import { sharedGrantRequests } from '../lib/grant-requests-read'
+import { findPeople, quietIamClient } from '../lib/iam'
+import { OVERVIEW_ACCESS_REFRESH_MS } from '../lib/overview'
 import { type ConsoleSession, consoleSession } from '../lib/session'
 import { SETTINGS_PAGES } from '../lib/settings'
 import { effectiveTheme, pinTheme, type Theme, THEME_CHANGE_EVENT } from '../lib/theme'
+import { onDecision, waitingDecisions } from '../lib/waiting-decisions'
 import { operationsClient } from '../operations/client'
 
 interface NavItem {
@@ -38,13 +42,15 @@ interface NavSection {
 	items: NavItem[]
 }
 
-/** The overview spans all planes, so it sits above them rather than inside any section. */
+/**
+ * The overview spans all planes, so it sits above them rather than inside any section. It is "Home", so the rail's
+ * first item is not one of three "Overview"s; the planes' own overviews keep that word under their section's label.
+ */
 const LEAD: NavItem = {
 	to: 'index',
-	label: 'Overview',
-	accessibleLabel: 'Console overview',
-	description: 'All planes at a glance',
-	icon: 'gauge',
+	label: 'Home',
+	description: 'Console overview: all planes at a glance',
+	icon: 'home',
 	match: '/',
 	exact: true,
 }
@@ -56,8 +62,8 @@ const NAV: NavSection[] = [
 		items: [
 			{ to: 'apps', label: 'Applications', description: 'Sources and targets', icon: 'app', match: '/apps' },
 			{ to: 'runs', label: 'Deploy runs', description: 'Build and release log', icon: 'runs', match: '/runs' },
-			{ to: 'approvals', label: 'Approvals', description: 'Access changes waiting for a person', icon: 'shield', match: '/approvals' },
-			{ to: 'mail', label: 'Mail', description: 'Relayed mail and its gate', icon: 'globe', match: '/mail' },
+			{ to: 'approvals', label: 'Approvals', description: 'Changes waiting for a person to decide', icon: 'stamp', match: '/approvals' },
+			{ to: 'mail', label: 'Mail', description: 'Relayed mail and its gate', icon: 'mail', match: '/mail' },
 		],
 	},
 	{
@@ -92,13 +98,13 @@ const NAV: NavSection[] = [
 			},
 			{ to: 'operations/errors', label: 'Errors', description: 'Application failures and triage', icon: 'alert', match: '/operations/errors' },
 			{ to: 'operations/releases', label: 'Releases', description: 'Release and regression context', icon: 'commit', match: '/operations/releases' },
-			{ to: 'operations/health', label: 'Health', description: 'Runtime and pipeline signals', icon: 'runs', match: '/operations/health' },
+			{ to: 'operations/health', label: 'Health', description: 'Runtime and pipeline signals', icon: 'heart', match: '/operations/health' },
 		],
 	},
 	{
 		label: 'Your applications',
 		items: [
-			{ to: 'people', label: 'People', description: 'Roles of the applications you administer', icon: 'users', match: '/people' },
+			{ to: 'people', label: 'People', description: 'Roles of the applications you administer', icon: 'id-card', match: '/people' },
 		],
 	},
 ]
@@ -148,9 +154,25 @@ export default function RootLayout() {
 	const [menuOpen, setMenuOpen] = useState(false)
 	const closeMenu = useCallback(() => setMenuOpen(false), [])
 	const drawerId = useId()
+	const waiting = useWaitingCount(session, pathname)
+	const railScroll = useRef<HTMLDivElement>(null)
+	useScrollMore(railScroll)
+	const railSettings = session === null ? null : visibleNav(session).settings
 
 	return (
 		<div className="app-shell">
+			{/* The first stop for a keyboard: past the rail's links, straight to the page. */}
+			<a
+				href={`#${MAIN_ID}`}
+				className="skip-link"
+				onClick={(event) => {
+					// The router owns the address, so the link moves focus itself rather than setting a hash.
+					event.preventDefault()
+					document.getElementById(MAIN_ID)?.focus()
+				}}
+			>
+				Skip to content
+			</a>
 			<aside className="sidebar">
 				<div className="brand">
 					{/* A narrow screen has no room for the rail: this button opens it as the kit's drawer. */}
@@ -172,14 +194,20 @@ export default function RootLayout() {
 					<span className="palette-trigger-label">Go to…</span>
 					<kbd>{shortcutLabel()}</kbd>
 				</button>
-				<div className="sidebar-scroll">
-					{session !== null && <Navigation caller={session} pathname={pathname} />}
+				<div className="sidebar-scroll" ref={railScroll}>
+					{session !== null && <Navigation caller={session} pathname={pathname} waiting={waiting} withSettings={false} />}
 				</div>
+				{/* Settings and the person stay at the rail's foot, outside its scroll, so a short window never hides them. */}
 				<div className="sidebar-account">
+					{railSettings !== null && (
+						<nav aria-label="Installation settings" className="sidebar-settings">
+							<NavLink item={railSettings} pathname={pathname} />
+						</nav>
+					)}
 					<AccountMenu session={session} />
 				</div>
 			</aside>
-			<main className="content">
+			<main className="content" id={MAIN_ID} tabIndex={-1}>
 				<div className="workspace">
 					{session === null
 						? <div className="loading">Loading console…</div>
@@ -198,7 +226,7 @@ export default function RootLayout() {
 				className="console-drawer"
 				narrowScreen={NARROW_SCREEN}
 			>
-				{session !== null && <Navigation caller={session} pathname={pathname} />}
+				{session !== null && <Navigation caller={session} pathname={pathname} waiting={waiting} withSettings />}
 			</NavDrawer>
 			{paletteOpen && session !== null && <Palette session={session} onClose={() => setPaletteOpen(false)} />}
 		</div>
@@ -207,6 +235,91 @@ export default function RootLayout() {
 
 // The breakpoint in styles.css below which the rail folds into the page's top bar and its navigation into the drawer.
 const NARROW_SCREEN = '(max-width: 860px)'
+
+/** The workspace's id, which the skip link moves focus to. */
+const MAIN_ID = 'console-main'
+
+/** How often the rail's count reads the lists again while the console is visible, and the least time between two reads. */
+const WAITING_REFRESH_MS = 60_000
+const WAITING_MIN_GAP_MS = 15_000
+
+/** The rail's reads start no sign-in: the page's own reads answer an expired session, and a count is not worth a bounce. */
+const quietControl = createRpcClient<ControlRpcContract>({ baseUrl: '/api/rpc', bounceOnAuth: false })
+
+/**
+ * How many decisions wait for this viewer (`lib/waiting-decisions.ts`), for the count beside Approvals. Control's lists
+ * are read when the console loads, on a navigation at most every 15 seconds, once a minute while the window is visible,
+ * and at once after a decision made in this tab (`announceDecision`). IAM's grant requests, whose every read IAM audits,
+ * come from the read the overview shares (`lib/grant-requests-read.ts`), asked again no more often than the overview
+ * reads Access, or after a grant's decision. A read that fails keeps the last count; with none, the rail shows no count
+ * rather than a zero it does not know.
+ */
+function useWaitingCount(session: ConsoleSession | null, pathname: string): number | null {
+	const [count, setCount] = useState<number | null>(null)
+	const lastRead = useRef(0)
+	const allowed = session !== null && mayOpen(session, 'approvals')
+	const viewer = session?.principal?.id ?? null
+
+	const read = useCallback(async () => {
+		lastRead.current = Date.now()
+		const [approvals, requests, plans, grants] = await Promise.all([
+			quietControl.approvals.list().then((list) => list.items, () => null),
+			quietControl.approvals.requests.list().then((list) => list.items, () => null),
+			quietControl.approvals.plans.list().then((list) => list.items, () => null),
+			sharedGrantRequests(viewer, fetch, OVERVIEW_ACCESS_REFRESH_MS, () => quietIamClient(fetch).grantRequests.list({}).then((list) => list.items))
+				.then((items) => items, () => null),
+		])
+		if (approvals === null || requests === null || plans === null) return
+		setCount(waitingDecisions({ approvals, requests, plans, grants }, viewer, Date.now() / 1000).total)
+	}, [viewer])
+
+	useEffect(() => {
+		if (!allowed) return
+		if (Date.now() - lastRead.current >= WAITING_MIN_GAP_MS) void read()
+	}, [allowed, read, pathname])
+
+	useEffect(() => {
+		if (!allowed) return
+		return onDecision(() => void read())
+	}, [allowed, read])
+
+	useEffect(() => {
+		if (!allowed) return
+		const timer = window.setInterval(() => {
+			if (document.visibilityState === 'visible') void read()
+		}, WAITING_REFRESH_MS)
+		return () => window.clearInterval(timer)
+	}, [allowed, read])
+
+	return allowed ? count : null
+}
+
+/**
+ * Marks a scrolling box whose content runs on below its foot (`data-more`), so the rail fades there rather than cutting
+ * an item in half with nothing to say that more follows.
+ */
+function useScrollMore(box: RefObject<HTMLElement | null>) {
+	useEffect(() => {
+		const element = box.current
+		if (element === null) return
+		const update = () => {
+			const more = element.scrollTop + element.clientHeight < element.scrollHeight - 1
+			element.toggleAttribute('data-more', more)
+		}
+		update()
+		element.addEventListener('scroll', update, { passive: true })
+		const resize = new ResizeObserver(update)
+		resize.observe(element)
+		// The navigation arrives once the session is read, and a section may come or go with the caller.
+		const content = new MutationObserver(update)
+		content.observe(element, { childList: true, subtree: true })
+		return () => {
+			element.removeEventListener('scroll', update)
+			resize.disconnect()
+			content.disconnect()
+		}
+	}, [box])
+}
 
 function Brand() {
 	return (
@@ -497,7 +610,7 @@ function useFoldedHead(pathname: string) {
 	}, [pathname])
 }
 
-function NavLink({ item, pathname }: { item: NavItem; pathname: string }) {
+function NavLink({ item, pathname, count = null }: { item: NavItem; pathname: string; count?: number | null }) {
 	const active = isActive(item, pathname)
 	// Lit for a page it leads to (Settings on Mail) without being that page.
 	const leadsHere = active && (item.also ?? []).some((match) => under(match, pathname))
@@ -510,7 +623,14 @@ function NavLink({ item, pathname }: { item: NavItem; pathname: string }) {
 			title={item.description}
 		>
 			<Icon name={item.icon} />
-			<span>{item.label}</span>
+			<span className="nav-item-label">{item.label}</span>
+			{count !== null && count > 0 && (
+				<span className="nav-count">
+					<span className="sr-only">,</span>
+					{count}
+					<span className="sr-only">{count === 1 ? ' waits' : ' wait'} for your decision</span>
+				</span>
+			)}
 		</Link>
 	)
 }
@@ -532,7 +652,13 @@ function useConsoleSession(): ConsoleSession | null {
 	return session
 }
 
-function Navigation({ caller, pathname }: { caller: ConsoleCaller; pathname: string }) {
+/**
+ * The rail's sections. `waiting` is the count beside Approvals; `withSettings` puts Settings last, as the drawer does,
+ * where the rail pins it at its foot instead.
+ */
+function Navigation(
+	{ caller, pathname, waiting, withSettings }: { caller: ConsoleCaller; pathname: string; waiting: number | null; withSettings: boolean },
+) {
 	const { lead, sections, settings } = visibleNav(caller)
 	return (
 		<nav aria-label="Console navigation">
@@ -544,10 +670,10 @@ function Navigation({ caller, pathname }: { caller: ConsoleCaller; pathname: str
 			{sections.map((section) => (
 				<div className="nav-section" key={section.label}>
 					<div className="nav-section-label">{section.label}</div>
-					{section.items.map((item) => <NavLink key={item.to} item={item} pathname={pathname} />)}
+					{section.items.map((item) => <NavLink key={item.to} item={item} pathname={pathname} count={item.to === 'approvals' ? waiting : null} />)}
 				</div>
 			))}
-			{settings !== null && (
+			{withSettings && settings !== null && (
 				<div className="nav-section">
 					<NavLink item={settings} pathname={pathname} />
 				</div>
