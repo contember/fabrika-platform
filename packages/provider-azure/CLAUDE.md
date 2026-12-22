@@ -67,7 +67,7 @@ bun test
   `runDeploy`. Neither `scheduleRun` nor a job's `start` is repeated blindly (only a refusal for rate is sent again):
   a schedule that named no run fails the run, and so does a start that named no execution (neither can be told from
   others afterwards). The app's PUT names its revision, so it is repeatable, and one whose answer is unknown is left to
-  the rollout. The registry run's log is not relayed yet.
+  the rollout. The registry run's log is relayed into the run log, and never fails the deploy.
 - **`control.ts`**: `createAzureControlProvider(options)`: the `ControlProvider`. The target is the installation's
   (Control's composition), never a registrant's; the Container Apps environment comes from the environment's
   namespace (`checkAzureNamespaceTarget`); secrets are the container app's own, carried by the revision's PUT. It
@@ -155,6 +155,8 @@ bun test
   `isBlobUploadUrl` (`https:`, a storage account's blob host, a signature), never in an error, no redirect followed. It
   sends no service version of its own, so it stays within what the oldest one allows. `abort` sends nothing: the URL
   only writes.
+- **`azure/run-log.ts`**: `runLogReader(acr, runId)`: a registry run's log in whole lines, a page at a time, from the
+  signed URL of its blob. The URL is a credential: it stays in the reader. A page that cannot be read has no lines.
 - **`azure/acr.ts`**: `acrClient(options, scope, registry)`: `sourceUploadUrl` (the signed upload URL and the relative
   path a run builds from), `scheduleRun` (a Docker build, or a task whose YAML travels encoded; always Linux on amd64;
   run as its caller, Control, which the ABAC registry requires for a push, and so the one call at the preview API

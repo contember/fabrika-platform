@@ -23,6 +23,8 @@ The design this page serves is [ADR-0096](../decisions/0096-the-azure-provider-c
 - `azure/arm.ts`: one JSON call to Resource Manager: the path, the bearer, the error, no redirect followed.
 - `azure/acr.ts`: the registry's source upload location, a run's schedule, its state and its cancel.
 - `azure/blob-upload.ts`: the commit's archive as blocks of one blob under the upload's signed URL.
+- `azure/run-log.ts`: the log of a registry run, relayed into the run log of an application's deploy while the build
+  runs. For a namespace's proxy and for `install`, `az acr task logs --registry <registry> --run-id <run>` prints it.
 - `azure/container-apps.ts`: an app, a revision, a manual job and its executions.
 - `resources.ts`: an environment's app, job, repository and identity, derived from its id and environment.
 - `workloads.ts`: the app's and the job's bodies: image by digest, probes, secrets, internal ingress.
@@ -393,7 +395,8 @@ verified: whether Azure accepts the identity's token for the container is a live
 3. One `scheduleRun` of the multi-step task with a secret, and the run's log for the secret's value. That the run,
    scheduled as its caller, pushes to `fabrika/apps/…`, and that a push to a repository outside that prefix is refused.
    That a `RUN` step of the build cannot reach the run's registry login (no credential in the build's environment, its
-   files or the Docker configuration it can read).
+   files or the Docker configuration it can read). That the run's log grows while it runs, that its signed URL reads a
+   range of it, and that its last lines are there once the run says it ended.
 4. A job's `start` with an override, and that its answer names the execution.
 5. A container app's `PUT` twice with one suffix, and the revision's states through a failed start.
 6. A `PUT` that changes a secret's value while the old revision serves: what the old revision reads before and after

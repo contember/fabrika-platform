@@ -53,7 +53,7 @@ In the order an operator meets them; each is done when its part of the reference
    a Bun upgrade could change it unseen.
 8. **Parity after a first installation**: the refusal of a deploy whose contract holds a form the namespace's older
    proxy may not read (Zerops' `assertNamespaceProxyReads`; it matters from the second release that runs on Azure), a
-   deploy of the previous release after a rollout that failed (ADR-0080 item 3), the registry run's log relay, a backup
+   deploy of the previous release after a rollout that failed (ADR-0080 item 3), a backup
    before destructive migrations and the backup view (N11), a restore runbook, the console's registration form (N10),
    removing a namespace's Azure resources, and a record of what an installation pays for at rest (as ADR-0095 for AWS).
 

@@ -66,6 +66,7 @@ import { containerAppsClient } from './azure/container-apps'
 import { placementClient } from './azure/placement'
 import { platformEdgeClient } from './azure/platform-edge'
 import { postgresClient } from './azure/postgres'
+import { runLogReader } from './azure/run-log'
 import {
 	AZURE_PROVIDER,
 	type AzureAppArtifact,
@@ -308,8 +309,9 @@ export function createAzureControlProvider(options: AzureControlProviderOptions)
 	}
 	const clientsOf = options.clients ?? ((target: AzureAppTarget): AzureControlClients => {
 		const scope = { subscriptionId: target.subscriptionId, resourceGroup: target.resourceGroup }
+		const acr = acrClient(arm, scope, target.registry)
 		return {
-			acr: acrClient(arm, scope, target.registry),
+			acr,
 			apps: containerAppsClient(arm, scope),
 			edge: platformEdgeClient(arm, scope),
 			databases: postgresClient(arm, scope),
@@ -317,6 +319,8 @@ export function createAzureControlProvider(options: AzureControlProviderOptions)
 			containers: blobContainersClient(arm, scope),
 			// The upload's URL is its own credential: no bearer goes to the storage account.
 			blobWriter: (uploadUrl) => blobBlockWriter(uploadUrl, options.fetch === undefined ? {} : { fetch: options.fetch }),
+			// Its URL is a credential too.
+			runLog: (runId) => runLogReader(acr, runId, options.fetch === undefined ? {} : { fetch: options.fetch }),
 		}
 	})
 	// The installation's coordinates are Control's own (its composition), never a registrant's: a registration's target is

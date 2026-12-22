@@ -138,7 +138,8 @@ export function withAzureProxyRepublish(base: ProviderNamespaceCapabilities, con
 	const recorded = (namespace: ProviderDeploymentNamespace): boolean => {
 		const target = checkAzureProvisionedNamespace(namespace, context.installation, context.proxySource)
 		// A pin that moved has dropped the build and the image: the proxy that runs is then known by its revision, or, once
-		// that failed, by what its hosts' records hold.
+		// that failed, by what its hosts' records hold. Those are recorded before the first build, so a namespace whose only
+		// member left before any proxy was built gets one that serves nobody.
 		return target.proxyBuildToken !== undefined || target.proxyImageDigest !== undefined || target.proxyAppToken !== undefined
 			|| target.proxyDomain !== undefined
 	}

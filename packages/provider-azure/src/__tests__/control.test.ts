@@ -190,6 +190,7 @@ class Fake {
 			},
 			edge: { getEdge: async () => null, getCertificate: async () => null, putCertificate: async () => {} },
 			blobWriter: () => this.writer,
+			runLog: () => ({ next: async () => ({ lines: [], atEnd: true }) }),
 		}
 	}
 

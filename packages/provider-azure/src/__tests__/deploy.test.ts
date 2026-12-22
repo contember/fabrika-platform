@@ -28,6 +28,8 @@ interface Scenario {
 	readonly revision?: Revision | null
 	readonly init?: readonly (readonly string[])[]
 	readonly dryRun?: boolean
+	/** The lines of the next page of the build's log; two or more stand for a page with another behind it. */
+	readonly log?: (last: boolean) => readonly string[]
 	readonly variables?: Readonly<Record<string, string>>
 }
 
@@ -127,6 +129,12 @@ function deployment(scenario: Scenario = {}) {
 				calls.push(uploadUrl === UPLOAD_URL ? 'blobWriter' : 'blobWriter of another URL')
 				return writer
 			},
+			runLog: (runId) => ({
+				next: async (last) => {
+					const lines = scenario.log === undefined ? [] : scenario.log(last)
+					return { lines: lines.map((line) => `${runId} ${line}`), atEnd: lines.length < 2 }
+				},
+			}),
 		},
 		source: {
 			upload: async (parts) => {
@@ -247,6 +255,23 @@ describe('a build', () => {
 		// The unsubmitted run is discarded: its registry run is asked to stop, which an ended one ignores.
 		expect(deploy.calls.at(-1)).toBe('cancelRun cf1')
 		expect(deploy.calls.some((call) => call.startsWith('putJob') || call.startsWith('putContainerApp'))).toBe(false)
+	})
+
+	test('has its log in the run log as it runs, and to its end when it failed', async () => {
+		const running: AcrRun = { runId: 'cf1', state: 'running', images: [] }
+		const pages = [['Step 1/9'], ['Step 2/9', 'compiling'], ['error: no such file']]
+		const deploy = deployment({ runs: [running, { ...running, state: 'failed' }], log: () => pages.shift() ?? [] })
+		expect((await deploy.run()).status).toBe('failed')
+		const relayed = deploy.lines.filter((line) => line.startsWith('  │ '))
+		expect(relayed).toEqual(['  │ cf1 Step 1/9', '  │ cf1 Step 2/9', '  │ cf1 compiling', '  │ cf1 error: no such file'])
+		expect(pages).toEqual([])
+	})
+
+	test('whose log does not end is relayed in part, and says where the rest is', async () => {
+		const deploy = deployment({ log: () => ['more', 'and more'] })
+		expect((await deploy.run()).status).toBe('succeeded')
+		expect(deploy.lines.filter((line) => line.startsWith('  │ '))).toHaveLength(32)
+		expect(deploy.lines.some((line) => line.includes('registry run cf1 has all of it'))).toBe(true)
 	})
 
 	test('that pushed no image under the run tag fails the run', async () => {
