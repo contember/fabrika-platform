@@ -86,12 +86,12 @@ export function RouteError({ error }: RouteErrorProps) {
 	const code = error instanceof ApiError && error.httpStatus !== 0 ? error.httpStatus ?? null : null
 	const [failedAt] = useState(() => new Date().toLocaleTimeString())
 	const status = code === null ? null : `Status ${code} · at ${failedAt}`
-	useChunkRetry(error)
+	const reload = useChunkRetry(error)
 
 	return (
 		<GateScreen icon={icon} tone={tone} title={title} {...(status === null ? {} : { status })}>
 			<p>{body}</p>
-			<button type="button" onClick={() => location.reload()}>
+			<button type="button" onClick={reload ?? (() => location.reload())}>
 				<Icon name="refresh" size={14} />
 				Retry
 			</button>

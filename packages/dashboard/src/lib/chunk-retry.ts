@@ -1,4 +1,5 @@
-import { useEffect } from 'react'
+import { useRouter } from '@buzola/router'
+import { useCallback, useEffect } from 'react'
 
 /**
  * A page's code chunk failed to load: the browser's dynamic import rejected. Each engine words it differently
@@ -32,11 +33,18 @@ export function retryChunkLoadOnce(storage: () => Storage, page: string, now: nu
 	return true
 }
 
-/** For an error screen: whether `error` is a failed chunk load, which reloads the page once while the screen shows. */
-export function useChunkRetry(error: Error): boolean {
+/**
+ * For an error screen: when `error` is a failed chunk load, reloads the page once while the screen shows and answers the
+ * same reload for its Retry button; null for another error. The router takes `location.reload()` for a navigation and
+ * only reads the page's data again, which never asks for the chunk, so the document is loaded past the router.
+ */
+export function useChunkRetry(error: Error): (() => void) | null {
+	const router = useRouter()
 	const chunk = isChunkLoadError(error)
+	// Without the hash: the browser scrolls to the same address with one, and loads nothing.
+	const reload = useCallback(() => router.leaveApp(location.pathname + location.search), [router])
 	useEffect(() => {
-		if (chunk) retryChunkLoadOnce(() => window.sessionStorage, location.pathname, Date.now(), () => location.reload())
-	}, [chunk])
-	return chunk
+		if (chunk) retryChunkLoadOnce(() => window.sessionStorage, location.pathname, Date.now(), reload)
+	}, [chunk, reload])
+	return chunk ? reload : null
 }
