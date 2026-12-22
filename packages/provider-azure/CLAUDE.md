@@ -70,7 +70,9 @@ bun test
   namespace (`checkAzureNamespaceTarget`); secrets are the container app's own, carried by the revision's PUT. It
   deploys a contract application; its jobs run in the serving process (ADR-0080), the framework's own for files among
   them, so **an application with a job or files never scales to zero and no older revision is ever reactivated**.
-  `packages/control/src/azure/` composes it into Control; no installation runs that yet.
+  `packages/control/src/azure/` composes it into Control; no installation runs that yet. An application's own variable or
+  secret may take no framework name, none of the identity endpoint's, and none the runtime reads
+  (`isRuntimeVariableName`, `@fabrika/provider-contract`): `BUN_OPTIONS=--eval=…` runs code from the value alone.
 - **`application-files.ts`** and its client **`azure/blob-containers.ts`**: the container and the identity of an
   environment with files, made by its deploy before the build. **The role's scope is that one container**: Azure would
   accept the whole account from Control, so nothing but this client and its test holds it. The app alone runs as the

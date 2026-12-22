@@ -47,6 +47,7 @@ import {
 	cancelRun,
 	type ControlProvider,
 	decodeEnvelope,
+	isRuntimeVariableName,
 	type ProviderDeployInput,
 	type ProviderDeploymentNamespace,
 	type ProviderDeployOutcome,
@@ -244,13 +245,16 @@ export function checkAzureNamespaceTarget(namespace: ProviderDeploymentNamespace
  */
 const IDENTITY_ENDPOINT_NAMES: ReadonlySet<string> = new Set(['IDENTITY_ENDPOINT', 'IDENTITY_HEADER', 'MSI_ENDPOINT', 'MSI_SECRET'])
 
+/** At `0` Bun checks no server's certificate. Not in the shared list, which Zerops applies to applications that already run. */
+const TLS_CHECK_SWITCH = 'NODE_TLS_REJECT_UNAUTHORIZED'
+
 /**
  * The app's plain values and the values it reads as secrets. Plain: the managed variables that carry no credential,
  * the application's own variables, and `FABRIKA_CONTRACT_DIGEST`, the digest of the approved contract, which the
  * application compares at boot and refuses to start without (ADR-0022 rule 5). Control never hands that one, so the
  * provider writes it, as on every other cloud. Secret: the managed credentials (failing closed, `isManagedCredential`)
- * and the application's secrets. An authored framework name, one of the identity endpoint's, or one both a variable and a
- * secret, is refused.
+ * and the application's secrets. An authored framework name, one of the identity endpoint's, one the runtime reads, or
+ * one both a variable and a secret, is refused.
  */
 export function azureAppValues(
 	input: Pick<ProviderDeployInput, 'vars' | 'secrets' | 'managedEnvironment'>,
@@ -265,6 +269,10 @@ export function azureAppValues(
 		// Every framework name, not only those Control hands: the platform writes FABRIKA_CONTRACT_DIGEST itself.
 		if (isFrameworkVariableName(name)) throw new Error(`azure: \`${name}\` is a variable the platform manages; rename the application's own`)
 		if (IDENTITY_ENDPOINT_NAMES.has(name)) throw new Error(`azure: \`${name}\` is a variable Azure sets in a container; rename the application's own`)
+		// Both are kept in Control, not in the repository: such a value would run code, or move traffic, that no commit shows.
+		if (isRuntimeVariableName(name) || name === TLS_CHECK_SWITCH) {
+			throw new Error(`azure: \`${name}\` is read by the runtime itself; delete it, or rename it if the application's code reads it`)
+		}
 	}
 	for (const [name, value] of Object.entries(input.vars)) plain[name] = value
 	for (const [name, value] of Object.entries(input.secrets)) {
