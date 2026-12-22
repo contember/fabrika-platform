@@ -26,11 +26,27 @@ const ORIGIN_LABEL: Record<RoleDto['origin'], string> = {
 	custom: 'policy',
 }
 
+/** The address's value for the built-in roles alone; `*` is never an application id. */
+export const BUILT_IN_ONLY = '*'
+
+/**
+ * The application the page opens on: the one asked for, the built-in roles alone for `BUILT_IN_ONLY`, else the first
+ * application, because the built-in roles alone are one row and an application's catalog is what a reader came for.
+ */
+export function permissionsApp(
+	apps: readonly { readonly id: string; readonly installation: boolean }[],
+	requested: string | undefined,
+): string | null {
+	if (requested === BUILT_IN_ONLY) return null
+	if (requested !== undefined) return apps.some((candidate) => candidate.id === requested) ? requested : null
+	return (apps.find((candidate) => !candidate.installation) ?? apps[0])?.id ?? null
+}
+
 export default createPage()
 	.params({ app: '?string' })
 	.loader(async ({ params }) => {
 		const apps = await api.apps.list()
-		const app = params.app && apps.items.some((candidate) => candidate.id === params.app) ? params.app : null
+		const app = permissionsApp(apps.items, params.app)
 		if (app === null) {
 			const roles = await api.roles.list({})
 			return { apps: apps.items, app: null, roles: roles.items, policies: [], schema: null }
@@ -64,10 +80,10 @@ export default createPage()
 					<label>
 						App
 						<select
-							value={data.app ?? ''}
-							onChange={(e) => navigate('access/permissions', { params: { app: e.target.value || undefined }, replace: true })}
+							value={data.app ?? BUILT_IN_ONLY}
+							onChange={(e) => navigate('access/permissions', { params: { app: e.target.value }, replace: true })}
 						>
-							<option value="">Built-in only</option>
+							<option value={BUILT_IN_ONLY}>Built-in only</option>
 							{data.apps.map((app) => <option key={app.id} value={app.id}>{appOptionLabel(app)}</option>)}
 						</select>
 					</label>

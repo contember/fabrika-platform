@@ -1,3 +1,4 @@
+import { parseAppEnvironmentId } from '@fabrika/auth-core'
 import type { AppDto } from '@fabrika/iam-contract'
 import { createContext, type ReactNode, useContext, useEffect, useState } from 'react'
 import { api } from './api'
@@ -45,13 +46,19 @@ export function appOptionLabel(app: AppDto): string {
 	return app.displayName === null ? app.id : `${app.displayName} (${app.id})`
 }
 
-/** The app's display name, or its id when it declares none. */
+/**
+ * The app's display name, or its id when it declares none. An application's IAM app is one per environment and each
+ * declares the same name, so a named one keeps its environment: `Field Service · prod`.
+ */
 export function appText(names: AppNames, app: string): string {
-	return names.get(app) ?? app
+	const name = names.get(app)
+	if (name === undefined) return app
+	const environment = parseAppEnvironmentId(app)
+	return environment === null ? name : `${name} · ${environment.env}`
 }
 
 /** The app as a person reads it; a named app keeps its id in the tooltip. */
 export function AppName({ app }: { app: string }) {
-	const name = useAppNames().get(app)
-	return name === undefined ? <>{app}</> : <span title={app}>{name}</span>
+	const names = useAppNames()
+	return names.has(app) ? <span title={app}>{appText(names, app)}</span> : <>{app}</>
 }

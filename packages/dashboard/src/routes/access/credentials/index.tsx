@@ -143,8 +143,19 @@ function ApiKeyRow({ apiKey, onDone }: { apiKey: ApiKeyDto; onDone: () => void }
 				<PrincipalStatus status={apiKey.status} />
 			</td>
 			<td className="row-actions">
-				<RotateButton apiKey={apiKey} />
-				<RevokeKeyButton apiKey={apiKey} onDone={onDone} />
+				{
+					/* IAM refuses to rotate a disabled key (409), so Rotate is not offered. A key is disabled by revoking it (grants deleted,
+						   secret revoked) or through principals.update (grants and secret kept, and it can be enabled again). The row cannot
+						   tell which: it offers Revoke while grants remain and otherwise leaves the cell empty, as Status says disabled. */
+				}
+				{apiKey.status === 'disabled'
+					? apiKey.grants.length > 0 ? <RevokeKeyButton apiKey={apiKey} onDone={onDone} /> : null
+					: (
+						<>
+							<RotateButton apiKey={apiKey} />
+							<RevokeKeyButton apiKey={apiKey} onDone={onDone} />
+						</>
+					)}
 			</td>
 		</tr>
 	)

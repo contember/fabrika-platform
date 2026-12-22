@@ -88,7 +88,8 @@ function AppPicker({ apps, selected }: { apps: AdministeredAppDto[]; selected: s
 
 function GrantForm({ app, onDone }: { app: AdministeredAppDto; onDone: () => void }) {
 	const [email, setEmail] = useState('')
-	const [role, setRole] = useState(app.roles[0]?.key ?? '')
+	// No role is chosen for the person: a quick Grant must not give a role nobody picked.
+	const [role, setRole] = useState('')
 	const [busy, setBusy] = useState(false)
 	const [message, setMessage] = useState<string | null>(null)
 
@@ -120,19 +121,20 @@ function GrantForm({ app, onDone }: { app: AdministeredAppDto; onDone: () => voi
 	return (
 		<form className="panel form" onSubmit={submit}>
 			<label>
-				Address
+				E-mail
 				<input type="email" required value={email} onChange={(e) => setEmail(e.target.value)} />
 				<span className="hint">A person who has signed in to the installation before. An IAM administrator invites anyone else.</span>
 			</label>
 			<label>
 				Role
-				<select value={role} onChange={(e) => setRole(e.target.value)}>
+				<select required value={role} onChange={(e) => setRole(e.target.value)}>
+					<option value="" disabled>Choose a role</option>
 					{app.roles.map((option) => <option key={option.key} value={option.key}>{option.name}</option>)}
 				</select>
 			</label>
 			{message && <p className="hint" role="status">{message}</p>}
 			<div className="form-actions">
-				<button type="submit" className="primary" disabled={busy}>{busy ? 'Granting…' : 'Grant role'}</button>
+				<button type="submit" className="primary" disabled={busy || role === ''}>{busy ? 'Granting…' : 'Grant role'}</button>
 			</div>
 		</form>
 	)
@@ -161,15 +163,26 @@ function PeopleTable({ app, members, onDone }: { app: AdministeredAppDto; member
 					<tr key={member.principalId}>
 						<td>
 							{member.label ?? member.principalId}
-							{member.disabled && <Chip>disabled</Chip>}
-							{member.affiliation === 'external' && <Chip title="A person from outside the organization">external</Chip>}
-							{member.email && <div className="muted small">{member.email}</div>}
+							{member.disabled && (
+								<>
+									{' '}
+									<Chip>disabled</Chip>
+								</>
+							)}
+							{member.affiliation === 'external' && (
+								<>
+									{' '}
+									<Chip title="A person from outside the organization, who holds only roles its application declares external">external</Chip>
+								</>
+							)}
+							{/* The address is said once when it is the label too. */}
+							{member.email && member.email.toLowerCase() !== (member.label ?? '').toLowerCase() && <div className="muted small">{member.email}</div>}
 						</td>
 						<td>
 							{member.roles.map((held) => (
 								<div key={`${held.role}:${held.scope === null ? '' : fmtScope(held.scope)}`}>
 									{held.role}
-									{held.scope !== null && <span className="muted small">in {fmtScope(held.scope)}</span>}
+									{held.scope !== null && <span className="muted small">{` in ${fmtScope(held.scope)}`}</span>}
 									{held.scope === null && grantable.has(held.role) && (
 										<button
 											type="button"
