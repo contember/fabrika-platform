@@ -4,7 +4,7 @@
 // two resource groups (`model.ts` says why two) and deploys one nested template into each, the platform's first.
 //
 // The platform's group (`azurePlatformGroupTemplate`, in `platform-template.ts`): the identities, the network, the
-// managed environment, the logs, the database and the storage of the platform's own services.
+// managed environment, the logs, the database, the storage and the key vaults of the platform's own services.
 //
 // The applications' group (`azureApplicationsGroupTemplate`), given the services' principals by the platform's
 // deployment:
@@ -20,9 +20,9 @@
 //   `Container Registry Repository Writer` on the registry under a condition that holds its reads and writes to the
 //   applications' repositories (`fabrika/apps/`): a build's run reaches the registry as its caller, Control
 //   (`azure/acr.ts`), because a registry in this mode gives a run no access to itself of its own.
-// - One role assignment for each platform service's identity, Control's included: `Container Registry Repository Reader`
-//   on the registry under a condition that holds it to the platform's repositories (`fabrika/platform/`), whose images
-//   the services run from.
+// - One role assignment for each identity of the platform's, Control's and the database setup's included:
+//   `Container Registry Repository Reader` on the registry under a condition that holds it to the platform's
+//   repositories (`fabrika/platform/`), whose images they run from.
 //
 // NOT IN IT YET: the platform's own services (IAM, Control, Operations and the proxy as container apps), so this
 // template makes no running installation. They go into the platform's group.
@@ -160,7 +160,7 @@ function repositoryPrefixCondition(actions: readonly string[], prefix: string): 
  */
 export const platformReadCondition = (): string => repositoryPrefixCondition(['content/read', 'metadata/read'], PLATFORM_REPOSITORY_PREFIX)
 
-/** The assigner's condition as the applications' template holds it: an expression over the four principals it is given. */
+/** The assigner's condition as the applications' template holds it: an expression over the principals it is given. */
 function roleAssignerConditionExpression(): string {
 	// A quote inside a string of the template language is doubled.
 	const condition = roleAssignerCondition([PLATFORM_PRINCIPALS_PLACEHOLDER]).replaceAll("'", "''")
@@ -360,6 +360,7 @@ export function azureFoundationTemplate(model: AzureInstallationModel): AzureFou
 						virtualNetwork: model.virtualNetwork,
 						databaseServer: model.databaseServer,
 						storageAccount: model.storageAccount,
+						keyVaultPrefix: model.keyVaultPrefix,
 						control: { clientId: platform('controlClientId'), identityId: platform('controlIdentityId') },
 					},
 				},

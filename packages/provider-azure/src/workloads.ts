@@ -116,13 +116,13 @@ function secretValues(secrets: Readonly<Record<string, string>>): readonly { rea
 }
 
 /**
- * The server's probes, each one request to the health endpoint: a startup probe that gives the boot two minutes, then
- * readiness (traffic) and liveness (a restart).
+ * The server's probes, each one request to the health endpoint: a startup probe that gives the boot two minutes (in ten
+ * attempts, the most Azure takes), then readiness (traffic) and liveness (a restart).
  */
 function probes(healthPath: string): readonly ContainerProbe[] {
 	const probe = { path: healthPath, port: AZURE_APPLICATION_PORT }
 	return [
-		{ ...probe, type: 'startup', periodSeconds: 5, failureThreshold: 24, timeoutSeconds: 3 },
+		{ ...probe, type: 'startup', periodSeconds: 12, failureThreshold: 10, timeoutSeconds: 3 },
 		{ ...probe, type: 'readiness', periodSeconds: 5, failureThreshold: 3, timeoutSeconds: 3 },
 		{ ...probe, type: 'liveness', periodSeconds: 10, failureThreshold: 3, timeoutSeconds: 5 },
 	]

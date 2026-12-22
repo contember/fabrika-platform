@@ -141,6 +141,22 @@ variable "storage_account" {
   }
 }
 
+variable "key_vault_prefix" {
+  description = "What the names of the platform's key vaults start with, each of them unique in Azure. The registry's name unless named."
+  type        = string
+  default     = null
+
+  # The default is checked as a name given here is: the registry's name may be longer, or start with a digit.
+  validation {
+    condition = (
+      can(regex("^[a-z][a-z0-9]*(-[a-z0-9]+)*$", coalesce(var.key_vault_prefix, var.registry))) &&
+      length(coalesce(var.key_vault_prefix, var.registry)) >= 3 &&
+      length(coalesce(var.key_vault_prefix, var.registry)) <= 16
+    )
+    error_message = "key_vault_prefix is 3 to 16 lowercase letters, digits and single hyphens, a letter first; name it when the registry's name is not."
+  }
+}
+
 variable "control_identity" {
   description = "The user-assigned identity Control acts as."
   type        = string

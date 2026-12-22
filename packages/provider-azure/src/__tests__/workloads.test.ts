@@ -62,7 +62,7 @@ describe('the app', () => {
 					],
 					cpu: 0.5,
 					probes: [
-						{ type: 'startup', path: '/__fabrika/health', port: 3000, periodSeconds: 5, failureThreshold: 24, timeoutSeconds: 3 },
+						{ type: 'startup', path: '/__fabrika/health', port: 3000, periodSeconds: 12, failureThreshold: 10, timeoutSeconds: 3 },
 						{ type: 'readiness', path: '/__fabrika/health', port: 3000, periodSeconds: 5, failureThreshold: 3, timeoutSeconds: 3 },
 						{ type: 'liveness', path: '/__fabrika/health', port: 3000, periodSeconds: 10, failureThreshold: 3, timeoutSeconds: 5 },
 					],

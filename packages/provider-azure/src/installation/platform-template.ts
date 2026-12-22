@@ -12,9 +12,10 @@
 //   hands its logs to Azure Monitor and holds no workspace key, and the workspace takes no key either.
 // - The database the services share, in a second subnet of the network (`platform-database.ts`).
 // - The storage account with Control's run logs and Operations' objects (`platform-storage.ts`).
+// - The key vaults with the services' passwords and keys, one for each identity (`platform-vaults.ts`).
 //
-// The resources' names are fixed, since the group is the platform's alone, but the database server's and the storage
-// account's, which are unique in Azure, and Control's identity's: those the operator may name.
+// The resources' names are fixed, since the group is the platform's alone, but the database server's, the storage
+// account's and the vaults', which are unique in Azure, and Control's identity's: those the operator may name.
 //
 // UNVERIFIED, from Microsoft's template reference and none deployed: the workspace's API version and its
 // `disableLocalAuth`; the diagnostic setting's form and its two categories; that a diagnostic setting still delivers
@@ -40,6 +41,7 @@ import {
 	platformPrincipalName,
 	platformStorageResources,
 } from './platform-storage'
+import { platformVaultResources } from './platform-vaults'
 
 export const WORKSPACE_API_VERSION = '2023-09-01'
 export const DIAGNOSTIC_SETTING_API_VERSION = '2021-05-01-preview'
@@ -120,6 +122,7 @@ export function azurePlatformGroupTemplate(model: AzureInstallationModel): Azure
 			},
 			...platformDatabaseResources(model, AZURE_PLATFORM_RESOURCE),
 			...platformStorageResources(model),
+			...platformVaultResources(model),
 		],
 		outputs: {
 			...Object.fromEntries(PLATFORM_IDENTITIES.map((service) => [

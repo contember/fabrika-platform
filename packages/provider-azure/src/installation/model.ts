@@ -16,8 +16,13 @@ export const AZURE_DEFAULT_VIRTUAL_NETWORK = 'fabrika'
 export const AZURE_DEFAULT_ADDRESS_SPACE = '10.80.0.0/16'
 export const AZURE_DEFAULT_PLATFORM_ADDRESS_SPACE = '10.81.0.0/16'
 export const AZURE_DEFAULT_CONTROL_IDENTITY = 'fabrika-control'
-/** The identities of the platform's other services, whose names are fixed: the platform's group is its alone. */
-export const AZURE_SERVICE_IDENTITIES = { iam: 'fabrika-iam', operations: 'fabrika-operations', proxy: 'fabrika-proxy' } as const
+/** The identities of the platform's other services and of the database's setup, whose names are fixed: the platform's group is its alone. */
+export const AZURE_SERVICE_IDENTITIES = {
+	iam: 'fabrika-iam',
+	operations: 'fabrika-operations',
+	proxy: 'fabrika-proxy',
+	setup: 'fabrika-setup',
+} as const
 const PLATFORM_SERVICE_IDENTITIES: readonly string[] = Object.values(AZURE_SERVICE_IDENTITIES)
 /** The platform's group, when the operator names none: the applications' group's name with this suffix. */
 export const AZURE_PLATFORM_GROUP_SUFFIX = '-platform'
@@ -29,6 +34,12 @@ export const DATABASE_SERVER = /^(?=.{3,63}$)[a-z0-9]+(?:-[a-z0-9]+)*$/
 
 /** A storage account's name: 3 to 24 lowercase letters and digits. */
 export const STORAGE_ACCOUNT = /^[a-z0-9]{3,24}$/
+
+/**
+ * What the names of the platform's key vaults start with: 3 to 16 lowercase letters, digits and single hyphens, a letter
+ * first. A vault's name is 24 characters at most, and the longest thing after the prefix is `-control`.
+ */
+export const KEY_VAULT_PREFIX = /^(?=.{3,16}$)[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/
 
 /** An IPv4 range of /16 to /22 on a network address: room for 32 to 2048 namespaces of a /27 each. */
 const ADDRESS_SPACE = /^(?:\d{1,3}\.){3}\d{1,3}\/(?:1[6-9]|2[0-2])$/
@@ -55,6 +66,11 @@ export interface AzureInstallationModel {
 	readonly databaseGeoBackup: boolean
 	/** The platform's storage account, in the platform's group; its name is unique in Azure. The registry's name unless named. */
 	readonly storageAccount: string
+	/**
+	 * What the names of the platform's key vaults start with (`platform-vaults.ts`); each vault's name is unique in Azure.
+	 * The registry's name unless named.
+	 */
+	readonly keyVaultPrefix: string
 	/** The user-assigned identity Control acts as, in the platform's group. */
 	readonly controlIdentity: string
 }
@@ -67,6 +83,7 @@ export type AzureInstallationChoices = Pick<AzureInstallationModel, 'location' |
 	readonly databaseServer?: string
 	readonly databaseGeoBackup?: boolean
 	readonly storageAccount?: string
+	readonly keyVaultPrefix?: string
 	readonly controlIdentity?: string
 }
 
@@ -105,6 +122,7 @@ export function azureInstallationModel(choices: AzureInstallationChoices): Azure
 		databaseServer: choices.databaseServer ?? `${choices.registry}${AZURE_DATABASE_SERVER_SUFFIX}`,
 		databaseGeoBackup: choices.databaseGeoBackup ?? false,
 		storageAccount: choices.storageAccount ?? choices.registry,
+		keyVaultPrefix: choices.keyVaultPrefix ?? choices.registry,
 		controlIdentity: choices.controlIdentity ?? AZURE_DEFAULT_CONTROL_IDENTITY,
 	}
 	const refuse = (what: string): never => {
@@ -138,6 +156,13 @@ export function azureInstallationModel(choices: AzureInstallationChoices): Azure
 			choices.storageAccount === undefined
 				? "the storage account, the registry's name, is over 24 characters: name it"
 				: 'the storage account is not 3 to 24 lowercase letters and digits',
+		)
+	}
+	if (!KEY_VAULT_PREFIX.test(model.keyVaultPrefix)) {
+		refuse(
+			choices.keyVaultPrefix === undefined
+				? "the key vaults' prefix, the registry's name, is over 16 characters or starts with a digit: name it"
+				: "the key vaults' prefix is not 3 to 16 lowercase letters, digits and single hyphens, a letter first",
 		)
 	}
 	if (!IDENTITY_NAME.test(model.controlIdentity)) refuse("Control's identity is not a name")

@@ -14,6 +14,7 @@ output "fabrika_coordinates" {
       virtualNetwork        = azurerm_virtual_network.installation.name
       databaseServer        = azurerm_postgresql_flexible_server.platform.name
       storageAccount        = azurerm_storage_account.platform.name
+      keyVaultPrefix        = local.key_vault_prefix
       control = {
         clientId   = azurerm_user_assigned_identity.control.client_id
         identityId = azurerm_user_assigned_identity.control.id

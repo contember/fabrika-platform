@@ -7,8 +7,9 @@ import { azurePlanOutput, installationCli, parseAzurePlanArgs, readAzureInstalla
 import type { AzureGroupTemplate } from '../installation/group-template'
 import { type AzureInstallationChoices, azureInstallationModel, platformSubnetPrefix } from '../installation/model'
 import { azureDatabaseHost } from '../installation/platform-database'
-import { BLOB_CONTRIBUTOR_ROLE } from '../installation/platform-storage'
+import { BLOB_CONTRIBUTOR_ROLE, PLATFORM_IDENTITIES } from '../installation/platform-storage'
 import { azurePlatformGroupTemplate } from '../installation/platform-template'
+import { platformVaultName, VAULT_READER_ROLE } from '../installation/platform-vaults'
 import {
 	AZURE_APPLICATIONS_DEPLOYMENT,
 	AZURE_PLATFORM_DEPLOYMENT,
@@ -43,6 +44,7 @@ describe('the installation model', () => {
 			databaseServer: 'fabrikaprod-platform',
 			databaseGeoBackup: false,
 			storageAccount: 'fabrikaprod',
+			keyVaultPrefix: 'fabrikaprod',
 			controlIdentity: 'fabrika-control',
 		})
 		expect(azureInstallationModel({ ...choices, platformResourceGroup: 'fabrika-core' }).platformResourceGroup).toBe('fabrika-core')
@@ -73,6 +75,13 @@ describe('the installation model', () => {
 			[{ storageAccount: 's'.repeat(25) }, 'the storage account is not'],
 			// A registry's name may be longer than an account's, which then has no default.
 			[{ registry: 'r'.repeat(25) }, 'over 24 characters: name it'],
+			// Good for a registry and an account, too long before `-control` or not a vault's first character.
+			[{ registry: 'r'.repeat(17) }, "the key vaults' prefix, the registry's name"],
+			[{ registry: '1fabrika' }, "the key vaults' prefix, the registry's name"],
+			[{ keyVaultPrefix: 'v'.repeat(17) }, "the key vaults' prefix is not"],
+			[{ keyVaultPrefix: 'vault--one' }, "the key vaults' prefix is not"],
+			[{ keyVaultPrefix: 'Vault' }, "the key vaults' prefix is not"],
+			[{ controlIdentity: 'fabrika-setup' }, "another platform service's"],
 			[{ controlIdentity: "id']" }, "Control's identity"],
 			// One identity for two services would join their rights, however its case is written.
 			[{ controlIdentity: 'Fabrika-IAM' }, "another platform service's"],
@@ -141,6 +150,7 @@ describe('the foundation template', () => {
 					iamPrincipalId: { value: answered('iamPrincipalId') },
 					operationsPrincipalId: { value: answered('operationsPrincipalId') },
 					proxyPrincipalId: { value: answered('proxyPrincipalId') },
+					setupPrincipalId: { value: answered('setupPrincipalId') },
 				},
 			},
 		})
@@ -158,12 +168,13 @@ describe('the foundation template', () => {
 	})
 
 	test("holds each service's identity in the platform's group, out of the applications' group", () => {
-		expect(platform.resources).toHaveLength(18)
+		expect(platform.resources).toHaveLength(29)
 		expect(ofType('Microsoft.ManagedIdentity/userAssignedIdentities', platform).map((identity) => identity['name'])).toEqual([
 			'fabrika-control',
 			'fabrika-iam',
 			'fabrika-operations',
 			'fabrika-proxy',
+			'fabrika-setup',
 		])
 		expect(ofType('Microsoft.ManagedIdentity/userAssignedIdentities')).toEqual([])
 		expect(Object.keys(platform.outputs).sort()).toEqual([
@@ -173,6 +184,7 @@ describe('the foundation template', () => {
 			'iamPrincipalId',
 			'operationsPrincipalId',
 			'proxyPrincipalId',
+			'setupPrincipalId',
 		])
 	})
 
@@ -206,19 +218,69 @@ describe('the foundation template', () => {
 				},
 			}
 		}
-		// These two are every role assignment of the platform's group.
-		const assignments = ofType('Microsoft.Authorization/roleAssignments', platform)
+		// Beside these two the platform's group assigns the vaults' readers alone (below).
+		const assignments = ofType('Microsoft.Authorization/roleAssignments', platform).filter((entry) => !String(entry['scope']).includes('KeyVault'))
 		expect(assignments).toHaveLength(2)
 		expect(assignments).toMatchObject([held('run-logs', 'fabrika-control'), held('operations', 'fabrika-operations')])
 		expect(new Set(assignments.map((assignment) => assignment['name'])).size).toBe(2)
 	})
 
-	test("lets every platform service read the platform's images, and none an application's", () => {
+	test('keeps the passwords and keys in a vault for each identity, which it alone reads', () => {
+		const vaults = ofType('Microsoft.KeyVault/vaults', platform)
+		expect(vaults.map((vault) => vault['name'])).toEqual([
+			'fabrikaprod-control',
+			'fabrikaprod-iam',
+			'fabrikaprod-ops',
+			'fabrikaprod-proxy',
+			'fabrikaprod-setup',
+		])
+		for (const vault of vaults) {
+			// Roles alone, no access policy, and nothing deleted is gone for 90 days, whoever deletes it.
+			expect(vault['properties']).toEqual({
+				tenantId: '[subscription().tenantId]',
+				sku: { family: 'A', name: 'standard' },
+				enableRbacAuthorization: true,
+				enableSoftDelete: true,
+				softDeleteRetentionInDays: 90,
+				enablePurgeProtection: true,
+				enabledForDeployment: false,
+				enabledForDiskEncryption: false,
+				enabledForTemplateDeployment: false,
+				publicNetworkAccess: 'Enabled',
+			})
+		}
+		const readers = ofType('Microsoft.Authorization/roleAssignments', platform).filter((entry) => String(entry['scope']).includes('KeyVault'))
+		const read = (vault: string, identity: string) => {
+			const identityId = `resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', '${identity}')`
+			return {
+				scope: `Microsoft.KeyVault/vaults/${vault}`,
+				dependsOn: [`[resourceId('Microsoft.KeyVault/vaults', '${vault}')]`, `[${identityId}]`],
+				properties: {
+					roleDefinitionId: `[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', '${VAULT_READER_ROLE}')]`,
+					principalId: `[reference(${identityId}, '2024-11-30').principalId]`,
+					principalType: 'ServicePrincipal',
+				},
+			}
+		}
+		expect(readers).toHaveLength(5)
+		expect(readers).toMatchObject([
+			read('fabrikaprod-control', 'fabrika-control'),
+			read('fabrikaprod-iam', 'fabrika-iam'),
+			read('fabrikaprod-ops', 'fabrika-operations'),
+			read('fabrikaprod-proxy', 'fabrika-proxy'),
+			read('fabrikaprod-setup', 'fabrika-setup'),
+		])
+		expect(new Set(readers.map((reader) => reader['name'])).size).toBe(5)
+		// The longest prefix still makes every name a vault's.
+		for (const service of PLATFORM_IDENTITIES) expect(platformVaultName('v'.repeat(16), service).length).toBeLessThanOrEqual(24)
+	})
+
+	test("lets every platform identity read the platform's images, and none an application's", () => {
 		const readers = ofType('Microsoft.Authorization/roleAssignments').slice(3)
 		const named = "@Request[Microsoft.ContainerRegistry/registries/repositories:name] StringStartsWithIgnoreCase 'fabrika/platform/'"
 		expect(platformReadCondition()).toEndWith(`OR (${named}))`)
-		expect(readers).toHaveLength(4)
-		for (const [index, service] of ['control', 'iam', 'operations', 'proxy'].entries()) {
+		expect(readers).toHaveLength(5)
+		for (const [index, service] of ['control', 'iam', 'operations', 'proxy', 'setup'].entries()) {
 			expect(readers[index]).toMatchObject({
 				scope: 'Microsoft.ContainerRegistry/registries/fabrikaprod',
 				properties: {
@@ -230,7 +292,7 @@ describe('the foundation template', () => {
 				},
 			})
 		}
-		expect(new Set(readers.map((reader) => reader['name'])).size).toBe(4)
+		expect(new Set(readers.map((reader) => reader['name'])).size).toBe(5)
 		// Control's writer role ends where the platform's images begin.
 		expect(PLATFORM_REPOSITORY_PREFIX.startsWith(CONTROL_REPOSITORY_PREFIX)).toBe(false)
 	})
@@ -339,12 +401,13 @@ describe('the foundation template', () => {
 	})
 
 	test('holds the network without a subnet and the registry in the conditioned mode', () => {
-		expect(template.resources).toHaveLength(10)
+		expect(template.resources).toHaveLength(11)
 		expect(template.parameters).toEqual({
 			controlPrincipalId: { type: 'string' },
 			iamPrincipalId: { type: 'string' },
 			operationsPrincipalId: { type: 'string' },
 			proxyPrincipalId: { type: 'string' },
+			setupPrincipalId: { type: 'string' },
 		})
 		expect(ofType('Microsoft.Network/virtualNetworks')).toMatchObject([
 			{ name: 'fabrika', location: 'germanywestcentral', properties: { addressSpace: { addressPrefixes: ['10.80.0.0/16'] } } },
@@ -393,8 +456,8 @@ describe('the foundation template', () => {
 				conditionVersion: '2.0',
 			},
 		})
-		// The condition is an expression that puts the four principals into the text, whose quotes are doubled in it.
-		const services = ['controlPrincipalId', 'iamPrincipalId', 'operationsPrincipalId', 'proxyPrincipalId']
+		// The condition is an expression that puts the principals into the text, whose quotes are doubled in it.
+		const services = ['controlPrincipalId', 'iamPrincipalId', 'operationsPrincipalId', 'proxyPrincipalId', 'setupPrincipalId']
 		const condition = roleAssignerCondition(['PLATFORM_PRINCIPALS']).replaceAll("'", "''")
 		expect(assigner).toHaveProperty(
 			['properties', 'condition'],
@@ -453,6 +516,7 @@ describe('the commands', () => {
 		expect(parseAzurePlanArgs([...ARGV, '--platform-address-space=10.91.0.0/16'], variables).platformAddressSpace).toBe('10.91.0.0/16')
 		expect(parseAzurePlanArgs([...ARGV, '--database-server=fabrika-db'], variables).databaseServer).toBe('fabrika-db')
 		expect(parseAzurePlanArgs([...ARGV, '--storage-account=fabrikaobjects'], variables).storageAccount).toBe('fabrikaobjects')
+		expect(parseAzurePlanArgs([...ARGV, '--key-vault-prefix=fabrika-prod'], variables).keyVaultPrefix).toBe('fabrika-prod')
 		expect(parseAzurePlanArgs([...ARGV, '--database-geo-backup=true'], variables).databaseGeoBackup).toBe(true)
 		expect(parseAzurePlanArgs([...ARGV, '--database-geo-backup=false'], { ...variables, FABRIKA_AZURE_DATABASE_GEO_BACKUP: 'true' }).databaseGeoBackup)
 			.toBe(false)

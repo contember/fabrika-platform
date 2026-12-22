@@ -1,7 +1,7 @@
 // The database setup's entry: the command of the platform's setup job, which runs once on install and on every upgrade,
 // before the services start. It connects as the server's administrator and runs the setup every managed database shares
-// (`@fabrika/platform-node/database-setup`): each service's user and database, closed to the others. The job itself is
-// not rendered yet.
+// (`@fabrika/platform-node/database-setup`): each service's user and database, closed to the others.
+// `platform-services.ts` renders the job.
 //
 // It prints the step it failed at, never a password.
 
@@ -41,7 +41,7 @@ export async function runAzureDatabaseSetup(variables: Readonly<Record<string, s
 	const steps = databaseSetupSteps('azure', passwords)
 	// Bun's client would refuse the connection too, but with an error that names no file.
 	if (!await Bun.file(AZURE_DATABASE_CA_FILE).exists()) {
-		throw new Error(`azure: ${AZURE_DATABASE_CA_FILE} is not in this image: without it the database server cannot be checked`)
+		throw new Error(`azure: ${AZURE_DATABASE_CA_FILE} is not readable in this image: without it the database server cannot be checked`)
 	}
 	const sql = new SQL({ url, adapter: 'postgres', max: 1 })
 	try {

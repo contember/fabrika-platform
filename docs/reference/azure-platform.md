@@ -58,13 +58,20 @@ The design this page serves is [ADR-0096](../decisions/0096-the-azure-provider-c
     Beside Control's identity are IAM's, Operations' and the proxy's (`installation/platform-storage.ts`), and one
     storage account (the registry's name unless named) with a container for Control's run logs and one for Operations'
     objects, each reached by its service's identity alone. The account takes no key and has a public endpoint; a deleted
-    or overwritten blob is kept for 7 days;
+    or overwritten blob is kept for 7 days.
+    A fifth identity is the database setup's, so that no service can read the administrator's password. Each of the five
+    has a **key vault** of its own (`installation/platform-vaults.ts`), named after the registry unless
+    `--key-vault-prefix` says otherwise, which it alone reads and nothing of fabrika writes yet. The services' passwords
+    and keys go there and not into the container apps' own secrets, because a value in an app is gone with the app and
+    every change of an app sends all its secrets again. There is a vault for each reader because a vault is the unit
+    Microsoft advises to assign roles on. Roles alone open one, its endpoint is public, and what is deleted from it, or
+    the vault itself, can be brought back for 90 days and purged by nobody before;
   - the applications' group holds the virtual network, the registry in the `AbacRepositoryPermissions` mode, a custom
     role of the group with the actions Control's clients call and no other (`CONTROL_ACTIONS` in
     `installation/template.ts`), the right to assign one role, the repository reader, on the registry and never to a
     platform service's identity (so Control cannot take a service's right to pull its image), and the
     repository writer role on the applications' repositories (`fabrika/apps/`) alone, which a build's run pushes with.
-    Each of the four platform identities also reads the platform's repositories (`fabrika/platform/`), which Control
+    Each of the five platform identities also reads the platform's repositories (`fabrika/platform/`), which Control
     cannot write.
 
   Control's role covers the applications' group alone, so it never reaches its own identity or a platform service's.
@@ -82,8 +89,20 @@ The design this page serves is [ADR-0096](../decisions/0096-the-azure-provider-c
   a change of root ahead; the file then changes in a release, before Azure's servers do. CI builds the image and checks
   what it holds. Nothing uploads the source or schedules the run yet.
 
-Not built: the platform's own services on Azure (IAM, Control, Operations and the proxy), the proxy's image and the job
-that runs the database setup, the namespace's proxy app with its hosts and certificates (a namespace has no public entry
+- `installation/platform-services.ts`, over the installation model in `installation/platform-model.ts`: two templates for
+  the platform's group, which nothing deploys yet. The first is the manual job that sets the database up, to be run
+  before the second on install and on every upgrade. The second is IAM, Control and Operations, each a container app
+  that migrates and then serves, and a scheduled job for its maintenance.
+  - Each app has internal **TCP** ingress on port 3000, so the others dial `http://iam:3000` as on every cloud. HTTP
+    ingress would cut a request after 240 seconds and pick the app by the `Host` header, which the proxy passes on from
+    the browser. Any app of the platform's environment can reach any of the three; each checks its caller's key.
+  - A credential is named by its vault's address **with the secret's version**, so a value changed in the vault takes
+    effect with a deploy, not on its own. Azure makes no new revision for a changed secret alone, so each server carries
+    a digest of the versions it reads (`FABRIKA_AZURE_SECRET_VERSIONS`). The renderer refuses a credential given as a
+    plain value, and a variable the model does not know unless it goes through the vault.
+  - Control's and Operations' identities are available to their code, which asks for tokens; IAM's and the setup's are not.
+
+Not built: the platform's proxy and its image, the namespace's proxy app with its hosts and certificates (a namespace has no public entry
 point yet), the database, jobs and files of a contract, and `platform install`, `upgrade` and `admin`. So no
 installation runs yet. The order they are built in is
 [backlog item 326](../backlog/326-the-azure-provider-to-a-first-real-installation.md).
@@ -280,6 +299,11 @@ verified: whether Azure accepts the identity's token for the container is a live
     That a role assignment scoped to a container deploys in the template's relative form, that Control's identity reads
     and writes `run-logs` and is refused `operations`, that a request signed with an account key is refused, and that a
     platform service's identity pulls from `fabrika/platform/` and not from `fabrika/apps/`.
+    That a role assignment on a key vault deploys in the relative form, that a container app of the platform's reads a
+    secret of its own vault through its identity, and that the same app is refused another service's vault.
+    That a service answers another one on `http://<name>:3000` over its internal TCP ingress and not from outside the
+    environment, how long an idle connection is kept, and that a deploy with a new version of a secret starts a
+    revision that reads it.
 11. Isolation: from a container in namespace A, an app of namespace B is unreachable by its internal name and by an
     address of B's subnet; and from the internet, no app of either is reachable through its environment's public
     address.

@@ -61,7 +61,8 @@ bun test
   (`platform-template.ts`: the platform services' network, managed environment and logs; `platform-database.ts`: their
   PostgreSQL server, whose administrator's password is a secure parameter and never in an output or the coordinates;
   `platform-storage.ts`: one identity per service, and the storage account, which takes no key, with a container per
-  service that keeps objects) and the applications' (network, registry, Control's custom role and three role
+  service that keeps objects; `platform-vaults.ts`: a key vault for each identity, which it alone reads, for the
+  services' passwords and keys) and the applications' (network, registry, Control's custom role and three role
   assignments: the role, the conditioned right to assign the repository reader, and the repository writer on
   `fabrika/apps/` that a build pushes with; and each platform service's right to read `fabrika/platform/`).
   **A platform resource goes into the platform's group, never the applications'**: Control's role covers every app, job
@@ -70,6 +71,10 @@ bun test
   Azure refuses it on an installation: the role holds no wildcard on purpose. `coordinates.ts` is the
   `fabrika_coordinates` envelope (ADR-0092 §3) that both the template's deployment and the OpenTofu module answer,
   and its strict reader. `images.ts` is the registry run that builds the services' image, scheduled by nothing yet.
+  `platform-model.ts` is the installation model (ADR-0092) with Azure's entry points and variables, and
+  `platform-services.ts` renders it: the setup's job in a template of its own, then IAM, Control and Operations with
+  their scheduled jobs, deployed by nothing yet. **A credential is never a value there**: it is a versioned reference to
+  the service's vault, and the renderer refuses it any other way.
 - **`platform.Dockerfile`**: the services' image, step for step AWS's with `database-ca.pem` added; a test holds the two
   recipes together, so a change to one goes into both. `bun run platform-image:check` builds it from the commit and
   checks what it holds (needs docker; CI runs it).

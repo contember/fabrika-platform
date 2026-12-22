@@ -29,7 +29,7 @@ const server: ContainerSpec = {
 		{ name: 'DATABASE_URL', secret: 'database-url' },
 	],
 	cpu: 0.5,
-	probes: [{ type: 'readiness', path: '/healthz', port: 3000, periodSeconds: 5, failureThreshold: 12, timeoutSeconds: 3 }],
+	probes: [{ type: 'readiness', path: '/healthz', port: 3000, periodSeconds: 5, failureThreshold: 10, timeoutSeconds: 3 }],
 }
 const workload = {
 	location: 'germanywestcentral',
@@ -108,7 +108,7 @@ describe('the Container Apps client: a container app', () => {
 									type: 'Readiness',
 									httpGet: { path: '/healthz', port: 3000, scheme: 'HTTP' },
 									periodSeconds: 5,
-									failureThreshold: 12,
+									failureThreshold: 10,
 									timeoutSeconds: 3,
 								},
 							],
@@ -146,6 +146,7 @@ describe('the Container Apps client: a container app', () => {
 			[withServer({ env: [{ name: 'KEY', secret: 'not-held' }] }), 'names a secret'],
 			[withServer({ probes: [{ ...probe, path: 'healthz' }] }), 'probe'],
 			[withServer({ probes: [{ ...probe, periodSeconds: 0 }] }), 'timing'],
+			[withServer({ probes: [{ ...probe, failureThreshold: 11 }] }), 'timing'],
 		]
 		for (const [spec, part] of specs) {
 			const message = await refusal(apps.putContainerApp('notes-prod', spec))

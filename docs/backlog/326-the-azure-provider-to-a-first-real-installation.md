@@ -29,20 +29,19 @@ In the order an operator meets them; each is done when its part of the reference
    module still needs its lock file and its parity test in CI's `tofu` job, which need a machine where tofu reaches
    the registry. The platform has a resource group of its own, which Control's custom role does not reach, with an
    identity for each platform service, the platform's network, its Container Apps environment, its logs, its PostgreSQL
-   Flexible Server (with its backups in a second region, if the operator chooses so), and the storage account with
-   Control's run logs and Operations' blobs.
+   Flexible Server (with its backups in a second region, if the operator chooses so), the storage account with
+   Control's run logs and Operations' blobs, and a key vault for each identity, empty until item 4 writes it.
 2. **The object store on Blob Storage keeps the platform's objects only** (shared prerequisite N6 in
    [cloud-providers.md](../ideas/cloud-providers.md)): Control's run logs and Operations' payloads are built, over the
    Blob REST API with the managed identity's tokens. The `FileObjectStore` for an application's files comes with
    item 6.
-3. **The platform's services are not rendered** from the installation model (ADR-0092): IAM, Control, Operations and
-   the platform proxy as container apps (internal ingress for three, external for the proxy, probes, secrets), the
-   proxy's image, and the job that runs the database setup before the services on install and every upgrade. The setup
-   itself (users, databases, grants) is built, and so are the services' image and the registry run that builds it;
-   what uploads the release and schedules that run comes with item 4, whose operator needs the repository writer role on
-   `fabrika/platform/`.
-4. **No `platform install`, `upgrade`, `admin` or `init`**: the applier, the sidecar repository and its workflow, the
-   deployer identity with a GitHub OIDC federated credential.
+3. **The platform's proxy is not rendered**: its image, and its container app with the one external ingress. IAM,
+   Control and Operations with their scheduled jobs, and the job that sets the database up, are rendered from the
+   installation model (ADR-0092); their image and the registry run that builds it are built too.
+4. **No `platform install`, `upgrade`, `admin` or `init`**: the applier (it uploads the release and schedules the
+   image's build, writes the vaults, runs the setup's job to its end and then deploys the services), the sidecar
+   repository and its workflow, the deployer identity with a GitHub OIDC federated credential. The operator needs the
+   repository writer role on `fabrika/platform/` and `Key Vault Secrets Officer` on the vaults.
 5. **No namespace proxy**: no public entry to an application, no custom domains or managed certificates, no
    `republish`. **And no application logs**: a namespace's environment hands its logs to Azure Monitor and nothing makes
    the diagnostic setting that would keep them. Control makes one with the environment, into a workspace of the

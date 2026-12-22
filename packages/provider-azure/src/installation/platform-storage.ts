@@ -1,8 +1,9 @@
 // The identities the platform's services run as on Azure, and the storage account their objects are in, as part of the
 // platform's group (`platform-template.ts`).
 //
-// - **One identity for each service** beside Control's: IAM's, Operations' and the proxy's. Each pulls the platform's
-//   images (`template.ts`, since the registry is in the applications' group) and holds nothing else but what is said here.
+// - **One identity for each service** beside Control's: IAM's, Operations' and the proxy's, and one for the job that sets
+//   the database up. Each pulls the platform's images (`template.ts`, since the registry is in the applications' group),
+//   reads its own vault (`platform-vaults.ts`) and holds nothing else but what is said here.
 // - **One storage account with a container for each service that keeps objects**: Control's run logs and Operations'
 //   payloads and artifacts. The service's identity holds `Storage Blob Data Contributor` on its own container alone, so
 //   neither reads the other's.
@@ -34,8 +35,8 @@ export const PLATFORM_STORAGE_SOFT_DELETE_DAYS = 7
 export const RUN_LOGS_CONTAINER = 'run-logs'
 export const OPERATIONS_CONTAINER = 'operations'
 
-/** The platform's services that run as an identity of their own. */
-export const PLATFORM_IDENTITIES = ['control', 'iam', 'operations', 'proxy'] as const
+/** What of the platform runs as an identity of its own: its services, and the job that sets their database up. */
+export const PLATFORM_IDENTITIES = ['control', 'iam', 'operations', 'proxy', 'setup'] as const
 export type PlatformIdentity = (typeof PLATFORM_IDENTITIES)[number]
 
 /** Each service's identity by name. Control's is the one whose name an operator chooses. */
@@ -53,7 +54,7 @@ export const platformPrincipalId = (name: string): string => `reference(${platfo
 /** The output of the platform's group's template, and the parameter of the applications', that carries a service's principal. */
 export const platformPrincipalName = (service: PlatformIdentity): string => `${service}PrincipalId`
 
-/** The four identities, for the platform's group. */
+/** The identities, for the platform's group. */
 export function platformIdentityResources(model: AzureInstallationModel): readonly TemplateResource[] {
 	const names = platformIdentities(model)
 	return PLATFORM_IDENTITIES.map((service) => ({

@@ -18,6 +18,7 @@ import { AZURE_COORDINATES_OUTPUT, type AzureCoordinates, parseAzureCoordinates 
 import { azureInstallationModel } from '../../installation/model'
 import { BLOB_CONTRIBUTOR_ROLE, PLATFORM_IDENTITIES, platformIdentities, type PlatformIdentity } from '../../installation/platform-storage'
 import { azurePlatformGroupTemplate } from '../../installation/platform-template'
+import { platformVaultName, VAULT_READER_ROLE } from '../../installation/platform-vaults'
 import {
 	azureApplicationsGroupTemplate,
 	azureFoundationTemplate,
@@ -43,7 +44,9 @@ const PRINCIPALS: Readonly<Record<PlatformIdentity, string>> = {
 	iam: 'bbbbbbbb-cccc-4ddd-8eee-000000000001',
 	operations: 'bbbbbbbb-cccc-4ddd-8eee-000000000002',
 	proxy: 'bbbbbbbb-cccc-4ddd-8eee-000000000003',
+	setup: 'bbbbbbbb-cccc-4ddd-8eee-000000000004',
 }
+const TENANT = 'cccccccc-dddd-4eee-8fff-000000000000'
 const GROUP_ID = `/subscriptions/${SUBSCRIPTION}/resourceGroups/${GROUP}`
 const PLATFORM_GROUP_ID = `/subscriptions/${SUBSCRIPTION}/resourceGroups/${MODEL.platformResourceGroup}`
 const REGISTRY_ID = `${GROUP_ID}/providers/Microsoft.ContainerRegistry/registries/${REGISTRY}`
@@ -55,6 +58,7 @@ const ZONE_ID = `${PLATFORM_GROUP_ID}/providers/Microsoft.Network/privateDnsZone
 const SERVER_ID = `${PLATFORM_GROUP_ID}/providers/Microsoft.DBforPostgreSQL/flexibleServers/${MODEL.databaseServer}`
 const STORAGE_ID = `${PLATFORM_GROUP_ID}/providers/Microsoft.Storage/storageAccounts/${MODEL.storageAccount}`
 const CONTAINER_ID = `${STORAGE_ID}/blobServices/default/containers/mocked`
+const VAULT_ID = `${PLATFORM_GROUP_ID}/providers/Microsoft.KeyVault/vaults/mocked`
 const ENVIRONMENT_ID = `${PLATFORM_GROUP_ID}/providers/Microsoft.App/managedEnvironments/fabrika-platform`
 const WORKSPACE_ID = `${PLATFORM_GROUP_ID}/providers/Microsoft.OperationalInsights/workspaces/fabrika-platform`
 const ROLE_ID = `/subscriptions/${SUBSCRIPTION}/providers/Microsoft.Authorization/roleDefinitions/11111111-2222-4333-8444-555555555555`
@@ -86,6 +90,7 @@ const EXPECTED: AzureCoordinates = parseAzureCoordinates({
 		virtualNetwork: 'fabrika',
 		databaseServer: MODEL.databaseServer,
 		storageAccount: MODEL.storageAccount,
+		keyVaultPrefix: MODEL.keyVaultPrefix,
 		control: { clientId: CLIENT_ID, identityId: IDENTITY_ID },
 	},
 })
@@ -268,6 +273,45 @@ function storageAssertions(): string[] {
 	]
 }
 
+/** The vaults and the one identity that reads each, against the platform's group's template. */
+function vaultAssertions(): string[] {
+	const names = platformIdentities(MODEL)
+	const vaults = ofType('Microsoft.KeyVault/vaults', PLATFORM)
+	const readers = ofType('Microsoft.Authorization/roleAssignments', PLATFORM)
+	return [
+		assertion(
+			`toset(keys(azurerm_key_vault.platform)) == toset([${PLATFORM_IDENTITIES.map(hcl).join(', ')}])`,
+			"the identities with a vault differ from the template's",
+		),
+		...PLATFORM_IDENTITIES.flatMap((identity) => {
+			const name = platformVaultName(MODEL.keyVaultPrefix, identity)
+			const vault = vaults.find((entry) => field(entry, 'name') === name)
+			const reader = readers.find((entry) => field(entry, 'scope') === `Microsoft.KeyVault/vaults/${name}`)
+			if (vault === undefined || !String(field(reader, 'properties', 'principalId')).includes(`'${names[identity]}'`)) {
+				throw new Error(`tofu.live.test.ts: the template gives ${identity} no vault of its own`)
+			}
+			const properties = (property: string): unknown => field(vault, 'properties', property)
+			const address = `azurerm_key_vault.platform[${hcl(identity)}]`
+			const held = `azurerm_role_assignment.vault_reader[${hcl(identity)}]`
+			return [
+				equal(`${address}.name`, name),
+				equal(`${address}.resource_group_name`, MODEL.platformResourceGroup),
+				equal(`${address}.tenant_id`, TENANT),
+				equal(`${address}.sku_name`, String(field(properties('sku'), 'name'))),
+				equal(`${address}.rbac_authorization_enabled`, Boolean(properties('enableRbacAuthorization'))),
+				equal(`${address}.purge_protection_enabled`, Boolean(properties('enablePurgeProtection'))),
+				equal(`${address}.soft_delete_retention_days`, Number(properties('softDeleteRetentionInDays'))),
+				equal(`${address}.public_network_access_enabled`, properties('publicNetworkAccess') === 'Enabled'),
+				// The mock gives every vault one id: which one a role is on is held by the module's own key.
+				equal(`${held}.scope`, VAULT_ID),
+				equal(`${held}.role_definition_id`, `/subscriptions/${SUBSCRIPTION}/providers/Microsoft.Authorization/roleDefinitions/${VAULT_READER_ROLE}`),
+				equal(`${held}.principal_id`, PRINCIPALS[identity]),
+				equal(`${held}.principal_type`, 'ServicePrincipal'),
+			]
+		}),
+	]
+}
+
 /** The platform's network, environment and logs, each argument against the platform's group's template. */
 function platformAssertions(): string[] {
 	const properties = (type: string): unknown => field(ofType(type, PLATFORM)[0], 'properties')
@@ -312,7 +356,7 @@ function platformAssertions(): string[] {
 	]
 }
 
-/** The test file: one plan against the mocks with every comparison, one with the backups' choice, and eight refusals. */
+/** The test file: one plan against the mocks with every comparison, one with the backups' choice, and nine refusals. */
 function parityTest(): string {
 	const [registry] = ofType('Microsoft.ContainerRegistry/registries')
 	// The template's two groups, the applications' first, each to the module's resource of it.
@@ -329,8 +373,8 @@ function parityTest(): string {
 		document(`azurerm_role_assignment.${name}.condition`, condition),
 		equal(`azurerm_role_assignment.${name}.condition_version`, '2.0'),
 	]
-	const mock = (type: string, defaults: Readonly<Record<string, string>>): string =>
-		`  mock_resource ${hcl(type)} {\n    defaults = {\n${
+	const mock = (type: string, defaults: Readonly<Record<string, string>>, kind: 'mock_resource' | 'mock_data' = 'mock_resource'): string =>
+		`  ${kind} ${hcl(type)} {\n    defaults = {\n${
 			Object.entries(defaults).map(([key, value]) => `      ${key} = ${hcl(value)}\n`).join('')
 		}    }\n  }\n`
 	return [
@@ -345,6 +389,8 @@ function parityTest(): string {
 				mock('azurerm_postgresql_flexible_server', { id: SERVER_ID }),
 				mock('azurerm_storage_account', { id: STORAGE_ID }),
 				mock('azurerm_storage_container', { id: CONTAINER_ID }),
+				mock('azurerm_key_vault', { id: VAULT_ID }),
+				mock('azurerm_client_config', { tenant_id: TENANT }, 'mock_data'),
 				mock('azurerm_subnet', { id: SUBNET_ID }),
 				mock('azurerm_container_app_environment', { id: ENVIRONMENT_ID }),
 				mock('azurerm_log_analytics_workspace', { id: WORKSPACE_ID }),
@@ -353,7 +399,7 @@ function parityTest(): string {
 		// A mock's defaults hold for every resource group; the platform's gets its own id.
 		`override_resource {\n  target = azurerm_resource_group.platform\n  values = {\n    id = ${hcl(PLATFORM_GROUP_ID)}\n  }\n}\n`,
 		`override_resource {\n  target = azurerm_subnet.database\n  values = {\n    id = ${hcl(DATABASE_SUBNET_ID)}\n  }\n}\n`,
-		...(['iam', 'operations', 'proxy'] as const).map((identity) =>
+		...(['iam', 'operations', 'proxy', 'setup'] as const).map((identity) =>
 			`override_resource {\n  target = azurerm_user_assigned_identity.${identity}\n  values = {\n    principal_id = ${
 				hcl(PRINCIPALS[identity])
 			}\n  }\n}\n`
@@ -396,6 +442,7 @@ function parityTest(): string {
 				...platformAssertions(),
 				...databaseAssertions(),
 				...storageAssertions(),
+				...vaultAssertions(),
 				document(`output.${AZURE_COORDINATES_OUTPUT}`, 'coordinates'),
 			].join('')
 		}}\n`,
@@ -414,6 +461,10 @@ function parityTest(): string {
 		`run "refuses_a_registry_name_no_account_can_have" {\n  command = plan\n  variables {\n    registry = ${
 			hcl('r'.repeat(25))
 		}\n  }\n  expect_failures = [var.storage_account]\n}\n`,
+		// Good for a registry and an account, too long for the vaults that take its name.
+		`run "refuses_a_registry_name_no_vault_can_start_with" {\n  command = plan\n  variables {\n    registry = ${
+			hcl('r'.repeat(17))
+		}\n  }\n  expect_failures = [var.key_vault_prefix]\n}\n`,
 		`run "refuses_one_identity_for_two_services" {\n  command = plan\n  variables {\n    control_identity = "Fabrika-IAM"\n  }\n  expect_failures = [var.control_identity]\n}\n`,
 		`run "refuses_a_short_database_password" {\n  command = plan\n  variables {\n    database_admin_password = "Aa1Aa1Aa1"\n  }\n  expect_failures = [var.database_admin_password]\n}\n`,
 		// Long enough, with a character a connection URL would have to escape.
@@ -456,6 +507,6 @@ describe.skipIf(TOFU === '')('the OpenTofu installation module', () => {
 		expectSuccess(await run(['validate'], dir))
 		const tested = await run(['test'], dir)
 		expectSuccess(tested)
-		expect(tested.output).toContain('10 passed, 0 failed')
+		expect(tested.output).toContain('11 passed, 0 failed')
 	}, 600_000)
 })

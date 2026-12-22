@@ -49,6 +49,6 @@ describe("the platform's database on Azure", () => {
 			"azure: iam's database password",
 		)
 		// Only the platform's image holds the certificates, so here a whole set of variables stops at them.
-		await expect(runAzureDatabaseSetup(variables)).rejects.toThrow(`azure: ${AZURE_DATABASE_CA_FILE} is not in this image`)
+		await expect(runAzureDatabaseSetup(variables)).rejects.toThrow(`azure: ${AZURE_DATABASE_CA_FILE} is not readable in this image`)
 	})
 })
