@@ -3,7 +3,8 @@
 // `namespace.ts` is its model.
 //
 // - Its Kubernetes namespace is derived from its id and environment (`gcpKubernetesNamespace`), and the rest of its
-//   target is the installation's own coordinates. A caller chooses nothing but the preset.
+//   target is the installation's own coordinates and release, the pin its proxy is built from (ADR-0045). A caller
+//   chooses nothing but the preset.
 // - `provision` and `reconcile` are one idempotent pass: read the Kubernetes namespace, create it when it is absent,
 //   write its labels and its policy, then read the policy back. The first write is a create, never an apply, so a
 //   namespace somebody else made under that name is refused, not taken over: Fabrika's own is told by its labels. The
@@ -53,6 +54,7 @@ import {
 	type ProviderNamespacePresentation,
 } from '@fabrika/provider-contract'
 import { GCP_PROVIDER, type GcpAppTarget, type GcpNamespaceTarget, gcpNamespaceTargetCodec } from './codecs'
+import { GoogleError } from './google/rest'
 import { GCP_DENY_POLICY, gcpEnvironmentOf, gcpEnvironmentResources, gcpKubernetesNamespace, gcpNamespaceLabels } from './resources'
 
 export const GCP_CHEAP_PRESET = 'cheap'
@@ -72,11 +74,28 @@ const NAMED_CLAIMS: readonly { readonly prefix: string; readonly operation: stri
 	{ prefix: 'networkpolicy:', operation: 'NetworkPolicies.Get', address: networkPolicyAddress },
 ]
 
+/** The installation's public platform repository, lowercased, and the commit of its release: what a proxy is built from. */
+export interface GcpProxySource {
+	readonly repository: { readonly owner: string; readonly name: string }
+	readonly commitSha: string
+}
+
 export interface GcpNamespaceOptions {
 	/** The installation's coordinates: Control's configuration, which every namespace is checked against. */
 	readonly installation: GcpAppTarget
+	/** A new namespace's pin, and the only repository any pin may name. */
+	readonly proxySource: GcpProxySource
 	readonly kubernetes: KubernetesClient
 }
+
+/** What the provider alone records in a namespace's target: its proxy's build and image. */
+const PROXY_STATE = [
+	'proxyBuildToken',
+	'proxyBuildInputs',
+	'proxyBuildId',
+	'proxyImageDigest',
+	'proxyImageInputs',
+] as const satisfies readonly (keyof GcpNamespaceTarget)[]
 
 /** The fields a namespace shares with the installation it belongs to. */
 const NAMESPACE_FIELDS: readonly ('projectId' | 'region' | 'cluster')[] = ['projectId', 'region', 'cluster']
@@ -96,28 +115,55 @@ export function checkGcpNamespaceTarget(namespace: ProviderDeploymentNamespace, 
 	return target
 }
 
-/** The canonical target of a namespace of this installation. */
-function targetOf(namespace: Pick<ProviderDeploymentNamespace, 'id' | 'env'>, installation: GcpAppTarget): ProviderDeploymentNamespace['target'] {
-	const target: GcpNamespaceTarget = {
+/** `<owner>/<name>` of the installation's platform repository, as a namespace's target records it. */
+export function gcpProxyRepositoryName({ repository }: GcpProxySource): string {
+	return `${repository.owner}/${repository.name}`
+}
+
+/** A namespace's target as Control stores it. */
+export function gcpNamespaceTargetEnvelope(target: GcpNamespaceTarget): ProviderDeploymentNamespace['target'] {
+	return { provider: GCP_PROVIDER, version: gcpNamespaceTargetCodec.version, payload: gcpNamespaceTargetCodec.encode(target) }
+}
+
+/** The target of a new namespace of this installation: its proxy pinned to the installation's release. */
+function targetOf(
+	namespace: Pick<ProviderDeploymentNamespace, 'id' | 'env'>,
+	installation: GcpAppTarget,
+	proxySource: GcpProxySource,
+): ProviderDeploymentNamespace['target'] {
+	return gcpNamespaceTargetEnvelope({
 		projectId: installation.projectId,
 		region: installation.region,
 		cluster: installation.cluster,
 		kubernetesNamespace: gcpKubernetesNamespace(namespace.id, namespace.env),
 		sizing: GCP_CHEAP_PRESET,
-	}
-	return { provider: GCP_PROVIDER, version: gcpNamespaceTargetCodec.version, payload: gcpNamespaceTargetCodec.encode(target) }
+		proxyRepository: gcpProxyRepositoryName(proxySource),
+		proxyCommitSha: proxySource.commitSha,
+	})
 }
 
-/** A target this version provisions, or an error naming what differs. */
-function checkProvisioned(namespace: ProviderDeploymentNamespace, installation: GcpAppTarget): GcpNamespaceTarget {
+/**
+ * A target this version provisions, or an error naming what differs. Its proxy is the namespace's enforcement point, so
+ * it is built from the installation's platform repository alone; the commit may be an older one, because a pin outlives
+ * an upgrade (ADR-0045).
+ */
+export function checkGcpProvisionedTarget(
+	namespace: ProviderDeploymentNamespace,
+	installation: GcpAppTarget,
+	proxySource: GcpProxySource,
+): GcpNamespaceTarget {
 	const target = checkGcpNamespaceTarget(namespace, installation)
 	if (target.sizing !== GCP_CHEAP_PRESET) throw new Error('gcp: only a cheap namespace is provisioned on Google Cloud yet')
+	if (target.proxyRepository !== gcpProxyRepositoryName(proxySource)) {
+		throw new Error("gcp: the namespace's proxy is pinned to another repository than this installation's platform repository")
+	}
 	return target
 }
 
 /** A lifecycle failure as Control records it: a stable code and a summary, never an error object. */
 export function gcpNamespaceFailure(error: unknown): ProviderNamespaceError {
 	if (error instanceof ProviderNamespaceError) return error
+	if (error instanceof GoogleError) return new ProviderNamespaceError(`gcp: ${error.operation} failed (${error.code})`, 'googleCall', error.retryable)
 	if (error instanceof KubernetesError) {
 		return new ProviderNamespaceError(`gcp: ${error.operation} failed (${error.reason})`, 'kubernetesCall', error.retryable)
 	}
@@ -125,9 +171,10 @@ export function gcpNamespaceFailure(error: unknown): ProviderNamespaceError {
 }
 
 /** The namespace capabilities over this installation's cluster. */
-export function gcpNamespaceCapabilities({ installation, kubernetes }: GcpNamespaceOptions): ProviderNamespaceCapabilities {
+export function gcpNamespaceCapabilities({ installation, proxySource, kubernetes }: GcpNamespaceOptions): ProviderNamespaceCapabilities {
 	const present = (namespace: ProviderDeploymentNamespace): ProviderNamespacePresentation => {
 		const name = gcpKubernetesNamespace(namespace.id, namespace.env)
+		const { proxyRepository, proxyCommitSha } = decodeEnvelope('namespace target', GCP_PROVIDER, namespace.target, gcpNamespaceTargetCodec)
 		return {
 			preset: GCP_CHEAP_PRESET,
 			title: `Google Cloud namespace ${namespace.id}`,
@@ -136,6 +183,7 @@ export function gcpNamespaceCapabilities({ installation, kubernetes }: GcpNamesp
 				{ label: 'Region', value: installation.region },
 				{ label: 'Cluster', value: installation.cluster },
 				{ label: 'Kubernetes namespace', value: name, resource: true },
+				{ label: 'Proxy source', value: `${proxyRepository}@${proxyCommitSha}` },
 			],
 			instructions: [
 				'Control creates the Kubernetes namespace and the network policy that closes it. Removing the namespace leaves both in place.',
@@ -152,7 +200,7 @@ export function gcpNamespaceCapabilities({ installation, kubernetes }: GcpNamesp
 		const { namespace, signal } = input
 		let name: string
 		try {
-			name = checkProvisioned(namespace, installation).kubernetesNamespace
+			name = checkGcpProvisionedTarget(namespace, installation, proxySource).kubernetesNamespace
 		} catch (error) {
 			throw new ProviderNamespaceError(error instanceof Error ? error.message : 'gcp: the namespace target is refused', 'gcpTarget', false)
 		}
@@ -189,7 +237,8 @@ export function gcpNamespaceCapabilities({ installation, kubernetes }: GcpNamesp
 		} catch (error) {
 			throw gcpNamespaceFailure(error)
 		}
-		return { ...namespace, target: targetOf(namespace, installation) }
+		// Its target as it is: checked above, and its pin and its proxy's build are kept through every pass.
+		return namespace
 	}
 
 	/** Whether what `key` claims in the Kubernetes namespace `within` is still there. */
@@ -211,10 +260,17 @@ export function gcpNamespaceCapabilities({ installation, kubernetes }: GcpNamesp
 	}
 
 	return {
-		// Control normalizes only what a caller submits: once checked, the target is the installation's.
+		// Control normalizes only what a caller submits, never a stored namespace: the pin is the installation's, not one a
+		// caller chooses, and what the provider records is not submitted.
 		normalize: (namespace) => {
-			checkProvisioned(namespace, installation)
-			return { ...namespace, target: targetOf(namespace, installation) }
+			const submitted = checkGcpProvisionedTarget(namespace, installation, proxySource)
+			if (submitted.proxyCommitSha !== proxySource.commitSha) {
+				throw new Error("gcp: a namespace is pinned to the installation's proxy commit; another commit is not one a caller chooses")
+			}
+			if (PROXY_STATE.some((field) => submitted[field] !== undefined)) {
+				throw new Error("gcp: a namespace's proxy build and image are recorded by its provider, never submitted")
+			}
+			return { ...namespace, target: targetOf(namespace, installation, proxySource) }
 		},
 		namespaceResourceClaims: (namespace) => [`${NAMESPACE_CLAIM}${gcpKubernetesNamespace(namespace.id, namespace.env)}`],
 		registrationResourceClaims: ({ environment }) => {
@@ -246,7 +302,7 @@ export function gcpNamespaceCapabilities({ installation, kubernetes }: GcpNamesp
 					id: input.id,
 					env: input.env,
 					...(input.exclusiveAppId === undefined ? {} : { exclusiveAppId: input.exclusiveAppId }),
-					target: targetOf(input, installation),
+					target: targetOf(input, installation, proxySource),
 				}
 				return { namespace, presentation: present(namespace) }
 			},

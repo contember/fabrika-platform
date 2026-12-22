@@ -10,7 +10,7 @@
 // - The network admits the balancer's address ranges alone, on the public port and the health port. No pod of the cluster
 //   reaches the proxy, an application's included: it calls another application through that one's public host.
 //
-// NOT BUILT YET: the image's build, the calls that write these objects, and the balancer's route and certificates.
+// The image's build is `proxy-build.ts`'s. NOT BUILT YET: the calls that write these objects, and the balancer's route and certificates.
 //
 // UNVERIFIED: the balancer's ranges are the ones Google documents for its external Application Load Balancer and its
 // health checks, and that the kubelet's probes pass a policy that does not name them follows GKE's documentation. Nor
@@ -32,8 +32,8 @@ export const GCP_PROXY_USER = { uid: 65_534, gid: 65_534 } as const
 /**
  * Where Google's global external balancer and its health checks connect from; a regional balancer connects from
  * elsewhere. They are not all Caddy has to trust: the balancer appends the client's address and then its own forwarding
- * rule's to `X-Forwarded-For`, and Caddy takes the last address it does not trust as the client. So the proxy's build has
- * to add the forwarding rule's address to these, or every client is that one address.
+ * rule's to `X-Forwarded-For`, and Caddy takes the last address it does not trust as the client. So the proxy's build
+ * adds the forwarding rule's address to these (`gcpTrustedProxies`), or every client would be that one address.
  */
 export const GCP_BALANCER_RANGES: readonly string[] = ['130.211.0.0/22', '35.191.0.0/16']
 /**

@@ -22,10 +22,11 @@ import {
 import { describe, expect, test } from 'bun:test'
 import { GCP_APP_ID_MAX } from '../authoring'
 import { type GcpAppTarget, type GcpNamespaceTarget, gcpNamespaceTargetCodec } from '../codecs'
-import { gcpNamespaceCapabilities } from '../namespace'
+import { gcpNamespaceCapabilities, type GcpProxySource } from '../namespace'
 import { GCP_DENY_POLICY, gcpEnvironmentOf, gcpEnvironmentResources, gcpNamespaceLabels } from '../resources'
 
 const installation: GcpAppTarget = { projectId: 'fabrika-prod', region: 'europe-west3', cluster: 'fabrika', repository: 'fabrika' }
+const proxySource: GcpProxySource = { repository: { owner: 'example', name: 'platform' }, commitSha: 'd'.repeat(40) }
 const NAME = 'n6-shared-prod'
 const NAMESPACE = kubernetesPath(namespaceAddress(NAME))
 const POLICY = kubernetesPath(networkPolicyAddress(NAME, GCP_DENY_POLICY))
@@ -37,6 +38,7 @@ function setup() {
 	const cluster = fakeKubernetes()
 	const capabilities = gcpNamespaceCapabilities({
 		installation,
+		proxySource,
 		kubernetes: kubernetesClient({ credentials: cluster.credentials, fetch: cluster.fetch }),
 	})
 	const writes = () => cluster.calls.filter(({ method }) => method !== 'GET').map(({ method, path }) => `${method} ${path}`)
@@ -71,6 +73,8 @@ describe('a Google Cloud namespace', () => {
 			cluster: installation.cluster,
 			kubernetesNamespace: NAME,
 			sizing: 'cheap',
+			proxyRepository: 'example/platform',
+			proxyCommitSha: proxySource.commitSha,
 		})
 		expect(capabilities.normalize(namespace)).toEqual(namespace)
 		expect(capabilities.namespaceResourceClaims(namespace)).toEqual([`namespace:${NAME}`])
@@ -92,6 +96,7 @@ describe('a Google Cloud namespace', () => {
 			[{ cluster: 'another' }, 'another cluster'],
 			[{ kubernetesNamespace: 'kube-system' }, 'not its own'],
 			[{ sizing: 'full' }, 'only a cheap namespace'],
+			[{ proxyRepository: 'another/platform' }, 'another repository'],
 		]
 		for (const [change, message] of cases) {
 			const payload = gcpNamespaceTargetCodec.encode({ ...target, ...change })
@@ -100,6 +105,21 @@ describe('a Google Cloud namespace', () => {
 			expect(await failure(context.capabilities.provision(mutation(changed)))).toMatchObject({ code: 'gcpTarget', retryable: false })
 		}
 		expect(context.cluster.calls).toEqual([])
+	})
+
+	test('a caller chooses no pin and no proxy build, and a pass keeps the ones that are stored', async () => {
+		const context = setup()
+		const namespace = planned(context)
+		const target = gcpNamespaceTargetCodec.decode(namespace.target.payload)
+		const stored = (change: Partial<GcpNamespaceTarget>) => ({
+			...namespace,
+			target: { ...namespace.target, payload: gcpNamespaceTargetCodec.encode({ ...target, ...change }) },
+		})
+		const older = stored({ proxyCommitSha: 'e'.repeat(40) })
+		const built = stored({ proxyImageDigest: `sha256:${'a'.repeat(64)}`, proxyImageInputs: 'b'.repeat(64) })
+		expect(() => context.capabilities.normalize(older)).toThrow('not one a caller chooses')
+		expect(() => context.capabilities.normalize(built)).toThrow('never submitted')
+		for (const kept of [older, built]) expect(await context.capabilities.reconcile(mutation(kept))).toEqual(kept)
 	})
 
 	test('is made with its labels and closed by its policy, and a second pass changes nothing', async () => {
@@ -149,6 +169,7 @@ describe('a Google Cloud namespace', () => {
 		const { cluster } = setup()
 		const raced = gcpNamespaceCapabilities({
 			installation,
+			proxySource,
 			kubernetes: kubernetesClient({
 				credentials: cluster.credentials,
 				fetch: (url, init) => {
@@ -172,6 +193,7 @@ describe('a Google Cloud namespace', () => {
 			const other = { apiVersion: 'v1', kind: 'Namespace', metadata: { name: NAME, uid: 'uid-other', resourceVersion: '2' } }
 			const raced = gcpNamespaceCapabilities({
 				installation,
+				proxySource,
 				kubernetes: kubernetesClient({
 					credentials: cluster.credentials,
 					fetch: async (url, init) => {
@@ -198,6 +220,7 @@ describe('a Google Cloud namespace', () => {
 		// made as the policy is read back.
 		const edited = gcpNamespaceCapabilities({
 			installation,
+			proxySource,
 			kubernetes: kubernetesClient({
 				credentials: context.cluster.credentials,
 				fetch: (url, init) => {

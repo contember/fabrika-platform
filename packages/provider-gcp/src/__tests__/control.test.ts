@@ -48,6 +48,8 @@ const namespaceTarget: GcpNamespaceTarget = {
 	cluster: target.cluster,
 	kubernetesNamespace: NAMESPACE,
 	sizing: 'cheap',
+	proxyRepository: 'example/platform',
+	proxyCommitSha: 'd'.repeat(40),
 }
 const namespaceOf = (change: Partial<GcpNamespaceTarget> = {}): ProviderDeploymentNamespace => ({
 	id: 'shared',
@@ -109,6 +111,7 @@ function cloud() {
 		buildServiceAccount: 'fabrika-build@fabrika-prod.iam.gserviceaccount.com',
 		sourcesBucket: 'fabrika-sources',
 		logsBucket: 'fabrika-build-logs',
+		proxySource: { repository: { owner: 'example', name: 'platform' }, commitSha: 'd'.repeat(40) },
 		source: {
 			resolve: async () => ({ commitSha: state.resolved }),
 			upload: async (input) => {

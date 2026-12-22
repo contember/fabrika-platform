@@ -59,10 +59,19 @@ const UPLOAD_ORIGIN = 'https://storage.googleapis.com'
  * no two attempts share a name.
  */
 export function gcpSourceObject(appId: string, env: string, buildToken: string): string {
-	if (!NAME_PART.test(appId) || !NAME_PART.test(env) || !TOKEN.test(buildToken)) {
+	return archiveObject('sources', appId, env, buildToken)
+}
+
+/** The name of one proxy build's archive: the namespace's, under a prefix no application's archive has. */
+export function gcpProxySourceObject(namespaceId: string, env: string, buildToken: string): string {
+	return archiveObject('proxies', namespaceId, env, buildToken)
+}
+
+function archiveObject(prefix: string, id: string, env: string, buildToken: string): string {
+	if (!NAME_PART.test(id) || !NAME_PART.test(env) || !TOKEN.test(buildToken)) {
 		throw new Error('Cloud Storage: the source object is not one this provider names')
 	}
-	return `sources/${appId}/${env}/${buildToken}.tar.gz`
+	return `${prefix}/${id}/${env}/${buildToken}.tar.gz`
 }
 
 /** One version of one object: what a build's `storageSource` takes. */
