@@ -1,4 +1,5 @@
 import { IAM_APP_ID } from '@fabrika/iam-contract'
+import { INSTALLATION_ENVIRONMENT } from '@fabrika/operations-contract/operator-api'
 
 /**
  * The one source of the installation itself (`origin = 'installation'`), for signals that belong to no application:
@@ -8,6 +9,6 @@ import { IAM_APP_ID } from '@fabrika/iam-contract'
  */
 export const INSTALLATION_SOURCE = Object.freeze({
 	appId: IAM_APP_ID,
-	environment: '_installation',
+	environment: INSTALLATION_ENVIRONMENT,
 	displayName: 'Installation',
 })

@@ -44,6 +44,16 @@ function describe(error: Error): { title: string; body: string; icon: IconName; 
 				tone: 'run',
 			}
 		}
+		// Only an answer with a status names a time worth looking up: the status line below shows both.
+		if (error.httpStatus !== undefined) {
+			return {
+				title: 'This page failed to load',
+				body:
+					'The service behind it answered with an error. Try again; if it keeps failing, the service log holds the cause at the time shown below, which is what an administrator of this installation looks for.',
+				icon: 'alert',
+				tone: 'stop',
+			}
+		}
 	}
 	if (isChunkLoadError(error)) {
 		return {
@@ -53,10 +63,11 @@ function describe(error: Error): { title: string; body: string; icon: IconName; 
 			tone: 'run',
 		}
 	}
+	// Anything else failed in the browser, in the console's own page: no service answered, so no log holds it.
 	return {
 		title: 'This page failed to load',
 		body:
-			'The service behind it answered with an error. Try again; if it keeps failing, the service log holds the cause at the time shown below, which is what an administrator of this installation looks for.',
+			'The page itself failed in your browser; no service reported an error. Reload to try again. If it keeps failing, it is a fault in the console.',
 		icon: 'alert',
 		tone: 'stop',
 	}

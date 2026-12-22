@@ -175,7 +175,7 @@ function WaitingDeploys({ approvals, viewerId }: { approvals: readonly ApprovalD
 					<EmptyState
 						icon="shield"
 						title="No deploy waits for approval"
-						body="A deploy waits here when its environment asks for approval and the deploy widens access; one that only narrows access, or changes code only, never waits. Approvals are turned on per environment, on an application's Approvals tab."
+						body="A deploy waits here when its environment asks a person to approve a kind of change it makes: wider access, a migration that may delete data, a private service's image, and others. Which kinds wait is set per environment, on an application's Approvals tab."
 						action={<Link to="apps" className="btn small">Choose an application</Link>}
 					/>
 				}

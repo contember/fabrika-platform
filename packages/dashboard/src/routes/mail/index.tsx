@@ -179,7 +179,7 @@ function mailState(value: string | undefined): MailMessageState | undefined {
  * Messages, one row each. With `onDecided` (the held list, for a caller who manages mail) a row offers its decision in
  * place: Release, the constructive step, and Drop, each confirmed, as the message's own page offers them.
  */
-function MessageTable({ messages, current, onDecided }: { messages: readonly MailMessageDto[]; current: MailFilter; onDecided?: () => void }) {
+export function MessageTable({ messages, current, onDecided }: { messages: readonly MailMessageDto[]; current: MailFilter; onDecided?: () => void }) {
 	return (
 		<Table
 			colSpan={onDecided === undefined ? 6 : 7}

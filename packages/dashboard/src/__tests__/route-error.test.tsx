@@ -16,6 +16,14 @@ describe('the page a failed route shows', () => {
 		expect(failed).toContain('Status 500 · at ')
 	})
 
+	test('a failure in the page itself points at no service, no log and no time', () => {
+		const html = renderToStaticMarkup(<RouteError error={new TypeError('x is undefined')} />)
+		expect(html).toContain('failed in your browser')
+		expect(html).not.toContain('service log')
+		expect(html).not.toContain('Status')
+		expect(html).not.toContain('x is undefined')
+	})
+
 	test("it never shows the server's own message", () => {
 		expect(page(500)).not.toContain('secret_table')
 		expect(page(503)).not.toContain('secret_table')

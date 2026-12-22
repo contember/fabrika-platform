@@ -1,5 +1,5 @@
 import { createPage, Link } from '@buzola/router'
-import type { OperationsSourceHealthDto } from '@fabrika/operations-contract/operator-api'
+import { INSTALLATION_ENVIRONMENT, type OperationsSourceHealthDto } from '@fabrika/operations-contract/operator-api'
 import { type Lamp, Status } from '../../../components/Status'
 import { fmtDate } from '../../../lib/format'
 import { healthLamp, runtimeHealth } from '../../../lib/health'
@@ -7,13 +7,16 @@ import { operationsClient } from '../../../operations/client'
 import { PageHead } from '../../../operations/components/PageHead'
 
 /**
- * The installation's own source (`INSTALLATION_SOURCE` in `@fabrika/operations`): its environment is a reserved
- * coordinate no application can have, so the page names it instead of showing it.
+ * Trouble first: a failing source, then a degraded one, then one whose signal is stale, unavailable or unknown (the
+ * quiet lamp), then a healthy one. A disabled source shares the quiet lamp but says nothing is wrong, so it goes last
+ * of all (`rowRank`).
  */
-const INSTALLATION_ENVIRONMENT = '_installation'
-
-/** Trouble first: a failing source, then a degraded one, then the rest. */
 const LAMP_RANK: Readonly<Record<Lamp, number>> = { stop: 0, run: 1, wait: 2, idle: 3, ok: 4 }
+const DISABLED_RANK = 5
+
+function rowRank(row: SourceRow): number {
+	return row.source.source.enabled ? LAMP_RANK[row.lamp] : DISABLED_RANK
+}
 
 interface SourceRow {
 	readonly source: OperationsSourceHealthDto
@@ -46,9 +49,16 @@ export function sourceRow(source: OperationsSourceHealthDto, now: number): Sourc
 	return { ...base, lamp: health.lamp, text: `HTTP ${health.label.toLowerCase()}, telemetry ${telemetry}`, note: health.note }
 }
 
+/** Where a source runs, under its name: the installation's own source is named, not shown by its reserved coordinate. */
+export function sourceNote(source: OperationsSourceHealthDto): string {
+	return source.source.environment === INSTALLATION_ENVIRONMENT
+		? 'the installation itself'
+		: `${source.source.environment} · ${source.source.serviceKey}`
+}
+
 export function sortedRows(sources: readonly OperationsSourceHealthDto[], now: number): SourceRow[] {
-	// Sorting is stable: sources keep their catalog order within one lamp.
-	return sources.map((source) => sourceRow(source, now)).sort((a, b) => LAMP_RANK[a.lamp] - LAMP_RANK[b.lamp])
+	// Sorting is stable: sources keep their catalog order within one rank.
+	return sources.map((source) => sourceRow(source, now)).sort((a, b) => rowRank(a) - rowRank(b))
 }
 
 export default createPage()
@@ -87,7 +97,6 @@ export default createPage()
 								const latest = source.httpChecks
 									.flatMap((check) => check.current === null ? [] : [check.current])
 									.sort((left, right) => right.observedAt - left.observedAt)[0] ?? null
-								const installation = source.source.environment === INSTALLATION_ENVIRONMENT
 								return (
 									<tr key={source.source.id} className="row-link">
 										<td>
@@ -98,7 +107,7 @@ export default createPage()
 												<strong>{source.source.displayName}</strong>
 											</Link>
 											<div className="cell-note">
-												{installation ? 'the installation itself' : `${source.source.environment} · ${source.source.serviceKey}`}
+												{sourceNote(source)}
 											</div>
 										</td>
 										<td className="muted">{row.telemetry}</td>
