@@ -384,6 +384,53 @@ export function serviceObject(input: {
 	}
 }
 
+/** A host a route matches exactly: a lowercase DNS name of two labels or more. */
+const ROUTE_HOST = /^(?=.{4,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])$/
+
+/**
+ * A Gateway API route: every request for `host` that reaches one listener of the Gateway goes to one Service of the
+ * route's own namespace. One host each: a route takes 16 at most, and one that is refused then takes no other with it.
+ * No wildcard and no rule for every host, which would catch what another namespace serves.
+ */
+export function httpRouteObject(input: {
+	readonly namespace: string
+	readonly name: string
+	readonly labels: Readonly<Record<string, string>>
+	readonly host: string
+	readonly gateway: { readonly namespace: string; readonly name: string; readonly listener: string }
+	readonly service: { readonly name: string; readonly port: number }
+}): Record<string, unknown> {
+	const { gateway, service } = input
+	checkName(input.namespace, 'a namespace name')
+	checkName(input.name, 'a route name')
+	checkLabels(input.labels, "a route's labels")
+	if (!ROUTE_HOST.test(input.host)) refuse("a route's host")
+	checkName(gateway.namespace, "a Gateway's namespace name")
+	checkName(gateway.name, 'a Gateway name')
+	checkName(gateway.listener, "a Gateway's listener name")
+	checkName(service.name, 'a Service name')
+	checkPort(service.port)
+	return {
+		apiVersion: 'gateway.networking.k8s.io/v1',
+		kind: 'HTTPRoute',
+		metadata: { name: input.name, namespace: input.namespace, labels: { ...input.labels } },
+		spec: {
+			parentRefs: [{
+				group: 'gateway.networking.k8s.io',
+				kind: 'Gateway',
+				namespace: gateway.namespace,
+				name: gateway.name,
+				sectionName: gateway.listener,
+			}],
+			hostnames: [input.host],
+			rules: [{
+				matches: [{ path: { type: 'PathPrefix', value: '/' } }],
+				backendRefs: [{ group: '', kind: 'Service', name: service.name, port: service.port, weight: 1 }],
+			}],
+		},
+	}
+}
+
 /**
  * A Job that runs its command once: no retry (`backoffLimit: 0`), bounded by `activeDeadlineSeconds` (a pod that never
  * starts, an image that cannot be pulled, fails the Job then), removed a day after it finished.

@@ -27,12 +27,11 @@
 //
 // The namespaces themselves are `namespace.ts`'s, and their proxies `proxy-republish.ts`'s. A proxy's build is not held
 // back by the check above: it runs the platform's own pinned commit, never an application's code. NOT BUILT YET: the
-// balancer's route to a proxy, and the installation. Control composes this provider in `packages/control/src/gcp/`, which
-// no installation runs.
+// installation. Control composes this provider in `packages/control/src/gcp/`, which no installation runs.
 
 import { type ContainerImage, containerImage } from '@fabrika/app/build'
 import { FABRIKA_CONTRACT_DIGEST, isFrameworkVariableName, isManagedCredential } from '@fabrika/auth-core'
-import { inClusterCredentials, kubernetesClient, type KubernetesCredentials } from '@fabrika/kubernetes'
+import { inClusterCredentials, isKubernetesName, kubernetesClient, type KubernetesCredentials } from '@fabrika/kubernetes'
 import {
 	abortableWait,
 	cancelRun,
@@ -55,6 +54,7 @@ import { checkGcpNamespaceTarget, gcpNamespaceCapabilities, gcpProxyRepositoryNa
 import type { GcpProxyIam } from './proxy'
 import { gcpTrustedProxies } from './proxy-build'
 import { withGcpProxyRepublish } from './proxy-republish'
+import type { GcpGateway } from './proxy-routes'
 import { GCP_DENY_POLICY, gcpEnvironmentResources } from './resources'
 import { gcpRunAttempt } from './run-attempt'
 import { GCP_RUNTIME_USER } from './workloads'
@@ -130,6 +130,8 @@ export interface GcpControlProviderOptions {
 	readonly balancerAddress: string
 	/** The certificate map the installation's balancer serves: every namespace's hosts get an entry in it. */
 	readonly certificateMap: string
+	/** The installation's Gateway, which every namespace's routes attach to. */
+	readonly gateway: GcpGateway
 	/** The installation's own hosts (IAM's, the console's), at least one: no namespace is given one of them. */
 	readonly installationHosts: readonly string[]
 	readonly source: GcpSourcePort
@@ -280,6 +282,8 @@ export function gcpControlProviderWith(options: GcpControlProviderOptions, build
 	if (installationHosts.length === 0 || !installationHosts.every((host) => HOST.test(host))) {
 		throw new Error("gcp: the installation's own hosts are not a list of public host names")
 	}
+	const { gateway } = options
+	if (!isKubernetesName(gateway.namespace) || !isKubernetesName(gateway.name)) throw new Error("gcp: the installation's Gateway is not named in full")
 	const clients = options.clients ?? {
 		certificates: certificateManagerClient(google, { projectId: installation.projectId, certificateMap: options.certificateMap }),
 		builds: cloudBuildClient(google, { projectId: installation.projectId, region: installation.region }),
@@ -419,6 +423,7 @@ export function gcpControlProviderWith(options: GcpControlProviderOptions, build
 			trustedProxies,
 			certificates: clients.certificates,
 			installationHosts,
+			gateway,
 			builds: clients.builds,
 			kubernetes: clients.kubernetes,
 			sourceWriter: clients.sourceWriter,

@@ -48,6 +48,9 @@ export function serviceAddress(namespace: string, name?: string): KubernetesAddr
 export function networkPolicyAddress(namespace: string, name?: string): KubernetesAddress {
 	return { group: 'networking.k8s.io', version: 'v1', resource: 'networkpolicies', namespace, ...(name === undefined ? {} : { name }) }
 }
+export function httpRouteAddress(namespace: string, name?: string): KubernetesAddress {
+	return { group: 'gateway.networking.k8s.io', version: 'v1', resource: 'httproutes', namespace, ...(name === undefined ? {} : { name }) }
+}
 
 const condition = z.object({ type: z.string(), status: z.string(), reason: z.string().optional() }).passthrough()
 const labelMap = z.record(z.string())

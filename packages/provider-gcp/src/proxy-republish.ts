@@ -22,7 +22,7 @@
 //   fails, the proxy is published all the same and the failure is thrown after it: a member that lost its access must not
 //   stay routed because a certificate could not be read.
 //
-// NOT BUILT YET: the balancer's route and health check policy, so nothing outside reaches the proxy.
+// - Once the rollout completed, the balancer's routes follow the hosts the namespace holds (`proxy-routes.ts`).
 //
 // UNVERIFIED: that an Autopilot cluster replaces the one pod without a gap (the surge and the drain) follows the
 // Deployment's documentation; no cluster was used.
@@ -32,7 +32,6 @@ import {
 	deleteObject,
 	deploymentAddress,
 	type KubernetesAddress,
-	type KubernetesClient,
 	KubernetesError,
 	listIdentities,
 	networkPolicyAddress,
@@ -57,6 +56,7 @@ import { GCP_PROXY_NAME, type GcpProxyIam, gcpProxyObjects, gcpProxySecretName, 
 import { followGcpProxyBuild, type GcpProxyBuildContext, gcpProxyBuildInputs, gcpProxyManifestFile, startGcpProxyBuild } from './proxy-attempt'
 import { ensureGcpProxyHosts, type GcpProxyHostsContext, withGcpProxyHosts } from './proxy-hosts'
 import { gcpNamespaceMemberHosts } from './proxy-manifest'
+import { ensureGcpProxyRoutes, type GcpProxyRoutesContext } from './proxy-routes'
 import { gcpKubernetesNamespace, gcpNamespaceLabels, gcpProxyImage, PROXY_SELECTOR } from './resources'
 
 /** How often a build or a rollout is read while a republish waits for it. */
@@ -68,8 +68,7 @@ export const GCP_PROXY_ROLLOUT_FAILED = 'gcpProxyRollout'
 /** The code of a reconcile whose proxy was still moving when its wait ran out: a later one carries on. */
 export const GCP_PROXY_PENDING = 'gcpProxyPending'
 
-export interface GcpProxyRepublishContext extends GcpProxyBuildContext, GcpProxyHostsContext {
-	readonly kubernetes: KubernetesClient
+export interface GcpProxyRepublishContext extends GcpProxyBuildContext, GcpProxyHostsContext, GcpProxyRoutesContext {
 	readonly iam: GcpProxyIam
 	readonly now?: () => number
 }
@@ -161,7 +160,11 @@ async function republish(context: GcpProxyRepublishContext, input: RepublishInpu
 			if (!applied) await applyProxy(context, { ...input, namespace }, `${repository}@${proxyImageDigest}`)
 			applied = true
 			const following = { ...input, namespace }
-			const state = await poll(() => followRollout(context, following))
+			const state = await poll(async () => {
+				const read = await followRollout(context, following)
+				if (read === 'complete') await ensureGcpProxyRoutes(context, { ...following, target })
+				return read
+			})
 			if (state === 'complete') {
 				if (hosts.failure !== null) throw hosts.failure
 				return { namespace, settled: true }

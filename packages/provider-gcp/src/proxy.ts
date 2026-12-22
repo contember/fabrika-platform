@@ -10,8 +10,8 @@
 // - The network admits the balancer's address ranges alone, on the public port and the health port. No pod of the cluster
 //   reaches the proxy, an application's included: it calls another application through that one's public host.
 //
-// The image's build is `proxy-build.ts`'s, the calls that write these objects `proxy-republish.ts`'s. NOT BUILT YET: the
-// balancer's route and certificates.
+// The image's build is `proxy-build.ts`'s, the calls that write these objects `proxy-republish.ts`'s, and
+// the balancer's routes `proxy-routes.ts`'s.
 //
 // UNVERIFIED: the balancer's ranges are the ones Google documents for its external Application Load Balancer and its
 // health checks, and that the kubelet's probes pass a policy that does not name them follows GKE's documentation. Nor
