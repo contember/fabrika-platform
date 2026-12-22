@@ -172,6 +172,21 @@ describe('the Container Apps client: a container app', () => {
 		expect(await apps.getContainerApp('gone')).toBeNull()
 	})
 
+	test("reads the hosts an app serves with a certificate, by the certificate's name", async () => {
+		const customDomains = [
+			{ name: 'Notes.example.com', bindingType: 'SniEnabled', certificateId: '/subscriptions/x/managedCertificates/Notes-1' },
+			{ name: 'new.example.com', bindingType: 'Disabled' },
+			{ name: 'bare.example.com' },
+			{ name: 'auto.example.com', bindingType: 'Auto' },
+		]
+		const properties = { provisioningState: 'Succeeded', configuration: { ingress: { customDomains } } }
+		const { apps } = client({ [`GET ${APP}`]: () => ({ properties }) })
+		expect((await apps.getContainerApp('notes-prod'))?.boundHosts).toEqual([
+			{ host: 'notes.example.com', certificate: 'notes-1' },
+			{ host: 'auto.example.com', certificate: '' },
+		])
+	})
+
 	test('reads one revision by its suffix', async () => {
 		const revision = `${APP}/revisions/notes-prod--r111111112222`
 		const properties = { provisioningState: 'Provisioned', runningState: 'Running', healthState: 'Healthy', active: true, trafficWeight: 100 }

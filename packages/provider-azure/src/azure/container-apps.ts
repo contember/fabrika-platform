@@ -137,6 +137,14 @@ export interface ContainerApp {
 	/** The newest revision, and the newest one whose probes passed; absent until there is one. */
 	readonly latestRevisionName?: string
 	readonly latestReadyRevisionName?: string
+	/** The custom hosts served with a certificate now, and the certificate's name; absent when there are none. */
+	readonly boundHosts?: readonly BoundHost[]
+}
+
+export interface BoundHost {
+	readonly host: string
+	/** Empty when the answer named none. */
+	readonly certificate: string
 }
 
 export interface Revision {
@@ -214,11 +222,17 @@ const EXECUTION_STATES: Readonly<Record<z.infer<typeof EXECUTION_STATUS>, JobExe
 	Unknown: 'unknown',
 }
 
+const customDomainSchema = z.object({
+	name: z.string().max(253),
+	bindingType: z.string().max(64).nullish(),
+	certificateId: z.string().max(2048).nullish(),
+})
 const appSchema = z.object({
 	properties: z.object({
 		provisioningState: PROVISIONING,
 		latestRevisionName: z.string().regex(REVISION_NAME).nullish(),
 		latestReadyRevisionName: z.string().regex(REVISION_NAME).nullish(),
+		configuration: z.object({ ingress: z.object({ customDomains: z.array(customDomainSchema).nullish() }).nullish() }).nullish(),
 	}),
 })
 const jobSchema = z.object({ properties: z.object({ provisioningState: PROVISIONING }) })
@@ -254,11 +268,16 @@ const UNREPORTED = 'unreported'
 const PROBE_TYPES: Readonly<Record<ContainerProbe['type'], string>> = { startup: 'Startup', readiness: 'Readiness', liveness: 'Liveness' }
 
 function appOf(resource: z.infer<typeof appSchema>): ContainerApp {
-	const { provisioningState, latestRevisionName, latestReadyRevisionName } = resource.properties
+	const { provisioningState, latestRevisionName, latestReadyRevisionName, configuration } = resource.properties
+	// `Disabled` and no word at all are the two ways to have no binding; any other word is one.
+	const boundHosts = (configuration?.ingress?.customDomains ?? [])
+		.filter(({ bindingType }) => (bindingType ?? 'Disabled') !== 'Disabled')
+		.map(({ name, certificateId }) => ({ host: name.toLowerCase(), certificate: (certificateId ?? '').split('/').at(-1)?.toLowerCase() ?? '' }))
 	return {
 		provisioningState: PROVISIONING_STATES[provisioningState],
 		...(latestRevisionName == null ? {} : { latestRevisionName }),
 		...(latestReadyRevisionName == null ? {} : { latestReadyRevisionName }),
+		...(boundHosts.length === 0 ? {} : { boundHosts }),
 	}
 }
 

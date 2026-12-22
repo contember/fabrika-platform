@@ -130,7 +130,8 @@ The design this page serves is [ADR-0096](../decisions/0096-the-azure-provider-c
   3. The database setup's job, run to its end.
   4. The services, until the newest revision of each is ready. The old one serves until then.
   5. The proxy. A host without an issued certificate is deployed unbound, then the certificates, then the proxy again
-     with every host bound.
+     with every host bound. A host the proxy serves with its certificate now stays bound whatever state Azure shows for
+     the certificate, and one served with another certificate stops the run.
 
   An installation is known by its record and its services: an install that stopped once its services exist is finished
   by an upgrade, and services without a record stop every run.
