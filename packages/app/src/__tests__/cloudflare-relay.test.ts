@@ -6,6 +6,7 @@
 import { compileContract } from '@fabrika/app/contract'
 import { BootError, defineDeps, serve } from '@fabrika/app/implement'
 import {
+	type ContractArtifact,
 	contractDigest,
 	encodedArtifactJson,
 	ENDPOINT_HEADER,
@@ -13,6 +14,7 @@ import {
 	FABRIKA_PROXY_SECRET,
 	PROXY_SECRET_HEADER,
 	RELAY_STEP_HEADER,
+	type RelayIssuerArtifact,
 } from '@fabrika/auth-core'
 import { scoped } from '@fabrika/db'
 import { afterEach, describe, expect, spyOn, test } from 'bun:test'
@@ -332,24 +334,66 @@ describe("the Worker's relay binding", () => {
 })
 
 describe("the Worker's relay binding against its approved issuers", () => {
-	test("refuses a relay whose declared issuers are not the approved artifact's", () => {
-		const compiled = compileContract(implementation.contract, tables)
-		const mount = compiled.mounts['upstream']
-		expect(mount?.kind === 'relay' ? Object.keys(mount.issuers ?? {}) : []).toEqual(['ci'])
-		if (mount?.kind !== 'relay') {
-			return
-		}
-		const { issuers: _, ...withoutIssuers } = mount
-		const approved = { ...compiled, mounts: { ...compiled.mounts, upstream: withoutIssuers } }
+	/** A relay over one issuer that names its algorithms out of the canonical order, as an author may. */
+	const gate = serve(
+		app.contract(() => ({
+			gate: app.relay('/gate', {
+				methods: ['POST'],
+				actions: ['gate.read'],
+				steps: {
+					ping: app.step({ input: z.strictObject({}), output: z.strictObject({ ok: z.boolean() }) }).handle(() => ({ ok: true })),
+				},
+				issuers: { ci: { issuer: 'https://token.gate.example', jwks: 'https://keys.gate.example/jwks', algorithms: ['RS256', 'ES256'] } },
+			}).handle(() => new Response(null)),
+		})),
+		{ database: scoped(tables), deps: defineDeps(() => ({})) },
+	)
+	const compiled = compileContract(gate.contract, tables)
+
+	/** Binds the gate's relay against `approved` as the Worker's selection reads it. */
+	function bind(approved: ContractArtifact): () => unknown {
 		const selection = workerSelection({
 			approvedContract: encodedArtifactJson(approved),
-			environment: environment({ ...frameworkEnvFor(implementation), [FABRIKA_CONTRACT_DIGEST]: contractDigest(approved) }),
+			environment: environment({ ...frameworkEnvFor(gate), [FABRIKA_CONTRACT_DIGEST]: contractDigest(approved) }),
 		})
-		expect(selection).not.toBeNull()
 		if (selection === null) {
-			return
+			throw new Error('the approved artifact selects nothing')
 		}
-		expect(() => bindWorkerRelays(implementation, selection)).toThrow(/relay 'upstream': its issuers is not the approved one/)
+		return () => bindWorkerRelays(gate, selection)
+	}
+
+	/** The compiled artifact with the gate's issuers replaced by `issuers`. */
+	function withIssuers(issuers: Readonly<Record<string, RelayIssuerArtifact>> | null): ContractArtifact {
+		const mount = compiled.mounts['gate']
+		if (mount?.kind !== 'relay') {
+			throw new Error('the gate is no relay')
+		}
+		const { issuers: _, ...rest } = mount
+		return { ...compiled, mounts: { ...compiled.mounts, gate: issuers === null ? rest : { ...rest, issuers } } }
+	}
+
+	const CI: RelayIssuerArtifact = {
+		issuer: 'https://token.gate.example',
+		jwks: 'https://keys.gate.example/jwks',
+		algorithms: ['ES256', 'RS256'],
+		maxAgeMs: 600_000,
+	}
+
+	test('binds a relay whose issuers, with the defaults the build fills in and its algorithms in any order, are the approved ones', () => {
+		const mount = compiled.mounts['gate']
+		expect(mount?.kind === 'relay' ? mount.issuers : undefined).toEqual({ ci: CI })
+		expect(bind(withIssuers({ ci: CI }))).not.toThrow()
+	})
+
+	test.each<[string, Readonly<Record<string, RelayIssuerArtifact>> | null]>([
+		['no issuers', null],
+		['another name', { edge: CI }],
+		['another iss', { ci: { ...CI, issuer: 'https://token.other.example' } }],
+		['another key set', { ci: { ...CI, jwks: 'https://keys.other.example/jwks' } }],
+		['fewer algorithms', { ci: { ...CI, algorithms: ['RS256'] } }],
+		['another age', { ci: { ...CI, maxAgeMs: 300_000 } }],
+	])('refuses a relay whose approved issuers hold %s', (_, issuers) => {
+		expect(bind(withIssuers(issuers))).toThrow(/relay 'gate': its issuers is not the approved one/)
 	})
 })
 

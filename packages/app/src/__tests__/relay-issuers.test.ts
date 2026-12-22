@@ -4,15 +4,17 @@
 // good set, a stale set for at most a day past its age, no redirect, no oversized answer. Then the same behind the test
 // kit's proxy, where `jwksFetch` stands in for the network, and on Bun's own `fetch`, outside the relay's egress.
 
-import { serve } from '@fabrika/app/implement'
+import { compileContract } from '@fabrika/app/contract'
+import { boot, serve } from '@fabrika/app/implement'
 import { type TestKit, testKit } from '@fabrika/app/testing'
-import type { RelayIssuerArtifact } from '@fabrika/auth-core'
+import { type ContractArtifact, contractDigest, encodedArtifactJson, FABRIKA_CONTRACT_DIGEST, type RelayIssuerArtifact } from '@fabrika/auth-core'
 import { scoped } from '@fabrika/db'
 import { testDatabase } from '@fabrika/db/testing-sqlite'
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, spyOn, test } from 'bun:test'
-import { CompactSign, exportJWK, generateKeyPair, type JWK, type KeyLike, SignJWT } from 'jose'
+import { base64url, CompactSign, exportJWK, generateKeyPair, importJWK, type JWK, type KeyLike, SignJWT } from 'jose'
 import { join } from 'node:path'
 import { type JwksFetch, jwksRegistry, verifyToken } from '../implement/issuers'
+import { environment, frameworkEnvFor, keySource, workloadTokensFor } from './fixtures/implement/harness'
 import { deps, tables } from './relay-fixture/app'
 import { AUDIENCE, CI_ISSUER, CI_JWKS, EDGE_ISSUER, EDGE_JWKS, issuersContract } from './relay-fixture/issuers'
 
@@ -28,6 +30,16 @@ async function publicJwk(key: KeyLike, fields: Record<string, string>): Promise<
 const RSA_JWK = await publicJwk(rsa.publicKey, { kid: 'rsa-1', alg: 'RS256', use: 'sig' })
 const ROTATED_JWK = await publicJwk(rotated.publicKey, { kid: 'rsa-2' })
 const EC_JWK = await publicJwk(ec.publicKey, { kid: 'ec-1' })
+
+/** An RSA key WebCrypto imports and jose refuses to verify with, as every key under 2048 bits. */
+const weak = await crypto.subtle.generateKey(
+	{ name: 'RSASSA-PKCS1-v1_5', modulusLength: 1024, publicExponent: new Uint8Array([1, 0, 1]), hash: 'SHA-256' },
+	true,
+	['sign', 'verify'],
+)
+const WEAK_RSA_JWK: JWK = { kty: 'RSA', n: (await crypto.subtle.exportKey('jwk', weak.publicKey)).n, e: 'AQAB', kid: 'weak-1' }
+/** A P-256 key whose y is its x: no point of the curve. */
+const OFF_CURVE_JWK: JWK = { ...EC_JWK, y: EC_JWK.x, kid: 'ec-off' }
 
 const CI: RelayIssuerArtifact = { issuer: CI_ISSUER, jwks: CI_JWKS, algorithms: ['RS256'], maxAgeMs: 600_000 }
 
@@ -144,10 +156,42 @@ describe('ctx.verify refuses every fault of a token by its reason', () => {
 		expect((await verify(await sign(claimsAt(T0, { nbf: seconds + 29, iat: seconds + 29 })))).ok).toBe(true)
 	})
 
-	test("too old: an iat further back than the issuer's maxAgeMs", async () => {
+	test("too old: an iat further back than the issuer's maxAgeMs, a strict cutoff without the skew", async () => {
 		const seconds = Math.floor(T0 / 1000)
 		expect(await verify(await sign(claimsAt(T0, { iat: seconds - 601 })))).toEqual({ ok: false, reason: 'too_old' })
-		expect((await verify(await sign(claimsAt(T0, { iat: seconds - 599 })))).ok).toBe(true)
+		expect((await verify(await sign(claimsAt(T0, { iat: seconds - 600 })))).ok).toBe(true)
+		// One millisecond past maxAgeMs is too old: no skew is added.
+		const later = jwksRegistry(network(() => jwksAnswer([RSA_JWK])).fetch, () => T0 + 1)
+		expect(await verifyToken(later, CI, await sign(claimsAt(T0, { iat: seconds - 600 })), AUDIENCE)).toEqual({ ok: false, reason: 'too_old' })
+	})
+
+	test.each<[string, Record<string, unknown>]>([
+		['an exp whose ms overflow', { exp: Number.MAX_VALUE }],
+		['an exp past year 9999', { exp: 1e20 }],
+		['a negative exp', { exp: -1 }],
+		['an iat past year 9999', { iat: 1e20 }],
+		['a negative iat', { iat: -1 }],
+		['an nbf past year 9999', { nbf: 1e20 }],
+		['an nbf whose ms overflow', { nbf: Number.MAX_VALUE }],
+	])('malformed: %s', async (_, fields) => {
+		expect(await verify(await sign(claimsAt(T0, fields)))).toEqual({ ok: false, reason: 'malformed' })
+	})
+
+	test('a fractional exp is accepted with a whole, finite acceptedUntil', async () => {
+		const exp = Math.floor(T0 / 1000) + 300.4567
+		const verdict = await verify(await sign(claimsAt(T0, { exp })))
+		expect(verdict.ok && verdict.acceptedUntil).toBe(Math.floor(exp * 1000) + 30_000)
+		expect(verdict.ok && Number.isSafeInteger(verdict.acceptedUntil)).toBe(true)
+	})
+
+	test.each<[string, unknown]>([
+		['a number', 7],
+		['null', null],
+		['an object', { id: 'rsa-1' }],
+	])('malformed: a kid that is %s', async (_, kid) => {
+		const encode = (value: unknown) => base64url.encode(JSON.stringify(value))
+		const token = `${encode({ alg: 'RS256', kid })}.${encode(claimsAt(T0))}.${base64url.encode('signature')}`
+		expect(await verify(token)).toEqual({ ok: false, reason: 'malformed' })
 	})
 
 	test('every verification above fetched the key set once', () => {
@@ -269,6 +313,78 @@ describe("an issuer's key set", () => {
 		expect(await verifyToken(registry, edge, await sign(claims), AUDIENCE)).toEqual({ ok: false, reason: 'algorithm' })
 	})
 
+	test.each<[string, () => JWK]>([
+		['an RSA key under 2048 bits', () => WEAK_RSA_JWK],
+		['an EC key whose point is not on P-256', () => OFF_CURVE_JWK],
+		['an EC key with a short coordinate', () => ({ ...EC_JWK, x: base64url.encode(new Uint8Array(31).fill(1)) })],
+	])('%s never enters the cache', async (_, unusable) => {
+		const net = network(() => jwksAnswer([RSA_JWK]))
+		const { registry, clock } = registryAt(net.fetch)
+		const both: RelayIssuerArtifact = { ...CI, algorithms: ['ES256', 'RS256'] }
+		expect((await verifyToken(registry, both, await sign(claimsAt(clock.now)), AUDIENCE)).ok).toBe(true)
+		// A refresh of only that key fails and keeps the good set.
+		net.state.answer = () => jwksAnswer([{ ...unusable(), kid: 'rsa-1' }])
+		clock.now += HOUR + 1
+		expect((await verifyToken(registry, both, await sign(claimsAt(clock.now)), AUDIENCE)).ok).toBe(true)
+		expect(net.calls).toHaveLength(2)
+		// With no set held, a set of only that key is no set.
+		const cold = registryAt(network(() => jwksAnswer([unusable()])).fetch).registry
+		expect(await verifyToken(cold, both, await sign(claimsAt(T0)), AUDIENCE)).toEqual({ ok: false, reason: 'unavailable' })
+	})
+
+	test('the weak RSA key is importable, so only the bound keeps it out', async () => {
+		expect(await importJWK({ ...WEAK_RSA_JWK, alg: 'RS256' }, 'RS256')).toBeDefined()
+	})
+
+	test('with no set held, a failed fetch is not repeated within a minute; tokens meanwhile are unavailable', async () => {
+		const net = network(() => new Response(null, { status: 503 }))
+		const { registry, clock } = registryAt(net.fetch)
+		const token = async () => await sign(claimsAt(clock.now))
+		expect(await verifyToken(registry, CI, await token(), AUDIENCE)).toEqual({ ok: false, reason: 'unavailable' })
+		net.state.answer = () => jwksAnswer([RSA_JWK])
+		clock.now += MINUTE - 1
+		expect(await verifyToken(registry, CI, await token(), AUDIENCE)).toEqual({ ok: false, reason: 'unavailable' })
+		expect(net.calls).toHaveLength(1)
+		clock.now += 1
+		expect((await verifyToken(registry, CI, await token(), AUDIENCE)).ok).toBe(true)
+		expect(net.calls).toHaveLength(2)
+	})
+
+	test("a fetch that failed because its own request ended does not hold back the next request's", async () => {
+		const calls: RequestInit[] = []
+		const fetch: JwksFetch = async (_, init) => {
+			calls.push(init)
+			if (init.signal?.aborted === true) throw new DOMException('aborted', 'AbortError')
+			return jwksAnswer([RSA_JWK])
+		}
+		const { registry } = registryAt(fetch)
+		expect(await verifyToken(registry, CI, await sign(claimsAt(T0)), AUDIENCE, AbortSignal.abort())).toEqual({ ok: false, reason: 'unavailable' })
+		expect((await verifyToken(registry, CI, await sign(claimsAt(T0)), AUDIENCE)).ok).toBe(true)
+		expect(calls).toHaveLength(2)
+	})
+
+	test('concurrent requests with no set each fetch, and an older fetch that finishes last answers the newer set', async () => {
+		const answers: ((response: Response) => void)[] = []
+		const calls: string[] = []
+		const fetch: JwksFetch = (url) => {
+			calls.push(url)
+			return new Promise((resolve) => answers.push(resolve))
+		}
+		const { registry } = registryAt(fetch)
+		const token = await sign(claimsAt(T0))
+		const first = verifyToken(registry, CI, token, AUDIENCE)
+		const second = verifyToken(registry, CI, token, AUDIENCE)
+		while (answers.length < 2) await Bun.sleep(1)
+		expect(calls).toEqual([CI_JWKS, CI_JWKS])
+		// The second fetch lands first with the current key; the first, older one lands after it without that key.
+		answers[1]?.(jwksAnswer([RSA_JWK]))
+		expect((await second).ok).toBe(true)
+		answers[0]?.(jwksAnswer([ROTATED_JWK]))
+		expect((await first).ok).toBe(true)
+		expect((await verifyToken(registry, CI, token, AUDIENCE)).ok).toBe(true)
+		expect(calls).toHaveLength(2)
+	})
+
 	test('a key without kid is tried against each key of its algorithm', async () => {
 		const net = network(() => jwksAnswer([ROTATED_JWK, { ...RSA_JWK, kid: 'rsa-1' }]))
 		const { registry } = registryAt(net.fetch)
@@ -384,6 +500,50 @@ describe("on Bun's own fetch, the key set request is the platform's", () => {
 			expect(stub.mock.calls[0]?.[1]).toMatchObject({ redirect: 'manual' })
 		} finally {
 			await kit.drain()
+			await opened.close()
+		}
+	})
+})
+
+describe('boot holds the declared issuers to the approved artifact, field by field', () => {
+	const application = serve(issuersContract, { database: scoped(tables), deps })
+	const compiled = compileContract(issuersContract, tables)
+
+	/** The compiled artifact with `change` applied to issuer `name` of the relay. */
+	function approvedWith(name: string, change: (issuer: RelayIssuerArtifact) => RelayIssuerArtifact): ContractArtifact {
+		const mount = compiled.mounts['deploys']
+		if (mount?.kind !== 'relay' || mount.issuers === undefined) {
+			throw new Error('the fixture relay declares no issuers')
+		}
+		const issuer = mount.issuers[name]
+		if (issuer === undefined) {
+			throw new Error(`the fixture relay declares no issuer ${name}`)
+		}
+		return { ...compiled, mounts: { ...compiled.mounts, deploys: { ...mount, issuers: { ...mount.issuers, [name]: change(issuer) } } } }
+	}
+
+	test.each<[string, string, (issuer: RelayIssuerArtifact) => RelayIssuerArtifact]>([
+		['its iss', 'ci', (issuer) => ({ ...issuer, issuer: 'https://token.other.example' })],
+		['its key set', 'ci', (issuer) => ({ ...issuer, jwks: 'https://keys.other.example/jwks' })],
+		['an algorithm the default does not name', 'ci', (issuer) => ({ ...issuer, algorithms: ['ES256', 'RS256'] })],
+		['its default age', 'ci', (issuer) => ({ ...issuer, maxAgeMs: 300_000 })],
+		['its declared algorithms', 'edge', (issuer) => ({ ...issuer, algorithms: ['RS256'] })],
+		['its declared age', 'edge', (issuer) => ({ ...issuer, maxAgeMs: 120_000 })],
+	])('an approved issuer of the same name with another value of %s does not boot', async (_, name, change) => {
+		const opened = await testDatabase({ migrations: join(import.meta.dir, 'relay-fixture', 'db', 'sqlite'), label: 'relay-issuers.test.ts' })
+		try {
+			const approved = approvedWith(name, change)
+			const start = () =>
+				boot(application, {
+					environment: environment({ ...frameworkEnvFor(application), [FABRIKA_CONTRACT_DIGEST]: contractDigest(approved) }),
+					iam: keySource,
+					database: opened.database,
+					workloadTokens: workloadTokensFor(application),
+					approvedContract: encodedArtifactJson(approved),
+					servesRelays: true,
+				})
+			expect(start).toThrow(/relay 'deploys': its issuers is not the approved one/)
+		} finally {
 			await opened.close()
 		}
 	})

@@ -102,7 +102,7 @@ import { applicationPolicy, type HeaderPolicy } from './headers'
 import { checkContractDigest, type FrameworkVariables, type IamKeySource, isCredentialed, readFramework, readProxySecret } from './hop'
 import type { ContractDatabase, ContractImplementation, ImplementationDatabase } from './implement'
 import { approvedDeclaration, approvedReach, isSiteHandler, type SiteDeclaration, siteHandler } from './invocation'
-import { isolateJwks, issuerVerifiers, type JwksFetch, type JwksRegistry, jwksRegistry } from './issuers'
+import { declaredIssuersApproved, isolateJwks, issuerVerifiers, type JwksFetch, type JwksRegistry, jwksRegistry } from './issuers'
 import type { ReadDirectory } from './membership'
 import type { NotifyRules } from './notify'
 import { type AdmissionOptions, InFlightShare, type ProcedureAdmission, procedureAdmission, publicShareOf } from './public'
@@ -760,9 +760,7 @@ function relayHandlerOf(
 		problems.push(unapproved(where, 'steps'))
 		return null
 	}
-	if (
-		!sameActions(Object.keys(approved.issuers ?? {}), typeof mount.issuers === 'object' && mount.issuers !== null ? Object.keys(mount.issuers) : [])
-	) {
+	if (!declaredIssuersApproved(approved.issuers, mount.issuers)) {
 		problems.push(unapproved(where, 'issuers'))
 		return null
 	}

@@ -1104,16 +1104,21 @@ vocabulary (`packages/db/CLAUDE.md`).
   `step_output_too_large` fault before the commit, so nothing it wrote is kept. On Cloudflare see "The Cloudflare runtime".
 - **A relay's `issuers` give its handler `ctx.verify`, and nothing else does** (ADR-0100 "Issuers",
   `implement/issuers.ts`). `answerRelay` adds `verify` to `ctx` only when the approved mount holds `issuers`
-  (`RelayHandler.verifiers`); the types make it an `Unavailable` otherwise, and a step never has it. `boot` refuses a
-  relay whose declared issuer names are not the approved artifact's. `ctx.verify.<name>(token, { audience })` never
+  (`RelayHandler.verifiers`); the types make it an `Unavailable` otherwise, and a step never has it. `boot` (Bun and
+  `bindWorkerRelays`) refuses a relay whose declared issuers, with the build's defaults (`RELAY_ISSUER_LIMITS`), differ
+  from the approved artifact's in any field (`declaredIssuersApproved`). The skew covers `exp`, `nbf` and a future
+  `iat`; `maxAgeMs` is a strict cutoff. A time is a safe integer of ms within `maxTimeSeconds`, else `malformed`, so
+  `acceptedUntil` is always finite. `ctx.verify.<name>(token, { audience })` never
   throws for the token: every fault is a reason, `unavailable` only when no key set could be had; a missing or empty
   `audience` rejects with a `TypeError`, the handler's mistake. The algorithm allow-list is checked before a key is
   looked up, and only keys of a declared algorithm are kept. Never log the token, a claim or a key set answer, and
   never keep an error's cause: `JwksUnavailable` is thrown fresh. The key set is fetched through `platformCall`, so it
   is no egress of the relay, with `redirect: 'manual'`, `readBoundedBytes` and a deadline (`JWKS_LIMITS`). The cache
   (`JwksRegistry`, `isolateJwks()` per isolate) holds received sets only, keyed by the algorithms and the URL, never a
-  request under way (a promise another Workers request started may never settle); a refresh replaces a set only with a
-  newer usable one. Bun's boot and the Worker's `bindWorkerRelays` take `isolateJwks()`; only the test kit passes
+  request under way (a promise another Workers request started may never settle); with none held, a failed fetch
+  (not one its own request ended) holds the next one back for `refetchIntervalMs`. A refresh replaces a set only with
+  a newer usable one and answers the newest set held. A usable key is an RSA modulus of at least `minRsaBits` or a point
+  on P-256, checked before import. Bun's boot and the Worker's `bindWorkerRelays` take `isolateJwks()`; only the test kit passes
   `jwksFetch`, a registry private to that boot. Never let a runtime adapter set it.
 
 ## Stored files

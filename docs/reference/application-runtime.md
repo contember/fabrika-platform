@@ -1611,16 +1611,20 @@ each request and forwards it upstream, with a credential the client never holds 
   `ctx.verify.<name>(token, { audience })` answers `{ ok: true, claims, acceptedUntil }` or `{ ok: false, reason }`
   and never throws for the token; a missing or empty `audience` is the handler's mistake and rejects with a
   `TypeError`. It checks the signature under a declared algorithm, `iss`, `aud` equal to `audience` as a single
-  string, a required `exp` and `iat`, `nbf` when present and `iat` within `maxAgeMs`, with a 30 s skew
-  (`ISSUER_TOKEN_LIMITS`); `acceptedUntil` is `exp` plus the skew in ms, how long a `jti` kept against a replay must
-  stay kept. The reasons are `malformed`, `algorithm`, `signature`, `issuer`, `audience`, `expired`, `not_yet_valid`,
+  string, a required `exp` and `iat` and `nbf` when present, those three with a 30 s skew (`ISSUER_TOKEN_LIMITS`), and
+  `iat` within `maxAgeMs`, a strict cutoff without the skew. A time that is negative, past `maxTimeSeconds` (the year
+  9999) or no number, and a `kid` that is not a string, are `malformed`. `acceptedUntil` is `exp` plus the skew in ms,
+  a finite integer, how long a `jti` kept against a replay must stay kept. The reasons are `malformed`, `algorithm`, `signature`, `issuer`, `audience`, `expired`, `not_yet_valid`,
   `too_old` and `unavailable` (no key set could be had). The key set is fetched by the framework outside the relay's
   egress (`platformCall`), with `redirect: 'manual'`, at most 64 KiB within 3 s (`JWKS_LIMITS`); each isolate keeps
-  the sets it received, never a request under way, refetches for an unknown `kid` at most once a minute, refreshes a
-  set older than 1 h, keeps a good set when a refresh fails or has no usable key, and verifies with a stale set for at
-  most 24 h past its age. Only keys of a declared algorithm are kept. Neither the token nor a claim is logged. The test
-  kit's `jwksFetch` option stands in for the key set's network; no runtime adapter sets it. `boot` refuses a relay
-  whose issuers are not the approved artifact's.
+  the sets it received, never a request under way; with none held, a failed fetch is not repeated for a minute (one
+  its own request ended does not count). It refetches for an unknown `kid` at most once a minute, refreshes a set older
+  than 1 h, keeps a good set when a refresh fails or has no usable key, answers the newest set when fetches finish out
+  of order, and verifies with a stale set for at most 24 h past its age. Only usable keys of a declared algorithm are
+  kept: RSA of at least 2048 bits (`JWKS_LIMITS.minRsaBits`), a point on P-256. Neither the token nor a claim is logged. The test
+  kit's `jwksFetch` option stands in for the key set's network; no runtime adapter sets it. `boot` and the Worker's
+  `bindWorkerRelays` refuse a relay whose declared issuers, with the build's defaults, differ from the approved
+  artifact's in any field (`declaredIssuersApproved`).
 - **Approval.** Control's diff shows a new relay mount with its methods, prefix, handler time and steps; each of its
   rows as a call anyone sets off, with its body limit; its workload's actions and egress; and each issuer it trusts.
   A row, a gained action, a gained origin, and an issuer added or its `iss`, key set or algorithms changed are

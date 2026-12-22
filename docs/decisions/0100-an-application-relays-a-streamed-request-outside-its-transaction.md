@@ -126,18 +126,24 @@ and the framework checks the token: the relay's handler never fetches a key set 
 - The handler's `ctx` gains `verify` only then: `ctx.verify.<name>(token, { audience })` answers
   `{ ok: true, claims, acceptedUntil }` or `{ ok: false, reason }`, and never throws for a fault of the token. It
   checks the signature with a key of the issuer's set under a declared algorithm only, `iss`, `aud` equal to
-  `audience` as one string (never an array), a required `exp` and `iat`, `nbf` when present, and `iat` at most
-  `maxAgeMs` old, each with a fixed 30 s clock skew. `acceptedUntil` is `exp` plus the skew, in ms: an application
-  that keeps a `jti` against a replay keeps it until then. A reason is `malformed`, `algorithm`, `signature`,
+  `audience` as one string (never an array), a required `exp` and `iat`, `nbf` when present, each of the three with a
+  fixed 30 s clock skew, and `iat` at most `maxAgeMs` old, a strict cutoff without the skew: `maxAgeMs` is the bound
+  the approval showed. A time that is negative, past the year 9999 or no number is `malformed`, and so is a `kid`
+  that is not a string. `acceptedUntil` is `exp` plus the skew, in ms, a finite integer: an application that keeps a
+  `jti` against a replay keeps it until then. A reason is `malformed`, `algorithm`, `signature`,
   `issuer`, `audience`, `expired`, `not_yet_valid`, `too_old`, or `unavailable` when the key set could not be had.
   Neither the token nor a claim reaches a log. A step gets no `verify`.
 - **The key set is the framework's request**, outside the relay's egress: a `GET` with `redirect: 'manual'` (a 3xx or
   any status but 200 is a failure), at most 64 KiB, within 3 s. Each isolate keeps the sets it received, by URL, and
-  never shares a request under way. A token whose `kid` the set lacks refetches at most once a minute; a set older
-  than 1 h is refreshed; a refresh that fails or answers no usable key keeps the set it had, which still verifies for
-  24 h past its age, then answers `unavailable`. A set keeps only the keys of a declared algorithm.
-- It runs where the handler runs: in process on Bun, in the Worker on Cloudflare. The test kit takes a stand-in for
-  the key set's network (`jwksFetch`), which no production adapter sets.
+  never shares a request under way. With no set held, a fetch that failed is not repeated for a minute, and tokens
+  meanwhile are `unavailable` (a fetch its own request ended does not count). A token whose `kid` the set lacks
+  refetches at most once a minute; a set older than 1 h is refreshed; a refresh that fails or answers no usable key
+  keeps the set it had, which still verifies for 24 h past its age, then answers `unavailable`. Of two fetches, the
+  newer set is kept and answered, whichever finishes last. A set keeps only usable keys of a declared algorithm: an
+  RSA key of at least 2048 bits, a point on P-256.
+- It runs where the handler runs: in process on Bun, in the Worker on Cloudflare. Both refuse to start a relay whose
+  declared issuers, with the build's defaults, differ from the approved artifact's in any field. The test kit takes a
+  stand-in for the key set's network (`jwksFetch`), which no production adapter sets.
 - The approval diff shows each issuer the relay trusts. An issuer added, or its `iss`, key set or algorithms changed,
   widens with closer review: whoever holds such a token reaches the handler. A longer `maxAgeMs` widens; a removed
   issuer and a shorter `maxAgeMs` narrow.

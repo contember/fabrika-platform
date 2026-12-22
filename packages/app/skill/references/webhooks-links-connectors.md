@@ -482,8 +482,8 @@ export const deploys = app.relay('/deploys', {
 - `ctx.verify.<name>(token, { audience })` never throws for the token. It answers `{ ok: true, claims, acceptedUntil }`
   or `{ ok: false, reason }`: `malformed`, `algorithm`, `signature`, `issuer`, `audience`, `expired`,
   `not_yet_valid`, `too_old`, or `unavailable` when the issuer's keys could not be had (answer 503, not 401).
-  `audience` is the one `aud` this relay expects, compared exactly; name a value only this relay uses. The checks
-  allow a 30 s clock skew. Never log the token or a claim.
+  `audience` is the one `aud` this relay expects, compared exactly; name a value only this relay uses. `exp`, `nbf`
+  and a future `iat` allow a 30 s clock skew; `maxAgeMs` is a strict cutoff. Never log the token or a claim.
 - The token proves who the issuer says the caller is, nothing more: decide what that caller may do in a step, from
   the claims (`repository` and `ref` above) and the application's data. A token can be presented again until it
   expires: to accept one only once, record its `jti` in a step and keep it until `acceptedUntil` (ms).

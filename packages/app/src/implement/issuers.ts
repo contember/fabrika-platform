@@ -5,17 +5,20 @@
 
 import type { RelayIssuerAlgorithm, RelayIssuerArtifact } from '@fabrika/auth-core'
 import type { JsonValue } from '@fabrika/db'
-import { compactVerify, decodeProtectedHeader, errors as joseErrors, importJWK, type KeyLike } from 'jose'
+import { base64url, compactVerify, decodeProtectedHeader, errors as joseErrors, importJWK, type KeyLike } from 'jose'
 import { z } from 'zod/v4'
 import type { RelayTokenRefusal, RelayTokenVerdict } from '../contract/context'
+import { RELAY_ISSUER_LIMITS } from '../contract/defaults'
 import { deadline, readBoundedBytes } from './bounded'
 import { platformCall } from './egress'
 
 /** What a verification tolerates of the clocks, and the longest token it reads. */
 export const ISSUER_TOKEN_LIMITS = {
-	/** Allowed between the issuer's clock and this one, for `exp`, `nbf` and a future `iat`. */
+	/** Allowed between the issuer's clock and this one, for `exp`, `nbf` and a future `iat`; the maximum age has none. */
 	clockSkewMs: 30_000,
 	maxTokenLength: 16 * 1024,
+	/** The latest `exp`, `iat` or `nbf` read, 9999-12-31T23:59:59Z in seconds: past it a time is malformed. */
+	maxTimeSeconds: 253_402_300_799,
 } as const
 
 /** The bounds of an issuer's key set: one fetch, how often it is fetched again, and how long it is trusted. */
@@ -29,6 +32,8 @@ export const JWKS_LIMITS = {
 	/** How long past `maxAgeMs` a set whose refreshes keep failing still verifies; then every token is `unavailable`. */
 	staleGraceMs: 86_400_000,
 	maxKeys: 32,
+	/** The shortest RSA modulus kept; jose refuses to verify with a shorter one. */
+	minRsaBits: 2048,
 } as const
 
 /** How the key set is fetched: the global `fetch` in production, a stand-in in the test kit (`jwksFetch`). */
@@ -51,6 +56,8 @@ interface HeldSet {
 interface SourceState {
 	set: HeldSet | null
 	lastAttemptAt: number
+	/** When a fetch last failed for a reason other than its own request's end: with no set held, none starts for an interval. */
+	lastFailureAt: number
 	fetches: number
 }
 
@@ -102,6 +109,40 @@ export function issuerVerifiers(
 }
 
 /**
+ * Whether a relay's declared issuers, with the defaults the build fills in, are exactly the approved ones, field by
+ * field: the evaluated declaration must not trust another `iss`, key set, algorithm or age than the approval showed.
+ */
+export function declaredIssuersApproved(approved: Readonly<Record<string, RelayIssuerArtifact>> | undefined, declared: unknown): boolean {
+	const approvedIssuers = approved ?? {}
+	const entries = declared === undefined ? [] : typeof declared === 'object' && declared !== null ? Object.entries(declared) : null
+	if (entries === null || entries.length !== Object.keys(approvedIssuers).length) {
+		return false
+	}
+	return entries.every(([name, value]) => {
+		const expected = Object.hasOwn(approvedIssuers, name) ? approvedIssuers[name] : undefined
+		if (expected === undefined || typeof value !== 'object' || value === null) {
+			return false
+		}
+		const issuer: unknown = Reflect.get(value, 'issuer')
+		const jwks: unknown = Reflect.get(value, 'jwks')
+		const algorithms: unknown = Reflect.get(value, 'algorithms') ?? RELAY_ISSUER_LIMITS.defaultAlgorithms
+		const maxAgeMs: unknown = Reflect.get(value, 'maxAgeMs') ?? RELAY_ISSUER_LIMITS.defaultMaxAgeMs
+		return issuer === expected.issuer && jwks === expected.jwks && maxAgeMs === expected.maxAgeMs
+			&& sameAlgorithms(algorithms, expected.algorithms)
+	})
+}
+
+/** The same algorithms in any order, each once, as the build's sorted list holds them. */
+function sameAlgorithms(declared: unknown, approved: readonly RelayIssuerAlgorithm[]): boolean {
+	if (!Array.isArray(declared)) {
+		return false
+	}
+	const listed: readonly unknown[] = declared
+	return listed.length === approved.length && new Set(listed).size === listed.length
+		&& listed.every((algorithm) => approved.some((known) => known === algorithm))
+}
+
+/**
  * The relay's `ctx.verify`, bound to the request's signal: `ctx.verify.<name>(token, { audience })`. A missing or empty
  * audience is the handler's mistake, not the token's, and throws.
  */
@@ -121,8 +162,8 @@ const refused = (reason: RelayTokenRefusal): RelayTokenVerdict => ({ ok: false, 
 
 /**
  * Verifies `token` for `audience`: the signature by a key of the issuer's set and one of its declared algorithms, `iss`
- * exactly, `aud` exactly (a string, never a list), `exp` required, `nbf` when present, `iat` required and not older
- * than `maxAgeMs`, each time within the clock skew. Never throws for a token fault.
+ * exactly, `aud` exactly (a string, never a list), `exp` required, `nbf` when present, `iat` required, those three
+ * within the clock skew, and `iat` not older than `maxAgeMs`, a strict cutoff. Never throws for a token fault.
  */
 export async function verifyToken(
 	registry: JwksRegistry,
@@ -148,7 +189,10 @@ export async function verifyToken(
 	if (algorithm === undefined) {
 		return refused('algorithm')
 	}
-	const kid = typeof header.kid === 'string' ? header.kid : null
+	if (header.kid !== undefined && typeof header.kid !== 'string') {
+		return refused('malformed')
+	}
+	const kid = header.kid ?? null
 	const state = stateOf(registry, issuer)
 	let candidates: readonly HeldKey[]
 	try {
@@ -199,19 +243,24 @@ function checkClaims(
 	if (claims['iss'] !== issuer.issuer) return refused('issuer')
 	// A list of audiences is refused even when it holds this one: the token was minted for more than this relay.
 	if (claims['aud'] !== audience) return refused('audience')
-	const exp = claims['exp']
-	const iat = claims['iat']
-	const nbf = claims['nbf']
-	if (!isTime(exp) || !isTime(iat) || (nbf !== undefined && !isTime(nbf))) return refused('malformed')
-	const acceptedUntil = exp * 1000 + clockSkewMs
+	const exp = timeMs(claims['exp'])
+	const iat = timeMs(claims['iat'])
+	const nbf = claims['nbf'] === undefined ? null : timeMs(claims['nbf'])
+	if (exp === null || iat === null || (claims['nbf'] !== undefined && nbf === null)) return refused('malformed')
+	const acceptedUntil = exp + clockSkewMs
 	if (now >= acceptedUntil) return refused('expired')
-	if ((nbf !== undefined && nbf * 1000 > now + clockSkewMs) || iat * 1000 > now + clockSkewMs) return refused('not_yet_valid')
-	if (now - iat * 1000 > issuer.maxAgeMs) return refused('too_old')
+	if ((nbf !== null && nbf > now + clockSkewMs) || iat > now + clockSkewMs) return refused('not_yet_valid')
+	// The age is a strict cutoff, with no skew: `maxAgeMs` is the approved bound itself.
+	if (now - iat > issuer.maxAgeMs) return refused('too_old')
 	return { ok: true, claims, acceptedUntil }
 }
 
-function isTime(value: JsonValue | undefined): value is number {
-	return typeof value === 'number' && Number.isFinite(value)
+/** A NumericDate in ms, a safe integer; `null` for one that is no number, negative or past `maxTimeSeconds`. */
+function timeMs(value: JsonValue | undefined): number | null {
+	if (typeof value !== 'number' || !Number.isFinite(value) || value < 0 || value > ISSUER_TOKEN_LIMITS.maxTimeSeconds) {
+		return null
+	}
+	return Math.floor(value * 1000)
 }
 
 function matching(set: HeldSet, algorithm: RelayIssuerAlgorithm, kid: string | null): readonly HeldKey[] {
@@ -223,15 +272,15 @@ function stateOf(registry: JwksRegistry, issuer: RelayIssuerArtifact): SourceSta
 	const key = `${issuer.algorithms.join(',')} ${issuer.jwks}`
 	let state = registry.sources.get(key)
 	if (state === undefined) {
-		state = { set: null, lastAttemptAt: Number.NEGATIVE_INFINITY, fetches: 0 }
+		state = { set: null, lastAttemptAt: Number.NEGATIVE_INFINITY, lastFailureAt: Number.NEGATIVE_INFINITY, fetches: 0 }
 		registry.sources.set(key, state)
 	}
 	return state
 }
 
 /**
- * The set to verify with: fetched when none was received, refreshed when past its age (at most once an interval), and
- * kept when the refresh fails, until it is `staleGraceMs` past its age.
+ * The set to verify with: fetched when none was received, unless a fetch failed within the interval; refreshed when
+ * past its age (at most once an interval), and kept when the refresh fails, until it is `staleGraceMs` past its age.
  */
 async function currentSet(
 	registry: JwksRegistry,
@@ -239,6 +288,9 @@ async function currentSet(
 	issuer: RelayIssuerArtifact,
 	signal: AbortSignal | undefined,
 ): Promise<HeldSet> {
+	if (state.set === null && registry.now() - state.lastFailureAt < JWKS_LIMITS.refetchIntervalMs) {
+		throw new JwksUnavailable()
+	}
 	let set = state.set ?? await refresh(registry, state, issuer, signal)
 	if (registry.now() - set.fetchedAt > JWKS_LIMITS.maxAgeMs && registry.now() - state.lastAttemptAt >= JWKS_LIMITS.refetchIntervalMs) {
 		try {
@@ -255,9 +307,22 @@ async function currentSet(
 
 /**
  * Fetches the set: only the declared URL, no redirect followed, a 200 within the byte bound and the deadline, holding at
- * least one key of a declared algorithm. Anything else throws before the held set changes, so it never replaces a good one.
+ * least one usable key of a declared algorithm. Anything else throws before the held set changes, so it never replaces a
+ * good one, and records the failure unless the request that started it ended. Answers the newest set held, which a
+ * later fetch that finished first may have put there.
  */
 async function refresh(registry: JwksRegistry, state: SourceState, issuer: RelayIssuerArtifact, signal: AbortSignal | undefined): Promise<HeldSet> {
+	try {
+		return await fetchSet(registry, state, issuer, signal)
+	} catch (error) {
+		if (error instanceof JwksUnavailable && signal?.aborted !== true) {
+			state.lastFailureAt = registry.now()
+		}
+		throw error
+	}
+}
+
+async function fetchSet(registry: JwksRegistry, state: SourceState, issuer: RelayIssuerArtifact, signal: AbortSignal | undefined): Promise<HeldSet> {
 	const started = ++state.fetches
 	state.lastAttemptAt = registry.now()
 	const budget = deadline(JWKS_LIMITS.timeoutMs, signal)
@@ -288,11 +353,10 @@ async function refresh(registry: JwksRegistry, state: SourceState, issuer: Relay
 	if (keys.length === 0) {
 		throw new JwksUnavailable()
 	}
-	const set: HeldSet = { keys, fetchedAt: registry.now(), fetch: started }
 	if (state.set === null || state.set.fetch < started) {
-		state.set = set
+		state.set = { keys, fetchedAt: registry.now(), fetch: started }
 	}
-	return set
+	return state.set
 }
 
 const jwk = z.looseObject({
@@ -311,7 +375,8 @@ const jwkSet = z.looseObject({ keys: z.array(z.unknown()).max(JWKS_LIMITS.maxKey
 
 /**
  * The verifying keys of a set, each rebuilt from its public fields alone and imported for the one algorithm its type
- * signs with, when declared: an RSA key for RS256, a P-256 key for ES256. A key that does not parse or import is left out.
+ * signs with, when declared: an RSA key of at least `minRsaBits` for RS256, a point on P-256 for ES256. A key that does
+ * not parse, import or meet that is left out, so a set of only such keys is no set.
  */
 async function signingKeys(body: Uint8Array, algorithms: readonly RelayIssuerAlgorithm[]): Promise<HeldKey[]> {
 	let json: unknown
@@ -342,8 +407,8 @@ async function importKey(key: z.infer<typeof jwk>, algorithms: readonly RelayIss
 		return null
 	}
 	const fields = algorithm === 'RS256'
-		? key.n === undefined || key.e === undefined ? null : { kty: 'RSA', n: key.n, e: key.e }
-		: key.x === undefined || key.y === undefined
+		? key.n === undefined || key.e === undefined || !longEnoughModulus(key.n) ? null : { kty: 'RSA', n: key.n, e: key.e }
+		: key.x === undefined || key.y === undefined || !onP256(key.x, key.y)
 		? null
 		: { kty: 'EC', crv: 'P-256', x: key.x, y: key.y }
 	if (fields === null) {
@@ -355,6 +420,52 @@ async function importKey(key: z.infer<typeof jwk>, algorithms: readonly RelayIss
 	} catch {
 		return null
 	}
+}
+
+/** The bytes of a base64url field; `null` when it is none. */
+function bytesOf(field: string): Uint8Array | null {
+	try {
+		return base64url.decode(field)
+	} catch {
+		return null
+	}
+}
+
+function longEnoughModulus(n: string): boolean {
+	const bytes = bytesOf(n)
+	if (bytes === null) {
+		return false
+	}
+	const start = bytes.findIndex((byte) => byte !== 0)
+	const first = start === -1 ? undefined : bytes[start]
+	if (first === undefined) {
+		return false
+	}
+	return (bytes.length - start - 1) * 8 + (32 - Math.clz32(first)) >= JWKS_LIMITS.minRsaBits
+}
+
+const P256_PRIME = BigInt('0xffffffff00000001000000000000000000000000ffffffffffffffffffffffff')
+const P256_B = BigInt('0x5ac635d8aa3a93e7b3ebbd55769886bc651d06b0cc53b0f63bce3c3e27d2604b')
+
+/** Whether `(x, y)` is a point of P-256 (y² = x³ − 3x + b mod p), each coordinate 32 bytes below p. */
+function onP256(xField: string, yField: string): boolean {
+	const x = coordinate(xField)
+	const y = coordinate(yField)
+	if (x === null || y === null) {
+		return false
+	}
+	const p = P256_PRIME
+	const mod = (value: bigint) => ((value % p) + p) % p
+	return mod(y * y) === mod(x * x * x - BigInt(3) * x + P256_B)
+}
+
+function coordinate(field: string): bigint | null {
+	const bytes = bytesOf(field)
+	if (bytes === null || bytes.length !== 32) {
+		return null
+	}
+	const value = BigInt(`0x${Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join('')}`)
+	return value < P256_PRIME ? value : null
 }
 
 /** The payload as a JSON object, deep-frozen; `null` when it is not one. */
