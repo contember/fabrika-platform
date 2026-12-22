@@ -1,6 +1,8 @@
 // The names of an environment's objects and the objects of one deploy: who reads which secret, who reaches what, and what
 // is refused.
 
+import { applyObject, kubernetesClient } from '@fabrika/kubernetes'
+import { fakeKubernetes } from '@fabrika/kubernetes/testing'
 import { describe, expect, test } from 'bun:test'
 import { GCP_APP_ID_MAX } from '../authoring'
 import { gcpImageRepository } from '../build'
@@ -51,7 +53,10 @@ describe('the names', () => {
 			expect(() => gcpEnvironmentResources(wrong, 'prod')).toThrow('the application id')
 			expect(() => gcpEnvironmentResources('notes', wrong)).toThrow('the environment name')
 		}
-		expect(() => gcpRunResources('notes', 'prod', 'run-1')).toThrow('the run token')
+		// A version 1 token ends in its machine's id, the same for every run.
+		for (const token of ['run-1', '019b0d2e-7c4a-1f3e-9a61-5d2c8e4b1f07']) {
+			expect(() => gcpRunResources('notes', 'prod', token)).toThrow('the run token')
+		}
 	})
 
 	test('of every id the contract takes name an image too', () => {
@@ -110,15 +115,16 @@ describe('the objects of a deploy', () => {
 		expect(text(migration)).not.toContain('FABRIKA_APP_RUNTIME_DATABASE_URL')
 	})
 
-	test("only the namespace's proxy reaches the server, and nothing reaches the migration", () => {
+	test("under the namespace's default-deny, only its proxy reaches the server and nothing reaches the migration", () => {
 		expect(workloads.ingressPolicy).toMatchObject({
+			metadata: { labels: resources.labels },
 			spec: {
 				podSelector: { matchLabels: resources.selector },
 				ingress: [{ from: [{ podSelector: { matchLabels: { 'fabrika/component': 'proxy' } } }], ports: [{ port: 3000 }] }],
 			},
 		})
 		expect(workloads.service).toMatchObject({ spec: { type: 'ClusterIP', selector: resources.selector, ports: [{ port: 3000, targetPort: 3000 }] } })
-		// The Job's pods carry another component, so neither selector takes them.
+		// The Job's pods carry another component, so neither selector takes them, and the default-deny is all they have.
 		expect(workloads.migration?.job).toMatchObject({ spec: { template: { metadata: { labels: { 'fabrika/component': 'migration' } } } } })
 	})
 
@@ -130,6 +136,29 @@ describe('the objects of a deploy', () => {
 				template: { spec: { containers: [{ command: ['sh', '-c', `'sh' '${MIGRATE[1]}' && 'sh' '${CHECK[1]}'`] }] } },
 			},
 		})
+	})
+
+	test('applied again from the same values in another order change nothing', async () => {
+		const fake = fakeKubernetes(['fabrika-main'])
+		const client = kubernetesClient({ credentials: fake.credentials, fetch: fake.fetch })
+		const reversed = (values: Readonly<Record<string, string>>) => Object.fromEntries(Object.entries(values).reverse())
+		const { environment, secrets } = input()
+		const again = gcpWorkloads(input({ environment: reversed(environment), secrets: reversed(secrets) }))
+		const addresses = {
+			ingressPolicy: {
+				group: 'networking.k8s.io',
+				version: 'v1',
+				resource: 'networkpolicies',
+				namespace: 'fabrika-main',
+				name: resources.ingressPolicy,
+			},
+			service: { group: '', version: 'v1', resource: 'services', namespace: 'fabrika-main', name: resources.service },
+			deployment: { group: 'apps', version: 'v1', resource: 'deployments', namespace: 'fabrika-main', name: resources.deployment },
+		} as const
+		for (const kind of ['ingressPolicy', 'service', 'deployment'] as const) {
+			const first = await applyObject(client, 'Objects.Apply', addresses[kind], workloads[kind])
+			expect(await applyObject(client, 'Objects.Apply', addresses[kind], again[kind])).toEqual(first)
+		}
 	})
 
 	test('an application without a database or secrets has no migration and no Secret', () => {

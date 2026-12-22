@@ -31,7 +31,8 @@ bun test
   that admits named pods (never an empty selector), a Deployment (`RollingUpdate` with `maxUnavailable: 0`, ten
   revisions kept for a revert), a ClusterIP Service, a Job (no retry, a deadline, gone a day after it ends) and an
   immutable Secret. Every pod runs under the restricted Pod Security Standard as a non-root user, with no service
-  account token mounted and no service links, its image by digest only and its requests equal to its limits. An input
+  account token mounted and no service links, its image by digest only and its requests equal to its limits. A dollar
+  sign in a plain variable or a command is sent as two, since Kubernetes rewrites `$(NAME)` and `$$` there. An input
   of another form is refused by the argument's name, never its value.
 - **`workloads.ts`**: what a deploy reads and does: `applyObject`, `createObject` (`exists` when its own earlier create
   landed), `deleteObject`, `rolloutState` (as `kubectl rollout status` reads one: progressing until the controller

@@ -12,10 +12,12 @@
 // - The provisioning credential (`FABRIKA_APP_DATABASE_URL`, ADR-0017) is in the migration's Secret only. The server
 //   reads `FABRIKA_APP_RUNTIME_DATABASE_URL`, so no application process holds the credential that creates roles.
 // - Every run writes Secrets of its own, and a Secret never changes. A pod that restarts reads the values its version was
-//   deployed with, and a revert brings the old values back with the old template. The deploy removes the ones no kept
-//   version names.
-// - The pods admit traffic from their namespace's proxy only (ADR-0022), on the server's port. The migration's pods admit
-//   none: neither the Service nor the policy selects them.
+//   deployed with, and a revert brings the old values back with the old template. The deploy removes the
+//   server's ones no kept version names. No version names the migration's, which holds the credential that creates roles:
+//   the deploy deletes it as soon as the Job has ended, whatever the outcome, and a later one what a cut-off run left.
+// - The namespace's default-deny policy (`denyIngressPolicy`) is a condition of these objects, not one of them: it comes
+//   with the namespace, and no deploy runs without it. Under it the server's pods admit their namespace's proxy only
+//   (ADR-0022), on the server's port, and the migration's pods admit nothing, because this policy does not name them.
 //
 // UNVERIFIED: that the kubelet's probes pass a NetworkPolicy that does not name them (GKE's documentation says a node
 // always reaches its own pods), and that Autopilot takes the requested CPU and memory as they are; no cluster was used.
@@ -99,7 +101,8 @@ function variables(environment: Values, secrets: Values, secret: string): readon
 export function commandInOrder(commands: readonly (readonly string[])[]): readonly string[] {
 	const [only] = commands
 	if (only !== undefined && commands.length === 1) return only
-	// Every word in single quotes, where a shell reads nothing but the quote itself.
+	// Every word in single quotes, where a shell reads nothing but the quote itself. Kubernetes' own rewriting of `$(NAME)`,
+	// which would come before the shell, is the renderer's to escape.
 	const quoted = commands.map((command) => command.map((word) => `'${word.replaceAll("'", `'\\''`)}'`).join(' '))
 	return ['sh', '-c', quoted.join(' && ')]
 }
@@ -166,6 +169,7 @@ export function gcpWorkloads(input: GcpWorkloadInput): GcpWorkloads {
 		ingressPolicy: allowIngressPolicy({
 			namespace,
 			name: resources.ingressPolicy,
+			labels: resources.labels,
 			to: resources.selector,
 			from: PROXY_SELECTOR,
 			port: GCP_APPLICATION_PORT,
