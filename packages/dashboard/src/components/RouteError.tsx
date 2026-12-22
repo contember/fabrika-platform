@@ -1,6 +1,6 @@
-import { useEffect, useState } from 'react'
+import { useState } from 'react'
 import { ApiError } from '../lib/api'
-import { isChunkLoadError, retryChunkLoadOnce } from '../lib/chunk-retry'
+import { isChunkLoadError, useChunkRetry } from '../lib/chunk-retry'
 import { GateScreen, type GateTone } from './GateScreen'
 import { Icon, type IconName } from './Icon'
 
@@ -86,10 +86,7 @@ export function RouteError({ error }: RouteErrorProps) {
 	const code = error instanceof ApiError && error.httpStatus !== 0 ? error.httpStatus ?? null : null
 	const [failedAt] = useState(() => new Date().toLocaleTimeString())
 	const status = code === null ? null : `Status ${code} · at ${failedAt}`
-	const chunk = isChunkLoadError(error)
-	useEffect(() => {
-		if (chunk) retryChunkLoadOnce(() => window.sessionStorage, location.pathname, Date.now(), () => location.reload())
-	}, [chunk])
+	useChunkRetry(error)
 
 	return (
 		<GateScreen icon={icon} tone={tone} title={title} {...(status === null ? {} : { status })}>

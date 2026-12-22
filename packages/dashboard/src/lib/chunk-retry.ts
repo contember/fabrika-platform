@@ -1,3 +1,5 @@
+import { useEffect } from 'react'
+
 /**
  * A page's code chunk failed to load: the browser's dynamic import rejected. Each engine words it differently
  * (Chromium "Failed to fetch dynamically imported module", Firefox "error loading dynamically imported module",
@@ -28,4 +30,13 @@ export function retryChunkLoadOnce(storage: () => Storage, page: string, now: nu
 	}
 	reload()
 	return true
+}
+
+/** For an error screen: whether `error` is a failed chunk load, which reloads the page once while the screen shows. */
+export function useChunkRetry(error: Error): boolean {
+	const chunk = isChunkLoadError(error)
+	useEffect(() => {
+		if (chunk) retryChunkLoadOnce(() => window.sessionStorage, location.pathname, Date.now(), () => location.reload())
+	}, [chunk])
+	return chunk
 }

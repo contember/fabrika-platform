@@ -1,5 +1,6 @@
 import { Outlet } from '@buzola/router'
 import { GateScreen } from '../../components/GateScreen'
+import { useChunkRetry } from '../../lib/chunk-retry'
 
 export default function OperationsLayout() {
 	return (
@@ -11,11 +12,19 @@ export default function OperationsLayout() {
 }
 
 // The plane's own outage screen, not RouteError: an Operations outage must read as bounded to this plane.
-function OperationsUnavailable({ error }: { error: unknown }) {
-	const message = error instanceof Error ? error.message : 'The Operations page could not be loaded.'
+// A code chunk that failed to load says nothing of Operations, so it is no outage: the console retries it once.
+function OperationsUnavailable({ error }: { error: Error }) {
+	if (useChunkRetry(error)) {
+		return (
+			<GateScreen icon="globe" tone="run" title="Network error" context="Operations plane">
+				<p>Couldn't load this page. Check your connection and try again.</p>
+				<button type="button" onClick={() => location.reload()}>Retry</button>
+			</GateScreen>
+		)
+	}
 	return (
 		<GateScreen icon="globe" tone="run" title="Operations is unavailable" context="Operations plane">
-			<p className="error-text">{message}</p>
+			<p className="error-text">{error.message}</p>
 			<button type="button" onClick={() => location.reload()}>Retry connection</button>
 		</GateScreen>
 	)
