@@ -35,8 +35,9 @@ const runtimeNameRefusal = (name: string): Error =>
 /**
  * Refuse a name an application secret may not take on Zerops: a framework-only one, one the runtime reads, or one in
  * Zerops' own prefix. A secret becomes a variable of the service whose init commands hold the provisioning credential, so
- * whoever may manage the application's secrets would run code beside it. Deleting a secret checks only the first, so a secret stored before a name joined the others stays
- * removable. An application variable needs no such rule: on Zerops it only fills a placeholder the repository declared.
+ * whoever may manage the application's secrets would run code beside it. Deleting a secret checks only the first, so a
+ * secret stored before a name joined the others stays removable. An application variable needs no such rule: on Zerops it
+ * only fills a placeholder the repository declared.
  */
 export function assertApplicationSecretName(name: string): void {
 	assertAuthoredManagedName(name)

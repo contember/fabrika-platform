@@ -1,7 +1,7 @@
 // Who schedules the jobs on Bun (ADR-0080): `FABRIKA_JOBS_SCHEDULE` and its generation as `serveContract` reads them.
 // No backend: the process schedule itself runs in process-schedule.test.ts.
 
-import { jobScheduleOf } from '@fabrika/app/bun'
+import { jobScheduleOf, scheduledJobs } from '@fabrika/app/bun'
 import { isFrameworkVariableName } from '@fabrika/auth-core'
 import { describe, expect, test } from 'bun:test'
 import { BootError } from '../implement/boot'
@@ -38,6 +38,13 @@ describe('FABRIKA_JOBS_SCHEDULE', () => {
 		expect(refusal({ FABRIKA_JOBS_SCHEDULE: 'process', FABRIKA_JOBS_SCHEDULE_GENERATION: 'later' })).toContain('is not a lowercase UUID')
 		expect(refusal({ FABRIKA_JOBS_SCHEDULE_GENERATION: GENERATION })).toContain("is not 'process'")
 		expect(refusal({ FABRIKA_JOBS_SCHEDULE: 'crontab', FABRIKA_JOBS_SCHEDULE_GENERATION: GENERATION })).toContain("is not 'process'")
+	})
+
+	test('the process that keeps the schedule has a scanner for the file scan, and under crontab the job run brings its own', () => {
+		const booted = scheduledJobs({ generation: GENERATION })
+		expect(booted.jobSchedule).toEqual({ generation: GENERATION })
+		expect(booted.scanner).toBeDefined()
+		expect(scheduledJobs(undefined)).toEqual({})
 	})
 
 	test('a refusal quotes no value it read', () => {

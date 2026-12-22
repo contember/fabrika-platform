@@ -76,7 +76,8 @@ bun test
 - **`application-files.ts`** and its client **`azure/blob-containers.ts`**: the container and the identity of an
   environment with files, made by its deploy before the build. **The role's scope is that one container**: Azure would
   accept the whole account from Control, so nothing but this client and its test holds it. The app alone runs as the
-  identity, never the migration job. A file kind with `scan: true` is refused.
+  identity, never the migration job. A file kind with `scan: true` is scanned in the app's
+  process by the ClamAV `containerImage` puts into the image, in a container of `AZURE_SCAN_CPU`.
 - **`application-database.ts`**: what a deploy takes of its namespace's server. **The provisioning URL goes into the
   migration job's secrets alone**; the app gets the runtime role's. A deploy whose server does not serve is refused
   before it builds, by what Azure answers, because the placement it is given predates Control's republish.

@@ -59,6 +59,7 @@ export {
 export {
 	AZURE_APP_CPU,
 	AZURE_APP_REPLICAS,
+	AZURE_SCAN_CPU,
 	azureAppValues,
 	type AzureControlClients,
 	type AzureControlProviderOptions,

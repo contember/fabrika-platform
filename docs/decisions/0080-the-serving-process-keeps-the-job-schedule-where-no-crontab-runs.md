@@ -97,7 +97,9 @@ We will let the Bun serving process keep the schedule when the platform says no 
 6. **Virus signatures refresh without the crontab.** A provider that writes the variable for an application with a
    `scan: true` kind refreshes the ClamAV signatures itself (a `freshclam` daemon beside Bun in the image, or the
    provider's own schedule), or refuses that application until it does. The framework's scan pass is unchanged: it
-   still refuses stale signatures.
+   still refuses stale signatures. The container image takes the first way (`containerImage`): its start script runs
+   `freshclam` in the background at start and twice a day, then becomes the application's process. The serving process
+   brings the scanner with the schedule, since it runs the scan pass itself.
 7. **The recipe drops the crontab lines.** `contractRecipe` gains `schedule: 'crontab' | 'process'` (default
    `crontab`). With `process` its `jobs` stay listed for the provider's records but are rendered into no crontab, and
    `fabrika job run <name>` stays available for an operator's one-off run.

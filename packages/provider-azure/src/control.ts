@@ -5,7 +5,8 @@
 // What this first version deploys, and what it refuses before anything is sent:
 // - A contract application. No source maps: the deploy reports its artifacts `not_applicable`.
 // - One with files keeps them in a container of its own (`application-files.ts`), which its process opens as an identity of
-//   its own. A framework release that cannot, and files that wait for a malware scan, are refused.
+//   its own. A framework release that cannot is refused. Files with `scan: true` are scanned in that process by the ClamAV
+//   the image carries, whose signatures the container refreshes itself, and its container is twice the size.
 // - One with jobs runs them in its serving process (ADR-0080), of which one replica always runs. A framework release
 //   that would ignore the schedule is refused. A rollout that failed is not followed by a deploy of the previous release
 //   (item 3 there): until the operator deploys again, the failed revision may run jobs too.
@@ -85,7 +86,12 @@ import { azureEnvironmentFiles, type AzureEnvironmentResources, azureEnvironment
 import { azureRunAttempt } from './run-attempt'
 import { azureSecretName } from './workloads'
 
-/** vCPU of every workload's container and the replicas of every app, until an application's size is authored. */
+/**
+ * vCPU of a scanning application's containers, for the 2 GiB of memory they bring: one `clamscan` loads about 1 GB of
+ * signatures beside the application, and one killed for memory leaves every file quarantined.
+ */
+export const AZURE_SCAN_CPU = 1
+/** vCPU of every other workload's container and the replicas of every app, until an application's size is authored. */
 export const AZURE_APP_CPU = 0.5
 export const AZURE_APP_REPLICAS = 1
 /** Where the build unpacks the source and where the image runs it; the runtime stage's user (the Bun image's `bun`). */
@@ -191,8 +197,8 @@ const bindingOf = (binding: ProviderSourceBinding | undefined): { readonly priva
 const KEEPS_JOB_SCHEDULE_SINCE = '0.9.0-dev.34'
 
 /**
- * The first framework release that opens files in Blob Storage as a managed identity and takes the identity endpoint's
- * variables out of the application's reach. It is the release after the source version when this lands.
+ * The first framework release that opens files in Blob Storage as a managed identity, takes the identity endpoint's
+ * variables out of the application's reach, and scans files in the serving process. It is the release after the source version when this lands.
  */
 const STORES_FILES_ON_AZURE_SINCE = '0.9.0-dev.110'
 
@@ -216,8 +222,6 @@ function refuseUnsupported(access: ProviderEnvironment['access']): NonNullable<P
 	if (Object.keys(contract.jobs).length > 0 && !releaseFrom(applicationRelease(access), KEEPS_JOB_SCHEDULE_SINCE)) {
 		throw new Error(`azure: an application with jobs is deployed on Azure from @fabrika/app ${KEEPS_JOB_SCHEDULE_SINCE} on: raise its pin`)
 	}
-	// Nothing refreshes the scanner's signatures here, so every such file would wait for its verdict for ever.
-	if (contractScansFiles(contract)) throw new Error('azure: a contract whose files are scanned (`scan: true`) is not deployed on Azure yet')
 	if (contractHasFiles(contract) && !releaseFrom(applicationRelease(access), STORES_FILES_ON_AZURE_SINCE)) {
 		throw new Error(`azure: an application with files is deployed on Azure from @fabrika/app ${STORES_FILES_ON_AZURE_SINCE} on: raise its pin`)
 	}
@@ -245,8 +249,11 @@ export function checkAzureNamespaceTarget(namespace: ProviderDeploymentNamespace
  */
 const IDENTITY_ENDPOINT_NAMES: ReadonlySet<string> = new Set(['IDENTITY_ENDPOINT', 'IDENTITY_HEADER', 'MSI_ENDPOINT', 'MSI_SECRET'])
 
-/** At `0` Bun checks no server's certificate. Not in the shared list, which Zerops applies to applications that already run. */
-const TLS_CHECK_SWITCH = 'NODE_TLS_REJECT_UNAUTHORIZED'
+/**
+ * What decides which server's certificate Bun accepts: none is checked, or another authority is trusted too. Kept to
+ * Azure, because the shared list applies to applications that already run.
+ */
+const TLS_TRUST_NAMES: ReadonlySet<string> = new Set(['NODE_TLS_REJECT_UNAUTHORIZED', 'NODE_EXTRA_CA_CERTS'])
 
 /**
  * The app's plain values and the values it reads as secrets. Plain: the managed variables that carry no credential,
@@ -270,7 +277,7 @@ export function azureAppValues(
 		if (isFrameworkVariableName(name)) throw new Error(`azure: \`${name}\` is a variable the platform manages; rename the application's own`)
 		if (IDENTITY_ENDPOINT_NAMES.has(name)) throw new Error(`azure: \`${name}\` is a variable Azure sets in a container; rename the application's own`)
 		// Both are kept in Control, not in the repository: such a value would run code, or move traffic, that no commit shows.
-		if (isRuntimeVariableName(name) || name === TLS_CHECK_SWITCH) {
+		if (isRuntimeVariableName(name) || TLS_TRUST_NAMES.has(name)) {
 			throw new Error(`azure: \`${name}\` is read by the runtime itself; delete it, or rename it if the application's code reads it`)
 		}
 	}
@@ -422,6 +429,7 @@ export function createAzureControlProvider(options: AzureControlProviderOptions)
 			const clients = clientsOf(target)
 			const hasDatabase = contractHasDatabase(access.contract)
 			const hasFiles = contractHasFiles(access.contract)
+			const scansFiles = contractScansFiles(access.contract)
 			const database: AzureDatabaseValues = hasDatabase
 				? azureDatabaseValues(input.app.id, databaseKey, azureNamespaceDatabaseServer(installation, placement))
 				: { server: {}, init: {} }
@@ -441,7 +449,7 @@ export function createAzureControlProvider(options: AzureControlProviderOptions)
 					sourceMaps: false,
 					jobs: [],
 					files: hasFiles,
-					scan: false,
+					scan: scansFiles,
 				},
 				baseImage: options.baseImage,
 				spaCommands: [],
@@ -482,7 +490,7 @@ export function createAzureControlProvider(options: AzureControlProviderOptions)
 					filesIdentity: fileNames?.identity ?? null,
 					// The migrations read nothing of the application's own secrets.
 					initSecrets: database.init,
-					cpu: AZURE_APP_CPU,
+					cpu: scansFiles ? AZURE_SCAN_CPU : AZURE_APP_CPU,
 					minReplicas: AZURE_APP_REPLICAS,
 					maxReplicas: AZURE_APP_REPLICAS,
 				},

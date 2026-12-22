@@ -985,7 +985,8 @@ deal_attachments: {
   reads them. On Zerops the platform writes the four into the generated run section as `${<host>_…}`
   references to the application's one `object-storage` service, which must be a bucket the platform created for it. A
   job run (`fabrika job run`) gets ClamAV's `clamscan` from `PATH` as its scanner; on Zerops the build installs it for
-  a contract with a `scan: true` kind (see [Zerops platform](zerops-platform.md)). On Cloudflare the store is the
+  a contract with a `scan: true` kind (see [Zerops platform](zerops-platform.md)). A serving process that keeps the job
+  schedule itself (ADR-0080) scans with the same `clamscan`, which its image carries. On Cloudflare the store is the
   environment's R2 bucket (`FABRIKA_FILES`), and a `scan: true` kind is refused at deploy and at boot: no scanner runs
   there.
 - A public procedure with a file field also needs `admission.rate.bytesPerHour`, a challenge and scanning kinds
