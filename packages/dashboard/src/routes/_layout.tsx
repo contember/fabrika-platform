@@ -667,9 +667,7 @@ function Navigation(
 			{sections.map((section) => (
 				<div className="nav-section" key={section.label}>
 					<div className="nav-section-label">{section.label}</div>
-					{section.items.map((item) => (
-						<NavLink key={item.to} item={item} pathname={pathname} count={item.to === 'approvals' ? waiting : null} />
-					))}
+					{section.items.map((item) => <NavLink key={item.to} item={item} pathname={pathname} count={item.to === 'approvals' ? waiting : null} />)}
 				</div>
 			))}
 			{withSettings && settings !== null && (

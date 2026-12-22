@@ -24,7 +24,7 @@ const item = (over: Partial<WaitingItem> = {}): WaitingItem => ({
 const grant = (over: Partial<WaitingGrant> = {}): WaitingGrant => ({ status: 'pending', expiresAt: NOW + 3_600, requestedBy: OTHER, ...over })
 
 describe('what waits for the viewer', () => {
-	test('a parked deploy is the viewer\'s until they gave its first approval of two', () => {
+	test("a parked deploy is the viewer's until they gave its first approval of two", () => {
 		expect(mayDecideDeploy(deploy(), ME)).toBe(true)
 		expect(mayDecideDeploy(deploy({ partialApproval: { principalId: ME, label: 'me', approvedAt: 1 } }), ME)).toBe(false)
 		expect(mayDecideDeploy(deploy({ partialApproval: { principalId: OTHER, label: 'other', approvedAt: 1 } }), ME)).toBe(true)
@@ -44,7 +44,7 @@ describe('what waits for the viewer', () => {
 		expect(mayDecideDeploy(deploy({ partialApproval: { principalId: ME, label: 'me', approvedAt: 1 } }), null)).toBe(true)
 	})
 
-	test('a grant request is another administrator\'s to decide, and only while it is open', () => {
+	test("a grant request is another administrator's to decide, and only while it is open", () => {
 		expect(mayDecideGrant(grant(), ME, NOW)).toBe(true)
 		expect(mayDecideGrant(grant({ requestedBy: ME }), ME, NOW)).toBe(false)
 		expect(mayDecideGrant(grant({ expiresAt: NOW - 1 }), ME, NOW)).toBe(false)
