@@ -18,6 +18,7 @@
 	"references": [
 		{ "path": "./tsconfig.lib.json" },
 		{ "path": "../app/tsconfig.lib.json" },
+		{ "path": "../kubernetes/tsconfig.lib.json" },
 		{ "path": "../provider-contract/tsconfig.lib.json" }
 	]
 }

@@ -14,7 +14,17 @@ bun test
 
 ## Modules
 
-- **`index.ts`**: `GCP_PROVIDER`, the id an authored config and an envelope carry.
+- **`codecs.ts`**: `GCP_PROVIDER` and what Control persists. The app target (project, region, cluster, Artifact
+  Registry repository, all installation-wide; nothing of one environment's own, which is derived from its ids, and not
+  the Kubernetes namespace, which is its Fabrika namespace's), the artifact (the contract's digest and health path), the
+  namespace target (its Kubernetes namespace and sizing), the run checkpoint (`buildToken`, `buildId`,
+  `migrationRequested`, `rolloutRequested` with `previousRevision`, `generation`, `revertRequested`: a marker recorded
+  before each submitting call, the id or generation answered after it; the migration Job's name is derived from
+  `buildToken`).
+- **`authoring.ts`**: `defineApp({ id })` and `isGcpAppConfig`: the config `authoredAppProvider` reads as `gcp`, under
+  the contract's app id rule and at most `GCP_APP_ID_MAX` characters, so every Kubernetes name of its environments fits.
+- **`google/forms.ts`**: the forms of Google's identifiers (project, region, cluster, repository, build id), one home
+  for the codecs and the clients.
 
 ## Invariants
 
