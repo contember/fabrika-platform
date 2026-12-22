@@ -16,13 +16,13 @@
 #
 # The base image is pinned by digest (the tag beside it is a label only), the exact release of `.bun-version`.
 
-FROM oven/bun:1.4.4-alpine@sha256:4cf82f5686b196504fe119db3fcd9185b191f82ece82c40680e597228ec6070a AS build
+FROM oven/bun:1.5.0-alpine@sha256:bea4cd5490fe87a19d533a163a6aa58f94c99c62362df050bed12b6503e1e4d1 AS build
 WORKDIR /app
 COPY . .
 RUN bun install --frozen-lockfile --filter './packages/*'
 RUN bun run --filter @fabrika/dashboard build
 
-FROM oven/bun:1.4.4-alpine@sha256:4cf82f5686b196504fe119db3fcd9185b191f82ece82c40680e597228ec6070a
+FROM oven/bun:1.5.0-alpine@sha256:bea4cd5490fe87a19d533a163a6aa58f94c99c62362df050bed12b6503e1e4d1
 WORKDIR /app
 COPY --from=build /app/package.json /app/bun.lock ./
 COPY --from=build /app/node_modules ./node_modules

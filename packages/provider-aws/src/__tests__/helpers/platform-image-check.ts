@@ -6,8 +6,8 @@
 //   build's checkout of the release commit is, its `.git` aside (`platform.Dockerfile.dockerignore` keeps it out there).
 // - The image is built by the commit's recipe (`AWS_SERVICES_DOCKERFILE`) for linux/amd64, as `AWS_IMAGES_BUILDSPEC`
 //   builds it, so the recipe's own ignore file decides the context, as it does in the build.
-// - The image must hold the console Control serves (`packages/dashboard/dist/index.html`) and each service's entry, and
-//   run as the unprivileged user. The image is removed afterwards.
+// - The image must hold the console Control serves (`packages/dashboard/dist/index.html`) and each service's entry, run
+//   as the unprivileged user, and hold the Bun release `.bun-version` names. The image is removed afterwards.
 
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -50,7 +50,11 @@ async function main(): Promise<void> {
 		}
 		const user = await read(['docker', 'run', '--rm', '--platform', 'linux/amd64', '--entrypoint', 'id', TAG, '-un'])
 		if (user !== 'bun') throw new Error(`the services' image runs as ${user ?? 'an unknown user'}, not bun`)
-		console.info(`platform image: built for linux/amd64; it holds the console and each service's entry, and runs as bun`)
+		// Docker follows the recipe's digest, whatever tag stands beside it: the Bun inside is what counts.
+		const pinned = (await Bun.file(join(context, '.bun-version')).text()).trim()
+		const held = await read(['docker', 'run', '--rm', '--platform', 'linux/amd64', '--entrypoint', 'bun', TAG, '--version'])
+		if (held !== pinned) throw new Error(`the services' image runs Bun ${held ?? 'of an unknown version'}, and .bun-version names ${pinned}`)
+		console.info(`platform image: built for linux/amd64; it holds the console and each service's entry, and runs as bun on Bun ${held}`)
 	} finally {
 		await read(['docker', 'image', 'rm', TAG])
 		await rm(context, { recursive: true, force: true })

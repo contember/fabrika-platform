@@ -31,7 +31,7 @@ FROM golang:1.25-alpine@sha256:1ae0735f00daffa3aaf1363a5184c0d2dc55c78e3db4ec702
 RUN CGO_ENABLED=0 GOBIN=/out go install github.com/caddyserver/caddy/v2/cmd/caddy@v2.10.2
 
 # The exact release of `.bun-version`: a newer Bun rewrites the lockfile, which `--frozen-lockfile` refuses.
-FROM oven/bun:1.4.4-alpine@sha256:4cf82f5686b196504fe119db3fcd9185b191f82ece82c40680e597228ec6070a AS build
+FROM oven/bun:1.5.0-alpine@sha256:bea4cd5490fe87a19d533a163a6aa58f94c99c62362df050bed12b6503e1e4d1 AS build
 WORKDIR /src
 COPY . .
 RUN bun install --frozen-lockfile --filter './packages/*'
