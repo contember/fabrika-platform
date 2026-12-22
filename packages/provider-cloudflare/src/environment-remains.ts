@@ -11,10 +11,19 @@ import { applicationPrefix, foreignApplication, isUnderPrefix, remoteEnvironment
 import { accountQueues } from './resource-ownership'
 import { cloudflareEnvelope, cloudflareList, cloudflareResult, proxyScriptName, scriptUrl, type WorkerSecretsOptions } from './worker-secrets'
 
-const objectNamespacesSchema = z.array(z.object({ script: z.string(), class: z.string() }).passthrough())
+/** `CLOUDFLARE_APPLICATION_CLASS` of `@fabrika/app/build`, which reads the filesystem. */
+const APPLICATION_CLASS = 'FabrikaApplication'
+
+/** Cloudflare's code for a script the account does not hold; a 404 with any other says nothing about it. */
+const NO_SUCH_WORKER = 10007
+
+const settingsSchema = z.object({ bindings: z.array(z.unknown()) }).passthrough()
+const objectNamespacesSchema = z.array(
+	z.object({ name: z.string(), script: z.string().nullish(), class: z.string().nullish() }).passthrough(),
+)
 const databasesSchema = z.array(z.object({ name: z.string() }).passthrough())
 const bucketsSchema = z.object({ buckets: z.array(z.object({ name: z.string() }).passthrough()) }).passthrough()
-const cursorSchema = z.object({ cursor: z.string().optional() }).passthrough()
+const bucketsInfoSchema = z.object({ cursor: z.string().optional(), per_page: z.number().int().min(1).optional() }).passthrough()
 
 const BUCKETS_PER_PAGE = 1000
 
@@ -30,14 +39,18 @@ export interface EnvironmentRemainsInput {
  * The first thing found of the environment, named for a person, or null when the account holds none: its Worker and
  * proxy, a resource its oblaka state records whatever its name, and a Durable Object namespace, R2 bucket, D1 database, KV namespace
  * or queue under `<prefix><env>-<app>`. A name of another registered deployment is skipped: the deploy's bounds refuse it.
+ *
+ * The application's config may author its Worker's name, which Control does not know, and the deploy takes over any Worker
+ * of that name the installation deployed, whatever application it was. So an application database in this env under a name
+ * no other registered deployment holds counts too.
  */
 export async function environmentRemains(options: WorkerSecretsOptions, input: EnvironmentRemainsInput, signal: AbortSignal): Promise<string | null> {
 	const { self, installation } = input
 	const namePrefix = options.namePrefix ?? ''
 	const env = remoteEnvironment(namePrefix, self.env)
 	const prefix = applicationPrefix(namePrefix, self)
-	const own = (names: readonly string[]): string | undefined =>
-		names.find((name) => isUnderPrefix(name, prefix) && foreignApplication(name, { self, installation, namePrefix }) === null)
+	const isForeign = (name: string): boolean => foreignApplication(name, { self, installation, namePrefix }) !== null
+	const own = (names: readonly string[]): string | undefined => names.find((name) => isUnderPrefix(name, prefix) && !isForeign(name))
 
 	for (const script of [prefix, proxyScriptName(self.app, env)]) {
 		if (await workerExists(options, script, signal)) return `the Worker \`${script}\``
@@ -49,8 +62,13 @@ export async function environmentRemains(options: WorkerSecretsOptions, input: E
 		const [recorded] = (await recordedResources(options, { namespace, env }, signal)).keys()
 		if (recorded !== undefined) return `a record of \`${recorded}\` in the deploy state \`${namespace}\``
 	}
-	const object = own(await objectScripts(options, signal))
+	const objects = await objectNamespaces(options, signal)
+	const object = own(objects.map(({ holder }) => holder))
 	if (object !== undefined) return `a Durable Object namespace of the Worker \`${object}\``
+	const reachable = objects.find(({ holder, application }) => application && holder.startsWith(`${env}-`) && !isForeign(holder))
+	if (reachable !== undefined) {
+		return `the application database of the Worker \`${reachable.holder}\`, which no registered application is named after, so this deploy could run on it`
+	}
 	const bucket = own(await bucketNames(options, prefix, signal))
 	if (bucket !== undefined) return `the R2 bucket \`${bucket}\``
 	const database = own(await databaseNames(options, signal))
@@ -63,17 +81,26 @@ export async function environmentRemains(options: WorkerSecretsOptions, input: E
 }
 
 async function workerExists(options: WorkerSecretsOptions, script: string, signal: AbortSignal): Promise<boolean> {
+	const what = `reading the Worker ${script}`
 	const url = `${scriptUrl(options, script)}/settings`
-	return await cloudflareResult(options, `reading the Worker ${script}`, url, { method: 'GET', nullOn: 404, signal }) !== null
+	const result = await cloudflareResult(options, what, url, { method: 'GET', nullOnCode: NO_SUCH_WORKER, signal })
+	if (result === null) return false
+	if (!settingsSchema.safeParse(result).success) throw new Error(`cloudflare: ${what}: unexpected response`)
+	return true
 }
 
-async function objectScripts(options: WorkerSecretsOptions, signal: AbortSignal): Promise<readonly string[]> {
+/** Each Durable Object namespace by the Worker that holds it, or by its own name when the account names no Worker. */
+async function objectNamespaces(
+	options: WorkerSecretsOptions,
+	signal: AbortSignal,
+): Promise<ReadonlyArray<{ readonly holder: string; readonly application: boolean }>> {
 	const what = 'listing the Durable Object namespaces'
 	const namespaces = objectNamespacesSchema.safeParse(
 		await cloudflareList(options, what, `${accountUrl(options)}/workers/durable_objects/namespaces`, signal),
 	)
 	if (!namespaces.success) throw new Error(`cloudflare: ${what}: unexpected response`)
-	return namespaces.data.map(({ script }) => script)
+	// A namespace of an unknown class may be an application's.
+	return namespaces.data.map((item) => ({ holder: item.script ?? item.name, application: (item.class ?? APPLICATION_CLASS) === APPLICATION_CLASS }))
 }
 
 async function databaseNames(options: WorkerSecretsOptions, signal: AbortSignal): Promise<readonly string[]> {
@@ -95,11 +122,11 @@ async function bucketNames(options: WorkerSecretsOptions, prefix: string, signal
 		if (cursor !== undefined) url.searchParams.set('cursor', cursor)
 		const envelope = await cloudflareEnvelope(options, what, url.toString(), { method: 'GET', signal })
 		const page = bucketsSchema.safeParse(envelope?.result)
-		const info = cursorSchema.safeParse(envelope?.result_info ?? {})
+		const info = bucketsInfoSchema.safeParse(envelope?.result_info ?? {})
 		if (!page.success || !info.success) throw new Error(`cloudflare: ${what}: unexpected response`)
 		names.push(...page.data.buckets.map(({ name }) => name))
 		const next = info.data.cursor === '' ? undefined : info.data.cursor
-		if (next === undefined && page.data.buckets.length >= BUCKETS_PER_PAGE) {
+		if (next === undefined && page.data.buckets.length >= (info.data.per_page ?? BUCKETS_PER_PAGE)) {
 			throw new Error(`cloudflare: ${what}: a full page does not say whether another follows`)
 		}
 		if (next !== undefined && next === cursor) throw new Error(`cloudflare: ${what}: the list repeats its cursor`)

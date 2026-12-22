@@ -160,6 +160,8 @@ export interface RunDeps {
 	provider: ControlProvider
 	lock: DeployLocks
 	leaseClock?: LeaseClock
+	/** Overridable for tests; how long the provider may take to say what it holds of an environment. */
+	environmentRemainsTimeoutMs?: number
 	/**
 	 * The clock a migrating deploy sets its deadline by and waits on for the new version (ADR-0069 §3), and a run's wait
 	 * for a running backup is measured by; real time by default.
@@ -1582,20 +1584,28 @@ const ENVIRONMENT_REMAINS_TIMEOUT_MS = 60_000
  * leaves its Worker and data at the provider. A provider that cannot tell, fails or does not answer in time reads as occupied.
  */
 async function environmentOccupied(
-	deps: Pick<RunDeps, 'provider' | 'repositories'>,
+	deps: Pick<RunDeps, 'provider' | 'repositories' | 'environmentRemainsTimeoutMs'>,
 	environment: ProviderEnvironment,
 	signal: AbortSignal,
 ): Promise<string | null> {
-	const deployed = await deps.repositories.runs.getLatestDeployedRun({ appId: environment.appId, env: environment.env })
+	// By its snapshot, which no dry run stores: a success from before the migration barrier recorded none.
+	const deployed = await deps.repositories.runs.getLatestSucceededRunWithSnapshot({ appId: environment.appId, env: environment.env })
 	if (deployed !== null) return `run ${deployed.id} already deployed it`
 	if (deps.provider.environmentRemains === undefined) return 'this provider cannot confirm it'
+	const timeoutMs = deps.environmentRemainsTimeoutMs ?? ENVIRONMENT_REMAINS_TIMEOUT_MS
+	const bounded = AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)])
+	// Raced, not only signalled: a provider that ignores its signal neither holds the run nor answers late.
+	const late = Promise.withResolvers<never>()
+	const abort = (): void => late.reject(new Error(`no answer within ${timeoutMs} ms`))
+	bounded.addEventListener('abort', abort, { once: true })
 	try {
-		const bounded = AbortSignal.any([signal, AbortSignal.timeout(ENVIRONMENT_REMAINS_TIMEOUT_MS)])
-		const found = await deps.provider.environmentRemains({ environment, signal: bounded })
+		const found = await Promise.race([deps.provider.environmentRemains({ environment, signal: bounded }), late.promise])
 		return found === null ? null : `it still holds ${found}`
 	} catch (error) {
 		signal.throwIfAborted()
 		return `the provider could not tell (${failureReason(error)})`
+	} finally {
+		bounded.removeEventListener('abort', abort)
 	}
 }
 

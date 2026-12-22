@@ -495,7 +495,8 @@ this one import.
   first deploy change stored data without a restore point (ADR-0050, gate 17 in `docs/reference/security-deployment.md`).
   It reads the Worker and its proxy, the oblaka state, and the Durable Object namespaces, R2 buckets, D1 databases, KV
   namespaces and queues under `<prefix><env>-<app>`, less another registered deployment's (`foreignApplication`, the
-  bounds' own rule). A new kind of resource that stores data and outlives its Worker is added there.
+  bounds' own rule), and every `FabrikaApplication` namespace of the env that no other registered deployment is named
+  after, because the config may author the Worker's name and the deploy adopts any marked Worker of it. A new kind of resource that stores data and outlives its Worker is added there.
 - **Proxy invocation logs stay disabled.** The reserved handoff callback carries a one-time code in
   its query string, and Cloudflare's automatic invocation metadata is outside the proxy's redaction
   layer. Structured application logs remain enabled and redact request queries.

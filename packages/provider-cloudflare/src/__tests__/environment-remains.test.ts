@@ -1,3 +1,4 @@
+import { CLOUDFLARE_APPLICATION_CLASS } from '@fabrika/app/build'
 import type { ProviderEnvironment } from '@fabrika/provider-contract'
 import { describe, expect, test } from 'bun:test'
 import { cloudflareArtifact, cloudflareArtifactCodec, cloudflareStoredTargetCodec, createCloudflareControlProvider } from '..'
@@ -43,7 +44,8 @@ async function remains(account: FakeCloudflareAccount, asked: Asked = {}): Promi
 		runnerKey: 'key',
 		...(asked.namePrefix === undefined ? {} : { namePrefix: asked.namePrefix }),
 		installationApps: asked.installationApps
-			?? (() => Promise.resolve([{ app: 'crm', env: 'prod' }, { app: 'crm', env: 'stage' }, { app: 'crm-api', env: 'prod' }])),
+			?? (() =>
+				Promise.resolve([{ app: 'crm', env: 'prod' }, { app: 'crm', env: 'stage' }, { app: 'crm-api', env: 'prod' }, { app: 'crmx', env: 'prod' }])),
 		resolveSource: () => Promise.reject(new Error('not asked')),
 		prepareClone: () => Promise.reject(new Error('not asked')),
 		startRun: () => Promise.reject(new Error('not asked')),
@@ -86,6 +88,26 @@ describe('what a Cloudflare account holds of an environment', () => {
 		})
 	}
 
+	describe('an application database this deploy could take over under a Worker name its config authors', () => {
+		const namespaces = [{ id: 'n', script: 'prod-website', class: CLOUDFLARE_APPLICATION_CLASS }]
+		const website =
+			'the application database of the Worker `prod-website`, which no registered application is named after, so this deploy could run on it'
+
+		test('is found when its application was deleted, and when it is still registered under another id', async () => {
+			const account = { workers: { 'prod-website': ISSUER, 'prod-old-proxy': ISSUER }, namespaces }
+			for (const others of [[], [{ app: 'old', env: 'prod' }]]) {
+				const installationApps = () => Promise.resolve([{ app: 'crm', env: 'prod' }, ...others])
+				expect(await remains(account, { installationApps })).toBe(website)
+			}
+		})
+
+		test('is not one of another environment, of a registered application of that name, or of another class', async () => {
+			expect(await remains({ namespaces: [{ id: 'n', script: 'stage-website', class: CLOUDFLARE_APPLICATION_CLASS }] })).toBeNull()
+			expect(await remains({ namespaces }, { installationApps: () => Promise.resolve([{ app: 'website', env: 'prod' }]) })).toBeNull()
+			expect(await remains({ namespaces: [{ id: 'n', script: 'prod-website', class: 'Counter' }] })).toBeNull()
+		})
+	})
+
 	test('the names of an application that is no longer registered count, since nothing says whose they are', async () => {
 		const installationApps = () => Promise.resolve([{ app: 'crm', env: 'prod' }])
 		expect(await remains({ r2: ['prod-crm-api-files'] }, { installationApps })).toBe('the R2 bucket `prod-crm-api-files`')
@@ -103,14 +125,14 @@ describe('what a Cloudflare account holds of an environment', () => {
 
 	const reads = ['/settings', '/storage/kv/namespaces', '/durable_objects/namespaces', '/r2/buckets', '/d1/database', '/queues']
 	const failures: [string, () => Response][] = [
+		['a 404 of another cause', () => Response.json({ success: false, errors: [{ code: 7003, message: 'no route' }], result: null }, { status: 404 })],
+		['a success without a result', () => Response.json({ success: true, errors: [], result: null })],
 		['a refusal', () => Response.json({ success: false, errors: [{ code: 10000, message: 'Authentication error' }], result: null }, { status: 403 })],
 		['a server error', () => new Response('upstream', { status: 502 })],
 		['another shape', () => Response.json({ success: true, errors: [], result: { items: 1 } })],
 	]
 	for (const path of reads) {
 		for (const [name, response] of failures) {
-			// A Worker's settings are not read further than whether they answer.
-			if (path === '/settings' && name === 'another shape') continue
 			test(`${name} of ${path} is no answer`, async () => {
 				const api = fakeCloudflareApi({})
 				const fetch: CloudflareApiFetch = (url, init) => new URL(url).pathname.endsWith(path) ? Promise.resolve(response()) : api(url, init)
@@ -118,6 +140,40 @@ describe('what a Cloudflare account holds of an environment', () => {
 			})
 		}
 	}
+
+	const cutShort: [string, string, () => Response][] = [
+		[
+			'buckets that fill the page the answer states, with no cursor',
+			'/r2/buckets',
+			() =>
+				Response.json({ success: true, errors: [], result: { buckets: [{ name: 'x-prod-crm-files' }] }, result_info: { per_page: 1, total_count: 2 } }),
+		],
+		[
+			'an empty list that counts another page',
+			'/durable_objects/namespaces',
+			() => Response.json({ success: true, errors: [], result: [], result_info: { page: 1, per_page: 100, total_count: 0, total_pages: 2 } }),
+		],
+	]
+	for (const [name, path, response] of cutShort) {
+		test(`${name} are no answer`, async () => {
+			const api = fakeCloudflareApi({})
+			const fetch: CloudflareApiFetch = (url, init) => new URL(url).pathname.endsWith(path) ? Promise.resolve(response()) : api(url, init)
+			await expect(remains({}, { fetch })).rejects.toThrow('cloudflare: ')
+		})
+	}
+
+	test('a namespace the account names no Worker for counts by its own name, and does not disturb the rest', async () => {
+		const answering = (item: Record<string, unknown>): CloudflareApiFetch => {
+			const api = fakeCloudflareApi({})
+			return (url, init) =>
+				new URL(url).pathname.endsWith('/durable_objects/namespaces')
+					? Promise.resolve(Response.json({ success: true, errors: [], result: [item] }))
+					: api(url, init)
+		}
+		expect(await remains({}, { fetch: answering({ id: 'n', name: 'stage-x_Counter', script: null, class: 'Counter' }) })).toBeNull()
+		expect(await remains({}, { fetch: answering({ id: 'n', name: 'prod-crm_FabrikaApplication', script: null }) }))
+			.toContain('the application database of the Worker `prod-crm_FabrikaApplication`')
+	})
 
 	test('a registry that cannot be read and an aborted check are no answer', async () => {
 		await expect(remains({}, { installationApps: () => Promise.reject(new Error('registry down')) })).rejects.toThrow('registry down')

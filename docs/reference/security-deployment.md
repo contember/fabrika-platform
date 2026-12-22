@@ -76,18 +76,21 @@ What the Cloudflare check reads
 ([`environment-remains.ts`](../../packages/provider-cloudflare/src/environment-remains.ts)), with the name prefix of the
 installation:
 
-| What an environment can have                              | How it is found                                                                                    |
-| --------------------------------------------------------- | -------------------------------------------------------------------------------------------------- |
-| The application Worker and its proxy                      | `<env>-<app>` and `<env>-<app>-proxy`, read by name, whoever owns them                             |
-| The application's database (its Durable Object)           | Every Durable Object namespace of a Worker named `<env>-<app>` or `<env>-<app>-…`                  |
-| The files bucket, a relocated one included                | Every R2 bucket under the same names                                                               |
-| D1 databases, KV namespaces, queues the application added | Every one under the same names                                                                     |
-| Any of these, or a Worker, under a name outside its own   | The environment's record in the deploy state (`<app>-state` and a custom one), which outlives them |
+| What an environment can have                              | How it is found                                                                                                |
+| --------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------- |
+| The application Worker and its proxy                      | `<env>-<app>` and `<env>-<app>-proxy`, read by name, whoever owns them                                         |
+| The application's database (its Durable Object)           | Every Durable Object namespace of a Worker named `<env>-<app>` or `<env>-<app>-…`                              |
+| The files bucket, a relocated one included                | Every R2 bucket under the same names                                                                           |
+| D1 databases, KV namespaces, queues the application added | Every one under the same names                                                                                 |
+| An application database it could take over                | Every `FabrikaApplication` namespace of a Worker `<env>-…` that no other registered application is named after |
+| Any of these, or a Worker, under a name outside its own   | The environment's record in the deploy state (`<app>-state` and a custom one), which outlives them             |
 
 A name that belongs to another registered application (`<env>-<app>-api` of `<app>-api`) does not count; the deploy
-refuses to touch it. A private service's container is not looked for: it stores nothing, and the deploy refuses one that
-another Worker left. A Worker with a name outside `<env>-<app>` is missed only when its deploy state and its proxy were
-both removed by hand.
+refuses to touch it. An application's config may author its Worker's name, which Control does not know, and a deploy
+takes over any Worker of that name that this installation deployed. So an application database left in the same
+environment by a deleted application, or held under an authored name, counts for every new application there: delete that
+Worker, or deploy in two steps. A private service's container is not looked for: it stores nothing, and the deploy
+refuses one that another Worker left.
 
 The run is refused, as before, when any of these exists, when a read fails, is refused, does not parse or takes over 60
 seconds in all, and on a provider without the check. The refusal names what was found, or why the provider could not

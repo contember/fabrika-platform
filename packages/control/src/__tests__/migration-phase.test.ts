@@ -678,6 +678,12 @@ for (const backend of backends) {
 			)
 		})
 
+		test('a provider that ignores its signal and never answers is refused once its time is up', async () => {
+			const env = await open({ remains: () => new Promise(() => {}) })
+			const deps = (): RunDeps => ({ ...env.deps(), environmentRemainsTimeoutMs: 20 })
+			await refusedDrop({ ...env, deps }, `${FIRST_BARRIER_CAUSE}the provider could not tell (no answer within 20 ms)`)
+		})
+
 		test('a provider without the check is refused', async () => {
 			await refusedDrop(await open(), `${FIRST_BARRIER_CAUSE}this provider cannot confirm it`)
 		})
@@ -687,6 +693,8 @@ for (const backend of backends) {
 			await env.deployFirst()
 			await env.b.db.prepare('UPDATE app_envs SET domain = ? WHERE app_id = ? AND env = ?').bind('crm.example.com', APP, ENV).run()
 			const deployed = await env.b.repositories.runs.getLatestDeployedRun(TARGET)
+			// As a run that succeeded before runs recorded the barrier.
+			await env.b.db.prepare('UPDATE runs SET migration_barrier = NULL WHERE id = ?').bind(deployed?.id ?? '').run()
 			await refusedDrop(env, `${FIRST_BARRIER_CAUSE}run ${deployed?.id} already deployed it`)
 			expect(env.holders).toEqual([])
 		})

@@ -332,8 +332,9 @@ object's ledger and confirm the migration, so such a migration deploys only once
 barrier; without it Control refuses the run before any deploy and says what to do: give the environment a domain,
 raise the framework pin, or deploy once without that migration. One case needs no restore point: no deploy of the
 environment succeeded, and the provider confirms that it holds no Worker and no storage of it (`environmentRemains`,
-optional on the provider contract). Control's own records cannot confirm it: deleting an application deletes its runs,
-its data stays at the provider, and a record kept from now on would not know the ids deleted before it. Anything found,
+optional on the provider contract). Control's own records cannot confirm it: deleting an application deletes its runs
+and leaves its data at the provider, and even a record of every id ever deleted would miss a reinstalled Control, another
+installation in the account and a new id whose config names an old application's Worker. Anything found,
 an error, a timeout and a provider without the check are refused
 ([gate 17](../reference/security-deployment.md)). A dev environment's database is its workspace
 sandbox's, and nothing backs it up. A missing record
