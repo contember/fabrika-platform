@@ -42,7 +42,7 @@ bun test
   `proxy-hosts-presentation.ts` is what the operator reads of them; `host-records.ts` is a host's two DNS records and
   their lookup, for the platform's hosts too.
 - **`namespace-database.ts`**: `startAzureDatabase(input)` and `followAzureDatabase(input)`: the namespace's one
-  PostgreSQL server (`azure/postgres.ts`), made when a member's contract first has a table, recorded before its PUT.
+  PostgreSQL server (`azure/postgres.ts`), made when a member's contract first has a table or a job, recorded before its PUT.
   **Never put a server where one has served**: it would be empty under the old one's name. The administrator's password
   is derived from Control's `databaseKey`; it goes into the PUT and nowhere else.
 - **`workloads.ts`**: `azureWorkloads(input)`: the container app (the server alone on port 3000, internal TCP ingress,
@@ -68,7 +68,8 @@ bun test
 - **`control.ts`**: `createAzureControlProvider(options)`: the `ControlProvider`. The target is the installation's
   (Control's composition), never a registrant's; the Container Apps environment comes from the environment's
   namespace (`checkAzureNamespaceTarget`); secrets are the container app's own, carried by the revision's PUT. It
-  deploys a contract application without jobs or files. `packages/control/src/azure/` composes it into Control; no
+  deploys a contract application without files; its jobs run in the serving process (ADR-0080), so **an application
+  with a job never scales to zero and no older revision is ever reactivated**. `packages/control/src/azure/` composes it into Control; no
   installation runs that yet.
 - **`application-database.ts`**: what a deploy takes of its namespace's server. **The provisioning URL goes into the
   migration job's secrets alone**; the app gets the runtime role's. A deploy whose server does not serve is refused

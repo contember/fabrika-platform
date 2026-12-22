@@ -15,7 +15,7 @@ AWS got to "done" with: its own clients (ADR-0081), every installation stack ren
 `platform install|upgrade`, the platform's images built in the operator's account, the database setup, the namespace
 proxy, an OpenTofu module of what the operator applies with their own credentials, checked against the rendered stacks
 in CI with a mock provider (`tofu.live.test.ts`, gated on `FABRIKA_TEST_TOFU_BIN`), and coordinates an operator's
-module hands fabrika (ADR-0092 §3). Azure has the clients, the deploy of a contract application without jobs or files,
+module hands fabrika (ADR-0092 §3). Azure has the clients, the deploy of a contract application without files,
 the namespace's environment, a foundation template, and a build that pushes as Control
 ([azure-platform.md](../reference/azure-platform.md)). No installation runs yet.
 
@@ -44,16 +44,17 @@ In the order an operator meets them; each is done when its part of the reference
 5. **The public entry to applications is built and was never run**: a namespace's proxy, built from its pinned commit and
    its members' contracts, with their domains and managed certificates. Nothing moves the pin of a namespace that
    exists yet (item 8). An application's logs are kept, in a workspace of the applications' group.
-6. **A contract with jobs or files is refused.** One with a database is deployed on its namespace's Flexible Server, but
-   for migrations that need a backup first (item 8). Still to do are cron in the serving process (N7), files on the N6 store (its `FileObjectStore`), with the identity
-   endpoint kept from the application's own code.
+6. **A contract with files is refused.** One with a database is deployed on its namespace's Flexible Server, but for
+   migrations that need a backup first (item 8), and its jobs run in the serving process (N7). Still to do are files on
+   the N6 store (its `FileObjectStore`), with the identity endpoint kept from the application's own code.
 7. **No suite runs the module or the checks**: the OpenTofu module planned against a mock provider in CI (as
    provider-aws's `tofu` job does, with the lock file of item 1), and the reference page's live checks as a suite gated on `FABRIKA_LIVE_AZURE_*`
    that nothing in CI sets. Nor does CI run the server half of `packages/platform-node`'s `postgres-tls.test.ts`
    (`FABRIKA_TEST_POSTGRES_TLS_URL` and `_CA`), which holds that Bun checks a database server's certificate and name:
    a Bun upgrade could change it unseen.
 8. **Parity after a first installation**: an operator's move of a namespace's proxy to a newer platform commit (ADR-0045),
-   without which no fix of the proxy reaches a namespace that exists, the registry run's log relay, a backup before destructive migrations and the
+   without which no fix of the proxy reaches a namespace that exists, a deploy of the previous release after a rollout
+   that failed (ADR-0080 item 3), the registry run's log relay, a backup before destructive migrations and the
    backup view (N11), a restore runbook, the console's registration form (N10), `claimedResources`, removing a
    namespace's Azure resources, and a record of what an installation pays for at rest (as ADR-0095 for AWS).
 

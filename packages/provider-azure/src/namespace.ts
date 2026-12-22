@@ -220,7 +220,7 @@ export function azureNamespaceCapabilities(options: AzureNamespaceOptions): Prov
 				"Control creates the subnet, the managed environment, and the proxy with its first member's registration. Removing the namespace leaves them in place.",
 				`When no environment uses it, delete the proxy app ${resources.proxyApp}, the managed environment ${resources.managedEnvironment}, the subnet ${resources.subnet} and the identity ${resources.proxyIdentity}, in this order.`,
 				target.databaseState === undefined
-					? 'The first application with a table makes a PostgreSQL server for the namespace, which Azure bills for as long as it exists.'
+					? 'The first application with a table or a scheduled job makes a PostgreSQL server for the namespace, which Azure bills for as long as it exists.'
 					: `The PostgreSQL server ${database} is billed for as long as it exists and holds the data of every application here. Deleting it deletes its backups too. Its size can be changed in Azure: Control leaves it as it is.`,
 				...(target.databaseRefusal === undefined
 					? []
