@@ -6,7 +6,7 @@ import { type ProviderNamespaceCapabilities, ProviderNamespaceError, type Provid
 import { describe, expect, test } from 'bun:test'
 import { AzureError } from '../azure/arm'
 import type { BlobBlockWriter } from '../azure/blob-upload'
-import { checkWorkloadSpecs, type ContainerAppSpec, type ProvisioningState, type Revision } from '../azure/container-apps'
+import { type AppHost, checkWorkloadSpecs, type ContainerAppSpec, type ProvisioningState, type Revision } from '../azure/container-apps'
 import type { AzureNamespaceTarget } from '../codecs'
 import { azurePlatformModel } from '../installation/platform-model'
 import {
@@ -90,7 +90,7 @@ describe("a namespace proxy's app", () => {
 })
 
 /** An Azure whose proxy app has `revision` and `app`, and which takes the PUT unless `refused`. */
-function setup(change: { revision?: Revision | null; app?: ProvisioningState | null; refused?: AzureError } = {}) {
+function setup(change: { revision?: Revision | null; app?: ProvisioningState | null; hosts?: readonly AppHost[]; refused?: AzureError } = {}) {
 	const calls: string[] = []
 	const events = recorder(calls)
 	const specs: ContainerAppSpec[] = []
@@ -101,7 +101,10 @@ function setup(change: { revision?: Revision | null; app?: ProvisioningState | n
 			if (change.refused !== undefined) throw change.refused
 			return { provisioningState: 'inProgress' as const }
 		},
-		getContainerApp: async () => (change.app === undefined || change.app === null ? null : { provisioningState: change.app }),
+		getContainerApp: async () =>
+			change.app === undefined || change.app === null
+				? null
+				: { provisioningState: change.app, ...(change.hosts === undefined ? {} : { hosts: change.hosts }) },
 		getRevision: async (name: string, suffix: string) => {
 			calls.push(`getRevision ${name} ${suffix}`)
 			return change.revision === undefined ? SERVING : change.revision
@@ -146,6 +149,13 @@ describe("the rollout of a namespace proxy's app", () => {
 		}
 	})
 
+	test('a new revision keeps the hosts the app has, certificates and all', async () => {
+		const hosts: readonly AppHost[] = [{ host: 'notes.example.com', certificateId: '/a/certificate' }, { host: 'new.example.com' }]
+		const { specs, ensure } = setup({ app: 'succeeded', hosts })
+		await ensure(BUILT)
+		expect(specs.map(({ ingress }) => ingress)).toEqual([{ external: true, targetPort: AZURE_PROXY_PORT, hosts }])
+	})
+
 	test('a PUT that meets another operation on the app is waited for, any other refusal is not', async () => {
 		const refused = (status: number) => new AzureError('ContainerApps.CreateOrUpdate', 'Refused', status, null, false)
 		expect((await setup({ refused: refused(409) }).ensure(BUILT)).state).toBe('pending')
@@ -180,6 +190,11 @@ describe("a namespace proxy's republish", () => {
 			iam: IAM,
 			clients: {
 				apps,
+				edge: {
+					getEdge: async () => ({ defaultDomain: 'calmsea-12ab34cd.germanywestcentral.azurecontainerapps.io', verificationId: 'A1'.repeat(16) }),
+					getCertificate: async () => null,
+					putCertificate: async () => {},
+				},
 				blobWriter: () => writer,
 				acr: {
 					sourceUploadUrl: async () => ({ uploadUrl: 'https://store.example/upload', relativePath: 'source/abc.tar.gz' }),
@@ -197,6 +212,8 @@ describe("a namespace proxy's republish", () => {
 				},
 			},
 			source: { upload: async ({ commitSha, dataFile }) => ({ commitSha, dataFileSha256: sha256Hex(dataFile.contents) }) },
+			// The hosts' records are missing, so no host is put on the app: `proxy-hosts.test.ts` takes them further.
+			lookup: async () => [],
 			sleep: async (ms) => {
 				clock += ms
 			},
@@ -232,6 +249,23 @@ describe("a namespace proxy's republish", () => {
 		calls.length = 0
 		await wrapped.reconcile(input(target))
 		expect(calls.map((call) => call.split(' ')[0])).toEqual(['base', 'getRevision'])
+	})
+
+	test("the hosts' DNS records are recorded before anything is built", async () => {
+		const { input, wrapped } = capabilities()
+		const result = await wrapped.republish?.({ ...input(PLANNED), wait: 'started' })
+		expect(result === undefined ? undefined : targetOf(result.namespace)).toMatchObject({
+			proxyRunId: 'cf1',
+			proxyVerificationId: 'A1'.repeat(16),
+			proxyHosts: [{ host: 'notes.example.com', state: 'records' }],
+		})
+	})
+
+	test('more applications than the app holds secrets for are refused before a build', async () => {
+		const { calls, input, wrapped } = capabilities()
+		const members = Array.from({ length: 100 }, (_, index) => member({ appId: `app${index}`, domain: `app${index}.example.com` }))
+		expect((await failure(wrapped.reconcile(input(PLANNED, members)))).message).toContain('at most 99 applications')
+		expect(calls).toEqual(['base reconcile'])
 	})
 
 	test("Control's republish may answer once the build is started", async () => {

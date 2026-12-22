@@ -193,6 +193,7 @@ describe('an Azure namespace', () => {
 		const revision = { proxyAppFingerprint: 'c'.repeat(64), proxyAppToken: '0f8fad5b-d9cb-469f-a165-70867728950e' }
 		expect(() => capabilities.normalize(withTarget(image))).toThrow('never submitted')
 		expect(() => capabilities.normalize(withTarget(revision))).toThrow('never submitted')
+		expect(() => capabilities.normalize(withTarget({ proxyHosts: [{ host: 'notes.example.com', state: 'served' }] }))).toThrow('never submitted')
 		expect(() => capabilities.normalize(withTarget({ proxyRepository: 'someone/else' }))).toThrow('another repository')
 		const stored = withTarget({ ...older, ...image, ...revision })
 		expect(await capabilities.reconcile(mutation(stored))).toEqual(stored)

@@ -73,7 +73,10 @@ export interface AzureProxyBuildInput extends AzureProxyStepInput {
 export const azureProxyManifestFile = (namespaceId: string, members: readonly ProviderNamespaceMember[]): string =>
 	`${JSON.stringify(azureNamespaceProxyManifest(namespaceId, members), null, '\t')}\n`
 
-/** Whether the recorded image is of this manifest, with nothing newer in flight. */
+/**
+ * Whether the recorded image is of this manifest, with nothing newer in flight. Like the build below, it is matched by
+ * the manifest alone, because a pin never moves: whatever will move one has to drop the build and the image with it.
+ */
 export const azureProxyImageCurrent = (target: AzureNamespaceTarget, manifestSha256: string): boolean =>
 	target.proxyBuildToken === undefined && target.proxyImageManifestSha256 === manifestSha256
 

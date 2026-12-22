@@ -111,11 +111,30 @@ describe('the Azure codecs', () => {
 			{ proxyBuildToken: token, proxyBuildManifestSha256: 'b'.repeat(64), proxyRunId: 'cf1' },
 			{ proxyImageDigest: `sha256:${'a'.repeat(64)}`, proxyImageManifestSha256: 'b'.repeat(64) },
 			{ proxyAppFingerprint: 'c'.repeat(64), proxyAppToken: token },
+			{ proxyDomain: 'calmsea-12ab34cd.germanywestcentral.azurecontainerapps.io', proxyVerificationId: 'A1'.repeat(32) },
 		]
-		const whole: AzureNamespaceTarget = { ...namespace, ...parts[0], ...parts[1], ...parts[2], ...parts[3] }
+		const whole: AzureNamespaceTarget = {
+			...namespace,
+			...parts[0],
+			...parts[1],
+			...parts[2],
+			...parts[3],
+			...parts[4],
+			proxyHosts: [{ host: 'notes.example.com', state: 'served' }, { host: 'other.example.com', state: 'refused', reason: 'InvalidCustomHostName' }],
+		}
 		expect(roundTrip(azureNamespaceTargetCodec, whole)).toEqual({ decoded: whole, json: whole })
+		// A host carries nothing but its name, its state and a code.
+		for (
+			const host of [{ host: 'notes.example.com', state: 'lost' }, { host: 'notes', state: 'served' }, {
+				host: 'a.example.com',
+				state: 'refused',
+				reason: 'a b',
+			}]
+		) {
+			expect(refused(azureNamespaceTargetCodec, { ...whole, proxyHosts: [host] })).toContain('(proxyHosts.0.')
+		}
 		for (const part of parts) {
-			expect(azureNamespaceTargetCodec.decode({ ...namespace, ...part })).toEqual({ ...namespace, ...part })
+			expect(roundTrip(azureNamespaceTargetCodec, { ...namespace, ...part }).decoded).toEqual({ ...namespace, ...part })
 			for (const field of Object.keys(part)) {
 				expect(refused(azureNamespaceTargetCodec, { ...namespace, ...part, [field]: undefined })).toContain('(proxy')
 				expect(refused(azureNamespaceTargetCodec, { ...namespace, ...part, [field]: 'a b' })).toContain(`(${field})`)
@@ -170,7 +189,7 @@ describe('the Azure codecs', () => {
 		// A form with single hyphens counts characters, not groups: each is read at its bound and refused one past it.
 		const hyphened = (length: number): string => `${`a${'-b'.repeat(Math.floor(length / 2))}`.slice(0, length - 1)}c`
 		expect(hyphened(33)).toHaveLength(33)
-		expect(azureNamespaceTargetCodec.decode({ ...namespace, managedEnvironment: hyphened(32) })).toMatchObject({ sizing: 'cheap' })
+		expect(roundTrip(azureNamespaceTargetCodec, { ...namespace, managedEnvironment: hyphened(32) }).decoded).toMatchObject({ sizing: 'cheap' })
 		expect(refused(azureNamespaceTargetCodec, { ...namespace, managedEnvironment: hyphened(33) })).toContain('(managedEnvironment)')
 		expect(azureRunCheckpointCodec.decode({ buildToken: token, runId: hyphened(64) })).toMatchObject({ runId: hyphened(64) })
 		expect(refused(azureRunCheckpointCodec, { buildToken: token, runId: hyphened(65) })).toContain('(runId)')

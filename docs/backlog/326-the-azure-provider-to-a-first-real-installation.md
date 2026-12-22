@@ -41,8 +41,9 @@ In the order an operator meets them; each is done when its part of the reference
 4. **The installation's commands are built and were never run against a subscription**: `install`, `upgrade`, `admin`, and
    `init`, which makes the sidecar repository with its workflow and the deployer identity with a GitHub OIDC federated
    credential.
-5. **No namespace proxy**: no public entry to an application, no custom domains or managed certificates, no
-   `republish`. An application's logs are kept, in a workspace of the applications' group.
+5. **The public entry to applications is built and was never run**: a namespace's proxy, built from its pinned commit and
+   its members' contracts, with their domains and managed certificates. Nothing moves the pin of a namespace that
+   exists yet (item 8). An application's logs are kept, in a workspace of the applications' group.
 6. **A contract with a database, jobs or files is refused**: the environment's database in the Flexible Server, the
    provisioning credential in the migration job, cron in the serving process (N7), files on the N6 store
    (its `FileObjectStore`), with the identity endpoint kept from the application's own code.
@@ -51,7 +52,8 @@ In the order an operator meets them; each is done when its part of the reference
    that nothing in CI sets. Nor does CI run the server half of `packages/platform-node`'s `postgres-tls.test.ts`
    (`FABRIKA_TEST_POSTGRES_TLS_URL` and `_CA`), which holds that Bun checks a database server's certificate and name:
    a Bun upgrade could change it unseen.
-8. **Parity after a first installation**: the registry run's log relay, a backup before destructive migrations and the
+8. **Parity after a first installation**: an operator's move of a namespace's proxy to a newer platform commit (ADR-0045),
+   without which no fix of the proxy reaches a namespace that exists, the registry run's log relay, a backup before destructive migrations and the
    backup view (N11), a restore runbook, the console's registration form (N10), `claimedResources`, removing a
    namespace's Azure resources, and a record of what an installation pays for at rest (as ADR-0095 for AWS).
 

@@ -414,4 +414,16 @@ describe("the platform's edge", () => {
 		for (const pending of ['Pending', 'AWordNobodyListed', undefined]) expect(await read(pending)).toMatchObject({ state: 'pending' })
 		expect(await read('Failed')).toMatchObject({ state: 'failed' })
 	})
+
+	test('asks for a certificate Azure validates by the CNAME', async () => {
+		const { options, calls } = fakeArm('2026-07-01', { [`PUT ${CERTIFICATE}`]: () => ({ properties: { subjectName: HOSTS.iam } }) })
+		const edge = platformEdgeClient(options, FAKE_SCOPE)
+		await edge.putCertificate('fabrika-platform', 'iam-0123456789ab', { host: HOSTS.iam, location: 'germanywestcentral' })
+		expect(calls.map(({ body }) => body)).toEqual([
+			{ location: 'germanywestcentral', properties: { subjectName: HOSTS.iam, domainControlValidation: 'CNAME' } },
+		])
+		const bad = edge.putCertificate('fabrika-platform', 'iam-0123456789ab', { host: 'not a host', location: 'germanywestcentral' })
+		expect(await bad.then(() => '', String)).toContain('not a host')
+		expect(calls).toHaveLength(1)
+	})
 })

@@ -138,6 +138,7 @@ class Fake {
 					return { provisioningState: 'provisioned', runningState: 'running', healthState: 'healthy', active: true, trafficWeight: 100 }
 				},
 			},
+			edge: { getEdge: async () => null, getCertificate: async () => null, putCertificate: async () => {} },
 			blobWriter: () => this.writer,
 		}
 	}

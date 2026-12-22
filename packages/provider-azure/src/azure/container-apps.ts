@@ -28,6 +28,7 @@
 
 import { z } from 'zod'
 import { armClient, type ArmClientOptions, armResourcePath, type ArmScope, isNotFound } from './arm'
+import { DOMAIN } from './platform-edge'
 
 /** The API version of `Microsoft.App` the bodies below are written for. */
 export const CONTAINER_APPS_API_VERSION = '2026-07-01'
@@ -59,6 +60,9 @@ const IMAGE_BY_DIGEST = /^[a-z0-9]{5,50}\.azurecr\.io\/(?=[^@]{1,255}@)[a-z0-9]+
 const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]{0,254}$/
 /** A secret's name inside an app: lowercase letters, digits and single hyphens. */
 const SECRET_NAME = /^(?=.{1,63}$)[a-z0-9](?:-?[a-z0-9])*$/
+/** A certificate of a managed environment, one Azure manages or one an operator uploaded. Azure answers any case. */
+const CERTIFICATE_ID =
+	/^\/subscriptions\/[^/?#]{1,64}\/resourceGroups\/[^/?#]{1,90}\/providers\/Microsoft\.App\/managedEnvironments\/[^/?#]{1,64}\/(?:managedCertificates|certificates)\/[^/?#]{1,128}$/i
 /** A probe's path: an absolute path without a query. */
 const PROBE_PATH = /^\/[A-Za-z0-9._~/-]{0,255}$/
 const MAX_VALUE_BYTES = 64 * 1024
@@ -114,7 +118,12 @@ export interface ContainerAppSpec extends WorkloadSpec {
 	/** The suffix of the revision this PUT makes: `<app>--<suffix>`. */
 	readonly revisionSuffix: string
 	/** The port the ingress forwards to, and whether it is reachable from outside the environment. */
-	readonly ingress: { readonly external: boolean; readonly targetPort: number }
+	readonly ingress: {
+		readonly external: boolean
+		readonly targetPort: number
+		/** The custom hosts of an external app. A PUT sets them whole: one it leaves out is taken off the app. */
+		readonly hosts?: readonly AppHost[]
+	}
 	readonly minReplicas: number
 	readonly maxReplicas: number
 }
@@ -139,6 +148,15 @@ export interface ContainerApp {
 	readonly latestReadyRevisionName?: string
 	/** The custom hosts served with a certificate now, and the certificate's name; absent when there are none. */
 	readonly boundHosts?: readonly BoundHost[]
+	/** Every custom host of the app, as a PUT that keeps them has to repeat it; absent when there are none. */
+	readonly hosts?: readonly AppHost[]
+}
+
+export interface AppHost {
+	/** Lowercase. */
+	readonly host: string
+	/** The resource id of the certificate the host is bound with; absent while it is served without one. */
+	readonly certificateId?: string
 }
 
 export interface BoundHost {
@@ -270,7 +288,12 @@ const PROBE_TYPES: Readonly<Record<ContainerProbe['type'], string>> = { startup:
 function appOf(resource: z.infer<typeof appSchema>): ContainerApp {
 	const { provisioningState, latestRevisionName, latestReadyRevisionName, configuration } = resource.properties
 	// `Disabled` and no word at all are the two ways to have no binding; any other word is one.
-	const boundHosts = (configuration?.ingress?.customDomains ?? [])
+	const customDomains = configuration?.ingress?.customDomains ?? []
+	const hosts = customDomains.map(({ name, certificateId }): AppHost => ({
+		host: name.toLowerCase(),
+		...(certificateId == null || certificateId === '' ? {} : { certificateId }),
+	}))
+	const boundHosts = customDomains
 		.filter(({ bindingType }) => (bindingType ?? 'Disabled') !== 'Disabled')
 		.map(({ name, certificateId }) => ({ host: name.toLowerCase(), certificate: (certificateId ?? '').split('/').at(-1)?.toLowerCase() ?? '' }))
 	return {
@@ -278,6 +301,7 @@ function appOf(resource: z.infer<typeof appSchema>): ContainerApp {
 		...(latestRevisionName == null ? {} : { latestRevisionName }),
 		...(latestReadyRevisionName == null ? {} : { latestReadyRevisionName }),
 		...(boundHosts.length === 0 ? {} : { boundHosts }),
+		...(hosts.length === 0 ? {} : { hosts }),
 	}
 }
 
@@ -389,10 +413,24 @@ function workload(scope: ArmScope, spec: WorkloadSpec): {
 	}
 }
 
+/** An app's custom hosts as its ingress takes them: each unbound, or bound with its certificate. */
+function customDomainsBody(hosts: readonly AppHost[]): readonly Readonly<Record<string, unknown>>[] {
+	const names = new Set<string>()
+	return hosts.map(({ host, certificateId }) => {
+		if (!DOMAIN.test(host) || names.has(host)) throw new Error('Container Apps: a custom host is not one, or is there twice')
+		names.add(host)
+		if (certificateId === undefined) return { name: host, bindingType: 'Disabled' }
+		if (!CERTIFICATE_ID.test(certificateId)) throw new Error("Container Apps: a custom host's certificate is not one of an environment")
+		return { name: host, bindingType: 'SniEnabled', certificateId }
+	})
+}
+
 /** The body of a container app's PUT, every field checked; it throws on the first one that is not what the client sends. */
 function containerAppBody(scope: ArmScope, spec: ContainerAppSpec): Readonly<Record<string, unknown>> {
 	if (!REVISION_SUFFIX.test(spec.revisionSuffix)) throw new Error('Container Apps: the revision suffix is not one a deploy derives')
-	const { targetPort, external } = spec.ingress
+	const { targetPort, external, hosts = [] } = spec.ingress
+	if (!external && hosts.length > 0) throw new Error('Container Apps: an app inside its environment has no custom host')
+	const customDomains = customDomainsBody(hosts)
 	if (!Number.isInteger(targetPort) || targetPort < 1 || targetPort > 65_535) throw new Error('Container Apps: the target port is not a port')
 	const { minReplicas, maxReplicas } = spec
 	const counted = Number.isInteger(minReplicas) && Number.isInteger(maxReplicas)
@@ -413,7 +451,7 @@ function containerAppBody(scope: ArmScope, spec: ContainerAppSpec): Readonly<Rec
 				// picks the app by the `Host` header, which the proxy passes on from the browser, redirects to HTTPS and ends a
 				// request after 240 seconds.
 				ingress: external
-					? { external, targetPort, transport: 'http', allowInsecure: false }
+					? { external, targetPort, transport: 'http', allowInsecure: false, ...(customDomains.length === 0 ? {} : { customDomains }) }
 					: { external, targetPort, exposedPort: targetPort, transport: 'tcp' },
 				registries,
 				identitySettings,

@@ -1,24 +1,20 @@
-// The DNS records the platform's hosts need on Azure (`platform-proxy.ts` says why), and whether they are in place. They
-// are the operator's to make, in a zone fabrika does not reach.
+// The DNS records a host of a proxy needs on Azure, the platform's or a namespace's (`installation/platform-proxy.ts` says
+// why), and whether they are in place. They are the operator's to make, in a zone fabrika does not reach.
 
-import type { PlatformHosts, PlatformProxyService } from '@fabrika/installation-init'
 import { Resolver } from 'node:dns/promises'
-import type { PlatformEdge } from '../azure/platform-edge'
-import { AZURE_PROXY_APP } from './platform-proxy'
+import type { PlatformEdge } from './azure/platform-edge'
 
 export interface HostRecord {
-	readonly service: PlatformProxyService
 	readonly type: 'CNAME' | 'TXT'
 	readonly name: string
 	readonly value: string
 }
 
-/** Two records for each host: where it points, and Azure's code that says its zone's owner wants it there. */
-export const azureHostRecords = (hosts: PlatformHosts, edge: PlatformEdge): readonly HostRecord[] =>
-	(['iam', 'control', 'operations'] as const).flatMap((service): readonly HostRecord[] => [
-		{ service, type: 'CNAME', name: hosts[service], value: `${AZURE_PROXY_APP}.${edge.defaultDomain}` },
-		{ service, type: 'TXT', name: `asuid.${hosts[service]}`, value: edge.verificationId },
-	])
+/** The two records of `host`: where it points, and Azure's code that says its zone's owner wants it there. */
+export const hostRecords = (host: string, app: string, edge: PlatformEdge): readonly HostRecord[] => [
+	{ type: 'CNAME', name: host, value: `${app}.${edge.defaultDomain}` },
+	{ type: 'TXT', name: `asuid.${host}`, value: edge.verificationId },
+]
 
 /** Looks a name up: the values of its records of one type, none where it has none. */
 export type HostRecordLookup = (type: HostRecord['type'], name: string) => Promise<readonly string[]>
@@ -37,6 +33,9 @@ export const lookupHostRecord: HostRecordLookup = async (type, name) => {
 		throw new Error(`azure: the ${type} record of ${name} could not be looked up`)
 	}
 }
+
+/** `lookup`, for a caller to whom no answer is the same as no record. */
+export const lenientLookup = (lookup: HostRecordLookup): HostRecordLookup => (type, name) => lookup(type, name).catch(() => [])
 
 /** A name as DNS compares it: without regard to case, or to the dot it may end with. */
 const normalized = (value: string): string => value.toLowerCase().replace(/\.$/, '')

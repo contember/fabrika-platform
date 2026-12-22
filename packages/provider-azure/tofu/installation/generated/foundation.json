@@ -14,6 +14,8 @@
 			"Microsoft.App/managedEnvironments/read",
 			"Microsoft.App/managedEnvironments/write",
 			"Microsoft.App/managedEnvironments/join/action",
+			"Microsoft.App/managedEnvironments/managedCertificates/read",
+			"Microsoft.App/managedEnvironments/managedCertificates/write",
 			"Microsoft.Insights/diagnosticSettings/read",
 			"Microsoft.Insights/diagnosticSettings/write",
 			"Microsoft.OperationalInsights/workspaces/read",

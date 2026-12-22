@@ -31,10 +31,11 @@ environment's pull identity, and the deploy of a contract application without a 
 the certificates of its three hosts, `admin` admits the first administrator, and `init` makes the sidecar repository
 whose workflow upgrades the installation from then on.
 
-A namespace's proxy is built from the release's public commit and run as soon as the namespace has an application.
+A namespace's proxy is built from the release's public commit and run as soon as the namespace has an application. It
+serves each application on its domain, with a certificate Azure manages, once the domain's DNS records are in place
+("An application's domain").
 
-Not built: the public hosts of that proxy and their certificates. So today an application deployed into a namespace is
-not reachable on its domain: the proxy answers under Azure's generated name only, and every request there with a 404.
+Not built: an application's database, scheduled jobs and files.
 
 ## The foundation
 
@@ -218,10 +219,10 @@ restored database cannot be read, and no run makes a lost one anew.
 
 ## Control's rights
 
-- A custom role on the applications' resource group, made by the template, with the actions Control's clients call and no other:
-  reading and writing container apps and jobs, starting and stopping a job, managed environments, subnets of the
-  network, user-assigned identities, the setting that sends a namespace's logs to the group's workspace, and the
-  registry's runs with their source upload and log. It holds no wildcard, no delete, no role assignment, and nothing
+- A custom role on the applications' resource group, made by the template, with the actions Control's clients call and no
+  other: reading and writing container apps and jobs, starting and stopping a job, managed environments and their
+  managed certificates, subnets of the network, user-assigned identities, the setting that sends a namespace's logs to
+  the group's workspace, and the registry's runs with their source upload and log. It holds no wildcard, no delete, no role assignment, and nothing
   that writes the registry itself or reads a credential of it. It may read the workspace's shared keys, which Azure asks
   for with that setting; the workspace takes no key, and Control may not change that. Each action's name
   is from Microsoft's documentation and unverified: a wrong one refuses a call of Control's and grants nothing more.
@@ -263,23 +264,44 @@ foundation's outputs:
 ## A namespace
 
 A namespace is created through Control (the console; `fabrika namespace` has no Azure options yet), with the `cheap`
-preset and one option: the address prefix of its subnet, `{ "subnetPrefix": "10.80.1.0/27" }`, a /23 to /27 inside the virtual network's range that no
-other subnet overlaps (Azure refuses an overlap). Control makes the subnet and the managed environment and waits for
-it, which takes minutes. Removing a namespace deletes nothing in Azure: delete its proxy's app first (`p…`), then the
-managed environment, the subnet, and the pull identity of the proxy (`fabrika-proxy-…`). Removing an application
-environment likewise leaves its pull identity. Deleting either identity by hand leaves its role assignment on the registry: delete the assignment too
+preset and one option: the address prefix of its subnet, `{ "subnetPrefix": "10.80.1.0/27" }`, a /23 to /27 inside the
+virtual network's range that no other subnet overlaps (Azure refuses an overlap). Control makes the subnet and the
+managed environment and waits for it, which takes minutes.
+
+Removing a namespace deletes nothing in Azure: delete its proxy's app first (`p…`), then the managed environment, the
+subnet, and the pull identity of the proxy (`fabrika-proxy-…`). Removing an application environment likewise leaves its
+pull identity. Deleting either identity by hand leaves its role assignment on the registry: delete the assignment too
 (it shows there as an unknown principal).
 
 The logs of every namespace go to one Log Analytics workspace of the applications' group, `fabrika-applications`. Put no
 other Log Analytics workspace into that group: Control's role lets it read the keys of any workspace there.
+
+## An application's domain
+
+The namespace's proxy serves each application on the domain it was registered with. The namespace's page in the console
+shows where each domain stands and its two DNS records, which you make in the domain's zone:
+
+1. A CNAME of the domain straight to the proxy's name in Azure, not through a CDN's proxy. So the domain cannot be the
+   apex of its zone.
+2. A TXT record at `asuid.<domain>` with Azure's code.
+
+If the zone has CAA records, one must allow `digicert.com`. Once both records answer, reconcile the namespace: Control
+puts the domain on the proxy, asks Azure for the certificate and binds it, usually within minutes. Reconcile again if
+it is still waiting for its certificate. Until then the domain does not answer over HTTPS; the other domains are served
+meanwhile. Keep both records: Azure renews the certificate by them.
+
+If a certificate failed, the page says so and names it. Correct the records, delete that managed certificate from the
+namespace's managed environment, and reconcile. A domain whose application left is taken off the proxy, but its
+certificate stays in the managed environment for you to delete.
 
 ## What keeps a namespace closed
 
 Not the network. Every namespace's subnet is in the one virtual network, with no network security group, and subnets
 of one network route to each other by default. Each managed environment is external, so it has a public inbound
 address from its first day. What keeps an application from being reached is only that every app Control renders,
-except the namespace's proxy, has internal ingress, which Container Apps limits to the app's own managed environment. That is from Microsoft's
-documentation and nobody has seen it here. If the live check fails, the fix is a deny rule between namespace subnets.
+except the namespace's proxy, has internal ingress, which Container Apps limits to the app's own managed environment.
+That is from Microsoft's documentation and nobody has seen it here. If the live check fails, the fix is a deny rule
+between namespace subnets.
 
 Outbound traffic of an application is not restricted: it reaches the internet, and anything else that is ever put
 into this network.
