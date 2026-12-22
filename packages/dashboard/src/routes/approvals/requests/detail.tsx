@@ -14,6 +14,7 @@ import { type DecisionFailure, decisionFailure, type PasskeyCheck, startDecision
 import { categoryLabel, requesterBlocks, requesterBlockText } from '../../../lib/environment-protection'
 import { fmtAgo, fmtBytes, fmtDate } from '../../../lib/format'
 import { consoleSession } from '../../../lib/session'
+import { announceDecision } from '../../../lib/waiting-decisions'
 
 // One approval request (ADR-0083 §8), mobile-first: who asks, through which client or key, exactly what its kind says
 // it does, where and by when, and the decision. Text the agent wrote is escaped (React renders it as text) and marked
@@ -98,6 +99,7 @@ function RequestPage({ request, me, onDecided }: { request: ApprovalRequestDto; 
 					now={now}
 					onDone={(decision) => {
 						setDecided(decision)
+						announceDecision('request')
 						onDecided()
 					}}
 				/>

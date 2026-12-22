@@ -9,6 +9,7 @@ import { createOperationsClient } from '../operations/client'
 import { createControlClient } from './api'
 import { cellAt, layersByName } from './config-layers'
 import { type ConsoleCaller, holdsAtApp, holdsGlobally, mayDo, mayOpen } from './console-access'
+import { sharedGrantRequests } from './grant-requests-read'
 import { runtimeHealth } from './health'
 import { recentAuditChangePage } from './iam'
 import { type WaitingDecisions, waitingDecisions } from './waiting-decisions'
@@ -39,12 +40,14 @@ export const OVERVIEW_APP_LIMIT = 8
  * long; navigating to the page or pressing refresh reads it at once.
  */
 export const OVERVIEW_ACCESS_REFRESH_MS = 10 * 60_000
+/** A grant-request read this young, the rail's own one included, answers the overview's read of Access too. */
+const OVERVIEW_GRANTS_SHARED_MS = 15_000
 
 /**
  * The Access half of the overview: everything it reads from IAM, and when. `readsGrants` asks for the grant requests
  * the caller administers or made, which the Approvals page lists; IAM answers them to more callers than its Access pages.
  */
-async function readAccess(allowed: boolean, readsGrants: boolean, fetcher: RpcFetch) {
+async function readAccess(allowed: boolean, readsGrants: boolean, viewer: string | null, fetcher: RpcFetch) {
 	// IAM's 401 starts no sign-in: Control and Operations answer the same expired session, and their clients do.
 	const iam = createRpcClient<IamAdminRpcContract>({ baseUrl: '/iam/admin/rpc', fetch: fetcher, bounceOnAuth: false })
 	const auditPromise = overviewRead(allowed, () => recentAuditChangePage(OVERVIEW_CHANGE_LIMIT, fetcher))
@@ -61,7 +64,10 @@ async function readAccess(allowed: boolean, readsGrants: boolean, fetcher: RpcFe
 			const ids = [...new Set([...actorIdsToResolve(items), ...grantHolderIds(items)])]
 			return resolveActors(ids, (principalId) => iam.principals.get({ principalId }))
 		}),
-		overviewRead(readsGrants, () => iam.grantRequests.list({}).then((list) => list.items)),
+		overviewRead(
+			readsGrants,
+			() => sharedGrantRequests(viewer, fetcher, OVERVIEW_GRANTS_SHARED_MS, () => iam.grantRequests.list({}).then((list) => list.items)),
+		),
 	])
 	return { keys, audit, auditActors, grantRequests, readAt: Date.now() }
 }
@@ -84,7 +90,7 @@ export async function loadOverview(caller: ConsoleCaller, fetcher: RpcFetch = fe
 	const readsApprovals = mayOpen(caller, 'approvals')
 	const accessPromise = previous !== null && Date.now() - previous.readAt < OVERVIEW_ACCESS_REFRESH_MS
 		? Promise.resolve(previous)
-		: readAccess(readsAccess, readsApprovals, fetcher)
+		: readAccess(readsAccess, readsApprovals, caller.access?.principal?.id ?? null, fetcher)
 	const appsPromise = overviewRead(mayOpen(caller, 'apps'), () => control.apps.list())
 	const environmentsPromise = appsPromise.then(async (apps) => {
 		const environments = new Map<string, OverviewRead<Awaited<ReturnType<typeof control.apps.environments.list>>>>()

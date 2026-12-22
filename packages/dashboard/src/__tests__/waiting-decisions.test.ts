@@ -14,7 +14,8 @@ const ME = 'person-me'
 const OTHER = 'person-other'
 const NOW = 1_800_000_000
 
-const deploy = (over: Partial<WaitingDeploy> = {}): WaitingDeploy => ({ run: { status: 'awaiting_approval' }, ...over })
+const deploy = (over: Partial<WaitingDeploy> = {}): WaitingDeploy => ({ run: { status: 'awaiting_approval' }, requesterMayApprove: true, ...over })
+const askedBy = (id: string, type = 'user') => ({ principal: { id, type, label: id } })
 const item = (over: Partial<WaitingItem> = {}): WaitingItem => ({
 	state: 'pending',
 	requesterMayApprove: true,
@@ -29,6 +30,16 @@ describe('what waits for the viewer', () => {
 		expect(mayDecideDeploy(deploy({ partialApproval: { principalId: ME, label: 'me', approvedAt: 1 } }), ME)).toBe(false)
 		expect(mayDecideDeploy(deploy({ partialApproval: { principalId: OTHER, label: 'other', approvedAt: 1 } }), ME)).toBe(true)
 		expect(mayDecideDeploy(deploy({ run: { status: 'running' } }), ME)).toBe(false)
+	})
+
+	test("a deploy asked for on the viewer's behalf is not theirs when its requester may not approve, as on its page", () => {
+		expect(mayDecideDeploy(deploy({ request: askedBy(ME) }), ME)).toBe(true)
+		expect(mayDecideDeploy(deploy({ request: askedBy(ME), requesterMayApprove: false }), ME)).toBe(false)
+		expect(mayDecideDeploy(deploy({ request: askedBy(OTHER), requesterMayApprove: false }), ME)).toBe(true)
+		// A service key's request has no person behind it: nobody may approve, anyone holding the right may refuse.
+		expect(mayDecideDeploy(deploy({ request: askedBy('key-1', 'service'), requesterMayApprove: false }), ME)).toBe(true)
+		const own = deploy({ request: askedBy(ME), requesterMayApprove: false })
+		expect(waitingDecisions({ approvals: [own], requests: [], plans: [], grants: [] }, ME, NOW).total).toBe(0)
 	})
 
 	test('a request or plan the viewer asked for is not theirs when its requester may not approve', () => {

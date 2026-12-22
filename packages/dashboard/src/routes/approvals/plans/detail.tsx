@@ -12,6 +12,7 @@ import { type DecisionFailure, decisionFailure, type PasskeyCheck, startDecision
 import { requesterBlocks, requesterBlockText } from '../../../lib/environment-protection'
 import { fmtDate, shortSha } from '../../../lib/format'
 import { consoleSession } from '../../../lib/session'
+import { announceDecision } from '../../../lib/waiting-decisions'
 import { ChangeLines, ChangeList } from '../detail'
 
 // One approval plan (ADR-0050 §5): the access change of a commit not deployed yet, against what the environment
@@ -53,7 +54,17 @@ export default createPage()
 					</div>
 				</div>
 				<PlanView plan={plan} now={now} />
-				{plan.state === 'pending' && <PlanDecision plan={plan} me={data.me} now={now} onDone={invalidate} />}
+				{plan.state === 'pending' && (
+					<PlanDecision
+						plan={plan}
+						me={data.me}
+						now={now}
+						onDone={() => {
+							announceDecision('plan')
+							invalidate()
+						}}
+					/>
+				)}
 				{plan.state === 'approved' && activeEntries(plan) > 0 && <PlanRevoke plan={plan} onDone={invalidate} />}
 			</>
 		)

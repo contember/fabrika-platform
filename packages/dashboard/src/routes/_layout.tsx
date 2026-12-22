@@ -1,7 +1,6 @@
 import { Link, Outlet, useNavigate, useRoute } from '@buzola/router'
 import { createRpcClient } from '@fabrika/app'
 import { CONTROL_ACTIONS, type ControlRpcContract } from '@fabrika/control-contract'
-import type { GrantRequestDto } from '@fabrika/iam-contract'
 import { NavDrawer } from '@fabrika/ui'
 import { type RefObject, useCallback, useEffect, useId, useRef, useState } from 'react'
 // The console ships from the installation's own checkout, whose packages carry the release's version
@@ -14,12 +13,13 @@ import { RouteError } from '../components/RouteError'
 import { api } from '../lib/api'
 import { type ConsoleCaller, holdsAtApp, mayOpen, type NavPage, opensDataView } from '../lib/console-access'
 import { ConsoleAccessContext } from '../lib/console-caller'
+import { sharedGrantRequests } from '../lib/grant-requests-read'
 import { findPeople, quietIamClient } from '../lib/iam'
 import { OVERVIEW_ACCESS_REFRESH_MS } from '../lib/overview'
 import { type ConsoleSession, consoleSession } from '../lib/session'
 import { SETTINGS_PAGES } from '../lib/settings'
 import { effectiveTheme, pinTheme, type Theme, THEME_CHANGE_EVENT } from '../lib/theme'
-import { waitingDecisions } from '../lib/waiting-decisions'
+import { onDecision, waitingDecisions } from '../lib/waiting-decisions'
 import { operationsClient } from '../operations/client'
 
 interface NavItem {
@@ -248,37 +248,40 @@ const quietControl = createRpcClient<ControlRpcContract>({ baseUrl: '/api/rpc', 
 
 /**
  * How many decisions wait for this viewer (`lib/waiting-decisions.ts`), for the count beside Approvals. Control's lists
- * are read when the console loads, on a navigation at most every 15 seconds, and once a minute while the window is
- * visible; IAM's grant requests, whose every read IAM audits, no more often than the overview reads Access. A read that
- * fails keeps the last count; with none, the rail shows no count rather than a zero it does not know.
+ * are read when the console loads, on a navigation at most every 15 seconds, once a minute while the window is visible,
+ * and at once after a decision made in this tab (`announceDecision`). IAM's grant requests, whose every read IAM audits,
+ * come from the read the overview shares (`lib/grant-requests-read.ts`), asked again no more often than the overview
+ * reads Access, or after a grant's decision. A read that fails keeps the last count; with none, the rail shows no count
+ * rather than a zero it does not know.
  */
 function useWaitingCount(session: ConsoleSession | null, pathname: string): number | null {
 	const [count, setCount] = useState<number | null>(null)
 	const lastRead = useRef(0)
-	const grants = useRef<{ at: number; items: GrantRequestDto[] | null } | null>(null)
 	const allowed = session !== null && mayOpen(session, 'approvals')
 	const viewer = session?.principal?.id ?? null
 
 	const read = useCallback(async () => {
 		lastRead.current = Date.now()
-		const grantsFresh = grants.current !== null && Date.now() - grants.current.at < OVERVIEW_ACCESS_REFRESH_MS
-		const [approvals, requests, plans, grantItems] = await Promise.all([
+		const [approvals, requests, plans, grants] = await Promise.all([
 			quietControl.approvals.list().then((list) => list.items, () => null),
 			quietControl.approvals.requests.list().then((list) => list.items, () => null),
 			quietControl.approvals.plans.list().then((list) => list.items, () => null),
-			grantsFresh && grants.current !== null
-				? Promise.resolve(grants.current.items)
-				: quietIamClient(fetch).grantRequests.list({}).then((list) => list.items, () => null),
+			sharedGrantRequests(viewer, fetch, OVERVIEW_ACCESS_REFRESH_MS, () => quietIamClient(fetch).grantRequests.list({}).then((list) => list.items))
+				.then((items) => items, () => null),
 		])
-		if (!grantsFresh) grants.current = { at: Date.now(), items: grantItems }
 		if (approvals === null || requests === null || plans === null) return
-		setCount(waitingDecisions({ approvals, requests, plans, grants: grantItems }, viewer, Date.now() / 1000).total)
+		setCount(waitingDecisions({ approvals, requests, plans, grants }, viewer, Date.now() / 1000).total)
 	}, [viewer])
 
 	useEffect(() => {
 		if (!allowed) return
 		if (Date.now() - lastRead.current >= WAITING_MIN_GAP_MS) void read()
 	}, [allowed, read, pathname])
+
+	useEffect(() => {
+		if (!allowed) return
+		return onDecision(() => void read())
+	}, [allowed, read])
 
 	useEffect(() => {
 		if (!allowed) return

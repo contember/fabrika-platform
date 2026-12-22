@@ -1,5 +1,8 @@
+import { requesterPersonId } from '@fabrika/control-contract'
 import type { GrantRequestDto } from '@fabrika/iam-contract'
 import type { ApprovalDto, ApprovalRequestDto } from './api'
+import { requesterBlocks } from './environment-protection'
+import { forgetGrantRequests } from './grant-requests-read'
 
 /**
  * What waits for the viewer's own decision, by kind: the rail's count beside Approvals and the overview's first tile.
@@ -17,7 +20,10 @@ export interface WaitingDecisions {
 }
 
 /** What the rules read of a deploy waiting for approval. */
-export type WaitingDeploy = Pick<ApprovalDto, 'partialApproval'> & { run: Pick<ApprovalDto['run'], 'status'> }
+export type WaitingDeploy = Pick<ApprovalDto, 'partialApproval' | 'requesterMayApprove'> & {
+	run: Pick<ApprovalDto['run'], 'status'>
+	request?: Pick<NonNullable<ApprovalDto['request']>, 'principal'>
+}
 /** What the rules read of a request or a plan: both carry the same fields for it. */
 export type WaitingItem = Pick<ApprovalRequestDto, 'requesterMayApprove'> & {
 	state: string
@@ -26,10 +32,17 @@ export type WaitingItem = Pick<ApprovalRequestDto, 'requesterMayApprove'> & {
 }
 export type WaitingGrant = Pick<GrantRequestDto, 'status' | 'expiresAt' | 'requestedBy'>
 
-/** A deploy whose access change waits for a person, and not for someone other than the viewer. */
+/**
+ * A deploy whose access change waits for a person, and not for someone other than the viewer: not one whose first
+ * approval of two the viewer gave, and not one asked for on the viewer's behalf where the requester's person may not
+ * approve (the rule the deploy's page applies, `requesterBlocks`).
+ */
 export function mayDecideDeploy(approval: WaitingDeploy, viewer: string | null): boolean {
 	if (approval.run.status !== 'awaiting_approval') return false
-	return viewer === null || approval.partialApproval?.principalId !== viewer
+	if (viewer === null) return true
+	if (approval.partialApproval?.principalId === viewer) return false
+	return approval.request === undefined
+		|| requesterBlocks(approval.requesterMayApprove, requesterPersonId(approval.request.principal), viewer) !== 'you'
 }
 
 /**
@@ -66,6 +79,23 @@ export function waitingDecisions(
 	const plans = lists.plans.filter((plan) => mayDecideItem(plan, viewer)).length
 	const grants = lists.grants === null ? null : lists.grants.filter((request) => mayDecideGrant(request, viewer, now)).length
 	return { deploys, requests, plans, grants, total: deploys + requests + plans + (grants ?? 0) }
+}
+
+const DECIDED_EVENT = 'fabrika:decided'
+
+/**
+ * A decision was made in this tab: the rail's count reads again at once rather than at its next minute, and a grant's
+ * decision drops the shared grant-request read so that read asks IAM.
+ */
+export function announceDecision(kind: 'deploy' | 'request' | 'plan' | 'grant'): void {
+	if (kind === 'grant') forgetGrantRequests()
+	window.dispatchEvent(new Event(DECIDED_EVENT))
+}
+
+/** Calls `listener` after each `announceDecision`; returns the unsubscribe. */
+export function onDecision(listener: () => void): () => void {
+	window.addEventListener(DECIDED_EVENT, listener)
+	return () => window.removeEventListener(DECIDED_EVENT, listener)
 }
 
 /** "2 deploys · 1 request · 1 grant": the kinds that hold something, in the order the Approvals page lists them. */
