@@ -123,6 +123,11 @@ describe('the Azure codecs', () => {
 			proxyHosts: [{ host: 'notes.example.com', state: 'served' }, { host: 'other.example.com', state: 'refused', reason: 'InvalidCustomHostName' }],
 		}
 		expect(roundTrip(azureNamespaceTargetCodec, whole)).toEqual({ decoded: whole, json: whole })
+		// Its database server: a size and how far it is, never a password.
+		const database: AzureNamespaceTarget = { ...namespace, databaseSku: 'Standard_B2s', databaseState: 'requested' }
+		expect(roundTrip(azureNamespaceTargetCodec, database)).toEqual({ decoded: database, json: database })
+		expect(refused(azureNamespaceTargetCodec, { ...database, databaseState: 'gone' })).toContain('(databaseState)')
+		expect(refused(azureNamespaceTargetCodec, { ...database, databasePassword: 'x' })).toContain('(databasePassword)')
 		// A host carries nothing but its name, its state and a code.
 		for (
 			const host of [{ host: 'notes.example.com', state: 'lost' }, { host: 'notes', state: 'served' }, {

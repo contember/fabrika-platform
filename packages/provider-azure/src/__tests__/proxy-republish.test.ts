@@ -4,9 +4,11 @@
 import { appEnvironmentId, proxySecretVariable, sha256Hex } from '@fabrika/auth-core'
 import { type ProviderNamespaceCapabilities, ProviderNamespaceError, type ProviderNamespaceMember } from '@fabrika/provider-contract'
 import { describe, expect, test } from 'bun:test'
+import { notesArtifact } from '../../../auth-core/src/__tests__/fixtures/notes-artifact'
 import { AzureError } from '../azure/arm'
 import type { BlobBlockWriter } from '../azure/blob-upload'
 import { type AppHost, checkWorkloadSpecs, type ContainerAppSpec, type ProvisioningState, type Revision } from '../azure/container-apps'
+import { NAMESPACE_DATABASE_ADMIN, type PostgresClient } from '../azure/postgres'
 import type { AzureNamespaceTarget } from '../codecs'
 import { azurePlatformModel } from '../installation/platform-model'
 import {
@@ -179,7 +181,7 @@ describe("the rollout of a namespace proxy's app", () => {
 describe("a namespace proxy's republish", () => {
 	const writer: BlobBlockWriter = { partBytes: 4, writePart: async () => {}, complete: async () => {}, abort: async () => {} }
 	/** An Azure that builds what it is asked for in two looks and then serves it. */
-	function capabilities(change: { revision?: Revision | null; app?: ProvisioningState } = {}) {
+	function capabilities(change: { revision?: Revision | null; app?: ProvisioningState; databases?: PostgresClient } = {}) {
 		const { calls, events, specs, apps } = setup(change)
 		let clock = 0
 		let image = ''
@@ -188,6 +190,8 @@ describe("a namespace proxy's republish", () => {
 			installation: INSTALLATION,
 			proxySource: PROXY_SOURCE,
 			iam: IAM,
+			virtualNetwork: 'fabrika',
+			databaseKey: 'ab'.repeat(32),
 			clients: {
 				apps,
 				edge: {
@@ -195,6 +199,8 @@ describe("a namespace proxy's republish", () => {
 					getCertificate: async () => null,
 					putCertificate: async () => {},
 				},
+				databases: change.databases
+					?? { subnetId: () => '', getServer: () => Promise.reject(new Error('no member needs a database')), putServer: async () => {} },
 				blobWriter: () => writer,
 				acr: {
 					sourceUploadUrl: async () => ({ uploadUrl: 'https://store.example/upload', relativePath: 'source/abc.tar.gz' }),
@@ -281,6 +287,46 @@ describe("a namespace proxy's republish", () => {
 		expect(await failure(wrapped.reconcile(input(SET)))).toMatchObject({ code: AZURE_PROXY_PENDING, retryable: true })
 		expect(waited()).toBe(AZURE_PROXY_WAIT_MS)
 		expect(calls).not.toContain('scheduleRun')
+	})
+
+	/** The member, with a table in its approved contract. */
+	const withTable = (): ProviderNamespaceMember => {
+		const plain = member()
+		if (plain.access === undefined) throw new Error('the member has no approved access')
+		return { ...plain, access: { ...plain.access, contract: { ...plain.access.contract, tables: notesArtifact.tables } } }
+	}
+
+	test('a database server is asked for before the proxy is built, and a reconcile ends once both serve', async () => {
+		const seen: string[] = []
+		const server = { location: INSTALLATION.location, subnetId: '/subnets/databases', administrator: NAMESPACE_DATABASE_ADMIN }
+		let looks = 0
+		const { calls, input, wrapped } = capabilities({
+			databases: {
+				subnetId: () => '/subnets/databases',
+				// Not there, then being made, then ready.
+				getServer: async () => {
+					looks++
+					return looks === 1 ? null : { ...server, state: looks === 2 ? 'working' : 'ready' }
+				},
+				putServer: async () => {
+					seen.push(...calls)
+				},
+			},
+		})
+		const target = targetOf(await wrapped.reconcile(input(PLANNED, [withTable()])))
+		expect(seen).not.toContain('scheduleRun')
+		expect(looks).toBe(3)
+		expect(target.databaseState).toBe('ready')
+		expect(target.proxyImageDigest).toBe(DIGEST)
+	})
+
+	test('a server Azure refuses fails the reconcile only once the proxy serves', async () => {
+		const refusal = new AzureError('FlexibleServers.CreateOrUpdate', 'SkuNotAvailable', 400, null, false)
+		const { calls, input, wrapped } = capabilities({
+			databases: { subnetId: () => '', getServer: async () => null, putServer: () => Promise.reject(refusal) },
+		})
+		expect(await failure(wrapped.reconcile(input(PLANNED, [withTable()])))).toMatchObject({ code: 'azureCall', retryable: false })
+		expect(calls.some((call) => call.startsWith('getRevision'))).toBe(true)
 	})
 
 	test("a namespace without a member gets no proxy, and one whose last member left gets that member's route taken away", async () => {

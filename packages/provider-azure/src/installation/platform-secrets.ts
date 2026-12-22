@@ -41,11 +41,19 @@ import {
 import { checkDatabasePassword, PLATFORM_DATABASE_SERVICES, type PlatformDatabaseService } from '@fabrika/platform-node/database-setup'
 import { randomBytes } from 'node:crypto'
 import type { KeyVaultClient, VaultSecret } from '../azure/key-vault'
+import { checkAzureDatabaseKey } from '../namespace-database'
 import { azureSecretName } from '../workloads'
 import type { AzureCoordinates } from './coordinates'
 import { AZURE_DATABASE_SETUP_VARIABLES, azureDatabaseSetupPasswordVariable } from './database-setup-main'
 import { azureDatabaseHost, azureDatabaseUrl } from './platform-database'
-import { AZURE_PROVIDER_VARIABLES, AZURE_PROXY_IAM_KEY, AZURE_PROXY_IAM_URL, azurePlatformModel, isAzureSecretVariable } from './platform-model'
+import {
+	AZURE_DATABASE_KEY,
+	AZURE_PROVIDER_VARIABLES,
+	AZURE_PROXY_IAM_KEY,
+	AZURE_PROXY_IAM_URL,
+	azurePlatformModel,
+	isAzureSecretVariable,
+} from './platform-model'
 import { azurePlatformManifest } from './platform-proxy'
 import type { AzureServiceVariables } from './platform-services'
 import type { PlatformIdentity } from './platform-storage'
@@ -199,11 +207,24 @@ async function settledPasswords(input: AzureSecretsInput, vaults: RunVaults) {
 	return { setup, urls }
 }
 
+/**
+ * What Control derives the passwords of the namespaces' database servers from: Control's vault's, or a new one before the
+ * installation has its record. A new one later would lock every application out of its data, so a lost one stops the run.
+ */
+async function settledDatabaseKey(input: AzureSecretsInput, vaults: RunVaults): Promise<string> {
+	const name = azureSecretName(AZURE_DATABASE_KEY)
+	const held = await vaults.read('control', name)
+	if (held !== null) return checkAzureDatabaseKey(held.value)
+	if (input.record !== null) throw new Error(`azure: the control vault has no ${name}: recover it, because a run never makes a new one`)
+	return randomBytes(32).toString('hex')
+}
+
 /** Every variable `installation-init` gives a service, by name; the bring-up's own only when this run was given them. */
 function givenEnvironment(
 	input: AzureSecretsInput,
 	secrets: InstallationSecrets,
 	urls: Readonly<Record<PlatformDatabaseService, string>>,
+	databaseKey: string,
 	manifest: HttpsPlatformManifest,
 ): Readonly<Record<PlatformService, ReadonlyMap<string, string>>> {
 	const { environment, hosts } = input.choices
@@ -226,7 +247,12 @@ function givenEnvironment(
 	const deployed = deployedServiceEnvironment({ ...placement, ...manifest.deployed, provisioningKey: secrets.provisioningKey })
 	const both = (service: PlatformService) => new Map([...installed[service], ...deployed[service]])
 	// A namespace's proxy runs in another environment than IAM, so it asks IAM at its public host.
-	const control = new Map([...both('control'), [AZURE_PROXY_IAM_URL, platformOrigin('https', hosts.iam)], [AZURE_PROXY_IAM_KEY, secrets.proxyKey]])
+	const control = new Map([
+		...both('control'),
+		[AZURE_PROXY_IAM_URL, platformOrigin('https', hosts.iam)],
+		[AZURE_PROXY_IAM_KEY, secrets.proxyKey],
+		[AZURE_DATABASE_KEY, databaseKey],
+	])
 	return { iam: both('iam'), control, operations: both('operations'), proxy: both('proxy') }
 }
 
@@ -296,7 +322,7 @@ export async function writeAzureSecrets(input: AzureSecretsInput): Promise<Azure
 	const vaults = runVaults(input)
 	const secrets = await settledSecrets(input, vaults)
 	const { setup, urls } = await settledPasswords(input, vaults)
-	const environment = givenEnvironment(input, secrets, urls, manifest)
+	const environment = givenEnvironment(input, secrets, urls, await settledDatabaseKey(input, vaults), manifest)
 	const settle = (service: PlatformService) => settledVariables(input, vaults, service, environment[service])
 	const iam = await settle('iam')
 	const control = await settle('control')

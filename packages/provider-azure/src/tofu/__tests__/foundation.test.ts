@@ -40,6 +40,16 @@ describe("the OpenTofu module's facts", () => {
 				workspace: { sku: 'PerGB2018', retention_days: 30, local_authentication: false },
 				log_categories: ['ContainerAppConsoleLogs', 'ContainerAppSystemLogs'],
 			},
+			namespace_databases: {
+				subnet: {
+					name: 'databases',
+					delegation_name: 'fabrika-database',
+					delegation: 'Microsoft.DBforPostgreSQL/flexibleServers',
+					default_outbound_access: true,
+					service_endpoints: ['Microsoft.Storage'],
+				},
+				zone: 'fabrika-applications.private.postgres.database.azure.com',
+			},
 			database: {
 				subnet: {
 					name: 'database',

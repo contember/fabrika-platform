@@ -13,6 +13,7 @@ import { AzureError } from '../azure/arm'
 import type { ManagedEnvironment, PlacementClient, PlacementState, Subnet } from '../azure/placement'
 import { type AzureAppTarget, type AzureNamespaceTarget, azureNamespaceTargetCodec } from '../codecs'
 import { AZURE_ENVIRONMENT_POLLS, AZURE_SUBNET_POLLS, azureNamespaceCapabilities } from '../namespace'
+import { azureNamespaceDatabaseServer } from '../resources'
 
 const installation: AzureAppTarget = {
 	subscriptionId: '0f1e2d3c-4b5a-4968-8776-655443322110',
@@ -22,6 +23,7 @@ const installation: AzureAppTarget = {
 }
 const PREFIX = '10.20.1.0/27'
 const NAME = 'n6-shared-prod'
+const DATABASE = azureNamespaceDatabaseServer(installation, { id: 'shared', env: 'prod' })
 const SUBNET_ID = `/subnets/${NAME}`
 const PRINCIPAL = '25cc773c-7f05-40fc-a104-32d2300754ad'
 const PROXY_SOURCE = { repository: 'contember/fabrika-platform', commitSha: 'd'.repeat(40) }
@@ -108,6 +110,12 @@ function setup(scenario: Scenario = {}) {
 					return null
 				},
 			},
+			databases: {
+				getServer: async (name) => {
+					calls.push(`getServer ${name}`)
+					return { state: 'ready', location: installation.location }
+				},
+			},
 		},
 		sleep: async () => {
 			calls.push('sleep')
@@ -154,6 +162,7 @@ describe('an Azure namespace', () => {
 			`environment:${NAME}`,
 			'app:p6-shared-prod',
 			'identity:fabrika-proxy-6-shared-prod',
+			`database:${DATABASE}`,
 		])
 		const input: ProviderNamespacePlanInput = { id: 'shared', env: 'prod', preset: 'cheap' }
 		const plan = (change: Partial<ProviderNamespacePlanInput>) => () => capabilities.operator?.plan({ ...input, ...change })
@@ -162,6 +171,24 @@ describe('an Azure namespace', () => {
 		expect(plan({ options: { subnetPrefix: '10.0.0.0/8' } })).toThrow()
 		expect(plan({ options: { subnetPrefix: '10.20.1.5/27' } })).toThrow('network address')
 		expect(plan({ preset: 'full', options: { subnetPrefix: PREFIX } })).toThrow('cheap')
+	})
+
+	test("the size of its database server is the operator's choice, and a server is shown only once there is one", () => {
+		const { capabilities } = setup()
+		const plan = (options: Readonly<Record<string, unknown>>) =>
+			capabilities.operator?.plan({ id: 'shared', env: 'prod', preset: 'cheap', options: { subnetPrefix: PREFIX, ...options } })
+		const facts = (namespace: ProviderDeploymentNamespace | undefined) =>
+			namespace === undefined ? [] : capabilities.operator?.present(namespace).facts.filter(({ label }) => label.startsWith('Database'))
+		expect(facts(plan({})?.namespace)).toEqual([{ label: 'Database size', value: 'Standard_B1ms when it is made' }])
+		const larger = plan({ databaseSku: 'Standard_D2ds_v5' })?.namespace
+		if (larger === undefined) throw new Error('the provider offers no plan')
+		expect(capabilities.normalize(larger)).toEqual(larger)
+		const target = azureNamespaceTargetCodec.decode(larger.target.payload)
+		expect(target.databaseSku).toBe('Standard_D2ds_v5')
+		const made = { ...larger, target: { ...larger.target, payload: azureNamespaceTargetCodec.encode({ ...target, databaseState: 'ready' }) } }
+		expect(facts(made)).toContainEqual({ label: 'Database server', value: DATABASE, resource: true })
+		expect(() => capabilities.normalize(made)).toThrow('never submitted')
+		for (const databaseSku of ['Standard_M8', 'B1ms', 2]) expect(() => plan({ databaseSku })).toThrow('databaseSku')
 	})
 
 	test('a target of another installation, environment name or without a prefix is refused', () => {
@@ -314,8 +341,9 @@ describe('a registration', () => {
 		const signal = new AbortController().signal
 		const namespace = planned(capabilities)
 		const resourceKeys = ['app:e5-notes-prod', 'job:j5-notes-prod', 'identity:fabrika-app-5-notes-prod', `subnet:${NAME}`, `environment:${NAME}`]
+		resourceKeys.push(`database:${DATABASE}`)
 		const answers = await capabilities.claimedResources?.({ namespace, resourceKeys, signal })
-		expect(answers?.map((answer) => answer.exists)).toEqual([true, false, false, false, false])
+		expect(answers?.map((answer) => answer.exists)).toEqual([true, false, false, false, false, true])
 		expect(calls.every((call) => call.startsWith('get'))).toBe(true)
 		const unknown = capabilities.claimedResources?.({ namespace, resourceKeys: ['bucket:x'], signal })
 		expect(await unknown?.then(() => 'answered', () => 'refused')).toBe('refused')

@@ -48,6 +48,15 @@ The design this page serves is [ADR-0096](../decisions/0096-the-azure-provider-c
   the two DNS records the namespace shows in the console. With both in place a reconcile puts it on the app, asks for
   its certificate and binds it, without a new revision. A host whose records are missing, or one Azure refuses, holds
   up no other and fails no reconcile. The operator makes the records and then reconciles the namespace.
+- `azure/postgres.ts` and `namespace-database.ts`: a namespace's one PostgreSQL 18 Flexible Server, shared by its
+  applications ([ADR-0014](../decisions/0014-provider-owned-deployment-namespaces.md)) and made by the pass that first
+  meets an approved contract with a table, `Standard_B1ms` unless the plan's `databaseSku` names another size. It is
+  asked for before the proxy's work and followed after it, so a server Azure refuses keeps no application off the proxy.
+  Control derives its administrator's password from `FABRIKA_AZURE_DATABASE_KEY`, stores it nowhere, never changes or
+  deletes a server, and puts no empty one in place of one that served. No deploy uses it yet: a contract with a table is
+  still refused. At list prices for Germany West Central (an estimate to check against the current price list), the
+  default size with its 32 GiB costs about 19 USD a month per namespace with a database, and a namespace without one
+  pays nothing.
 
 - `packages/control/src/azure/`: Control's composition for Azure, its variables listed at the top of `provider.ts`.
 - `installation/`: the foundation's template (`fabrika platform plan --provider=azure` prints it and calls nothing)
@@ -82,7 +91,8 @@ The design this page serves is [ADR-0096](../decisions/0096-the-azure-provider-c
     every change of an app sends all its secrets again. There is a vault for each reader because a vault is the unit
     Microsoft advises to assign roles on. Roles alone open one, its endpoint is public, and what is deleted from it, or
     the vault itself, can be brought back for 90 days and purged by nobody before;
-  - the applications' group holds the virtual network, the registry in the `AbacRepositoryPermissions` mode, a custom
+  - the applications' group holds the virtual network, in its first /24 the subnet of the namespaces' database servers
+    (`databases`) with their private DNS zone, the registry in the `AbacRepositoryPermissions` mode, a custom
     role of the group with the actions Control's clients call and no other (`CONTROL_ACTIONS` in
     `installation/template.ts`), the right to assign one role, the repository reader, on the registry and never to a
     platform service's identity (so Control cannot take a service's right to pull its image), and the
@@ -196,6 +206,8 @@ Open points of the foundation:
   group, and each managed environment is external. It rests on every rendered app but the namespace's proxy having
   internal ingress, which Container Apps limits to the app's own environment. Outbound traffic of an application is not
   restricted. Live check 11 settles the first; a deny rule between namespace subnets is the fix if it fails.
+- The namespaces' database servers share one subnet, and any application in the network can open a connection to any of
+  them. What keeps a namespace's data closed is the server's own password, unlike for each server.
 - Whether a second deployment of the template leaves the subnets Control made (a virtual network sent without its
   subnets has removed them in older API versions), which is why the guide says to deploy it once.
 - **An application's logs** go to one Log Analytics workspace of the applications' group (`fabrika-applications`, 30 days),
@@ -400,3 +412,8 @@ verified: whether Azure accepts the identity's token for the container is a live
     issued by the CNAME and bound, and that Control's role is enough to request it.
 16. The sidecar's workflow: that Azure accepts the customized `sub` of GitHub's token, that the deployer's rights are
     enough for a whole upgrade, and how long the upgrade runs against the life of its one sign-in (about an hour).
+17. A namespace's database: that Azure accepts Control's PUT with Control's role alone (the joins of the subnet and the
+    zone among it), what a read answers while the server is being made and what a second PUT meets then (read as a 409,
+    waited for), that the state of a serving server is the word `Ready`, how long the first one takes against the 15
+    minutes a deploy waits, that the subnet takes the servers of several namespaces, and that a server restored under
+    the old name is taken as the namespace's.

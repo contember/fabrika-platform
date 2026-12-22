@@ -22,10 +22,12 @@
 // do what the setup asks of it, or that the server takes a password as a SCRAM verifier.
 
 import { checkDatabasePassword, platformDatabaseRole, type PlatformDatabaseService } from '@fabrika/platform-node/database-setup'
+import { NETWORK_API_VERSION } from '../azure/placement'
+import { NAMESPACE_DATABASE_SUBNET, NAMESPACE_DATABASE_ZONE, POSTGRES_API_VERSION } from '../azure/postgres'
 import type { TemplateResource } from './group-template'
-import { type AzureInstallationModel, DATABASE_SERVER } from './model'
+import { type AzureInstallationModel, DATABASE_SERVER, namespaceDatabaseSubnetPrefix } from './model'
 
-export const DATABASE_API_VERSION = '2026-10-01'
+export const DATABASE_API_VERSION = POSTGRES_API_VERSION
 export const PRIVATE_DNS_API_VERSION = '2024-06-01'
 export const LOCK_API_VERSION = '2016-09-01'
 
@@ -105,6 +107,35 @@ export const platformDatabaseSubnet = (addressPrefix: string) => ({
 		delegations: [{ name: 'fabrika-database', properties: { serviceName: DATABASE_DELEGATION } }],
 	},
 })
+
+/**
+ * What the namespaces' database servers need before Control makes the first (`namespace-database.ts`), for the
+ * applications' group: one subnet for all of them and their private zone. The subnet is a resource of its own, because
+ * one written inside the network would take Control's subnets away with it when the template is deployed again.
+ */
+export function namespaceDatabaseResources(model: AzureInstallationModel): readonly TemplateResource[] {
+	const networkId = `[resourceId('Microsoft.Network/virtualNetworks', '${model.virtualNetwork}')]`
+	const zoneId = `[resourceId('Microsoft.Network/privateDnsZones', '${NAMESPACE_DATABASE_ZONE}')]`
+	const { properties } = platformDatabaseSubnet(namespaceDatabaseSubnetPrefix(model))
+	return [
+		{
+			type: 'Microsoft.Network/virtualNetworks/subnets',
+			apiVersion: NETWORK_API_VERSION,
+			name: `${model.virtualNetwork}/${NAMESPACE_DATABASE_SUBNET}`,
+			dependsOn: [networkId],
+			properties,
+		},
+		{ type: 'Microsoft.Network/privateDnsZones', apiVersion: PRIVATE_DNS_API_VERSION, name: NAMESPACE_DATABASE_ZONE, location: 'global' },
+		{
+			type: 'Microsoft.Network/privateDnsZones/virtualNetworkLinks',
+			apiVersion: PRIVATE_DNS_API_VERSION,
+			name: `${NAMESPACE_DATABASE_ZONE}/${model.virtualNetwork}`,
+			location: 'global',
+			dependsOn: [zoneId, networkId],
+			properties: { registrationEnabled: false, virtualNetwork: { id: networkId } },
+		},
+	]
+}
 
 /** The zone, its link to the platform's `network`, the server and its lock, for the platform's group. */
 export function platformDatabaseResources(model: AzureInstallationModel, network: string): readonly TemplateResource[] {

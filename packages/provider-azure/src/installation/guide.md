@@ -35,7 +35,9 @@ A namespace's proxy is built from the release's public commit and run as soon as
 serves each application on its domain, with a certificate Azure manages, once the domain's DNS records are in place
 ("An application's domain").
 
-Not built: an application's database, scheduled jobs and files.
+Not built: scheduled jobs, files, and the deploy of an application with a database. What such an application will use is
+there already: a namespace gets a database server with its first application that has a table ("A namespace's
+database"), but Control still refuses that application's deploy.
 
 ## The foundation
 
@@ -222,8 +224,10 @@ restored database cannot be read, and no run makes a lost one anew.
 - A custom role on the applications' resource group, made by the template, with the actions Control's clients call and no
   other: reading and writing container apps and jobs, starting and stopping a job, managed environments and their
   managed certificates, subnets of the network, user-assigned identities, the setting that sends a namespace's logs to
-  the group's workspace, and the registry's runs with their source upload and log. It holds no wildcard, no delete, no role assignment, and nothing
-  that writes the registry itself or reads a credential of it. It may read the workspace's shared keys, which Azure asks
+  the group's workspace, PostgreSQL servers with the right to join them to their DNS zone, and the registry's runs with
+  their source upload and log. It holds no wildcard, no delete, no role assignment, and nothing that writes the registry
+  itself or reads a credential of it. It may write any PostgreSQL server of that group, its administrator's password
+  among it, so put no other server there. It may read the workspace's shared keys, which Azure asks
   for with that setting; the workspace takes no key, and Control may not change that. Each action's name
   is from Microsoft's documentation and unverified: a wrong one refuses a call of Control's and grants nothing more.
   The role still covers every container app, job and identity of that group, whoever made it. It gives nothing in the
@@ -259,22 +263,56 @@ foundation's outputs:
 - `FABRIKA_AZURE_PROXY_IAM_URL`, `FABRIKA_AZURE_PROXY_IAM_KEY`: IAM's public origin, which every namespace's proxy asks,
   and the key IAM knows a proxy by. The key is a credential: `install` puts it into Control's vault, and Control writes
   it into each proxy's app as a secret.
+- `FABRIKA_AZURE_DATABASE_KEY`: what the password of every namespace's database server is derived from, a credential.
+  `install` makes it once in Control's vault. **It must never change or be lost while a namespace has a database**:
+  Control could sign in to none of them, and a run of `install` or `upgrade` that finds it gone stops.
 - `IDENTITY_ENDPOINT` and `IDENTITY_HEADER`: Container Apps sets both in a container whose app holds an identity.
 
 ## A namespace
 
 A namespace is created through Control (the console; `fabrika namespace` has no Azure options yet), with the `cheap`
-preset and one option: the address prefix of its subnet, `{ "subnetPrefix": "10.80.1.0/27" }`, a /23 to /27 inside the
-virtual network's range that no other subnet overlaps (Azure refuses an overlap). Control makes the subnet and the
-managed environment and waits for it, which takes minutes.
+preset and the address prefix of its subnet, `{ "subnetPrefix": "10.80.1.0/27" }`, a /23 to /27 inside the
+virtual network's range that no other subnet overlaps (Azure refuses an overlap). The range's first /24 is taken by the
+namespaces' databases. Control makes the subnet and the managed environment and waits for it, which takes minutes. A
+second option, `databaseSku`, is the size of the namespace's database server (see below).
 
 Removing a namespace deletes nothing in Azure: delete its proxy's app first (`p…`), then the managed environment, the
-subnet, and the pull identity of the proxy (`fabrika-proxy-…`). Removing an application environment likewise leaves its
-pull identity. Deleting either identity by hand leaves its role assignment on the registry: delete the assignment too
-(it shows there as an unknown principal).
+subnet, the pull identity of the proxy (`fabrika-proxy-…`), and its database server if it has one. **Azure deletes a
+server's backups with it**, so take a dump first if anyone may still ask for the data.
+
+Removing an application environment likewise leaves its pull identity. Deleting either identity by hand leaves its role
+assignment on the registry: delete the assignment too (it shows there as an unknown principal).
 
 The logs of every namespace go to one Log Analytics workspace of the applications' group, `fabrika-applications`. Put no
 other Log Analytics workspace into that group: Control's role lets it read the keys of any workspace there.
+
+## A namespace's database
+
+A namespace has one PostgreSQL 18 Flexible Server, shared by its applications, and gets it only when the first of them
+has a table; a namespace without one pays for none. Azure takes minutes to make it. Its name is on the namespace's page
+in the console. Two applications that must not share a server belong in two namespaces.
+
+**What it costs.** At Microsoft's list prices for Germany West Central (an estimate, without tax or discounts; check the
+current price list), the default size, `Standard_B1ms` with one vCPU, 2 GiB of memory and 32 GiB of storage, is about
+19 USD a month for each namespace that has a database, whether it is used or not. `Standard_B2s` is about 62 USD.
+Storage grows by itself when it fills up, and never shrinks.
+
+**The size** is chosen at the namespace's plan: `{ "subnetPrefix": "…", "databaseSku": "Standard_B2s" }`, a size of the
+burstable (`B…`), general purpose (`D…`) or memory optimized (`E…`) tier. The default takes 50 connections, 15 of them
+kept by Azure, for all the namespace's applications together. To change the size later, change it on the server in
+Azure, which restarts it; Control never changes or deletes a server it made, so your change stays. High availability and
+longer backups are changed there too.
+
+**Its backups** are daily, kept 7 days, in the installation's region, with a restore to any point within them. Azure
+restores into a new server. If a server is lost, restore it under the same name, in the same subnet and DNS zone: Control
+puts no empty server in place of one that has served, and stops with a message instead. The server has no delete lock;
+add one in Azure if you want it, Control does not need the right to delete.
+
+If the server cannot be made (Azure does not offer the size in the region, or a quota is spent), the namespace's
+reconcile fails with Azure's error code. Its proxy and the applications that run keep serving.
+
+The servers of all namespaces are in one subnet (`databases`) with no public endpoint. An application of any namespace
+can open a connection to any of them; what stops it is the server's password, which no application is given.
 
 ## An application's domain
 

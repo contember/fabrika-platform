@@ -138,6 +138,7 @@ class Fake {
 					return { provisioningState: 'provisioned', runningState: 'running', healthState: 'healthy', active: true, trafficWeight: 100 }
 				},
 			},
+			databases: { subnetId: () => '/subnets/databases', getServer: async () => null, putServer: async () => {} },
 			edge: { getEdge: async () => null, getCertificate: async () => null, putCertificate: async () => {} },
 			blobWriter: () => this.writer,
 		}
@@ -151,6 +152,7 @@ class Fake {
 			virtualNetwork: 'fabrika',
 			proxySource: { repository: 'contember/fabrika-platform', commitSha: 'd'.repeat(40) },
 			proxyIam: { issuer: 'https://iam.example.com', key: 'px_never_logged' },
+			databaseKey: 'ab'.repeat(32),
 			source: {
 				resolve: async () => ({ commitSha: this.resolved }),
 				upload: async (input) => {

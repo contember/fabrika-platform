@@ -47,8 +47,8 @@ resource "azurerm_virtual_network" "installation" {
   resource_group_name = azurerm_resource_group.installation.name
   address_space       = [var.address_space]
 
-  # Every subnet in it is a namespace's, made by Control. An apply must never remove one, so the module neither holds
-  # nor compares them.
+  # Every subnet in it but the databases' (`namespace-databases.tf`) is a namespace's, made by Control. An apply must
+  # never remove one, so the network neither holds nor compares them.
   lifecycle {
     ignore_changes = [subnet]
   }

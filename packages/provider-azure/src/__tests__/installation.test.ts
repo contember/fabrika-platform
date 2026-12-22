@@ -405,7 +405,22 @@ describe('the foundation template', () => {
 	})
 
 	test('holds the network without a subnet and the registry in the conditioned mode', () => {
-		expect(template.resources).toHaveLength(12)
+		expect(template.resources).toHaveLength(15)
+		// The namespaces' database servers: a subnet beside the network, never inside it, and their zone.
+		const network = "[resourceId('Microsoft.Network/virtualNetworks', 'fabrika')]"
+		expect(ofType('Microsoft.Network/virtualNetworks/subnets')).toMatchObject([{
+			name: 'fabrika/databases',
+			dependsOn: [network],
+			properties: {
+				addressPrefix: '10.80.0.0/24',
+				delegations: [{ properties: { serviceName: 'Microsoft.DBforPostgreSQL/flexibleServers' } }],
+			},
+		}])
+		expect(ofType('Microsoft.Network/virtualNetworks')[0]?.['properties']).not.toHaveProperty('subnets')
+		expect(ofType('Microsoft.Network/privateDnsZones/virtualNetworkLinks')).toMatchObject([{
+			name: 'fabrika-applications.private.postgres.database.azure.com/fabrika',
+			properties: { virtualNetwork: { id: network } },
+		}])
 		expect(template.parameters).toEqual({
 			controlPrincipalId: { type: 'string' },
 			iamPrincipalId: { type: 'string' },

@@ -3,8 +3,9 @@
 // image is pulled with.
 //
 // - A namespace's names are derived from its id and environment (`azureNamespaceResources`), and its target is the
-//   installation's own coordinates: a caller chooses one thing, the subnet's address prefix, at the plan. Azure itself
-//   refuses a prefix that overlaps another subnet's, so nothing here allocates addresses.
+//   installation's own coordinates: a caller chooses the subnet's address prefix and, if they want another than the
+//   smallest, the size of the database server (`namespace-database.ts`), at the plan. Azure itself refuses a prefix that
+//   overlaps another subnet's, so nothing here allocates addresses.
 // - `provision` and `reconcile` are one idempotent pass: read the subnet and make it when it is absent, read the
 //   managed environment and make it when it is absent, wait for it, then send its logs to the applications' workspace.
 //   But for that setting, a resource that exists is never written again
@@ -34,9 +35,10 @@ import {
 import { AzureError } from './azure/arm'
 import type { ContainerAppsClient } from './azure/container-apps'
 import { APPLICATIONS_WORKSPACE, isNetworkAddress, type PlacementClient } from './azure/placement'
+import { DATABASE_SKU, DEFAULT_DATABASE_SKU, type PostgresClient } from './azure/postgres'
 import { AZURE_PROVIDER, type AzureAppTarget, type AzureNamespaceTarget, azureNamespaceTargetCodec, COMMIT_SHA, GITHUB_REPOSITORY } from './codecs'
 import { azureProxyHostsPresentation } from './proxy-hosts-presentation'
-import { azureEnvironmentResources, azureNamespaceResources } from './resources'
+import { azureEnvironmentResources, azureNamespaceDatabaseServer, azureNamespaceResources } from './resources'
 
 export const AZURE_CHEAP_PRESET = 'cheap'
 /** How often, and how many times, a pass reads a managed environment Azure is setting up before it hands over to a reconcile. */
@@ -51,10 +53,12 @@ const ENVIRONMENT_CLAIM = 'environment:'
 const APP_CLAIM = 'app:'
 const JOB_CLAIM = 'job:'
 const IDENTITY_CLAIM = 'identity:'
+const DATABASE_CLAIM = 'database:'
 
 export interface AzureNamespaceClients {
 	readonly placement: PlacementClient
 	readonly apps: Pick<ContainerAppsClient, 'getContainerApp' | 'getJob'>
+	readonly databases: Pick<PostgresClient, 'getServer'>
 }
 
 export interface AzureNamespaceOptions {
@@ -116,12 +120,15 @@ export function checkAzureProvisionedNamespace(
 	return { ...target, subnetPrefix, proxyRepository, proxyCommitSha }
 }
 
-/** The target of a new namespace of this installation with `subnetPrefix`: nothing of its proxy is built yet. */
+/** What an operator chooses of a namespace: its subnet's prefix, and the size of its database server if not the smallest. */
+type PlannedOptions = Pick<AzureProvisionedTarget, 'subnetPrefix' | 'databaseSku'>
+
+/** The target of a new namespace of this installation with the operator's choices: nothing of its proxy is built yet. */
 function targetOf(
 	namespace: Pick<ProviderDeploymentNamespace, 'id' | 'env'>,
 	installation: AzureAppTarget,
 	proxySource: AzureProxySource,
-	subnetPrefix: string,
+	{ subnetPrefix, databaseSku }: PlannedOptions,
 ): ProviderDeploymentNamespace['target'] {
 	return azureNamespaceTargetEnvelope({
 		subscriptionId: installation.subscriptionId,
@@ -132,6 +139,7 @@ function targetOf(
 		subnetPrefix,
 		proxyRepository: proxySource.repository,
 		proxyCommitSha: proxySource.commitSha,
+		...(databaseSku === undefined ? {} : { databaseSku }),
 	})
 }
 
@@ -155,18 +163,24 @@ export function azureNamespaceFailure(error: unknown): ProviderNamespaceError {
 	return new ProviderNamespaceError(message, 'azureNamespace', false)
 }
 
-/** The subnet prefix an operator's plan names: `{ "subnetPrefix": "10.20.1.0/27" }` and nothing else. */
-function plannedPrefix(options: unknown): string {
+/** What an operator's plan names: `{ "subnetPrefix": "10.20.1.0/27" }`, `databaseSku` beside it if they choose, and nothing else. */
+function plannedOptions(options: unknown): PlannedOptions {
 	const refuse = (): never => {
-		throw new Error('azure: a namespace takes one option, `subnetPrefix`: the address prefix of its own subnet, /23 to /27')
+		throw new Error(
+			'azure: a namespace takes `subnetPrefix`, the address prefix of its own subnet, /23 to /27, and optionally `databaseSku`, the size of its database server',
+		)
 	}
 	if (typeof options !== 'object' || options === null || Array.isArray(options)) return refuse()
-	const names = Object.keys(options)
-	const value: unknown = Reflect.get(options, 'subnetPrefix')
-	if (names.length !== 1 || typeof value !== 'string') return refuse()
+	const subnetPrefix: unknown = Reflect.get(options, 'subnetPrefix')
+	const databaseSku: unknown = Reflect.get(options, 'databaseSku')
+	if (Object.keys(options).some((name) => name !== 'subnetPrefix' && name !== 'databaseSku') || typeof subnetPrefix !== 'string') return refuse()
 	// Azure refuses a prefix off its network address too, but only in the job, after the namespace exists in Control.
-	if (!isNetworkAddress(value)) throw new Error('azure: `subnetPrefix` is not on its network address (10.80.1.0/27, not 10.80.1.5/27)')
-	return value
+	if (!isNetworkAddress(subnetPrefix)) throw new Error('azure: `subnetPrefix` is not on its network address (10.80.1.0/27, not 10.80.1.5/27)')
+	if (databaseSku === undefined) return { subnetPrefix }
+	if (typeof databaseSku !== 'string' || !DATABASE_SKU.test(databaseSku)) {
+		throw new Error('azure: `databaseSku` is not a size of a Flexible Server, such as Standard_B1ms or Standard_D2ds_v5')
+	}
+	return { subnetPrefix, databaseSku }
 }
 
 /** The namespace capabilities over this installation's resource group. */
@@ -179,6 +193,7 @@ export function azureNamespaceCapabilities(options: AzureNamespaceOptions): Prov
 		const resources = azureNamespaceResources(namespace.id, namespace.env)
 		const target = azureNamespaceTargetCodec.decode(namespace.target.payload)
 		const hosts = azureProxyHostsPresentation(target, resources)
+		const database = azureNamespaceDatabaseServer(installation, namespace)
 		return {
 			preset: AZURE_CHEAP_PRESET,
 			title: `Azure namespace ${namespace.id}`,
@@ -195,11 +210,17 @@ export function azureNamespaceCapabilities(options: AzureNamespaceOptions): Prov
 					? []
 					: [{ label: 'Proxy source', value: `${target.proxyRepository}@${target.proxyCommitSha}` }]),
 				...(target.subnetPrefix === undefined ? [] : [{ label: 'Subnet prefix', value: target.subnetPrefix }]),
+				// A server is there only once a member needed one; before that the plan's size is shown alone.
+				...(target.databaseState === undefined ? [] : [{ label: 'Database server', value: database, resource: true } as const]),
+				{ label: 'Database size', value: `${target.databaseSku ?? DEFAULT_DATABASE_SKU} when it is made` },
 				...hosts.facts,
 			],
 			instructions: [
 				"Control creates the subnet, the managed environment, and the proxy with its first member's registration. Removing the namespace leaves them in place.",
 				`When no environment uses it, delete the proxy app ${resources.proxyApp}, the managed environment ${resources.managedEnvironment}, the subnet ${resources.subnet} and the identity ${resources.proxyIdentity}, in this order.`,
+				target.databaseState === undefined
+					? 'The first application with a table makes a PostgreSQL server for the namespace, which Azure bills for as long as it exists.'
+					: `The PostgreSQL server ${database} is billed for as long as it exists and holds the data of every application here. Deleting it deletes its backups too. Its size can be changed in Azure: Control leaves it as it is.`,
 				...hosts.instructions,
 			],
 		}
@@ -266,6 +287,7 @@ export function azureNamespaceCapabilities(options: AzureNamespaceOptions): Prov
 		if (key.startsWith(APP_CLAIM)) return (await clients.apps.getContainerApp(named(APP_CLAIM), signal)) === null
 		if (key.startsWith(JOB_CLAIM)) return (await clients.apps.getJob(named(JOB_CLAIM), signal)) === null
 		if (key.startsWith(IDENTITY_CLAIM)) return (await placement.getIdentity(named(IDENTITY_CLAIM), signal)) === null
+		if (key.startsWith(DATABASE_CLAIM)) return (await clients.databases.getServer(named(DATABASE_CLAIM), signal)) === null
 		throw new Error('azure: a claim of a kind this provider does not make')
 	}
 
@@ -275,12 +297,15 @@ export function azureNamespaceCapabilities(options: AzureNamespaceOptions): Prov
 		normalize: (namespace) => {
 			const submitted = checkAzureProvisionedNamespace(namespace, installation, proxySource)
 			// A new namespace is pinned to the installation's own commit, and only its provider records a build or an image.
-			const target = targetOf(namespace, installation, proxySource, submitted.subnetPrefix)
+			const target = targetOf(namespace, installation, proxySource, submitted)
 			if (submitted.proxyCommitSha !== proxySource.commitSha) {
 				throw new Error("azure: a namespace is pinned to the installation's proxy commit; another commit is not one a caller chooses")
 			}
 			if (Object.keys(submitted).some((field) => field.startsWith('proxy') && field !== 'proxyRepository' && field !== 'proxyCommitSha')) {
 				throw new Error("azure: a namespace's proxy build, image, revision and hosts are recorded by its provider, never submitted")
+			}
+			if (submitted.databaseState !== undefined) {
+				throw new Error("azure: a namespace's database server is recorded by its provider, never submitted")
 			}
 			return { ...namespace, target }
 		},
@@ -291,6 +316,7 @@ export function azureNamespaceCapabilities(options: AzureNamespaceOptions): Prov
 				`${ENVIRONMENT_CLAIM}${resources.managedEnvironment}`,
 				`${APP_CLAIM}${resources.proxyApp}`,
 				`${IDENTITY_CLAIM}${resources.proxyIdentity}`,
+				`${DATABASE_CLAIM}${azureNamespaceDatabaseServer(installation, namespace)}`,
 			]
 		},
 		registrationResourceClaims: (registration) => {
@@ -329,7 +355,7 @@ export function azureNamespaceCapabilities(options: AzureNamespaceOptions): Prov
 					id: input.id,
 					env: input.env,
 					...(input.exclusiveAppId === undefined ? {} : { exclusiveAppId: input.exclusiveAppId }),
-					target: targetOf(input, installation, proxySource, plannedPrefix(input.options)),
+					target: targetOf(input, installation, proxySource, plannedOptions(input.options)),
 				}
 				return { namespace, presentation: present(namespace) }
 			},

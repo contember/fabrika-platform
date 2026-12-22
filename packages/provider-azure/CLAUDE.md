@@ -41,6 +41,10 @@ bun test
   **A host never fails a pass**, and **every PUT of the proxy's app repeats its live hosts**, or Azure takes them off.
   `proxy-hosts-presentation.ts` is what the operator reads of them; `host-records.ts` is a host's two DNS records and
   their lookup, for the platform's hosts too.
+- **`namespace-database.ts`**: `startAzureDatabase(input)` and `followAzureDatabase(input)`: the namespace's one
+  PostgreSQL server (`azure/postgres.ts`), made when a member's contract first has a table, recorded before its PUT.
+  **Never put a server where one has served**: it would be empty under the old one's name. The administrator's password
+  is derived from Control's `databaseKey`; it goes into the PUT and nowhere else.
 - **`workloads.ts`**: `azureWorkloads(input)`: the container app (the server alone on port 3000, internal TCP ingress,
   startup, readiness and liveness probes on the contract's health endpoint) and the job with one execution per init
   command of `containerImage`, pure. A variable is a plain value or names a secret (`azureSecretName`); a framework

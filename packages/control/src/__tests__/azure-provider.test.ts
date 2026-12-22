@@ -19,6 +19,7 @@ const variables: Readonly<Record<string, string>> = {
 	FABRIKA_AZURE_PROXY_COMMIT_SHA: 'd'.repeat(40),
 	FABRIKA_AZURE_PROXY_IAM_URL: 'https://iam.example.com',
 	FABRIKA_AZURE_PROXY_IAM_KEY: 'px_proxy_placeholder',
+	FABRIKA_AZURE_DATABASE_KEY: 'ab'.repeat(32),
 }
 const source: AzureSourcePort = {
 	resolve: async () => ({ commitSha: 'c'.repeat(40) }),
