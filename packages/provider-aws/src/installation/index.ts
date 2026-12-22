@@ -241,7 +241,7 @@ export const installationCli: InstallationCli = {
 				admit: awsAdmitFirstAdministrator,
 				signal: new AbortController().signal,
 				log: (line) => console.info(line),
-				// stdout alone, on a line of its own: the enrollment URL.
+				// The enrollment URL, on a line of its own; the run's lines are on stdout too.
 				print: (line) => process.stdout.write(`${line}\n`),
 			})
 			return

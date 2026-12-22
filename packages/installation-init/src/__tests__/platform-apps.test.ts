@@ -46,9 +46,18 @@ test('the console is registered with its return origin, then IAM with its own vo
 test("IAM's answer is a refusal, no answer is unreachable, an abort stays the abort", async () => {
 	const call = (url: string, signal: AbortSignal = new AbortController().signal) =>
 		registerPlatformApp({ url, app: IAM_APP_ID, schema: IAM_APP_SCHEMA, adminKey: KEY, signal })
-	const server = Bun.serve({ hostname: '127.0.0.1', port: 0, fetch: () => Response.json({ error: 'unauthorized' }, { status: 401 }) })
+	// A front that echoes the request's credential: the refusal keeps the status and loses the key.
+	const server = Bun.serve({
+		hostname: '127.0.0.1',
+		port: 0,
+		fetch: (request) => Response.json({ error: `unauthorized: ${request.headers.get('authorization')}` }, { status: 401 }),
+	})
 	try {
-		await expect(call(`http://127.0.0.1:${server.port}`)).rejects.toBeInstanceOf(ReconcileSchemaError)
+		const refused = await call(`http://127.0.0.1:${server.port}`).then(() => null, (error: unknown) => error)
+		expect(refused).toBeInstanceOf(ReconcileSchemaError)
+		expect(refused).toMatchObject({ status: 401 })
+		expect(String(refused)).toContain('[provisioning key]')
+		expect(String(refused)).not.toContain(KEY)
 	} finally {
 		await server.stop(true)
 	}

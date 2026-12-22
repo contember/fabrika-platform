@@ -5,7 +5,7 @@
 import { reconcileSchema, ReconcileSchemaError } from '@fabrika/auth'
 import type { AppSchema } from '@fabrika/auth-core'
 import { IAM_APP_ID, IAM_APP_SCHEMA } from '@fabrika/iam-contract'
-import type { FirstAdministratorResult } from './admin'
+import { type FirstAdministratorResult, redactProvisioningKey } from './admin'
 import { type PlatformHosts, platformOrigin } from './proxy-manifest'
 
 /** Replace an outstanding enrollment instead of reporting it: the one way a second URL is ever issued. */
@@ -42,9 +42,11 @@ export const registerPlatformApp: RegisterPlatformApp = async (call) => {
 	try {
 		await reconcileSchema(call)
 	} catch (error) {
+		// A refusal carries the answer's own text, which may echo the request's key.
+		if (error instanceof ReconcileSchemaError) throw new ReconcileSchemaError(redactProvisioningKey(error.message, call.adminKey), error.status)
 		// Only the request itself failing is "no answer"; the error's own message names no credential (the key travels
 		// in a header, never in the URL), and the error object is not kept.
-		if (error instanceof ReconcileSchemaError || call.signal.aborted) throw error
+		if (call.signal.aborted) throw error
 		throw new IamUnreachableError(call.url, error instanceof Error ? error.message : 'the request failed')
 	}
 }
