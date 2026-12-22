@@ -25,8 +25,8 @@
 // - No dev environment, no workspace sandbox, no managed secrets capability: Control refuses what a provider does not
 //   offer.
 //
-// NOT BUILT YET: the namespace capability (the namespace, its default-deny policy, its proxy) and the installation.
-// Control composes this provider in `packages/control/src/gcp/`, which no installation runs.
+// The namespaces themselves are `namespace.ts`'s. NOT BUILT YET: a namespace's proxy and the installation. Control
+// composes this provider in `packages/control/src/gcp/`, which no installation runs.
 
 import { type ContainerImage, containerImage } from '@fabrika/app/build'
 import { FABRIKA_CONTRACT_DIGEST, isFrameworkVariableName, isManagedCredential } from '@fabrika/auth-core'
@@ -36,27 +36,19 @@ import {
 	type ControlProvider,
 	decodeEnvelope,
 	type ProviderDeployInput,
-	type ProviderDeploymentNamespace,
 	type ProviderDeployOutcome,
 	type ProviderEnvironment,
 	type ProviderSourceBinding,
 	reconcileRun,
 } from '@fabrika/provider-contract'
-import {
-	GCP_PROVIDER,
-	type GcpAppArtifact,
-	gcpAppArtifactCodec,
-	type GcpAppTarget,
-	gcpAppTargetCodec,
-	type GcpNamespaceTarget,
-	gcpNamespaceTargetCodec,
-} from './codecs'
+import { GCP_PROVIDER, type GcpAppArtifact, gcpAppArtifactCodec, type GcpAppTarget, gcpAppTargetCodec } from './codecs'
 import { gcpDeploy, type GcpDeployClients } from './deploy'
 import { cloudBuildClient } from './google/cloud-build'
 import { BUCKET, SERVICE_ACCOUNT } from './google/forms'
 import type { GoogleTokenSource } from './google/metadata'
 import { type StoragePartWriter, storagePartWriter } from './google/storage'
-import { GCP_DENY_POLICY, gcpEnvironmentResources, gcpKubernetesNamespace } from './resources'
+import { checkGcpNamespaceTarget, gcpNamespaceCapabilities } from './namespace'
+import { GCP_DENY_POLICY, gcpEnvironmentResources } from './resources'
 import { gcpRunAttempt } from './run-attempt'
 import { GCP_RUNTIME_USER } from './workloads'
 
@@ -161,24 +153,6 @@ function refuseUnsupported(access: ProviderEnvironment['access']): NonNullable<P
 		throw new Error('gcp: a contract with file collections is not deployed on Google Cloud yet')
 	}
 	return access
-}
-
-/** The fields a namespace shares with the installation it belongs to. */
-const NAMESPACE_FIELDS: readonly ('projectId' | 'region' | 'cluster')[] = ['projectId', 'region', 'cluster']
-
-/**
- * The namespace an environment is placed in, as Control stored it: its Kubernetes namespace is where the application
- * runs. One of another project, region or cluster than the installation's is refused, and so is a Kubernetes namespace
- * other than the one derived from the Fabrika namespace itself, so a stored placement cannot send a deploy elsewhere.
- */
-export function checkGcpNamespaceTarget(namespace: ProviderDeploymentNamespace, installation: GcpAppTarget): GcpNamespaceTarget {
-	const target = decodeEnvelope('namespace target', GCP_PROVIDER, namespace.target, gcpNamespaceTargetCodec)
-	const differs = NAMESPACE_FIELDS.filter((field) => target[field] !== installation[field])
-	if (differs.length > 0) throw new Error(`gcp: the namespace's target names another ${differs.join(', ')} than this installation's`)
-	if (target.kubernetesNamespace !== gcpKubernetesNamespace(namespace.id, namespace.env)) {
-		throw new Error("gcp: the namespace's target names a Kubernetes namespace that is not its own")
-	}
-	return target
 }
 
 /**
@@ -398,5 +372,6 @@ export function gcpControlProviderWith(options: GcpControlProviderOptions, build
 			input.signal.throwIfAborted()
 			return reconcileRun(attemptOf(input.environment), input)
 		},
+		namespaces: gcpNamespaceCapabilities({ installation, kubernetes: clients.kubernetes }),
 	}
 }

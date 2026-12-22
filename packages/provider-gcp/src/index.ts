@@ -1,6 +1,7 @@
 // @fabrika/provider-gcp: the Google Cloud provider bundle (GKE Autopilot, ADR-0101), under construction. This release
 // holds the authoring config, the codecs of what Control persists and a first `ControlProvider`, which deploys nothing
-// before the build's live check; the namespaces and the installation follow (docs/ideas/gcp-provider.md, "The checklist"). The package stays private until it can deploy.
+// before the build's live check; a namespace's proxy and the installation follow (docs/ideas/gcp-provider.md, "The
+// checklist"). The package stays private until it can deploy.
 
 export { defineApp, GCP_APP_ID_MAX, type GcpAppConfig, type GcpAuthoredAppConfig, isGcpAppConfig } from './authoring'
 export {

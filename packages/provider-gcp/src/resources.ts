@@ -31,6 +31,8 @@ export const GCP_LABELS = {
 	component: 'fabrika/component',
 	/** The run that made an object: its token in full, which a shortened one in a name is checked against. */
 	run: 'fabrika/run',
+	/** On a Kubernetes namespace: the id of the Fabrika namespace it was made for. */
+	namespace: 'fabrika/namespace',
 } as const
 
 /** The labels of a namespace's proxy pods: the only ones an application's pods admit traffic from. */
@@ -92,6 +94,24 @@ export function gcpKubernetesNamespace(id: string, env: string): string {
 	const name = `n${id.length}-${id}-${env}`
 	if (!KUBERNETES_NAME.test(name)) throw new Error('gcp: the namespace id and environment name are too long for a Kubernetes namespace')
 	return name
+}
+
+/**
+ * The labels of the Kubernetes namespace of the Fabrika namespace `id` in `env`: what tells one Fabrika made from one of
+ * the same name that somebody else did.
+ */
+export function gcpNamespaceLabels(id: string, env: string): Readonly<Record<string, string>> {
+	return { [GCP_LABELS.managedBy]: 'fabrika', [GCP_LABELS.namespace]: id, [GCP_LABELS.environment]: env }
+}
+
+/** The environment whose objects are named `name` (`gcpEnvironmentResources`), or `null` for a name of another form. */
+export function gcpEnvironmentOf(name: string): { readonly appId: string; readonly env: string } | null {
+	const parts = /^e([1-9][0-9]?)-(.+)$/.exec(name)
+	const length = Number(parts?.[1])
+	const rest = parts?.[2] ?? ''
+	const [appId, env] = [rest.slice(0, length), rest.slice(length + 1)]
+	const own = rest[length] === '-' && APP_ID.test(appId) && appId.length <= GCP_APP_ID_MAX && ENVIRONMENT.test(env)
+	return own ? { appId, env } : null
 }
 
 /** The names of an environment's objects. */
