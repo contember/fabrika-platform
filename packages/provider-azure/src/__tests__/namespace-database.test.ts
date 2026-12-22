@@ -112,6 +112,8 @@ test("a server's password is derived from the key and its name alone, in a form 
 	expect(azureDatabasePassword(KEY, NAME)).toBe(PASSWORD)
 	expect(PASSWORD).toMatch(/^Fd1[0-9a-f]{64}$/)
 	expect(azureDatabasePassword(KEY, 'other-0123456789ab')).not.toBe(PASSWORD)
+	// What the operator's `openssl dgst -sha256 -hmac` prints for this pair (docs/reference/restoring-on-azure.md).
+	expect(azureDatabasePassword('ab'.repeat(32), 'pg-example')).toBe('Fd14dfbd04c58621d751b4fd6c29ec275e508e2c57e8e1a64490688fc394f496baa')
 	expect(azureDatabasePassword('f'.repeat(64), NAME)).not.toBe(PASSWORD)
 	expect(() => checkAzureDatabaseKey('not-to-leak')).toThrow('the database key is not 64 hexadecimal digits')
 })

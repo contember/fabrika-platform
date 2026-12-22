@@ -509,7 +509,7 @@ describe('the Azure control provider', () => {
 		server = { ...READY, restorableFromMs: start + 60_000 }
 		expect(await look(signal)).toMatchObject({ state: 'pending' })
 		server = { ...READY, state: 'working', restorableFromMs: start - 1 }
-		expect(await look(signal)).toMatchObject({ state: 'pending' })
+		expect(await look(signal)).toEqual({ state: 'pending', status: 'the server is being changed' })
 		expect(lines).toEqual([])
 		nowMs = start + 15 * 60_000
 		server = READY

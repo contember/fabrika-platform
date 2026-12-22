@@ -47,7 +47,8 @@ has may not run at all. Never activate an older revision in Azure by hand.
 restored to that moment, and the run log names the moment ("can be restored to …"). The first deploy into a new
 namespace may wait up to 15 minutes there for the server's first backup. If it fails for that, nothing has changed:
 deploy again later. The server stays restorable to the moment for as many days as it keeps backups, 7 unless you changed
-them, so look at the data soon after such a deploy.
+them, so look at the data soon after such a deploy. How to bring one application's data back, a namespace's lost server
+or the platform's database: `docs/reference/restoring-on-azure.md` in the release's repository.
 
 Not built: private services and applications that own their database.
 
@@ -98,7 +99,7 @@ Not built: private services and applications that own their database.
    ```
 
 **The database's backups** are daily, kept 7 days and stay in the installation's region. The days can be raised to 35 at
-any time.
+any time. The restore, step by step: `docs/reference/restoring-on-azure.md` in the release's repository.
 
 **Decide before you deploy whether the backups are also kept in a second region.** `--database-geo-backup=true` has Azure
 copy them to the location's paired region, which you cannot choose, and it takes the choice only when it makes the

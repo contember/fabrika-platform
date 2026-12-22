@@ -199,7 +199,7 @@ namespace resources it owns.
 | What                           | Azure                                                                                                      |
 | ------------------------------ | ---------------------------------------------------------------------------------------------------------- |
 | PostgreSQL                     | PITR within 7–35 days, backup storage free up to the provisioned storage; geo-redundant backup at creation |
-| A restore                      | Creates a new server: Fabrika needs the same repoint step as on AWS                                        |
+| A restore                      | Creates a new server, by hand so far ([runbook](../reference/restoring-on-azure.md))                       |
 | Before a destructive migration | Built: the moment before it, which the server restores to; no on-demand backup at the burstable sizes      |
 | Files                          | Soft delete, versioning and point-in-time restore of block blobs; immutable storage for legal holds        |
 | The backup view (`backups`)    | The server's backup retention and earliest restore time from ARM                                           |

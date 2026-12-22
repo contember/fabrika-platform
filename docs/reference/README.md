@@ -24,6 +24,8 @@ behaviour.
   query, and the application's own write.
 - [`restoring-on-aws.md`](restoring-on-aws.md) — bring an AWS installation's platform database back to a past time:
   `fabrika platform restore --provider=aws`, its steps, the check, the clean-up and the same steps by hand.
+- [`restoring-on-azure.md`](restoring-on-azure.md): bring back one application's data on Azure, a namespace's lost
+  database server, or the platform's database, by hand. Not rehearsed on a subscription yet.
 - [`azure-platform.md`](azure-platform.md): what the Azure provider (under construction) assumes of Azure, by client.
   Nothing on it is verified against a subscription yet; the first live installation settles it.
 - [`installing-on-zerops.md`](installing-on-zerops.md) — the operator's procedure from an empty
