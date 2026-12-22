@@ -5,8 +5,9 @@
 
 import { KUBERNETES_NAME } from '@fabrika/kubernetes'
 import { type JsonValue, MAX_PROVIDER_STATE_BYTES, type ProviderCodec } from '@fabrika/provider-contract'
+import { isProxyHost } from '@fabrika/proxy-core/manifest'
 import { z } from 'zod'
-import { ARTIFACT_REPOSITORY, BUILD_ID, CLUSTER, HOST, IMAGE_DIGEST, PROJECT_ID, REGION } from './google/forms'
+import { ARTIFACT_REPOSITORY, BUILD_ID, CLUSTER, IMAGE_DIGEST, PROJECT_ID, REGION } from './google/forms'
 
 /** The provider id an envelope and an authored config carry. */
 export const GCP_PROVIDER = 'gcp'
@@ -96,10 +97,10 @@ export interface GcpNamespaceTarget {
 
 /**
  * Where a host stands: `requested` (something of it was just created and cannot be read yet), `provisioning` (it waits
- * for its DNS record, Google or the balancer), `active`, `failed` (Google gave up), or `taken` (another namespace's, the
- * installation's own, or somebody else's).
+ * for its DNS record, Google or the balancer), `active`, `failed` (Google gave up), `taken` (another namespace's, the
+ * installation's own, or somebody else's), or `refused` (no certificate is issued for such a name).
  */
-export type GcpProxyHostState = 'requested' | 'provisioning' | 'active' | 'failed' | 'taken'
+export type GcpProxyHostState = 'requested' | 'provisioning' | 'active' | 'failed' | 'taken' | 'refused'
 
 /** One host of a namespace's proxy, as the last pass read it. */
 export interface GcpProxyHost {
@@ -108,7 +109,7 @@ export interface GcpProxyHost {
 	/** The CNAME its owner adds and keeps, both or neither. */
 	readonly recordName?: string
 	readonly recordValue?: string
-	/** Why its certificate is not issued, in Google's word. */
+	/** Why its certificate is not issued, in Google's word; `UNREADABLE` when Google's answer is not one this provider reads. */
 	readonly issue?: string
 	/** No member is routed on it any more; what it holds waits for the operator to delete it. */
 	readonly departed?: true
@@ -171,8 +172,9 @@ const appArtifactSchema = z.object({
 }).strict()
 
 const proxyHostSchema = z.object({
-	host: z.string().regex(HOST),
-	state: z.enum(['requested', 'provisioning', 'active', 'failed', 'taken']),
+	// Any host Control gives a member, so that one no certificate is issued for can be recorded as `refused`.
+	host: z.string().refine(isProxyHost),
+	state: z.enum(['requested', 'provisioning', 'active', 'failed', 'taken', 'refused']),
 	recordName: z.string().max(254).optional(),
 	recordValue: z.string().max(128).optional(),
 	issue: z.string().max(40).optional(),

@@ -28,8 +28,8 @@ export const SERVICE_ACCOUNT = /^[a-z][a-z0-9-]{4,28}[a-z0-9]@[a-z][a-z0-9-]{4,2
 export const SECRET_VERSION = /^projects\/[a-z0-9-]{1,30}\/secrets\/[A-Za-z0-9_-]{1,255}\/versions\/[1-9]\d{0,9}$/
 /** The name of a Certificate Manager resource, the installation's certificate map included. */
 export const CERTIFICATE_RESOURCE = /^[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?$/
-/** A public host a certificate is asked for: a lowercase DNS name of two labels or more, no wildcard. Never a path segment. */
-export const HOST = /^(?=.{4,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])$/
+/** A public host a certificate is asked for: a lowercase DNS name of two labels or more, no wildcard, no IP address. Never a path segment. */
+export const HOST = /^(?=.{4,253}$)(?!.*\.[0-9]+$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])$/
 /** An image's digest. */
 export const IMAGE_DIGEST = /^sha256:[0-9a-f]{64}$/
 /** A Cloud Build build's id: a lowercase UUID. */

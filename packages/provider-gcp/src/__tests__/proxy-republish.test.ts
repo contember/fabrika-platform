@@ -257,6 +257,16 @@ describe("a proxy's republish", () => {
 		expect(context.cluster.get(DEPLOYMENT)).toBeDefined()
 	})
 
+	test('is published for every member also when one host gets no certificate', async () => {
+		const context = setup()
+		const { namespace, settled } = await context.republish(context.planned, { members: [{ ...member('localhost'), env: 'stage' }, member()] })
+		expect(settled).toBe(true)
+		expect(context.cluster.get(DEPLOYMENT)).toBeDefined()
+		const facts = context.capabilities.operator?.present(namespace).facts
+		expect(facts).toContainEqual({ label: 'Certificate for localhost', value: 'refused' })
+		expect(facts?.map(({ label }) => label)).toContain('DNS record for notes.example.com')
+	})
+
 	test('shows the operator the DNS records of its hosts', async () => {
 		const context = setup()
 		const { namespace } = await context.republish(context.planned)

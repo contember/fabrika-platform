@@ -18,13 +18,21 @@ export function fakeCertificates() {
 	/** `slow`: a create takes effect only once `settle` ran. `failure`: every call fails with it. */
 	const state: { slow: boolean; failure: Error | null } = { slow: false, failure: null }
 	const waiting: (() => void)[] = []
+	/** The calls that fail, each by what it does, to which kind and under which name: `get certificate <name>`. */
+	const failures = new Map<string, Error>()
+	const calls: string[] = []
+	const enter = (call: string): void => {
+		calls.push(call)
+		const failure = state.failure ?? failures.get(call)
+		if (failure !== undefined) throw failure
+	}
 
-	const read = <T>(resources: ReadonlyMap<string, T>) => async (name: string): Promise<T | null> => {
-		if (state.failure !== null) throw state.failure
+	const read = <T>(kind: string, resources: ReadonlyMap<string, T>) => async (name: string): Promise<T | null> => {
+		enter(`get ${kind} ${name}`)
 		return resources.get(name) ?? null
 	}
 	const create = <T>(kind: string, resources: Map<string, T>, make: (request: HostResourceRequest) => T) => async (request: HostResourceRequest) => {
-		if (state.failure !== null) throw state.failure
+		enter(`create ${kind} ${request.name}`)
 		creates.push(`${kind} ${request.host}`)
 		const store = (): void => {
 			if (!resources.has(request.name)) resources.set(request.name, make(request))
@@ -33,19 +41,19 @@ export function fakeCertificates() {
 		else store()
 	}
 	const client: CertificateManagerClient = {
-		getAuthorization: read(authorizations),
+		getAuthorization: read('authorization', authorizations),
 		createAuthorization: create('authorization', authorizations, ({ host, labels }) => ({
 			host,
 			labels,
 			record: { name: `_acme-challenge_abc.${host}.`, value: '1234.1.authorize.certificatemanager.goog.' },
 		})),
-		getCertificate: read(certificates),
+		getCertificate: read('certificate', certificates),
 		createCertificate: create<ManagedCertificate>(
 			'certificate',
 			certificates,
 			({ host, labels }) => ({ host, labels, state: 'provisioning', issue: null }),
 		),
-		getMapEntry: read(entries),
+		getMapEntry: read('entry', entries),
 		createMapEntry: create('entry', entries, ({ name, host, labels }) => ({ host, labels, certificates: [name], active: true })),
 	}
 	return {
@@ -54,6 +62,8 @@ export function fakeCertificates() {
 		certificates,
 		entries,
 		creates,
+		calls,
+		failures,
 		state,
 		settle: () => {
 			for (const store of waiting.splice(0)) store()
