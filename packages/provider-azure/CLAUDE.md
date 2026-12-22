@@ -61,7 +61,8 @@ bun test
   (`platform-template.ts`: the platform services' network, managed environment and logs; `platform-database.ts`: their
   PostgreSQL server, whose administrator's password is a secure parameter and never in an output or the coordinates;
   `platform-storage.ts`: one identity per service, and the storage account, which takes no key, with a container per
-  service that keeps objects) and the applications' (network, registry, Control's custom role and three role
+  service that keeps objects; `platform-vaults.ts`: a key vault for each identity, which it alone reads, for the
+  services' passwords and keys) and the applications' (network, registry, Control's custom role and three role
   assignments: the role, the conditioned right to assign the repository reader, and the repository writer on
   `fabrika/apps/` that a build pushes with; and each platform service's right to read `fabrika/platform/`).
   **A platform resource goes into the platform's group, never the applications'**: Control's role covers every app, job

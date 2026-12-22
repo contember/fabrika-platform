@@ -2,6 +2,7 @@ import { describe, expect, test } from 'bun:test'
 import { REPOSITORY_READER_ROLE } from '../../azure/placement'
 import { AZURE_COORDINATES_VERSION } from '../../installation/coordinates'
 import { BLOB_CONTRIBUTOR_ROLE } from '../../installation/platform-storage'
+import { VAULT_READER_ROLE } from '../../installation/platform-vaults'
 import {
 	CONTROL_ACTIONS,
 	platformReadCondition,
@@ -61,7 +62,7 @@ describe("the OpenTofu module's facts", () => {
 					notes: 'The fabrika installation: its users, applications and run history. The backups go with the server.',
 				},
 			},
-			identities: { iam: 'fabrika-iam', operations: 'fabrika-operations', proxy: 'fabrika-proxy' },
+			identities: { iam: 'fabrika-iam', operations: 'fabrika-operations', proxy: 'fabrika-proxy', setup: 'fabrika-setup' },
 			platform_reader: { role_id: REPOSITORY_READER_ROLE, condition: platformReadCondition(), condition_version: '2.0' },
 			storage: {
 				kind: 'StorageV2',
@@ -79,6 +80,14 @@ describe("the OpenTofu module's facts", () => {
 				container_retention_days: 7,
 				role_id: BLOB_CONTRIBUTOR_ROLE,
 				containers: { 'run-logs': 'control', operations: 'operations' },
+			},
+			vaults: {
+				sku: 'standard',
+				soft_delete_days: 90,
+				purge_protection: true,
+				public_network_access: true,
+				role_id: VAULT_READER_ROLE,
+				suffixes: { control: 'control', iam: 'iam', operations: 'ops', proxy: 'proxy', setup: 'setup' },
 			},
 			coordinates_version: AZURE_COORDINATES_VERSION,
 		})

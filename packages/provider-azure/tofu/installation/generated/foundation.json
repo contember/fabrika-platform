@@ -97,7 +97,8 @@
 	"identities": {
 		"iam": "fabrika-iam",
 		"operations": "fabrika-operations",
-		"proxy": "fabrika-proxy"
+		"proxy": "fabrika-proxy",
+		"setup": "fabrika-setup"
 	},
 	"platform_reader": {
 		"role_id": "b93aa761-3e63-49ed-ac28-beffa264f7ac",
@@ -122,6 +123,20 @@
 		"containers": {
 			"run-logs": "control",
 			"operations": "operations"
+		}
+	},
+	"vaults": {
+		"sku": "standard",
+		"soft_delete_days": 90,
+		"purge_protection": true,
+		"public_network_access": true,
+		"role_id": "4633458b-17de-408a-b874-0445c86b69e6",
+		"suffixes": {
+			"control": "control",
+			"iam": "iam",
+			"operations": "ops",
+			"proxy": "proxy",
+			"setup": "setup"
 		}
 	},
 	"coordinates_version": 1
