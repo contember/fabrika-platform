@@ -230,6 +230,9 @@ describe('AzureBlobStore.write', () => {
 		const { store, sent } = harness(({ method }) => method === 'HEAD' ? properties('another-write') : failure(409, 'BlobAlreadyExists'))
 		expect(await refusal(store.write('a', stream([3]).body, options))).toMatchObject({ name: 'ObjectExistsError' })
 		expect(sent.map(({ method }) => method)).toEqual(['PUT', 'HEAD'])
+		// The key is taken whatever the look at it answers: the caller would delete the other's object after another error.
+		const unseen = harness(({ method }) => method === 'HEAD' ? failure(403, 'AuthorizationFailure') : failure(409, 'BlobAlreadyExists'))
+		expect(await refusal(unseen.store.write('a', stream([3]).body, options))).toMatchObject({ name: 'ObjectExistsError' })
 	})
 
 	test('a write whose answer was lost knows its own object, on the repeat and after the last one', async () => {

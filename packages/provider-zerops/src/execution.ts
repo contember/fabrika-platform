@@ -358,11 +358,14 @@ const sortedUnique = (values: readonly string[]): string[] => [...new Set(values
 
 /**
  * Zerops' object storage signs with the framework's default region, takes path-style requests and the service's key
- * pair, so a deploy here writes no region, addressing or credential source.
+ * pair, so a deploy here writes no region, addressing, credential source or identity.
  */
 type StorageVariable = Exclude<
 	Extract<FrameworkVariableName, `FABRIKA_APP_STORAGE_${string}`>,
-	'FABRIKA_APP_STORAGE_REGION' | 'FABRIKA_APP_STORAGE_ADDRESSING' | 'FABRIKA_APP_STORAGE_CREDENTIALS'
+	| 'FABRIKA_APP_STORAGE_REGION'
+	| 'FABRIKA_APP_STORAGE_ADDRESSING'
+	| 'FABRIKA_APP_STORAGE_CREDENTIALS'
+	| 'FABRIKA_APP_STORAGE_CLIENT_ID'
 >
 
 /** The file collections' object storage, as references Zerops resolves at runtime: no credential passes through Fabrika. */
