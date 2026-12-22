@@ -31,6 +31,8 @@ export interface FakeCloudflareAccount {
 			readonly deadLetterQueue?: string
 		}
 	>
+	/** The most buckets the list answers on one page, whatever page size is asked for; by default the size asked for. */
+	readonly r2PerPage?: number
 	/** The most queues the list answers on one page, whatever page size is asked for; by default the size asked for. */
 	readonly queuesPerPage?: number
 	/**
@@ -123,6 +125,22 @@ export function fakeCloudflareApi(account: FakeCloudflareAccount = {}): Cloudfla
 		if (/^\/accounts\/[^/]+\/d1\/database$/.test(path)) {
 			const name = parsed.searchParams.get('name') ?? ''
 			return Promise.resolve(answer((account.d1 ?? []).filter((database) => database.name.includes(name))))
+		}
+		if (/^\/accounts\/[^/]+\/r2\/buckets$/.test(path)) {
+			// Paged as R2 pages it: a cursor in `result_info` until the last page, which has none.
+			const contains = parsed.searchParams.get('name_contains') ?? ''
+			const names = (account.r2 ?? []).filter((name) => name.includes(contains))
+			const start = Number(parsed.searchParams.get('cursor') ?? '0')
+			const end = start + (account.r2PerPage ?? Number(parsed.searchParams.get('per_page') ?? '20'))
+			return Promise.resolve(
+				Response.json({
+					success: true,
+					errors: [],
+					messages: [],
+					result: { buckets: names.slice(start, end).map((name) => ({ name, creation_date: '2026-01-01T00:00:00Z' })) },
+					result_info: { total_count: account.r2?.length ?? 0, ...(end < names.length ? { cursor: String(end), per_page: end - start } : {}) },
+				}),
+			)
 		}
 		const bucket = /^\/accounts\/[^/]+\/r2\/buckets\/([^/]+)$/.exec(path)
 		if (bucket !== null) {

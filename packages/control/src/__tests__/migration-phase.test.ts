@@ -42,6 +42,7 @@ const SECOND = '20261026000000_note_tags.sql'
 const THIRD = '20261027000000_note_links.sql'
 /** A migration that deletes data: it drops the table `FIRST` creates. */
 const DROPS = '20261028000000_drop_notes.sql'
+const DROPS_AGAIN = '20261029000000_drop_notes_again.sql'
 /** The health path of the contract an older release deploys, by which the provider double tells its access apart. */
 const OLDER_HEALTH = '/healthz-older'
 
@@ -52,7 +53,9 @@ function tree(migrations: readonly string[], older = false): Record<string, stri
 	const contract = older ? healthOnly(APP).replace("'/healthz'", `'${OLDER_HEALTH}'`) : healthOnly(APP)
 	const files: Record<string, string> = { 'fabrika.contract.ts': contract }
 	for (const name of migrations) {
-		files[`db/migrations/${name}`] = name === DROPS ? 'DROP TABLE t_notes;' : `CREATE TABLE t_${name.slice(15, -4)} (id TEXT PRIMARY KEY);`
+		files[`db/migrations/${name}`] = name === DROPS || name === DROPS_AGAIN
+			? 'DROP TABLE IF EXISTS t_notes;'
+			: `CREATE TABLE t_${name.slice(15, -4)} (id TEXT PRIMARY KEY);`
 	}
 	return files
 }
@@ -138,7 +141,8 @@ for (const backend of backends) {
 			opened = null
 		})
 
-		async function open(options: { domain?: string | null } = {}) {
+		/** `remains` answers what the provider still holds of the environment; without it the provider has no such check. */
+		async function open(options: { domain?: string | null; remains?: () => Promise<string | null> } = {}) {
 			const b = await backend.open()
 			opened = b
 			await b.repositories.registry.createApp({ id: APP, repoUrl: 'github.com/acme/crm' })
@@ -190,6 +194,12 @@ for (const backend of backends) {
 				source: { binding: 'connection' },
 				resolveSource: () => Promise.resolve({ commitSha: 'a'.repeat(40) }),
 				opsChannel: (access) => state.serves && !JSON.stringify(access.contract).includes(OLDER_HEALTH),
+				...(options.remains === undefined ? {} : {
+					environmentRemains: async () => {
+						holders.push(await holder())
+						return options.remains?.() ?? null
+					},
+				}),
 				dataOperations: (access) => state.serves && state.barrier && !JSON.stringify(access.contract).includes(OLDER_HEALTH),
 				deploy: async (input) => {
 					holders.push(await holder())
@@ -604,14 +614,81 @@ for (const backend of backends) {
 			)
 		}
 
-		test('a migration that deletes data in the first deploy at a gated release is refused, and the run names both steps of the first deploy', async () => {
+		/** The refusal of a first deploy that installs the barrier, up to why the environment may hold data. */
+		const FIRST_BARRIER_CAUSE = 'the version running does not hold it yet, which is expected on the first deploy that installs it '
+			+ '(a new environment, a pin raise or a new domain), so no restore point can be kept. '
+			+ 'Deploy in two steps: 1. deploy a version without that migration, which installs the barrier; '
+			+ '2. deploy the version with it, which Control migrates only behind a restore point. '
+			+ 'Only an environment the provider confirms is empty (no Worker and no storage of it) needs no restore point: '
+
+		test('a first deploy of an environment the provider confirms is empty runs a migration that deletes data in one deploy, and the next one is guarded', async () => {
+			const { fake, state, deps, run, log, holders, timeline, operations } = await open({ remains: () => Promise.resolve(null) })
+			state.migrations = [FIRST, DROPS]
+			const first = await run()
+			expect(await executeDeploy(deps(), { runId: first })).toEqual({ runId: first, status: 'succeeded' })
+			expect(state.deploys).toEqual([{ at: 0, migrations: [FIRST, DROPS] }])
+			expect(await operations()).toEqual([])
+			expect(log(first)).toContain(`\`${DROPS}\` may change stored data and runs without a restore point`)
+			// The provider was asked under the run's lease, which the deploy then ran under.
+			expect(holders).toHaveLength(2)
+			expect(holders[0]).not.toBeNull()
+			expect(new Set(holders).size).toBe(1)
+			fake.ledger = [FIRST, DROPS].map((name) => ({ bundle: 'app', name, checksum: 'a'.repeat(64), appliedAt: '2027-01-14T08:00:00.000Z' }))
+			state.deploys.length = 0
+			state.migrations = [FIRST, DROPS, DROPS_AGAIN]
+			const second = await run()
+			expect(await executeDeploy(deps(), { runId: second })).toEqual({ runId: second, status: 'succeeded' })
+			expect(timeline()).toEqual(['inspect', ...backupAndRehearsal(1), 'deploy', 'migrate @1', 'state application open @2'])
+			expect(await operations()).toMatchObject([{ kind: 'migrate', state: 'succeeded', run_id: second }])
+		})
+
+		test('an empty environment without a domain needs no restore point either', async () => {
+			const { state, deps, run } = await open({ domain: null, remains: () => Promise.resolve(null) })
+			state.migrations = [FIRST, DROPS]
+			const first = await run()
+			expect(await executeDeploy(deps(), { runId: first })).toEqual({ runId: first, status: 'succeeded' })
+			expect(state.deploys).toHaveLength(1)
+		})
+
+		test('an application registered again under an id whose Worker exists is refused, although Control knows no run of it', async () => {
+			let remains: string | null = null
+			const env = await open({ remains: () => Promise.resolve(remains) })
+			await env.deployFirst()
+			// Deleting the application deletes its runs in Control and leaves its Worker at the provider.
+			remains = 'the Worker `prod-crm`'
+			await env.b.db.prepare('DELETE FROM apps WHERE id = ?').bind(APP).run()
+			await env.b.repositories.registry.createApp({ id: APP, repoUrl: 'github.com/acme/crm' })
+			await env.b.repositories.registry.upsertAppEnv(providerEnvironment(APP, ENV, { domain: 'crm.example.com' }))
+			await fixtureProtect(env.b.repositories.registry, new SqlDeployLocks(env.b.db), TARGET, false)
+			expect(await env.b.repositories.runs.getLatestDeployedRun(TARGET)).toBeNull()
+			await refusedDrop(env, `${FIRST_BARRIER_CAUSE}it still holds the Worker \`prod-crm\``)
+		})
+
+		test('storage the provider still holds without a Worker is refused', async () => {
 			await refusedDrop(
-				await open(),
-				'the version running does not hold it yet, which is expected on a new environment or on the first deploy that installs it '
-					+ '(after a pin raise or a new domain), so no restore point can be kept. '
-					+ 'Deploy in two steps: 1. deploy a version without that migration, which installs the barrier; '
-					+ '2. deploy the version with it, which Control migrates only behind a restore point',
+				await open({ remains: () => Promise.resolve('the R2 bucket `prod-crm-files`') }),
+				`${FIRST_BARRIER_CAUSE}it still holds the R2 bucket \`prod-crm-files\``,
 			)
+		})
+
+		test('a provider that fails to say what it holds is refused', async () => {
+			await refusedDrop(
+				await open({ remains: () => Promise.reject(new Error('cloudflare: listing the queues failed: 10000 Authentication error')) }),
+				`${FIRST_BARRIER_CAUSE}the provider could not tell (cloudflare: listing the queues failed: 10000 Authentication error)`,
+			)
+		})
+
+		test('a provider without the check is refused', async () => {
+			await refusedDrop(await open(), `${FIRST_BARRIER_CAUSE}this provider cannot confirm it`)
+		})
+
+		test('an environment a deploy succeeded in is refused without asking the provider', async () => {
+			const env = await open({ domain: null, remains: () => Promise.resolve(null) })
+			await env.deployFirst()
+			await env.b.db.prepare('UPDATE app_envs SET domain = ? WHERE app_id = ? AND env = ?').bind('crm.example.com', APP, ENV).run()
+			const deployed = await env.b.repositories.runs.getLatestDeployedRun(TARGET)
+			await refusedDrop(env, `${FIRST_BARRIER_CAUSE}run ${deployed?.id} already deployed it`)
+			expect(env.holders).toEqual([])
 		})
 
 		test('a migration that deletes data at a release without the barrier is refused, and the run names the pin raise', async () => {

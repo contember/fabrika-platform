@@ -491,6 +491,11 @@ this one import.
   runtime) is exempt: Control's pointer is its record. A marked binding passes a KV namespace, but oblaka creates rather
   than adopts one, so a lost state still fails there, safely. The state reader is
   `src/oblaka-state.ts`; never trust a resource by its name alone.
+- **`environmentRemains` answers null only after every read succeeded** (`src/environment-remains.ts`): Control then lets a
+  first deploy change stored data without a restore point (ADR-0050, gate 17 in `docs/reference/security-deployment.md`).
+  It reads the Worker and its proxy, the oblaka state, and the Durable Object namespaces, R2 buckets, D1 databases, KV
+  namespaces and queues under `<prefix><env>-<app>`, less another registered deployment's (`foreignApplication`, the
+  bounds' own rule). A new kind of resource that stores data and outlives its Worker is added there.
 - **Proxy invocation logs stay disabled.** The reserved handoff callback carries a one-time code in
   its query string, and Cloudflare's automatic invocation metadata is outside the proxy's redaction
   layer. Structured application logs remain enabled and redact request queries.

@@ -1040,6 +1040,13 @@ export interface ControlProvider {
 	 * (ADR-0069 §3). Absent means no environment of this provider does.
 	 */
 	migrationBookmark?(access: ProviderApprovedAccess): boolean
+	/**
+	 * What the provider still holds of the environment, its running code or anything that stores data, named for the run's
+	 * log; null only when it confirmed that there is nothing. It throws when it cannot tell. Control asks right before it
+	 * would refuse a first deploy that migrates stored data without a restore point (ADR-0050), and only null lets that
+	 * deploy run. Absent means the provider cannot confirm it, and the deploy is refused.
+	 */
+	environmentRemains?(input: { readonly environment: ProviderEnvironment; readonly signal: AbortSignal }): Promise<string | null>
 	/** Absent means the provider reports none of its own backups, and the console says so. */
 	readonly backups?: ProviderBackups
 	/** Absent means no environment of this provider has a files bucket Control can move (ADR-0070 §12). */

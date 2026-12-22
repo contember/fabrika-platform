@@ -330,7 +330,12 @@ for a candidate whose release does not record it, the read-only migration phase 
 ([ADR-0070](0070-data-protection-of-an-application-environment-on-cloudflare.md) §8). Either way Control must read the
 object's ledger and confirm the migration, so such a migration deploys only once the version running holds the
 barrier; without it Control refuses the run before any deploy and says what to do: give the environment a domain,
-raise the framework pin, or deploy once without that migration. A dev environment's database is its workspace
+raise the framework pin, or deploy once without that migration. One case needs no restore point: no deploy of the
+environment succeeded, and the provider confirms that it holds no Worker and no storage of it (`environmentRemains`,
+optional on the provider contract). Control's own records cannot confirm it: deleting an application deletes its runs,
+its data stays at the provider, and a record kept from now on would not know the ids deleted before it. Anything found,
+an error, a timeout and a provider without the check are refused
+([gate 17](../reference/security-deployment.md)). A dev environment's database is its workspace
 sandbox's, and nothing backs it up. A missing record
 never reads as "nothing changes data": a run parked by a release before the classifier stored no `dataLoss`, so when it
 resumes Control classifies its commit again, and when the commit no longer reads, every migration file the last

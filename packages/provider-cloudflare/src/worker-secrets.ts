@@ -155,7 +155,8 @@ export async function cloudflareList(options: WorkerSecretsOptions, what: string
 	}
 }
 
-async function cloudflareEnvelope(
+/** `cloudflareResult` with the whole envelope, for a list whose `result_info` carries a cursor. */
+export async function cloudflareEnvelope(
 	options: WorkerSecretsOptions,
 	what: string,
 	url: string,
