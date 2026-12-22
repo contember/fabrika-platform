@@ -18,6 +18,7 @@
 // three final ones is read as running), and that a deployment's correlation id stays the same from the `PUT`'s answer on.
 
 import { z } from 'zod'
+import type { AzureGroupTemplate } from '../installation/group-template'
 import { armClient, type ArmClientOptions, armResourcePath, type ArmScope, AzureError, isNotFound } from './arm'
 
 export const DEPLOYMENTS_API_VERSION = '2025-04-01'
@@ -40,7 +41,8 @@ type Deployment = z.infer<typeof answerSchema>['properties']
 
 export interface DeployInput {
 	readonly name: string
-	readonly template: Readonly<Record<string, unknown>>
+	/** One without parameters: a template with some is refused, because this client takes no values for them. */
+	readonly template: AzureGroupTemplate
 	/** How long this run's deployment, and before it one found running, is each waited for. */
 	readonly timeoutMs: number
 	readonly signal?: AbortSignal
@@ -102,6 +104,8 @@ export function deploymentsClient(options: DeploymentsOptions, scope: ArmScope):
 	return {
 		async deploy(input) {
 			if (!NAME.test(input.name)) throw new Error("Azure deployments: the deployment's name is not one")
+			// A credential written into the template in place of its parameter would stay in the deployment's history.
+			if (Object.keys(input.template.parameters).length > 0) throw new Error(`Azure deployments: ${input.name}'s template takes parameters`)
 			const path = armResourcePath(scope, 'Microsoft.Resources', ['deployments', input.name])
 			try {
 				await finished(path, await read(path, input.signal), input)

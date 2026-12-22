@@ -6,6 +6,9 @@
 // the same value written twice is two versions, and the second would restart a service for nothing: a caller that means
 // to keep a value reads first. A secret's value is in one request's or one answer's body and never in an error.
 //
+// A deleted secret reads as never written too, while the vault still keeps it (`softDeleteRetentionInDays`). Writing its
+// name is refused with HTTP 409 until it is recovered, so nothing replaces it, and the error says how to recover it.
+//
 // UNVERIFIED, from Microsoft's REST reference and never called: the paths, the answer's `id`, and that a secret that
 // was never written answers `SecretNotFound` with HTTP 404: the reference lists no error codes. Another code fails the
 // read, so a wrong guess here stops a first install and never replaces a secret.
@@ -73,8 +76,14 @@ export function keyVaultClient(options: Omit<ArmClientOptions, 'origin' | 'allow
 			const path = pathOf(name)
 			if (value === '' || Buffer.byteLength(value) > MAX_VAULT_SECRET_BYTES) throw new Error(`Key Vault: ${name}'s value is empty or too large`)
 			const request = { method: 'PUT', path, apiVersion: KEY_VAULT_DATA_API_VERSION, body: { value } } as const
-			const answer = await client.call('KeyVault.SetSecret', request, writtenSchema, signal)
-			return versionOf('KeyVault.SetSecret', name, answer.value.id)
+			try {
+				const answer = await client.call('KeyVault.SetSecret', request, writtenSchema, signal)
+				return versionOf('KeyVault.SetSecret', name, answer.value.id)
+			} catch (error) {
+				if (!(error instanceof AzureError) || error.status !== 409) throw error
+				const recovery = `a deleted secret may hold the name: az keyvault secret recover --vault-name ${vault} --name ${name}`
+				throw new AzureError(error.operation, error.code, error.status, error.requestId, error.retryable, recovery)
+			}
 		},
 	}
 }

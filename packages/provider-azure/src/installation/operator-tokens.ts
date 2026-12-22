@@ -2,8 +2,12 @@
 // by `az login`, in a workflow by the federated sign-in of `azure/login`. So fabrika keeps no sign-in of its own and
 // takes no client secret. A token is held in memory until shortly before it expires and is in no error or log.
 //
+// A run outlasts its sign-in in two cases, and then stops with an error that says so. A token lives about an hour. And
+// in a workflow the CLI keeps GitHub's own assertion, valid for minutes, and needs it again for a resource it has no
+// token for (`AADSTS700024`), so a command takes a token of each resource as it starts, before the images' long build.
+//
 // UNVERIFIED: the CLI's JSON (`accessToken`, `expires_on` in epoch seconds, `subscription`) follows its documentation; it
-// was not run.
+// was not run. How the CLI renews a token after a federated sign-in is known from reports of others only.
 
 import type { AzureTokenSource } from '@fabrika/platform-node/azure-identity'
 import { z } from 'zod'
