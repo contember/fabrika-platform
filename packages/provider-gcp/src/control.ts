@@ -41,13 +41,13 @@ import {
 	type ProviderSourceBinding,
 	reconcileRun,
 } from '@fabrika/provider-contract'
-import { GCP_PROVIDER, type GcpAppArtifact, gcpAppArtifactCodec, type GcpAppTarget, gcpAppTargetCodec } from './codecs'
+import { COMMIT_SHA, GCP_PROVIDER, type GcpAppArtifact, gcpAppArtifactCodec, type GcpAppTarget, gcpAppTargetCodec, GITHUB_REPOSITORY } from './codecs'
 import { gcpDeploy, type GcpDeployClients } from './deploy'
 import { cloudBuildClient } from './google/cloud-build'
 import { BUCKET, SERVICE_ACCOUNT } from './google/forms'
 import type { GoogleTokenSource } from './google/metadata'
 import { type StoragePartWriter, storagePartWriter } from './google/storage'
-import { checkGcpNamespaceTarget, gcpNamespaceCapabilities } from './namespace'
+import { checkGcpNamespaceTarget, gcpNamespaceCapabilities, gcpProxyRepositoryName, type GcpProxySource } from './namespace'
 import { GCP_DENY_POLICY, gcpEnvironmentResources } from './resources'
 import { gcpRunAttempt } from './run-attempt'
 import { GCP_RUNTIME_USER } from './workloads'
@@ -112,6 +112,8 @@ export interface GcpControlProviderOptions {
 	readonly buildServiceAccount: string
 	readonly sourcesBucket: string
 	readonly logsBucket: string
+	/** The installation's release of the public platform repository: what a new namespace's proxy is pinned to (ADR-0045). */
+	readonly proxySource: GcpProxySource
 	readonly source: GcpSourcePort
 	/** The deploy's clients; absent, the package's own. Tests pass fakes. */
 	readonly clients?: GcpDeployClients
@@ -226,12 +228,15 @@ export function createGcpControlProvider(options: GcpControlProviderOptions): Co
  */
 export function gcpControlProviderWith(options: GcpControlProviderOptions, buildIsolationChecked: boolean): ControlProvider {
 	const now = options.now ?? Date.now
-	const { sourcesBucket, logsBucket, buildServiceAccount } = options
+	const { sourcesBucket, logsBucket, buildServiceAccount, proxySource } = options
 	// A composition with a malformed value fails at start, not at the first deploy. A value is never quoted.
 	if (!BUCKET.test(sourcesBucket) || !BUCKET.test(logsBucket)) throw new Error("gcp: the sources' or the logs' bucket is not a bucket's name")
 	// The log holds what every application's install scripts print, and the two buckets are open to different accounts.
 	if (sourcesBucket === logsBucket) throw new Error('gcp: the sources and the build logs need a bucket each')
 	if (!SERVICE_ACCOUNT.test(buildServiceAccount)) throw new Error("gcp: the build account is not a service account's address")
+	if (!GITHUB_REPOSITORY.test(gcpProxyRepositoryName(proxySource)) || !COMMIT_SHA.test(proxySource.commitSha)) {
+		throw new Error("gcp: the proxy's source is not a GitHub repository and a full commit of it")
+	}
 	// Rendered once for no application: it refuses a base image that is not pinned by digest.
 	applicationImage(options.baseImage, 'none', '0.0.0')
 	// The installation's coordinates are Control's own (its composition), never a registrant's: a registration's target is
@@ -372,6 +377,6 @@ export function gcpControlProviderWith(options: GcpControlProviderOptions, build
 			input.signal.throwIfAborted()
 			return reconcileRun(attemptOf(input.environment), input)
 		},
-		namespaces: gcpNamespaceCapabilities({ installation, kubernetes: clients.kubernetes }),
+		namespaces: gcpNamespaceCapabilities({ installation, proxySource, kubernetes: clients.kubernetes }),
 	}
 }

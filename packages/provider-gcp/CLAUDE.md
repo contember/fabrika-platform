@@ -17,7 +17,7 @@ bun test
 - **`codecs.ts`**: `GCP_PROVIDER` and what Control persists. The app target (project, region, cluster, Artifact
   Registry repository, all installation-wide; nothing of one environment's own, which is derived from its ids, and not
   the Kubernetes namespace, which is its Fabrika namespace's), the artifact (the contract's digest and health path), the
-  namespace target (its Kubernetes namespace and sizing), the run checkpoint (`buildToken`, `buildId`,
+  namespace target (its Kubernetes namespace, sizing, its proxy's pin and build), the run checkpoint (`buildToken`, `buildId`,
   `migrationRequested`, `rolloutRequested` with `previousRevision`, `generation`: a marker recorded before each
   submitting call, the id or generation answered after it; the migration and the rollout only after `buildId`; the
   migration Job's name is derived from `buildToken`, and a revert needs no marker).
@@ -67,6 +67,11 @@ bun test
 - **`proxy-manifest.ts`** and **`proxy.ts`**: a namespace's proxy, rendered and not yet written by anything: its manifest
   (each member with approved access, routed on its domain to its own Service) and its Deployment, Service, Secret (named
   after its content, so a changed value rolls the pods) and NetworkPolicy, which admits the balancer's ranges alone.
+- **`proxy-build.ts`** and **`proxy-attempt.ts`**: the build of the proxy's image from the namespace's pinned platform
+  commit, by that commit's own `packages/proxy/Dockerfile`, with the manifest beside it. `gcpProxyBuildInputs` digests all
+  that decides the image (pin, manifest, trusted ranges): the same inputs never build twice, changed ones build anew. The
+  token and the inputs are recorded in the namespace's target before the upload, the build's id after its create, the
+  image's digest from the build's results. Nothing calls them yet.
 
 ## Invariants
 

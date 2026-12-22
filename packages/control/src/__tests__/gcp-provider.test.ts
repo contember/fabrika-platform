@@ -20,6 +20,8 @@ const variables: Readonly<Record<string, string>> = {
 	FABRIKA_GCP_BUILD_SERVICE_ACCOUNT: 'fabrika-build@fabrika-prod.iam.gserviceaccount.com',
 	FABRIKA_GCP_SOURCES_BUCKET: 'fabrika-prod-sources',
 	FABRIKA_GCP_BUILD_LOGS_BUCKET: 'fabrika-prod-build-logs',
+	FABRIKA_GCP_PROXY_REPOSITORY: 'https://github.com/example/platform',
+	FABRIKA_GCP_PROXY_COMMIT_SHA: 'd'.repeat(40),
 }
 const source: GcpSourcePort = {
 	resolve: async () => ({ commitSha: 'c'.repeat(40) }),
@@ -32,6 +34,7 @@ function deployInput(): ProviderDeployInput {
 	const digest = contractDigest(contract)
 	const envelope = (payload: Readonly<Record<string, string>>) => ({ provider: 'gcp', version: 1, payload })
 	const place = { projectId: 'fabrika-prod', region: 'europe-west3', cluster: 'fabrika' }
+	const pin = { proxyRepository: 'example/platform', proxyCommitSha: 'd'.repeat(40) }
 	return {
 		runId: '01900000-0000-7000-8000-000000000009',
 		app: { id: 'notes', source: { repoUrl: 'https://github.com/example/notes', ref: 'c'.repeat(40) } },
@@ -41,7 +44,7 @@ function deployInput(): ProviderDeployInput {
 			target: envelope({ ...place, repository: 'fabrika' }),
 			artifact: envelope({ contractDigest: digest, healthPath: '/healthz' }),
 			access: { contract, contractDigest: digest, schema: schemaFromContract(contract), checker: '0.9.1' },
-			namespace: { id: 'shared', env: 'prod', target: envelope({ ...place, kubernetesNamespace: 'n6-shared-prod', sizing: 'cheap' }) },
+			namespace: { id: 'shared', env: 'prod', target: envelope({ ...place, kubernetesNamespace: 'n6-shared-prod', sizing: 'cheap', ...pin }) },
 		},
 		secrets: {},
 		vars: {},
@@ -84,6 +87,8 @@ describe('the Google Cloud composition', () => {
 			FABRIKA_GCP_BUILD_SERVICE_ACCOUNT: 'someone@example.com',
 			FABRIKA_GCP_SOURCES_BUCKET: 'Not_A_Bucket',
 			FABRIKA_GCP_BUILD_LOGS_BUCKET: 'fabrika-prod-sources',
+			FABRIKA_GCP_PROXY_REPOSITORY: 'https://example.com/example/platform',
+			FABRIKA_GCP_PROXY_COMMIT_SHA: 'main',
 		}
 		for (const [name, value] of Object.entries(malformed)) {
 			expect(() => gcpControlProvider({ ...variables, [name]: value }, source)).toThrow()

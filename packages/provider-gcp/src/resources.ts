@@ -104,6 +104,12 @@ export function gcpNamespaceLabels(id: string, env: string): Readonly<Record<str
 	return { [GCP_LABELS.managedBy]: 'fabrika', [GCP_LABELS.namespace]: id, [GCP_LABELS.environment]: env }
 }
 
+/** The image of the proxy of the Fabrika namespace `id` in `env`, in the installation's Artifact Registry repository. */
+export function gcpProxyImage(id: string, env: string): string {
+	gcpKubernetesNamespace(id, env)
+	return `namespaces/${id}/${env}`
+}
+
 /** The environment whose objects are named `name` (`gcpEnvironmentResources`), or `null` for a name of another form. */
 export function gcpEnvironmentOf(name: string): { readonly appId: string; readonly env: string } | null {
 	const parts = /^e([1-9][0-9]?)-(.+)$/.exec(name)

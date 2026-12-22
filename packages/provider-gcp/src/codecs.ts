@@ -6,13 +6,19 @@
 import { KUBERNETES_NAME } from '@fabrika/kubernetes'
 import { type JsonValue, MAX_PROVIDER_STATE_BYTES, type ProviderCodec } from '@fabrika/provider-contract'
 import { z } from 'zod'
-import { ARTIFACT_REPOSITORY, BUILD_ID, CLUSTER, PROJECT_ID, REGION } from './google/forms'
+import { ARTIFACT_REPOSITORY, BUILD_ID, CLUSTER, IMAGE_DIGEST, PROJECT_ID, REGION } from './google/forms'
 
 /** The provider id an envelope and an authored config carry. */
 export const GCP_PROVIDER = 'gcp'
 
 /** A caller-chosen token: a lowercase UUID. */
 const TOKEN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
+/** A GitHub repository as `<owner>/<name>`, lowercased. */
+export const GITHUB_REPOSITORY = /^[a-z0-9][a-z0-9._-]{0,99}\/[a-z0-9][a-z0-9._-]{0,99}$/
+/** A full commit of a GitHub repository. */
+export const COMMIT_SHA = /^[0-9a-f]{40}$/
+/** A sha256 in lowercase hex. */
+const SHA256 = /^[0-9a-f]{64}$/
 /** A Deployment's revision as Kubernetes writes it in `deployment.kubernetes.io/revision`: a positive integer's digits. */
 const REVISION = /^[1-9][0-9]{0,9}$/
 /** The contract digest the framework computes: `sha256:<64 hex>`. */
@@ -60,6 +66,14 @@ export type GcpNamespaceSizing = 'cheap' | 'full'
  * `kubernetesNamespace` takes any DNS label here, `default`, `kube-system` and the installation's own included. The
  * namespace capability derives it from the Fabrika namespace with a prefix of its own and refuses a stored one that
  * differs, so no target puts an application inside the installation's boundary or another namespace's.
+ *
+ * `proxyRepository` (`<owner>/<name>`) and `proxyCommitSha` are the pin its proxy is built from (ADR-0045). The rest is
+ * the proxy's build, recorded by the provider alone (ADR-0044):
+ *
+ * - `proxyBuildToken` and `proxyBuildInputs`, written before the upload and `builds.create`: the attempt's tag, and the
+ *   digest of all it is built from (`gcpProxyBuildInputs`: the pin, the manifest, the trusted ranges). `proxyBuildId`
+ *   once Cloud Build answered. The three go when the build ends.
+ * - `proxyImageDigest` and `proxyImageInputs`: the last image built, and what it was built from.
  */
 export interface GcpNamespaceTarget {
 	readonly projectId: string
@@ -67,6 +81,13 @@ export interface GcpNamespaceTarget {
 	readonly cluster: string
 	readonly kubernetesNamespace: string
 	readonly sizing: GcpNamespaceSizing
+	readonly proxyRepository: string
+	readonly proxyCommitSha: string
+	readonly proxyBuildToken?: string
+	readonly proxyBuildInputs?: string
+	readonly proxyBuildId?: string
+	readonly proxyImageDigest?: string
+	readonly proxyImageInputs?: string
 }
 
 /**
@@ -129,7 +150,23 @@ const namespaceTargetSchema = z.object({
 	// The name the namespace capability gives it, in the form of every Kubernetes name Fabrika writes.
 	kubernetesNamespace: z.string().regex(KUBERNETES_NAME),
 	sizing: z.enum(['cheap', 'full']),
-}).strict()
+	proxyRepository: z.string().regex(GITHUB_REPOSITORY),
+	proxyCommitSha: z.string().regex(COMMIT_SHA),
+	proxyBuildToken: z.string().regex(TOKEN).optional(),
+	proxyBuildInputs: z.string().regex(SHA256).optional(),
+	proxyBuildId: z.string().regex(BUILD_ID).optional(),
+	proxyImageDigest: z.string().regex(IMAGE_DIGEST).optional(),
+	proxyImageInputs: z.string().regex(SHA256).optional(),
+}).strict().refine((target) => (target.proxyBuildToken === undefined) === (target.proxyBuildInputs === undefined), {
+	message: "a proxy build's token is recorded with what it is built from",
+	path: ['proxyBuildInputs'],
+}).refine((target) => target.proxyBuildId === undefined || target.proxyBuildToken !== undefined, {
+	message: "a proxy build's id is recorded after its token",
+	path: ['proxyBuildToken'],
+}).refine((target) => (target.proxyImageDigest === undefined) === (target.proxyImageInputs === undefined), {
+	message: "a proxy's image is recorded with what it was built from",
+	path: ['proxyImageInputs'],
+})
 
 const runCheckpointSchema = z.object({
 	buildToken: z.string().regex(TOKEN).optional(),

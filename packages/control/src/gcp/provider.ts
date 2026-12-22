@@ -14,10 +14,12 @@
 // - `FABRIKA_GCP_BUILD_SERVICE_ACCOUNT`: the address of the account every image build runs as.
 // - `FABRIKA_GCP_SOURCES_BUCKET` and `FABRIKA_GCP_BUILD_LOGS_BUCKET`: where the source archives and the builds' logs go,
 //   two buckets of the installation.
+// - `FABRIKA_GCP_PROXY_REPOSITORY` (an HTTPS GitHub URL) and `FABRIKA_GCP_PROXY_COMMIT_SHA` (a full commit): the
+//   installation's release of the public platform repository, which a new namespace's proxy is pinned to (ADR-0045).
 
 import { inClusterCredentials } from '@fabrika/kubernetes'
 import type { ControlProvider } from '@fabrika/provider-contract'
-import { createGcpControlProvider, type GcpSourcePort, metadataTokens } from '@fabrika/provider-gcp'
+import { createGcpControlProvider, type GcpSourcePort, gcpSourceRepository, metadataTokens } from '@fabrika/provider-gcp'
 import type { BunProviderComposition, GitHubSourceSeams } from '../bun/runtime'
 import type { Env } from '../env'
 import { gitHubAppClientFactory, vaultGitHubCredentials } from '../github/connections/credentials'
@@ -65,6 +67,10 @@ export function gcpControlProvider(source: Record<string, string | undefined>, s
 		buildServiceAccount: required(source, 'FABRIKA_GCP_BUILD_SERVICE_ACCOUNT'),
 		sourcesBucket: required(source, 'FABRIKA_GCP_SOURCES_BUCKET'),
 		logsBucket: required(source, 'FABRIKA_GCP_BUILD_LOGS_BUCKET'),
+		proxySource: {
+			repository: gcpSourceRepository(required(source, 'FABRIKA_GCP_PROXY_REPOSITORY')),
+			commitSha: required(source, 'FABRIKA_GCP_PROXY_COMMIT_SHA'),
+		},
 		source: sourcePort,
 	})
 }

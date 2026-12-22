@@ -18,5 +18,11 @@ export {
 	gcpRunCheckpointCodec,
 	isHealthPath,
 } from './codecs'
-export { createGcpControlProvider, type GcpControlProviderOptions, type GcpSourcePort, type GcpSourceRepository } from './control'
+export {
+	createGcpControlProvider,
+	type GcpControlProviderOptions,
+	type GcpSourcePort,
+	type GcpSourceRepository,
+	gcpSourceRepository,
+} from './control'
 export { type GoogleTokenSource, metadataTokens } from './google/metadata'
