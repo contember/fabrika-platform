@@ -22,6 +22,7 @@ export {
 } from './client'
 export { isKubernetesName, KUBERNETES_NAME } from './names'
 export {
+	allowAddressesPolicy,
 	allowIngressPolicy,
 	type ContainerInput,
 	denyIngressPolicy,

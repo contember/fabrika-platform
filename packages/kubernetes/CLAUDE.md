@@ -28,8 +28,8 @@ bun test
   the `Retry-After` wait, never the server's message (it quotes the object it refused) or a token. `isNotFound`,
   `isAlreadyExists` and `isConflict` tell the answers a caller decides by.
 - **`objects.ts`**: the renderers of what Fabrika writes: a namespace (labelled so that the API server refuses a pod
-  outside the restricted Pod Security Standard), a NetworkPolicy that denies all ingress and one
-  that admits named pods (never an empty selector), a Deployment (`RollingUpdate` with `maxUnavailable: 0`, ten
+  outside the restricted Pod Security Standard), a NetworkPolicy that denies all ingress, one
+  that admits named pods (never an empty selector) and one that admits address blocks (never the whole internet), a Deployment (`RollingUpdate` with `maxUnavailable: 0`, ten
   revisions kept for a revert), a ClusterIP Service, a Job (no retry, a deadline, gone a day after it ends) and an
   immutable Secret, which can belong to a Job and go with it. Every pod runs under the restricted Pod Security Standard as a non-root user, with no service
   account token mounted and no service links, its image by digest only and its requests equal to its limits. A dollar
