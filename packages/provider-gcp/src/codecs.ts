@@ -142,10 +142,13 @@ const runCheckpointSchema = z.object({
 }).refine((checkpoint) => checkpoint.rolloutRequested === undefined || checkpoint.buildToken !== undefined, {
 	message: "the rollout's request is recorded after the build's token",
 	path: ['buildToken'],
-}).refine((checkpoint) => (checkpoint.previousRevision === undefined && checkpoint.generation === undefined) || checkpoint.rolloutRequested === true, {
-	message: "a rollout's revision and generation are recorded with or after its request",
-	path: ['rolloutRequested'],
-}).refine((checkpoint) => checkpoint.revertRequested === undefined || checkpoint.previousRevision !== undefined, {
+}).refine(
+	(checkpoint) => (checkpoint.previousRevision === undefined && checkpoint.generation === undefined) || checkpoint.rolloutRequested === true,
+	{
+		message: "a rollout's revision and generation are recorded with or after its request",
+		path: ['rolloutRequested'],
+	},
+).refine((checkpoint) => checkpoint.revertRequested === undefined || checkpoint.previousRevision !== undefined, {
 	message: 'a revert is requested only to a recorded revision',
 	path: ['previousRevision'],
 })

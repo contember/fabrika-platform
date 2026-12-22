@@ -150,7 +150,7 @@ describe('the Google Cloud codecs', () => {
 		}
 	})
 
-	test("a generation is a positive integer JSON holds exactly", () => {
+	test('a generation is a positive integer JSON holds exactly', () => {
 		const rollout = { buildToken: token, rolloutRequested: true }
 		expect(gcpRunCheckpointCodec.decode({ ...rollout, generation: Number.MAX_SAFE_INTEGER })).toMatchObject({ generation: Number.MAX_SAFE_INTEGER })
 		for (const generation of [0, -1, 1.5, '3', Number.MAX_SAFE_INTEGER + 2]) {
