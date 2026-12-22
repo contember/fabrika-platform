@@ -56,7 +56,7 @@ bun test
   `runDeploy`. It refuses a namespace whose default-deny policy is missing or edited.
 - **`control.ts`**: `createGcpControlProvider`, what Control hands a deploy turned into its inputs, and a cancel or a
   reconcile over the same attempt. It refuses every deploy but a dry run while `GCP_BUILD_ISOLATION_CHECKED` is false, a
-  contract with a database, jobs or files, a target other than the installation's, and a Kubernetes namespace other than
+  contract with jobs or files, migrations that need a backup first, a target other than the installation's, and a Kubernetes namespace other than
   the one derived from the Fabrika namespace (`gcpKubernetesNamespace`). Control composes it in
   `packages/control/src/gcp/`, which no installation runs yet.
 - **`namespace.ts`**: `gcpNamespaceCapabilities`, a Fabrika namespace as one Kubernetes namespace with its default-deny
@@ -67,8 +67,11 @@ bun test
   contract first has a table, asked for before the proxy's work and followed after it. Never shared between namespaces
   (role names are the server's), never changed, deleted or replaced by an empty one here. A refused instance is recorded and
   shown and fails no pass; one being made is waited for by one pass, and one that has served, was refused or was late by
-  none. Its password is derived from the installation's database key, never stored. No deploy uses it
-  yet: a contract with a table is still refused.
+  none. Its password is derived from the installation's database key, never stored.
+- **`application-database.ts`**: what a deploy takes of that instance. **The provisioning URL goes into the migration Job's
+  Secret alone**; the server gets the runtime role's. A deploy whose instance does not serve is refused before it builds, by
+  what Google answers, because the placement it is given predates Control's republish. Both URLs verify the instance's name
+  and certificate by the region's published authorities, which the image carries.
 - **`proxy-manifest.ts`** and **`proxy.ts`**: a namespace's proxy, rendered: its manifest
   (each member with approved access, routed on its domain to its own Service) and its Deployment, Service, Secret (named
   after its content, so a changed value rolls the pods) and NetworkPolicy, which admits the balancer's ranges alone.

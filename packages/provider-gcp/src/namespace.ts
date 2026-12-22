@@ -221,7 +221,7 @@ export async function requireGcpKubernetesNamespace(
 }
 
 /** What the operator is told of a namespace's database `instance`, by the reason the last pass left it unusable for. */
-function databaseRefusalText(instance: string, reason: string): string {
+export function gcpDatabaseRefusalText(instance: string, reason: string): string {
 	switch (reason) {
 		case 'InstanceGone':
 			return `the Cloud SQL instance ${instance} served and is gone. Control makes no empty one in its place: restore it from a backup under that name.`
@@ -266,7 +266,7 @@ export function gcpNamespaceCapabilities({ installation, proxySource, kubernetes
 					: `The Cloud SQL instance ${instance} is billed for as long as it exists and holds the data of every application here. Its size can be changed in Google Cloud: Control leaves it as it is, and never deletes it.`,
 				...(databaseRefusal === undefined
 					? []
-					: [`No application with a database can be deployed here: ${databaseRefusalText(instance, databaseRefusal)}`]),
+					: [`No application with a database can be deployed here: ${gcpDatabaseRefusalText(instance, databaseRefusal)}`]),
 			],
 		}
 	}

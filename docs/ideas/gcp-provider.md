@@ -227,14 +227,14 @@ from the right.
 
 All of [the shared list](cloud-providers.md#the-shared-prerequisites) except N6 in the first version. For Google Cloud
 in particular: N2's part writer is a resumable upload session; N3's image is `linux/amd64` and carries the Cloud SQL
-server CA; N5's store is the S3 one pointed at the XML API with an HMAC key.
+authorities of the region; N5's store is the S3 one pointed at the XML API with an HMAC key.
 
 ### B. The Google Cloud package, in order
 
 Steps 1 and 2 have their packages (`packages/kubernetes` and `packages/provider-gcp`, both private until the provider
 can deploy), steps 3, 4, 6 and 7 are built, of step 5 the token source, the transport, its fake and the Cloud Build
-client are, and of step 8 `src/deploy.ts` and a first `src/control.ts`: applications without a database, jobs or files,
-and none deployed before the check below. Of step 9 the `cheap` namespace is: the Kubernetes namespace, its policy and the claims (`src/namespace.ts`), the proxy, its hosts' certificates and the balancer's routes (`src/proxy-republish.ts`), and the database instance (`src/namespace-database.ts`), which no deploy uses yet. Step 11 is there, and no installation runs it. Step 5 needs no Artifact Registry client: a build's results carry the digest of the image it pushed. Where the
+client are, and of step 8 `src/deploy.ts` and a first `src/control.ts`: applications without jobs or files, no migration
+that needs a backup first, and none deployed before the check below. Of step 9 the `cheap` namespace is: the Kubernetes namespace, its policy and the claims (`src/namespace.ts`), the proxy, its hosts' certificates and the balancer's routes (`src/proxy-republish.ts`), and the database instance (`src/namespace-database.ts`), which a deploy connects its application to (`src/application-database.ts`). Step 11 is there, and no installation runs it. Step 5 needs no Artifact Registry client: a build's results carry the digest of the image it pushed. Where the
 AWS and Azure providers, built since this page was written, learned something this list did not know, their code wins: an environment's own resources are derived from its ids and never registered, and a marker is
 recorded before each submitting call.
 
@@ -294,7 +294,11 @@ And before the first application with a database:
   endpoint and an automatic DNS record, and the edition, together. Control's account has no right to the network.
 - **A missing instance answers 404** to Control's account. If Google answers 403 instead, as for one the caller may not
   see, Control records a refusal and never makes one.
-- **`verify-full` holds** from a pod to the instance's DNS name, and the endpoint is there once the instance is `RUNNABLE`.
+- **`verify-full` holds** from a pod to the instance's DNS name, and the endpoint and that name are there once the instance is
+  `RUNNABLE`.
+- **The region's file of authorities** (`storage.googleapis.com/cloudsql-ca-bundles/<region>.pem`) verifies the instance, and
+  fits an image's recipe, which takes 32 KB in all. An image keeps the file it was built with: Google replaces an instance's
+  certificate every year under the same authorities, and a new authority needs the applications deployed again.
 - **How long a new instance takes.** The first deploy that needs it waits 15 minutes, once; after that no deploy waits, and
   the namespace's page says the instance is late.
 

@@ -5,7 +5,7 @@
 
 import { contractDigest } from '@fabrika/auth-core'
 import { denyIngressPolicy, deploymentAddress, kubernetesClient, kubernetesPath, networkPolicyAddress } from '@fabrika/kubernetes'
-import { fakeKubernetes, rollOut } from '@fabrika/kubernetes/testing'
+import { fakeKubernetes, finishJob, rollOut } from '@fabrika/kubernetes/testing'
 import type {
 	JsonValue,
 	ProviderApprovedAccess,
@@ -18,6 +18,7 @@ import { describe, expect, test } from 'bun:test'
 import { schemaFromContract } from '../../../app/src/contract/platform'
 import { notesArtifact } from '../../../auth-core/src/__tests__/fixtures/notes-artifact'
 import * as published from '..'
+import { GCP_DATABASE_CA_FILE } from '../application-database'
 import { gcpAppArtifactCodec, type GcpAppTarget, gcpAppTargetCodec, type GcpNamespaceTarget, gcpNamespaceTargetCodec } from '../codecs'
 import {
 	createGcpControlProvider,
@@ -28,11 +29,13 @@ import {
 	gcpSourceRepository,
 } from '../control'
 import type { CloudBuildRequest } from '../google/cloud-build'
+import type { DatabaseInstance } from '../google/cloud-sql'
 import type { StoragePartWriter } from '../google/storage'
 import { checkGcpNamespaceTarget } from '../namespace'
-import { GCP_DENY_POLICY, gcpKubernetesNamespace } from '../resources'
+import { GCP_DENY_POLICY, gcpHostLabels, gcpKubernetesNamespace } from '../resources'
+import { TEST_AUTHORITY } from './helpers/certificates'
 import { fakeCertificates } from './helpers/fake-certificates'
-import { fakeDatabases } from './helpers/fake-databases'
+import { FAKE_DATABASE_HOST, fakeDatabases } from './helpers/fake-databases'
 
 const COMMIT = 'c'.repeat(40)
 const RUN = '01900000-0000-7000-8000-000000000009'
@@ -58,7 +61,7 @@ const namespaceOf = (change: Partial<GcpNamespaceTarget> = {}): ProviderDeployme
 	env: 'prod',
 	target: { provider: 'gcp', version: 1, payload: gcpNamespaceTargetCodec.encode({ ...namespaceTarget, ...change }) },
 })
-/** The notes contract without what this version refuses: a database, jobs, file collections. */
+/** The notes contract without a database and what this version refuses: jobs, file collections. */
 const contract = { ...notesArtifact, tables: {}, jobs: {}, files: {}, fileKinds: {} }
 const access: ProviderApprovedAccess = { contract, contractDigest: contractDigest(contract), schema: schemaFromContract(contract), checker: '0.9.1' }
 const artifactPayload = gcpAppArtifactCodec.encode({ contractDigest: contractDigest(contract), healthPath: '/healthz' })
@@ -98,6 +101,9 @@ function cloud() {
 		denyIngressPolicy({ namespace: NAMESPACE, name: GCP_DENY_POLICY }),
 	)
 	const calls: string[] = []
+	const databases = fakeDatabases()
+	/** Every object as it was sent to the cluster. */
+	const bodies: string[] = []
 	const state: { request?: CloudBuildRequest; uploaded?: unknown; resolved: string } = { resolved: COMMIT }
 	const writer: StoragePartWriter = {
 		partBytes: 4,
@@ -140,13 +146,19 @@ function cloud() {
 					const path = new URL(url).pathname
 					calls.push(`${init.method} ${path.slice(path.indexOf(`/${NAMESPACE}/`) + NAMESPACE.length + 2)}`)
 					const answer = await cluster.fetch(url, init)
+					if (typeof init.body === 'string') bodies.push(init.body)
+					// The migration's Job succeeds as soon as it is made.
+					if (answer.ok && init.method === 'POST' && path.endsWith('/jobs')) {
+						const job = cluster.paths().find((created) => created.startsWith(`${path}/`))
+						if (job !== undefined) finishJob(cluster, job, 'succeeded')
+					}
 					if (answer.ok && init.method === 'PATCH' && path === DEPLOYMENT) rollOut(cluster, DEPLOYMENT, 'ready')
 					return answer
 				},
 			}),
 			sourceWriter: () => writer,
 			certificates: fakeCertificates().client,
-			databases: fakeDatabases().client,
+			databases: databases.client,
 			builds: {
 				createBuild: async (request) => {
 					calls.push('createBuild')
@@ -171,7 +183,7 @@ function cloud() {
 	}
 	/** The provider as it will be once the live check has passed. */
 	const provider = (change: Partial<GcpControlProviderOptions> = {}) => gcpControlProviderWith({ ...options, ...change }, true)
-	return { cluster, calls, state, options, provider }
+	return { cluster, calls, bodies, databases, state, options, provider }
 }
 
 const deployInput = (change: Partial<ProviderDeployInput> = {}): ProviderDeployInput => ({
@@ -242,6 +254,67 @@ describe('the Google Cloud control provider', () => {
 		for (const value of ['token-value', 'rpc-key']) expect(written).not.toContain(value)
 	})
 
+	const withTables = environmentOf({ access: { ...access, contract: { ...contract, tables: notesArtifact.tables } } })
+	const instance = (databases: ReturnType<typeof fakeDatabases>, change: Partial<DatabaseInstance> = {}) => {
+		databases.instances.set(NAMESPACE, {
+			state: 'working',
+			region: target.region,
+			labels: gcpHostLabels('shared', 'prod'),
+			connected: false,
+			host: null,
+		})
+		databases.settle(NAMESPACE, change)
+	}
+
+	test('an application with a database is migrated by its Job, which alone holds the provisioning credential', async () => {
+		const { cluster, calls, bodies, databases, state, provider } = cloud()
+		instance(databases)
+		const events = new Recorder()
+		// Control hands no application id when its error reporting is off.
+		const outcome = await provider().deploy(deployInput({ environment: withTables, events, managedEnvironment: {} }))
+		expect(outcome.state, events.lines.join('\n')).toBe('succeeded')
+		expect(databases.reads).toEqual([NAMESPACE])
+		expect(calls.indexOf('POST jobs')).toBeGreaterThan(calls.indexOf('createBuild'))
+		expect(calls.indexOf('PATCH deployments/e5-notes-prod')).toBeGreaterThan(calls.indexOf('POST jobs'))
+		// Every connection URL sent to the cluster, with the kind of the object that owns its Secret.
+		const urls = bodies.flatMap((body) =>
+			[...body.matchAll(/"([A-Za-z0-9+/=]{40,})"/g)].map(([, value]) => atob(value ?? '')).filter((value) => value.startsWith('postgres://'))
+				.map((value) => ({ ofJob: body.includes('"kind":"Job"'), url: new URL(value) }))
+		)
+		expect(urls.map(({ ofJob, url }) => [ofJob, url.username, url.host, url.pathname])).toEqual([
+			[true, 'postgres', `${FAKE_DATABASE_HOST}:5432`, '/postgres'],
+			[false, 'run_notes', `${FAKE_DATABASE_HOST}:5432`, '/postgres'],
+		])
+		for (const { url } of urls) {
+			expect([url.searchParams.get('sslmode'), url.searchParams.get('sslrootcert')]).toEqual(['verify-full', GCP_DATABASE_CA_FILE])
+		}
+		// The image carries the authorities both URLs name.
+		const dockerfile = atob(state.request?.variables['FABRIKA_DOCKERFILE'] ?? '')
+		for (const line of [GCP_DATABASE_CA_FILE, ...TEST_AUTHORITY.split('\n')]) expect(dockerfile).toContain(line)
+		expect(JSON.stringify(cluster.get(DEPLOYMENT))).toContain('{"name":"FABRIKA_APP_ID","value":"notes"}')
+		const written = JSON.stringify([cluster.get(DEPLOYMENT), events.lines, events.checkpoints, state.request])
+		for (const { url } of urls) expect(written).not.toContain(url.password)
+	})
+
+	test('a deploy whose database instance does not serve is refused before anything is built', async () => {
+		const cases = [
+			[null, 'has no Cloud SQL instance'],
+			[{ state: 'working' }, 'still being made'],
+			[{ state: 'down' }, 'is stopped'],
+			[{ host: null }, 'has no endpoint'],
+			[{ labels: {} }, 'was not made for this namespace'],
+		] as const
+		for (const [change, message] of cases) {
+			const { calls, databases, provider } = cloud()
+			if (change !== null) instance(databases, change)
+			expect(await refusalOf(() => provider().deploy(deployInput({ environment: withTables })))).toContain(message)
+			expect([calls, databases.creates]).toEqual([[], []])
+		}
+		const dry = cloud()
+		expect(await dry.provider().deploy(deployInput({ environment: withTables, dryRun: true }))).toMatchObject({ state: 'succeeded' })
+		expect([dry.calls, dry.databases.reads]).toEqual([[], []])
+	})
+
 	test("a placement that is not its namespace's own in this installation, or none, is refused before anything of the run", async () => {
 		const cases = [
 			{ namespace: undefined, message: 'placed in no namespace' },
@@ -287,9 +360,9 @@ describe('the Google Cloud control provider', () => {
 	test('what this version does not deploy is refused before any call', async () => {
 		const cases = [
 			{ input: deployInput({ environment: environmentOf({ access: undefined }) }), message: 'no approved contract' },
-			{ input: deployInput({ environment: environmentOf({ access: { ...access, contract: notesArtifact } }) }), message: 'database' },
+			{ input: deployInput({ environment: environmentOf({ access: { ...access, contract: notesArtifact } }) }), message: 'jobs' },
 			{ input: deployInput({ environment: environmentOf({ kind: 'dev' }) }), message: 'dev environment' },
-			{ input: deployInput({ backupBeforeMigrations: { migrations: [] } }), message: 'database' },
+			{ input: deployInput({ backupBeforeMigrations: { migrations: ['20260101000000_drop.sql'] } }), message: '20260101000000_drop.sql' },
 			{ input: deployInput({ app: { id: 'notes', source: { repoUrl: 'https://github.com/example/notes', ref: 'main' } } }), message: 'exact commit' },
 			{ input: deployInput({ app: { id: 'notes', source: { repoUrl: 'https://gitlab.com/example/notes', ref: COMMIT } } }), message: 'GitHub' },
 			{ input: deployInput({ vars: { API_TOKEN: 'also-a-variable' } }), message: 'both a variable and a secret' },

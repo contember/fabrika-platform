@@ -129,7 +129,7 @@ export async function startGcpDatabase(context: GcpDatabaseContext, input: GcpDa
 	}
 	// Google took the request, so an earlier refusal is over. A late one stays: a second request is not waited for either.
 	const record: DatabaseRecord = { databaseState: 'requested', ...(databaseRefusal === LATE ? { databaseRefusal } : {}) }
-	return { namespace: await recorded(context, { ...input, namespace }, record), settled: false }
+	return { namespace: await recorded(context, { ...input, namespace }, record), settled: !isAwaited(record) }
 }
 
 /** Records that the instance did not serve within the pass's wait, so that no later pass waits for it. */
@@ -137,28 +137,49 @@ export async function giveUpGcpDatabase(context: GcpDatabaseContext, input: GcpD
 	return recorded(context, input, { databaseState: 'requested', databaseRefusal: LATE })
 }
 
+/** What Google shows of a namespace's instance: `ready` when an application can use it, `refused` with the reason. */
+export type GcpDatabaseLook =
+	| { readonly state: 'absent' }
+	| { readonly state: 'working' }
+	| { readonly state: 'ready'; readonly host: string }
+	| { readonly state: 'refused'; readonly reason: string }
+
+/** One look at the instance of `namespace`. A failed call throws. */
+export async function lookAtGcpDatabase(
+	{ databases, installation }: Pick<GcpDatabaseContext, 'databases' | 'installation'>,
+	namespace: Pick<ProviderDeploymentNamespace, 'id' | 'env'>,
+	signal: AbortSignal,
+): Promise<GcpDatabaseLook> {
+	const instance = await databases.getInstance(gcpDatabaseInstance(namespace.id, namespace.env), signal)
+	if (instance === null) return { state: 'absent' }
+	const labels = Object.entries(gcpHostLabels(namespace.id, namespace.env))
+	if (labels.some(([key, value]) => instance.labels[key] !== value)) return { state: 'refused', reason: 'InstanceOfOther' }
+	if (instance.region !== installation.region) return { state: 'refused', reason: 'InstanceInOtherRegion' }
+	if (instance.state === 'down') return { state: 'refused', reason: 'InstanceDown' }
+	if (instance.state === 'working') return { state: 'working' }
+	if (!instance.connected || instance.host === null) return { state: 'refused', reason: 'InstanceNotConnected' }
+	return { state: 'ready', host: instance.host }
+}
+
 /** One look at the instance `startGcpDatabase` asked for, recorded. */
 export async function followGcpDatabase(context: GcpDatabaseContext, input: GcpDatabaseInput): Promise<GcpDatabaseStep> {
 	const { namespace } = input
 	if (!needsGcpDatabase(input.members)) return { namespace, settled: true }
 	const { databaseState, databaseRefusal } = checkGcpProvisionedTarget(namespace, context.installation, context.proxySource)
-	/** Not there yet, a request that was lost, a maintenance or no answer: what is recorded stands. */
+	/** Being made, a maintenance or no answer: what is recorded stands. */
 	const unchanged: GcpDatabaseStep = { namespace, settled: !isAwaited({ databaseState, databaseRefusal }) }
-	let refusal: string | undefined
+	let reason: string | undefined
 	try {
-		const instance = await context.databases.getInstance(gcpDatabaseInstance(namespace.id, namespace.env), input.signal)
-		if (instance === null) return unchanged
-		const labels = Object.entries(gcpHostLabels(namespace.id, namespace.env))
-		if (labels.some(([key, value]) => instance.labels[key] !== value)) refusal = 'InstanceOfOther'
-		else if (instance.region !== context.installation.region) refusal = 'InstanceInOtherRegion'
-		else if (instance.state === 'down') refusal = 'InstanceDown'
-		else if (instance.state === 'working') return unchanged
-		else if (!instance.connected) refusal = 'InstanceNotConnected'
-		else return { namespace: await recorded(context, input, { databaseState: 'ready' }), settled: true }
+		const look = await lookAtGcpDatabase(context, namespace, input.signal)
+		if (look.state === 'ready') return { namespace: await recorded(context, input, { databaseState: 'ready' }), settled: true }
+		// The first request may never have reached Google; asking again for one that is only not listed yet is no error.
+		if (look.state === 'absent') return startGcpDatabase(context, input)
+		if (look.state === 'working') return unchanged
+		reason = look.reason
 	} catch (error) {
-		refusal = refusalOf(error, input.signal)
-		if (refusal === undefined) return unchanged
+		reason = refusalOf(error, input.signal)
+		if (reason === undefined) return unchanged
 	}
-	const record = { ...(databaseState === undefined ? {} : { databaseState }), databaseRefusal: refusal }
+	const record = { ...(databaseState === undefined ? {} : { databaseState }), databaseRefusal: reason }
 	return { namespace: await recorded(context, input, record), settled: true }
 }

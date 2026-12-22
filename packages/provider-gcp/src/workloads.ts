@@ -45,6 +45,8 @@ export const GCP_APPLICATION_PORT = 3000
 export const GCP_RUNTIME_USER = { uid: 1000, gid: 1000 } as const
 /** The provisioning credential: the database's owner, which creates the application's roles (ADR-0017). */
 export const PROVISIONING_DATABASE_URL = 'FABRIKA_APP_DATABASE_URL'
+/** The runtime role's URL, which the server reads instead (`applicationRuntimeUrl`). */
+export const RUNTIME_DATABASE_URL = 'FABRIKA_APP_RUNTIME_DATABASE_URL'
 /** How long a run's migration may take, the wait for its pod included. */
 export const GCP_MIGRATION_TIMEOUT_SECONDS = 30 * 60
 /** How long a rollout may make no progress: Autopilot may first add a node, and the image is pulled there. */

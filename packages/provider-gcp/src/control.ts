@@ -7,9 +7,11 @@
 // `docs/ideas/gcp-provider.md`). A dry run, which calls nothing, is the one deploy that passes.
 //
 // What this first version would deploy, and what it refuses before anything is sent:
-// - A contract application with no database, no jobs and no files: a contract with table policies, a job or a file
-//   collection is refused, because the database, the schedule and the bucket that would serve them are not built. No
-//   source maps either: the deploy reports its artifacts `not_applicable`.
+// - A contract application with no jobs and no files: a contract with a job or a file collection is refused, because the
+//   schedule and the bucket that would serve them are not built. No source maps either: the deploy reports its artifacts
+//   `not_applicable`.
+// - One with a database uses its namespace's instance (`application-database.ts`). Migrations that may change stored data
+//   are refused, because the backup Control asks for before them is not built.
 // - The target holds only what the installation shares (project, region, cluster, repository), and those come from
 //   Control's composition (`installation`), never from a registrant: `normalizeRegistration` replaces a submitted target
 //   with them, and a stored one that differs is refused. Everything of one environment's own is derived from its
@@ -43,6 +45,7 @@ import {
 	type ProviderSourceBinding,
 	reconcileRun,
 } from '@fabrika/provider-contract'
+import { gcpDatabaseAuthorities, type GcpDatabaseValues, gcpDatabaseValues, requireGcpDatabase } from './application-database'
 import { COMMIT_SHA, GCP_PROVIDER, type GcpAppArtifact, gcpAppArtifactCodec, type GcpAppTarget, gcpAppTargetCodec, GITHUB_REPOSITORY } from './codecs'
 import { gcpDeploy, type GcpDeployClients } from './deploy'
 import { type CertificateManagerClient, certificateManagerClient } from './google/certificate-manager'
@@ -57,7 +60,7 @@ import type { GcpProxyIam } from './proxy'
 import { gcpTrustedProxies } from './proxy-build'
 import { withGcpProxyRepublish } from './proxy-republish'
 import type { GcpGateway } from './proxy-routes'
-import { GCP_DENY_POLICY, gcpEnvironmentResources } from './resources'
+import { GCP_DENY_POLICY, gcpDatabaseInstance, gcpEnvironmentResources } from './resources'
 import { gcpRunAttempt } from './run-attempt'
 import { GCP_RUNTIME_USER } from './workloads'
 
@@ -185,7 +188,6 @@ const bindingOf = (binding: ProviderSourceBinding | undefined): { readonly priva
 function refuseUnsupported(access: ProviderEnvironment['access']): NonNullable<ProviderEnvironment['access']> {
 	if (access === undefined) throw new Error('gcp: the environment has no approved contract to deploy')
 	const { contract } = access
-	if (Object.keys(contract.tables).length > 0) throw new Error('gcp: a contract with a database is not deployed on Google Cloud yet')
 	if (Object.keys(contract.jobs).length > 0) throw new Error('gcp: a contract with jobs is not deployed on Google Cloud yet')
 	if (Object.keys(contract.files).length > 0 || Object.keys(contract.fileKinds ?? {}).length > 0) {
 		throw new Error('gcp: a contract with file collections is not deployed on Google Cloud yet')
@@ -230,15 +232,24 @@ export function gcpAppValues(
 /** The fields of the target, each the installation's own. */
 const TARGET_FIELDS: readonly (keyof GcpAppTarget)[] = ['projectId', 'region', 'cluster', 'repository']
 
-/** The image of an application this version deploys: no database, jobs, files or source maps. */
-function applicationImage(baseImage: string, appId: string, checkRelease: string): ContainerImage {
+/** A file the runtime image has beside the application. */
+type RuntimeFile = Awaited<ReturnType<typeof gcpDatabaseAuthorities>>
+
+/** The image of an application this version deploys: no jobs, files or source maps. */
+function applicationImage(
+	baseImage: string,
+	appId: string,
+	checkRelease: string,
+	{ hasDatabase, runtimeFiles }: { readonly hasDatabase: boolean; readonly runtimeFiles: readonly RuntimeFile[] },
+): ContainerImage {
 	return containerImage({
 		recipe: {
 			appId,
 			checkRelease,
 			sourceRoot: SOURCE_ROOT,
 			runtimeRoot: RUNTIME_ROOT,
-			database: false,
+			// An image is built as root, where the build's own PostgreSQL does not start.
+			database: hasDatabase && { schemaChecks: 'init' },
 			sourceMaps: false,
 			jobs: [],
 			files: false,
@@ -247,7 +258,7 @@ function applicationImage(baseImage: string, appId: string, checkRelease: string
 		baseImage,
 		spaCommands: [],
 		runtimePackages: [],
-		runtimeFiles: [],
+		runtimeFiles,
 		sourceMapUpload: null,
 		runtimeUser: `${GCP_RUNTIME_USER.uid}:${GCP_RUNTIME_USER.gid}`,
 	})
@@ -276,7 +287,7 @@ export function gcpControlProviderWith(options: GcpControlProviderOptions, build
 	const proxyIam = checkGcpProxyIam(options.proxyIam)
 	const trustedProxies = gcpTrustedProxies(options.balancerAddress)
 	// Rendered once for no application: it refuses a base image that is not pinned by digest.
-	applicationImage(options.baseImage, 'none', '0.0.0')
+	applicationImage(options.baseImage, 'none', '0.0.0', { hasDatabase: false, runtimeFiles: [] })
 	// The installation's coordinates are Control's own (its composition), never a registrant's: a registration's target is
 	// replaced by them (`normalizeRegistration`), and a stored one that differs is refused before any call.
 	const installationPayload = gcpAppTargetCodec.encode(options.installation)
@@ -370,7 +381,12 @@ export function gcpControlProviderWith(options: GcpControlProviderOptions, build
 			if (environment.kind === 'dev' || input.devSandbox !== undefined) {
 				throw new Error('gcp: a dev environment is not deployed on Google Cloud yet')
 			}
-			if (input.backupBeforeMigrations !== undefined) throw new Error('gcp: a contract with a database is not deployed on Google Cloud yet')
+			if (input.backupBeforeMigrations !== undefined) {
+				const files = input.backupBeforeMigrations.migrations.join(', ')
+				throw new Error(
+					`gcp: the migrations ${files} may change stored data, which needs a backup first, and backups before a deploy are not built on Google Cloud yet`,
+				)
+			}
 			if (app.id !== environment.appId) throw new Error('gcp: the environment belongs to another application')
 			checkTarget(environment)
 			const artifact = artifactOf(environment)
@@ -379,7 +395,20 @@ export function gcpControlProviderWith(options: GcpControlProviderOptions, build
 			const values = gcpAppValues(input, access.contractDigest)
 			const repository = gcpSourceRepository(app.source.repoUrl)
 			if (!input.dryRun && !IMMUTABLE_GIT_OBJECT.test(app.source.ref)) throw new Error('gcp: a deploy takes an exact commit')
-			const image = applicationImage(options.baseImage, app.id, access.checker)
+			const hasDatabase = Object.keys(access.contract.tables).length > 0
+			let database: GcpDatabaseValues = { server: {}, migration: {} }
+			let runtimeFiles: readonly RuntimeFile[] = []
+			if (hasDatabase && environment.namespace !== undefined) {
+				const instance = gcpDatabaseInstance(environment.namespace.id, environment.namespace.env)
+				// The republish Control runs before a deploy asks for the instance; one that ran out of time stops no deploy. A dry
+				// run calls nothing, so its host is a stand-in.
+				const host = input.dryRun
+					? 'dry-run.sql.goog'
+					: await requireGcpDatabase({ databases: clients.databases, installation }, environment.namespace, input.signal)
+				if (!input.dryRun) runtimeFiles = [await gcpDatabaseAuthorities(clients.databases, installation.region, input.signal)]
+				database = gcpDatabaseValues(app.id, databaseKey, instance, host)
+			}
+			const image = applicationImage(options.baseImage, app.id, access.checker, { hasDatabase, runtimeFiles })
 			const commitSha = app.source.ref
 			const result = await gcpDeploy({
 				appId: app.id,
@@ -390,10 +419,11 @@ export function gcpControlProviderWith(options: GcpControlProviderOptions, build
 				workload: {
 					namespace,
 					healthPath: artifact.healthPath,
-					environment: values.plain,
-					secrets: values.secret,
-					// Without a database the recipe has no init command, and so no migration that would take a secret.
-					migrationSecrets: {},
+					// Control hands the id only with its error reporting on; the data layer names its schema and role by it.
+					environment: hasDatabase ? { ...values.plain, FABRIKA_APP_ID: app.id } : values.plain,
+					secrets: { ...values.secret, ...database.server },
+					// The migrations read nothing of the application's own secrets.
+					migrationSecrets: database.migration,
 					cpu: GCP_APP_CPU,
 					memory: GCP_APP_MEMORY,
 					replicas: GCP_APP_REPLICAS,
