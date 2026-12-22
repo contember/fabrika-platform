@@ -266,7 +266,14 @@ function checkedOrigin(options: ArmClientOptions): string | null {
 }
 
 /** A client of Resource Manager at `options.origin`, sending each call with the token current at that moment. */
-export function armClient(options: ArmClientOptions): ArmClient {
+export const armClient = (options: ArmClientOptions): ArmClient => azureJsonClient(options, isArmPath)
+
+/**
+ * The transport of a service of Azure's that speaks Resource Manager's form (`api-version`, `error.code`) at an origin of
+ * its own (`key-vault.ts`): `options.origin` and a check of the paths that service's client builds. A path the check
+ * refuses is never sent.
+ */
+export function azureJsonClient(options: ArmClientOptions, isPath: (path: string) => boolean): ArmClient {
 	const send = options.fetch ?? ((input: string, init: RequestInit) => fetch(input, init))
 	return {
 		async call<T>(operation: string, request: ArmRequest, answer: z.ZodType<T>, signal?: AbortSignal): Promise<ArmAnswer<T>> {
@@ -276,8 +283,8 @@ export function armClient(options: ArmClientOptions): ArmClient {
 			if (signal?.aborted === true) throw fail('aborted', 0, null, false)
 			const origin = checkedOrigin(options)
 			if (origin === null) throw fail('invalid_request', 0, null, false, 'origin')
-			// The path is one `armResourcePath` built; a path of another form never reaches the wire.
-			if (!isArmPath(request.path)) throw fail('invalid_request', 0, null, false, 'path')
+			// The path is one its service's client built (`armResourcePath`); a path of another form never reaches the wire.
+			if (!isPath(request.path)) throw fail('invalid_request', 0, null, false, 'path')
 			if (!API_VERSION.test(request.apiVersion)) throw fail('invalid_request', 0, null, false, 'apiVersion')
 			const query = new URLSearchParams({ 'api-version': request.apiVersion })
 			for (const [name, value] of request.query ?? []) {
