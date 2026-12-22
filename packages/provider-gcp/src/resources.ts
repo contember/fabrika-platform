@@ -1,0 +1,102 @@
+// The names of one application environment's own objects, each derived from its application id and environment (and, for
+// what one run makes, the run's token) alone, never registered: no registration can aim Control's calls at another
+// environment's objects. They all live in the Kubernetes namespace of the environment's Fabrika namespace.
+//
+// A name carries the length of the application id, which keeps a hyphen in the id apart from the one that joins it to
+// the environment, so no two environments derive one name. It is never shortened or hashed: an operator reads the
+// environment off it, and a pair too long for a DNS label is refused.
+
+import { KUBERNETES_NAME } from '@fabrika/kubernetes'
+import { GCP_APP_ID_MAX } from './authoring'
+
+const APP_ID = /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/
+/** An environment's name: with it and an application id of `GCP_APP_ID_MAX`, a run's names fill a DNS label exactly. */
+const ENVIRONMENT = /^(?=.{1,13}$)[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/
+const TOKEN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
+
+/** What a pod of an environment is: its server, or a run's migration. A namespace's proxy is the third. */
+export type GcpComponent = 'server' | 'migration' | 'proxy'
+
+/** The labels Fabrika tells its objects by. */
+export const GCP_LABELS = {
+	managedBy: 'app.kubernetes.io/managed-by',
+	app: 'fabrika/app',
+	environment: 'fabrika/environment',
+	component: 'fabrika/component',
+	/** The run that made an object: its token in full, which a shortened one in a name is checked against. */
+	run: 'fabrika/run',
+} as const
+
+/** The labels of a namespace's proxy pods: the only ones an application's pods admit traffic from. */
+export const PROXY_SELECTOR: Readonly<Record<string, string>> = { [GCP_LABELS.component]: 'proxy' satisfies GcpComponent }
+
+/** One application environment's own names, the same for every run. */
+export interface GcpEnvironmentResources {
+	/** The Deployment, `e<length of app>-<app>-<env>`. */
+	readonly deployment: string
+	/** The Service in front of it, under the same name: the host the namespace's proxy reaches it at. */
+	readonly service: string
+	/** The NetworkPolicy that admits the proxy, under the same name. */
+	readonly ingressPolicy: string
+	/** The environment's image in the installation's Artifact Registry repository, `apps/<app>/<env>`. */
+	readonly image: string
+	/** What selects the server's pods, and no migration's. */
+	readonly selector: Readonly<Record<string, string>>
+	/** The labels of every object of the environment. */
+	readonly labels: Readonly<Record<string, string>>
+}
+
+/** The names of what one run makes: each new with every run, so nothing a pod reads changes under it. */
+export interface GcpRunResources {
+	/** The server's Secret, `s<length of app>-<app>-<env>-<suffix>`. */
+	readonly serverSecret: string
+	/** The migration's Job and its Secret, `m…` and `p…` in the same form. */
+	readonly migrationJob: string
+	readonly migrationSecret: string
+	/** The label that carries the run's whole token. */
+	readonly labels: Readonly<Record<string, string>>
+}
+
+function joinedName(appId: string, env: string): string {
+	if (!APP_ID.test(appId) || appId.length > GCP_APP_ID_MAX) throw new Error('gcp: the application id is not one this provider names objects by')
+	if (!ENVIRONMENT.test(env)) {
+		throw new Error('gcp: the environment name is not one this provider names objects by: lowercase letters, digits and hyphens, at most 13')
+	}
+	return `${appId.length}-${appId}-${env}`
+}
+
+/** A name of the form every Kubernetes object of Fabrika's has. */
+function objectName(name: string): string {
+	if (!KUBERNETES_NAME.test(name)) throw new Error('gcp: a derived name is not a Kubernetes name')
+	return name
+}
+
+/** The names of an environment's objects. */
+export function gcpEnvironmentResources(appId: string, env: string): GcpEnvironmentResources {
+	const name = objectName(`e${joinedName(appId, env)}`)
+	const identity = { [GCP_LABELS.app]: appId, [GCP_LABELS.environment]: env }
+	return {
+		deployment: name,
+		service: name,
+		ingressPolicy: name,
+		image: `apps/${appId}/${env}`,
+		selector: { ...identity, [GCP_LABELS.component]: 'server' satisfies GcpComponent },
+		labels: { [GCP_LABELS.managedBy]: 'fabrika', ...identity },
+	}
+}
+
+/**
+ * The names of what the run of `runToken` makes. The suffix is the token's last eight hexadecimal digits, random in every
+ * UUID version (the first ones of a version 7 are a clock two runs share). Two runs could still draw the same: whoever
+ * finds an object under such a name compares its `GCP_LABELS.run` before taking it for its own.
+ */
+export function gcpRunResources(appId: string, env: string, runToken: string): GcpRunResources {
+	if (!TOKEN.test(runToken)) throw new Error('gcp: the run token is not a UUID')
+	const rest = `${joinedName(appId, env)}-${runToken.slice(-8)}`
+	return {
+		serverSecret: objectName(`s${rest}`),
+		migrationJob: objectName(`m${rest}`),
+		migrationSecret: objectName(`p${rest}`),
+		labels: { [GCP_LABELS.run]: runToken },
+	}
+}
