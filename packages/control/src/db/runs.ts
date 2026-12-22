@@ -671,7 +671,7 @@ export class RunRepository {
 	}
 
 	/**
-	 * Publish `snapshotJson` as the run's environment's active access (ADR-0050): a compare-and-swap on the generation and
+	 * Publish `snapshot` as the run's environment's active access (ADR-0050): a compare-and-swap on the generation and
 	 * the protection revision the run classified against, fenced on the run's lease. False when another publication, a
 	 * registry write or a protection change won. `planEntries` are the approved plan entries that let the run through
 	 * (ADR-0050 §5): the swap also needs each of them still active and unexpired, and consumes them in the same batch, so
@@ -680,7 +680,7 @@ export class RunRepository {
 	async publishRunSnapshot(
 		id: string,
 		expected: { readonly generation: number; readonly protectionRevision: number },
-		snapshotJson: string,
+		snapshot: { readonly json: string; readonly framework: string | null },
 		fence: LeaseFence,
 		planEntries: readonly string[] = [],
 	): Promise<boolean> {
@@ -695,7 +695,7 @@ export class RunRepository {
 			...(planEntries.length === 0 ? [] : [
 				this.d1.prepare(`UPDATE approval_plan_entries SET state = state WHERE id IN (${entryIds})`).bind(...planEntries),
 			]),
-			this.d1.prepare(`UPDATE app_envs SET published_run_id = ?, published_snapshot_json = ?, generation = generation + 1
+			this.d1.prepare(`UPDATE app_envs SET published_run_id = ?, published_snapshot_json = ?, published_framework = ?, generation = generation + 1
 				WHERE generation = ? AND protection_revision = ?
 					AND EXISTS (SELECT 1 FROM runs
 						WHERE runs.id = ? AND runs.app_id = app_envs.app_id AND runs.env = app_envs.env
@@ -708,7 +708,8 @@ export class RunRepository {
 			}
 				RETURNING app_id`).bind(
 				id,
-				snapshotJson,
+				snapshot.json,
+				snapshot.framework,
 				expected.generation,
 				expected.protectionRevision,
 				id,

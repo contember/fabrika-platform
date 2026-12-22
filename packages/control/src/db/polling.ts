@@ -67,12 +67,13 @@ export class RepoPollingRepository {
 					a.id AS a_id, a.repo_url AS a_repo_url, a.default_branch AS a_default_branch, a.worker_dir AS a_worker_dir,
 					a.build_cmd AS a_build_cmd, a.config_path AS a_config_path,
 					a.github_connection_id AS a_github_connection_id, a.github_installation_id AS a_github_installation_id,
-					a.created_at AS a_created_at,
+					a.owner_id AS a_owner_id, a.created_at AS a_created_at,
 						e.app_id AS e_app_id, e.env AS e_env, e.domain AS e_domain, e.public_origin AS e_public_origin,
 						e.cross_origins_json AS e_cross_origins_json, e.trigger_ref AS e_trigger_ref,
 						e.authoring AS e_authoring, e.kind AS e_kind,
 						e.published_run_id AS e_published_run_id, e.generation AS e_generation, e.protected AS e_protected,
 						e.protection_revision AS e_protection_revision, e.approval_categories AS e_approval_categories, e.approval_policy AS e_approval_policy, e.approval_settings AS e_approval_settings, e.published_snapshot_json AS e_published_snapshot_json,
+						e.published_framework AS e_published_framework,
 						e.namespace_id AS e_namespace_id,
 						e.provider AS e_provider, e.provider_target_json AS e_provider_target_json,
 						e.provider_artifact_json AS e_provider_artifact_json,
@@ -93,6 +94,7 @@ export class RepoPollingRepository {
 				config_path: r.a_config_path,
 				github_connection_id: r.a_github_connection_id,
 				github_installation_id: r.a_github_installation_id,
+				owner_id: r.a_owner_id,
 				created_at: r.a_created_at,
 			},
 			appEnv: {
@@ -112,6 +114,7 @@ export class RepoPollingRepository {
 				approval_policy: r.e_approval_policy,
 				approval_settings: r.e_approval_settings,
 				published_snapshot_json: r.e_published_snapshot_json,
+				published_framework: r.e_published_framework,
 				namespace_id: r.e_namespace_id,
 				provider: r.e_provider,
 				provider_target_json: r.e_provider_target_json,
@@ -169,6 +172,7 @@ interface PollEligibleJoinRow {
 	a_config_path: string | null
 	a_github_connection_id: string | null
 	a_github_installation_id: number | null
+	a_owner_id: string | null
 	a_created_at: number
 	e_app_id: string
 	e_env: string
@@ -186,6 +190,7 @@ interface PollEligibleJoinRow {
 	e_approval_policy: string | null
 	e_approval_settings: string | null
 	e_published_snapshot_json: string | null
+	e_published_framework: string | null
 	e_namespace_id: string | null
 	e_provider: string
 	e_provider_target_json: string

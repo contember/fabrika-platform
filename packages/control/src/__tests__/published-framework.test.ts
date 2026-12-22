@@ -1,0 +1,89 @@
+// The framework release of an environment's published snapshot: what `0068_fleet_overview.sql` takes out of the snapshots an
+// installation already holds, on both dialects, and what an environment's own answer says of it. The Postgres half skips
+// when FABRIKA_TEST_POSTGRES_URL is unset.
+
+import { PostgresDatabase } from '@fabrika/platform-node'
+import { Database } from 'bun:sqlite'
+import { describe, expect, test } from 'bun:test'
+import { notesArtifact } from '../../../auth-core/src/__tests__/fixtures/notes-artifact'
+import { toAppEnvDto } from '../api/registry/registration'
+import { EMPTY_SNAPSHOT, serializeSnapshot } from '../approval/snapshot'
+import { applyMigrations, postgresMigrations } from '../bun/migrate'
+import { createHarness, migrationsText } from './helpers/harness'
+import { hasPostgres, postgresUrl, skipReason } from './helpers/postgres'
+import { providerEnvironment } from './helpers/provider'
+
+if (!hasPostgres) console.warn(`published-framework.test.ts Postgres half ${skipReason}`)
+
+test("an environment's own answer names the framework of its published snapshot, and leaves an unknown one out", async () => {
+	const { db, sqlite } = createHarness()
+	await db.registry.createApp({ id: 'notes', repoUrl: 'github.com/acme/notes' })
+	const row = await db.registry.upsertAppEnv(providerEnvironment('notes', 'stage'))
+	expect(toAppEnvDto(row)).not.toHaveProperty('framework')
+	const snapshot = { ...EMPTY_SNAPSHOT, contract: notesArtifact }
+	const publish = async (framework?: string) => {
+		const json = serializeSnapshot({ ...snapshot, ...(framework === undefined ? {} : { framework }) })
+		sqlite.query('UPDATE app_envs SET published_run_id = ?, published_snapshot_json = ?').run('run-1', json)
+		const stored = await db.registry.getAppEnv('notes', 'stage')
+		if (stored === null) throw new Error('the environment is missing')
+		return toAppEnvDto(stored)
+	}
+	expect(await publish()).not.toHaveProperty('framework')
+	expect((await publish('0.8.1')).framework).toBe('0.8.1')
+})
+
+const MIGRATION = '0068_fleet_overview.sql'
+
+describe(`${MIGRATION} takes the framework out of each published snapshot`, () => {
+	const text = (name: string) => ({ version: 1, contract: { description: name }, migrations: [], checker: '0.8.1' })
+	const SEEDED: [string, string | null, string | null][] = [
+		['named', JSON.stringify({ ...text('Notes'), framework: '0.8.1' }), '0.8.1'],
+		['nested', JSON.stringify({ ...text('Notes'), contract: { framework: '0.1.0' } }), null],
+		['unnamed', JSON.stringify(text('Notes')), null],
+		['unpublished', null, null],
+		// Postgres reads no field of a document with either escape; `\\u0000` is a backslash and text.
+		['nul', JSON.stringify({ ...text('a\u0000b \\u0000 \\'), framework: '0.8.1-dev.2' }), '0.8.1-dev.2'],
+		['surrogate', JSON.stringify({ ...text('a\ud800b é "\\"'), framework: '0.8.0' }), '0.8.0'],
+	]
+	const expected = Object.fromEntries(SEEDED.map(([env, , framework]) => [env, framework]))
+	const SEED_APP = "INSERT INTO apps (id, repo_url) VALUES ('notes', 'github.com/acme/notes')"
+	const SEED_ENV =
+		`INSERT INTO app_envs (app_id, env, provider, provider_target_json, provider_artifact_json, published_run_id, published_snapshot_json)
+		VALUES ('notes', ?, 'harbor', '{}', '{}', ?, ?)`
+	const READ = 'SELECT env, published_framework FROM app_envs'
+	const byEnv = (rows: { env: string; published_framework: string | null }[]) =>
+		Object.fromEntries(rows.map((row) => [row.env, row.published_framework]))
+
+	test('on SQLite', () => {
+		const sqlite = new Database(':memory:')
+		sqlite.exec('PRAGMA foreign_keys = ON')
+		sqlite.exec(migrationsText((name) => name < MIGRATION))
+		sqlite.exec(SEED_APP)
+		for (const [env, snapshot] of SEEDED) sqlite.query(SEED_ENV).run(env, snapshot === null ? null : 'run-1', snapshot)
+		sqlite.exec(migrationsText((name) => name === MIGRATION))
+		expect(byEnv(sqlite.query<{ env: string; published_framework: string | null }, []>(READ).all())).toEqual(expected)
+		expect(sqlite.query<{ owner_id: string | null }, []>('SELECT owner_id FROM apps').all()).toEqual([{ owner_id: null }])
+		sqlite.close()
+	})
+
+	test.skipIf(!hasPostgres)('on Postgres', async () => {
+		if (postgresUrl === null) throw new Error('unreachable: the test is skipped')
+		const schema = `control_fleet_migration_${Math.random().toString(36).slice(2, 10)}`
+		const admin = PostgresDatabase.connect(postgresUrl)
+		await admin.prepare(`CREATE SCHEMA ${schema}`).run()
+		const db = PostgresDatabase.connect(postgresUrl, { connection: { search_path: schema }, max: 1 })
+		try {
+			const migrations = postgresMigrations()
+			await applyMigrations(db, migrations.filter(({ name }) => name < MIGRATION))
+			await db.prepare(SEED_APP).run()
+			for (const [env, snapshot] of SEEDED) await db.prepare(SEED_ENV).bind(env, snapshot === null ? null : 'run-1', snapshot).run()
+			await applyMigrations(db)
+			const { results } = await db.prepare(READ).all<{ env: string; published_framework: string | null }>()
+			expect(byEnv(results)).toEqual(expected)
+		} finally {
+			await db.close()
+			await admin.prepare(`DROP SCHEMA ${schema} CASCADE`).run()
+			await admin.close()
+		}
+	})
+})

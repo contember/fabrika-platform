@@ -1965,7 +1965,9 @@ export const contract = app.contract((c) => ({
 		expect(w.deploys).toHaveLength(1)
 		expect(mailVariables(w.deploys[0])).toEqual(['FABRIKA_EMAIL_PROVIDER', 'FABRIKA_PLATFORM_MAIL_KEY', 'FABRIKA_PLATFORM_MAIL_URL'])
 		expect((await published(w, 'stage')).runId).toBe(relayRun)
-		expect(approvedSnapshotOf(await w.db.registry.getAppEnv('notes', 'stage'))?.framework).toBe('0.7.0')
+		const upgraded = await w.db.registry.getAppEnv('notes', 'stage')
+		expect(approvedSnapshotOf(upgraded)?.framework).toBe('0.7.0')
+		expect(upgraded?.published_framework).toBe('0.7.0')
 	})
 
 	test('a relay version whose deploy failed leaves the older version running, and redeploying it keeps the credential', async () => {
