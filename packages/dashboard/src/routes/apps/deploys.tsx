@@ -48,7 +48,7 @@ export default createPage()
 					</div>
 					<span className="spacer" />
 					{envs.filter((candidate) => env === null || candidate.env === env).map((candidate) => (
-						<DeployButton key={candidate.env} appId={app.id} env={candidate.env} named />
+						<DeployButton key={candidate.env} app={app} env={candidate} named />
 					))}
 				</div>
 				<Table

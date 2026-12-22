@@ -130,7 +130,7 @@ function RepositoryPicker({ read, onPick }: { read: RepositoriesRead; onPick: (r
 						<div key={connection.connectionId} className="notice notice-bad" role="alert">
 							<Icon name="alert" />
 							<span>
-								<strong>{connection.owner}</strong>: {connection.error}
+								<strong>{connection.owner}</strong>: {connection.error} · <Link to="settings/source">Open Source connection</Link>
 							</span>
 						</div>
 					))}
@@ -147,7 +147,7 @@ function RepositoryPicker({ read, onPick }: { read: RepositoriesRead; onPick: (r
 						}
 					>
 						{shown.flatMap((connection) =>
-							connection.repositories.map((repository) => (
+							repositoryOrder(connection.repositories).map((repository) => (
 								<tr key={repository.repoUrl}>
 									<td>
 										<strong>{repository.owner}/{repository.name}</strong>
@@ -170,13 +170,7 @@ function RepositoryPicker({ read, onPick }: { read: RepositoriesRead; onPick: (r
 										</Chip>
 									</td>
 									<td className="nowrap">
-										{repository.archived
-											? <span className="muted small">Archived</span>
-											: (
-												<button type="button" className="small" onClick={() => onPick(listedRepository(repository))}>
-													Select
-												</button>
-											)}
+										<RepositoryActions repository={repository} onPick={onPick} />
 									</td>
 								</tr>
 							))
@@ -189,6 +183,32 @@ function RepositoryPicker({ read, onPick }: { read: RepositoriesRead; onPick: (r
 			)}
 			<PastedRepository connections={connections} onPick={onPick} />
 		</>
+	)
+}
+
+type ListedRepository = OnboardingConnectionRepositoriesDto['repositories'][number]
+
+/**
+ * A connection's repositories in the order someone onboarding looks for them: the ones no application builds from yet,
+ * then the registered ones, then the archived ones nothing can be registered from; GitHub's order within each.
+ */
+export function repositoryOrder(repositories: readonly ListedRepository[]): ListedRepository[] {
+	const rank = (repository: ListedRepository) => repository.archived ? 2 : repository.appIds.length > 0 ? 1 : 0
+	return [0, 1, 2].flatMap((group) => repositories.filter((repository) => rank(repository) === group))
+}
+
+/**
+ * A new repository is selected. One an application already builds from links that application in its row, and
+ * re-selecting it is rarely what the person meant; but a repository can hold more than one `fabrika.config.ts`, so
+ * registering another application from it stays offered, quietly.
+ */
+function RepositoryActions({ repository, onPick }: { repository: ListedRepository; onPick: (repository: PickedRepository) => void }) {
+	if (repository.archived) return <span className="muted small">Archived</span>
+	const registered = repository.appIds.length > 0
+	return (
+		<button type="button" className={registered ? 'small ghost' : 'small'} onClick={() => onPick(listedRepository(repository))}>
+			{registered ? 'Register another app' : 'Select'}
+		</button>
 	)
 }
 
