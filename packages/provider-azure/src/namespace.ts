@@ -142,7 +142,8 @@ export function azureNamespaceCapabilities(options: AzureNamespaceOptions): Prov
 				{ label: 'Resource group', value: installation.resourceGroup },
 				{ label: 'Managed environment', value: resources.managedEnvironment, resource: true },
 				{ label: 'Subnet', value: `${virtualNetwork}/${resources.subnet}`, resource: true },
-				{ label: 'Logs', value: APPLICATIONS_WORKSPACE, resource: true },
+				// Not marked as a resource: the console lists those for the operator to delete, and this one holds every namespace's logs.
+				{ label: 'Logs', value: APPLICATIONS_WORKSPACE },
 				...(target.subnetPrefix === undefined ? [] : [{ label: 'Subnet prefix', value: target.subnetPrefix }]),
 			],
 			instructions: [
@@ -193,7 +194,9 @@ export function azureNamespaceCapabilities(options: AzureNamespaceOptions): Prov
 			if (environment.subnetId?.toLowerCase() !== subnetId.toLowerCase()) throw refused(`azure: ${named} exists in another subnet than the namespace's`)
 			if (environment.state === 'failed') throw refused(`azure: ${named} failed to provision`)
 			if (environment.state !== 'succeeded') throw pending(named)
-			// Written on every pass: it is what keeps the applications' logs, and the same setting again changes nothing.
+			// Written on every pass: it is what keeps the applications' logs, and the same setting again changes nothing. A
+			// refusal fails the namespace on purpose, rather than losing its logs in silence: the operator then sees
+			// `DiagnosticSettings.CreateOrUpdate failed (…)`, and most likely Control's role lacks an action.
 			await placement.putEnvironmentLogs(resources.managedEnvironment, APPLICATIONS_WORKSPACE, input.signal)
 		} catch (error) {
 			throw azureNamespaceFailure(error)
