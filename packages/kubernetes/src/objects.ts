@@ -183,12 +183,20 @@ const POD_SECURITY = { 'pod-security.kubernetes.io/enforce': 'restricted' } as c
 
 /**
  * A namespace with Fabrika's labels, whose pods the API server holds to the restricted Pod Security Standard: the one
- * every pod rendered here meets, so whatever else could write a pod there gains no privilege by it.
+ * every pod rendered here meets, so whatever else could write a pod there gains no privilege by it. With a `uid`, an
+ * apply reaches the namespace that has it and no other of the same name.
  */
-export function namespaceObject(input: { readonly name: string; readonly labels: Readonly<Record<string, string>> }): Record<string, unknown> {
+export function namespaceObject(input: {
+	readonly name: string
+	readonly labels: Readonly<Record<string, string>>
+	readonly uid?: string
+}): Record<string, unknown> {
 	checkName(input.name, 'a namespace name')
 	checkLabels(input.labels, "a namespace's labels")
-	return { apiVersion: 'v1', kind: 'Namespace', metadata: { name: input.name, labels: { ...input.labels, ...POD_SECURITY } } }
+	const { uid } = input
+	if (uid !== undefined && !UID.test(uid)) refuse("a namespace's uid")
+	const metadata = { name: input.name, ...(uid === undefined ? {} : { uid }), labels: { ...input.labels, ...POD_SECURITY } }
+	return { apiVersion: 'v1', kind: 'Namespace', metadata }
 }
 
 /**

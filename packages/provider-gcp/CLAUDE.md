@@ -61,8 +61,8 @@ bun test
   `packages/control/src/gcp/`, which no installation runs yet.
 - **`namespace.ts`**: `gcpNamespaceCapabilities`, a Fabrika namespace as one Kubernetes namespace with its default-deny
   policy. It is created, never applied first, so one somebody else made is refused by its labels; the policy is read back,
-  so one edited to admit traffic is refused. An environment's claims are its Deployment, Service, NetworkPolicy and the
-  Secrets of its runs. No proxy, host, certificate or database yet: a namespace has no entry point.
+  so one edited to admit traffic is refused; a second policy added beside it is not looked for. An environment's claims are
+  its Deployment, Service, NetworkPolicy, the Secrets of its runs and the Jobs that still run. No proxy, host, certificate or database yet: a namespace has no entry point.
 
 ## Invariants
 

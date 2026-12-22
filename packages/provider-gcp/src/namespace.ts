@@ -6,9 +6,12 @@
 //   target is the installation's own coordinates. A caller chooses nothing but the preset.
 // - `provision` and `reconcile` are one idempotent pass: read the Kubernetes namespace, create it when it is absent,
 //   write its labels and its policy, then read the policy back. The first write is a create, never an apply, so a
-//   namespace somebody else made under that name is refused, not taken over: Fabrika's own is told by its labels.
+//   namespace somebody else made under that name is refused, not taken over: Fabrika's own is told by its labels. The
+//   apply that follows names the `uid` whose labels were read, so it reaches no namespace made in between.
 // - The policy is read back because an apply leaves what another writer added: a rule that admits traffic stays, and the
-//   namespace is refused until it is gone. A deploy checks the same again (`deploy.ts`).
+//   namespace is refused until it is gone. A deploy checks the same again (`deploy.ts`). That covers this one policy:
+//   policies add up, and another one somebody adds beside it can admit traffic too. Whoever may write one may as well
+//   start a pod under the proxy's labels, so the cluster's rights are what keeps both out, not a check here.
 // - Control deletes nothing: `claimedResources` only reads whether an environment's objects are still there.
 // - A registration needs nothing made for it: the cluster's nodes pull every image of the installation's repository, and
 //   a deploy writes the environment's objects. So there is no `prepareRegistration`.
@@ -16,8 +19,9 @@
 // NOT BUILT YET: the namespace's proxy (the one workload the balancer reaches), its hosts and certificates, its database
 // and `republish`. A namespace made here has no entry point, so its applications are reachable by nobody.
 //
-// UNVERIFIED: that a create in a namespace right after its own create succeeds, and that GKE Autopilot admits the
-// `restricted` Pod Security label; no cluster was used.
+// UNVERIFIED: that a create in a namespace right after its own create succeeds, that GKE Autopilot admits the
+// `restricted` Pod Security label, and that the API server refuses an apply whose `uid` is not the stored one; no cluster
+// was used.
 
 import {
 	applyObject,
@@ -25,9 +29,12 @@ import {
 	deniesAllIngress,
 	denyIngressPolicy,
 	deploymentAddress,
+	isConflict,
+	jobState,
 	type KubernetesClient,
 	KubernetesError,
 	listIdentities,
+	listJobs,
 	namespaceAddress,
 	namespaceObject,
 	networkPolicyAddress,
@@ -53,6 +60,11 @@ export const GCP_CHEAP_PRESET = 'cheap'
 const NAMESPACE_CLAIM = 'namespace:'
 /** The Secrets of an environment's runs, claimed as one: each run names its own, and they hold the application's values. */
 const SECRETS_CLAIM = 'secrets:'
+/**
+ * The Jobs of an environment's runs that still run, claimed as one. Nothing stops a migration once it started, a
+ * cancelled run neither, so the names are held until it ends; a finished Job holds nothing and goes a day later.
+ */
+const JOBS_CLAIM = 'jobs:'
 /** An environment's objects with one name for every run, by the claim's prefix. */
 const NAMED_CLAIMS: readonly { readonly prefix: string; readonly operation: string; readonly address: typeof deploymentAddress }[] = [
 	{ prefix: 'deployment:', operation: 'Deployments.Get', address: deploymentAddress },
@@ -147,10 +159,9 @@ export function gcpNamespaceCapabilities({ installation, kubernetes }: GcpNamesp
 		const refused = (message: string): ProviderNamespaceError => new ProviderNamespaceError(message, 'gcpNamespace', false)
 		try {
 			const labels = gcpNamespaceLabels(namespace.id, namespace.env)
-			const object = namespaceObject({ name, labels })
 			let found = await readNamespace(name, signal)
 			if (found === null) {
-				await createObject(kubernetes, 'Namespaces.Create', namespaceAddress(), object, signal)
+				await createObject(kubernetes, 'Namespaces.Create', namespaceAddress(), namespaceObject({ name, labels }), signal)
 				// Read again whoever created it: a namespace made in between is told by its labels like any other.
 				found = await readNamespace(name, signal)
 			}
@@ -158,11 +169,17 @@ export function gcpNamespaceCapabilities({ installation, kubernetes }: GcpNamesp
 				const message = `gcp: the Kubernetes namespace ${name} is being deleted; the next reconcile makes it again once it is gone`
 				throw new ProviderNamespaceError(message, 'gcpNamespaceDeleting', true)
 			}
-			const { labels: carried } = found
+			const { labels: carried, uid } = found
 			if (Object.entries(labels).some(([key, value]) => carried[key] !== value)) {
 				throw refused(`gcp: the Kubernetes namespace ${name} exists and was not made for this namespace`)
 			}
-			await applyObject(kubernetes, 'Namespaces.Apply', namespaceAddress(name), object, signal)
+			try {
+				await applyObject(kubernetes, 'Namespaces.Apply', namespaceAddress(name), namespaceObject({ name, labels, uid }), signal)
+			} catch (error) {
+				if (!isConflict(error)) throw error
+				const message = `gcp: the Kubernetes namespace ${name} was deleted or replaced meanwhile; the next reconcile reads it again`
+				throw new ProviderNamespaceError(message, 'gcpNamespaceReplaced', true)
+			}
 			const policy = denyIngressPolicy({ namespace: name, name: GCP_DENY_POLICY })
 			await applyObject(kubernetes, 'NetworkPolicies.Apply', networkPolicyAddress(name, GCP_DENY_POLICY), policy, signal)
 			if (!(await deniesAllIngress(kubernetes, name, GCP_DENY_POLICY, signal))) {
@@ -187,8 +204,9 @@ export function gcpNamespaceCapabilities({ installation, kubernetes }: GcpNamesp
 		if (environment === null) throw unknown()
 		const kind = NAMED_CLAIMS.find(({ prefix }) => key.startsWith(prefix))
 		if (kind !== undefined) return (await readIdentity(kubernetes, kind.operation, kind.address(within, name), signal)) !== null
-		if (!key.startsWith(SECRETS_CLAIM)) throw unknown()
 		const { labels } = gcpEnvironmentResources(environment.appId, environment.env)
+		if (key.startsWith(JOBS_CLAIM)) return (await listJobs(kubernetes, within, labels, signal)).some((job) => jobState(job) === 'running')
+		if (!key.startsWith(SECRETS_CLAIM)) throw unknown()
 		return (await listIdentities(kubernetes, 'Secrets.List', secretAddress(within), labels, signal)).length > 0
 	}
 
@@ -202,7 +220,7 @@ export function gcpNamespaceCapabilities({ installation, kubernetes }: GcpNamesp
 		registrationResourceClaims: ({ environment }) => {
 			// The Deployment, its Service and its policy share one name (`gcpEnvironmentResources`).
 			const { deployment } = gcpEnvironmentResources(environment.appId, environment.env)
-			return [...NAMED_CLAIMS.map(({ prefix }) => prefix), SECRETS_CLAIM].map((prefix) => `${prefix}${deployment}`)
+			return [...NAMED_CLAIMS.map(({ prefix }) => prefix), SECRETS_CLAIM, JOBS_CLAIM].map((prefix) => `${prefix}${deployment}`)
 		},
 		provision: apply,
 		reconcile: apply,

@@ -437,6 +437,17 @@ export async function readJob(client: KubernetesClient, namespace: string, name:
 	}
 }
 
+/** The Jobs of the namespace that carry all of `labels`. */
+export async function listJobs(
+	client: KubernetesClient,
+	namespace: string,
+	labels: Readonly<Record<string, string>>,
+	signal?: AbortSignal,
+): Promise<readonly Job[]> {
+	const request = { method: 'GET', address: jobAddress(namespace), query: [['labelSelector', selectorOf(labels)]] } as const
+	return (await client.call('Jobs.List', request, z.object({ items: z.array(jobSchema) }), signal)).value.items
+}
+
 /**
  * Where a Job is: `succeeded` (its `Complete` condition is true), `failed` (`Failed`, which its deadline and its one
  * attempt both lead to), or `running`. An interim condition (`SuccessCriteriaMet`, `FailureTarget`) is still running:

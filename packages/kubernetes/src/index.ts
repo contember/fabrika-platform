@@ -58,6 +58,7 @@ export {
 	jobAddress,
 	jobState,
 	listIdentities,
+	listJobs,
 	namespaceAddress,
 	networkPolicyAddress,
 	type ObjectIdentity,
