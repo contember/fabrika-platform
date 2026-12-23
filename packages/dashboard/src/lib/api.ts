@@ -21,5 +21,8 @@ export function createControlClient(fetcher: ControlFetch = (input, init) => fet
 
 export const api = createControlClient()
 
+/** For background reads, which start no sign-in: the page's own reads answer an expired session. */
+export const quietControl = createRpcClient<ControlRpcContract>({ baseUrl: RPC_BASE, bounceOnAuth: false })
+
 /** RPC failures retain the route error-boundary name used throughout the dashboard. */
 export { RpcError as ApiError }

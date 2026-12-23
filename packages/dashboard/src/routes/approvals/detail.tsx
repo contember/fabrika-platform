@@ -8,7 +8,7 @@ import {
 	requesterPersonId,
 	type SubjectRow,
 } from '@fabrika/control-contract'
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { AccessMapView, showsAccessMap } from '../../components/AccessMap'
 import { CloserReview } from '../../components/CloserReview'
 import { ConfirmDialog } from '../../components/ConfirmDialog'
@@ -35,6 +35,7 @@ import {
 	type ApprovalDto,
 	type ApprovalPlanCoverageDto,
 	type DeployRequestDto,
+	quietControl,
 	type SurfaceEndpointDto,
 } from '../../lib/api'
 import { planCoverageSplit } from '../../lib/approval-plans'
@@ -44,6 +45,7 @@ import { changeWaits, requesterBlocks, requesterBlockText } from '../../lib/envi
 import { fmtAgo, fmtDate, shortRef, shortSha } from '../../lib/format'
 import { consoleSession } from '../../lib/session'
 import { announceDecision } from '../../lib/waiting-decisions'
+import { useRefreshWhenChanged } from '../../lib/waiting-refresh'
 
 // One access change (ADR-0050 §7): who gains access first, grouped by caller, then what changes in data and runtime,
 // built from the facts each line of the diff carries; every line stays one step away, and the decision follows.
@@ -73,6 +75,13 @@ function ApprovalPage({ approval, me, onDecided }: { approval: ApprovalDto; me: 
 	// The folded head's Decide points at the plate only when the plate holds this reader's move.
 	const yourMove = waiting && decided === null && (approval.deadline === undefined || approval.deadline > now)
 		&& deployTurn(approval, me).lamp === 'wait'
+
+	// A newer run's approval retires this one, and another person may decide it: an open page follows.
+	const decidedElsewhere = useCallback(
+		async () => waiting && (await quietControl.approvals.get({ runId: run.id })).run.status !== 'awaiting_approval',
+		[waiting, run.id],
+	)
+	useRefreshWhenChanged(decidedElsewhere, onDecided)
 
 	useEffect(() => {
 		if (decided === null) return
@@ -883,7 +892,8 @@ export function Decision({ approval, me, now, onDone }: {
 				<p className="hint">
 					Approving deploys this change to{' '}
 					<strong>{approval.run.env}</strong>. It holds only for the lines below: if an older run publishes another change first, this one waits again, and
-					once a newer run publishes, this one does not deploy. Refusing fails the run and publishes nothing.
+					once a newer run publishes, this one does not deploy. Older deploys still waiting for this environment are dropped, even if this one then fails.
+					Refusing fails the run and publishes nothing.
 				</p>
 				<StepUpHint stepUp={approval.stepUp} item="deploy" />
 				{check !== null
