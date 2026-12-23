@@ -1,5 +1,5 @@
 import { createPage, Link } from '@buzola/router'
-import { CONTROL_ACTIONS, OPS_ROW_COUNT_CAP, type OpsContentView, type OpsView } from '@fabrika/control-contract'
+import { CONTROL_ACTIONS, OPERATOR_DATABASE_REFUSAL, OPS_ROW_COUNT_CAP, type OpsContentView, type OpsView } from '@fabrika/control-contract'
 import { type FormEvent, type ReactNode, useCallback, useEffect, useState } from 'react'
 import {
 	AppFrame,
@@ -45,11 +45,15 @@ type ControlClient = ReturnType<typeof createControlClient>
 export type DataViewDto = OpsView
 type BootFailureContent = NonNullable<OpsContentView['bootFailure']>
 
-/** A read's outcome: Control answers a refusal as 404 (or 403), and an environment without an ops channel as 409. */
+/**
+ * A read's outcome: Control answers a refusal as 404 (or 403), and an environment without an ops channel as 409; one that
+ * keeps its data in its operator's Postgres through Hyperdrive as 409 of the type `operator_database`.
+ */
 export type DataRead<T> =
 	| { readonly kind: 'ok'; readonly value: T }
 	| { readonly kind: 'not-allowed' }
 	| { readonly kind: 'no-channel' }
+	| { readonly kind: 'operator-database' }
 	| { readonly kind: 'unavailable' }
 
 /** A start or a recovery: a 501 is a release that cannot run it yet, never an error to retry. */
@@ -149,7 +153,7 @@ async function dataRead<T>(read: () => Promise<T>): Promise<DataRead<T>> {
 	} catch (cause) {
 		if (!(cause instanceof ApiError)) throw cause
 		if (cause.httpStatus === 403 || cause.httpStatus === 404) return { kind: 'not-allowed' }
-		if (cause.httpStatus === 409) return { kind: 'no-channel' }
+		if (cause.httpStatus === 409) return { kind: cause.type === OPERATOR_DATABASE_REFUSAL ? 'operator-database' : 'no-channel' }
 		return { kind: 'unavailable' }
 	}
 }
@@ -522,7 +526,8 @@ export function DataSections(
 				backups={backups}
 				schedule={schedule}
 				manages={manages}
-				reachable={view.kind !== 'no-channel'}
+				reachable={view.kind !== 'no-channel' && view.kind !== 'operator-database'}
+				operatorDatabase={view.kind === 'operator-database'}
 				onChanged={onChanged}
 			/>
 			<section>
@@ -530,7 +535,9 @@ export function DataSections(
 					<h2>Operations</h2>
 				</div>
 				{/* Without a data channel no operation runs: an empty history says so instead of an empty table; a failed read still says it failed. */}
-				{view.kind === 'no-channel' && operations.kind === 'ok' && operations.value.items.length === 0
+				{view.kind === 'operator-database' && operations.kind === 'ok' && operations.value.items.length === 0
+					? <p className="section-note">The platform runs no operation on this environment's data: it is in its operator's Postgres.</p>
+					: view.kind === 'no-channel' && operations.kind === 'ok' && operations.value.items.length === 0
 					? <p className="section-note">No operation runs here while the console cannot reach the data.</p>
 					: (
 						<>
@@ -1295,16 +1302,18 @@ export function RestoreEffect({ time }: { time: RestoreInstant }) {
 
 /**
  * `reachable` is false when the environment has no data channel: a backup is a data operation over that channel, so
- * none runs, and the schedule, which Control still answers, would promise one.
+ * none runs, and the schedule, which Control still answers, would promise one. `operatorDatabase`: the environment keeps
+ * its data in its operator's Postgres, which the platform never backs up, so the section says whose backups there are.
  */
 export function BackupsSection(
-	{ appId, env, backups, schedule, manages, reachable, onChanged }: {
+	{ appId, env, backups, schedule, manages, reachable, operatorDatabase = false, onChanged }: {
 		appId: string
 		env: string
 		backups: DataRead<CursorList<DataBackupDto>>
 		schedule: DataRead<DataBackupScheduleDto>
 		manages: boolean
 		reachable: boolean
+		operatorDatabase?: boolean
 		onChanged: () => void
 	},
 ) {
@@ -1330,6 +1339,13 @@ export function BackupsSection(
 							: null}.
 					</p>
 				)
+				: operatorDatabase
+				? (
+					<p className="section-note">
+						The platform takes no backups of this environment: its data is in a Postgres database its operator runs, which the operator backs up with the
+						database's own tools and its provider's backups. A migration that changes data runs behind those backups only.
+					</p>
+				)
 				: (
 					<p className="section-note">
 						Daily backups do not run here.
@@ -1338,7 +1354,7 @@ export function BackupsSection(
 			{reachable && schedule.kind === 'ok' && (
 				<ScheduleControl key={String(schedule.value.daily)} appId={appId} env={env} schedule={schedule.value} manages={manages} onChanged={onChanged} />
 			)}
-			{backups.kind === 'ok'
+			{operatorDatabase ? null : backups.kind === 'ok'
 				? <BackupsTable page={backups.value} daily={reachable && schedule.kind === 'ok' ? schedule.value.daily : null} reachable={reachable} />
 				: <ReadProblem read={backups} />}
 		</section>
@@ -1493,6 +1509,13 @@ function ReadProblem({ read }: { read: Exclude<DataRead<unknown>, { kind: 'ok' }
 	switch (read.kind) {
 		case 'not-allowed':
 			return <EmptyState icon="lock" title="You are not allowed to see this environment's data." />
+		case 'operator-database':
+			return (
+				<EmptyState
+					title="This environment's data is in its operator's Postgres."
+					body="The application keeps its data in a Postgres database its operator runs, reached through Cloudflare Hyperdrive. The platform does not show that data here, and runs no maintenance, backup, restore, import or files bucket move of it, nor takes the environment offline: use the database's own tools and its provider's backups. Deploys, secrets and errors work as usual."
+				/>
+			)
 		case 'no-channel':
 			return (
 				<EmptyState

@@ -251,7 +251,7 @@ function EnvironmentRow({ row, data }: { row: FleetRow; data: FleetData }) {
 				</Read>
 			</Fact>
 			<Fact label="Last backup">
-				<Backup backup={env.backup} now={now} />
+				<Backup backup={env.backup} storage={env.storage} now={now} />
 			</Fact>
 		</tr>
 	)
@@ -312,8 +312,12 @@ function Owner({ owner, id }: { owner: OwnerRead | null; id: string | null }) {
 	}
 }
 
-function Backup({ backup, now }: { backup: FleetRow['env']['backup']; now: number }) {
+function Backup({ backup, storage, now }: { backup: FleetRow['env']['backup']; storage: FleetRow['env']['storage']; now: number }) {
 	if (backup === undefined) return <Unread problem="forbidden" />
+	// The operator's Postgres: its operator backs it up, neither the platform nor the provider's backups page.
+	if (backup === null && storage === 'postgres') {
+		return <span className="muted" title="The data is in a Postgres database its operator runs and backs up">Operator's backups</span>
+	}
 	// Control backs nothing up here and does not know whether the provider does: that is that page's live read.
 	if (backup === null) return <Link to="settings/backups">Provider backups</Link>
 	return (
