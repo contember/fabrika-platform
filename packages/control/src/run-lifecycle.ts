@@ -590,6 +590,22 @@ const assertDeclaredSecretsSet = async (
 	)
 }
 
+/**
+ * An environment on Postgres keeps its provisioning URL in the application secret the approved config names
+ * (`ProviderApprovedAccess.provisioningSecret`). A variable of that name is refused before any provider step: variables
+ * reach the build and are no secrets, so the URL would leave the deploy. The runner refuses such a job too; this names
+ * it before the run starts. A missing secret is the provider's to refuse. Names only, never a value.
+ */
+const assertProvisioningSecretKept = (access: ProviderApprovedAccess | undefined, env: string, vars: Readonly<Record<string, string>>): void => {
+	const name = access?.provisioningSecret
+	if (name === undefined) return
+	if (Object.hasOwn(vars, name)) {
+		throw new Error(
+			`environment \`${env}\` has a variable \`${name}\`, the name its database's provisioning URL is read from (\`database.provisioningSecret\`): the URL is a credential, and variables reach the build; delete the variable and set \`${name}\` as a secret`,
+		)
+	}
+}
+
 /** The row reached a terminal state before this invocation's write: nothing is left for it to do. */
 class RunSettled extends Error {}
 
@@ -1172,6 +1188,7 @@ async function deployUnder(
 		// Resolved here rather than at the provider call, so a reserved secret name fails before any effect.
 		const secrets = await resolveSecrets(deps, app.id, appEnv)
 		assertUnmanagedNames('secret', app.id, Object.keys(secrets))
+		assertProvisioningSecretKept(registration.environment.access, appEnv.env, vars)
 		const managedEnvironment: Record<string, string | null> = {
 			[FABRIKA_RELEASE]: null,
 			[FABRIKA_IAM_ISSUER]: null,

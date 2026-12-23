@@ -1267,6 +1267,28 @@ describe('build sandbox', () => {
 		expect(rec).toEqual([])
 	})
 
+	test('a Postgres job with a variable named like its provisioning secret is refused before Git, and the value reaches no log', async () => {
+		const rec: RecordedSpawn[] = []
+		const calls: SandboxCommand[] = []
+		const job = baseJob({
+			vars: { NOTES_DB: 'postgres://owner:hunter2@db/notes' },
+			approvedAccess: {
+				kind: 'contract',
+				contract: notesArtifact,
+				contractDigest: contractDigest(notesArtifact),
+				storage: 'postgres',
+				provisioningSecret: 'NOTES_DB',
+			},
+		})
+		const runner = new Runner(job, withSandbox(makeSpawner(rec, () => ({ exitCode: 0 })), calls))
+		const status = await runner.run()
+		expect(status.state).toBe('failed')
+		expect(status.error).toContain("the environment has a variable `NOTES_DB`, the name of its database's provisioning secret")
+		expect(rec).toEqual([])
+		expect(calls).toEqual([])
+		expect(JSON.stringify(status)).not.toContain('hunter2')
+	})
+
 	test('install and build run as the build user with an environment of their own, no credential, no secret', async () => {
 		const calls: SandboxCommand[] = []
 		const events: string[] = []

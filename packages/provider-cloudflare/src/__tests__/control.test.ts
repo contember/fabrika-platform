@@ -1252,11 +1252,17 @@ describe('Cloudflare control provider', () => {
 			cancelRun: async () => {},
 		})
 		const { environment: { access: _approved, ...environment }, ...input } = deployInput()
-		await provider.deploy({ ...input, dryRun: false, environment: { ...environment, access: { ...APPROVED, storage: 'postgres' } } })
+		await provider.deploy({
+			...input,
+			dryRun: false,
+			environment: { ...environment, access: { ...APPROVED, storage: 'postgres', provisioningSecret: 'DATABASE_URL' } },
+		})
 		await provider.deploy({ ...input, dryRun: false, environment: { ...environment, access: APPROVED } })
 
 		const [postgres, sqlite] = jobs.map((job) => job.approvedAccess)
 		expect(postgres?.storage).toBe('postgres')
+		// The name the runner keeps out of the build's variables travels with the storage.
+		expect(postgres?.provisioningSecret).toBe('DATABASE_URL')
 		expect(sqlite === undefined || !('storage' in sqlite)).toBe(true)
 		const parsed = cloudflareRunnerJobSchema.safeParse(jobs[0])
 		expect(parsed.success && parsed.data.approvedAccess?.storage).toBe('postgres')
@@ -1495,7 +1501,7 @@ describe('an environment on Postgres through Hyperdrive', () => {
 		startRun: async () => ({ state: 'succeeded' }),
 		cancelRun: async () => {},
 	})
-	const POSTGRES = { ...APPROVED, framework: POSTGRES_DATABASE_SINCE, storage: 'postgres' as const }
+	const POSTGRES = { ...APPROVED, framework: POSTGRES_DATABASE_SINCE, storage: 'postgres' as const, provisioningSecret: 'DATABASE_URL' }
 	const environment = (configPath: string, access?: ProviderApprovedAccess): ProviderEnvironment => {
 		const { access: _published, ...base } = deployInput().environment
 		return { ...base, artifact: envelope(cloudflareArtifactCodec, cloudflareArtifact(configPath)), ...(access === undefined ? {} : { access }) }
@@ -1518,6 +1524,11 @@ describe('an environment on Postgres through Hyperdrive', () => {
 		validate(environment('./fabrika.config.ts', POSTGRES), POSTGRES)
 		// Nothing changes for an environment on its SQLite.
 		validate(environment('deploy.config.ts', APPROVED), APPROVED)
+	})
+
+	test('refuses Postgres without the name of its provisioning secret', () => {
+		const { provisioningSecret: _name, ...unnamed } = POSTGRES
+		expect(() => validate(environment('fabrika.config.ts'), unnamed)).toThrow('without the name of its provisioning secret')
 	})
 
 	test('refuses a release below the gate, naming it', () => {

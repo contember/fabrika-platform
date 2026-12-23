@@ -52,6 +52,12 @@ describe('the snapshot of a Cloudflare application on Postgres', () => {
 		const snapshot = await snapshotOf(commitOf(POSTGRES_CONFIG))
 		expect(snapshot.storage).toBe('postgres')
 		expect(approvedAccess(snapshot)?.storage).toBe('postgres')
+		// The secret's name travels with it, outside the digest: it names where the deploy reads a credential, not access.
+		expect(snapshot.provisioningSecret).toBe('NOTES_DB')
+		expect(approvedAccess(snapshot)?.provisioningSecret).toBe('NOTES_DB')
+		expect(parseSnapshot(serializeSnapshot(snapshot)).provisioningSecret).toBe('NOTES_DB')
+		const { provisioningSecret: _name, ...unnamed } = snapshot
+		expect(snapshotDigest(snapshot)).toBe(snapshotDigest(unnamed))
 		expect(snapshotDialect(snapshot, 'sqlite')).toBe('postgres')
 		expect(parseSnapshot(serializeSnapshot(snapshot)).storage).toBe('postgres')
 		await expect(snapshotOf(commitOf(POSTGRES_CONFIG, [NOTES_MIGRATION, STRICT_MIGRATION]))).rejects.toEqual(
@@ -221,6 +227,22 @@ describe('a data-changing migration on a protected environment on Postgres', () 
 		expect([...w.logs.values()].join('\n')).toContain(
 			"`20261117120000_drop_audit.sql` may change stored data; the environment's Postgres is its operator's, who keeps its backups: Control takes none before it",
 		)
+	})
+
+	test('a variable named like the provisioning secret refuses the run before the provider, naming no value', async () => {
+		const w = await world(commitOf(POSTGRES_CONFIG))
+		await w.db.registry.upsertAppVar({ appId: 'notes', env: 'prod', name: 'NOTES_DB', value: 'postgres://owner:hunter2@db/notes' })
+		const first = await deploy(w)
+		let status = first.status
+		if (status === 'awaiting_approval') {
+			await approve(w, first.runId, first.classification)
+			status = (await executeDeploy(deps(w), { runId: first.runId })).status
+		}
+		expect(status).toBe('failed')
+		expect(w.deploys).toEqual([])
+		const logs = [...w.logs.values()].join('\n')
+		expect(logs).toContain("environment `prod` has a variable `NOTES_DB`, the name its database's provisioning URL is read from")
+		expect(logs).not.toContain('hunter2')
 	})
 
 	test('on the SQLite of the same provider, without an installed barrier, the deploy is still refused', async () => {

@@ -28,6 +28,7 @@ import {
 	INSTALLATION_APPS_ENV,
 	LOCATION_HINT_ENV,
 	OPERATIONS_ORIGIN_ENV,
+	provisioningSecretRefusal,
 	readBuildManifest,
 	RUNNER_OUTCOME_FILE_ENV,
 	type RunnerIamReconcile,
@@ -647,6 +648,9 @@ export class Runner {
 		if (containedPath(dir, this.job.configPath) === null) {
 			return this.refuse('configPath must be a relative path inside the checkout')
 		}
+		// Before the clone: a variable reaches the build sandbox, so none may carry the provisioning URL's name.
+		const database = provisioningSecretRefusal(this.job)
+		if (database !== null) return this.refuse(database)
 
 		if (!COMMIT_SHA.test(this.job.ref) && this.job.dryRun !== true) return this.refuse('non-dry ref must be a complete lowercase 40-hex commit SHA')
 		const expected = this.job.ref.toLowerCase()

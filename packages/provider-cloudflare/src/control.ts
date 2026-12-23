@@ -369,6 +369,7 @@ const runnerApprovedAccess = (environment: ProviderEnvironment, namePrefix: stri
 			isolatedBuild: true,
 			...(namePrefix === '' ? {} : { namePrefix }),
 			...(environment.access.storage === undefined ? {} : { storage: environment.access.storage }),
+			...(environment.access.provisioningSecret === undefined ? {} : { provisioningSecret: environment.access.provisioningSecret }),
 		}
 
 const buildJob = async (options: CloudflareControlOptions, input: ProviderDeployInput): Promise<CloudflareRunnerJob> => {
@@ -544,6 +545,9 @@ const validateStorage = (environment: ProviderEnvironment, access: ProviderAppro
 	}
 	const storage = accessStorage(access)
 	if (storage === 'postgres') {
+		if (access.provisioningSecret === undefined) {
+			throw new Error(`cloudflare: Control read Postgres from ${ROOT_CONFIG} without the name of its provisioning secret`)
+		}
 		const release = applicationRelease(access)
 		if (!servesPostgresDatabase(release)) {
 			throw new Error(

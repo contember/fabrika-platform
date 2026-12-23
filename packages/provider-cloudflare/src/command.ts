@@ -315,6 +315,18 @@ const deploySource = async (
 	approved: { readonly approved?: RunnerApprovedAccess },
 	authored: DeployValueLookup,
 ): Promise<CloudflareDeployResult> => {
+	// A Postgres environment's provisioning URL, by the secret its config names: from the runner's values file, which holds
+	// every secret Control stores for the environment, never from `pipeline.secrets`, which reach the Worker. Under Control
+	// the name is the one it approved, which the runner checked no variable of the job carries, so the value is a secret's.
+	const database = configDatabase(source.config.database, source.config.pipeline)
+	const approvedSecret = approved.approved?.provisioningSecret
+	if (database !== null && approved.approved !== undefined && approvedSecret !== database.provisioningSecret) {
+		throw new Error(
+			`cloudflare: the config names the provisioning secret \`${database.provisioningSecret}\`, and Control approved ${
+				approvedSecret === undefined ? 'none' : `\`${approvedSecret}\``
+			}: Control reads it statically from the \`fabrika.config.ts\` at the application's root`,
+		)
+	}
 	const deploy = createCloudflareDeployer({
 		accountId: requiredEnvironmentValue('CLOUDFLARE_ACCOUNT_ID'),
 		apiToken: requiredEnvironmentValue('CLOUDFLARE_API_TOKEN'),
@@ -325,9 +337,6 @@ const deploySource = async (
 		...(source.prebuilt === undefined ? {} : { prebuilt: source.prebuilt }),
 	})
 	const stateNamespace = options.stateNamespace ?? options.stateNamespaces?.[source.config.id]
-	// A Postgres environment's provisioning URL, by the secret its config names: from the runner's values file, which holds
-	// every secret Control stores for the environment, never from `pipeline.secrets`, which reach the Worker.
-	const database = configDatabase(source.config.database, source.config.pipeline)
 	const provisioningUrl = database === null ? undefined : authored(database.provisioningSecret)
 	return deploy({
 		appId: source.config.id,

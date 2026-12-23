@@ -236,7 +236,7 @@ export async function readAccessSnapshot(
 	if (read.contract.app !== appId) {
 		throw new SnapshotRefused('contract-app-mismatch')
 	}
-	const storage = dialect === 'sqlite' ? await readStorage(commit, inRepository) : undefined
+	const { storage, provisioningSecret } = dialect === 'sqlite' ? await readStorage(commit, inRepository) : {}
 	// An application that owns its database (ADR-0098) runs its own migrations: the platform reads none of them.
 	const migrations = read.contract.database === 'owned' ? [] : await readMigrations(commit, root)
 	const changed = changedAppliedMigrations(applied, migrations)
@@ -254,6 +254,7 @@ export async function readAccessSnapshot(
 		...(dataLoss.length === 0 ? {} : { dataLoss }),
 		...(sqlStatements === undefined ? {} : { sqlStatements }),
 		...(storage === undefined ? {} : { storage }),
+		...(provisioningSecret === undefined ? {} : { provisioningSecret }),
 		checker: reader.checker,
 		framework,
 	}
@@ -269,8 +270,11 @@ export async function readAccessSnapshot(
  * did not approve) and a root without one choose none. A `database` the read sees but cannot settle is refused: the
  * deployer would load a database Control never approved.
  */
-async function readStorage(commit: CommitFiles, inRepository: (path: string) => string): Promise<'postgres' | undefined> {
-	if (!commit.paths.has(inRepository(CONFIG_FILE))) return undefined
+async function readStorage(
+	commit: CommitFiles,
+	inRepository: (path: string) => string,
+): Promise<{ readonly storage?: 'postgres'; readonly provisioningSecret?: string }> {
+	if (!commit.paths.has(inRepository(CONFIG_FILE))) return {}
 	const text = await commit.read(inRepository(CONFIG_FILE), SNAPSHOT_LIMITS.readerFileBytes)
 	let target: ApplicationTarget
 	try {
@@ -280,7 +284,10 @@ async function readStorage(commit: CommitFiles, inRepository: (path: string) => 
 		throw new SnapshotRefused('config-unreadable')
 	}
 	if (target.unreadable !== undefined) throw new SnapshotRefused('config-unreadable')
-	return target.cloudflare && target.dialect === 'postgres' ? 'postgres' : undefined
+	if (!target.cloudflare || target.dialect !== 'postgres') return {}
+	// The reader settles a Postgres `database` only with its secret's name; one without is not read.
+	if (target.provisioningSecret === undefined) throw new SnapshotRefused('config-unreadable')
+	return { storage: 'postgres', provisioningSecret: target.provisioningSecret }
 }
 
 function readContract(

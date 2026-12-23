@@ -75,9 +75,15 @@ export interface ProviderApprovedAccess {
 	readonly framework?: string
 	/**
 	 * The approved snapshot's storage: `postgres` when the application keeps its data in Postgres instead of its
-	 * provider's default. Absent otherwise. No provider acts on it yet.
+	 * provider's default. Absent otherwise.
 	 */
 	readonly storage?: 'postgres'
+	/**
+	 * With `postgres`: the name of the application secret that holds the provisioning URL (`database.provisioningSecret`),
+	 * read statically from the config Control approved. The deploy reads the URL from that secret only, so no variable of
+	 * that name may exist, and the build never receives one. Absent otherwise.
+	 */
+	readonly provisioningSecret?: string
 }
 
 /**

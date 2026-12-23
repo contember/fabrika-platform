@@ -8,13 +8,14 @@ import { notesArtifact } from '../../../auth-core/src/__tests__/fixtures/notes-a
 import { generateWranglerConfigs } from '..'
 import { assertBuildLayout, readBuildManifest } from '../build-manifest'
 import { type CloudflareCollaborators, type CommandResult, type CommandSpec, defaultCloudflareCollaborators } from '../collaborators'
+import { deployCloudflareBundle } from '../command'
 import { buildCloudflareBundle } from '../isolated-build'
 import { openPrebuiltApplication } from '../isolated-deploy'
 import { readFrameworkPostgresMigrations } from '../postgres-bundle'
 import { POSTGRES_DATABASE_SINCE } from '../postgres-gate'
 import { createCloudflareDeployer } from '../provider'
 import { platformDatabaseProvisioner } from '../provision-database'
-import type { RunnerApprovedAccess } from '../runner-protocol'
+import { APPROVED_ACCESS_FILE_ENV, DEPLOY_VALUES_FILE_ENV, type RunnerApprovedAccess } from '../runner-protocol'
 import { fakeCloudflareApi } from './helpers/cloudflare-api'
 
 // The two halves of an isolated deploy of a Postgres environment (ADR-0086, D1): the build copies the application's
@@ -38,7 +39,7 @@ const access = (storage: 'postgres' | null): RunnerApprovedAccess => ({
 	contractDigest: contractDigest(notesArtifact),
 	framework: POSTGRES_DATABASE_SINCE,
 	checker: POSTGRES_DATABASE_SINCE,
-	...(storage === null ? {} : { storage }),
+	...(storage === null ? {} : { storage, provisioningSecret: 'DATABASE_URL' }),
 })
 
 const linkCli = async (dir: string): Promise<void> => {
@@ -205,6 +206,38 @@ describe('the deploy of a Postgres build', () => {
 			"the build's application migrations are not the files its manifest lists",
 		)
 		expect(provisioned).toEqual([])
+	})
+})
+
+describe('the provisioning secret of a deploy of a build', () => {
+	test('is the one Control approved: a config that names another is refused before the deployer starts', async () => {
+		const fx = await fixture()
+		await build(fx, access('postgres'))
+		const accessFile = join(fx.root, 'access.json')
+		const valuesFile = join(fx.root, 'values.json')
+		await writeFile(valuesFile, JSON.stringify({ DATABASE_URL: 'postgres://owner:secret@db.example.com/demo' }))
+		const saved = { values: process.env[DEPLOY_VALUES_FILE_ENV], access: process.env[APPROVED_ACCESS_FILE_ENV] }
+		process.env[APPROVED_ACCESS_FILE_ENV] = accessFile
+		process.env[DEPLOY_VALUES_FILE_ENV] = valuesFile
+		try {
+			const demo = { contract: { ...notesArtifact, app: 'demo' }, contractDigest: contractDigest({ ...notesArtifact, app: 'demo' }) }
+			for (
+				const [approved, named] of [
+					[{ ...access('postgres'), ...demo, provisioningSecret: 'OTHER_DB' }, '`OTHER_DB`'],
+					[{ ...access('postgres'), ...demo, provisioningSecret: undefined }, 'none'],
+				] as const
+			) {
+				await writeFile(accessFile, JSON.stringify(approved))
+				await expect(deployCloudflareBundle({ env: 'stage', bundleDir: fx.out })).rejects.toThrow(
+					`the config names the provisioning secret \`DATABASE_URL\`, and Control approved ${named}`,
+				)
+			}
+		} finally {
+			for (const [name, value] of [[DEPLOY_VALUES_FILE_ENV, saved.values], [APPROVED_ACCESS_FILE_ENV, saved.access]] as const) {
+				if (value === undefined) delete process.env[name]
+				else process.env[name] = value
+			}
+		}
 	})
 })
 
