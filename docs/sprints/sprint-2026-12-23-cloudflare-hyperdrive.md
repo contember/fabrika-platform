@@ -663,3 +663,40 @@ different marker than the runner and is refused on that schema. No package CLAUD
   - `services` 8 pass;
   - `bun test packages/app` without the React and Lopata suites: 2741 pass, 8 skip, 0 fail;
   - `test:postgres-js`: 1650 pass, 5 skip, 0 fail.
+
+### Integration (2026-12-23)
+
+- **Seams.**
+  - One reader of the config's `database`: the deploy, the build half and the local command call
+    `configDatabase(config.database, config.pipeline)` of `src/authoring.ts`; `database.ts`'s copy is gone. The storage
+    mismatch refusals stay in both directions, in the build and the deploy, so WU6's `unsettled` case is covered.
+  - The secret's name in `pipeline.secrets`/`vars` is refused once, by `configDatabase`;
+    `assertProvisioningCredentialKept` keeps Worker vars, bindings and values.
+  - `CLOUDFLARE_DATABASE_BINDING` comes from `@fabrika/app/build`. `database.ts` cannot import it, because Control's
+    Worker bundles it through `environment-remains`.
+  - The check step uses `appBuildDatabaseArgument('postgres')`.
+  - No stand-in entry was left: the CLI already called the real `writeGeneratedEntry(root, 'cloudflare-postgres')`.
+  - App id: provisioning's `appId` and the marker's app are `run.appId`, and the runtime's schema is `app_<app>` of
+    `FABRIKA_IAM_APP_ID`, so both agree. A Postgres Worker gets the binding, Smart Placement, the job object under
+    `v0001`, the bucket and the cron trigger, and no object variable or ops row (pinned in `postgres-deploy.test.ts`).
+- **New tests.**
+  - `packages/cli/src/__tests__/app-build-cloudflare-postgres.test.ts` builds the WU4 fixture with
+    `--database=postgres` and bundles the entry for workerd.
+  - `hyperdrive.live.test.ts` covers WU8; it skips without the variables.
+  - Offline, its build passed `wrangler deploy --dry-run`. Under `wrangler dev` with local Hyperdrive over
+    PostgreSQL 18 the probe passed every assertion and the job object wrote its lease (cancel 57014 after 527 ms).
+    Local client latency: connect plus first statement 8–17 ms, next statement 0–3 ms.
+  - Not run against an account: the REST shapes, origin validation on PUT, the token permission and the per-minute
+    wake cost stay for the live run.
+- **Docs.** ADR-0065 §10, a Hyperdrive section in `cloudflare-platform.md`, `application-runtime.md`,
+  `provider-bundles.md`, `release-process.md`, and the app and provider-cloudflare CLAUDE.md files. Backlog 327–329.
+- **Verification.**
+  - Format, lint and typecheck: green.
+  - `check:ci`: 11312 pass, 113 skip, 9 fail in the main suite; builder 274 pass, 2 fail; the three platform images and
+    the runner image fail. Every failure reproduces on a worktree of origin/main or is a 5 s timeout under load:
+    - the images fail with exit 132 when emulating amd64 on an arm64 host;
+    - `scripts/__tests__/declarations.test.ts`: 2;
+    - the builder suite: the same 2 plus the nested 1;
+    - `local-stack` `prepare-secrets`: 2;
+    - `local-stack` `fixture.test.ts`: timeouts that pass alone on this branch and time out on main.
+  - `test:pooler` on PostgreSQL 18: 195 pass, 0 fail.
