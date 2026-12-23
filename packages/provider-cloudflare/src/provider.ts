@@ -1521,7 +1521,8 @@ const markerInstallation = (run: CloudflareDeployRun): string | undefined => {
 	} catch {
 		host = ''
 	}
-	if (!/^[A-Za-z0-9][A-Za-z0-9.-]{0,62}$/.test(host)) {
+	// A DNS name is at most 253 characters; the marker's installation component takes as many (`environmentMarker`).
+	if (!/^[A-Za-z0-9][A-Za-z0-9.-]{0,252}$/.test(host)) {
 		throw new Error(`cloudflare: the IAM issuer's host cannot name this installation in the database's environment marker`)
 	}
 	return host

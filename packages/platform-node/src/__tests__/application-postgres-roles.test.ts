@@ -374,6 +374,19 @@ describe.skipIf(!hasPostgres)('the application role family', () => {
 					expect(await commentOf(app.migrations.schema)).toBe(marker)
 				})
 
+				test('a marker whose installation is a 253-character host is written whole and matches on a later provisioning', async () => {
+					const app = application()
+					const host = [`${'a'.repeat(49)}`, ...Array.from({ length: 4 }, () => 'b'.repeat(49)), 'com'].join('.')
+					const long = environmentMarker({ ...identity, installation: host })
+					expect(long).toHaveLength(253 + '/notes@production'.length)
+					await app.migrations.migrate(provisioner.url(), NOTES, { environment: { marker: long, first: true } })
+					expect(await commentOf(app.migrations.schema)).toBe(long)
+					expect(await app.migrations.migrate(provisioner.url(), NOTES, { environment: { marker: long, first: false } })).toEqual([])
+					await expect(app.migrations.migrate(provisioner.url(), NOTES, { environment: { marker, first: false } })).rejects.toThrow(
+						`schema ${app.migrations.schema} belongs to "${long}"`,
+					)
+				})
+
 				test('a comment that is not a marker is refused like a foreign one', async () => {
 					const app = application()
 					await app.migrations.migrate(provisioner.url(), NOTES)
@@ -807,6 +820,16 @@ describe('the environment marker', () => {
 		for (const environment of ["it's", 'a b', '', 'x@y', 'a/b']) {
 			expect(() => environmentMarker({ app: 'notes', environment })).toThrow('Invalid environment marker')
 		}
+	})
+
+	test('the installation is a host name of up to 253 characters; the application and environment stay within 63', () => {
+		// Five labels and `.com`: the first label's length sets the total, 253 with 49 characters.
+		const host = (length: number): string => [`${'a'.repeat(length - 204)}`, ...Array.from({ length: 4 }, () => 'a'.repeat(49)), 'com'].join('.')
+		expect([host(253).length, host(254).length]).toEqual([253, 254])
+		expect(environmentMarker({ installation: host(253), app: 'notes', environment: 'production' })).toBe(`${host(253)}/notes@production`)
+		expect(() => environmentMarker({ installation: host(254), app: 'notes', environment: 'production' })).toThrow('Invalid environment marker')
+		expect(() => environmentMarker({ installation: 'acme', app: 'a'.repeat(64), environment: 'production' })).toThrow('Invalid environment marker')
+		expect(() => environmentMarker({ installation: 'acme', app: 'notes', environment: 'a'.repeat(64) })).toThrow('Invalid environment marker')
 	})
 
 	test('a runtime credential splits the derived URL, with the default port when the URL names none', () => {

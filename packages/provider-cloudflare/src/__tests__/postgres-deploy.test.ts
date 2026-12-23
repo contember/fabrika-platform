@@ -135,6 +135,7 @@ interface DeployOptions {
 	readonly provisioningUrl?: string | null
 	readonly secrets?: Readonly<Record<string, string>>
 	readonly vars?: Readonly<Record<string, string>>
+	readonly issuer?: string
 }
 
 const deploy = (options: DeployOptions = {}) => {
@@ -150,7 +151,7 @@ const deploy = (options: DeployOptions = {}) => {
 		secrets: options.secrets ?? {},
 		vars: options.vars ?? {},
 		...(options.provisioningUrl === null ? {} : { databaseProvisioningUrl: options.provisioningUrl ?? PROVISIONING }),
-		managedEnvironment: parseManagedEnvironment({ FABRIKA_IAM_ISSUER: 'https://iam.example.com' }),
+		managedEnvironment: parseManagedEnvironment({ FABRIKA_IAM_ISSUER: options.issuer ?? 'https://iam.example.com' }),
 		...(options.approved === false ? {} : {
 			approved: {
 				kind: 'contract' as const,
@@ -229,6 +230,18 @@ describe('a Postgres environment deploys', () => {
 		expect(rec.provisioned[1]).toMatchObject({ firstProvisioning: false, runtimePassword: 'keep' })
 		expect(account.hyperdriveWrites?.map(({ method, id }) => [method, id])).toEqual([['PUT', EXISTING]])
 		expect(rec.deployed.at(-1)).toMatchObject({ hyperdrive: [{ binding: 'FABRIKA_DATABASE', id: EXISTING }] })
+	})
+
+	test("the marker's installation is the IAM issuer's host, a DNS name of up to 253 characters", async () => {
+		// Five labels and `.com`: the first label's length sets the total, 253 with 49 characters.
+		const host = (length: number): string => [`${'a'.repeat(length - 204)}`, ...Array.from({ length: 4 }, () => 'a'.repeat(49)), 'com'].join('.')
+		expect([host(253).length, host(254).length]).toEqual([253, 254])
+		expect(failure(await deploy({ issuer: `https://${host(253)}` }))).toBe('')
+		expect(rec.provisioned[0]?.environment).toEqual({ installation: host(253), app: 'notes', environment: 'stage' })
+		expect(await refusal({ issuer: `https://${host(254)}` })).toContain(
+			"the IAM issuer's host cannot name this installation in the database's environment marker",
+		)
+		expect(rec.provisioned).toHaveLength(1)
 	})
 
 	test('a runtime password that no longer derives from the credential leaves the running config alone and fails before the Worker', async () => {

@@ -71,7 +71,12 @@ export interface PostgresRoleProvisioningOptions {
 
 /** A marker component: letters, digits, `.`, `_` and `-`, so the comment needs no quoting and reads unambiguously. */
 const MARKER_PART = '[A-Za-z0-9][A-Za-z0-9._-]{0,62}'
-const ENVIRONMENT_MARKER = new RegExp(`^(?:${MARKER_PART}/)?${MARKER_PART}@${MARKER_PART}$`)
+/**
+ * The installation component, a host name (the IAM issuer's on Cloudflare): the same characters, up to the 253 of a
+ * DNS name. The whole marker stays within 381 characters, which a schema comment holds and the comparison reads whole.
+ */
+const INSTALLATION_PART = '[A-Za-z0-9][A-Za-z0-9._-]{0,252}'
+const ENVIRONMENT_MARKER = new RegExp(`^(?:${INSTALLATION_PART}/)?${MARKER_PART}@${MARKER_PART}$`)
 
 function validateEnvironmentMarker(marker: string): string {
 	if (!ENVIRONMENT_MARKER.test(marker)) throw new PostgresMigrationError(`Invalid environment marker: ${marker}`)
