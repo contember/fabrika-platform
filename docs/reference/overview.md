@@ -312,8 +312,9 @@ console's environment page lists the published snapshot's, beside its surface: e
 caller (`snapshotSurface`), and its access by role (`snapshotAccessMap`), which the approval detail shows for the candidate too. A migration statement the classifier does not know to keep every stored value is its own
 line that needs closer review: worded when it deletes data (`DROP TABLE`, `DROP COLUMN`, any `DROP … CASCADE`,
 `TRUNCATE`, `DELETE`), overwrites it (`UPDATE`, an upsert, `ALTER COLUMN … TYPE`) or calls a function the migrations
-declare, "may change data" otherwise (ADR-0050 lists what keeps every value). The platform backs the database up before
-any such migration runs, or refuses the run where it cannot (ADR-0050). On an environment with `protected` set (`prod` by
+declare, "may change data" otherwise (ADR-0050 lists what keeps every value). The platform backs up an environment that holds
+data, or records a point to restore it to, before any such migration runs, and refuses the run where it cannot; the
+first deploy of an environment the provider confirms is empty needs neither (ADR-0050). On an environment with `protected` set (`prod` by
 default), a change with a line in one of the environment's chosen approval categories parks the run in
 `awaiting_approval`; it publishes nothing until a person approves it in the console. The default categories are the
 closer-review reasons, a role opened to externals, an endpoint anyone opens, a new CSP origin and a page capability
