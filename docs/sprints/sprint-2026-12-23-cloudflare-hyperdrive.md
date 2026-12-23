@@ -327,9 +327,9 @@ application that does not choose Postgres.
   sandbox. The trusted guard is the platform-owned binding together with the gate.
 - **D3 — a Postgres environment has no ops channel.** Control and the deployer skip it per environment, not per
   provider. Migrations run in `provision-database` before `deploy-worker`, as on Zerops.
-- **D4 — relays and private services** _(to confirm after WU4's verify-first)_. Relays are supported if they do not
+- **D4 — relays and private services** _(accepted 2026-12-23; WU4 verifies the relay half)_. Relays are supported if they do not
   touch the object's SQLite. Private services are refused on Postgres in the first version.
-- **D5 — backups before a destructive migration** _(to confirm)_. Proposed:
+- **D5 — backups before a destructive migration** _(accepted 2026-12-23)_:
   - The approval page of a Postgres environment says that backups are the cluster operator's.
   - A data-changing migration on a protected environment needs the same explicit approval as on Zerops.
 - **D6 — the snapshot field is `storage`, not `database`,** so it does not collide with the artifact's
