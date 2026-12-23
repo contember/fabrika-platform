@@ -416,3 +416,55 @@ PostgresApplicationMigrations.migrate(provisioningUrl, migrations?, options?: Po
   rotating the provisioning credential is out of scope.
 - Tests: `bun test packages/platform-node` with `FABRIKA_TEST_POSTGRES_URL`: 463 pass, 26 skip (S3, Azurite, TLS
   server half), 0 fail. The role suite (44 tests) runs each new case under a superuser and under a CREATEROLE role.
+
+### WU2 — the Hyperdrive engine (2026-12-23)
+
+- **Landed.**
+  - `@fabrika/db/hyperdrive`: `openHyperdrive`, `HYPERDRIVE_CLIENT_OPTIONS` and `HYPERDRIVE_CLIENT_MAX = 3`, ported from
+    #85. The comment says why 3: a Worker invocation holds at most six connections, shared with its other outbound calls.
+  - `databaseError` reads a postgres.js `PostgresError`'s `code`.
+  - The test kit's `FABRIKA_TEST_POSTGRES_DRIVER=postgres-js` (`openTestPostgres`, and the runtime role of
+    `testDatabase`) and `FABRIKA_TEST_POSTGRES_POOLER=host:port`.
+  - `test:postgres-js` (in `test:isolated`, CI shard 4) runs `packages/db` and the app's jobs, orm-dispatch,
+    mutation-kick, claim-rearm, queue-job and process-schedule suites over postgres.js.
+  - `test:pooler` (`scripts/test-pooler.ts`, CI shard 3) starts PgBouncer 1.26.2 in transaction mode with docker in
+    front of the shard's Postgres and runs `hyperdrive.test.ts`, `job-leases`, `job-wakes`, `request-receipts` and the
+    app's jobs, claim-rearm, mutation-kick and queue-job suites through it.
+- **Deviations.**
+  - postgres.js is pinned at 3.4.11, not 3.4.9: two later fixes, and porsager/postgres#1219 still reproduces there
+    (`reserve()` with `fetch_types: false` never resolves), so the `fetch_types` workaround stays.
+  - Bun 1.5 changed what the engine must match, and #85's probes caught both:
+    - a JS integer goes as `int8` up to ±(2^53 − 1), not ±2^51;
+    - every built-in array (`uuid[]`, ranges, `tsvector[]`, `regclass[]`) is decoded to an array of element texts.
+  - Today's provisioning sets no role default `search_path` (that is WU3). Until it does:
+    - `hyperdrive.test.ts` sets it itself;
+    - the test kit sets it in postgres-js mode.
+  - The pooler is a step of the test job, not a job of its own: it reuses the shard's Postgres.
+- **The lease fence and cancel hold behind the pooler unchanged.**
+  - `pg_backend_pid()` and `transaction_timestamp()` are read inside the fenced transaction, which keeps its server
+    connection to its end.
+  - The cancel is `pg_cancel_backend` as a statement on another connection of the same role, matched by pid and
+    `xact_start`. The protocol cancel is not used.
+  - `hyperdrive.test.ts` now asserts that the blocked statement stops waiting on its lock before the lock is released.
+    With the pid deliberately wrong, the case fails.
+  - `set_config(..., true)` leaves no setting on any pooled connection afterwards.
+- **Measured about the pooler.**
+  - PgBouncer carries a startup `search_path` between server connections only on PostgreSQL 18, which reports it:
+    - with `track_extra_parameters = search_path`, a concurrent probe with two `search_path`s got the wrong one 167
+      times in 300 on 17 and 0 times on 18;
+    - so `test:pooler` runs only `hyperdrive.test.ts` on 17 (the nightly major) and every listed suite on 18.
+
+    The engine itself never sends one, as Hyperdrive accepts none.
+  - A changed role default reaches a pooled connection only when the pooler logs in anew. With tracking on, PgBouncer
+    gave a new server connection the tracked schema instead of the role default, so the wrong-default case connects
+    directly.
+  - `mutation-kick` on Bun.SQL peaks near 100 server connections. Next to a PgBouncer keeping idle connections, the local
+    Postgres 17 (`max_connections` 100) refused one with 53300. So the pooler closes idle server connections after 5 s.
+- **Results.**
+  - Direct:
+    - `bun test packages/db` with the six app suites: 1649 pass, 5 skip (the SQLite variants of Postgres-only cases),
+      0 fail, under both drivers, on PostgreSQL 17;
+    - `test:postgres-js`: the same counts on 18.
+  - Through PgBouncer:
+    - `test:pooler`: 194 pass, 0 fail, 0 skip on 18;
+    - on 17, 67 pass (`hyperdrive.test.ts` only).

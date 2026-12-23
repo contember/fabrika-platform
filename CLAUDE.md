@@ -65,6 +65,10 @@ Suites that need a real backend **skip cleanly** when it is absent and say what 
 network, loopback only, data on tmpfs, with `POSTGRES_INITDB_ARGS=--auth-host=scram-sha-256` so loopback asks for the
 password; where host networking is unavailable, drop `--network host`, `PGPORT` and `listen_addresses` and publish the
 port: `docker run --rm -d -p 127.0.0.1:55433:5432 -e POSTGRES_PASSWORD=postgres postgres:17`);
+`FABRIKA_TEST_POSTGRES_DRIVER=postgres-js` runs the Postgres suites over postgres.js through the Hyperdrive engine
+instead of Bun.SQL (`bun run test:postgres-js`), and `FABRIKA_TEST_POSTGRES_POOLER=host:port` sends the engine's
+connections through a pooler in transaction mode; `bun run test:pooler` starts PgBouncer with docker in front of
+`FABRIKA_TEST_POSTGRES_URL` and runs the engine's and the job lease suites through it (`scripts/test-pooler.ts`);
 `FABRIKA_TEST_AZURITE_URL` + `FABRIKA_TEST_AZURITE_CA` run the Azure Blob Storage store against the Azurite emulator
 (`packages/platform-node/src/__tests__/blob-azure.live.test.ts`, whose header says how to start it; no CI job does);
 `FABRIKA_LIVE_ZEROPS_TOKEN` + `FABRIKA_LIVE_ZEROPS_PROJECT_ID` run the platform-facts table against a

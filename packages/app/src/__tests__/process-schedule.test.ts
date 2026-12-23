@@ -7,7 +7,7 @@
 import type { ContractApp } from '@fabrika/app/implement'
 import { applicationSchema, type Database } from '@fabrika/db'
 import { FRAMEWORK_MIGRATIONS } from '@fabrika/db/migrations'
-import { openPostgres } from '@fabrika/db/postgres'
+import { openTestPostgres } from '@fabrika/db/testing'
 import { SQL } from 'bun'
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, setDefaultTimeout, spyOn, test } from 'bun:test'
 import type { ProcessSchedule } from '../jobs/runner'
@@ -124,7 +124,7 @@ interface Instance {
 function start(generation: string): Instance {
 	const world = new World()
 	const { implementation, variables } = signupApp(world)
-	const connection = openPostgres({ url, schema, max: 4 })
+	const connection = openTestPostgres({ url, schema, max: 4 })
 	opened.push(connection)
 	const schedule: ProcessSchedule = { generation }
 	const app = bootApp(implementation, {

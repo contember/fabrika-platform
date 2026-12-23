@@ -2,7 +2,7 @@
 // and the value Bun.SQL decodes is parsed again on read. Skips cleanly (with a reason) when FABRIKA_TEST_POSTGRES_URL
 // is unset; `data-ergonomics.test.ts` names the container to run.
 
-import { openPostgres } from '@fabrika/db/postgres'
+import { openTestPostgres } from '@fabrika/db/testing'
 import { SQL } from 'bun'
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
 import { z } from 'zod/v4'
@@ -60,7 +60,7 @@ beforeAll(async () => {
 		await sql.unsafe(`set search_path to ${schema}; ${FRAMEWORK_MIGRATIONS.map((file) => file.sql).join('\n')} ${migration}`)
 		await sql.unsafe(`insert into ${schema}.projects (id, org_id, title) values ('p1', 'o1', 'One')`)
 	})
-	database = openPostgres({ url: url ?? '', schema, max: 2 })
+	database = openTestPostgres({ url: url ?? '', schema, max: 2 })
 	const layer = scoped(tables)
 	bindScopedDatabase(layer, { database, capabilities: alice })
 	data = dataAccessOf(layer)
