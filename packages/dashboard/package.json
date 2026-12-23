@@ -13,7 +13,7 @@
 		"preview": "vite preview"
 	},
 	"dependencies": {
-		"@buzola/router": "^0.0.16",
+		"@buzola/router": "^0.0.30",
 		"@fabrika/app": "workspace:*",
 		"@fabrika/auth-core": "workspace:*",
 		"@fabrika/control-contract": "workspace:*",
@@ -29,8 +29,8 @@
 	},
 	"devDependencies": {
 		"@axe-core/playwright": "^4.14.1",
-		"@buzola/codegen": "^0.0.16",
-		"@buzola/vite-plugin": "^0.0.16",
+		"@buzola/codegen": "^0.0.30",
+		"@buzola/vite-plugin": "^0.0.30",
 		"@types/react": "^19.0.0",
 		"@types/react-dom": "^19.0.0",
 		"@vitejs/plugin-react": "^5.0.0",

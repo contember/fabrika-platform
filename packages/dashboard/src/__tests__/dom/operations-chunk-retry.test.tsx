@@ -11,28 +11,28 @@ import OperationsLayout from '../../routes/operations/_layout'
 const CHUNK_FAILURE = 'Failed to fetch dynamically imported module: https://console.example/assets/health-abc.js'
 
 let mounted: Mounted | undefined
-let adapter = createMemoryNavigationAdapter()
+let reload = spyOn(location, 'reload')
 
 beforeEach(() => {
 	window.sessionStorage.clear()
-	history.replaceState(null, '', '/operations/releases?app=notes#latest')
+	reload = spyOn(location, 'reload').mockImplementation(() => undefined)
 })
 
 afterEach(async () => {
 	await mounted?.unmount()
 	mounted = undefined
+	reload.mockRestore()
 })
 
 /** `layout` over a page whose module fails to load with `message`. */
 async function failingPage(message: string, layout: ComponentType = OperationsLayout): Promise<HTMLElement> {
-	adapter = createMemoryNavigationAdapter()
 	const router = new Router({
 		routes: buildRouteTree([{
 			path: '/',
 			component: layout,
 			children: [{ path: '', component: lazy(() => Promise.reject(new TypeError(message))), isIndex: true }],
 		}]),
-		adapter,
+		adapter: createMemoryNavigationAdapter(),
 		pageRegistry: {},
 	})
 	const consoleError = spyOn(console, 'error').mockImplementation(() => undefined)
@@ -47,9 +47,9 @@ async function failingPage(message: string, layout: ComponentType = OperationsLa
 }
 
 describe('a page of the Operations plane that fails', () => {
-	test('on its code chunk loads the document again once, past the router, names no outage and never shows the browser message', async () => {
+	test('on its code chunk reloads the page once, names no outage and never shows the browser message', async () => {
 		const page = await failingPage(CHUNK_FAILURE)
-		expect(adapter.leftApp()).toEqual([`${location.origin}/operations/releases?app=notes`])
+		expect(reload).toHaveBeenCalledTimes(1)
 		expect(query(page, 'h1', HTMLElement).textContent).toBe('Network error')
 		expect(page.textContent).toContain('Operations plane')
 		expect(page.textContent).not.toContain('dynamically imported')
@@ -57,14 +57,14 @@ describe('a page of the Operations plane that fails', () => {
 		// The reload failed the same way: the screen stays, with its own Retry.
 		await mounted?.unmount()
 		const again = await failingPage(CHUNK_FAILURE)
-		expect(adapter.leftApp()).toEqual([])
+		expect(reload).toHaveBeenCalledTimes(1)
 		await click(byText(again, 'button', 'Retry', HTMLElement))
-		expect(adapter.leftApp()).toHaveLength(1)
+		expect(reload).toHaveBeenCalledTimes(2)
 	})
 
 	test('on Operations itself keeps the outage screen and does not reload', async () => {
 		const page = await failingPage('Operations did not answer')
-		expect(adapter.leftApp()).toEqual([])
+		expect(reload).not.toHaveBeenCalled()
 		expect(query(page, 'h1', HTMLElement).textContent).toBe('Operations is unavailable')
 		byText(page, 'button', 'Retry connection', HTMLElement)
 	})
@@ -72,7 +72,7 @@ describe('a page of the Operations plane that fails', () => {
 
 test('a page of another plane that fails on its code chunk is retried the same way, and so is its Retry button', async () => {
 	const page = await failingPage(CHUNK_FAILURE, () => <Outlet errorFallback={(error) => <RouteError error={error} />} />)
-	expect(adapter.leftApp()).toHaveLength(1)
+	expect(reload).toHaveBeenCalledTimes(1)
 	await click(byText(page, 'button', 'Retry', HTMLElement))
-	expect(adapter.leftApp()).toHaveLength(2)
+	expect(reload).toHaveBeenCalledTimes(2)
 })

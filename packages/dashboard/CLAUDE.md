@@ -146,6 +146,9 @@ brief): its personas and tasks are approved by a person, and a screen is judged 
   connection"), not `RouteError`: an Operations outage must read as bounded to its plane
   (`tests/browser/operations-outage-isolation.test.ts`). A failed code chunk is no outage: both screens reload the
   page once for it (`useChunkRetry`, `lib/chunk-retry.ts`).
+- **An error screen's Retry button is `location.reload()`**, which the router leaves to the browser since 0.0.17
+  (`dom/retry-buttons.test.tsx`). `@buzola/router` stays at 0.0.30 until the pages handle `reloadError`: from 0.0.31 a
+  failed `invalidate` keeps the old data without a word, so a page that polls on its data would stop polling.
 - **The Access rail is five items and stays five: Overview · Users · Credentials · Permissions · Audit.** Each answers
   a different question: what is the state of access, who are the people, what gets in without a person, what does a
   grant mean, what happened. External applications, set once, is a Settings tile. It was seven pages that cut the same
