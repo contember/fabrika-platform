@@ -136,7 +136,8 @@ The grant holds one scope:
 `write:project=p-1 action:deals.read action:deals.update`. The agent then gets those actions, where the person holds
 them, and no other. An action is one the environment's approved contract declares, by its exact name; at most 32 of
 them, 193 characters each, and 2048 characters of scope in all. The person sees each with its description and where they hold it, and may take
-some away but add none. A procedure that asks for no action, only for membership, stays open to the agent. An IAM that
+some away but add none. A procedure that asks for no action, only for membership, stays open to the agent while the
+person holds at least one of the actions. An IAM that
 serves this says `agent_action_scopes_supported: true` in its authorization server metadata; an older one refuses the
 request with `invalid_scope`.
 

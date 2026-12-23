@@ -209,6 +209,9 @@ describe('an agent cut to named actions (ADR-0090 §2)', () => {
 		expect(await status('/api/tasks.get', { id: TB }, token)).toBe(404)
 		const nobody = await kit.agentGrant(kit.testCaller([]), { actions: ['tasks.read'] })
 		expect(await status('/api/tasks.count', { projectId: 'a' }, nobody.token)).toBe(403)
+		// Holding none of its actions, the agent is no member either.
+		const none = await kit.agentGrant(reader, { actions: ['tasks.write'] })
+		expect(await status('/api/self.whoami', {}, none.token)).toBe(403)
 	})
 })
 

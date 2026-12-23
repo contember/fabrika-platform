@@ -529,7 +529,7 @@ async function agentConsentPage(
 		${
 			requested.actions === null
 				? `<p>The actions it would get now, and only while you hold them yourself:</p>${permissionList(permissions)}`
-				: '<p>It asks for the actions below and gets no other, and only while you hold them yourself. It can also call what needs no action, only your access to this application.</p>'
+				: '<p>It asks for the actions below and gets no other, and only while you hold them yourself. While you hold at least one of them, it can also call what needs no action, only access to this application.</p>'
 		}
 		<form method="post" action="${OAUTH_DEVICE_PATH}">
 		${requested.actions === null ? '' : await actionChoices(services, attempt.app, requested.actions, permissions)}

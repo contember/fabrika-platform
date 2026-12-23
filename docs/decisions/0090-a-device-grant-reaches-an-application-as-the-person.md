@@ -83,7 +83,7 @@ person holds. Without them it carries every action, as the table says. The follo
   selected. The person may take actions away and add none. A request for actions keeps at least one, and a request that
   names none cannot be approved as one that does.
 - **The list says which actions the agent gets, not which procedures it calls.** A procedure that asks only for
-  membership stays open to it, as it does to a person with any grant. The device page says so.
+  membership stays open to it while the person holds at least one of the actions, as it does to a person with any grant. The device page says so.
 - The tokens stand in `oauth_grants.scopes` beside the scope token, at most 32 actions and 2048 characters in all.
 
 **Invariant: one parser reads an agent's scope tokens, and it refuses what it does not know** (`parseAgentGrantScope`).
