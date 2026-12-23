@@ -60,6 +60,10 @@ replace that correctness source with sampled Analytics Engine data. Blob storage
 holds raw bodies, while SQL indexes every event, source map, and dead event; the
 `BlobStore` port deliberately has no listing operation.
 
+`sourceSummaries` answers each readable source's open issues and last event in one statement over `issues`: open as
+the Errors page counts it (`issueStatusCounts`), the time from `issues.last_seen`, merged issues included. Change what
+counts as open in both.
+
 Issue triage uses an optimistic `revision` plus `last_mutation_id`; the guarded
 issue update and its activity insert must stay in one `SqlDatabase.batch`.
 Occurrence transitions are staged on the unapplied occurrence so duplicate

@@ -2,11 +2,13 @@ import { createPage, Link, useNavigate } from '@buzola/router'
 import { useState } from 'react'
 import { BuildConfigSection } from '../../components/app-detail/BuildConfigSection'
 import { EnvironmentsSection } from '../../components/app-detail/EnvironmentsSection'
+import { OwnerSection } from '../../components/app-detail/OwnerSection'
 import { AppFrame, loadAppFrame, useEnvironmentStates } from '../../components/app/AppFrame'
 import { ConfirmDialog } from '../../components/ConfirmDialog'
 import { Icon } from '../../components/Icon'
 import { api, ApiError, type AppEnvDto, type DeploymentNamespaceDto } from '../../lib/api'
 import { fmtDate } from '../../lib/format'
+import { consoleSession } from '../../lib/session'
 
 // How an application is built and where its environments run. Only this tab reads the namespaces, which an
 // application's own manager may not list: the environment form's placement picker needs them.
@@ -14,19 +16,20 @@ import { fmtDate } from '../../lib/format'
 export default createPage()
 	.params({ id: 'string' })
 	.loader(async ({ params }) => {
-		const [frame, namespaces, installation] = await Promise.all([
+		const [frame, namespaces, installation, session] = await Promise.all([
 			loadAppFrame(params.id),
 			api.namespaces.list().then((list) => list.items, refusedAsNone),
 			api.installation(),
+			consoleSession(),
 		])
 		const deployed = new Map(
 			await Promise.all(frame.envs.map(async (env): Promise<[string, boolean | null]> => [env.env, await deployedOnce(params.id, env.env)])),
 		)
-		return { ...frame, namespaces, deployed, providerId: installation.provider }
+		return { ...frame, namespaces, deployed, providerId: installation.provider, viewer: session.principal, readsPeople: session.iam !== false }
 	})
 	.route('/apps/:id/settings')
 	.render(({ data, invalidate }) => {
-		const { app, envs, deployed, namespaces, providerId } = data
+		const { app, envs, deployed, namespaces, providerId, viewer, readsPeople } = data
 		const states = useEnvironmentStates(envs)
 		const [confirming, setConfirming] = useState(false)
 		const navigate = useNavigate()
@@ -39,6 +42,7 @@ export default createPage()
 		return (
 			<AppFrame app={app} envs={envs} tab="settings" states={states}>
 				<EnvironmentsSection appId={app.id} envs={envs} deployed={deployed} namespaces={namespaces} providerId={providerId} onDone={invalidate} />
+				<OwnerSection app={app} viewer={viewer} readsPeople={readsPeople} onDone={invalidate} />
 				<BuildConfigSection app={app} providerId={providerId} onDone={invalidate} />
 				<section>
 					<div className="section-head">

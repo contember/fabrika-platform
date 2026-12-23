@@ -14,7 +14,7 @@ describe("Control's migration 0048 over operations recorded before it", () => {
 	test('a migrate operation recorded before 0048 reads as the read-only phase after it', async () => {
 		const harness = createHarness(undefined, {}, migrationsText((filename) => filename < BOOKMARK_MIGRATION))
 		const { repositories, sqlite } = harness
-		await repositories.registry.createApp({ id: 'crm', repoUrl: 'github.com/acme/crm' })
+		sqlite.run(`INSERT INTO apps (id, repo_url) VALUES ('crm', 'github.com/acme/crm')`)
 		const operation = uuidv7()
 		const run = uuidv7()
 		sqlite.run(
@@ -52,7 +52,7 @@ describe("Control's migration 0048 over operations recorded before it", () => {
 	test('a bookmark migration recorded before 0049 reads as one that asked for no rewind after it', async () => {
 		const harness = createHarness(undefined, {}, migrationsText((filename) => filename < REWIND_MIGRATION))
 		const { repositories, sqlite } = harness
-		await repositories.registry.createApp({ id: 'crm', repoUrl: 'github.com/acme/crm' })
+		sqlite.run(`INSERT INTO apps (id, repo_url) VALUES ('crm', 'github.com/acme/crm')`)
 		const operation = uuidv7()
 		sqlite.run(
 			`INSERT INTO app_env_data_operations

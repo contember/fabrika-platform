@@ -251,8 +251,8 @@ export class ControlRegistryRepository {
 		return this.d1
 			.prepare(`INSERT INTO apps (
 				id, repo_url, default_branch, worker_dir, build_cmd, config_path,
-				github_connection_id, github_installation_id
-			) VALUES (?, ?, ?, ?, ?, ?, ?, ?) RETURNING *`)
+				github_connection_id, github_installation_id, owner_id
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING *`)
 			.bind(
 				input.id,
 				input.repoUrl,
@@ -262,6 +262,7 @@ export class ControlRegistryRepository {
 				input.configPath ?? null,
 				input.githubConnectionId ?? null,
 				input.githubInstallationId ?? null,
+				input.ownerId ?? null,
 			)
 	}
 
@@ -278,6 +279,7 @@ export class ControlRegistryRepository {
 		configPath?: string | null
 		githubConnectionId?: string | null
 		githubInstallationId?: number | null
+		ownerId?: string | null
 	}, options: { readonly protectedAt?: readonly { readonly env: string; readonly generation: number }[] } = {}): Promise<AppRow | null> {
 		const judged = options.protectedAt ?? null
 		const known = judged === null || judged.length === 0
@@ -294,7 +296,8 @@ export class ControlRegistryRepository {
 				build_cmd = COALESCE(?, build_cmd),
 				config_path = COALESCE(?, config_path),
 				github_connection_id = CASE WHEN ? = 1 THEN ? ELSE github_connection_id END,
-				github_installation_id = CASE WHEN ? = 1 THEN ? ELSE github_installation_id END
+				github_installation_id = CASE WHEN ? = 1 THEN ? ELSE github_installation_id END,
+				owner_id = CASE WHEN ? = 1 THEN ? ELSE owner_id END
 				WHERE id = ?${unprotected} RETURNING *`)
 			.bind(
 				patch.repoUrl ?? null,
@@ -306,6 +309,8 @@ export class ControlRegistryRepository {
 				patch.githubConnectionId ?? null,
 				patch.githubInstallationId === undefined ? 0 : 1,
 				patch.githubInstallationId ?? null,
+				patch.ownerId === undefined ? 0 : 1,
+				patch.ownerId ?? null,
 				id,
 				...(judged ?? []).flatMap((appEnv) => [appEnv.env, appEnv.generation]),
 			)

@@ -13,6 +13,7 @@ export type IconName =
 	| 'heart'
 	| 'id-card'
 	| 'app'
+	| 'fleet'
 	| 'bay'
 	| 'runs'
 	| 'users'
@@ -103,6 +104,15 @@ const GLYPHS: Record<IconName, ReactNode> = {
 			<path d="M12 2.9 20.1 7.4v9.2L12 21.1 3.9 16.6V7.4z" />
 			<path d="M3.9 7.4 12 11.9l8.1-4.5" />
 			<path d="M12 11.9v9.2" />
+		</>
+	),
+	// Every environment in one rack: a row each, its lamp at the left.
+	fleet: (
+		<>
+			<rect x="3.5" y="3.75" width="17" height="4.5" rx="1.25" />
+			<rect x="3.5" y="9.75" width="17" height="4.5" rx="1.25" />
+			<rect x="3.5" y="15.75" width="17" height="4.5" rx="1.25" />
+			<path d="M6.6 6h.01M6.6 12h.01M6.6 18h.01" />
 		</>
 	),
 	// A bounded bay on the floor: four corner brackets around one machine cell.

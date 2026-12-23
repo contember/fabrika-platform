@@ -7,6 +7,7 @@ import { SETTINGS_GROUPS, SETTINGS_PAGES, type SettingsGroup } from './settings'
 export type NavPage =
 	| 'index'
 	| 'apps'
+	| 'fleet'
 	| 'namespaces'
 	| 'runs'
 	| 'approvals'
@@ -93,6 +94,7 @@ export function mayOpen(caller: ConsoleCaller, page: NavPage): boolean {
 	const { APP_MANAGE, NAMESPACE_MANAGE, DEPLOY_READ, ACCESS_APPROVE, MAIL_READ, SOURCE_CONNECTION_MANAGE } = CONTROL_ACTIONS
 	switch (page) {
 		case 'index':
+		case 'fleet':
 			return control(caller, (access) => [APP_MANAGE, NAMESPACE_MANAGE, DEPLOY_READ].every((action) => holdsGlobally(access, action)))
 		case 'apps':
 			return opensApplications(caller.access)

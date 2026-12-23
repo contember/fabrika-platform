@@ -73,6 +73,7 @@ export {
 	type DevSandboxRow,
 	type DevSandboxState,
 } from './db/dev-sandboxes'
+export { type FleetEnvironmentRow, FleetRepository, type FleetSandboxesRow, type FleetWorkspacesRow } from './db/fleet'
 export {
 	FINAL_MAIL_MESSAGE_STATES,
 	hasMailContent,

@@ -12,6 +12,8 @@ export interface AppRow {
 	config_path: string | null
 	github_connection_id: string | null
 	github_installation_id: number | null
+	/** The IAM principal to ask about the application; NULL while nobody is named. It grants nothing. */
+	owner_id: string | null
 	created_at: number
 }
 
@@ -43,6 +45,10 @@ export interface AppEnvRow {
 	published_run_id: string | null
 	/** That snapshot, as published (`src/approval/snapshot.ts`); NULL exactly when `published_run_id` is. */
 	published_snapshot_json: string | null
+	/** The `framework` of the snapshot `published_framework_run_id` published, so a list never loads the snapshots; NULL when it names none. */
+	published_framework: string | null
+	/** The run `published_framework` describes; other than `published_run_id` when a Control from before the column published since. */
+	published_framework_run_id: string | null
 	/** Advanced by every publication; a publication names the generation it read (compare-and-swap). */
 	generation: number
 	/** 1 when a change that needs closer review waits for a human's approval here (ADR-0050), else 0. */
@@ -160,6 +166,7 @@ export interface AppInput {
 	configPath?: string | null
 	githubConnectionId?: string | null
 	githubInstallationId?: number | null
+	ownerId?: string | null
 }
 
 export interface NamespaceResourceClaimOwner {

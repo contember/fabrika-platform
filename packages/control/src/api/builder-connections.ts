@@ -4,7 +4,7 @@ import type { StoredBuilderConnectionReceipt } from '../db/builder-connections'
 import { appScope, isPerson } from '../iam'
 import { type BuilderPairingContext, requireBuilderPairingProof } from './builder-pairing'
 import { fail } from './domain'
-import { requireApp, toAppDto } from './registry/apps'
+import { requireApp, toBuilderAppDto } from './registry/apps'
 import type { RegistryUseCaseContext } from './registry/context'
 import { resolveRegistrationNamespace } from './registry/registration'
 import { assertAppEnvironmentPart, assertProxyDomain, canonicalOrigin, triggerRefInput } from './registry/validation'
@@ -52,7 +52,7 @@ export async function createBuilderConnectionReceipt(
 			version: 1,
 			attemptId: input.attemptId,
 			provider: c.provider.id,
-			app: toAppDto(app),
+			app: toBuilderAppDto(app),
 			environment,
 		},
 		requestKey,

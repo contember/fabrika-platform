@@ -76,17 +76,17 @@ strictest of their modes. The mapping is one pure function in `@fabrika/control-
 The other categories are actions with no deploy line. Each judges an action of a **non-person** (§6); a person acting
 in the console is their own evidence, as before:
 
-| Category         | Covers                                                                                                                                                                                                        | Default  |
-| ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------- |
-| `deploy-request` | a manual run of the environment started by a non-person (ADR-0050 §4)                                                                                                                                         | `person` |
-| `secrets`        | `apps.secrets.put/delete`, `vault.set/rotate/delete`, `rotateTokenKey`, the all-environments layer included                                                                                                   | `person` |
-| `variables`      | `apps.variables.put/delete`, the all-environments layer included                                                                                                                                              | `person` |
-| `data`           | `data.start` (maintenance modes, side restore), `data.recover`, suspend and resume, the backup schedule                                                                                                       | `person` |
-| `registry`       | `apps.update` and `apps.environments.put`, every field of each: the trigger ref, domain, public origin, cross-origin list, provider target, artifact and namespace, the application's source and build fields | `person` |
-| `agent-grants`   | a grant an agent asks for at the application environment: one role its approved contract declares, for the agent or another principal, for at most 30 days (§4)                                               | `person` |
-| `credentials`    | a key an agent asks for, issued to someone other than the agent: exact Control actions at one application, for at most 30 days, encrypted to the agent's public key (§8)                                      | `person` |
-| `grants`         | a person's own console grant, grant edit or revocation in IAM (§4)                                                                                                                                            | `off`    |
-| `agent-write`    | a `write` grant a person approves on IAM's device page for an agent to act as them at the environment (ADR-0090 §5); modes `off` and `refuse` only                                                            | `off`    |
+| Category         | Covers                                                                                                                                                                                                   | Default  |
+| ---------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------- |
+| `deploy-request` | a manual run of the environment started by a non-person (ADR-0050 §4)                                                                                                                                    | `person` |
+| `secrets`        | `apps.secrets.put/delete`, `vault.set/rotate/delete`, `rotateTokenKey`, the all-environments layer included                                                                                              | `person` |
+| `variables`      | `apps.variables.put/delete`, the all-environments layer included                                                                                                                                         | `person` |
+| `data`           | `data.start` (maintenance modes, side restore), `data.recover`, suspend and resume, the backup schedule                                                                                                  | `person` |
+| `registry`       | `apps.update` and `apps.environments.put`, every field of each: trigger ref, domain, public origin, cross-origin list, provider target, artifact and namespace, the app's source, build fields and owner | `person` |
+| `agent-grants`   | a grant an agent asks for at the application environment: one role its approved contract declares, for the agent or another principal, for at most 30 days (§4)                                          | `person` |
+| `credentials`    | a key an agent asks for, issued to someone other than the agent: exact Control actions at one application, for at most 30 days, encrypted to the agent's public key (§8)                                 | `person` |
+| `grants`         | a person's own console grant, grant edit or revocation in IAM (§4)                                                                                                                                       | `off`    |
+| `agent-write`    | a `write` grant a person approves on IAM's device page for an agent to act as them at the environment (ADR-0090 §5); modes `off` and `refuse` only                                                       | `off`    |
 
 A resume of a protected environment is a person's under every `data` mode, as deleting one is: it puts back online
 what a person may have taken offline in an incident. It takes `app.manage`, not the `access.approve` a delete takes,

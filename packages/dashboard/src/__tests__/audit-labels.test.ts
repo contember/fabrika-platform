@@ -13,6 +13,7 @@ describe("Control's audit events", () => {
 			const action of [
 				'app.create',
 				'app.delete',
+				'app.owner.set',
 				'app.env.upsert',
 				'app.env.delete',
 				'app.secret.upsert',

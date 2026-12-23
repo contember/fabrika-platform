@@ -11,11 +11,13 @@ import { parseStoredArtifact } from '../approval/formats'
 import { readAccessSnapshot } from '../approval/read'
 import {
 	FrameworkReleaseRefused,
+	frameworkStanding,
 	MIGRATION_GUIDE,
 	parseRelease,
 	PLATFORM_WINDOW,
 	readerFor,
 	type ReaderWindow,
+	windowFloor,
 	type WindowReader,
 } from '../approval/readers'
 import { frameworkLockfile, memoryCommits } from './helpers/commits'
@@ -38,6 +40,61 @@ const refusal = async (release: string, window?: ReaderWindow): Promise<string> 
 	}
 	throw new Error(`${release} was not refused`)
 }
+
+describe('where a pinned release stands in the window', () => {
+	/** Listed out of order: neither the floor nor a standing may read a position. */
+	const window: ReaderWindow = {
+		platform: '0.10.3-dev.12',
+		readers: [reader('0.9', '0.9.1'), reader('0.7', '0.7.4'), reader('0.10', '0.10.3'), reader('0.8', '0.8.0')],
+	}
+	const alone: ReaderWindow = { platform: '0.10.3', readers: [reader('0.10', '0.10.3')] }
+
+	const cases: readonly [string, ReaderWindow, ReturnType<typeof frameworkStanding>][] = [
+		['0.10.3-dev.12', window, 'current'],
+		['0.10.0', window, 'current'],
+		// The window compares without the prerelease, so a later one of the platform's own version is served.
+		['0.10.3-dev.200', window, 'current'],
+		['0.10.3', window, 'current'],
+		['0.10.4', window, 'refused'],
+		['0.10.4-dev.1', window, 'refused'],
+		['0.11.0', window, 'refused'],
+		['1.0.0', window, 'refused'],
+		['0.9.7', window, 'behind'],
+		['0.8.0-next.1', window, 'behind'],
+		['0.7.0', window, 'floor'],
+		['0.7.0-dev.3', window, 'floor'],
+		['0.6.9', window, 'refused'],
+		['workspace:*', window, 'refused'],
+		['', window, 'refused'],
+		// The window skips 0.8, which lies between two minors it reads.
+		['0.8.1', WINDOW, 'refused'],
+		['0.7.4', WINDOW, 'floor'],
+		['0.10.1', alone, 'current'],
+		['0.9.0', alone, 'refused'],
+	]
+
+	test('is what each release answers, and `refused` exactly where readerFor refuses', async () => {
+		for (const [release, against, standing] of cases) {
+			expect({ release, standing: frameworkStanding(release, against) }).toEqual({ release, standing })
+			const refused = await readerFor(release, against).then(() => false, (error: unknown) => error instanceof FrameworkReleaseRefused)
+			expect({ release, refused }).toEqual({ release, refused: standing === 'refused' })
+		}
+	})
+
+	test('takes the floor by comparison, and names every minor of the real window', () => {
+		expect(windowFloor(window)).toBe('0.7')
+		expect(windowFloor(alone)).toBe('0.10')
+		expect(windowFloor()).toBe('0.4')
+		expect(PLATFORM_WINDOW.readers.map(({ minor }) => frameworkStanding(`${minor}.0`))).toEqual([
+			'current',
+			'behind',
+			'behind',
+			'behind',
+			'behind',
+			'floor',
+		])
+	})
+})
 
 describe('the reader of a framework release', () => {
 	test("is the one of the release's minor, any patch of it", async () => {

@@ -181,6 +181,29 @@ export interface SessionList extends CursorList<SessionDto> {
 	applications: SessionDto[]
 }
 
+// ── Sign-ins per application ──────────────────────────────────────────────────
+
+/** The most applications one `apps.signIns` call names. */
+export const MAX_SIGN_IN_APPS = 1000
+
+export interface AppSignInsInput {
+	/** IAM application ids, `<app>@<env>` for a deployed one. */
+	apps: string[]
+}
+
+/**
+ * Sign-ins of people to one application, without naming any of them. A sign-in is a person's handoff into the
+ * application: a key, a token or a workload never counts.
+ */
+export interface AppSignInsDto {
+	app: string
+	/** Unix seconds; null while nobody signed in. */
+	lastSignInAt: number | null
+	/** People whose last sign-in is at most 30 days old. */
+	people30d: number
+	people90d: number
+}
+
 // ── Grants ────────────────────────────────────────────────────────────────────
 
 /** The most scope values one grant holds (ADR-0085). */
@@ -1063,6 +1086,11 @@ export interface IamAdminRpcContract {
 		list: RpcProcedure<void, ListResponse<AppDto>>
 		getSchema: RpcProcedure<AppInput, AppSchemaDto>
 		setReturnOrigins: RpcProcedure<SetReturnOriginsRequest, ReturnOriginsDto>
+		/**
+		 * When somebody last signed in to each application, and how many people did lately. Answers the applications the
+		 * caller administers and leaves the others out, so a missing one is a refusal, never an unused application.
+		 */
+		signIns: RpcProcedure<AppSignInsInput, ListResponse<AppSignInsDto>>
 	}
 	roles: {
 		list: RpcProcedure<ListRolesInput, ListResponse<RoleDto>>

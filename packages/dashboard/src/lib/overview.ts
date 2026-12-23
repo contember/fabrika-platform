@@ -1,5 +1,5 @@
 import { createRpcClient, RpcError, type RpcFetch } from '@fabrika/app'
-import { type AppEnvDto, type AppSecretDto, CONTROL_ACTIONS, type RunDto } from '@fabrika/control-contract'
+import { type AppEnvDto, type AppSecretDto, CONTROL_ACTIONS, type FleetEnvironmentDto } from '@fabrika/control-contract'
 import type { ApiKeyDetail, IamAdminRpcContract } from '@fabrika/iam-contract'
 import { OPERATIONS_ACTIONS } from '@fabrika/operations-contract/access'
 import type { OperationsSourceHealthDto } from '@fabrika/operations-contract/operator-api'
@@ -32,8 +32,8 @@ export const OVERVIEW_ISSUE_LIMIT = 100
 export const OVERVIEW_KEY_LIMIT = 25
 export const OVERVIEW_CHANGE_LIMIT = 6
 /**
- * Applications whose environments the table reads; past this it links to the full list. Control answers one
- * application's environments per call (docs/backlog/190), and each published run outside the run window is one more.
+ * Applications the table shows before it links to the full list, so the panels below it stay within reach. Their
+ * secrets and live data states, a call or more each, are read for these alone.
  */
 export const OVERVIEW_APP_LIMIT = 8
 /**
@@ -103,15 +103,6 @@ export async function loadOverview(caller: ConsoleCaller, fetcher: RpcFetch = fe
 		? Promise.resolve(previous)
 		: readAccess(readsAccess, readsApprovals, caller.access?.principal?.id ?? null, fetcher)
 	const appsPromise = overviewRead(mayOpen(caller, 'apps'), () => control.apps.list())
-	const environmentsPromise = appsPromise.then(async (apps) => {
-		const environments = new Map<string, OverviewRead<Awaited<ReturnType<typeof control.apps.environments.list>>>>()
-		await Promise.all(
-			(apps.data?.items ?? []).slice(0, OVERVIEW_APP_LIMIT).map(async (app) => {
-				environments.set(app.id, await overviewRead(true, () => control.apps.environments.list({ appId: app.id })))
-			}),
-		)
-		return environments
-	})
 	// Secrets need `secret.manage` at the application; an application the caller may not manage them on is not read.
 	const secretsPromise = appsPromise.then(async (apps) => {
 		const secrets = new Map<string, OverviewRead<AppSecretDto[]>>()
@@ -125,7 +116,7 @@ export async function loadOverview(caller: ConsoleCaller, fetcher: RpcFetch = fe
 	})
 	const [
 		apps,
-		environments,
+		fleet,
 		namespaces,
 		runs,
 		activeRuns,
@@ -141,7 +132,7 @@ export async function loadOverview(caller: ConsoleCaller, fetcher: RpcFetch = fe
 	] = await Promise.all(
 		[
 			appsPromise,
-			environmentsPromise,
+			overviewRead(mayOpen(caller, 'fleet'), () => control.fleet.list()),
 			overviewRead(mayOpen(caller, 'namespaces'), () => control.namespaces.list()),
 			overviewRead(readsRuns, () => control.runs.list({ limit: OVERVIEW_RUN_LIMIT })),
 			overviewRead(readsRuns, () => control.runs.list({ statuses: ['pending', 'running'], limit: OVERVIEW_RUN_LIMIT })),
@@ -157,23 +148,14 @@ export async function loadOverview(caller: ConsoleCaller, fetcher: RpcFetch = fe
 		],
 	)
 	const secrets = await secretsPromise
-	const publishedRuns = new Map<string, OverviewRead<RunDto>>()
-	const publicationIds = new Set(
-		[...environments.values()].flatMap((read) => read.data?.items.flatMap((env) => env.publishedRunId === null ? [] : [env.publishedRunId]) ?? []),
-	)
-	await Promise.all([...publicationIds].map(async (id) => {
-		const known = runs.data?.items.find((run) => run.id === id)
-		publishedRuns.set(id, known === undefined ? await overviewRead(true, () => control.runs.get({ runId: id })) : { data: known, problem: null })
-	}))
 	return {
 		caller,
 		apps,
-		environments,
+		fleet,
 		secrets,
 		namespaces,
 		runs,
 		activeRuns,
-		publishedRuns,
 		failures,
 		approvals,
 		approvalRequests,
@@ -213,9 +195,10 @@ export function overviewWaiting(
 	)
 }
 
-/** Every environment the overview read, of the applications whose environments it reads. */
-export function overviewEnvironments(data: Pick<OverviewData, 'environments'>): AppEnvDto[] {
-	return [...data.environments.values()].flatMap((read) => read.data?.items ?? [])
+/** The environments of the applications the overview shows, application by application; none while they are not read. */
+export function overviewEnvironments(data: Pick<OverviewData, 'apps' | 'fleet'>): FleetEnvironmentDto[] {
+	const shown = data.apps.data?.items.slice(0, OVERVIEW_APP_LIMIT) ?? []
+	return shown.flatMap((app) => data.fleet.data?.items.filter((env) => env.appId === app.id) ?? [])
 }
 
 /**
@@ -223,12 +206,13 @@ export function overviewEnvironments(data: Pick<OverviewData, 'environments'>): 
  * nor one for all environments. Control does not answer which secrets a release declares, so this is the gap the
  * Secrets tab marks "missing", not a deploy's verdict.
  */
-export function missingSecrets(data: Pick<OverviewData, 'environments' | 'secrets'>): { env: AppEnvDto; names: string[] }[] {
-	const gaps: { env: AppEnvDto; names: string[] }[] = []
-	for (const env of overviewEnvironments(data)) {
+export function missingSecrets(data: Pick<OverviewData, 'apps' | 'fleet' | 'secrets'>): { env: FleetEnvironmentDto; names: string[] }[] {
+	const gaps: { env: FleetEnvironmentDto; names: string[] }[] = []
+	const envs = overviewEnvironments(data)
+	for (const env of envs) {
 		const secrets = data.secrets.get(env.appId)?.data
 		if (secrets === undefined || secrets === null) continue
-		const names = secretGaps(overviewEnvironments(data).filter((other) => other.appId === env.appId), secrets).get(env.env)
+		const names = secretGaps(envs.filter((other) => other.appId === env.appId), secrets).get(env.env)
 		if (names !== undefined) gaps.push({ env, names })
 	}
 	return gaps

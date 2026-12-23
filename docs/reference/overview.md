@@ -197,6 +197,9 @@ applications in its scope. It never grants at the installation's own
 apps (`propustka`, `vozka`, `operations`) or across applications, and
 never acts on a person who holds a grant there
 ([ADR-0058](../decisions/0058-user-administration-is-grantable-on-its-own.md)).
+The role also reads when somebody last signed in to those applications and how many
+people did in the last 30 and 90 days (`apps.signIns`), without naming anyone;
+an installation administrator reads it for every application.
 An application's own `members.manage` holder administers that application's
 global roles through `appPeople.*`, bounded by what it holds.
 

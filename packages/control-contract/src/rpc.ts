@@ -51,6 +51,7 @@ import type {
 	DataDumpDto,
 	DeploymentNamespaceDetailDto,
 	DeploymentNamespaceListResponse,
+	FleetDto,
 	GitHubSourceConnectionCancelDto,
 	GitHubSourceConnectionHandoffDto,
 	GitHubSourceConnectionHandoffInput,
@@ -287,6 +288,10 @@ export interface ControlRpcContract {
 			put: RpcProcedure<PutAppVarInput, AppVarDto>
 			delete: RpcProcedure<AppNamedValueInput, OkResponse>
 		}
+	}
+	fleet: {
+		/** `app.manage`, `deploy.read` and `namespace.manage`, each held globally: the answer names every environment's runs and namespaces. Its `backup` takes a global `data.read` too. */
+		list: RpcProcedure<void, FleetDto>
 	}
 	vault: {
 		set: RpcProcedure<SecretValueInput, SecretValueResponse>
