@@ -15,6 +15,7 @@ import type {
 	OperationsReleaseDetailResponseDto,
 	OperationsReleaseListResponseDto,
 	OperationsSecurityAlertRequestDto,
+	OperationsSourceActivityListResponseDto,
 	OperationsSourceDetailResponseDto,
 	OperationsSourceHealthDto,
 	OperationsSourceListResponseDto,
@@ -34,7 +35,7 @@ import type { OperationsOperatorOptions } from './context.js'
 import { createHealthCheck, deleteHealthCheck, healthOverview, sourceHealth, updateHealthCheck } from './health.js'
 import { bulkIssueStatus, issueDetail, issueEvent, issueLatestEvent, issueOccurrences, listIssues, mutateIssue } from './issues.js'
 import { listReleases, releaseDetail } from './releases.js'
-import { listAssignees, listSources, sourceDetail } from './sources.js'
+import { listAssignees, listSources, sourceDetail, sourceSummaries } from './sources.js'
 
 /** Typed operator use cases behind the RPC boundary. */
 export class OperationsOperatorUseCases {
@@ -49,6 +50,10 @@ export class OperationsOperatorUseCases {
 
 	source(sourceId: string): Promise<OperationsSourceDetailResponseDto> {
 		return sourceDetail(sourceId, this.options)
+	}
+
+	sourceSummaries(): Promise<OperationsSourceActivityListResponseDto> {
+		return sourceSummaries(this.options)
 	}
 
 	issues(query: OperationsIssueQuery): Promise<OperationsIssueListResponseDto> {

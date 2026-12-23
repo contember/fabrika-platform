@@ -48,6 +48,7 @@ import { dataImportUploadUseCase } from './api/data-import'
 import { failUnavailable } from './api/data-operation-result'
 import { type DataUseCaseContext, recoverDataOperationUseCase, startDataOperationUseCase } from './api/data-operations'
 import { fail } from './api/domain'
+import { listFleetUseCase } from './api/fleet'
 import {
 	adoptNamespaceUseCase,
 	createNamespaceUseCase,
@@ -204,7 +205,10 @@ const appOptionalFields = {
 const appId = z.object({ appId: nonEmpty })
 const appEnvironment = z.object({ appId: nonEmpty, env: nonEmpty })
 const appNamedValue = z.object({ appId: nonEmpty, name: nonEmpty, env: nullableString })
-const updateAppInput = z.object({ appId: nonEmpty, app: z.object({ repoUrl: z.string().optional(), ...appOptionalFields }) })
+const updateAppInput = z.object({
+	appId: nonEmpty,
+	app: z.object({ repoUrl: z.string().optional(), ...appOptionalFields, ownerId: z.string().min(1).max(128).nullable().optional() }),
+})
 const createAppInput = z.object({ id: nonEmpty, repoUrl: nonEmpty, ...appOptionalFields })
 // Shape only: `assertCrossOrigins` judges each origin against the environment's domain and answers which one is wrong.
 const crossOrigins = z.array(z.string()).optional()
@@ -549,6 +553,13 @@ export function createControlRpcRouter(
 					)
 				),
 			}),
+		}),
+		fleet: rpc.router({
+			list: rpc.procedure
+				.require(CONTROL_ACTIONS.APP_MANAGE)
+				.require(CONTROL_ACTIONS.DEPLOY_READ)
+				.require(CONTROL_ACTIONS.NAMESPACE_MANAGE)
+				.query(({ ctx }) => controlCall(() => listFleetUseCase(buildDeps(ctx.env, ctx.provider, ctx.auth)))),
 		}),
 		vault: rpc.router({
 			set: rpc.procedure.input(secretValueInput).require(CONTROL_ACTIONS.SECRET_MANAGE, ({ appId }) => appScope(appId)).mutation(({ ctx, input }) =>
@@ -988,14 +999,13 @@ function sourceConnectionContext(ctx: ControlRpcContext) {
 }
 
 /**
- * An `apps.update` as its request asks for it: a `null` keeps the stored value, as an absent field does, so it is left
- * out rather than stored as a value the request kind does not take.
+ * An `apps.update` as its request asks for it: a `null` build field keeps the stored value, as an absent one does, so it
+ * is left out rather than stored as a value the request kind does not take; a `null` binding or owner removes it.
  */
 function askedAppUpdate(input: z.infer<typeof updateAppInput>): JsonValue {
 	const app: Record<string, JsonValue> = {}
 	for (const [field, value] of Object.entries(input.app)) {
-		// A `null` build field keeps it, so the request leaves it out; a `null` binding removes the binding.
-		if (value === undefined || (value === null && field !== 'githubInstallationId')) continue
+		if (value === undefined || (value === null && field !== 'githubInstallationId' && field !== 'ownerId')) continue
 		app[field] = value
 	}
 	return { appId: input.appId, app }

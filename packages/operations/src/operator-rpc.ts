@@ -16,6 +16,7 @@ const rpc = initRpc<OperationsRpcContext>()
 export const operationsRpcRouter: RpcRouterFor<OperationsRpcContext, OperationsRpcContract> = rpc.router({
 	sources: rpc.procedure.query(({ ctx }) => operatorCall(ctx, (operations) => operations.sources())),
 	source: rpc.procedure.input(schemas.sourceInput).query(({ ctx, input }) => operatorCall(ctx, (operations) => operations.source(input.sourceId))),
+	sourceSummaries: rpc.procedure.query(({ ctx }) => operatorCall(ctx, (operations) => operations.sourceSummaries())),
 	issues: rpc.procedure.input(schemas.issueQuery).query(({ ctx, input }) => operatorCall(ctx, (operations) => operations.issues(input))),
 	issue: rpc.procedure.input(schemas.issueInput).query(({ ctx, input }) => operatorCall(ctx, (operations) => operations.issue(input.issueId))),
 	issueOccurrences: rpc.procedure.input(schemas.issueOccurrencesInput).query(({ ctx, input }) =>

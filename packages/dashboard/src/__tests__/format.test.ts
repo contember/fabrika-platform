@@ -70,6 +70,10 @@ describe('fmtAgo', () => {
 		expect(fmtAgo(nowSeconds - 5 * 60 * 60, nowMs)).toBe('5h ago')
 		expect(fmtAgo(nowSeconds - 3 * 86_400, nowMs)).toBe('3d ago')
 	})
+	test('past a week it is a date, with the year only when it is not the current one', () => {
+		expect(fmtAgo(nowSeconds - 60 * 86_400, nowMs)).not.toContain('2026')
+		expect(fmtAgo(nowSeconds - 400 * 86_400, nowMs)).toContain('2025')
+	})
 	test('never shows zero minutes between the just-now window and one minute', () => {
 		expect(fmtAgo(nowSeconds - 50, nowMs)).toBe('1m ago')
 	})

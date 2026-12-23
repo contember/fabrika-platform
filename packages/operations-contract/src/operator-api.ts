@@ -34,6 +34,18 @@ export interface OperationsSourceListResponseDto {
 	items: OperationsSourceSummaryDto[]
 }
 
+/** One source's unresolved errors, counted by Operations rather than by paging its issues. */
+export interface OperationsSourceActivityDto {
+	source: OperationsSourceSummaryDto
+	openIssues: number
+	/** When the source last received an error event, in Unix milliseconds; null before the first one. */
+	lastEventAt: number | null
+}
+
+export interface OperationsSourceActivityListResponseDto {
+	items: OperationsSourceActivityDto[]
+}
+
 export interface OperationsSourceDetailResponseDto {
 	source: OperationsSourceSummaryDto
 }

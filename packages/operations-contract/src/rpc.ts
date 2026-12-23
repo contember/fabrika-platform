@@ -17,6 +17,7 @@ import type {
 	OperationsReleaseDetailResponseDto,
 	OperationsReleaseListResponseDto,
 	OperationsSecurityAlertRequestDto,
+	OperationsSourceActivityListResponseDto,
 	OperationsSourceDetailResponseDto,
 	OperationsSourceHealthDto,
 	OperationsSourceListResponseDto,
@@ -45,6 +46,8 @@ export interface OperationsReleaseQuery {
 export interface OperationsRpcContract {
 	sources: RpcProcedureContract<void, OperationsSourceListResponseDto>
 	source: RpcProcedureContract<{ sourceId: string }, OperationsSourceDetailResponseDto>
+	/** The activity of every source the caller reads, in one grouped query. */
+	sourceSummaries: RpcProcedureContract<void, OperationsSourceActivityListResponseDto>
 	issues: RpcProcedureContract<OperationsIssueQuery, OperationsIssueListResponseDto>
 	issue: RpcProcedureContract<{ issueId: string }, OperationsIssueDetailResponseDto>
 	issueOccurrences: RpcProcedureContract<{ issueId: string; cursor?: string; limit?: number }, OperationsIssueOccurrenceListResponseDto>

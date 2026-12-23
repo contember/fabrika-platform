@@ -11,6 +11,7 @@ import {
 	ContractSourceError,
 	readContractSources,
 } from '@fabrika/check/contract'
+import type { FrameworkStanding } from '@fabrika/control-contract'
 import type { SnapshotContract } from './formats'
 
 /** The package whose locked version is the application's framework release: every contract imports it. */
@@ -160,25 +161,61 @@ export class FrameworkReleaseRefused extends Error {
 	override readonly name = 'FrameworkReleaseRefused'
 }
 
+/** The oldest release of the oldest minor `window` deploys; the platform's own where the window reads nothing. */
+function oldestRelease(window: ReaderWindow): Release {
+	const oldest = window.readers.map((candidate) => requireRelease(`${candidate.minor}.0`)).sort(compareReleases)[0]
+	return oldest ?? requireRelease(window.platform)
+}
+
+/** The oldest framework minor `window` deploys, `<major>.<minor>`. */
+export const windowFloor = (window: ReaderWindow = PLATFORM_WINDOW): string => minorOf(oldestRelease(window))
+
+type WindowPlace =
+	| { readonly kind: 'read'; readonly release: Release; readonly reader: WindowReader }
+	| { readonly kind: 'unparsable' }
+	| { readonly kind: 'newer' | 'outside'; readonly release: Release }
+
+/** Where `pinned` stands against `window`: the one judgment of `readerFor` and `frameworkStanding`. */
+function placeInWindow(pinned: string, window: ReaderWindow): WindowPlace {
+	const release = parseRelease(pinned)
+	if (release === null) return { kind: 'unparsable' }
+	if (compareReleases(release, requireRelease(window.platform)) > 0) return { kind: 'newer', release }
+	const reader = window.readers.find((candidate) => candidate.minor === minorOf(release))
+	return reader === undefined ? { kind: 'outside', release } : { kind: 'read', release, reader }
+}
+
+/**
+ * What a list says of a pinned release: `refused` exactly where `readerFor` refuses it. A window of one minor calls
+ * that minor `current`, not `floor`: the application can raise its pin no further.
+ */
+export function frameworkStanding(pinned: string, window: ReaderWindow = PLATFORM_WINDOW): FrameworkStanding {
+	const place = placeInWindow(pinned, window)
+	if (place.kind !== 'read') return 'refused'
+	if (place.reader.minor === minorOf(requireRelease(window.platform))) return 'current'
+	return place.reader.minor === windowFloor(window) ? 'floor' : 'behind'
+}
+
 /**
  * The reader of the window for the framework release `pinned`: the one of its minor. A release older than every minor
  * of the window is refused with the oldest one it deploys and the migration guide; a release newer than the platform
  * is refused, because the platform is upgraded first.
  */
 export async function readerFor(pinned: string, window: ReaderWindow = PLATFORM_WINDOW): Promise<ContractReader> {
-	const release = parseRelease(pinned)
-	if (release === null) throw new FrameworkReleaseRefused(`bun.lock resolves ${FRAMEWORK_PACKAGE} to no release version`)
-	const platform = requireRelease(window.platform)
-	if (compareReleases(release, platform) > 0) {
-		throw new FrameworkReleaseRefused(
-			`the application pins ${FRAMEWORK_PACKAGE} ${release.text}, newer than this platform's ${platform.text}; upgrade the platform first`,
-		)
+	const place = placeInWindow(pinned, window)
+	switch (place.kind) {
+		case 'read':
+			return place.reader.load()
+		case 'unparsable':
+			throw new FrameworkReleaseRefused(`bun.lock resolves ${FRAMEWORK_PACKAGE} to no release version`)
+		case 'newer':
+			throw new FrameworkReleaseRefused(
+				`the application pins ${FRAMEWORK_PACKAGE} ${place.release.text}, newer than this platform's ${window.platform}; upgrade the platform first`,
+			)
+		case 'outside':
+			throw new FrameworkReleaseRefused(
+				`the application pins ${FRAMEWORK_PACKAGE} ${place.release.text}, outside this platform's window; the oldest release it deploys is ${
+					oldestRelease(window).text
+				}. Raise the pin as ${MIGRATION_GUIDE} describes`,
+			)
 	}
-	const reader = window.readers.find((candidate) => candidate.minor === minorOf(release))
-	if (reader !== undefined) return reader.load()
-	const oldest = window.readers.map((candidate) => requireRelease(`${candidate.minor}.0`)).sort(compareReleases)[0]
-	const oldestText = oldest === undefined ? platform.text : oldest.text
-	throw new FrameworkReleaseRefused(
-		`the application pins ${FRAMEWORK_PACKAGE} ${release.text}, outside this platform's window; the oldest release it deploys is ${oldestText}. Raise the pin as ${MIGRATION_GUIDE} describes`,
-	)
 }

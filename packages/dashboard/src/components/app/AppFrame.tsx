@@ -7,6 +7,7 @@ import { useConsoleAccess } from '../../lib/console-caller'
 import { type EnvironmentState, needsDataAttention, readEnvironmentState, stateLabel, stateLamp } from '../../lib/environment-state'
 import { Icon } from '../Icon'
 import { Status, StatusLamp } from '../Status'
+import { OwnerName } from './OwnerName'
 
 /** The tabs of an application's page, one per task. */
 export type AppTab = 'overview' | 'deploys' | 'data' | 'secrets' | 'access' | 'approvals' | 'settings'
@@ -52,16 +53,19 @@ interface HeldState {
 }
 const stateReads = new Map<string, HeldState>()
 
+/** What an environment's state is read from, beside the object's own answer. */
+export type EnvironmentFacts = Parameters<typeof readEnvironmentState>[1]
+
 /** An environment's key among several applications' environments: its name alone repeats across applications. */
 export const environmentKey = (appId: string, env: string) => `${appId}\u0000${env}`
-const factsOf = (env: AppEnvDto) => `${env.publishedRunId ?? ''}\u0000${env.suspendedAt ?? ''}`
+const factsOf = (env: EnvironmentFacts) => `${env.publishedRunId ?? ''}\u0000${env.suspendedAt ?? ''}`
 
-function current(env: AppEnvDto): HeldState | null {
+function current(env: EnvironmentFacts): HeldState | null {
 	const held = stateReads.get(environmentKey(env.appId, env.env))
 	return held !== undefined && held.facts === factsOf(env) && Date.now() - held.at < STATE_TTL_MS ? held : null
 }
 
-function heldState(env: AppEnvDto): HeldState {
+function heldState(env: EnvironmentFacts): HeldState {
 	const held = current(env)
 	if (held !== null) return held
 	const entry: HeldState = { facts: factsOf(env), at: Date.now(), read: readEnvironmentState(api, env), settled: null }
@@ -75,7 +79,7 @@ function heldState(env: AppEnvDto): HeldState {
 /** What the lamps show before this render's reads answer: a held answer, else the last one shown, else `reading`. */
 function shownStates(
 	access: ConsoleAccessDto | null,
-	envs: readonly AppEnvDto[],
+	envs: readonly EnvironmentFacts[],
 	previous: ReadonlyMap<string, EnvironmentState>,
 ): ReadonlyMap<string, EnvironmentState> {
 	return new Map(envs.map((env): [string, EnvironmentState] => {
@@ -89,7 +93,7 @@ function shownStates(
  * Each environment's state, of one application or several, keyed by `environmentKey`: one that has not answered keeps
  * what was shown, or reads `reading`, and blocks nothing. An environment the caller may not read data in is not asked.
  */
-export function useEnvironmentStatesAcross(envs: readonly AppEnvDto[]): ReadonlyMap<string, EnvironmentState> {
+export function useEnvironmentStatesAcross(envs: readonly EnvironmentFacts[]): ReadonlyMap<string, EnvironmentState> {
 	const access = useConsoleAccess()
 	const [states, setStates] = useState(() => shownStates(access, envs, new Map()))
 	useEffect(() => {
@@ -216,6 +220,9 @@ export function AppFrame({ app, envs, tab, states, children }: {
 					<code>{app.repoUrl}</code>
 					<span className="dot-sep">
 						default branch <code>{app.defaultBranch}</code>
+					</span>
+					<span className="dot-sep">
+						<OwnerName ownerId={app.ownerId ?? null} />
 					</span>
 				</div>
 			</div>

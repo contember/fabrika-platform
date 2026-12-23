@@ -45,7 +45,7 @@ brief): its personas and tasks are approved by a person, and a screen is judged 
   reads, once per load and without a login bounce, Control's `consoleAccess`, IAM's `me` (answers administrators only:
   `iamAdministrationScope` of its permissions says whether of the installation or of some applications' people,
   ADR-0058) and `appPeople.apps`. `mayOpen` gives each rail page the rule its LOADER needs, so a page in the rail loads: the
-  overview needs `app.manage`, `namespace.manage` and `deploy.read` globally, Applications `app.manage` globally,
+  overview and Fleet need `app.manage`, `namespace.manage` and `deploy.read` globally (what Control asks for `fleet.list`), Applications `app.manage` globally,
   Deploy runs `deploy.read` in any scope, Operations `operations.read` in any scope, Access's Users any IAM administration, every other Access page (External applications included) and
   Settings → Branding, Passwords and Provisioning the installation's, Settings → Provider backups `namespace.manage` globally, and Settings itself any one of its tiles. The root layout drops the rest,
   answers a hidden page reached by URL with "not available", and shows the no-access page when nothing is left. A
@@ -113,6 +113,20 @@ brief): its personas and tasks are approved by a person, and a screen is judged 
   opens prod, else the first environment. Its roles show how many hold each one (`lib/role-holders.ts`) to an IAM
   administration that manages the environment or a caller who administers its people: one `appPeople.holders` read per environment
   opened, which IAM records.
+- **An application's owner is a contact, not a right** (`AppDto.ownerId`, `lib/owner.ts`). Settings → Owner sets, changes
+  or removes it through `apps.update`; the picker searches IAM's active people and says when the list is cut, so a caller without an IAM administration gets
+  only "Make me the owner" and Remove. Control never checks the id: `OwnerRead` keeps a deleted person (`gone`) apart
+  from one IAM did not name (`unread`). The frame's head names the owner on every tab, one audited read of IAM per person
+  and console load (`components/app/OwnerName.tsx`).
+- **Fleet (`/fleet`) is one row per environment, joined from three planes** (`lib/fleet.ts`, `routes/fleet.tsx`). Control's
+  `fleet.list` is the page and its failure the page's; IAM's `apps.signIns` and owners and Operations' `sourceSummaries`
+  each fail into their own column as "Not readable" (a refusal) or "Unavailable" (an outage). An application missing from
+  IAM's answer is a refusal, never one nobody signed in to. A flag is three-valued: null where an unread plane leaves it
+  open, so its filter shows a lower bound or "not readable" and never claims 0. IAM audits every read, so the page has no
+  timed refresh, only the Overview's button (`components/Snapshot.tsx`), and a filter, which only changes the address, is
+  answered by the last read, also one still running (`lib/fleet-loads.ts`). The active flag says under the filters what it
+  means. `backup` null says only that Control backs nothing up there, so the cell links to Provider backups. The State column
+  has Control's facts only and so no green lamp. Seven columns are what fits 1440px: a new fact joins a cell.
 - **A pull request's access check opens at `/access-checks/:id/:env/:sha`** (`routes/access-checks/detail.tsx`), outside
   `/apps/:id`, so a caller with only `deploy.read` there reaches it. It renders the stored classification with the
   approval page's `ChangeSummary` and `ChangeBody`, without the surface column (`endpoints={null}`).
@@ -137,7 +151,8 @@ brief): its personas and tasks are approved by a person, and a screen is judged 
 - The console Overview reads independent planes through `lib/overview.ts`. Control and Operations use their shared
   clients, so an expired session signs in again; IAM's reads stay without a bounce. A refusal, an outage and an empty
   answer stay distinct. Runtime health comes from enabled HTTP checks; publication comes
-  from the environment's `publishedRunId`, never a recent-run guess. Active runs use the server-side status filter.
+  from the environment's `published` run, never a recent-run guess. One `fleet.list` answers every environment; the table
+  shows the first `OVERVIEW_APP_LIMIT` applications, and only their secrets and live data states are read. Active runs use the server-side status filter.
   Bounded histories disclose their limits. The error chart covers received occurrences of visible open errors over
   24 hours, the series Operations actually returns. Refresh runs once a minute while the page is visible; IAM audits every admin read,
   so the timed refresh reads Access again only every `OVERVIEW_ACCESS_REFRESH_MS` (navigation and the refresh button

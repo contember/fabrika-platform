@@ -5,6 +5,7 @@ import {
 	AGENT_WRITE_GATES,
 	CREDENTIALS_MODES,
 	type IamAdminRpcContract,
+	MAX_SIGN_IN_APPS,
 	OAUTH_CLIENT_PROVIDERS,
 	PASSWORD_MAX_LENGTH,
 	PASSWORD_MIN_LENGTH_FLOOR,
@@ -203,6 +204,9 @@ export const adminRpcRouter: RpcRouterFor<IamAppContext, IamAdminRpcContract> = 
 			.input(z.object({ app: nonEmpty, origins: z.array(nonEmpty) }))
 			.require(ADMIN_ACTION)
 			.mutation(({ ctx, input }) => adminUseCases.setReturnOrigins(context(ctx), input)),
+		signIns: t.procedure
+			.input(z.object({ apps: z.array(nonEmpty).max(MAX_SIGN_IN_APPS) }))
+			.query(({ ctx, input }) => adminUseCases.listAppSignIns(context(ctx), input)),
 	}),
 	connections: t.router({
 		list: t.procedure.input(z.object({ principalId: nonEmpty, ...pageInput })).require(ADMIN_ACTION)

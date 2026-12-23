@@ -14,7 +14,7 @@ describe("Control's migration 0057 over operations recorded before it", () => {
 	test('keeps every operation, backup, part, restore and recovery, and the pointer binds the original bucket', async () => {
 		const harness = createHarness(undefined, {}, migrationsText((filename) => filename < RELOCATION_MIGRATION))
 		const { repositories, sqlite } = harness
-		await repositories.registry.createApp({ id: 'crm', repoUrl: 'github.com/acme/crm' })
+		sqlite.run(`INSERT INTO apps (id, repo_url) VALUES ('crm', 'github.com/acme/crm')`)
 		await repositories.registry.upsertAppEnv(providerEnvironment('crm', 'prod', { domain: 'crm.example.com' }))
 		const backup = uuidv7()
 		const restore = uuidv7()

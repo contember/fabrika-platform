@@ -4,7 +4,7 @@
 import { buildRouteTree, createMemoryNavigationAdapter, Router } from '@buzola/router'
 import { BuzolaProvider } from '@buzola/router/react'
 import type { RpcFetch } from '@fabrika/app'
-import type { AppDto, AppEnvDto, AppSecretDto, ConsoleAccessDto, DataOperationDto } from '@fabrika/control-contract'
+import type { AppDto, AppEnvDto, AppSecretDto, ConsoleAccessDto, DataOperationDto, FleetDto, FleetEnvironmentDto } from '@fabrika/control-contract'
 import {
 	INSTALLATION_ENVIRONMENT,
 	type OperationsHealthCheckDto,
@@ -31,6 +31,7 @@ import dataPage from '../routes/apps/data'
 import appPage, { EnvironmentRow } from '../routes/apps/detail'
 import appsPage, { ApplicationStates, environmentsFailure, type EnvironmentsRead, waitingByApp } from '../routes/apps/index'
 import secretsPage from '../routes/apps/secrets'
+import fleetPage from '../routes/fleet'
 import errorsPage from '../routes/operations/errors/index'
 import healthPage, { sortedRows, sourceNote, sourceRow } from '../routes/operations/health/index'
 import runsPage from '../routes/runs/index'
@@ -41,6 +42,7 @@ const pageRegistry = {
 	'apps/data': dataPage.route,
 	'apps/secrets': secretsPage.route,
 	'approvals/detail': approvalPage.route,
+	fleet: fleetPage.route,
 	runs: runsPage.route,
 	'operations/health': healthPage.route,
 	'operations/errors': errorsPage.route,
@@ -191,15 +193,34 @@ const requestBody = z.object({ method: z.string(), input: z.unknown() })
 const appInput = z.object({ appId: z.string() })
 const caller: ConsoleCaller = { access: null, iam: { kind: 'installation' }, administersPeople: false }
 
+const fleetEnvironment = (appId: string, env: string): FleetEnvironmentDto => ({
+	appId,
+	env,
+	kind: 'standard',
+	domain: null,
+	publicOrigin: null,
+	protected: false,
+	authoring: false,
+	ownerId: null,
+	namespaceId: null,
+	createdAt: 0,
+	published: null,
+	lastRelease: null,
+	framework: null,
+	sandboxes: null,
+	workspaces: { open: 0, oldestCreatedAt: null },
+	backup: null,
+})
+
 /** An installation of crm and notes, each with prod and test, and nothing else to attend to. */
 const fetchOverview: RpcFetch = async (_url, init) => {
 	const body = requestBody.parse(JSON.parse(String(init?.body)))
 	switch (body.method) {
 		case 'apps.list':
 			return Response.json({ result: { items: [application('crm'), application('notes')] } })
-		case 'apps.environments.list': {
-			const { appId } = appInput.parse(body.input)
-			return Response.json({ result: { items: [environment(appId, 'prod'), environment(appId, 'test')] } })
+		case 'fleet.list': {
+			const items = ['crm', 'notes'].flatMap((appId) => [fleetEnvironment(appId, 'prod'), fleetEnvironment(appId, 'test')])
+			return Response.json({ result: { platform: { release: '1.2.0', floor: '1.0' }, items, orphanedSandboxHosts: [] } satisfies FleetDto })
 		}
 		case 'health':
 			return Response.json({ result: { sources: [] } })

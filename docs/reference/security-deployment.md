@@ -239,7 +239,8 @@ their reason. Beside them, an agent's grant and a key an agent asks for, which I
     put runs bound to the absence it judged.
   - **`apps.update` of `repoUrl` or the GitHub binding** needs global `app.manage` of the requester (403 when it is
     held only at the application) and of the approver, as the procedure does. The request binds the repository and the
-    binding with the build fields it names.
+    binding with the build fields it names. The application's owner (`ownerId`), a name to ask that grants nothing and
+    changes no deploy, waits the same way, and its request says so; its change is audited as `app.owner.set`.
   - **Suspend, resume, `data.start` and `data.recover`**
     ([`kinds/data.ts`](../../packages/control/src/approval/requests/kinds/data.ts)) run their use case under the
     request's deployment lease, and an operation of the environment's object takes the request's operation id
@@ -418,7 +419,7 @@ Known limits of the requests above:
 
 - A write the gate judges unchanged applies with the caller's authority through its use case, which reads the
   environment again. A person's change landing between the two reads is refused there where the use case judges it
-  itself (a put's trigger ref, domain and public origin, any field of `apps.update`), and otherwise overwritten with
+  itself (a put's trigger ref, domain and public origin, any field of `apps.update` but the owner), and otherwise overwritten with
   what the write names (a put's target, artifact, namespace, cross-origin list or authoring flag, a variable's value),
   as a write under `off` racing a stricter mode is. An `apps.environments.put` judged unchanged still runs the
   provider's preparation, which may rewrite the target the provider discovers (on Zerops the deploy service's id);

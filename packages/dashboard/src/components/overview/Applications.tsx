@@ -1,7 +1,7 @@
 import { Link } from '@buzola/router'
 import { CONTROL_ACTIONS } from '@fabrika/control-contract'
 import { useState } from 'react'
-import type { AppEnvDto } from '../../lib/api'
+import type { FleetEnvironmentDto } from '../../lib/api'
 import { mayDo, mayOpen } from '../../lib/console-access'
 import { type EnvironmentState, stateLabel, stateLamp, stateNote } from '../../lib/environment-state'
 import { fmtAgo, shortSha } from '../../lib/format'
@@ -21,16 +21,16 @@ export function Applications({ data, states, initialFilter = 'all' }: {
 	const [productionOnly, setProductionOnly] = useState(initialFilter === 'production')
 	const allApps = data.apps.data?.items ?? []
 	const apps = allApps.slice(0, OVERVIEW_APP_LIMIT)
-	const allEnvs = overviewEnvironments(data)
-	const envCount = allEnvs.length
-	const monitored = allEnvs.filter((env) => runtimeHealth(environmentSources(data, env.appId, env.env), data.loadedAt).monitored).length
-	const failedReads = [...data.environments.values()].some((read) => read.problem !== null)
+	const shownEnvs = overviewEnvironments(data)
+	// Control answers every environment at once, so the counts are the installation's and only the rows stop at the cap.
+	const allEnvs = data.fleet.data?.items ?? null
+	const monitored = allEnvs?.filter((env) => runtimeHealth(environmentSources(data, env.appId, env.env), data.loadedAt).monitored).length ?? 0
 	return (
 		<Panel
 			title="Applications & environments"
 			meta={
 				<span className="ov-section-note">
-					{allApps.length} applications · {boundedCount(envCount, failedReads || allApps.length > apps.length)} environments
+					{allApps.length} applications{allEnvs !== null && ` · ${allEnvs.length} environments`}
 				</span>
 			}
 			aside={
@@ -55,22 +55,22 @@ export function Applications({ data, states, initialFilter = 'all' }: {
 					</thead>
 					<tbody>
 						{apps.map((app) => {
-							const read = data.environments.get(app.id)
-							if (read?.data == null || read.data.items.length === 0) {
-								// No environment to show is not a production one either.
-								if (productionOnly) return null
+							const envs = shownEnvs.filter((env) => env.appId === app.id)
+							if (envs.length === 0) {
+								// No environment to show is not a production one either; one that was not read may be.
+								if (productionOnly && allEnvs !== null) return null
 								return (
 									<tr key={app.id} className="row-link">
 										<td>
 											<Link to="apps/detail" params={{ id: app.id }} className="row-link-target">{app.id}</Link>
 										</td>
 										<td colSpan={4} className="muted">
-											{read?.data == null ? 'Environments could not be read' : 'No environments configured'}
+											{allEnvs === null ? 'Environments could not be read' : 'No environments configured'}
 										</td>
 									</tr>
 								)
 							}
-							return read.data.items.filter((env) => !productionOnly || isProduction(env.env)).map((env) => (
+							return envs.filter((env) => !productionOnly || isProduction(env.env)).map((env) => (
 								<Environment key={`${app.id}:${env.env}`} env={env} data={data} state={environmentStateOf(states, env)} />
 							))
 						})}
@@ -80,12 +80,16 @@ export function Applications({ data, states, initialFilter = 'all' }: {
 			{data.apps.problem !== null && (
 				<p className="ov-empty">Applications {data.apps.problem === 'forbidden' ? 'are not available with your access' : 'could not be loaded'}.</p>
 			)}
-			{productionOnly && allEnvs.every((env) => !isProduction(env.env)) && <p className="ov-empty">No visible environments named prod or production.</p>}
+			{productionOnly && allEnvs !== null && shownEnvs.every((env) => !isProduction(env.env)) && (
+				<p className="ov-empty">No visible environments named prod or production.</p>
+			)}
 			<div className="ov-panel-foot">
 				<span>
-					{data.health.data === null ? 'Monitoring coverage is unknown' : `HTTP checks cover ${monitored} of ${envCount} visible environments`}
-					{failedReads ? ' · Some environments are unreadable' : ''}
+					{data.health.data === null || allEnvs === null
+						? 'Monitoring coverage is unknown'
+						: `HTTP checks cover ${monitored} of ${allEnvs.length} environments`}
 				</span>
+				{mayOpen(data.caller, 'fleet') && <Link to="fleet">Owners, sign-ins and backups →</Link>}
 				{allApps.length > apps.length && <Link to="apps">All {allApps.length} applications →</Link>}
 				{mayOpen(data.caller, 'operations/health') && <Link to="operations/health">View monitoring →</Link>}
 			</div>
@@ -93,7 +97,7 @@ export function Applications({ data, states, initialFilter = 'all' }: {
 	)
 }
 
-function Environment({ env, data, state }: { env: AppEnvDto; data: OverviewData; state: EnvironmentState }) {
+function Environment({ env, data, state }: { env: FleetEnvironmentDto; data: OverviewData; state: EnvironmentState }) {
 	const sources = environmentSources(data, env.appId, env.env)
 	const health = runtimeHealth(sources, data.loadedAt)
 	const issues = data.issues.data?.items.filter((issue) => issue.source.appId === env.appId && issue.source.environment === env.env) ?? []
@@ -104,7 +108,7 @@ function Environment({ env, data, state }: { env: AppEnvDto; data: OverviewData;
 	// The Errors page narrows to one source; an environment with several has no page of its own errors, so its count is
 	// no link (an unfiltered one would list every application's errors).
 	const errorFilter = sources?.length === 1 && sources[0] !== undefined ? { window: 'all', source: sources[0].source.id } : null
-	const published = env.publishedRunId === null ? null : data.publishedRuns.get(env.publishedRunId)?.data
+	const published = env.published
 	return (
 		<tr className="row-link">
 			<td>
@@ -130,12 +134,12 @@ function Environment({ env, data, state }: { env: AppEnvDto; data: OverviewData;
 				<small className="ov-cell-note">{health.note}</small>
 			</td>
 			<td>
-				{env.publishedRunId === null ? <span className="muted">Not published</span> : (
+				{published === null ? <span className="muted">Not published</span> : (
 					<>
-						<Link to="runs/detail" params={{ id: env.publishedRunId }} className="ov-release-link">
-							<code>{published?.commitSha ? shortSha(published.commitSha) : 'Published run'}</code>
+						<Link to="runs/detail" params={{ id: published.runId }} className="ov-release-link">
+							<code>{published.commitSha ? shortSha(published.commitSha) : 'Published run'}</code>
 						</Link>
-						<small className="ov-cell-note">{published?.finishedAt ? fmtAgo(published.finishedAt, data.loadedAt) : 'Current publication'}</small>
+						<small className="ov-cell-note">{published.finishedAt ? fmtAgo(published.finishedAt, data.loadedAt) : 'Current publication'}</small>
 					</>
 				)}
 			</td>

@@ -165,6 +165,12 @@ describe('fabrika operations against Operations on the Cloudflare adapter', () =
 			fetch: (input, init) => fakeConsole(env)(input, { ...init, headers: { ...init?.headers, authorization: `Bearer ${READER_KEY}` } }),
 		})
 		expect(await client.sources()).toMatchObject({ items: [{ id: 'shop-prod' }, { id: 'shop-stage' }] })
+		expect(await client.sourceSummaries()).toMatchObject({
+			items: [
+				{ source: { id: 'shop-prod' }, openIssues: 1, lastEventAt: RECEIVED_AT },
+				{ source: { id: 'shop-stage' }, openIssues: 0, lastEventAt: null },
+			],
+		})
 	})
 
 	test("issues lists the reader's issues of one environment; another app's source is not found", async () => {
