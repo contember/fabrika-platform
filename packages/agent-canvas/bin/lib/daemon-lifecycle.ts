@@ -1,5 +1,6 @@
 import { createDaemonLifecycle, type DaemonEvent, DaemonStartError, ensureRuntimeDir } from '@fabrika/daemon-kit'
 import { join } from 'path'
+import { bunVersionWarning } from './bun-version.ts'
 import { BASE_URL, CLI_AUTH_FILE, PACKAGE_ROOT, PID_FILE, TEMP_DIR, VERSION } from './config.ts'
 
 interface CanvasHealth {
@@ -18,12 +19,20 @@ function parseHealth(body: unknown): CanvasHealth | undefined {
 	return { pid: body.pid, version: body.version }
 }
 
-function report(event: DaemonEvent) {
-	if (event.type === 'version-mismatch') {
-		console.error(`Daemon version mismatch (daemon: ${event.running}, CLI: ${VERSION}), restarting...`)
+/** Says what the daemon does, on stderr. A command that starts it twice warns about `bunVersion` once. */
+export function daemonReporter(bunVersion: string): (event: DaemonEvent) => void {
+	let warning = bunVersionWarning(bunVersion)
+	return (event) => {
+		if (event.type === 'version-mismatch') {
+			console.error(`Daemon version mismatch (daemon: ${event.running}, CLI: ${VERSION}), restarting...`)
+		}
+		if (event.type === 'starting') {
+			console.error('Starting canvas daemon...')
+			if (warning !== null) console.error(warning)
+			warning = null
+		}
+		if (event.type === 'started') console.error('Daemon started.')
 	}
-	if (event.type === 'starting') console.error('Starting canvas daemon...')
-	if (event.type === 'started') console.error('Daemon started.')
 }
 
 const lifecycle = createDaemonLifecycle<CanvasHealth>({
@@ -36,7 +45,7 @@ const lifecycle = createDaemonLifecycle<CanvasHealth>({
 	logFile: join(TEMP_DIR, 'daemon-startup.log'),
 	versionCheck: { expected: VERSION, of: (health) => health.version },
 	cleanupFiles: [CLI_AUTH_FILE],
-	onEvent: report,
+	onEvent: daemonReporter(Bun.version),
 })
 
 export async function isDaemonRunning(): Promise<boolean> {
