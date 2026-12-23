@@ -842,3 +842,40 @@ different marker than the runner and is refused on that schema. No package CLAUD
 - **Tests** (PostgreSQL 18): `bun test packages/db` 1566 pass, 5 skip; `bun run test:postgres-js` 1652 pass, 5 skip;
   `bun run test:lopata` 175 pass (`cloudflare-postgres-adapter` 22); `bun run test:pooler` 197 pass; the bundle,
   generated-entry and CLI Postgres suites 24 pass; 0 fail everywhere. Format, lint and typecheck are green.
+
+### Review round 5 (2026-12-23)
+
+- **P2, TLS to the provisioning Postgres** (`fix(platform-node)`). Verified: `PostgresDatabase.connect` passed no `tls`,
+  and Bun.SQL 1.5.0 then follows the URL's `sslmode`, so a URL without one connected in plain text. Probed on Bun 1.5.0:
+  the URL's `sslmode` is honoured; an explicit `tls` option overrides it (`tls: false` turns TLS off even under
+  `sslmode=require`); `tls: 'verify-ca'` and `'verify-full'` still read the URL's `sslrootcert`, and only the latter
+  checks the name. `provisioningTls` refuses an absent `sslmode`, `disable`, `allow`, `prefer`, an unknown or repeated
+  one, unless the host is loopback, naming the secret only; `provisioningConnector` opens every provisioning connection
+  (provisioning role, migration role through `migrate`'s new `connect` option, the runtime login check,
+  `setApplicationRuntimePassword`) with the mode as `tls`. Zerops' `fabrika db migrate` unchanged. Tested against a
+  PostgreSQL 18 whose `pg_hba` rejects every non-TLS connection: a whole provisioning over `verify-full`, and a connector
+  built from `sslmode=require` using TLS on a URL that says `disable`.
+- **P3, Hyperdrive's leg to the origin** (`test(provider-cloudflare)`, `docs`). The deploy sends no origin TLS field,
+  and none is added: the code has no grounded REST shape for one. `cloudflare-platform.md` records the leg as encrypted
+  but not checking the certificate, not verified; the live suite prints the config's `mtls` and refuses a non-TLS mode;
+  backlog 332 uploads a CA and writes `verify-full`.
+- **P3, provisioning password strength** (`fix(provider-cloudflare)`). A password under 20 characters is refused by the
+  secret's name before Cloudflare or the database is reached, on the Cloudflare path only. The live suite's probe Worker
+  compares its binding's credential fields with the derived runtime password by SHA-256 and expects no match.
+- **P3, the recovery advice** (`fix(provider-cloudflare)`). The refusal names both causes and both recoveries;
+  `cloudflare-platform.md` documents resetting `dml_…` to the derived value and deleting the config, and that a role may
+  always change its own password. Tested on PostgreSQL 18: the runtime role changes its own password, the next deploy
+  is refused, the config is deleted, and the deploy after it provisions as the first time, keeps the schema's rows,
+  creates a config that logs in, and the one after that keeps the password again.
+- **P3, checks before the irreversible migration** (`fix(provider-cloudflare)`). `assertDeployable` (generated configs,
+  declared buckets, foreign references, prebuilt configs, the secrets' Worker, literal assets except the SPA directory
+  `deploy-worker` stages) runs at the start of `provision-database` and again in `deploy-worker`; SQLite plans are
+  byte-identical. Test: a symlink in the assets directory fails `provision-database` with no provisioning and no
+  Hyperdrive write.
+- **Minor, the Postgres gate** (`fix(release)`). `assertPostgresGate` refuses a release above the gate while the gate is
+  untagged, as the storage field gate does.
+- **Tests** (PostgreSQL 18, and a TLS-only PostgreSQL 18 for the server half): `bun test packages/platform-node` 483
+  pass, 20 skip (S3, Azurite), the roles suite 52 pass and `postgres-tls` 14 pass; `bun test packages/provider-cloudflare`
+  786 pass, 4 skip (live suites), `provision-database.postgres` 6 pass; `packages/runner-container` 110 pass;
+  `scripts/__tests__/release.test.ts` 60 pass, 1 skip (the pack); `bun run test:lopata` 175 pass; 0 fail everywhere.
+  Format, lint and typecheck are green.
