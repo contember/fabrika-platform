@@ -51,6 +51,7 @@ import { describe, expect, test } from 'bun:test'
 import { cpSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { findHyperdriveConfig, hyperdriveConfigs, PENDING_HYPERDRIVE_ID, SMART_PLACEMENT, writeHyperdriveConfig } from '../database'
+import { MIN_PROVISIONING_PASSWORD_LENGTH } from '../provision-database'
 import { CF_API, cloudflareResult, type WorkerSecretsOptions } from '../worker-secrets'
 import type { LiveWorkload } from './helpers/hyperdrive-live-iam'
 import type { BindingExposure, HyperdriveProbeReport } from './helpers/hyperdrive-probe'
@@ -71,7 +72,8 @@ function readLive(env: NodeJS.ProcessEnv) {
 const live = readLive(process.env)
 
 export const skipReason = `skipped: set ${ACCOUNT_VAR}, ${TOKEN_VAR} (an account API token with Workers Scripts, R2 and Hyperdrive Edit) and `
-	+ `${URL_VAR} (the direct, non-pooler URL of a Postgres role with CREATEROLE, over TLS) to deploy a throwaway application on `
+	+ `${URL_VAR} (the direct, non-pooler URL of a Postgres role with CREATEROLE, with sslmode=require, verify-ca or verify-full and a `
+	+ `password of at least ${MIN_PROVISIONING_PASSWORD_LENGTH} characters, as a deploy requires) to deploy a throwaway application on `
 	+ 'Postgres through Hyperdrive — it creates a schema and roles, two Hyperdrive configs, an R2 bucket and a Worker, and deletes them again'
 
 if (live === null) {
