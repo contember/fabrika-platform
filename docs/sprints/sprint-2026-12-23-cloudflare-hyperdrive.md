@@ -948,3 +948,33 @@ different marker than the runner and is refused on that schema. No package CLAUD
 - **Tests** (PostgreSQL 18): Control's approval, fleet, published-framework, postgres-schema and migration suites 3053
   pass (57 files, the Postgres halves ran); `packages/check` 527 pass; `bun test packages/provider-cloudflare` 786 pass,
   4 skip (live suites); 0 fail. Format, lint and typecheck are green.
+
+### Review round 8 (2026-12-23)
+
+- **Main merged into the storage field branch, then that branch into this one** (no conflicts). Its Control approval,
+  run-lifecycle and stored-approval suites 962 pass with Postgres, the provider's `control.test.ts` 60, the runner
+  container 110, 0 fail.
+- **P3, the snapshot's `storage` comment** (`docs(control)`). Here it says the read writes it from the static read of the
+  root config and that it is part of the digest only when present; the storage field branch keeps its own text.
+- **P3, `writeCloudflarePostgresEntry`** (`refactor(app)`). Removed; the test calls `writeGeneratedEntry(root,
+  'cloudflare-postgres')`, as the CLI does. The release gate's markers are unchanged.
+- **P3, duplicates** (`refactor`). `CLOUDFLARE_ACCOUNT_TOKEN` is exported once, from @fabrika/auth-core, which the checker
+  and the provider already depend on; `assertNoAccountToken` moves into `provider.ts` beside `assertNoFrameworkVariables`.
+  The build manifest checks the provisioning secret with `isProvisioningSecretName` instead of a looser pattern.
+  Control's storage check names the root config with `CONFIG_FILE` of `@fabrika/check/contract`, which Control's Worker
+  already bundles.
+- **P3, sprint and review citations in source** (`docs`). Each now cites ADR-0065 §10 or states the behaviour. Two
+  `D4`/`D5` mentions in `packages/check/CLAUDE.md` and `packages/control/CLAUDE.md` predate this sprint and stay.
+- **P3, public surface** (`refactor`). `configDatabase` is no longer exported from the package index (only the package
+  and its own tests use it); `snapshotDialect` had one caller and is inlined in `readAccessSnapshot`;
+  `publishRunSnapshot` takes `storage` as a required field.
+- **P3, migrations and the running release** (`docs`). The skill (SKILL.md, `app-setup.md`) and
+  `cloudflare-platform.md` say that `provision-database` migrates before `deploy-worker`, so a failed Worker deploy
+  leaves the previous Worker on the migrated schema, and migrations stay compatible with the running release.
+- **Gate.** Format, lint and typecheck are green. `bun run test:pooler` 197 pass. `bun run check:ci` (476 s): every
+  quality, build, release-artifacts, proxy-image, certificate, Lopata, agent-interface, DOM and PgBouncer step passes,
+  shards 1 to 3 pass their main suites; it fails only where origin/main fails on this macOS arm64 machine: the three
+  platform images and the runner image under amd64 emulation (Bun SIGILL without AVX; the sandbox smoke's inherited
+  descriptors), the builder suite (274 pass, 2 fail on both), and in shard 4 (11416 pass, 116 skip, 5 fail, 1 error)
+  `declarations.test.ts` (2) and `deployable.test.ts`'s BSD `tar` error on both, plus the `prepare-secrets` and
+  `fixture.test.ts` 5 s timeouts under load, which pass alone. The tofu job did not run (no tofu).
