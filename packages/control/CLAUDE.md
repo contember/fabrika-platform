@@ -1022,7 +1022,7 @@ other environment, before the provider prepares anything, and the write maps a r
 - **A Cloudflare application on Postgres through Hyperdrive is read from its root `fabrika.config.ts` (`read.ts`, `readStorage`).**
   On a provider whose default dialect is SQLite, `readAccessSnapshot` reads that file statically with `@fabrika/check`'s
   `applicationTarget` and, when its `database` chooses Postgres, records `storage: 'postgres'` and classifies the
-  migrations in Postgres (`snapshotDialect`); a `database` it cannot read refuses the read (`config-unreadable`). Without
+  migrations in Postgres; a `database` it cannot read refuses the read (`config-unreadable`). Without
   it nothing changes, the snapshot and its digest included. An environment's storage never changes once published: the
   deploy, the pull request check and a plan refuse a candidate with another one in the same words
   (`storageChangeRefusal`, `publish.ts`). The first publication on Postgres gets a neutral
