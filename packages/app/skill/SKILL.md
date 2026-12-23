@@ -348,6 +348,8 @@ data between the two.
   migrations (`references/table-and-migration.md`), `@fabrika/db/testing` with `FABRIKA_TEST_POSTGRES_URL`. The deploy
   migrates each environment's database itself, with roles and a schema marker of its own, so `fabrika db migrate`
   takes only a loopback database: never point `FABRIKA_APP_DATABASE_URL` at an environment's database.
+- The migrations run before the new Worker deploys, so a deploy that fails after them leaves the previous Worker on
+  the migrated schema: keep each migration compatible with the running release, as on Zerops.
 - What stays from Cloudflare: no `scan: true`, the 25 s handler and job segment limits, relays. A private service is
   refused. The Worker serves each request, so the held-call hint does not apply.
 - What the platform does not do there: no platform backups, Data Studio, maintenance, restore, import, files bucket

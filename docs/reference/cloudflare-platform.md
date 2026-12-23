@@ -203,6 +203,12 @@ checks them as data (names, size, no link) and applies them before the applicati
 classifies only `db/migrations/` of the commit: a checkout that ships altered framework migrations is not shown to the
 approver as a data change. Backlog 330 verifies them against the release's known checksums.
 
+**When the deploy fails after the migrations.** `provision-database` applies the migrations before `deploy-worker`
+uploads the new Worker, and nothing rolls them back. A run that fails later, at `deploy-worker` or after it, leaves the
+previous Worker serving on the migrated schema until a deploy succeeds. So an application's migrations stay compatible
+with the release that is running, as on Zerops, whose init command migrates before the new containers serve: add before
+use, drop after the last release that reads it.
+
 **When the runtime role no longer logs in with its derived password.** A later deploy keeps the runtime role's
 password and first checks that `dml_<id>_<hash>` still logs in with the one derived from the provisioning credential.
 When it does not, the deploy is refused before any migration or password change, and the running config keeps working

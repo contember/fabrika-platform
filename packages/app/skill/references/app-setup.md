@@ -312,6 +312,11 @@ before the Worker goes live, and binds the Worker to a Hyperdrive config of its 
 are Postgres (`table-and-migration.md`), and the tests and codegen run on Postgres as on Zerops. The storage is chosen
 once: a commit that adds or removes `database` on a published environment is refused.
 
+The migrations run in the deploy's `provision-database` step, before the new Worker deploys. When a later step fails,
+`deploy-worker` included, the previous Worker keeps serving on the migrated schema, so every migration stays compatible
+with the release that is running, as on Zerops: add a column before code reads it, and drop one only after a release
+that no longer reads it is live.
+
 ## The SPA (added when the application has one)
 
 The SPA is React, built from the screens and hooks of the framework: `@fabrika/app/react` runs the typed client's
