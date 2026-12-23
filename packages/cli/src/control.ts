@@ -1635,7 +1635,9 @@ export const runHint = (run: RunDto): string | null => {
 	if (run.status === 'failed') {
 		if (run.failureCause === 'rejected') return 'a person refused this deploy; nothing was deployed'
 		if (run.failureCause === 'expired') return 'nobody approved or refused this deploy before its deadline, so it expired; nothing was deployed'
-		if (run.supersededBy !== undefined) return `the newer run ${run.supersededBy} of this environment succeeded first, so this one did not deploy`
+		if (run.supersededBy !== undefined) {
+			return `the newer run ${run.supersededBy} of this environment was approved or succeeded first, so this one did not deploy`
+		}
 		return `why it failed: fabrika control runs log --run=${run.id}`
 	}
 	if (run.approvalUrl !== undefined) return `a person approves or refuses this deploy at ${run.approvalUrl}`

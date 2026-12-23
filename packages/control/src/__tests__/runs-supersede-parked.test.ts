@@ -1,5 +1,5 @@
-// A run's success supersedes, in its own write, every OLDER run of the same environment and lane that waits for approval
-// (ADR-0050 §6). SQLite always, Postgres when FABRIKA_TEST_POSTGRES_URL is set.
+// A run's final approval, and its success, supersede in their own write every OLDER run of the same environment and lane
+// that waits for approval (ADR-0050 §6). SQLite always, Postgres when FABRIKA_TEST_POSTGRES_URL is set.
 
 import { type SqlDatabase, SqlDeployLocks, uuidv7 } from '@fabrika/platform'
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from 'bun:test'
@@ -86,6 +86,59 @@ function supersedeContract(database: () => SqlDatabase): void {
 		expect(await owned.finish(succeeding.id, 'succeeded', 0)).toBe(true)
 		// The console would otherwise read it as approved, then superseded.
 		expect(await repositories.runs.getRun(older.id)).toMatchObject({ status: 'failed', superseded_by: succeeding.id, approval_json: null })
+	})
+
+	test('approving a run fails the older parked runs of its environment and lane at once, and nothing else', async () => {
+		const older = await parked()
+		const oldest = await parked()
+		const otherEnv = await parked('stage')
+		const otherLane = await parked('prod', 'workspace-a')
+		const cancelling = await parked()
+		expect(await repositories.runs.requestRunCancellation(cancelling)).not.toBeNull()
+		const approved = await parked()
+		const newer = await parked()
+
+		const superseded: SupersededRun[] = []
+		expect(await owned.approve(approved, '{}', '{"principalId":"p-ada"}', superseded)).toBe(true)
+
+		expect(await status(older)).toEqual({ status: 'failed', superseded_by: approved })
+		expect(await status(oldest)).toEqual({ status: 'failed', superseded_by: approved })
+		expect((await repositories.runs.getRun(older))?.finished_at).toEqual(expect.any(Number))
+		expect(await status(approved)).toEqual({ status: 'pending', superseded_by: null })
+		expect(await status(otherEnv)).toEqual({ status: 'awaiting_approval', superseded_by: null })
+		expect(await status(otherLane)).toEqual({ status: 'awaiting_approval', superseded_by: null })
+		expect(await status(cancelling)).toEqual({ status: 'awaiting_approval', superseded_by: null })
+		expect(await status(newer)).toEqual({ status: 'awaiting_approval', superseded_by: null })
+		expect(new Set(superseded.map((run) => run.id))).toEqual(new Set([older, oldest]))
+
+		// The approved run failing brings none of them back.
+		expect(await owned.start(approved)).toBe(true)
+		expect(await owned.finish(approved, 'failed')).toBe(true)
+		expect(await status(older)).toEqual({ status: 'failed', superseded_by: approved })
+	})
+
+	test('a refusal, a first approval of two, and an approval that does not land supersede nothing', async () => {
+		const older = await parked()
+		const refused = await parked()
+		expect(await owned.reject(refused, '{}')).toBe(true)
+		expect(await status(older)).toEqual({ status: 'awaiting_approval', superseded_by: null })
+
+		const partial = await parked()
+		expect(await owned.partial(partial, { classification: '{}', partial: null }, '{"principalId":"p-ada"}')).toBe(true)
+		expect(await status(older)).toEqual({ status: 'awaiting_approval', superseded_by: null })
+
+		// Classified again since it was read, past its deadline, and written without the live lease.
+		const superseded: SupersededRun[] = []
+		const changed = await parked()
+		expect(await owned.approve(changed, '{"round":0}', '{}', superseded)).toBe(false)
+		const expired = await create()
+		expect(await owned.start(expired.id)).toBe(true)
+		expect(await owned.park(expired.id, '{}', { reason: null, ttlSeconds: 0 })).toBe(true)
+		expect(await owned.approve(expired.id, '{}', '{}', superseded)).toBe(false)
+		const stale = { holder: 'stale-holder', nowMs: Date.now() }
+		expect(await repositories.runs.approveParkedRun(changed, { classification: '{}', partial: null }, '{}', stale, superseded)).toBe(false)
+		expect(await status(older)).toEqual({ status: 'awaiting_approval', superseded_by: null })
+		expect(superseded).toEqual([])
 	})
 
 	test('a success written without a live lease supersedes nothing', async () => {

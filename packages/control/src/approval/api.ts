@@ -32,8 +32,9 @@ import type { DeployLocks } from '@fabrika/platform'
 import { fail } from '../api/domain'
 import { toAppEnvDto } from '../api/registry/registration'
 import { canAtCoordinates, type DeployQueue, toRunDto } from '../api/runs'
-import { appEnvCrossOrigins, type AppEnvRow, type ControlRepositories, type RunRow } from '../db'
+import { appEnvCrossOrigins, type AppEnvRow, type ControlRepositories, type RunRow, type SupersededRun } from '../db'
 import { acquireLease, type LeaseClock, runLeaseKey } from '../lease'
+import { logSupersededRuns, type RunDeps } from '../run-lifecycle'
 import { snapshotAccessMap } from './access-map'
 import {
 	appEnvPolicy,
@@ -87,6 +88,8 @@ export interface ApprovalUseCaseContext extends ConsoleAdmission {
 	readonly auth: AuthContext
 	readonly queue: DeployQueue
 	readonly lock: DeployLocks
+	/** Where a run an approval superseded says so; absent, the line reaches the process's console only. */
+	readonly runLogs?: RunDeps['runLogs']
 	/** Absent on an installation without IAM's issuer or provisioning key: choosing `grants` there is refused. */
 	readonly grantApproval?: GrantApprovalPort
 	/** The approver's passkey step-up in IAM; absent, a decision that takes one is refused. */
@@ -169,10 +172,11 @@ export async function challengeApprovalUseCase(c: ApprovalUseCaseContext, input:
  * Approve or refuse one parked run. Only a human user principal, on a console request from its own origin, holding
  * `access.approve` at the run's coordinates; the approval names the two digests the approver read, so a run that was
  * classified again since refuses it. An approved run is queued again and classified once more before it publishes. A
- * decision after the run's deadline changes nothing (ADR-0050 §4). Where two people decide (`approvers: 2`), the first
- * approval is recorded on the digests and the run keeps waiting; the same person approving again changes nothing.
- * Under `stepUp: webauthn` either decision carries a passkey assertion bound to it, which IAM verifies before anything
- * is written (ADR-0050 §5).
+ * decision after the run's deadline changes nothing (ADR-0050 §4). The approval that queues the run also fails every
+ * older run of its environment and lane that still waits (ADR-0050 §6); a refusal and a first approval of two fail
+ * none. Where two people decide (`approvers: 2`), the first approval is recorded on the digests and the run keeps
+ * waiting; the same person approving again changes nothing. Under `stepUp: webauthn` either decision carries a passkey
+ * assertion bound to it, which IAM verifies before anything is written (ADR-0050 §5).
  */
 export async function completeApprovalUseCase(c: ApprovalUseCaseContext, input: CompleteApprovalRequest): Promise<ApprovalDto> {
 	const pending = await pendingRunDecision(c, input)
@@ -188,6 +192,7 @@ export async function completeApprovalUseCase(c: ApprovalUseCaseContext, input: 
 	const lease = await acquireLease(c.lock, runLeaseKey(run.app_id, run.env), c.leaseClock)
 	if (lease === null) fail(409, 'the environment is deploying; try again in a moment')
 	const completes = input.decision === 'approve' && (approvers === 1 || partial !== null)
+	const superseded: SupersededRun[] = []
 	try {
 		const fence = lease.fence()
 		const approval: StoredApproval = {
@@ -202,7 +207,7 @@ export async function completeApprovalUseCase(c: ApprovalUseCaseContext, input: 
 		const changed = input.decision === 'reject'
 			? await c.repositories.runs.rejectParkedRun(run.id, storedClassification, fence)
 			: completes
-			? await c.repositories.runs.approveParkedRun(run.id, expected, JSON.stringify(approval), fence)
+			? await c.repositories.runs.approveParkedRun(run.id, expected, JSON.stringify(approval), fence, superseded)
 			: await c.repositories.runs.recordPartialApproval(run.id, expected, JSON.stringify(approval), fence)
 		if (!changed) {
 			const latest = await c.repositories.runs.getRun(run.id)
@@ -227,6 +232,7 @@ export async function completeApprovalUseCase(c: ApprovalUseCaseContext, input: 
 		},
 	})
 	if (completes) await c.queue.send({ runId: run.id })
+	await logSupersededRuns(c, run.id, superseded)
 	return await toApprovalDto(c.repositories, await requireClassifiedRun(c, run.id))
 }
 

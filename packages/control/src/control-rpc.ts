@@ -881,6 +881,7 @@ export function createControlRpcRouter(
 			auth: ctx.auth,
 			queue: deps.queue,
 			lock: deps.lock,
+			runLogs: ctx.env.RUN_LOGS,
 			request: ctx.request,
 			...(deps.grantApproval === undefined ? {} : { grantApproval: deps.grantApproval }),
 			...passkeyStepUp(ctx),

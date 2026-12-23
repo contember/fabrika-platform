@@ -2179,8 +2179,8 @@ async function supersedeRun(deps: RunDeps, invocation: RunInvocation, run: RunRo
 	return true
 }
 
-/** The settlement line of each parked run that the success of `runId` superseded in its own write (`markRunFinished`). */
-async function logSupersededRuns(deps: Pick<RunDeps, 'runLogs'>, runId: string, superseded: readonly SupersededRun[]): Promise<void> {
+/** The settlement line of each parked run that the approval or success of `runId` superseded in its own write. */
+export async function logSupersededRuns(deps: Pick<RunDeps, 'runLogs'>, runId: string, superseded: readonly SupersededRun[]): Promise<void> {
 	for (const older of superseded) {
 		await logSettlement(deps, { id: older.id, log_key: older.log_key ?? logsKey(older.id) }, `superseded by run ${runId}`)
 	}

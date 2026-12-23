@@ -664,9 +664,15 @@ other snapshot, or any other run, is classified as above.
 An older run therefore never deploys after a newer run of the same environment and lane succeeded. A run has no lane,
 except a `dev` bootstrap, whose lane is its workspace (`runs.lane`), so one workspace's bootstrap never supersedes
 another's. Under the environment's lease, Control fails it with the run-log line `superseded by run <id>`: a run
-still waiting for approval in the same write that records the newer run's success, so it leaves the approval queue and
-an approval of it is refused; a pending run before it starts, which covers a run the queue redelivered late and a
-parked run approved before the newer deploy went live. Re-running the older commit is a new deploy.
+still waiting for approval in the same write that records the newer run's approval, or its success when it never waited,
+so it leaves the approval queue and an approval of it is refused; a pending run before it starts, which covers a run the
+queue redelivered late and a parked run approved before the newer deploy went live. Re-running the older commit is a new
+deploy.
+
+A run retired by an approval stays retired when the approved run then fails: the newer commit usually contains the older
+one, the person decided for the newer, and the older can be deployed again as a new run. Only the approval that queues
+the run retires: a refusal and the first approval of two retire nothing, and neither does a run that an approval plan, a
+GitHub review or the policy lets through without parking, because nobody decided on that run; its success retires.
 
 ### 7. The approval page leads with who gains access
 
@@ -718,8 +724,8 @@ never from the words of a line:
 - **A run says where it stands.** Approval and publication are two steps (section 2): an approved run is
   queued again and classified once more before it publishes. The page shows which of these holds: approved and waiting
   to run; published; the approval lapsed, because an older run published another change first and the change still
-  widens against it, so the run waits for a new approval; or superseded, because a newer run published first, and an
-  older run never deploys over it (section 6). A refused or cancelled run says so, and so does a run
+  widens against it, so the run waits for a new approval; or superseded, because a newer run was approved or published
+  first (section 6). A refused or cancelled run says so, and so does a run
   that published before its cancellation took effect. A run that never waited, because its change does not widen or
   its environment is not protected, says it published without waiting for approval. Parking a run again
   keeps the approval it held: it names the digests it approved, so it approves nothing the new classification shows,

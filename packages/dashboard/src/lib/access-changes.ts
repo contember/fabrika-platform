@@ -138,9 +138,12 @@ export function approvalStage(approval: ApprovalDto): { readonly lamp: Lamp; rea
 		if (run.status === 'succeeded') return { lamp: 'ok', text: 'Published before the cancellation took effect' }
 		return { lamp: 'run', text: 'Cancelling' }
 	}
-	// An older run never deploys over a newer one: once a newer run published, this one fails before it starts (ADR-0050 §6).
+	// An older run never deploys over a newer one: a newer run's approval or success fails this one (ADR-0050 §6).
 	if (approval.supersededBy !== undefined) {
-		return { lamp: 'stop', text: `${approved ? 'Approved, then superseded' : 'Superseded'}: a newer run published first, so this one did not deploy` }
+		return {
+			lamp: 'stop',
+			text: `${approved ? 'Approved, then superseded' : 'Superseded'}: a newer run was approved or published first, so this one did not deploy`,
+		}
 	}
 	if (run.status === 'awaiting_approval') {
 		return approval.approval?.holds === false
