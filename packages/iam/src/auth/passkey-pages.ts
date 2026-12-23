@@ -101,11 +101,11 @@ export async function ceremonyPage(
 		readonly ceremony: 'get' | 'create'
 		readonly options: unknown
 		readonly action: string
-		readonly fields: Readonly<Record<string, string>>
+		readonly fields: readonly (readonly [name: string, value: string])[]
 		readonly back: boolean
 	},
 ): Promise<Response> {
-	const hidden = Object.entries(input.fields)
+	const hidden = input.fields
 		.map(([name, value]) => `<input type="hidden" name="${escapeHtml(name)}" value="${escapeHtml(value)}">`)
 		.join('')
 	return page(
@@ -184,7 +184,7 @@ async function beginAdding(p: Page, form: URLSearchParams): Promise<Response> {
 		ceremony: 'get',
 		options: issued.options,
 		action: PASSKEYS_PATH,
-		fields: { step: 'add-confirm', label, challengeId: issued.challengeId },
+		fields: [['step', 'add-confirm'], ['label', label], ['challengeId', issued.challengeId]],
 		back: true,
 	})
 }
@@ -214,7 +214,7 @@ async function creationPage(p: Page, label: string, steppedUp: boolean): Promise
 		ceremony: 'create',
 		options: issued.options,
 		action: PASSKEYS_PATH,
-		fields: { step: 'add-finish', label, challengeId: issued.challengeId },
+		fields: [['step', 'add-finish'], ['label', label], ['challengeId', issued.challengeId]],
 		back: true,
 	})
 }
@@ -250,7 +250,7 @@ async function beginRemoving(p: Page, form: URLSearchParams): Promise<Response> 
 		ceremony: 'get',
 		options: issued.options,
 		action: PASSKEYS_PATH,
-		fields: { step: 'remove-confirm', passkey: passkey.id, challengeId: issued.challengeId },
+		fields: [['step', 'remove-confirm'], ['passkey', passkey.id], ['challengeId', issued.challengeId]],
 		back: true,
 	})
 }
@@ -308,7 +308,7 @@ export async function handleStepUp(request: Request, services: Services, request
 			ceremony: 'get',
 			options: open.options,
 			action: STEP_UP_PATH,
-			fields: { challenge: open.challengeId },
+			fields: [['challenge', open.challengeId]],
 			back: false,
 		})
 	}

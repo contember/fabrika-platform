@@ -165,6 +165,7 @@ export const uk: Catalog = {
 			client: (clientId) => `Клієнт ${clientId}`,
 			reaches: 'Доступ до',
 			mode: (mode) => (mode === 'read' ? 'Читає те, що можете читати ви, і нічого не змінює' : 'Діє від вашого імені, включно зі змінами'),
+			onlyActions: 'Лише з цими дозволами:',
 			scopes: 'Області',
 			allowed: 'Дозволено',
 			ends: 'Завершується',

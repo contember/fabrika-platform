@@ -1,4 +1,4 @@
-import { AGENT_CLIENT_ID, agentScopeToken, OAUTH_CLI_CLIENT_ID, parseOAuthScopes } from '@fabrika/auth-core'
+import { AGENT_CLIENT_ID, agentGrantScopeTokens, OAUTH_CLI_CLIENT_ID, parseOAuthScopes } from '@fabrika/auth-core'
 import {
 	isOAuthDeviceGrantLifetime,
 	OAUTH_DEVICE_CODE_GRANT_TYPE,
@@ -10,7 +10,7 @@ import {
 	resolveOAuthScopeToken,
 } from '@fabrika/iam-contract'
 import { uuidv7 } from '@fabrika/platform'
-import { agentScopeDeclared, applicationResource, requestedAgentScope } from './agent-resource'
+import { agentActionsDeclared, agentScopeDeclared, applicationResource, requestedAgentGrant } from './agent-resource'
 import type { Env } from './env'
 import { parseJsonOrNull } from './json'
 import {
@@ -141,16 +141,21 @@ function cliRequestTarget(config: OAuthConfig, request: OAuthDeviceAuthorization
 }
 
 /**
- * The agent client's request (ADR-0090 §1–§2): exactly one application environment and one scope token, `read` when it
- * names none, narrowed only to a dimension the environment declares.
+ * The agent client's request (ADR-0090 §1–§2): exactly one application environment and one scope, `read` when it names
+ * none, narrowed only to a dimension and cut only to actions the environment declares.
  */
 async function agentRequestTarget(services: Services, request: OAuthDeviceAuthorizationRequest): Promise<DeviceRequestTarget | DeviceStartOutcome> {
 	const [uri] = request.resources
 	const resource = uri === undefined || request.resources.length !== 1 ? null : await applicationResource(services, uri)
 	if (resource === null) return { ok: false, error: 'invalid_target' }
-	const scope = requestedAgentScope(request.scope)
-	if (scope === null || !await agentScopeDeclared(services, resource.app, scope)) return { ok: false, error: 'invalid_scope' }
-	return { app: resource.app, resources: [resource.resource], scopes: [agentScopeToken(scope)], agentLabel: request.agent_label ?? null }
+	const requested = requestedAgentGrant(request.scope)
+	if (
+		requested === null || !await agentScopeDeclared(services, resource.app, requested.scope)
+		|| !await agentActionsDeclared(services, resource.app, requested.actions)
+	) {
+		return { ok: false, error: 'invalid_scope' }
+	}
+	return { app: resource.app, resources: [resource.resource], scopes: agentGrantScopeTokens(requested), agentLabel: request.agent_label ?? null }
 }
 
 /** RFC 8628 §3.1–3.2: record an attempt for the CLI or the agent client and answer its codes. */

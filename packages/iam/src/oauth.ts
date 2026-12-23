@@ -1,11 +1,12 @@
 import {
 	AGENT_CLIENT_ID,
-	type AgentScope,
+	type AgentGrantScope,
 	buildResourceAccessClaims,
 	DEFAULT_TOKEN_TTL_SECONDS,
 	type KeyGrant,
 	narrowPermissions,
 	OAUTH_CLI_CLIENT_ID,
+	parseAgentGrantScope,
 	parseOAuthScopes,
 	type PermissionEntry,
 } from '@fabrika/auth-core'
@@ -26,7 +27,7 @@ import {
 	resolveOAuthScopeToken,
 } from '@fabrika/iam-contract'
 import { uuidv7 } from '@fabrika/platform'
-import { agentScopeDeclared, applicationResource, storedAgentScope } from './agent-resource'
+import { agentScopeDeclared, applicationResource } from './agent-resource'
 import { sessionEndsAt, sessionUsable } from './auth'
 import { type AuditEventInput, type OAuthGrantRow, type PrincipalRow, principalStatus, type SessionRow } from './db'
 import type { Env } from './env'
@@ -314,7 +315,7 @@ export async function mintForGrant(
 
 /**
  * What a grant's next token carries. `identity` is present on an identity resource's: its roles, when it declares them.
- * `agent` is present on an application resource's (ADR-0090): the grant's scope, which the exchange applies to the
+ * `agent` is present on an application resource's (ADR-0090): the grant's scope and actions, which the exchange applies to the
  * person's live permissions; the resource token itself carries none.
  */
 export interface GrantAuthority {
@@ -323,7 +324,7 @@ export interface GrantAuthority {
 	permissions: PermissionEntry[]
 	expiresAt: number | null
 	identity?: { roles?: string[] }
-	agent?: AgentScope
+	agent?: AgentGrantScope
 }
 
 /**
@@ -349,7 +350,7 @@ export async function grantAuthority(
 	const principal = await services.repositories.principals.getPrincipalById(grant.principal_id)
 	if (principal === null || principal.type !== 'user' || principalStatus(principal) !== 'active') return null
 	if (ceiling.kind === 'application') {
-		return { principal, scopes, permissions: [], expiresAt: sessionEndsAt(session, services.config), agent: ceiling.scope }
+		return { principal, scopes, permissions: [], expiresAt: sessionEndsAt(session, services.config), agent: ceiling.granted }
 	}
 	if (ceiling.kind === 'identity') {
 		// An identity resource's token names the person and carries no permission. With declared roles it names those
@@ -371,7 +372,7 @@ export async function grantAuthority(
 type GrantCeiling =
 	| { kind: 'identity'; roles: readonly OAuthIdentityRole[] | undefined }
 	| { kind: 'scoped'; permissions: KeyGrant[] }
-	| { kind: 'application'; scope: AgentScope }
+	| { kind: 'application'; granted: AgentGrantScope }
 
 /**
  * What a grant's token may carry at `resourceUri` under the current configuration, or null when its client or resource
@@ -391,9 +392,11 @@ async function grantCeiling(
 		// The approval page offers an agent thirty days at most; a longer grant mints nothing, however it was written.
 		if (grant.expires_at - grant.created_at > AGENT_GRANT_MAX_LIFETIME_SECONDS) return null
 		const resource = await applicationResource(services, resourceUri)
-		const scope = storedAgentScope(scopes)
-		if (resource === null || resource.app !== grant.app || scope === null || !await agentScopeDeclared(services, grant.app, scope)) return null
-		return { kind: 'application', scope }
+		const granted = parseAgentGrantScope(scopes)
+		if (resource === null || resource.app !== grant.app || granted === null || !await agentScopeDeclared(services, grant.app, granted.scope)) {
+			return null
+		}
+		return { kind: 'application', granted }
 	}
 	const cli = grant.client_id === OAUTH_CLI_CLIENT_ID
 	// The approval page offers the command-line client a week at most; a longer grant mints nothing, however it was written.

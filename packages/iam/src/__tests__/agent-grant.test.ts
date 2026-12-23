@@ -2,7 +2,17 @@
 // the device page's application case, the resource token, and the exchange for the person's narrowed token with `act`.
 // Postgres runs when FABRIKA_TEST_POSTGRES_URL is set and skips cleanly otherwise.
 
-import { AGENT_CLIENT_ID, type AgentScopeMode, buildResourceAccessClaims, OAUTH_CLI_CLIENT_ID, parseAccessClaims, permits } from '@fabrika/auth-core'
+import {
+	AGENT_CLIENT_ID,
+	type AgentScope,
+	type AgentScopeMode,
+	buildResourceAccessClaims,
+	MAX_AGENT_GRANT_SCOPE_LENGTH,
+	OAUTH_CLI_CLIENT_ID,
+	parseAccessClaims,
+	parseAgentScope,
+	permits,
+} from '@fabrika/auth-core'
 import type { AgentWriteGate } from '@fabrika/iam-contract'
 import { uuidv7 } from '@fabrika/platform'
 import { afterAll, afterEach, beforeAll, describe, expect, setSystemTime, test } from 'bun:test'
@@ -57,11 +67,15 @@ const engines: { name: string; repositories: () => IamRepositories; skip: boolea
 	},
 ]
 
-function reconcile(repositories: IamRepositories, app: string, options: { agentCallers: boolean; project?: boolean }): Promise<void> {
+function reconcile(
+	repositories: IamRepositories,
+	app: string,
+	options: { agentCallers: boolean; project?: boolean; actions?: readonly string[] },
+): Promise<void> {
 	return repositories.appSchema.reconcileAppSchema({
 		app,
 		scopes: options.project === false ? [] : [{ scopeType: 'project', label: 'Project', values: [{ value: 'a', label: 'Alpha' }] }],
-		actions: ACTIONS.map((action) => ({ action })),
+		actions: (options.actions ?? ACTIONS).map((action) => (action === 'task.read' ? { action, description: 'Read a task' } : { action })),
 		roles: [],
 		contract: true,
 		agentCallers: options.agentCallers,
@@ -104,8 +118,12 @@ async function agentFixture(repositories: IamRepositories, options: { sessionSec
 			...Object.entries(fields),
 			...resources.map((resource): [string, string] => ['resource', resource]),
 		])
-	const page = (fields: Record<string, string>) =>
-		form('/oauth/device', Object.entries(fields), { cookie: f.cookie, origin: 'null', 'sec-fetch-site': 'same-origin' })
+	const page = (fields: Record<string, string>, actions: readonly string[] = []) =>
+		form('/oauth/device', [...Object.entries(fields), ...actions.map((action): [string, string] => ['action', action])], {
+			cookie: f.cookie,
+			origin: 'null',
+			'sec-fetch-site': 'same-origin',
+		})
 	const poll = (deviceCode: string) =>
 		form('/oauth/token', [['grant_type', DEVICE_GRANT], ['client_id', AGENT_CLIENT_ID], ['device_code', deviceCode], ['resource', origin]])
 
@@ -139,7 +157,7 @@ async function agentFixture(repositories: IamRepositories, options: { sessionSec
 			app,
 			resource: origin,
 			resources: JSON.stringify([origin]),
-			scopes: JSON.stringify([scope]),
+			scopes: JSON.stringify(scope.split(' ')),
 			created_at: now,
 			expires_at: options.expiresAt ?? now + 1800,
 			revoked_at: null,
@@ -223,6 +241,13 @@ function resetRecords(principalId: string): { reset: AuditEventInput; revocation
 			metadata: { reason: 'passkey_reset' },
 		}),
 	}
+}
+
+/** How an IAM from before `action:` tokens read a stored grant: a frozen copy, so what it does with a newer row stays tested. */
+function scopeOfAnOlderIam(stored: string | undefined): AgentScope | null {
+	const tokens: unknown = JSON.parse(stored ?? 'null')
+	const [token] = Array.isArray(tokens) ? tokens : []
+	return Array.isArray(tokens) && tokens.length === 1 && typeof token === 'string' ? parseAgentScope(token) : null
 }
 
 async function json(response: Response): Promise<unknown> {
@@ -713,6 +738,143 @@ for (const engine of engines) {
 			expect(await a.repositories.passkeys.reset(a.f.principal.id, resetRecords(a.f.principal.id), unixNow())).toEqual({ removed: 0, revoked: 0 })
 			expect((await a.repositories.oauth.grant(afterwards.grant.id))?.revoked_at).toBeNull()
 			expect(await revocations()).toHaveLength(2)
+		})
+
+		test('a grant cut to actions: the person takes one away, and the agent gets the rest where the person holds them', async () => {
+			const a = await agentFixture(engine.repositories())
+			await a.gate('open')
+			const { deviceCode, userCode } = await a.started({ scope: 'write action:task.write action:task.read action:task.archive' })
+			expect((await a.repositories.oauth.deviceAuthorization(await hashToken(deviceCode)))?.scopes).toBe(
+				'["write","action:task.archive","action:task.read","action:task.write"]',
+			)
+
+			const html = await (await a.page({ user_code: userCode })).text()
+			for (const action of ['task.archive', 'task.read', 'task.write']) {
+				expect(html).toContain(`<input type="checkbox" name="action" value="${action}" checked> <span><code>${action}</code>`)
+			}
+			expect(html).toContain('Read a task')
+			expect(html).toContain('it holds its actions everywhere you hold them')
+			expect(html).not.toContain('it reaches everything you can reach here')
+			expect(html).toContain('(project a, project b)')
+			expect(html).toContain('(you do not hold it now, so the agent cannot use it)')
+			// The person holds it everywhere, and the agent did not ask.
+			expect(html).not.toContain('task.list')
+
+			// Nothing posted beside the request widens it, and an empty choice is no grant without a cut.
+			const decision = { user_code: userCode, decision: 'approve', lifetime: '3600', scope: 'write' }
+			for (const actions of [['task.list'], ['task.read', 'task.list'], ['task.*'], ['']]) {
+				const refused = await a.page(decision, actions)
+				expect(refused.status).toBe(400)
+				expect(await refused.text()).toContain('cannot be approved')
+			}
+			const none = await a.page(decision)
+			expect(none.status).toBe(400)
+			expect(await none.text()).toContain('Allow at least one action')
+			expect(field(await json(await a.poll(deviceCode)), 'error')).toBe('authorization_pending')
+
+			const again = await a.started({ scope: 'write action:task.write action:task.read action:task.archive' })
+			expect((await a.page({ ...decision, user_code: again.userCode }, ['task.archive', 'task.read'])).status).toBe(200)
+			const tokens = await json(await a.poll(again.deviceCode))
+			expect(field(tokens, 'scope')).toBe('write action:task.archive action:task.read')
+			const access = field(tokens, 'access_token')
+			const refresh = field(tokens, 'refresh_token')
+			if (typeof access !== 'string' || typeof refresh !== 'string') throw new Error('no tokens')
+			const held = async (token: string) => {
+				const exchanged = await a.exchange(token)
+				if (!exchanged.ok) throw new Error(`refused: ${exchanged.reason}`)
+				const claims = parseAccessClaims(decodeJwt(exchanged.token))
+				expect(claims?.act?.scope).toEqual({ mode: 'write', within: null })
+				return (claims?.perms ?? []).map((entry) => `${entry.action}@${entry.scope?.type ?? '*'}=${entry.scope?.value ?? '*'}`).sort()
+			}
+			expect(await held(access)).toEqual(['task.read@project=a', 'task.read@project=b'])
+
+			// The cut holds after a refresh, and an action granted to the person since then reaches the agent only when it was approved.
+			await a.repositories.grants.createGrant({ principalId: a.f.principal.id, app: a.app, permissions: ['task.archive', 'task.write'] })
+			const refreshed = await json(
+				await a.f.post('/oauth/token', { grant_type: 'refresh_token', client_id: AGENT_CLIENT_ID, refresh_token: refresh, resource: a.origin }),
+			)
+			expect(field(refreshed, 'scope')).toBe('write action:task.archive action:task.read')
+			expect(await held(String(field(refreshed, 'access_token')))).toEqual(['task.archive@*=*', 'task.read@project=a', 'task.read@project=b'])
+		})
+
+		test('the device start asks only for actions the approved contract declares, by name and in bounds', async () => {
+			const a = await agentFixture(engine.repositories())
+			const long = Array.from({ length: 12 }, (_, index) => `task.${'x'.repeat(170)}${index}`)
+			await reconcile(a.repositories, a.app, { agentCallers: true, actions: [...ACTIONS, ...long] })
+			for (
+				const scope of [
+					'read action:task.purge',
+					'read action:task.*',
+					'action:task.read',
+					'read action:task.read extra',
+					`read ${long.map((action) => `action:${action}`).join(' ')}`,
+				]
+			) {
+				expect(field(await json(await a.start({ scope })), 'error')).toBe('invalid_scope')
+			}
+			// A repeated token is malformed for every client.
+			expect(field(await json(await a.start({ scope: 'read action:task.read action:task.read' })), 'error')).toBe('invalid_request')
+			const within = `read ${long.slice(0, 11).map((action) => `action:${action}`).join(' ')}`
+			expect(within.length).toBeLessThanOrEqual(MAX_AGENT_GRANT_SCOPE_LENGTH)
+			const { deviceCode, userCode } = await a.started({ scope: within })
+			expect((await a.page({ user_code: userCode, decision: 'approve', lifetime: '3600', scope: 'read' }, long.slice(0, 11))).status).toBe(200)
+			// The longest scope a grant holds is stored whole, and its resource token still fits.
+			const tokens = await json(await a.poll(deviceCode))
+			expect(field(tokens, 'scope')).toBe(within.split(' ').sort((x, y) => (x === 'read' ? -1 : y === 'read' ? 1 : x < y ? -1 : 1)).join(' '))
+			expect((await a.exchange(String(field(tokens, 'access_token')))).ok).toBe(true)
+		})
+
+		test('a request for no actions cannot be approved as one cut to actions', async () => {
+			const a = await agentFixture(engine.repositories())
+			const { userCode } = await a.started({ scope: 'read' })
+			expect((await a.page({ user_code: userCode, decision: 'approve', lifetime: '3600', scope: 'read' }, ['task.read'])).status).toBe(400)
+			expect((await a.page({ user_code: userCode, decision: 'approve', lifetime: '3600', scope: 'read' })).status).toBe(200)
+		})
+
+		test('an IAM from before the actions refuses a grant cut to them, and serves it no wider, at the redemption and after a refresh', async () => {
+			const a = await agentFixture(engine.repositories())
+			const { deviceCode, userCode } = await a.started({ scope: 'read action:task.read action:task.list' })
+			expect((await a.page({ user_code: userCode, decision: 'approve', lifetime: '3600', scope: 'read' }, ['task.read'])).status).toBe(200)
+			expect(scopeOfAnOlderIam((await a.repositories.oauth.deviceAuthorization(await hashToken(deviceCode)))?.scopes)).toBeNull()
+			const tokens = await json(await a.poll(deviceCode))
+			const grantId = parseAccessClaims(decodeJwt(String(field(tokens, 'access_token'))))?.oauth?.grantId ?? ''
+			expect(scopeOfAnOlderIam((await a.repositories.oauth.grant(grantId))?.scopes)).toBeNull()
+			const refresh = String(field(tokens, 'refresh_token'))
+			expect(
+				(await a.f.post('/oauth/token', { grant_type: 'refresh_token', client_id: AGENT_CLIENT_ID, refresh_token: refresh, resource: a.origin })).status,
+			).toBe(200)
+			expect(scopeOfAnOlderIam((await a.repositories.oauth.grant(grantId))?.scopes)).toBeNull()
+			// A grant that is not cut reads there as before.
+			expect(scopeOfAnOlderIam((await a.directGrant('read:project=a')).grant.scopes)).toEqual({ mode: 'read', within: { type: 'project', value: 'a' } })
+		})
+
+		test('a stored scope this IAM does not know ends the grant instead of widening it', async () => {
+			const a = await agentFixture(engine.repositories())
+			const { grant } = await a.directGrant('read action:task.read')
+			for (const scope of ['read action:task.read until:friday', 'read action:task.*', 'action:task.read', 'read read']) {
+				await expect(a.directGrant(scope)).rejects.toThrow('the grant minted no resource token')
+			}
+			expect(await a.exchange(await a.fiveMinuteToken(grant, 'read'))).toMatchObject({ ok: true })
+		})
+
+		test('a passkey answer approves the actions it was asked for and no others', async () => {
+			const a = await agentFixture(engine.repositories())
+			const authenticator = await TestAuthenticator.create()
+			await registerTestPasskey(a.repositories, ISSUER, a.f.principal.id, authenticator)
+			await a.gate('passkey')
+			const { deviceCode, userCode } = await a.started({ scope: 'write action:task.read action:task.write' })
+			const decision = { user_code: userCode, decision: 'approve', lifetime: '3600', scope: 'write' }
+			const answer = async (asked: readonly string[], posted: readonly string[]) => {
+				const response = await a.page(decision, asked)
+				const page = await ceremonyOf(response.clone())
+				const html = await response.text()
+				for (const action of asked) expect(html).toContain(`<input type="hidden" name="action" value="${action}">`)
+				const { action: _action, ...fields } = page.fields
+				return a.page({ ...fields, credential: JSON.stringify(await authenticator.assert(assertionOptionsOf(page), ISSUER)) }, posted)
+			}
+			expect((await answer(['task.read'], ['task.read', 'task.write'])).status).toBe(403)
+			expect((await answer(['task.read', 'task.write'], ['task.read', 'task.write'])).status).toBe(200)
+			expect(field(await json(await a.poll(deviceCode)), 'scope')).toBe('write action:task.read action:task.write')
 		})
 
 		test('the exchange refuses another resource or app, another client, a write grant, and a grant that no longer holds', async () => {

@@ -1,11 +1,10 @@
 // The signed-in person's own page on IAM's host (`/auth/account`): every OAuth grant that acts as them, an agent's at an
 // application included (ADR-0090), and its revocation. It lives here because the login cookie is IAM's (ADR-0023).
 
-import { AGENT_CLIENT_ID, agentScopeToken, OAUTH_CLI_CLIENT_ID, parseAppEnvironmentId } from '@fabrika/auth-core'
+import { AGENT_CLIENT_ID, agentScopeToken, OAUTH_CLI_CLIENT_ID, parseAgentGrantScope, parseAppEnvironmentId } from '@fabrika/auth-core'
 import { CONTROL_APP_ID, CONTROL_CLI_PRESETS, CONTROL_CLI_RESOURCES, type ControlCliPreset } from '@fabrika/control-contract'
 import { ACCOUNT_PAGE_PATH, MAX_PASSKEY_LABEL_LENGTH } from '@fabrika/iam-contract'
 import { IAM_APP } from '../admin/router'
-import { storedAgentScope } from '../agent-resource'
 import { INSTALLATION_PRESENTATION, parsePresentation } from '../app-presentation'
 import { type Catalog, catalogFor } from '../catalog'
 import { escapeHtml } from '../html'
@@ -199,6 +198,8 @@ interface GrantView {
 	/** What it may do: the mode of an agent's grant in words, else its scope names. */
 	readonly mode: string | null
 	readonly scopes: readonly string[]
+	/** The actions an agent's grant is cut to; null when it is not cut. */
+	readonly actions: readonly string[] | null
 	readonly confirmation: string | null
 }
 
@@ -212,7 +213,8 @@ function describeGrant(
 	const text = catalog.pages.account
 	const agent = grant.client_id === AGENT_CLIENT_ID
 	const tokens = parseStoredPermissions(grant.scopes)
-	const scope = agent ? storedAgentScope(tokens) : null
+	const granted = agent ? parseAgentGrantScope(tokens) : null
+	const scope = granted?.scope ?? null
 	const presets = grant.client_id === OAUTH_CLI_CLIENT_ID && grant.app === CONTROL_APP_ID ? cliPresets(tokens) : null
 	return {
 		grant,
@@ -222,6 +224,7 @@ function describeGrant(
 		renewed,
 		mode: scope !== null ? text.mode(scope.mode) : presets !== null ? presets.map(({ preset, app }) => text.cliPreset(preset, app)).join('; ') : null,
 		scopes: scope !== null ? scope.within === null ? [] : [agentScopeToken(scope)] : presets !== null ? [] : tokens,
+		actions: granted?.actions ?? null,
 		confirmation: confirmation(text, grant, passkeyLabels),
 	}
 }
@@ -280,17 +283,18 @@ function grantRow(catalog: Catalog, view: GrantView): string {
 	const { grant } = view
 	const allowed = utc(grant.created_at)
 	const lastActive = view.renewed === null ? text.notRenewed : utc(view.renewed)
-	const chips = view.scopes.length === 0
-		? ''
-		: `<span class="chips">${view.scopes.map((token) => `<code class="chip">${escapeHtml(token)}</code>`).join('')}</span>`
+	const chips = (tokens: readonly string[]) =>
+		tokens.length === 0 ? '' : `<span class="chips">${tokens.map((token) => `<code class="chip">${escapeHtml(token)}</code>`).join('')}</span>`
 	const details = `<details><summary>${escapeHtml(text.details)}</summary><dl><dt>${escapeHtml(text.endpoints)}</dt><dd>${
 		grantResources(grant).map((uri) => `<code>${escapeHtml(uri)}</code>`).join('')
 	}</dd><dt>${escapeHtml(text.scopes)}</dt><dd>${
 		parseStoredPermissions(grant.scopes).map((token) => `<code>${escapeHtml(token)}</code>`).join('')
 	}</dd></dl></details>`
-	return `<tr><td><strong>${escapeHtml(view.holder)}</strong>${
-		view.mode === null ? '' : `<span class="line">${escapeHtml(view.mode)}</span>`
-	}${chips}${view.confirmation === null ? '' : `<span class="line">${escapeHtml(view.confirmation)}</span>`}${details}</td>
+	return `<tr><td><strong>${escapeHtml(view.holder)}</strong>${view.mode === null ? '' : `<span class="line">${escapeHtml(view.mode)}</span>`}${
+		chips(view.scopes)
+	}${view.actions === null ? '' : `<span class="line">${escapeHtml(text.onlyActions)}</span>${chips(view.actions)}`}${
+		view.confirmation === null ? '' : `<span class="line">${escapeHtml(view.confirmation)}</span>`
+	}${details}</td>
 		<td class="when" data-label="${escapeHtml(text.allowed)}">${allowed}</td>
 		<td class="when" data-label="${escapeHtml(text.lastActive)}">${escapeHtml(lastActive)}</td>
 		<td class="when" data-label="${escapeHtml(text.ends)}">${utc(grant.expires_at)}</td>
