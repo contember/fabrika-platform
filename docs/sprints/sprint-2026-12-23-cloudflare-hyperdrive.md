@@ -924,3 +924,27 @@ different marker than the runner and is refused on that schema. No package CLAUD
   postgres-schema, published-framework and worker-migrations suites 1195 pass (57 files, the Postgres halves ran);
   `packages/check` 523 pass; `packages/cli` 386 pass; the dashboard's `bun run test` 676 + 13 (DOM) pass and its build
   passes; the skill's code and agent-skill suites 38 pass; 0 fail everywhere. Format, lint and typecheck are green.
+
+### Review round 7 (2026-12-23)
+
+- **Main merged** (3 commits, canvas-share only, no conflicts).
+- **P3, the published storage's guard** (`fix(control)`). Verified: the release a platform rolls back to (the storage
+  field release) writes `published_framework_run_id` too, so the guard told nothing about it. What keeps
+  `published_storage` right is that release refusing every new commit of an environment on Postgres and any change of
+  storage. The fleet now reads the column without the guard, 0069's comments say why (content only; the file keeps its
+  name), and the fleet test publishes the way that release does. This replaces round 6's "under the guard".
+- **P3, the 0069 backfill** (`test(control)`). `published-framework.test.ts` seeds snapshots with and without
+  `storage`, one nested in the contract, and NUL and lone-surrogate escapes in contract text, on SQLite and Postgres.
+- **P3, stale docs** (`docs`). Backlog 328 (keep mode refuses before any write; a second `dml_…` role), the work units
+  above (marked superseded in place), the token's least-privilege list (Hyperdrive Edit), ADR-0065 §10 (the 409
+  `operator_database` and the refused suspension) and the data operation refusal's comment.
+- **P3, `CLOUDFLARE_API_TOKEN` in `pipeline`** (`fix(check)`). The checker reads the Cloudflare `defineApp` argument's
+  `pipeline.secrets` and `pipeline.vars` statically and refuses the name (`cloudflare-account-token`). No
+  `validateAccess` refusal: the Cloudflare artifact holds only the config path and the approved access no pipeline
+  names. `release-process.md` lists both refusals that stop an existing Cloudflare application under "Breaking for
+  existing applications on Cloudflare".
+- **P3, the live suite's skip message** (`test(provider-cloudflare)`): `sslmode=require` or stricter, a password of at
+  least 20 characters and CREATEROLE, there and in the root CLAUDE.md.
+- **Tests** (PostgreSQL 18): Control's approval, fleet, published-framework, postgres-schema and migration suites 3053
+  pass (57 files, the Postgres halves ran); `packages/check` 527 pass; `bun test packages/provider-cloudflare` 786 pass,
+  4 skip (live suites); 0 fail. Format, lint and typecheck are green.
