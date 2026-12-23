@@ -141,6 +141,19 @@ function supersedeContract(database: () => SqlDatabase): void {
 		expect(superseded).toEqual([])
 	})
 
+	test('an approval that lost to an earlier one supersedes nothing, though the run is approved', async () => {
+		const older = await create()
+		const approved = await parked()
+		expect(await owned.approve(approved, '{}', '{"principalId":"p-ada"}')).toBe(true)
+		expect(await owned.start(older.id)).toBe(true)
+		expect(await owned.park(older.id, '{}')).toBe(true)
+
+		const superseded: SupersededRun[] = []
+		expect(await owned.approve(approved, '{}', '{"principalId":"p-bob"}', superseded)).toBe(false)
+		expect(await status(older.id)).toEqual({ status: 'awaiting_approval', superseded_by: null })
+		expect(superseded).toEqual([])
+	})
+
 	test('a success written without a live lease supersedes nothing', async () => {
 		const older = await parked()
 		// A success an earlier release recorded, which superseded no parked run.

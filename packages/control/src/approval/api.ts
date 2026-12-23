@@ -217,6 +217,7 @@ export async function completeApprovalUseCase(c: ApprovalUseCaseContext, input: 
 	} finally {
 		await lease.release()
 	}
+	await logSupersededRuns(c, run.id, superseded)
 	await c.auth.audit({
 		action: CONTROL_ACTIONS.ACCESS_APPROVE,
 		resourceType: 'run',
@@ -232,7 +233,6 @@ export async function completeApprovalUseCase(c: ApprovalUseCaseContext, input: 
 		},
 	})
 	if (completes) await c.queue.send({ runId: run.id })
-	await logSupersededRuns(c, run.id, superseded)
 	return await toApprovalDto(c.repositories, await requireClassifiedRun(c, run.id))
 }
 

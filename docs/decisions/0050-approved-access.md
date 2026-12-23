@@ -664,8 +664,8 @@ other snapshot, or any other run, is classified as above.
 An older run therefore never deploys after a newer run of the same environment and lane succeeded. A run has no lane,
 except a `dev` bootstrap, whose lane is its workspace (`runs.lane`), so one workspace's bootstrap never supersedes
 another's. Under the environment's lease, Control fails it with the run-log line `superseded by run <id>`: a run
-still waiting for approval in the same write that records the newer run's approval, or its success when it never waited,
-so it leaves the approval queue and an approval of it is refused; a pending run before it starts, which covers a run the
+still waiting for approval in the same write that records the newer run's approval or its success, so
+it leaves the approval queue and an approval of it is refused; a pending run before it starts, which covers a run the
 queue redelivered late and a parked run approved before the newer deploy went live. Re-running the older commit is a new
 deploy.
 
@@ -673,6 +673,7 @@ A run retired by an approval stays retired when the approved run then fails: the
 one, the person decided for the newer, and the older can be deployed again as a new run. Only the approval that queues
 the run retires: a refusal and the first approval of two retire nothing, and neither does a run that an approval plan, a
 GitHub review or the policy lets through without parking, because nobody decided on that run; its success retires.
+An older run that parks only after the newer one's approval waits until the newer one succeeds.
 
 ### 7. The approval page leads with who gains access
 
