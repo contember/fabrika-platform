@@ -4,7 +4,7 @@ on:
   workflow_call:
     inputs:
       env:
-        description: "Target environment (stage or prod)"
+        description: "Target environment; needs a committed packages/canvas-share/wrangler.<env>.jsonc (prod only today)"
         required: true
         type: string
     # No `secrets:` inputs on purpose. The deploy job below declares
@@ -38,38 +38,22 @@ jobs:
       - name: Build runtime bundles
         run: bun run --filter agent-canvas build
 
-      # Ask oblaka to create/update the Cloudflare resources (R2 bucket,
-      # KV namespace) for this environment and emit a fresh wrangler.jsonc
-      # pointed at them. `--remote` is what triggers the actual CF API
-      # calls; without it oblaka just regenerates the config file locally.
-      - name: Provision Cloudflare resources
-        working-directory: packages/canvas-share
-        env:
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CANVAS_DEPLOY_CLOUDFLARE_API_TOKEN }}
-          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CANVAS_DEPLOY_CLOUDFLARE_ACCOUNT_ID }}
-        run: bunx oblaka oblaka.ts --env ${{ inputs.env }} --remote --state-namespace agent-state-kv
-
-      # Push the bearer token as a Worker secret if it was provided. Using
-      # `secret bulk` lets us set multiple secrets in one API call and
-      # keeps the value out of the generated wrangler.jsonc. Skipped
-      # silently when no token is configured (dev envs).
-      - name: Set worker secrets
-        working-directory: packages/canvas-share
-        env:
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CANVAS_DEPLOY_CLOUDFLARE_API_TOKEN }}
-          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CANVAS_DEPLOY_CLOUDFLARE_ACCOUNT_ID }}
-          SHARE_AUTH_TOKEN: ${{ secrets.SHARE_AUTH_TOKEN }}
-        run: |
-          if [ -z "$SHARE_AUTH_TOKEN" ]; then
-            echo "SHARE_AUTH_TOKEN not set — worker will run in open-share mode"
-            exit 0
-          fi
-          printf '{"SHARE_AUTH_TOKEN":"%s"}\n' "$SHARE_AUTH_TOKEN" \
-            | bunx wrangler secret bulk
-
+      # Deploys the committed wrangler.<env>.jsonc; resources are provisioned by a person
+      # (README, "Provisioning"), so this token needs no right to create or change them.
+      # Secrets ship with the version; one left out keeps its value (open-share mode if never set).
       - name: Deploy worker
         working-directory: packages/canvas-share
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CANVAS_DEPLOY_CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ vars.CANVAS_DEPLOY_CLOUDFLARE_ACCOUNT_ID }}
-        run: bunx wrangler deploy
+          SHARE_AUTH_TOKEN: ${{ secrets.SHARE_AUTH_TOKEN }}
+          DEPLOY_ENV: ${{ inputs.env }}
+        run: |
+          umask 077
+          secrets_file="$RUNNER_TEMP/canvas-share-secrets.json"
+          trap 'rm -f "$secrets_file"' EXIT
+          # A JSON object of the named variables that are set and not empty: an unset secret is not sent.
+          jq -n '[$ARGS.positional[] as $name | {key: $name, value: env[$name]} | select(.value != null and .value != "")] | from_entries' \
+            --args SHARE_AUTH_TOKEN > "$secrets_file"
+          unset SHARE_AUTH_TOKEN
+          bunx wrangler deploy --config "wrangler.$DEPLOY_ENV.jsonc" --secrets-file "$secrets_file"
