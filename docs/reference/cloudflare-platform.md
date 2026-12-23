@@ -226,8 +226,22 @@ Cloudflare's own tools.
   `wrangler.jsonc` and bundles the `cloudflare-postgres` entry with postgres.js under the `workerd` condition (probed
   with `--dry-run`).
 - **Client latency.** Probed locally (2026-12-23, `wrangler dev`, local Hyperdrive, Postgres on the same host): a new
-  client's connection and first statement took 8–17 ms, the next statement on it 0–3 ms. The live suite prints the
+  client's connection and first statement took 5–17 ms, the next statement on it 0–3 ms. The live suite prints the
   same two numbers through Hyperdrive and Smart Placement.
+- **Every new connection sends one catalog query first.** postgres.js's `fetch_types` stays on, because postgres.js
+  3.4.11 never resolves `reserve()` on a fresh pool with it off (porsager/postgres#1219), and `reserve()` resolves only
+  after the query answered: `select b.oid, b.typarray from pg_catalog.pg_type a left join pg_catalog.pg_type b on b.oid
+  = a.typelem where a.typcategory = 'A' group by b.oid, b.typarray order by b.oid`. Each event opens its own client, so
+  each pays it once per connection it opens; Hyperdrive does not cache its answer for the next event. Probed locally
+  (same setup): 1–3 ms of a fresh connection's 5–11 ms reservation. The live suite prints it on its own ("the
+  per-connection type query"), timed on an open connection, beside the reservation it is part of. Backlog 331 drops
+  it once upstream allows.
+- **What the live suite runs in workerd through real Hyperdrive** (`hyperdrive.live.test.ts`), on postgres.js's `cf`
+  build rather than the Node build the local suites use: a relay request whose step writes and reads; a due job the
+  alarm runs to its end, its workload token minted by a stand-in IAM in the Worker; and a job attempt held on a lock
+  past its 5 s limit, whose cancel stops the backend Hyperdrive gave its transaction while the lock still holds, so the
+  lease finishes `failed`. The same steps passed locally under `wrangler dev` with local Hyperdrive over PostgreSQL 18
+  (2026-12-23).
 
 ## R2
 
