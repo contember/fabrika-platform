@@ -122,14 +122,6 @@ export async function writeGeneratedEntry(root: string, runtime: EntryRuntime): 
 	return path
 }
 
-/**
- * The entry of a Cloudflare application on Postgres (`fabrika app build --database=postgres`) and the compiled contract
- * it imports: `writeGeneratedEntry(root, 'cloudflare-postgres')`, under the name the CLI calls.
- */
-export async function writeCloudflarePostgresEntry(root: string): Promise<string> {
-	return await writeGeneratedEntry(root, 'cloudflare-postgres')
-}
-
 /** The compiled contract module source: the artifact's shared encoding (`encodeArtifact`) as one string, verbatim. */
 export function generatedContract(encoded: string): string {
 	return [

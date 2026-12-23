@@ -1507,7 +1507,7 @@ object directly over `bunSqliteStorage` (the IAM binding, the assets, the crash 
 ### On Postgres through Hyperdrive
 
 A config with `database: { kind: 'postgres', … }` gets the `cloudflare-postgres` entry (`generatedEntry`,
-`writeCloudflarePostgresEntry`; `fabrika app build --database=postgres`), which writes the contract module and no
+`writeGeneratedEntry(root, 'cloudflare-postgres')`; `fabrika app build --database=postgres`), which writes the contract module and no
 migrations module: the deployer migrates Postgres
 ([ADR-0065](../../docs/decisions/0065-an-application-on-cloudflare-runs-in-one-durable-object-per-environment.md) §10).
 

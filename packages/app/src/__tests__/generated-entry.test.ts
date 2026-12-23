@@ -8,7 +8,6 @@ import {
 	GENERATED_ENTRY_FILE,
 	GENERATED_MIGRATIONS_FILE,
 	generatedEntry,
-	writeCloudflarePostgresEntry,
 	writeGeneratedEntry,
 } from '@fabrika/app/build'
 import { compileContract, parseEncodedArtifact } from '@fabrika/app/contract'
@@ -105,7 +104,7 @@ describe('the generated entrypoint', () => {
 
 	test('the Postgres entrypoint writes the compiled contract and no migrations module: the deploy applies db/migrations', async () => {
 		await withRoot(applicationFiles('cloudflare-postgres'), async (root) => {
-			const path = await writeCloudflarePostgresEntry(root)
+			const path = await writeGeneratedEntry(root, 'cloudflare-postgres')
 			expect(readFileSync(path, 'utf8')).toBe(generatedEntry('cloudflare-postgres'))
 			expect(existsSync(join(root, GENERATED_CONTRACT_FILE))).toBe(true)
 			expect(existsSync(join(root, GENERATED_MIGRATIONS_FILE))).toBe(false)
