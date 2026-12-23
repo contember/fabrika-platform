@@ -87,6 +87,16 @@ export const nested1 = nested()
 export const nested2 = nested()
 export const nested3 = nested()
 
+/**
+ * A job of a 5 s limit that records a ping: the live suite holds a lock of `pings` past its deadline, and the runner's
+ * cancel must reach the backend Hyperdrive gave its transaction. Due at 03:00 UTC like the others.
+ */
+export const overrun = app.cron('0 3 * * *', { actions: ['notes.write'], limits: { timeoutMs: 5_000 } }).handle(async ({ ctx }) => {
+	await ctx.transaction(async (tx) => {
+		await tx.db.app('notes.write').pings.insert({})
+	})
+})
+
 const ping = app.step({ input: z.strictObject({}), output: z.strictObject({ pings: z.int() }) }).handle(async ({ ctx }) => {
 	await ctx.db.app('notes.write').pings.insert({})
 	return { pings: (await ctx.db.app('notes.read').pings.list()).items.length }

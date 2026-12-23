@@ -14,9 +14,32 @@ export interface HyperdriveProbeReport {
 	readonly setConfig: { readonly inside: string; readonly after: readonly string[] }
 	/** The lease fence's `pg_backend_pid()` and `xact_start`, then the cancel by them from another connection. */
 	readonly cancel: { readonly sqlstate: string; readonly waitedMs: number; readonly matched: boolean }
-	/** Per fresh client: connecting plus the first statement, and the next statement on the same client, in ms. */
-	readonly latency: { readonly first: readonly number[]; readonly next: readonly number[] }
+	/**
+	 * Per fresh client, in ms: connecting plus the first statement (`first`), of which the reservation alone (`reserve`:
+	 * the connection, and postgres.js's type query before it resolves); the next statement on the same client (`next`);
+	 * and the type query postgres.js sends on every new connection (`fetch_types`), timed on its own on that open one
+	 * (`types`).
+	 */
+	readonly latency: {
+		readonly first: readonly number[]
+		readonly reserve: readonly number[]
+		readonly next: readonly number[]
+		readonly types: readonly number[]
+	}
 }
+
+/**
+ * The query postgres.js 3.4.11 (`cf/src/connection.js`, `fetchArrayTypes`) sends on every new connection while
+ * `fetch_types` is on, which the runtime keeps on (porsager/postgres#1219), copied so its own cost can be timed.
+ */
+const FETCH_TYPES_QUERY = `
+      select b.oid, b.typarray
+      from pg_catalog.pg_type a
+      left join pg_catalog.pg_type b on b.oid = a.typelem
+      where a.typcategory = 'A'
+      group by b.oid, b.typarray
+      order by b.oid
+    `
 
 type Row = Readonly<Record<string, unknown>>
 
@@ -53,16 +76,29 @@ const sqlstateOf = (error: unknown): string => {
 async function searchPathAndLatency(connectionString: string): Promise<Pick<HyperdriveProbeReport, 'latency'> & { schemas: string[] }> {
 	const schemas: string[] = []
 	const first: number[] = []
+	const reserve: number[] = []
 	const next: number[] = []
+	const types: number[] = []
 	for (let sample = 0; sample < SAMPLES; sample++) {
 		const client = connectHyperdrive(connectionString)
 		try {
 			// Date.now() advances across I/O in a Worker, so it times the round trips and nothing else.
 			const started = Date.now()
-			const [row] = await statement(client, 'select current_schema() as schema')
+			const connection = await client.reserve()
+			const reserved = Date.now()
+			let row: Row | undefined
+			try {
+				;[row] = await rows(connection.unsafe('select current_schema() as schema'))
+			} finally {
+				connection.release()
+			}
 			const connected = Date.now()
 			await statement(client, 'select 1 as one')
-			next.push(Date.now() - connected)
+			const nextDone = Date.now()
+			await statement(client, FETCH_TYPES_QUERY)
+			types.push(Date.now() - nextDone)
+			next.push(nextDone - connected)
+			reserve.push(reserved - started)
 			first.push(connected - started)
 			schemas.push(text(row, 'schema'))
 		} finally {
@@ -79,7 +115,7 @@ async function searchPathAndLatency(connectionString: string): Promise<Pick<Hype
 			}
 		}),
 	)
-	return { schemas: [...schemas, ...concurrent], latency: { first, next } }
+	return { schemas: [...schemas, ...concurrent], latency: { first, reserve, next, types } }
 }
 
 async function transactionAndSetting(

@@ -22,23 +22,37 @@
 // permission; that the pinned wrangler deploys `hyperdrive` and `placement: { mode: 'smart' }`; the provisioning over
 // TLS as a CREATEROLE role; and from inside the Worker: the runtime role's `search_path` across fresh pooled connections,
 // a transaction over several awaits, `set_config(…, true)` leaving nothing behind, the lease fence's pid and the cancel by
-// it, the application booting and its job object's startup repair writing to Postgres. It prints the per-request client
-// latency it measured.
+// it, the application booting and its job object's startup repair writing to Postgres. Then the application itself, in
+// workerd over postgres.js's `cf` build and real Hyperdrive: a relay request whose step writes and reads; a job the
+// alarm runs to its end (a stand-in IAM in the Worker mints its token); and a job attempt held on a lock the test holds
+// past its 5 s limit, which the runner's cancel stops on the backend Hyperdrive gave its transaction while the lock still
+// holds. It prints the per-request client latency it measured, and separately the cost of the type query postgres.js
+// sends on every new connection (`fetch_types`, kept on for porsager/postgres#1219).
 //
 // The token and both URLs are read here and passed to the clients only. They are never logged, never asserted on, and
 // never in a message: a failed command prints its exit code and stderr, which wrangler writes without them.
 
 import { CLOUDFLARE_DATABASE_BINDING } from '@fabrika/app/build'
 import { parseEncodedArtifact } from '@fabrika/app/contract'
-import { canonicalArtifactDigest, contractWorkloads, workloadKeyVariable } from '@fabrika/auth-core'
+import {
+	canonicalArtifactDigest,
+	compileEndpointTable,
+	contractWorkloads,
+	ENDPOINT_HEADER,
+	endpointDigest,
+	formatEndpointHeader,
+	planEndpoint,
+	workloadKeyVariable,
+} from '@fabrika/auth-core'
 import { FRAMEWORK_MIGRATION_BUNDLE, FRAMEWORK_MIGRATIONS } from '@fabrika/db/migrations'
-import { dropApplicationDatabase, provisionApplicationDatabase } from '@fabrika/platform-node'
+import { type ApplicationRuntimeCredential, dropApplicationDatabase, provisionApplicationDatabase } from '@fabrika/platform-node'
 import { SQL } from 'bun'
 import { describe, expect, test } from 'bun:test'
 import { cpSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { findHyperdriveConfig, hyperdriveConfigs, PENDING_HYPERDRIVE_ID, SMART_PLACEMENT, writeHyperdriveConfig } from '../database'
 import { CF_API, cloudflareResult, type WorkerSecretsOptions } from '../worker-secrets'
+import type { LiveWorkload } from './helpers/hyperdrive-live-iam'
 import type { HyperdriveProbeReport } from './helpers/hyperdrive-probe'
 
 const ACCOUNT_VAR = 'FABRIKA_LIVE_CF_ACCOUNT_ID'
@@ -76,6 +90,8 @@ const FIXTURE = join(REPO, 'packages', 'app', 'src', '__tests__', 'cloudflare-po
 const CLI = join(REPO, 'packages', 'cli', 'src', 'index.ts')
 const WRANGLER = join(REPO, 'packages', 'provider-cloudflare', 'node_modules', '.bin', 'wrangler')
 const PROBE = join(import.meta.dir, 'helpers', 'hyperdrive-probe.ts')
+const LIVE_IAM = join(import.meta.dir, 'helpers', 'hyperdrive-live-iam.ts')
+const ISSUER = 'https://iam.invalid'
 
 const signal = (): AbortSignal => AbortSignal.timeout(STEP_MS)
 
@@ -92,7 +108,11 @@ export const vocabulary = defineVocabulary({
 
 /** One world for the whole isolate: the fixture registers one per test. */
 const WORLD = `import { defineDeps } from '@fabrika/app/implement'
-export interface CfpgWorld { readonly runs: { readonly job: string; readonly notes: number }[]; hold?: () => Promise<void> }
+export interface CfpgWorld {
+	readonly runs: { readonly job: string; readonly notes: number }[]
+	hold?: () => Promise<void>
+	inside?: () => Promise<void>
+}
 export const WORLD_VARIABLE = 'CFPG_WORLD'
 const world: CfpgWorld = { runs: [] }
 export const registerWorld = (_world: CfpgWorld): string => 'live'
@@ -112,12 +132,14 @@ export default defineApp({ id: '${APP}', database: { kind: 'postgres', provision
 `
 
 /**
- * The deployed module: the generated entry, with an IAM stand-in (no workload token is minted, so no job runs to its end;
- * the startup repair and the leases need none) and one probe route, which answers only to the proxy secret.
+ * The deployed module: the generated entry, with an IAM stand-in that mints the workload tokens of `workloads` (so a job
+ * runs to its end) and one probe route, which answers only to the proxy secret.
  */
-const LIVE_ENTRY = `import entry, { FabrikaApplication as JobObject, FabrikaService, FabrikaServiceEgress } from './fabrika/entry.generated'
+const liveEntry = (workloads: readonly LiveWorkload[]): string =>
+	`import entry, { FabrikaApplication as JobObject, FabrikaService, FabrikaServiceEgress } from './fabrika/entry.generated'
 import { hyperdriveProbe } from ${JSON.stringify(PROBE)}
-const iam = { getJwks: async () => ({ keys: [] }), mintFromKey: async () => { throw new Error('the live test mints no workload token') } }
+import { liveIam } from ${JSON.stringify(LIVE_IAM)}
+const iam = liveIam(${JSON.stringify(ISSUER)}, ${JSON.stringify(`${APP}@${ENVIRONMENT}`)}, ${JSON.stringify(workloads)})
 const withIam = (env) => ({ ...env, IAM: iam })
 export class FabrikaApplication extends JobObject { constructor(state, env) { super(state, withIam(env)) } }
 export { FabrikaService, FabrikaServiceEgress }
@@ -171,6 +193,114 @@ async function eventually<T>(read: () => Promise<T>, done: (value: T) => boolean
 		const value = await read()
 		if (done(value) || Date.now() > deadline) return value
 		await Bun.sleep(2_000)
+	}
+}
+
+/** The runtime role, straight to Postgres over TLS: it writes wakes as the framework does and holds the test's lock. */
+const runtimeSql = (runtime: ApplicationRuntimeCredential): SQL =>
+	new SQL({
+		adapter: 'postgres',
+		hostname: runtime.host,
+		port: runtime.port,
+		database: runtime.database,
+		username: runtime.user,
+		password: runtime.password,
+		tls: true,
+		max: 1,
+	})
+
+/** A wake of `job` due at the database's now, written behind the framework's back: the alarm's refresh finds it. */
+const dueNow = (sql: SQL, job: string): Promise<unknown> =>
+	sql.unsafe(
+		`insert into fabrika_wakes (id, job, due_at, reason) values (gen_random_uuid(), $1, (extract(epoch from clock_timestamp()) * 1000)::bigint, 'claim')`,
+		[job],
+	)
+
+interface LeaseRow {
+	readonly holder: string | null
+	readonly status: string | null
+}
+
+const leaseOf = async (sql: SQL, job: string): Promise<LeaseRow> => {
+	const [row] = await sql.unsafe('select holder, last_status as status from fabrika_job_leases where job = $1', [job])
+	const holder = field(row, 'holder')
+	const status = field(row, 'status')
+	return { holder: typeof holder === 'string' ? holder : null, status: typeof status === 'string' ? status : null }
+}
+
+const pingCount = async (sql: SQL): Promise<number> => {
+	// The probe's own rows too: the relay's step counts every ping.
+	const [row] = await sql.unsafe('select count(*)::int as n from pings')
+	return Number(field(row, 'n'))
+}
+
+/**
+ * What the application does in workerd over real Hyperdrive, through the framework rather than the probe: a relay's
+ * step writes and reads; a due job runs from the alarm to its end; and an attempt that outlives its limit on a lock is
+ * cancelled on the backend Hyperdrive gave its transaction, while the lock still holds.
+ */
+async function applicationOnHyperdrive(
+	workerOrigin: string,
+	artifact: ReturnType<typeof parseEncodedArtifact>,
+	runtime: ApplicationRuntimeCredential,
+): Promise<void> {
+	const sql = runtimeSql(runtime)
+	try {
+		// A request: the relay's step inserts a ping and counts them, in its own transaction on the request's client.
+		const plan = planEndpoint(compileEndpointTable(artifact), 'POST', '/hook/ping')
+		if (plan.outcome !== 'endpoint') throw new Error('the fixture has no relay at /hook/ping')
+		const relayed = await globalThis.fetch(`${workerOrigin}/hook/ping`, {
+			method: 'POST',
+			headers: {
+				[ENDPOINT_HEADER]: formatEndpointHeader(plan.endpoint.id, endpointDigest(artifact, plan.endpoint)),
+				'Content-Type': 'application/json',
+			},
+			body: '{}',
+			redirect: 'manual',
+		})
+		const answer: unknown = await relayed.json()
+		console.info(`hyperdrive.live: the relay request answered ${relayed.status} ${JSON.stringify(answer)}`)
+		expect(relayed.status).toBe(200)
+		const pinged = await pingCount(sql)
+		expect(pinged).toBeGreaterThan(0)
+		expect(Number(field(answer, 'pings'))).toBe(pinged)
+
+		// A job the alarm runs to its end: `tally` reads the notes under its workload token.
+		const wokenAt = Date.now()
+		await dueNow(sql, 'tally')
+		const tally = await eventually(() => leaseOf(sql, 'tally'), (lease) => lease.holder === null && lease.status === 'succeeded', 180_000)
+		console.info(`hyperdrive.live: the alarm ran tally to ${String(tally.status)} ${Math.round((Date.now() - wokenAt) / 1000)} s after its wake`)
+		expect(tally.status).toBe('succeeded')
+
+		// A fence cancel: `overrun`'s insert waits on the test's lock past its 5 s limit; the runner cancels that backend.
+		const holder = runtimeSql(runtime)
+		const locked = await holder.reserve()
+		try {
+			await locked.unsafe('begin')
+			await locked.unsafe('lock table pings in access exclusive mode')
+			const waiters = async (): Promise<number[]> =>
+				[...await sql.unsafe(`select pid from pg_stat_activity where usename = current_user and wait_event_type = 'Lock'`)].map((row) =>
+					Number(field(row, 'pid'))
+				)
+			await dueNow(sql, 'overrun')
+			const waiting = await eventually(waiters, (pids) => pids.length > 0, 180_000)
+			console.info(`hyperdrive.live: overrun's attempt waits on the lock (${waiting.length} backend)`)
+			expect(waiting).toHaveLength(1)
+			expect(await eventually(waiters, (pids) => pids.length === 0, 60_000)).toEqual([])
+			// The lock still holds: the cancel stopped the waiting backend, not the holder.
+			expect([...await locked.unsafe('select 1 as one')]).toEqual([{ one: 1 }])
+			const overrun = await eventually(() => leaseOf(sql, 'overrun'), (lease) => lease.holder === null && lease.status !== null, 60_000)
+			console.info(`hyperdrive.live: overrun's lease finished ${String(overrun.status)} while the lock held`)
+			expect(overrun).toEqual({ holder: null, status: 'failed' })
+		} finally {
+			await locked.unsafe('rollback').catch(() => undefined)
+			locked.release()
+			await holder.close()
+		}
+		// Its attempt was cancelled before its insert committed: no ping was added.
+		expect(await pingCount(sql)).toBe(pinged)
+	} finally {
+		await sql.close()
 	}
 }
 
@@ -281,20 +411,22 @@ describe.skipIf(live === null)('an application on Postgres through Hyperdrive, a
 				'fabrika app build',
 				run(['bun', CLI, 'app', 'build', '--provider=cloudflare', '--config=fabrika.config.ts', '--database=postgres'], root, {}),
 			)
-			writeFileSync(join(root, 'live-entry.ts'), LIVE_ENTRY)
 			const generated: unknown = await import(join(root, 'fabrika', 'contract.generated.ts'))
 			const approved = field(generated, 'approvedContract')
 			if (typeof approved !== 'string') throw new Error('the build wrote no approved contract')
 			const artifact = parseEncodedArtifact(JSON.parse(approved))
+			const workloads: LiveWorkload[] = contractWorkloads(artifact).map((workload) => ({
+				...workload,
+				key: `px_live_${workload.kind}_${workload.name}`,
+			}))
+			writeFileSync(join(root, 'live-entry.ts'), liveEntry(workloads))
 			const proxySecret = Array.from(crypto.getRandomValues(new Uint8Array(32)), (byte) => byte.toString(16).padStart(2, '0')).join('')
 			const vars: Record<string, string> = {
 				FABRIKA_IAM_APP_ID: `${APP}@${ENVIRONMENT}`,
-				FABRIKA_IAM_ISSUER: 'https://iam.invalid',
+				FABRIKA_IAM_ISSUER: ISSUER,
 				FABRIKA_CONTRACT_DIGEST: canonicalArtifactDigest(artifact),
 				FABRIKA_PROXY_SECRET: proxySecret,
-				...Object.fromEntries(
-					contractWorkloads(artifact).map((workload) => [workloadKeyVariable(workload.kind, workload.name), `px_live_${workload.name}`]),
-				),
+				...Object.fromEntries(workloads.map((workload) => [workloadKeyVariable(workload.kind, workload.name), workload.key])),
 			}
 
 			bucket = `${PREFIX}-files`
@@ -382,14 +514,24 @@ describe.skipIf(live === null)('an application on Postgres through Hyperdrive, a
 				expect(report.cancel.waitedMs).toBeLessThan(10_000)
 			}
 			const first = reports.flatMap((report) => report.latency.first)
+			const reserve = reports.flatMap((report) => report.latency.reserve)
 			const next = reports.flatMap((report) => report.latency.next)
+			const types = reports.flatMap((report) => report.latency.types)
 			console.info(
 				`hyperdrive.live: a fresh client's connect and first statement: median ${median(first)} ms, p95 ${
 					percentile95(first)
 				} ms (${first.length} samples)`,
 			)
 			console.info(`hyperdrive.live: the next statement on it: median ${median(next)} ms, p95 ${percentile95(next)} ms`)
+			console.info(
+				`hyperdrive.live: postgres.js's per-connection type query (fetch_types), on its own on an open connection: median ${median(types)} ms, p95 ${
+					percentile95(types)
+				} ms; it is part of a fresh connection's reserve, median ${median(reserve)} ms, p95 ${percentile95(reserve)} ms`,
+			)
 			console.info(`hyperdrive.live: a whole probe request from here: ${roundTrips.map((ms) => Math.round(ms)).join(', ')} ms`)
+
+			// ─── The application in workerd: a request, an alarm's job, a fence cancel ──
+			await applicationOnHyperdrive(workerOrigin, artifact, database.runtime)
 		} finally {
 			const left: string[] = []
 			if (worker !== null) {
