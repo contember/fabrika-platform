@@ -154,6 +154,9 @@ const lastProperty = (object: AstNode, key: string): AstNode | undefined => {
 	return found
 }
 
+/** The keys of a Postgres choice, as `configDatabase` in @fabrika/provider-cloudflare takes them. */
+const DATABASE_KEYS: ReadonlySet<string> = new Set(['kind', 'provisioningSecret'])
+
 /** The secret a `database` property names when it states `{ kind: 'postgres', provisioningSecret: '<SECRET>' }`, else why not. */
 const postgresChoice = (graph: ModuleGraph, located: Located): { readonly secret: string } | { readonly problem: string } => {
 	const property = located.node
@@ -164,6 +167,11 @@ const postgresChoice = (graph: ModuleGraph, located: Located): { readonly secret
 	const properties = children(database.node, 'properties')
 	if (properties.some((item) => item?.type !== 'Property' || item['computed'] === true)) {
 		return { problem: 'spreads another object or has a computed key' }
+	}
+	// The deploy's own read (`configDatabase`) takes exactly these two keys: any other would publish a storage the deploy
+	// then refuses. The key is the checkout's text, which stays out of Control's run log, so the problem does not quote it.
+	if (properties.some((item) => item === null || !DATABASE_KEYS.has(staticKey(item, 'key') ?? ''))) {
+		return { problem: 'has a key other than `kind` and `provisioningSecret`' }
 	}
 	const kind = lastProperty(database.node, 'kind')
 	const named = kind === undefined ? undefined : child(kind, 'value')
