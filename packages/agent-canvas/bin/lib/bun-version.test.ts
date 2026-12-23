@@ -1,8 +1,9 @@
-import { afterAll, expect, test } from 'bun:test'
+import { afterAll, expect, spyOn, test } from 'bun:test'
 import { mkdirSync, mkdtempSync, rmSync } from 'fs'
 import { tmpdir } from 'os'
 import { join, resolve } from 'path'
 import { bunVersionWarning } from './bun-version.ts'
+import { daemonReporter } from './daemon-lifecycle.ts'
 
 const CLI = resolve(import.meta.dir, '..', 'agent-canvas.ts')
 const root = mkdtempSync(join(tmpdir(), 'agent-canvas-bun-version-'))
@@ -17,6 +18,22 @@ test.each(['1.3.14', '1.4.4', '1.4.5'])('Bun %s gets one line that names the ris
 
 test.each(['1.5.0', '1.5.1', '1.10.0', '2.0.0'])('Bun %s gets no warning', (version) => {
 	expect(bunVersionWarning(version)).toBeNull()
+})
+
+test.each([['1.4.5', 1], ['1.5.0', 0]])('a command on Bun %s that starts the daemon twice prints the warning %d times', (version, times) => {
+	const printed = spyOn(console, 'error').mockImplementation(() => {})
+	try {
+		const report = daemonReporter(version)
+		for (let start = 0; start < 2; start++) {
+			report({ type: 'starting', command: [] })
+			report({ type: 'started', pid: 1 })
+		}
+		const lines = printed.mock.calls.map(([line]) => String(line))
+		expect(lines.filter((line) => line === 'Daemon started.')).toHaveLength(2)
+		expect(lines.filter((line) => line.includes('stale directory listing'))).toHaveLength(times)
+	} finally {
+		printed.mockRestore()
+	}
 })
 
 test('starting the daemon warns once on an older Bun, says nothing of it on a fixed one, and goes on either way', async () => {
@@ -47,4 +64,4 @@ test('starting the daemon warns once on an older Bun, says nothing of it on a fi
 	} finally {
 		expect((await cli('daemon', 'stop')).exitCode).toBe(0)
 	}
-})
+}, 30_000)

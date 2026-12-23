@@ -32,8 +32,9 @@ This installs:
 - A `SessionStart` hook that sets up session IDs automatically
 
 **Requires the [Bun](https://bun.sh/) runtime, 1.5.0 or newer recommended.** On an older Bun the CLI prints a warning when
-it starts the daemon, and goes on: a push that queues behind another may work from a stale directory listing and not find a
-file created in between ([oven-sh/bun#49710](https://github.com/oven-sh/bun/issues/49710)).
+it starts the daemon, and goes on: a push right behind another may work from a stale directory listing and not find a
+just-created file that the canvas imports ([oven-sh/bun#49710](https://github.com/oven-sh/bun/issues/49710)). Pushing again
+helps. After an upgrade of Bun, `bunx agent-canvas daemon restart` runs the daemon on it.
 
 ## Usage in Claude Code
 
