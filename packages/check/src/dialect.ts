@@ -1,4 +1,4 @@
-import { isProvisioningSecretName } from '@fabrika/auth-core'
+import { CLOUDFLARE_ACCOUNT_TOKEN, isProvisioningSecretName } from '@fabrika/auth-core'
 import { type AstNode, child, children, identifierName, type ParsedModule, parseModule, staticKey, stringField } from './ast'
 import { type Located, ModuleGraph, objectEntries, unwrapValue } from './graph'
 import { CONFIG_FILE } from './layout'
@@ -91,9 +91,6 @@ const cloudflareDefineApp = (files: ReadonlyMap<string, string>): { readonly gra
 	const argument = children(call.node, 'arguments')[0]
 	return argument === undefined || argument === null ? { graph } : { graph, argument: { module: call.module, node: argument } }
 }
-
-/** The account token the Cloudflare platform deploys with, which no application may declare as its own value. */
-export const CLOUDFLARE_ACCOUNT_TOKEN = 'CLOUDFLARE_API_TOKEN'
 
 /**
  * The lists of `pipeline` in a Cloudflare `fabrika.config.ts` that name `CLOUDFLARE_API_TOKEN`: `secrets`, `vars` or

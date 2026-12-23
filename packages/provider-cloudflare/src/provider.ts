@@ -20,6 +20,7 @@ import {
 	appEnvironmentId,
 	type ApplicationObjects,
 	type AppSchema,
+	CLOUDFLARE_ACCOUNT_TOKEN,
 	connectVariables,
 	type ContractArtifact,
 	contractDigest,
@@ -92,7 +93,7 @@ import {
 	servesServices,
 } from './contract-support'
 import { assertCustomDomainsOwned } from './custom-domains'
-import { assertNoAccountToken, assertProvisioningCredentialKept, hyperdriveConfigName, PENDING_HYPERDRIVE_ID, SMART_PLACEMENT } from './database'
+import { assertProvisioningCredentialKept, hyperdriveConfigName, PENDING_HYPERDRIVE_ID, SMART_PLACEMENT } from './database'
 import { deployOrder } from './deploy-order'
 import { filesBucketName, filesBucketRemote } from './files-bucket'
 import { assertNoForeignReferences, type ForeignReferenceReads, foreignReferenceReads } from './foreign-references'
@@ -124,7 +125,7 @@ import { proxyScriptName } from './worker-secrets'
 const CANCELLED = 'deploy cancelled'
 
 /** Every credential the platform hands the executor. The checkout's own build step must inherit none of them. */
-export const PLATFORM_CREDENTIAL_NAMES: readonly string[] = ['CLOUDFLARE_API_TOKEN', 'CLOUDFLARE_ACCOUNT_ID', 'FABRIKA_IAM_PROVISIONING_KEY']
+export const PLATFORM_CREDENTIAL_NAMES: readonly string[] = [CLOUDFLARE_ACCOUNT_TOKEN, 'CLOUDFLARE_ACCOUNT_ID', 'FABRIKA_IAM_PROVISIONING_KEY']
 
 /**
  * What the checkout's build step gets of the run's values, over what it inherits: the secrets and vars the checkout's
@@ -205,6 +206,18 @@ const PLATFORM_BINDINGS: ReadonlySet<string> = new Set([
 	CLOUDFLARE_VERSION_BINDING,
 	CLOUDFLARE_DATABASE_BINDING,
 ])
+
+/**
+ * No application declares the account's token as its own secret or variable: a local deploy reads declared values from
+ * the process environment, where that name finds the operator's token, and would upload it into the Worker.
+ */
+export const assertNoAccountToken = (declared: { readonly secrets: readonly string[]; readonly vars: readonly string[] }): void => {
+	if (declared.secrets.includes(CLOUDFLARE_ACCOUNT_TOKEN) || declared.vars.includes(CLOUDFLARE_ACCOUNT_TOKEN)) {
+		throw new Error(
+			`cloudflare: \`${CLOUDFLARE_ACCOUNT_TOKEN}\` is the name of the account token the platform deploys with; an application's secret or variable takes another name`,
+		)
+	}
+}
 
 /** An application never names a variable only the platform writes, whether or not this deploy writes it. */
 const assertNoFrameworkVariables = (config: CloudflareAppConfig, application: Worker, run: ApplicationTarget): void => {

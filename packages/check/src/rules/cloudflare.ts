@@ -1,6 +1,6 @@
 import { CLOUDFLARE_MAX_JOB_SEGMENT_MS } from '@fabrika/app/contract'
-import { type ContractArtifact, type DeclaredEgress, PUBLIC_EGRESS } from '@fabrika/auth-core'
-import { type ApplicationDialect, CLOUDFLARE_ACCOUNT_TOKEN } from '../dialect'
+import { CLOUDFLARE_ACCOUNT_TOKEN, type ContractArtifact, type DeclaredEgress, PUBLIC_EGRESS } from '@fabrika/auth-core'
+import type { ApplicationDialect } from '../dialect'
 import type { Finding } from '../finding'
 import { CONFIG_FILE, CONTRACT_FILE } from '../layout'
 

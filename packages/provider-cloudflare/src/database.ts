@@ -185,18 +185,3 @@ export const assertProvisioningCredentialKept = (exposure: ProvisioningExposure)
 		)
 	}
 }
-
-/** The account's own credential in the executor's environment, which a local deploy reads declared values from. */
-export const PLATFORM_ACCOUNT_TOKEN = 'CLOUDFLARE_API_TOKEN'
-
-/**
- * No application declares the account's token as its own secret or variable: a local deploy reads declared values from
- * the process environment, where that name finds the operator's token, and would upload it into the Worker.
- */
-export const assertNoAccountToken = (declared: { readonly secrets: readonly string[]; readonly vars: readonly string[] }): void => {
-	if (declared.secrets.includes(PLATFORM_ACCOUNT_TOKEN) || declared.vars.includes(PLATFORM_ACCOUNT_TOKEN)) {
-		throw new Error(
-			`cloudflare: \`${PLATFORM_ACCOUNT_TOKEN}\` is the name of the account token the platform deploys with; an application's secret or variable takes another name`,
-		)
-	}
-}

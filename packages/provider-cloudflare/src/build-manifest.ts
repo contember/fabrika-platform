@@ -2,6 +2,7 @@
 // writes this manifest beside the bundle; the deploy reads it as data and never imports anything the build produced.
 // Oblaka-free, so the runner's own entry can read the layout.
 
+import { isProvisioningSecretName } from '@fabrika/auth-core'
 import { lstat, readdir, readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { z } from 'zod'
@@ -58,7 +59,7 @@ const migrationFiles = z.array(z.string().regex(MIGRATION_FILE)).max(10_000)
  */
 const buildDatabaseSchema = z.object({
 	kind: z.literal('postgres'),
-	provisioningSecret: z.string().regex(/^[A-Za-z_][A-Za-z0-9_]{0,127}$/),
+	provisioningSecret: z.string().refine(isProvisioningSecretName),
 	migrations: z.object({ app: migrationFiles, framework: migrationFiles }).strict(),
 }).strict()
 

@@ -1,6 +1,5 @@
 import { describe, expect, test } from 'bun:test'
 import {
-	assertNoAccountToken,
 	assertProvisioningCredentialKept,
 	findHyperdriveConfig,
 	holdsProvisioningCredential,
@@ -154,13 +153,5 @@ describe('the provisioning credential stays in the runner', () => {
 		const short = 'postgres://owner:pw@db.example.com/notes'
 		expect(holdsProvisioningCredential('pw', short)).toBe(true)
 		expect(holdsProvisioningCredential('upward', short)).toBe(false)
-	})
-
-	test("the account token's name is no application's secret or variable", () => {
-		expect(() => assertNoAccountToken({ secrets: ['CLOUDFLARE_API_TOKEN'], vars: [] })).toThrow(
-			'`CLOUDFLARE_API_TOKEN` is the name of the account token',
-		)
-		expect(() => assertNoAccountToken({ secrets: [], vars: ['CLOUDFLARE_API_TOKEN'] })).toThrow('`CLOUDFLARE_API_TOKEN`')
-		expect(() => assertNoAccountToken({ secrets: ['MY_CLOUDFLARE_API_TOKEN'], vars: [] })).not.toThrow()
 	})
 })

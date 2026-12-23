@@ -6,6 +6,7 @@ import {
 	FABRIKA_PROXY_SECRET,
 	parseAppEnvironmentId,
 } from '@fabrika/auth-core'
+import { CONFIG_FILE } from '@fabrika/check/contract'
 import type {
 	ControlProvider,
 	JsonValue,
@@ -524,9 +525,6 @@ const rollbackCodeUpdate = async (
 /** The application's database as an approved access names it: Postgres through Hyperdrive, or its Durable Object's SQLite. */
 const accessStorage = (access: ProviderApprovedAccess): 'sqlite' | 'postgres' => access.storage ?? 'sqlite'
 
-/** The config Control reads the storage from: `fabrika.config.ts` at the application's root. */
-const ROOT_CONFIG = 'fabrika.config.ts'
-
 /**
  * Refuse a candidate whose database the environment cannot serve, before it publishes (`validateAccess`):
  * - a contract that owns its database: Cloudflare runs no application's own database chain (ADR-0098 rule 8);
@@ -545,18 +543,18 @@ const validateStorage = (environment: ProviderEnvironment, access: ProviderAppro
 	const storage = accessStorage(access)
 	if (storage === 'postgres') {
 		if (access.provisioningSecret === undefined) {
-			throw new Error(`cloudflare: Control read Postgres from ${ROOT_CONFIG} without the name of its provisioning secret`)
+			throw new Error(`cloudflare: Control read Postgres from ${CONFIG_FILE} without the name of its provisioning secret`)
 		}
 		const release = applicationRelease(access)
 		if (!servesPostgresDatabase(release)) {
 			throw new Error(
-				`cloudflare: @fabrika/app ${release} cannot run on Postgres through Hyperdrive; raise its pin to ${POSTGRES_DATABASE_SINCE} or later, or remove \`database\` from ${ROOT_CONFIG}`,
+				`cloudflare: @fabrika/app ${release} cannot run on Postgres through Hyperdrive; raise its pin to ${POSTGRES_DATABASE_SINCE} or later, or remove \`database\` from ${CONFIG_FILE}`,
 			)
 		}
 		const { configPath } = decodeEnvelope('artifact', 'cloudflare', environment.artifact, cloudflareArtifactCodec)
-		if (checkoutRelativeDirectory(configPath) !== ROOT_CONFIG) {
+		if (checkoutRelativeDirectory(configPath) !== CONFIG_FILE) {
 			throw new Error(
-				`cloudflare: environment \`${environment.env}\` deploys the config \`${configPath}\`, and Control reads the database from \`${ROOT_CONFIG}\` at the application's root: an environment on Postgres deploys that config`,
+				`cloudflare: environment \`${environment.env}\` deploys the config \`${configPath}\`, and Control reads the database from \`${CONFIG_FILE}\` at the application's root: an environment on Postgres deploys that config`,
 			)
 		}
 	}
