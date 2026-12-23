@@ -178,6 +178,12 @@ export interface RunnerApprovedAccess {
 	 * this object is strict, it refuses the job instead.
 	 */
 	readonly namePrefix?: string
+	/**
+	 * `postgres` when the approved snapshot keeps the application's data in Postgres through Hyperdrive instead of its
+	 * Durable Object's SQLite (`ProviderApprovedAccess.storage`). Absent for SQLite. A runner older than the field refuses
+	 * such a job, since this object is strict, rather than deploy a Postgres application onto SQLite. Nothing acts on it yet.
+	 */
+	readonly storage?: 'postgres'
 }
 
 export const runnerApprovedAccessSchema = z.object({
@@ -188,6 +194,7 @@ export const runnerApprovedAccessSchema = z.object({
 	checker: z.string().regex(FRAMEWORK_RELEASE_PATTERN).optional(),
 	isolatedBuild: z.literal(true).optional(),
 	namePrefix: z.string().min(1).refine(isNamePrefix).optional(),
+	storage: z.literal('postgres').optional(),
 })
 	.strict()
 	.transform((access, context): RunnerApprovedAccess => {
@@ -204,6 +211,7 @@ export const runnerApprovedAccessSchema = z.object({
 			...(access.checker === undefined ? {} : { checker: access.checker }),
 			...(access.isolatedBuild === undefined ? {} : { isolatedBuild: access.isolatedBuild }),
 			...(access.namePrefix === undefined ? {} : { namePrefix: access.namePrefix }),
+			...(access.storage === undefined ? {} : { storage: access.storage }),
 		}
 	})
 
