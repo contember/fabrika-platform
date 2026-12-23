@@ -14,7 +14,6 @@ import {
 	type OpsTarget,
 	recordedMaintenance,
 	REHEARSAL_FAILED_CODE,
-	startBackup,
 	startRecovery,
 } from '../data-operations'
 import { type ControlRepositories, createControlRepositories } from '../db'
@@ -22,6 +21,7 @@ import { runLeaseKey } from '../lease'
 import { VaultOpsKeys } from '../ops-key'
 import { executeDeploy, type RunDeps } from '../run-lifecycle'
 import { VaultSecretResolver } from '../secret-resolver'
+import { takeBackup } from './helpers/backup'
 import { memoryCommits } from './helpers/commits'
 import { healthOnly } from './helpers/contracts'
 import { createHarness } from './helpers/harness'
@@ -292,7 +292,7 @@ for (const backend of backends) {
 			const { b, fake, state, deps, run, deployFirst, backups } = await open()
 			await deployFirst()
 			const daily = { repositories: b.repositories, lock: new SqlDeployLocks(b.db), ops: fake, provider: deps().provider }
-			expect(await startBackup(daily, { ...TARGET, actor: 'schedule' })).toMatchObject({ result: 'succeeded' })
+			expect(await takeBackup(daily, { ...TARGET, actor: 'schedule' })).toMatchObject({ result: 'succeeded' })
 			const [basis] = await backups()
 			expect(basis).toMatchObject({ pre_migration: 0, rehearsal: 'passed' })
 			fake.sent.length = 0

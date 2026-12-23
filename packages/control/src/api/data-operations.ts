@@ -11,6 +11,7 @@ import {
 	type HeldOperation,
 	type OperationDeploys,
 	type OpsTransport,
+	startBackup,
 	startImport,
 	startMaintenance,
 	startRecovery,
@@ -44,9 +45,11 @@ export interface DataUseCaseContext {
 
 export async function startDataOperationUseCase(c: DataUseCaseContext, input: StartDataOperationInput): Promise<DataOperationDto> {
 	await requireDataEnvironment(c, CONTROL_ACTIONS.DATA_MANAGE, input.appId, input.env)
-	if (input.kind === 'backup') fail(501, 'backups are not available in this release')
 	await requireSuspensionKept(c, input.appId, input.env, input.kind === 'maintenance' && input.mode === 'closed')
 	const held = c.held === undefined ? {} : { held: c.held }
+	if (input.kind === 'backup') {
+		return dataOperationResult(await startBackup(operationDeps(c), { appId: input.appId, env: input.env, actor: runActor(c.auth), ...held }))
+	}
 	if (input.kind === 'restore') {
 		const deps = await deployingDeps(c)
 		const { appId, env } = input

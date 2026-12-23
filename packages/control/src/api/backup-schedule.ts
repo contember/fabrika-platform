@@ -1,6 +1,6 @@
 import type { AuthContext } from '@fabrika/auth'
 import { CONTROL_ACTIONS, type DataBackupScheduleDto, type SetDataBackupScheduleInput } from '@fabrika/control-contract'
-import { toBackupScheduleDto } from '../backups'
+import { DAILY_BACKUPS_STOPPED, toBackupScheduleDto } from '../backups'
 import type { ControlRepositories } from '../db'
 import { fail } from './domain'
 import { canAtCoordinates, runActor } from './runs'
@@ -18,9 +18,10 @@ export async function requireDataEnvironment(c: DataEnvironmentContext, action: 
 	}
 }
 
-/** Opting out stops the daily backup only; the pre-migration backup always runs (ADR-0070 §8). */
+/** Opting out is kept for when a scheduled backup runs again; turning daily backups on is refused until then (ADR-0070 §8). */
 export async function setBackupScheduleUseCase(c: DataEnvironmentContext, input: SetDataBackupScheduleInput): Promise<DataBackupScheduleDto> {
 	await requireDataEnvironment(c, CONTROL_ACTIONS.DATA_MANAGE, input.appId, input.env)
+	if (input.daily) fail(409, DAILY_BACKUPS_STOPPED)
 	const schedule = await c.repositories.backups.setSchedule(input.appId, input.env, input.daily, runActor(c.auth))
 	await c.auth.audit({
 		action: 'data.backups.schedule',

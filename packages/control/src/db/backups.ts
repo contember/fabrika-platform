@@ -70,7 +70,7 @@ export interface BackupPartRow {
 export interface BackupScheduleRow {
 	app_id: string
 	env: string
-	/** 1 while daily backups run, the default; 0 once the environment opted out. */
+	/** 1, the default, or 0 once the environment opted out; no schedule reads it now (ADR-0070 §8). */
 	daily: number
 	actor: string
 	updated_at: number
@@ -128,12 +128,6 @@ export interface RehearsalProgress {
 	step: RehearsalStep
 	parts?: number
 	cursor?: string
-}
-
-/** When an environment's newest succeeded backup began, and when its newest failed one ended; `null` while there is none. */
-export interface BackupHistory {
-	lastSucceeded: number | null
-	lastFailed: number | null
 }
 
 const CODE = /^[a-z][a-z0-9_]{0,63}$/
@@ -261,18 +255,6 @@ export class BackupRepository {
 			.bind(...binds)
 			.all<BackupRow>()
 		return results
-	}
-
-	/** The schedule's history: the serving object's backups only, so a restore's backup of its rewound original counts for nothing. */
-	async history(appId: string, env: string): Promise<BackupHistory> {
-		const row = await firstRow<{ last_succeeded: number | null; last_failed: number | null }>(
-			this.d1
-				.prepare(`SELECT MAX(CASE WHEN state = 'succeeded' THEN created_at END) AS last_succeeded,
-						MAX(CASE WHEN state = 'failed' THEN finished_at END) AS last_failed
-					FROM app_env_backups WHERE app_id = ? AND env = ? AND rewound = 0`)
-				.bind(appId, env),
-		)
-		return { lastSucceeded: row.last_succeeded, lastFailed: row.last_failed }
 	}
 
 	/**

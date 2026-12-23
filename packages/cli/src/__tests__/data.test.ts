@@ -606,11 +606,11 @@ describe('env backups schedule', () => {
 		expect(err).toBe('')
 	})
 
-	test('on and off set it, and off says the backup before a migration still runs', async () => {
+	test('on and off set it, and off says a migration still keeps its own restore point', async () => {
 		const control = fakeControl({ result: { ...SCHEDULE, daily: false, updatedAt: 1_761_307_200 } })
 		const off = await captureOutput(() => runEnvCli('backups', ['schedule', 'notes', 'prod', 'off'], CONTROL_ENV))
 		expect(control.calls[0]?.body).toEqual({ method: 'data.backups.setSchedule', input: { appId: 'notes', env: 'prod', daily: false } })
-		expect(off).toEqual({ out: 'daily\toff\nupdatedAt\t2025-10-24T12:00:00.000Z', err: 'the backup before a migration still runs' })
+		expect(off).toEqual({ out: 'daily\toff\nupdatedAt\t2025-10-24T12:00:00.000Z', err: 'a migration still keeps its own restore point' })
 
 		const on = fakeControl({ result: { ...SCHEDULE, updatedAt: 1_761_307_200 } })
 		const json = await captureOutput(() => runEnvCli('backups', ['schedule', 'notes', 'prod', 'on', '--json'], CONTROL_ENV))

@@ -870,13 +870,10 @@ describe('data RPC', () => {
 		expect(JSON.stringify(view.body)).not.toContain('tenant 7')
 	})
 
-	test('data.start drives a maintenance operation and data.recover a recovery; a backup still answers 501', async () => {
+	test('data.start drives a maintenance operation and data.recover a recovery', async () => {
 		const f = fixture()
 		await f.seed()
 		const manager = authWithPermissions([appGrant('data.read'), appGrant('data.manage')])
-		expect((await f.call(manager, 'data.start', { ...TARGET, kind: 'backup' })).status).toBe(501)
-		expect(f.object.sent).toEqual([])
-
 		f.object.behaviour = () => 'down'
 		const stuck = await f.call(manager, 'data.start', { ...TARGET, kind: 'maintenance', mode: 'read-only' })
 		expect(stuck).toMatchObject({ status: 200, body: { kind: 'maintenance', state: 'running', step: 'restrict', generation: 1 } })

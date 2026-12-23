@@ -1,42 +1,24 @@
-// The daily backup of every Cloudflare environment (ADR-0070 §8) and the backup list `data.read` shows. Control's `*/5`
-// maintenance pass first carries on the restores, the relocations and the orphaned migrations still running, then the
-// backups, then starts one for each environment that is due; every operation itself is driven in `data-operations.ts`.
+// The data operations Control's `*/5` maintenance pass drives and the backup list `data.read` shows (ADR-0070 §8). The
+// pass carries on the restores, the relocations and the orphaned migrations still running, then the backups a person
+// started; it starts none itself, because a backup stops the environment's writes. Each operation is driven in
+// `data-operations.ts`.
 
 import type { DataBackupDto, DataBackupScheduleDto } from '@fabrika/control-contract'
 import type { ControlProvider } from '@fabrika/provider-contract'
-import { approvedProviderAccess } from './approval/snapshot'
-import {
-	advanceDataOperation,
-	backupExpired,
-	type DataOperationDeps,
-	type DataOperationOutcome,
-	REHEARSAL_INTERVAL_S,
-	startBackup,
-} from './data-operations'
-import { type AppEnvRow, type BackupRow, type BackupScheduleRow, type ControlRepositories, readTableRows } from './db'
-
-/** A backup counts for a day: an environment with a succeeded one younger than this is not due. */
-export const BACKUP_INTERVAL_S = 24 * 60 * 60
-/** A backup that failed is tried again no sooner than this after it ended, so a failing one never loops. */
-export const BACKUP_RETRY_S = 60 * 60
-/** The actor a scheduled backup records. */
-export const BACKUP_SCHEDULE_ACTOR = 'schedule'
+import { advanceDataOperation, backupExpired, type DataOperationDeps, type DataOperationOutcome, REHEARSAL_INTERVAL_S } from './data-operations'
+import { type BackupRow, type BackupScheduleRow, type ControlRepositories, readTableRows } from './db'
 
 /**
  * One pass's bounds: it stops sending dump and import requests this long after it began, so its last request ends
- * within one request's timeout after that; it carries on at most this many running backups and starts at most this
- * many new ones. What it leaves running, the next pass continues.
+ * within one request's timeout after that; it carries on at most this many running operations of each kind. What it
+ * leaves running, the next pass continues.
  */
 export const BACKUP_PASS_MS = 4 * 60 * 1000
 export const BACKUP_PASS_CONTINUES = 16
-export const BACKUP_PASS_STARTS = 4
 
-export interface BackupScheduleDeps extends Omit<DataOperationDeps, 'repositories'> {
-	repositories: Pick<ControlRepositories, 'dataOperations' | 'backups' | 'registry' | 'runs' | 'applicationObjects' | 'restores' | 'relocations'>
-	/** The installation's provider: only an environment whose approved access it serves the ops channel at is backed up. */
-	provider: Pick<ControlProvider, 'id' | 'opsChannel' | 'dataOperations'>
-	/** Unix SECONDS, the unit every `*_at` column uses. */
-	now?: () => number
+export interface BackupScheduleDeps extends DataOperationDeps {
+	/** The installation's provider: one without the data operations drives nothing. */
+	provider: Pick<ControlProvider, 'dataOperations'>
 	/** Milliseconds, for the pass's bound. */
 	clock?: () => number
 }
@@ -47,24 +29,22 @@ export interface BackupScheduleSummary {
 	resumed: number
 	/** Running backups the pass carried on. */
 	continued: number
-	/** Backups the pass started. */
-	started: number
 	succeeded: number
 	failed: number
 	/** Left running for the next pass: out of time, or no answer to act on. */
 	unfinished: number
-	/** Not driven: the environment was busy, or the start or the continuation was refused. */
+	/** Not driven: the environment was busy, or the continuation was refused. */
 	skipped: number
 	/** Environments whose turn threw; each is named in its own warning. */
 	errored: number
 }
 
 /**
- * One maintenance pass of the data operations Control owns: running recoveries, restores, relocations and migrations nobody drives, running
- * backups, then the daily backups due. A provider without the data operations (Zerops) drives nothing.
+ * One maintenance pass of the data operations Control owns: running recoveries, restores, relocations and migrations
+ * nobody drives, then running backups. A provider without the data operations (Zerops) drives nothing.
  */
 export async function runBackupSchedule(deps: BackupScheduleDeps): Promise<BackupScheduleSummary> {
-	const summary: BackupScheduleSummary = { resumed: 0, continued: 0, started: 0, succeeded: 0, failed: 0, unfinished: 0, skipped: 0, errored: 0 }
+	const summary: BackupScheduleSummary = { resumed: 0, continued: 0, succeeded: 0, failed: 0, unfinished: 0, skipped: 0, errored: 0 }
 	if (deps.provider.dataOperations === undefined) return summary
 	const clock = deps.clock ?? Date.now
 	const deadline = clock() + BACKUP_PASS_MS
@@ -88,57 +68,27 @@ export async function runBackupSchedule(deps: BackupScheduleDeps): Promise<Backu
 		summary.continued++
 		await turn(summary, operation, () => advanceDataOperation(driving, operation.id))
 	}
-	const now = (deps.now ?? (() => Math.floor(Date.now() / 1000)))()
-	for (const row of await deps.repositories.registry.listAppEnvsByProvider(deps.provider.id)) {
-		if (summary.started >= BACKUP_PASS_STARTS || passSpent()) return summary
-		try {
-			if (!(await due(deps, row, now))) continue
-		} catch (error) {
-			warn(row, error)
-			summary.errored++
-			continue
-		}
-		// Only a backup the pass created counts against the starts; a refused environment leaves the budget to the next.
-		if (await turn(summary, row, () => startBackup(driving, { appId: row.app_id, env: row.env, actor: BACKUP_SCHEDULE_ACTOR }))) summary.started++
-	}
 	return summary
 }
 
-/**
- * Whether the environment is due a daily backup: it has a domain, its approved access is served the data operations, it did
- * not opt out, it has no succeeded backup from the last day, and no backup failed within the retry interval. A running
- * operation, or a record that does not leave it open, refuses the start itself.
- */
-async function due(deps: BackupScheduleDeps, row: AppEnvRow, now: number): Promise<boolean> {
-	if (row.domain === null || row.domain === '') return false
-	const { access } = approvedProviderAccess(row)
-	if (access === undefined || deps.provider.opsChannel?.(access) !== true || deps.provider.dataOperations?.(access) !== true) return false
-	if (!dailyBackups(await deps.repositories.backups.getSchedule(row.app_id, row.env))) return false
-	const history = await deps.repositories.backups.history(row.app_id, row.env)
-	if (history.lastSucceeded !== null && history.lastSucceeded > now - BACKUP_INTERVAL_S) return false
-	return history.lastFailed === null || history.lastFailed <= now - BACKUP_RETRY_S
-}
-
-/** Drives one environment's turn into the summary; `true` when an operation was driven. */
+/** Drives one environment's turn into the summary. */
 async function turn(
 	summary: BackupScheduleSummary,
 	coordinates: { readonly app_id: string; readonly env: string },
 	drive: () => Promise<DataOperationOutcome | null>,
-): Promise<boolean> {
+): Promise<void> {
 	try {
 		const outcome = await drive()
 		if (outcome?.kind !== 'driven') {
 			summary.skipped++
-			return false
+			return
 		}
 		if (outcome.result === 'succeeded') summary.succeeded++
 		else if (outcome.result === 'failed') summary.failed++
 		else summary.unfinished++
-		return true
 	} catch (error) {
 		warn(coordinates, error)
 		summary.errored++
-		return false
 	}
 }
 
@@ -147,7 +97,10 @@ function warn(coordinates: { readonly app_id: string; readonly env: string }, er
 	console.warn(`backup schedule: ${coordinates.app_id}/${coordinates.env} failed: ${error instanceof Error ? error.message : 'unknown error'}`)
 }
 
-/** No row is the default: daily backups on. */
+/**
+ * The stored choice, which no schedule acts on now: it holds again once a scheduled backup keeps the writes running. No
+ * row is the default, daily backups on.
+ */
 export function dailyBackups(schedule: BackupScheduleRow | null): boolean {
 	return schedule === null || schedule.daily === 1
 }
@@ -201,9 +154,14 @@ function rehearsalOf(
 	}
 }
 
+/** Why nothing turns daily backups on (ADR-0070 §8). */
+export const DAILY_BACKUPS_STOPPED =
+	'daily backups are off in every environment: a backup stops all writes while it runs. A person can start one; a restore still reaches any time of the last 30 days'
+
+/** `daily` is what runs, not the stored choice: no environment takes a scheduled backup. */
 export function toBackupScheduleDto(
 	target: { readonly appId: string; readonly env: string },
 	schedule: BackupScheduleRow | null,
 ): DataBackupScheduleDto {
-	return { appId: target.appId, env: target.env, daily: dailyBackups(schedule), updatedAt: schedule?.updated_at ?? null }
+	return { appId: target.appId, env: target.env, daily: false, updatedAt: schedule?.updated_at ?? null }
 }

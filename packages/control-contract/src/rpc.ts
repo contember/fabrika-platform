@@ -748,7 +748,7 @@ export interface DataBackupDto {
 	readonly object: string
 	/** The dump's key in the bucket; a resumed backup whose dump started again carries the new one. */
 	readonly dumpId: string
-	/** Taken by a deploy's migration phase, not by the daily schedule. */
+	/** Taken by a deploy's migration phase, not started by a person or a restore. */
 	readonly preMigration: boolean
 	/**
 	 * Taken by a side restore of its original once rewound (ADR-0070 §9 step 7): the rows as they were at the restore's
@@ -776,8 +776,8 @@ export interface DataBackupDto {
 	/** The code the rehearsal failed with. */
 	readonly rehearsalCode: string | null
 	/**
-	 * The backup whose passed rehearsal this one relies on instead of its own: a daily backup whose dump has the DDL and
-	 * migration ledger of a rehearsal that passed within 30 days. Its own `rehearsal` stays `pending`, which an older
+	 * The backup whose passed rehearsal this one relies on instead of its own: one a person started
+	 * within 30 days of that rehearsal. Its own `rehearsal` stays `pending`, which an older
 	 * client reads; a newer one shows it as skipped. Absent from a Control before it.
 	 */
 	readonly rehearsalBasis: string | null
@@ -795,7 +795,10 @@ export interface DataBackupTableRows {
 	readonly rows: number
 }
 
-/** Whether the environment takes daily backups: on unless it opted out. Opting out leaves the pre-migration backup. */
+/**
+ * Whether the environment takes daily backups. Control starts none while a backup stops the application's writes, so
+ * `daily` is false everywhere and setting it to true is refused; an older Control answers its opt-out.
+ */
 export interface DataBackupScheduleDto {
 	readonly appId: string
 	readonly env: string

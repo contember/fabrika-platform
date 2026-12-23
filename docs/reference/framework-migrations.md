@@ -159,7 +159,7 @@ The first deploy at 0.9 adds what the object needs: the `FabrikaApplication` cla
 has a job or a file kind (the object's alarm runs the jobs), and the proxy secret that the Worker forwards each request
 with, which Control issues per environment. The object's database starts empty. An application pinned to a 0.9.0
 prerelease published before `0.9.0-dev.5` (`dev.0`–`dev.4`, `cloudflare.1`–`cloudflare.2`) keeps the minute tick and
-gets no daily backup, migration phase or side restore: its object answers only `inspect` on the ops channel. From `0.9.0-dev.49` the application Worker also binds its version metadata as `FABRIKA_VERSION`, and a deploy that
+gets no backup, migration phase or side restore: its object answers only `inspect` on the ops channel. From `0.9.0-dev.49` the application Worker also binds its version metadata as `FABRIKA_VERSION`, and a deploy that
 brings a pending migration runs without a read-only window or a backup: the object records a bookmark before it
 migrates, and Control recovers a failed migration with a rollback deploy of the last succeeded commit
 ([ADR-0069](../decisions/0069-control-reaches-an-application-environments-object.md) §3). A migration that committed

@@ -177,7 +177,7 @@ whose `CHECK`s constrain other columns.
 
 `fabrika-check` runs the same rule over the schema an application's migrations build in memory (rule `backup-schema`),
 with the same reader (`describeOpsDumpSchema`), so a schema the backup refuses is found before the migration that makes
-it deploys: once deployed, every later backup is refused at `begin`, the daily one and the pre-migration one of the
+it deploys: once deployed, every later backup is refused at `begin`, one a person starts and the pre-migration one of the
 read-only migration phase alike.
 
 An acyclic graph is always accepted, and so is a cycle of one table or several whose deferred columns are nullable,
@@ -336,36 +336,45 @@ object. The schema rule refuses an `INITIALLY DEFERRED` key, the one kind SQLite
 
 ### 7. Rehearsal
 
-**A backup is verified by importing it.** Every scheduled backup is imported into the scratch object `rehearsal`
+**A backup is verified by importing it.** Every backup is imported into the scratch object `rehearsal`
 (`begin`, the parts, the links, `verify` to its end) and then wiped with `discard`; it sends no `complete`, which would
 clear the marker `discard` requires. Control fences `rehearsal` in `inspect` at the backup operation's generation first. Every deploy at a gated release lists `rehearsal` in
 `FABRIKA_APPLICATION_OBJECTS`, so the ops channel reaches it; ordinary traffic never does. A rehearsal that finds the
 object not fresh, after an earlier one died, discards it first. A backup whose rehearsal fails is recorded as failed.
 The read-only migration phase (ADR-0069 §3) verifies its backup with this rehearsal.
 
-**A daily backup relies on the last rehearsal instead, for at most 30 days.** A rehearsal re-imports every row, and a
-Durable Object bills each row it writes, so a daily rehearsal writes the whole database again every day. A daily
+**A backup a person starts relies on the last rehearsal instead, for at most 30 days.** A rehearsal re-imports every row, and a
+Durable Object bills each row it writes, so each rehearsal writes the whole database again. Such a
 backup taken while the environment's newest passed rehearsal, with no failed or abandoned rehearsal after it, passed
 less than 30 days ago is recorded succeeded with no rehearsal of its own, naming that backup and when its rehearsal
 passed; the CLI and the console read it as `skipped`. Nothing in the dump decides it: changed rows, a changed schema or
-ledger, a new release or contract are rehearsed at the next interval, so a daily dump is rehearsed at least once in 30
-days and a failed rehearsal is retried every day until one passes. A migration's backup in the read-only phase
+ledger, a new release or contract are rehearsed by the first backup after the interval, and a failed rehearsal is
+retried by the next backup. A migration's backup in the read-only phase
 (ADR-0069 §3) and a restore's backups are always rehearsed, so the schema a migration starts from is rehearsed before it
 applies; the migrated schema waits for the next interval. The backup list shows when the rehearsal a dump relies on
 passed and flags one older than 30 days.
 
 ### 8. Schedule
 
-- **Daily.** Control's existing `*/5` cron starts a backup for each Cloudflare environment at a gated release that has
-  a domain (ADR-0069 §1), has not opted out, and has no successful backup from the last day. The operation publishes
-  `read-only`, waits for the acknowledgement, takes the consistent backup, opens the object at a new generation, and
-  then rehearses. The rehearsal reads the stored backup, so it runs after the object reopened. A pass is bounded in
-  time and in the backups it continues and starts, and a backup that does not finish continues in the next pass. The
-  exporter binds a dump to the stretch of modes that write nothing its `begin` ran in (§2), which a pass that publishes
-  `read-only` again at a new generation does not end, so the next pass continues the dump. A dump whose stretch ended
-  starts again under a new dump id; the old upload is never completed, and the bucket's lifecycle expires it. Control records a backup's outcome in the same write as its operation's next step. An hour after
-  a failed backup ended the environment is due again. A backup starts only from the schedule and only while Control's
-  record leaves the object `open`.
+- **No backup starts on a schedule.** A dump needs an object that writes nothing (§2), so a backup keeps the
+  application `read-only` for the whole export, and the export grows with the database: a 2.6 GB one was read-only for
+  28 minutes. A platform must not stop an application's writes by itself every day, so Control starts no daily backup
+  until one exists that leaves the application writable
+  ([backlog 334](../backlog/334-a-scheduled-backup-that-leaves-the-application-writable.md)). Until then the 30-day
+  point-in-time recovery Cloudflare keeps (§9) is what recovers old data, and nothing here depends on a daily dump: a
+  restore to a time takes its own backup. What is given up is a daily copy apart from the object's own history, and its
+  rehearsal. The schedule answers `daily: false`, refuses to be turned on, and keeps a stored opt-out for the day backups
+  run again.
+- **By a person.** `data.start` with kind `backup` (`data.manage`, the console's "Back up now…") records one. The
+  console says first that every write is refused meanwhile. Control's existing `*/5` cron drives it: the operation
+  publishes `read-only`, waits for the acknowledgement, takes the consistent backup, opens the object at a new
+  generation, and then rehearses. The rehearsal reads the stored backup, so it runs after the object reopened. A pass is
+  bounded in time and in the backups it continues, and a backup that does not finish continues in the next pass, with
+  the object `read-only` in between. The exporter binds a dump to the stretch of modes that write nothing its `begin`
+  ran in (§2), which a pass that publishes `read-only` again at a new generation does not end, so the next pass continues
+  the dump. A dump whose stretch ended starts again under a new dump id; the old upload is never completed, and the
+  bucket's lifecycle expires it. Control records a backup's outcome in the same write as its operation's next step. A
+  backup starts only while Control's record leaves the object `open`.
 - **Before a migration.** A deploy that brings a pending application migration to an environment at a gated release
   runs as one `migrate` operation under the deploy lease. When the candidate's release records the migration bookmark
   (ADR-0069 §3), the operation takes no backup and restricts nothing: the old version serves until the new one has
@@ -385,7 +394,7 @@ passed and flags one older than 30 days.
   phase, a deploy or a migration that fails leaves the object restricted, for a recovery, except a deploy that no
   provider accepted or whose provider reports it failed before its first migration or deploy (`untouched`: a failed
   build, check or provisioning): nothing that runs changed, so Control opens the object again.
-- **Opting out** stops the daily backup only. A migrating deploy's bookmark, and the read-only phase's backup, belong
+- **Opting out** concerns the daily backup only. A migrating deploy's bookmark, and the read-only phase's backup, belong
   to the migration and always run.
 - An environment on an older release gets no backups, and the console says so.
 
@@ -688,16 +697,15 @@ above that size at the scan, before anything is frozen.
 
 ## Consequences
 
-- A Cloudflare environment has a daily backup that was restored once before it counts, and recovering old data never
-  rewinds the data that serves.
-- Each daily backup puts the environment in `read-only` for as long as the export takes. Measured live (2026-11-20) on
-  a 909-byte dump of 13 tables: the whole backup, the rehearsal after `open` included, took 14 s; tens of MB are
-  unmeasured.
+- Recovering old data never rewinds the data that serves. A Cloudflare environment has no backup until a person starts
+  one, so data older than the 30-day recovery, or lost with the object itself, is in no copy the platform made.
+- Each backup puts the environment in `read-only` for as long as the export takes. Measured live (2026-11-20) on
+  a 909-byte dump of 13 tables: the whole backup, the rehearsal after `open` included, took 14 s. A 2.6 GB database was
+  `read-only` for 28 minutes (2026-12-23).
 - A migrating deploy at a release that records the bookmark is never read-only. The price: reading the rows from
-  before a migration takes a side restore (6.5 min live, with its own read-only backup), or the last daily backup, up
-  to a day old. A bookmark is kept 30 days, as a dump is. It is gone with a deleted class or namespace, and nobody has
+  before a migration takes a side restore (6.5 min live, with its own read-only backup), or a backup taken before it. A bookmark is kept 30 days, as a dump is. It is gone with a deleted class or namespace, and nobody has
   checked whether it survives `deleteAll()`. Neither a bookmark nor a dump is a copy outside the account.
-- An environment's bucket holds 30 daily backups, and the pre-migration ones of the read-only phase. Every part but the last takes 8 MiB, so a
+- An environment's bucket holds the backups of the last 30 days, and the pre-migration ones of the read-only phase. Every part but the last takes 8 MiB, so a
   dump of small, compressible rows is mostly padding.
 - A schema the rule refuses (§2) cannot be backed up: a `WITHOUT ROWID` or virtual table, a table whose rowid no name
   reads, an `INITIALLY DEFERRED` foreign key, or a cycle of foreign keys whose columns cannot be `NULL` for a while.
@@ -739,7 +747,7 @@ above that size at the scan, before anything is frozen.
     Control stage writes `FABRIKA_FILE_RETENTION_DAYS`, Control's value, 60 by default, 30 at least; an object that
     finds none reads 60, and one that cannot read it does not boot. An application pinned to a framework that does not
     read it ignores it and keeps 30 days.
-  - **Provider state.** An existing environment has no backup until its first daily run after that deploy, and its
+  - **Provider state.** An existing environment has no backup until a person starts one after that deploy, and its
     bucket gets the lifecycle rule on the same deploy. Control's schedule state arrives through its own migrations on
     upgrade and starts empty. The relocation's record and the files pointer (§12) arrive the same way; the pointer is
     null for every existing environment, which keeps binding the bucket it was created with, and nothing moves until a

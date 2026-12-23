@@ -862,7 +862,7 @@ for (const backend of backends) {
 
 				const { id } = await ask(w, 'data.start', { appId: 'notes', env: 'prod', kind: 'restore', backup: backup.id })
 				const facts = (await getApprovalRequestUseCase(context(w, BOB), id)).description.facts
-				expect(facts).toContainEqual({ label: 'Taken', value: { text: `${taken}, a daily backup of object application`, agent: false } })
+				expect(facts).toContainEqual({ label: 'Taken', value: { text: `${taken}, a backup of object application`, agent: false } })
 				expect(facts).toContainEqual({ label: 'Stops serving', value: { text: `every write since ${taken}`, agent: false } })
 				expect(facts.map((fact) => fact.label)).not.toContain('Rows as of')
 				const text = (label: string) => facts.find((fact) => fact.label === label)?.value.text ?? ''
@@ -917,7 +917,7 @@ for (const backend of backends) {
 				expect(await operations(w)).toEqual([])
 			})
 
-			test('a recovery of a stuck operation, bound to its state; a backup is refused when it is asked for', async () => {
+			test('a recovery of a stuck operation, bound to its state', async () => {
 				const w = await world('object')
 				w.object.interruptState = 'before'
 				const stuck = await decide(w, (await ask(w, 'data.start', { appId: 'notes', env: 'prod', kind: 'maintenance', mode: 'closed' })).id, 'approve')
@@ -931,9 +931,20 @@ for (const backend of backends) {
 				const decided = await decide(w, id, 'approve')
 				expect(decided).toMatchObject({ state: 'executed', result: { id: decided.operationId, kind: 'recovery', state: 'succeeded' } })
 				expect(w.object.published?.mode).toBe('open')
+			})
 
-				const backup = await status(ask(w, 'data.start', { appId: 'notes', env: 'prod', kind: 'backup' }))
-				expect(backup.status).toBe(501)
+			test('a backup asked for says that it stops the writes, and its approval records it for the maintenance pass', async () => {
+				const w = await world('object')
+				const { id } = await ask(w, 'data.start', { appId: 'notes', env: 'prod', kind: 'backup' })
+				const { description } = await getApprovalRequestUseCase(context(w, BOB), id)
+				expect(description.summary[0]?.text).toBe('Take a backup of notes@prod, which stops its writes')
+				const decided = await decide(w, id, 'approve')
+				expect(decided).toMatchObject({
+					state: 'executed',
+					result: { id: decided.operationId, kind: 'backup', state: 'running', step: 'restrict' },
+				})
+				// Nothing is restricted before the pass drives it.
+				expect(w.object.published).toBeNull()
 			})
 
 			test('a refusal and an expiry start nothing', async () => {

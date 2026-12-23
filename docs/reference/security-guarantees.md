@@ -157,8 +157,9 @@ route but deletes no cloud resource and leaves its keys valid for up to 30 days
 
 ### Backups and recovery
 
-- **Applications.** On Cloudflare each environment gets a daily backup into its own bucket, each one verified by a
-  test import, and a side restore to a point in time
+- **Applications.** On Cloudflare a side restore brings back any time of the last 30 days, from the history Cloudflare
+  keeps of the database. A person can also start a backup into the environment's own bucket, verified by a test import;
+  it stops the application's writes while it runs, so none runs on a schedule
   ([ADR-0070](../decisions/0070-data-protection-of-an-application-environment-on-cloudflare.md)). On Zerops a backup
   is taken before a migration that may lose data, and otherwise Zerops' own daily database backups apply; a restore
   is manual in the Zerops GUI ([`zerops-platform.md`](zerops-platform.md)).
