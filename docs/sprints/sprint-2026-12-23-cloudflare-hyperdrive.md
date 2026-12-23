@@ -352,3 +352,10 @@ application that does not choose Postgres.
 #85 closes with a link to the new PR once WU5 lands.
 
 ## Run log
+
+- **WU1 (2026-12-23).** Landed as planned: the snapshot schema, `ProviderApprovedAccess` and the strict
+  `RunnerApprovedAccess` accept an optional `storage: 'postgres'`, and nothing writes it. The digest appends
+  `storage:postgres` only when present, after the existing optional parts; a test pins a literal digest checked against
+  the code before the change. `serializePublished` keeps the field, because the publication is the baseline later plans
+  digest. Beyond the plan, Control's `approvedAccess` and the Cloudflare `runnerApprovedAccess` pass it through, so a
+  runner older than the field refuses a Postgres job instead of deploying it onto SQLite.

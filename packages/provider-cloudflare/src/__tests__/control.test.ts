@@ -1235,6 +1235,36 @@ describe('Cloudflare control provider', () => {
 		expect(olderRunner.safeParse(jobs[0]?.approvedAccess).success).toBe(false)
 	})
 
+	test('the job carries the approved storage only when the snapshot names one, and a runner older than it refuses the job', async () => {
+		const jobs: CloudflareRunnerJob[] = []
+		const provider = createCloudflareControlProvider({
+			accountId: 'account-1',
+			apiToken: 'token-1',
+			runnerKey: 'test-runner-key',
+			...sourceOptions,
+			prepareClone: async (source) => ({ repoUrl: source.repoUrl }),
+			startRun: async (job) => {
+				jobs.push(job)
+				return { state: 'succeeded', iamReconcile: reported('{"scopes":[],"actions":[{"action":"*"}],"roles":{}}') }
+			},
+			cancelRun: async () => {},
+		})
+		const { environment: { access: _approved, ...environment }, ...input } = deployInput()
+		await provider.deploy({ ...input, dryRun: false, environment: { ...environment, access: { ...APPROVED, storage: 'postgres' } } })
+		await provider.deploy({ ...input, dryRun: false, environment: { ...environment, access: APPROVED } })
+
+		const [postgres, sqlite] = jobs.map((job) => job.approvedAccess)
+		expect(postgres?.storage).toBe('postgres')
+		expect(sqlite === undefined || !('storage' in sqlite)).toBe(true)
+		const parsed = cloudflareRunnerJobSchema.safeParse(jobs[0])
+		expect(parsed.success && parsed.data.approvedAccess?.storage).toBe('postgres')
+		expect(runnerApprovedAccessSchema.safeParse({ ...postgres, storage: 'sqlite' }).success).toBe(false)
+		// A runner older than the field cannot deploy a Postgres application onto SQLite: the access is strict.
+		const olderRunner = runnerApprovedAccessSchema.innerType().omit({ storage: true }).strict()
+		expect(olderRunner.safeParse(postgres).success).toBe(false)
+		expect(olderRunner.safeParse(sqlite).success).toBe(true)
+	})
+
 	test('the runner boundary refuses a non-dry job without approved access, without a contract, or without a digest', () => {
 		const job = {
 			runId: RUN_ID,

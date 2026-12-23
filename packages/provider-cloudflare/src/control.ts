@@ -366,6 +366,7 @@ const runnerApprovedAccess = (environment: ProviderEnvironment, namePrefix: stri
 			// imports the config beside the account token, refuses the run instead of running it (ADR-0086).
 			isolatedBuild: true,
 			...(namePrefix === '' ? {} : { namePrefix }),
+			...(environment.access.storage === undefined ? {} : { storage: environment.access.storage }),
 		}
 
 const buildJob = async (options: CloudflareControlOptions, input: ProviderDeployInput): Promise<CloudflareRunnerJob> => {
