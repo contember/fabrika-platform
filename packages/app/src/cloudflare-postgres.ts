@@ -12,6 +12,8 @@ import { timingSafeEqual } from 'node:crypto'
 import type { ContractWorker } from './cloudflare.js'
 import { ALARM_RETRY_MS, ALARM_SLACK_MS, type ImplementationLoader, runScheduled, TICK_HEADER } from './cloudflare/application.js'
 import {
+	JOB_CONTROL_CONNECTIONS,
+	JOB_WORK_CONNECTIONS,
 	jobObject,
 	notifyWake,
 	POSTGRES_ALARM_REFRESH_MS,
@@ -389,13 +391,20 @@ export class FabrikaJobObject {
 		return outcome.app
 	}
 
-	/** An event of this object: its own client, and a projection that lowers its own alarm. */
+	/**
+	 * An event of this object: its clients, and a projection that lowers its own alarm. The job attempts it starts get a
+	 * client of their own, so the statements that stop or finish them always have a connection (`JOB_WORK_CONNECTIONS`).
+	 */
 	#event(app: ContractApp): PostgresEvent {
 		const application = this.#application
 		if (application === null) {
 			throw new Error('no contract application is registered')
 		}
-		return new PostgresEvent(application.connect(this.#env), (transaction) => this.#projected(app, transaction))
+		return new PostgresEvent(
+			application.connect(this.#env, JOB_CONTROL_CONNECTIONS),
+			(transaction) => this.#projected(app, transaction),
+			application.connect(this.#env, JOB_WORK_CONNECTIONS),
+		)
 	}
 
 	/** `projectWakes` in the object: never later than the next wake the write leaves, which a rollback only makes early. */

@@ -1,13 +1,13 @@
 // A kit application on Cloudflare over Postgres (`cloudflare-postgres-*.test.ts`): one dimension table, a write that
-// kicks a job, a write that puts a file, a read, the job and a relay, served by the Worker over Hyperdrive.
+// kicks a job, a write that puts a file, a read, the jobs and a relay, served by the Worker over Hyperdrive.
 
 import { app } from './src/app-kit'
-import { hook, notes, tally } from './src/notes/endpoints'
+import { hook, notes, stall1, stall2, stall3, stall4, tally } from './src/notes/endpoints'
 
 export const contract = app.contract((c) => ({
 	api: c.rpc('/api', { notes }),
 	hook,
 	health: c.health('/healthz'),
 	files: { attachments: c.files({ maxBytes: 4096, types: ['text/plain'] }) },
-	jobs: { tally },
+	jobs: { tally, stall1, stall2, stall3, stall4 },
 }))

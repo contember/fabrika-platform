@@ -18,6 +18,7 @@ import { AsyncLocalStorage } from 'node:async_hooks'
 import postgres from 'postgres'
 import type { RequestExecutionContext } from '../fetch.js'
 import { boot, BootError, type ContractApp } from '../implement/boot.js'
+import { runsJobAttempt } from '../implement/capability.js'
 import { type CrashEvents, environmentCrashReporter, reportSurvivedCrashes } from '../implement/crashes.js'
 import type { CapturedEnvironment } from '../implement/environment.js'
 import type { JobClock } from '../jobs/runner.js'
@@ -53,10 +54,10 @@ export interface PostgresWorkerOptions {
 	/** The jobs' and the alarm's waits and an attempt's deadline; the system clock by default. */
 	readonly clock?: JobClock
 	/**
-	 * Opens one event's client from `FABRIKA_DATABASE.connectionString`; `connectHyperdrive` by default. A client of its
-	 * own takes `HYPERDRIVE_CLIENT_OPTIONS` too (`@fabrika/db/hyperdrive` says why).
+	 * Opens one event's client of at most `max` connections from `FABRIKA_DATABASE.connectionString`; `connectHyperdrive`
+	 * by default. A client of its own takes `HYPERDRIVE_CLIENT_OPTIONS` too (`@fabrika/db/hyperdrive` says why).
 	 */
-	readonly connect?: (connectionString: string) => PostgresEventClient
+	readonly connect?: (connectionString: string, max: number) => PostgresEventClient
 }
 
 /** The job object re-arms its alarm at least this often while the contract has a job, so a wake nothing projected still runs. */
@@ -78,14 +79,26 @@ const SERVICES_REFUSED =
 	"the contract declares a private service, which an application on Postgres does not run yet; keep it on the Durable Object's SQLite or drop the service"
 
 /**
- * One event's client over the Hyperdrive connection string: at most `HYPERDRIVE_CLIENT_MAX` connections, with the
- * engine's `HYPERDRIVE_CLIENT_OPTIONS`. postgres.js opens no connection until the first statement, so an event that
- * runs none (a static answer, a refusal) costs no socket.
+ * One event's client over the Hyperdrive connection string: at most `max` connections (`HYPERDRIVE_CLIENT_MAX` by
+ * default), with the engine's `HYPERDRIVE_CLIENT_OPTIONS`. postgres.js opens no connection until the first statement, so
+ * an event that runs none (a static answer, a refusal) costs no socket.
  */
-export function connectHyperdrive(connectionString: string): PostgresEventClient {
+export function connectHyperdrive(connectionString: string, max: number = HYPERDRIVE_CLIENT_MAX): PostgresEventClient {
 	// A notice may quote a value, so none is logged.
-	return postgres(connectionString, { max: HYPERDRIVE_CLIENT_MAX, ...HYPERDRIVE_CLIENT_OPTIONS, onnotice: () => {} })
+	return postgres(connectionString, { max, ...HYPERDRIVE_CLIENT_OPTIONS, onnotice: () => {} })
 }
+
+/**
+ * How the job object's alarm splits the event's `HYPERDRIVE_CLIENT_MAX` connections. The job attempts it starts share
+ * `JOB_WORK_CONNECTIONS`, and every statement outside an attempt (the take, a lease renewal, the cancel of a timed-out
+ * attempt's statement, the finish) has a connection of its own. On one client, attempts whose statements outlive their
+ * deadline (a lock wait, a slow query) held every connection, and the cancel that would stop them queued behind them, so
+ * did every other job's renewal and finish: nothing ended them but the server's own timeout. These statements are short
+ * and never wait on an attempt's locks (an attempt's transaction is cancelled before its lease is finished or renewed),
+ * so one connection serves them all.
+ */
+export const JOB_WORK_CONNECTIONS = HYPERDRIVE_CLIENT_MAX - 1
+export const JOB_CONTROL_CONNECTIONS = 1
 
 /** The connection string of the environment's Hyperdrive binding; it is a credential, so no message quotes it. */
 function connectionStringOf(env: Readonly<Record<string, unknown>>): string {
@@ -106,13 +119,22 @@ function connectionStringOf(env: Readonly<Record<string, unknown>>): string {
  * handed to `waitUntil`, which its client outlives.
  */
 export class PostgresEvent {
+	/** Every statement's client; in the job object's alarm, every statement outside a job attempt's. */
 	readonly client: PostgresEventClient
+	/** The job attempts' own client, when the event runs jobs (`JOB_WORK_CONNECTIONS`); `null` shares `client`. */
+	readonly #work: PostgresEventClient | null
 	readonly #project: (transaction: Session) => Promise<void>
 	readonly #tracked = new Set<Promise<void>>()
 
-	constructor(client: PostgresEventClient, project: (transaction: Session) => Promise<void>) {
+	constructor(client: PostgresEventClient, project: (transaction: Session) => Promise<void>, work: PostgresEventClient | null = null) {
 		this.client = client
 		this.#project = project
+		this.#work = work
+	}
+
+	/** The client a statement runs on: a job attempt's on the work client, when there is one, everything else on `client`. */
+	clientForStatement(): PostgresEventClient {
+		return this.#work !== null && runsJobAttempt() ? this.#work : this.client
 	}
 
 	/** `BootOptions.projectWakes` of the event: it runs in the transaction of every change of a wake or a lease. */
@@ -145,11 +167,13 @@ export class PostgresEvent {
 	/** Ends the client once the tracked work settled; never rejects. */
 	async end(): Promise<void> {
 		await this.settled()
-		try {
-			await this.client.end({ timeout: CLIENT_END_TIMEOUT_S })
-		} catch {
-			// A driver error may quote the connection string.
-			console.error("fabrika: an event's database client did not end cleanly: driver_failed")
+		for (const client of this.#work === null ? [this.client] : [this.#work, this.client]) {
+			try {
+				await client.end({ timeout: CLIENT_END_TIMEOUT_S })
+			} catch {
+				// A driver error may quote the connection string.
+				console.error("fabrika: an event's database client did not end cleanly: driver_failed")
+			}
 		}
 	}
 }
@@ -201,9 +225,9 @@ export class PostgresApplication {
 		this.options = options
 	}
 
-	/** Opens a client of the event that is starting, over the environment's Hyperdrive binding. */
-	connect(env: Readonly<Record<string, unknown>>): PostgresEventClient {
-		return (this.options.connect ?? connectHyperdrive)(connectionStringOf(env))
+	/** Opens a client of the event that is starting, over the environment's Hyperdrive binding, of at most `max` connections. */
+	connect(env: Readonly<Record<string, unknown>>, max: number = HYPERDRIVE_CLIENT_MAX): PostgresEventClient {
+		return (this.options.connect ?? connectHyperdrive)(connectionStringOf(env), max)
 	}
 
 	/**
@@ -262,7 +286,7 @@ export class PostgresApplication {
 		}
 		const { default: implementation } = await this.#load()
 		const database = isScopedDatabase(implementation.database)
-			? openHyperdrive({ schema: schemaOf(environment.framework), client: () => currentEvent().client })
+			? openHyperdrive({ schema: schemaOf(environment.framework), client: () => currentEvent().clientForStatement() })
 			: undefined
 		const { approvedContract, operationsFetch } = this.options
 		return boot(implementation, {

@@ -46,6 +46,21 @@ export const tally = app.cron('0 3 * * *', { actions: ['notes.read'] })
 		world.runs.push({ job: 'tally', notes: page.items.length })
 	})
 
+/**
+ * A job that records a ping: four of them, more than the job object's alarm has connections, which a test holds on a
+ * lock of `pings` past their deadline. Due at 03:00 UTC like `tally`, so only a test's wakes run them.
+ */
+const stall = () =>
+	app.cron('0 3 * * *', { actions: ['notes.write'] }).handle(async ({ ctx }) => {
+		await ctx.transaction(async (tx) => {
+			await tx.db.app('notes.write').pings.insert({})
+		})
+	})
+export const stall1 = stall()
+export const stall2 = stall()
+export const stall3 = stall()
+export const stall4 = stall()
+
 const ping = app.step({ input: z.strictObject({}), output: z.strictObject({ pings: z.int() }) }).handle(async ({ ctx }) => {
 	await ctx.db.app('notes.write').pings.insert({})
 	return { pings: (await ctx.db.app('notes.read').pings.list()).items.length }

@@ -34,8 +34,11 @@ import {
 	WAKE_DELAY_HEADER,
 	WAKE_PATH,
 } from '../cloudflare-postgres'
+import { HYPERDRIVE_CLIENT_MAX } from '../cloudflare-postgres'
 import { ALARM_RETRY_MS, TICK_HEADER } from '../cloudflare/application'
-import { connectHyperdrive } from '../cloudflare/postgres-runtime'
+import { connectHyperdrive, JOB_CONTROL_CONNECTIONS, JOB_WORK_CONNECTIONS } from '../cloudflare/postgres-runtime'
+import { JOB_LIMITS } from '../contract/defaults'
+import { type JobClock, SEGMENT_FINISH_RESERVE_MS } from '../jobs/runner'
 import { type CfpgApp, cfpgApp } from './cloudflare-postgres-fixture/src/app'
 import { CFPG_APP } from './cloudflare-postgres-fixture/src/vocabulary'
 import type { CfpgWorld } from './cloudflare-postgres-fixture/src/world'
@@ -121,6 +124,8 @@ beforeEach(async () => {
 /** Every client the Worker and the object opened, in order: whether it ended, and while what was still tracked. */
 interface OpenedClient {
 	readonly connectionString: string
+	/** The connections it may open. */
+	readonly max: number
 	ended: boolean
 }
 
@@ -198,13 +203,13 @@ function deploy(options: Omit<PostgresWorkerOptions, 'connect'> & { readonly var
 	const sent: Request[] = []
 	const pending: Promise<unknown>[] = []
 	const tokens = workloadTokensFor(served.implementation, undefined, ISSUER, APP_ENV)
-	const connect = (connectionString: string): PostgresEventClient => {
-		const opened: OpenedClient = { connectionString, ended: false }
+	const connect = (connectionString: string, max: number): PostgresEventClient => {
+		const opened: OpenedClient = { connectionString, max, ended: false }
 		clients.push(opened)
 		if (deployed.broken) {
 			return { reserve: () => Promise.reject(new Error('connection refused')), end: async () => void (opened.ended = true) }
 		}
-		const sql = connectHyperdrive(connectionString)
+		const sql = connectHyperdrive(connectionString, max)
 		return {
 			reserve: () => sql.reserve(),
 			end: async (endOptions) => {
@@ -299,6 +304,53 @@ async function rows<T>(query: string): Promise<T[]> {
 /** A request to the object as its Worker sends one, with the proxy secret. */
 function fromWorker(path: string, headers: Record<string, string> = {}, method = 'POST'): Request {
 	return new Request(`https://application.invalid${path}`, { method, headers: { [PROXY_SECRET_HEADER]: PROXY_SECRET, ...headers } })
+}
+
+/** A job clock whose time moves only when a test advances it: the attempts' deadlines pass when the test says. */
+function virtualClock(): JobClock & { advance(ms: number): void } {
+	const base = Date.now()
+	let elapsed = 0
+	const timers = new Set<{ readonly at: number; readonly resolve: () => void }>()
+	return {
+		now: () => base + elapsed,
+		random: () => 0,
+		wait: (ms, signal) =>
+			new Promise<void>((resolve) => {
+				if (signal.aborted) return resolve()
+				const timer = { at: elapsed + ms, resolve }
+				timers.add(timer)
+				signal.addEventListener('abort', () => {
+					timers.delete(timer)
+					resolve()
+				}, { once: true })
+			}),
+		advance(ms) {
+			elapsed += ms
+			for (const timer of [...timers]) {
+				if (timer.at <= elapsed) {
+					timers.delete(timer)
+					timer.resolve()
+				}
+			}
+		},
+	}
+}
+
+/** The runtime role's backends that wait on a lock now. */
+async function lockWaiters(): Promise<number> {
+	const [row] = await rows<{ waiting: number }>(
+		`select count(*)::int as waiting from pg_stat_activity where usename = '${new URL(runtimeUrl).username}' and wait_event_type = 'Lock'`,
+	)
+	return row?.waiting ?? 0
+}
+
+/** Polls `condition` until it holds; fails after `ms`. */
+async function until(condition: () => Promise<boolean>, ms = 10_000): Promise<void> {
+	const deadline = Date.now() + ms
+	while (!(await condition())) {
+		if (Date.now() > deadline) throw new Error('the condition did not hold in time')
+		await Bun.sleep(25)
+	}
 }
 
 /** Runs `work` with the process environment restored afterwards: a boot scrubs every FABRIKA_* variable from it. */
@@ -675,6 +727,55 @@ describe.skipIf(!hasPostgres)('the job object', () => {
 			expect(target.state.alarm ?? Number.POSITIVE_INFINITY).toBeLessThanOrEqual(Date.now() + POSTGRES_ALARM_REFRESH_MS)
 			expect(target.clients.every((client) => client.ended)).toBe(true)
 		}),
+	)
+
+	test(
+		'more due jobs than connections, each held on a lock past its deadline: the timeout still cancels every one',
+		inProcess(async () => {
+			const clock = virtualClock()
+			const target = deploy({ clock })
+			// The startup repair registers the jobs; their cron wakes are at 03:00.
+			await target.object.alarm()
+			await target.settled()
+			const stalls = ['stall1', 'stall2', 'stall3', 'stall4']
+			const now = Date.now()
+			await admin((sql) =>
+				sql.unsafe(
+					`insert into ${SCHEMA}.fabrika_wakes (id, job, due_at, reason) select gen_random_uuid(), job, ${now}, 'claim' from unnest($1::text[]) as job`,
+					[stalls],
+				)
+			)
+			// The lock every run's insert waits on, held by the test until the end.
+			const holder = new SQL({ url, adapter: 'postgres', max: 1 })
+			const locked = await holder.reserve()
+			try {
+				await locked.unsafe('begin')
+				await locked.unsafe(`lock table ${SCHEMA}.pings in access exclusive mode`)
+				target.state.alarm = null
+				await target.object.alarm()
+				// Every work connection waits on the lock: the attempts hold them all.
+				await until(async () => (await lockWaiters()) === JOB_WORK_CONNECTIONS)
+				const alarmClients = target.clients.slice(-2).map((client) => client.max).sort()
+				expect(alarmClients).toEqual([JOB_CONTROL_CONNECTIONS, JOB_WORK_CONNECTIONS].sort())
+				expect(JOB_CONTROL_CONNECTIONS + JOB_WORK_CONNECTIONS).toBe(HYPERDRIVE_CLIENT_MAX)
+				// Each attempt's deadline passes, not yet its segment's: the runner cancels what it holds, then finishes.
+				clock.advance(JOB_LIMITS.timeoutMs - SEGMENT_FINISH_RESERVE_MS)
+				await until(async () => (await lockWaiters()) === 0)
+				await target.settled()
+				const leases = await rows<{ job: string; holder: string | null }>(
+					`select job, holder from ${SCHEMA}.fabrika_job_leases where job like 'stall%' order by job`,
+				)
+				expect(leases.filter((lease) => lease.holder !== null)).toEqual([])
+				expect(target.clients.every((client) => client.ended)).toBe(true)
+			} finally {
+				await locked.unsafe('rollback')
+				locked.release()
+				await holder.close()
+			}
+			// Nothing an attempt wrote committed: each was cancelled in its lock wait or refused at its fence.
+			expect(await rows(`select id from ${SCHEMA}.pings`)).toEqual([])
+		}),
+		30_000,
 	)
 
 	test(
