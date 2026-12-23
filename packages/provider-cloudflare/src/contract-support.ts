@@ -11,6 +11,7 @@ import {
 } from '@fabrika/auth-core'
 import type { ProviderManagedEnvironment } from '@fabrika/provider-contract'
 import { MIGRATION_BOOKMARK_SINCE } from './migration-bookmark-gate'
+import { POSTGRES_DATABASE_SINCE } from './postgres-gate'
 import { SERVICES_SINCE } from './service-gate'
 
 // Imported by `./control` (the `./runner` entry), so it stays clear of `oblaka-iac`.
@@ -193,6 +194,13 @@ export const recordsMigrationBookmark = (release: string): boolean => releaseFro
  * `enable_ctx_exports`), and may run a declared service (ADR-0097). A one-way door: an older entry lacks the class.
  */
 export const servesServices = (release: string): boolean => releaseFrom(release, SERVICES_SINCE)
+
+/**
+ * The application runs on Postgres through Hyperdrive from `POSTGRES_DATABASE_SINCE` (`src/postgres-gate.ts`): an
+ * older release has no entry that reads `FABRIKA_DATABASE`, so its Worker would run on the object's SQLite beside an
+ * empty database. Every prerelease before it lacks the runtime, so the whole version counts (`releaseFrom`).
+ */
+export const servesPostgresDatabase = (release: string): boolean => releaseFrom(release, POSTGRES_DATABASE_SINCE)
 
 /**
  * Refuse what a stateless Worker of an older release cannot run: a job, a webhook, a public procedure, installation

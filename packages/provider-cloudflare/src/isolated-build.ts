@@ -15,6 +15,9 @@ import {
 	BUILD_BUNDLE_DIR,
 	BUILD_MANIFEST_FILE,
 	BUILD_MIGRATIONS_DIR,
+	BUILD_POSTGRES_APP_DIR,
+	BUILD_POSTGRES_DIR,
+	BUILD_POSTGRES_FRAMEWORK_DIR,
 	BUILD_RESOURCE_KINDS,
 	BUILD_SOURCE_MAPS_DIR,
 	type BuildBinding,
@@ -26,7 +29,15 @@ import { runnerWorkerGraph } from './checkout'
 import { type CloudflareCollaborators, type CommandOutput, defaultCloudflareCollaborators } from './collaborators'
 import { configSchema } from './config-schema'
 import { pinsGeneratedEntry, runsInObject } from './contract-support'
+import { configDatabase } from './database'
 import { remoteEnvironment } from './platform-names'
+import {
+	APPLICATION_MIGRATIONS_DIR,
+	copyApplicationMigrations,
+	type MigrationFile,
+	readFrameworkPostgresMigrations,
+	writeFrameworkMigrations,
+} from './postgres-bundle'
 import { type CheckTarget, entryBuildEnvironment, PLATFORM_CREDENTIAL_NAMES, runChecks, workerDir } from './provider'
 import type { BuildValues, RunnerApprovedAccess } from './runner-protocol'
 import { assetMounts, stageSpaAssets } from './spa-assets'
@@ -60,6 +71,8 @@ export interface CloudflareBuildOptions {
 	/** The output of `pipeline.build` and the checks, passed on as it arrives, so a long step is not silent until it ends. */
 	readonly output?: CommandOutput
 	readonly collaborators?: Pick<CloudflareCollaborators, 'loadConfig' | 'readContract' | 'runCommand'>
+	/** Reads the framework's Postgres migrations at the application's own release; `readFrameworkPostgresMigrations` by default. */
+	readonly frameworkMigrations?: (appDir: string) => Promise<readonly MigrationFile[]>
 }
 
 const refuse = (detail: string): Error => new Error(`cloudflare build: ${detail}`)
@@ -220,6 +233,15 @@ export const buildCloudflareBundle = async (options: CloudflareBuildOptions): Pr
 	const release = approved?.framework
 	const objectRuntime = approved === undefined || (release !== undefined && runsInObject(release))
 	const regeneratesEntry = objectRuntime && release !== undefined && pinsGeneratedEntry(release)
+	// Postgres is what Control approved from its static read; the config's own field must agree (the deploy checks it again).
+	const database = configDatabase(config)
+	if (approved !== undefined && (approved.storage === 'postgres') !== (database !== null)) {
+		throw refuse(
+			approved.storage === 'postgres'
+				? 'Control approved Postgres for this environment, and the config declares no `database`'
+				: 'the config declares a Postgres `database`, and Control approved none: Control reads it statically from the root `fabrika.config.ts`',
+		)
+	}
 
 	const build = config.pipeline?.build
 	if (build !== undefined && dryRun) {
@@ -247,6 +269,7 @@ export const buildCloudflareBundle = async (options: CloudflareBuildOptions): Pr
 			root: resolve(options.cwd),
 			regeneratesEntry,
 			tables: Object.keys(approved.contract.tables).length > 0,
+			postgres: database !== null,
 		}
 		await runChecks(target, { approved, dryRun, log, signal, ...(options.output === undefined ? {} : { output: options.output }) }, cf)
 	}
@@ -304,6 +327,26 @@ export const buildCloudflareBundle = async (options: CloudflareBuildOptions): Pr
 		sourceMapsIncomplete = await copySourceMaps(dir, join(options.outDir, BUILD_SOURCE_MAPS_DIR))
 	}
 
+	// A Postgres environment's migrations, as data the deploy applies with the platform's own code (D1): never the
+	// checkout's own `fabrika db migrate`, which would hold the provisioning URL.
+	let postgres: BuildManifest['database']
+	if (database !== null) {
+		const target = join(options.outDir, BUILD_POSTGRES_DIR)
+		const framework = await (options.frameworkMigrations ?? readFrameworkPostgresMigrations)(loaded.cwd)
+		const app = dryRun ? [] : await copyApplicationMigrations(join(loaded.cwd, APPLICATION_MIGRATIONS_DIR), join(target, BUILD_POSTGRES_APP_DIR))
+		if (!dryRun) await writeFrameworkMigrations(framework, join(target, BUILD_POSTGRES_FRAMEWORK_DIR))
+		postgres = {
+			kind: 'postgres',
+			provisioningSecret: database.provisioningSecret,
+			migrations: { app: [...app], framework: framework.map((migration) => migration.name) },
+		}
+		log(
+			dryRun
+				? `  [dry-run] would copy \`${APPLICATION_MIGRATIONS_DIR}\` and ${framework.length} framework migrations for Postgres`
+				: `  copied ${app.length} application and ${framework.length} framework migrations for Postgres`,
+		)
+	}
+
 	const migrations = await committedMigrations(authoredDir)
 	const manifest: BuildManifest = {
 		version: 1,
@@ -315,6 +358,7 @@ export const buildCloudflareBundle = async (options: CloudflareBuildOptions): Pr
 		pipeline: { secrets: [...(config.pipeline?.secrets ?? [])], vars: [...(config.pipeline?.vars ?? [])] },
 		worker: { name, main: bundleMain, options: workerOptions, bindings, ...(migrations === undefined ? {} : { migrations }) },
 		...(sourceMapsIncomplete ? { sourceMapsIncomplete } : {}),
+		...(postgres === undefined ? {} : { database: postgres }),
 	}
 	await mkdir(options.outDir, { recursive: true })
 	await writeFile(join(options.outDir, BUILD_MANIFEST_FILE), JSON.stringify(manifest), { flag: 'wx' })

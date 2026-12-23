@@ -131,6 +131,7 @@ export async function cloudflareResult(
 		readonly json?: unknown
 		readonly nullOn?: number
 		readonly nullOnCode?: number
+		readonly codesOnly?: true
 		readonly signal: AbortSignal
 	},
 ): Promise<unknown> {
@@ -186,6 +187,11 @@ export async function cloudflareEnvelope(
 		readonly json?: unknown
 		readonly nullOn?: number
 		readonly nullOnCode?: number
+		/**
+		 * A refusal names the HTTP status and Cloudflare's error codes only, never a message: an answer to a request whose
+		 * body carries a credential (a Hyperdrive origin's password) may echo it.
+		 */
+		readonly codesOnly?: true
 		readonly signal: AbortSignal
 	},
 ): Promise<z.infer<typeof envelopeSchema> | null> {
@@ -213,6 +219,10 @@ export async function cloudflareEnvelope(
 	if (!response.ok || !parsed.data.success) {
 		const first = parsed.data.errors?.[0]
 		if (init.nullOnCode !== undefined && first?.code === init.nullOnCode) return null
+		if (init.codesOnly === true) {
+			const codes = (parsed.data.errors ?? []).flatMap((error) => error.code === undefined ? [] : [error.code])
+			throw new Error(`cloudflare: ${what} failed (HTTP ${response.status}${codes.length === 0 ? '' : `, Cloudflare error ${codes.join(', ')}`})`)
+		}
 		const reason = first === undefined ? `HTTP ${response.status}` : `${first.code === undefined ? '' : `${first.code} `}${first.message}`
 		throw new Error(`cloudflare: ${what} failed: ${reason}`)
 	}

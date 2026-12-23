@@ -6,6 +6,7 @@
 
 import type { AppEnvironment } from '@fabrika/auth-core'
 import { z } from 'zod'
+import { hyperdriveConfigs } from './database'
 import { accountUrl, kvNamespaces, recordedResources } from './oblaka-state'
 import { applicationPrefix, foreignApplication, isUnderPrefix, remoteEnvironment, STATE_NAMESPACE_SUFFIX } from './platform-names'
 import { accountQueues } from './resource-ownership'
@@ -37,8 +38,8 @@ export interface EnvironmentRemainsInput {
 
 /**
  * The first thing found of the environment, named for a person, or null when the account holds none: its Worker and
- * proxy, a resource its oblaka state records whatever its name, and a Durable Object namespace, R2 bucket, D1 database, KV namespace
- * or queue under `<prefix><env>-<app>`. A name of another registered deployment is skipped: the deploy's bounds refuse it.
+ * proxy, a resource its oblaka state records whatever its name, and a Durable Object namespace, R2 bucket, D1 database, KV namespace,
+ * queue or Hyperdrive config under `<prefix><env>-<app>`. A name of another registered deployment is skipped: the deploy's bounds refuse it.
  *
  * The application's config may author its Worker's name, which Control does not know, and the deploy takes over any Worker
  * of that name the installation deployed, whatever application it was. So an application database in this env under a name
@@ -77,7 +78,29 @@ export async function environmentRemains(options: WorkerSecretsOptions, input: E
 	if (namespace !== undefined) return `the KV namespace \`${namespace}\``
 	const queue = own((await accountQueues(options, 'listing the queues', signal)).map(({ queue_name }) => queue_name))
 	if (queue !== undefined) return `the queue \`${queue}\``
+	// A Postgres environment's config (`<prefix><env>-<app>-database`) outlives the environment: the deploy reads a config
+	// of that name as an environment provisioned before.
+	const hyperdrive = own(await hyperdriveNames(options, signal))
+	if (hyperdrive !== undefined) return `the Hyperdrive config \`${hyperdrive}\``
 	return null
+}
+
+/** Cloudflare's answer to a token without the permission an endpoint needs. */
+const NOT_PERMITTED = 403
+
+/**
+ * The account's Hyperdrive config names. A token without Hyperdrive permission reads as none: the config holds no data,
+ * and a deploy with the same token cannot write one, so no Postgres environment of this installation has one (the
+ * schema's environment marker guards the data itself). Every other failure is no answer, as for the other reads.
+ */
+async function hyperdriveNames(options: WorkerSecretsOptions, signal: AbortSignal): Promise<readonly string[]> {
+	const permitted = await cloudflareEnvelope(options, 'reading the Hyperdrive configs', `${accountUrl(options)}/hyperdrive/configs?per_page=1`, {
+		method: 'GET',
+		nullOn: NOT_PERMITTED,
+		signal,
+	})
+	if (permitted === null) return []
+	return (await hyperdriveConfigs(options, signal)).map(({ name }) => name)
 }
 
 async function workerExists(options: WorkerSecretsOptions, script: string, signal: AbortSignal): Promise<boolean> {

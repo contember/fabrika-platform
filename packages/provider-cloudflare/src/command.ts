@@ -5,8 +5,9 @@ import { z } from 'zod'
 import type { CloudflareAppConfig } from './authoring'
 import type { StateNamespaceOwner } from './bounds'
 import { type CloudflareCollaborators, type CommandOutput, defaultCloudflareCollaborators, loadCloudflareConfig } from './collaborators'
+import { configDatabase } from './database'
 import { buildCloudflareBundle, type CloudflareBuildResult, fetchCheckTools, parseBuildValues } from './isolated-build'
-import { openPrebuiltApplication } from './isolated-deploy'
+import { openPrebuiltApplication, type PrebuiltMigrations } from './isolated-deploy'
 import { type CloudflareDeployResult, type CloudflareDeployRun, createCloudflareDeployer, type PlatformIamTarget } from './provider'
 import {
 	APPLICATION_OBJECTS_ENV,
@@ -259,7 +260,7 @@ interface DeploySource {
 	readonly cwd: string
 	readonly configPath: string
 	readonly collaborators?: CloudflareCollaborators
-	readonly prebuilt?: { readonly main: string }
+	readonly prebuilt?: { readonly main: string; readonly postgres?: PrebuiltMigrations }
 }
 
 type ControlValues = Pick<
@@ -325,6 +326,10 @@ const deploySource = async (
 		...(source.prebuilt === undefined ? {} : { prebuilt: source.prebuilt }),
 	})
 	const stateNamespace = options.stateNamespace ?? options.stateNamespaces?.[source.config.id]
+	// A Postgres environment's provisioning URL, by the secret its config names: from the runner's values file, which holds
+	// every secret Control stores for the environment, never from `pipeline.secrets`, which reach the Worker.
+	const database = configDatabase(source.config)
+	const provisioningUrl = database === null ? undefined : authored(database.provisioningSecret)
 	return deploy({
 		appId: source.config.id,
 		env: options.env,
@@ -336,6 +341,7 @@ const deploySource = async (
 		...(stateNamespace === undefined ? {} : { stateNamespace }),
 		secrets: declaredValues(source.config.pipeline?.secrets, authored),
 		vars: declaredValues(source.config.pipeline?.vars, authored),
+		...(provisioningUrl === undefined || provisioningUrl === '' ? {} : { databaseProvisioningUrl: provisioningUrl }),
 		// The runner hands what Control handed its job; parsed here, where it enters the executor.
 		managedEnvironment: parseManagedEnvironment(requiredValues(options.managedVarNames, authored)),
 		dryRun: options.dryRun ?? false,
@@ -405,7 +411,7 @@ export const deployCloudflareBundle = async (options: CloudflareBundleDeployOpti
 			cwd: prebuilt.appDir,
 			configPath: join(prebuilt.appDir, prebuilt.manifest.configFile),
 			collaborators,
-			prebuilt: { main: prebuilt.main },
+			prebuilt: { main: prebuilt.main, ...(prebuilt.postgres === null ? {} : { postgres: prebuilt.postgres }) },
 		},
 		approved,
 		authored,
