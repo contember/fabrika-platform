@@ -1,5 +1,6 @@
 import type {
 	OperationsAssigneeListResponseDto,
+	OperationsSourceActivityListResponseDto,
 	OperationsSourceDetailResponseDto,
 	OperationsSourceListResponseDto,
 	OperationsSourceSummaryDto,
@@ -11,6 +12,18 @@ import { listPeople, type OperationsOperatorOptions } from './context.js'
 export async function listSources(options: OperationsOperatorOptions): Promise<OperationsSourceListResponseDto> {
 	const sources = await authorizedSources(options, 'operations.read')
 	return { items: sources.map(sourceDto) }
+}
+
+export async function sourceSummaries(options: OperationsOperatorOptions): Promise<OperationsSourceActivityListResponseDto> {
+	const sources = await authorizedSources(options, 'operations.read')
+	if (sources.length === 0) return { items: [] }
+	const activity = new Map((await options.repositories.operator.sourceActivity()).map((row) => [row.source_id, row]))
+	return {
+		items: sources.map((source) => {
+			const row = activity.get(source.id)
+			return { source: sourceDto(source), openIssues: row?.open_issues ?? 0, lastEventAt: row?.last_event_at ?? null }
+		}),
+	}
 }
 
 export async function sourceDetail(sourceId: string, options: OperationsOperatorOptions): Promise<OperationsSourceDetailResponseDto> {

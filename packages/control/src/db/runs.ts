@@ -89,6 +89,12 @@ export interface HandedWorkloadSlot {
 
 const handedWorkloadSlotsSchema = z.array(z.object({ kind: z.enum(WORKLOAD_KINDS), name: z.string().min(1), variables: z.array(z.string().min(1)) }))
 
+/**
+ * Whether a row of `runs` deployed, even when a later step failed the run. A success from before `deployed_at` stored a
+ * snapshot, which no dry run does. The columns are unqualified: for a query whose own `FROM` is `runs` alone.
+ */
+export const DEPLOYED_RUN_SQL = `(deployed_at IS NOT NULL OR (status = 'succeeded' AND snapshot_json IS NOT NULL))`
+
 /** The slots a run recorded in `handed_workload_variables`; null when it recorded none, or a value that does not parse. */
 export function parseHandedWorkloadVariables(stored: string | null): HandedWorkloadSlot[] | null {
 	if (stored === null) return null
@@ -671,7 +677,7 @@ export class RunRepository {
 	}
 
 	/**
-	 * Publish `snapshotJson` as the run's environment's active access (ADR-0050): a compare-and-swap on the generation and
+	 * Publish `snapshot` as the run's environment's active access (ADR-0050): a compare-and-swap on the generation and
 	 * the protection revision the run classified against, fenced on the run's lease. False when another publication, a
 	 * registry write or a protection change won. `planEntries` are the approved plan entries that let the run through
 	 * (ADR-0050 §5): the swap also needs each of them still active and unexpired, and consumes them in the same batch, so
@@ -680,7 +686,7 @@ export class RunRepository {
 	async publishRunSnapshot(
 		id: string,
 		expected: { readonly generation: number; readonly protectionRevision: number },
-		snapshotJson: string,
+		snapshot: { readonly json: string; readonly framework: string | null },
 		fence: LeaseFence,
 		planEntries: readonly string[] = [],
 	): Promise<boolean> {
@@ -695,7 +701,8 @@ export class RunRepository {
 			...(planEntries.length === 0 ? [] : [
 				this.d1.prepare(`UPDATE approval_plan_entries SET state = state WHERE id IN (${entryIds})`).bind(...planEntries),
 			]),
-			this.d1.prepare(`UPDATE app_envs SET published_run_id = ?, published_snapshot_json = ?, generation = generation + 1
+			this.d1.prepare(`UPDATE app_envs SET published_run_id = ?, published_snapshot_json = ?, published_framework = ?,
+					published_framework_run_id = ?, generation = generation + 1
 				WHERE generation = ? AND protection_revision = ?
 					AND EXISTS (SELECT 1 FROM runs
 						WHERE runs.id = ? AND runs.app_id = app_envs.app_id AND runs.env = app_envs.env
@@ -708,7 +715,9 @@ export class RunRepository {
 			}
 				RETURNING app_id`).bind(
 				id,
-				snapshotJson,
+				snapshot.json,
+				snapshot.framework,
+				id,
 				expected.generation,
 				expected.protectionRevision,
 				id,
@@ -874,11 +883,11 @@ export class RunRepository {
 	 * runs were created (an older queued run may deploy after a newer one): the last whose provider deploy succeeded, and
 	 * as candidates every run that reached its provider and failed, without saying it changed nothing, at or after that,
 	 * and every other success in the same second, which a one-second stamp cannot order. An older Control's success has
-	 * no `deployed_at`, so its finish counts, for a success that stored a snapshot (no dry run does).
+	 * no `deployed_at`, so its finish counts.
 	 */
 	async listRunningVersionHistory(appId: string, env: string): Promise<{ readonly running: RunRow | null; readonly candidates: RunRow[] }> {
 		const running = await this.d1
-			.prepare(`SELECT * FROM runs WHERE app_id = ? AND env = ? AND (deployed_at IS NOT NULL OR (status = 'succeeded' AND snapshot_json IS NOT NULL))
+			.prepare(`SELECT * FROM runs WHERE app_id = ? AND env = ? AND ${DEPLOYED_RUN_SQL}
 				ORDER BY COALESCE(NULLIF(deployed_at, 0), finished_at) DESC, id DESC LIMIT 1`)
 			.bind(appId, env)
 			.first<RunRow>()
@@ -887,7 +896,7 @@ export class RunRepository {
 			.prepare(`SELECT * FROM runs WHERE app_id = ? AND env = ? AND id <> ?
 				AND ((finished_at >= ? AND external_run_id IS NOT NULL AND (migration_barrier IS NOT NULL OR snapshot_json IS NOT NULL)
 						AND status = 'failed' AND COALESCE(failure_cause, '') <> 'untouched' AND deployed_at IS NULL)
-					OR ((deployed_at IS NOT NULL OR (status = 'succeeded' AND snapshot_json IS NOT NULL))
+					OR (${DEPLOYED_RUN_SQL}
 						AND COALESCE(NULLIF(deployed_at, 0), finished_at) >= ?))
 				ORDER BY finished_at, id`)
 			.bind(appId, env, running?.id ?? '', since, since)

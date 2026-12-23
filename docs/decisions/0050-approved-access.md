@@ -565,8 +565,9 @@ approval and was queued again once a person approved it.
 A non-person cannot redirect what a deploy of a protected environment runs either. These writes are the `registry`
 category (ADR-0083): `apps.environments.put` that names a different trigger ref for one, or creates one with a trigger
 ref (a new `prod`, or one whose protection was kept); `apps.register` of an app whose environment starts protected with
-a trigger ref; and `apps.update` of an app with a protected environment that changes any field it takes: `repoUrl`, the
-GitHub source binding, `defaultBranch`, `workerDir`, `buildCmd` or `configPath`. The domain and the public origin
+a trigger ref; and `apps.update` of an app with a protected environment that changes what a deploy builds: `repoUrl`,
+the GitHub source binding, `defaultBranch`, `workerDir`, `buildCmd` or `configPath`. Its owner (`ownerId`) names whom to
+ask, decides nothing and is not among them. The domain and the public origin
 belong there too. Until a non-person's registry write can wait as a request, it is refused (403), whatever the mode.
 Clearing the trigger ref stops push deploys and stays open to a key, as does a `null` field, which keeps the stored
 value. `apps.update` writes only the fields whose value differs from what it read, so a value a key sends again never

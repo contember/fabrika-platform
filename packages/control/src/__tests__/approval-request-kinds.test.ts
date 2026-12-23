@@ -674,6 +674,21 @@ for (const backend of backends) {
 				expect((await decide(w, stale.id, 'approve')).state).toBe('stale')
 				expect((await w.db.registry.getApp('notes'))?.build_cmd).toBe('make')
 
+				// An owner is no build field: its request says so, a removal survives as one, and it binds the owner it replaces.
+				const owner = await ask(w, 'apps.update', { appId: 'notes', app: { ownerId: 'p-bob' } })
+				const ownerPage = await getApprovalRequestUseCase(context(w, BOB), owner.id)
+				expect(ownerPage.description.summary.map((part) => part.text).join('')).toStartWith('Change who to ask about notes;')
+				expect(ownerPage.description.facts[0]).toEqual({ label: 'Owner (IAM principal)', value: { text: 'none → p-bob', agent: true } })
+				expect(await decide(w, owner.id, 'approve')).toMatchObject({ state: 'executed', result: { ownerId: 'p-bob' } })
+				const removal = await ask(w, 'apps.update', { appId: 'notes', app: { ownerId: null } })
+				expect((await getApprovalRequestUseCase(context(w, BOB), removal.id)).description.facts[0]).toEqual({
+					label: 'Owner (IAM principal)',
+					value: { text: 'p-bob → none', agent: true },
+				})
+				await w.db.registry.updateApp('notes', { ownerId: 'p-eve' })
+				expect((await decide(w, removal.id, 'approve')).state).toBe('stale')
+				expect((await w.db.registry.getApp('notes'))?.owner_id).toBe('p-eve')
+
 				// The repository is global `app.manage`'s, which an application-scoped requester does not hold.
 				const atApp: Who = { ...AGENT, scope: appScope('notes') }
 				const source = await status(ask(w, 'apps.update', { appId: 'notes', app: { repoUrl: 'github.com/evil/notes' } }, atApp))

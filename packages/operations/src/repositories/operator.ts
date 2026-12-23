@@ -35,6 +35,12 @@ export interface OperatorIssueTrendRow {
 	count: number
 }
 
+export interface OperatorSourceActivityRow {
+	source_id: string
+	open_issues: number
+	last_event_at: number
+}
+
 export interface OperatorNotificationAttemptRow {
 	id: string
 	attempted_at: number
@@ -246,6 +252,26 @@ export class OperatorRepository {
 			.bind(...values)
 			.all<{ status: IssueStatus; count: number | string }>()
 		return results.map((row) => ({ status: row.status, count: number(row.count, 'issues.count') }))
+	}
+
+	/**
+	 * Per source with an issue: how many the Errors page counts as open (`issueStatusCounts`: a snoozed issue is
+	 * `ignored`, a merged one is its target's), and its last event. Ingest raises `last_seen` of the issue it applies each
+	 * event to, so the maximum over every issue, merged ones included, is that time without reading `occurrences`. Every
+	 * source, because D1 binds at most 100 values; the caller keeps the sources it may answer.
+	 */
+	async sourceActivity(): Promise<OperatorSourceActivityRow[]> {
+		const { results } = await this.db
+			.prepare(`SELECT source_id,
+					COUNT(CASE WHEN status = 'open' AND merged_into IS NULL THEN 1 END) AS open_issues,
+					MAX(last_seen) AS last_event_at
+				FROM issues GROUP BY source_id`)
+			.all<{ source_id: string; open_issues: number | string; last_event_at: number | string }>()
+		return results.map((row) => ({
+			source_id: row.source_id,
+			open_issues: number(row.open_issues, 'issues.count'),
+			last_event_at: number(row.last_event_at, 'issues.last_seen'),
+		}))
 	}
 
 	getIssueById(id: string): Promise<IdentifiedOperatorIssueRow | null> {

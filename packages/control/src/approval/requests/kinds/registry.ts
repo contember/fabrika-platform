@@ -382,6 +382,8 @@ const appPatch = z.object({
 	repoUrl: z.string().min(1).optional(),
 	githubInstallationId: z.number().int().nonnegative().nullable().optional(),
 	resolveInstallationId: z.boolean().optional(),
+	/** Who to ask about the application; `null` removes the owner. It decides nothing a deploy runs. */
+	ownerId: z.string().min(1).max(128).nullable().optional(),
 })
 type AppPatch = z.infer<typeof appPatch>
 type BuildField = 'defaultBranch' | 'workerDir' | 'buildCmd' | 'configPath'
@@ -414,6 +416,7 @@ const appBefore = z.object({
 	configPath: z.string().nullable().optional(),
 	repoUrl: z.string().optional(),
 	github: z.object({ connectionId: z.string().nullable(), installationId: z.number().nullable() }).optional(),
+	ownerId: z.string().nullable().optional(),
 })
 type AppBefore = z.infer<typeof appBefore>
 
@@ -440,6 +443,7 @@ async function appBeforeOf(c: RequestKindContext, input: UpdateAppInput): Promis
 		...appBefore.parse(before),
 		...(input.app.repoUrl === undefined ? {} : { repoUrl: app.repo_url }),
 		...(namesSource(input.app) ? { github: { connectionId: app.github_connection_id, installationId: app.github_installation_id } } : {}),
+		...(input.app.ownerId === undefined ? {} : { ownerId: app.owner_id }),
 	}
 }
 
@@ -467,6 +471,7 @@ export const updateAppKind = requestKind<UpdateAppInput, AppBefore>({
 			&& BUILD_FIELDS.every((field) => patch[field] === undefined || before[field] === patch[field])
 			&& (patch.repoUrl === undefined || before.repoUrl === normalizeRepoUrl(patch.repoUrl))
 			&& (patch.githubInstallationId === undefined || before.github?.installationId === patch.githubInstallationId)
+			&& (patch.ownerId === undefined || before.ownerId === patch.ownerId)
 	},
 	execute: (c, input, execution) =>
 		outcomeOf(async () => {
@@ -479,6 +484,7 @@ export const updateAppKind = requestKind<UpdateAppInput, AppBefore>({
 				buildCmd: app.buildCmd,
 				configPath: app.configPath,
 				githubInstallationId: app.githubInstallationId,
+				ownerId: app.ownerId ?? null,
 			}
 		}),
 	follow: async (c, input) => {
@@ -489,13 +495,20 @@ export const updateAppKind = requestKind<UpdateAppInput, AppBefore>({
 			&& (patch.repoUrl === undefined || app.repo_url === normalizeRepoUrl(patch.repoUrl))
 			&& (patch.githubInstallationId === undefined || app.github_installation_id === patch.githubInstallationId)
 			&& (patch.resolveInstallationId !== true || app.github_installation_id !== null)
+			&& (patch.ownerId === undefined || app.owner_id === patch.ownerId)
 		return observed(applied, { appId: input.appId })
 	},
 	describe: (input, before) => {
 		const patch = input.app
 		const change = (label: string, from: string, to: string) => ({ label, value: agentText(before === null ? to : `${from} → ${to}`) })
 		return {
-			summary: [ownText(`Change how ${input.appId} is built, for every environment it deploys to`)],
+			summary: [
+				ownText(
+					Object.keys(patch).every((field) => field === 'ownerId')
+						? `Change who to ask about ${input.appId}; it changes no deploy and no access`
+						: `Change how ${input.appId} is built, for every environment it deploys to`,
+				),
+			],
 			facts: [
 				...(patch.repoUrl === undefined ? [] : [change('Repository', before?.repoUrl ?? '', normalizeRepoUrl(patch.repoUrl))]),
 				// `apps.update` reads a moved app's branch from the new repository unless the request names one; only a
@@ -514,6 +527,7 @@ export const updateAppKind = requestKind<UpdateAppInput, AppBefore>({
 					if (after === undefined) return []
 					return [change(BUILD_FIELD_LABELS[field], shown(before?.[field] ?? null), after)]
 				}),
+				...(patch.ownerId === undefined ? [] : [change('Owner (IAM principal)', shown(before?.ownerId ?? null), shown(patch.ownerId))]),
 			],
 		}
 	},

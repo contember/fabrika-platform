@@ -1,3 +1,4 @@
+import type { AuthContext } from '@fabrika/auth'
 import type { AppDto, AppOptionalFields, CreateAppRequest, DeleteAppResponse, ListResponse, UpdateAppRequest } from '@fabrika/control-contract'
 import { CONTROL_ACTIONS } from '@fabrika/control-contract'
 import { gatePasses, isConsolePerson, requireHumanForProtectedDelete, requirePersonToRedirect } from '../../approval/human'
@@ -25,7 +26,7 @@ export async function listAppsUseCase(c: RegistryUseCaseContext): Promise<ListRe
 export async function getAppUseCase(c: RegistryUseCaseContext, id: string): Promise<AppDto> {
 	const row = await c.repositories.registry.getApp(id)
 	if (row === null) fail(404, 'app not found')
-	return toAppDto(row)
+	return c.auth.principal?.type === 'user' ? toAppDto(row) : toBuilderAppDto(row)
 }
 
 export async function createAppUseCase(c: RegistryUseCaseContext, input: CreateAppRequest): Promise<AppDto> {
@@ -41,6 +42,7 @@ export async function createAppUseCase(c: RegistryUseCaseContext, input: CreateA
 		...appFields(input),
 		defaultBranch,
 		...sourceBinding,
+		ownerId: firstOwner(c.auth),
 	})
 	await c.auth.audit({ action: 'app.create', resourceType: 'app', resourceId: input.id, metadata: { repoUrl: row.repo_url } })
 	notifyCatalogChanged(c)
@@ -70,8 +72,9 @@ export async function updateAppUseCase(c: RegistryUseCaseContext, id: string, in
 		: input.defaultBranch
 	// Only the fields that change are written, so a value resent from a stale read never undoes a change made since.
 	const fields = changedAppFields(existing, { ...input, defaultBranch })
-	const patch = { ...(repoUrlChanged ? { repoUrl } : {}), ...fields, ...(bindingChanged ? sourceBinding : {}) }
-	// Every field the update takes decides what a deploy of the app runs, or where it comes from.
+	const owner = input.ownerId === undefined || input.ownerId === existing.owner_id ? {} : { ownerId: input.ownerId }
+	const patch = { ...(repoUrlChanged ? { repoUrl } : {}), ...fields, ...(bindingChanged ? sourceBinding : {}), ...owner }
+	// Every field but the owner decides what a deploy of the app runs, or where it comes from.
 	const changed = [...(repoUrlChanged ? ['repoUrl'] : []), ...(bindingChanged ? ['GitHub source binding'] : []), ...Object.keys(fields)]
 	const byKey = changed.length > 0 && !isConsolePerson(c.auth, c.admission)
 	const judged = byKey ? await requirePersonToChangeSource(c, id, changed) : undefined
@@ -82,6 +85,7 @@ export async function updateAppUseCase(c: RegistryUseCaseContext, id: string, in
 		await requirePersonToChangeSource(c, id, changed)
 		fail(409, `app ${id} changed while the request ran; retry`)
 	}
+	if (row === null) fail(404, 'app not found')
 	const metadata = {
 		...(repoUrlChanged ? { repoUrl, previousRepoUrl: existing.repo_url } : {}),
 		...(bindingChanged
@@ -93,14 +97,23 @@ export async function updateAppUseCase(c: RegistryUseCaseContext, id: string, in
 			}
 			: {}),
 	}
-	await c.auth.audit({
-		action: 'app.update',
-		resourceType: 'app',
-		resourceId: id,
-		...(repoUrlChanged || bindingChanged ? { metadata } : {}),
-	})
+	if (changed.length > 0 || input.ownerId === undefined) {
+		await c.auth.audit({
+			action: 'app.update',
+			resourceType: 'app',
+			resourceId: id,
+			...(repoUrlChanged || bindingChanged ? { metadata } : {}),
+		})
+	}
+	if (owner.ownerId !== undefined) {
+		await c.auth.audit({
+			action: 'app.owner.set',
+			resourceType: 'app',
+			resourceId: id,
+			metadata: { ownerId: owner.ownerId, previousOwnerId: existing.owner_id },
+		})
+	}
 	notifyCatalogChanged(c)
-	if (row === null) fail(404, 'app not found')
 	return toAppDto(row)
 }
 
@@ -159,6 +172,11 @@ function routedNamespaceIds(envs: readonly AppEnvRow[]): string[] {
 	return ids
 }
 
+/** The person who creates an application, also through a client acting for them; a service key, or no principal, names nobody. */
+export function firstOwner(auth: AuthContext): string | null {
+	return auth.principal?.type === 'user' ? auth.principal.id : null
+}
+
 export function toAppDto(row: AppRow): AppDto {
 	return {
 		id: row.id,
@@ -169,8 +187,18 @@ export function toAppDto(row: AppRow): AppDto {
 		configPath: row.config_path,
 		githubConnectionId: row.github_connection_id,
 		githubInstallationId: row.github_installation_id,
+		ownerId: row.owner_id,
 		createdAt: row.created_at,
 	}
+}
+
+/**
+ * The application as a builder reads it, with its key and in its connection receipt: without the owner, because a
+ * released builder parses both strictly and stops deploying at a field it does not know.
+ */
+export function toBuilderAppDto(row: AppRow): AppDto {
+	const { ownerId: _ownerId, ...app } = toAppDto(row)
+	return app
 }
 
 /**

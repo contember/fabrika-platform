@@ -7,6 +7,7 @@ import { BackupRepository } from './backups'
 import { BuilderConnectionRepository } from './builder-connections'
 import { DataOperationRepository } from './data-operations'
 import { DevSandboxRepository } from './dev-sandboxes'
+import { FleetRepository } from './fleet'
 import { GitHubAccountRepository } from './github-accounts'
 import { MailMessageRepository } from './mail-messages'
 import { MailRuleRepository } from './mail-rules'
@@ -42,6 +43,7 @@ export interface ControlRepositories {
 	githubAccounts: GitHubAccountRepository
 	workspaces: WorkspaceRepository
 	devSandboxes: DevSandboxRepository
+	fleet: FleetRepository
 	workloadCredentials: WorkloadCredentialRepository
 	membershipKeys: MembershipKeyRepository
 	tokenKeys: TokenKeyRepository
@@ -84,6 +86,7 @@ export function createControlRepositories(db: SqlDatabase, options: ControlRepos
 		githubAccounts: new GitHubAccountRepository(db, now),
 		workspaces: new WorkspaceRepository(db, now),
 		devSandboxes: new DevSandboxRepository(db, now),
+		fleet: new FleetRepository(db),
 		workloadCredentials: new WorkloadCredentialRepository(db),
 		membershipKeys: new MembershipKeyRepository(db),
 		tokenKeys: new TokenKeyRepository(db),

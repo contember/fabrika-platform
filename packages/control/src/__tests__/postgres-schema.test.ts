@@ -211,6 +211,7 @@ describe.skipIf(!hasPostgres)('migrations-postgres — the runner', () => {
 			{ bundle: 'control', name: '0065_import_files.sql' },
 			{ bundle: 'control', name: '0066_restore_backup.sql' },
 			{ bundle: 'control', name: '0067_github_installation_state.sql' },
+			{ bundle: 'control', name: '0068_fleet_overview.sql' },
 		])
 	})
 
@@ -377,6 +378,10 @@ describe.skipIf(!hasPostgres)('src/db.ts — the whole query surface, unmodified
 		expect(updated?.default_branch).toBe('trunk')
 		expect(updated?.worker_dir).toBe('apps/web')
 		expect(await db.registry.updateApp('missing', { buildCmd: 'x' })).toBeNull()
+		// A field a NULL clears: absent keeps it, a bound NULL writes it.
+		expect((await db.registry.updateApp('acme', { ownerId: 'p-ada' }))?.owner_id).toBe('p-ada')
+		expect((await db.registry.updateApp('acme', { buildCmd: 'make' }))?.owner_id).toBe('p-ada')
+		expect((await db.registry.updateApp('acme', { ownerId: null }))?.owner_id).toBeNull()
 
 		expect(await db.registry.deleteApp('beta')).toBe(true)
 		expect(await db.registry.deleteApp('beta')).toBe(false)
@@ -706,9 +711,15 @@ describe.skipIf(!hasPostgres)('src/db.ts — the whole query surface, unmodified
 		expect(await owned.publish(first.id, unpublished, snapshot)).toBe(false)
 		await owned.snapshot(first.id, snapshot)
 		expect(await owned.publish(first.id, { ...unpublished, protectionRevision: 1 }, snapshot)).toBe(false)
-		expect(await owned.publish(first.id, unpublished, snapshot)).toBe(true)
+		expect(await owned.publish(first.id, unpublished, snapshot, '0.8.1')).toBe(true)
 		expect(await owned.publish(first.id, unpublished, snapshot)).toBe(false)
-		expect(await db.registry.getAppEnv('acme', 'prod')).toMatchObject({ published_run_id: first.id, published_snapshot_json: snapshot, generation: 1 })
+		expect(await db.registry.getAppEnv('acme', 'prod')).toMatchObject({
+			published_run_id: first.id,
+			published_snapshot_json: snapshot,
+			published_framework: '0.8.1',
+			published_framework_run_id: first.id,
+			generation: 1,
+		})
 		await owned.finish(first.id, 'succeeded', 0)
 
 		await owned.start(second.id, 'logs')

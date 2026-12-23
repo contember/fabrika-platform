@@ -78,7 +78,16 @@ function publicationContract(database: () => SqlDatabase): void {
 
 	async function publish(entries: readonly string[]): Promise<{ published: boolean; run: string }> {
 		const run = await runningRun()
-		return { published: await repositories.runs.publishRunSnapshot(run.id, await expected(), '{"published":true}', run.fence, entries), run: run.id }
+		return {
+			published: await repositories.runs.publishRunSnapshot(
+				run.id,
+				await expected(),
+				{ json: '{"published":true}', framework: null },
+				run.fence,
+				entries,
+			),
+			run: run.id,
+		}
 	}
 
 	async function entryState(plan: string): Promise<{ state: string; consumed_by_run: string | null }[]> {

@@ -60,7 +60,7 @@ describe('the console shows what its caller may use', () => {
 	test('an admin of the console and of IAM sees every section', () => {
 		expect(rail(caller({ global: EVERYTHING }, { iam: { kind: 'installation' } }))).toEqual([
 			'Home',
-			'Delivery: Applications, Deploy runs, Approvals, Mail',
+			'Delivery: Applications, Fleet, Deploy runs, Approvals, Mail',
 			'Access: Overview, Users, Credentials, Permissions, Audit',
 			'Operations: Overview, Errors, Releases, Health',
 			'Settings',
@@ -86,6 +86,15 @@ describe('the console shows what its caller may use', () => {
 
 	test('a deployer sees the deploy runs and no registry page', () => {
 		expect(rail(caller({ global: DEPLOY }))).toEqual(['Delivery: Deploy runs'])
+	})
+
+	test('Fleet opens under the rule of the overview: each of the three actions globally, as Control asks for fleet.list', () => {
+		const needed = ['app.manage', 'deploy.read', 'namespace.manage']
+		expect(workspaceGate(caller({ global: needed }), '/fleet')).toEqual({ kind: 'page' })
+		for (const missing of needed) {
+			expect(workspaceGate(caller({ global: needed.filter((action) => action !== missing) }), '/fleet')).toEqual({ kind: 'not-available' })
+		}
+		expect(mayOpen(caller({ scopes: [{ type: 'app', value: 'notes', actions: needed }] }), 'fleet')).toBe(false)
 	})
 
 	test('an operator sees deploy runs and Operations, and no overview, which needs the registry', () => {
@@ -142,7 +151,7 @@ describe('the console shows what its caller may use', () => {
 
 	test('a part nobody answered for is shown, so its own page reports the outage', () => {
 		const unknown: ConsoleCaller = { access: null, iam: null, administersPeople: null }
-		const pages: NavPage[] = ['index', 'apps', 'runs', 'mail', 'settings', 'access/users', 'operations', 'people']
+		const pages: NavPage[] = ['index', 'apps', 'fleet', 'runs', 'mail', 'settings', 'access/users', 'operations', 'people']
 		expect(pages.every((page) => mayOpen(unknown, page))).toBe(true)
 	})
 })

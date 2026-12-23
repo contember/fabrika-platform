@@ -543,7 +543,11 @@ fails if that stops being true — it is the guard, not documentation of one.
   grant of that principal is one it could have written, and never on a service or a bootstrap mailbox
   (`requireActableTarget`); and never an invitation of a bootstrap mailbox, internal or external (`requireInvitableMailbox`). Without an email sender it receives no manual password URL: an enrollment or a reset
   answers 403, and only `iam.admin` receives one (`passwordDelivery`). Reads (`principals.list/get`, `sessions.list`, apps, roles, policies) are installation-wide
-  (backlog 175). `apps.list` marks each platform audience `installation: true`. `user-admin.test.ts` is the witness, on
+  (backlog 175), except `apps.signIns` (`admin/app-sign-ins.ts`): it leaves out every app outside `managesApp`, so a
+  missing app is a refusal and one nobody signed in to answers null and zeros. It answers the last sign-in and the
+  people of 30 and 90 days from `app_sign_ins`, never a principal; only a person has a row there (an external one and a
+  disabled one too), since a key, a workload and a share link open no session.
+  `apps.list` marks each platform audience `installation: true`. `user-admin.test.ts` is the witness, on
   both engines.
 - **A MEMBERSHIP WRITE SPENDS A DELEGATION GRANT** (`delegation_grants`, ADR-0022 rule 6). IAM issues
   one only to a user principal, only for an endpoint the schema lists under `delegations`, bound to the

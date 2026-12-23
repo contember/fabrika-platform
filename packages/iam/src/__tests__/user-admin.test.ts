@@ -402,6 +402,55 @@ function userAdministrationSuite(label: string, repositories: () => IamRepositor
 			expect(events.map((event) => event.action).sort()).toEqual(['iam.admin.access', 'iam.admin.access', 'iam.grant.create'])
 		})
 
+		test('apps.signIns answers only the applications the caller administers, and a call is recorded', async () => {
+			const i = await installation(repositories())
+			const person = await i.person('signed-in')
+			for (const app of [CRM, APP, CONSOLE_APP]) {
+				await i.f.repositories.sessions.createSession({
+					tokenHash: unique('hash'),
+					principalId: person.id,
+					authenticationMethod: 'password',
+					expiresAt: Math.floor(Date.now() / 1000) + 3600,
+					app,
+				})
+			}
+			const answered = async (principal: PrincipalRow, apps: string[]): Promise<unknown[]> => {
+				const call = await consoleRpc(i.f, principal.id, 'apps.signIns', { apps })
+				expect(call.status).toBe(200)
+				const items = prop(result(call.body), 'items')
+				if (!Array.isArray(items)) throw new Error('no items')
+				return items.map((item) => [prop(item, 'app'), prop(item, 'lastSignInAt') !== null])
+			}
+			const asked = [CONSOLE_APP, IAM_APP_ID, APP, CRM, 'idle@prod']
+
+			const scoped = await i.userAdmin([CRM, 'idle@prod'])
+			expect(await answered(scoped, asked)).toEqual([[CRM, true], ['idle@prod', false]])
+			expect(await answered(scoped, [APP])).toEqual([])
+			expect(await answered(await i.userAdmin(), asked)).toEqual([[APP, true], [CRM, true], ['idle@prod', false]])
+			const installationAdmin = await i.person('installation-admin')
+			await i.grant(installationAdmin, null, 'admin')
+			expect(await answered(installationAdmin, asked)).toEqual([
+				[CONSOLE_APP, true],
+				[IAM_APP_ID, false],
+				[APP, true],
+				[CRM, true],
+				['idle@prod', false],
+			])
+
+			const events = await i.f.repositories.audit.listAuditEvents({ principalId: scoped.id, limit: 20 })
+			expect(events.map((event) => [event.action, event.resource_id])).toEqual([
+				['iam.admin.access', '/admin/rpc#apps.signIns'],
+				['iam.admin.access', '/admin/rpc#apps.signIns'],
+			])
+
+			const stranger = await i.person('stranger')
+			await i.grant(stranger, CRM, 'admin')
+			const refused = await consoleRpc(i.f, stranger.id, 'apps.signIns', { apps: [CRM] })
+			expect([refused.status, errorType(refused.body)]).toEqual([403, 'forbidden'])
+			const key = await adminTokenFor(i.f.repositories, scoped.id, { issuer: ORIGIN, session: false })
+			expect((await bearerRpc(i.f, key, 'apps.signIns', { apps: [CRM] })).status).toBe(403)
+		})
+
 		test("a user admin's login is privileged", async () => {
 			const i = await installation(repositories())
 			const admin = await i.userAdmin([CRM])

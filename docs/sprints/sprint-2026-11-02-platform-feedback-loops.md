@@ -141,8 +141,8 @@ sprint schedules is merged and its reference and ADR changes are in.
 
 - **Problem.** Nobody can say in one place who owns an application, whether anyone uses it, or how far its framework
   lags.
-- **Scope.** [Spec](../specs/fleet-overview.md), slices 1–4: the owner field, `fleet.list` with the framework column
-  (backlog 190 deleted), IAM sign-in aggregates and Operations summaries, the `/fleet` page. Retire, restore and the
+- **Scope.** [Spec](../specs/fleet-overview.md), slices 1–4: the owner field, `fleet.list` with the framework column,
+  IAM sign-in aggregates and Operations summaries, the `/fleet` page. Retire, restore and the
   delete after retention (slices 5–6) wait ("Later").
 - **Acceptance / witness.** The fleet read flags a lagging framework, an unknown one and an idle environment from
   fixtures; each plane's `forbidden` and `unavailable` state renders without hiding the others.
@@ -216,3 +216,4 @@ Where the order differs from the plan the review proposed, the specs' dependenci
 - 2026-11-02 — Planned from a feature-ideas review. Seven specs written; implementation waits for their review.
 - 2026-11-04 — Review applied: twelve corrections to the specs, the open questions decided, the waves reordered by
   dependencies. Backlog items renumbered 266–272 after a numbering clash on rebase; automatic rollback filed as 273.
+- 2026-12-22 — WU7 built (slices 1–4). The spec's "As built" lists where it left the design. Backlog 190 consumed.

@@ -2,7 +2,7 @@ import type { ReactNode } from 'react'
 
 interface FilterGroupProps<T extends string> {
 	label: string
-	options: readonly { value: T; label: ReactNode; count?: number }[]
+	options: readonly { value: T; label: ReactNode; count?: number | string }[]
 	value: T
 	onChange: (value: T) => void
 	className?: string

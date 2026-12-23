@@ -1888,6 +1888,12 @@ a.instrument:hover .instrument-label {
 	margin-bottom: 3px;
 }
 
+/* The fleet's environment column is narrower than the Overview's: a long name keeps its line and its chips take the next. */
+.table-wrap .ov-app-name {
+	flex-wrap: wrap;
+	row-gap: 2px;
+}
+
 .ov-app-name a {
 	font-weight: 500;
 	color: var(--ink);
@@ -3362,6 +3368,12 @@ tr:has(> td > .policy-summary) > :is(th, td) {
 	max-width: 16rem;
 }
 
+/* A person beside the fleet's other facts: a long name gives way, whole in the tooltip, so the seven columns fit. */
+.fleet-person {
+	display: block;
+	max-width: 9rem;
+}
+
 /* Column headings over no rows are noise: an empty table is its one line. */
 table:has(> tbody > tr > td.empty) > thead {
 	display: none;
@@ -3643,6 +3655,18 @@ tr.row-link:has(a.row-link-target:focus-visible) > td {
 
 	.table-wrap.stack-narrow > table > tbody > tr > td.stack-full {
 		flex-basis: 100%;
+	}
+
+	/* An environment's facts are many and short: labelled columns, so the same fact stands in the same place. */
+	.table-wrap.stack-narrow > table > tbody > tr.fleet-row {
+		display: grid;
+		grid-template-columns: repeat(auto-fit, minmax(9.5rem, 1fr));
+		align-items: start;
+		row-gap: var(--s-2);
+	}
+
+	tr.fleet-row > td.stack-full {
+		grid-column: 1 / -1;
 	}
 
 	/* Without its column heading a bare value (a name, a date) says what it is itself. */

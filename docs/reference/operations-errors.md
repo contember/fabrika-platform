@@ -47,6 +47,8 @@ Issues support open, resolved, and ignored states; comments; assignment; time an
 
 Historical occurrences keep their original fingerprint after a merge. Canonical issue counts, trends, and occurrence history aggregate those merged children at read time. List queries support source, status, severity, time window, text, assignee, and recent/new/frequency ordering. All orderings and occurrence history use opaque keyset cursors.
 
+`sourceSummaries` answers, for every source the caller reads, the number of open issues (as the list counts them: a snoozed, ignored, resolved or merged issue is not open) and when the source last received an event, in one call. A source without an event is listed with zero and no time.
+
 The console polls the active query every five seconds when no mutation or selection is in progress. It provides load-more pagination, 24-hour sparklines, bulk status and same-source merge actions, searchable merge targets, occurrence navigation, all exception causes, source-mapped frames, tags, breadcrumbs, raw event context, and the complete triage controls.
 
 ## Reading Operations from the command line

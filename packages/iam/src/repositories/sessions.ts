@@ -47,6 +47,16 @@ export interface ListedSessionRow extends SignedInSessionRow {
 	parent_revoked_at: number | null
 }
 
+/** The sign-ins to one application, naming nobody. */
+export interface AppSignInTotals {
+	app: string
+	lastSignedInAt: number
+	people30d: number
+	people90d: number
+}
+
+const DAY_SECONDS = 24 * 60 * 60
+
 /** The terminal a `terminal_assertion` session was asserted on, and the application that asserted it. */
 export interface SessionTerminal {
 	terminalId: string
@@ -294,6 +304,29 @@ export class SessionRepository {
 		const { results } = await this.db.prepare('SELECT app, signed_in_at FROM app_sign_ins WHERE principal_id = ?')
 			.bind(principalId).all<{ app: string; signed_in_at: number }>()
 		return results
+	}
+
+	/**
+	 * Per application with a recorded sign-in: the last one, and how many people's last one is at most 30 and 90 days old
+	 * at `now`. Every application, because D1 binds at most 100 values and the caller may name a thousand; a row is one
+	 * person at one application, so the scan is the size of the people list, not of the history. A row outlives its
+	 * person's disabling and goes with an erasure.
+	 */
+	async appSignInTotals(now: number): Promise<AppSignInTotals[]> {
+		const { results } = await this.db
+			.prepare(`SELECT app, MAX(signed_in_at) AS last_signed_in_at,
+					COUNT(CASE WHEN signed_in_at >= ? THEN 1 END) AS people_30d,
+					COUNT(CASE WHEN signed_in_at >= ? THEN 1 END) AS people_90d
+				FROM app_sign_ins GROUP BY app`)
+			.bind(now - 30 * DAY_SECONDS, now - 90 * DAY_SECONDS)
+			.all<{ app: string; last_signed_in_at: number; people_30d: number | string; people_90d: number | string }>()
+		// Postgres answers COUNT as int8, which Bun decodes as a string.
+		return results.map((row) => ({
+			app: row.app,
+			lastSignedInAt: row.last_signed_in_at,
+			people30d: Number(row.people_30d),
+			people90d: Number(row.people_90d),
+		}))
 	}
 
 	/**

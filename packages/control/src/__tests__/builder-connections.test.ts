@@ -49,7 +49,7 @@ function deps(repositories: ControlRepositories, auth = allowAllAuth()): Control
 }
 
 async function seed(repositories: ControlRepositories): Promise<void> {
-	await repositories.registry.createApp({ id: 'notes', repoUrl: 'https://github.com/example/notes' })
+	await repositories.registry.createApp({ id: 'notes', repoUrl: 'https://github.com/example/notes', ownerId: 'p-ada' })
 	await repositories.registry.createApp({ id: 'other', repoUrl: 'https://github.com/example/other' })
 	await repositories.registry.createDeploymentNamespace({
 		id: 'shared-prod',

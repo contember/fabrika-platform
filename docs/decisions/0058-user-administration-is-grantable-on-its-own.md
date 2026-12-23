@@ -104,6 +104,7 @@ administrators admits a caller that holds `iam.admin` globally, or holds `iam.us
 | `passwords.issueEnrollment`, `issueReset`, `disable`                 | `apiKeys.*`, `workloads.*`, `membershipKeys.*`  |
 | `grants.create`, `delete` of a person                                | `shareLinks.*`, a grant of an API key           |
 | `apps.list`, `apps.getSchema`, `roles.list`, `policies.list` (reads) | `audit.*`, and the closed `/admin/*` REST paths |
+| `apps.signIns`, of the applications in its scope only                |                                                 |
 
 The rules below apply only to a caller without `iam.admin`.
 

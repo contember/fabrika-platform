@@ -69,6 +69,7 @@ function isImplicitVoidInput(schema: unknown): boolean {
 export const USER_ADMINISTRATION = [
 	'apps.getSchema',
 	'apps.list',
+	'apps.signIns',
 	'grants.create',
 	'grants.delete',
 	'grants.update',
@@ -122,6 +123,7 @@ const INPUTS: Record<string, unknown> = {
 	'apps.getSchema': { app: 'nowhere' },
 	'scopeValues.list': { app: 'nowhere@prod', scopeType: 'org' },
 	'apps.setReturnOrigins': { app: 'nowhere', origins: ['https://nowhere.example.com'] },
+	'apps.signIns': { apps: ['nowhere@prod'] },
 	'roles.list': { app: null },
 	'policies.list': { app: 'nowhere' },
 	'policies.create': { app: 'nowhere', policy: { key: 'k', name: 'n', permissions: ['*'] } },

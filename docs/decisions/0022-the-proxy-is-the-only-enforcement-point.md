@@ -809,6 +809,9 @@ still refuses any `Authorization` header, as authorization.
 - **A member's last sign-in is personal data.** IAM records a person's last sign-in to each application when the
   application's proxy redeems the handoff code (`app_sign_ins`), and answers it as `lastSignInAt` beside the address,
   to a holder of `members.manage` only: the dimension's for a value's directory, the application's for its own.
+  `apps.signIns` answers an application's last sign-in and its counts of people without naming one, to whoever
+  administers its people in IAM ([ADR-0058](0058-user-administration-is-grantable-on-its-own.md)), since for an
+  application of one person that time is still personal data.
 - **A membership write may lead to an external principal.** An invitation by e-mail to a role declared `external`
   ([ADR-0051](0051-external-principals.md)) for a mailbox no principal holds creates the external principal when its
   owner accepts, with the password chosen there ([ADR-0020](0020-compose-human-authentication-methods.md)), in the
