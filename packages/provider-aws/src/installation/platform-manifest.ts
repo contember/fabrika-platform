@@ -1,6 +1,6 @@
 // The platform proxy's manifest on AWS (the AWS idea's checklist, step 11, the commands' step): the platform's three apps
 // (`generated/platform-proxy-manifest.ts`, rendered by `@fabrika/platform-artifacts` from the services' own contracts)
-// on the installation's three hosts, as `installation-init` resolves them for every cloud.
+// on the installation's three hosts, as `installation-init`'s `httpsPlatformManifest` resolves them.
 //
 // - **Every host on one listener.** The platform balancer sends all three hosts to the proxy's one target group on
 //   :8080, and the proxy routes by host (`packages/proxy/Dockerfile`). The template's per-app ports are Zerops'
@@ -14,49 +14,14 @@
 // from it (the console's table digest, IAM's OAuth configuration, Operations' resource) goes to their parameters
 // (`parameters.ts`) in the same run.
 
-import {
-	type DeployedServiceInput,
-	platformIamOAuthConfig,
-	platformOAuthResourceVerifiedBy,
-	platformOrigin,
-	platformProxyAppFor,
-	type PlatformProxyComposition,
-	platformServiceTableDigest,
-	resolvePlatformProxyManifest,
-} from '@fabrika/installation-init'
-import { encodeProxyManifestJson } from '@fabrika/proxy-core/manifest'
-import { createHash } from 'node:crypto'
+import { type HttpsPlatformManifest, httpsPlatformManifest } from '@fabrika/installation-init'
 import type { AwsPlatformPlan } from './apply'
 import { PLATFORM_PROXY_MANIFEST_TEMPLATE } from './generated/platform-proxy-manifest'
 
 /** The manifest an installation's proxy image is built with, and what the services derive from it. */
-export interface AwsPlatformManifest {
-	/** The document, as the image build fetches it. */
-	readonly json: string
-	/** The SHA-256 of `json`'s UTF-8 bytes, in hex: the build checks it, and the image's tag carries it. */
-	readonly sha256: string
-	/** What `deployedServiceEnvironment` takes from the manifest. */
-	readonly deployed: Pick<DeployedServiceInput, 'controlTableDigest' | 'oauthConfig' | 'operationsOAuthResource'>
-}
+export type AwsPlatformManifest = HttpsPlatformManifest
 
 /** The platform proxy's manifest on the installation's hosts, `mcp` saying whether MCP authoring is on. */
 export function awsPlatformManifest(plan: Pick<AwsPlatformPlan, 'hosts'>, options: { readonly mcp: boolean }): AwsPlatformManifest {
-	const composition: PlatformProxyComposition = {
-		scheme: 'https',
-		placement: { iam: { hosts: [plan.hosts.iam] }, control: { hosts: [plan.hosts.control] }, operations: { hosts: [plan.hosts.operations] } },
-		authorizationServer: platformOrigin('https', plan.hosts.iam),
-		mcp: options.mcp,
-	}
-	const manifest = resolvePlatformProxyManifest(PLATFORM_PROXY_MANIFEST_TEMPLATE, composition)
-	const json = encodeProxyManifestJson(manifest)
-	const operationsOAuthResource = platformOAuthResourceVerifiedBy(PLATFORM_PROXY_MANIFEST_TEMPLATE, composition, 'operations')
-	return {
-		json,
-		sha256: createHash('sha256').update(json, 'utf8').digest('hex'),
-		deployed: {
-			controlTableDigest: platformServiceTableDigest(manifest, platformProxyAppFor(PLATFORM_PROXY_MANIFEST_TEMPLATE, 'control').id),
-			oauthConfig: platformIamOAuthConfig(PLATFORM_PROXY_MANIFEST_TEMPLATE, composition),
-			...(operationsOAuthResource === undefined ? {} : { operationsOAuthResource }),
-		},
-	}
+	return httpsPlatformManifest(PLATFORM_PROXY_MANIFEST_TEMPLATE, plan.hosts, options)
 }

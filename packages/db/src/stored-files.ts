@@ -97,7 +97,10 @@ export interface StoredFiles {
 	// The scan pass, each verdict fenced by the scan job's lease.
 	quarantined(kinds: readonly string[], limit: number, now: Date): Promise<readonly QuarantinedStoredFile[]>
 	promote(id: string, sha256: string, version: string): Promise<boolean>
+	/** Counts the try that makes `attempts`, and makes the file due at `after`; `false` when that try was counted already. */
 	deferScan(id: string, attempts: number, after: Date): Promise<boolean>
+	/** Makes a file of `attempts` tries due at `after` and counts none. */
+	postponeScan(id: string, attempts: number, after: Date): Promise<boolean>
 	reject(id: string): Promise<boolean>
 	// The sweep. A queued object key is a tombstone: its object outlives its row by the retention window.
 	/** At most `limit` queued object keys recorded at or before `cutoff` (equality is due), oldest first. */
@@ -205,6 +208,13 @@ const SQL_DEFER: DialectTexts = {
 where id = $1::uuid and status = 'quarantined' and scan_attempts = $2::int - 1 returning id`,
 	sqlite: `update ${F} set scan_attempts = ?2, scan_after = ?3
 where id = ?1 and status = 'quarantined' and scan_attempts = ?2 - 1 returning id`,
+}
+
+const SQL_POSTPONE: DialectTexts = {
+	postgres: `update ${F} set scan_after = $3::timestamptz
+where id = $1::uuid and status = 'quarantined' and scan_attempts = $2::int returning id`,
+	sqlite: `update ${F} set scan_after = ?3
+where id = ?1 and status = 'quarantined' and scan_attempts = ?2 returning id`,
 }
 
 const SQL_REJECT: DialectTexts = {
@@ -530,6 +540,9 @@ export function storedFiles(runtime: () => DataLayerRuntime): StoredFiles {
 		promote: (id: string, sha256: string, version: string) => fenced(SQL_PROMOTE, [uuid(id), sha256, version]),
 
 		deferScan: (id: string, attempts: number, after: Date) => fenced(SQL_DEFER, [uuid(id), positive(attempts, 'a scan attempt'), after.toISOString()]),
+
+		postponeScan: (id: string, attempts: number, after: Date) =>
+			fenced(SQL_POSTPONE, [uuid(id), positive(attempts, 'a scan attempt'), after.toISOString()]),
 
 		reject: (id: string) => fenced(SQL_REJECT, [uuid(id)]),
 

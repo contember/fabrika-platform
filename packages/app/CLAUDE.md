@@ -154,7 +154,8 @@ src/
                       platform renders its own copy for older applications, so change it only additively
   build-image.ts      containerImage: the recipe as a two-stage Dockerfile for a container cloud's builder, with the
                       init and start commands the provider runs (re-exported by @fabrika/app/build); the schema check
-                      runs at container start, the source-map bearer is a build secret, the jobs stay the provider's
+                      runs at container start, the source-map bearer is a build secret, the jobs stay the provider's; an
+                      application that scans files carries clamscan and a start that refreshes its signatures
   dev/                @fabrika/app/dev — the launcher of a `dev` environment (ADR-0017, ADR-0064); Bun only
     wire.ts           @fabrika/app/dev/wire — the source receiver's wire, which Control imports too (runtime-neutral)
     changes.ts        @fabrika/app/dev/changes — which paths need a bootstrap run; Control applies the same rule at bind_dev
@@ -979,8 +980,9 @@ vocabulary (`packages/db/CLAUDE.md`).
   job's `ctx.sql` outside `ctx.transaction` is `jobSqlOutsideTransaction` (`sql_outside_transaction`), so an untyped
   call is no `TypeError`.
 - **The framework's variables are every `FABRIKA_*` name, and they leave the process
-  before any application module loads.** So do ECS's container credentials variables (`CONTAINER_CREDENTIAL_VARIABLES`):
-  whoever reads the path fetches the task role's credentials, which sign for the stored files. The runtime adapter calls
+  before any application module loads.** So do the container credentials variables of ECS and Azure Container Apps
+  (`CONTAINER_CREDENTIAL_VARIABLES`): whoever reads them fetches the container's own credentials, which open the stored
+  files. The runtime adapter calls
   `captureEnvironment`, which keeps them in a frozen record and deletes them from
   `process.env` and `Bun.env`; only then does the generated entrypoint's `import()`
   load `src/app.ts`, so a dependency that copies the environment at module load
@@ -1180,8 +1182,10 @@ vocabulary (`packages/db/CLAUDE.md`).
   read the object by key alone for such a file.
 - **A file without a verdict is retried, alone, with backoff** (`deferScan`, `SCAN_LIMITS.maxAttempts`): the batch
   takes the due files that waited longest first (`dueSince`, across every scanning kind) and scans a file that
-  failed before on its own, so neither old failures nor a busy kind starve anything. Installation failures (no scanner, missing or stale signatures) count no try.
-- **A verdict is written only under the scan job's lease.** `StoredFiles.promote`, `reject` and `deferScan`
+  failed before on its own, so neither old failures nor a busy kind starve anything. Installation failures (no scanner;
+  missing, stale or unusable signatures) count no try. A killed scanner only makes its files wait (`#waitUncounted`):
+  a rejection deletes the object, so a failure known to be the installation's never leads to one. A timeout still counts.
+- **A verdict is written only under the scan job's lease.** `StoredFiles.promote`, `reject`, `deferScan` and `postponeScan`
   refuse to run without a fence and are one conditional update each (still quarantined, same digest), so a pass that lost its lease or timed out, or a file removed meanwhile, changes nothing. The scan job is
   a framework job of `bindJobs` (`FrameworkJob`): a reserved name with `-`, which no `c.cron` name can take, no handler
   and no key; the runner refuses its writes before it signals the run to stop.

@@ -73,6 +73,8 @@ export type FakeArmHandler = (call: FakeArmCall, calls: readonly FakeArmCall[]) 
 export function fakeArm(
 	apiVersion: string | readonly string[],
 	handlers: Readonly<Record<string, FakeArmHandler>>,
+	/** The one origin every request must go to: a key vault's, for its client. */
+	origin: string = ARM_ORIGIN,
 ): { readonly options: ArmClientOptions; readonly calls: FakeArmCall[] } {
 	const versions: readonly string[] = typeof apiVersion === 'string' ? [apiVersion] : apiVersion
 	const calls: FakeArmCall[] = []
@@ -88,7 +90,7 @@ export function fakeArm(
 			const call: FakeArmCall = { method, path: url.pathname, apiVersion: url.searchParams.get('api-version') ?? '', query, body }
 			calls.push(call)
 			const checks = [
-				url.origin === ARM_ORIGIN,
+				url.origin === origin,
 				headerOf(init, 'authorization') === `Bearer ${FAKE_ARM_TOKEN}`,
 				versions.includes(call.apiVersion),
 				init.redirect === 'manual',

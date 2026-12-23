@@ -4,6 +4,7 @@
 import { describe, expect, test } from 'bun:test'
 import { armResourcePath } from '../azure/arm'
 import {
+	DIAGNOSTIC_SETTING_API_VERSION,
 	IDENTITY_API_VERSION,
 	MANAGED_ENVIRONMENT_API_VERSION,
 	NETWORK_API_VERSION,
@@ -98,13 +99,29 @@ describe('a managed environment', () => {
 	})
 })
 
+test("a managed environment's logs go to a workspace of its group, by one setting", async () => {
+	const path = `${ENVIRONMENT}/providers/Microsoft.Insights/diagnosticSettings/fabrika-logs`
+	const { placement, calls } = client(DIAGNOSTIC_SETTING_API_VERSION, { [`PUT ${path}`]: () => ({ name: 'fabrika-logs' }) })
+	await placement.putEnvironmentLogs('n6-shared-prod', 'fabrika-applications')
+	await placement.putEnvironmentLogs('n6-shared-prod', 'fabrika-applications')
+	expect(calls.map((call) => call.path)).toEqual([path, path])
+	expect(calls[0]?.body).toEqual({
+		properties: {
+			workspaceId: armResourcePath(FAKE_SCOPE, 'Microsoft.OperationalInsights', ['workspaces', 'fabrika-applications']),
+			logs: [{ category: 'ContainerAppConsoleLogs', enabled: true }, { category: 'ContainerAppSystemLogs', enabled: true }],
+		},
+	})
+	expect(await refusal(placement.putEnvironmentLogs('n6-shared-prod', '../another'))).toContain('workspace is not a name')
+})
+
 describe('a pull identity', () => {
-	test('is made in the location and answers its principal', async () => {
+	test('is made in the location and answers its principal and client id', async () => {
+		const clientId = '4024ab25-56a8-4370-aea6-6389221caf29'
 		const { placement, calls } = client(IDENTITY_API_VERSION, {
-			[`PUT ${IDENTITY}`]: () => ({ properties: { principalId: PRINCIPAL, clientId: '4024ab25-56a8-4370-aea6-6389221caf29' } }),
+			[`PUT ${IDENTITY}`]: () => ({ properties: { principalId: PRINCIPAL, clientId } }),
 			[`GET ${IDENTITY}`]: () => armError('ResourceNotFound', 404),
 		})
-		expect(await placement.putIdentity('fabrika-app-5-notes-prod', 'germanywestcentral')).toEqual({ principalId: PRINCIPAL })
+		expect(await placement.putIdentity('fabrika-app-5-notes-prod', 'germanywestcentral')).toEqual({ principalId: PRINCIPAL, clientId })
 		expect(calls[0]?.body).toEqual({ location: 'germanywestcentral' })
 		expect(await placement.getIdentity('fabrika-app-5-notes-prod')).toBeNull()
 	})

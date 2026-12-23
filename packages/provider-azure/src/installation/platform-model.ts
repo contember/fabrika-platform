@@ -2,9 +2,15 @@
 // Azure provider's own variables with the model's kinds. What stays Azure's own (sizes, probes, ingress, which variable
 // goes through a vault) is in `platform-services.ts`. The operator's choices are another model, `model.ts`.
 
-import { checkProviderVariables, type ModelVariable, type PlatformInstallationModel, platformInstallationModel } from '@fabrika/installation-init'
+import {
+	checkProviderVariables,
+	type ModelVariable,
+	type PlatformInstallationModel,
+	platformInstallationModel,
+	type PlatformService,
+} from '@fabrika/installation-init'
 
-/** The platform's services rendered here. The proxy has an image and an ingress of its own, and is not rendered yet. */
+/** The services of the one image (`platform-services.ts`). The proxy has an image and an ingress of its own (`platform-proxy.ts`). */
 export const AZURE_RENDERED_SERVICES = ['iam', 'control', 'operations'] as const
 export type AzureRenderedService = (typeof AZURE_RENDERED_SERVICES)[number]
 
@@ -19,14 +25,22 @@ export const azurePlatformModel: PlatformInstallationModel = platformInstallatio
 
 const derived = (name: string): ModelVariable => ({ kind: 'derived', name, sensitive: false })
 
+/** The IAM a namespace's proxy asks, and the key IAM knows a proxy by: Control hands both to every proxy it runs. */
+export const AZURE_PROXY_IAM_URL = 'FABRIKA_AZURE_PROXY_IAM_URL'
+export const AZURE_PROXY_IAM_KEY = 'FABRIKA_AZURE_PROXY_IAM_KEY'
+/** What Control derives the passwords of the namespaces' database servers from (`namespace-database.ts`): Azure's alone. */
+export const AZURE_DATABASE_KEY = 'FABRIKA_AZURE_DATABASE_KEY'
+
 /**
  * Each service's Azure variables beside the model's. Control's are the installation's coordinates
- * (`azureControlVariables`) and the image an application's build starts from; the template writes every one itself. A
+ * (`azureControlVariables`), the image an application's build starts from and what a namespace's proxy is built from and
+ * asks; the template writes every one itself but the last three, which `platform-secrets.ts` settles. A
  * bucket's `_CREDENTIALS` and `_CLIENT_ID` are under the model's bucket prefixes (`data`), not here.
  */
-export const AZURE_PROVIDER_VARIABLES: Readonly<Record<AzureRenderedService, readonly ModelVariable[]>> = {
+export const AZURE_PROVIDER_VARIABLES: Readonly<Record<PlatformService, readonly ModelVariable[]>> = {
 	iam: [],
 	operations: [],
+	proxy: [],
 	control: checkProviderVariables(azurePlatformModel, 'control', [
 		derived('FABRIKA_AZURE_CLIENT_ID'),
 		derived('FABRIKA_AZURE_SUBSCRIPTION_ID'),
@@ -34,7 +48,13 @@ export const AZURE_PROVIDER_VARIABLES: Readonly<Record<AzureRenderedService, rea
 		derived('FABRIKA_AZURE_LOCATION'),
 		derived('FABRIKA_AZURE_REGISTRY'),
 		derived('FABRIKA_AZURE_VIRTUAL_NETWORK'),
+		derived('FABRIKA_AZURE_FILES_ACCOUNT'),
 		derived('FABRIKA_AZURE_BASE_IMAGE'),
+		derived('FABRIKA_AZURE_PROXY_REPOSITORY'),
+		derived('FABRIKA_AZURE_PROXY_COMMIT_SHA'),
+		derived(AZURE_PROXY_IAM_URL),
+		{ kind: 'generated', name: AZURE_PROXY_IAM_KEY, secret: 'proxyKey' },
+		{ kind: 'derived', name: AZURE_DATABASE_KEY, sensitive: true },
 	]),
 }
 

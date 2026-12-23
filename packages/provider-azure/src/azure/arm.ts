@@ -67,6 +67,15 @@ export class AzureError extends Error {
 	}
 }
 
+/**
+ * A token source's failure only its reader can mend (`installation/operator-tokens.ts`: sign in with `az login`). A
+ * client passes it on as it is, and it is no `AzureError`, so nothing repeats the call. Its message says what to do and
+ * holds no value.
+ */
+export class AzureSignInError extends Error {
+	override readonly name = 'AzureSignInError'
+}
+
 /** A field path of a schema's refusal as a detail: its names and indices, any segment of another form shown as `?`. */
 export function answerPath(path: readonly PropertyKey[]): string {
 	const shown = path.map((
@@ -99,7 +108,7 @@ export const SUBSCRIPTION_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}
  */
 export const RESOURCE_GROUP = /^[A-Za-z0-9](?:[A-Za-z0-9_.-]{0,88}[A-Za-z0-9_-])?$/
 /** The most segments a path has after its provider's namespace. */
-const MAX_PATH_SEGMENTS = 8
+const MAX_PATH_SEGMENTS = 10
 /** A query parameter's name (`$filter`, `$top`) and its value: printable, bounded; the client encodes both. */
 const QUERY_NAME = /^\$?[A-Za-z][A-Za-z0-9-]{0,31}$/
 const RETRYABLE_STATUS: ReadonlySet<number> = new Set([408, 429, 500, 502, 503, 504])
@@ -122,7 +131,7 @@ export function armResourcePath(scope: ArmScope, namespace: string, segments: re
 	if (!SUBSCRIPTION_ID.test(scope.subscriptionId)) throw new Error('armResourcePath: the subscription id is not a UUID')
 	if (!RESOURCE_GROUP.test(scope.resourceGroup)) throw new Error('armResourcePath: the resource group is not a name')
 	if (!PROVIDER_NAMESPACE.test(namespace)) throw new Error('armResourcePath: the resource provider is not a namespace')
-	if (segments.length === 0 || segments.length > MAX_PATH_SEGMENTS) throw new Error('armResourcePath: a path has one to eight segments')
+	if (segments.length === 0 || segments.length > MAX_PATH_SEGMENTS) throw new Error('armResourcePath: a path has one to ten segments')
 	for (const [index, segment] of segments.entries()) {
 		if (!PATH_SEGMENT.test(segment)) throw new Error(`armResourcePath: segment ${index} is not a name`)
 	}
@@ -133,7 +142,7 @@ const ARM_PATH = /^\/subscriptions\/([^/]{36})\/resourceGroups\/([^/]{1,90})\/pr
 
 /**
  * Whether `path` is one `armResourcePath` builds, each part held to the same form: a subscription's id, a resource
- * group, one provider's namespace, and one to eight segments, none empty and none that starts with a dot.
+ * group, one provider's namespace, and one to ten segments, none empty and none that starts with a dot.
  */
 function isArmPath(path: string): boolean {
 	const match = ARM_PATH.exec(path)
@@ -266,7 +275,14 @@ function checkedOrigin(options: ArmClientOptions): string | null {
 }
 
 /** A client of Resource Manager at `options.origin`, sending each call with the token current at that moment. */
-export function armClient(options: ArmClientOptions): ArmClient {
+export const armClient = (options: ArmClientOptions): ArmClient => azureJsonClient(options, isArmPath)
+
+/**
+ * The transport of a service of Azure's that speaks Resource Manager's form (`api-version`, `error.code`) at an origin of
+ * its own (`key-vault.ts`): `options.origin` and a check of the paths that service's client builds. A path the check
+ * refuses is never sent.
+ */
+export function azureJsonClient(options: ArmClientOptions, isPath: (path: string) => boolean): ArmClient {
 	const send = options.fetch ?? ((input: string, init: RequestInit) => fetch(input, init))
 	return {
 		async call<T>(operation: string, request: ArmRequest, answer: z.ZodType<T>, signal?: AbortSignal): Promise<ArmAnswer<T>> {
@@ -276,8 +292,8 @@ export function armClient(options: ArmClientOptions): ArmClient {
 			if (signal?.aborted === true) throw fail('aborted', 0, null, false)
 			const origin = checkedOrigin(options)
 			if (origin === null) throw fail('invalid_request', 0, null, false, 'origin')
-			// The path is one `armResourcePath` built; a path of another form never reaches the wire.
-			if (!isArmPath(request.path)) throw fail('invalid_request', 0, null, false, 'path')
+			// The path is one its service's client built (`armResourcePath`); a path of another form never reaches the wire.
+			if (!isPath(request.path)) throw fail('invalid_request', 0, null, false, 'path')
 			if (!API_VERSION.test(request.apiVersion)) throw fail('invalid_request', 0, null, false, 'apiVersion')
 			const query = new URLSearchParams({ 'api-version': request.apiVersion })
 			for (const [name, value] of request.query ?? []) {
@@ -306,7 +322,8 @@ export function armClient(options: ArmClientOptions): ArmClient {
 			let token: string
 			try {
 				token = await untilAborted(options.tokens.token(), aborted)
-			} catch {
+			} catch (error) {
+				if (error instanceof AzureSignInError) throw error
 				throw interrupted(0, null, fail('credentials', 0, null, true))
 			}
 			let response: Response

@@ -182,6 +182,20 @@ describe('captureEnvironment', () => {
 			expect(Bun.env['AWS_CONTAINER_CREDENTIALS_RELATIVE_URI']).toBeUndefined()
 		})
 	})
+
+	test("takes a managed identity's endpoint and its header too, so application code asks for no token with them", async () => {
+		await keepingProcessEnvironment(async () => {
+			const endpoint = 'http://localhost:42356/msi/token'
+			const header = 'identity-header-0123456789'
+			// Under the older names too, or a copy of them opens the same endpoint.
+			const identity = { IDENTITY_ENDPOINT: endpoint, IDENTITY_HEADER: header, MSI_ENDPOINT: endpoint, MSI_SECRET: header }
+			Object.assign(process.env, identity)
+			const captured = captureEnvironment({ ...identity, GREETING: 'hello' })
+			expect(captured.framework).toEqual(identity)
+			expect(captured.application).toEqual({ GREETING: 'hello' })
+			for (const name of Object.keys(identity)) expect([process.env[name], Bun.env[name]]).toEqual([undefined, undefined])
+		})
+	})
 })
 
 describe('what this version does not serve yet stops the boot', () => {

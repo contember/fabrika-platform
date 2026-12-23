@@ -1,6 +1,6 @@
-// `BlobStore` over Azure Blob Storage's REST API (ADR-0096), for the platform's own objects on Azure: Control's run logs
-// and Operations' payloads. Blob Storage speaks no S3. Each request carries the container's managed identity's token
-// (`azure-identity.ts`); there is no account key and no signed URL.
+// `BlobStore` and `FileObjectStore` over Azure Blob Storage's REST API (ADR-0096): Control's run logs, Operations'
+// payloads and an application's files on Azure. Blob Storage speaks no S3. Each request carries the container's managed
+// identity's token (`azure-identity.ts`); there is no account key and no signed URL.
 //
 // - A string or a buffer is one `Put Blob`. A stream has no length, which every write needs, so it is cut into blocks
 //   of `AZURE_BLOCK_BYTES`: a stream that fits one block is a `Put Blob`, a longer one a `Put Block` per block and one
@@ -9,14 +9,25 @@
 //   commit wins, or the write whose blocks the other's commit dropped fails.
 // - Every write and delete leaves the same result when it is sent again, so a retryable answer is, up to
 //   `AZURE_BLOB_ATTEMPTS` times. The list names its blocks as `Latest`, which finds them after a commit too.
-// - Only a missing blob reads as `null`. A missing container, or any other 404, is an error: the store is misconfigured,
-//   and an absent run log must not hide it.
+// - `write` makes a file's object once: its last request carries `If-None-Match: *`, so Blob Storage itself refuses a key
+//   that is taken, a concurrent writer's too. When the answer to it is lost, the object's metadata tells whose it is.
+//   Blocks of a write that stopped are under no key, and Azure drops them after a week.
+// - Only a missing blob, or a version that was replaced, reads as `null`. A missing container, or any other 404, is an
+//   error: the store is misconfigured, and an absent run log must not hide it.
 // - No request follows a redirect, and no error holds the URL, the key, the token or the answer's text.
 //
 // UNVERIFIED: the operations, statuses, limits and `x-ms-error-code` follow Microsoft's Blob Storage REST reference.
 // `blob-azure.live.test.ts` runs them against Azurite, Microsoft's emulator; none ran against a storage account.
 
-import type { BlobStore } from '@fabrika/platform'
+import {
+	type BlobStore,
+	type FileObjectStore,
+	ObjectExistsError,
+	type ObjectMetadata,
+	ObjectTooLargeError,
+	type ObjectWriteOptions,
+	type StoredObject,
+} from '@fabrika/platform'
 import {
 	type AzureTokenSource,
 	IDENTITY_ENDPOINT_VARIABLE,
@@ -38,6 +49,8 @@ export const AZURE_MAX_BLOCKS = 50_000
 export const AZURE_BLOB_ATTEMPTS = 3
 /** The wait before the first repeat; the second waits twice as long. */
 const RETRY_BACKOFF_MS = 500
+/** The metadata that tells which `write` stored an object: its answer may be lost. A metadata name is an identifier. */
+const WRITE_MARK = 'x-ms-meta-fabrikawrite'
 /** The deadline of one request until its answer's headers. A read's body is not bounded, as the S3 store's is not. */
 const REQUEST_TIMEOUT_MS = 120_000
 
@@ -122,16 +135,18 @@ type Bytes = Uint8Array<ArrayBuffer>
 
 interface BlobRequest {
 	readonly operation: string
-	readonly method: 'GET' | 'PUT' | 'DELETE'
+	readonly method: 'GET' | 'HEAD' | 'PUT' | 'DELETE'
 	readonly key: string
 	readonly query?: string
 	readonly headers?: Readonly<Record<string, string>>
 	readonly body?: Bytes | string
+	/** Stops a read, its body too. */
+	readonly signal?: AbortSignal
 	/** The one status that is a success. */
 	readonly expected: number
 }
 
-export class AzureBlobStore implements BlobStore {
+export class AzureBlobStore implements BlobStore, FileObjectStore {
 	readonly #options: AzureBlobStoreOptions
 	readonly #fetch: (input: string, init: RequestInit) => Promise<Response>
 
@@ -155,10 +170,66 @@ export class AzureBlobStore implements BlobStore {
 
 	async put(key: string, value: string | ArrayBuffer | ReadableStream): Promise<void> {
 		if (!(value instanceof ReadableStream)) {
-			await this.#putBlob(key, typeof value === 'string' ? value : new Uint8Array(value))
+			await this.#send(putBlob(key, typeof value === 'string' ? value : new Uint8Array(value)))
 			return
 		}
-		const upload = crypto.randomUUID()
+		await this.#send(await this.#upload(key, value, crypto.randomUUID()))
+	}
+
+	async write(key: string, body: ReadableStream<Uint8Array>, options: ObjectWriteOptions): Promise<ObjectMetadata> {
+		let size = 0
+		// Erroring the transform cancels `body`, so no more than one chunk past the limit is read.
+		const bounded = body.pipeThrough(
+			new TransformStream<Uint8Array, Uint8Array>({
+				transform(chunk, controller) {
+					size += chunk.byteLength
+					if (size > options.maxBytes) controller.error(new ObjectTooLargeError(options.maxBytes))
+					else controller.enqueue(chunk)
+				},
+			}),
+		)
+		const mark = crypto.randomUUID()
+		const last = await this.#upload(key, bounded, mark)
+		const headers = { ...last.headers, 'if-none-match': '*', 'x-ms-blob-content-type': options.contentType, [WRITE_MARK]: mark }
+		try {
+			await this.#send({ ...last, headers })
+		} catch (error) {
+			if (!(error instanceof AzureBlobError)) throw error
+			const exists = error.code === 'BlobAlreadyExists' || error.status === 412
+			// An answer that was lost may have stored the object, and the repeat is then refused by this write's own object.
+			if (!exists && error.status !== 0 && error.status < 500) throw error
+			// A taken key stays one when this look fails: the caller deletes the object of any other failed write.
+			const refusal = exists ? new ObjectExistsError() : error
+			const stored = await this.#send({ operation: 'Get Blob Properties', method: 'HEAD', key, expected: 200 }).catch(() => null)
+			if (stored?.headers.get(WRITE_MARK) !== mark) throw refusal
+		}
+		return { size, contentType: options.contentType }
+	}
+
+	read(key: string, signal?: AbortSignal): Promise<StoredObject | null> {
+		return this.#read(key, {}, signal)
+	}
+
+	readVersion(key: string, version: string, signal?: AbortSignal): Promise<StoredObject | null> {
+		return this.#read(key, { 'if-match': version }, signal)
+	}
+
+	async #read(key: string, headers: Readonly<Record<string, string>>, signal: AbortSignal | undefined): Promise<StoredObject | null> {
+		const request: BlobRequest = { operation: 'Get Blob', method: 'GET', key, headers, expected: 200, ...(signal === undefined ? {} : { signal }) }
+		const response = await this.#send(request)
+		if (response === null) return null
+		const version = response.headers.get('etag')
+		const length = response.headers.get('content-length')
+		if (version === null || length === null || !/^\d{1,15}$/.test(length)) {
+			await drop(response)
+			throw new Error('Blob Storage: Get Blob answered no version or no length')
+		}
+		const type = response.headers.get('content-type')
+		return { size: Number(length), contentType: type === null || type === '' ? null : type, version, body: response.body ?? new Blob([]).stream() }
+	}
+
+	/** Sends every block of the stream under ids of `upload`, and answers the request that makes the blob of them. */
+	async #upload(key: string, value: ReadableStream, upload: string): Promise<BlobRequest> {
 		const ids: string[] = []
 		const putBlock = async (block: Bytes): Promise<void> => {
 			if (ids.length >= AZURE_MAX_BLOCKS) throw new Error('Blob Storage: the stream is longer than one blob holds')
@@ -174,13 +245,10 @@ export class AzureBlobStore implements BlobStore {
 			if (held !== undefined) await putBlock(held)
 			held = block
 		}
-		if (ids.length === 0) {
-			await this.#putBlob(key, held ?? new Uint8Array())
-			return
-		}
+		if (ids.length === 0) return putBlob(key, held ?? new Uint8Array())
 		if (held !== undefined) await putBlock(held)
 		const list = ids.map((id) => `<Latest>${id}</Latest>`).join('')
-		await this.#send({
+		return {
 			operation: 'Put Block List',
 			method: 'PUT',
 			key,
@@ -188,7 +256,7 @@ export class AzureBlobStore implements BlobStore {
 			headers: { 'content-type': 'application/xml' },
 			body: `<?xml version="1.0" encoding="utf-8"?><BlockList>${list}</BlockList>`,
 			expected: 201,
-		})
+		}
 	}
 
 	async get(key: string): Promise<{ body: ReadableStream; text(): Promise<string> } | null> {
@@ -203,16 +271,18 @@ export class AzureBlobStore implements BlobStore {
 		await this.#send({ operation: 'Delete Blob', method: 'DELETE', key, expected: 202 })
 	}
 
-	async #putBlob(key: string, body: Bytes | string): Promise<void> {
-		const headers = { 'x-ms-blob-type': 'BlockBlob', 'content-type': 'application/octet-stream' }
-		await this.#send({ operation: 'Put Blob', method: 'PUT', key, headers, body, expected: 201 })
-	}
-
-	/** The answer, or `null` for a read or a delete of a missing blob; any other failure throws after its repeats. */
+	/**
+	 * The answer, or `null` for a read or a delete of a missing blob and a read of a version that is gone; any other
+	 * failure throws after its repeats.
+	 */
 	async #send(request: BlobRequest): Promise<Response | null> {
 		const url = `${this.#options.endpoint}/${this.#options.container}/${blobPath(request.key)}${request.query === undefined ? '' : `?${request.query}`}`
 		for (let attempt = 1;; attempt++) {
 			const answer = await this.#attempt(url, request)
+			if (request.signal?.aborted === true) {
+				if ('response' in answer && answer.response !== null) await drop(answer.response)
+				throw new Error('Blob Storage: the read was stopped')
+			}
 			if (!('failure' in answer)) return answer.response
 			if (!answer.again || attempt >= AZURE_BLOB_ATTEMPTS) throw answer.failure
 			await Bun.sleep(attempt * (this.#options.retryBackoffMs ?? RETRY_BACKOFF_MS))
@@ -231,7 +301,8 @@ export class AzureBlobStore implements BlobStore {
 				headers: { ...request.headers, authorization: `Bearer ${token}`, 'x-ms-version': AZURE_BLOB_VERSION, 'x-ms-date': new Date().toUTCString() },
 				...(request.body === undefined ? {} : { body: request.body }),
 				redirect: 'manual',
-				signal: deadline.signal,
+				// The caller's signal still stops the body after the deadline was cleared.
+				signal: request.signal === undefined ? deadline.signal : AbortSignal.any([deadline.signal, request.signal]),
 			})
 		} catch {
 			// The runtime's own error is dropped: it may quote the URL.
@@ -246,6 +317,8 @@ export class AzureBlobStore implements BlobStore {
 		await drop(response)
 		const header = response.headers.get('x-ms-error-code') ?? ''
 		if (response.status === 404 && header === 'BlobNotFound' && request.method !== 'PUT') return { response: null }
+		// `If-Match` of a read: the blob was replaced.
+		if (response.status === 412 && request.method === 'GET') return { response: null }
 		const redirected = response.status >= 300 && response.status < 400
 		const code = redirected ? 'redirect' : ERROR_CODE.test(header) ? header : 'unknown'
 		const id = response.headers.get('x-ms-request-id')
@@ -255,6 +328,16 @@ export class AzureBlobStore implements BlobStore {
 		}
 	}
 }
+
+/** The one request that stores a value of known length. */
+const putBlob = (key: string, body: Bytes | string): BlobRequest => ({
+	operation: 'Put Blob',
+	method: 'PUT',
+	key,
+	headers: { 'x-ms-blob-type': 'BlockBlob', 'content-type': 'application/octet-stream' },
+	body,
+	expected: 201,
+})
 
 /** The body, dropped unread, so the connection is free again. */
 async function drop(response: Response): Promise<void> {

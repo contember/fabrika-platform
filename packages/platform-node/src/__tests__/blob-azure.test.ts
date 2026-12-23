@@ -207,6 +207,112 @@ describe('AzureBlobStore.get and delete', () => {
 	})
 })
 
+describe('AzureBlobStore.write', () => {
+	const options = { contentType: 'image/png', maxBytes: AZURE_BLOCK_BYTES * 2 }
+	const MARK = 'x-ms-meta-fabrikawrite'
+	/** The properties of an object that a write marked `mark` stored. */
+	const properties = (mark: string | null | undefined): Response => new Response(null, { status: 200, headers: { [MARK]: mark ?? '' } })
+
+	test('stores a new object with its type, in one request or in blocks, only where there is none', async () => {
+		for (const [sizes, last] of [[[3, 4], null], [[AZURE_BLOCK_BYTES, 1], 'blocklist']] as const) {
+			const { store, sent } = harness(created)
+			const size = sizes.reduce((sum: number, part) => sum + part, 0)
+			expect(await store.write('files/a', stream(sizes).body, options)).toEqual({ size, contentType: 'image/png' })
+			const request = sent.at(-1)
+			expect(request?.url.searchParams.get('comp') ?? null).toBe(last)
+			expect(request?.headers.get('if-none-match')).toBe('*')
+			expect(request?.headers.get('x-ms-blob-content-type')).toBe('image/png')
+			expect(sent.slice(0, -1).some((block) => block.headers.has('if-none-match'))).toBe(false)
+		}
+	})
+
+	test('a key that is taken is refused, and the object there stays', async () => {
+		const { store, sent } = harness(({ method }) => method === 'HEAD' ? properties('another-write') : failure(409, 'BlobAlreadyExists'))
+		expect(await refusal(store.write('a', stream([3]).body, options))).toMatchObject({ name: 'ObjectExistsError' })
+		expect(sent.map(({ method }) => method)).toEqual(['PUT', 'HEAD'])
+		// The key is taken whatever the look at it answers: the caller would delete the other's object after another error.
+		const unseen = harness(({ method }) => method === 'HEAD' ? failure(403, 'AuthorizationFailure') : failure(409, 'BlobAlreadyExists'))
+		expect(await refusal(unseen.store.write('a', stream([3]).body, options))).toMatchObject({ name: 'ObjectExistsError' })
+	})
+
+	test('a write whose answer was lost knows its own object, on the repeat and after the last one', async () => {
+		let mark: string | null | undefined
+		const repeated = harness((request, count) => {
+			if (request.method === 'HEAD') return properties(mark)
+			mark = request.headers.get(MARK)
+			return count === 1 ? Promise.reject(new Error('the connection broke')) : failure(409, 'BlobAlreadyExists')
+		})
+		expect(await repeated.store.write('a', stream([3]).body, options)).toMatchObject({ size: 3 })
+		const silent = harness((request) => {
+			if (request.method === 'HEAD') return properties(mark)
+			mark = request.headers.get(MARK)
+			return failure(503, 'ServerBusy')
+		})
+		expect(await silent.store.write('a', stream([3]).body, options)).toMatchObject({ size: 3 })
+		// Not stored, or by another write: the first failure stands.
+		const lost = harness(({ method }) => method === 'HEAD' ? failure(404, 'BlobNotFound') : failure(503, 'ServerBusy'))
+		expect(await refusal(lost.store.write('a', stream([3]).body, options))).toMatchObject({ code: 'ServerBusy' })
+	})
+
+	test('a refusal is not asked about', async () => {
+		const { store, sent } = harness(() => failure(403, 'AuthorizationPermissionMismatch'))
+		expect(await refusal(store.write('a', stream([3]).body, options))).toMatchObject({ status: 403 })
+		expect(sent).toHaveLength(1)
+	})
+
+	test('past its size it stops reading and makes no object', async () => {
+		const { store, sent } = harness(created)
+		const source = stream([AZURE_BLOCK_BYTES, AZURE_BLOCK_BYTES, 1, AZURE_BLOCK_BYTES, AZURE_BLOCK_BYTES, AZURE_BLOCK_BYTES])
+		expect(await refusal(store.write('a', source.body, options))).toMatchObject({ name: 'ObjectTooLargeError', maxBytes: options.maxBytes })
+		expect(source.state.cancelled).toBe(true)
+		expect(sent.every((request) => request.url.searchParams.get('comp') === 'block')).toBe(true)
+		// Exactly the most bytes are taken.
+		expect(await store.write('b', stream([AZURE_BLOCK_BYTES, AZURE_BLOCK_BYTES]).body, options)).toMatchObject({ size: options.maxBytes })
+	})
+
+	test('a body that fails makes no object', async () => {
+		const { store, sent } = harness(created)
+		const body = new ReadableStream<Uint8Array>({ pull: (controller) => controller.error(new Error('the upload broke')) })
+		expect(String(await refusal(store.write('a', body, options)))).toContain('the upload broke')
+		expect(sent).toEqual([])
+	})
+})
+
+describe('AzureBlobStore.read and readVersion', () => {
+	const object = (): Response => new Response('the file', { headers: { etag: '"0x8D1"', 'content-length': '8', 'content-type': 'image/png' } })
+
+	test('answer the object, its size, type and version from one request', async () => {
+		const { store, sent } = harness(object)
+		const read = await store.read('a')
+		expect(read).toMatchObject({ size: 8, contentType: 'image/png', version: '"0x8D1"' })
+		expect(await new Response(read?.body).text()).toBe('the file')
+		expect((await store.readVersion('a', '"0x8D1"'))?.version).toBe('"0x8D1"')
+		expect(sent.map(({ headers }) => headers.get('if-match'))).toEqual([null, '"0x8D1"'])
+	})
+
+	test('a missing object and a replaced version are null', async () => {
+		expect(await harness(() => failure(404, 'BlobNotFound')).store.read('a')).toBeNull()
+		expect(await harness(() => failure(412, 'ConditionNotMet')).store.readVersion('a', '"0x8D1"')).toBeNull()
+	})
+
+	test('an answer without a version or a length is an error', async () => {
+		for (const header of [['etag', '"0x8D1"'], ['content-length', '8']] as const) {
+			const headers = new Headers([[...header]])
+			expect(String(await refusal(harness(() => new Response('the file', { headers })).store.read('a')))).toContain('no version or no length')
+		}
+	})
+
+	test('a stopped read is not sent again, and says nothing of the request', async () => {
+		const stop = new AbortController()
+		const { store, sent } = harness(() => {
+			stop.abort()
+			return Promise.reject(new Error(`stopped ${ENDPOINT}`))
+		})
+		expect(String(await refusal(store.read('a', stop.signal)))).toContain('the read was stopped')
+		expect(sent).toHaveLength(1)
+	})
+})
+
 describe('a failed request', () => {
 	test('is sent again on a retryable status, with the same block', async () => {
 		const { store, sent } = harness((_request, count) => count === 1 ? failure(503, 'ServerBusy') : created())

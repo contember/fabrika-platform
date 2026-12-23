@@ -105,7 +105,7 @@ variable "database_geo_backup" {
 
 # Ephemeral, so neither a plan file nor the state holds it. Give it in TF_VAR_database_admin_password, never in a file.
 variable "database_admin_password" {
-  description = "The database administrator's password, which the operator keeps: fabrika stores it nowhere."
+  description = "The database administrator's password, which the operator keeps and gives `platform install` once more."
   type        = string
   sensitive   = true
   ephemeral   = true
@@ -138,6 +138,23 @@ variable "storage_account" {
   validation {
     condition     = can(regex("^[a-z0-9]{3,24}$", coalesce(var.storage_account, var.registry)))
     error_message = "storage_account is 3 to 24 lowercase letters and digits; name it when the registry's name is longer."
+  }
+}
+
+variable "files_account" {
+  description = "The storage account of the applications' files, whose name is unique in Azure. The registry's name with files unless named."
+  type        = string
+  default     = null
+
+  # The default is checked as a name given here is.
+  validation {
+    condition     = can(regex("^[a-z0-9]{3,24}$", coalesce(var.files_account, "${var.registry}files")))
+    error_message = "files_account is 3 to 24 lowercase letters and digits; name it when the registry's name is over 19 characters."
+  }
+
+  validation {
+    condition     = coalesce(var.files_account, "${var.registry}files") != coalesce(var.storage_account, var.registry)
+    error_message = "files_account is the platform's storage account: they are two."
   }
 }
 

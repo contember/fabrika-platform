@@ -511,6 +511,7 @@
       "version": "0.9.0-dev.109",
       "dependencies": {
         "@fabrika/app": "workspace:*",
+        "@fabrika/auth": "workspace:*",
         "@fabrika/auth-core": "workspace:*",
         "@fabrika/email": "workspace:*",
         "@fabrika/iam-contract": "workspace:*",
@@ -668,9 +669,11 @@
       "dependencies": {
         "@fabrika/app": "workspace:*",
         "@fabrika/auth-core": "workspace:*",
+        "@fabrika/email": "workspace:*",
         "@fabrika/installation-init": "workspace:*",
         "@fabrika/platform-node": "workspace:*",
         "@fabrika/provider-contract": "workspace:*",
+        "@fabrika/proxy-core": "workspace:*",
         "zod": "^3.25.76",
       },
       "devDependencies": {

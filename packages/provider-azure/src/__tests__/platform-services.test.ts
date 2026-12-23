@@ -14,7 +14,10 @@ import type { AzureCoordinates } from '../installation/coordinates'
 import type { AzureGroupTemplate } from '../installation/group-template'
 import { AZURE_DATABASE_CA_FILE, azureDatabaseUrl } from '../installation/platform-database'
 import {
+	AZURE_DATABASE_KEY,
 	AZURE_PROVIDER_VARIABLES,
+	AZURE_PROXY_IAM_KEY,
+	AZURE_PROXY_IAM_URL,
 	AZURE_RENDERED_SERVICES,
 	azurePlatformModel,
 	type AzureRenderedService,
@@ -44,6 +47,7 @@ const COORDINATES: AzureCoordinates = {
 	virtualNetwork: 'fabrika',
 	databaseServer: 'fabrikaprod-platform',
 	storageAccount: 'fabrikaprod',
+	filesAccount: 'fabrikaprodfiles',
 	keyVaultPrefix: 'fabrikaprod',
 	control: { clientId: CLIENT, identityId: identityId('control-of-ours') },
 }
@@ -53,9 +57,17 @@ const VERSION = 'c'.repeat(32)
 const OTHER_VERSION = 'd'.repeat(32)
 const IMAGE = `fabrikaprod.azurecr.io/fabrika/platform/services@${DIGEST}`
 
+/** The three of the provider's variables that `writeAzureSecrets` settles; the template writes the others. */
+const SETTLED: readonly string[] = [AZURE_PROXY_IAM_URL, AZURE_PROXY_IAM_KEY, AZURE_DATABASE_KEY]
+const PROXY_IAM: Readonly<Record<AzureRenderedService, readonly ModelVariable[]>> = {
+	iam: [],
+	control: AZURE_PROVIDER_VARIABLES.control.filter((variable) => SETTLED.includes(variableKey(variable))),
+	operations: [],
+}
+
 /** Every variable the model and the provider declare without a condition, but the ones the template writes. */
 function variablesOf(service: AzureRenderedService): AzureServiceVariables {
-	const given = azurePlatformModel.services[service].environment.filter((variable: ModelVariable) =>
+	const given = [...azurePlatformModel.services[service].environment, ...PROXY_IAM[service]].filter((variable: ModelVariable) =>
 		variable.kind !== 'fixed' && variable.kind !== 'address' && !('bucket' in variable) && !('when' in variable && variable.when !== undefined)
 	)
 	return {
@@ -66,10 +78,12 @@ function variablesOf(service: AzureRenderedService): AzureServiceVariables {
 	}
 }
 
+const COMMIT = 'c'.repeat(40)
 const input: AzureServicesInput = {
 	coordinates: COORDINATES,
 	servicesDigest: DIGEST,
 	baseImage: BASE_IMAGE,
+	commitSha: COMMIT,
 	variables: { iam: variablesOf('iam'), control: variablesOf('control'), operations: variablesOf('operations') },
 }
 
@@ -263,6 +277,8 @@ describe("the services' template", () => {
 			FABRIKA_AZURE_CLIENT_ID: CLIENT,
 			FABRIKA_AZURE_RESOURCE_GROUP: 'fabrika-prod',
 			FABRIKA_AZURE_BASE_IMAGE: BASE_IMAGE,
+			FABRIKA_AZURE_PROXY_REPOSITORY: 'https://github.com/contember/fabrika-platform',
+			FABRIKA_AZURE_PROXY_COMMIT_SHA: COMMIT,
 		})
 		// What the provider declares is what the template writes.
 		const written = Object.keys(control).filter((name) => name.startsWith('FABRIKA_AZURE_') && name !== AZURE_SECRET_VERSIONS_DIGEST)
@@ -330,9 +346,16 @@ describe("the services' template", () => {
 		refused(withVariables('control', { values: { FABRIKA_AZURE_REGISTRY: 'other' } })).toThrow("the template's own")
 		refused(withVariables('control', { secretVersions: { FABRIKA_CONTROL_RUN_LOGS_BUCKET: VERSION } })).toThrow("the template's own")
 		refused(withVariables('operations', { secretVersions: { FABRIKA_EMAIL_PROVIDER: VERSION } })).toThrow('operations reads no FABRIKA_EMAIL_PROVIDER')
+		refused(withVariables('operations', { values: { FABRIKA_EMAIL_PROVIDER: 'x' } })).toThrow('operations reads no FABRIKA_EMAIL_PROVIDER')
+		// The model's names for several variables, which are none themselves.
+		for (const name of ['email', 'FABRIKA_CONTROL_RUN_LOGS']) {
+			refused(withVariables('control', { values: { [name]: 'x' } })).toThrow(`control reads no ${name}`)
+			refused(withVariables('control', { secretVersions: { [name]: VERSION } })).toThrow(`control reads no ${name}`)
+		}
 		refused(withVariables('iam', { without: 'ISSUER', secretVersions: { ENVIRONMENT: VERSION } })).toThrow('it is a plain value')
 		refused(withVariables('iam', { secretVersions: { FABRIKA_IAM_RPC_KEY: 'latest' } })).toThrow('no version of a secret')
 		refused({ ...input, baseImage: 'docker.io/oven/bun:latest' }).toThrow('base image')
+		refused({ ...input, commitSha: 'main' }).toThrow('not a full commit id')
 		refused({ ...input, servicesDigest: 'latest' }).toThrow('digest')
 	})
 
@@ -391,6 +414,11 @@ test('the variables an installation is given are the ones the renderer takes', (
 			if (variable === undefined) expect(name).toMatch(/^FABRIKA_(CONTROL_RUN_LOGS|OPERATIONS_BLOB)_/)
 			else if (isAzureSecretVariable(variable)) secretVersions.set(name, VERSION)
 			else values.set(name, value)
+		}
+		if (service === 'control') {
+			values.set(AZURE_PROXY_IAM_URL, `https://${placement.hosts.iam}`)
+			secretVersions.set(AZURE_PROXY_IAM_KEY, VERSION)
+			secretVersions.set(AZURE_DATABASE_KEY, VERSION)
 		}
 		return { values, secretVersions }
 	}

@@ -129,6 +129,49 @@ describe('containerImage', () => {
 		expect(all.indexOf('RUN apk add --no-cache clamav freshclam')).toBeGreaterThan(all.indexOf(`FROM ${BASE} AS runtime`))
 	})
 
+	test('an application that scans its files carries the scanner, and only its start refreshes the signatures', () => {
+		const image = containerImage({ ...input, recipe: { ...input.recipe, files: true, scan: true } })
+		const all = lines(image.dockerfile)
+		expect(all).toContain('RUN apk add --no-cache clamav-scanner freshclam')
+		expect(all).toContain('RUN chown -R 1000:1000 /var/lib/clamav')
+		// The first signatures are downloaded as the runtime user, which has to be able to replace them later.
+		const refresh = all.findIndex((line) => line.startsWith('RUN env -i PATH="$PATH" freshclam '))
+		expect(all.slice(refresh - 1, refresh + 2)).toEqual(['USER 1000:1000', all[refresh] ?? '', 'USER root'])
+		expect(all.at(-3)).toBe('USER 1000:1000')
+		expect(image.start).toEqual(['sh', '/etc/fabrika/start-with-scanner.sh'])
+		expect(all.at(-2)).toBe(`CMD ${JSON.stringify(image.start)}`)
+		// The migrations are run as before: only the serving container scans.
+		expect(image.init).toEqual(containerImage(input).init)
+		expect(containerImage(input).dockerfile).not.toMatch(/clam/)
+	})
+
+	test("the scanning start becomes the application's process, and hands freshclam none of its variables", async () => {
+		const directory = await mkdtemp(join(tmpdir(), 'fabrika-scan-start-'))
+		try {
+			const { dockerfile } = containerImage({ ...input, recipe: { ...input.recipe, runtimeRoot: directory, files: true, scan: true } })
+			const write = lines(dockerfile).find((line) => line.includes('start-with-scanner.sh') && line.startsWith('RUN '))
+			if (write === undefined) throw new Error('the start script is not written')
+			const start = join(directory, 'start.sh')
+			const written = write.slice('RUN '.length).replace('mkdir -p /etc/fabrika && ', '').replace(' > /etc/fabrika/start-with-scanner.sh', ` > ${start}`)
+			await Bun.$`mkdir -p ${directory}/fabrika ${directory}/bin`.quiet()
+			await Bun.write(join(directory, 'fabrika/start.generated.sh'), `while [ ! -s ${directory}/seen ]; do sleep 0.05; done; echo "served $API_KEY"\n`)
+			await Bun.write(join(directory, 'bin/freshclam'), `#!/bin/sh\nenv > ${directory}/next && mv ${directory}/next ${directory}/seen\n`)
+			// The background loop would outlive the test: the stand-in `sleep` ends it, and passes a short wait on.
+			await Bun.write(join(directory, 'bin/sleep'), '#!/bin/sh\ncase "$1" in 43200) kill "$PPID" ;; *) exec /bin/sleep "$1" ;; esac\n')
+			await Bun.$`chmod +x ${directory}/bin/freshclam ${directory}/bin/sleep`.quiet()
+			const env = { PATH: `${directory}/bin:/usr/bin:/bin`, API_KEY: 'value' }
+			expect(await Bun.spawn(['sh', '-c', written], { env }).exited).toBe(0)
+			const child = Bun.spawn(['sh', start], { env, stdout: 'pipe' })
+			expect(await new Response(child.stdout).text()).toBe('served value\n')
+			expect(await child.exited).toBe(0)
+			const seen = await readFile(join(directory, 'seen'), 'utf8')
+			expect(seen).toContain('PATH=')
+			expect(seen).not.toContain('API_KEY')
+		} finally {
+			await rm(directory, { recursive: true, force: true })
+		}
+	})
+
 	test('refuses what the image cannot carry safely', () => {
 		const refused = (change: Partial<ContainerImageInput>, message: RegExp): void => {
 			expect(() => containerImage({ ...input, ...change })).toThrow(message)
@@ -141,7 +184,7 @@ describe('containerImage', () => {
 		refused({ runtimeUser: '00' }, /not root/)
 		refused({ runtimeUser: '000:1000' }, /not root/)
 		refused({ runtimeUser: 'bun; rm -rf /' }, /not root/)
-		refused({ recipe: { ...input.recipe, scan: true } }, /signature refresh/)
+		refused({ runtimeFiles: [{ path: '/etc/fabrika/freshclam.conf', lines: [] }] }, /the image's own/)
 		refused({ recipe: { ...input.recipe, runtimeRoot: '/' } }, /absolute directory below/)
 		refused({ recipe: { ...input.recipe, runtimeRoot: '/app root' } }, /absolute directory below/)
 		refused({ recipe: { ...input.recipe, runtimeRoot: '/srv/../app' } }, /absolute directory below/)

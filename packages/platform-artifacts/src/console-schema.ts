@@ -14,6 +14,8 @@ import type { Artifact } from '@fabrika/provider-zerops/installation/topology'
 export const PLATFORM_CONSOLE_SCHEMA_PATH = 'packages/provider-zerops/src/installation/generated/platform-console-schema.ts'
 /** The same schema in the AWS provider, whose installation registers the console too; no provider imports another's. */
 export const AWS_PLATFORM_CONSOLE_SCHEMA_PATH = 'packages/provider-aws/src/installation/generated/platform-console-schema.ts'
+/** And in the Azure provider, for the same reason. */
+export const AZURE_PLATFORM_CONSOLE_SCHEMA_PATH = 'packages/provider-azure/src/installation/generated/platform-console-schema.ts'
 
 const HEADER = [
 	'// GENERATED FILE — DO NOT EDIT BY HAND.',

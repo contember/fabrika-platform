@@ -12,12 +12,12 @@ import type { PostgresOptions } from '@fabrika/db/postgres'
 import type { EmailProviderRegistry } from '@fabrika/email'
 import { directoryEmailProvider } from '@fabrika/email/directory'
 import type { FileObjectStore } from '@fabrika/platform'
-import { applicationRuntimeUrl, parseStorageConnection, S3BlobStore, type StorageConnection, storageConnectionProblems } from '@fabrika/platform-node'
+import { applicationRuntimeUrl, openFileObjectStore, storageConnectionProblems } from '@fabrika/platform-node'
 import { lookup } from 'node:dns/promises'
 import { diskAssets } from './disk-assets.js'
 import type { FetchService, RequestExecutionContext } from './fetch.js'
 import { clamscanScanner } from './files/clamscan.js'
-import { boot, BootError } from './implement/boot.js'
+import { boot, BootError, type BootOptions } from './implement/boot.js'
 import { REQUEST_BUDGET_MS } from './implement/bounded.js'
 import { type CrashEvents, environmentCrashReporter, type ProcessCrashKind, reportFatalCrashes, reportWithin } from './implement/crashes.js'
 import { type CapturedEnvironment, captureEnvironment } from './implement/environment.js'
@@ -421,26 +421,29 @@ export function jobScheduleOf(framework: Readonly<Record<string, string>>): Proc
 }
 
 /**
- * The stored files' object storage, when the platform wrote its variables (`parseStorageConnection`): path-style unless
- * `FABRIKA_APP_STORAGE_ADDRESSING=virtual`, with the key pair, or with `FABRIKA_APP_STORAGE_CREDENTIALS=container` the
- * task's own short-lived credentials. Their endpoint's path is among the captured framework variables
- * (`CONTAINER_CREDENTIAL_VARIABLES`), out of application code's reach. A partial set, or a value of a form no store
- * takes, stops the boot. The credentials are never quoted in a message.
+ * What `boot` of the serving process is given to run the jobs itself: nothing under crontab, where a job run is a process
+ * of its own. The schedule brings the scanner, because the file scan is one of these jobs: the ClamAV the image carries,
+ * and without one the scan fails closed.
+ */
+export const scheduledJobs = (jobSchedule: ProcessSchedule | undefined): Pick<BootOptions, 'jobSchedule' | 'scanner'> =>
+	jobSchedule === undefined ? {} : { jobSchedule, scanner: clamscanScanner() }
+
+/**
+ * The stored files' object storage, when the platform wrote its variables (`openFileObjectStore`): an S3-compatible one,
+ * path-style unless `FABRIKA_APP_STORAGE_ADDRESSING=virtual`, with the key pair, or with
+ * `FABRIKA_APP_STORAGE_CREDENTIALS=container` the task's own short-lived credentials; or Azure Blob Storage with
+ * `managed-identity`, the container's identity. Where those credentials are asked for is among the captured framework
+ * variables (`CONTAINER_CREDENTIAL_VARIABLES`), out of application code's reach. A partial set, or a value of a form no
+ * store takes, stops the boot. The credentials are never quoted in a message.
  */
 export function openFileStorage(framework: Readonly<Record<string, string>>): FileObjectStore | undefined {
-	let connection: StorageConnection | undefined
 	try {
-		connection = parseStorageConnection(framework, STORAGE_PREFIX, {
-			defaultRegion: DEFAULT_STORAGE_REGION,
-			endpoint: 'required',
-			environment: framework,
-		})
+		return openFileObjectStore(framework, STORAGE_PREFIX, DEFAULT_STORAGE_REGION)
 	} catch (error) {
 		const problems = storageConnectionProblems(error)
 		if (problems !== null) throw new BootError(problems)
 		throw error
 	}
-	return connection === undefined ? undefined : S3BlobStore.open(connection)
 }
 
 /**
@@ -586,7 +589,7 @@ async function startContractServer(
 		localEmailProviders: LOCAL_EMAIL_PROVIDERS,
 		connections: databaseConnections(environment.framework[DATABASE_CONNECTIONS]) ?? DEFAULT_DATABASE_CONNECTIONS,
 		projectWakes: wakes.project,
-		...(jobSchedule === undefined ? {} : { jobSchedule }),
+		...scheduledJobs(jobSchedule),
 		...(operationsFetch === undefined ? {} : { operationsFetch }),
 	})
 	wakes.attach(served.jobs)

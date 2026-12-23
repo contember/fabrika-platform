@@ -26,6 +26,7 @@ const COORDINATES: AzureCoordinates = {
 	virtualNetwork: 'fabrika',
 	databaseServer: 'fabrikaprod-platform',
 	storageAccount: 'fabrikaprod',
+	filesAccount: 'fabrikaprodfiles',
 	keyVaultPrefix: 'fabrikaprod',
 	control: { clientId: CLIENT, identityId: IDENTITY },
 }
@@ -107,6 +108,7 @@ describe('the coordinates', () => {
 			FABRIKA_AZURE_LOCATION: 'germanywestcentral',
 			FABRIKA_AZURE_REGISTRY: 'fabrikaprod',
 			FABRIKA_AZURE_VIRTUAL_NETWORK: 'fabrika',
+			FABRIKA_AZURE_FILES_ACCOUNT: 'fabrikaprodfiles',
 		})
 	})
 

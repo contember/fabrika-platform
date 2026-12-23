@@ -49,7 +49,8 @@
 	},
 	"scripts": {
 		"typecheck": "tsrs --build tsconfig.test.json",
-		"test": "bun test"
+		"test": "bun test",
+		"postgres-tls:check": "bun src/__tests__/helpers/postgres-tls-check.ts"
 	},
 	"dependencies": {
 		"@fabrika/aws-signing": "workspace:*",

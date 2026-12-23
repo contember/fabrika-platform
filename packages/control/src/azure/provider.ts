@@ -14,9 +14,16 @@
 //   configuration, never a registrant's, because each aims Control's authorized calls.
 // - `FABRIKA_AZURE_VIRTUAL_NETWORK`: the installation's virtual network, by name, in the same resource group. Every
 //   namespace's subnet is made in it.
+// - `FABRIKA_AZURE_FILES_ACCOUNT`: the storage account of the applications' files, by name, in the same resource group.
+// - `FABRIKA_AZURE_PROXY_REPOSITORY` (an HTTPS GitHub URL) and `FABRIKA_AZURE_PROXY_COMMIT_SHA` (a full commit): the
+//   public platform repository and the release's commit, which a new namespace's proxy is pinned to (ADR-0045).
+// - `FABRIKA_AZURE_PROXY_IAM_URL` and `FABRIKA_AZURE_PROXY_IAM_KEY`: IAM's public origin, which every namespace's proxy
+//   asks, and the key IAM knows a proxy by (a credential).
+// - `FABRIKA_AZURE_DATABASE_KEY`: what the passwords of the namespaces' database servers are derived from (a credential,
+//   64 hexadecimal digits). It never changes while a server lives.
 
 import { ARM_TOKEN_RESOURCE, managedIdentityTokens } from '@fabrika/platform-node/azure-identity'
-import { type AzureSourcePort, createAzureControlProvider } from '@fabrika/provider-azure'
+import { type AzureSourcePort, azureSourceRepository, createAzureControlProvider } from '@fabrika/provider-azure'
 import type { ControlProvider } from '@fabrika/provider-contract'
 import type { BunProviderComposition, GitHubSourceSeams } from '../bun/runtime'
 import type { Env } from '../env'
@@ -50,6 +57,7 @@ export function azureControlProvider(source: Record<string, string | undefined>,
 	// Read here, not at the first call, so a container without an identity fails at start and names what is missing.
 	required(source, 'IDENTITY_ENDPOINT')
 	required(source, 'IDENTITY_HEADER')
+	const { owner, name } = azureSourceRepository(required(source, 'FABRIKA_AZURE_PROXY_REPOSITORY'))
 	return createAzureControlProvider({
 		tokens: managedIdentityTokens({
 			resource: ARM_TOKEN_RESOURCE,
@@ -64,6 +72,10 @@ export function azureControlProvider(source: Record<string, string | undefined>,
 			registry: required(source, 'FABRIKA_AZURE_REGISTRY'),
 		},
 		virtualNetwork: required(source, 'FABRIKA_AZURE_VIRTUAL_NETWORK'),
+		proxySource: { repository: `${owner}/${name}`, commitSha: required(source, 'FABRIKA_AZURE_PROXY_COMMIT_SHA') },
+		proxyIam: { issuer: required(source, 'FABRIKA_AZURE_PROXY_IAM_URL'), key: required(source, 'FABRIKA_AZURE_PROXY_IAM_KEY') },
+		databaseKey: required(source, 'FABRIKA_AZURE_DATABASE_KEY'),
+		filesAccount: required(source, 'FABRIKA_AZURE_FILES_ACCOUNT'),
 		source: sourcePort,
 	})
 }

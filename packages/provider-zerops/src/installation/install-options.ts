@@ -11,23 +11,17 @@
 import { builtinEmailProviders } from '@fabrika/email/providers'
 import {
 	AUTH_METHODS_FLAG,
-	type AuthMethods,
-	checkedOidcIssuer,
 	checkedSecretsFilePath,
 	describeArgument,
 	EMAIL_FLAGS,
 	type InstallationAuthentication,
 	type InstallationEmail,
 	OIDC_CLIENT_ID_FLAG,
-	OIDC_CLIENT_ID_INPUT,
-	OIDC_CLIENT_SECRET_INPUT,
 	OIDC_ISSUER_FLAG,
-	OIDC_ISSUER_INPUT,
-	readAuthMethods,
 	readEnv,
 	readFlag,
+	readInstallationAuthentication,
 	readInstallationEmail,
-	refuseFlags,
 	requiredSetting,
 	SECRETS_FILE_FLAG,
 	SECRETS_FILE_VARIABLE,
@@ -170,29 +164,6 @@ const readProjectSource = (argv: readonly string[], env: Record<string, string |
 	return { kind: 'create', projectName: projectName ?? defaultProjectName(readEnvironment(argv, env)) }
 }
 
-/** What a run that names no method installs, so an existing invocation installs what it did. */
-const PASSWORD_ONLY: AuthMethods = { oidcEnabled: false, passwordEnabled: true }
-
-/**
- * The sign-in methods and, with OIDC, its client: the issuer and the client id from a flag or the variable beside it,
- * the client secret from the environment only. There are no placeholders: IAM refuses to boot with OIDC on and any of
- * the three missing, so a run that turns OIDC on names a real client.
- */
-const readAuthentication = (argv: readonly string[], env: Record<string, string | undefined>): InstallationAuthentication => {
-	const methods = readAuthMethods(argv, env, PASSWORD_ONLY)
-	if (!methods.oidcEnabled) {
-		refuseFlags(argv, [OIDC_ISSUER_FLAG, OIDC_CLIENT_ID_FLAG], 'OIDC is not among the IAM authentication methods')
-		return { passwordEnabled: methods.passwordEnabled }
-	}
-	const issuer = requiredSetting(setting(argv, env, OIDC_ISSUER_FLAG, OIDC_ISSUER_INPUT), OIDC_ISSUER_FLAG, OIDC_ISSUER_INPUT)
-	const oidc = {
-		issuer: checkedOidcIssuer(issuer),
-		clientId: requiredSetting(setting(argv, env, OIDC_CLIENT_ID_FLAG, OIDC_CLIENT_ID_INPUT), OIDC_CLIENT_ID_FLAG, OIDC_CLIENT_ID_INPUT),
-		clientSecret: requiredSetting(readEnv(env, OIDC_CLIENT_SECRET_INPUT), '(no flag)', OIDC_CLIENT_SECRET_INPUT),
-	}
-	return methods.passwordEnabled ? { passwordEnabled: true, oidc } : { passwordEnabled: false, oidc }
-}
-
 /** Parse the command's arguments and environment into the one input `runInstall` takes. */
 export const parsePlatformInstallArgs = (
 	argv: readonly string[],
@@ -217,7 +188,7 @@ export const parsePlatformInstallArgs = (
 		tier: readTier(setting(argv, env, '--tier', 'FABRIKA_PLATFORM_TIER')),
 		// Optional, so an existing unattended install keeps working and installs without mail.
 		email: readInstallationEmail(argv, env, { registry: builtinEmailProviders, required: false }),
-		authentication: readAuthentication(argv, env),
+		authentication: readInstallationAuthentication(argv, env),
 		unattended: argv.includes(UNATTENDED_FLAG),
 		...(apiBaseUrl === undefined ? {} : { apiBaseUrl }),
 	}

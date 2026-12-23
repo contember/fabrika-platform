@@ -105,6 +105,48 @@ describe('the Azure codecs', () => {
 		expect(refused(azureNamespaceTargetCodec, { ...namespace, stackName: 'aws' })).toContain('(stackName)')
 	})
 
+	test("a namespace's proxy pin, build, image and revision are each recorded whole or not at all", () => {
+		const parts = [
+			{ proxyRepository: 'contember/fabrika-platform', proxyCommitSha: 'd'.repeat(40) },
+			{ proxyBuildToken: token, proxyBuildManifestSha256: 'b'.repeat(64), proxyRunId: 'cf1' },
+			{ proxyImageDigest: `sha256:${'a'.repeat(64)}`, proxyImageManifestSha256: 'b'.repeat(64) },
+			{ proxyAppFingerprint: 'c'.repeat(64), proxyAppToken: token },
+			{ proxyDomain: 'calmsea-12ab34cd.germanywestcentral.azurecontainerapps.io', proxyVerificationId: 'A1'.repeat(32) },
+		]
+		const whole: AzureNamespaceTarget = {
+			...namespace,
+			...parts[0],
+			...parts[1],
+			...parts[2],
+			...parts[3],
+			...parts[4],
+			proxyHosts: [{ host: 'notes.example.com', state: 'served' }, { host: 'other.example.com', state: 'refused', reason: 'InvalidCustomHostName' }],
+		}
+		expect(roundTrip(azureNamespaceTargetCodec, whole)).toEqual({ decoded: whole, json: whole })
+		// Its database server: a size and how far it is, never a password.
+		const database: AzureNamespaceTarget = { ...namespace, databaseSku: 'Standard_B2s', databaseState: 'requested' }
+		expect(roundTrip(azureNamespaceTargetCodec, database)).toEqual({ decoded: database, json: database })
+		expect(refused(azureNamespaceTargetCodec, { ...database, databaseState: 'gone' })).toContain('(databaseState)')
+		expect(refused(azureNamespaceTargetCodec, { ...database, databasePassword: 'x' })).toContain('(databasePassword)')
+		// A host carries nothing but its name, its state and a code.
+		for (
+			const host of [{ host: 'notes.example.com', state: 'lost' }, { host: 'notes', state: 'served' }, {
+				host: 'a.example.com',
+				state: 'refused',
+				reason: 'a b',
+			}]
+		) {
+			expect(refused(azureNamespaceTargetCodec, { ...whole, proxyHosts: [host] })).toContain('(proxyHosts.0.')
+		}
+		for (const part of parts) {
+			expect(roundTrip(azureNamespaceTargetCodec, { ...namespace, ...part }).decoded).toEqual({ ...namespace, ...part })
+			for (const field of Object.keys(part)) {
+				expect(refused(azureNamespaceTargetCodec, { ...namespace, ...part, [field]: undefined })).toContain('(proxy')
+				expect(refused(azureNamespaceTargetCodec, { ...namespace, ...part, [field]: 'a b' })).toContain(`(${field})`)
+			}
+		}
+	})
+
 	test("an artifact as `fabrika app register` sends it, with its manifest's version, decodes without it", () => {
 		expect(azureAppArtifactCodec.decode({ manifestVersion: AZURE_APP_ARTIFACT_VERSION, ...artifact })).toEqual(artifact)
 		expect(azureAppArtifactCodec.encode({ ...artifact })).toEqual({ ...artifact })
@@ -152,7 +194,7 @@ describe('the Azure codecs', () => {
 		// A form with single hyphens counts characters, not groups: each is read at its bound and refused one past it.
 		const hyphened = (length: number): string => `${`a${'-b'.repeat(Math.floor(length / 2))}`.slice(0, length - 1)}c`
 		expect(hyphened(33)).toHaveLength(33)
-		expect(azureNamespaceTargetCodec.decode({ ...namespace, managedEnvironment: hyphened(32) })).toMatchObject({ sizing: 'cheap' })
+		expect(roundTrip(azureNamespaceTargetCodec, { ...namespace, managedEnvironment: hyphened(32) }).decoded).toMatchObject({ sizing: 'cheap' })
 		expect(refused(azureNamespaceTargetCodec, { ...namespace, managedEnvironment: hyphened(33) })).toContain('(managedEnvironment)')
 		expect(azureRunCheckpointCodec.decode({ buildToken: token, runId: hyphened(64) })).toMatchObject({ runId: hyphened(64) })
 		expect(refused(azureRunCheckpointCodec, { buildToken: token, runId: hyphened(65) })).toContain('(runId)')

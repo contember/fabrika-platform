@@ -1,6 +1,8 @@
 // The names of one application environment's own Azure resources, each derived from its application id and
-// environment alone, never registered (the deploy, the run attempt and the environment's template read them here), so
-// no registration can aim Control's calls at another environment's resources.
+// environment (its files' from its namespace too), never registered: the deploy, the run attempt and the environment's
+// template read them here, so no registration can aim Control's calls at another environment's resources.
+
+import { sha256Hex } from '@fabrika/auth-core'
 
 /**
  * An application id or environment name the derived names take: lowercase letters, digits and single hyphens, none at
@@ -33,9 +35,8 @@ export interface AzureEnvironmentResources {
 	/**
 	 * The user-assigned identity the platform pulls the app's and the job's image with,
 	 * `fabrika-app-<length of app>-<app>-<env>`. It is kept from the containers (`identitySettings`, lifecycle `None`), so
-	 * the application's code runs as no identity. One per environment, so whatever creates it (the namespace step, not
-	 * built) scopes its pull role to the environment's own repository, never to the whole registry: a second layer under
-	 * the first.
+	 * the application's code cannot run as it. One per environment: the registration scopes its pull role to the
+	 * environment's own repository, never to the whole registry, a second layer under the first.
 	 */
 	readonly identity: string
 }
@@ -58,6 +59,33 @@ export function azureEnvironmentResources(appId: string, env: string): AzureEnvi
 	}
 }
 
+/** What an environment's files are kept in and opened as. Both outlive the environment. */
+export interface AzureEnvironmentFiles {
+	/** The container in the account of the applications' files, `<container app>-<16 digits of the namespace's sha256>`. */
+	readonly container: string
+	/**
+	 * The identity the application's process opens that container as, `fabrika-files-<length of app>-<app>-<env>-<the same
+	 * digits>`: the one identity its code can ask a token of, and its one right is on the container.
+	 */
+	readonly identity: string
+}
+
+/**
+ * The names of an environment's files in one namespace. One account serves every namespace, and nothing deletes a
+ * container or takes its identity's right back, so the namespace is in both names: an application registered under a
+ * removed one's id in another namespace gets neither its files nor the identity that still opens them. Digits stand for
+ * it, because a container's name has no room for the namespace's own.
+ */
+export function azureEnvironmentFiles(
+	namespace: { readonly id: string; readonly env: string },
+	appId: string,
+	env: string,
+): AzureEnvironmentFiles {
+	const { containerApp } = azureEnvironmentResources(appId, env)
+	const digits = sha256Hex(azureNamespaceResources(namespace.id, namespace.env).managedEnvironment).slice(0, 16)
+	return { container: `${containerApp}-${digits}`, identity: `fabrika-files-${containerApp.slice(1)}-${digits}` }
+}
+
 /**
  * The suffix of the revision one run makes, derived from the run's build token (`AzureRunCheckpoint.buildToken`) alone,
  * so a repeated update names the same revision: `r` and the token's first 23 hexadecimal digits (92 bits of the UUID;
@@ -74,6 +102,18 @@ export interface AzureNamespaceResources {
 	readonly managedEnvironment: string
 	/** The subnet of the installation's network the managed environment is created in, under the same name. */
 	readonly subnet: string
+	/**
+	 * The container app of the namespace's proxy, `p<length of id>-<id>-<env>`: the namespace's one public entry. Apps are
+	 * unique in the whole group, and no application's name starts so.
+	 */
+	readonly proxyApp: string
+	/**
+	 * The proxy's repository, `fabrika/apps/namespace_proxy/<managed environment>`: under the one prefix Control may
+	 * write to, and by its underscore a name no application's repository can have.
+	 */
+	readonly proxyRepository: string
+	/** The identity the proxy's image is pulled with, `fabrika-proxy-<length of id>-<id>-<env>`: it reads that repository alone. */
+	readonly proxyIdentity: string
 }
 
 /** The names of a namespace's resources, by the rule of an environment's: never shortened or hashed. */
@@ -81,10 +121,32 @@ export function azureNamespaceResources(id: string, env: string): AzureNamespace
 	if (!NAME_PART.test(id) || !NAME_PART.test(env)) {
 		throw new Error('azure: the namespace id or environment name is not one this provider names resources by')
 	}
-	const name = `n${id.length}-${id}-${env}`
+	const joined = `${id.length}-${id}-${env}`
+	const name = `n${joined}`
 	if (name.length > MAX_APP_NAME) throw new Error('azure: the namespace id and environment name are too long for a managed environment name')
-	return { managedEnvironment: name, subnet: name }
+	return {
+		managedEnvironment: name,
+		subnet: name,
+		proxyApp: `p${joined}`,
+		proxyRepository: `fabrika/apps/namespace_proxy/${name}`,
+		proxyIdentity: `fabrika-proxy-${joined}`,
+	}
 }
+
+/**
+ * The namespace's PostgreSQL server, `<managed environment>-<12 digits of the group's sha256>`. A server's name is a host
+ * under Azure's one domain, unique in all of Azure, so the installation's subscription and group are in it.
+ */
+export function azureNamespaceDatabaseServer(
+	installation: { readonly subscriptionId: string; readonly resourceGroup: string },
+	namespace: { readonly id: string; readonly env: string },
+): string {
+	const group = sha256Hex(`${installation.subscriptionId}/${installation.resourceGroup}`.toLowerCase()).slice(0, 12)
+	return `${azureNamespaceResources(namespace.id, namespace.env).managedEnvironment}-${group}`
+}
+
+/** The certificate of one of a namespace's hosts in its managed environment, `h-<12 digits of the host's sha256>`. */
+export const azureNamespaceCertificateName = (host: string): string => `h-${sha256Hex(host).slice(0, 12)}`
 
 /** An image of a registry by digest, the only form a container app or a job is given: `<registry>.azurecr.io/<repository>@<digest>`. */
 export function azureImageReference(registry: string, repository: string, digest: string): string {

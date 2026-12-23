@@ -15,6 +15,8 @@ import { z } from 'zod'
 import { REGISTRY, RUN_ID } from './azure/acr'
 import { RESOURCE_GROUP, SUBSCRIPTION_ID } from './azure/arm'
 import { SUBNET_PREFIX } from './azure/placement'
+import { DOMAIN, VERIFICATION_ID } from './azure/platform-edge'
+import { DATABASE_SKU } from './azure/postgres'
 
 /** The provider id an envelope and an authored config carry. */
 export const AZURE_PROVIDER = 'azure'
@@ -32,6 +34,16 @@ const JOB_EXECUTION = /^(?=.{2,63}$)[a-z](?:-?[a-z0-9])+$/
 const TOKEN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 /** The contract digest the framework computes: `sha256:<64 hex>`. */
 const CONTRACT_DIGEST = /^sha256:[0-9a-f]{64}$/
+/** `<owner>/<name>` of a GitHub repository, lowercased, and a full commit of it. */
+export const GITHUB_REPOSITORY = /^[a-z0-9][a-z0-9._-]{0,99}\/[a-z0-9][a-z0-9._-]{0,99}$/
+export const COMMIT_SHA = /^[0-9a-f]{40}$/
+/** A sha256 in lowercase hex, and the same as an image's digest. */
+const SHA256 = /^[0-9a-f]{64}$/
+const IMAGE_DIGEST = /^sha256:[0-9a-f]{64}$/
+/** An error code of Azure's or of its client. */
+const REASON = /^[A-Za-z0-9_.-]{1,128}$/
+/** Fields that are recorded together. */
+const allOrNone = (...fields: readonly unknown[]): boolean => fields.every((field) => field === undefined) || !fields.includes(undefined)
 /** The contract's health endpoint: an absolute path the framework serves. */
 const HEALTH_PATH = /^\/[A-Za-z0-9._~/-]{0,255}$/
 
@@ -81,6 +93,50 @@ export interface AzureNamespaceTarget {
 	 * plan. Absent only in a target no namespace step made; the namespace capability provisions none without it.
 	 */
 	readonly subnetPrefix?: string
+	/**
+	 * The namespace's pinned proxy source (ADR-0045): `<owner>/<name>` of the installation's public platform repository
+	 * and a full commit of it. Absent only where `subnetPrefix` is.
+	 */
+	readonly proxyRepository?: string
+	readonly proxyCommitSha?: string
+	/**
+	 * The proxy build in flight, recorded once the registry named its run: the tag of its image, the sha256 of the
+	 * manifest it is built with, and the run. `scheduleRun` takes no idempotency token, so one whose answer was lost is
+	 * recorded nowhere: another build is started, and the lost one's image runs nowhere.
+	 */
+	readonly proxyBuildToken?: string
+	readonly proxyBuildManifestSha256?: string
+	readonly proxyRunId?: string
+	/** The last image built, by digest, and the sha256 of its manifest. */
+	readonly proxyImageDigest?: string
+	readonly proxyImageManifestSha256?: string
+	/**
+	 * The proxy's revision, recorded before the app is put to it: what it is made of (`azureProxyAppFingerprint`) and the
+	 * token its suffix derives from (`azureRevisionSuffix`). Cleared once it failed.
+	 */
+	readonly proxyAppFingerprint?: string
+	readonly proxyAppToken?: string
+	/** What the DNS records of the namespace's hosts hold: its environment's generated domain and verification code. */
+	readonly proxyDomain?: string
+	readonly proxyVerificationId?: string
+	/** The size of the namespace's database server, chosen at the plan; the smallest one when absent. */
+	readonly databaseSku?: string
+	/** The namespace's database server: asked for, or seen serving. Absent while no member has needed one. */
+	readonly databaseState?: 'requested' | 'ready'
+	/** Why the last pass left the namespace without a usable server: Azure's code, or an `AzureDatabaseRefusal`. */
+	readonly databaseRefusal?: string
+	/** The members' hosts as the last pass left them, for the operator to read; no pass decides by it. */
+	readonly proxyHosts?: readonly AzureProxyHost[]
+}
+
+/**
+ * Where one host of a namespace's proxy stands: waiting for its DNS `records`, on the app and waiting for its
+ * `certificate`, `served` over HTTPS, `refused` by Azure (`reason` is its code), or with a certificate that `failed`.
+ */
+export interface AzureProxyHost {
+	readonly host: string
+	readonly state: 'records' | 'certificate' | 'served' | 'refused' | 'failed'
+	readonly reason?: string
 }
 
 /**
@@ -136,7 +192,43 @@ const namespaceTargetSchema = z.object({
 	managedEnvironment: z.string().regex(MANAGED_ENVIRONMENT),
 	sizing: z.enum(['cheap', 'full']),
 	subnetPrefix: z.string().regex(SUBNET_PREFIX).optional(),
-}).strict()
+	proxyRepository: z.string().regex(GITHUB_REPOSITORY).optional(),
+	proxyCommitSha: z.string().regex(COMMIT_SHA).optional(),
+	proxyBuildToken: z.string().regex(TOKEN).optional(),
+	proxyBuildManifestSha256: z.string().regex(SHA256).optional(),
+	proxyRunId: z.string().regex(RUN_ID).optional(),
+	proxyImageDigest: z.string().regex(IMAGE_DIGEST).optional(),
+	proxyImageManifestSha256: z.string().regex(SHA256).optional(),
+	proxyAppFingerprint: z.string().regex(SHA256).optional(),
+	proxyAppToken: z.string().regex(TOKEN).optional(),
+	proxyDomain: z.string().regex(DOMAIN).optional(),
+	proxyVerificationId: z.string().regex(VERIFICATION_ID).optional(),
+	databaseSku: z.string().regex(DATABASE_SKU).optional(),
+	databaseState: z.enum(['requested', 'ready']).optional(),
+	databaseRefusal: z.string().regex(REASON).optional(),
+	proxyHosts: z.array(
+		z.object({
+			host: z.string().regex(DOMAIN),
+			state: z.enum(['records', 'certificate', 'served', 'refused', 'failed']),
+			reason: z.string().regex(REASON).optional(),
+		}).strict(),
+	).max(100).optional(),
+}).strict().refine((target) => allOrNone(target.proxyRepository, target.proxyCommitSha), {
+	message: 'the proxy source is a repository and a commit',
+	path: ['proxyCommitSha'],
+}).refine((target) => allOrNone(target.proxyBuildToken, target.proxyBuildManifestSha256, target.proxyRunId), {
+	message: 'a proxy build is its token, its manifest and its run',
+	path: ['proxyRunId'],
+}).refine((target) => allOrNone(target.proxyImageDigest, target.proxyImageManifestSha256), {
+	message: 'a proxy image is its digest and its manifest',
+	path: ['proxyImageDigest'],
+}).refine((target) => allOrNone(target.proxyAppFingerprint, target.proxyAppToken), {
+	message: 'a proxy revision is its fingerprint and its token',
+	path: ['proxyAppToken'],
+}).refine((target) => allOrNone(target.proxyDomain, target.proxyVerificationId), {
+	message: "the hosts' records are read together",
+	path: ['proxyVerificationId'],
+})
 
 const runCheckpointSchema = z.object({
 	buildToken: z.string().regex(TOKEN).optional(),
@@ -216,5 +308,14 @@ export const azureAppArtifactCodec: ProviderCodec<AzureAppArtifact> = {
 	},
 }
 
-export const azureNamespaceTargetCodec: ProviderCodec<AzureNamespaceTarget> = strictCodec('namespace target', namespaceTargetSchema)
+const parseNamespaceTarget = strictParse('namespace target', namespaceTargetSchema)
+/** Flat but for its hosts. */
+export const azureNamespaceTargetCodec: ProviderCodec<AzureNamespaceTarget> = {
+	version: 1,
+	encode: (value): JsonValue => {
+		const { proxyHosts, ...flat } = parseNamespaceTarget(value)
+		return { ...flatJson(flat), ...(proxyHosts === undefined ? {} : { proxyHosts: proxyHosts.map((host) => flatJson({ ...host })) }) }
+	},
+	decode: (payload) => parseNamespaceTarget(payload),
+}
 export const azureRunCheckpointCodec: ProviderCodec<AzureRunCheckpoint> = strictCodec('run checkpoint', runCheckpointSchema)

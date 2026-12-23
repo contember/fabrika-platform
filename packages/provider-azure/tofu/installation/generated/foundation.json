@@ -10,13 +10,26 @@
 			"Microsoft.App/jobs/start/action",
 			"Microsoft.App/jobs/stop/action",
 			"Microsoft.App/jobs/executions/read",
+			"Microsoft.App/jobs/execution/read",
 			"Microsoft.App/managedEnvironments/read",
 			"Microsoft.App/managedEnvironments/write",
 			"Microsoft.App/managedEnvironments/join/action",
+			"Microsoft.App/managedEnvironments/managedCertificates/read",
+			"Microsoft.App/managedEnvironments/managedCertificates/write",
+			"Microsoft.Insights/diagnosticSettings/read",
+			"Microsoft.Insights/diagnosticSettings/write",
+			"Microsoft.OperationalInsights/workspaces/read",
+			"Microsoft.OperationalInsights/workspaces/sharedKeys/action",
 			"Microsoft.Network/virtualNetworks/read",
 			"Microsoft.Network/virtualNetworks/subnets/read",
 			"Microsoft.Network/virtualNetworks/subnets/write",
 			"Microsoft.Network/virtualNetworks/subnets/join/action",
+			"Microsoft.DBforPostgreSQL/flexibleServers/read",
+			"Microsoft.DBforPostgreSQL/flexibleServers/write",
+			"Microsoft.Network/privateDnsZones/read",
+			"Microsoft.Network/privateDnsZones/join/action",
+			"Microsoft.Storage/storageAccounts/blobServices/containers/read",
+			"Microsoft.Storage/storageAccounts/blobServices/containers/write",
 			"Microsoft.ManagedIdentity/userAssignedIdentities/read",
 			"Microsoft.ManagedIdentity/userAssignedIdentities/write",
 			"Microsoft.ManagedIdentity/userAssignedIdentities/assign/action",
@@ -45,6 +58,12 @@
 		"anonymous_pull_enabled": false,
 		"role_assignment_mode": "AbacRepositoryPermissions"
 	},
+	"applications_workspace": {
+		"name": "fabrika-applications",
+		"sku": "PerGB2018",
+		"retention_days": 30,
+		"local_authentication": false
+	},
 	"platform": {
 		"name": "fabrika-platform",
 		"environment_subnet": {
@@ -68,6 +87,18 @@
 			"ContainerAppConsoleLogs",
 			"ContainerAppSystemLogs"
 		]
+	},
+	"namespace_databases": {
+		"subnet": {
+			"name": "databases",
+			"delegation_name": "fabrika-database",
+			"delegation": "Microsoft.DBforPostgreSQL/flexibleServers",
+			"default_outbound_access": true,
+			"service_endpoints": [
+				"Microsoft.Storage"
+			]
+		},
+		"zone": "fabrika-applications.private.postgres.database.azure.com"
 	},
 	"database": {
 		"subnet": {
@@ -124,6 +155,11 @@
 			"run-logs": "control",
 			"operations": "operations"
 		}
+	},
+	"files_role_assigner": {
+		"role_id": "f58310d9-a9f6-439a-9e8d-f62e7b41a168",
+		"condition": "((!(ActionMatches{'Microsoft.Authorization/roleAssignments/write'})) OR (@Request[Microsoft.Authorization/roleAssignments:RoleDefinitionId] ForAnyOfAnyValues:GuidEquals {ba92f5b4-2d11-453d-a403-e96b0029c9fe} AND @Request[Microsoft.Authorization/roleAssignments:PrincipalType] ForAnyOfAnyValues:StringEqualsIgnoreCase {'ServicePrincipal'} AND @Request[Microsoft.Authorization/roleAssignments:PrincipalId] ForAnyOfAllValues:GuidNotEquals {PLATFORM_PRINCIPALS})) AND ((!(ActionMatches{'Microsoft.Authorization/roleAssignments/delete'})) OR (@Resource[Microsoft.Authorization/roleAssignments:RoleDefinitionId] ForAnyOfAnyValues:GuidEquals {ba92f5b4-2d11-453d-a403-e96b0029c9fe} AND @Resource[Microsoft.Authorization/roleAssignments:PrincipalType] ForAnyOfAnyValues:StringEqualsIgnoreCase {'ServicePrincipal'} AND @Resource[Microsoft.Authorization/roleAssignments:PrincipalId] ForAnyOfAllValues:GuidNotEquals {PLATFORM_PRINCIPALS}))",
+		"condition_version": "2.0"
 	},
 	"vaults": {
 		"sku": "standard",

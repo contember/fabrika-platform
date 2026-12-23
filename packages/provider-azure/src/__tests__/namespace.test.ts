@@ -13,6 +13,7 @@ import { AzureError } from '../azure/arm'
 import type { ManagedEnvironment, PlacementClient, PlacementState, Subnet } from '../azure/placement'
 import { type AzureAppTarget, type AzureNamespaceTarget, azureNamespaceTargetCodec } from '../codecs'
 import { AZURE_ENVIRONMENT_POLLS, AZURE_SUBNET_POLLS, azureNamespaceCapabilities } from '../namespace'
+import { azureNamespaceDatabaseServer } from '../resources'
 
 const installation: AzureAppTarget = {
 	subscriptionId: '0f1e2d3c-4b5a-4968-8776-655443322110',
@@ -22,8 +23,16 @@ const installation: AzureAppTarget = {
 }
 const PREFIX = '10.20.1.0/27'
 const NAME = 'n6-shared-prod'
+const DATABASE = azureNamespaceDatabaseServer(installation, { id: 'shared', env: 'prod' })
 const SUBNET_ID = `/subnets/${NAME}`
 const PRINCIPAL = '25cc773c-7f05-40fc-a104-32d2300754ad'
+const PROXY_SOURCE = { repository: 'contember/fabrika-platform', commitSha: 'd'.repeat(40) }
+/** What every pass over a ready managed environment ends with: its logs, and the proxy's right to pull its image. */
+const SETTLED = [
+	`putEnvironmentLogs ${NAME} fabrika-applications`,
+	'putIdentity fabrika-proxy-6-shared-prod germanywestcentral',
+	`putRepositoryRead fabrikaprod fabrika/apps/namespace_proxy/${NAME} ${PRINCIPAL}`,
+]
 
 interface Scenario {
 	subnet?: Subnet | null
@@ -70,13 +79,16 @@ function setup(scenario: Scenario = {}) {
 			environment = { location: spec.location, subnetId: spec.subnetId.toUpperCase(), state: 'inProgress' }
 			return environment
 		},
+		putEnvironmentLogs: async (name, workspace) => {
+			calls.push(`putEnvironmentLogs ${name} ${workspace}`)
+		},
 		getIdentity: async (name) => {
 			calls.push(`getIdentity ${name}`)
 			return null
 		},
 		putIdentity: async (name, location) => {
 			calls.push(`putIdentity ${name} ${location}`)
-			return { principalId: PRINCIPAL }
+			return { principalId: PRINCIPAL, clientId: '4024ab25-56a8-4370-aea6-6389221caf29' }
 		},
 		putRepositoryRead: async (registry, repository, principalId) => {
 			calls.push(`putRepositoryRead ${registry} ${repository} ${principalId}`)
@@ -85,6 +97,7 @@ function setup(scenario: Scenario = {}) {
 	const capabilities = azureNamespaceCapabilities({
 		installation,
 		virtualNetwork: 'fabrika',
+		proxySource: PROXY_SOURCE,
 		clients: {
 			placement,
 			apps: {
@@ -95,6 +108,12 @@ function setup(scenario: Scenario = {}) {
 				getJob: async (name) => {
 					calls.push(`getJob ${name}`)
 					return null
+				},
+			},
+			databases: {
+				getServer: async (name) => {
+					calls.push(`getServer ${name}`)
+					return { state: 'ready', location: installation.location }
 				},
 			},
 		},
@@ -134,9 +153,17 @@ describe('an Azure namespace', () => {
 			managedEnvironment: NAME,
 			sizing: 'cheap',
 			subnetPrefix: PREFIX,
+			proxyRepository: PROXY_SOURCE.repository,
+			proxyCommitSha: PROXY_SOURCE.commitSha,
 		})
 		expect(capabilities.normalize(namespace)).toEqual(namespace)
-		expect(capabilities.namespaceResourceClaims(namespace)).toEqual([`subnet:${NAME}`, `environment:${NAME}`])
+		expect(capabilities.namespaceResourceClaims(namespace)).toEqual([
+			`subnet:${NAME}`,
+			`environment:${NAME}`,
+			'app:p6-shared-prod',
+			'identity:fabrika-proxy-6-shared-prod',
+			`database:${DATABASE}`,
+		])
 		const input: ProviderNamespacePlanInput = { id: 'shared', env: 'prod', preset: 'cheap' }
 		const plan = (change: Partial<ProviderNamespacePlanInput>) => () => capabilities.operator?.plan({ ...input, ...change })
 		expect(plan({})).toThrow('subnetPrefix')
@@ -144,6 +171,27 @@ describe('an Azure namespace', () => {
 		expect(plan({ options: { subnetPrefix: '10.0.0.0/8' } })).toThrow()
 		expect(plan({ options: { subnetPrefix: '10.20.1.5/27' } })).toThrow('network address')
 		expect(plan({ preset: 'full', options: { subnetPrefix: PREFIX } })).toThrow('cheap')
+	})
+
+	test("the size of its database server is the operator's choice, and a server is shown only once there is one", () => {
+		const { capabilities } = setup()
+		const plan = (options: Readonly<Record<string, unknown>>) =>
+			capabilities.operator?.plan({ id: 'shared', env: 'prod', preset: 'cheap', options: { subnetPrefix: PREFIX, ...options } })
+		const facts = (namespace: ProviderDeploymentNamespace | undefined) =>
+			namespace === undefined ? [] : capabilities.operator?.present(namespace).facts.filter(({ label }) => label.startsWith('Database'))
+		expect(facts(plan({})?.namespace)).toEqual([{ label: 'Database size', value: 'Standard_B1ms when it is made' }])
+		const larger = plan({ databaseSku: 'Standard_D2ds_v5' })?.namespace
+		if (larger === undefined) throw new Error('the provider offers no plan')
+		expect(capabilities.normalize(larger)).toEqual(larger)
+		const target = azureNamespaceTargetCodec.decode(larger.target.payload)
+		expect(target.databaseSku).toBe('Standard_D2ds_v5')
+		const made = { ...larger, target: { ...larger.target, payload: azureNamespaceTargetCodec.encode({ ...target, databaseState: 'ready' }) } }
+		expect(facts(made)).toContainEqual({ label: 'Database server', value: DATABASE, resource: true })
+		expect(() => capabilities.normalize(made)).toThrow('never submitted')
+		const refused = azureNamespaceTargetCodec.encode({ ...target, databaseState: 'requested', databaseRefusal: 'SkuNotAvailable' })
+		const shown = capabilities.operator?.present({ ...larger, target: { ...larger.target, payload: refused } })
+		expect(shown?.instructions.join(' ')).toContain('(SkuNotAvailable)')
+		for (const databaseSku of ['Standard_M8', 'B1ms', 2]) expect(() => plan({ databaseSku })).toThrow('databaseSku')
 	})
 
 	test('a target of another installation, environment name or without a prefix is refused', () => {
@@ -161,6 +209,26 @@ describe('an Azure namespace', () => {
 		expect(() => capabilities.normalize(withTarget(withoutPrefix))).toThrow('no subnet prefix')
 	})
 
+	test('a caller chooses neither the proxy pin nor what is built of it, and a stored pin and image outlive a pass', async () => {
+		const { capabilities } = setup()
+		const namespace = planned(capabilities)
+		const target = azureNamespaceTargetCodec.decode(namespace.target.payload)
+		const withTarget = (change: Partial<AzureNamespaceTarget>): ProviderDeploymentNamespace => ({
+			...namespace,
+			target: { ...namespace.target, payload: azureNamespaceTargetCodec.encode({ ...target, ...change }) },
+		})
+		const older = { proxyCommitSha: 'e'.repeat(40) }
+		const image = { proxyImageDigest: `sha256:${'a'.repeat(64)}`, proxyImageManifestSha256: 'b'.repeat(64) }
+		expect(() => capabilities.normalize(withTarget(older))).toThrow('not one a caller chooses')
+		const revision = { proxyAppFingerprint: 'c'.repeat(64), proxyAppToken: '0f8fad5b-d9cb-469f-a165-70867728950e' }
+		expect(() => capabilities.normalize(withTarget(image))).toThrow('never submitted')
+		expect(() => capabilities.normalize(withTarget(revision))).toThrow('never submitted')
+		expect(() => capabilities.normalize(withTarget({ proxyHosts: [{ host: 'notes.example.com', state: 'served' }] }))).toThrow('never submitted')
+		expect(() => capabilities.normalize(withTarget({ proxyRepository: 'someone/else' }))).toThrow('another repository')
+		const stored = withTarget({ ...older, ...image, ...revision })
+		expect(await capabilities.reconcile(mutation(stored))).toEqual(stored)
+	})
+
 	test('provisions the subnet, then the managed environment in it, and waits for it', async () => {
 		const { capabilities, calls } = setup({ states: ['inProgress', 'succeeded'] })
 		const namespace = planned(capabilities)
@@ -174,6 +242,7 @@ describe('an Azure namespace', () => {
 			`getManagedEnvironment ${NAME}`,
 			'sleep',
 			`getManagedEnvironment ${NAME}`,
+			...SETTLED,
 		])
 	})
 
@@ -207,12 +276,12 @@ describe('an Azure namespace', () => {
 		expect(await provisioned('NetcfgSubnetRangesOverlap')).toMatchObject({ code: 'azureCall', retryable: false })
 	})
 
-	test('writes nothing that exists, and a second pass is the same reads', async () => {
+	test("writes nothing that exists but the logs' setting and the proxy's right to pull, which change nothing again", async () => {
 		const subnet: Subnet = { addressPrefix: PREFIX, delegated: true, state: 'succeeded' }
 		const environment: ManagedEnvironment = { location: 'germanywestcentral', subnetId: SUBNET_ID, state: 'succeeded' }
 		const { capabilities, calls } = setup({ subnet, environment })
 		await capabilities.reconcile(mutation(planned(capabilities)))
-		expect(calls).toEqual([`getSubnet ${NAME}`, `getManagedEnvironment ${NAME}`])
+		expect(calls).toEqual([`getSubnet ${NAME}`, `getManagedEnvironment ${NAME}`, ...SETTLED])
 	})
 
 	test('an environment still being set up when the wait ends is left to a reconcile', async () => {
@@ -275,8 +344,9 @@ describe('a registration', () => {
 		const signal = new AbortController().signal
 		const namespace = planned(capabilities)
 		const resourceKeys = ['app:e5-notes-prod', 'job:j5-notes-prod', 'identity:fabrika-app-5-notes-prod', `subnet:${NAME}`, `environment:${NAME}`]
+		resourceKeys.push(`database:${DATABASE}`)
 		const answers = await capabilities.claimedResources?.({ namespace, resourceKeys, signal })
-		expect(answers?.map((answer) => answer.exists)).toEqual([true, false, false, false, false])
+		expect(answers?.map((answer) => answer.exists)).toEqual([true, false, false, false, false, true])
 		expect(calls.every((call) => call.startsWith('get'))).toBe(true)
 		const unknown = capabilities.claimedResources?.({ namespace, resourceKeys: ['bucket:x'], signal })
 		expect(await unknown?.then(() => 'answered', () => 'refused')).toBe('refused')

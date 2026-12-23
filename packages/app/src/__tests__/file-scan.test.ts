@@ -564,7 +564,16 @@ describe.skipIf(!hasPostgres)('a scan that does not complete with a clean verdic
 
 	test('a failed batch leaves every file quarantined and reports its code; only a failure over its files counts a try', async () => {
 		const id = await uploaded(app, await seedNote(), CLEAN_PDF, 'application/pdf')
-		for (const [failure, attempts] of [['signatures_stale', 0], ['signatures_missing', 0], ['scanner_failed', 1], ['timeout', 2]] as const) {
+		for (
+			const [failure, attempts] of [
+				['signatures_stale', 0],
+				['signatures_missing', 0],
+				['signatures_unusable', 0],
+				['scanner_failed', 1],
+				['timeout', 2],
+				['scanner_killed', 2],
+			] as const
+		) {
 			scanner.next = () => Promise.resolve({ ok: false, failure })
 			const { reporter } = await scanPass(app)
 			expect(reporter.reports[0]).toEqual(expect.objectContaining({ type: 'FileScanFailed', tags: { code: failure } }))
@@ -688,6 +697,28 @@ describe.skipIf(!hasPostgres)('a scan that does not complete with a clean verdic
 			await dueNow()
 		}
 		expect(await statusOf(last)).toBe('rejected')
+	})
+
+	test('a file whose scan is always killed keeps its object, is never rejected, and does not hold back the next upload', async () => {
+		const heavy = await uploaded(app, await seedNote(), 'takes all the memory')
+		const killed: BatchOverride = () => Promise.resolve({ ok: false, failure: 'scanner_killed' })
+		for (let pass = 0; pass <= SCAN_LIMITS.maxAttempts; pass++) {
+			scanner.next = killed
+			await scanPass(app)
+			expect(await statusOf(heavy)).toBe('quarantined')
+			expect(await attemptsOf(heavy)).toBe(1)
+			await dueNow()
+		}
+		expect(await memory.read(`uploads/${heavy}`)).not.toBeNull()
+		scanner.next = killed
+		await scanPass(app)
+		const normal = await uploaded(app, await seedNote(), CLEAN_PDF, 'application/pdf')
+		await scanPass(app)
+		expect(await statusOf(normal)).toBe('live')
+		// With memory enough it is scanned like any other.
+		await dueNow()
+		await scanPass(app)
+		expect(await statusOf(heavy)).toBe('live')
 	})
 
 	test('twenty infected files whose deletes keep failing do not hold back the next upload, and are never served', async () => {

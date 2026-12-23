@@ -4,11 +4,12 @@
 // is checked to be a tag. A README and a comment ask for a required reviewer; `fabrika.ref` is written once and kept
 // a tag.
 
+import { readPinnedTag, SIDECAR_FILES } from '@fabrika/installation-init'
 import { describe, expect, test } from 'bun:test'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { AWS_SIDECAR_FILES, type AwsSidecarValues, materializeAwsSidecar, readAwsPinnedTag, renderAwsSidecarWorkflow } from '../sidecar'
+import { type AwsSidecarValues, materializeAwsSidecar, renderAwsSidecarWorkflow } from '../sidecar'
 
 const VALUES: AwsSidecarValues = {
 	repo: 'acme/fabrika-aws',
@@ -97,12 +98,12 @@ describe("the AWS sidecar's files", () => {
 		const dir = await mkdtemp(join(tmpdir(), 'fabrika-aws-sidecar-'))
 		try {
 			await materializeAwsSidecar(dir, VALUES)
-			expect(await readAwsPinnedTag(dir)).toBe('v0.9.0')
-			for (const file of AWS_SIDECAR_FILES) expect({ file, exists: await Bun.file(join(dir, file)).exists() }).toEqual({ file, exists: true })
+			expect(await readPinnedTag(dir)).toBe('v0.9.0')
+			for (const file of SIDECAR_FILES) expect({ file, exists: await Bun.file(join(dir, file)).exists() }).toEqual({ file, exists: true })
 			expect(await Bun.file(join(dir, 'README.md')).text()).toContain('**Add a required reviewer**')
 			// A refresh for a newer tag keeps the operator's pin: bumping it is how they upgrade.
 			await materializeAwsSidecar(dir, { ...VALUES, fabrikaRef: 'v0.10.0' })
-			expect(await readAwsPinnedTag(dir)).toBe('v0.9.0')
+			expect(await readPinnedTag(dir)).toBe('v0.9.0')
 			// A pin moved onto a branch is refused, as the workflow refuses it again at run time.
 			await Bun.write(join(dir, 'fabrika.ref'), 'main\n')
 			await expect(materializeAwsSidecar(dir, VALUES)).rejects.toThrow()

@@ -100,7 +100,9 @@ on a cloud is reached this way, with the cloud's CA bundle in the image; the Zer
 project's private network ([platform facts](zerops-platform.md)).
 
 `packages/platform-node/src/__tests__/postgres-tls.test.ts` pins both halves. Its server half runs against a PostgreSQL
-whose certificate names `localhost` (and not `127.0.0.1`), signed by a CA of the test's own:
+whose certificate names `localhost` (and not `127.0.0.1`), signed by a CA of the test's own. With docker and openssl,
+`bun run --filter @fabrika/platform-node postgres-tls:check` starts one, runs the tests and removes it, as CI's
+`platform-image` job does. By hand:
 
 ```bash
 openssl req -x509 -newkey rsa:2048 -nodes -keyout ca.key -out ca.pem -days 2 -subj "/CN=fabrika-test-ca"

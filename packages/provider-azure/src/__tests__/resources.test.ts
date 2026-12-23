@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test'
-import { azureEnvironmentResources, azureImageReference, azureRevisionSuffix } from '../resources'
+import { azureEnvironmentFiles, azureEnvironmentResources, azureImageReference, azureRevisionSuffix } from '../resources'
 
 const DIGEST = `sha256:${'ab'.repeat(32)}`
 
@@ -11,6 +11,21 @@ describe('an environment names its own resources', () => {
 			repository: 'fabrika/apps/notes/prod',
 			identity: 'fabrika-app-5-notes-prod',
 		})
+	})
+
+	test("its files' container and identity are its own in one namespace: the same application elsewhere finds neither", () => {
+		const files = azureEnvironmentFiles({ id: 'shared', env: 'prod' }, 'notes', 'prod')
+		expect(files.container).toMatch(/^e5-notes-prod-[0-9a-f]{16}$/)
+		expect(files.identity).toMatch(/^fabrika-files-5-notes-prod-[0-9a-f]{16}$/)
+		// Registered again in the same namespace it finds its files.
+		expect(azureEnvironmentFiles({ id: 'shared', env: 'prod' }, 'notes', 'prod')).toEqual(files)
+		for (const namespace of [{ id: 'other', env: 'prod' }, { id: 'shared', env: 'stage' }]) {
+			const elsewhere = azureEnvironmentFiles(namespace, 'notes', 'prod')
+			expect(elsewhere.container).not.toBe(files.container)
+			expect(elsewhere.identity).not.toBe(files.identity)
+		}
+		// The longest names fit a container's 63 characters.
+		expect(azureEnvironmentFiles({ id: 'a'.repeat(20), env: 'b'.repeat(7) }, 'a'.repeat(20), 'b'.repeat(7)).container).toHaveLength(49)
 	})
 
 	test('no two environments derive one name, whatever hyphens their parts hold', () => {

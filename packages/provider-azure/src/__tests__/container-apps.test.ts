@@ -4,6 +4,7 @@
 import { describe, expect, test } from 'bun:test'
 import { armResourcePath } from '../azure/arm'
 import {
+	type AppHost,
 	CONTAINER_APPS_API_VERSION,
 	type ContainerAppsClient,
 	containerAppsClient,
@@ -85,7 +86,7 @@ describe('the Container Apps client: a container app', () => {
 				workloadProfileName: 'Consumption',
 				configuration: {
 					activeRevisionsMode: 'Single',
-					ingress: { external: false, targetPort: 3000, transport: 'auto', allowInsecure: false },
+					ingress: { external: false, targetPort: 3000, exposedPort: 3000, transport: 'tcp' },
 					registries: [{ server: 'fabrikaprod.azurecr.io', identity: IDENTITY_ID }],
 					// The pull identity is kept from the containers: the application's code can ask for no token of it.
 					identitySettings: [{ identity: IDENTITY_ID, lifecycle: 'None' }],
@@ -118,6 +119,24 @@ describe('the Container Apps client: a container app', () => {
 				},
 			},
 		})
+	})
+
+	test("gives an app its own identity beside the pull identity, which stays out of the containers' reach", async () => {
+		const { apps, calls } = client({ [`PUT ${APP}`]: () => armAnswer(200, { properties: { provisioningState: 'Succeeded' } }) })
+		await apps.putContainerApp('notes-prod', { ...app, applicationIdentity: 'fabrika-files' })
+		const own = armResourcePath(FAKE_SCOPE, 'Microsoft.ManagedIdentity', ['userAssignedIdentities', 'fabrika-files'])
+		expect(calls[0]?.body).toMatchObject({
+			identity: { type: 'UserAssigned', userAssignedIdentities: { [IDENTITY_ID]: {}, [own]: {} } },
+			properties: {
+				configuration: {
+					registries: [{ identity: IDENTITY_ID }],
+					identitySettings: [{ identity: IDENTITY_ID, lifecycle: 'None' }, { identity: own, lifecycle: 'Main' }],
+				},
+			},
+		})
+		// The two are never one: the application could then pull as the platform does.
+		expect(await refusal(apps.putContainerApp('notes-prod', { ...app, applicationIdentity: app.identity }))).toContain('is pulled with')
+		expect(calls).toHaveLength(1)
 	})
 
 	test('refuses a spec of another form before anything is sent, never quoting a secret', async () => {
@@ -158,7 +177,7 @@ describe('the Container Apps client: a container app', () => {
 	})
 
 	test('reads an app, its revisions named, and answers null for one that is not there', async () => {
-		const properties = { provisioningState: 'Succeeded', latestRevisionName: 'notes-prod--r2', latestReadyRevisionName: 'notes-prod--r1' }
+		const properties = { provisioningState: 'Succeeded', latestRevisionName: 'notes-prod--r2', latestReadyRevisionName: 'notes-prod--0wlqy09' }
 		const { apps } = client({
 			[`GET ${APP}`]: () => ({ properties }),
 			[`GET ${APP.replace('notes-prod', 'gone')}`]: () => armError('ResourceNotFound', 404),
@@ -166,9 +185,67 @@ describe('the Container Apps client: a container app', () => {
 		expect(await apps.getContainerApp('notes-prod')).toEqual({
 			provisioningState: 'succeeded',
 			latestRevisionName: 'notes-prod--r2',
-			latestReadyRevisionName: 'notes-prod--r1',
+			// Azure's own suffix, of a revision nobody named.
+			latestReadyRevisionName: 'notes-prod--0wlqy09',
 		})
 		expect(await apps.getContainerApp('gone')).toBeNull()
+	})
+
+	test("reads the hosts an app serves with a certificate, by the certificate's name", async () => {
+		const customDomains = [
+			{ name: 'Notes.example.com', bindingType: 'SniEnabled', certificateId: '/subscriptions/x/managedCertificates/Notes-1' },
+			{ name: 'new.example.com', bindingType: 'Disabled' },
+			{ name: 'bare.example.com' },
+			{ name: 'auto.example.com', bindingType: 'Auto' },
+			{ name: 'off.example.com', bindingType: 'Disabled', certificateId: '/subscriptions/x/managedCertificates/off' },
+		]
+		const properties = { provisioningState: 'Succeeded', configuration: { ingress: { customDomains } } }
+		const { apps } = client({ [`GET ${APP}`]: () => ({ properties }) })
+		const read = await apps.getContainerApp('notes-prod')
+		expect(read?.boundHosts).toEqual([
+			{ host: 'notes.example.com', certificate: 'notes-1' },
+			{ host: 'auto.example.com', certificate: '' },
+		])
+		// Every host, each as the next PUT repeats it.
+		expect(read?.hosts).toEqual([
+			{ host: 'notes.example.com', certificateId: '/subscriptions/x/managedCertificates/Notes-1' },
+			{ host: 'new.example.com' },
+			{ host: 'bare.example.com' },
+			{ host: 'auto.example.com', auto: true },
+			// A certificate a host is not bound with is not its own.
+			{ host: 'off.example.com' },
+		])
+	})
+
+	test("puts an external app's hosts whole, each unbound or with its certificate", async () => {
+		const { apps, calls } = client({ [`PUT ${APP}`]: () => ({ properties: { provisioningState: 'InProgress' } }) })
+		const certificateId = `${ENVIRONMENT_ID}/managedCertificates/h-0123456789ab`
+		const withHosts = (hosts: readonly AppHost[], external = true): ContainerAppSpec => ({ ...app, ingress: { external, targetPort: 3000, hosts } })
+		await apps.putContainerApp(
+			'notes-prod',
+			withHosts([{ host: 'new.example.com' }, { host: 'notes.example.com', certificateId }, { host: 'auto.example.com', auto: true }]),
+		)
+		expect(calls[0]?.body).toMatchObject({
+			properties: {
+				configuration: {
+					ingress: {
+						customDomains: [
+							{ name: 'new.example.com', bindingType: 'Disabled' },
+							{ name: 'notes.example.com', bindingType: 'SniEnabled', certificateId },
+							{ name: 'auto.example.com', bindingType: 'Auto' },
+						],
+					},
+				},
+			},
+		})
+		const refused: readonly (readonly [ContainerAppSpec, string])[] = [
+			[withHosts([{ host: 'new.example.com' }], false), 'no custom host'],
+			[withHosts([{ host: 'New.example.com' }]), 'not one'],
+			[withHosts([{ host: 'a.example.com' }, { host: 'a.example.com' }]), 'twice'],
+			[withHosts([{ host: 'a.example.com', certificateId: '/subscriptions/x/other' }]), 'certificate'],
+		]
+		for (const [spec, part] of refused) expect(await refusal(apps.putContainerApp('notes-prod', spec))).toContain(part)
+		expect(calls).toHaveLength(1)
 	})
 
 	test('reads one revision by its suffix', async () => {

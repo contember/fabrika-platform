@@ -28,6 +28,7 @@
 
 import { z } from 'zod'
 import { armClient, type ArmClientOptions, armResourcePath, type ArmScope, isNotFound } from './arm'
+import { DOMAIN } from './platform-edge'
 
 /** The API version of `Microsoft.App` the bodies below are written for. */
 export const CONTAINER_APPS_API_VERSION = '2026-07-01'
@@ -36,8 +37,11 @@ const IDENTITY_NAMESPACE = 'Microsoft.ManagedIdentity'
 
 /** A container app's or a job's name: lowercase letters, digits and single hyphens, a letter first, 2 to 32. */
 const APP_NAME = /^(?=.{2,32}$)[a-z](?:-?[a-z0-9])+$/
-/** A revision's name: its app's, `--`, and a suffix of lowercase letters, digits and single hyphens. */
-const REVISION_NAME = /^(?=.{2,32}--)[a-z](?:-?[a-z0-9])+--(?=.{1,64}$)[a-z](?:-?[a-z0-9])*$/
+/**
+ * A revision's name: its app's, `--`, and a suffix of lowercase letters, digits and single hyphens. One Azure chose
+ * itself, as it does for the platform's own apps, may start with a digit.
+ */
+const REVISION_NAME = /^(?=.{2,32}--)[a-z](?:-?[a-z0-9])+--(?=.{1,64}$)[a-z0-9](?:-?[a-z0-9])*$/
 /** A revision's suffix as a deploy derives one. */
 const REVISION_SUFFIX = /^[a-z][a-z0-9]{0,23}$/
 /** A job execution's name, which Container Apps chooses from the job's. */
@@ -56,6 +60,9 @@ const IMAGE_BY_DIGEST = /^[a-z0-9]{5,50}\.azurecr\.io\/(?=[^@]{1,255}@)[a-z0-9]+
 const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]{0,254}$/
 /** A secret's name inside an app: lowercase letters, digits and single hyphens. */
 const SECRET_NAME = /^(?=.{1,63}$)[a-z0-9](?:-?[a-z0-9])*$/
+/** A certificate of a managed environment, one Azure manages or one an operator uploaded. Azure answers any case. */
+const CERTIFICATE_ID =
+	/^\/subscriptions\/[^/?#]{1,64}\/resourceGroups\/[^/?#]{1,90}\/providers\/Microsoft\.App\/managedEnvironments\/[^/?#]{1,64}\/(?:managedCertificates|certificates)\/[^/?#]{1,128}$/i
 /** A probe's path: an absolute path without a query. */
 const PROBE_PATH = /^\/[A-Za-z0-9._~/-]{0,255}$/
 const MAX_VALUE_BYTES = 64 * 1024
@@ -97,7 +104,7 @@ interface WorkloadSpec {
 	readonly managedEnvironment: string
 	/**
 	 * The user-assigned identity the platform pulls the workload's images with, by its name in the client's scope. It
-	 * is kept from the containers (`identitySettings`, lifecycle `None`): the application's code runs as no identity.
+	 * is kept from the containers (`identitySettings`, lifecycle `None`): the application's code can ask no token of it.
 	 */
 	readonly identity: string
 	/** The registry the images are pulled from, with that identity. */
@@ -108,10 +115,20 @@ interface WorkloadSpec {
 }
 
 export interface ContainerAppSpec extends WorkloadSpec {
+	/**
+	 * An identity the app's containers may ask tokens of (lifecycle `Main`), by its name in the client's scope; absent, the
+	 * code runs as none. A job has no such field: a migration never runs as an identity.
+	 */
+	readonly applicationIdentity?: string
 	/** The suffix of the revision this PUT makes: `<app>--<suffix>`. */
 	readonly revisionSuffix: string
 	/** The port the ingress forwards to, and whether it is reachable from outside the environment. */
-	readonly ingress: { readonly external: boolean; readonly targetPort: number }
+	readonly ingress: {
+		readonly external: boolean
+		readonly targetPort: number
+		/** The custom hosts of an external app. A PUT sets them whole: one it leaves out is taken off the app. */
+		readonly hosts?: readonly AppHost[]
+	}
 	readonly minReplicas: number
 	readonly maxReplicas: number
 }
@@ -134,6 +151,25 @@ export interface ContainerApp {
 	/** The newest revision, and the newest one whose probes passed; absent until there is one. */
 	readonly latestRevisionName?: string
 	readonly latestReadyRevisionName?: string
+	/** The custom hosts served with a certificate now, and the certificate's name; absent when there are none. */
+	readonly boundHosts?: readonly BoundHost[]
+	/** Every custom host of the app, as a PUT that keeps them has to repeat it; absent when there are none. */
+	readonly hosts?: readonly AppHost[]
+}
+
+export interface AppHost {
+	/** Lowercase. */
+	readonly host: string
+	/** The resource id of the certificate the host is bound with; absent while it is served without one. */
+	readonly certificateId?: string
+	/** Bound with a certificate Azure chooses (`Auto`), which only a hand in Azure asks for: a PUT repeats it. */
+	readonly auto?: true
+}
+
+export interface BoundHost {
+	readonly host: string
+	/** Empty when the answer named none. */
+	readonly certificate: string
 }
 
 export interface Revision {
@@ -211,11 +247,17 @@ const EXECUTION_STATES: Readonly<Record<z.infer<typeof EXECUTION_STATUS>, JobExe
 	Unknown: 'unknown',
 }
 
+const customDomainSchema = z.object({
+	name: z.string().max(253),
+	bindingType: z.string().max(64).nullish(),
+	certificateId: z.string().max(2048).nullish(),
+})
 const appSchema = z.object({
 	properties: z.object({
 		provisioningState: PROVISIONING,
 		latestRevisionName: z.string().regex(REVISION_NAME).nullish(),
 		latestReadyRevisionName: z.string().regex(REVISION_NAME).nullish(),
+		configuration: z.object({ ingress: z.object({ customDomains: z.array(customDomainSchema).nullish() }).nullish() }).nullish(),
 	}),
 })
 const jobSchema = z.object({ properties: z.object({ provisioningState: PROVISIONING }) })
@@ -251,11 +293,24 @@ const UNREPORTED = 'unreported'
 const PROBE_TYPES: Readonly<Record<ContainerProbe['type'], string>> = { startup: 'Startup', readiness: 'Readiness', liveness: 'Liveness' }
 
 function appOf(resource: z.infer<typeof appSchema>): ContainerApp {
-	const { provisioningState, latestRevisionName, latestReadyRevisionName } = resource.properties
+	const { provisioningState, latestRevisionName, latestReadyRevisionName, configuration } = resource.properties
+	// `Disabled` and no word at all are the two ways to have no binding; any other word is one.
+	const customDomains = configuration?.ingress?.customDomains ?? []
+	const isBound = ({ bindingType }: z.infer<typeof customDomainSchema>): boolean => (bindingType ?? 'Disabled') !== 'Disabled'
+	const hosts = customDomains.map((domain): AppHost => ({
+		host: domain.name.toLowerCase(),
+		...(isBound(domain) && domain.certificateId != null && domain.certificateId !== '' ? { certificateId: domain.certificateId } : {}),
+		...(domain.bindingType === 'Auto' ? { auto: true } : {}),
+	}))
+	const boundHosts = customDomains
+		.filter(isBound)
+		.map(({ name, certificateId }) => ({ host: name.toLowerCase(), certificate: (certificateId ?? '').split('/').at(-1)?.toLowerCase() ?? '' }))
 	return {
 		provisioningState: PROVISIONING_STATES[provisioningState],
 		...(latestRevisionName == null ? {} : { latestRevisionName }),
 		...(latestReadyRevisionName == null ? {} : { latestReadyRevisionName }),
+		...(boundHosts.length === 0 ? {} : { boundHosts }),
+		...(hosts.length === 0 ? {} : { hosts }),
 	}
 }
 
@@ -333,7 +388,7 @@ function named(kind: string, pattern: RegExp, name: string): string {
 }
 
 /** What an app's and a job's body share, every field checked: the identity, the environment, the registry, the secrets. */
-function workload(scope: ArmScope, spec: WorkloadSpec): {
+function workload(scope: ArmScope, spec: WorkloadSpec, applicationIdentity?: string): {
 	readonly location: string
 	readonly identity: Readonly<Record<string, unknown>>
 	readonly environmentId: string
@@ -344,7 +399,11 @@ function workload(scope: ArmScope, spec: WorkloadSpec): {
 } {
 	if (!LOCATION.test(spec.location)) throw new Error('Container Apps: the location is not a name')
 	if (!REGISTRY_SERVER.test(spec.registryServer)) throw new Error('Container Apps: the registry is not a login server')
-	const identityId = armResourcePath(scope, IDENTITY_NAMESPACE, ['userAssignedIdentities', named('identity', IDENTITY_NAME, spec.identity)])
+	const identityOf = (name: string): string =>
+		armResourcePath(scope, IDENTITY_NAMESPACE, ['userAssignedIdentities', named('identity', IDENTITY_NAME, name)])
+	const identityId = identityOf(spec.identity)
+	if (applicationIdentity === spec.identity) throw new Error("Container Apps: the application's identity is the one its image is pulled with")
+	const ownId = applicationIdentity === undefined ? null : identityOf(applicationIdentity)
 	const environmentId = armResourcePath(scope, NAMESPACE, ['managedEnvironments', named('environment', APP_NAME, spec.managedEnvironment)])
 	if (spec.secrets.length > 100) throw new Error('Container Apps: more secrets than a resource holds')
 	const secretNames = new Set<string>()
@@ -357,27 +416,41 @@ function workload(scope: ArmScope, spec: WorkloadSpec): {
 	}
 	return {
 		location: spec.location,
-		identity: { type: 'UserAssigned', userAssignedIdentities: { [identityId]: {} } },
+		identity: { type: 'UserAssigned', userAssignedIdentities: { [identityId]: {}, ...(ownId === null ? {} : { [ownId]: {} }) } },
 		environmentId,
 		registries: [{ server: spec.registryServer, identity: identityId }],
 		// The pull identity is the platform's: `None` keeps it from every container of the workload.
-		identitySettings: [{ identity: identityId, lifecycle: 'None' }],
+		identitySettings: [{ identity: identityId, lifecycle: 'None' }, ...(ownId === null ? [] : [{ identity: ownId, lifecycle: 'Main' }])],
 		secrets: spec.secrets.map((secret) => ({ name: secret.name, value: secret.value })),
 		containers: containersBody(spec.containers, secretNames),
 	}
 }
 
+/** An app's custom hosts as its ingress takes them: each unbound, or bound with its certificate. */
+function customDomainsBody(hosts: readonly AppHost[]): readonly Readonly<Record<string, unknown>>[] {
+	const names = new Set<string>()
+	return hosts.map(({ auto, certificateId, host }) => {
+		if (!DOMAIN.test(host) || names.has(host)) throw new Error('Container Apps: a custom host is not one, or is there twice')
+		names.add(host)
+		if (certificateId === undefined) return { name: host, bindingType: auto === true ? 'Auto' : 'Disabled' }
+		if (!CERTIFICATE_ID.test(certificateId)) throw new Error("Container Apps: a custom host's certificate is not one of an environment")
+		return { name: host, bindingType: auto === true ? 'Auto' : 'SniEnabled', certificateId }
+	})
+}
+
 /** The body of a container app's PUT, every field checked; it throws on the first one that is not what the client sends. */
 function containerAppBody(scope: ArmScope, spec: ContainerAppSpec): Readonly<Record<string, unknown>> {
 	if (!REVISION_SUFFIX.test(spec.revisionSuffix)) throw new Error('Container Apps: the revision suffix is not one a deploy derives')
-	const { targetPort, external } = spec.ingress
+	const { targetPort, external, hosts = [] } = spec.ingress
+	if (!external && hosts.length > 0) throw new Error('Container Apps: an app inside its environment has no custom host')
+	const customDomains = customDomainsBody(hosts)
 	if (!Number.isInteger(targetPort) || targetPort < 1 || targetPort > 65_535) throw new Error('Container Apps: the target port is not a port')
 	const { minReplicas, maxReplicas } = spec
 	const counted = Number.isInteger(minReplicas) && Number.isInteger(maxReplicas)
 	if (!counted || minReplicas < 0 || maxReplicas < 1 || minReplicas > maxReplicas || maxReplicas > 300) {
 		throw new Error('Container Apps: the replica counts are out of range')
 	}
-	const { location, identity, environmentId, registries, identitySettings, secrets, containers } = workload(scope, spec)
+	const { location, identity, environmentId, registries, identitySettings, secrets, containers } = workload(scope, spec, spec.applicationIdentity)
 	return {
 		location,
 		identity,
@@ -387,7 +460,12 @@ function containerAppBody(scope: ArmScope, spec: ContainerAppSpec): Readonly<Rec
 			configuration: {
 				// Single: traffic moves to the new revision only once its probes pass, and stays where it was otherwise.
 				activeRevisionsMode: 'Single',
-				ingress: { external, targetPort, transport: 'auto', allowInsecure: false },
+				// Inside the environment plain TCP on the app's own port, as the platform's services have it: the HTTP ingress
+				// picks the app by the `Host` header, which the proxy passes on from the browser, redirects to HTTPS and ends a
+				// request after 240 seconds.
+				ingress: external
+					? { external, targetPort, transport: 'http', allowInsecure: false, ...(customDomains.length === 0 ? {} : { customDomains }) }
+					: { external, targetPort, exposedPort: targetPort, transport: 'tcp' },
 				registries,
 				identitySettings,
 				secrets,

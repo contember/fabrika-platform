@@ -55,8 +55,11 @@ const NETWORK_ID = `${PLATFORM_GROUP_ID}/providers/Microsoft.Network/virtualNetw
 const SUBNET_ID = `${NETWORK_ID}/subnets/environment`
 const DATABASE_SUBNET_ID = `${NETWORK_ID}/subnets/database`
 const ZONE_ID = `${PLATFORM_GROUP_ID}/providers/Microsoft.Network/privateDnsZones/fabrika-platform.private.postgres.database.azure.com`
+const NAMESPACE_NETWORK_ID = `${GROUP_ID}/providers/Microsoft.Network/virtualNetworks/fabrika`
+const NAMESPACE_ZONE_ID = `${GROUP_ID}/providers/Microsoft.Network/privateDnsZones/fabrika-applications.private.postgres.database.azure.com`
 const SERVER_ID = `${PLATFORM_GROUP_ID}/providers/Microsoft.DBforPostgreSQL/flexibleServers/${MODEL.databaseServer}`
 const STORAGE_ID = `${PLATFORM_GROUP_ID}/providers/Microsoft.Storage/storageAccounts/${MODEL.storageAccount}`
+const FILES_ID = `${GROUP_ID}/providers/Microsoft.Storage/storageAccounts/${MODEL.filesAccount}`
 const CONTAINER_ID = `${STORAGE_ID}/blobServices/default/containers/mocked`
 const VAULT_ID = `${PLATFORM_GROUP_ID}/providers/Microsoft.KeyVault/vaults/mocked`
 const ENVIRONMENT_ID = `${PLATFORM_GROUP_ID}/providers/Microsoft.App/managedEnvironments/fabrika-platform`
@@ -90,6 +93,7 @@ const EXPECTED: AzureCoordinates = parseAzureCoordinates({
 		virtualNetwork: 'fabrika',
 		databaseServer: MODEL.databaseServer,
 		storageAccount: MODEL.storageAccount,
+		filesAccount: MODEL.filesAccount,
 		keyVaultPrefix: MODEL.keyVaultPrefix,
 		control: { clientId: CLIENT_ID, identityId: IDENTITY_ID },
 	},
@@ -128,8 +132,9 @@ function expectedDocuments(): Readonly<Record<string, unknown>> {
 		'actions': field(definition, 'properties', 'permissions', 0, 'actions'),
 		'address-space': field(ofType('Microsoft.Network/virtualNetworks')[0], 'properties', 'addressSpace', 'addressPrefixes'),
 		'coordinates': { provider: 'azure', version: 1, payload: EXPECTED },
-		// The template's is an expression over the principals; `installation.test.ts` holds that it comes to this.
-		'role-assigner': roleAssignerCondition(PLATFORM_IDENTITIES.map((identity) => PRINCIPALS[identity])),
+		// The template's two are expressions over the principals; `installation.test.ts` holds that they come to these.
+		'role-assigner': roleAssignerCondition(REPOSITORY_READER_ROLE, PLATFORM_IDENTITIES.map((identity) => PRINCIPALS[identity])),
+		'files-role-assigner': roleAssignerCondition(BLOB_CONTRIBUTOR_ROLE, PLATFORM_IDENTITIES.map((identity) => PRINCIPALS[identity])),
 		'repository-writer': field(assignment(REPOSITORY_WRITER_ROLE), 'properties', 'condition'),
 		'platform-reader': field(assignment(REPOSITORY_READER_ROLE), 'properties', 'condition'),
 	}
@@ -140,13 +145,16 @@ function subnetAssertions(name: string): string[] {
 	const subnets = field(ofType('Microsoft.Network/virtualNetworks', PLATFORM)[0], 'properties', 'subnets')
 	const subnet: unknown = Array.isArray(subnets) ? subnets.find((entry) => field(entry, 'name') === name) : undefined
 	if (subnet === undefined) throw new Error(`tofu.live.test.ts: the template holds no subnet ${name}`)
-	const address = `azurerm_subnet.${name}`
+	return subnetSettings(`azurerm_subnet.${name}`, name, MODEL.platformResourceGroup, subnet)
+}
+
+function subnetSettings(address: string, name: string, group: string, subnet: unknown): string[] {
 	const delegation = field(subnet, 'properties', 'delegations', 0)
 	const endpoints = field(subnet, 'properties', 'serviceEndpoints') ?? []
 	if (!Array.isArray(endpoints)) throw new Error(`tofu.live.test.ts: the endpoints of ${name} are not a list`)
 	return [
 		equal(`${address}.name`, name),
-		equal(`${address}.resource_group_name`, MODEL.platformResourceGroup),
+		equal(`${address}.resource_group_name`, group),
 		equal(`one(${address}.address_prefixes)`, String(field(subnet, 'properties', 'addressPrefix'))),
 		equal(`${address}.default_outbound_access_enabled`, Boolean(field(subnet, 'properties', 'defaultOutboundAccess'))),
 		equal(`${address}.delegation[0].name`, String(field(delegation, 'name'))),
@@ -157,6 +165,18 @@ function subnetAssertions(name: string): string[] {
 			}])`,
 			`the service endpoints of ${name} differ from the template's`,
 		),
+	]
+}
+
+/** The subnet and the zone of the namespaces' database servers, against the applications' group's template. */
+function namespaceDatabaseAssertions(): string[] {
+	const link = 'azurerm_private_dns_zone_virtual_network_link.namespace_databases'
+	return [
+		...subnetSettings('azurerm_subnet.namespace_databases', 'databases', GROUP, ofType('Microsoft.Network/virtualNetworks/subnets')[0]),
+		equal('azurerm_private_dns_zone.namespace_databases.name', String(field(ofType('Microsoft.Network/privateDnsZones')[0], 'name'))),
+		equal('azurerm_private_dns_zone.namespace_databases.resource_group_name', GROUP),
+		equal(`${link}.private_dns_zone_id`, NAMESPACE_ZONE_ID),
+		equal(`${link}.virtual_network_id`, NAMESPACE_NETWORK_ID),
 	]
 }
 
@@ -192,12 +212,37 @@ function databaseAssertions(): string[] {
 	]
 }
 
+/** A storage account and what it keeps of a deleted blob, against the one of its group's template. */
+function storageAccountAssertions(address: string, group: string, template: { readonly resources: readonly Resource[] }): string[] {
+	const account = ofType('Microsoft.Storage/storageAccounts', template)[0]
+	const properties = (name: string): unknown => field(account, 'properties', name)
+	const service = field(ofType('Microsoft.Storage/storageAccounts/blobServices', template)[0], 'properties')
+	return [
+		equal(`${address}.name`, String(field(account, 'name'))),
+		equal(`${address}.resource_group_name`, group),
+		equal(`${address}.account_kind`, String(field(account, 'kind'))),
+		assertion(
+			`"\${${address}.account_tier}_\${${address}.account_replication_type}" == ${hcl(String(field(account, 'sku', 'name')))}`,
+			`the tier or replication of ${address} differs from the template's`,
+		),
+		equal(`${address}.access_tier`, String(properties('accessTier'))),
+		equal(`${address}.shared_access_key_enabled`, Boolean(properties('allowSharedKeyAccess'))),
+		equal(`${address}.allow_nested_items_to_be_public`, Boolean(properties('allowBlobPublicAccess'))),
+		equal(`${address}.cross_tenant_replication_enabled`, Boolean(properties('allowCrossTenantReplication'))),
+		equal(`${address}.local_user_enabled`, Boolean(properties('isLocalUserEnabled'))),
+		equal(`${address}.min_tls_version`, String(properties('minimumTlsVersion'))),
+		equal(`${address}.https_traffic_only_enabled`, Boolean(properties('supportsHttpsTrafficOnly'))),
+		equal(`${address}.public_network_access`, String(properties('publicNetworkAccess'))),
+		equal(`${address}.blob_properties[0].delete_retention_policy[0].days`, Number(field(service, 'deleteRetentionPolicy', 'days'))),
+		equal(
+			`${address}.blob_properties[0].container_delete_retention_policy[0].days`,
+			Number(field(service, 'containerDeleteRetentionPolicy', 'days')),
+		),
+	]
+}
+
 /** The services' identities, the storage account and what each identity reaches, against both groups' templates. */
 function storageAssertions(): string[] {
-	const account = ofType('Microsoft.Storage/storageAccounts', PLATFORM)[0]
-	const properties = (name: string): unknown => field(account, 'properties', name)
-	const service = field(ofType('Microsoft.Storage/storageAccounts/blobServices', PLATFORM)[0], 'properties')
-	const address = 'azurerm_storage_account.platform'
 	const containers = ofType('Microsoft.Storage/storageAccounts/blobServices/containers', PLATFORM).map((entry) =>
 		String(field(entry, 'name')).split('/').at(-1) ?? ''
 	)
@@ -232,26 +277,8 @@ function storageAssertions(): string[] {
 				equal(`${reader}.condition_version`, '2.0'),
 			]
 		}),
-		equal(`${address}.name`, String(field(account, 'name'))),
-		equal(`${address}.resource_group_name`, MODEL.platformResourceGroup),
-		equal(`${address}.account_kind`, String(field(account, 'kind'))),
-		assertion(
-			`"\${${address}.account_tier}_\${${address}.account_replication_type}" == ${hcl(String(field(account, 'sku', 'name')))}`,
-			"the storage account's tier or replication differs from the template's",
-		),
-		equal(`${address}.access_tier`, String(properties('accessTier'))),
-		equal(`${address}.shared_access_key_enabled`, Boolean(properties('allowSharedKeyAccess'))),
-		equal(`${address}.allow_nested_items_to_be_public`, Boolean(properties('allowBlobPublicAccess'))),
-		equal(`${address}.cross_tenant_replication_enabled`, Boolean(properties('allowCrossTenantReplication'))),
-		equal(`${address}.local_user_enabled`, Boolean(properties('isLocalUserEnabled'))),
-		equal(`${address}.min_tls_version`, String(properties('minimumTlsVersion'))),
-		equal(`${address}.https_traffic_only_enabled`, Boolean(properties('supportsHttpsTrafficOnly'))),
-		equal(`${address}.public_network_access`, String(properties('publicNetworkAccess'))),
-		equal(`${address}.blob_properties[0].delete_retention_policy[0].days`, Number(field(service, 'deleteRetentionPolicy', 'days'))),
-		equal(
-			`${address}.blob_properties[0].container_delete_retention_policy[0].days`,
-			Number(field(service, 'containerDeleteRetentionPolicy', 'days')),
-		),
+		...storageAccountAssertions('azurerm_storage_account.platform', MODEL.platformResourceGroup, PLATFORM),
+		...storageAccountAssertions('azurerm_storage_account.files', GROUP, TEMPLATE),
 		assertion(
 			`toset(keys(azurerm_storage_container.platform)) == toset([${containers.map(hcl).join(', ')}])`,
 			"the containers differ from the template's",
@@ -356,14 +383,15 @@ function platformAssertions(): string[] {
 	]
 }
 
-/** The test file: one plan against the mocks with every comparison, one with the backups' choice, and nine refusals. */
+/** The test file: one plan against the mocks with every comparison, one with the backups' choice, and eleven refusals. */
 function parityTest(): string {
 	const [registry] = ofType('Microsoft.ContainerRegistry/registries')
+	const [workspace] = ofType('Microsoft.OperationalInsights/workspaces')
 	// The template's two groups, the applications' first, each to the module's resource of it.
 	const [applications, platform] = ofType('Microsoft.Resources/resourceGroups', FOUNDATION)
 	const groups = [{ address: 'installation', resource: applications }, { address: 'platform', resource: platform }]
-	const assigned = (name: string, role: string, condition: string): string[] => [
-		equal(`azurerm_role_assignment.${name}.scope`, REGISTRY_ID),
+	const assigned = (name: string, role: string, condition: string, scope: string): string[] => [
+		equal(`azurerm_role_assignment.${name}.scope`, scope),
 		equal(
 			`azurerm_role_assignment.${name}.role_definition_id`,
 			`/subscriptions/${SUBSCRIPTION}/providers/Microsoft.Authorization/roleDefinitions/${role}`,
@@ -399,6 +427,9 @@ function parityTest(): string {
 		// A mock's defaults hold for every resource group; the platform's gets its own id.
 		`override_resource {\n  target = azurerm_resource_group.platform\n  values = {\n    id = ${hcl(PLATFORM_GROUP_ID)}\n  }\n}\n`,
 		`override_resource {\n  target = azurerm_subnet.database\n  values = {\n    id = ${hcl(DATABASE_SUBNET_ID)}\n  }\n}\n`,
+		`override_resource {\n  target = azurerm_virtual_network.installation\n  values = {\n    id = ${hcl(NAMESPACE_NETWORK_ID)}\n  }\n}\n`,
+		`override_resource {\n  target = azurerm_private_dns_zone.namespace_databases\n  values = {\n    id = ${hcl(NAMESPACE_ZONE_ID)}\n  }\n}\n`,
+		`override_resource {\n  target = azurerm_storage_account.files\n  values = {\n    id = ${hcl(FILES_ID)}\n  }\n}\n`,
 		...(['iam', 'operations', 'proxy', 'setup'] as const).map((identity) =>
 			`override_resource {\n  target = azurerm_user_assigned_identity.${identity}\n  values = {\n    principal_id = ${
 				hcl(PRINCIPALS[identity])
@@ -417,6 +448,14 @@ function parityTest(): string {
 				equal('azurerm_virtual_network.installation.name', String(field(ofType('Microsoft.Network/virtualNetworks')[0], 'name'))),
 				document('azurerm_virtual_network.installation.address_space', 'address-space'),
 				equal('azurerm_container_registry.registry.name', REGISTRY),
+				equal('azurerm_log_analytics_workspace.applications.name', String(field(workspace, 'name'))),
+				equal('azurerm_log_analytics_workspace.applications.resource_group_name', GROUP),
+				equal('azurerm_log_analytics_workspace.applications.sku', String(field(workspace, 'properties', 'sku', 'name'))),
+				equal('azurerm_log_analytics_workspace.applications.retention_in_days', Number(field(workspace, 'properties', 'retentionInDays'))),
+				equal(
+					'azurerm_log_analytics_workspace.applications.local_authentication_enabled',
+					!field(workspace, 'properties', 'features', 'disableLocalAuth'),
+				),
 				equal('azurerm_container_registry.registry.sku', String(field(registry, 'sku', 'name'))),
 				equal('azurerm_container_registry.registry.admin_enabled', Boolean(field(registry, 'properties', 'adminUserEnabled'))),
 				equal('azurerm_container_registry.registry.role_assignment_mode', String(field(registry, 'properties', 'roleAssignmentMode'))),
@@ -437,10 +476,12 @@ function parityTest(): string {
 				equal('azurerm_role_assignment.control.role_definition_id', ROLE_ID),
 				equal('azurerm_role_assignment.control.principal_id', PRINCIPAL_ID),
 				assertion('azurerm_role_assignment.control.condition == null', "Control's role in the group carries a condition"),
-				...assigned('role_assigner', ROLE_ASSIGNER_ROLE, 'role-assigner'),
-				...assigned('repository_writer', REPOSITORY_WRITER_ROLE, 'repository-writer'),
+				...assigned('role_assigner', ROLE_ASSIGNER_ROLE, 'role-assigner', REGISTRY_ID),
+				...assigned('files_role_assigner', ROLE_ASSIGNER_ROLE, 'files-role-assigner', FILES_ID),
+				...assigned('repository_writer', REPOSITORY_WRITER_ROLE, 'repository-writer', REGISTRY_ID),
 				...platformAssertions(),
 				...databaseAssertions(),
+				...namespaceDatabaseAssertions(),
 				...storageAssertions(),
 				...vaultAssertions(),
 				document(`output.${AZURE_COORDINATES_OUTPUT}`, 'coordinates'),
@@ -457,10 +498,18 @@ function parityTest(): string {
 		}\n  }\n  expect_failures = [azurerm_resource_group.platform]\n}\n`,
 		// Inside the applications' default range, under its own longer prefix.
 		`run "refuses_overlapping_networks" {\n  command = plan\n  variables {\n    platform_address_space = "10.80.4.0/22"\n  }\n  expect_failures = [azurerm_virtual_network.platform]\n}\n`,
-		// Good for a registry, too long for the storage account that takes its name.
+		// Good for a registry, too long for the storage account that takes its name. What else takes it is named, so one
+		// variable alone refuses.
 		`run "refuses_a_registry_name_no_account_can_have" {\n  command = plan\n  variables {\n    registry = ${
 			hcl('r'.repeat(25))
-		}\n  }\n  expect_failures = [var.storage_account]\n}\n`,
+		}\n    files_account = "fabrikafiles"\n    key_vault_prefix = "fabrika"\n  }\n  expect_failures = [var.storage_account]\n}\n`,
+		// Good for a registry and an account, too long with what the files' account adds to it.
+		`run "refuses_a_registry_name_too_long_for_the_files_account" {\n  command = plan\n  variables {\n    registry = ${
+			hcl('r'.repeat(20))
+		}\n    key_vault_prefix = "fabrika"\n  }\n  expect_failures = [var.files_account]\n}\n`,
+		`run "refuses_one_account_for_both" {\n  command = plan\n  variables {\n    files_account = ${
+			hcl(REGISTRY)
+		}\n  }\n  expect_failures = [var.files_account]\n}\n`,
 		// Good for a registry and an account, too long for the vaults that take its name.
 		`run "refuses_a_registry_name_no_vault_can_start_with" {\n  command = plan\n  variables {\n    registry = ${
 			hcl('r'.repeat(17))
@@ -507,6 +556,6 @@ describe.skipIf(TOFU === '')('the OpenTofu installation module', () => {
 		expectSuccess(await run(['validate'], dir))
 		const tested = await run(['test'], dir)
 		expectSuccess(tested)
-		expect(tested.output).toContain('11 passed, 0 failed')
+		expect(tested.output).toContain('13 passed, 0 failed')
 	}, 600_000)
 })

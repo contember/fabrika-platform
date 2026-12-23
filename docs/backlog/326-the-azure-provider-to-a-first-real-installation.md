@@ -15,7 +15,7 @@ AWS got to "done" with: its own clients (ADR-0081), every installation stack ren
 `platform install|upgrade`, the platform's images built in the operator's account, the database setup, the namespace
 proxy, an OpenTofu module of what the operator applies with their own credentials, checked against the rendered stacks
 in CI with a mock provider (`tofu.live.test.ts`, gated on `FABRIKA_TEST_TOFU_BIN`), and coordinates an operator's
-module hands fabrika (ADR-0092 §3). Azure has the clients, the deploy of a contract application without a database,
+module hands fabrika (ADR-0092 §3). Azure has the clients, the deploy of a contract application without files,
 the namespace's environment, a foundation template, and a build that pushes as Control
 ([azure-platform.md](../reference/azure-platform.md)). No installation runs yet.
 
@@ -31,32 +31,30 @@ In the order an operator meets them; each is done when its part of the reference
    identity for each platform service, the platform's network, its Container Apps environment, its logs, its PostgreSQL
    Flexible Server (with its backups in a second region, if the operator chooses so), the storage account with
    Control's run logs and Operations' blobs, and a key vault for each identity, empty until item 4 writes it.
-2. **The object store on Blob Storage keeps the platform's objects only** (shared prerequisite N6 in
+2. **The object store on Blob Storage is built and was never run against an account** (shared prerequisite N6 in
    [cloud-providers.md](../ideas/cloud-providers.md)): Control's run logs and Operations' payloads are built, over the
-   Blob REST API with the managed identity's tokens. The `FileObjectStore` for an application's files comes with
-   item 6.
-3. **The platform's proxy is not rendered**: its image, and its container app with the one external ingress. IAM,
-   Control and Operations with their scheduled jobs, and the job that sets the database up, are rendered from the
-   installation model (ADR-0092); their image and the registry run that builds it are built too.
-4. **No `platform install`, `upgrade`, `admin` or `init`**: the applier (it uploads the release and schedules the
-   image's build, writes the vaults, runs the setup's job to its end and then deploys the services), the sidecar
-   repository and its workflow, the deployer identity with a GitHub OIDC federated credential. The operator needs the
-   repository writer role on `fabrika/platform/` and `Key Vault Secrets Officer` on the vaults.
-5. **No namespace proxy**: no public entry to an application, no custom domains or managed certificates, no
-   `republish`. **And no application logs**: a namespace's environment hands its logs to Azure Monitor and nothing makes
-   the diagnostic setting that would keep them. Control makes one with the environment, into a workspace of the
-   applications' group, with the actions that takes in its role.
-6. **A contract with a database, jobs or files is refused**: the environment's database in the Flexible Server, the
-   provisioning credential in the migration job, cron in the serving process (N7), files on the N6 store
-   (its `FileObjectStore`), with the identity endpoint kept from the application's own code.
+   Blob REST API with the managed identity's tokens. An application's files are item 6.
+3. **The platform's services and its proxy are built and were never deployed**: IAM, Control and Operations with their
+   scheduled jobs, the job that sets the database up, and the proxy with its hosts' certificates come from the
+   installation model (ADR-0092), with the registry runs that build their two images.
+4. **The installation's commands are built and were never run against a subscription**: `install`, `upgrade`, `admin`, and
+   `init`, which makes the sidecar repository with its workflow and the deployer identity with a GitHub OIDC federated
+   credential.
+5. **The public entry to applications is built and was never run**: a namespace's proxy, built from its pinned commit and
+   its members' contracts, with their domains and managed certificates. An operator moves the pin
+   of a namespace that exists to the installation's commit. An application's logs are kept, in a workspace of the applications' group.
+6. **A contract with a database, jobs and files is deployed, and none ever was**: its tables on its namespace's Flexible
+   Server, with a restore point before migrations that may change stored data, its jobs in the serving process (N7), its files in a
+   container of its own that its app alone opens (N6), and their virus scan in the same process, with ClamAV in the image.
 7. **No suite runs the module or the checks**: the OpenTofu module planned against a mock provider in CI (as
    provider-aws's `tofu` job does, with the lock file of item 1), and the reference page's live checks as a suite gated on `FABRIKA_LIVE_AZURE_*`
-   that nothing in CI sets. Nor does CI run the server half of `packages/platform-node`'s `postgres-tls.test.ts`
-   (`FABRIKA_TEST_POSTGRES_TLS_URL` and `_CA`), which holds that Bun checks a database server's certificate and name:
-   a Bun upgrade could change it unseen.
-8. **Parity after a first installation**: the registry run's log relay, a backup before destructive migrations and the
-   backup view (N11), a restore runbook, the console's registration form (N10), `claimedResources`, removing a
-   namespace's Azure resources, and a record of what an installation pays for at rest (as ADR-0095 for AWS).
+   that nothing in CI sets.
+8. **Parity after a first installation**: the refusal of a deploy whose contract holds a form the namespace's older
+   proxy may not read (Zerops' `assertNamespaceProxyReads`; it matters from the second release that runs on Azure), a
+   deploy of the previous release after a rollout that failed (ADR-0080 item 3), the
+   backup view (N11; Control's role reads no server of the platform's group, so its database needs a right first), a
+   rehearsal of the [restore runbook](../reference/restoring-on-azure.md), the console's registration form (N10),
+   removing a namespace's Azure resources, and a record of what an installation pays for at rest (as ADR-0095 for AWS).
 
 ## Touch points
 

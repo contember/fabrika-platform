@@ -9,6 +9,7 @@
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { dirname, resolve } from 'node:path'
 import { REPOSITORY_READER_ROLE } from '../azure/placement'
+import { NAMESPACE_DATABASE_SUBNET } from '../azure/postgres'
 import { AZURE_COORDINATES_VERSION } from '../installation/coordinates'
 import type { AzureGroupTemplate } from '../installation/group-template'
 import { type AzureInstallationModel, azureInstallationModel } from '../installation/model'
@@ -36,6 +37,13 @@ interface SubnetFacts {
 	readonly service_endpoints: readonly string[]
 }
 
+/** A Log Analytics workspace. */
+interface WorkspaceFacts {
+	readonly sku: string
+	readonly retention_days: number
+	readonly local_authentication: boolean
+}
+
 /** What the module reads. Names are the module's (snake case), values the template's. */
 export interface AzureFoundationFacts {
 	readonly control_role: {
@@ -53,15 +61,19 @@ export interface AzureFoundationFacts {
 		readonly anonymous_pull_enabled: boolean
 		readonly role_assignment_mode: string
 	}
+	/** Where every namespace's logs go (`installation/template.ts`). */
+	readonly applications_workspace: WorkspaceFacts & { readonly name: string }
 	/** The platform's network, managed environment and logs (`installation/platform-template.ts`), all of one name. */
 	readonly platform: {
 		readonly name: string
 		readonly environment_subnet: SubnetFacts
 		readonly workload_profile: { readonly name: string; readonly type: string }
 		readonly logs_destination: string
-		readonly workspace: { readonly sku: string; readonly retention_days: number; readonly local_authentication: boolean }
+		readonly workspace: WorkspaceFacts
 		readonly log_categories: readonly string[]
 	}
+	/** The subnet and the zone of the namespaces' database servers, which Control makes. */
+	readonly namespace_databases: { readonly subnet: SubnetFacts; readonly zone: string }
 	/** The platform's PostgreSQL server (`installation/platform-database.ts`); its name and its backups' second region are choices, not facts. */
 	readonly database: {
 		readonly subnet: SubnetFacts
@@ -100,6 +112,11 @@ export interface AzureFoundationFacts {
 		/** Each container with the service whose identity holds the role on it. */
 		readonly containers: Readonly<Record<string, PlatformIdentity>>
 	}
+	/**
+	 * Control's right on the account of the applications' files, whose settings are `storage`'s: its condition is the
+	 * registry's with the role on a container in the reader's place.
+	 */
+	readonly files_role_assigner: AzureFoundationFacts['role_assigner']
 	/** The platform's key vaults (`installation/platform-vaults.ts`); what their names start with is a choice, not a fact. */
 	readonly vaults: {
 		readonly sku: string
@@ -144,7 +161,7 @@ const only = (value: unknown, what: string): Resource => {
 	return record(entries[0], what)
 }
 
-/** The one resource of `type` in the platform's group. */
+/** The one resource of `type` in a group's template. */
 const platformResource = (template: AzureGroupTemplate, type: string): Resource =>
 	only(template.resources.filter((entry) => entry['type'] === type), type)
 
@@ -153,7 +170,12 @@ function subnetFacts(template: AzureGroupTemplate, name: string): SubnetFacts {
 	const subnets = list(record(platformResource(template, 'Microsoft.Network/virtualNetworks')['properties'], 'network')['subnets'], 'platform subnets')
 		.map((entry) => record(entry, 'subnet'))
 	if (subnets.length !== 2) throw new Error("tofu: the platform's network holds other than two subnets")
-	const properties = record(only(subnets.filter((entry) => entry['name'] === name), `subnet ${name}`)['properties'], `subnet ${name}`)
+	return settingsOf(only(subnets.filter((entry) => entry['name'] === name), `subnet ${name}`), name)
+}
+
+/** A subnet's settings but its prefix, which each module computes from its own network's range. */
+function settingsOf(subnet: Resource, name: string): SubnetFacts {
+	const properties = record(subnet['properties'], `subnet ${name}`)
 	const delegation = only(properties['delegations'], 'subnet delegations')
 	return {
 		name,
@@ -323,6 +345,36 @@ function storageFacts(template: AzureGroupTemplate, model: AzureInstallationMode
 	}
 }
 
+/** Refuses an account of the applications' files with other settings than the platform's: the module gives both the same. */
+function checkFilesAccount(applications: AzureGroupTemplate, platform: AzureGroupTemplate, model: AzureInstallationModel): void {
+	for (const type of ['Microsoft.Storage/storageAccounts', 'Microsoft.Storage/storageAccounts/blobServices']) {
+		const settings = (template: AzureGroupTemplate, account: string): string => {
+			const { name, dependsOn: _, ...rest } = platformResource(template, type)
+			if (text(name, `${type} name`).split('/')[0] !== account) throw new Error(`tofu: ${type} is not of the account the model names`)
+			return JSON.stringify(rest)
+		}
+		if (settings(applications, model.filesAccount) !== settings(platform, model.storageAccount)) {
+			throw new Error("tofu: the account of the applications' files has other settings than the platform's")
+		}
+	}
+	if (applications.resources.some((entry) => entry['type'] === 'Microsoft.Storage/storageAccounts/blobServices/containers')) {
+		throw new Error("tofu: the template makes a container in the account of the applications' files")
+	}
+}
+
+/** A Log Analytics workspace's settings. */
+const workspaceFacts = (properties: Resource): WorkspaceFacts => ({
+	sku: text(record(properties['sku'], 'workspace sku')['name'], 'workspace sku'),
+	retention_days: count(properties['retentionInDays'], 'log retention'),
+	local_authentication: !flag(record(properties['features'], 'workspace features')['disableLocalAuth'], 'local authentication'),
+})
+
+/** The workspace of the applications' logs, in the applications' group. */
+function applicationsWorkspaceFacts(template: AzureGroupTemplate): AzureFoundationFacts['applications_workspace'] {
+	const workspace = platformResource(template, 'Microsoft.OperationalInsights/workspaces')
+	return { name: text(workspace['name'], 'workspace name'), ...workspaceFacts(record(workspace['properties'], 'workspace')) }
+}
+
 /** The platform's network, environment and logs, read out of the platform's group's template. */
 function platformFacts(template: AzureGroupTemplate): AzureFoundationFacts['platform'] {
 	const one = (type: string): { readonly name: string; readonly properties: Resource } => {
@@ -341,11 +393,7 @@ function platformFacts(template: AzureGroupTemplate): AzureFoundationFacts['plat
 		environment_subnet: subnetFacts(template, PLATFORM_ENVIRONMENT_SUBNET),
 		workload_profile: { name: text(profile['name'], 'profile name'), type: text(profile['workloadProfileType'], 'profile type') },
 		logs_destination: text(record(environment.properties['appLogsConfiguration'], 'logs configuration')['destination'], 'logs destination'),
-		workspace: {
-			sku: text(record(workspace.properties['sku'], 'workspace sku')['name'], 'workspace sku'),
-			retention_days: count(workspace.properties['retentionInDays'], 'log retention'),
-			local_authentication: !flag(record(workspace.properties['features'], 'workspace features')['disableLocalAuth'], 'local authentication'),
-		},
+		workspace: workspaceFacts(workspace.properties),
 		log_categories: list(setting.properties['logs'], 'logs').map((entry) => text(record(entry, 'log')['category'], 'log category')),
 	}
 }
@@ -376,12 +424,15 @@ export function azureFoundationFacts(): AzureFoundationFacts {
 	const role = record(definition['properties'], 'role definition')
 	const [permissions] = Array.isArray(role['permissions']) ? role['permissions'] : []
 	const registryProperties = record(registry['properties'], 'registry')
-	/** The conditioned assignments of the built-in role `roleId`, one for each of `services`, all under one condition. */
+	const registryScope = `Microsoft.ContainerRegistry/registries/${witness.registry}`
+	/** The conditioned assignments of the built-in role `roleId` on `scope`, one for each of `services`, all under one condition. */
 	const assignment = (
 		roleId: string,
 		services: readonly PlatformIdentity[],
+		scope = registryScope,
 	): { readonly role_id: string; readonly condition: string; readonly condition_version: string } => {
 		const found = ofType('Microsoft.Authorization/roleAssignments')
+			.filter((resource) => resource['scope'] === scope)
 			.map((resource) => record(resource['properties'], 'role assignment'))
 			.filter((properties) => typeof properties['roleDefinitionId'] === 'string' && properties['roleDefinitionId'].includes(`'${roleId}'`))
 		const principals = new Set(found.map((properties) => properties['principalId']))
@@ -399,6 +450,8 @@ export function azureFoundationFacts(): AzureFoundationFacts {
 		}
 	}
 	const assigner = assignment(ROLE_ASSIGNER_ROLE, ['control'])
+	const filesAssigner = assignment(ROLE_ASSIGNER_ROLE, ['control'], `Microsoft.Storage/storageAccounts/${witness.filesAccount}`)
+	checkFilesAccount(template, azurePlatformGroupTemplate(witness), witness)
 	return {
 		control_role: {
 			description: text(role['description'], 'role description'),
@@ -413,11 +466,17 @@ export function azureFoundationFacts(): AzureFoundationFacts {
 			anonymous_pull_enabled: flag(registryProperties['anonymousPullEnabled'], 'anonymous pull'),
 			role_assignment_mode: text(registryProperties['roleAssignmentMode'], 'role assignment mode'),
 		},
+		applications_workspace: applicationsWorkspaceFacts(azureApplicationsGroupTemplate(witness)),
 		platform: platformFacts(azurePlatformGroupTemplate(witness)),
+		namespace_databases: {
+			subnet: settingsOf(platformResource(template, 'Microsoft.Network/virtualNetworks/subnets'), NAMESPACE_DATABASE_SUBNET),
+			zone: text(platformResource(template, 'Microsoft.Network/privateDnsZones')['name'], "the namespaces' zone name"),
+		},
 		database: databaseFacts(azurePlatformGroupTemplate(witness)),
 		identities: { iam, operations, proxy, setup },
 		platform_reader: assignment(REPOSITORY_READER_ROLE, PLATFORM_IDENTITIES),
 		storage: storageFacts(azurePlatformGroupTemplate(witness), witness),
+		files_role_assigner: { ...filesAssigner, condition: assignerCondition(filesAssigner.condition) },
 		vaults: vaultFacts(azurePlatformGroupTemplate(witness), witness),
 		coordinates_version: AZURE_COORDINATES_VERSION,
 	}

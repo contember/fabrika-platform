@@ -47,11 +47,22 @@ resource "azurerm_virtual_network" "installation" {
   resource_group_name = azurerm_resource_group.installation.name
   address_space       = [var.address_space]
 
-  # Every subnet in it is a namespace's, made by Control. An apply must never remove one, so the module neither holds
-  # nor compares them.
+  # Every subnet in it but the databases' (`namespace-databases.tf`) is a namespace's, made by Control. An apply must
+  # never remove one, so the network neither holds nor compares them.
   lifecycle {
     ignore_changes = [subnet]
   }
+}
+
+# Every namespace's logs. Control makes the setting that sends them. Its two shared keys are in the state, as the
+# platform's workspace's are (`platform.tf`), and open nothing while local authentication is off.
+resource "azurerm_log_analytics_workspace" "applications" {
+  name                         = local.foundation.applications_workspace.name
+  location                     = var.location
+  resource_group_name          = azurerm_resource_group.installation.name
+  sku                          = local.foundation.applications_workspace.sku
+  retention_in_days            = local.foundation.applications_workspace.retention_days
+  local_authentication_enabled = local.foundation.applications_workspace.local_authentication
 }
 
 resource "azurerm_container_registry" "registry" {

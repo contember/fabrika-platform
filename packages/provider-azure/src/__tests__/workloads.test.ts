@@ -21,6 +21,7 @@ const input = (over: Partial<AzureWorkloadInput> = {}): AzureWorkloadInput => ({
 	environment: { FABRIKA_APP_ID: 'notes', LOG_LEVEL: 'info' },
 	secrets: { FABRIKA_APP_RUNTIME_DATABASE_URL: RUNTIME_URL, apiKey: 'key-value' },
 	initSecrets: { FABRIKA_APP_DATABASE_URL: OWNER_URL },
+	filesIdentity: null,
 	cpu: 0.5,
 	revisionSuffix: azureRevisionSuffix('019b0d2e-7c4a-7f3e-9a61-5d2c8e4b1f07'),
 	minReplicas: 1,
@@ -83,13 +84,26 @@ describe('the app', () => {
 })
 
 describe('the job', () => {
+	test("is given no variable and no secret of the server's: one alone could run code beside the administrator's credential", () => {
+		const { app, init } = azureWorkloads(input({ environment: { BUN_OPTIONS: '--eval=plain' }, secrets: { BUN_CONFIG_PRELOAD: './secret.ts' } }))
+		expect(app.containers[0]?.env.map(({ name }) => name)).toEqual(['BUN_OPTIONS', 'BUN_CONFIG_PRELOAD'])
+		for (const { containers } of [...(init === null ? [] : [init.job]), ...(init?.executions ?? [])]) {
+			expect(containers.map(({ env }) => env)).toEqual([[{ name: 'FABRIKA_APP_DATABASE_URL', secret: 'fabrika-app-database-url' }]])
+		}
+		expect(JSON.stringify(init)).not.toContain('BUN_')
+	})
+
+	test("is never given the identity of the application's files, which its app alone runs as", () => {
+		const { app, init } = azureWorkloads(input({ filesIdentity: 'fabrika-files-notes' }))
+		expect([app.identity, app.applicationIdentity]).toEqual(['fabrika-app-5-notes-prod', 'fabrika-files-notes'])
+		expect(init?.job.identity).toBe('fabrika-app-5-notes-prod')
+		expect(JSON.stringify(init)).not.toContain('fabrika-files')
+		expect(azureWorkloads(input()).app).not.toHaveProperty('applicationIdentity')
+	})
+
 	test('holds the init secrets and runs each init command as one execution, in order', () => {
 		const { init } = azureWorkloads(input())
-		const env = [
-			{ name: 'FABRIKA_APP_ID', value: 'notes' },
-			{ name: 'LOG_LEVEL', value: 'info' },
-			{ name: 'FABRIKA_APP_DATABASE_URL', secret: 'fabrika-app-database-url' },
-		]
+		const env = [{ name: 'FABRIKA_APP_DATABASE_URL', secret: 'fabrika-app-database-url' }]
 		expect(init?.job).toEqual({
 			location: 'germanywestcentral',
 			managedEnvironment: 'fabrika-prod',

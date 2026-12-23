@@ -23,23 +23,16 @@
 
 import { builtinEmailProviders } from '@fabrika/email/providers'
 import {
-	type AuthMethods,
-	checkedOidcIssuer,
 	describeArgument,
 	EMAIL_FLAGS,
 	type InstallationAuthentication,
 	type InstallationEmail,
 	MCP_AUTHORING_VARIABLE,
 	OIDC_CLIENT_ID_FLAG,
-	OIDC_CLIENT_ID_INPUT,
-	OIDC_CLIENT_SECRET_INPUT,
 	OIDC_ISSUER_FLAG,
-	OIDC_ISSUER_INPUT,
 	parseMcpAuthoring,
-	readAuthMethods,
-	readEnv,
+	readInstallationAuthentication,
 	readInstallationEmail,
-	refuseFlags,
 	requiredSetting,
 	setting,
 	UNATTENDED_FLAG,
@@ -429,26 +422,6 @@ function backupFrom(
 	return { lock, days, copyRegion }
 }
 
-/** What an install names when it names no method: password sign-in alone. */
-const PASSWORD_ONLY: AuthMethods = { oidcEnabled: false, passwordEnabled: true }
-
-/** The sign-in methods and, with OIDC, its client; the client's secret from the environment alone. */
-function readAuthentication(argv: readonly string[], env: Env): InstallationAuthentication {
-	const methods = readAuthMethods(argv, env, PASSWORD_ONLY)
-	if (!methods.oidcEnabled) {
-		refuseFlags(argv, [OIDC_ISSUER_FLAG, OIDC_CLIENT_ID_FLAG], 'OIDC is not among the IAM authentication methods')
-		return { passwordEnabled: methods.passwordEnabled }
-	}
-	const clientSecret = readEnv(env, OIDC_CLIENT_SECRET_INPUT)
-	if (clientSecret === undefined) throw new Error(`${OIDC_CLIENT_SECRET_INPUT} is required in the environment (it has no flag)`)
-	const oidc = {
-		issuer: checkedOidcIssuer(requiredSetting(setting(argv, env, OIDC_ISSUER_FLAG, OIDC_ISSUER_INPUT), OIDC_ISSUER_FLAG, OIDC_ISSUER_INPUT)),
-		clientId: requiredSetting(setting(argv, env, OIDC_CLIENT_ID_FLAG, OIDC_CLIENT_ID_INPUT), OIDC_CLIENT_ID_FLAG, OIDC_CLIENT_ID_INPUT),
-		clientSecret,
-	}
-	return methods.passwordEnabled ? { passwordEnabled: true, oidc } : { passwordEnabled: false, oidc }
-}
-
 const flagNames = (flags: Readonly<Record<string, readonly [string, string]>>) => Object.values(flags).map(([flag]) => flag)
 
 /**
@@ -487,7 +460,7 @@ export function parseAwsInstallArgs(argv: readonly string[], env: Env): AwsInsta
 		named: { ...named, ...(sesIdentity === undefined ? {} : { sesIdentity }) },
 		hosts,
 		certificates,
-		bringUp: { authentication: readAuthentication(argv, env), email },
+		bringUp: { authentication: readInstallationAuthentication(argv, env), email },
 	}
 }
 

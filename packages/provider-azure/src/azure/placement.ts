@@ -6,12 +6,14 @@
 //   2026-03-01), and that a prefix overlapping another subnet's is refused by Azure itself;
 // - a managed environment's PUT with `vnetConfiguration.infrastructureSubnetId`, the `Consumption` workload profile and
 //   `appLogsConfiguration.destination: 'azure-monitor'` (`Microsoft.App`, 2026-07-01), and its provisioning states;
-// - a user-assigned identity's PUT (`Microsoft.ManagedIdentity`, 2024-11-30) answering `properties.principalId`;
+// - a user-assigned identity's PUT (`Microsoft.ManagedIdentity`, 2024-11-30) answering `properties.principalId` and `clientId`;
 // - the role assignment: `Container Registry Repository Reader` at the registry's scope under a condition that names
 //   one repository (`Microsoft.Authorization`, 2022-04-01, condition version 2.0). It is honoured only by a registry
 //   whose role assignment mode is `rbac-abac`; in the default mode the role grants nothing, so a pull fails closed.
 //   That a container app's pull through a managed identity works in that mode is listed in Microsoft's role overview
 //   and is the first thing to see on a live installation.
+// - a diagnostic setting's PUT on a managed environment (`Microsoft.Insights`, 2021-05-01-preview), and that the same
+//   PUT again changes nothing.
 //
 // A provisioning state is read as an open word: `Succeeded` is done, the words known to mean an end without success
 // are failed, and any other one is still in progress, so a word no reference lists keeps a caller waiting and never
@@ -24,6 +26,19 @@ export const NETWORK_API_VERSION = '2026-03-01'
 export const MANAGED_ENVIRONMENT_API_VERSION = '2026-07-01'
 export const IDENTITY_API_VERSION = '2024-11-30'
 export const ROLE_ASSIGNMENT_API_VERSION = '2022-04-01'
+export const DIAGNOSTIC_SETTING_API_VERSION = '2021-05-01-preview'
+
+/** A managed environment's log categories: what its containers print, and what the environment says of them. */
+export const ENVIRONMENT_LOG_CATEGORIES = ['ContainerAppConsoleLogs', 'ContainerAppSystemLogs'] as const
+/** The Log Analytics workspace of the applications' group, made by the installation's template: every namespace's logs. */
+export const APPLICATIONS_WORKSPACE = 'fabrika-applications'
+const LOG_SETTING = 'fabrika-logs'
+
+/** A diagnostic setting that sends a managed environment's logs to `workspaceId`: a namespace's here, the platform's in its template. */
+export const environmentLogProperties = (workspaceId: string) => ({
+	workspaceId,
+	logs: ENVIRONMENT_LOG_CATEGORIES.map((category) => ({ category, enabled: true })),
+})
 
 /** `Container Registry Repository Reader`: reads images, tags and metadata of repositories, under a condition. */
 export const REPOSITORY_READER_ROLE = 'b93aa761-3e63-49ed-ac28-beffa264f7ac'
@@ -83,9 +98,12 @@ export interface ManagedEnvironmentSpec {
 	readonly subnetId: string
 }
 
-export interface PullIdentity {
+/** A user-assigned identity of an environment or a proxy: the one its image is pulled with, or the one its files are opened with. */
+export interface ManagedIdentity {
 	/** The service principal a role is assigned to. */
 	readonly principalId: string
+	/** What a container names the identity by when it asks for a token. */
+	readonly clientId: string
 }
 
 export interface PlacementClient {
@@ -95,8 +113,10 @@ export interface PlacementClient {
 	putSubnet(virtualNetwork: string, name: string, addressPrefix: string, signal?: AbortSignal): Promise<Subnet>
 	getManagedEnvironment(name: string, signal?: AbortSignal): Promise<ManagedEnvironment | null>
 	putManagedEnvironment(name: string, spec: ManagedEnvironmentSpec, signal?: AbortSignal): Promise<ManagedEnvironment>
-	getIdentity(name: string, signal?: AbortSignal): Promise<PullIdentity | null>
-	putIdentity(name: string, location: string, signal?: AbortSignal): Promise<PullIdentity>
+	/** Sends the managed environment's logs to `workspace` of the same group. The same call again changes nothing. */
+	putEnvironmentLogs(name: string, workspace: string, signal?: AbortSignal): Promise<void>
+	getIdentity(name: string, signal?: AbortSignal): Promise<ManagedIdentity | null>
+	putIdentity(name: string, location: string, signal?: AbortSignal): Promise<ManagedIdentity>
 	/** Lets `principalId` read `repository` of `registry` and nothing else of it. The same call again changes nothing. */
 	putRepositoryRead(registry: string, repository: string, principalId: string, signal?: AbortSignal): Promise<void>
 }
@@ -124,7 +144,7 @@ const environmentSchema = z.object({
 		vnetConfiguration: z.object({ infrastructureSubnetId: z.string().max(1024).nullish() }).nullish(),
 	}),
 })
-const identitySchema = z.object({ properties: z.object({ principalId: z.string().regex(PRINCIPAL_ID) }) })
+const identitySchema = z.object({ properties: z.object({ principalId: z.string().regex(PRINCIPAL_ID), clientId: z.string().regex(PRINCIPAL_ID) }) })
 const anything = z.object({}).passthrough()
 
 function subnetOf(resource: z.infer<typeof subnetSchema>): Subnet {
@@ -220,16 +240,29 @@ export function placementClient(options: ArmClientOptions, scope: ArmScope): Pla
 			const request = { method: 'PUT', path: environmentPath(name), apiVersion: MANAGED_ENVIRONMENT_API_VERSION, body } as const
 			return environmentOf((await arm.call('ManagedEnvironments.CreateOrUpdate', request, environmentSchema, signal)).value)
 		},
+		async putEnvironmentLogs(name, workspace, signal) {
+			const workspaceId = armResourcePath(scope, 'Microsoft.OperationalInsights', ['workspaces', named('workspace', NAME, workspace)])
+			// The setting's scope is the environment: `<environment>/providers/Microsoft.Insights/diagnosticSettings/<name>`.
+			const setting = ['providers', 'Microsoft.Insights', 'diagnosticSettings', LOG_SETTING]
+			const path = armResourcePath(scope, 'Microsoft.App', ['managedEnvironments', named('environment', NAME, name), ...setting])
+			const body = { properties: environmentLogProperties(workspaceId) }
+			await arm.call(
+				'DiagnosticSettings.CreateOrUpdate',
+				{ method: 'PUT', path, apiVersion: DIAGNOSTIC_SETTING_API_VERSION, body },
+				anything,
+				signal,
+			)
+		},
 		async getIdentity(name, signal) {
 			const request = { method: 'GET', path: identityPath(name), apiVersion: IDENTITY_API_VERSION } as const
 			const answer = await missing(arm.call('UserAssignedIdentities.Get', request, identitySchema, signal))
-			return answer === null ? null : { principalId: answer.value.properties.principalId }
+			return answer === null ? null : answer.value.properties
 		},
 		async putIdentity(name, location, signal) {
 			if (!LOCATION.test(location)) throw new Error('placement: the location is not a name')
 			const request = { method: 'PUT', path: identityPath(name), apiVersion: IDENTITY_API_VERSION, body: { location } } as const
 			const { value } = await arm.call('UserAssignedIdentities.CreateOrUpdate', request, identitySchema, signal)
-			return { principalId: value.properties.principalId }
+			return value.properties
 		},
 		async putRepositoryRead(registry, repository, principalId, signal) {
 			if (!PRINCIPAL_ID.test(principalId)) throw new Error('placement: the principal is not an id')

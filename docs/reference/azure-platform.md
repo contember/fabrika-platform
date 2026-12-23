@@ -23,6 +23,8 @@ The design this page serves is [ADR-0096](../decisions/0096-the-azure-provider-c
 - `azure/arm.ts`: one JSON call to Resource Manager: the path, the bearer, the error, no redirect followed.
 - `azure/acr.ts`: the registry's source upload location, a run's schedule, its state and its cancel.
 - `azure/blob-upload.ts`: the commit's archive as blocks of one blob under the upload's signed URL.
+- `azure/run-log.ts`: the log of a registry run, relayed into the run log of an application's deploy while the build
+  runs. For a namespace's proxy and for `install`, `az acr task logs --registry <registry> --run-id <run>` prints it.
 - `azure/container-apps.ts`: an app, a revision, a manual job and its executions.
 - `resources.ts`: an environment's app, job, repository and identity, derived from its id and environment.
 - `workloads.ts`: the app's and the job's bodies: image by digest, probes, secrets, internal ingress.
@@ -35,8 +37,68 @@ The design this page serves is [ADR-0096](../decisions/0096-the-azure-provider-c
   to /27; Azure refuses an overlap). A pass makes what is absent, writes nothing that exists, and refuses what exists
   with another prefix, subnet or location. Registering an environment makes its pull identity and lets it read its own
   repository alone, by a role assignment under a condition, which only a registry in the `rbac-abac` role assignment
-  mode honours.
-
+  mode honours. A pass over a namespace makes the same for its proxy. A new namespace's proxy is pinned to the
+  installation's own platform commit (ADR-0045), and an upgrade does not move it. An operator does
+  (`namespace-update.ts`, `fabrika control namespaces update --proxy-source=current`), to the installation's current
+  commit alone: the stored pin moves, the image of the old commit is forgotten, and the reconcile Control queues builds
+  the new one while the old revision serves. No other field of a namespace changes in place.
+- `proxy-manifest.ts`, `proxy-build.ts` and `proxy-attempt.ts`: the build of a namespace's proxy from its pin and its
+  members' approved contracts, recorded in the namespace's target and followed to the digest its own run answered.
+- `proxy-app.ts` and `proxy-republish.ts`: that image run as the namespace's one app with external ingress, `p…`, and
+  the two steps driven to the current members by Control's `republish` and by every reconcile. The proxy holds the IAM
+  key and each member's proxy secret as secrets of its app, at most 100 of them, so a namespace routes 99 members. A
+  new manifest, key or secret is a new revision, and the old one serves until its probes pass.
+- `proxy-hosts.ts`: the members' hosts on that app, once it serves, each with a certificate Azure manages. A host needs
+  the two DNS records the namespace shows in the console. With both in place a reconcile puts it on the app, asks for
+  its certificate and binds it, without a new revision. A host whose records are missing, or one Azure refuses, holds
+  up no other and fails no reconcile. The operator makes the records and then reconciles the namespace.
+- `azure/postgres.ts` and `namespace-database.ts`: a namespace's one PostgreSQL 18 Flexible Server, shared by its
+  applications ([ADR-0014](../decisions/0014-provider-owned-deployment-namespaces.md)) and made by the pass that first
+  meets an approved contract that needs a database (`contractHasDatabase`: a table, or a job, webhook, relay, rate
+  bucket or notifications, which the framework keeps in its own tables), `Standard_B1ms` unless the plan's `databaseSku` names another size. It is
+  asked for before the proxy's work and followed after it, so a server Azure refuses keeps no application off the proxy.
+  Control derives its administrator's password from `FABRIKA_AZURE_DATABASE_KEY`, stores it nowhere, never changes or
+  deletes a server, and puts no empty one in place of one that served. At list prices for Germany West Central (an estimate to check against the current price list), the
+  default size with its 32 GiB costs about 19 USD a month per namespace with a database, and a namespace without one
+  pays nothing.
+- `application-database.ts`: a deploy of an application that needs a database. It is refused before the build unless Azure
+  answers that the server serves. The init job runs the application's image with the administrator's credential
+  (`FABRIKA_APP_DATABASE_URL`), makes the application's schema and two roles (ADR-0017), migrates it and checks the
+  committed schema types. That credential opens every application's data on the server, so the job is given it and
+  nothing else: no variable or secret of the application, one of which (`BUN_OPTIONS`) could run code beside it. The app
+  gets the runtime role's URL alone and opens at most 5 connections. The image carries
+  `/etc/fabrika/database-ca.pem`, which both URLs check the server by. Before migrations that may
+  change stored data (ADR-0050) the deploy reads, right before the first one, that the server can be restored back from
+  that moment, waits at most 15 minutes for the first backup of a new server, and writes the moment into the run log.
+  It takes no backup of its own: the server's own is continuous, and an on-demand one is not offered at the burstable
+  sizes ([backup and restore](https://learn.microsoft.com/en-us/azure/postgresql/backup-restore/concepts-backup-restore)).
+  A restore makes a new server with every application of the namespace as it was, and one application's schema is copied
+  back from it ([restoring-on-azure.md](restoring-on-azure.md)).
+- **Jobs** run in the application's serving process, which keeps their schedule in the application's database
+  ([ADR-0080](../decisions/0080-the-serving-process-keeps-the-job-schedule-where-no-crontab-runs.md)): the deploy writes
+  `FABRIKA_JOBS_SCHEDULE=process` and its run's id as the generation, and one replica always runs. A framework release
+  before 0.9.0-dev.34, which would ignore both, is refused at publication and at the deploy. ADR-0080's deploy of the
+  previous release after a rollout that failed is not built: the operator deploys again. Until then a revision
+  that booted and failed its health check gets no traffic but may run due jobs with its own code, in turns with the
+  previous one (the provider stops no revision), and a job only the previous version declares may miss its runs.
+- `application-files.ts` and `azure/blob-containers.ts`: a deploy of an application with files. Before the build it makes
+  the environment's container in the installation's account for files and an identity whose one right,
+  `Storage Blob Data Contributor`, has that container as its scope. The assigner role's condition would let Control name
+  the whole account, so the scope is held by the code and its test alone. The app runs as that identity beside its pull
+  identity (`lifecycle: 'Main'`, so the app's container gets its tokens), and the migration job does not. The process
+  also keeps the schedule of the framework's own job, which deletes the objects of removed files. A framework release
+  before 0.9.0-dev.110, which cannot open Blob Storage, is refused at publication and at the deploy. Nothing deletes a
+  container or an identity, so both names carry the namespace (`azureEnvironmentFiles`): one account serves them all, and
+  an application of a removed one's id in another namespace must not find its files.
+- **The virus scan** of a file kind with `scan: true` runs in the same process. The image carries `clamscan` and
+  `freshclam` with the signatures of its build; its start script refreshes them in the background at start, then twice a
+  day, after a failure in an hour, with `PATH` as the only variable. The container needs `database.clamav.net`. Signatures
+  older than three days fail the scan, and the files stay quarantined. One scan loads about 1 GB (measured with the
+  signatures of December 2026), so such an application gets 1 vCPU and 2 GiB (`AZURE_SCAN_CPU`), twice another's.
+- An application's own variables and secrets (`azureAppValues` in `control.ts`) may take no name the runtime reads itself
+  (`isRuntimeVariableName` in `@fabrika/provider-contract`, the list Zerops refuses for secrets, with
+  `NODE_TLS_REJECT_UNAUTHORIZED` and `NODE_EXTRA_CA_CERTS`). Both are kept in Control and not in the repository, and `BUN_OPTIONS=--eval=…` alone
+  would run code in the application's process. The deploy refuses them before any call.
 - `packages/control/src/azure/`: Control's composition for Azure, its variables listed at the top of `provider.ts`.
 - `installation/`: the foundation's template (`fabrika platform plan --provider=azure` prints it and calls nothing)
   and the operator's guide (`fabrika platform guide --provider=azure`). The template is deployed at the subscription
@@ -61,18 +123,25 @@ The design this page serves is [ADR-0096](../decisions/0096-the-azure-provider-c
     or overwritten blob is kept for 7 days.
     A fifth identity is the database setup's, so that no service can read the administrator's password. Each of the five
     has a **key vault** of its own (`installation/platform-vaults.ts`), named after the registry unless
-    `--key-vault-prefix` says otherwise, which it alone reads and nothing of fabrika writes yet. The services' passwords
-    and keys go there and not into the container apps' own secrets, because a value in an app is gone with the app and
+    `--key-vault-prefix` says otherwise, which it alone reads. An install and an upgrade write them
+    (`installation/platform-secrets.ts`): a run makes each generated secret once, never replaces one, and stops
+    where one is lost (but for a service's database password, which the setup's job sets anew). It keeps the install's
+    choices as a record in the setup's vault (`installation/record.ts`), which an upgrade reads. An operator
+    changes a sign-in method or the mail by a new version there; a variable changed on a container app itself is
+    overwritten by the next upgrade. The services' passwords and keys go there and not into the container apps' own secrets, because a value in an app is gone with the app and
     every change of an app sends all its secrets again. There is a vault for each reader because a vault is the unit
     Microsoft advises to assign roles on. Roles alone open one, its endpoint is public, and what is deleted from it, or
     the vault itself, can be brought back for 90 days and purged by nobody before;
-  - the applications' group holds the virtual network, the registry in the `AbacRepositoryPermissions` mode, a custom
+  - the applications' group holds the virtual network, in its first /24 the subnet of the namespaces' database servers
+    (`databases`) with their private DNS zone, the registry in the `AbacRepositoryPermissions` mode, a custom
     role of the group with the actions Control's clients call and no other (`CONTROL_ACTIONS` in
     `installation/template.ts`), the right to assign one role, the repository reader, on the registry and never to a
     platform service's identity (so Control cannot take a service's right to pull its image), and the
     repository writer role on the applications' repositories (`fabrika/apps/`) alone, which a build's run pushes with.
     Each of the five platform identities also reads the platform's repositories (`fabrika/platform/`), which Control
-    cannot write.
+    cannot write. A second storage account (`<registry>files` unless named) is for the applications' files, with the
+    settings of the platform's. Control may assign one role on it and in it, `Storage Blob Data Contributor`, and never to
+    a platform service's identity, so it cannot read a file by its own. The deploys fill it (`application-files.ts`).
 
   Control's role covers the applications' group alone, so it never reaches its own identity or a platform service's.
   The outputs are Control's `FABRIKA_AZURE_*` variables and `fabrika_coordinates`, the envelope of ADR-0092 §3 that
@@ -87,11 +156,12 @@ The design this page serves is [ADR-0096](../decisions/0096-the-azure-provider-c
   Azure Database for PostgreSQL, DigiCert Global Root G2 (valid until 2038) and Microsoft RSA Root Certificate
   Authority 2017 (until 2042), and no intermediate, because Microsoft changes those unannounced. It says it announces
   a change of root ahead; the file then changes in a release, before Azure's servers do. CI builds the image and checks
-  what it holds. Nothing uploads the source or schedules the run yet.
+  what it holds. `installation/images-build.ts` archives the commit with the operator's git (2.38 or newer), uploads it
+  and builds this image and the proxy's at once, on every run anew.
 
 - `installation/platform-services.ts`, over the installation model in `installation/platform-model.ts`: two templates for
-  the platform's group, which nothing deploys yet. The first is the manual job that sets the database up, to be run
-  before the second on install and on every upgrade. The second is IAM, Control and Operations, each a container app
+  the platform's group. The first is the manual job that sets the database up, run before the second on install and on
+  every upgrade. The second is IAM, Control and Operations, each a container app
   that migrates and then serves, and a scheduled job for its maintenance.
   - Each app has internal **TCP** ingress on port 3000, so the others dial `http://iam:3000` as on every cloud. HTTP
     ingress would cut a request after 240 seconds and pick the app by the `Host` header, which the proxy passes on from
@@ -102,9 +172,58 @@ The design this page serves is [ADR-0096](../decisions/0096-the-azure-provider-c
     plain value, and a variable the model does not know unless it goes through the vault.
   - Control's and Operations' identities are available to their code, which asks for tokens; IAM's and the setup's are not.
 
-Not built: the platform's proxy and its image, the namespace's proxy app with its hosts and certificates (a namespace has no public entry
-point yet), the database, jobs and files of a contract, and `platform install`, `upgrade` and `admin`. So no
-installation runs yet. The order they are built in is
+- `installation/platform-proxy.ts`: the platform's proxy, the one public app, in templates of its own. Its
+  image is built by a registry run too (`images.ts`), from the release's commit with the
+  installation's manifest beside it as `proxy.manifest.json`, so other hosts are another image.
+  - Its ingress is external HTTP: it ends TLS, redirects plain HTTP to HTTPS and ends a request after 240 seconds. The
+    proxy answers 404 on Azure's generated name.
+  - The proxy trusts no `X-Forwarded-For`. Microsoft says only that the rightmost address in it is Azure's, not which
+    address the ingress calls from. So IAM records no address of a visitor, and its limits per client are off for
+    sign-in, recovery and workload keys; the limits per account and for the whole installation remain.
+  - A host needs a CNAME straight to the app's generated name and a TXT `asuid.<host>` with Azure's verification code.
+    Both values are the environment's (`proxy.<defaultDomain>` and `customDomainVerificationId`), because the records
+    come before the app. A host cannot be the apex of its zone, and a CAA record, if the zone has any, must allow
+    `digicert.com`. The renewals need the records too, and an app that DigiCert's addresses can reach: do not restrict
+    its ingress by address. Its managed certificate takes three deployments: the app with the host unbound, the certificate,
+    and the app with the host bound.
+
+- `platform install` and `platform upgrade` (`installation/run.ts` over `installation/apply.ts`), never run against a
+  subscription. Both act with the operator's Azure CLI sign-in over the deployed foundation, whose outputs name
+  everything, and bring the platform to the commit of the clean checkout they run from: the templates come from that code
+  and the images from that commit. In this order:
+  1. A token for Resource Manager and one for the vaults, then the checks that stop a run before it changes anything,
+     the hosts' DNS records among them: Azure takes a host on an app only once its records are there. Where a host's
+     certificate is issued, a missing record is a warning, since only the renewal needs it. Then one question.
+  2. The vaults and the record, then the images.
+  3. The database setup's job, run to its end.
+  4. The services, until the newest revision of each is ready. The old one serves until then.
+  5. The proxy. A host without an issued certificate is deployed unbound, then the certificates, then the proxy again
+     with every host bound. A host the proxy serves with its certificate now stays bound whatever state Azure shows for
+     the certificate, and one served with another certificate stops the run.
+
+  An installation is known by its record and its services: an install that stopped once its services exist is finished
+  by an upgrade, and services without a record stop every run.
+- **The console and IAM's own vocabulary are registered at the end of every install and upgrade**, through IAM's public
+  host, which has its certificate by then. An IAM that gives no answer is reported with the command that registers them
+  (`platform admin`), and one that refuses fails the run. `admin` registers them too, then admits the first
+  administrator. It takes the hosts from the record and the provisioning key from IAM's vault, with the operator's
+  sign-in, and never logs the key or the enrollment URL.
+
+- **The sidecar repository** ([ADR-0025](../decisions/0025-the-operator-installs-the-platform-fabrika-deploys-apps.md)),
+  made by `platform init` for an installation that exists: a workflow that upgrades it at the tag `fabrika.ref` pins, a
+  README and the foundation's coordinates, with no secret. `init` asks before each step: the repository, the deployer
+  below, four variables of the GitHub Environment named after the installation's, and the first run. Run again, it
+  refreshes the workflow and the deployer's rights and keeps the pin. The order is `installation-init`'s, the same as on AWS.
+- The sidecar workflow's identity (`installation/deployer.ts`), deployed by `platform init` with the operator's sign-in. A
+  user-assigned identity in the platform's group whose federated credential lets in one GitHub Actions job alone, by
+  GitHub's ids of the repository and by its Environment. It holds what an upgrade calls: a custom role on the platform's
+  group without a delete, a wildcard, a role assignment or a setting of the network, the database, the storage or a
+  vault, which reads and sets a secret of that group's vaults but deletes and backs up none; and in the registry a build
+  and the `fabrika/platform/` repositories. It attaches the identities of the platform's five services to an app, by a
+  role assigned on each of them, and never its own. It can still run code as any of those five, because it writes the
+  platform's apps. So a person has to approve each run in GitHub's Environment.
+
+Not built, and refused: a contract's private services (ADR-0097) and a database the application owns (ADR-0098). What is left, in order, is
 [backlog item 326](../backlog/326-the-azure-provider-to-a-first-real-installation.md).
 
 **The build's push runs as Control.** By Microsoft's page "Azure ABAC repository permissions in Azure Container
@@ -127,13 +246,21 @@ Open points of the foundation:
 - Each action's name in the custom role is from Microsoft's documentation. A wrong or missing one refuses a call of
   Control's; it grants nothing more. A new call of a client adds its action to `CONTROL_ACTIONS`.
 - What keeps a namespace closed is not the network: every subnet is in one virtual network with no network security
-  group, and each managed environment is external. It rests on every rendered app having internal ingress, which
-  Container Apps limits to the app's own environment. Outbound traffic of an application is not restricted. Live check
-  11 settles the first; a deny rule between namespace subnets is the fix if it fails.
+  group, and each managed environment is external. It rests on every rendered app but the namespace's proxy having
+  internal ingress, which Container Apps limits to the app's own environment. Outbound traffic of an application is not
+  restricted. Live check 11 settles the first; a deny rule between namespace subnets is the fix if it fails.
+- The namespaces' database servers share one subnet, and any application in the network can open a connection to any of
+  them. What keeps a namespace's data closed is the server's own password, unlike for each server.
 - Whether a second deployment of the template leaves the subnets Control made (a virtual network sent without its
   subnets has removed them in older API versions), which is why the guide says to deploy it once.
-- A namespace's managed environment also hands its logs to Azure Monitor, but nothing makes a diagnostic setting for it
-  yet, so an application's logs are kept nowhere. The platform's environment has one.
+- **An application's logs** go to one Log Analytics workspace of the applications' group (`fabrika-applications`, 30 days),
+  which the foundation makes. Control writes the diagnostic setting that sends a namespace's console and system logs
+  there on every pass over the namespace. By reports of others, not by Microsoft's page on the setting, Azure asks
+  whoever names a workspace in one for `workspaces/sharedKeys/action`, so Control's role holds it: it reads the
+  workspace's keys, and the workspace takes no key. The role is assigned on the group, so **put no other Log Analytics
+  workspace into the applications' group**: Azure lets a new one take keys, and Control could read them. Every
+  namespace's logs are in that one workspace, for whoever may read the group; Fabrika shows none of them itself.
+  Unverified until a live installation (check 12).
 - Each managed environment in a network of one's own gets one more resource group that Azure manages (`ME_…`), outside
   the installation's two groups and outside Control's role.
 
@@ -172,8 +299,9 @@ Open points of the foundation:
   application's build executes the application's code, and if that code can reach the login it can push to another
   application's repository. A registry outside the ABAC mode gives a run a token for the whole registry, so this is no
   wider than the default. Every deploy takes the image by the digest in its own run's `outputImages`, never by a tag,
-  so a tag pushed into another application's repository is not deployed. Live check 3 settles whether a `RUN` step can
-  reach the login at all: that is the boundary between two applications here.
+  so a tag pushed into another application's repository is not deployed. A namespace proxy's image is in the same place
+  (`fabrika/apps/namespace_proxy/`) and is deployed by the same rule. Live check 3 settles whether a `RUN` step can reach
+  the login at all: that is the boundary between two applications here, and between an application and the proxy.
 
 - `listBuildSourceUploadUrl` answers a signed blob URL and a relative path that `scheduleRun` takes as its source.
 - The upload URL's host is `<account>.blob.core.windows.net` and its signature allows writing blocks and committing
@@ -196,10 +324,11 @@ Open points of the foundation:
   `x-ms-error-code`, a block of at most 4 MiB on every service version, and at most 50 000 blocks per blob.
 - The provider sends no `x-ms-version`, so the service version is the one the signature names.
 
-## Blob Storage (the platform's objects)
+## Blob Storage (objects and files)
 
 A service opens its store from its own prefix, `FABRIKA_CONTROL_RUN_LOGS` or `FABRIKA_OPERATIONS_BLOB`
-(`openBlobStore` in `@fabrika/platform-node`). On Azure the variables are:
+(`openBlobStore` in `@fabrika/platform-node`), and an application's runtime opens its files' store from
+`FABRIKA_APP_STORAGE` (`openFileObjectStore`), which its deploy writes. On Azure they are:
 
 | Variable               | Value                                                                    |
 | ---------------------- | ------------------------------------------------------------------------ |
@@ -209,7 +338,8 @@ A service opens its store from its own prefix, `FABRIKA_CONTROL_RUN_LOGS` or `FA
 | `<prefix>_CLIENT_ID`   | the service identity's client id: a name, not a credential               |
 
 A region, an addressing style or a key pair beside them is refused. `IDENTITY_ENDPOINT` and `IDENTITY_HEADER` come from
-the platform.
+the platform, which may set the older `MSI_ENDPOINT` and `MSI_SECRET` beside them. No application may name a variable or
+a secret of its own by any of the four, because the framework would send its request for a token there.
 
 - The bearer is for the resource `https://storage.azure.com/`, and the requests are at `x-ms-version` `2026-04-06`.
 - A value of known length is one `Put Blob`. A stream is blocks of 4 MiB and one `Put Block List`, so a write that
@@ -218,6 +348,10 @@ the platform.
 - Only a `404` with the code `BlobNotFound` means an absent object. A missing container is an error: read as absent, a
   misconfigured service would look like one with no logs.
 - `408`, `429`, `5xx` and a request without an answer are sent again, three attempts in all.
+- **An application's file is written once.** The last request of `write` carries `If-None-Match: *`, so Azure refuses a
+  key that is taken (`BlobAlreadyExists`), also when two writers race. The object's metadata (`fabrikawrite`) names the
+  write that stored it: when an answer was lost, the store reads it and knows its own object. A read of one version is
+  an `If-Match` on the blob's `ETag`.
 - The identity's right is on its own container alone, so a service cannot read another's objects.
 
 Checked against Microsoft's references and the storage emulator (`blob-azure.live.test.ts`), whose tokens are not
@@ -237,8 +371,9 @@ verified: whether Azure accepts the identity's token for the container is a live
   revision. The provider derives the suffix from the run's token, so a repeated `PUT` is safe.
 - Whether a revision's name of up to 32 + 2 + 24 characters passes the revision name's own length limit is open: a
   combined limit below that may exist.
-- With `allowInsecure: false` an internal ingress may answer plain HTTP with a redirect, so the namespace's proxy would
-  have to reach an application over HTTPS. Open until the proxy app is built.
+- An application's internal ingress is plain TCP on port 3000, as the platform's services have it, and its namespace's
+  proxy dials `<container app>:3000`. The HTTP ingress would pick the app by the `Host` header, which the proxy passes on
+  from the browser, and may answer plain HTTP with a redirect.
 - A revision's `provisioningState`, `runningState` and `healthState`, and which of them mean "serving" or "failed". The running state is
   read as an open set: a word the reference does not list never hides a revision that is provisioned, active and holds
   all the traffic, and the run log carries the word while a deploy waits. The health state is read the same way
@@ -265,7 +400,8 @@ verified: whether Azure accepts the identity's token for the container is a live
 3. One `scheduleRun` of the multi-step task with a secret, and the run's log for the secret's value. That the run,
    scheduled as its caller, pushes to `fabrika/apps/…`, and that a push to a repository outside that prefix is refused.
    That a `RUN` step of the build cannot reach the run's registry login (no credential in the build's environment, its
-   files or the Docker configuration it can read).
+   files or the Docker configuration it can read). That the run's log grows while it runs, that its signed URL reads a
+   range of it, and that its last lines are there once the run says it ended.
 4. A job's `start` with an override, and that its answer names the execution.
 5. A container app's `PUT` twice with one suffix, and the revision's states through a failed start.
 6. A `PUT` that changes a secret's value while the old revision serves: what the old revision reads before and after
@@ -304,6 +440,44 @@ verified: whether Azure accepts the identity's token for the container is a live
     That a service answers another one on `http://<name>:3000` over its internal TCP ingress and not from outside the
     environment, how long an idle connection is kept, and that a deploy with a new version of a secret starts a
     revision that reads it.
+    That the proxy's build receives the session's owner from its step's `env` (it fails if not), that the app is
+    accepted with hosts that have no certificate yet, that each certificate is then issued and bound, that a second
+    deployment keeps the binding, and that the proxy sees the visitor's `Host`. Which address the ingress calls the
+    proxy from: only a documented or fixed range could be trusted for `X-Forwarded-For`.
 11. Isolation: from a container in namespace A, an app of namespace B is unreachable by its internal name and by an
     address of B's subnet; and from the internet, no app of either is reachable through its environment's public
     address.
+12. The applications' logs: that Azure accepts Control's diagnostic setting on a namespace's managed environment, and
+    the same one again; whether it still does without `workspaces/sharedKeys/action`, which then leaves the role; and
+    that a line an application prints arrives in `fabrika-applications`, which takes no key.
+13. A deploy of an application under traffic through its namespace's proxy: a TCP ingress routes each connection, not
+    each request, so what a connection the proxy keeps open meets when the old revision stops, and whether a request
+    is lost.
+14. A namespace's proxy: that its app comes up on the image its build pushed, that it reaches IAM at its public host and
+    an application at `<container app>:3000`, that a second PUT with the suffix of an existing revision and the same
+    template is accepted and changes nothing, what a PUT meets while another one of the same app is still at work (read
+    as a 409, waited for), that dropping a departed member's secret is accepted (as in check 7), and that after a move of
+    the pin the old revision serves until the new one is ready.
+15. A namespace's hosts: that Azure refuses a host in the answer of its own PUT, that a PUT which changes the hosts alone
+    makes no revision, that a host is served without a break while its app gets a new revision, that the certificate is
+    issued by the CNAME and bound, and that Control's role is enough to request it.
+16. The sidecar's workflow: that Azure accepts the customized `sub` of GitHub's token, that the deployer's rights are
+    enough for a whole upgrade, and how long the upgrade runs against the life of its one sign-in (about an hour).
+17. A namespace's database: that Azure accepts Control's PUT with Control's role alone (the joins of the subnet and the
+    zone among it), what a read answers while the server is being made and what a second PUT meets then (read as a 409,
+    waited for), that the state of a serving server is the word `Ready`, how long the first one takes against the 15
+    minutes a deploy waits, that the subnet takes the servers of several namespaces, and that a server restored under
+    the old name is taken as the namespace's. Then a deploy with a table: that the administrator, who is no superuser
+    in Azure, may create schemas in the `postgres` database and the two roles from SCRAM verifiers, that nothing Azure
+    puts into that database fails the check of the roles' reach (ADR-0017), and that the image's Bun accepts the
+    server's certificate. Then a deploy with a migration that empties a table: what `earliestRestoreDate` says from the
+    server's first minutes on, and that a restore to the moment the run log names holds the table's rows. Then the
+    restore runbook: that Azure lets the only active revision of an app in single revision mode be deactivated, and
+    activated again.
+18. A deploy with a file kind: that Control's role is enough to make the container, a second time as well, and its
+    assigner role to give the identity its right on it, how long that right takes against the build's minutes, that the
+    app gets a token of this identity while it still gets none of its pull identity (check 1, now with both on one app),
+    that the identity is refused another environment's container, that the migration job gets no token of it, and which of
+    `MSI_ENDPOINT` and `MSI_SECRET` Azure still sets. With `scan: true`: that the registry's build and the container reach
+    `database.clamav.net`, that a scan of a full batch fits into the 2 GiB beside the application, and whether Azure
+    kills `clamscan` alone at that limit or restarts the whole container, which one large file could then repeat.

@@ -21,10 +21,20 @@ describe("the OpenTofu module's facts", () => {
 	test("hold the template's role, conditions and registry settings", () => {
 		expect(azureFoundationFacts()).toEqual({
 			control_role: { description: "What fabrika's Control calls in its installation's applications' resource group.", actions: CONTROL_ACTIONS },
-			role_assigner: { role_id: ROLE_ASSIGNER_ROLE, condition: roleAssignerCondition(['PLATFORM_PRINCIPALS']), condition_version: '2.0' },
+			role_assigner: {
+				role_id: ROLE_ASSIGNER_ROLE,
+				condition: roleAssignerCondition(REPOSITORY_READER_ROLE, ['PLATFORM_PRINCIPALS']),
+				condition_version: '2.0',
+			},
+			files_role_assigner: {
+				role_id: ROLE_ASSIGNER_ROLE,
+				condition: roleAssignerCondition(BLOB_CONTRIBUTOR_ROLE, ['PLATFORM_PRINCIPALS']),
+				condition_version: '2.0',
+			},
 			repository_writer: { role_id: REPOSITORY_WRITER_ROLE, condition: repositoryWriteCondition(), condition_version: '2.0' },
 			repository_reader_role_id: REPOSITORY_READER_ROLE,
 			registry: { sku: 'Basic', admin_enabled: false, anonymous_pull_enabled: false, role_assignment_mode: 'AbacRepositoryPermissions' },
+			applications_workspace: { name: 'fabrika-applications', sku: 'PerGB2018', retention_days: 30, local_authentication: false },
 			platform: {
 				name: 'fabrika-platform',
 				environment_subnet: {
@@ -38,6 +48,16 @@ describe("the OpenTofu module's facts", () => {
 				logs_destination: 'azure-monitor',
 				workspace: { sku: 'PerGB2018', retention_days: 30, local_authentication: false },
 				log_categories: ['ContainerAppConsoleLogs', 'ContainerAppSystemLogs'],
+			},
+			namespace_databases: {
+				subnet: {
+					name: 'databases',
+					delegation_name: 'fabrika-database',
+					delegation: 'Microsoft.DBforPostgreSQL/flexibleServers',
+					default_outbound_access: true,
+					service_endpoints: ['Microsoft.Storage'],
+				},
+				zone: 'fabrika-applications.private.postgres.database.azure.com',
 			},
 			database: {
 				subnet: {

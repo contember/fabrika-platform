@@ -1,4 +1,4 @@
-import type { JsonValue, ProviderRunEvents } from '@fabrika/provider-contract'
+import type { JsonValue, ProviderRunEvents, RunObservation } from '@fabrika/provider-contract'
 import { describe, expect, test } from 'bun:test'
 import type { AcrRun, AcrRunRequest } from '../azure/acr'
 import { AzureError } from '../azure/arm'
@@ -28,6 +28,11 @@ interface Scenario {
 	readonly revision?: Revision | null
 	readonly init?: readonly (readonly string[])[]
 	readonly dryRun?: boolean
+	/** The lines of the next page of the build's log; two or more stand for a page with another behind it, `null` for one that could not be read. */
+	readonly log?: (last: boolean) => readonly string[] | null
+	readonly signal?: AbortSignal
+	/** What each look before the first init command answers, the last one for good. */
+	readonly restorePoint?: readonly RunObservation[]
 	readonly variables?: Readonly<Record<string, string>>
 }
 
@@ -36,6 +41,7 @@ function deployment(scenario: Scenario = {}) {
 	const lines: string[] = []
 	const checkpoints: JsonValue[] = []
 	const runs = [...(scenario.runs ?? [pushed])]
+	const looks = [...(scenario.restorePoint ?? [])]
 	const executions: JobExecution[] = []
 	let request: AcrRunRequest | undefined
 	let job: JobSpec | undefined
@@ -69,6 +75,7 @@ function deployment(scenario: Scenario = {}) {
 			environment: { FABRIKA_APP_ID: 'notes', ...scenario.variables },
 			secrets: { FABRIKA_APP_RUNTIME_DATABASE_URL: 'postgres://runtime:runtime-password@db/notes' },
 			initSecrets: scenario.init?.length === 0 ? {} : { FABRIKA_APP_DATABASE_URL: 'postgres://owner:owner-password@db/notes' },
+			filesIdentity: null,
 			cpu: 0.5,
 			minReplicas: 1,
 			maxReplicas: 1,
@@ -126,6 +133,13 @@ function deployment(scenario: Scenario = {}) {
 				calls.push(uploadUrl === UPLOAD_URL ? 'blobWriter' : 'blobWriter of another URL')
 				return writer
 			},
+			runLog: (runId) => ({
+				next: async (last) => {
+					const lines = scenario.log === undefined ? [] : scenario.log(last)
+					if (lines === null) return { lines: [], state: 'unread' }
+					return { lines: lines.map((line) => `${runId} ${line}`), state: lines.length < 2 ? 'end' : 'more' }
+				},
+			}),
 		},
 		source: {
 			upload: async (parts) => {
@@ -133,7 +147,13 @@ function deployment(scenario: Scenario = {}) {
 			},
 		},
 		events,
-		signal: new AbortController().signal,
+		signal: scenario.signal ?? new AbortController().signal,
+		...(looks.length === 0 ? {} : {
+			restorePoint: async () => {
+				calls.push('restorePoint')
+				return (looks.length > 1 ? looks.shift() : looks[0]) ?? { state: 'active' }
+			},
+		}),
 		dryRun: scenario.dryRun ?? false,
 		startedAtMs: Date.now(),
 		pollIntervalMs: 1,
@@ -248,6 +268,53 @@ describe('a build', () => {
 		expect(deploy.calls.some((call) => call.startsWith('putJob') || call.startsWith('putContainerApp'))).toBe(false)
 	})
 
+	test('has its log in the run log as it runs, and to its end when it failed', async () => {
+		const running: AcrRun = { runId: 'cf1', state: 'running', images: [] }
+		const pages = [['Step 1/9'], ['Step 2/9', 'compiling'], ['error: no such file']]
+		const deploy = deployment({ runs: [running, { ...running, state: 'failed' }], log: () => pages.shift() ?? [] })
+		expect((await deploy.run()).status).toBe('failed')
+		const relayed = deploy.lines.filter((line) => line.startsWith('  │ '))
+		expect(relayed).toEqual(['  │ cf1 Step 1/9', '  │ cf1 Step 2/9', '  │ cf1 compiling', '  │ cf1 error: no such file'])
+		expect(pages).toEqual([])
+	})
+
+	test('whose log does not end is relayed in part, and says where the rest is', async () => {
+		const deploy = deployment({ log: () => ['more', 'and more'] })
+		expect((await deploy.run()).status).toBe('succeeded')
+		expect(deploy.lines.filter((line) => line.startsWith('  │ '))).toHaveLength(32)
+		expect(deploy.lines.some((line) => line.includes('registry run cf1 has all of it'))).toBe(true)
+	})
+
+	test('whose last lines could not be read has them asked for again, and says so when they never are', async () => {
+		const failed: AcrRun = { runId: 'cf1', state: 'failed', images: [] }
+		const pages = [null, null, ['error: no such file']]
+		const read = deployment({ runs: [failed], log: () => pages.shift() ?? null })
+		expect((await read.run()).status).toBe('failed')
+		expect(read.lines).toContain('  │ cf1 error: no such file')
+		expect(read.lines.join('\n')).not.toContain('could not be read')
+		const unread = deployment({ log: () => null })
+		expect((await unread.run()).status).toBe('succeeded')
+		expect(unread.lines.join('\n')).toContain("the build's log could not be read to its end; registry run cf1 has all of it")
+	})
+
+	test('of a cancelled run keeps the log read until then, and writes nothing after the run ended', async () => {
+		const cancel = new AbortController()
+		const deploy = deployment({
+			runs: [{ runId: 'cf1', state: 'running', images: [] }],
+			signal: cancel.signal,
+			log: (last) => {
+				cancel.abort()
+				return last ? ['Step 2/9'] : ['Step 1/9']
+			},
+		})
+		expect((await deploy.run()).status).toBe('failed')
+		const { length } = deploy.lines
+		await Bun.sleep(1)
+		expect(deploy.lines).toHaveLength(length)
+		expect(deploy.lines.filter((line) => line.startsWith('  │ '))).toEqual(['  │ cf1 Step 1/9'])
+		expect(deploy.calls.some((call) => call.startsWith('putJob'))).toBe(false)
+	})
+
 	test('that pushed no image under the run tag fails the run', async () => {
 		const deploy = deployment({ runs: [{ ...pushed, images: [{ repository: resources.repository, tag: 'run-other', digest: DIGEST }] }] })
 		const result = await deploy.run()
@@ -256,6 +323,21 @@ describe('a build', () => {
 })
 
 describe('an init command', () => {
+	test('that may change stored data starts once the restore point is there, and never without it', async () => {
+		const deploy = deployment({ restorePoint: [{ state: 'pending' }, { state: 'active' }] })
+		expect((await deploy.run()).status).toBe('succeeded')
+		const from = deploy.calls.indexOf('putJob j5-notes-prod')
+		// Once for the run, not for each command.
+		expect(deploy.calls.slice(from + 1, from + 4)).toEqual(['restorePoint', 'restorePoint', 'startJob j5-notes-prod'])
+		expect(deploy.calls.filter((call) => call === 'restorePoint')).toHaveLength(2)
+
+		const refused = deployment({ restorePoint: [{ state: 'failed', reason: 'azure: no backup' }] })
+		const result = await refused.run()
+		expect(result.steps.find((step) => step.id === 'init')?.error).toBe('azure: no backup')
+		expect(refused.calls.some((call) => call.startsWith('startJob') || call.startsWith('putContainerApp'))).toBe(false)
+		expect(JSON.stringify(refused.checkpoints)).not.toContain('migrationRequested')
+	})
+
 	test('whose start named no execution fails the run: the execution is never guessed, and the app is untouched', async () => {
 		const deploy = deployment({ started: () => null })
 		const result = await deploy.run()

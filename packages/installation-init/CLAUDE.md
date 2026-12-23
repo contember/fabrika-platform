@@ -32,6 +32,8 @@ Public because both provider packages are, and
 - `log.ts` — the presentation layer. `step` / `info` / `detail` / `ok` / `warn` / `fail` / `action` / `url`.
 - `shell.ts` — `run` / `capture` / `probe` over `Bun.spawn`; argv verbatim, never a shell.
 - `gh.ts` — `hasGhCli` / `ghRepoExists`.
+- `github-oidc.ts`: how a cloud tells the sidecar's workflow: the `sub` of GitHub's OIDC token customized to GitHub's
+  numeric ids and the job's Environment (`GITHUB_SUBJECT_CLAIMS`, `githubJobSubject`), and the two `gh` calls for it.
 - `environment.ts` — create the GitHub Environment (carrying its deployment-branch policy), write its
   secrets over `gh` stdin and its variables.
 - `protection.ts` — the two hardening PUTs and the commands that apply them by hand.
@@ -40,6 +42,12 @@ Public because both provider packages are, and
   `ensureFirstAdministrator` — list-or-invite the mailbox, ensure the CROSS-APP `admin` grant, issue one
   enrollment. It returns the URL and never prints it. An installation without passwords but with single sign-on gets
   no enrollment (`single-sign-on`): the invited address signs in through the identity provider.
+- `sidecar.ts`: the files of a sidecar whose workflow signs in through GitHub's OIDC tokens, and `runSidecarInit`, the
+  order `init` makes one in. A provider brings its templates, what trusts the workflow in its cloud and the
+  Environment's variables. AWS and Azure use it; Zerops' sidecar holds a token as a secret and has its own.
+- `platform-apps.ts`: `registerPlatformApps` writes the console's and IAM's own vocabulary into the installation's IAM,
+  with `IamUnreachableError` for an IAM that gives no answer, and `reportFirstAdministrator` says what `admin.ts`
+  found. AWS and Azure use both; Zerops registers in its deploy and reports in its own log.
 - `pin.ts` — `assertPinnedTag`: a sidecar pins a published tag, never a branch (ADR-0025).
 - `secrets.ts` — the generators (`randomSecret`, `randomPxKey`, `generateSigningKeys`, `generateVaultKey`) and the seven
   values a container installation is seeded with (`generateInstallationSecrets`). Both providers generate through it.
@@ -57,7 +65,9 @@ Public because both provider packages are, and
   provider's own variables beside the model's. `model.test.ts` holds its names equal to what `service-environment.ts`
   writes. It names variables and holds no value but a fixed one.
 - `proxy-manifest.ts` — the platform proxy manifest TEMPLATE type, `resolvePlatformProxyManifest` and
-  `platformServiceTableDigest`. The template itself is a provider's generated data (Zerops: `generated/`).
+  `platformServiceTableDigest`. The template itself is a provider's generated data (its `installation/generated/`).
+- `https-manifest.ts`: `httpsPlatformManifest`, that template on an installation's three https hosts behind one entry,
+  with what the services derive from it. AWS and Azure bake it into their proxy's image.
 - `mcp.ts` — IAM's `FABRIKA_IAM_OAUTH_CONFIG` (`platformIamOAuthConfig`: the composition's OAuth resources and the
   installation's hosts; no clients, which are rows in IAM's registry, ADR-0049, ADR-0089), the MCP authoring switch
   (`parseMcpAuthoring`; unset is off), and `refuseMcpClientsVariable`, the refusal every provider's deploy applies to the

@@ -948,8 +948,10 @@ deal_attachments: {
     up to an hour), so failing deletes never fill every batch.
   - **No verdict** — a scanner error or timeout, a file the scanner skipped, bytes that differ from the
     staged ones — counts a try: the file waits one minute, doubled per try up to an hour, is then scanned
-    alone, and is rejected after five tries. Missing or stale (older than three days) signatures and a
-    missing scanner count no try. Every outcome is reported to Operations under a fixed code.
+    alone, and is rejected after five tries. Missing, damaged or stale (older than three days) signatures and a
+    missing scanner count no try. Neither does a scanner that was killed (`scanner_killed`, usually for memory): its
+    files wait a minute, then an hour after each further kill, are scanned alone, and are never rejected for it.
+    Every outcome is reported to Operations under a fixed code.
   - **A byte consumer reads only the scanned version**: one conditional read (`If-Match` on the recorded
     ETag) answers the bytes, so a replaced object answers 409 without a byte, and the file is quarantined
     again for the next pass; so is a live file without a recorded version. A new object key is written
@@ -973,6 +975,11 @@ deal_attachments: {
   copies no task path. Like every captured variable (the static key pair included) they stay in the process's initial
   environment, `/proc/self/environ` on Linux, which code in the same process can still read (measured, backlog 301):
   the capture stops a copy, not hostile code, so the task role is given the application's own bucket and nothing more.
+  A third value, `managed-identity`, is Azure Blob Storage (`AzureBlobStore`): `_ENDPOINT` is the storage account's blob
+  host, `_BUCKET` its container and `FABRIKA_APP_STORAGE_CLIENT_ID` the client id of the identity whose token the store
+  asks for; a region, an addressing or a key pair beside it stops the boot. The variables of that identity's endpoint,
+  `IDENTITY_ENDPOINT` and `IDENTITY_HEADER`, and their older names `MSI_ENDPOINT` and `MSI_SECRET`, are captured the
+  same way, on every platform.
   An endpoint is an `http(s)://` URL without credentials, a query or a fragment. The parser is `@fabrika/platform-node`'s
   `parseStorageConnection`, which Control's run logs (`FABRIKA_CONTROL_RUN_LOGS_*`) and Operations' payloads
   (`FABRIKA_OPERATIONS_BLOB_*`) read too, each with its own default region (`auto`). An older framework ignores the two
@@ -980,7 +987,8 @@ deal_attachments: {
   reads them. On Zerops the platform writes the four into the generated run section as `${<host>_…}`
   references to the application's one `object-storage` service, which must be a bucket the platform created for it. A
   job run (`fabrika job run`) gets ClamAV's `clamscan` from `PATH` as its scanner; on Zerops the build installs it for
-  a contract with a `scan: true` kind (see [Zerops platform](zerops-platform.md)). On Cloudflare the store is the
+  a contract with a `scan: true` kind (see [Zerops platform](zerops-platform.md)). A serving process that keeps the job
+  schedule itself (ADR-0080) scans with the same `clamscan`, which its image carries. On Cloudflare the store is the
   environment's R2 bucket (`FABRIKA_FILES`), and a `scan: true` kind is refused at deploy and at boot: no scanner runs
   there.
 - A public procedure with a file field also needs `admission.rate.bytesPerHour`, a challenge and scanning kinds

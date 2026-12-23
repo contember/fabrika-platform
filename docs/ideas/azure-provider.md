@@ -199,8 +199,8 @@ namespace resources it owns.
 | What                           | Azure                                                                                                      |
 | ------------------------------ | ---------------------------------------------------------------------------------------------------------- |
 | PostgreSQL                     | PITR within 7–35 days, backup storage free up to the provisioned storage; geo-redundant backup at creation |
-| A restore                      | Creates a new server: Fabrika needs the same repoint step as on AWS                                        |
-| Before a destructive migration | An on-demand backup of the server from `backupBeforeMigrations` (N11); verify the API on a live server     |
+| A restore                      | Creates a new server, by hand so far ([runbook](../reference/restoring-on-azure.md))                       |
+| Before a destructive migration | Built: the moment before it, which the server restores to; no on-demand backup at the burstable sizes      |
 | Files                          | Soft delete, versioning and point-in-time restore of block blobs; immutable storage for legal holds        |
 | The backup view (`backups`)    | The server's backup retention and earliest restore time from ARM                                           |
 
@@ -218,9 +218,9 @@ is the Blob adapter itself.
 Steps 1 to 9 are built (`packages/provider-azure`, private until it can deploy), every one against a fake Resource
 Manager and none against a subscription: the clients, an environment's derived names, its container app and job, the
 build as a multi-step registry task (the rendered `Dockerfile` as a task value, the source-map bearer as a BuildKit
-secret), the deploy run and the `ControlProvider`. The provider deploys a contract application without a database,
-jobs or files. Not built: everything from step 10 on, and with the namespace the environment's identity and its right
-to pull, so no installation can deploy yet. What the package takes from Microsoft's documentation alone is listed in
+secret), the deploy run and the `ControlProvider`. What is built since, and what is not, is in the reference
+page below and in [backlog item 326](../backlog/326-the-azure-provider-to-a-first-real-installation.md); no installation
+runs yet. What the package takes from Microsoft's documentation alone is listed in
 [`../reference/azure-platform.md`](../reference/azure-platform.md). The file names below are the plan's; the package's
 `CLAUDE.md` lists the modules as they are. Where
 the AWS provider, built since this page was written, learned something this list did not know, the AWS code wins: an

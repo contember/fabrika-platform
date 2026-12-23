@@ -20,6 +20,7 @@ export {
 	OIDC_ISSUER_INPUT,
 	type OidcClient,
 	readAuthMethods,
+	readInstallationAuthentication,
 	refuseFlags,
 } from './auth-methods'
 export { CHECKOUT_FLAG, sidecarCheckoutDir } from './checkout'
@@ -35,6 +36,15 @@ export {
 	triggerPlatformWorkflow,
 } from './environment'
 export { ghRepoExists, hasGhCli } from './gh'
+export {
+	GITHUB_REPOSITORY,
+	GITHUB_SUBJECT_CLAIMS,
+	githubJobSubject,
+	type GithubRepositoryIds,
+	githubRepositoryIds,
+	setGithubSubjectClaims,
+} from './github-oidc'
+export { type HttpsPlatformManifest, httpsPlatformManifest } from './https-manifest'
 export { action, detail, fail, info, ok, step, url, warn } from './log'
 export {
 	type IamOAuthConfig,
@@ -72,6 +82,15 @@ export {
 } from './model'
 export { type CommandEnv, describeArgument, readEnv, readFlag, requiredSetting, setting, shellWord } from './options'
 export { assertPinnedTag } from './pin'
+export {
+	IamUnreachableError,
+	type PlatformAppRegistration,
+	type RegisterPlatformApp,
+	registerPlatformApp,
+	registerPlatformApps,
+	REISSUE_ENROLLMENT_FLAG,
+	reportFirstAdministrator,
+} from './platform-apps'
 export { confirm } from './prompt'
 export {
 	branchProtectionCommand,
@@ -133,3 +152,15 @@ export {
 	type PlatformStorage,
 } from './service-environment'
 export { attempt, capture, probe, run, type ShellAttempt, type ShellStep } from './shell'
+export {
+	FABRIKA_REF_FILE,
+	materializeSidecar,
+	readPinnedTag,
+	renderSidecarTemplate,
+	runSidecarInit,
+	SIDECAR_FILES,
+	SIDECAR_WORKFLOW_PATH,
+	type SidecarFiles,
+	type SidecarGithub,
+	type SidecarInit,
+} from './sidecar'
