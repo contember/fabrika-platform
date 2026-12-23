@@ -26,7 +26,7 @@ checks a first live installation owes, are listed in `docs/reference/azure-platf
 ## What is built, and what is not
 
 Built: the foundation's template, Control's composition for Azure, the namespace's managed environment, an
-environment's pull identity, and the deploy of a contract application without a database, jobs or files. `install` and
+environment's pull identity, and the deploy of a contract application without jobs or files. `install` and
 `upgrade` bring up IAM, Control and Operations with their scheduled jobs and databases, and the platform's proxy with
 the certificates of its three hosts, `admin` admits the first administrator, and `init` makes the sidecar repository
 whose workflow upgrades the installation from then on.
@@ -35,9 +35,9 @@ A namespace's proxy is built from the release's public commit and run as soon as
 serves each application on its domain, with a certificate Azure manages, once the domain's DNS records are in place
 ("An application's domain").
 
-Not built: scheduled jobs, files, and the deploy of an application with a database. What such an application will use is
-there already: a namespace gets a database server with its first application that has a table ("A namespace's
-database"), but Control still refuses that application's deploy.
+Not built: scheduled jobs, files, and the backup before migrations that may change stored data. Control refuses a deploy
+that brings such a migration, also an application's first one when any of its migrations drops, empties or rewrites
+something.
 
 ## The foundation
 
@@ -300,7 +300,8 @@ Storage grows by itself when it fills up, and never shrinks.
 
 **The size** is chosen at the namespace's plan: `{ "subnetPrefix": "…", "databaseSku": "Standard_B2s" }`, a size of the
 burstable (`B…`), general purpose (`D…`) or memory optimized (`E…`) tier. The default takes 50 connections, 15 of them
-kept by Azure, for all the namespace's applications together. To change the size later, change it on the server in
+kept by Azure, for all the namespace's applications together. Each application holds at most 5, and 5 more while a deploy
+replaces it, so the default carries about five of them. To change the size later, change it on the server in
 Azure, which restarts it; Control never changes or deletes a server it made, so your change stays. High availability and
 longer backups are changed there too.
 

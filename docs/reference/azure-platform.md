@@ -53,10 +53,15 @@ The design this page serves is [ADR-0096](../decisions/0096-the-azure-provider-c
   meets an approved contract with a table, `Standard_B1ms` unless the plan's `databaseSku` names another size. It is
   asked for before the proxy's work and followed after it, so a server Azure refuses keeps no application off the proxy.
   Control derives its administrator's password from `FABRIKA_AZURE_DATABASE_KEY`, stores it nowhere, never changes or
-  deletes a server, and puts no empty one in place of one that served. No deploy uses it yet: a contract with a table is
-  still refused. At list prices for Germany West Central (an estimate to check against the current price list), the
+  deletes a server, and puts no empty one in place of one that served. At list prices for Germany West Central (an estimate to check against the current price list), the
   default size with its 32 GiB costs about 19 USD a month per namespace with a database, and a namespace without one
   pays nothing.
+- `application-database.ts`: a deploy of an application with a table. It is refused before the build unless Azure
+  answers that the server serves. The init job runs the application's image with the administrator's credential
+  (`FABRIKA_APP_DATABASE_URL`), makes the application's schema and two roles (ADR-0017), migrates it and checks the
+  committed schema types; the app gets the runtime role's URL alone and opens at most 5 connections. The image carries
+  `/etc/fabrika/database-ca.pem`, which both URLs check the server by. Migrations that may change stored data are
+  refused until a backup before them is built.
 
 - `packages/control/src/azure/`: Control's composition for Azure, its variables listed at the top of `provider.ts`.
 - `installation/`: the foundation's template (`fabrika platform plan --provider=azure` prints it and calls nothing)
@@ -416,4 +421,7 @@ verified: whether Azure accepts the identity's token for the container is a live
     zone among it), what a read answers while the server is being made and what a second PUT meets then (read as a 409,
     waited for), that the state of a serving server is the word `Ready`, how long the first one takes against the 15
     minutes a deploy waits, that the subnet takes the servers of several namespaces, and that a server restored under
-    the old name is taken as the namespace's.
+    the old name is taken as the namespace's. Then a deploy with a table: that the administrator, who is no superuser
+    in Azure, may create schemas in the `postgres` database and the two roles from SCRAM verifiers, that nothing Azure
+    puts into that database fails the check of the roles' reach (ADR-0017), and that the image's Bun accepts the
+    server's certificate.

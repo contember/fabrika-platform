@@ -67,8 +67,11 @@ bun test
 - **`control.ts`**: `createAzureControlProvider(options)`: the `ControlProvider`. The target is the installation's
   (Control's composition), never a registrant's; the Container Apps environment comes from the environment's
   namespace (`checkAzureNamespaceTarget`); secrets are the container app's own, carried by the revision's PUT. It
-  deploys a contract application without a database, jobs or files. `packages/control/src/azure/` composes it into
-  Control; no installation runs that yet.
+  deploys a contract application without jobs or files. `packages/control/src/azure/` composes it into Control; no
+  installation runs that yet.
+- **`application-database.ts`**: what a deploy takes of its namespace's server. **The provisioning URL goes into the
+  migration job's secrets alone**; the app gets the runtime role's. A deploy whose server does not serve is refused
+  before it builds, by what Azure answers, because the placement it is given predates Control's republish.
 - **`namespace.ts`**: `azureNamespaceCapabilities(options)`: a namespace is a managed environment in its own subnet of
   the installation's network, both named from its id and environment (`azureNamespaceResources`), the subnet's prefix
   the one thing its operator chooses. `provision` and `reconcile` are one pass that makes what is absent, writes

@@ -4,6 +4,7 @@
 // publication) what this version does not deploy. A cancel goes to the shared run.
 
 import { contractDigest } from '@fabrika/auth-core'
+import { applicationRuntimeUrl } from '@fabrika/platform-node'
 import type {
 	JsonValue,
 	ProviderApprovedAccess,
@@ -15,9 +16,11 @@ import type {
 import { describe, expect, test } from 'bun:test'
 import { schemaFromContract } from '../../../app/src/contract/platform'
 import { notesArtifact } from '../../../auth-core/src/__tests__/fixtures/notes-artifact'
+import { azureDatabaseCertificates, azureDatabaseValues } from '../application-database'
 import type { AcrRunRequest } from '../azure/acr'
 import type { BlobBlockWriter } from '../azure/blob-upload'
-import type { ContainerAppSpec } from '../azure/container-apps'
+import type { ContainerAppSpec, JobSpec } from '../azure/container-apps'
+import type { DatabaseServer } from '../azure/postgres'
 import { azureAppArtifactCodec, type AzureAppTarget, azureAppTargetCodec, type AzureNamespaceTarget, azureNamespaceTargetCodec } from '../codecs'
 import {
 	azureAppValues,
@@ -27,6 +30,8 @@ import {
 	checkAzureNamespaceTarget,
 	createAzureControlProvider,
 } from '../control'
+import { AZURE_DATABASE_CA_FILE } from '../installation/platform-database'
+import { azureNamespaceDatabaseServer } from '../resources'
 
 const COMMIT = 'c'.repeat(40)
 const RUN = '01900000-0000-7000-8000-000000000009'
@@ -67,6 +72,11 @@ const environmentOf = (change: Partial<ProviderEnvironment> = {}): ProviderEnvir
 	...change,
 })
 
+/** The same environment with a table in its approved contract, and its namespace's server. */
+const withTables = environmentOf({ access: { ...access, contract: { ...contract, tables: notesArtifact.tables } } })
+const DATABASE = azureNamespaceDatabaseServer(target, { id: 'shared', env: 'prod' })
+const READY: DatabaseServer = { state: 'ready', location: target.location, subnetId: '/subnets/databases', administrator: 'fabrika_admin' }
+
 class Recorder implements ProviderRunEvents {
 	readonly lines: string[] = []
 	readonly checkpoints: JsonValue[] = []
@@ -89,6 +99,9 @@ class Fake {
 	readonly targets: AzureAppTarget[] = []
 	request: AcrRunRequest | undefined
 	app: ContainerAppSpec | undefined
+	job: JobSpec | undefined
+	/** The namespace's database server. */
+	database: DatabaseServer | null = null
 	uploaded: { readonly owner: string; readonly name: string; readonly commitSha: string; readonly binding: unknown } | undefined
 	resolved = COMMIT
 
@@ -117,16 +130,17 @@ class Fake {
 				},
 			},
 			apps: {
-				putJob: async (name) => {
+				putJob: async (name, spec) => {
 					this.calls.push(`putJob ${name}`)
+					this.job = spec
 					return { provisioningState: 'succeeded' }
 				},
 				getJob: async () => ({ provisioningState: 'succeeded' }),
 				startJob: async (name) => {
 					this.calls.push(`startJob ${name}`)
-					return null
+					return `${name}-1`
 				},
-				getJobExecution: async () => null,
+				getJobExecution: async (_job, name) => ({ name, state: 'succeeded', images: [this.job?.containers[0]?.image ?? ''] }),
 				putContainerApp: async (name, spec) => {
 					this.calls.push(`putContainerApp ${name}`)
 					this.app = spec
@@ -138,7 +152,14 @@ class Fake {
 					return { provisioningState: 'provisioned', runningState: 'running', healthState: 'healthy', active: true, trafficWeight: 100 }
 				},
 			},
-			databases: { subnetId: () => '/subnets/databases', getServer: async () => null, putServer: async () => {} },
+			databases: {
+				subnetId: () => '/subnets/databases',
+				getServer: async (name) => {
+					this.calls.push(`getServer ${name}`)
+					return this.database
+				},
+				putServer: async () => {},
+			},
 			edge: { getEdge: async () => null, getCertificate: async () => null, putCertificate: async () => {} },
 			blobWriter: () => this.writer,
 		}
@@ -215,6 +236,64 @@ describe('the Azure control provider', () => {
 		for (const value of ['token-value', 'rpc-key', 'upload-signature']) expect(written).not.toContain(value)
 	})
 
+	test('an application with a database is migrated by its job, which alone holds the provisioning credential', async () => {
+		const fake = new Fake()
+		fake.database = READY
+		const events = new Recorder()
+		const outcome = await fake.provider().deploy(deployInput({ environment: withTables, events }))
+		expect(outcome.state, events.lines.join('\n')).toBe('succeeded')
+		expect(fake.calls).toEqual([
+			`getServer ${DATABASE}`,
+			'sourceUploadUrl',
+			'upload',
+			'scheduleRun',
+			'putJob j5-notes-prod',
+			// The migrations, then the check of the committed schema types.
+			'startJob j5-notes-prod',
+			'startJob j5-notes-prod',
+			'putContainerApp e5-notes-prod',
+			'getRevision e5-notes-prod',
+		])
+		const [provisioning, ...others] = fake.job?.secrets ?? []
+		expect([provisioning?.name, others]).toEqual(['fabrika-app-database-url', []])
+		const url = new URL(provisioning?.value ?? '')
+		expect([url.username, url.host, url.pathname]).toEqual(['fabrika_admin', `${DATABASE}.postgres.database.azure.com:5432`, '/postgres'])
+		expect(url.searchParams.get('sslmode')).toBe('verify-full')
+		// The server's process: the runtime role's URL, and neither the other one nor its password.
+		const runtime = fake.app?.secrets.find(({ name }) => name === 'fabrika-app-runtime-database-url')?.value ?? ''
+		expect(runtime).toBe(applicationRuntimeUrl(provisioning?.value ?? '', 'notes'))
+		expect(new URL(runtime).username).toBe('run_notes')
+		expect(JSON.stringify(fake.app)).not.toContain(url.password)
+		expect(fake.app?.secrets).toContainEqual({ name: 'fabrika-app-database-connections', value: '5' })
+		const written = JSON.stringify([events.lines, events.checkpoints, fake.request])
+		for (const password of [url.password, new URL(runtime).password]) expect(written).not.toContain(password)
+	})
+
+	test("the image of an application with a database carries the certificates its URLs name, as the platform's image does", async () => {
+		const { path, lines } = await azureDatabaseCertificates()
+		expect(path).toBe(AZURE_DATABASE_CA_FILE)
+		expect(lines.filter((line) => line === '-----BEGIN CERTIFICATE-----')).toHaveLength(2)
+		const { server } = azureDatabaseValues('notes', 'ab'.repeat(32), DATABASE)
+		expect(new URL(Object.values(server)[0] ?? '').searchParams.get('sslrootcert')).toBe(path)
+	})
+
+	test('a deploy whose database server does not serve is refused before anything is built', async () => {
+		const cases = [
+			[null, 'has no database server'],
+			[{ ...READY, state: 'working' }, 'still being made'],
+			[{ ...READY, state: 'down' }, 'start it in Azure'],
+		] as const
+		for (const [server, message] of cases) {
+			const fake = new Fake()
+			fake.database = server
+			expect(await refusalOf(() => fake.provider().deploy(deployInput({ environment: withTables })))).toContain(message)
+			expect(fake.calls).toEqual([`getServer ${DATABASE}`])
+		}
+		const dry = new Fake()
+		expect(await dry.provider().deploy(deployInput({ environment: withTables, dryRun: true }))).toMatchObject({ state: 'succeeded' })
+		expect(dry.calls).toEqual([])
+	})
+
 	test('a dry run calls nothing', async () => {
 		const fake = new Fake()
 		expect(await fake.provider().deploy(deployInput({ dryRun: true }))).toEqual({ state: 'succeeded', artifactState: 'not_applicable' })
@@ -262,9 +341,9 @@ describe('the Azure control provider', () => {
 	test('what this version does not deploy is refused before any call', async () => {
 		const cases = [
 			{ input: deployInput({ environment: environmentOf({ access: undefined }) }), message: 'no approved contract' },
-			{ input: deployInput({ environment: environmentOf({ access: { ...access, contract: notesArtifact } }) }), message: 'database' },
+			{ input: deployInput({ environment: environmentOf({ access: { ...access, contract: notesArtifact } }) }), message: 'jobs' },
 			{ input: deployInput({ environment: environmentOf({ kind: 'dev' }) }), message: 'dev environment' },
-			{ input: deployInput({ backupBeforeMigrations: { migrations: [] } }), message: 'database' },
+			{ input: deployInput({ backupBeforeMigrations: { migrations: ['20260101000000_drop.sql'] } }), message: '20260101000000_drop.sql' },
 			{ input: deployInput({ app: { id: 'notes', source: { repoUrl: 'https://github.com/example/notes', ref: 'main' } } }), message: 'exact commit' },
 			{ input: deployInput({ app: { id: 'notes', source: { repoUrl: 'https://gitlab.com/example/notes', ref: COMMIT } } }), message: 'GitHub' },
 			{ input: deployInput({ vars: { API_TOKEN: 'also-a-variable' } }), message: 'both a variable and a secret' },
