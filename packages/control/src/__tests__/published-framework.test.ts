@@ -32,6 +32,21 @@ test("an environment's own answer names the framework of its published snapshot,
 	expect((await publish('0.8.1')).framework).toBe('0.8.1')
 })
 
+test("an environment's own answer names a published storage other than the provider's default, and nothing else", async () => {
+	const { db, sqlite } = createHarness()
+	await db.registry.createApp({ id: 'notes', repoUrl: 'github.com/acme/notes' })
+	await db.registry.upsertAppEnv(providerEnvironment('notes', 'stage'))
+	const publish = async (storage?: 'postgres') => {
+		const json = serializeSnapshot({ ...EMPTY_SNAPSHOT, contract: notesArtifact, ...(storage === undefined ? {} : { storage }) })
+		sqlite.query('UPDATE app_envs SET published_run_id = ?, published_snapshot_json = ?').run('run-1', json)
+		const stored = await db.registry.getAppEnv('notes', 'stage')
+		if (stored === null) throw new Error('the environment is missing')
+		return toAppEnvDto(stored)
+	}
+	expect(await publish()).not.toHaveProperty('storage')
+	expect((await publish('postgres')).storage).toBe('postgres')
+})
+
 const MIGRATION = '0068_fleet_overview.sql'
 
 describe(`${MIGRATION} takes the framework out of each published snapshot`, () => {

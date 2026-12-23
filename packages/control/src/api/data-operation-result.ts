@@ -1,9 +1,9 @@
-import type { DataOperationDto } from '@fabrika/control-contract'
+import { type DataOperationDto, OPERATOR_DATABASE_REFUSAL } from '@fabrika/control-contract'
 import { DATA_IMPORT_SINCE } from '../approval/floors'
 import { approvedSnapshot } from '../approval/snapshot'
 import { type DataOperationOutcome, type OpsUnavailable, toDataOperationDto } from '../data-operations'
 import type { AppEnvRow, ControlRepositories } from '../db'
-import { fail } from './domain'
+import { ControlApiError, fail } from './domain'
 
 /** Why a restore or a relocation is refused where Control cannot run an operation's own deploy. */
 export const NO_DEPLOYS = 'restores and relocations are unavailable: this composition does not deploy from a data operation'
@@ -23,7 +23,7 @@ export const OPERATOR_DATABASE =
  */
 export async function refuseOperatorDatabase(repositories: Pick<ControlRepositories, 'registry'>, appId: string, env: string): Promise<void> {
 	const row = await repositories.registry.getAppEnv(appId, env)
-	if (row !== null && approvedSnapshot(row).snapshot.storage === 'postgres') fail(409, OPERATOR_DATABASE)
+	if (row !== null && approvedSnapshot(row).snapshot.storage === 'postgres') throw operatorDatabase(OPERATOR_DATABASE)
 }
 
 /**
@@ -38,7 +38,12 @@ export const OPERATOR_DATABASE_SUSPENSION =
 export function refuseOperatorDatabaseSuspension(
 	row: Pick<AppEnvRow, 'app_id' | 'env' | 'published_run_id' | 'published_snapshot_json' | 'generation'>,
 ): void {
-	if (approvedSnapshot(row).snapshot.storage === 'postgres') fail(409, OPERATOR_DATABASE_SUSPENSION)
+	if (approvedSnapshot(row).snapshot.storage === 'postgres') throw operatorDatabase(OPERATOR_DATABASE_SUSPENSION)
+}
+
+/** A 409 whose type tells a client the environment is on its operator's Postgres, which the console renders as such. */
+function operatorDatabase(message: string): ControlApiError {
+	return new ControlApiError(409, message, { type: OPERATOR_DATABASE_REFUSAL, data: { storage: 'postgres' } })
 }
 
 /** The refusal of a backup restore whose backup is not `succeeded`, at the start and when a request captures it. */

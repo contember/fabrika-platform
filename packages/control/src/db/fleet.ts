@@ -18,6 +18,8 @@ export interface FleetEnvironmentRow {
 	suspended_at: number | null
 	/** NULL too when an older Control published since, which leaves the column behind. */
 	published_framework: string | null
+	/** The published snapshot's `storage`, under the same condition; NULL for the provider's default. */
+	published_storage: string | null
 	published_id: string | null
 	published_commit_sha: string | null
 	published_actor: string | null
@@ -67,6 +69,7 @@ export class FleetRepository {
 			.prepare(`SELECT e.app_id, e.env, e.kind, e.domain, e.public_origin, e.protected, e.authoring, a.owner_id, e.namespace_id, e.provider,
 					e.created_at, e.suspended_at,
 					CASE WHEN e.published_framework_run_id = e.published_run_id THEN e.published_framework END AS published_framework,
+					CASE WHEN e.published_framework_run_id = e.published_run_id THEN e.published_storage END AS published_storage,
 					published.id AS published_id, published.commit_sha AS published_commit_sha, published.actor AS published_actor,
 					published.finished_at AS published_finished_at,
 					released.id AS released_id, released.commit_sha AS released_commit_sha, released.actor AS released_actor,

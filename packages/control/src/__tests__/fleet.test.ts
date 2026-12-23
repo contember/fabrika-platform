@@ -422,6 +422,36 @@ for (const backend of backends) {
 			expect((await w.fleet({ ...backingUp, id: 'other' })).items[0]?.backup).toBeNull()
 		})
 
+		test("says an environment on Postgres keeps its operator's backups, not the platform's, once a publication names it", async () => {
+			const w = await world()
+			await w.repositories.registry.createApp({ id: 'notes', repoUrl: 'github.com/acme/notes' })
+			await w.repositories.registry.upsertAppEnv(providerEnvironment('notes', 'stage'))
+			await w.update('notes', 'stage', { domain: 'stage.example.test' })
+			const owned = fixtureRuns(w.repositories.runs, new SqlDeployLocks(w.db))
+			const { id } = await w.repositories.runs.createRun({
+				id: uuidv7(),
+				appId: 'notes',
+				env: 'stage',
+				ref: 'main',
+				trigger: 'manual',
+				actor: 'user:ada',
+			})
+			await owned.start(id, 'logs')
+			await owned.snapshot(id, '{}')
+			expect(await owned.publish(id, { generation: 0, protectionRevision: 0 }, '{}', PLATFORM_WINDOW.platform, 'postgres')).toBe(true)
+			await owned.finish(id, 'succeeded', 0)
+			const [stage] = (await w.fleet()).items
+			expect(stage?.storage).toBe('postgres')
+			expect(stage?.backup).toBeNull()
+
+			// A Control from before the column published since: neither the storage nor the null is claimed for it.
+			await w.db.prepare(`UPDATE app_envs SET published_run_id = ?, generation = generation + 1 WHERE app_id = 'notes'`)
+				.bind(await w.run('notes', 'stage', { finishedAt: 100, deployedAt: 99, snapshot: '{}' })).run()
+			const [older] = (await w.fleet()).items
+			expect(older?.storage).toBeUndefined()
+			expect(older?.backup).toEqual({ lastSucceededAt: null, daily: true })
+		})
+
 		test('says daily where the schedule covers the environment: a domain, a published run and no opt-out', async () => {
 			const w = await world()
 			await w.repositories.registry.createApp({ id: 'notes', repoUrl: 'github.com/acme/notes' })

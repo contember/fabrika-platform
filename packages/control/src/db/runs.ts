@@ -686,7 +686,7 @@ export class RunRepository {
 	async publishRunSnapshot(
 		id: string,
 		expected: { readonly generation: number; readonly protectionRevision: number },
-		snapshot: { readonly json: string; readonly framework: string | null },
+		snapshot: { readonly json: string; readonly framework: string | null; readonly storage?: string | null },
 		fence: LeaseFence,
 		planEntries: readonly string[] = [],
 	): Promise<boolean> {
@@ -702,7 +702,7 @@ export class RunRepository {
 				this.d1.prepare(`UPDATE approval_plan_entries SET state = state WHERE id IN (${entryIds})`).bind(...planEntries),
 			]),
 			this.d1.prepare(`UPDATE app_envs SET published_run_id = ?, published_snapshot_json = ?, published_framework = ?,
-					published_framework_run_id = ?, generation = generation + 1
+					published_storage = ?, published_framework_run_id = ?, generation = generation + 1
 				WHERE generation = ? AND protection_revision = ?
 					AND EXISTS (SELECT 1 FROM runs
 						WHERE runs.id = ? AND runs.app_id = app_envs.app_id AND runs.env = app_envs.env
@@ -717,6 +717,7 @@ export class RunRepository {
 				id,
 				snapshot.json,
 				snapshot.framework,
+				snapshot.storage ?? null,
 				id,
 				expected.generation,
 				expected.protectionRevision,

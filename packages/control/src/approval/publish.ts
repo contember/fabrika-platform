@@ -319,7 +319,7 @@ export async function publishRunSnapshot(
 		if (returning) input.log('access: a rollback deploy returns to the snapshot the environment ran before; it needs no new approval')
 		const expected = { generation: active.generation, protectionRevision: appEnv.protection_revision }
 		const used = coverage?.used() ?? []
-		const snapshot = { json: serializePublished(candidate), framework: candidate.framework ?? null }
+		const snapshot = { json: serializePublished(candidate), framework: candidate.framework ?? null, storage: candidate.storage ?? null }
 		if (await runs.publishRunSnapshot(run.id, expected, snapshot, invocation.fence(), used)) {
 			if (used.length > 0) {
 				input.log(`access: ${used.length} approved plan entr${used.length === 1 ? 'y' : 'ies'} covered what would have waited; consumed`)
