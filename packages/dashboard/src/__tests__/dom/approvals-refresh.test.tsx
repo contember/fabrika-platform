@@ -130,3 +130,18 @@ test('an open approval page whose first approval came to nothing says the run wa
 	expect(page.textContent).toContain('Superseded: a newer run was approved or published first')
 	expect(page.textContent).not.toContain('The deploy runs now')
 })
+
+test('a deploy a second person approved reads as running only until it ends', async () => {
+	const waits = { ...one, ...waiting('run-older', 'aaaaaaa'), approvers: 2, supersededBy: undefined, approval: null }
+	one = waits
+	const page = await open(detail.component, '/approvals/:id', '/approvals/run-older')
+	await click(byText(page, 'button', 'Approve and deploy', HTMLButtonElement))
+	await settle()
+	expect(page.textContent).toContain('Your approval is recorded')
+
+	const approval = { principalId: 'p-bob', label: 'bob', approvedAt: 2, holds: true }
+	one = { ...waits, approval, run: { ...waits.run, status: 'failed' } }
+	await comeBack()
+	expect(page.textContent).toContain('Approved, then failed')
+	expect(page.textContent).not.toContain('The deploy runs now')
+})
