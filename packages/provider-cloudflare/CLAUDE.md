@@ -147,6 +147,16 @@ this one import.
   `release:validate` refuses a release at or above that gate whose framework source lacks that boot.
   `servesServices` holds from `SERVICES_SINCE` (`0.9.0-dev.91`, in the import-free `src/service-gate.ts`), and
   `release:validate` likewise refuses a release at or above it whose framework source lacks the service classes.
+- **An application may keep its data in Postgres through Hyperdrive instead of its Durable Object's SQLite**
+  (`database: { kind: 'postgres', provisioningSecret }` in `defineApp`, `configDatabase` in `src/authoring.ts`; the
+  provisioning secret is the deploy's alone and is refused in `pipeline.secrets` or `pipeline.vars`). Control records
+  `storage: 'postgres'` in the access snapshot from the static read of the root `fabrika.config.ts`, and
+  `ProviderApprovedAccess.storage` carries it. `servesPostgresStorage` holds from `POSTGRES_DATABASE_SINCE` (in the
+  import-free `src/postgres-gate.ts`). `validateAccess` (`validateStorage` in `src/control.ts`) refuses a Postgres access
+  below that gate, one whose environment deploys a config other than the root `fabrika.config.ts`, a storage other than
+  the published access's (an environment's database never changes), and a contract that owns its database on either
+  storage (ADR-0098 rule 8). On Postgres `opsChannel`, `dataOperations` and `migrationBookmark` answer false: the
+  environment has no ops channel, and its backups are its operator's.
 - **From `servesOps` the platform composes Control's ops channel** (ADR-0069, `src/provider.ts`): `platformProxied`
   builds the proxy's table with `contractProxyTable(…, { ops: true })`, which adds the canonical ops row, and
   `withApplicationRuntime` writes `FABRIKA_APPLICATION_OBJECT` and `FABRIKA_APPLICATION_OBJECTS` as plain vars from the

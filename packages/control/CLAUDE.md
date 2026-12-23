@@ -729,7 +729,9 @@ other environment, before the provider prepares anything, and the write maps a r
   never the publication). A stored snapshot without `dataLoss` is classified again at its commit (`rereadDataLoss`), and
   when that fails every unheld file counts: absent never means "changes nothing". A provider with `dataOperations` deploys
   them only through the migration phase: without an installed barrier the run is refused before any provider effect,
-  naming the cause. Any other provider is handed `backupBeforeMigrations` and backs up itself. A restore's deploy that
+  naming the cause. Any other provider is handed `backupBeforeMigrations` and backs up itself. An environment whose
+  approved access has `storage: 'postgres'` (a Cloudflare application on Postgres through Hyperdrive) is neither: its
+  Postgres is its operator's, who keeps its backups, so the run logs that and Control takes none (`approval-database.test.ts`). A restore's deploy that
   would bring one is refused; which run is a restore's comes from its record (`RestoreRepository.namesRun`). A dry run and a dev bootstrap are handed nothing.
 - **A side restore is a `restore` data operation (`startRestore`, `data.start` kind `restore` with a past `at`, or
   with `backup` instead; ADR-0070 §9).** `data.start` only records it, the operation and its `app_env_restores` row in one lease-fenced batch,
@@ -1016,6 +1018,14 @@ other environment, before the provider prepares anything, and the write maps a r
   `snapshot_json` or `classification_json` only through `runs.document`, never parse the column. Every deploy reads
   the last succeeded run's object, and a missing one fails it: never expire or delete `access/` in `RUN_LOGS`. Snapshot log lines are codes and counts only. A new write path must take it the same way; reading access
   from the provider artifact is a bug. An approval names both digests and holds only for them.
+- **A Cloudflare application on Postgres through Hyperdrive is read from its root `fabrika.config.ts` (`read.ts`, `readStorage`).**
+  On a provider whose default dialect is SQLite, `readAccessSnapshot` reads that file statically with `@fabrika/check`'s
+  `applicationTarget` and, when its `database` chooses Postgres, records `storage: 'postgres'` and classifies the
+  migrations in Postgres (`snapshotDialect`); a `database` it cannot read refuses the read (`config-unreadable`). Without
+  it nothing changes, the snapshot and its digest included. The first publication on Postgres gets a neutral
+  `application.database` line (`diff.ts`), and a data change's line names the operator's backups. Data views, maintenance,
+  restore, import and files relocation answer 409 with `OPERATOR_DATABASE` (`api/data-operation-result.ts`) before any ops
+  request; daily backups skip the environment because `dataOperations` is false.
 - **An application is read by the reader of the framework release it pins (ADR-0062, `readers.ts`, `formats.ts`).**
   `readAccessSnapshot` reads the `@fabrika/app` release from `<root>/bun.lock` and picks this release's reader for its
   own minor, or the bundled npm alias of an older one (`@fabrika/check-0.4`, `@fabrika/check-0.5`,

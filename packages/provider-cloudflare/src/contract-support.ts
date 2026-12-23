@@ -11,6 +11,7 @@ import {
 } from '@fabrika/auth-core'
 import type { ProviderManagedEnvironment } from '@fabrika/provider-contract'
 import { MIGRATION_BOOKMARK_SINCE } from './migration-bookmark-gate'
+import { POSTGRES_DATABASE_SINCE } from './postgres-gate'
 import { SERVICES_SINCE } from './service-gate'
 
 // Imported by `./control` (the `./runner` entry), so it stays clear of `oblaka-iac`.
@@ -187,6 +188,12 @@ export const namesSchemaCheckConfig = (release: string): boolean => releaseFrom(
  * read-only window and a backup: its object records a bookmark it can be rewound to instead (ADR-0069 §3).
  */
 export const recordsMigrationBookmark = (release: string): boolean => releaseFrom(release, MIGRATION_BOOKMARK_SINCE)
+
+/**
+ * Whether an application on release `release` may run on Postgres through Hyperdrive: its generated entry has the
+ * `cloudflare-postgres` runtime. An older entry runs on the Durable Object's SQLite whatever the config says.
+ */
+export const servesPostgresStorage = (release: string): boolean => releaseFrom(release, POSTGRES_DATABASE_SINCE)
 
 /**
  * Whether the Worker of release `release` binds the private service's object (`FABRIKA_SERVICE`, its `v0002` migration and

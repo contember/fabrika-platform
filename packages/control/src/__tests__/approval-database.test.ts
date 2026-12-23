@@ -1,0 +1,238 @@
+// A Cloudflare application that keeps its data in Postgres through Hyperdrive (ADR-0065), in Control: the snapshot read
+// records `storage: 'postgres'` from the static read of the root `fabrika.config.ts` and classifies the migrations in
+// Postgres' dialect; an environment without it keeps its snapshot and digest byte for byte. The approval states where
+// the data lives and that its backups are the cluster operator's, a data change on a protected environment waits for a
+// person as on Zerops, and the deploy takes no backup of its own (sprint D3, D5).
+
+import type { AccessChangeDto } from '@fabrika/control-contract'
+import { uuidv7 } from '@fabrika/platform'
+import type { ControlProvider, ProviderDeployInput } from '@fabrika/provider-contract'
+import { describe, expect, test } from 'bun:test'
+import { completeApprovalUseCase } from '../approval/api'
+import { classifyAccess } from '../approval/diff'
+import { parseClassification, type StoredClassification } from '../approval/publish'
+import { readAccessSnapshot, snapshotDialect, type SnapshotReadOptions, SnapshotRefused } from '../approval/read'
+import { type AccessSnapshot, approvedAccess, EMPTY_SNAPSHOT, parseSnapshot, serializeSnapshot, snapshotDigest } from '../approval/snapshot'
+import type { ControlRepositories } from '../db'
+import { executeDeploy, type RunDeps } from '../run-lifecycle'
+import { VaultSecretResolver } from '../secret-resolver'
+import { memoryCommits } from './helpers/commits'
+import { createHarness } from './helpers/harness'
+import { kitFiles, NOTES_MIGRATION } from './helpers/kit-contract'
+import { makeFakeLock } from './helpers/lock'
+import { mapRunLogs } from './helpers/run-logs'
+
+const COMMIT = 'c'.repeat(40)
+const ORIGIN = 'https://control.example.test'
+const CLOUDFLARE = "import { defineApp } from '@fabrika/provider-cloudflare'\n"
+const SQLITE_CONFIG = `${CLOUDFLARE}export default defineApp({ id: 'notes' })\n`
+const POSTGRES_CONFIG = `${CLOUDFLARE}export default defineApp({ id: 'notes', database: { kind: 'postgres', provisioningSecret: 'NOTES_DB' } })\n`
+
+const migrationFiles = (...migrations: readonly { name: string; sql: string }[]): Record<string, string> =>
+	Object.fromEntries(migrations.map((migration) => [`db/migrations/${migration.name}`, migration.sql]))
+
+const commitOf = (config: string | null, migrations = [NOTES_MIGRATION]): Record<string, string> => ({
+	...kitFiles(),
+	...migrationFiles(...migrations),
+	...(config === null ? {} : { 'fabrika.config.ts': config }),
+})
+
+async function snapshotOf(files: Record<string, string>, options: SnapshotReadOptions = { dialect: 'sqlite' }): Promise<AccessSnapshot> {
+	const commit = await memoryCommits(files).open({ repoUrl: 'github.com/acme/notes', commitSha: COMMIT, signal: new AbortController().signal })
+	return readAccessSnapshot(commit, '', 'notes', options)
+}
+
+/** SQLite's table options: the object's SQLite admits them, Postgres refuses them. */
+const STRICT_MIGRATION = { name: '20261012100000_kv.sql', sql: 'CREATE TABLE kv (k TEXT PRIMARY KEY, v TEXT) STRICT;\n' }
+
+const DATA_LOSS_MIGRATION = { name: '20261117120000_drop_audit.sql', sql: 'DROP TABLE audit;\n' }
+
+describe('the snapshot of a Cloudflare application on Postgres', () => {
+	test('records the storage, and classifies the migrations in Postgres', async () => {
+		const snapshot = await snapshotOf(commitOf(POSTGRES_CONFIG))
+		expect(snapshot.storage).toBe('postgres')
+		expect(approvedAccess(snapshot)?.storage).toBe('postgres')
+		expect(snapshotDialect(snapshot, 'sqlite')).toBe('postgres')
+		expect(parseSnapshot(serializeSnapshot(snapshot)).storage).toBe('postgres')
+		await expect(snapshotOf(commitOf(POSTGRES_CONFIG, [NOTES_MIGRATION, STRICT_MIGRATION]))).rejects.toEqual(
+			new SnapshotRefused('migrations-refused', 1),
+		)
+		// The object's SQLite admits the same file.
+		expect((await snapshotOf(commitOf(SQLITE_CONFIG, [NOTES_MIGRATION, STRICT_MIGRATION]))).migrations).toHaveLength(2)
+	})
+
+	test('an application without a database keeps its snapshot and digest byte for byte, config or none', async () => {
+		const none = await snapshotOf(commitOf(null))
+		for (const config of [SQLITE_CONFIG, `${CLOUDFLARE}export default defineApp(load())\n`]) {
+			const read = await snapshotOf(commitOf(config))
+			expect(read).not.toHaveProperty('storage')
+			expect(serializeSnapshot(read)).toBe(serializeSnapshot(none))
+			expect(snapshotDigest(read)).toBe(snapshotDigest(none))
+		}
+		expect(snapshotDigest(await snapshotOf(commitOf(POSTGRES_CONFIG)))).not.toBe(snapshotDigest(none))
+	})
+
+	test('a provider whose default is Postgres reads no storage, whatever the config says', async () => {
+		const files = commitOf(POSTGRES_CONFIG)
+		expect(await snapshotOf(files, { dialect: 'postgres' })).not.toHaveProperty('storage')
+		expect(await snapshotOf(files, {})).not.toHaveProperty('storage')
+	})
+
+	test('a database the static read cannot settle refuses the read with a code, never the text', async () => {
+		const unreadable = `${CLOUDFLARE}export default defineApp({ id: 'notes', database: { kind: 'postgres', provisioningSecret: process.env.X } })\n`
+		await expect(snapshotOf(commitOf(unreadable))).rejects.toEqual(new SnapshotRefused('config-unreadable'))
+	})
+})
+
+const facts = (changes: readonly AccessChangeDto[]) => changes.map(({ effect, line, review, rule }) => ({ effect, line, review, rule }))
+
+describe('the approval of an environment on Postgres', () => {
+	test('a first publication says, in one neutral line, where the data lives and whose backups there are', async () => {
+		const candidate = await snapshotOf(commitOf(POSTGRES_CONFIG))
+		const lines = facts(classifyAccess(EMPTY_SNAPSHOT, candidate).changes.filter((change) => change.rule === 'application.database'))
+		expect(lines).toEqual([{
+			effect: 'neutral',
+			line:
+				"The application keeps its data in Postgres through Hyperdrive, not in its Durable Object's SQLite: the platform takes no backup before it, because the environment's Postgres is its operator's, who keeps its backups, and Control serves no data operation of it",
+			review: undefined,
+			rule: 'application.database',
+		}])
+		// Neither a later deploy on Postgres nor an environment on its SQLite gets the line.
+		expect(classifyAccess(candidate, candidate).changes).toEqual([])
+		const sqlite = await snapshotOf(commitOf(SQLITE_CONFIG))
+		expect(classifyAccess(EMPTY_SNAPSHOT, sqlite).changes.filter((change) => change.rule === 'application.database')).toEqual([])
+	})
+
+	test("a data change is a closer-review line that names the operator's backups; on SQLite it does not", async () => {
+		const lineOf = async (config: string): Promise<string[]> => {
+			const before = await snapshotOf(commitOf(config))
+			const after = await snapshotOf(commitOf(config, [NOTES_MIGRATION, DATA_LOSS_MIGRATION]))
+			return classifyAccess(before, after).changes.filter((change) => change.rule === 'migration.deletes-data').map((change) => change.line)
+		}
+		expect(await lineOf(POSTGRES_CONFIG)).toEqual([
+			"Migration `20261117120000_drop_audit.sql` deletes data: drops table `audit` with every row; the platform takes no backup before it, because the environment's Postgres is its operator's, who keeps its backups",
+		])
+		expect(await lineOf(SQLITE_CONFIG)).toEqual(['Migration `20261117120000_drop_audit.sql` deletes data: drops table `audit` with every row'])
+	})
+})
+
+interface World {
+	readonly db: ControlRepositories
+	readonly logs: Map<string, string>
+	files: Record<string, string>
+	readonly deploys: ProviderDeployInput[]
+}
+
+const ENVELOPE = JSON.stringify({ provider: 'harbor', version: 1, payload: {} })
+
+/** A provider on the object's SQLite by default, with data operations at every release but none on Postgres, as Cloudflare's. */
+function provider(w: World): ControlProvider {
+	return {
+		id: 'harbor',
+		normalizeRegistration: (input) => input,
+		applicationRoot: () => '',
+		applicationDialect: 'sqlite',
+		resolveSource: () => Promise.resolve({ commitSha: COMMIT }),
+		opsChannel: (access) => access.storage !== 'postgres',
+		dataOperations: (access) => access.storage !== 'postgres',
+		environmentRemains: () => Promise.resolve('the Worker'),
+		deploy: (input) => {
+			w.deploys.push(input)
+			return Promise.resolve({ state: 'succeeded' })
+		},
+	}
+}
+
+function deps(w: World): RunDeps {
+	return {
+		repositories: w.db,
+		provider: provider(w),
+		secrets: new VaultSecretResolver({}),
+		lock: makeFakeLock(w.db),
+		queue: { send: () => Promise.resolve() },
+		logs: mapRunLogs(w.logs),
+		commits: { ...memoryCommits(), open: (input) => memoryCommits(w.files).open(input) },
+	}
+}
+
+async function world(files: Record<string, string>): Promise<World> {
+	const { db } = createHarness()
+	await db.registry.createApp({ id: 'notes', repoUrl: 'github.com/acme/notes' })
+	// `prod` is protected from its creation; neither environment has a domain, so no barrier is installed.
+	await db.registry.upsertAppEnv({
+		appId: 'notes',
+		env: 'prod',
+		domain: null,
+		namespaceId: null,
+		provider: 'harbor',
+		providerTargetJson: ENVELOPE,
+		providerArtifactJson: ENVELOPE,
+	})
+	return { db, logs: new Map(), files, deploys: [] }
+}
+
+async function deploy(w: World): Promise<{ readonly runId: string; readonly status: string; readonly classification: StoredClassification | null }> {
+	const runId = uuidv7()
+	await w.db.runs.createRun({ id: runId, appId: 'notes', env: 'prod', ref: 'refs/heads/main', trigger: 'manual', actor: 'user:test' })
+	const { status } = await executeDeploy(deps(w), { runId })
+	const stored = (await w.db.runs.getRun(runId))?.classification_json ?? null
+	return { runId, status, classification: stored === null ? null : parseClassification(stored) }
+}
+
+async function approve(w: World, runId: string, classification: StoredClassification | null): Promise<void> {
+	if (classification === null) throw new Error(`run ${runId} was not classified`)
+	await completeApprovalUseCase({
+		repositories: w.db,
+		auth: {
+			ok: true,
+			principal: { id: 'p-ada', type: 'user', label: 'ada@example.test' },
+			can: () => true,
+			scopedTo: () => null,
+			audit: () => Promise.resolve(),
+		},
+		queue: { send: () => Promise.resolve() },
+		lock: makeFakeLock(w.db),
+		request: new Request(`${ORIGIN}/api/rpc`, { method: 'POST', headers: { Origin: ORIGIN, 'Sec-Fetch-Site': 'same-origin' } }),
+	}, { runId, decision: 'approve', candidateDigest: classification.candidateDigest, baselineDigest: classification.baselineDigest })
+}
+
+/** Deploys the world's commit to `prod`, approving it where it parks. */
+async function publish(w: World): Promise<void> {
+	const first = await deploy(w)
+	if (first.status === 'succeeded') return
+	expect(first.status).toBe('awaiting_approval')
+	await approve(w, first.runId, first.classification)
+	expect((await executeDeploy(deps(w), { runId: first.runId })).status).toBe('succeeded')
+}
+
+describe('a data-changing migration on a protected environment on Postgres', () => {
+	test('waits for a person, then deploys with no backup of the platform and says why', async () => {
+		const w = await world(commitOf(POSTGRES_CONFIG))
+		await publish(w)
+		expect(w.deploys.at(-1)?.environment.access?.storage).toBe('postgres')
+
+		w.files = commitOf(POSTGRES_CONFIG, [NOTES_MIGRATION, DATA_LOSS_MIGRATION])
+		const parked = await deploy(w)
+		expect(parked.status).toBe('awaiting_approval')
+		await approve(w, parked.runId, parked.classification)
+		expect((await executeDeploy(deps(w), { runId: parked.runId })).status).toBe('succeeded')
+		const deployed = w.deploys.at(-1)
+		expect(deployed?.backupBeforeMigrations).toBeUndefined()
+		expect([...w.logs.values()].join('\n')).toContain(
+			"`20261117120000_drop_audit.sql` may change stored data; the environment's Postgres is its operator's, who keeps its backups: Control takes none before it",
+		)
+	})
+
+	test('on the SQLite of the same provider, without an installed barrier, the deploy is still refused', async () => {
+		const w = await world(commitOf(SQLITE_CONFIG))
+		await publish(w)
+		w.files = commitOf(SQLITE_CONFIG, [NOTES_MIGRATION, DATA_LOSS_MIGRATION])
+		const parked = await deploy(w)
+		expect(parked.status).toBe('awaiting_approval')
+		await approve(w, parked.runId, parked.classification)
+		expect((await executeDeploy(deps(w), { runId: parked.runId })).status).toBe('failed')
+		expect([...w.logs.values()].join('\n')).toContain(
+			'Control backs up this environment before a migration only once the version running holds the backup barrier',
+		)
+	})
+})

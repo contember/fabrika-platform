@@ -1309,7 +1309,13 @@ async function deployUnder(
 					+ `Let the ${operation} finish, then deploy the change on its own`,
 			)
 		}
-		if (deletingFiles.length > 0 && deps.provider.dataOperations !== undefined && !barrierInstalled) {
+		// Postgres through Hyperdrive (sprint D5): the cluster is its operator's, who backs it up. Control takes no backup of it,
+		// through the migration phase or the provider, and the approval of the data change is the guard on a protected one.
+		const operatorBackups = approvedAccess?.storage === 'postgres'
+		if (deletingFiles.length > 0 && operatorBackups) {
+			runLogs.log(`${named} may change stored data; the environment's Postgres is its operator's, who keeps its backups: Control takes none before it`)
+		}
+		if (deletingFiles.length > 0 && !operatorBackups && deps.provider.dataOperations !== undefined && !barrierInstalled) {
 			// Under the run's lease, after any earlier run of the environment settled: no other deploy of it creates data now.
 			const occupied = await environmentOccupied(deps, registration.environment, invocation.work.signal)
 			if (occupied !== null) {
@@ -1331,7 +1337,9 @@ async function deployUnder(
 				`${named} may change stored data and runs without a restore point: no deploy of this environment succeeded before, and the provider confirms that it holds no Worker and no storage of it`,
 			)
 		}
-		const backupBeforeMigrations = deletingFiles.length === 0 || deps.provider.dataOperations !== undefined ? null : { migrations: deletingFiles }
+		const backupBeforeMigrations = deletingFiles.length === 0 || operatorBackups || deps.provider.dataOperations !== undefined
+			? null
+			: { migrations: deletingFiles }
 		const sandboxKey = sandbox === null || dryRun ? null : await sandboxHostKey(deps, sandbox.namespaceId)
 		// Parsed once, before any provider effect: a provider writes what it is handed and checks none of it again.
 		const handed = parseManagedEnvironment(managedEnvironment)
