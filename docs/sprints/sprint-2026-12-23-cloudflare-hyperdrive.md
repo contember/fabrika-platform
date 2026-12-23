@@ -468,3 +468,83 @@ PostgresApplicationMigrations.migrate(provisioningUrl, migrations?, options?: Po
   - Through PgBouncer:
     - `test:pooler`: 194 pass, 0 fail, 0 skip on 18;
     - on 17, 67 pass (`hyperdrive.test.ts` only).
+
+### WU4 — the runtime (2026-12-23, branch `hd/wu4`)
+
+- **Landed** in `packages/app`.
+  - `@fabrika/app/cloudflare-postgres` (`package.json` exports `"./cloudflare-postgres"`; `postgres` 3.4.11 is an exact
+    runtime dependency). `createPostgresContractWorker(load, { approvedContract })` is the Worker and `export class
+    FabrikaJobObject` the job object, both in `src/cloudflare-postgres.ts`. What they share is in
+    `src/cloudflare/postgres-runtime.ts`: the isolate's boot, the per-event client and the wake notice.
+  - The Worker:
+    - records the request id;
+    - refuses ops (`opsRefusal`, D3);
+    - serves statics and links from the bundled artifact before it loads the application;
+    - boots the application once per isolate, with a doubling backoff after a failed boot, reported once per streak;
+    - serves every other request on a postgres.js client of its own (`max: HYPERDRIVE_CLIENT_MAX`,
+      `HYPERDRIVE_CLIENT_OPTIONS`), which ends after the request's `waitUntil` work settled;
+    - rebuilds the request from its parts with the proxy secret set, `X-Fabrika-Tick` and `X-Fabrika-Relay-Step`
+      dropped, and `redirect: 'manual'`.
+
+    Its first request per isolate sends the job object a wake due now when the contract has jobs. A request whose
+    writes left a wake tells the object afterwards.
+  - The job object implements alarm lowering (`#lower`, `#firing`), the wake notice (`POST /__fabrika/wake`,
+    `X-Fabrika-Wake-Delay`), the tick that takes leases and runs due jobs, re-arming at most 60 s ahead while the
+    contract has jobs, and a retry 30 s after an error. It never throws, compares the proxy secret's digest in
+    constant time, and answers 404 to anything else; ops are refused.
+  - Shared with the SQLite Worker, moved out of `cloudflare.ts` unchanged into `src/cloudflare/worker.ts`:
+    `proxySecretOf`, `applicationObjects`, `applicationObject` (object name from `FABRIKA_APPLICATION_OBJECT(S)`, with
+    `application` when neither is set, plus the location hint), `selectionOf`, `staticsOf`, `staticWarnings`.
+    `application.ts` now exports `globalRejectionEvents`, `logBootFailure`, `runScheduled` and `BOOT_RETRY_*`.
+  - `BootOptions.kickRuns: 'inline' | 'scheduler'` (default `inline`) and `BootOptions.servicesRefused` (the problem
+    text that replaces the generic one when a contract declares a service and no binding is given).
+  - `EntryRuntime` gains `'cloudflare-postgres'`. `generatedEntry('cloudflare-postgres')` imports `approvedContract`,
+    exports `FabrikaJobObject as FabrikaApplication` and `FabrikaService`/`FabrikaServiceEgress` (from
+    `serviceClasses`, because the platform binds the class unconditionally), calls `markProductionProcess()`, then
+    `createPostgresContractWorker`. `writeGeneratedEntry(root, 'cloudflare-postgres')` writes the entry and
+    `fabrika/contract.generated.ts`, and no migrations module. The Bun and SQLite entries are byte-identical; a test
+    pins their sha256.
+- **For WU6 (CLI).** Call `writeCloudflarePostgresEntry(root)` (or `writeGeneratedEntry(root, 'cloudflare-postgres')`)
+  from `@fabrika/app/build` for `fabrika app build --provider=cloudflare --database=postgres`.
+- **For WU5 (deploy).** The binding name is exported as `CLOUDFLARE_DATABASE_BINDING = 'FABRIKA_DATABASE'` from
+  `@fabrika/app/build` (`src/cloudflare/names.ts`); the provider can import it instead of its local copy. The Worker and
+  the object need:
+  - the Hyperdrive binding `FABRIKA_DATABASE`, whose `connectionString` is the runtime role's;
+  - the Durable Object binding `FABRIKA_APPLICATION` → class `FabrikaApplication`, under the existing `v0001`
+    `new_sqlite_classes` migration. The object stores nothing; its alarm is all it uses;
+  - `FABRIKA_SERVICE`/`FabrikaService` as today;
+  - `FABRIKA_FILES` (R2), `IAM`, `ASSETS`;
+  - `FABRIKA_PROXY_SECRET`, `FABRIKA_IAM_APP_ID` (`<app>@<env>`; the schema is `app_<app>`, so provisioning must use the
+    app part as `appId`), `FABRIKA_CONTRACT_DIGEST`, the workload keys, and optionally `FABRIKA_FILE_RETENTION_DAYS`.
+    Without `FABRIKA_APPLICATION_OBJECT(S)`, which a Postgres environment gets none of, the job object is `application`;
+  - the cron trigger for the repair tick, as on SQLite.
+
+  The Worker bundle needs postgres.js resolved under the `workerd` condition (wrangler does this) and `nodejs_compat`.
+- **Relays (D4): supported.** A relay touches no SQLite on Postgres. The Worker boots with `servesRelays: true` and
+  runs the relay and its steps itself, as Bun does; no step call crosses to the object. Private services are refused at
+  boot with their own message (`servicesRefused`), failing closed.
+- **Verified beyond the plan, in real workerd.** `wrangler deploy --dry-run` (4.170) accepts the `hyperdrive` and
+  `placement: { mode: 'smart' }` keys and bundles the generated entry. Under `wrangler dev` (workerd, local Hyperdrive
+  against Postgres 18 provisioned by `provisionApplicationDatabase`), a public procedure read through `ctx.db` and a
+  relay step wrote through the Worker, and the job object's first alarm ran the startup repair (cron wakes and leases
+  written). The throwaway setup was not committed.
+- **Deviations.**
+  - The fixture's application id comes from the clock and the pid, not `crypto.randomUUID()`, because workerd refuses
+    randomness at a module's top level. The new bundle test caught this when it loaded the fixture in workerd.
+  - The SQLite `staticWarnings` takes the fallback noun as an argument; the SQLite texts are unchanged.
+  - `cloudflare-postgres-adapter.test.ts` also runs in `test:lopata`, as it uses Lopata's R2, and is excluded from
+    `test:unit`.
+- **Open.**
+  - If `FABRIKA_APPLICATION_OBJECT` ever changes for a Postgres environment, the old object keeps re-arming every
+    minute. Leases fence the runs, so this only costs wakes. Nothing changes the name today (no relocation on Postgres).
+  - The cost of the per-minute wake is for WU8 to measure.
+- **Tests** (`FABRIKA_TEST_POSTGRES_URL` on PostgreSQL 18):
+  - `cloudflare-postgres-adapter` 17 pass;
+  - `cloudflare-postgres-runtime` (Lopata) 4 pass;
+  - `test:lopata` 170 pass, 0 fail;
+  - `cloudflare-bundle` 7 pass;
+  - `generated-entry` 15 pass;
+  - `mutation-kick` 28 pass under Bun.SQL, and the new scheduler case also under postgres.js;
+  - `services` 8 pass;
+  - `bun test packages/app` without the React and Lopata suites: 2741 pass, 8 skip, 0 fail;
+  - `test:postgres-js`: 1650 pass, 5 skip, 0 fail.
