@@ -256,7 +256,22 @@ export interface BootOptions {
 	 * object only runs the relay's steps (`ContractApp.runStep`).
 	 */
 	readonly servesRelays?: boolean
+	/**
+	 * `scheduler`: a request's `ctx.kick` only writes its durable wake, in the request's transaction, and starts no run in
+	 * this runtime; `projectWakes` sees the wake, and the runtime's scheduler runs it (on Cloudflare over Postgres, the job
+	 * object's alarm, so a run never holds the request's isolate). `inline` by default: the kick also starts the run after
+	 * the commit. A job's own kick, inside the scheduler's run, stays inline either way.
+	 */
+	readonly kickRuns?: 'inline' | 'scheduler'
+	/**
+	 * Why this runtime runs no private service, in place of the generic problem when the contract declares one and no
+	 * `services` binding is given (ADR-0097): a Cloudflare application on Postgres refuses them in its first version.
+	 */
+	readonly servicesRefused?: string
 }
+
+/** A request's kick under `kickRuns: 'scheduler'`: the wake its site wrote in the request's transaction is all of it. */
+const scheduledKick = (): Promise<void> => Promise.resolve()
 
 /** The pool size a runtime adapter that names none is assumed to have: the Bun adapter's default. */
 const DEFAULT_CONNECTIONS = 10
@@ -1204,7 +1219,10 @@ function bootOnce(app: ContractImplementation, options: BootOptions, binding: Bi
 	)
 	const declaresServices = Object.keys(artifact.services ?? {}).length > 0
 	if (declaresServices && options.services === undefined) {
-		problems.push('the contract declares a private service, which this runtime does not run (ADR-0097: one runs on Cloudflare and on Google Cloud)')
+		problems.push(
+			options.servicesRefused
+				?? 'the contract declares a private service, which this runtime does not run (ADR-0097: one runs on Cloudflare and on Google Cloud)',
+		)
 	}
 	// A transport only for a contract that declares a service, so nothing else ever reaches one; the cap is the approved one.
 	const serviceBinding = options.services
@@ -1520,7 +1538,8 @@ function bootOnce(app: ContractImplementation, options: BootOptions, binding: Bi
 		data,
 		fileKinds,
 		failures: new FailureReports(reporterFor('fabrika.requests'), { reveal: options.revealHandlerErrors ?? null }),
-		kick: jobs.kick,
+		// Under `scheduler` a request's kick is its durable wake alone, which the runtime's projection hands to its scheduler.
+		kick: options.kickRuns === 'scheduler' ? scheduledKick : jobs.kick,
 		publicShare: new InFlightShare(publicShareOf(options.connections ?? DEFAULT_CONNECTIONS)),
 		clientVouched: options.clientAddress === 'vouched',
 		tokens,
