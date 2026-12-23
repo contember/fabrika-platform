@@ -4,7 +4,16 @@
 
 import { describe, expect, test } from 'bun:test'
 import { z } from 'zod'
-import { isAlreadyExists, isConflict, isNotFound, kubernetesClient, type KubernetesClientOptions, KubernetesError, kubernetesPath } from '..'
+import {
+	isAlreadyExists,
+	isConflict,
+	isNotFound,
+	kubernetesClient,
+	type KubernetesClientOptions,
+	KubernetesError,
+	kubernetesPath,
+	tryCreateAs,
+} from '..'
 import { FAKE_KUBERNETES_CA, FAKE_KUBERNETES_TOKEN, fakeKubernetes } from '../testing'
 
 const object = z.object({ metadata: z.object({ name: z.string(), generation: z.number(), resourceVersion: z.string() }).passthrough() }).passthrough()
@@ -290,6 +299,33 @@ describe('the fake API server', () => {
 		const deleted = await client.call('ConfigMaps.Delete', { method: 'DELETE', address, query: [['propagationPolicy', 'Background']] }, z.unknown())
 		expect(deleted.status).toBe(200)
 		expect(fake.get('/api/v1/namespaces/apps/configmaps/one')).toBeUndefined()
+	})
+
+	test('asks as a service account in a dry run alone, and stores nothing', async () => {
+		const account = { namespace: 'apps', name: 'deployer' }
+		const answers = new Map([['one', null], ['two', { code: 422, reason: 'Invalid' }], ['three', { code: 403, reason: 'Forbidden' }]])
+		const fake = fakeKubernetes(
+			['apps'],
+			(_, body) => answers.get(z.object({ metadata: z.object({ name: z.string() }) }).parse(body).metadata.name) ?? null,
+		)
+		const client = kubernetesClient({ credentials: fake.credentials, fetch: fake.fetch })
+		const ask = (name: string) => tryCreateAs(client, 'ConfigMaps.Probe', account, configMaps, configMap(name, {}))
+		expect([await ask('one'), await ask('two'), await ask('three')]).toEqual(['taken', 'refused', 'forbidden'])
+		expect(fake.calls.map(({ user, query }) => [user, query])).toEqual(
+			Array.from({ length: 3 }, () => ['system:serviceaccount:apps:deployer', { dryRun: 'All' }]),
+		)
+		expect(fake.paths()).toEqual(['/api/v1/namespaces/apps'])
+		fake.failNext('POST', '/api/v1/namespaces/apps/configmaps', 500, 'InternalError')
+		expect((await failure(ask('one'))).retryable).toBe(true)
+
+		const asked = fake.calls.length
+		const refused = [
+			client.call('ConfigMaps.List', { method: 'GET', address: configMaps, dryRunAs: account }, list),
+			client.call('ConfigMaps.Delete', { method: 'DELETE', address: { ...configMaps, name: 'one' }, dryRunAs: account }, z.unknown()),
+			client.call('ConfigMaps.Create', { method: 'POST', address: configMaps, body: {}, dryRunAs: { ...account, name: 'a:b' } }, z.unknown()),
+		]
+		for (const refusal of refused) expect(await failure(refusal)).toMatchObject({ reason: 'invalid_request', detail: 'dryRunAs' })
+		expect(fake.calls).toHaveLength(asked)
 	})
 
 	test('lists by a label selector of equalities, and a controller changes an object through update', async () => {

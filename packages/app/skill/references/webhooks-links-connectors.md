@@ -243,7 +243,7 @@ export const projectCounts = app.export({
 Change a published export only by adding to it (a new procedure, a new optional input field) or by a new version
 served beside the old one.
 
-## Private services: an image beside the application (Cloudflare)
+## Private services: an image beside the application (Cloudflare, Google Cloud)
 
 Work a handler cannot do (a solver, a library that exists only for Python) runs as a private service: an image the
 platform runs beside the application, with no route, no secret, no data and no internet but the origins it declares
@@ -262,12 +262,16 @@ platform runs beside the application, with no route, no secret, no data and no i
   `ctx.services.solver.fetch(new Request('http://solver/solve', { method: 'POST', body }))`. It answers
   `{ outcome: 'ok', response }` with the service's own answer, or `unavailable` (no instance came up: a full pool, a
   cold start past 30 s) or `timeout`; it never throws. A public, link or export procedure calls none.
-- An instance stays up 10 minutes after its last call. The first call to an instance waits for its cold start,
+- On Google Cloud a service that declares `egress`, or whose image is in Amazon ECR, is refused. The image runs as user
+  1000 whatever it names, so it must not need root. All `maxInstances` instances run all the time, so no call meets a
+  cold start and each one is paid for around the clock.
+- On Cloudflare an instance stays up 10 minutes after its last call. The first call to an instance waits for its cold start,
   seconds on a node without the image; a mutation holds the environment's transaction meanwhile, so a long call
   belongs in a job.
 - A new image, size or cap waits for a person on a protected environment. In tests, `testKit(app, { services: { solver:
-  (request) => … } })` stands in for it; without a stand-in a call answers `unavailable`. Bun does not run a service,
-  and neither does the local Cloudflare run (Lopata cannot start one without network): there it answers `unavailable`.
+  (request) => … } })` stands in for it; without a stand-in a call answers `unavailable`. Zerops, AWS
+  and Azure refuse a contract with a service. The local Cloudflare run starts none (Lopata cannot start one without
+  network): there it answers `unavailable`.
 
 ## Relays: in front of another HTTP API
 

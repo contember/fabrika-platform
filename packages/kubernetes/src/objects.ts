@@ -1,11 +1,12 @@
 // The Kubernetes objects Fabrika writes, rendered from plain values (ADR-0101): a namespace, its NetworkPolicies, a
-// Deployment and its Service, a Job, a Secret. Pure: no call, no clock. Each renderer checks what it is handed before it
-// renders, refuses naming the argument only (never a value: an environment variable's value may be a credential), and
-// answers the whole object as a server-side apply or a create sends it.
+// Deployment and its Service, a Job, a CronJob, a Secret. Pure: no call, no clock. Each renderer checks what it is handed
+// before it renders, refuses naming the argument only (never a value: an environment variable's value may be a
+// credential), and answers the whole object as a server-side apply or a create sends it.
 //
 // Every pod runs under the restricted Pod Security Standard: not as root, no privilege escalation, no capabilities, the
-// runtime's default seccomp profile, and no service account token. An application has no business with the API server,
-// and a token in its pod would let a compromised application read what its service account may.
+// runtime's default seccomp profile, and no service account token unless its caller asks for one (`PodAccount`). An
+// application has no business with the API server, and a token in its pod would let a compromised application read what
+// its service account may.
 //
 // UNVERIFIED: the fields follow the Kubernetes API reference (apps/v1, batch/v1, networking.k8s.io/v1, core/v1); that
 // GKE Autopilot admits each object as rendered (its own policy refuses some fields) is checked by the first live
@@ -63,15 +64,19 @@ export type EnvVar =
 	| { readonly name: string; readonly value: string }
 	| { readonly name: string; readonly secret: { readonly name: string; readonly key: string } }
 
-/** An HTTP probe of the container. */
+/** A probe of the container: an HTTP request. */
 export interface HttpProbe {
-	readonly path: string
+	/** `null` for a server that names no health endpoint: a connection to the port is enough. */
+	readonly path: string | null
 	/** The port it asks, for a server whose health has a listener of its own; absent, the container's. */
 	readonly port?: number
 	readonly periodSeconds: number
 	readonly failureThreshold: number
 	readonly timeoutSeconds: number
 }
+
+/** The name of every container's port. */
+const CONTAINER_PORT_NAME = 'http'
 
 /** The one container of a Deployment's or a Job's pod. */
 export interface ContainerInput {
@@ -92,7 +97,8 @@ export interface ContainerInput {
 }
 
 function checkProbe(probe: HttpProbe): void {
-	if (!PROBE_PATH.test(probe.path) || probe.path.split('/').some((segment) => segment === '..')) refuse('a probe path')
+	const { path } = probe
+	if (path !== null && (!PROBE_PATH.test(path) || path.split('/').some((segment) => segment === '..'))) refuse('a probe path')
 	if (probe.port !== undefined) checkPort(probe.port)
 	for (const value of [probe.periodSeconds, probe.failureThreshold, probe.timeoutSeconds]) {
 		if (!Number.isInteger(value) || value < 1 || value > 3600) refuse('a probe timing')
@@ -101,7 +107,7 @@ function checkProbe(probe: HttpProbe): void {
 
 function renderProbe(probe: HttpProbe, port: number): Record<string, unknown> {
 	return {
-		httpGet: { path: probe.path, port: probe.port ?? port },
+		...(probe.path === null ? { tcpSocket: { port: probe.port ?? port } } : { httpGet: { path: probe.path, port: probe.port ?? port } }),
 		periodSeconds: probe.periodSeconds,
 		failureThreshold: probe.failureThreshold,
 		timeoutSeconds: probe.timeoutSeconds,
@@ -155,7 +161,7 @@ function renderContainer(container: ContainerInput): Record<string, unknown> {
 		env: renderEnv(container.env),
 		// Requests and limits alike: Autopilot sets limits to the requests, and saying so keeps the object as applied.
 		resources: { requests: resources, limits: resources },
-		...(container.port === undefined ? {} : { ports: [{ name: 'http', containerPort: container.port, protocol: 'TCP' }] }),
+		...(container.port === undefined ? {} : { ports: [{ name: CONTAINER_PORT_NAME, containerPort: container.port, protocol: 'TCP' }] }),
 		...(container.probes === undefined || container.port === undefined ? {} : {
 			startupProbe: renderProbe(container.probes.startup, container.port),
 			readinessProbe: renderProbe(container.probes.readiness, container.port),
@@ -172,13 +178,26 @@ function renderContainer(container: ContainerInput): Record<string, unknown> {
 	}
 }
 
-/** The pod spec every Fabrika pod shares: one container, no service account token. */
-function renderPodSpec(container: ContainerInput, restartPolicy: 'Always' | 'Never', drainSeconds?: number): Record<string, unknown> {
+/** The service account a pod runs as, by name in the pod's namespace; without one it is the namespace's `default`. */
+export interface PodAccount {
+	readonly name: string
+	/** Mounts the account's token, with which the container may call the API server. Of Fabrika's pods, Control's alone. */
+	readonly token?: true
+}
+
+/** The pod spec every Fabrika pod shares: one container, and no service account token but where `account` asks for it. */
+function renderPodSpec(
+	container: ContainerInput,
+	restartPolicy: 'Always' | 'Never',
+	{ account, drainSeconds }: { readonly account?: PodAccount | undefined; readonly drainSeconds?: number | undefined } = {},
+): Record<string, unknown> {
 	const rendered = renderContainer(container)
+	if (account !== undefined) checkName(account.name, "a pod's service account")
 	return {
 		// The grace period counts from the pod's deletion, the wait included.
 		...(drainSeconds === undefined ? {} : { terminationGracePeriodSeconds: drainSeconds + STOP_SECONDS }),
-		automountServiceAccountToken: false,
+		...(account === undefined ? {} : { serviceAccountName: account.name }),
+		automountServiceAccountToken: account?.token === true,
 		enableServiceLinks: false,
 		restartPolicy,
 		securityContext: { runAsNonRoot: true, seccompProfile: { type: 'RuntimeDefault' } },
@@ -208,10 +227,10 @@ export function namespaceObject(input: {
 }
 
 /**
- * A namespace's default-deny for ingress: every pod of it admits nothing that another policy does not admit. Egress is
- * left open: an application reaches its database, the platform and the web. That includes the node's metadata
- * server, deliberately: an application's pods run under a service account that holds no cloud role (ADR-0101), so a
- * token the metadata server hands them grants nothing.
+ * A namespace's default-deny for ingress: every pod of it admits nothing that another policy does not admit. Egress it
+ * leaves open (`limitEgressPolicy` closes one block): an application reaches the platform and the web. That includes the
+ * node's metadata server, deliberately: a pod gets a token of its own service account there, which holds no cloud role but
+ * an application's on the bucket of its own files (ADR-0101).
  */
 export function denyIngressPolicy(input: { readonly namespace: string; readonly name: string }): Record<string, unknown> {
 	checkName(input.namespace, 'a namespace name')
@@ -224,9 +243,23 @@ export function denyIngressPolicy(input: { readonly namespace: string; readonly 
 	}
 }
 
+/** Pods an egress policy of the whole namespace leaves out, by one label: what such a policy opens adds up with theirs. */
+export interface ExceptPods {
+	readonly label: string
+	readonly value: string
+}
+
+/** Every pod of the namespace, or every one but those `except` names; a pod without the label is not one of them. */
+function podsBut(except: ExceptPods | undefined): Record<string, unknown> {
+	if (except === undefined) return {}
+	checkLabels({ [except.label]: except.value }, "a policy's exception")
+	return { matchExpressions: [{ key: except.label, operator: 'NotIn', values: [except.value] }] }
+}
+
 /**
  * Admits traffic to the pods `to` selects, on `port`, from the pods `from` selects in the same namespace and nothing
- * else. With the default-deny this is the whole of what reaches them.
+ * else. With the default-deny this is the whole of what reaches them. `noEgress` also closes everything those pods would
+ * reach, name resolution included; it holds only while no other egress policy selects them (`ExceptPods`).
  */
 export function allowIngressPolicy(input: {
 	readonly namespace: string
@@ -234,7 +267,9 @@ export function allowIngressPolicy(input: {
 	readonly labels: Readonly<Record<string, string>>
 	readonly to: Readonly<Record<string, string>>
 	readonly from: Readonly<Record<string, string>>
-	readonly port: number
+	/** `null` for every port of the pods. */
+	readonly port: number | null
+	readonly noEgress?: true
 }): Record<string, unknown> {
 	checkName(input.namespace, 'a namespace name')
 	checkName(input.name, 'a policy name')
@@ -243,15 +278,18 @@ export function allowIngressPolicy(input: {
 	checkLabels(input.from, "a policy's source labels")
 	// An empty selector selects every pod: a policy that names nobody is a mistake, never "everyone".
 	if (Object.keys(input.to).length === 0 || Object.keys(input.from).length === 0) refuse("a policy's selectors")
-	checkPort(input.port)
+	if (input.port !== null) checkPort(input.port)
 	return {
 		apiVersion: 'networking.k8s.io/v1',
 		kind: 'NetworkPolicy',
 		metadata: { name: input.name, namespace: input.namespace, labels: { ...input.labels } },
 		spec: {
 			podSelector: { matchLabels: { ...input.to } },
-			policyTypes: ['Ingress'],
-			ingress: [{ from: [{ podSelector: { matchLabels: { ...input.from } } }], ports: [{ protocol: 'TCP', port: input.port }] }],
+			policyTypes: input.noEgress === true ? ['Ingress', 'Egress'] : ['Ingress'],
+			ingress: [{
+				from: [{ podSelector: { matchLabels: { ...input.from } } }],
+				...(input.port === null ? {} : { ports: [{ protocol: 'TCP', port: input.port }] }),
+			}],
 		},
 	}
 }
@@ -295,6 +333,57 @@ export function allowAddressesPolicy(input: {
 	}
 }
 
+/** Whether `block` is an IPv4 block a policy here takes. */
+export const isIPv4Block = (block: string): boolean => IPV4_BLOCK.test(block)
+
+/**
+ * Keeps every pod of the namespace out of the address block `except`: they still reach every other address and every pod
+ * of the cluster, the DNS server's among them. The pods are named apart, because a dataplane may not count a pod's
+ * address into a block. `allowAddressPolicy` opens one address of the block again, since policies add up.
+ */
+export function limitEgressPolicy(
+	input: { readonly namespace: string; readonly name: string; readonly except: string; readonly exceptPods?: ExceptPods },
+): Record<string, unknown> {
+	checkName(input.namespace, 'a namespace name')
+	checkName(input.name, 'a policy name')
+	if (!isIPv4Block(input.except)) refuse("a policy's address blocks")
+	return {
+		apiVersion: 'networking.k8s.io/v1',
+		kind: 'NetworkPolicy',
+		metadata: { name: input.name, namespace: input.namespace },
+		spec: {
+			podSelector: podsBut(input.exceptPods),
+			policyTypes: ['Egress'],
+			egress: [{ to: [{ ipBlock: { cidr: '0.0.0.0/0', except: [input.except] } }, { namespaceSelector: {} }] }],
+		},
+	}
+}
+
+/** Lets every pod of the namespace reach one IPv4 `address` on `port`, beside what another policy lets it reach. */
+export function allowAddressPolicy(input: {
+	readonly namespace: string
+	readonly name: string
+	readonly address: string
+	readonly port: number
+	readonly exceptPods?: ExceptPods
+}): Record<string, unknown> {
+	checkName(input.namespace, 'a namespace name')
+	checkName(input.name, 'a policy name')
+	const cidr = `${input.address}/32`
+	if (!isIPv4Block(cidr)) refuse("a policy's address")
+	checkPort(input.port)
+	return {
+		apiVersion: 'networking.k8s.io/v1',
+		kind: 'NetworkPolicy',
+		metadata: { name: input.name, namespace: input.namespace },
+		spec: {
+			podSelector: podsBut(input.exceptPods),
+			policyTypes: ['Egress'],
+			egress: [{ to: [{ ipBlock: { cidr } }], ports: [{ protocol: 'TCP', port: input.port }] }],
+		},
+	}
+}
+
 /** What a Deployment is rendered from. */
 export interface DeploymentInput {
 	readonly namespace: string
@@ -306,6 +395,8 @@ export interface DeploymentInput {
 	/** The pod template's annotations: a change of one rolls the pods. */
 	readonly podAnnotations: Readonly<Record<string, string>>
 	readonly replicas: number
+	/** How many new pods come up beside the old ones at once; absent, one. */
+	readonly surge?: number
 	/** How long a rollout may make no progress before the Deployment reports it failed. */
 	readonly progressDeadlineSeconds: number
 	/**
@@ -313,6 +404,7 @@ export interface DeploymentInput {
 	 * that it goes; absent, it is told at once. The kubelet waits (`preStop.sleep`), so the image needs no `sleep`.
 	 */
 	readonly drainSeconds?: number
+	readonly account?: PodAccount
 	readonly container: ContainerInput & { readonly port: number }
 }
 
@@ -320,8 +412,8 @@ export interface DeploymentInput {
 const STOP_SECONDS = 30
 
 /**
- * A Deployment that rolls with no pod down: a new pod comes up beside the old ones and an old one goes only once a new
- * one is ready (`maxUnavailable: 0`, `maxSurge: 1`). Ten old ReplicaSets are kept, so a revert finds the revision it
+ * A Deployment that rolls with no pod down: `surge` new pods come up beside the old ones and an old one goes only once a
+ * new one is ready (`maxUnavailable: 0`). Ten old ReplicaSets are kept, so a revert finds the revision it
  * goes back to.
  */
 export function deploymentObject(input: DeploymentInput): Record<string, unknown> {
@@ -335,7 +427,8 @@ export function deploymentObject(input: DeploymentInput): Record<string, unknown
 	if (!Number.isInteger(input.progressDeadlineSeconds) || input.progressDeadlineSeconds < 60 || input.progressDeadlineSeconds > 3600) {
 		refuse('a progress deadline')
 	}
-	const { drainSeconds } = input
+	const { drainSeconds, surge = 1 } = input
+	if (!Number.isInteger(surge) || surge < 1 || surge > 100) refuse('a surge')
 	if (drainSeconds !== undefined && (!Number.isInteger(drainSeconds) || drainSeconds < 1 || drainSeconds > 300)) refuse('a drain')
 	const labels = { ...input.labels, ...input.selector }
 	return {
@@ -347,10 +440,10 @@ export function deploymentObject(input: DeploymentInput): Record<string, unknown
 			revisionHistoryLimit: 10,
 			progressDeadlineSeconds: input.progressDeadlineSeconds,
 			selector: { matchLabels: { ...input.selector } },
-			strategy: { type: 'RollingUpdate', rollingUpdate: { maxUnavailable: 0, maxSurge: 1 } },
+			strategy: { type: 'RollingUpdate', rollingUpdate: { maxUnavailable: 0, maxSurge: surge } },
 			template: {
 				metadata: { labels, annotations: { ...input.podAnnotations } },
-				spec: renderPodSpec(input.container, 'Always', drainSeconds),
+				spec: renderPodSpec(input.container, 'Always', { account: input.account, drainSeconds }),
 			},
 		},
 	}
@@ -363,7 +456,8 @@ export function serviceObject(input: {
 	readonly labels: Readonly<Record<string, string>>
 	readonly selector: Readonly<Record<string, string>>
 	readonly port: number
-	readonly targetPort: number
+	/** `'container'` for the port each pod's own container names, which may differ between two versions behind the Service. */
+	readonly targetPort: number | 'container'
 }): Record<string, unknown> {
 	checkName(input.namespace, 'a namespace name')
 	checkName(input.name, 'a Service name')
@@ -371,7 +465,8 @@ export function serviceObject(input: {
 	checkLabels(input.selector, "a Service's selector")
 	if (Object.keys(input.selector).length === 0) refuse("a Service's selector")
 	checkPort(input.port)
-	checkPort(input.targetPort)
+	const targetPort = input.targetPort === 'container' ? CONTAINER_PORT_NAME : input.targetPort
+	if (typeof targetPort === 'number') checkPort(targetPort)
 	return {
 		apiVersion: 'v1',
 		kind: 'Service',
@@ -379,7 +474,7 @@ export function serviceObject(input: {
 		spec: {
 			type: 'ClusterIP',
 			selector: { ...input.selector },
-			ports: [{ name: 'http', protocol: 'TCP', port: input.port, targetPort: input.targetPort }],
+			ports: [{ name: 'http', protocol: 'TCP', port: input.port, targetPort }],
 		},
 	}
 }
@@ -528,9 +623,7 @@ export function jobObject(input: {
 	checkName(input.namespace, 'a namespace name')
 	checkName(input.name, 'a Job name')
 	checkLabels(input.labels, "a Job's labels")
-	if (!Number.isInteger(input.activeDeadlineSeconds) || input.activeDeadlineSeconds < 60 || input.activeDeadlineSeconds > 24 * 3600) {
-		refuse("a Job's deadline")
-	}
+	checkJobDeadline(input.activeDeadlineSeconds)
 	return {
 		apiVersion: 'batch/v1',
 		kind: 'Job',
@@ -540,6 +633,60 @@ export function jobObject(input: {
 			activeDeadlineSeconds: input.activeDeadlineSeconds,
 			ttlSecondsAfterFinished: 24 * 3600,
 			template: { metadata: { labels: { ...input.labels } }, spec: renderPodSpec(input.container, 'Never') },
+		},
+	}
+}
+
+function checkJobDeadline(seconds: number): void {
+	if (!Number.isInteger(seconds) || seconds < 60 || seconds > 24 * 3600) refuse("a Job's deadline")
+}
+
+/** A cron schedule of five fields, each `*`, `*` with a step, or a number. The API server checks their ranges. */
+const SCHEDULE = /^(?:(?:\*(?:\/[1-9][0-9]?)?|[0-9]{1,2}) ){4}(?:\*(?:\/[1-9][0-9]?)?|[0-9]{1,2})$/
+/** How late a run may still start. Without a limit the controller counts every missed start since the last one. */
+const LATE_START_SECONDS = 120
+
+/**
+ * A CronJob that runs its command on a schedule in UTC, once per start (`backoffLimit: 0`) and bounded: a failed run is
+ * not repeated, the next start is on its schedule. A start that comes while the previous run still goes is left out.
+ */
+export function cronJobObject(input: {
+	readonly namespace: string
+	readonly name: string
+	/** The labels of the CronJob, its Jobs and their pods. */
+	readonly labels: Readonly<Record<string, string>>
+	readonly schedule: string
+	readonly activeDeadlineSeconds: number
+	readonly account?: PodAccount
+	readonly container: ContainerInput
+}): Record<string, unknown> {
+	checkName(input.namespace, 'a namespace name')
+	checkName(input.name, 'a CronJob name')
+	// The controller adds up to 11 characters for a Job's name, which is a label's value and so 63 at most.
+	if (input.name.length > 52) refuse('a CronJob name')
+	checkLabels(input.labels, "a CronJob's labels")
+	if (!SCHEDULE.test(input.schedule)) refuse('a schedule')
+	checkJobDeadline(input.activeDeadlineSeconds)
+	const labels = { ...input.labels }
+	return {
+		apiVersion: 'batch/v1',
+		kind: 'CronJob',
+		metadata: { name: input.name, namespace: input.namespace, labels },
+		spec: {
+			schedule: input.schedule,
+			timeZone: 'Etc/UTC',
+			concurrencyPolicy: 'Forbid',
+			startingDeadlineSeconds: LATE_START_SECONDS,
+			successfulJobsHistoryLimit: 1,
+			failedJobsHistoryLimit: 3,
+			jobTemplate: {
+				metadata: { labels },
+				spec: {
+					backoffLimit: 0,
+					activeDeadlineSeconds: input.activeDeadlineSeconds,
+					template: { metadata: { labels }, spec: renderPodSpec(input.container, 'Never', { account: input.account }) },
+				},
+			},
 		},
 	}
 }

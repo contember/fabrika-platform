@@ -13,7 +13,8 @@
 // owner references follow the Kubernetes API reference and kubectl's sources; none was checked against GKE.
 
 import { z } from 'zod'
-import { isAlreadyExists, isNotFound, type KubernetesAddress, type KubernetesClient } from './client'
+import type { ServiceAccountName } from './access'
+import { isAlreadyExists, isNotFound, type KubernetesAddress, type KubernetesClient, KubernetesError } from './client'
 import { canonicalJson } from './json'
 import { KUBERNETES_NAME } from './names'
 
@@ -39,6 +40,9 @@ export function replicaSetAddress(namespace: string): KubernetesAddress {
 export function jobAddress(namespace: string, name?: string): KubernetesAddress {
 	return { group: 'batch', version: 'v1', resource: 'jobs', namespace, ...(name === undefined ? {} : { name }) }
 }
+export function cronJobAddress(namespace: string, name: string): KubernetesAddress {
+	return { group: 'batch', version: 'v1', resource: 'cronjobs', namespace, name }
+}
 export function secretAddress(namespace: string, name?: string): KubernetesAddress {
 	return { group: '', version: 'v1', resource: 'secrets', namespace, ...(name === undefined ? {} : { name }) }
 }
@@ -63,6 +67,17 @@ const appliedSchema = z.object({
 	metadata: z.object({ name: z.string(), generation: z.number().int().optional(), resourceVersion: z.string() }).passthrough(),
 }).passthrough()
 
+/** A pod template as a deploy reads it, a Deployment's or a ReplicaSet's; the fields it does not read are kept. */
+const podTemplateSchema = z.object({
+	metadata: z.object({ labels: labelMap.optional(), annotations: labelMap.optional() }).passthrough().optional(),
+	spec: z.object({
+		containers: z.array(
+			z.object({ env: z.array(z.object({ name: z.string(), value: z.string().optional() }).passthrough()).optional() }).passthrough(),
+		).optional(),
+	}).passthrough().optional(),
+}).passthrough()
+type PodTemplate = z.infer<typeof podTemplateSchema>
+
 const deploymentSchema = z.object({
 	metadata: z.object({
 		name: z.string(),
@@ -75,7 +90,7 @@ const deploymentSchema = z.object({
 	spec: z.object({
 		replicas: z.number().int().min(0).optional(),
 		selector: z.object({ matchLabels: labelMap }).passthrough(),
-		template: z.object({ metadata: z.object({ annotations: labelMap.optional() }).passthrough().optional() }).passthrough(),
+		template: podTemplateSchema,
 	}).passthrough(),
 	status: z.object({
 		observedGeneration: z.number().int().optional(),
@@ -96,11 +111,7 @@ const replicaSetList = z.object({
 				annotations: labelMap.optional(),
 				ownerReferences: z.array(z.object({ uid: z.string(), controller: z.boolean().optional() }).passthrough()).optional(),
 			}).passthrough(),
-			spec: z.object({
-				template: z.object({
-					metadata: z.object({ labels: labelMap.optional(), annotations: labelMap.optional() }).passthrough().optional(),
-				}).passthrough(),
-			}).passthrough(),
+			spec: z.object({ template: podTemplateSchema }).passthrough(),
 			status: z.object({ availableReplicas: z.number().int().optional() }).passthrough().optional(),
 		}).passthrough(),
 	),
@@ -148,6 +159,32 @@ export async function createObject(
 		return 'created'
 	} catch (error) {
 		if (isAlreadyExists(error)) return 'exists'
+		throw error
+	}
+}
+
+/**
+ * What the server would answer `account` to a create of `object`, storing nothing: `taken`, `forbidden` when the account
+ * has no right to it (or the caller none to ask as the account, which reads the same), or `refused` when it is not valid
+ * or an admission policy denies it, which read alike. So a caller that asks about a policy sends an object that is valid
+ * but for the policy.
+ */
+export async function tryCreateAs(
+	client: KubernetesClient,
+	operation: string,
+	account: ServiceAccountName,
+	address: KubernetesAddress,
+	object: Readonly<Record<string, unknown>>,
+	signal?: AbortSignal,
+): Promise<'taken' | 'forbidden' | 'refused'> {
+	try {
+		await client.call(operation, { method: 'POST', address, body: object, dryRunAs: account }, z.unknown(), signal)
+		return 'taken'
+	} catch (error) {
+		// The name is looked up after the admission let the object through.
+		if (isAlreadyExists(error)) return 'taken'
+		if (error instanceof KubernetesError && error.status === 403) return 'forbidden'
+		if (error instanceof KubernetesError && error.status === 422) return 'refused'
 		throw error
 	}
 }
@@ -369,6 +406,56 @@ export async function unmentionedNames(
 	return names.filter((name) => !templates.some((template) => template.includes(JSON.stringify(name))))
 }
 
+/** The plain value the template's containers give `variable`; `undefined` where none does. */
+function plainValue(template: PodTemplate, variable: string): string | undefined {
+	return template.spec?.containers?.flatMap(({ env }) => env ?? []).find(({ name, value }) => name === variable && value !== undefined)?.value
+}
+
+/** The template with `value` wherever it gives `variable` a plain one. */
+function withPlainValue(template: PodTemplate, variable: string, value: string): PodTemplate {
+	const { spec } = template
+	if (spec?.containers === undefined) return template
+	const containers = spec.containers.map((container) =>
+		container.env === undefined
+			? container
+			: { ...container, env: container.env.map((entry) => (entry.name === variable && entry.value !== undefined ? { ...entry, value } : entry)) }
+	)
+	return { ...template, spec: { ...spec, containers } }
+}
+
+/**
+ * The highest plain value, compared as text, that the Deployment's template or a version it keeps gives `variable`;
+ * `undefined` where none does.
+ */
+export async function highestPlainValue(
+	client: KubernetesClient,
+	namespace: string,
+	deployment: Deployment,
+	variable: string,
+	signal?: AbortSignal,
+): Promise<string | undefined> {
+	return highestOf(deployment, await ownedReplicaSets(client, namespace, deployment, signal), variable)
+}
+
+function highestOf(
+	deployment: Deployment,
+	kept: Awaited<ReturnType<typeof ownedReplicaSets>>,
+	variable: string,
+): string | undefined {
+	return [deployment.spec.template, ...kept.map((item) => item.spec.template)]
+		.flatMap((version) => plainValue(version, variable) ?? [])
+		.reduce<string | undefined>((most, value) => (most === undefined || value > most ? value : most), undefined)
+}
+
+/**
+ * A variable whose highest value, compared as text, names the version in charge: a version that is put back has to rank
+ * above the one it replaces, so it gets `next` of the highest value any kept version has.
+ */
+export interface RankedVariable {
+	readonly variable: string
+	readonly next: (highest: string) => string
+}
+
 /**
  * Writes the pod template of the Deployment's `revision` back into it, as `kubectl rollout undo --to-revision` does.
  * `'reverted'` once written, or when the Deployment's template is that revision's already: a successor whose
@@ -385,6 +472,10 @@ export async function unmentionedNames(
  * With `from`, only a Deployment whose template carries that annotation is reverted; any other is `'superseded'`, so a
  * caller that decided on an earlier read never takes back a template written since.
  *
+ * With `ranked`, the template comes back with that one variable raised, where it has the variable and does not hold the
+ * highest value already. It is then a version of its own to Kubernetes, which starts new pods for it. A template that
+ * differs from the revision's in that variable alone counts as put back.
+ *
  * UNVERIFIED: that the API server takes a `resourceVersion` in an apply's body as a precondition, and the
  * `revision-history` annotation's form (revisions joined by commas), follow the API reference and the Deployment
  * controller's sources; the first live cluster checks both.
@@ -396,6 +487,7 @@ export async function revertDeployment(
 	revision: string,
 	signal?: AbortSignal,
 	from?: { readonly annotation: string; readonly value: string },
+	ranked?: RankedVariable,
 ): Promise<'reverted' | 'revision_gone' | 'absent' | 'superseded'> {
 	if (!REVISION.test(revision)) throw new Error('revertDeployment: the revision is not a revision number')
 	if (!KUBERNETES_NAME.test(namespace) || !KUBERNETES_NAME.test(name)) throw new Error('revertDeployment: the namespace or name is not a name')
@@ -406,9 +498,17 @@ export async function revertDeployment(
 	if (target === undefined) return 'revision_gone'
 	const template = target.spec.template
 	const labels = Object.fromEntries(Object.entries(template.metadata?.labels ?? {}).filter(([key]) => key !== POD_TEMPLATE_HASH))
-	const restored = { ...template, metadata: { ...template.metadata, labels } }
-	if (canonicalJson(restored) === canonicalJson(deployment.spec.template)) return 'reverted'
+	const kept: PodTemplate = { ...template, metadata: { ...template.metadata, labels } }
+	const current = deployment.spec.template
+	const rank = ranked === undefined ? undefined : plainValue(kept, ranked.variable)
+	const compared = ranked === undefined || rank === undefined ? current : withPlainValue(current, ranked.variable, rank)
+	if (canonicalJson(kept) === canonicalJson(compared)) return 'reverted'
 	if (from !== undefined && templateAnnotation(deployment, from.annotation) !== from.value) return 'superseded'
+	let restored = kept
+	if (ranked !== undefined && rank !== undefined) {
+		const highest = highestOf(deployment, owned, ranked.variable)
+		if (highest !== undefined && highest !== rank) restored = withPlainValue(kept, ranked.variable, ranked.next(highest))
+	}
 	const metadata = {
 		name,
 		namespace,

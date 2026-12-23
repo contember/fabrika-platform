@@ -66,7 +66,9 @@ We will let the Bun serving process keep the schedule when the platform says no 
    within the same bound, so a stopped run keeps its wakes for the next container, as a stopped alarm run does on
    Cloudflare, instead of being killed mid-run and holding its lease until it expires.
 3. **One deploy owns the schedule.** The provider writes `FABRIKA_JOBS_SCHEDULE_GENERATION`, a lowercase UUID that
-   rises with every deploy of the environment (the deploying run's UUIDv7 id serves). The environment's database keeps
+   rises with every deploy of the environment. The deploying run's UUIDv7 id serves, except when a run made later
+   deployed before it (this one waited for an approval, and the later one failed): the provider then writes one above
+   the highest generation deployed, as Google Cloud's does. Azure's writes the id alone so far. The environment's database keeps
    the highest generation seen and the cron keys its deploy declares (`fabrika_job_schedule`, compared as bytes). A
    process whose generation is that one, or higher (it then raises it), reconciles the cron wakes against its declared
    jobs and seeds each job's next fire under `cron:<job>:<expression>`, on boot and on every refresh, all in one
@@ -127,8 +129,9 @@ We will let the Bun serving process keep the schedule when the platform says no 
 - Jobs share the serving process's database pool and CPU with requests, which on Zerops they did not: a crontab line is
   its own process. `FABRIKA_APP_DATABASE_CONNECTIONS` must be sized for the requests and the jobs a container runs at
   once; the job count `sizeDatabase` reads on Zerops (`zeropsJobProcesses`) becomes a per-container one.
-- **Rollout of an existing installation.** None: only the Azure provider writes the variable, and it has no installation
-  yet (its item 3 deploy of the previous release is not built). Zerops keeps the crontab and never writes it, and
+- **Rollout of an existing installation.** None: only the Azure and Google Cloud providers write the variable, and neither
+  has an installation yet. Google Cloud's puts the previous version back itself, with the generation just above the
+  highest one deployed (item 3), as a new rollout that the ended run does not follow; Azure's deploy of the previous release is not built. Zerops keeps the crontab and never writes it, and
   Cloudflare's object keeps its alarm. The variable is additive platform protocol (ADR-0062): an
   older framework ignores it, which item 8 makes a refusal rather than a silent loss of every job.
 - Both variables join `FRAMEWORK_VARIABLE_NAMES`, and the job scrubber's and the managed environment's public names.

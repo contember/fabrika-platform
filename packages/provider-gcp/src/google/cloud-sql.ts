@@ -16,9 +16,12 @@
 //
 // UNVERIFIED, from Google's published references and never called: the create's fields and that they go together (the
 // shared authority with Private Service Connect among them), the states' words, that a missing instance is a 404 and not
-// the 403 Google gives for one the caller may not see, that a taken name is a 409, and the authorities' file.
+// the 403 Google gives for one the caller may not see, that a taken name is a 409, and the authorities' file. Also that
+// the right to read an instance is enough for its recovery times (Google's list of rights leaves that method out), what
+// it answers before the first backup, and that the last of them goes on while no application writes.
 
 import { X509Certificate } from 'node:crypto'
+import { isIPv4 } from 'node:net'
 import { z } from 'zod'
 import { PROJECT_ID, REGION, SQL_INSTANCE, VPC_NETWORK } from './forms'
 import { callBound, GOOGLE_CALL_TIMEOUT_MS, googleClient, type GoogleClientOptions, GoogleError, isNotFound, refusal, sendOnce } from './rest'
@@ -28,6 +31,7 @@ const AUTHORITIES = 'https://storage.googleapis.com/cloudsql-ca-bundles'
 const CERTIFICATE = /-----BEGIN CERTIFICATE-----\r?\n[A-Za-z0-9+/=\r\n]+-----END CERTIFICATE-----/g
 /** An instance's name in Google's own zone, the only host its credential is sent to. */
 const DATABASE_HOST = /^[a-z0-9](?:[a-z0-9-]{0,62}\.){1,8}sql\.goog$/
+export const isDatabaseHost = (host: string): boolean => DATABASE_HOST.test(host)
 
 /** The major version an application's build checks its schema on (`packages/app/src/build-recipe.ts`). */
 export const NAMESPACE_DATABASE_VERSION = 'POSTGRES_18'
@@ -38,7 +42,8 @@ export const NAMESPACE_DATABASE_DISK_GB = 10
 /** Daily backups kept, and the days of the log a restore to a point in time reaches back: the most Enterprise keeps. */
 export const NAMESPACE_DATABASE_BACKUP_DAYS = 7
 
-const PASSWORD = /^[A-Za-z0-9]{32,128}$/
+/** A password this provider makes: 32 to 128 letters and digits. */
+export const PASSWORD = /^[A-Za-z0-9]{32,128}$/
 const LABEL = /^[a-z][a-z0-9_-]{0,62}$/
 const LABEL_VALUE = /^[a-z0-9_-]{1,63}$/
 
@@ -47,8 +52,8 @@ export interface DatabaseInstance {
 	readonly state: 'ready' | 'working' | 'down'
 	readonly region: string
 	readonly labels: Readonly<Record<string, string>>
-	/** Whether Google made the instance's endpoint in the network the client was given. */
-	readonly connected: boolean
+	/** The IPv4 address of the endpoint Google made in the network the client was given; `null` while there is none. */
+	readonly address: string | null
 	/** The name its endpoint answers under and its certificate carries; `null` while Google shows none. */
 	readonly host: string | null
 }
@@ -60,11 +65,19 @@ export interface DatabaseInstanceRequest {
 	readonly password: string
 }
 
+/** In epoch milliseconds: from the first backup kept to the last of the write-ahead log that is stored. */
+export interface RecoveryWindow {
+	readonly fromMs: number
+	readonly toMs: number
+}
+
 export interface CloudSqlClient {
 	/** `null` when there is no instance of that name. */
 	getInstance(name: string, signal?: AbortSignal): Promise<DatabaseInstance | null>
 	/** Asks for a new instance. Google makes it for minutes after its answer, so the caller reads it. */
 	createInstance(name: string, request: DatabaseInstanceRequest, signal?: AbortSignal): Promise<void>
+	/** The moments the instance `name` can be restored between; `null` while Google names none. */
+	readRecoveryWindow(name: string, signal?: AbortSignal): Promise<RecoveryWindow | null>
 	/** The authorities that sign the instances' certificates in `region`, each once, in PEM. */
 	readAuthorities(region: string, signal?: AbortSignal): Promise<readonly string[]>
 }
@@ -93,13 +106,14 @@ const instanceSchema = z.object({
 		}).optional(),
 	}),
 })
+const recoverySchema = z.object({ earliestRecoveryTime: z.string().max(64).optional(), latestRecoveryTime: z.string().max(64).optional() })
 const DOWN: ReadonlySet<string> = new Set(['SUSPENDED', 'PENDING_DELETE', 'FAILED'])
 
 /** The instance's own name over Private Service Connect. */
 function hostOf(names: z.infer<typeof instanceSchema>['dnsNames']): string | null {
 	const own = names?.find(({ connectionType, dnsScope }) => connectionType === 'PRIVATE_SERVICE_CONNECT' && dnsScope !== 'CLUSTER')
 	const host = own?.name.replace(/\.$/, '') ?? ''
-	return DATABASE_HOST.test(host) ? host : null
+	return isDatabaseHost(host) ? host : null
 }
 
 function stateOf(state: string | undefined, activationPolicy: string | undefined): DatabaseInstance['state'] {
@@ -136,7 +150,7 @@ export function cloudSqlClient(
 					state: stateOf(state, settings.activationPolicy),
 					region,
 					labels: settings.userLabels ?? {},
-					connected: endpoints.some((endpoint) => isOurs(endpoint.consumerNetwork) && endpoint.ipAddress !== undefined),
+					address: endpoints.find(({ consumerNetwork, ipAddress }) => isOurs(consumerNetwork) && isIPv4(ipAddress ?? ''))?.ipAddress ?? null,
 					host: hostOf(dnsNames),
 				}
 			} catch (error) {
@@ -193,6 +207,13 @@ export function cloudSqlClient(
 			} catch (error) {
 				if (!(error instanceof GoogleError) || error.status !== 409) throw error
 			}
+		},
+
+		async readRecoveryWindow(name, signal) {
+			const request = { method: 'GET', service: 'cloudSql', path: [...instances, nameOf(name), 'getLatestRecoveryTime'] } as const
+			const { earliestRecoveryTime, latestRecoveryTime } = await google.call('CloudSql.GetLatestRecoveryTime', request, recoverySchema, signal)
+			const [fromMs, toMs] = [Date.parse(earliestRecoveryTime ?? ''), Date.parse(latestRecoveryTime ?? '')]
+			return Number.isNaN(fromMs) || Number.isNaN(toMs) ? null : { fromMs, toMs }
 		},
 
 		async readAuthorities(region, signal) {

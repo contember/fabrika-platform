@@ -23,6 +23,7 @@ import { type CrashEvents, environmentCrashReporter, type ProcessCrashKind, repo
 import { type CapturedEnvironment, captureEnvironment } from './implement/environment.js'
 import { issuerJwks } from './implement/hop.js'
 import { type ContractImplementation, isContractImplementation } from './implement/implement.js'
+import { originServices } from './implement/service-origins.js'
 import { issuerWorkloadTokens, type WorkloadTokenSource } from './implement/workload.js'
 import { type ContractJobs, JOB_CHECK_INTERVAL_MS, type JobRunOptions, type JobRunResult, type ProcessSchedule } from './jobs/runner.js'
 import { makeProcessUndumpable } from './undumpable.js'
@@ -432,7 +433,7 @@ export const scheduledJobs = (jobSchedule: ProcessSchedule | undefined): Pick<Bo
  * The stored files' object storage, when the platform wrote its variables (`openFileObjectStore`): an S3-compatible one,
  * path-style unless `FABRIKA_APP_STORAGE_ADDRESSING=virtual`, with the key pair, or with
  * `FABRIKA_APP_STORAGE_CREDENTIALS=container` the task's own short-lived credentials; or Azure Blob Storage with
- * `managed-identity`, the container's identity. Where those credentials are asked for is among the captured framework
+ * `managed-identity`, the container's identity, or Cloud Storage with `workload-identity`, the pod's service account. Where those credentials are asked for is among the captured framework
  * variables (`CONTAINER_CREDENTIAL_VARIABLES`), out of application code's reach. A partial set, or a value of a form no
  * store takes, stops the boot. The credentials are never quoted in a message.
  */
@@ -589,6 +590,7 @@ async function startContractServer(
 		localEmailProviders: LOCAL_EMAIL_PROVIDERS,
 		connections: databaseConnections(environment.framework[DATABASE_CONNECTIONS]) ?? DEFAULT_DATABASE_CONNECTIONS,
 		projectWakes: wakes.project,
+		...originServices(environment.framework),
 		...scheduledJobs(jobSchedule),
 		...(operationsFetch === undefined ? {} : { operationsFetch }),
 	})
@@ -700,6 +702,7 @@ export async function runContractJob(
 			presentsClientCertificates: true,
 			requireProxySecret: true,
 			localEmailProviders: LOCAL_EMAIL_PROVIDERS,
+			...originServices(environment.framework),
 			// ClamAV on PATH, as the provider's build installs it for a `scan: true` file kind; missing, the scan fails closed.
 			scanner: clamscanScanner(),
 		})

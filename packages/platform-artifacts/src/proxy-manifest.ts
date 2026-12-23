@@ -115,11 +115,12 @@ export const platformProxyManifestTemplate = (): PlatformProxyManifestTemplate =
 /** Repo-relative path of the committed template. */
 export const PLATFORM_PROXY_MANIFEST_PATH = 'packages/provider-zerops/src/installation/generated/platform-proxy-manifest.ts'
 /**
- * The same template, committed into the AWS and the Azure provider too: their installations resolve the platform
- * proxy's manifest from it, and no provider bundle imports another's.
+ * The same template, committed into the AWS, the Azure and the Google Cloud provider too: their installations resolve the
+ * platform proxy's manifest from it, and no provider bundle imports another's.
  */
 export const AWS_PLATFORM_PROXY_MANIFEST_PATH = 'packages/provider-aws/src/installation/generated/platform-proxy-manifest.ts'
 export const AZURE_PLATFORM_PROXY_MANIFEST_PATH = 'packages/provider-azure/src/installation/generated/platform-proxy-manifest.ts'
+export const GCP_PLATFORM_PROXY_MANIFEST_PATH = 'packages/provider-gcp/src/installation/generated/platform-proxy-manifest.ts'
 
 /**
  * Distinct, legal stand-in hosts, used only to prove the template resolves. A failure under these is the

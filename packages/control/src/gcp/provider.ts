@@ -26,6 +26,8 @@
 // - `FABRIKA_GCP_CERTIFICATE_MAP`: the certificate map that balancer serves; each application's host gets an entry in it.
 // - `FABRIKA_GCP_INSTALLATION_HOSTS` (comma-separated): the installation's own hosts, which no application is given.
 // - `FABRIKA_GCP_NETWORK`: the installation's VPC network, by name, which a namespace's database is reached from.
+// - `FABRIKA_GCP_DATABASE_RANGE` (an IPv4 block): where every database's endpoint is, the platform's own among them. An
+//   application's pods are kept out of it, but for their own namespace's database.
 // - `FABRIKA_GCP_DATABASE_KEY` (64 hexadecimal digits): what the passwords of the namespaces' databases are derived from.
 //   A credential, and one that must never change while such a database lives.
 
@@ -99,6 +101,7 @@ export function gcpControlProvider(source: Record<string, string | undefined>, s
 		gateway: namespaced(source, 'FABRIKA_GCP_GATEWAY'),
 		network: required(source, 'FABRIKA_GCP_NETWORK'),
 		databaseKey: required(source, 'FABRIKA_GCP_DATABASE_KEY'),
+		databaseRange: required(source, 'FABRIKA_GCP_DATABASE_RANGE'),
 		certificateMap: required(source, 'FABRIKA_GCP_CERTIFICATE_MAP'),
 		installationHosts: required(source, 'FABRIKA_GCP_INSTALLATION_HOSTS').split(',').map((host) => host.trim()),
 		source: sourcePort,

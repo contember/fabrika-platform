@@ -9,13 +9,18 @@
 //   namespace, IAM's keys among them, and none of the cluster's.
 // - RBAC cannot say which namespaces Control may create or bind its role in, so an admission policy does: only one named
 //   as an application namespace's, never `kube-system` or the platform's. It also holds the binding to Control itself.
-//   The policy comes before Control's rights, so there is no moment when they are wider.
+//   The policy is written before Control's rights, but the API server enforces a new one only some time after it took it.
+//   On a first install Control does not run yet; `apply.ts` starts it once the policy refuses `GCP_CONTROL_PROBE`.
 // - The rights are the calls the provider makes and no other. A client or a step that makes a new kind of call needs its
 //   rule here; the tests' cluster refuses a call without one (`helpers/control-rights.ts`).
 //
-// UNVERIFIED: that GKE Autopilot takes each object as rendered, that the policy sees Control's writes as the expressions
+// The deployer, the account the sidecar's workflow upgrades as, is the cluster's administrator: an upgrade writes all of
+// this. Google's own roles could say the same, but only together with the right to change or delete the cluster itself.
+//
+// UNVERIFIED: that GKE Autopilot takes each object as rendered, the binding of `cluster-admin` among them, and names a
+// Google service account by its address, that the policy sees Control's writes as the expressions
 // read them, and that the Gateway comes up with the named address, the certificate map and the TLS policy together. No
-// cluster was used, and no command applies this yet.
+// cluster was used.
 
 import {
 	type AccessRule,
@@ -23,7 +28,7 @@ import {
 	admissionPolicyBindingAddress,
 	admissionPolicyBindingObject,
 	admissionPolicyObject,
-	applyObject,
+	clusterAdministratorObject,
 	clusterRoleAddress,
 	clusterRoleBindingAddress,
 	clusterRoleBindingObject,
@@ -34,7 +39,6 @@ import {
 	httpRouteAddress,
 	httpsRedirectObject,
 	type KubernetesAddress,
-	type KubernetesClient,
 	namespaceAddress,
 	namespaceObject,
 	networkPolicyAddress,
@@ -47,6 +51,7 @@ import { GCP_GATEWAY_NAME, type GcpCoordinates } from './coordinates'
 
 /** Control's role in the whole cluster, its binding and the admission policy that narrows it. */
 const CONTROL_ROLE = 'fabrika-control'
+const DEPLOYER_BINDING = 'fabrika-deployer'
 /** The balancer's class: Google's global external Application Load Balancer. */
 const GATEWAY_CLASS = 'gke-l7-global-external-managed'
 /** The Gateway's plain HTTP listener, which only the redirect attaches to. */
@@ -64,8 +69,10 @@ export const GCP_CONTROL_CLUSTER_RULES: readonly AccessRule[] = [
 /** What Control may do in an application namespace. A server-side apply takes `patch`, and `create` when the object is new. */
 export const GCP_CONTROL_NAMESPACE_RULES: readonly AccessRule[] = [
 	{ group: '', resources: ['secrets'], verbs: ['create', 'delete', 'get', 'list', 'patch'] },
-	{ group: '', resources: ['services'], verbs: ['create', 'get', 'patch'] },
-	{ group: 'apps', resources: ['deployments'], verbs: ['create', 'get', 'patch'] },
+	// The deletes are for a private service its application no longer declares.
+	{ group: '', resources: ['services'], verbs: ['create', 'delete', 'get', 'patch'] },
+	{ group: '', resources: ['serviceaccounts'], verbs: ['create', 'patch'] },
+	{ group: 'apps', resources: ['deployments'], verbs: ['create', 'delete', 'get', 'patch'] },
 	{ group: 'apps', resources: ['replicasets'], verbs: ['list'] },
 	{ group: 'batch', resources: ['jobs'], verbs: ['create', 'get', 'list'] },
 	{ group: 'networking.k8s.io', resources: ['networkpolicies'], verbs: ['create', 'get', 'patch'] },
@@ -190,11 +197,17 @@ export function gcpClusterObjects(coordinates: GcpCoordinates): readonly GcpClus
 			object: denyIngressPolicy({ namespace, name: GCP_DENY_POLICY }),
 		},
 		...controlAccess(coordinates.control),
+		{
+			operation: 'ClusterRoleBindings.Apply',
+			address: clusterRoleBindingAddress(DEPLOYER_BINDING),
+			object: clusterAdministratorObject(DEPLOYER_BINDING, LABELS, coordinates.deployer.serviceAccount),
+		},
 		...gateway(coordinates),
 	]
 }
 
-/** Applies the installation's objects, one after another; a second time changes nothing. The first failure ends it. */
-export async function applyGcpClusterObjects(kubernetes: KubernetesClient, coordinates: GcpCoordinates, signal: AbortSignal): Promise<void> {
-	for (const { operation, address, object } of gcpClusterObjects(coordinates)) await applyObject(kubernetes, operation, address, object, signal)
-}
+/**
+ * A namespace Control may not make, and only its name is why: everything else of it is as Control writes one. Asked for
+ * as Control in a dry run, so it is never there.
+ */
+export const GCP_CONTROL_PROBE: Readonly<Record<string, unknown>> = namespaceObject({ name: 'fabrika-probe', labels: LABELS })

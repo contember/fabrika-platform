@@ -3,11 +3,13 @@
 // to the endpoint the platform names in `IDENTITY_ENDPOINT`, with the header value it names in `IDENTITY_HEADER`, for one
 // resource; the token is held until shortly before it expires. Nothing here logs or quotes a token, the header value or
 // the endpoint. `@fabrika/provider-azure` imports this module alone (`@fabrika/platform-node/azure-identity`), so it
-// imports nothing.
+// imports no more than the bounded read.
 //
 // UNVERIFIED: the endpoint's protocol (the two variables, `api-version=2019-08-01`, the `X-IDENTITY-HEADER` header, the
 // answer's `access_token` and `expires_on` in epoch seconds) follows Microsoft's reference for Container Apps and App
 // Service; none of it was checked in a running container app.
+
+import { boundedText } from './bounded-text'
 
 /** Where the bearer of the next request comes from. */
 export interface AzureTokenSource {
@@ -84,31 +86,6 @@ export function isIdentityEndpoint(endpoint: string): boolean {
 	return host === 'localhost' || host === '[::1]' || /^127(?:\.\d{1,3}){3}$/.test(host) || /^169\.254(?:\.\d{1,3}){2}$/.test(host)
 }
 
-/** The answer's text, read until `MAX_TOKEN_ANSWER_BYTES` and no further: `null` past it. */
-async function boundedText(response: Response): Promise<string | null> {
-	if (response.body === null) return ''
-	const reader = response.body.getReader()
-	const chunks: Uint8Array[] = []
-	let size = 0
-	for (;;) {
-		const { done, value } = await reader.read()
-		if (done) break
-		size += value.byteLength
-		if (size > MAX_TOKEN_ANSWER_BYTES) {
-			await reader.cancel().catch(() => {})
-			return null
-		}
-		chunks.push(value)
-	}
-	const bytes = new Uint8Array(size)
-	let offset = 0
-	for (const chunk of chunks) {
-		bytes.set(chunk, offset)
-		offset += chunk.byteLength
-	}
-	return new TextDecoder().decode(bytes)
-}
-
 /** The endpoint's answer, strictly: a bearer `access_token` and `expires_on` in epoch seconds, a number or its digits. */
 function parseToken(text: string): HeldToken | null {
 	let body: unknown
@@ -177,7 +154,7 @@ export function managedIdentityTokens(options: ManagedIdentityOptions): AzureTok
 				await response.body?.cancel().catch(() => {})
 				throw new Error(`the managed identity endpoint answered ${response.status}`)
 			}
-			const text = await boundedText(response)
+			const text = await boundedText(response, MAX_TOKEN_ANSWER_BYTES)
 			const parsed = text === null ? null : parseToken(text)
 			if (parsed === null) throw new Error('the managed identity endpoint answered no token')
 			return parsed

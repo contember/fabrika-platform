@@ -156,6 +156,16 @@ registry. The platform writes and owns the container; the application reaches it
 9. **Other providers and older pins.**
    - **Providers.** The control provider declares whether it serves services. Control refuses a contract with
      `services` for a provider that does not, before the clone (Zerops, AWS and Azure today).
+   - **Google Cloud** runs the image as a Deployment in the environment's namespace, from pin `0.9.0-dev.110` on. The
+     server finds it by `FABRIKA_SERVICE_ORIGINS`.
+     - Its NetworkPolicy admits the application's server alone and lets the pods reach nothing. There is no hop secret:
+       the network is what refuses anyone else.
+     - `maxInstances` pods run all the time, since nothing there starts one on a call.
+     - It refuses what it cannot keep: declared egress, because a NetworkPolicy knows no host names, and a private ECR
+       image, which its nodes cannot read. The image must run as a user other than root.
+     - The service changes before the migrations and the server, so an image that cannot start fails the deploy with the
+       data untouched. Until the server's rollout ends the old version calls the new image, and a rollout that is put
+       back leaves the new image in place. The service's address does not depend on the declared port.
    - **Older pins.** On Cloudflare, `assertCloudflareContract` also refuses `services` on a pin below the gate, in
      Control and in the deployer.
 10. **Local.** The local composition binds the service object as a deploy does, but the local run starts no

@@ -30,6 +30,7 @@ const variables: Readonly<Record<string, string>> = {
 	FABRIKA_GCP_CONTROL_SERVICE_ACCOUNT: 'fabrika/control',
 	FABRIKA_GCP_NETWORK: 'fabrika',
 	FABRIKA_GCP_DATABASE_KEY: '5'.repeat(64),
+	FABRIKA_GCP_DATABASE_RANGE: '10.64.16.0/24',
 	FABRIKA_GCP_CERTIFICATE_MAP: 'fabrika',
 	FABRIKA_GCP_INSTALLATION_HOSTS: 'iam.example.com, console.example.com',
 }
@@ -80,9 +81,18 @@ describe('the Google Cloud composition', () => {
 			buildServiceAccount: 'fabrika-build@fabrika-prod.iam.gserviceaccount.com',
 			sourcesBucket: 'fabrika-prod-sources',
 			buildLogsBucket: 'fabrika-prod-build-logs',
+			runLogsBucket: 'fabrika-prod-run-logs',
+			operationsBucket: 'fabrika-prod-operations',
+			databaseInstance: 'fabrika-platform',
+			databaseRange: '10.64.16.0/24',
+			credentialsSecret: 'fabrika-platform',
 			certificateMap: 'fabrika',
 			balancer: { name: 'fabrika-balancer', address: '203.0.113.7', sslPolicy: 'fabrika-balancer' },
 			control: { namespace: 'fabrika', serviceAccount: 'control' },
+			deployer: {
+				serviceAccount: 'fabrika-deployer@fabrika-prod.iam.gserviceaccount.com',
+				identityPool: 'projects/123456789012/locations/global/workloadIdentityPools/fabrika-deployer',
+			},
 		})
 		expect(variables).toMatchObject(named)
 		for (const name of Object.keys(named)) {

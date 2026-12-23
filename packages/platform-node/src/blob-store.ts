@@ -1,23 +1,26 @@
 // Which object store the variables of a platform service or an application name: Azure Blob Storage with the container's
-// managed identity, or an S3-compatible one. Control's run logs, Operations' payloads and an application's files open
-// theirs here, so none of them names a cloud.
+// managed identity, Cloud Storage with the pod's service account, or an S3-compatible one. Control's run logs, Operations'
+// payloads and an application's files open theirs here, so none of them names a cloud.
 
 import type { BlobStore, FileObjectStore } from '@fabrika/platform'
 import { AzureBlobStore, MANAGED_IDENTITY_CREDENTIALS, parseAzureStorageConnection } from './blob-azure'
+import { GoogleBlobStore, parseGoogleStorageConnection, WORKLOAD_IDENTITY_CREDENTIALS } from './blob-google'
 import { S3BlobStore } from './blob-s3'
 import { parseStorageConnection, StorageConnectionError, type StorageConnectionOptions } from './storage-connection'
 
 type Variables = Readonly<Record<string, string | undefined>>
 
 /** `source` is also the container's own environment, which names its credentials' endpoint. */
-function open(source: Variables, prefix: string, options: StorageConnectionOptions): AzureBlobStore | S3BlobStore | undefined {
+function open(source: Variables, prefix: string, options: StorageConnectionOptions): (BlobStore & FileObjectStore) | undefined {
 	const mode = source[`${prefix}_CREDENTIALS`]?.trim() ?? ''
 	if (mode === MANAGED_IDENTITY_CREDENTIALS) {
 		return AzureBlobStore.open(parseAzureStorageConnection(source, prefix, source), source)
 	}
-	// Refused here: the S3 parser would name its own two modes alone, and an operator on Azure needs the third.
+	if (mode === WORKLOAD_IDENTITY_CREDENTIALS) return GoogleBlobStore.open(parseGoogleStorageConnection(source, prefix))
+	// Refused here: the S3 parser would name its own two modes alone, and an operator on another cloud needs its own.
 	if (mode !== '' && mode !== 'static' && mode !== 'container') {
-		throw new StorageConnectionError([`${prefix}_CREDENTIALS is 'static', 'container' or '${MANAGED_IDENTITY_CREDENTIALS}'`])
+		const modes = `'static', 'container', '${MANAGED_IDENTITY_CREDENTIALS}' or '${WORKLOAD_IDENTITY_CREDENTIALS}'`
+		throw new StorageConnectionError([`${prefix}_CREDENTIALS is ${modes}`])
 	}
 	const connection = parseStorageConnection(source, prefix, { ...options, environment: source })
 	return connection === undefined ? undefined : S3BlobStore.open(connection)

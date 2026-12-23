@@ -6,7 +6,8 @@ are decided ([ADR-0101](../decisions/0101-the-google-cloud-provider-runs-on-gke-
 Autopilot, no SDK), and the provider is being built against fakes ([the checklist](#b-the-google-cloud-package-in-order)
 says how far), so "Open questions before any code" now reads as the questions the first test installation settles. Not
 decided as a platform target. The prerequisites every cloud shares, and how Google Cloud
-compares with AWS and Azure, are in [Fabrika on the big three clouds](cloud-providers.md); this page holds what is true
+compares with AWS and Azure, are in [Fabrika on the big three clouds](cloud-providers.md); what never ran and what the
+first installation must check is in [`gcp-platform.md`](../reference/gcp-platform.md); this page holds what is true
 of Google Cloud.
 
 ## The short answer
@@ -45,7 +46,7 @@ were not readable.
 | Private network trust (ADR-0022 rule 5)   | Everything in a project reaches every port                   | NetworkPolicy: an application's pods admit traffic only from their namespace proxy's pods               | Cloud Run internal ingress with invoker IAM                                         |
 | Public entry and TLS                      | Project L7 balancer, Zerops subdomain or custom domain       | Gateway API `gke-l7-global-external-managed`, Certificate Manager, an HTTPRoute per proxy host          | Ingress `ManagedCertificate`, domain mapping                                        |
 | PostgreSQL                                | Managed `postgresql:single@18` / `ha@18` service             | Cloud SQL for PostgreSQL 18, Enterprise edition, `db-custom-1-3840`, private IP, shared CA              | AlloyDB, shared-core tiers, Enterprise Plus (until 35-day PITR is asked for)        |
-| Object storage                            | Zerops object storage (MinIO), static keys                   | Cloud Storage through its XML API with an HMAC key first; a native adapter on the JSON API later        | Signed-URL uploads from browsers (unused)                                           |
+| Object storage                            | Zerops object storage (MinIO), static keys                   | Cloud Storage through its XML API, a native adapter with the pod's own token                            | Signed-URL uploads from browsers (unused)                                           |
 | Outbound email (ADR-0019)                 | An adapter (Postmark, Resend, …) or Control's relay          | The same adapters; Google Cloud has no transactional email service                                      |                                                                                     |
 | Cron (`run.crontab`)                      | Zerops crontab in the container                              | The serving process keeps cron wakes (shared prerequisite N7)                                           | A CronJob per cron job (fallback)                                                   |
 | Service logs                              | Zerops project log service                                   | Cloud Logging (first 50 GiB a project free, 30 days in `_Default`)                                      |                                                                                     |
@@ -158,20 +159,15 @@ previous pod template back, which is the circuit breaker ECS has built in. Cance
 - **Shared-core tiers (rejected).** `db-g1-small` has no SLA and 50 connections. **AlloyDB (rejected)**: its smallest
   shape is about $110 a month before storage.
 
-### Files: Cloud Storage, XML API first
+### Files: Cloud Storage, a native store
 
-Fabrika's S3 store uses only what the XML API documents: a HEAD, a streamed PUT (multipart for a large body), a GET
-with `If-Match` on the ETag, and a DELETE (`packages/platform-node/src/blob-s3.ts`). The XML API signs with
-`AWS4-HMAC-SHA256` and an HMAC key ([signatures](https://docs.cloud.google.com/storage/docs/authentication/signatures)),
-so the existing store should work against `https://storage.googleapis.com` with an HMAC key of the installation's
-storage service account. That is the first version; `blob-s3.test.ts` against a real bucket is its acceptance.
-
-Two reasons to plan a native adapter on the JSON API with Workload Identity tokens: an HMAC key is a long-lived secret
-(at most 10 per service account, no expiry, [HMAC keys](https://docs.cloud.google.com/storage/docs/authentication/hmackeys)),
-and an organization policy can forbid HMAC keys outright. Writes with a precondition need `x-goog-if-generation-match`
-on Cloud Storage; `If-None-Match: *` and `If-Match` on a write are not documented
-([preconditions](https://docs.cloud.google.com/storage/docs/request-preconditions)). Fabrika's store does not send them
-today (it checks with a HEAD), so this matters only if the store ever moves to conditional writes. Soft delete keeps
+Built: `GoogleBlobStore` (`packages/platform-node/src/blob-google.ts`) over the XML API with the pod's own token. The S3
+store with an HMAC key was the first plan. Such a key is a long-lived secret (at most 10 per service account, no expiry,
+[HMAC keys](https://docs.cloud.google.com/storage/docs/authentication/hmackeys)), and an organization policy can forbid
+it outright. A write that must not replace an object sends `x-goog-if-generation-match: 0`; `If-None-Match: *` and
+`If-Match` on a write are not documented
+([preconditions](https://docs.cloud.google.com/storage/docs/request-preconditions)), nor is when a resumable upload
+checks the condition. Soft delete keeps
 deleted objects 7 days by default (billed); object versioning and lifecycle rules give files their backup.
 
 ### Secrets: Kubernetes Secrets
@@ -217,7 +213,7 @@ from the right.
 | ------------------------------ | ---------------------------------------------------------------------------------- |
 | PostgreSQL                     | Daily backups kept 1–365; PITR up to 7 days (Enterprise) or 35 (Enterprise Plus)   |
 | A restore                      | A clone or restore into an instance; the same repoint step as on AWS               |
-| Before a destructive migration | An on-demand backup (`backupRuns.insert`) from `backupBeforeMigrations` (N11)      |
+| Before a destructive migration | A wait until the moment before it can be restored to (`gcpRestorePoint`, N11)      |
 | Files                          | Object versioning and lifecycle rules; soft delete keeps deleted objects 7–90 days |
 | The backup view (`backups`)    | The instance's backup configuration and the list of backup runs                    |
 
@@ -227,14 +223,14 @@ from the right.
 
 All of [the shared list](cloud-providers.md#the-shared-prerequisites) except N6 in the first version. For Google Cloud
 in particular: N2's part writer is a resumable upload session; N3's image is `linux/amd64` and carries the Cloud SQL
-authorities of the region; N5's store is the S3 one pointed at the XML API with an HMAC key.
+authorities of the region; the store is the native one above.
 
 ### B. The Google Cloud package, in order
 
 Steps 1 and 2 have their packages (`packages/kubernetes` and `packages/provider-gcp`, both private until the provider
 can deploy), steps 3, 4, 6 and 7 are built, of step 5 the token source, the transport, its fake and the Cloud Build
-client are, and of step 8 `src/deploy.ts` and a first `src/control.ts`: applications without jobs or files, no migration
-that needs a backup first, and none deployed before the check below. Of step 9 the `cheap` namespace is: the Kubernetes namespace, its policy and the claims (`src/namespace.ts`), the proxy, its hosts' certificates and the balancer's routes (`src/proxy-republish.ts`), and the database instance (`src/namespace-database.ts`), which a deploy connects its application to (`src/application-database.ts`). Of step 10 the infrastructure is, as a written OpenTofu module nobody has applied (`tofu/installation/`), and so are the objects in the cluster, Control's rights and the Gateway among them (`src/installation/cluster.ts`), which no command applies yet. Step 11 is there, and no installation runs it. Step 5 needs no Artifact Registry client: a build's results carry the digest of the image it pushed. Where the
+client are, and of step 8 `src/deploy.ts` and a first `src/control.ts`, an application's private service among its objects
+(`src/private-service.ts`), and none deployed before the check below. Of step 9 the `cheap` namespace is: the Kubernetes namespace, its policy and the claims (`src/namespace.ts`), the proxy, its hosts' certificates and the balancer's routes (`src/proxy-republish.ts`), and the database instance (`src/namespace-database.ts`), which a deploy connects its application to (`src/application-database.ts`). Of step 10 the infrastructure is, as a written OpenTofu module nobody has applied (`tofu/installation/`), and so are the objects in the cluster, Control's rights and the Gateway among them (`src/installation/cluster.ts`), and IAM, Control and Operations rendered for it (`src/installation/platform-services.ts`), with their buckets and the database they share (`src/installation/platform-database.ts`). The run that applies all of it is written too (`src/installation/apply.ts`), so is the build of its images (`src/installation/images.ts`), and `platform install`, `upgrade` and `admin` run them (`src/installation/index.ts`), with `init` for the sidecar that upgrades from then on (`src/installation/init.ts`), against no project yet. Step 11 is there, and no installation runs it. Step 5 needs no Artifact Registry client: a build's results carry the digest of the image it pushed. Where the
 AWS and Azure providers, built since this page was written, learned something this list did not know, their code wins: an environment's own resources are derived from its ids and never registered, and a marker is
 recorded before each submitting call.
 
@@ -300,6 +296,13 @@ And before the first application with a database:
 - **The region's file of authorities** (`storage.googleapis.com/cloudsql-ca-bundles/<region>.pem`) verifies the instance, and
   fits an image's recipe, which takes 32 KB in all. An image keeps the file it was built with: Google replaces an instance's
   certificate every year under the same authorities, and a new authority needs the applications deployed again.
+- **The recovery times.** Control's right to read an instance must be enough for `getLatestRecoveryTime`: Google's list of
+  rights leaves the method out. The latest time must go on on an instance nobody writes to, and pass a given moment within
+  15 minutes, or migrations that may change stored data never run. What Google answers before the instance's first backup
+  must be an empty window: a refusal (a 4xx) there would fail the first such deploy at once, with a text about rights.
+- **A private service reaches nothing.** From its pod the web, the metadata server (`169.254.169.254`), a name server, the
+  namespace's database and the application itself must all be out of reach, and from another application's pod the
+  service must be. The node's probes must still reach it.
 - **How long a new instance takes.** The first deploy that needs it waits 15 minutes, once; after that no deploy waits, and
   the namespace's page says the instance is late.
 
@@ -317,7 +320,7 @@ And before the first application with a database:
 | Cloud SQL: shared CA, roles, connection budget, backup before migration, restore runbook |       3–5 |            3 |
 | Namespaces: namespaces, NetworkPolicy, proxy, Gateway routes, certificates, claims       |      6–10 |  4 (`cheap`) |
 | Installation: Terraform, install/deploy/upgrade, RBAC and IAM, federation, guide         |     10–14 |            7 |
-| Native Cloud Storage adapter (when HMAC keys are refused), backup view, observability    |       4–6 |            0 |
+| Native Cloud Storage adapter (built), backup view, observability                         |       4–6 |            0 |
 | Live bring-up, `gcp-platform.md`, ADR                                                    |      8–12 |            6 |
 | **Google Cloud package total**                                                           | **53–81** |     **≈ 41** |
 
@@ -357,7 +360,10 @@ full vCPU. A second installation on the same billing account adds the cluster fe
 
 ## Open questions before any code
 
-- Do the existing S3 store's calls all work against the XML API with an HMAC key (`blob-s3.test.ts` against a bucket)?
+- When does a resumable upload check the condition it was opened with? Open two sessions under one key before either
+  finishes, against a bucket: the second to finish must be refused. Two writes one after the other do not show it.
+- Does a project's list show a bucket right after its create, and does Google take a right for a Kubernetes service
+  account that does not exist yet (`google/storage-buckets.ts`, `application-files.ts`)?
 - Does `verify-full` hold against Cloud SQL's shared CA over Private Service Connect from Autopilot?
 - What are the europe-west3 prices of Autopilot, Cloud SQL and the balancer?
 - How does the balancer's `X-Forwarded-For` look at the pod behind a Gateway, and which entry is the client?

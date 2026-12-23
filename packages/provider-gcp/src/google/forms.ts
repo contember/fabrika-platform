@@ -24,6 +24,8 @@ export const ARTIFACT_REPOSITORY = /^[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?$/
 export const BUCKET = /^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$/
 /** A service account's address in a project: `<6 to 30 characters>@<project>.iam.gserviceaccount.com`. */
 export const SERVICE_ACCOUNT = /^[a-z][a-z0-9-]{4,28}[a-z0-9]@[a-z][a-z0-9-]{4,28}[a-z0-9]\.iam\.gserviceaccount\.com$/
+/** A workload identity pool: `projects/<number>/locations/global/workloadIdentityPools/<pool>`. Google takes the project's number here, not its id. */
+export const IDENTITY_POOL = /^projects\/[1-9][0-9]{0,18}\/locations\/global\/workloadIdentityPools\/[a-z][a-z0-9-]{2,30}[a-z0-9]$/
 /** One version of a Secret Manager secret, by number: `projects/<project>/secrets/<secret>/versions/<n>`, never `latest`. */
 export const SECRET_VERSION = /^projects\/[a-z0-9-]{1,30}\/secrets\/[A-Za-z0-9_-]{1,255}\/versions\/[1-9]\d{0,9}$/
 /** The name of a Certificate Manager resource, the installation's certificate map included. */
@@ -32,6 +34,8 @@ export const CERTIFICATE_RESOURCE = /^[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?$/
 export const HOST = /^(?=.{4,253}$)(?!.*\.[0-9]+$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])$/
 /** A Cloud SQL instance's name: with a project's id of 30 characters it stays under the 98 Google takes for both. */
 export const SQL_INSTANCE = /^[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?$/
+/** A secret's name in Secret Manager, a letter first as every name the installation gives. */
+export const SECRET_NAME = /^[a-z][a-z0-9-]{0,254}$/
 /** A VPC network's name. */
 export const VPC_NETWORK = /^[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?$/
 /** An image's digest. */

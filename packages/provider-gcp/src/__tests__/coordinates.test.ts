@@ -32,15 +32,38 @@ describe('the coordinates', () => {
 		expect(refusal(withPayload({ balancer: { ...COORDINATES.balancer, address: '2001:db8::1' } }))).toContain('payload.balancer.address')
 	})
 
-	test("refuse one bucket for the sources and the logs, and another project's build account", () => {
+	test("refuse a databases' range that is no block, or most of the internet", () => {
+		for (const databaseRange of ['10.64.16.0', '0.0.0.0/0', 'fd00::/64']) {
+			expect(refusal(withPayload({ databaseRange }))).toBe('gcp: the coordinates are refused at payload.databaseRange')
+		}
+	})
+
+	test("refuse one bucket named twice, and another project's build account", () => {
 		expect(refusal(withPayload({ buildLogsBucket: COORDINATES.sourcesBucket }))).toContain('payload.buildLogsBucket')
+		expect(refusal(withPayload({ runLogsBucket: COORDINATES.buildLogsBucket }))).toContain('payload.runLogsBucket')
+		expect(refusal(withPayload({ operationsBucket: COORDINATES.runLogsBucket }))).toContain('payload.operationsBucket')
 		expect(refusal(withPayload({ buildServiceAccount: 'fabrika-build@other-project.iam.gserviceaccount.com' }))).toContain(
 			'payload.buildServiceAccount',
 		)
 	})
 
-	test("refuse a namespace of Control's that an application's could take", () => {
+	test("refuse another project's deployer, one that is the builds' account, and a pool that is none", () => {
+		const { deployer } = COORDINATES
+		for (const serviceAccount of ['fabrika-deployer@other-project.iam.gserviceaccount.com', COORDINATES.buildServiceAccount]) {
+			expect(refusal(withPayload({ deployer: { ...deployer, serviceAccount } }))).toContain('payload.deployer.serviceAccount')
+		}
+		expect(refusal(withPayload({ deployer: { ...deployer, identityPool: 'fabrika-deployer' } }))).toContain('payload.deployer.identityPool')
+	})
+
+	test("refuse a namespace of Control's and a database that an application's namespace could take", () => {
+		expect(refusal(withPayload({ databaseInstance: 'n6-shared-prod' }))).toContain('payload.databaseInstance')
 		expect(refusal(withPayload({ control: { namespace: 'n6-shared-prod', serviceAccount: 'control' } }))).toContain('payload.control.namespace')
+	})
+
+	test("refuse an account of Control's that another pod of its namespace runs as", () => {
+		for (const serviceAccount of ['default', 'iam', 'operations', 'proxy']) {
+			expect(refusal(withPayload({ control: { namespace: 'fabrika', serviceAccount } }))).toContain('payload.control.serviceAccount')
+		}
 	})
 
 	test('are read from what tofu prints, other outputs ignored', () => {

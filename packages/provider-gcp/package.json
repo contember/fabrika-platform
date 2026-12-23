@@ -8,17 +8,25 @@
 			"bun": "./src/index.ts",
 			"types": "./src/index.ts",
 			"default": "./src/index.ts"
+		},
+		"./installation": {
+			"bun": "./src/installation/index.ts",
+			"types": "./src/installation/index.ts",
+			"default": "./src/installation/index.ts"
 		}
 	},
 	"scripts": {
 		"typecheck": "tsrs --build tsconfig.test.json",
 		"test": "bun test",
+		"platform-image:check": "bun src/__tests__/helpers/platform-image-check.ts",
 		"tofu:check": "FABRIKA_TEST_TOFU_BIN=tofu bun test src/tofu/__tests__/tofu.live.test.ts"
 	},
 	"dependencies": {
 		"zod": "^3.25.76",
 		"@fabrika/app": "workspace:*",
 		"@fabrika/auth-core": "workspace:*",
+		"@fabrika/email": "workspace:*",
+		"@fabrika/installation-init": "workspace:*",
 		"@fabrika/kubernetes": "workspace:*",
 		"@fabrika/platform-node": "workspace:*",
 		"@fabrika/provider-contract": "workspace:*",

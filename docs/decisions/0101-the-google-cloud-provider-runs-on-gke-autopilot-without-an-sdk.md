@@ -67,12 +67,13 @@ We will build the Google Cloud provider on GKE Autopilot, with code of our own f
    Fabrika namespace (ADR-0014) is a Kubernetes namespace with a default-deny NetworkPolicy; an application's pods admit
    traffic only from their namespace proxy's pods, on the application's port. An application environment is a
    Deployment behind a ClusterIP Service. Its pods run under a service account of their own namespace that holds no
-   Google role and no RBAC binding, with `automountServiceAccountToken: false`; no Google role is ever granted to a
+   RBAC binding and no Google role but, with files, the one on their bucket, with `automountServiceAccountToken: false`; no Google role is ever granted to a
    principal set that takes in a namespace's service accounts. Its migration is a Job with the new image, run to completion before the
    Deployment changes; a failed Job fails the run and changes nothing that serves. The Deployment rolls with
    `maxUnavailable: 0` and the contract's health endpoint as its readiness probe. A rollout that fails (past its
    progress deadline, or a pod that never gets ready) is reverted by Control, which writes the previous pod template
-   back, because Kubernetes does not roll back by itself. Cancellation never implies a revert (ADR-0044).
+   back, because Kubernetes does not roll back by itself. The one change to that template is the generation of its jobs'
+   schedule, raised above the failed version's (ADR-0080). Cancellation never implies a revert (ADR-0044).
 2. **The Kubernetes half is a neutral package**, `@fabrika/kubernetes`, private while only this provider uses it: the
    client over the in-cluster service account (the projected token read again before each request, because the kubelet
    rotates it; the cluster's CA; no kubeconfig), the renderers of what Fabrika writes (Namespace, Deployment, Service,
@@ -94,10 +95,12 @@ We will build the Google Cloud provider on GKE Autopilot, with code of our own f
 5. **An application's secrets are a Kubernetes Secret in its namespace**, written by Control per run and read as the
    container's environment, so a changed secret takes effect with the next rollout. The provisioning credential is in a
    Secret only the migration Job mounts.
-6. **The installation is an OpenTofu module** with the Google provider, applied by the operator's pipeline, which signs
-   in through Workload Identity Federation for GitHub (ADR-0025, ADR-0092). It holds the project's services, the
-   network, the cluster, Cloud SQL, the buckets, the Artifact Registry repository and Control's roles. Control creates a
-   namespace's own resources through the Kubernetes and Cloud SQL APIs (ADR-0034).
+6. **The installation is an OpenTofu module** with the Google provider, which the operator applies with their own sign-in
+   (ADR-0092). It holds the project's services, the network, the cluster, Cloud SQL, the buckets, the Artifact Registry
+   repository, Control's roles, and the account of the sidecar's workflow with its rights. That workflow only upgrades the
+   platform (ADR-0025) and signs in through Workload Identity Federation for GitHub; `platform init` admits its one
+   repository, whose id exists only once the repository does. Control creates a namespace's own resources through the
+   Kubernetes and Cloud SQL APIs (ADR-0034).
 7. **A namespace has a Cloud SQL instance of its own**, shared by its applications and made when the first of them needs a
    database (ADR-0014). One instance for several namespaces was rejected: an application's roles are named by its id and
    belong to the whole server (ADR-0017), so the same application in two namespaces would contend for them. The
@@ -138,10 +141,14 @@ code relies on and no live project has confirmed is marked `UNVERIFIED:` beside 
   cluster fee (about $73 a month, an estimate).
 - Each Google call is written and tested by hand, and what an SDK gives for free (waiting for an operation, retries,
   pagination) is ours where it is needed. An API version is part of each path (`v1`, `v2`), a pin somebody moves.
-- The object store stays the S3 one against Cloud Storage's XML API with an HMAC key of the installation's storage
-  service account (shared prerequisite N5). A native adapter on the JSON API with Workload Identity tokens (N6) is
-  decided when an organization policy refuses HMAC keys; it would live in `@fabrika/platform-node`, which, being public,
-  cannot import this private package's token source.
+- The object store is a native one over Cloud Storage's XML API (`GoogleBlobStore` in `@fabrika/platform-node`), for the
+  platform's own objects and applications' files. It asks for the pod's own short-lived token, so no HMAC key exists: such a
+  key lasts until somebody deletes it, and an organization policy can forbid it. A key is taken once by Cloud Storage's own
+  condition on the object's generation; when a resumable upload checks it is not documented: a live check.
+- Each environment with files has a bucket of its own, and its server a Kubernetes service account whose one Google role
+  is on that bucket. Control may make and list the project's buckets, and write the policy only of those whose name
+  begins as an application's does. Such a right could open those buckets to anybody, so Control holds the applications'
+  files as it already holds their secrets.
 - No installation changes: both packages are private and build nothing an existing installation runs.
 
 ## Alternatives considered
@@ -167,5 +174,4 @@ code relies on and no live project has confirmed is marked `UNVERIFIED:` beside 
   need; Kubernetes Secrets in the application's namespace are read the way Zerops' variables are.
 - **Deployment Manager, Infrastructure Manager or Config Connector for the installation.** Deployment Manager is being
   shut down (2027-06-30); Infrastructure Manager runs an old free Terraform or a paid newer one; Config Connector puts
-  the installation's infrastructure inside the cluster it creates. OpenTofu matches the AWS provider's module and runs
-  in the operator's pipeline.
+  the installation's infrastructure inside the cluster it creates. OpenTofu matches the AWS provider's module.

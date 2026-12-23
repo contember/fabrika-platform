@@ -143,6 +143,8 @@ describe('the Google client', () => {
 			...['', '/a', 'a/', 'a//b', 'a/../b', 'a%2Fb', 'a'.repeat(1025)].map((objectName) => [{ objectName }, 'objectName'] as const),
 			[{ customMethod: 'cancel/x' }, 'customMethod'],
 			[{ query: [['access_token', 'x']] }, 'query'],
+			[{ query: [['options.access_token', 'x']] }, 'query'],
+			[{ query: [['options.', 'x']] }, 'query'],
 			[{ query: [['a&b', '1']] }, 'query'],
 			[{ body: {} }, 'body'],
 			[{ method: 'POST', body: { big: 1n } }, 'body'],

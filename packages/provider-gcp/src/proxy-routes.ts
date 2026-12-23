@@ -88,6 +88,43 @@ function servicePolicy(
 	return { address, object }
 }
 
+/** How Google's balancer treats the proxy's Service in `within`: a namespace's proxy and the platform's alike. */
+export function gcpProxyServicePolicies(within: string, labels: Readonly<Record<string, string>>) {
+	const healthCheck = servicePolicy(within, 'HealthCheckPolicy', 'healthcheckpolicies', labels, {
+		checkIntervalSec: 5,
+		timeoutSec: 5,
+		healthyThreshold: 1,
+		unhealthyThreshold: 3,
+		config: {
+			type: 'HTTP',
+			httpHealthCheck: { portSpecification: 'USE_FIXED_PORT', port: GCP_PROXY_HEALTH_PORT, requestPath: GCP_PROXY_HEALTH_PATH },
+		},
+	})
+	const backend = servicePolicy(within, 'GCPBackendPolicy', 'gcpbackendpolicies', labels, {
+		timeoutSec: GCP_BACKEND_TIMEOUT_SECONDS,
+		// As long as a stopping proxy goes on serving.
+		connectionDraining: { drainingTimeoutSec: GCP_PROXY_DRAIN_SECONDS },
+	})
+	return [{ operation: 'HealthCheckPolicies.Apply', ...healthCheck }, { operation: 'GCPBackendPolicies.Apply', ...backend }]
+}
+
+/** The route of `host` from the installation's Gateway to the proxy's Service in `within`. */
+export function gcpProxyRoute(within: string, labels: Readonly<Record<string, string>>, gateway: GcpGateway, host: string) {
+	const name = gcpHostResource(host)
+	return {
+		operation: 'HTTPRoutes.Apply',
+		address: httpRouteAddress(within, name),
+		object: httpRouteObject({
+			namespace: within,
+			name,
+			labels,
+			host,
+			gateway: { ...gateway, listener: GCP_GATEWAY_LISTENER },
+			service: { name: GCP_PROXY_NAME, port: GCP_PROXY_PORT },
+		}),
+	}
+}
+
 /** Brings the balancer's routes to the hosts the namespace holds: the policies first, then its routes, then the ones too many. */
 export async function ensureGcpProxyRoutes({ kubernetes, gateway }: GcpProxyRoutesContext, input: GcpProxyRoutesInput): Promise<void> {
 	const { events, signal } = input
@@ -96,36 +133,9 @@ export async function ensureGcpProxyRoutes({ kubernetes, gateway }: GcpProxyRout
 	const labels = { ...gcpNamespaceLabels(id, env), ...PROXY_SELECTOR }
 	const hosts = gcpRoutedHosts(input.target, input.members)
 	await events.boundary()
-	if (hosts.length > 0) {
-		const healthCheck = servicePolicy(within, 'HealthCheckPolicy', 'healthcheckpolicies', labels, {
-			checkIntervalSec: 5,
-			timeoutSec: 5,
-			healthyThreshold: 1,
-			unhealthyThreshold: 3,
-			config: {
-				type: 'HTTP',
-				httpHealthCheck: { portSpecification: 'USE_FIXED_PORT', port: GCP_PROXY_HEALTH_PORT, requestPath: GCP_PROXY_HEALTH_PATH },
-			},
-		})
-		const backend = servicePolicy(within, 'GCPBackendPolicy', 'gcpbackendpolicies', labels, {
-			timeoutSec: GCP_BACKEND_TIMEOUT_SECONDS,
-			// As long as a stopping proxy goes on serving.
-			connectionDraining: { drainingTimeoutSec: GCP_PROXY_DRAIN_SECONDS },
-		})
-		await applyObject(kubernetes, 'HealthCheckPolicies.Apply', healthCheck.address, healthCheck.object, signal)
-		await applyObject(kubernetes, 'GCPBackendPolicies.Apply', backend.address, backend.object, signal)
-	}
-	for (const host of hosts) {
-		const name = gcpHostResource(host)
-		const route = httpRouteObject({
-			namespace: within,
-			name,
-			labels,
-			host,
-			gateway: { ...gateway, listener: GCP_GATEWAY_LISTENER },
-			service: { name: GCP_PROXY_NAME, port: GCP_PROXY_PORT },
-		})
-		await applyObject(kubernetes, 'HTTPRoutes.Apply', httpRouteAddress(within, name), route, signal)
+	const policies = hosts.length > 0 ? gcpProxyServicePolicies(within, labels) : []
+	for (const { operation, address, object } of [...policies, ...hosts.map((host) => gcpProxyRoute(within, labels, gateway, host))]) {
+		await applyObject(kubernetes, operation, address, object, signal)
 	}
 	const names = new Set(hosts.map((host) => gcpHostResource(host)))
 	const surplus = (await listIdentities(kubernetes, 'HTTPRoutes.List', httpRouteAddress(within), labels, signal)).filter(({ name }) =>

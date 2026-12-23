@@ -5,14 +5,18 @@
 import { describe, expect, test } from 'bun:test'
 import {
 	allowAddressesPolicy,
+	allowAddressPolicy,
 	allowIngressPolicy,
 	type ContainerInput,
+	cronJobObject,
 	denyIngressPolicy,
 	type DeploymentInput,
 	deploymentObject,
 	httpRouteObject,
 	jobObject,
+	limitEgressPolicy,
 	namespaceObject,
+	type PodAccount,
 	secretObject,
 	serviceObject,
 } from '..'
@@ -145,6 +149,26 @@ describe('a Deployment', () => {
 })
 
 describe('the network', () => {
+	test('a block is closed to a namespace, and one address of it opened again on one port', () => {
+		const at = { namespace: 'ns-acme-prod', name: 'limit' }
+		expect(limitEgressPolicy({ ...at, except: '10.64.16.0/24' })).toMatchObject({
+			spec: {
+				podSelector: {},
+				policyTypes: ['Egress'],
+				egress: [{ to: [{ ipBlock: { cidr: '0.0.0.0/0', except: ['10.64.16.0/24'] } }, { namespaceSelector: {} }] }],
+			},
+		})
+		expect(allowAddressPolicy({ ...at, address: '10.64.16.5', port: 5432 })).toMatchObject({
+			spec: {
+				podSelector: {},
+				policyTypes: ['Egress'],
+				egress: [{ to: [{ ipBlock: { cidr: '10.64.16.5/32' } }], ports: [{ protocol: 'TCP', port: 5432 }] }],
+			},
+		})
+		for (const except of ['0.0.0.0/0', '10.64.16.0', 'example.com']) expect(() => limitEgressPolicy({ ...at, except })).toThrow('address blocks')
+		for (const address of ['10.64.16.0/24', '::1', '']) expect(() => allowAddressPolicy({ ...at, address, port: 5432 })).toThrow('address')
+	})
+
 	test("a namespace's default-deny admits nothing, and an allowance admits one selector's pods on one port", () => {
 		expect(denyIngressPolicy({ namespace: 'ns-acme-prod', name: 'deny-ingress' })).toEqual({
 			apiVersion: 'networking.k8s.io/v1',
@@ -236,6 +260,46 @@ describe('a Job and a Secret', () => {
 			},
 		})
 		expect(JSON.stringify(job)).not.toContain('Probe')
+	})
+
+	test('a CronJob runs once per start in UTC, bounded, never two at once', () => {
+		const { port: _port, probes: _probes, ...once } = container
+		const input = { namespace: 'fabrika', name: 'iam-job', labels: selector, schedule: '*/5 * * * *', activeDeadlineSeconds: 1800, container: once }
+		expect(cronJobObject({ ...input, account: { name: 'iam' } })).toMatchObject({
+			apiVersion: 'batch/v1',
+			kind: 'CronJob',
+			spec: {
+				schedule: '*/5 * * * *',
+				timeZone: 'Etc/UTC',
+				concurrencyPolicy: 'Forbid',
+				startingDeadlineSeconds: 120,
+				jobTemplate: {
+					spec: {
+						backoffLimit: 0,
+						activeDeadlineSeconds: 1800,
+						template: {
+							metadata: { labels: selector },
+							spec: { restartPolicy: 'Never', serviceAccountName: 'iam', automountServiceAccountToken: false },
+						},
+					},
+				},
+			},
+		})
+		for (const schedule of ['@daily', '* * * *', '0 3 * * * *', 'TZ=UTC 0 3 * * *', '*/0 * * * *']) {
+			expect(refusal(() => cronJobObject({ ...input, schedule }))).toContain('a schedule')
+		}
+		expect(refusal(() => cronJobObject({ ...input, name: 'j'.repeat(53) }))).toContain('a CronJob name')
+		expect(refusal(() => cronJobObject({ ...input, activeDeadlineSeconds: 5 }))).toContain('deadline')
+	})
+
+	test('a pod gets the token of its service account only where it is asked for', () => {
+		const pod = (account?: PodAccount) => deploymentObject({ ...deployment, ...(account === undefined ? {} : { account }) })['spec']
+		expect(pod({ name: 'control', token: true })).toMatchObject({
+			template: { spec: { serviceAccountName: 'control', automountServiceAccountToken: true } },
+		})
+		expect(pod({ name: 'iam' })).toMatchObject({ template: { spec: { serviceAccountName: 'iam', automountServiceAccountToken: false } } })
+		expect(JSON.stringify(pod())).not.toContain('serviceAccountName')
+		expect(refusal(() => pod({ name: 'Not A Name' }))).toContain("a pod's service account")
 	})
 
 	test('a Secret is immutable, its values base64 in data, and a refusal never quotes one', () => {

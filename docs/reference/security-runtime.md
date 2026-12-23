@@ -212,7 +212,9 @@ credentials, as environment variables of its own service or Worker, so code runn
 | Its declared secrets                             | Whatever the secret is for                                                             | Set by a person with `secret.manage`                                                                  | [§6](#6-secrets)                                                                |
 
 A service container (Cloudflare, [ADR-0097](../decisions/0097-an-application-calls-a-private-service-container-the-platform-owns.md)) holds none of these: it starts with no
-application variable, secret or binding, and sees only the requests the application sends it.
+application variable, secret or binding, and sees only the requests the application sends it. So does one on Google
+Cloud, where the namespace's network policies close it both ways; no application is deployed there yet
+([`gcp-provider.md`](../ideas/gcp-provider.md)).
 
 The ops key, which drives backups and data operations on Cloudflare, is not among them: the application holds only its
 SHA-256 digests ([`ops-key.ts`](../../packages/control/src/ops-key.ts),

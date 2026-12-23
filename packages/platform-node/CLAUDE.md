@@ -172,8 +172,9 @@ Read this before moving a service onto this driver.
   (`storageClients`). Its messages name variables, never values; callers in another package read its error through
   `storageConnectionProblems`, not `instanceof`.
 - **`openBlobStore(source, prefix)`** (`blob-store.ts`) opens a platform service's store: Blob Storage when
-  `<prefix>_CREDENTIALS` is `managed-identity`, S3 otherwise, `undefined` without a connection. Control's run logs and
-  Operations' payloads go through it. `openFileObjectStore` opens an application's files' store by the same choice.
+  `<prefix>_CREDENTIALS` is `managed-identity`, Cloud Storage when it is `workload-identity`, S3 otherwise, `undefined`
+  without a connection. Control's run logs and Operations' payloads go through it. `openFileObjectStore` opens an
+  application's files' store by the same choice.
 - **`AzureBlobStore`** (`blob-azure.ts`) is both a `BlobStore` and a `FileObjectStore`, over the REST API without an SDK
   (ADR-0096). Its bearer goes to `https://<account>.blob.core.windows.net` alone, no redirect is followed, and
   `AzureBlobError` holds no URL, key, token or answer text. Only `BlobNotFound` is an absent object; a missing container
@@ -184,7 +185,15 @@ Read this before moving a service onto this driver.
   `IDENTITY_HEADER`, both read from the environment at each fetch; `http:` only to the loopback or a link-local address
   (`isIdentityEndpoint`). A token is held until five minutes before it expires, then replaced in the background; a
   failed refresh keeps the held one. No error or log line holds a token, the header or the endpoint. It imports
-  nothing, so the Azure provider takes it without the rest of this package.
+  only `bounded-text.ts`, so the Azure provider takes it without the rest of this package.
+- **`GoogleBlobStore`** (`blob-google.ts`) is both stores too, over Cloud Storage's XML API without an SDK (ADR-0101).
+  Its bearer goes to `https://storage.googleapis.com` alone and never to an upload session, whose URL is a credential; no
+  redirect is followed, and `GoogleBlobError` holds no URL, key, token or answer text. Only `NoSuchKey` is an absent
+  object. `write` relies on `x-goog-if-generation-match: 0` and marks its object as Azure's does; a version is the
+  object's generation. No live test covers it yet.
+- **`google-identity.ts`** (`@fabrika/platform-node/google-identity`): `metadataTokens`: the access tokens of the service
+  account a GKE pod runs as, from the metadata server's fixed address, held until shortly before they expire. The Google
+  Cloud provider takes it from here.
 - **`database-setup.ts`** (`@fabrika/platform-node/database-setup`): the setup of an installation's shared PostgreSQL
   server on a cloud: a user and a database for each platform service, closed to the others, run by the server's
   administrator on install and on every upgrade. The AWS and Azure providers each have an entry over it

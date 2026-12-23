@@ -8,7 +8,7 @@
 //
 // UNVERIFIED: the whole run against a subscription.
 
-import type { Confirmations } from '@fabrika/installation-init'
+import { type CheckedOutRelease, type Confirmations, releaseArchive } from '@fabrika/installation-init'
 import { ARM_TOKEN_RESOURCE, type AzureTokenSource } from '@fabrika/platform-node/azure-identity'
 import { acrClient } from '../azure/acr'
 import { blobBlockWriter } from '../azure/blob-upload'
@@ -20,10 +20,9 @@ import { lookupHostRecord } from '../host-records'
 import { type AzureRegistration, registerAzureAppsAfterRun } from './admin'
 import { applyAzurePlatform, type AzurePlatformApplyInput } from './apply'
 import type { AzureCoordinates } from './coordinates'
-import { azureReleaseArchive, buildAzurePlatformImages } from './images-build'
+import { buildAzurePlatformImages } from './images-build'
 import { azureOperatorTokens, type AzureOperatorTokenSource } from './operator-tokens'
 import type { AzurePlatformOptions } from './options'
-import type { AzureRelease } from './release'
 
 export type AzurePlatformClients = Pick<
 	AzurePlatformApplyInput,
@@ -43,7 +42,7 @@ export async function azureSignedInTokens(
 /** Everything `applyAzurePlatform` calls, over the operator's tokens. */
 export function azurePlatformClients(
 	coordinates: AzureCoordinates,
-	release: AzureRelease,
+	release: CheckedOutRelease,
 	tokens: Awaited<ReturnType<typeof azureSignedInTokens>>,
 	log: (line: string) => void,
 ): AzurePlatformClients {
@@ -62,7 +61,7 @@ export function azurePlatformClients(
 			buildAzurePlatformImages({
 				...input,
 				release,
-				archive: azureReleaseArchive(release.directory),
+				archive: releaseArchive(release.directory),
 				registry,
 				writer: (url) => blobBlockWriter(url),
 				log,
@@ -73,7 +72,7 @@ export function azurePlatformClients(
 export interface AzurePlatformRun {
 	readonly options: AzurePlatformOptions
 	readonly coordinates: AzureCoordinates
-	readonly release: AzureRelease
+	readonly release: CheckedOutRelease
 	readonly confirmations: Confirmations
 	readonly log: (line: string) => void
 	/** `azureOperatorTokens` but in a test. */

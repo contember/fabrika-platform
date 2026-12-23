@@ -55,13 +55,13 @@ variable "pod_range" {
 }
 
 variable "database_range" {
-  description = "The addresses of the databases' endpoints, one for each instance."
+  description = "The addresses of the databases' endpoints, one for each instance. Control keeps applications' pods out of it."
   type        = string
   default     = "10.64.16.0/24"
 
   validation {
-    condition     = can(cidrnetmask(var.database_range))
-    error_message = "database_range is an IPv4 block, such as 10.64.16.0/24."
+    condition     = can(cidrnetmask(var.database_range)) && can(regex("/([89]|[12][0-9]|3[0-2])$", var.database_range))
+    error_message = "database_range is an IPv4 block with a prefix of 8 at least, such as 10.64.16.0/24."
   }
 }
 
@@ -109,6 +109,51 @@ variable "bucket_prefix" {
   }
 }
 
+variable "database_instance" {
+  description = "The Cloud SQL instance of the platform's own database. Google keeps a deleted instance's name taken for a week."
+  type        = string
+  default     = "fabrika-platform"
+
+  # Control names a namespace's instance n<length>-<id>-<environment>.
+  validation {
+    condition     = can(regex("^[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?$", var.database_instance)) && !can(regex("^n[0-9]", var.database_instance))
+    error_message = "database_instance is 1 to 63 lowercase letters, digits and hyphens, a letter first, no hyphen last, and not starting with n and a digit."
+  }
+}
+
+variable "credentials_secret" {
+  description = "The secret in Secret Manager the installation keeps its own credentials in."
+  type        = string
+  default     = "fabrika-platform"
+
+  validation {
+    condition     = can(regex("^[a-z][a-z0-9-]{0,254}$", var.credentials_secret))
+    error_message = "credentials_secret is 1 to 255 lowercase letters, digits and hyphens, a letter first."
+  }
+}
+
+variable "database_tier" {
+  description = "The machine of the platform's database, as db-custom-<vCPUs>-<MB of memory>. The default takes 100 connections. A change restarts the database."
+  type        = string
+  default     = "db-custom-1-3840"
+
+  validation {
+    condition     = can(regex("^db-custom-[1-9][0-9]?-[1-9][0-9]{3,5}$", var.database_tier))
+    error_message = "database_tier is a custom machine, such as db-custom-1-3840."
+  }
+}
+
+variable "database_availability" {
+  description = "ZONAL, or REGIONAL for a standby in another zone at about twice the price. A change restarts the database."
+  type        = string
+  default     = "ZONAL"
+
+  validation {
+    condition     = contains(["ZONAL", "REGIONAL"], var.database_availability)
+    error_message = "database_availability is ZONAL or REGIONAL."
+  }
+}
+
 variable "certificate_map" {
   description = "The certificate map the balancer serves. Control adds an entry for each application's host."
   type        = string
@@ -138,7 +183,7 @@ variable "control_service_account" {
   default     = "control"
 
   validation {
-    condition     = can(regex("^[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?$", var.control_service_account)) && var.control_service_account != "default"
-    error_message = "control_service_account is 1 to 63 lowercase letters, digits and hyphens, a letter first, no hyphen last; not default, which every pod that names none runs as."
+    condition     = can(regex("^[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?$", var.control_service_account)) && !contains(["default", "iam", "operations", "proxy"], var.control_service_account)
+    error_message = "control_service_account is 1 to 63 lowercase letters, digits and hyphens, a letter first, no hyphen last; not default, iam, operations or proxy, which other pods of the namespace run as."
   }
 }

@@ -1,10 +1,10 @@
 // The installation's own objects in its cluster: applied in an order that never leaves Control's rights wider than they
 // end up, twice without a change, and a Gateway that takes no route of a namespace that is not Fabrika's.
 
-import { kubernetesClient, kubernetesPath } from '@fabrika/kubernetes'
+import { applyObject, kubernetesClient, kubernetesPath } from '@fabrika/kubernetes'
 import { fakeKubernetes } from '@fabrika/kubernetes/testing'
 import { describe, expect, test } from 'bun:test'
-import { applyGcpClusterObjects, GCP_CONTROL_CLUSTER_RULES, GCP_CONTROL_NAMESPACE_RULES, gcpClusterObjects } from '../installation/cluster'
+import { GCP_CONTROL_CLUSTER_RULES, GCP_CONTROL_NAMESPACE_RULES, gcpClusterObjects } from '../installation/cluster'
 import { gcpKubernetesNamespace, gcpNamespaceLabels } from '../resources'
 import { COORDINATES } from './helpers/coordinates'
 
@@ -20,8 +20,10 @@ describe("the installation's objects in its cluster", () => {
 	test('are applied the narrowing of Control before its rights, and a second time change nothing', async () => {
 		const cluster = fakeKubernetes()
 		const client = kubernetesClient({ credentials: cluster.credentials, fetch: cluster.fetch })
-		const signal = new AbortController().signal
-		await applyGcpClusterObjects(client, COORDINATES, signal)
+		const apply = async () => {
+			for (const { operation, address, object } of objects) await applyObject(client, operation, address, object)
+		}
+		await apply()
 		expect(cluster.calls.map(({ method, path }) => `${method} ${path.split('/').slice(-2).join('/')}`)).toEqual([
 			'PATCH namespaces/fabrika',
 			'PATCH networkpolicies/deny-ingress',
@@ -31,13 +33,14 @@ describe("the installation's objects in its cluster", () => {
 			'PATCH clusterroles/fabrika-control-namespace',
 			'PATCH clusterroles/fabrika-control',
 			'PATCH clusterrolebindings/fabrika-control',
+			'PATCH clusterrolebindings/fabrika-deployer',
 			'PATCH gcpgatewaypolicies/public',
 			'PATCH gateways/public',
 			'PATCH httproutes/https-redirect',
 		])
 		const stored = () => JSON.stringify(cluster.paths().map((path) => cluster.get(path)))
 		const before = stored()
-		await applyGcpClusterObjects(client, COORDINATES, signal)
+		await apply()
 		expect(stored()).toBe(before)
 		for (const { address } of objects) expect(cluster.get(kubernetesPath(address))).toBeDefined()
 	})
@@ -48,9 +51,10 @@ describe("the installation's objects in its cluster", () => {
 			{ group: 'rbac.authorization.k8s.io', resources: ['rolebindings'], verbs: ['create', 'patch'] },
 			{ group: 'rbac.authorization.k8s.io', resources: ['clusterroles'], verbs: ['bind'], names: ['fabrika-control-namespace'] },
 		])
-		// In a namespace it grants nothing on, neither to itself nor to a pod.
+		// In a namespace it grants nothing on, neither to itself nor to a pod. An account it makes there has no right in the
+		// cluster, and Control takes no token of it.
 		const resources = GCP_CONTROL_NAMESPACE_RULES.flatMap((rule) => rule.resources)
-		for (const resource of ['roles', 'rolebindings', 'serviceaccounts', 'pods']) expect(resources).not.toContain(resource)
+		for (const resource of ['roles', 'rolebindings', 'serviceaccounts/token', 'pods']) expect(resources).not.toContain(resource)
 	})
 
 	test("hold Control's namespaces and bindings to the applications' and to itself", () => {

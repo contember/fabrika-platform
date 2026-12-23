@@ -9,11 +9,12 @@
 // - `upload`: Control streams the commit's archive into the sources bucket, under a name of this run's own.
 // - `build`: the build is created once and found by its tag when the answer was lost (`startGcpBuild`), its id recorded,
 //   and polled to its end, its log relayed into the run log. The image's digest comes from the build's results.
-// - `migrate`: `migrationRequested` is recorded, then the run's Job and its Secret are created, never applied, and the Job
+// - `migrate`: before migrations that may change stored data, the database must be restorable to that moment
+//   (`restorePoint`). Then `migrationRequested` is recorded, then the run's Job and its Secret are created, never applied, and the Job
 //   must succeed. The Secret holds the credential that creates roles, so it goes as soon as the Job has ended, whatever
 //   the outcome. The Job comes first and owns the Secret: a run cut off at any point leaves no credential behind its Job,
 //   which the cluster deletes a day after it ended. The Job's pod starts once the Secret is there.
-// - `update`: the policy, the Service and the server's Secret first, which activate nothing; then `rolloutRequested` with
+// - `update`: the service account of a server with files, the policy, the Service and the server's Secret first, which activate nothing; then `rolloutRequested` with
 //   the revision that serves now, before the one call that activates anything, the Deployment's apply.
 // - `rollout`: the run's own rollout is polled to its verdict, and reverted when it failed (`gcpRunAttempt`'s `observe`).
 //   After a success the servers' Secrets of earlier runs that no kept version names are deleted.
@@ -34,11 +35,14 @@
 
 import type { ContainerImage } from '@fabrika/app/build'
 import {
+	allowAddressPolicy,
 	applyObject,
 	createObject,
 	deleteObject,
 	deniesAllIngress,
+	type Deployment,
 	deploymentAddress,
+	highestPlainValue,
 	jobAddress,
 	jobState,
 	type KubernetesAddress,
@@ -49,7 +53,9 @@ import {
 	readDeployment,
 	readIdentity,
 	readJob,
+	rolloutState,
 	secretAddress,
+	serviceAccountAddress,
 	serviceAddress,
 	servingRevision,
 	unmentionedNames,
@@ -68,7 +74,9 @@ import { type GcpBuildInput, gcpBuildRequest, gcpBuiltImage, startGcpBuild } fro
 import type { CloudBuild, CloudBuildClient } from './google/cloud-build'
 import { MAX_RETRY_WAIT_MS } from './google/rest'
 import { gcpSourceObject, type StoragePartWriter, type StoredObject } from './google/storage'
-import { GCP_LABELS, gcpEnvironmentResources, gcpRunResources, isGcpRunToken } from './resources'
+import { deployGeneration, JOB_SCHEDULE_GENERATION } from './job-schedule'
+import { EXCEPT_PRIVATE_SERVICES, type GcpPrivateService } from './private-service'
+import { GCP_DATABASE_POLICY, GCP_LABELS, gcpEnvironmentResources, gcpRunResources, isGcpRunToken } from './resources'
 import { GCP_RUN_DEADLINE_MS, gcpRunAttempt, type RecordedCheckpoint } from './run-attempt'
 import { type GcpWorkloadInput, gcpWorkloads } from './workloads'
 
@@ -99,7 +107,7 @@ export const GCP_DEPLOY_STEPS: readonly GcpDeployStep[] = [
 	{ id: 'token', description: "check the deploy's inputs and record the run's build token" },
 	{ id: 'upload', description: "upload the commit's archive to the sources bucket" },
 	{ id: 'build', description: 'build and push the image' },
-	{ id: 'migrate', description: 'run the init commands once (the migrations)' },
+	{ id: 'migrate', description: 'bring the private service up, then run the init commands once (the migrations)' },
 	{ id: 'update', description: 'write the Deployment with the new version' },
 	{ id: 'rollout', description: 'wait for the rollout, and put the previous version back if it fails' },
 ]
@@ -128,6 +136,15 @@ export interface GcpDeployInput {
 	readonly workload: Omit<GcpWorkloadInput, 'resources' | 'run' | 'image' | 'rendered'>
 	/** The name of the namespace's default-deny policy (`denyIngressPolicy`): without it the deploy is refused. */
 	readonly denyPolicy: string
+	/** Where the namespace's database answers, for an application that has one: its pods are let through to it alone. */
+	readonly databaseAddress?: string
+	/**
+	 * Present when the migrations may change stored data: polled right before their Job is made, which happens once it is
+	 * `active` (`gcpRestorePoint`). Anything else fails the run with no migration run and the server untouched.
+	 */
+	readonly restorePoint?: (signal: AbortSignal) => Promise<RunObservation>
+	/** The contract's private service (`gcpPrivateService`), up before the version that calls it; absent, an earlier one goes. */
+	readonly privateService?: GcpPrivateService
 	readonly clients: GcpDeployClients
 	readonly source: GcpSourceUpload
 	readonly events: ProviderRunEvents
@@ -194,11 +211,20 @@ export async function gcpDeploy(input: GcpDeployInput): Promise<GcpDeployResult>
 
 	const buildRequestOf = (archive: StoredObject) =>
 		gcpBuildRequest({ ...input.build, buildToken: token, source: archive, dockerfile: input.image.dockerfile, imageName: resources.image })
-	const workloadsOf = (reference: string) => gcpWorkloads({ ...input.workload, resources, run, image: reference, rendered: input.image })
+	const workloadsOf = (reference: string, environment = input.workload.environment) =>
+		gcpWorkloads({ ...input.workload, environment, resources, run, image: reference, rendered: input.image })
 	/** The objects with the image the build pushed; every step after the build has one. */
-	const workloads = () => {
+	const workloads = (environment = input.workload.environment) => {
 		if (image === null) throw new Error('gcp: a step ran before the run built its image')
-		return workloadsOf(image)
+		return workloadsOf(image, environment)
+	}
+	/** The server's variables, with the generation of its jobs' schedule above that of every version `current` keeps. */
+	const outranking = async (current: Deployment | null): Promise<Readonly<Record<string, string>>> => {
+		const { environment } = input.workload
+		const own = environment[JOB_SCHEDULE_GENERATION]
+		if (own === undefined || current === null) return environment
+		const highest = await repeated(() => highestPlainValue(kubernetes, namespace, current, JOB_SCHEDULE_GENERATION, signal))
+		return { ...environment, [JOB_SCHEDULE_GENERATION]: deployGeneration(own, highest) }
 	}
 
 	/**
@@ -302,6 +328,33 @@ export async function gcpDeploy(input: GcpDeployInput): Promise<GcpDeployResult>
 		for (const name of unneeded) await repeated(() => deleteObject(kubernetes, 'Secrets.Delete', secretAddress(namespace, name), signal))
 	}
 
+	/** Writes the private service, closed before its first pod, and waits until it serves: only then the data and the server change. */
+	const bringUp = async (wanted: GcpPrivateService, checkpoint: RecordedCheckpoint): Promise<void> => {
+		const { privateService } = resources
+		await apply('NetworkPolicies.Apply', networkPolicyAddress(namespace, privateService), wanted.policy)
+		await apply('Services.Apply', serviceAddress(namespace, privateService), wanted.service)
+		await apply('Deployments.Apply', deploymentAddress(namespace, privateService), wanted.deployment)
+		await settle(waitingOn(`the private service '${wanted.name}'`), checkpoint, async (read) => {
+			const found = await readDeployment(kubernetes, namespace, privateService, read)
+			if (found === null) return { state: 'absent' }
+			const state = rolloutState(found)
+			if (state === 'progressing') return { state: 'pending', status: state }
+			if (state === 'complete') return { state: 'active' }
+			const reason =
+				`gcp: the private service '${wanted.name}' did not come up: its image must be readable by the cluster, run as a user other than root and listen on its port`
+			return { state: 'failed', reason }
+		})
+	}
+
+	/** Deletes the private service of an earlier version, once no pod of this one calls it. Its policy stays: it selects nothing. */
+	const retireService = async (): Promise<void> => {
+		const { privateService } = resources
+		if (await repeated(() => readDeployment(kubernetes, namespace, privateService, signal)) === null) return
+		// The Deployment last: while it is there, the next deploy finds what is left.
+		await repeated(() => deleteObject(kubernetes, 'Services.Delete', serviceAddress(namespace, privateService), signal))
+		await repeated(() => deleteObject(kubernetes, 'Deployments.Delete', deploymentAddress(namespace, privateService), signal))
+	}
+
 	const steps: Record<GcpDeployStepId, (context: DeployRunContext<RecordedCheckpoint>) => Promise<void>> = {
 		async token(context) {
 			// Everything the build or an object would be refused for (a variable `PORT`, an oversized `Dockerfile`, a name's
@@ -356,10 +409,25 @@ export async function gcpDeploy(input: GcpDeployInput): Promise<GcpDeployResult>
 
 		async migrate(context) {
 			const { migration } = workloads()
+			// An image the nodes cannot read, or one that needs root, fails the run here, with the data untouched.
+			if (input.privateService !== undefined) await bringUp(input.privateService, recorded(context))
+			// First: the migration is what connects first. Every deploy writes it, so it follows an instance whose address changed.
+			if (input.databaseAddress !== undefined) {
+				const policy = allowAddressPolicy({
+					namespace,
+					name: GCP_DATABASE_POLICY,
+					address: input.databaseAddress,
+					port: 5432,
+					exceptPods: EXCEPT_PRIVATE_SERVICES,
+				})
+				await apply('NetworkPolicies.Apply', networkPolicyAddress(namespace, GCP_DATABASE_POLICY), policy)
+			}
 			if (migration === null) {
 				log('  no init command')
 				return
 			}
+			// The last thing before the migrations: what the old version writes until then is in the restore point.
+			if (input.restorePoint !== undefined) await settle(waitingOn("the database's restore point"), recorded(context), input.restorePoint)
 			// Before the Job: a run cut off here never creates it again (its Job may have run and gone).
 			const checkpoint: RecordedCheckpoint = { ...recorded(context), migrationRequested: true }
 			await context.record(checkpoint)
@@ -390,13 +458,16 @@ export async function gcpDeploy(input: GcpDeployInput): Promise<GcpDeployResult>
 		},
 
 		async update(context) {
-			const { ingressPolicy, service, serverSecret, deployment } = workloads()
+			const { account, ingressPolicy, service, serverSecret } = workloads()
+			if (account !== null) await apply('ServiceAccounts.Apply', serviceAccountAddress({ namespace, name: resources.account }), account)
 			await apply('NetworkPolicies.Apply', networkPolicyAddress(namespace, resources.ingressPolicy), ingressPolicy)
 			await apply('Services.Apply', serviceAddress(namespace, resources.service), service)
 			if (serverSecret !== null) await create('Secrets', secretAddress, run.serverSecret, serverSecret)
 			const current = await repeated(() => readDeployment(kubernetes, namespace, resources.deployment, signal))
 			// The version that serves, which is not the Deployment's own when that one's rollout failed or was given up.
 			const previousRevision = current === null ? undefined : await repeated(() => servingRevision(kubernetes, namespace, current, signal))
+			// Rendered once, before the first write: a repeat of the write below sends the same generation again.
+			const { deployment } = workloads(await outranking(current))
 			// Recorded before the call: from here the run is settled only by reading its rollout (ADR-0044).
 			const submitted: RecordedCheckpoint = {
 				...recorded(context),
@@ -432,6 +503,10 @@ export async function gcpDeploy(input: GcpDeployInput): Promise<GcpDeployResult>
 			await settle(attempt, checkpoint, (read) => attempt.observe(checkpoint, read))
 			await prune().catch(() => {
 				log('  [warn] the Secrets of earlier versions could not all be deleted; the next deploy tries again')
+			})
+			if (input.privateService !== undefined) return
+			await retireService().catch(() => {
+				log('  [warn] the private service of an earlier version could not be deleted; the next deploy tries again')
 			})
 		},
 	}

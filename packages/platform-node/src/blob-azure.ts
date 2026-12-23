@@ -36,6 +36,7 @@ import {
 	managedIdentityTokens,
 } from './azure-identity'
 import { StorageConnectionError } from './storage-connection'
+import { streamBlocks } from './stream-blocks'
 
 /** The resource Blob Storage's tokens are issued for. */
 export const STORAGE_TOKEN_RESOURCE = 'https://storage.azure.com/'
@@ -241,7 +242,7 @@ export class AzureBlobStore implements BlobStore, FileObjectStore {
 		}
 		// One block is held back: only the end of the stream tells whether it is the whole object.
 		let held: Bytes | undefined
-		for await (const block of blocksOf(value)) {
+		for await (const block of streamBlocks(value, AZURE_BLOCK_BYTES)) {
 			if (held !== undefined) await putBlock(held)
 			held = block
 		}
@@ -355,36 +356,4 @@ function blobPath(key: string): string {
 	// oxlint-disable-next-line no-control-regex -- the control characters are what this refuses
 	if (refused || key.length > 1024 || /[\\\u0000-\u001f\u007f]/.test(key)) throw new Error('Blob Storage: the key is not one a blob can have')
 	return segments.map(encodeURIComponent).join('/')
-}
-
-/** The stream in blocks of `AZURE_BLOCK_BYTES`, the last one shorter. Ending early cancels the stream. */
-async function* blocksOf(stream: ReadableStream): AsyncGenerator<Bytes> {
-	const reader = stream.getReader()
-	let block = new Uint8Array(AZURE_BLOCK_BYTES)
-	let filled = 0
-	let ended = false
-	try {
-		for (;;) {
-			const next = await reader.read()
-			if (next.done) break
-			const chunk: unknown = next.value
-			if (!(chunk instanceof Uint8Array)) throw new TypeError('Blob Storage: a stream of bytes is written, not of another type')
-			let offset = 0
-			while (offset < chunk.byteLength) {
-				const part = chunk.subarray(offset, offset + AZURE_BLOCK_BYTES - filled)
-				block.set(part, filled)
-				filled += part.byteLength
-				offset += part.byteLength
-				if (filled === AZURE_BLOCK_BYTES) {
-					yield block
-					block = new Uint8Array(AZURE_BLOCK_BYTES)
-					filled = 0
-				}
-			}
-		}
-		ended = true
-		if (filled > 0) yield block.slice(0, filled)
-	} finally {
-		if (!ended) await reader.cancel().catch(() => undefined)
-	}
 }

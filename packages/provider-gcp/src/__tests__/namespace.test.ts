@@ -28,6 +28,7 @@ import { GCP_RIGHT_ATTEMPTS, gcpNamespaceCapabilities, type GcpProxySource } fro
 import {
 	GCP_CONTROL_NAMESPACE_ROLE,
 	GCP_DENY_POLICY,
+	GCP_EGRESS_POLICY,
 	gcpDatabaseInstance,
 	gcpEnvironmentOf,
 	gcpEnvironmentResources,
@@ -40,6 +41,7 @@ const proxySource: GcpProxySource = { repository: { owner: 'example', name: 'pla
 const NAME = 'n6-shared-prod'
 const NAMESPACE = kubernetesPath(namespaceAddress(NAME))
 const POLICY = kubernetesPath(networkPolicyAddress(NAME, GCP_DENY_POLICY))
+const EGRESS = kubernetesPath(networkPolicyAddress(NAME, GCP_EGRESS_POLICY))
 const BINDING = kubernetesPath(roleBindingAddress(NAME, GCP_CONTROL_NAMESPACE_ROLE))
 const signal = new AbortController().signal
 /** What a delete somebody else sends carries, as the fake checks it. */
@@ -49,6 +51,7 @@ const DELETE_HEADERS = { authorization: `Bearer ${FAKE_KUBERNETES_TOKEN}`, accep
 const instances = new Map<string, DatabaseInstance>()
 const shared = {
 	databases: { getInstance: async (name: string) => instances.get(name) ?? null },
+	databaseRange: '10.64.16.0/24',
 	controlAccount: CONTROL_ACCOUNT,
 	sleep: async () => {},
 }
@@ -147,7 +150,15 @@ describe('a Google Cloud namespace', () => {
 		const { capabilities, cluster } = context
 		const namespace = planned(context)
 		expect(await capabilities.provision(mutation(namespace))).toEqual(namespace)
-		expect(cluster.paths()).toEqual([NAMESPACE, BINDING, POLICY].sort())
+		expect(cluster.paths()).toEqual([NAMESPACE, BINDING, POLICY, EGRESS].sort())
+		// No pod of it reaches a database's endpoint, the platform's own among them.
+		expect(cluster.get(EGRESS)).toMatchObject({
+			spec: {
+				podSelector: {},
+				policyTypes: ['Egress'],
+				egress: [{ to: [{ ipBlock: { cidr: '0.0.0.0/0', except: ['10.64.16.0/24'] } }, { namespaceSelector: {} }] }],
+			},
+		})
 		// Control's rights here, and nobody else's.
 		expect(cluster.get(BINDING)).toMatchObject({
 			roleRef: { kind: 'ClusterRole', name: GCP_CONTROL_NAMESPACE_ROLE },
@@ -170,7 +181,7 @@ describe('a Google Cloud namespace', () => {
 		const namespace = planned({ capabilities })
 		const claimed = () => capabilities.claimedResources?.({ namespace, resourceKeys: [`database:${NAME}`], signal })
 		expect(await claimed()).toEqual([{ resourceKey: `database:${NAME}`, exists: false }])
-		instances.set(NAME, { state: 'ready', region: 'europe-west3', labels: {}, connected: true, host: null })
+		instances.set(NAME, { state: 'ready', region: 'europe-west3', labels: {}, address: '10.64.16.5', host: null })
 		expect(await claimed()).toEqual([{ resourceKey: `database:${NAME}`, exists: true }])
 		instances.clear()
 
@@ -316,6 +327,8 @@ describe('a Google Cloud namespace', () => {
 		const context = setup()
 		const namespace = planned(context)
 		for (let sent = 1; sent < GCP_RIGHT_ATTEMPTS; sent += 1) context.cluster.failNext('PATCH', POLICY, 403, 'Forbidden')
+		// The read right after it may meet another replica, which does not know the right yet.
+		context.cluster.failNext('GET', POLICY, 403, 'Forbidden')
 		expect(await context.capabilities.provision(mutation(namespace))).toEqual(namespace)
 		expect(context.cluster.get(POLICY)).toBeDefined()
 	})

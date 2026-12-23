@@ -5,6 +5,7 @@
 // sidecar repository whose workflow upgrades from then on (`init.ts`).
 
 import {
+	checkedOutRelease,
 	configureEnvironment,
 	confirmations,
 	ghRepoExists,
@@ -20,7 +21,6 @@ import { type AzureCoordinates, readAzureCoordinates } from './coordinates'
 import { parseAzureInitArgs, runAzureInit } from './init'
 import { type AzureInstallationChoices, azureInstallationModel } from './model'
 import { parseAzurePlatformArgs } from './options'
-import { azureCheckedOutRelease } from './release'
 import { runAzurePlatform } from './run'
 import { azureFoundationTemplate } from './template'
 
@@ -205,7 +205,7 @@ async function runPlatform(kind: 'install' | 'upgrade', argv: readonly string[])
 	await runAzurePlatform({
 		options,
 		coordinates: await readAzureCoordinatesFile(options.coordinatesFile),
-		release: await azureCheckedOutRelease(),
+		release: await checkedOutRelease('azure'),
 		confirmations: confirmations(options.unattended, process.stdin, log, `${kind}s the platform in an Azure subscription`),
 		log,
 	})

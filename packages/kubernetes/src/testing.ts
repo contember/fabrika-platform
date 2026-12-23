@@ -6,8 +6,9 @@
 // `resourceVersion`, server-side apply that creates, sets and removes what Fabrika's previous apply set and this one
 // leaves out (and is refused as a `Conflict` when its body names a `resourceVersion` that is not the stored one),
 // `PUT` as a replace, a list filtered by a label selector of equalities, and an object in a namespace that
-// does not exist refused. What it does not model (a dry run, a subresource write, a deletion other than background) it
-// refuses as `FakeRequestRefused`, so no test passes on semantics a cluster lacks. A test plays the controllers (a
+// does not exist refused. A create judged as a service account in a dry run is answered by the test's own `admission`.
+// What it does not model (any other dry run, a subresource write, a deletion other than background) it refuses as
+// `FakeRequestRefused`, so no test passes on semantics a cluster lacks. A test plays the controllers (a
 // Deployment's rollout, a Job's completion) through `update`, and makes the next answer fail through `failNext`. No
 // request leaves the process.
 
@@ -28,7 +29,12 @@ export interface FakeKubernetesCall {
 	readonly path: string
 	readonly query: Readonly<Record<string, string>>
 	readonly body: unknown
+	/** The user a dry run was judged as. */
+	readonly user?: string
 }
+
+/** What the test's cluster answers a create judged as `user`: `null` takes it. */
+export type FakeAdmission = (user: string, object: unknown) => { readonly code: number; readonly reason: string } | null
 
 /** A stored object: JSON, with `metadata` the fake keeps. */
 export type FakeObject = Record<string, unknown>
@@ -139,8 +145,8 @@ export interface FakeKubernetes {
 	paths(): readonly string[]
 }
 
-/** A fake API server with no objects but the namespaces named. */
-export function fakeKubernetes(namespaces: readonly string[] = []): FakeKubernetes {
+/** A fake API server with no objects but the namespaces named, which judges a dry run by `admission` and has none without. */
+export function fakeKubernetes(namespaces: readonly string[] = [], admission?: FakeAdmission): FakeKubernetes {
 	const objects = new Map<string, FakeObject>()
 	const calls: FakeKubernetesCall[] = []
 	const failures: { method: string; path: string; code: number; reason: string; headers: Readonly<Record<string, string>> }[] = []
@@ -320,7 +326,8 @@ export function fakeKubernetes(namespaces: readonly string[] = []): FakeKubernet
 			for (const [name, value] of url.searchParams) query[name] = value
 			const hasBody = typeof init.body === 'string'
 			const body: unknown = typeof init.body === 'string' ? JSON.parse(init.body) : undefined
-			calls.push({ method, path: url.pathname, query, body })
+			const user = headerOf(init, 'impersonate-user')
+			calls.push({ method, path: url.pathname, query, body, ...(user === undefined ? {} : { user }) })
 			const contentType = headerOf(init, 'content-type')
 			const expectedType = method === 'PATCH' ? 'application/apply-patch+yaml' : 'application/json'
 			const checks = [
@@ -340,6 +347,12 @@ export function fakeKubernetes(namespaces: readonly string[] = []): FakeKubernet
 			if (failure !== -1) {
 				const [entry] = failures.splice(failure, 1)
 				if (entry !== undefined) return Promise.resolve(status(entry.code, entry.reason, entry.headers))
+			}
+			if (user !== undefined) {
+				// Judged and never stored. Any other request under another's name is one the client does not send.
+				if (admission === undefined || method !== 'POST' || query['dryRun'] !== 'All') return Promise.resolve(status(400, FAKE_KUBERNETES_REFUSAL))
+				const refusal = admission(user, body)
+				return Promise.resolve(refusal === null ? json(201, body) : status(refusal.code, refusal.reason))
 			}
 			const answered = answer(method, parsed, url.searchParams, body)
 			const accept = headerOf(init, 'accept')
@@ -376,7 +389,7 @@ function recordOf(value: unknown): Record<string, unknown> {
 
 /** A short hash of `value`'s JSON in lowercase hexadecimal, as the controller names a ReplicaSet by its template. */
 function templateHash(value: unknown): string {
-	return Bun.hash(JSON.stringify(value)).toString(16).slice(0, 10)
+	return Bun.hash(canonical(value)).toString(16).slice(0, 10)
 }
 
 /**

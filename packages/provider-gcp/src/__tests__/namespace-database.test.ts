@@ -9,7 +9,7 @@ import { notesArtifact } from '../../../auth-core/src/__tests__/fixtures/notes-a
 import { gcpAppArtifactCodec, type GcpAppTarget, gcpNamespaceTargetCodec } from '../codecs'
 import { GoogleError } from '../google/rest'
 import { gcpNamespaceTargetEnvelope, type GcpProxySource } from '../namespace'
-import { checkGcpDatabaseKey, followGcpDatabase, gcpDatabasePassword, startGcpDatabase } from '../namespace-database'
+import { checkGcpDatabaseKey, followGcpDatabase, gcpDatabasePassword, needsGcpDatabase, startGcpDatabase } from '../namespace-database'
 import { fakeDatabases } from './helpers/fake-databases'
 
 const installation: GcpAppTarget = { projectId: 'fabrika-prod', region: 'europe-west3', cluster: 'fabrika', repository: 'fabrika' }
@@ -17,8 +17,9 @@ const proxySource: GcpProxySource = { repository: { owner: 'example', name: 'pla
 const NAME = 'n6-shared-prod'
 const KEY = '5'.repeat(64)
 
-const memberOf = (tables: typeof notesArtifact.tables): ProviderNamespaceMember => {
-	const contract = { ...notesArtifact, tables, jobs: {}, files: {}, fileKinds: {} }
+const { github: _, ...mounts } = notesArtifact.mounts
+const memberOf = (change: Partial<typeof notesArtifact>): ProviderNamespaceMember => {
+	const contract = { ...notesArtifact, tables: {}, jobs: {}, files: {}, fileKinds: {}, mounts, ...change }
 	const digest = contractDigest(contract)
 	return {
 		appId: 'notes',
@@ -29,7 +30,18 @@ const memberOf = (tables: typeof notesArtifact.tables): ProviderNamespaceMember 
 	}
 }
 const stateless = memberOf({})
-const stateful = memberOf(notesArtifact.tables)
+const stateful = memberOf({ tables: notesArtifact.tables })
+
+test('a member needs the database for its tables and for what the framework keeps there', () => {
+	expect(needsGcpDatabase([stateless])).toBe(false)
+	const { tables, jobs, files } = notesArtifact
+	for (const change of [{ tables }, { jobs }, { files }, { mounts: notesArtifact.mounts }, { notifications: true as const }]) {
+		expect({ change: Object.keys(change), needs: needsGcpDatabase([stateless, memberOf(change)]) }).toEqual({
+			change: Object.keys(change),
+			needs: true,
+		})
+	}
+})
 
 const planned: ProviderDeploymentNamespace = {
 	id: 'shared',
@@ -127,7 +139,7 @@ describe("a namespace's database", () => {
 			[{ labels: { 'managed-by': 'fabrika', 'fabrika-namespace': 'other', 'fabrika-environment': 'prod' } }, 'InstanceOfOther'],
 			[{ region: 'us-central1' }, 'InstanceInOtherRegion'],
 			[{ state: 'down' }, 'InstanceDown'],
-			[{ connected: false }, 'InstanceNotConnected'],
+			[{ address: null }, 'InstanceNotConnected'],
 			[{ host: null }, 'InstanceNotConnected'],
 		] as const
 		const made = google.instances.get(NAME)

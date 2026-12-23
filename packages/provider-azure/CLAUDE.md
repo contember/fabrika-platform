@@ -123,7 +123,7 @@ bun test
   the run. The record, in the setup's vault, holds the install's choices for every upgrade.
   `apply.ts` is the order of an install and an upgrade: the hosts' DNS records checked first (`../host-records.ts`, with
   `azure/platform-edge.ts`), then the vaults, the images, the database setup, the services, the proxy and its
-  certificates. `options.ts`, `release.ts` and `run.ts` are the commands over it: **the release is the clean checkout the
+  certificates. `options.ts` and `run.ts` are the commands over it: **the release is the clean checkout the
   command runs from**, so the templates and the images are one commit and no option names another. `admin.ts` registers
   the console and IAM with IAM, at the end of every install and upgrade and in `admin`, which then admits the first
   administrator. `deployer.ts` is the sidecar workflow's identity: **a new Azure call of an upgrade, or a new resource type

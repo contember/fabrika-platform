@@ -102,8 +102,8 @@ export const FRAMEWORK_VARIABLE_NAMES = [
 	'FABRIKA_APP_STORAGE_ACCESS_KEY_ID',
 	'FABRIKA_APP_STORAGE_SECRET_ACCESS_KEY',
 	'FABRIKA_APP_STORAGE_REGION',
-	// `path` or `virtual`, and `static`, `container` or `managed-identity`: how a container cloud's storage is addressed
-	// and reached. The last one is Azure's, with the client id of the identity.
+	// `path` or `virtual`, and `static`, `container`, `managed-identity` or `workload-identity`: how a container cloud's
+	// storage is addressed and reached. The third is Azure's, with the client id of the identity; the last Google Cloud's.
 	'FABRIKA_APP_STORAGE_ADDRESSING',
 	'FABRIKA_APP_STORAGE_CREDENTIALS',
 	'FABRIKA_APP_STORAGE_CLIENT_ID',
@@ -112,6 +112,8 @@ export const FRAMEWORK_VARIABLE_NAMES = [
 	// jobs' keys, and a deploy removes a member of it that Control no longer hands it.
 	'FABRIKA_JOBS_SCHEDULE',
 	'FABRIKA_JOBS_SCHEDULE_GENERATION',
+	// Where a container cloud runs the contract's private services (ADR-0097): a JSON object of origins by service name.
+	'FABRIKA_SERVICE_ORIGINS',
 	FABRIKA_PROXY_SECRET,
 	'FABRIKA_IAM_RPC_URL',
 	'FABRIKA_IAM_RPC_KEY',

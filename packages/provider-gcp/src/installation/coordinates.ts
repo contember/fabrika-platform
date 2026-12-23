@@ -3,13 +3,26 @@
 // one envelope under one output, `fabrika_coordinates`. The envelope holds names and one public address, never a
 // credential: no service account key exists, and Control's principal is a name.
 //
-// `platform install` and `upgrade` will read it and give Control's container the `FABRIKA_GCP_*` variables of
-// `gcpControlVariables`; neither exists yet.
+// `platform install` and `upgrade` read it from the file its output was saved in, and give Control's container the
+// `FABRIKA_GCP_*` variables of `gcpControlVariables`.
 
-import { isKubernetesName } from '@fabrika/kubernetes'
+import { PLATFORM_SERVICES } from '@fabrika/installation-init'
+import { isIPv4Block, isKubernetesName } from '@fabrika/kubernetes'
 import { isIPv4 } from 'node:net'
 import { z } from 'zod'
-import { ARTIFACT_REPOSITORY, BUCKET, CERTIFICATE_RESOURCE, CLUSTER, PROJECT_ID, REGION, SERVICE_ACCOUNT, VPC_NETWORK } from '../google/forms'
+import {
+	ARTIFACT_REPOSITORY,
+	BUCKET,
+	CERTIFICATE_RESOURCE,
+	CLUSTER,
+	IDENTITY_POOL,
+	PROJECT_ID,
+	REGION,
+	SECRET_NAME,
+	SERVICE_ACCOUNT,
+	SQL_INSTANCE,
+	VPC_NETWORK,
+} from '../google/forms'
 
 export const GCP_COORDINATES_VERSION = 1
 /** The output the OpenTofu module answers (ADR-0092 §3). */
@@ -29,15 +42,28 @@ export interface GcpCoordinates {
 	readonly buildServiceAccount: string
 	readonly sourcesBucket: string
 	readonly buildLogsBucket: string
+	/** Control's own bucket, of its runs' logs, and Operations' own. */
+	readonly runLogsBucket: string
+	readonly operationsBucket: string
+	/** The Cloud SQL instance of the platform's own database. Its host is Google's to say, so whoever connects asks. */
+	readonly databaseInstance: string
+	/** The IPv4 block every database's endpoint is in, the platform's and the namespaces'. Applications are kept out of it. */
+	readonly databaseRange: string
+	/** The secret in Secret Manager that holds the installation's credentials (`platform-credentials.ts`): its name alone. */
+	readonly credentialsSecret: string
 	readonly certificateMap: string
 	/** The balancer's reserved address: its name, which the Gateway takes it by, and the address itself. And its TLS policy. */
 	readonly balancer: { readonly name: string; readonly address: string; readonly sslPolicy: string }
 	/** The Kubernetes service account Google's roles are granted to: Control's pods run as it, in this namespace. */
 	readonly control: { readonly namespace: string; readonly serviceAccount: string }
+	/** The account the sidecar's workflow upgrades as, and the pool its GitHub tokens come in through (`init.ts`). */
+	readonly deployer: { readonly serviceAccount: string; readonly identityPool: string }
 }
 
-/** What an application namespace's Kubernetes namespace starts with (`gcpKubernetesNamespace`). */
+/** What an application namespace's Kubernetes namespace and database instance start with (`resources.ts`). */
 const APPLICATION_NAMESPACE = /^n[0-9]/
+/** The accounts of other pods in the platform's namespace: one that is Control's too would give them Control's rights. */
+const OTHER_ACCOUNTS: readonly string[] = ['default', ...PLATFORM_SERVICES.filter((service) => service !== 'control')]
 
 const envelopeSchema = z.object({
 	provider: z.literal('gcp'),
@@ -51,13 +77,19 @@ const envelopeSchema = z.object({
 		buildServiceAccount: z.string().regex(SERVICE_ACCOUNT),
 		sourcesBucket: z.string().regex(BUCKET),
 		buildLogsBucket: z.string().regex(BUCKET),
+		runLogsBucket: z.string().regex(BUCKET),
+		operationsBucket: z.string().regex(BUCKET),
+		databaseInstance: z.string().regex(SQL_INSTANCE).refine((name) => !APPLICATION_NAMESPACE.test(name)),
+		databaseRange: z.string().refine(isIPv4Block),
+		credentialsSecret: z.string().regex(SECRET_NAME),
 		certificateMap: z.string().regex(CERTIFICATE_RESOURCE),
 		// The address's and the policy's name have the form of every Compute Engine resource's.
 		balancer: z.object({ name: z.string().regex(VPC_NETWORK), address: z.string().refine(isIPv4), sslPolicy: z.string().regex(VPC_NETWORK) }).strict(),
 		control: z.object({
 			namespace: z.string().refine((name) => isKubernetesName(name) && !APPLICATION_NAMESPACE.test(name)),
-			serviceAccount: z.string().refine(isKubernetesName),
+			serviceAccount: z.string().refine((name) => isKubernetesName(name) && !OTHER_ACCOUNTS.includes(name)),
 		}).strict(),
+		deployer: z.object({ serviceAccount: z.string().regex(SERVICE_ACCOUNT), identityPool: z.string().regex(IDENTITY_POOL) }).strict(),
 	}).strict(),
 }).strict()
 
@@ -68,17 +100,27 @@ function refusedFields(error: z.ZodError): string {
 
 /**
  * Reads a coordinates envelope strictly: another provider, another version, a missing or an extra field fails, and so
- * do one bucket for the sources and the logs and a build account of another project than the payload's.
+ * do one bucket named twice, because each is open to others, and an account of another project than the payload's.
  */
 export function parseGcpCoordinates(value: unknown): GcpCoordinates {
 	const parsed = envelopeSchema.safeParse(value)
 	if (!parsed.success) throw new Error(`gcp: the coordinates are refused at ${refusedFields(parsed.error)}`)
 	const payload = parsed.data.payload
-	if (payload.sourcesBucket === payload.buildLogsBucket) {
-		throw new Error("gcp: the coordinates are refused at payload.buildLogsBucket: it is the sources' bucket")
+	const buckets = [payload.sourcesBucket, payload.buildLogsBucket, payload.runLogsBucket, payload.operationsBucket]
+	for (const [index, field] of ['sourcesBucket', 'buildLogsBucket', 'runLogsBucket', 'operationsBucket'].entries()) {
+		if (buckets.indexOf(buckets[index] ?? '') !== index) {
+			throw new Error(`gcp: the coordinates are refused at payload.${field}: it is another field's bucket too`)
+		}
 	}
-	if (!payload.buildServiceAccount.endsWith(`@${payload.projectId}.iam.gserviceaccount.com`)) {
-		throw new Error('gcp: the coordinates are refused at payload.buildServiceAccount: it is not an account of the project')
+	const accounts = { buildServiceAccount: payload.buildServiceAccount, 'deployer.serviceAccount': payload.deployer.serviceAccount }
+	for (const [field, account] of Object.entries(accounts)) {
+		if (!account.endsWith(`@${payload.projectId}.iam.gserviceaccount.com`)) {
+			throw new Error(`gcp: the coordinates are refused at payload.${field}: it is not an account of the project`)
+		}
+	}
+	// Every application's build runs as the build account, and the deployer is the cluster's administrator.
+	if (payload.deployer.serviceAccount === payload.buildServiceAccount) {
+		throw new Error("gcp: the coordinates are refused at payload.deployer.serviceAccount: it is the builds' account too")
 	}
 	return payload
 }
@@ -117,6 +159,7 @@ export function gcpControlVariables(coordinates: GcpCoordinates): Readonly<Recor
 		FABRIKA_GCP_PROJECT_ID: coordinates.projectId,
 		FABRIKA_GCP_REGION: coordinates.region,
 		FABRIKA_GCP_NETWORK: coordinates.network,
+		FABRIKA_GCP_DATABASE_RANGE: coordinates.databaseRange,
 		FABRIKA_GCP_CLUSTER: coordinates.cluster,
 		FABRIKA_GCP_REPOSITORY: coordinates.repository,
 		FABRIKA_GCP_BUILD_SERVICE_ACCOUNT: coordinates.buildServiceAccount,

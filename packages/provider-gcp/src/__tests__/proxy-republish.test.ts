@@ -122,7 +122,14 @@ function setup() {
 		},
 		now: () => state.clock,
 	}
-	const own = gcpNamespaceCapabilities({ installation, proxySource, kubernetes, controlAccount: CONTROL_ACCOUNT, databases: databases.client })
+	const own = gcpNamespaceCapabilities({
+		installation,
+		proxySource,
+		kubernetes,
+		controlAccount: CONTROL_ACCOUNT,
+		databases: databases.client,
+		databaseRange: '10.64.16.0/24',
+	})
 	const capabilities = withGcpProxyRepublish(own, context)
 	const planned = capabilities.operator?.plan({ id: 'shared', env: 'prod', preset: 'cheap' }).namespace
 	if (planned === undefined) throw new Error('the provider offers no plan')

@@ -1047,7 +1047,7 @@ vocabulary (`packages/db/CLAUDE.md`).
   procedure, a webhook or a job, never a public, link or export procedure. The contract's `services` section (at most
   `MAX_SERVICES`, each within `serviceProblem` of `@fabrika/auth-core`) is parsed by `buildArtifact`; a service no site
   calls, or a contract of `defineContract`, is refused. `boot` refuses a contract that declares one without
-  `BootOptions.services` (Bun has none), and binds the adapter's call to the approved `maxInstances`. A call never
+  `BootOptions.services` (on Bun `originServices` over `FABRIKA_SERVICE_ORIGINS`, which only Google Cloud writes), and binds the adapter's call to the approved `maxInstances`. A call never
   throws: the service's own answer is `ok`, a transport that rejects is `unavailable` (`timeout` once the site's signal
   aborted). On Cloudflare the generated entry always exports `FabrikaService` and `FabrikaServiceEgress`
   (`serviceClasses(approvedContract)`, parsed lazily); the class answers 404 without the hop secret or when the bundled

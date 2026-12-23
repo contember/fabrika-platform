@@ -175,7 +175,7 @@ export interface BootOptions {
 	readonly connectBindings?: Readonly<Record<string, ConnectFetch>>
 	/**
 	 * How `ctx.services` reaches the contract's private services (ADR-0097): on Cloudflare the object's `FABRIKA_SERVICE`
-	 * binding. Without it, a contract that declares a service does not boot.
+	 * binding, on Bun the origins of `FABRIKA_SERVICE_ORIGINS`. Without it, a contract that declares a service does not boot.
 	 */
 	readonly services?: ServiceBinding
 	/**
@@ -1204,7 +1204,7 @@ function bootOnce(app: ContractImplementation, options: BootOptions, binding: Bi
 	)
 	const declaresServices = Object.keys(artifact.services ?? {}).length > 0
 	if (declaresServices && options.services === undefined) {
-		problems.push('the contract declares a private service, which this runtime does not run (ADR-0097: a service runs on Cloudflare)')
+		problems.push('the contract declares a private service, which this runtime does not run (ADR-0097: one runs on Cloudflare and on Google Cloud)')
 	}
 	// A transport only for a contract that declares a service, so nothing else ever reaches one; the cap is the approved one.
 	const serviceBinding = options.services

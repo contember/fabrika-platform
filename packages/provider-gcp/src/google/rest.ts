@@ -10,9 +10,9 @@
 // UNVERIFIED: the services' roots, the two forms of an error body and the retryable statuses follow Google's published
 // references; none was checked against a project.
 
+import type { GoogleTokenSource } from '@fabrika/platform-node/google-identity'
 import type { z } from 'zod'
 import { boundedBytes, type ParsedJson, parsedJson, property } from './answer'
-import type { GoogleTokenSource } from './metadata'
 
 /** The services this provider calls, each with its origin and API version: the only places the bearer is sent. */
 export const GOOGLE_SERVICES = {
@@ -22,6 +22,9 @@ export const GOOGLE_SERVICES = {
 	cloudSql: 'https://sqladmin.googleapis.com/v1',
 	cloudStorage: 'https://storage.googleapis.com/storage/v1',
 	cloudStorageUpload: 'https://storage.googleapis.com/upload/storage/v1',
+	container: 'https://container.googleapis.com/v1',
+	iam: 'https://iam.googleapis.com/v1',
+	secretManager: 'https://secretmanager.googleapis.com/v1',
 } as const
 export type GoogleService = keyof typeof GOOGLE_SERVICES
 
@@ -69,14 +72,14 @@ export class GoogleError extends Error {
 const OPERATION = /^[A-Za-z][A-Za-z0-9.]{0,127}$/
 /**
  * One segment of a resource's path: a collection (`builds`) or a name. A letter or digit first, then letters, digits,
- * `_`, `-` and `.`: never `/`, `?`, `#`, `%`, `:` or a segment of dots.
+ * `_`, `-`, `.` and a service account's `@`: never `/`, `?`, `#`, `%`, `:` or a segment of dots.
  */
-const PATH_SEGMENT = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,254}$/
+const PATH_SEGMENT = /^[A-Za-z0-9][A-Za-z0-9_.@-]{0,254}$/
 const MAX_PATH_SEGMENTS = 12
 /** A custom method, written after the path and a colon: `cancel`. */
 const CUSTOM_METHOD = /^[a-z][A-Za-z]{0,63}$/
-/** A query parameter's name. No underscore, so `access_token` is never one. */
-const QUERY_NAME = /^[a-z][A-Za-z]{0,31}$/
+/** A query parameter's name, or a field of one (`options.requestedPolicyVersion`). No underscore, so `access_token` is never one. */
+const QUERY_NAME = /^[a-z][A-Za-z]{0,31}(?:\.[a-z][A-Za-z]{0,31})?$/
 /** `NOT_FOUND`, or an `ErrorInfo`'s reason (`SERVICE_DISABLED`). */
 const STATUS_CODE = /^[A-Z][A-Z0-9_]{0,62}$/
 /** The reason of the older error form: `notFound`. */

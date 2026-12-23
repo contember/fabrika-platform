@@ -29,14 +29,24 @@ import type { JsonValue, RunAttempt, RunObservation } from '@fabrika/provider-co
 import { GCP_BUILD_QUEUE_SECONDS, GCP_BUILD_TIMEOUT_SECONDS, gcpBuildTag } from './build'
 import { type GcpRunCheckpoint, gcpRunCheckpointCodec } from './codecs'
 import type { CloudBuildClient } from './google/cloud-build'
+import { JOB_SCHEDULE_GENERATION, nextJobGeneration } from './job-schedule'
 import { GCP_LABELS, type GcpEnvironmentResources } from './resources'
 import { GCP_MIGRATION_TIMEOUT_SECONDS } from './workloads'
 
 /** The time the rollout has after the migration: the apply, a node, the image pull, the probes, and a revert. */
 export const GCP_ROLLOUT_MARGIN_SECONDS = 30 * 60
-/** A run stops waiting for its candidate this long after it started: the queue, the build, the migration, the rollout. */
-export const GCP_RUN_DEADLINE_MS = (GCP_BUILD_QUEUE_SECONDS + GCP_BUILD_TIMEOUT_SECONDS + GCP_MIGRATION_TIMEOUT_SECONDS + GCP_ROLLOUT_MARGIN_SECONDS)
-	* 1000
+/** How long a deploy waits until its restore point is stored: the first backup of a new instance, or the log's last minutes. */
+export const GCP_RESTORE_POINT_WAIT_SECONDS = 15 * 60
+/** The time a private service has to come up before the migration: its progress deadline, and the last pods after it. */
+export const GCP_PRIVATE_SERVICE_SECONDS = 15 * 60
+/**
+ * A run stops waiting for its candidate this long after it started: the queue, the build, the private service, the
+ * restore point, the migration, the rollout.
+ */
+export const GCP_RUN_DEADLINE_MS = 1000 * (
+	GCP_BUILD_QUEUE_SECONDS + GCP_BUILD_TIMEOUT_SECONDS + GCP_PRIVATE_SERVICE_SECONDS + GCP_RESTORE_POINT_WAIT_SECONDS
+	+ GCP_MIGRATION_TIMEOUT_SECONDS + GCP_ROLLOUT_MARGIN_SECONDS
+)
 /** The run log's word for a submitted run whose write the Deployment does not show. */
 const UNCONFIRMED = 'rollout_unconfirmed'
 
@@ -84,7 +94,9 @@ export function gcpRunAttempt(input: GcpRunAttemptInput): RunAttempt<RecordedChe
 		const { previousRevision } = checkpoint
 		if (previousRevision === undefined) return `${failed}; there is no earlier version to put back`
 		const own = { annotation: GCP_LABELS.run, value: checkpoint.buildToken }
-		switch (await revertDeployment(kubernetes, namespace, name, previousRevision, signal, own)) {
+		// The version put back keeps the schedule of its jobs again (`job-schedule.ts`).
+		const raised = { variable: JOB_SCHEDULE_GENERATION, next: nextJobGeneration }
+		switch (await revertDeployment(kubernetes, namespace, name, previousRevision, signal, own, raised)) {
 			case 'reverted':
 				return `${failed}; revision ${previousRevision} is put back`
 			case 'revision_gone':

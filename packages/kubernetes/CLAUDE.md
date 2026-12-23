@@ -25,28 +25,31 @@ bun test
   derives (a ReplicaSet's, a Pod's) may be longer, so those are read by list and label selector. The bearer goes with the
   cluster's CA as the only trust root, no redirect is followed, the answer is read within a bound and one deadline with
   the caller's schema. `KubernetesError` carries the `Status` reason, the HTTP status, whether a repeat may succeed and
-  the `Retry-After` wait, never the server's message (it quotes the object it refused) or a token. `isNotFound`,
+  the `Retry-After` wait, never the server's message (it quotes the object it refused) or a token. With `dryRunAs` a
+  write is judged as another service account's and never stored; the client has no way to write as another. `isNotFound`,
   `isAlreadyExists` and `isConflict` tell the answers a caller decides by.
 - **`objects.ts`**: the renderers of what Fabrika writes: a namespace (labelled so that the API server refuses a pod
   outside the restricted Pod Security Standard), a NetworkPolicy that denies all ingress, one
   that admits named pods (never an empty selector) and one that admits address blocks (never the whole internet), a Deployment (`RollingUpdate` with `maxUnavailable: 0`, ten
   revisions kept for a revert, and with `drainSeconds` a stopping pod that serves on for so long), a ClusterIP Service, a
   Gateway API route of one exact host to one Service, a Gateway (HTTPS for the namespaces of a label, plain HTTP for its
-  own redirect alone), a Job (no retry, a deadline, gone a day after it ends) and an
-  immutable Secret, which can belong to a Job and go with it. Every pod runs under the restricted Pod Security Standard as a non-root user, with no service
-  account token mounted and no service links, its image by digest only and its requests equal to its limits. A dollar
+  own redirect alone), a Job (no retry, a deadline, gone a day after it ends), a CronJob (in UTC, bounded, never two
+  passes at once) and an immutable Secret, which can belong to a Job and go with it. Every pod runs under the restricted
+  Pod Security Standard as a non-root user, with no service links and no service account token mounted unless its caller
+  asks for one (`PodAccount.token`, for Control's own pods alone), its image by digest only and its requests equal to its limits. A dollar
   sign in a plain variable or a command is sent as two, since Kubernetes rewrites `$(NAME)` and `$$` there. An input
   of another form is refused by the argument's name, never its value.
 - **`access.ts`**: who may do what: a service account, a ClusterRole (no wildcard, no `escalate`, `bind` for named roles
-  only), its binding in the cluster or in one namespace, and an admission policy that holds one service account's writes
-  to conditions RBAC cannot express.
+  only), its binding in the cluster or in one namespace, an administrator of the cluster (a pipeline's user, never a
+  pod's account), and an admission policy that holds one service account's writes to conditions RBAC cannot express.
 - **`workloads.ts`**: what a deploy reads and does: `applyObject`, `createObject` (`exists` when its own earlier create
-  landed), `deleteObject`, `rolloutState` (as `kubectl rollout status` reads one: progressing until the controller
+  landed), `tryCreateAs` (what the server would answer an account's create), `deleteObject`, `rolloutState` (as `kubectl rollout status` reads one: progressing until the controller
   observed the generation, failed on `ProgressDeadlineExceeded`), `revertDeployment` (the ReplicaSet that carries the
   recorded revision, as its number or in its `revision-history`, has its template applied back under Fabrika's field
   manager with the read `resourceVersion` as a precondition, so a write in between is a `Conflict`, never lost; a
   template that is that revision's already is left alone, so a successor never writes it twice; with `from`, a template
-  written since the caller's read is not taken back), `servingRevision` (the revision to go back to: the Deployment's own
+  written since the caller's read is not taken back; with `ranked`, one variable comes back raised above every kept
+  version's), `servingRevision` (the revision to go back to: the Deployment's own
   once it completed, else the first made of the versions with an available pod), `hasKeptVersion` (a write landed, told
   by the ReplicaSet made of it), `deniesAllIngress` (a default-deny policy checked by content), `readIdentity` and
   `listIdentities` (an object's name, `uid`, labels and whether it is being deleted, read as metadata alone, so a Secret's data never leaves the
@@ -59,8 +62,9 @@ bun test
   correct client would not send answers `FakeRequestRefused`), and answers `404`, `409 AlreadyExists`, `409 Conflict`,
   a `generation` that moves with the `spec` only, a write that changes nothing left without a new `resourceVersion`,
   an apply that creates, sets and removes what Fabrika's previous apply set and this one leaves out, a `PUT` that
-  replaces, and a list by label equalities. It refuses what it does not model (a dry run, a subresource write, a
-  deletion other than background) as `FakeRequestRefused`. A test plays the controllers through `rollOut` (a
+  replaces, and a list by label equalities. A create under `dryRunAs` is answered by the test's own `admission`. It
+  refuses what it does not model (any other dry run, a subresource write, a deletion other than background) as
+  `FakeRequestRefused`. A test plays the controllers through `rollOut` (a
   ReplicaSet per template, revisions numbered as the Deployment controller numbers them) and `finishJob`, or through
   `update`, and injects an answer through `failNext`. A behaviour a deploy decides by is added here with a test of its own, and checked against
   a real cluster when one is first reached. Where it still differs from a real server: apply ownership is per top-level

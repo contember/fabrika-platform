@@ -1,16 +1,14 @@
-// `platform install` and `upgrade` on Azure: what they take, which release they run, and that nothing is asked before the
-// operator is signed in, or changed before they agree. Azure and git are in memory; the order of the run itself is
+// `platform install` and `upgrade` on Azure: what they take, and that nothing is asked before the operator is signed in, or
+// changed before they agree. Azure is in memory; the order of the run itself is
 // `apply.test.ts`.
 
 import type { Confirmations } from '@fabrika/installation-init'
 import { ARM_TOKEN_RESOURCE } from '@fabrika/platform-node/azure-identity'
 import { describe, expect, test } from 'bun:test'
-import { realpathSync } from 'node:fs'
 import { AzureSignInError } from '../azure/arm'
 import { type AzureCoordinates, readAzureCoordinates } from '../installation/coordinates'
 import { installationCli, readAzureCoordinatesFile } from '../installation/index'
 import { parseAzurePlatformArgs } from '../installation/options'
-import { azureCheckedOutRelease, type GitRunner, runGit } from '../installation/release'
 import { type AzurePlatformClients, runAzurePlatform } from '../installation/run'
 
 const DIGEST = `sha256:${'a'.repeat(64)}`
@@ -118,43 +116,6 @@ describe('the arguments', () => {
 	test('refuses mail that needs a role of AWS', () => {
 		const ses = { FABRIKA_EMAIL_SES_REGION: 'eu-central-1', FABRIKA_EMAIL_SES_CREDENTIALS: 'task-role' }
 		expect(() => parseAzurePlatformArgs('install', [...INSTALL, '--email-provider=ses', '--email-from=fabrika@example.com'], ses)).toThrow('use keys')
-	})
-})
-
-describe('the release', () => {
-	const ROOT = realpathSync(import.meta.dir)
-	const git = (answers: Partial<Record<'top' | 'head' | 'changed' | 'tracked' | 'tag', string | null>>): GitRunner => (args) => {
-		const { top = ROOT, head = COMMIT, changed = '', tracked = 'H package.json\0', tag = null } = answers
-		const asked = new Map([['rev-parse', args.includes('--show-toplevel') ? top : head], ['status', changed], ['ls-files', tracked], ['describe', tag]])
-		return Promise.resolve(asked.get(args[2] ?? '') ?? null)
-	}
-
-	test('is the commit of the clean checkout the command runs from, with its tag when it has one', async () => {
-		expect(await azureCheckedOutRelease(git({}), ROOT)).toEqual({ directory: ROOT, commitSha: COMMIT })
-		expect(await azureCheckedOutRelease(git({ tag: 'v1.2.3' }), ROOT)).toEqual({ directory: ROOT, commitSha: COMMIT, tag: 'v1.2.3' })
-	})
-
-	test("is this repository's own, with the real git", async () => {
-		// Only what a developer's edits would change is answered here; the root and the commit are git's.
-		const real: GitRunner = (args) => (args.includes('status') ? Promise.resolve('') : runGit(args))
-		const release = await azureCheckedOutRelease(real)
-		expect(await Bun.file(`${release.directory}/packages/provider-azure/package.json`).exists()).toBe(true)
-		expect(release.commitSha).toBe((await runGit(['-C', import.meta.dir, 'rev-parse', 'HEAD'])) ?? '')
-	})
-
-	test('refuses a checkout with files git was told not to compare', async () => {
-		for (const tracked of ['H package.json\0S bun.lock\0', 'h package.json\0', null]) {
-			expect((await failure(azureCheckedOutRelease(git({ tracked }), ROOT))).message).toContain('files git does not compare')
-		}
-	})
-
-	test('refuses a copy that is no checkout of its own, and one with changes', async () => {
-		for (const answers of [{ top: null }, { head: null }, { top: realpathSync(`${ROOT}/..`) }]) {
-			expect((await failure(azureCheckedOutRelease(git(answers), ROOT))).message).toContain("a clone of fabrika's repository")
-		}
-		for (const changed of [' M packages/iam/src/index.ts', null]) {
-			expect((await failure(azureCheckedOutRelease(git({ changed }), ROOT))).message).toContain('has changes that no commit holds')
-		}
 	})
 })
 
