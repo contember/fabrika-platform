@@ -178,6 +178,17 @@ export interface RunnerApprovedAccess {
 	 * this object is strict, it refuses the job instead.
 	 */
 	readonly namePrefix?: string
+	/**
+	 * `postgres` when the approved snapshot keeps the application's data in Postgres through Hyperdrive instead of its
+	 * Durable Object's SQLite (`ProviderApprovedAccess.storage`). Absent for SQLite. A runner older than the field refuses
+	 * such a job, since this object is strict, rather than deploy a Postgres application onto SQLite. Nothing acts on it yet.
+	 */
+	readonly storage?: 'postgres'
+	/**
+	 * With `postgres`: the application secret that holds the provisioning URL (`ProviderApprovedAccess.provisioningSecret`).
+	 * Accepted ahead of the release that acts on it, like `storage`. Nothing acts on it yet.
+	 */
+	readonly provisioningSecret?: string
 }
 
 export const runnerApprovedAccessSchema = z.object({
@@ -188,6 +199,8 @@ export const runnerApprovedAccessSchema = z.object({
 	checker: z.string().regex(FRAMEWORK_RELEASE_PATTERN).optional(),
 	isolatedBuild: z.literal(true).optional(),
 	namePrefix: z.string().min(1).refine(isNamePrefix).optional(),
+	storage: z.literal('postgres').optional(),
+	provisioningSecret: z.string().regex(/^[A-Z][A-Z0-9_]{0,127}$/).optional(),
 })
 	.strict()
 	.transform((access, context): RunnerApprovedAccess => {
@@ -204,6 +217,8 @@ export const runnerApprovedAccessSchema = z.object({
 			...(access.checker === undefined ? {} : { checker: access.checker }),
 			...(access.isolatedBuild === undefined ? {} : { isolatedBuild: access.isolatedBuild }),
 			...(access.namePrefix === undefined ? {} : { namePrefix: access.namePrefix }),
+			...(access.storage === undefined ? {} : { storage: access.storage }),
+			...(access.provisioningSecret === undefined ? {} : { provisioningSecret: access.provisioningSecret }),
 		}
 	})
 
@@ -215,6 +230,16 @@ export const runnerJobRefusal = (error: z.ZodError): string =>
 	error.issues.some((issue) => issue.code === z.ZodIssueCode.unrecognized_keys)
 		? "the job carries a field this runner does not know: Control runs a newer release than the runner; deploy the runner of Control's release"
 		: 'invalid job'
+
+/**
+ * Why this runner refuses the job's approved storage, or null. It knows `storage: 'postgres'` without serving it: its
+ * executor builds the Durable Object's SQLite entry, so it would move a Postgres environment onto an empty SQLite. The
+ * release after it serves Postgres.
+ */
+export const unservedJobStorage = (job: { readonly approvedAccess?: Pick<RunnerApprovedAccess, 'storage'> }): string | null =>
+	job.approvedAccess?.storage === 'postgres'
+		? 'this runner does not serve applications on Postgres (the approved access names `storage: postgres`); upgrade the platform'
+		: null
 
 /** Where the runner leaves the job's `RunnerApprovedAccess` as JSON for the executor — beside the checkout, never inside it. */
 export const APPROVED_ACCESS_FILE_ENV = 'FABRIKA_APPROVED_ACCESS_FILE'

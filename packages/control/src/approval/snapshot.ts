@@ -69,6 +69,19 @@ export interface AccessSnapshot {
 	readonly checker: string
 	/** The `@fabrika/app` release the application's `bun.lock` pins. Absent in a snapshot read before Control recorded it. */
 	readonly framework?: string
+	/**
+	 * Where the application keeps its data when it is not its provider's default: `postgres` for a Cloudflare application
+	 * on Postgres through Hyperdrive, absent for the Durable Object's SQLite and on every other provider. The approver
+	 * approves it, so it is part of the digest when present. This release only reads it; nothing writes it yet, so that a
+	 * Control rolled back to this release still parses the snapshot of a Postgres environment.
+	 */
+	readonly storage?: 'postgres'
+	/**
+	 * With `storage: 'postgres'`: the application secret `database.provisioningSecret` names, as the static read found it.
+	 * Not access, so not part of the digest: Control refuses a variable of that name before a run, and the runner keeps it
+	 * from the build. Absent otherwise.
+	 */
+	readonly provisioningSecret?: string
 }
 
 /** The baseline of an environment that has published nothing: every item of a candidate is an addition. */
@@ -114,6 +127,9 @@ const dataLossSchema = z.object({
 	line: z.number().int().positive(),
 }).strict() satisfies z.ZodType<MigrationDataLoss>
 
+/** An application secret's name, as `defineApp`'s `database.provisioningSecret` takes one. */
+const PROVISIONING_SECRET_NAME = /^[A-Z][A-Z0-9_]{0,127}$/
+
 const snapshotSchema = z.object({
 	version: z.literal(1),
 	contract: z.unknown(),
@@ -126,6 +142,8 @@ const snapshotSchema = z.object({
 	).optional(),
 	checker: z.string(),
 	framework: z.string().regex(FRAMEWORK_RELEASE_PATTERN).optional(),
+	storage: z.literal('postgres').optional(),
+	provisioningSecret: z.string().regex(PROVISIONING_SECRET_NAME).optional(),
 	// The gates and IAM schema of an application without a contract, in a snapshot stored before those were refused.
 	artifact: z.unknown().optional(),
 }).strict()
@@ -146,6 +164,8 @@ export function parseSnapshot(raw: string): AccessSnapshot {
 		...(parsed.sqlStatements === undefined ? {} : { sqlStatements: parsed.sqlStatements }),
 		checker: parsed.checker,
 		...(parsed.framework === undefined ? {} : { framework: parsed.framework }),
+		...(parsed.storage === undefined ? {} : { storage: parsed.storage }),
+		...(parsed.provisioningSecret === undefined ? {} : { provisioningSecret: parsed.provisioningSecret }),
 	}
 }
 
@@ -195,6 +215,10 @@ export function utf8Length(text: string): number {
  * The stored form of a publication: without the file adoptions and the data loss, which the diff reads only from a
  * candidate, so that a Control rolled back below the release that recorded them still reads every environment's
  * publication. Only the run snapshot of a commit that adopts files or records data loss stays unreadable to it.
+ *
+ * The storage stays: it is part of the digest, and the published snapshot is the baseline every later plan digests, so
+ * stripping it would make an unchanged Postgres environment read as a change. A Control rolled back reads it from the
+ * release that introduced the field, which shipped before any release wrote it.
  */
 export function serializePublished(snapshot: AccessSnapshot): string {
 	const { fileAdoptions: _, dataLoss: __, ...published } = snapshot
@@ -206,7 +230,7 @@ export function serializePublished(snapshot: AccessSnapshot): string {
  * statements. The checker version is not part of it, so reading the same commit with a newer checker approves nothing
  * new. The trailing `null` stood for artifact access; it stays, and the database code and the statements follow only
  * when there are some, so that the digests stored approvals name do not change. A statement's line is left out: moving
- * one approves nothing new.
+ * one approves nothing new. The storage follows last, only when the snapshot names one, for the same reason.
  */
 export function snapshotDigest(snapshot: AccessSnapshot): string {
 	const migrations = [...snapshot.migrations].sort((a, b) => compareText(a.name, b.name))
@@ -216,7 +240,8 @@ export function snapshotDigest(snapshot: AccessSnapshot): string {
 	const statements = (snapshot.sqlStatements ?? []).map(({ file, digest }) => ({ file, digest }))
 		.sort((a, b) => compareText(a.file, b.file) || compareText(a.digest, b.digest))
 	const sql = statements.length === 0 ? '' : `\nsql:${canonicalJson(statements)}`
-	return `sha256:${sha256Hex(`${contract}\n${canonicalJson(migrations)}\nnull${databaseCode}${sql}`)}`
+	const storage = snapshot.storage === undefined ? '' : `\nstorage:${snapshot.storage}`
+	return `sha256:${sha256Hex(`${contract}\n${canonicalJson(migrations)}\nnull${databaseCode}${sql}${storage}`)}`
 }
 
 /** A deviation's identity across snapshots: its file, kind and object. Its line moves only with an edit of the file. */
@@ -240,6 +265,8 @@ export function approvedAccess(snapshot: AccessSnapshot): ProviderApprovedAccess
 		schema: schemaFromContract(contract),
 		checker: snapshot.checker,
 		...(snapshot.framework === undefined ? {} : { framework: snapshot.framework }),
+		...(snapshot.storage === undefined ? {} : { storage: snapshot.storage }),
+		...(snapshot.provisioningSecret === undefined ? {} : { provisioningSecret: snapshot.provisioningSecret }),
 	}
 }
 

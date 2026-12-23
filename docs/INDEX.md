@@ -24,6 +24,7 @@ For raising an application's framework pin to the next minor, see [framework mig
 ## Active sprints
 
 [An application on a foreign runtime](sprints/sprint-2026-12-15-owned-database-runtime.md) is active: a spike that builds [ADR-0098](decisions/0098-an-application-on-a-foreign-runtime-owns-its-database.md) far enough for one opted-in application on a Zerops test installation, behind the proxy and IAM, whose export a contract application reads.
+[Postgres through Hyperdrive on Cloudflare](sprints/sprint-2026-12-23-cloudflare-hyperdrive.md) is active: a contract application on Cloudflare chooses Postgres over its object's SQLite, through a Hyperdrive binding.
 
 [Platform feedback loops](sprints/sprint-2026-11-02-platform-feedback-loops.md) is planned: agent task keys, Operations tools in the authoring MCP, the access diff as a GitHub check, a release watch window with rollback, an access simulator, a review widget on stage and dev, and a fleet overview. Its [specs](specs/README.md) were reviewed on 2026-11-04; it starts with their verify-first checks.
 

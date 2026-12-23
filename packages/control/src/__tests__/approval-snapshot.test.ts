@@ -16,6 +16,7 @@ import {
 	approvedSnapshot,
 	EMPTY_SNAPSHOT,
 	parseSnapshot,
+	serializePublished,
 	serializeSnapshot,
 	snapshotDigest,
 	STORED_SNAPSHOT_BYTES,
@@ -107,5 +108,67 @@ describe('a snapshot whose plain form does not fit a row', () => {
 	test('one that fits keeps the plain form an older Control reads', () => {
 		const stored = serializeSnapshot({ ...snapshot, contract: notesArtifact })
 		expect(JSON.parse(stored).contract).toEqual(notesArtifact)
+	})
+})
+
+describe('the storage of a snapshot', () => {
+	const FRAMEWORK = '0.9.0'
+	const base: AccessSnapshot = {
+		version: 1,
+		contract: notesArtifact,
+		migrations: MIGRATIONS,
+		databaseCode: [{ kind: 'function', object: 'touch', file: '20260101000000_init.sql', line: 3 }],
+		sqlStatements: [{ file: 'src/notes.ts', line: 12, digest: 'b'.repeat(64) }],
+		checker: FRAMEWORK,
+		framework: FRAMEWORK,
+	}
+	const postgres: AccessSnapshot = { ...base, storage: 'postgres' }
+
+	test('a snapshot without it keeps the digest it had before the field existed', () => {
+		// Pinned from the release before the field: a change here changes the digest every stored approval names.
+		expect(snapshotDigest(base)).toBe('sha256:648a13061cf1f7f59d53af74823ac19b9012f5c960bd9a692aae860ba4007ec1')
+		expect(snapshotDigest(parseSnapshot(serializeSnapshot(base)))).toBe(snapshotDigest(base))
+	})
+
+	test('a snapshot without it is stored and read back without the key', () => {
+		expect('storage' in JSON.parse(serializeSnapshot(base))).toBe(false)
+		expect('storage' in parseSnapshot(serializeSnapshot(base))).toBe(false)
+	})
+
+	test('a snapshot with it reads back with it, and its digest covers it', () => {
+		const read = parseSnapshot(serializeSnapshot(postgres))
+		expect(read).toEqual(postgres)
+		expect(snapshotDigest(read)).toBe(snapshotDigest(postgres))
+		expect(snapshotDigest(postgres)).not.toBe(snapshotDigest(base))
+	})
+
+	test('the publication keeps it, so the published baseline digests as the approved run did', () => {
+		const published = parseSnapshot(serializePublished(postgres))
+		expect(published.storage).toBe('postgres')
+		expect(snapshotDigest(published)).toBe(snapshotDigest(postgres))
+	})
+
+	test('a storage other than postgres is refused', () => {
+		const stored = JSON.parse(serializeSnapshot(base))
+		expect(() => parseSnapshot(JSON.stringify({ ...stored, storage: 'sqlite' }))).toThrow()
+		expect(() => parseSnapshot(JSON.stringify({ ...stored, storage: null }))).toThrow()
+	})
+
+	test('the approved access passes it to the provider only when present', () => {
+		const stored = (snapshot: AccessSnapshot) => approvedProviderAccess(published(serializePublished(snapshot))).access
+		expect(stored(postgres)?.storage).toBe('postgres')
+		const sqlite = stored(base)
+		expect(sqlite !== undefined && 'storage' in sqlite).toBe(false)
+	})
+
+	test('the provisioning secret of a Postgres snapshot reads back and stays out of the digest', () => {
+		const named: AccessSnapshot = { ...postgres, provisioningSecret: 'DATABASE_URL' }
+		const read = parseSnapshot(serializeSnapshot(named))
+		expect(read.provisioningSecret).toBe('DATABASE_URL')
+		expect(snapshotDigest(read)).toBe(snapshotDigest(postgres))
+		expect(parseSnapshot(serializePublished(named)).provisioningSecret).toBe('DATABASE_URL')
+		expect(approvedProviderAccess(published(serializePublished(named))).access?.provisioningSecret).toBe('DATABASE_URL')
+		const stored = JSON.parse(serializeSnapshot(base))
+		expect(() => parseSnapshot(JSON.stringify({ ...stored, provisioningSecret: 'database url' }))).toThrow()
 	})
 })

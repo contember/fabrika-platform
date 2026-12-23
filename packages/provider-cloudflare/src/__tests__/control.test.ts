@@ -22,7 +22,7 @@ import {
 } from '..'
 import { checkoutRelativeDirectory, cloudflareRunnerJobSchema, type CloudflareRunOutcome, type CloudflareRunRecovery } from '../control'
 import { splitManagedEnvironment } from '../managed-secrets'
-import { type LocationHint, runnerApprovedAccessSchema, type RunnerIamReconcile } from '../runner-protocol'
+import { type LocationHint, runnerApprovedAccessSchema, type RunnerIamReconcile, unservedJobStorage } from '../runner-protocol'
 import { SERVICES_SINCE } from '../service-gate'
 import { PUBLISHED_PRERELEASES } from './published-prereleases'
 
@@ -1233,6 +1233,53 @@ describe('Cloudflare control provider', () => {
 		// A runner older than the isolated build does not know the marker, and the access is strict: it refuses the run.
 		const olderRunner = runnerApprovedAccessSchema.innerType().omit({ isolatedBuild: true }).strict()
 		expect(olderRunner.safeParse(jobs[0]?.approvedAccess).success).toBe(false)
+	})
+
+	test('this release refuses an approved access on Postgres: no publication, no job, no ops channel', async () => {
+		const jobs: CloudflareRunnerJob[] = []
+		const provider = createCloudflareControlProvider({
+			accountId: 'account-1',
+			apiToken: 'token-1',
+			runnerKey: 'test-runner-key',
+			...sourceOptions,
+			prepareClone: async (source) => ({ repoUrl: source.repoUrl }),
+			startRun: async (job) => {
+				jobs.push(job)
+				return { state: 'succeeded', iamReconcile: reported('{"scopes":[],"actions":[{"action":"*"}],"roles":{}}') }
+			},
+			cancelRun: async () => {},
+		})
+		const postgres: ProviderApprovedAccess = { ...APPROVED, storage: 'postgres', provisioningSecret: 'NOTES_DB' }
+		const { environment: { access: _approved, ...environment }, ...input } = deployInput()
+		const refusal =
+			'cloudflare: this platform release does not serve applications on Postgres (the approved access names `storage: postgres`); upgrade the platform'
+		expect(() => provider.validateAccess?.({ environment: { ...environment, access: APPROVED }, access: postgres })).toThrow(refusal)
+		expect(() => provider.validateAccess?.({ environment: { ...environment, access: APPROVED }, access: APPROVED })).not.toThrow()
+		for (const dryRun of [false, true]) {
+			await expect(provider.deploy({ ...input, dryRun, environment: { ...environment, access: postgres } })).rejects.toThrow(refusal)
+		}
+		expect(jobs).toEqual([])
+		expect(provider.opsChannel?.(APPROVED)).toBe(true)
+		expect([provider.opsChannel?.(postgres), provider.dataOperations?.(postgres), provider.migrationBookmark?.(postgres)]).toEqual([
+			false,
+			false,
+			false,
+		])
+
+		await provider.deploy({ ...input, dryRun: false, environment: { ...environment, access: APPROVED } })
+		const sqlite = jobs[0]?.approvedAccess
+		expect(sqlite === undefined || !('storage' in sqlite)).toBe(true)
+		expect(runnerApprovedAccessSchema.safeParse({ ...sqlite, storage: 'sqlite' }).success).toBe(false)
+		// A runner older than the field cannot deploy a Postgres application onto SQLite: the access is strict.
+		const olderRunner = runnerApprovedAccessSchema.innerType().omit({ storage: true }).strict()
+		expect(olderRunner.safeParse({ ...sqlite, storage: 'postgres' }).success).toBe(false)
+		expect(olderRunner.safeParse(sqlite).success).toBe(true)
+		// This release's runner parses such a job and refuses it before the clone (`unservedJobStorage`).
+		const parsed = cloudflareRunnerJobSchema.safeParse({ ...jobs[0], approvedAccess: { ...sqlite, storage: 'postgres' } })
+		expect(parsed.success && unservedJobStorage(parsed.data)).toBe(
+			'this runner does not serve applications on Postgres (the approved access names `storage: postgres`); upgrade the platform',
+		)
+		expect(jobs[0] === undefined ? undefined : unservedJobStorage(jobs[0])).toBeNull()
 	})
 
 	test('the runner boundary refuses a non-dry job without approved access, without a contract, or without a digest', () => {

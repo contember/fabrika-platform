@@ -73,6 +73,16 @@ export interface ProviderApprovedAccess {
 	 * approved before it recorded the pin.
 	 */
 	readonly framework?: string
+	/**
+	 * The approved snapshot's storage: `postgres` when the application keeps its data in Postgres instead of its
+	 * provider's default. Absent otherwise. No provider acts on it yet.
+	 */
+	readonly storage?: 'postgres'
+	/**
+	 * With `postgres`: the name of the application secret that holds the provisioning URL (`database.provisioningSecret`),
+	 * read statically from the config Control approved. Absent otherwise. No provider acts on it yet.
+	 */
+	readonly provisioningSecret?: string
 }
 
 /**

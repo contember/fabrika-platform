@@ -366,11 +366,25 @@ const runnerApprovedAccess = (environment: ProviderEnvironment, namePrefix: stri
 			// imports the config beside the account token, refuses the run instead of running it (ADR-0086).
 			isolatedBuild: true,
 			...(namePrefix === '' ? {} : { namePrefix }),
+			...(environment.access.storage === undefined ? {} : { storage: environment.access.storage }),
+			...(environment.access.provisioningSecret === undefined ? {} : { provisioningSecret: environment.access.provisioningSecret }),
 		}
+
+/**
+ * Why this release cannot deploy the access, or null. It reads `storage: 'postgres'` without serving it: its deploy builds
+ * the Durable Object's SQLite entry, so a Control rolled back to it would move a Postgres environment onto an empty
+ * SQLite. It refuses the publication and every deploy instead; the release after it serves Postgres.
+ */
+export const unservedStorage = (access: ProviderApprovedAccess | undefined): string | null =>
+	access?.storage === 'postgres'
+		? 'cloudflare: this platform release does not serve applications on Postgres (the approved access names `storage: postgres`); upgrade the platform'
+		: null
 
 const buildJob = async (options: CloudflareControlOptions, input: ProviderDeployInput): Promise<CloudflareRunnerJob> => {
 	input.signal.throwIfAborted()
 	if (input.environment.kind === 'dev') throw new Error('Cloudflare runs no dev environment (ADR-0049); a dev environment runs on Zerops only')
+	const unserved = unservedStorage(input.environment.access)
+	if (unserved !== null) throw new Error(unserved)
 	assertRegistrationApp(input)
 	const filesLocation = input.filesLocation
 	// Only Control's own record supplies it, so anything but a hint is a fault there, not a bucket to bind.
@@ -525,12 +539,19 @@ export const createCloudflareControlProvider = (options: CloudflareControlOption
 	id: 'cloudflare',
 	// The application's Worker forwards each request to its Durable Object with the environment's proxy secret.
 	applicationHopSecret: true,
-	// The environment's object serves Control's ops requests from the release that gets the composed row.
-	opsChannel: (access) => servesOps(applicationRelease(access)),
+	// The environment's object serves Control's ops requests from the release that gets the composed row. An environment
+	// on Postgres (`unservedStorage`) has no ops channel: its object holds no data.
+	opsChannel: (access) => access.storage === undefined && servesOps(applicationRelease(access)),
 	// From the release whose object holds the barrier; the 0.9.0 prereleases before it serve only `inspect`.
-	dataOperations: (access) => servesOps(applicationRelease(access)) && servesDataOperations(applicationRelease(access)),
+	dataOperations: (access) =>
+		access.storage === undefined && servesOps(applicationRelease(access)) && servesDataOperations(applicationRelease(access)),
 	// From the release whose object records a bookmark and binds its version metadata; the deploy writes that binding.
-	migrationBookmark: (access) => servesOps(applicationRelease(access)) && recordsMigrationBookmark(applicationRelease(access)),
+	migrationBookmark: (access) =>
+		access.storage === undefined && servesOps(applicationRelease(access)) && recordsMigrationBookmark(applicationRelease(access)),
+	validateAccess: ({ access }) => {
+		const unserved = unservedStorage(access)
+		if (unserved !== null) throw new Error(unserved)
+	},
 	// A contract's private service runs in a container the platform owns (ADR-0097); `buildJob` refuses it below the gate.
 	servesServices: true,
 	normalizeRegistration,
