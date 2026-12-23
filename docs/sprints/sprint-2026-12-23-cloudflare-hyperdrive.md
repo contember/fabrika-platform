@@ -352,3 +352,60 @@ application that does not choose Postgres.
 #85 closes with a link to the new PR once WU5 lands.
 
 ## Run log
+
+### WU3 (2026-12-23, branch `hd/wu3`)
+
+Done in `packages/platform-node`. Verify first: yes, `provisionPostgresRoles` and the application migration runner run
+from platform code over a URL; nothing in them needs the checkout. The API WU5 builds on, all exported from
+`@fabrika/platform-node`:
+
+```ts
+interface ApplicationDatabaseEnvironment { readonly installation?: string; readonly app: string; readonly environment: string }
+interface ApplicationRuntimeCredential { readonly host: string; readonly port: number; readonly database: string; readonly user: string; readonly password: string }
+interface ProvisionApplicationDatabaseInput {
+	readonly provisioningUrl: string
+	readonly appId: string
+	readonly environment: ApplicationDatabaseEnvironment
+	readonly firstProvisioning: boolean
+	readonly migrationsDirectory: string // the bundle's copy of db/migrations; *.sql regular files, no link followed
+	readonly framework?: { readonly bundle: string; readonly migrations: readonly PostgresMigration[] }
+	readonly runtimePassword: 'reset' | 'keep'
+	readonly advisoryLockTimeoutMs?: number
+}
+interface ProvisionedApplicationDatabase {
+	readonly schema: string // app_<id>
+	readonly applied: readonly string[] // `bundle/name`, in order
+	readonly runtime: ApplicationRuntimeCredential // derived; never log
+	readonly runtimePasswordCurrent: boolean // the runtime role logs in with runtime.password now
+}
+function provisionApplicationDatabase(input: ProvisionApplicationDatabaseInput): Promise<ProvisionedApplicationDatabase>
+function setApplicationRuntimePassword(provisioningUrl: string, appId: string, options?: { readonly advisoryLockTimeoutMs?: number }): Promise<void>
+function applicationRuntimeCredential(provisioningUrl: string, appId: string): ApplicationRuntimeCredential
+function readApplicationMigrationFiles(directory: string): PostgresMigration[]
+function environmentMarker(identity: ApplicationDatabaseEnvironment): string // `<installation>/<app>@<environment>` or `<app>@<environment>`
+// lower level, for callers that hold their own session:
+interface PostgresRoleProvisioningOptions {
+	readonly environment?: { readonly marker: string; readonly first: boolean }
+	readonly runtimePassword?: 'reset' | 'keep' // default 'reset'
+}
+provisionPostgresRoles(admin, provisioningUrl, roles, lock, options?: PostgresRoleProvisioningOptions): Promise<void>
+PostgresApplicationMigrations.migrate(provisioningUrl, migrations?, options?: PostgresRoleProvisioningOptions): Promise<string[]>
+```
+
+- Every migrate resets both roles' defaults (role-wide and `IN DATABASE`) and sets the runtime role's
+  `search_path TO app_<id>`, in one transaction (#85's change). Zerops callers pass no options and behave as before,
+  apart from that default, which their per-connection `search_path` overrides.
+- The marker is checked before either role is touched, and written by the owner in the transaction that creates the
+  schema. An unmarked schema is refused on a first provisioning, and marked on a later one. A comment that is not this
+  environment's marker is refused as foreign.
+- An absent migrations directory reads as no files, and the plan refuses an empty `app` bundle. Where the framework's
+  migrations come from (the platform's `@fabrika/db/migrations` or a copy in the bundle at the application's own
+  release) is WU5's call; `readPostgresMigrationBundle` or `readApplicationMigrationFiles` reads a copy.
+- Password order (review P3). The derived password changes only when the provisioning password changes, so
+  `runtimePasswordCurrent` is true on every ordinary deploy and the Hyperdrive PUT carries the password the role already
+  has. When it is false, the caller chooses the order: PUT first, then `setApplicationRuntimePassword`; or set first and
+  accept the window. **Open for WU5/WU8:** if Hyperdrive validates the origin on PUT, "PUT first" fails while the role
+  still has its old password. Then the safe sequence is to refuse the deploy with a message naming the rotation, since
+  rotating the provisioning credential is out of scope.
+- Tests: `bun test packages/platform-node` with `FABRIKA_TEST_POSTGRES_URL`: 463 pass, 26 skip (S3, Azurite, TLS
+  server half), 0 fail. The role suite (44 tests) runs each new case under a superuser and under a CREATEROLE role.

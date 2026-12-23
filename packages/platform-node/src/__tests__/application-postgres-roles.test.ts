@@ -6,6 +6,9 @@
 import { SQL } from 'bun'
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
 import { createHash } from 'node:crypto'
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import {
 	applicationDatabaseRoles,
 	applicationMigrationLockKey,
@@ -13,7 +16,13 @@ import {
 	definePostgresApplicationMigrations,
 	dropApplicationDatabase,
 } from '../application-postgres-migrations.js'
-import { postgresRoleUrl, quotedIdentifier } from '../application-postgres-roles.js'
+import {
+	applicationRuntimeCredential,
+	provisionApplicationDatabase,
+	readApplicationMigrationFiles,
+	setApplicationRuntimePassword,
+} from '../application-postgres-provisioning.js'
+import { environmentMarker, postgresRoleUrl, quotedIdentifier } from '../application-postgres-roles.js'
 import type { PostgresMigration } from '../postgres-migrations.js'
 import { PostgresDatabase } from '../sql-postgres.js'
 import { hasPostgres, postgresUrl, skipReason } from './helpers/postgres.js'
@@ -286,6 +295,171 @@ describe.skipIf(!hasPostgres)('the application role family', () => {
 				await as(runtimeUrl(notes), (sql) => sql.unsafe(`INSERT INTO ${notes.migrations.schema}.tags (id) VALUES ('t1')`))
 			})
 
+			test("the runtime role's one session default is its schema, kept by every migrate; the migration role has none", async () => {
+				const roles = applicationDatabaseRoles(notes.appId)
+				const settings = (): Promise<unknown[]> =>
+					as(superuserUrl, async (sql) => [
+						...await sql.unsafe(
+							`SELECT r.rolname, s.setconfig FROM pg_db_role_setting s JOIN pg_roles r ON r.oid = s.setrole
+							WHERE r.rolname IN ($1, $2) ORDER BY r.rolname`,
+							[roles.migration, roles.runtime],
+						),
+					])
+				const expected = [{ rolname: roles.runtime, setconfig: [`search_path=${roles.schema}`] }]
+				expect(await settings()).toEqual(expected)
+				// No startup parameter, as none goes through Hyperdrive: the role's default names the schema.
+				expect([...await as(runtimeUrl(notes), (sql) => sql.unsafe('SELECT current_schema() AS schema'))]).toEqual([{ schema: roles.schema }])
+				await as(runtimeUrl(notes), (sql) => sql.unsafe('ALTER ROLE CURRENT_USER SET search_path TO public'))
+				await as(migrationUrl(notes), (sql) => sql.unsafe('ALTER ROLE CURRENT_USER SET search_path TO public'))
+				await notes.migrations.migrate(provisioner.url(), NOTES)
+				expect(await settings()).toEqual(expected)
+				// A setting for this database alone overrides the role's own, so the migrate clears it too.
+				const inDatabase =
+					'DO $$ BEGIN EXECUTE format($f$ALTER ROLE CURRENT_USER IN DATABASE %I SET search_path TO public$f$, current_database()); END $$'
+				await as(runtimeUrl(notes), (sql) => sql.unsafe(inDatabase))
+				await as(migrationUrl(notes), (sql) => sql.unsafe(inDatabase))
+				expect([...await as(runtimeUrl(notes), (sql) => sql.unsafe('SELECT current_schema() AS schema'))]).toEqual([{ schema: 'public' }])
+				await notes.migrations.migrate(provisioner.url(), NOTES)
+				expect(await settings()).toEqual(expected)
+				expect([...await as(runtimeUrl(notes), (sql) => sql.unsafe('SELECT current_schema() AS schema'))]).toEqual([{ schema: roles.schema }])
+			})
+
+			describe('the environment marker', () => {
+				const identity = { installation: 'acme', app: 'notes', environment: 'production' }
+				const marker = environmentMarker(identity)
+				const commentOf = async (schema: string): Promise<unknown> =>
+					as(superuserUrl, async (sql) => {
+						const [row] = await sql.unsafe(`SELECT obj_description(to_regnamespace($1), 'pg_namespace') AS marker`, [schema])
+						return row?.marker
+					})
+
+				test('is written with the schema and matches on every later provisioning, the first one retried included', async () => {
+					const app = application()
+					await app.migrations.migrate(provisioner.url(), NOTES, { environment: { marker, first: true } })
+					expect(await commentOf(app.migrations.schema)).toBe('acme/notes@production')
+					expect(await app.migrations.migrate(provisioner.url(), NOTES, { environment: { marker, first: true } })).toEqual([])
+					expect(await app.migrations.migrate(provisioner.url(), NOTES, { environment: { marker, first: false } })).toEqual([])
+					// A caller without an identity (Zerops) neither checks nor touches it.
+					expect(await app.migrations.migrate(provisioner.url(), NOTES)).toEqual([])
+					expect(await commentOf(app.migrations.schema)).toBe(marker)
+				})
+
+				test("another environment's marker is refused before either role is changed", async () => {
+					const app = application()
+					await app.migrations.migrate(provisioner.url(), NOTES, { environment: { marker, first: true } })
+					await as(applicationRuntimeUrl(provisioner.url(), app.appId), (sql) => sql.unsafe('ALTER ROLE CURRENT_USER SET statement_timeout = 7'))
+					const staging = environmentMarker({ ...identity, environment: 'staging' })
+					for (const first of [true, false]) {
+						await expect(app.migrations.migrate(provisioner.url(), NOTES, { environment: { marker: staging, first } })).rejects.toThrow(
+							`schema ${app.migrations.schema} belongs to "acme/notes@production", not to acme/notes@staging`,
+						)
+					}
+					expect([...await as(applicationRuntimeUrl(provisioner.url(), app.appId), (sql) => sql.unsafe('SHOW statement_timeout'))]).toEqual([{
+						statement_timeout: '7ms',
+					}])
+					expect(await commentOf(app.migrations.schema)).toBe(marker)
+				})
+
+				test('an existing schema without a marker is refused on the first provisioning and marked on a later one', async () => {
+					const app = application()
+					await app.migrations.migrate(provisioner.url(), NOTES)
+					expect(await commentOf(app.migrations.schema)).toBeNull()
+					await expect(app.migrations.migrate(provisioner.url(), NOTES, { environment: { marker, first: true } })).rejects.toThrow(
+						`schema ${app.migrations.schema} already exists without an environment marker, and this is the first provisioning of acme/notes@production`,
+					)
+					expect(await commentOf(app.migrations.schema)).toBeNull()
+					expect(await app.migrations.migrate(provisioner.url(), NOTES, { environment: { marker, first: false } })).toEqual([])
+					expect(await commentOf(app.migrations.schema)).toBe(marker)
+				})
+
+				test('a comment that is not a marker is refused like a foreign one', async () => {
+					const app = application()
+					await app.migrations.migrate(provisioner.url(), NOTES)
+					await as(superuserUrl, (sql) => sql.unsafe(`COMMENT ON SCHEMA ${app.migrations.schema} IS 'made by hand'`))
+					await expect(app.migrations.migrate(provisioner.url(), NOTES, { environment: { marker, first: false } })).rejects.toThrow(
+						'belongs to "made by hand"',
+					)
+				})
+			})
+
+			describe("the deployer's entry point", () => {
+				const bundles: string[] = []
+				afterAll(() => {
+					for (const directory of bundles) rmSync(directory, { recursive: true, force: true })
+				})
+				const bundle = (files: Record<string, string>): string => {
+					const directory = mkdtempSync(join(tmpdir(), 'fabrika-bundle-'))
+					bundles.push(directory)
+					for (const [name, sql] of Object.entries(files)) writeFileSync(join(directory, name), sql)
+					return directory
+				}
+				const environment = { app: 'notes', environment: 'production' }
+
+				test('applies the bundle files once, marks the schema, and hands back a credential whose fresh session finds the tables', async () => {
+					const app = application()
+					const directory = bundle({ '20261011120000_init.sql': NOTES[0]?.sql ?? '', 'README.md': 'not a migration' })
+					try {
+						const input = {
+							provisioningUrl: provisioner.url(),
+							appId: app.appId,
+							environment,
+							firstProvisioning: true,
+							migrationsDirectory: directory,
+							runtimePassword: 'reset' as const,
+						}
+						const first = await provisionApplicationDatabase(input)
+						expect({ schema: first.schema, applied: first.applied, current: first.runtimePasswordCurrent }).toEqual({
+							schema: app.migrations.schema,
+							applied: ['app/20261011120000_init.sql'],
+							current: true,
+						})
+						expect(first.runtime).toEqual(applicationRuntimeCredential(provisioner.url(), app.appId))
+						expect((await provisionApplicationDatabase(input)).applied).toEqual([])
+						// Only host, port, database, user and password, as a pooler's origin holds them: no startup parameter.
+						const { host, port, database, user, password } = first.runtime
+						const sql = new SQL({ hostname: host, port, database, username: user, password, adapter: 'postgres', max: 1, prepare: false })
+						try {
+							await sql.unsafe("INSERT INTO notes (id, title) VALUES ('n1', 'Unqualified')")
+							expect([...await sql.unsafe('SELECT current_schema() AS schema, count(*)::int AS n FROM notes')]).toEqual([{
+								schema: app.migrations.schema,
+								n: 1,
+							}])
+						} finally {
+							await sql.close()
+						}
+					} finally {
+						rmSync(directory, { recursive: true, force: true })
+					}
+				})
+
+				test("`keep` leaves the runtime role's password until the caller sets it, and says whether it is current", async () => {
+					const app = application()
+					const absent = {
+						provisioningUrl: provisioner.url(),
+						appId: app.appId,
+						environment,
+						firstProvisioning: true,
+						migrationsDirectory: join(tmpdir(), `fabrika-absent-${hex()}`),
+						runtimePassword: 'keep' as const,
+					}
+					// An absent directory is an application without migrations, which the plan refuses before it connects.
+					await expect(provisionApplicationDatabase(absent)).rejects.toThrow('Postgres migration bundle app is empty')
+					const directory = bundle({ '20261011120000_init.sql': NOTES[0]?.sql ?? '' })
+					const input = { ...absent, migrationsDirectory: directory }
+					// A role created here gets its derived password either way.
+					expect(await provisionApplicationDatabase(input)).toMatchObject({ applied: ['app/20261011120000_init.sql'], runtimePasswordCurrent: true })
+					const { runtime } = applicationDatabaseRoles(app.appId)
+					const previous = withCredential(superuserUrl, runtime, `old${hex()}`)
+					await as(superuserUrl, (sql) => sql.unsafe(`ALTER ROLE ${runtime} PASSWORD '${new URL(previous).password}'`))
+					expect(await provisionApplicationDatabase({ ...input, firstProvisioning: false })).toMatchObject({ runtimePasswordCurrent: false })
+					// The pooler still holds the previous password, and it still logs in.
+					expect([...await as(previous, (sql) => sql.unsafe('SELECT current_user AS who'))]).toEqual([{ who: runtime }])
+					await setApplicationRuntimePassword(provisioner.url(), app.appId)
+					expect(await refusal(previous, 'SELECT 1')).toContain('password authentication failed')
+					expect(await provisionApplicationDatabase({ ...input, firstProvisioning: false })).toMatchObject({ runtimePasswordCurrent: true })
+				})
+			})
+
 			test('a role widened outside the platform is refused at the next migrate, before any migration runs', async () => {
 				const app = application()
 				await app.migrations.migrate(provisioner.url(), NOTES)
@@ -452,6 +626,57 @@ describe.skipIf(!hasPostgres)('the application role family', () => {
 		await expect(migrations.migrate('postgres://postgres@127.0.0.1:1/postgres', NOTES)).rejects.toThrow(
 			"the provisioning credential has no password; the application's database roles derive theirs from it",
 		)
+	})
+})
+
+describe("reading a bundle's migrations", () => {
+	test('reads the sorted *.sql regular files and refuses a link or a directory in their place', () => {
+		const directory = mkdtempSync(join(tmpdir(), 'fabrika-bundle-'))
+		try {
+			writeFileSync(join(directory, '20261011130000_b.sql'), 'SELECT 2')
+			writeFileSync(join(directory, '20261011120000_a.sql'), 'SELECT 1')
+			writeFileSync(join(directory, 'notes.txt'), 'ignored')
+			expect(readApplicationMigrationFiles(directory)).toEqual([
+				{ name: '20261011120000_a.sql', sql: 'SELECT 1' },
+				{ name: '20261011130000_b.sql', sql: 'SELECT 2' },
+			])
+			symlinkSync('/etc/hosts', join(directory, '20261011140000_c.sql'))
+			expect(() => readApplicationMigrationFiles(directory)).toThrow('bundle migration 20261011140000_c.sql is not a regular file')
+			rmSync(join(directory, '20261011140000_c.sql'))
+			mkdirSync(join(directory, '20261011140000_d.sql'))
+			expect(() => readApplicationMigrationFiles(directory)).toThrow('bundle migration 20261011140000_d.sql is not a regular file')
+			rmSync(join(directory, '20261011140000_d.sql'), { recursive: true })
+			const linked = `${directory}-link`
+			symlinkSync(directory, linked)
+			try {
+				expect(() => readApplicationMigrationFiles(linked)).toThrow('the bundle migrations path is not a directory')
+			} finally {
+				rmSync(linked)
+			}
+		} finally {
+			rmSync(directory, { recursive: true, force: true })
+		}
+	})
+})
+
+describe('the environment marker', () => {
+	test('renders <installation>/<app>@<environment>, or <app>@<environment>, and refuses anything that would need quoting', () => {
+		expect(environmentMarker({ installation: 'acme', app: 'notes', environment: 'production' })).toBe('acme/notes@production')
+		expect(environmentMarker({ app: 'notes', environment: 'pr-12' })).toBe('notes@pr-12')
+		for (const environment of ["it's", 'a b', '', 'x@y', 'a/b']) {
+			expect(() => environmentMarker({ app: 'notes', environment })).toThrow('Invalid environment marker')
+		}
+	})
+
+	test('a runtime credential splits the derived URL, with the default port when the URL names none', () => {
+		expect(applicationRuntimeCredential('postgresql://db:s3cret@db.example:6432/main?sslmode=require', 'notes')).toEqual({
+			host: 'db.example',
+			port: 6432,
+			database: 'main',
+			user: 'run_notes',
+			password: new URL(applicationRuntimeUrl('postgresql://db:s3cret@db.example:6432/main', 'notes')).password,
+		})
+		expect(applicationRuntimeCredential('postgresql://db:s3cret@db.example/main', 'notes').port).toBe(5432)
 	})
 })
 

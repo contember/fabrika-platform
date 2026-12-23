@@ -51,6 +51,56 @@ export function postgresRoleUrl(provisioningUrl: string, role: string): string {
 	return url.toString()
 }
 
+/** What `provisionPostgresRoles` does beyond creating and checking the family. Without options it behaves as it always has. */
+export interface PostgresRoleProvisioningOptions {
+	/**
+	 * The environment the schema belongs to, kept as the schema's comment (`environmentMarker`). Written when the schema
+	 * is created, compared otherwise: a different marker is refused, and so is an existing schema without one when `first`
+	 * says this is the environment's first provisioning, so a first deploy never adopts a schema another environment or
+	 * tool created. An unmarked schema on a later provisioning is marked. Checked before either role is changed.
+	 */
+	readonly environment?: { readonly marker: string; readonly first: boolean }
+	/**
+	 * `reset` (the default) sets both roles' passwords to their derived values. `keep` leaves an existing runtime role's
+	 * password as it is, so a caller that hands the password to a connection pooler (Hyperdrive) changes it only when it
+	 * chooses (`setPostgresRuntimePassword`). A runtime role created here gets its derived password either way.
+	 */
+	readonly runtimePassword?: 'reset' | 'keep'
+}
+
+/** A marker component: letters, digits, `.`, `_` and `-`, so the comment needs no quoting and reads unambiguously. */
+const MARKER_PART = '[A-Za-z0-9][A-Za-z0-9._-]{0,62}'
+const ENVIRONMENT_MARKER = new RegExp(`^(?:${MARKER_PART}/)?${MARKER_PART}@${MARKER_PART}$`)
+
+function validateEnvironmentMarker(marker: string): string {
+	if (!ENVIRONMENT_MARKER.test(marker)) throw new PostgresMigrationError(`Invalid environment marker: ${marker}`)
+	return marker
+}
+
+/** `<installation>/<app>@<environment>`, or `<app>@<environment>` without an installation: the comment on an environment's schema. */
+export function environmentMarker(identity: { readonly installation?: string; readonly app: string; readonly environment: string }): string {
+	return validateEnvironmentMarker(
+		`${identity.installation === undefined ? '' : `${identity.installation}/`}${identity.app}@${identity.environment}`,
+	)
+}
+
+function checkEnvironmentMarker(schema: string, found: string | null, expected: string, first: boolean): void {
+	if (found === expected) return
+	if (found === null) {
+		if (!first) return
+		throw new PostgresMigrationError(
+			`schema ${schema} already exists without an environment marker, and this is the first provisioning of ${expected}: it was created by another environment or tool and is not adopted; drop it, or mark it with COMMENT ON SCHEMA ${schema} IS '${expected}' if it is this environment's`,
+		)
+	}
+	throw new PostgresMigrationError(
+		`schema ${schema} belongs to ${
+			JSON.stringify(found)
+		}, not to ${expected}: two environments on one database would share it; give this environment its own database`,
+	)
+}
+
+const sqlLiteral = (value: string): string => `'${value.replaceAll("'", "''")}'`
+
 interface ProvisioningRole {
 	readonly rolname: string
 	readonly rolsuper: boolean
@@ -75,8 +125,10 @@ export async function provisionPostgresRoles(
 	provisioningUrl: string,
 	roles: ApplicationDatabaseRoles,
 	lock: { readonly key: number; readonly timeoutMs: number },
+	options: PostgresRoleProvisioningOptions = {},
 ): Promise<void> {
 	validateRoles(roles)
+	const marker = options.environment === undefined ? undefined : validateEnvironmentMarker(options.environment.marker)
 	const { password } = provisioningCredential(provisioningUrl)
 	// A dedicated session: nothing an application created can shadow a catalog function here.
 	await admin.prepare('SET search_path TO pg_catalog, pg_temp').run()
@@ -90,32 +142,78 @@ export async function provisionPostgresRoles(
 				}, which is neither a superuser nor holds CREATEROLE, so it cannot create the application's database roles ${roles.migration} and ${roles.runtime}; nothing runs as the provisioning credential instead`,
 			)
 		}
+		const schema = await admin.prepare(
+			"SELECT pg_get_userbyid(nspowner) AS owner, obj_description(oid, 'pg_namespace') AS marker FROM pg_namespace WHERE nspname = ?",
+		).bind(roles.schema).first<{ owner: string; marker: string | null }>()
+		// Before any role is touched: the roles are per application too, so another environment's would be changed.
+		if (schema !== null && marker !== undefined && options.environment !== undefined) {
+			checkEnvironmentMarker(roles.schema, schema.marker, marker, options.environment.first)
+		}
+		const database = await admin.prepare('SELECT quote_ident(current_database()) AS name').first<{ name: string }>()
+		if (database === null) throw new PostgresMigrationError('the provisioning session names no current database')
 		for (const role of [roles.migration, roles.runtime]) {
-			const verifier = scramVerifier(derivedPassword(password, role))
 			const exists = await admin.prepare('SELECT true AS present FROM pg_roles WHERE rolname = ?').bind(role).first()
 			// Defaults are NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS; `verifyRoles` holds an existing role to them.
 			if (exists === null) {
+				const verifier = scramVerifier(derivedPassword(password, role))
 				await admin.prepare(`CREATE ROLE ${role} LOGIN NOINHERIT PASSWORD '${verifier}'`).run()
-				continue
+			} else if (role === roles.runtime && options.runtimePassword === 'keep') {
+				await admin.prepare(`ALTER ROLE ${role} WITH LOGIN`).run()
+			} else {
+				const verifier = scramVerifier(derivedPassword(password, role))
+				await admin.prepare(`ALTER ROLE ${role} WITH LOGIN PASSWORD '${verifier}'`).run()
 			}
-			await admin.prepare(`ALTER ROLE ${role} WITH LOGIN PASSWORD '${verifier}'`).run()
-			// A role may set its own session defaults (`ALTER ROLE CURRENT_USER SET …`); each deploy starts it clean.
-			await admin.prepare(`ALTER ROLE ${role} RESET ALL`).run()
+			// A role may set its own session defaults, for every database (`ALTER ROLE CURRENT_USER SET …`) or for this one
+			// (`… IN DATABASE`), which overrides the first; each deploy starts it clean of both. The runtime role's one default
+			// is its schema: through Hyperdrive, which documents no startup parameters, the role's default is the only
+			// search_path the data layer gets. Resets and set run in one transaction, so no session starts in between without it.
+			const reset = [admin.prepare(`ALTER ROLE ${role} RESET ALL`), admin.prepare(`ALTER ROLE ${role} IN DATABASE ${database.name} RESET ALL`)]
+			await admin.batch(role === roles.runtime ? [...reset, admin.prepare(`ALTER ROLE ${role} SET search_path TO ${roles.schema}`)] : reset)
 		}
 		// A CREATEROLE role holds only ADMIN on a role it created; creating a schema for it needs SET (Postgres 16).
 		if (!self.rolsuper) await admin.prepare(`GRANT ${roles.migration} TO CURRENT_USER`).run()
-		const schema = await admin.prepare('SELECT pg_get_userbyid(nspowner) AS owner FROM pg_namespace WHERE nspname = ?').bind(roles.schema).first<{
-			owner: string
-		}>()
+		// The marker is written by the schema's owner, in the transaction that creates the schema: a crash between the two
+		// would leave an unmarked schema that the environment's own retried first provisioning then refuses.
+		const writeMarker = marker === undefined
+			? []
+			: [admin.prepare(`SET LOCAL ROLE ${roles.migration}`), admin.prepare(`COMMENT ON SCHEMA ${roles.schema} IS ${sqlLiteral(marker)}`)]
 		if (schema === null) {
-			await admin.prepare(`CREATE SCHEMA ${roles.schema} AUTHORIZATION ${roles.migration}`).run()
+			await admin.batch([admin.prepare(`CREATE SCHEMA ${roles.schema} AUTHORIZATION ${roles.migration}`), ...writeMarker])
 		} else if (schema.owner !== roles.migration) {
 			throw new PostgresMigrationError(
 				`schema ${roles.schema} is owned by ${schema.owner}, not by its migration role ${roles.migration}: it predates the application's database roles and is not adopted; drop it to start over, or make ${roles.migration} the owner of the schema and of every object in it`,
 			)
+		} else if (writeMarker.length > 0 && schema.marker === null) {
+			// An environment that deployed before markers existed (not its first provisioning, `checkEnvironmentMarker`) claims its schema.
+			await admin.batch(writeMarker)
 		}
 		await verifyRoles(admin, roles)
 		await verifyForeignReach(admin, roles)
+	} finally {
+		await admin.prepare(`SELECT pg_advisory_unlock(${lock.key})`).run()
+	}
+}
+
+/**
+ * Sets the runtime role's password to its derived value, under the application's migration lock: the second half of
+ * `provisionPostgresRoles(…, { runtimePassword: 'keep' })`, for a caller that orders it against handing the password on.
+ */
+export async function setPostgresRuntimePassword(
+	admin: SqlDatabase,
+	provisioningUrl: string,
+	roles: ApplicationDatabaseRoles,
+	lock: { readonly key: number; readonly timeoutMs: number },
+): Promise<void> {
+	validateRoles(roles)
+	const { password } = provisioningCredential(provisioningUrl)
+	await admin.prepare('SET search_path TO pg_catalog, pg_temp').run()
+	await acquireMigrationLock(admin, lock.key, lock.timeoutMs, roles.schema)
+	try {
+		const exists = await admin.prepare('SELECT true AS present FROM pg_roles WHERE rolname = ?').bind(roles.runtime).first()
+		if (exists === null) {
+			throw new PostgresMigrationError(`the database role ${roles.runtime} does not exist; provision the application's database first`)
+		}
+		await admin.prepare(`ALTER ROLE ${roles.runtime} WITH PASSWORD '${scramVerifier(derivedPassword(password, roles.runtime))}'`).run()
 	} finally {
 		await admin.prepare(`SELECT pg_advisory_unlock(${lock.key})`).run()
 	}
