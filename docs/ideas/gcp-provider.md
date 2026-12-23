@@ -126,6 +126,14 @@ previous pod template back, which is the circuit breaker ECS has built in. Cance
 
 ### PostgreSQL: Cloud SQL Enterprise
 
+- **One instance per namespace, shared by its applications, made when the first of them needs a database (decided).** This
+  page first planned one instance for every `cheap` namespace. That does not hold: an application's roles are named by
+  its id alone (`app_<id>`, `run_<id>`, ADR-0017) and belong to the whole server, so the same application in two
+  namespaces, staging and production say, would contend for one pair. It is ADR-0014's cheap namespace, as on Zerops and
+  Azure. The cost: about $51 a month for each namespace with a database, from the US list prices below ($49 for the
+  machine, the rest for the first 10 GB of disk), without backups, logs and the endpoint's own fee. **The europe-west3
+  price is higher and was not verified.** A namespace whose applications keep nothing pays nothing.
+
 - **Cloud SQL for PostgreSQL 18 (the default version), Enterprise edition, `db-custom-1-3840` (chosen).**
   PostgreSQL 16 and later default to Enterprise Plus in the API, so the edition is set explicitly
   ([instance settings](https://docs.cloud.google.com/sql/docs/postgres/instance-settings)). One vCPU and 3.75 GB
@@ -191,8 +199,8 @@ from the right.
   users on 2026-06-30 and shuts down on 2027-06-30
   ([deprecation](https://docs.cloud.google.com/deployment-manager/docs/deprecations)); Infrastructure Manager runs an old
   free Terraform or a paid newer one. Control creates a namespace through the Kubernetes API and Cloud SQL's REST API.
-- **Identity.** Control's Kubernetes ServiceAccount holds a ClusterRole that creates namespaces labelled as Fabrika's
-  and a Role inside each; its Google Cloud roles (Cloud Build, Artifact Registry, Cloud SQL, Storage) go to the
+- **Identity.** Control's Kubernetes ServiceAccount holds a ClusterRole that creates namespaces, held to the names of
+  Fabrika's by an admission policy, and a role bound inside each; its Google Cloud roles (Cloud Build, Artifact Registry, Cloud SQL, Storage) go to the
   ServiceAccount as a Workload Identity principal. IAM conditions on resource names work for Storage, Secret Manager and
   Cloud SQL but not for every service, so the project is the boundary: one project per installation
   ([conditions](https://docs.cloud.google.com/iam/docs/conditions-resource-attributes)). The pipeline signs in through
@@ -219,13 +227,15 @@ from the right.
 
 All of [the shared list](cloud-providers.md#the-shared-prerequisites) except N6 in the first version. For Google Cloud
 in particular: N2's part writer is a resumable upload session; N3's image is `linux/amd64` and carries the Cloud SQL
-server CA; N5's store is the S3 one pointed at the XML API with an HMAC key.
+authorities of the region; N5's store is the S3 one pointed at the XML API with an HMAC key.
 
 ### B. The Google Cloud package, in order
 
 Steps 1 and 2 have their packages (`packages/kubernetes` and `packages/provider-gcp`, both private until the provider
-can deploy), steps 3, 4 and 6 are built, and of step 5 the token source, the transport and its fake are. Where the AWS and Azure providers, built since this page was written, learned something this list did not
-know, their code wins: an environment's own resources are derived from its ids and never registered, and a marker is
+can deploy), steps 3, 4, 6 and 7 are built, of step 5 the token source, the transport, its fake and the Cloud Build
+client are, and of step 8 `src/deploy.ts` and a first `src/control.ts`: applications without jobs or files, no migration
+that needs a backup first, and none deployed before the check below. Of step 9 the `cheap` namespace is: the Kubernetes namespace, its policy and the claims (`src/namespace.ts`), the proxy, its hosts' certificates and the balancer's routes (`src/proxy-republish.ts`), and the database instance (`src/namespace-database.ts`), which a deploy connects its application to (`src/application-database.ts`). Of step 10 the infrastructure is, as a written OpenTofu module nobody has applied (`tofu/installation/`), and so are the objects in the cluster, Control's rights and the Gateway among them (`src/installation/cluster.ts`), which no command applies yet. Step 11 is there, and no installation runs it. Step 5 needs no Artifact Registry client: a build's results carry the digest of the image it pushed. Where the
+AWS and Azure providers, built since this page was written, learned something this list did not know, their code wins: an environment's own resources are derived from its ids and never registered, and a marker is
 recorded before each submitting call.
 
 1. **A Kubernetes library** (`@fabrika/kubernetes`, neutral, so AKS or EKS can reuse it): a small client for the Kubernetes API with
@@ -234,8 +244,8 @@ recorded before each submitting call.
 2. **`packages/provider-gcp/`**: package, `CLAUDE.md`, `tsconfig` files, root reference; `.`, `/cli`, `/installation`.
 3. **`src/codecs.ts`**: target (project, region, cluster, Artifact Registry repository; the environment's own names
    are derived, the Kubernetes namespace is the namespace's), artifact (the contract only), namespace target,
-   checkpoint `{ buildToken?, buildId?, migrationRequested?, rolloutRequested?, previousRevision?, generation?,
-   revertRequested? }` under 16 KiB (the migration Job's name is derived from `buildToken`).
+   checkpoint `{ buildToken?, buildId?, migrationRequested?, rolloutRequested?, previousRevision?, generation? }`
+   under 16 KiB (the migration Job's name is derived from `buildToken`; a revert needs no marker, the Deployment says it).
 4. **`src/authoring.ts`**: `defineApp({ id })` read as `gcp`.
 5. **`src/google/`**: REST clients for Cloud Build, Cloud Storage, Cloud SQL and Artifact Registry with the
    metadata-server token (Workload Identity), and fakes.
@@ -245,14 +255,53 @@ recorded before each submitting call.
    `ControlProvider` (`deploy`, `reconcile`, `cancel`, `secrets` writing the namespace's Secret, `declaredVariables`,
    `normalizeRegistration`, `lockfileRefusal`, the `backupBeforeMigrations` backup).
 9. **`src/namespace/`**: the namespace with its default-deny NetworkPolicy, the proxy Deployment and Service, the
-   HTTPRoute and certificate map entry, the application databases in the shared Cloud SQL instance (`cheap`) or an
-   instance of their own (`full`), the proxy manifest in the proxy's build (ADR-0045), `claimedResources`.
-10. **`src/installation/`**: the Terraform rendered from the installation model (N9), `platform install`, `plan`,
-    `deploy`, `upgrade`, `admin`, the federation for the pipeline, Control's ClusterRole, the guide.
+   HTTPRoute and certificate map entry, the namespace's Cloud SQL instance, shared by its applications (`cheap`), or an
+   instance for each (`full`), the proxy manifest in the proxy's build (ADR-0045), `claimedResources`.
+10. **`tofu/installation/`** and **`src/installation/`**: the OpenTofu module, `platform install`, `plan`,
+    `deploy`, `upgrade`, `admin`, the federation for the pipeline, Control's ClusterRole, the closed bucket of the build logs, the
+    guide.
 11. **`packages/control/src/gcp/`**: the composition root over the Bun host.
 12. **Tests**: conformance over the fake Kubernetes API and fake Google APIs, renderer tests, a live suite gated on
     `FABRIKA_LIVE_GCP_*`.
 13. **Docs**: `docs/reference/gcp-platform.md`, an ADR (with the Cloud Run rejection), `installing-on-gcp.md`.
+
+### Before the first deploy
+
+Conditions of deploying any application, checked in a live project. Until then `src/control.ts` refuses every deploy but
+a dry run (`GCP_BUILD_ISOLATION_CHECKED`, a constant no configuration changes). A build runs the application's own install scripts,
+and one build account serves the whole installation: it reads every application's source archive and pushes every image.
+
+- **The application's code must not get the build account's token.** Build an image whose `Dockerfile` has a `RUN` that
+  asks both `169.254.169.254` and `metadata.google.internal` for a token, without `--network=cloudbuild`; both must
+  fail. Google's published local builder redirects every connection to that address to its token server, so leaving the
+  flag out may not be enough. If either answers, no application is deployed until the build blocks the address in its
+  script before `docker build` (and the check passes then), or every environment has a build account of its own that
+  reads its own archives and pushes its own images only.
+- **The source-map bearer** is passed only after that check, and after its value is found neither in the build's record
+  nor in its log.
+- **The build log's bucket is closed.** The build account writes it, Control's account reads it, nobody else by default;
+  public access is prevented and a lifecycle rule deletes a log after 30 days. The installation's module creates it so
+  (step 10).
+
+And before the first application with a database:
+
+- **The `postgres` user is enough, and no more than its instance.** Google makes it no superuser but a member of
+  `cloudsqlsuperuser` with `CREATEROLE` and `CREATEDB`. Run `fabrika db migrate` with it on a new instance: it must create
+  both roles and the schema, and the check of the role family (ADR-0017) must pass beside what Cloud SQL itself installs
+  (its own schemas, its `SECURITY DEFINER` routines, the rights of `PUBLIC`). The roles are created with a ready-made SCRAM
+  verifier in place of a password, which Cloud SQL must take. The two roles must not end up members of
+  `cloudsqlsuperuser`.
+- **The create is accepted as it is sent**: the shared certificate authority, Private Service Connect with an automatic
+  endpoint and an automatic DNS record, and the edition, together. Control's account has no right to the network.
+- **A missing instance answers 404** to Control's account. If Google answers 403 instead, as for one the caller may not
+  see, Control records a refusal and never makes one.
+- **`verify-full` holds** from a pod to the instance's DNS name, and the endpoint and that name are there once the instance is
+  `RUNNABLE`.
+- **The region's file of authorities** (`storage.googleapis.com/cloudsql-ca-bundles/<region>.pem`) verifies the instance, and
+  fits an image's recipe, which takes 32 KB in all. An image keeps the file it was built with: Google replaces an instance's
+  certificate every year under the same authorities, and a new authority needs the applications deployed again.
+- **How long a new instance takes.** The first deploy that needs it waits 15 minutes, once; after that no deploy waits, and
+  the namespace's page says the instance is late.
 
 ## Effort
 
@@ -288,6 +337,9 @@ the one of [the comparison](cloud-providers.md#running-cost-of-one-small-install
 | Outbound traffic                  | 20 GiB to Europe                                  | first GiB free, then $0.12/GiB             |      2.28 |
 | Artifact Registry, Build, Logging | 5 GB of images, a few builds a day, 5 GiB of logs | $0.10/GiB; inside the free minutes and GiB |      0.45 |
 | **Total**                         |                                                   |                                            | **≈ 147** |
+
+The Cloud SQL line is the platform's own instance. Each namespace with a database adds one of its own, about $51 at these
+US prices.
 
 On Cloud Run the compute line alone would be about $300 for the same services, because each always-on service needs a
 full vCPU. A second installation on the same billing account adds the cluster fee, about $73.

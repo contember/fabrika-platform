@@ -12,13 +12,15 @@
 	},
 	"scripts": {
 		"typecheck": "tsrs --build tsconfig.test.json",
-		"test": "bun test"
+		"test": "bun test",
+		"tofu:check": "FABRIKA_TEST_TOFU_BIN=tofu bun test src/tofu/__tests__/tofu.live.test.ts"
 	},
 	"dependencies": {
 		"zod": "^3.25.76",
 		"@fabrika/app": "workspace:*",
 		"@fabrika/auth-core": "workspace:*",
 		"@fabrika/kubernetes": "workspace:*",
+		"@fabrika/platform-node": "workspace:*",
 		"@fabrika/provider-contract": "workspace:*",
 		"@fabrika/proxy-core": "workspace:*"
 	},

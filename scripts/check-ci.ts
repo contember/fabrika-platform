@@ -104,12 +104,17 @@ export const RELEASE_CHECK_STEPS: readonly CiStep[] = [
 	{ job: 'release-artifacts', name: 'Verify npm publish inputs', run: 'bun run release:publish --tag=v0.0.0-ci.0 --dry-run' },
 ]
 export const RELEASE_ARTIFACT_STEPS: readonly CiStep[] = [RELEASE_PACK_STEP, ...RELEASE_CHECK_STEPS]
-/** This needs tofu on PATH, at the version `packages/provider-aws/tofu/.opentofu-version` pins, as CI's job installs it. */
+/** These need tofu on PATH, at the version each package's `tofu/.opentofu-version` pins, as CI's job installs it. */
 export const TOFU_STEPS: readonly CiStep[] = [
 	{
 		job: 'tofu',
 		name: 'Check the OpenTofu modules against the CloudFormation path',
 		run: 'bun run --filter @fabrika/provider-aws tofu:check',
+	},
+	{
+		job: 'tofu',
+		name: "Check the Google Cloud installation's OpenTofu module",
+		run: 'bun run --filter @fabrika/provider-gcp tofu:check',
 	},
 ]
 

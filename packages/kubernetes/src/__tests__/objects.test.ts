@@ -4,10 +4,13 @@
 
 import { describe, expect, test } from 'bun:test'
 import {
+	allowAddressesPolicy,
 	allowIngressPolicy,
 	type ContainerInput,
 	denyIngressPolicy,
+	type DeploymentInput,
 	deploymentObject,
+	httpRouteObject,
 	jobObject,
 	namespaceObject,
 	secretObject,
@@ -103,9 +106,21 @@ describe('a Deployment', () => {
 		})
 	})
 
+	test('sends every dollar sign of a plain value and of the command as two, which Kubernetes reads as one', () => {
+		const texts = ['a$$b', '$(API_KEY)', 'cost: 5$', 'no dollar']
+		const sent = ['a$$$$b', '$$(API_KEY)', 'cost: 5$$', 'no dollar']
+		const env = texts.map((value, index) => ({ name: `V${index}`, value }))
+		expect(deploymentObject({ ...deployment, container: { ...container, command: texts, env } })).toMatchObject({
+			spec: { template: { spec: { containers: [{ command: sent, env: sent.map((value, index) => ({ name: `V${index}`, value })) }] } } },
+		})
+		// A Secret's value is not rewritten, so it goes as it is.
+		const secret = secretObject({ namespace: 'ns-acme-prod', name: 's5-notes', labels: {}, data: { KEY: 'a$$b' } })
+		expect(secret).toMatchObject({ data: { KEY: Buffer.from('a$$b').toString('base64') } })
+	})
+
 	test('refuses what it would not run, naming the argument and never a value', () => {
 		const secretValue = 'sk_live_must_not_be_quoted'
-		const cases: readonly [Partial<typeof deployment> | { readonly container: ContainerInput & { readonly port: number } }, string][] = [
+		const cases: readonly [Partial<DeploymentInput>, string][] = [
 			[{ container: { ...container, image: image.replace(/@sha256:.*/, ':latest') } }, 'an image (by digest)'],
 			[{ container: { ...container, runAs: { uid: 0, gid: 0 } } }, 'a non-root user'],
 			[{ container: { ...container, cpu: '0.25' } }, 'a resource request'],
@@ -119,6 +134,7 @@ describe('a Deployment', () => {
 			[{ namespace: 'ns/other' }, 'a namespace name'],
 			[{ replicas: 0 }, 'a replica count'],
 			[{ progressDeadlineSeconds: 5 }, 'a progress deadline'],
+			[{ drainSeconds: 0 }, 'a drain'],
 		]
 		for (const [change, what] of cases) {
 			const message = refusal(() => deploymentObject({ ...deployment, ...change }))
@@ -137,18 +153,58 @@ describe('the network', () => {
 			spec: { podSelector: {}, policyTypes: ['Ingress'] },
 		})
 		const from = { 'fabrika/role': 'proxy' }
-		expect(allowIngressPolicy({ namespace: 'ns-acme-prod', name: 'e5-notes-prod', to: selector, from, port: 3000 })['spec']).toEqual({
-			podSelector: { matchLabels: selector },
-			policyTypes: ['Ingress'],
-			ingress: [{ from: [{ podSelector: { matchLabels: from } }], ports: [{ protocol: 'TCP', port: 3000 }] }],
+		const labels = { app: 'notes' }
+		expect(allowIngressPolicy({ namespace: 'ns-acme-prod', name: 'e5-notes-prod', labels, to: selector, from, port: 3000 })).toMatchObject({
+			metadata: { name: 'e5-notes-prod', labels },
+			spec: {
+				podSelector: { matchLabels: selector },
+				policyTypes: ['Ingress'],
+				ingress: [{ from: [{ podSelector: { matchLabels: from } }], ports: [{ protocol: 'TCP', port: 3000 }] }],
+			},
 		})
 	})
 
+	test('an allowance of address blocks names them and its ports, never everyone', () => {
+		const input = { namespace: 'ns-acme-prod', name: 'proxy', labels: {}, to: { role: 'proxy' }, from: ['35.191.0.0/16'], ports: [8080, 8081] }
+		expect(allowAddressesPolicy(input)['spec']).toEqual({
+			podSelector: { matchLabels: { role: 'proxy' } },
+			policyTypes: ['Ingress'],
+			ingress: [{ from: [{ ipBlock: { cidr: '35.191.0.0/16' } }], ports: [{ protocol: 'TCP', port: 8080 }, { protocol: 'TCP', port: 8081 }] }],
+		})
+		for (const from of [[], ['0.0.0.0/0'], ['35.191.0.0'], ['300.1.1.0/24'], ['35.191.0.0/16', '::/0']]) {
+			expect(refusal(() => allowAddressesPolicy({ ...input, from }))).toContain("a policy's address blocks")
+		}
+		expect(refusal(() => allowAddressesPolicy({ ...input, ports: [] }))).toContain("a policy's ports")
+		expect(refusal(() => allowAddressesPolicy({ ...input, to: {} }))).toContain("a policy's selectors")
+	})
+
 	test('an allowance that selects everyone is refused', () => {
-		const input = { namespace: 'ns-acme-prod', name: 'e5-notes-prod', to: selector, from: { 'fabrika/role': 'proxy' }, port: 3000 }
+		const input = { namespace: 'ns-acme-prod', name: 'e5-notes-prod', labels: {}, to: selector, from: { 'fabrika/role': 'proxy' }, port: 3000 }
 		expect(refusal(() => allowIngressPolicy({ ...input, from: {} }))).toContain("a policy's selectors")
 		expect(refusal(() => allowIngressPolicy({ ...input, to: {} }))).toContain("a policy's selectors")
 		expect(refusal(() => allowIngressPolicy({ ...input, port: 70_000 }))).toContain('a port')
+	})
+
+	test('a route sends one exact host of one listener to one Service, never a wildcard', () => {
+		const input = {
+			namespace: 'ns-acme-prod',
+			name: 'host-1',
+			labels: {},
+			host: 'notes.example.com',
+			gateway: { namespace: 'fabrika', name: 'public', listener: 'https' },
+			service: { name: 'proxy', port: 8080 },
+		}
+		expect(httpRouteObject(input)['spec']).toEqual({
+			parentRefs: [{ group: 'gateway.networking.k8s.io', kind: 'Gateway', namespace: 'fabrika', name: 'public', sectionName: 'https' }],
+			hostnames: ['notes.example.com'],
+			rules: [{
+				matches: [{ path: { type: 'PathPrefix', value: '/' } }],
+				backendRefs: [{ group: '', kind: 'Service', name: 'proxy', port: 8080, weight: 1 }],
+			}],
+		})
+		for (const host of ['*.example.com', '', 'localhost', 'Notes.example.com', 'notes.example.com.']) {
+			expect(() => httpRouteObject({ ...input, host })).toThrow("a route's host")
+		}
 	})
 
 	test('a Service is internal to the cluster, in front of the selected pods', () => {
@@ -157,7 +213,10 @@ describe('the network', () => {
 		expect(namespaceObject({ name: 'ns-acme-prod', labels: { 'app.kubernetes.io/managed-by': 'fabrika' } })).toEqual({
 			apiVersion: 'v1',
 			kind: 'Namespace',
-			metadata: { name: 'ns-acme-prod', labels: { 'app.kubernetes.io/managed-by': 'fabrika' } },
+			metadata: {
+				name: 'ns-acme-prod',
+				labels: { 'app.kubernetes.io/managed-by': 'fabrika', 'pod-security.kubernetes.io/enforce': 'restricted' },
+			},
 		})
 	})
 })
@@ -189,6 +248,12 @@ describe('a Job and a Secret', () => {
 			metadata: { name: 's5-notes-prod-1a2b3c4d', namespace: 'ns-acme-prod', labels: {} },
 			data: { A: Buffer.from('ůňí').toString('base64'), B: Buffer.from('two').toString('base64') },
 		})
+		const job = { name: 'm5-notes-prod-1a2b3c4d', uid: '0accec26-d6de-4757-8e74-d080f38eaaab' }
+		expect(secretObject({ namespace: 'ns-acme-prod', name: 'p5-notes', labels: {}, data: {}, job })).toMatchObject({
+			metadata: { ownerReferences: [{ apiVersion: 'batch/v1', kind: 'Job', ...job }] },
+		})
+		expect(refusal(() => secretObject({ namespace: 'ns-acme-prod', name: 'p5-notes', labels: {}, data: {}, job: { ...job, uid: '' } })))
+			.toContain("a Secret's Job")
 		const value = 'must-not-be-quoted'
 		const message = refusal(() => secretObject({ namespace: 'ns-acme-prod', name: 's', labels: {}, data: { 'bad key': value } }))
 		expect(message).toContain("a Secret's key")

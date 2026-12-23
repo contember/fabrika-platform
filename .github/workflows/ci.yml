@@ -306,8 +306,9 @@ jobs:
         run: bun run release:publish --tag=v0.0.0-ci.0 --dry-run
 
   # The AWS provider's OpenTofu modules against its CloudFormation path: formatted, valid, and planned with a mock AWS
-  # provider whose policy documents, names and paths must equal what the CloudFormation renderers make. The version is
-  # `packages/provider-aws/tofu/.opentofu-version`'s, which the check compares; no AWS account is reached.
+  # provider whose policy documents, names and paths must equal what the CloudFormation renderers make. The Google Cloud
+  # installation's module the same way, against its own tests. The version is each package's `tofu/.opentofu-version`'s,
+  # which the checks compare; no account or project is reached.
   tofu:
     name: Check the OpenTofu modules
     needs: nightly-gate
@@ -331,3 +332,6 @@ jobs:
 
       - name: Check the OpenTofu modules against the CloudFormation path
         run: bun run --filter @fabrika/provider-aws tofu:check
+
+      - name: Check the Google Cloud installation's OpenTofu module
+        run: bun run --filter @fabrika/provider-gcp tofu:check

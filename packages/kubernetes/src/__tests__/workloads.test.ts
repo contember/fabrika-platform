@@ -8,6 +8,8 @@ import {
 	type ContainerInput,
 	createObject,
 	deleteObject,
+	deniesAllIngress,
+	denyIngressPolicy,
 	deploymentAddress,
 	deploymentObject,
 	deploymentRevision,
@@ -18,11 +20,18 @@ import {
 	kubernetesClient,
 	KubernetesError,
 	kubernetesPath,
+	listIdentities,
+	networkPolicyAddress,
 	readDeployment,
+	readIdentity,
 	readJob,
 	revertDeployment,
 	rolloutState,
+	secretAddress,
+	secretObject,
+	servingRevision,
 	templateAnnotation,
+	unmentionedNames,
 } from '..'
 import { fakeKubernetes, finishJob, rollOut } from '../testing'
 
@@ -168,6 +177,18 @@ describe('a revert', () => {
 		expect(templateAnnotation(await read(client), RUN)).toBe('run-2')
 	})
 
+	test('a template another writer put there since is not taken back', async () => {
+		const { fake, client } = setup()
+		const address = deploymentAddress(NAMESPACE, NAME)
+		for (const [image, run] of [['a', 'run-1'], ['b', 'run-2'], ['c', 'run-3']] as const) {
+			await applyObject(client, 'Deployments.Apply', address, deployment(digest(image), run))
+			rollOut(fake, path, 'ready')
+		}
+		expect(await revertDeployment(client, NAMESPACE, NAME, '1', undefined, { annotation: RUN, value: 'run-2' })).toBe('superseded')
+		expect(templateAnnotation(await read(client), RUN)).toBe('run-3')
+		expect(await revertDeployment(client, NAMESPACE, NAME, '1', undefined, { annotation: RUN, value: 'run-3' })).toBe('reverted')
+	})
+
 	test("an apply that names a version is refused once the object moved past it, as the revert's is", async () => {
 		const { fake, client } = setup()
 		const address = deploymentAddress(NAMESPACE, NAME)
@@ -199,6 +220,146 @@ describe('a revert', () => {
 			spec: { template: { metadata: { labels: {} }, spec: { containers: [] } } },
 		})
 		expect(await revertDeployment(client, NAMESPACE, NAME, '9')).toBe('revision_gone')
+	})
+})
+
+describe('the revision that serves', () => {
+	const address = deploymentAddress(NAMESPACE, NAME)
+	/** Writes the version of `run` and plays its rollout. */
+	const roll = async ({ fake, client }: ReturnType<typeof setup>, image: string, run: string, outcome: 'ready' | 'stuck' | 'slow') => {
+		await applyObject(client, 'Deployments.Apply', address, deployment(digest(image), run))
+		rollOut(fake, path, outcome)
+	}
+	const serving = async ({ client }: ReturnType<typeof setup>) => servingRevision(client, NAMESPACE, await read(client))
+	/** Gives the kept version of `run` this many available pods. */
+	const available = (fake: ReturnType<typeof setup>['fake'], run: string, pods: number) => {
+		const kept = fake.paths().filter((entry) => entry.includes('/replicasets/') && JSON.stringify(fake.get(entry)).includes(`"${run}"`))
+		for (const entry of kept) {
+			fake.update(entry, (object) => {
+				object['status'] = { availableReplicas: pods }
+			})
+		}
+	}
+
+	test("is the Deployment's own once it completed, even while its only pod is lost", async () => {
+		const at = setup()
+		await roll(at, 'a', 'run-1', 'ready')
+		expect(await serving(at)).toBe('1')
+		at.fake.update(path, (object) => {
+			object['status'] = {
+				observedGeneration: 1,
+				replicas: 1,
+				updatedReplicas: 1,
+				availableReplicas: 0,
+				conditions: [{ type: 'Progressing', status: 'True', reason: 'NewReplicaSetAvailable' }],
+			}
+		})
+		available(at.fake, 'run-1', 0)
+		expect(rolloutState(await read(at.client))).toBe('progressing')
+		expect(await serving(at)).toBe('1')
+	})
+
+	test('is the earlier one beside a version that failed, still moves, or was not seen by the controller', async () => {
+		for (const outcome of ['stuck', 'slow', null] as const) {
+			const at = setup()
+			await roll(at, 'a', 'run-1', 'ready')
+			await applyObject(at.client, 'Deployments.Apply', address, deployment(digest('b'), 'run-2'))
+			if (outcome !== null) rollOut(at.fake, path, outcome)
+			expect(await serving(at)).toBe('1')
+		}
+	})
+
+	test('is never a version that got some pods ready and did not complete, nor lost by a revert that renumbered', async () => {
+		const at = setup()
+		await roll(at, 'a', 'run-1', 'ready')
+		await roll(at, 'b', 'run-2', 'slow')
+		available(at.fake, 'run-2', 1)
+		await roll(at, 'c', 'run-3', 'stuck')
+		expect(await serving(at)).toBe('1')
+		// Put back, the first version is revision 4, and still the one that served first.
+		expect(await revertDeployment(at.client, NAMESPACE, NAME, '1')).toBe('reverted')
+		rollOut(at.fake, path, 'slow')
+		available(at.fake, 'run-1', 1)
+		expect(await serving(at)).toBe('4')
+	})
+
+	test('is none when no version has an available pod', async () => {
+		const at = setup()
+		await roll(at, 'a', 'run-1', 'stuck')
+		expect(await serving(at)).toBeUndefined()
+	})
+})
+
+describe('a default-deny policy', () => {
+	test('denies every pod all ingress; one that is gone or was edited does not', async () => {
+		const { fake, client } = setup()
+		const policy = denyIngressPolicy({ namespace: NAMESPACE, name: 'deny' })
+		const denies = () => deniesAllIngress(client, NAMESPACE, 'deny')
+		const at = kubernetesPath(networkPolicyAddress(NAMESPACE, 'deny'))
+		expect(await denies()).toBe(false)
+		fake.seed(at, policy)
+		expect(await denies()).toBe(true)
+		const edited = [
+			{ podSelector: {}, policyTypes: ['Ingress'], ingress: [{}] },
+			{ podSelector: { matchLabels: { app: 'notes' } }, policyTypes: ['Ingress'] },
+			{ podSelector: { matchExpressions: [{ key: 'app', operator: 'Exists' }] }, policyTypes: ['Ingress'] },
+			{ podSelector: {}, policyTypes: ['Egress'] },
+		]
+		for (const spec of edited) {
+			fake.seed(at, { ...policy, spec })
+			expect(await denies()).toBe(false)
+		}
+	})
+})
+
+describe('what the kept versions name', () => {
+	test('is in use: the current template and every kept ReplicaSet count, a longer name does not', async () => {
+		const { fake, client } = setup()
+		const reading = (secret: string) =>
+			deploymentObject({
+				namespace: NAMESPACE,
+				name: NAME,
+				selector: { app: 'notes' },
+				labels: {},
+				podAnnotations: { [RUN]: secret },
+				replicas: 1,
+				progressDeadlineSeconds: 600,
+				container: { ...container(digest('a')), env: [{ name: 'KEY', secret: { name: secret, key: 'KEY' } }] },
+			})
+		const names = ['s-old', 's-current', 's-next', 's-curr']
+		expect(await unmentionedNames(client, NAMESPACE, NAME, names)).toEqual(names)
+		await applyObject(client, 'Deployments.Apply', deploymentAddress(NAMESPACE, NAME), reading('s-old'))
+		rollOut(fake, path, 'ready')
+		await applyObject(client, 'Deployments.Apply', deploymentAddress(NAMESPACE, NAME), reading('s-current'))
+		// The controller has made no ReplicaSet of the current template yet.
+		expect(await unmentionedNames(client, NAMESPACE, NAME, names)).toEqual(['s-next', 's-curr'])
+	})
+})
+
+describe("an object's identity", () => {
+	test("is its name, uid and labels, listed by labels, and a Secret's data never leaves the server", async () => {
+		const { fake } = setup()
+		const answers: string[] = []
+		const client = kubernetesClient({
+			credentials: fake.credentials,
+			fetch: async (url, init) => {
+				const answer = await fake.fetch(url, init)
+				if (init.method === 'GET') answers.push(await answer.clone().text())
+				return answer
+			},
+		})
+		const secret = (name: string, run: string) => secretObject({ namespace: NAMESPACE, name, labels: { app: 'notes', run }, data: { KEY: 'a value' } })
+		await createObject(client, 'Secrets.Create', secretAddress(NAMESPACE), secret('s-one', '1'))
+		await createObject(client, 'Secrets.Create', secretAddress(NAMESPACE), secret('s-two', '2'))
+		const one = await readIdentity(client, 'Secrets.Get', secretAddress(NAMESPACE, 's-one'))
+		expect(one).toEqual({ name: 's-one', uid: 'uid-1', labels: { app: 'notes', run: '1' } })
+		expect(await readIdentity(client, 'Secrets.Get', secretAddress(NAMESPACE, 's-none'))).toBeNull()
+		expect(await listIdentities(client, 'Secrets.List', secretAddress(NAMESPACE), { app: 'notes', run: '2' })).toEqual([
+			{ name: 's-two', uid: 'uid-2', labels: { app: 'notes', run: '2' } },
+		])
+		expect(answers).toHaveLength(3)
+		expect(answers.join()).not.toContain('"data"')
+		expect(answers.join()).not.toContain('stringData')
 	})
 })
 

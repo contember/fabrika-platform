@@ -27,18 +27,30 @@ bun test
   the caller's schema. `KubernetesError` carries the `Status` reason, the HTTP status, whether a repeat may succeed and
   the `Retry-After` wait, never the server's message (it quotes the object it refused) or a token. `isNotFound`,
   `isAlreadyExists` and `isConflict` tell the answers a caller decides by.
-- **`objects.ts`**: the renderers of what Fabrika writes: a namespace, a NetworkPolicy that denies all ingress and one
-  that admits named pods (never an empty selector), a Deployment (`RollingUpdate` with `maxUnavailable: 0`, ten
-  revisions kept for a revert), a ClusterIP Service, a Job (no retry, a deadline, gone a day after it ends) and an
-  immutable Secret. Every pod runs under the restricted Pod Security Standard as a non-root user, with no service
-  account token mounted and no service links, its image by digest only and its requests equal to its limits. An input
+- **`objects.ts`**: the renderers of what Fabrika writes: a namespace (labelled so that the API server refuses a pod
+  outside the restricted Pod Security Standard), a NetworkPolicy that denies all ingress, one
+  that admits named pods (never an empty selector) and one that admits address blocks (never the whole internet), a Deployment (`RollingUpdate` with `maxUnavailable: 0`, ten
+  revisions kept for a revert, and with `drainSeconds` a stopping pod that serves on for so long), a ClusterIP Service, a
+  Gateway API route of one exact host to one Service, a Gateway (HTTPS for the namespaces of a label, plain HTTP for its
+  own redirect alone), a Job (no retry, a deadline, gone a day after it ends) and an
+  immutable Secret, which can belong to a Job and go with it. Every pod runs under the restricted Pod Security Standard as a non-root user, with no service
+  account token mounted and no service links, its image by digest only and its requests equal to its limits. A dollar
+  sign in a plain variable or a command is sent as two, since Kubernetes rewrites `$(NAME)` and `$$` there. An input
   of another form is refused by the argument's name, never its value.
+- **`access.ts`**: who may do what: a service account, a ClusterRole (no wildcard, no `escalate`, `bind` for named roles
+  only), its binding in the cluster or in one namespace, and an admission policy that holds one service account's writes
+  to conditions RBAC cannot express.
 - **`workloads.ts`**: what a deploy reads and does: `applyObject`, `createObject` (`exists` when its own earlier create
   landed), `deleteObject`, `rolloutState` (as `kubectl rollout status` reads one: progressing until the controller
   observed the generation, failed on `ProgressDeadlineExceeded`), `revertDeployment` (the ReplicaSet that carries the
   recorded revision, as its number or in its `revision-history`, has its template applied back under Fabrika's field
   manager with the read `resourceVersion` as a precondition, so a write in between is a `Conflict`, never lost; a
-  template that is that revision's already is left alone, so a successor never writes it twice) and `readJob` and
+  template that is that revision's already is left alone, so a successor never writes it twice; with `from`, a template
+  written since the caller's read is not taken back), `servingRevision` (the revision to go back to: the Deployment's own
+  once it completed, else the first made of the versions with an available pod), `hasKeptVersion` (a write landed, told
+  by the ReplicaSet made of it), `deniesAllIngress` (a default-deny policy checked by content), `readIdentity` and
+  `listIdentities` (an object's name, `uid`, labels and whether it is being deleted, read as metadata alone, so a Secret's data never leaves the
+  server), `unmentionedNames` (which names no kept version refers to) and `readJob`, `listJobs` and
   `jobState` (only the `Complete` or `Failed` condition ends a Job; a Job that is gone after its create was requested is
   an unknown outcome, never a reason to create it again).
 - **`json.ts`**: `canonicalJson`, JSON compared by value (keys sorted), for the revert's and the fake's comparisons.

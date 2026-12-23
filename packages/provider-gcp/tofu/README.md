@@ -1,0 +1,84 @@
+# OpenTofu module of the Google Cloud provider
+
+The infrastructure of a Google Cloud installation. On Google Cloud this module is the only way to make it
+([ADR-0101](../../../docs/decisions/0101-the-google-cloud-provider-runs-on-gke-autopilot-without-an-sdk.md), decision 6).
+
+**Not usable on its own yet, and never applied.** No installation runs on Google Cloud, and no `fabrika platform` command
+reads what this module makes. CI checks that it is formatted and valid, and plans it with a mock Google provider
+(`installation/tests/`), which reaches no project. Whether Google takes each setting, role and permission is for the first
+installation to show; [what to check](#to-check-on-the-first-installation) is listed below.
+
+OpenTofu `1.13.2` (`.opentofu-version`), the `hashicorp/google` provider at exactly `8.12.0`.
+
+## `installation/`
+
+- **The network**: the cluster's subnet, a NAT for what the pods ask of the internet (the nodes have no public address), and
+  a subnet with the policy that lets Google put a database's endpoint in it. Control gets no right to the network.
+- **The cluster**: GKE Autopilot in one region. Its API server has no public address; from outside, whoever holds
+  `container.clusters.connect` goes through its DNS endpoint with a Google sign-in. The nodes run as an account of their
+  own, which may do GKE's system tasks and pull images.
+- **The image repository**, without a cleanup policy: Google cannot tell which images still run.
+- **Two buckets**, for the source archives (deleted after 3 days) and the builds' logs (after 30). Both are closed: each
+  policy is written whole, because a new bucket lets every viewer of the project read it.
+- **The build account**: reads a source archive, writes a log, pushes an image. Every application's build runs as it.
+- **Control's rights**: the calls its clients make and no other (`access.tf`), granted to its Kubernetes service account.
+  There is no service account key.
+- **The balancer's address, TLS policy** (1.2 at least) **and certificate map.** The Gateway that uses them is an object of
+  the cluster, so it is not here: `src/installation/cluster.ts` renders it with Control's rights in the cluster, and no
+  command applies it yet.
+
+What it does not hold yet: the platform's own database, secrets and file storage, and the sign-in of the operator's
+pipeline.
+
+## Use
+
+`installation/` is a root module. Copy it, at the release tag the installation runs, into the operator's own
+infrastructure repository, add a backend block there, and apply it with the operator's own sign-in:
+
+```bash
+gcloud services enable cloudresourcemanager.googleapis.com serviceusage.googleapis.com --project=<project>
+tofu init
+tofu plan -var-file=installation.tfvars
+tofu apply -var-file=installation.tfvars
+```
+
+`installation.tfvars` names `project_id` and `region`; everything else has a default. The project exists already, with
+billing on, and holds nothing else: Control's role covers all of it, and a second cluster in it could name a pod that
+Google takes for Control. Applying needs Owner of the project, or the rights to manage its services, its IAM policy and
+custom roles, its service accounts, and the storage, network, cluster, registry and certificate resources.
+
+Keep the state in a bucket of another project, so nobody with a role in this one reads or changes it. It holds no
+password and no key.
+
+The ranges (`node_range`, `pod_range`, `database_range`) must not overlap each other or a network this one will be
+connected to.
+
+The output `fabrika_coordinates` is the envelope fabrika reads (`readGcpCoordinates` in
+`src/installation/coordinates.ts`). It holds names and one public address, no credential. `tofu output -json` prints it.
+
+The network, the cluster, the image repository, the balancer's address and the certificate map are under
+`prevent_destroy`, so a plan that would delete or replace one (a changed `region`, `network`, `node_range`, `cluster`,
+`repository` or `certificate_map` among them) stops. A changed `pod_range` is not among them: the plan shows it as an
+update in place, so leave it as it was installed. The databases are Control's, not in this module: Google keeps the
+network while one of them has an endpoint in it.
+
+## To check on the first installation
+
+- Google takes each setting as it is sent, the closed bucket policies and the empty list of authorized networks among
+  them, and a pod still reaches the API server.
+- Control's role is enough for a build and its cancel, a certificate with its map entry, and a database, and the build
+  account's for a whole build. Google's guide gives the build account Storage Admin on the log bucket and Object Viewer on
+  the sources; here it gets less: it writes, lists and deletes logs but reads none, and does not list the sources.
+- A caller that may not list a bucket gets 403 for an object that is not there. Control may list both, so nothing breaks
+  if Google answers 404 all the same.
+- The Gateway comes up on the reserved address with the certificate map, refuses TLS 1.1, and sends plain HTTP to HTTPS.
+- As Control's service account, `kubectl auth can-i` says no to reading a Secret of the platform's namespace. Creating a
+  namespace `test`, or binding `fabrika-control-namespace` in `kube-system` or to another account, is refused by the
+  admission policy.
+- A database's endpoint appears in `<network>-databases`.
+- Control cannot start a build as another account. In a project where Cloud Build's legacy account is on,
+  `cloudbuild.builds.create` alone starts a build as it.
+- A viewer of the project reads neither bucket.
+
+The checks a build and a database wait for are in
+[the Google Cloud idea](../../../docs/ideas/gcp-provider.md#before-the-first-deploy).

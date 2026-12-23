@@ -9,8 +9,8 @@
 // Fabrika wants it, under Fabrika's field manager, which creates it when absent and changes only the fields Fabrika
 // owns.
 //
-// UNVERIFIED: the `Status` body's form, `Retry-After` on a throttled answer, and server-side apply's content type and
-// parameters follow the Kubernetes API reference; none was checked against GKE's API server.
+// UNVERIFIED: the `Status` body's form, `Retry-After` on a throttled answer, the metadata-only answers, and server-side
+// apply's content type and parameters follow the Kubernetes API reference; none was checked against GKE's API server.
 
 import type { z } from 'zod'
 import { KUBERNETES_NAME } from './names'
@@ -33,6 +33,9 @@ const SUBRESOURCES: ReadonlySet<string> = new Set(['status', 'scale'])
 const OPERATION = /^[A-Za-z][A-Za-z0-9.]{0,127}$/
 /** A `Status` reason as Kubernetes writes one (`NotFound`, `AlreadyExists`, `Conflict`), and the only form repeated. */
 const STATUS_REASON = /^[A-Z][A-Za-z]{0,63}$/
+/** What a read of the metadata alone accepts, for one object and for a collection. */
+const METADATA_ACCEPT = 'application/json;as=PartialObjectMetadata;g=meta.k8s.io;v=v1'
+const METADATA_LIST_ACCEPT = 'application/json;as=PartialObjectMetadataList;g=meta.k8s.io;v=v1'
 /** The query parameters a caller may send, by name. */
 const QUERY_NAMES: ReadonlySet<string> = new Set(['labelSelector', 'fieldSelector', 'limit', 'continue', 'propagationPolicy', 'dryRun'])
 const MAX_QUERY_VALUE = 1024
@@ -139,6 +142,11 @@ export interface KubernetesRequest {
 	readonly query?: readonly (readonly [string, string])[]
 	/** Sent as JSON. Required for `POST`, `PUT` and `PATCH`, refused for `GET`; a `DELETE` may carry delete options. */
 	readonly body?: Readonly<Record<string, unknown>>
+	/**
+	 * For a `GET`: the server answers each object's `metadata` alone (`PartialObjectMetadata`), so a Secret's values never
+	 * leave it and a list stays small. No other form is accepted, so a server that lacks it refuses the call.
+	 */
+	readonly metadataOnly?: true
 }
 
 /** What the API server answered. */
@@ -267,6 +275,8 @@ export function kubernetesClient(options: KubernetesClientOptions): KubernetesCl
 			// A `PUT` without a `resourceVersion` is an unconditional overwrite on the server: refused here, so a write in
 			// between is always a `Conflict` and never rests on each caller remembering the version.
 			if (request.method === 'PUT' && !hasResourceVersion(request.body)) throw fail('invalid_request', 0, false, 'resourceVersion')
+			if (request.metadataOnly === true && request.method !== 'GET') throw fail('invalid_request', 0, false, 'metadataOnly')
+			const metadataAccept = request.address.name === undefined ? METADATA_LIST_ACCEPT : METADATA_ACCEPT
 			if (request.method === 'PATCH') {
 				query.set('fieldManager', fieldManager)
 				query.set('force', 'true')
@@ -303,7 +313,7 @@ export function kubernetesClient(options: KubernetesClientOptions): KubernetesCl
 					method: request.method,
 					headers: {
 						authorization: `Bearer ${token}`,
-						accept: 'application/json',
+						accept: request.metadataOnly === true ? metadataAccept : 'application/json',
 						...(body === undefined ? {} : { 'content-type': contentType }),
 					},
 					...(body === undefined ? {} : { body }),

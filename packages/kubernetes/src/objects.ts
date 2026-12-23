@@ -24,6 +24,8 @@ const CPU = /^[1-9][0-9]{0,5}m$/
 const MEMORY = /^[1-9][0-9]{0,6}Mi$/
 /** An image reference by digest: a registry path, `@sha256:` and 64 hex characters. */
 const IMAGE_BY_DIGEST = /^[a-z0-9](?:[a-z0-9.-]{0,252})(?::[0-9]{1,5})?(?:\/[a-z0-9](?:[a-z0-9._-]{0,127}))+@sha256:[0-9a-f]{64}$/
+/** An object's `uid` as the API server answers it: a UUID. */
+const UID = /^[A-Za-z0-9-]{1,64}$/
 /** An HTTP path a probe asks. */
 const PROBE_PATH = /^\/[A-Za-z0-9._~/-]{0,255}$/
 /** The largest value of one environment variable or Secret entry, and of all of a Secret's data. */
@@ -61,9 +63,11 @@ export type EnvVar =
 	| { readonly name: string; readonly value: string }
 	| { readonly name: string; readonly secret: { readonly name: string; readonly key: string } }
 
-/** An HTTP probe of the container's own port. */
+/** An HTTP probe of the container. */
 export interface HttpProbe {
 	readonly path: string
+	/** The port it asks, for a server whose health has a listener of its own; absent, the container's. */
+	readonly port?: number
 	readonly periodSeconds: number
 	readonly failureThreshold: number
 	readonly timeoutSeconds: number
@@ -74,7 +78,8 @@ export interface ContainerInput {
 	readonly name: string
 	/** By digest only: a tag can move under a running Deployment. */
 	readonly image: string
-	readonly command: readonly string[]
+	/** Absent, the image's own. */
+	readonly command?: readonly string[]
 	readonly env: readonly EnvVar[]
 	/** What the pod requests; on GKE Autopilot also its limit and what is billed. */
 	readonly cpu: string
@@ -88,6 +93,7 @@ export interface ContainerInput {
 
 function checkProbe(probe: HttpProbe): void {
 	if (!PROBE_PATH.test(probe.path) || probe.path.split('/').some((segment) => segment === '..')) refuse('a probe path')
+	if (probe.port !== undefined) checkPort(probe.port)
 	for (const value of [probe.periodSeconds, probe.failureThreshold, probe.timeoutSeconds]) {
 		if (!Number.isInteger(value) || value < 1 || value > 3600) refuse('a probe timing')
 	}
@@ -95,11 +101,21 @@ function checkProbe(probe: HttpProbe): void {
 
 function renderProbe(probe: HttpProbe, port: number): Record<string, unknown> {
 	return {
-		httpGet: { path: probe.path, port },
+		httpGet: { path: probe.path, port: probe.port ?? port },
 		periodSeconds: probe.periodSeconds,
 		failureThreshold: probe.failureThreshold,
 		timeoutSeconds: probe.timeoutSeconds,
 	}
+}
+
+/**
+ * `text` as the container receives it unchanged. Kubernetes rewrites a plain variable's value and a command before the
+ * process starts: `$(NAME)` becomes that variable's value and `$$` a dollar sign, so every dollar sign is sent as two. A
+ * Secret's value is not rewritten. A template read back from the cluster (a revert's) is in this form already and never
+ * comes through here.
+ */
+function literal(text: string): string {
+	return text.replaceAll('$', () => '$$')
 }
 
 function renderEnv(env: readonly EnvVar[]): readonly Record<string, unknown>[] {
@@ -109,7 +125,7 @@ function renderEnv(env: readonly EnvVar[]): readonly Record<string, unknown>[] {
 		seen.add(variable.name)
 		if ('value' in variable) {
 			if (new TextEncoder().encode(variable.value).byteLength > MAX_VALUE_BYTES) refuse('an environment variable value')
-			return { name: variable.name, value: variable.value }
+			return { name: variable.name, value: literal(variable.value) }
 		}
 		checkName(variable.secret.name, "an environment variable's Secret")
 		if (!VARIABLE.test(variable.secret.key)) refuse("an environment variable's Secret key")
@@ -121,7 +137,8 @@ function renderEnv(env: readonly EnvVar[]): readonly Record<string, unknown>[] {
 function renderContainer(container: ContainerInput): Record<string, unknown> {
 	checkName(container.name, 'a container name')
 	if (!IMAGE_BY_DIGEST.test(container.image)) refuse('an image (by digest)')
-	if (container.command.length === 0 || container.command.some((part) => part.length === 0 || part.length > 4096)) refuse('a command')
+	const { command } = container
+	if (command !== undefined && (command.length === 0 || command.some((part) => part.length === 0 || part.length > 4096))) refuse('a command')
 	if (!CPU.test(container.cpu) || !MEMORY.test(container.memory)) refuse('a resource request')
 	const { uid, gid } = container.runAs
 	if (!Number.isInteger(uid) || !Number.isInteger(gid) || uid < 1 || gid < 1 || uid > 2_147_483_647 || gid > 2_147_483_647) refuse('a non-root user')
@@ -134,7 +151,7 @@ function renderContainer(container: ContainerInput): Record<string, unknown> {
 	return {
 		name: container.name,
 		image: container.image,
-		command: [...container.command],
+		...(command === undefined ? {} : { command: command.map(literal) }),
 		env: renderEnv(container.env),
 		// Requests and limits alike: Autopilot sets limits to the requests, and saying so keeps the object as applied.
 		resources: { requests: resources, limits: resources },
@@ -156,21 +173,38 @@ function renderContainer(container: ContainerInput): Record<string, unknown> {
 }
 
 /** The pod spec every Fabrika pod shares: one container, no service account token. */
-function renderPodSpec(container: ContainerInput, restartPolicy: 'Always' | 'Never'): Record<string, unknown> {
+function renderPodSpec(container: ContainerInput, restartPolicy: 'Always' | 'Never', drainSeconds?: number): Record<string, unknown> {
+	const rendered = renderContainer(container)
 	return {
+		// The grace period counts from the pod's deletion, the wait included.
+		...(drainSeconds === undefined ? {} : { terminationGracePeriodSeconds: drainSeconds + STOP_SECONDS }),
 		automountServiceAccountToken: false,
 		enableServiceLinks: false,
 		restartPolicy,
 		securityContext: { runAsNonRoot: true, seccompProfile: { type: 'RuntimeDefault' } },
-		containers: [renderContainer(container)],
+		containers: [drainSeconds === undefined ? rendered : { ...rendered, lifecycle: { preStop: { sleep: { seconds: drainSeconds } } } }],
 	}
 }
 
-/** A namespace with Fabrika's labels. */
-export function namespaceObject(input: { readonly name: string; readonly labels: Readonly<Record<string, string>> }): Record<string, unknown> {
+/** The label that has the API server refuse a namespace's pods outside the restricted Pod Security Standard. */
+const POD_SECURITY = { 'pod-security.kubernetes.io/enforce': 'restricted' } as const
+
+/**
+ * A namespace with Fabrika's labels, whose pods the API server holds to the restricted Pod Security Standard: the one
+ * every pod rendered here meets, so whatever else could write a pod there gains no privilege by it. With a `uid`, an
+ * apply reaches the namespace that has it and no other of the same name.
+ */
+export function namespaceObject(input: {
+	readonly name: string
+	readonly labels: Readonly<Record<string, string>>
+	readonly uid?: string
+}): Record<string, unknown> {
 	checkName(input.name, 'a namespace name')
 	checkLabels(input.labels, "a namespace's labels")
-	return { apiVersion: 'v1', kind: 'Namespace', metadata: { name: input.name, labels: { ...input.labels } } }
+	const { uid } = input
+	if (uid !== undefined && !UID.test(uid)) refuse("a namespace's uid")
+	const metadata = { name: input.name, ...(uid === undefined ? {} : { uid }), labels: { ...input.labels, ...POD_SECURITY } }
+	return { apiVersion: 'v1', kind: 'Namespace', metadata }
 }
 
 /**
@@ -197,12 +231,14 @@ export function denyIngressPolicy(input: { readonly namespace: string; readonly 
 export function allowIngressPolicy(input: {
 	readonly namespace: string
 	readonly name: string
+	readonly labels: Readonly<Record<string, string>>
 	readonly to: Readonly<Record<string, string>>
 	readonly from: Readonly<Record<string, string>>
 	readonly port: number
 }): Record<string, unknown> {
 	checkName(input.namespace, 'a namespace name')
 	checkName(input.name, 'a policy name')
+	checkLabels(input.labels, "a policy's labels")
 	checkLabels(input.to, "a policy's target labels")
 	checkLabels(input.from, "a policy's source labels")
 	// An empty selector selects every pod: a policy that names nobody is a mistake, never "everyone".
@@ -211,11 +247,50 @@ export function allowIngressPolicy(input: {
 	return {
 		apiVersion: 'networking.k8s.io/v1',
 		kind: 'NetworkPolicy',
-		metadata: { name: input.name, namespace: input.namespace },
+		metadata: { name: input.name, namespace: input.namespace, labels: { ...input.labels } },
 		spec: {
 			podSelector: { matchLabels: { ...input.to } },
 			policyTypes: ['Ingress'],
 			ingress: [{ from: [{ podSelector: { matchLabels: { ...input.from } } }], ports: [{ protocol: 'TCP', port: input.port }] }],
+		},
+	}
+}
+
+/** An IPv4 block that is not the whole internet: a prefix of 8 at least. */
+const IPV4_BLOCK = /^(?:(?:25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|1?\d?\d)\/(?:[89]|[12]\d|3[0-2])$/
+
+/**
+ * Admits traffic to the pods `to` selects, on `ports`, from the address blocks `from`: for the pods a load balancer
+ * outside the cluster reaches, which no label can name.
+ */
+export function allowAddressesPolicy(input: {
+	readonly namespace: string
+	readonly name: string
+	readonly labels: Readonly<Record<string, string>>
+	readonly to: Readonly<Record<string, string>>
+	readonly from: readonly string[]
+	readonly ports: readonly number[]
+}): Record<string, unknown> {
+	checkName(input.namespace, 'a namespace name')
+	checkName(input.name, 'a policy name')
+	checkLabels(input.labels, "a policy's labels")
+	checkLabels(input.to, "a policy's target labels")
+	// An empty list of peers or ports admits every one of them, and an empty selector selects every pod.
+	if (Object.keys(input.to).length === 0) refuse("a policy's selectors")
+	if (input.from.length === 0 || input.from.some((block) => !IPV4_BLOCK.test(block))) refuse("a policy's address blocks")
+	if (input.ports.length === 0) refuse("a policy's ports")
+	for (const port of input.ports) checkPort(port)
+	return {
+		apiVersion: 'networking.k8s.io/v1',
+		kind: 'NetworkPolicy',
+		metadata: { name: input.name, namespace: input.namespace, labels: { ...input.labels } },
+		spec: {
+			podSelector: { matchLabels: { ...input.to } },
+			policyTypes: ['Ingress'],
+			ingress: [{
+				from: input.from.map((cidr) => ({ ipBlock: { cidr } })),
+				ports: input.ports.map((port) => ({ protocol: 'TCP', port })),
+			}],
 		},
 	}
 }
@@ -233,8 +308,16 @@ export interface DeploymentInput {
 	readonly replicas: number
 	/** How long a rollout may make no progress before the Deployment reports it failed. */
 	readonly progressDeadlineSeconds: number
+	/**
+	 * How long a stopping pod goes on serving before its process is told to end, for whoever sends it requests to learn
+	 * that it goes; absent, it is told at once. The kubelet waits (`preStop.sleep`), so the image needs no `sleep`.
+	 */
+	readonly drainSeconds?: number
 	readonly container: ContainerInput & { readonly port: number }
 }
+
+/** How long a process has to end once it is told to: Kubernetes' own default. */
+const STOP_SECONDS = 30
 
 /**
  * A Deployment that rolls with no pod down: a new pod comes up beside the old ones and an old one goes only once a new
@@ -252,6 +335,8 @@ export function deploymentObject(input: DeploymentInput): Record<string, unknown
 	if (!Number.isInteger(input.progressDeadlineSeconds) || input.progressDeadlineSeconds < 60 || input.progressDeadlineSeconds > 3600) {
 		refuse('a progress deadline')
 	}
+	const { drainSeconds } = input
+	if (drainSeconds !== undefined && (!Number.isInteger(drainSeconds) || drainSeconds < 1 || drainSeconds > 300)) refuse('a drain')
 	const labels = { ...input.labels, ...input.selector }
 	return {
 		apiVersion: 'apps/v1',
@@ -265,7 +350,7 @@ export function deploymentObject(input: DeploymentInput): Record<string, unknown
 			strategy: { type: 'RollingUpdate', rollingUpdate: { maxUnavailable: 0, maxSurge: 1 } },
 			template: {
 				metadata: { labels, annotations: { ...input.podAnnotations } },
-				spec: renderPodSpec(input.container, 'Always'),
+				spec: renderPodSpec(input.container, 'Always', drainSeconds),
 			},
 		},
 	}
@@ -295,6 +380,136 @@ export function serviceObject(input: {
 			type: 'ClusterIP',
 			selector: { ...input.selector },
 			ports: [{ name: 'http', protocol: 'TCP', port: input.port, targetPort: input.targetPort }],
+		},
+	}
+}
+
+/** A host a route matches exactly: a lowercase DNS name of two labels or more. */
+const ROUTE_HOST = /^(?=.{4,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])$/
+
+/**
+ * A Gateway API route: every request for `host` that reaches one listener of the Gateway goes to one Service of the
+ * route's own namespace. One host each: a route takes 16 at most, and one that is refused then takes no other with it.
+ * No wildcard and no rule for every host, which would catch what another namespace serves.
+ */
+export function httpRouteObject(input: {
+	readonly namespace: string
+	readonly name: string
+	readonly labels: Readonly<Record<string, string>>
+	readonly host: string
+	readonly gateway: { readonly namespace: string; readonly name: string; readonly listener: string }
+	readonly service: { readonly name: string; readonly port: number }
+}): Record<string, unknown> {
+	const { gateway, service } = input
+	checkName(input.namespace, 'a namespace name')
+	checkName(input.name, 'a route name')
+	checkLabels(input.labels, "a route's labels")
+	if (!ROUTE_HOST.test(input.host)) refuse("a route's host")
+	checkName(gateway.namespace, "a Gateway's namespace name")
+	checkName(gateway.name, 'a Gateway name')
+	checkName(gateway.listener, "a Gateway's listener name")
+	checkName(service.name, 'a Service name')
+	checkPort(service.port)
+	return {
+		apiVersion: 'gateway.networking.k8s.io/v1',
+		kind: 'HTTPRoute',
+		metadata: { name: input.name, namespace: input.namespace, labels: { ...input.labels } },
+		spec: {
+			parentRefs: [{
+				group: 'gateway.networking.k8s.io',
+				kind: 'Gateway',
+				namespace: gateway.namespace,
+				name: gateway.name,
+				sectionName: gateway.listener,
+			}],
+			hostnames: [input.host],
+			rules: [{
+				matches: [{ path: { type: 'PathPrefix', value: '/' } }],
+				backendRefs: [{ group: '', kind: 'Service', name: service.name, port: service.port, weight: 1 }],
+			}],
+		},
+	}
+}
+
+/** A Gateway's address: a type its class knows and a value of it, a reserved address's name for one. */
+const ADDRESS_TYPE = /^[A-Za-z][A-Za-z0-9./-]{0,252}$/
+
+/**
+ * A Gateway with an HTTPS and a plain HTTP listener. HTTPS takes the routes of the namespaces that carry `routesFrom`,
+ * never of every namespace; plain HTTP those of the Gateway's own alone, for the redirect (`httpsRedirectObject`). The
+ * HTTPS listener names no certificate: whoever renders it says by an annotation where the class finds them.
+ */
+export function gatewayObject(input: {
+	readonly namespace: string
+	readonly name: string
+	readonly labels: Readonly<Record<string, string>>
+	readonly annotations: Readonly<Record<string, string>>
+	readonly className: string
+	readonly address: { readonly type: string; readonly value: string }
+	readonly listeners: { readonly https: string; readonly http: string }
+	readonly routesFrom: Readonly<Record<string, string>>
+}): Record<string, unknown> {
+	const { address, listeners, routesFrom } = input
+	checkName(input.namespace, 'a namespace name')
+	checkName(input.name, 'a Gateway name')
+	checkLabels(input.labels, "a Gateway's labels")
+	checkAnnotations(input.annotations)
+	checkName(input.className, "a Gateway's class name")
+	if (!ADDRESS_TYPE.test(address.type)) refuse("a Gateway's address type")
+	checkName(address.value, "a Gateway's address name")
+	checkName(listeners.https, "a Gateway's listener name")
+	checkName(listeners.http, "a Gateway's listener name")
+	if (listeners.https === listeners.http) refuse("a Gateway's listener name")
+	checkLabels(routesFrom, "the labels of a Gateway's namespaces")
+	// An empty selector would admit the routes of every namespace.
+	if (Object.keys(routesFrom).length === 0) refuse("the labels of a Gateway's namespaces")
+	const kinds = [{ group: 'gateway.networking.k8s.io', kind: 'HTTPRoute' }]
+	return {
+		apiVersion: 'gateway.networking.k8s.io/v1',
+		kind: 'Gateway',
+		metadata: { name: input.name, namespace: input.namespace, labels: { ...input.labels }, annotations: { ...input.annotations } },
+		spec: {
+			gatewayClassName: input.className,
+			addresses: [{ type: address.type, value: address.value }],
+			listeners: [
+				{
+					name: listeners.https,
+					protocol: 'HTTPS',
+					port: 443,
+					allowedRoutes: { kinds, namespaces: { from: 'Selector', selector: { matchLabels: { ...routesFrom } } } },
+				},
+				{ name: listeners.http, protocol: 'HTTP', port: 80, allowedRoutes: { kinds, namespaces: { from: 'Same' } } },
+			],
+		},
+	}
+}
+
+/** The answer to every plain HTTP request that reaches one listener of the Gateway: the same address over HTTPS. */
+export function httpsRedirectObject(input: {
+	readonly namespace: string
+	readonly name: string
+	readonly labels: Readonly<Record<string, string>>
+	readonly gateway: { readonly name: string; readonly listener: string }
+}): Record<string, unknown> {
+	const { gateway } = input
+	checkName(input.namespace, 'a namespace name')
+	checkName(input.name, 'a route name')
+	checkLabels(input.labels, "a route's labels")
+	checkName(gateway.name, 'a Gateway name')
+	checkName(gateway.listener, "a Gateway's listener name")
+	return {
+		apiVersion: 'gateway.networking.k8s.io/v1',
+		kind: 'HTTPRoute',
+		metadata: { name: input.name, namespace: input.namespace, labels: { ...input.labels } },
+		spec: {
+			parentRefs: [{
+				group: 'gateway.networking.k8s.io',
+				kind: 'Gateway',
+				namespace: input.namespace,
+				name: gateway.name,
+				sectionName: gateway.listener,
+			}],
+			rules: [{ filters: [{ type: 'RequestRedirect', requestRedirect: { scheme: 'https', statusCode: 301 } }] }],
 		},
 	}
 }
@@ -331,17 +546,21 @@ export function jobObject(input: {
 
 /**
  * An immutable Secret: its data can never change, so a run writes one of its own and the pods it starts read exactly
- * that run's values. The values travel base64-encoded in `data`, never quoted in an error.
+ * that run's values. The values travel base64-encoded in `data`, never quoted in an error. With a `job`, the Secret
+ * belongs to it: the cluster deletes the Secret once that Job is gone, whoever deletes the Job, its own time limit too.
  */
 export function secretObject(input: {
 	readonly namespace: string
 	readonly name: string
 	readonly labels: Readonly<Record<string, string>>
 	readonly data: Readonly<Record<string, string>>
+	readonly job?: { readonly name: string; readonly uid: string }
 }): Record<string, unknown> {
 	checkName(input.namespace, 'a namespace name')
 	checkName(input.name, 'a Secret name')
 	checkLabels(input.labels, "a Secret's labels")
+	const { job } = input
+	if (job !== undefined && (!KUBERNETES_NAME.test(job.name) || !UID.test(job.uid))) refuse("a Secret's Job")
 	const data: Record<string, string> = {}
 	let total = 0
 	for (const key of Object.keys(input.data).sort()) {
@@ -356,7 +575,12 @@ export function secretObject(input: {
 		kind: 'Secret',
 		type: 'Opaque',
 		immutable: true,
-		metadata: { name: input.name, namespace: input.namespace, labels: { ...input.labels } },
+		metadata: {
+			name: input.name,
+			namespace: input.namespace,
+			labels: { ...input.labels },
+			...(job === undefined ? {} : { ownerReferences: [{ apiVersion: 'batch/v1', kind: 'Job', name: job.name, uid: job.uid }] }),
+		},
 		data,
 	}
 }

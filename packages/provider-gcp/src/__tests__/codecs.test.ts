@@ -27,9 +27,13 @@ const namespace: GcpNamespaceTarget = {
 	cluster: 'fabrika',
 	kubernetesNamespace: 'ns-acme-prod',
 	sizing: 'cheap',
+	proxyRepository: 'example/platform',
+	proxyCommitSha: 'd'.repeat(40),
 }
 const token = '11111111-2222-4333-8444-555555555555'
 const buildId = '0accec26-d6de-4757-8e74-d080f38eaaab'
+const proxyBuild = { proxyBuildToken: token, proxyBuildInputs: '1'.repeat(64), proxyBuildId: buildId }
+const proxyImage = { proxyImageDigest: `sha256:${'2'.repeat(64)}`, proxyImageInputs: '3'.repeat(64) }
 const checkpoint: GcpRunCheckpoint = {
 	buildToken: token,
 	buildId,
@@ -37,7 +41,6 @@ const checkpoint: GcpRunCheckpoint = {
 	rolloutRequested: true,
 	previousRevision: '7',
 	generation: 12,
-	revertRequested: true,
 }
 
 /** The message a decode of `payload` fails with. */
@@ -94,13 +97,19 @@ describe('the Google Cloud codecs', () => {
 		expect(refused(gcpRunCheckpointCodec, { buildToken: token, rolloutRequested: true })).toContain('(buildId)')
 		expect(refused(gcpRunCheckpointCodec, { buildToken: token, buildId, generation: 3 })).toContain('(rolloutRequested)')
 		expect(refused(gcpRunCheckpointCodec, { buildToken: token, buildId, previousRevision: '2' })).toContain('(rolloutRequested)')
-		// A revert needs a revision to go back to.
-		expect(refused(gcpRunCheckpointCodec, { buildToken: token, buildId, rolloutRequested: true, revertRequested: true })).toContain(
-			'(previousRevision)',
-		)
 		expect(refused(gcpRunCheckpointCodec, { migrationRequested: false })).toContain('(migrationRequested)')
 		// The migration Job's name is derived from the token, never stored.
 		expect(refused(gcpRunCheckpointCodec, { buildToken: token, jobName: 'm5-notes-prod-11111111' })).toContain('(jobName)')
+	})
+
+	test("a namespace's proxy build is recorded token first, and its image with what it was built from", () => {
+		const recorded: GcpNamespaceTarget = { ...namespace, ...proxyBuild, ...proxyImage }
+		expect(roundTrip(gcpNamespaceTargetCodec, recorded)).toEqual({ decoded: recorded, json: recorded })
+		const { proxyBuildToken, proxyBuildInputs, proxyBuildId } = proxyBuild
+		expect(refused(gcpNamespaceTargetCodec, { ...namespace, proxyBuildId })).toContain('(proxyBuildToken)')
+		expect(refused(gcpNamespaceTargetCodec, { ...namespace, proxyBuildToken })).toContain('(proxyBuildInputs)')
+		expect(refused(gcpNamespaceTargetCodec, { ...namespace, proxyBuildInputs })).toContain('(proxyBuildInputs)')
+		expect(refused(gcpNamespaceTargetCodec, { ...namespace, proxyImageDigest: proxyImage.proxyImageDigest })).toContain('(proxyImageInputs)')
 	})
 
 	test('an unknown field is refused, not dropped, and its value is not quoted', () => {
@@ -142,6 +151,9 @@ describe('the Google Cloud codecs', () => {
 			{ codec: gcpNamespaceTargetCodec, payload: { ...namespace, kubernetesNamespace: 'apps-' }, field: 'kubernetesNamespace' },
 			{ codec: gcpNamespaceTargetCodec, payload: { ...namespace, kubernetesNamespace: '1ns' }, field: 'kubernetesNamespace' },
 			{ codec: gcpNamespaceTargetCodec, payload: { ...namespace, sizing: 'huge' }, field: 'sizing' },
+			{ codec: gcpNamespaceTargetCodec, payload: { ...namespace, proxyRepository: 'example/platform/tree' }, field: 'proxyRepository' },
+			{ codec: gcpNamespaceTargetCodec, payload: { ...namespace, proxyCommitSha: 'main-branch' }, field: 'proxyCommitSha' },
+			{ codec: gcpNamespaceTargetCodec, payload: { ...namespace, ...proxyImage, proxyImageDigest: 'latest' }, field: 'proxyImageDigest' },
 			{ codec: gcpAppArtifactCodec, payload: { ...artifact, contractDigest: 'a'.repeat(64) }, field: 'contractDigest' },
 			{ codec: gcpAppArtifactCodec, payload: { ...artifact, healthPath: 'healthz' }, field: 'healthPath' },
 			{ codec: gcpAppArtifactCodec, payload: { ...artifact, healthPath: '/a/../b' }, field: 'healthPath' },
@@ -173,7 +185,7 @@ describe('the Google Cloud codecs', () => {
 		expect(refused(gcpRunCheckpointCodec, { buildToken: token, buildId: long })).toContain('(buildId)')
 		expect(refused(gcpAppTargetCodec, { ...target, projectId: `f${'a'.repeat(30)}` })).toContain('(projectId)')
 		expect(gcpAppTargetCodec.decode({ ...target, projectId: `f${'a'.repeat(29)}` })).toMatchObject({ projectId: `f${'a'.repeat(29)}` })
-		expect(gcpNamespaceTargetCodec.decode({ ...namespace, kubernetesNamespace: 'n'.repeat(63) })).toMatchObject({ sizing: 'cheap' })
+		expect(roundTrip(gcpNamespaceTargetCodec, { ...namespace, kubernetesNamespace: 'n'.repeat(63) }).decoded).toMatchObject({ sizing: 'cheap' })
 		expect(refused(gcpNamespaceTargetCodec, { ...namespace, kubernetesNamespace: 'n'.repeat(64) })).toContain('(kubernetesNamespace)')
 		expect(refused(gcpRunCheckpointCodec, { buildToken: token, buildId, rolloutRequested: true, previousRevision: '1'.repeat(11) })).toContain(
 			'(previousRevision)',

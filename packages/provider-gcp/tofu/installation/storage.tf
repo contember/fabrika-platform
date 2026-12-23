@@ -1,0 +1,72 @@
+# The sources and the logs of every application's builds, all applications together.
+#
+# Each bucket's policy is written whole. A new bucket lets every viewer of the project read its objects
+# (roles/storage.legacyObjectReader), which here are private source code and whatever an install script printed. An
+# owner of the project keeps the right to manage the buckets and reads no object unless they grant it to themselves. A
+# storage role somebody holds on the whole project still counts: this policy cannot take it away.
+
+locals {
+  buckets = {
+    # A build reads its archive when it starts, at most minutes after the upload.
+    sources = { name = "${local.bucket_prefix}-sources", days = 3 }
+    # Control keeps the run's own log.
+    build_logs = { name = "${local.bucket_prefix}-build-logs", days = 30 }
+  }
+
+  bucket_bindings = {
+    sources = [
+      { role = local.control_sources_role, members = [local.control_principal] },
+      { role = "roles/storage.legacyObjectReader", members = ["serviceAccount:${local.build_account}"] },
+    ]
+    build_logs = [
+      { role = "roles/storage.objectViewer", members = [local.control_principal] },
+      # Writes, lists and deletes logs, and reads none. Google's guide names Storage Admin, which could also open the
+      # bucket.
+      { role = "roles/storage.legacyBucketWriter", members = ["serviceAccount:${local.build_account}"] },
+    ]
+  }
+}
+
+resource "google_storage_bucket" "installation" {
+  for_each = local.buckets
+
+  name                        = each.value.name
+  location                    = var.region
+  uniform_bucket_level_access = true
+  public_access_prevention    = "enforced"
+
+  lifecycle_rule {
+    condition {
+      age = each.value.days
+    }
+    action {
+      type = "Delete"
+    }
+  }
+
+  # Deleted is deleted: Google otherwise keeps an object for another seven days.
+  soft_delete_policy {
+    retention_duration_seconds = 0
+  }
+
+  depends_on = [google_project_service.installation]
+}
+
+resource "google_storage_bucket_iam_policy" "installation" {
+  for_each = local.buckets
+
+  bucket = google_storage_bucket.installation[each.key].name
+  policy_data = jsonencode({
+    bindings = concat(
+      [{ role = "roles/storage.legacyBucketOwner", members = ["projectOwner:${var.project_id}"] }],
+      local.bucket_bindings[each.key],
+    )
+  })
+
+  # Google takes no role or member that does not exist, and a Kubernetes principal's pool comes with the cluster.
+  depends_on = [
+    google_container_cluster.installation,
+    google_project_iam_custom_role.control_sources,
+    google_service_account.build,
+  ]
+}

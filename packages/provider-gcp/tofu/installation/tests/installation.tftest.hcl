@@ -1,0 +1,217 @@
+# What the module makes, planned with a mock Google provider: no project is reached. `expected.json` is written by
+# `src/tofu/__tests__/tofu.live.test.ts`, which runs this (`bun run --filter @fabrika/provider-gcp tofu:check`).
+
+mock_provider "google" {
+  mock_data "google_project" {
+    defaults = {
+      number = "123456789012"
+    }
+  }
+
+  mock_resource "google_compute_global_address" {
+    defaults = {
+      address = "203.0.113.7"
+    }
+  }
+}
+
+variables {
+  project_id = "fabrika-prod"
+  region     = "europe-west3"
+}
+
+run "coordinates" {
+  command = plan
+
+  assert {
+    condition     = jsonencode(output.fabrika_coordinates) == jsonencode(jsondecode(file("expected.json")))
+    error_message = "The coordinates are not those fabrika reads."
+  }
+}
+
+run "control" {
+  command = plan
+
+  assert {
+    condition = toset(google_project_iam_custom_role.control.permissions) == toset([
+      "certificatemanager.certmapentries.create",
+      "certificatemanager.certmapentries.get",
+      "certificatemanager.certs.create",
+      "certificatemanager.certs.get",
+      "certificatemanager.certs.use",
+      "certificatemanager.dnsauthorizations.create",
+      "certificatemanager.dnsauthorizations.get",
+      "certificatemanager.dnsauthorizations.use",
+      "cloudbuild.builds.create",
+      "cloudbuild.builds.get",
+      "cloudbuild.builds.list",
+      "cloudbuild.builds.update",
+      "cloudsql.instances.create",
+      "cloudsql.instances.get",
+    ])
+    error_message = "Control's role in the project holds another set of permissions."
+  }
+
+  assert {
+    condition = (
+      google_project_iam_member.control.role == "projects/fabrika-prod/roles/${google_project_iam_custom_role.control.role_id}"
+      && google_project_iam_member.control.member == "principal://iam.googleapis.com/projects/123456789012/locations/global/workloadIdentityPools/fabrika-prod.svc.id.goog/subject/ns/fabrika/sa/control"
+    )
+    error_message = "Control's role is not granted to its Kubernetes service account."
+  }
+
+  assert {
+    condition = (
+      google_service_account_iam_member.control_builds.service_account_id == "projects/fabrika-prod/serviceAccounts/fabrika-build@fabrika-prod.iam.gserviceaccount.com"
+      && google_service_account_iam_member.control_builds.role == "roles/iam.serviceAccountUser"
+      && google_service_account_iam_member.control_builds.member == google_project_iam_member.control.member
+    )
+    error_message = "Control may not start a build as the build account."
+  }
+
+  assert {
+    condition = (
+      "${google_service_account.build.account_id}@fabrika-prod.iam.gserviceaccount.com" == output.fabrika_coordinates.payload.buildServiceAccount
+      && google_container_cluster.installation.cluster_autoscaling[0].auto_provisioning_defaults[0].service_account == "${google_service_account.nodes.account_id}@fabrika-prod.iam.gserviceaccount.com"
+    )
+    error_message = "An account is named otherwise than it is made."
+  }
+
+  assert {
+    condition = (
+      google_artifact_registry_repository_iam_member.build.role == "roles/artifactregistry.writer"
+      && google_artifact_registry_repository_iam_member.build.member == "serviceAccount:fabrika-build@fabrika-prod.iam.gserviceaccount.com"
+      && google_artifact_registry_repository_iam_member.nodes.role == "roles/artifactregistry.reader"
+      && google_artifact_registry_repository_iam_member.nodes.member == "serviceAccount:fabrika-nodes@fabrika-prod.iam.gserviceaccount.com"
+      && google_project_iam_member.nodes.role == "roles/container.defaultNodeServiceAccount"
+      && google_project_iam_member.nodes.member == google_artifact_registry_repository_iam_member.nodes.member
+    )
+    error_message = "The builds do not push, or the nodes do more than pull and run."
+  }
+}
+
+run "buckets" {
+  command = plan
+
+  assert {
+    condition = alltrue([
+      for bucket in google_storage_bucket.installation :
+      bucket.public_access_prevention == "enforced"
+      && bucket.uniform_bucket_level_access
+      && bucket.soft_delete_policy[0].retention_duration_seconds == 0
+      && bucket.force_destroy != true
+    ])
+    error_message = "A bucket is open, or keeps what was deleted."
+  }
+
+  assert {
+    condition = jsonencode({
+      for key, bucket in google_storage_bucket.installation : key => [for rule in bucket.lifecycle_rule : one(rule.condition).age]
+    }) == jsonencode({ build_logs = [30], sources = [3] })
+    error_message = "A bucket keeps its objects for another time."
+  }
+
+  # Whole policies: whoever is not here has no access, a viewer of the project among them.
+  assert {
+    condition = jsondecode(google_storage_bucket_iam_policy.installation["sources"].policy_data) == {
+      bindings = [
+        { role = "roles/storage.legacyBucketOwner", members = ["projectOwner:fabrika-prod"] },
+        { role = "projects/fabrika-prod/roles/${google_project_iam_custom_role.control_sources.role_id}", members = [google_project_iam_member.control.member] },
+        { role = "roles/storage.legacyObjectReader", members = ["serviceAccount:fabrika-build@fabrika-prod.iam.gserviceaccount.com"] },
+      ]
+    }
+    error_message = "The sources are open to somebody else, or closed to Control or the builds."
+  }
+
+  assert {
+    condition = jsondecode(google_storage_bucket_iam_policy.installation["build_logs"].policy_data) == {
+      bindings = [
+        { role = "roles/storage.legacyBucketOwner", members = ["projectOwner:fabrika-prod"] },
+        { role = "roles/storage.objectViewer", members = [google_project_iam_member.control.member] },
+        { role = "roles/storage.legacyBucketWriter", members = ["serviceAccount:fabrika-build@fabrika-prod.iam.gserviceaccount.com"] },
+      ]
+    }
+    error_message = "The builds' logs are open to somebody else, or closed to Control or the builds."
+  }
+
+  assert {
+    condition = toset(google_project_iam_custom_role.control_sources.permissions) == toset([
+      "storage.objects.create",
+      "storage.objects.delete",
+      "storage.objects.get",
+      "storage.objects.list",
+    ])
+    error_message = "Control's role on the sources holds another set of permissions."
+  }
+}
+
+run "cluster" {
+  command = plan
+
+  assert {
+    condition = (
+      google_container_cluster.installation.enable_autopilot
+      && google_container_cluster.installation.deletion_protection
+      && google_container_cluster.installation.private_cluster_config[0].enable_private_nodes
+      && google_container_cluster.installation.private_cluster_config[0].enable_private_endpoint
+      && google_container_cluster.installation.gateway_api_config[0].channel == "CHANNEL_STANDARD"
+    )
+    error_message = "The cluster is not a private Autopilot cluster with the Gateway API."
+  }
+
+  assert {
+    condition = (
+      google_network_connectivity_service_connection_policy.databases.service_class == "google-cloud-sql"
+      && google_network_connectivity_service_connection_policy.databases.location == "europe-west3"
+    )
+    error_message = "A namespace's database gets no endpoint in the network."
+  }
+}
+
+run "balancer" {
+  command = plan
+
+  assert {
+    condition = (
+      google_compute_ssl_policy.balancer.min_tls_version == "TLS_1_2"
+      && google_compute_ssl_policy.balancer.profile == "MODERN"
+    )
+    error_message = "The balancer takes a TLS version older than 1.2."
+  }
+}
+
+run "bucket_prefix" {
+  command = plan
+
+  variables {
+    bucket_prefix = "example"
+  }
+
+  assert {
+    condition = (
+      output.fabrika_coordinates.payload.sourcesBucket == "example-sources"
+      && output.fabrika_coordinates.payload.buildLogsBucket == "example-build-logs"
+    )
+    error_message = "The buckets are not named after the prefix."
+  }
+}
+
+run "refuses_an_application_namespace" {
+  command = plan
+
+  variables {
+    control_namespace = "n6-shared-prod"
+  }
+
+  expect_failures = [var.control_namespace]
+}
+
+run "refuses_the_default_service_account" {
+  command = plan
+
+  variables {
+    control_service_account = "default"
+  }
+
+  expect_failures = [var.control_service_account]
+}
