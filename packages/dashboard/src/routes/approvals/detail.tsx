@@ -71,19 +71,24 @@ function ApprovalPage({ approval, me, onDecided }: { approval: ApprovalDto; me: 
 	const stage = approvalStage(approval)
 	const [decided, setDecided] = useState<'approve' | 'reject' | null>(null)
 	const notice = useRef<HTMLDivElement>(null)
-	// The notice of an approval says the deploy runs or waits for a second person: once the run ended, the status says how.
-	const ended = decided === 'approve' && (run.status === 'failed' || run.status === 'succeeded')
+	const ended = run.status === 'failed' || run.status === 'succeeded'
+	// An approval's notice stays once the run ended or is being cancelled, and says so: it may hold the focus, and as a
+	// live region it announces the change.
+	const settled = decided === 'approve' && (ended || run.cancelRequestedAt !== null)
+	const stopped = settled && stage.lamp === 'stop'
 	const now = Math.floor(Date.now() / 1000)
 	// The folded head's Decide points at the plate only when the plate holds this reader's move.
 	const yourMove = waiting && decided === null && (approval.deadline === undefined || approval.deadline > now)
 		&& deployTurn(approval, me).lamp === 'wait'
 
-	// A newer run's approval retires this one, and another person may decide it: an open page follows.
-	const decidedElsewhere = useCallback(
-		async () => waiting && (await quietControl.approvals.get({ runId: run.id })).run.status !== 'awaiting_approval',
-		[waiting, run.id],
-	)
-	useRefreshWhenChanged(decidedElsewhere, onDecided)
+	// A newer run's approval retires this one, another person may decide it, and an approved run goes on: an open page
+	// follows it to its end.
+	const movedOn = useCallback(async () => {
+		if (ended) return false
+		const { run: latest } = await quietControl.approvals.get({ runId: run.id })
+		return latest.status !== run.status || latest.cancelRequestedAt !== run.cancelRequestedAt
+	}, [ended, run.id, run.status, run.cancelRequestedAt])
+	useRefreshWhenChanged(movedOn, onDecided)
 
 	useEffect(() => {
 		if (decided === null) return
@@ -127,12 +132,14 @@ function ApprovalPage({ approval, me, onDecided }: { approval: ApprovalDto; me: 
 				</div>
 			</div>
 
-			{decided !== null && !ended && (
-				<div ref={notice} tabIndex={-1} className="notice decided-notice" role="status">
-					<Icon name="check" size={16} />
+			{decided !== null && (
+				<div ref={notice} tabIndex={-1} className={`notice decided-notice${stopped ? ' notice-bad' : ''}`} role="status">
+					<Icon name={stopped ? 'alert' : settled && !ended ? 'clock' : 'check'} size={16} />
 					<p>
 						<strong>
-							{DECIDED_TEXT[decidedOutcome(decided, { stillWaiting: waiting, firstApproverId: approval.partialApproval?.principalId ?? null }, me)]}
+							{settled
+								? `${stage.text}.`
+								: DECIDED_TEXT[decidedOutcome(decided, { stillWaiting: waiting, firstApproverId: approval.partialApproval?.principalId ?? null }, me)]}
 						</strong>{' '}
 						<Link to="approvals">Back to Approvals</Link>
 					</p>

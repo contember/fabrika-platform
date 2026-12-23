@@ -145,3 +145,55 @@ test('a deploy a second person approved reads as running only until it ends', as
 	expect(page.textContent).toContain('Approved, then failed')
 	expect(page.textContent).not.toContain('The deploy runs now')
 })
+
+test.each([
+	['succeeds', { status: 'succeeded' }, 'Approved and published'],
+	['fails', { status: 'failed' }, 'Approved, then failed'],
+	['is cancelled', { status: 'failed', cancelRequestedAt: 3 }, 'Approved, then cancelled'],
+])('an open approval page follows an approved run until it %s, and reloads only on a change', async (_how, end, says) => {
+	const approval = { principalId: 'p-bob', label: 'bob', approvedAt: 2, holds: true }
+	const base = { ...one, ...waiting('run-older', 'aaaaaaa'), supersededBy: undefined, partialApproval: undefined, approval }
+	const at = (run: object) => ({ ...base, run: { ...base.run, ...run } })
+	one = at({ status: 'pending' })
+	const page = await open(detail.component, '/approvals/:id', '/approvals/run-older')
+	expect(page.textContent).toContain('Approved, waiting to run')
+
+	one = at({ status: 'running' })
+	await comeBack()
+	expect(page.textContent).toContain('Approved, running')
+
+	// Nothing moved: one quiet read, and no reload, which would read IAM.
+	await comeBack()
+	expect(calls).toEqual(['approvals.get'])
+
+	one = at(end)
+	await comeBack()
+	expect(page.textContent).toContain(says)
+
+	// The run ended: nothing is left to ask.
+	await comeBack()
+	expect(calls).toEqual([])
+})
+
+test('the notice of a decision keeps the focus and announces how the run ended', async () => {
+	const waits = { ...one, ...waiting('run-older', 'aaaaaaa'), approvers: 2, supersededBy: undefined, partialApproval: undefined, approval: null }
+	one = waits
+	const page = await open(detail.component, '/approvals/:id', '/approvals/run-older')
+	await click(byText(page, 'button', 'Approve and deploy', HTMLButtonElement))
+	await settle()
+	const notice = document.activeElement
+	expect(notice?.getAttribute('role')).toBe('status')
+	expect(notice?.textContent).toContain('Your approval is recorded')
+
+	const approval = { principalId: 'p-bob', label: 'bob', approvedAt: 2, holds: true }
+	one = { ...waits, approval, run: { ...waits.run, status: 'running' } }
+	await comeBack()
+	expect(notice?.textContent).toContain('The deploy runs now')
+
+	one = { ...waits, approval, run: { ...waits.run, status: 'failed' } }
+	await comeBack()
+	expect(notice?.isConnected).toBe(true)
+	expect(document.activeElement).toBe(notice)
+	expect(notice?.textContent).toContain('Approved, then failed')
+	expect(notice?.textContent).not.toContain('The deploy runs now')
+})
