@@ -255,8 +255,9 @@ in its Worker over Postgres through Hyperdrive, and its object only runs the job
   cluster. Every Cloudflare application deploy refuses `CLOUDFLARE_API_TOKEN` in `pipeline.secrets` or `pipeline.vars`,
   because a local deploy reads declared values from its own environment, where that name holds the operator's token.
 - The Postgres road rolls out in two releases: the first parses the snapshot's `storage` without writing it, so a
-  Control rolled back from the second still reads what it wrote; the second ships the runtime and names itself in the
-  gate. A platform upgrade alone changes nothing for an environment on SQLite; a removed Postgres environment's
+  Control rolled back from the second still reads what it wrote, and refuses to publish or deploy a Postgres
+  environment, so the rollback never moves one onto an empty SQLite; the second ships the runtime and names itself in
+  the gate. A platform upgrade alone changes nothing for an environment on SQLite; a removed Postgres environment's
   Hyperdrive config is left on the account, and deleting it, rotating the provisioning credential and platform backups
   for such an environment are backlog items.
 

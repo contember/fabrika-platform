@@ -138,6 +138,14 @@ second still parses the snapshots the second wrote. The second ships the runtime
 the field, and `POSTGRES_DATABASE_SINCE` names it: set the gate to that release's version before tagging it, and
 `release:validate` refuses the tag otherwise.
 
+A platform rolled back to the first release keeps a Postgres environment as it runs and deploys nothing new to it: it
+does not serve Postgres, and moving the environment onto its object's SQLite would start it on an empty database. Its
+Control refuses every new commit of such an environment before publishing, because it cannot read the commit's
+storage and an environment's storage never changes once published; its Cloudflare provider refuses approved access on
+Postgres in `validateAccess` and in every deploy, dry runs included; its runner refuses such a job before the clone. It
+sends the environment no ops request and takes no backup of it. Its proxy table and IAM reconcile still read the
+published snapshot, so the running Worker keeps serving. Upgrading again resumes deploys.
+
 On the second release every Cloudflare application deploy, a local one included, refuses `CLOUDFLARE_API_TOKEN` in
 `pipeline.secrets` or `pipeline.vars`. Before upgrading, search the applications' configs for it and rename the
 application's own secret.

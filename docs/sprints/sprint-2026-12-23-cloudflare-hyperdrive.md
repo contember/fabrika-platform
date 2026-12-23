@@ -740,3 +740,42 @@ different marker than the runner and is refused on that schema. No package CLAUD
   - Control's approval, run-lifecycle and data-operations suites: 1048 pass, 0 fail;
   - `bun run test:pooler`: 195 pass, 0 fail;
   - `scripts/__tests__`: 169 pass, 2 fail (`declarations.test.ts`, the consumer type check; the branch changes nothing it reads, not checked on `main`).
+
+### Review round 2 (2026-12-23)
+
+- **P2, an unparsable provisioning secret name** (`fix(control)`, this branch). Verified: `readStorage` passed any
+  string literal the static read found, while the snapshot and the runner job parse only `^[A-Z][A-Z0-9_]{0,127}$`, so
+  `db-url` or an upper-case name over 128 characters was published and then failed `parseSnapshot` on every later
+  path. `@fabrika/auth-core` now holds the one pattern, `PROVISIONING_SECRET_NAME`, which both parsers use, and
+  `isProvisioningSecretName`, which also refuses `FABRIKA_*`. The checker reports any other name as an unreadable
+  `database` (rule cloudflare-database), `readStorage` refuses it with `config-unreadable` before anything is stored,
+  and `configDatabase` takes the same 128-character limit.
+- **P2, a rollback to the storage field release** (`fix(control)` on `feat/control-storage-field`, merged here).
+  Verified: that release parsed `storage: 'postgres'` and built the SQLite entry. It now refuses approved access on
+  Postgres in the Cloudflare `validateAccess` and in every deploy, dry runs included, and gives such an environment no
+  ops channel, data operations or migration bookmark; its runner refuses such a job before the clone
+  (`unservedJobStorage`); and Control refuses a candidate whose storage differs from the environment's publication, for
+  every provider (`assertStorageKept`). The last one catches what the others cannot: a Control that cannot read the
+  config reads no storage from a new commit. In the merge this branch keeps its serving code, drops the two outright
+  refusals, and drops the Cloudflare provider's own published-storage check in favour of Control's. The rollback
+  behaviour is in `release-process.md` and ADR-0065.
+- **P3, the alarm's control connection and kicks** (`fix(app)`, test and comment only). A job attempt's `ctx.kick`
+  only records the kick in memory. The wake, `markPending`/`takePending` and the kicked run come after the attempt
+  committed and its lease finished, each its own statement outside any attempt, and a failed attempt's kicks are
+  dropped. So no attempt's transaction holds a `fabrika_job_kicks` row. The fixture's `stall1` kicks `tally` before its
+  insert waits on a lock. A new adapter case holds two such attempts past their deadline and checks four things: no lock
+  on the table, the runtime role sets and takes the flag under a 1 s `lock_timeout`, both leases finish while the lock
+  holds, and `tally` neither ran nor got a wake.
+- **Tests** (PostgreSQL 18):
+  - `feat/control-storage-field`: `bun test packages/provider-cloudflare` 717 pass, 3 skip; `packages/runner-container`
+    110 pass; Control's approval, run-lifecycle and publish suites 963 pass; 0 fail.
+  - This branch:
+    - `bun test packages/provider-cloudflare`: 779 pass, 4 skip (live suites);
+    - `packages/runner-container`: 110 pass;
+    - `packages/check` with `packages/auth-core`: 1236 pass;
+    - Control's approval, run-lifecycle, publish and data-operations suites: 1057 pass;
+    - `bun run test:lopata`: 172 pass;
+    - `bun run test:pooler`: 195 pass;
+    - the bundle, generated-entry and CLI Postgres suites: 55 pass;
+    - 0 fail everywhere.
+  - Format, lint and typecheck are green in both worktrees.
