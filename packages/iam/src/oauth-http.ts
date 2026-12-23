@@ -99,6 +99,7 @@ function authorizationServerMetadata(issuer: string): Response {
 		revocation_endpoint_auth_signing_alg_values_supported: [...OAUTH_CLIENT_ASSERTION_ALGORITHMS],
 		authorization_response_iss_parameter_supported: true,
 		client_id_metadata_document_supported: true,
+		agent_action_scopes_supported: true,
 	}
 	return Response.json(metadata, { headers: { 'cache-control': 'public, max-age=300', 'access-control-allow-origin': '*' } })
 }

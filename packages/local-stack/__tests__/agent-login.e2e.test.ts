@@ -217,6 +217,13 @@ test('two grants of one agent live side by side, and each call reaches the appli
 		read,
 	])
 
+	// Cut to two actions, of which the person takes one away: the application sees the one that is left.
+	const cut = ['--scope=write', '--action=deals.read', '--action=deals.update']
+	await cli.login({ scope: 'write', action: 'deals.read' }, ...cut)
+	await cli.call('/api/deals.list', ...cut)
+	expect(cli.output.at(-1)).toMatchObject({ person: platform.person, permissions: ['deals.read@*=*'] })
+	await expect(cli.login({}, '--action=deals.purge')).rejects.toThrow('IAM refused the device grant: invalid_scope')
+
 	await expect(cli.call('/api/deals.update', '--input=-')).rejects.toThrow('HTTP 403: the procedure needs --scope=write')
 	await expect(cli.call('/api/deals.purge')).rejects.toThrow('HTTP 401: the procedure is not open to agents')
 })

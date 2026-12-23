@@ -7,7 +7,8 @@ import {
 	AGENT_CALLER,
 	AGENT_CLIENT_ID,
 	type AgentActClaims,
-	agentScopeToken,
+	type AgentGrantScope,
+	agentGrantScopeTokens,
 	API_KEY_PREFIX,
 	buildAccessClaims,
 	buildResourceAccessClaims,
@@ -28,10 +29,13 @@ import {
 	isNormalizedMailbox,
 	type Jwks,
 	MAX_ACCESS_TOKEN_BYTES,
+	MAX_AGENT_GRANT_ACTIONS,
+	MAX_AGENT_GRANT_SCOPE_LENGTH,
 	MAX_APPLICATION_TOKEN_BYTES,
-	narrowToValue,
+	narrowToAgentGrant,
 	normalizeEmailIdentity,
 	parseAccessClaims,
+	parseAgentGrantScope,
 	parseAgentScope,
 	type PermissionEntry,
 	PROXY_TOKEN_HEADER,
@@ -198,6 +202,8 @@ export interface TestKitOptions {
 export interface TestAgentGrantOptions {
 	/** `read` by default; `write`, or either narrowed to one value of a dimension: `read:project=p-1`. */
 	readonly scope?: string
+	/** The contract's actions the grant is cut to; the agent then gets no other the person holds. Not cut when omitted. */
+	readonly actions?: readonly string[]
 	/** The name the agent gives itself, which `ctx.agent.label` reads. */
 	readonly label?: string
 }
@@ -767,12 +773,12 @@ export function bootTestKit<C extends AnyContract>(
 
 	/**
 	 * The caller's token, or why IAM signs none: a disabled principal, or a token above IAM's bound for it. For an agent's
-	 * grant (`act`), the person's token with its permissions narrowed to the grant's value and `act`, expiring no later
+	 * grant (`act`), the person's token with its permissions narrowed to the grant's value and actions and `act`, expiring no later
 	 * than `notAfter`, as IAM's `mintFromGrant` signs it.
 	 */
 	async function mint(
 		caller: TestCaller,
-		agent?: { readonly act: AgentActClaims; readonly notAfter: number },
+		agent?: { readonly act: AgentActClaims; readonly granted: AgentGrantScope; readonly notAfter: number },
 	): Promise<{ readonly ok: true; readonly token: string; readonly expiresAt: number } | MintRefusal> {
 		if (caller.disabled) return { ok: false, reason: 'disabled' }
 		const now = Math.floor(Date.now() / 1000)
@@ -781,8 +787,7 @@ export function bootTestKit<C extends AnyContract>(
 		const own = uniquePermissions(
 			agent === undefined ? (standIn?.permsOf(caller) ?? signedPermissions(caller, caller.perms)) : (standIn?.ownPermsOf(caller) ?? caller.perms),
 		)
-		const within = agent?.act.scope.within ?? null
-		const permissions = within === null ? own : narrowToValue(own, within)
+		const permissions = agent === undefined ? own : narrowToAgentGrant(own, agent.granted)
 		const claims = buildAccessClaims({
 			iss: TEST_ISSUER,
 			app: appId,
@@ -816,8 +821,8 @@ export function bootTestKit<C extends AnyContract>(
 		return { ok: true, token, expiresAt: claims.exp }
 	}
 
-	/** The agents' grants the kit's IAM approved, by id: whose they are, and their scope and label. */
-	const agentGrants = new Map<string, { readonly person: PersonTestCaller; readonly act: AgentActClaims }>()
+	/** The agents' grants the kit's IAM approved, by id: whose they are, and their scope, actions and label. */
+	const agentGrants = new Map<string, { readonly person: PersonTestCaller; readonly act: AgentActClaims; readonly granted: AgentGrantScope }>()
 	const admitsAgent = artifact.endpoints.some((row) => row.callers.some((caller) => caller === AGENT_CALLER))
 
 	/** A person's approval of an agent's device grant at this environment, refused where IAM's device start refuses it. */
@@ -838,6 +843,17 @@ export function bootTestKit<C extends AnyContract>(
 		if (scope.within !== null && !Object.hasOwn(artifact.dimensions, scope.within.type)) {
 			throw new Error(`'${scope.within.type}' is not a dimension of the contract, so IAM refuses the scope (invalid_scope)`)
 		}
+		const actions = grantOptions.actions ?? null
+		for (const action of actions ?? []) {
+			if (!Object.hasOwn(artifact.actions, action)) {
+				throw new Error(`'${action}' is not an action of the contract, so IAM refuses the scope (invalid_scope)`)
+			}
+		}
+		const scopes = agentGrantScopeTokens({ scope, actions })
+		const granted = parseAgentGrantScope(scopes)
+		if (granted === null || actions?.length === 0) {
+			throw new Error(`actions names 1–${MAX_AGENT_GRANT_ACTIONS} different actions, ${MAX_AGENT_GRANT_SCOPE_LENGTH} characters in all with the scope`)
+		}
 		const label = grantOptions.label
 		if (label !== undefined && !isAgentLabel(label)) {
 			throw new Error('an agent label holds 1–64 characters, no control character and no surrounding space')
@@ -846,6 +862,7 @@ export function bootTestKit<C extends AnyContract>(
 		agentGrants.set(grant, {
 			person,
 			act: { sub: AGENT_CLIENT_ID, grant, scope, ...(label === undefined ? {} : { label }) },
+			granted,
 		})
 		const now = Math.floor(Date.now() / 1000)
 		const claims = buildResourceAccessClaims({
@@ -860,7 +877,7 @@ export function bootTestKit<C extends AnyContract>(
 			issuedAt: now,
 			expiresAt: now + TOKEN_TTL_SECONDS,
 			clientId: AGENT_CLIENT_ID,
-			scopes: [agentScopeToken(scope)],
+			scopes,
 			grantId: grant,
 			tokenId: crypto.randomUUID(),
 		})
@@ -887,7 +904,7 @@ export function bootTestKit<C extends AnyContract>(
 			}
 			// IAM serves a `write` grant only where Control mirrored the environment's `agent-write` as `off` (ADR-0090 §5).
 			if (held.act.scope.mode === 'write' && options.agentWrite !== 'off') return { ok: false, reason: 'write_refused' }
-			const minted = await mint(held.person, { act: held.act, notAfter: verified.exp })
+			const minted = await mint(held.person, { act: held.act, granted: held.granted, notAfter: verified.exp })
 			if (minted.ok) return minted
 			return minted.reason === 'token_too_large' ? { ok: false, reason: 'token_too_large' } : { ok: false, reason: 'invalid_grant' }
 		},

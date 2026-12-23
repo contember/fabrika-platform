@@ -2,7 +2,7 @@
 // presents, the scope it approved and the narrowing of the person's permissions to one scope value.
 
 import type { CredentialedEndpointKind } from './contract'
-import { isScopeParameterText } from './oauth'
+import { isScopeParameterText, MAX_OAUTH_SCOPE_LENGTH, parseOAuthScopes } from './oauth'
 import { narrowPermissions, uniquePermissions } from './permissions'
 import { DIMENSION_NAME, parseRelationInside, type PermissionEntry, type Scope } from './types'
 
@@ -51,6 +51,56 @@ export function parseAgentScope(token: string): AgentScope | null {
 /** The scope token of `scope`; `parseAgentScope` reads it back to the same scope. */
 export function agentScopeToken(scope: AgentScope): string {
 	return scope.within === null ? scope.mode : `${scope.mode}:${scope.within.type}=${scope.within.value}`
+}
+
+/** What one agent grant holds: its scope, and the application's actions it is cut to, or null when it is not cut. */
+export interface AgentGrantScope {
+	readonly scope: AgentScope
+	readonly actions: readonly string[] | null
+}
+
+const ACTION_SCOPE_PREFIX = 'action:'
+/** An action a contract declares; never a pattern, so a grant names each action it is cut to. */
+const DECLARED_ACTION = /^[A-Za-z][A-Za-z0-9_-]*(?:\.[A-Za-z][A-Za-z0-9_-]*)+$/
+
+export const MAX_AGENT_GRANT_ACTIONS = 32
+/** What an OAuth scope token leaves for the action's name after `action:`. */
+export const MAX_AGENT_GRANT_ACTION_LENGTH = MAX_OAUTH_SCOPE_LENGTH - ACTION_SCOPE_PREFIX.length
+/** The longest scope an agent grant holds, as one space-separated string: its resource token carries it in a header. */
+export const MAX_AGENT_GRANT_SCOPE_LENGTH = 2048
+
+/**
+ * Read the scope tokens of an agent grant: one scope token, then `action:<action>` for each action it is cut to. The one
+ * parser of what a device start asks for and of what IAM stores. Anything it does not know is null, so a grant written
+ * by a release that stores more is refused whole, never read as less narrow than it is.
+ */
+export function parseAgentGrantScope(tokens: readonly string[]): AgentGrantScope | null {
+	const known = parseOAuthScopes(tokens)
+	if (known === null || known.join(' ').length > MAX_AGENT_GRANT_SCOPE_LENGTH) return null
+	const [first = '', ...rest] = known
+	const scope = parseAgentScope(first)
+	if (scope === null || rest.length > MAX_AGENT_GRANT_ACTIONS) return null
+	const actions: string[] = []
+	for (const token of rest) {
+		const action = token.startsWith(ACTION_SCOPE_PREFIX) ? token.slice(ACTION_SCOPE_PREFIX.length) : ''
+		if (!DECLARED_ACTION.test(action)) return null
+		actions.push(action)
+	}
+	return { scope, actions: actions.length === 0 ? null : actions.sort() }
+}
+
+/** The scope tokens of `granted`, its actions in order; `parseAgentGrantScope` reads them back to the same grant. */
+export function agentGrantScopeTokens({ scope, actions }: AgentGrantScope): string[] {
+	return [agentScopeToken(scope), ...[...actions ?? []].sort().map((action) => `${ACTION_SCOPE_PREFIX}${action}`)]
+}
+
+/**
+ * The person's entries an agent's token carries (ADR-0090 §3): narrowed to the grant's scope value, then to its actions.
+ * A held pattern becomes the granted actions it covers. Never adds an action or a reach the person does not hold.
+ */
+export function narrowToAgentGrant(entries: readonly PermissionEntry[], { scope, actions }: AgentGrantScope): PermissionEntry[] {
+	const within = scope.within === null ? [...entries] : narrowToValue(entries, scope.within)
+	return actions === null ? within : narrowPermissions(within, actions.map((action) => ({ action, scope: null })))
 }
 
 export function isAgentScopeMode(value: string): value is AgentScopeMode {

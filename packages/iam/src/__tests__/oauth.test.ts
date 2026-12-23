@@ -59,6 +59,7 @@ describe('authorization server metadata', () => {
 			revocation_endpoint_auth_signing_alg_values_supported: ['RS256'],
 			authorization_response_iss_parameter_supported: true,
 			client_id_metadata_document_supported: true,
+			agent_action_scopes_supported: true,
 		})
 	})
 

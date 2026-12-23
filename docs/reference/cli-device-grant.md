@@ -121,7 +121,8 @@ A person can also hand an agent a grant to one deployed application environment
 ([ADR-0090](../decisions/0090-a-device-grant-reaches-an-application-as-the-person.md)). The client is `agent-cli`, a
 second public client without a metadata document, served application resources alone. The resource is the
 environment's origin, `https://<host>`, and it is one while a group of the environment's approved contract lists the
-caller `agent`. Its metadata is at `https://<host>/.well-known/oauth-protected-resource`.
+caller `agent`. Its metadata is at `https://<host>/.well-known/oauth-protected-resource`. Every group of one RPC mount that
+names callers names the same ones, so procedures only some of which are for agents take two mounts, under two paths.
 
 The grant holds one scope:
 
@@ -131,13 +132,22 @@ The grant holds one scope:
 | `write`                                                 | their mutations and uploads too; refused until the environment allows it |
 | `read:<dimension>=<value>`, `write:<dimension>=<value>` | as above, with the person's permissions narrowed to that one value       |
 
-The device page shows the scope, and the narrowed actions for a narrowed one. The person picks the grant's lifetime: an
+**The grant may also be cut to named actions**, each an `action:<action>` token beside the scope:
+`write:project=p-1 action:deals.read action:deals.update`. The agent then gets those actions, where the person holds
+them, and no other. An action is one the environment's approved contract declares, by its exact name; at most 32 of
+them, 193 characters each, and 2048 characters of scope in all. The person sees each with its description and where they hold it, and may take
+some away but add none. A procedure that asks for no action, only for membership, stays open to the agent while the
+person holds at least one of the actions. An IAM that
+serves this says `agent_action_scopes_supported: true` in its authorization server metadata; an older one refuses the
+request with `invalid_scope`.
+
+The device page shows the scope, and the actions the agent would get. The person picks the grant's lifetime: an
 hour, a day, a week or thirty days, for `read` and `write` alike. The grant ends earlier when the approving login ends,
 and the page shows when that is. The agent refreshes with rotating refresh tokens and gets a 300 s access token each time.
 The person may approve `read` for a
 `write` request, never the reverse. An environment serves `write` where Control's `agent-write` gate in IAM is
 `open`: unprotected, or protected with `agent-write` `off` and no passkey. Under the strict default (`off` with a
-passkey) Allow on a `write` request asks the person's passkey first, bound to the attempt, the scope and the lifetime;
+passkey) Allow on a `write` request asks the person's passkey first, bound to the attempt, the scope, the actions and the lifetime;
 the grant records it, and a `write` grant without it is not served there. A person without a passkey is offered `read`,
 with a link to add one on the IAM account page. An environment with no gate mirrored serves `read` only. IAM reads the gate at every exchange, so a tightened gate refuses a `write` grant's
 next token (`write_refused`).
@@ -146,23 +156,24 @@ next token (`write_refused`).
 
 ```bash
 export FABRIKA_CONTROL_CREDENTIAL_HELPER=<your helper>
-fabrika agent login https://<host> --scope=write:project=p-1 --lifetime=7d --label='Import agent'
-fabrika agent call https://<host> /api/deals.update --scope=write:project=p-1 --input=deal.json
+fabrika agent login https://<host> --scope=write:project=p-1 --action=deals.update --lifetime=7d --label='Import agent'
+fabrika agent call https://<host> /api/deals.update --scope=write:project=p-1 --action=deals.update --input=deal.json
 ```
 
 `login` prints the page and the code on stderr, waits for the person and stores the refresh token through the
-[credential helper](#the-credential-helper). `--scope` is `read` when omitted. When the person approves `read` for a
-`write` request, the command says so.
+[credential helper](#the-credential-helper). `--scope` is `read` when omitted. `--action` may be repeated;
+without it the grant is not cut. When the person approves less than was asked, the command says what. Both commands
+refuse `--action` where IAM does not announce it.
 
 `call` refreshes an access token, sends one request and prints the procedure's `result` as JSON on stdout. The access
 token stays in the process. It posts the JSON of `--input` (a file, or `-` for stdin), or `{}` without it; `--get`
 calls a procedure served over GET, with its input in the path's query string. A refusal goes to stderr and exits 1.
 `call` neither sends nor receives files.
 
-**An application may have one grant per scope on one machine.** `call` uses the grant that `login` asked for with the
-same `--scope`. The CLI stores each under its own `origin`, `https://<host>.<hash of IAM, origin and scope>.fabrika-agent.invalid`
+**An application may have one grant per scope and set of actions on one machine.** `call` uses the grant that `login` asked
+for with the same `--scope` and `--action`s, in any order. The CLI stores each under its own `origin`, `https://<host>.<hash of IAM, origin, scope and actions>.fabrika-agent.invalid`
 (a port's colon becomes a dash), so a helper that knows only an origin keeps them apart and needs no change. `.invalid` is
-no real domain. A second `login` with the same scope replaces the stored grant; the older one stays valid until it ends
+no real domain. A second `login` with the same scope and actions replaces the stored grant; the older one stays valid until it ends
 or the person revokes it on their account page, which is also how a grant is ended early: the CLI has no logout.
 
 ### With another client
@@ -175,7 +186,8 @@ redirect: a 3xx is a failure.
    `authorization_servers[0]`, the issuer. `GET <issuer>/.well-known/oauth-authorization-server` names the endpoints;
    on an installation they are `<issuer>/oauth/device_authorization`, `<issuer>/oauth/token` and `<issuer>/oauth/revoke`.
 
-2. **Device authorization.** `scope` is one token from the table above, `read` when omitted. `agent_label` is the name
+2. **Device authorization.** `scope` is one token from the table above, `read` when omitted, and any
+   `action:<action>` tokens after it, separated by spaces. `agent_label` is the name
    the application shows for the agent: not blank, no surrounding space, no control character, at most 64 characters.
    `lifetime`, optional, is the grant's lifetime the agent asks for, in seconds: `3600`, `86400`, `604800` or
    `2592000`, and any other value is `invalid_request`. The person's page preselects it and offers nothing longer,
@@ -195,7 +207,7 @@ redirect: a 3xx is a failure.
    person has thirty minutes to open the link and decide) and `interval` (5). Show the person
    `verification_uri_complete`, or `verification_uri` and `user_code`. `invalid_target`
    means the host is no application resource (no group of its approved contract lists `agent`), `invalid_scope` a
-   scope the client cannot ask for or a dimension the environment does not declare, and 429 with `retry-after` too many
+   scope the client cannot ask for, or a dimension or an action the environment does not declare, and 429 with `retry-after` too many
    starts.
 
 3. **The token poll.** Every `interval` seconds, until the person decides or `expires_in` passes:
@@ -239,7 +251,8 @@ The agent presents the access token as a bearer to the application, `Authorizati
 it, exchanges it at IAM for the person's own application token, and calls the procedure with that: the application
 sees the person (`ctx.principal`) and the agent (`ctx.agent`). At each exchange IAM reads the person's live permissions
 and narrows them to the grant's value: a global grant becomes the same action at the value, a grant at the value stays,
-and everything else is dropped, a grant at a container of the value included. So a grant narrowed to project A reaches
+and everything else is dropped, a grant at a container of the value included. What is left is cut to the grant's actions
+when it names any. So a grant narrowed to project A reaches
 what the person's grants at A reach and nothing at project B, apart from what the application itself declares to cross
 values (a member reveal, a `readThrough` or `writeThrough` path, a member-bound access view, `unscoped` or `sql`, a job
 the request kicks, which runs with its own workload authority, and a `connect` import).

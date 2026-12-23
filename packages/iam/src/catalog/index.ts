@@ -123,6 +123,8 @@ export interface PageText {
 		readonly reaches: string
 		/** What an agent grant's mode lets it do, in words. */
 		readonly mode: (mode: 'read' | 'write') => string
+		/** Leads the list of the actions an agent's grant is cut to. */
+		readonly onlyActions: string
 		readonly scopes: string
 		readonly allowed: string
 		readonly ends: string

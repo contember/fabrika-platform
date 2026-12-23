@@ -327,6 +327,29 @@ for (const engine of engines) {
 			expect(row).not.toContain('class="line"')
 		})
 
+		test("an agent's grant cut to actions lists them by name, under what else narrows it", async () => {
+			const a = await accountFixture(engine.repositories())
+			const cut = await grant(a.repositories, {
+				principal_id: a.person,
+				session_id: a.f.sessionId,
+				client_id: AGENT_CLIENT_ID,
+				app: `notes-${a.tag}@prod`,
+				resource: a.agentOrigin,
+				scopes: '["write:project=a","action:note.read","action:note.update"]',
+			})
+			const html = await (await a.get()).text()
+			const start = html.lastIndexOf('<tr>', html.indexOf(`value="${cut}"`))
+			const row = html.slice(start, html.indexOf('</tr>', start))
+			expect(row).toContain(
+				'<span class="line">Acts as you, including changes</span><span class="chips"><code class="chip">write:project=a</code></span>',
+			)
+			expect(row).toContain(
+				'<span class="line">Only with these permissions:</span><span class="chips"><code class="chip">note.read</code><code class="chip">note.update</code></span>',
+			)
+			// A grant that is not cut says nothing of permissions.
+			expect(html.match(/Only with these permissions:/g)).toHaveLength(1)
+		})
+
 		test('a revocation lands on the grants with its outcome there', async () => {
 			const a = await accountFixture(engine.repositories())
 			const response = await a.revoke(a.ids.agent)

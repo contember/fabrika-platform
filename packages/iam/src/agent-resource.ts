@@ -1,8 +1,15 @@
-// An application environment as an OAuth resource of the agent client, and the one scope token an agent grant holds
+// An application environment as an OAuth resource of the agent client, and the scope an agent grant holds
 // (ADR-0090 §1–§2). Kept apart from `oauth.ts` so the device start, the device page, the grant's ceiling and the
 // exchange read the same rules from one place.
 
-import { type AgentScope, type AgentScopeMode, DEFAULT_AGENT_SCOPE_MODE, isOAuthResourceUri, parseAgentScope } from '@fabrika/auth-core'
+import {
+	type AgentGrantScope,
+	type AgentScope,
+	type AgentScopeMode,
+	DEFAULT_AGENT_SCOPE_MODE,
+	isOAuthResourceUri,
+	parseAgentGrantScope,
+} from '@fabrika/auth-core'
 import type { AgentWriteGate } from '@fabrika/iam-contract'
 import { normalizeOrigin } from './origin'
 import { reachesCrossAppAuthority } from './resolve'
@@ -27,16 +34,17 @@ export async function applicationResource(services: Services, uri: string): Prom
 	return await services.repositories.appSchema.admitsAgent(app) ? { app, resource: uri } : null
 }
 
-/** The scope a device start asks for: none is the default `read`, one token is parsed, more is null. */
-export function requestedAgentScope(tokens: readonly string[]): AgentScope | null {
-	if (tokens.length === 0) return { mode: DEFAULT_AGENT_SCOPE_MODE, within: null }
-	return storedAgentScope(tokens)
+/** What a device start asks for: no token is the default `read`, and tokens `parseAgentGrantScope` does not know are null. */
+export function requestedAgentGrant(tokens: readonly string[]): AgentGrantScope | null {
+	if (tokens.length === 0) return { scope: { mode: DEFAULT_AGENT_SCOPE_MODE, within: null }, actions: null }
+	return parseAgentGrantScope(tokens)
 }
 
-/** The scope of a stored agent grant or attempt: exactly one token, or null. */
-export function storedAgentScope(tokens: readonly string[]): AgentScope | null {
-	const [token] = tokens
-	return tokens.length === 1 && token !== undefined ? parseAgentScope(token) : null
+/** Whether the environment's approved contract declares every action a requested grant is cut to. */
+export async function agentActionsDeclared(services: Services, app: string, actions: readonly string[] | null): Promise<boolean> {
+	if (actions === null) return true
+	const declared = new Set((await services.repositories.appSchema.listAppActions(app)).map((row) => row.action))
+	return actions.every((action) => declared.has(action))
 }
 
 /** Whether the environment's schema declares the dimension a narrowed scope names; an unnarrowed scope names none. */

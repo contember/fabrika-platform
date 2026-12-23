@@ -41,12 +41,18 @@ export function isOAuthClientId(value: unknown): value is string {
 	return value === OAUTH_CLI_CLIENT_ID || value === AGENT_CLIENT_ID || isCimdClientId(value)
 }
 
+/** The longest single scope token. */
+export const MAX_OAUTH_SCOPE_LENGTH = 200
+
 /** RFC 6749 scope-token syntax; duplicates and empty sets are refused. */
 export function parseOAuthScopes(value: unknown): string[] | null {
 	if (!Array.isArray(value) || value.length === 0 || value.length > 64) return null
 	const scopes: string[] = []
 	for (const item of value) {
-		if (typeof item !== 'string' || item.length === 0 || item.length > 200 || !/^[\x21\x23-\x5b\x5d-\x7e]+$/.test(item) || scopes.includes(item)) {
+		if (
+			typeof item !== 'string' || item.length === 0 || item.length > MAX_OAUTH_SCOPE_LENGTH || !/^[\x21\x23-\x5b\x5d-\x7e]+$/.test(item)
+			|| scopes.includes(item)
+		) {
 			return null
 		}
 		scopes.push(item)

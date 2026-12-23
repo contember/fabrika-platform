@@ -1035,8 +1035,11 @@ fails if that stops being true — it is the guard, not documentation of one.
   (ADR-0090, `agent-resource.ts`). The resource is an origin with no path (`https://<host>`), registered in
   `app_return_origins` by exactly one `<app>@<env>` id that is no platform audience and whose reconciled schema sets
   `agentCallers` (`app_agents`, migration 0042); anything else is `invalid_target`, at the start and at every mint. The
-  grant holds one scope token (`read`, `write`, either narrowed to `<dimension>=<value>`; none asked is `read`), and a
-  narrowed dimension must be declared in `app_scopes`, at the start (`invalid_scope`) and at every mint. Its ceiling is
+  grant holds one scope token (`read`, `write`, either narrowed to `<dimension>=<value>`; none asked is `read`), and
+  `action:<action>` tokens when it is cut to actions. auth-core's `parseAgentGrantScope` is the only reader of both the
+  request and the stored `scopes`, and refuses what it does not know: never read them another way. A
+  narrowed dimension must be declared in `app_scopes`, at the start (`invalid_scope`) and at every mint, and an asked
+  action in the schema's actions at the start. Its ceiling is
   `{ kind: 'application' }`: the resource token is `perms: []`, and the person's live permissions are resolved only by
   the exchange. The agent's `agent_label` (at most 64 characters, no control character, `isAgentLabel`) travels from the
   attempt to the grant; every `iam.oauth.grant.create`/`revoke` record names the label, the approving login and the
@@ -1047,7 +1050,7 @@ fails if that stops being true — it is the guard, not documentation of one.
   revision than the row's (`agent_write_revision`, which a rolled-back IAM does not move) reads `refuse`.
   `agentModeServed` (`agent-resource.ts`) is the one place the rule lives, read at the device page and at every exchange,
   so a gate that tightens refuses a `write` grant from its next exchange on, while the gate holds. Under `passkey`, Allow on `write` renders a ceremony
-  page (`confirmWithPasskey`, `oauth-device-page.ts`) whose assertion is bound to the attempt, the scope and the lifetime
+  page (`confirmWithPasskey`, `oauth-device-page.ts`) whose assertion is bound to the attempt, the scope, the actions and the lifetime
   (`iam:device:<sha-256>`); its time and the passkey's credential id are stored as `passkey_confirmed_at` and
   `passkey_credential_id` on the attempt and copied to the grant and its `iam.oauth.grant.create` record, and a
   `write` grant without it is refused there. The device page offers `read` for a `write` request it cannot serve (no
@@ -1057,7 +1060,7 @@ fails if that stops being true — it is the guard, not documentation of one.
   `agent-grant.ts`; `POST /auth/mint/grant` behind `proxyKey`, the `mint-grant` row; on Cloudflare refused over a binding
   marked `props.worker: 'application'`). It verifies the resource token (signature, `typ`, `aud` = the resource, `oauth.app`
   = the app, client `agent-cli`), the grant row (client, app, person, resource) and `grantAuthority`, then signs the
-  person's live permissions at the app, narrowed with `narrowToValue` for a narrowed scope, with
+  person's live permissions at the app, narrowed with `narrowToAgentGrant` to the grant's value and actions, with
   `act: { sub, grant, scope, label? }` and no session, under the proxy-minted bound. It expires at the earliest of 300 s,
   the resource token's `exp`, the grant, the login and the authority deadline. A revoked grant, an ended login or a
   disabled person refuses the next exchange (`invalid_grant`).
@@ -1092,8 +1095,9 @@ fails if that stops being true — it is the guard, not documentation of one.
   `invalid_request`; stored uncapped as `requested_lifetime_seconds`, migration 0054), which it preselects and caps to
   the client's longest (`lifetimeBounds`, refused above it at approval); for `agent-cli` it shows the application case (ADR-0090: the
   environment and origin, the scope in words, the narrowing with the value's label or a notice that nothing checks it,
-  the agent's label as its own words). Approval records the person, the IAM session and `min(lifetime, sessionEndsAt)` on
-  the attempt, and for `agent-cli` the scope approved. A redemption checks the grant's authority first, then writes the
+  the agent's label as its own words, and a checkbox per asked action: the person takes some away, never adds one, and
+  keeps at least one). Approval records the person, the IAM session and `min(lifetime, sessionEndsAt)` on
+  the attempt, and for `agent-cli` the scope and actions approved. A redemption checks the grant's authority first, then writes the
   claim, the grant, its `iam.oauth.grant.create` record and its first refresh token in one batch guarded by the claim,
   so exactly one poll gives a grant. Polls are admitted once per
   interval (`slow_down` adds five seconds, at most 60); a spent device code presented again revokes its grant.
