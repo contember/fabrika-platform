@@ -76,6 +76,12 @@ export interface AccessSnapshot {
 	 * Control rolled back to this release still parses the snapshot of a Postgres environment.
 	 */
 	readonly storage?: 'postgres'
+	/**
+	 * With `storage: 'postgres'`: the application secret `database.provisioningSecret` names, as the static read found it.
+	 * Not access, so not part of the digest: Control refuses a variable of that name before a run, and the runner keeps it
+	 * from the build. Absent otherwise.
+	 */
+	readonly provisioningSecret?: string
 }
 
 /** The baseline of an environment that has published nothing: every item of a candidate is an addition. */
@@ -121,6 +127,9 @@ const dataLossSchema = z.object({
 	line: z.number().int().positive(),
 }).strict() satisfies z.ZodType<MigrationDataLoss>
 
+/** An application secret's name, as `defineApp`'s `database.provisioningSecret` takes one. */
+const PROVISIONING_SECRET_NAME = /^[A-Z][A-Z0-9_]{0,127}$/
+
 const snapshotSchema = z.object({
 	version: z.literal(1),
 	contract: z.unknown(),
@@ -134,6 +143,7 @@ const snapshotSchema = z.object({
 	checker: z.string(),
 	framework: z.string().regex(FRAMEWORK_RELEASE_PATTERN).optional(),
 	storage: z.literal('postgres').optional(),
+	provisioningSecret: z.string().regex(PROVISIONING_SECRET_NAME).optional(),
 	// The gates and IAM schema of an application without a contract, in a snapshot stored before those were refused.
 	artifact: z.unknown().optional(),
 }).strict()
@@ -155,6 +165,7 @@ export function parseSnapshot(raw: string): AccessSnapshot {
 		checker: parsed.checker,
 		...(parsed.framework === undefined ? {} : { framework: parsed.framework }),
 		...(parsed.storage === undefined ? {} : { storage: parsed.storage }),
+		...(parsed.provisioningSecret === undefined ? {} : { provisioningSecret: parsed.provisioningSecret }),
 	}
 }
 
@@ -255,6 +266,7 @@ export function approvedAccess(snapshot: AccessSnapshot): ProviderApprovedAccess
 		checker: snapshot.checker,
 		...(snapshot.framework === undefined ? {} : { framework: snapshot.framework }),
 		...(snapshot.storage === undefined ? {} : { storage: snapshot.storage }),
+		...(snapshot.provisioningSecret === undefined ? {} : { provisioningSecret: snapshot.provisioningSecret }),
 	}
 }
 

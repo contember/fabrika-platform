@@ -160,4 +160,15 @@ describe('the storage of a snapshot', () => {
 		const sqlite = stored(base)
 		expect(sqlite !== undefined && 'storage' in sqlite).toBe(false)
 	})
+
+	test('the provisioning secret of a Postgres snapshot reads back and stays out of the digest', () => {
+		const named: AccessSnapshot = { ...postgres, provisioningSecret: 'DATABASE_URL' }
+		const read = parseSnapshot(serializeSnapshot(named))
+		expect(read.provisioningSecret).toBe('DATABASE_URL')
+		expect(snapshotDigest(read)).toBe(snapshotDigest(postgres))
+		expect(parseSnapshot(serializePublished(named)).provisioningSecret).toBe('DATABASE_URL')
+		expect(approvedProviderAccess(published(serializePublished(named))).access?.provisioningSecret).toBe('DATABASE_URL')
+		const stored = JSON.parse(serializeSnapshot(base))
+		expect(() => parseSnapshot(JSON.stringify({ ...stored, provisioningSecret: 'database url' }))).toThrow()
+	})
 })
