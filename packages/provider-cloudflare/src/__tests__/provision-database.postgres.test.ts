@@ -3,7 +3,7 @@
 // ever printed.
 
 import { dropApplicationDatabase, PostgresDatabase } from '@fabrika/platform-node'
-import { afterAll, describe, expect, test } from 'bun:test'
+import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
 import { randomBytes } from 'node:crypto'
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -19,6 +19,30 @@ const FRAMEWORK = [{ name: '0001_framework.sql', sql: 'CREATE TABLE fabrika_mark
 const created: { readonly appId: string; readonly scope: string }[] = []
 const roles: string[] = []
 const dirs: string[] = []
+
+/**
+ * The provisioning role the deploys run as: a superuser of its own with a long random password, since the deploy refuses
+ * one shorter than 20 characters and the test URL's is usually `postgres`.
+ */
+const PROVISIONER = `pdprov_${randomBytes(4).toString('hex')}`
+const PROVISIONER_PASSWORD = randomBytes(16).toString('hex')
+const provisionerUrl = (superuser: string): string => {
+	const url = new URL(superuser)
+	url.username = PROVISIONER
+	url.password = PROVISIONER_PASSWORD
+	return url.toString()
+}
+
+beforeAll(async () => {
+	if (provisioningUrl === null) return
+	roles.push(PROVISIONER)
+	const admin = PostgresDatabase.connect(provisioningUrl, { max: 1 })
+	try {
+		await admin.prepare(`CREATE ROLE ${PROVISIONER} LOGIN SUPERUSER PASSWORD '${PROVISIONER_PASSWORD}'`).run()
+	} finally {
+		await admin.close()
+	}
+})
 
 afterAll(async () => {
 	if (provisioningUrl === null) return
@@ -74,7 +98,7 @@ const originUrl = (account: FakeCloudflareAccount, index: number): string => {
 }
 
 describe.skipIf(provisioningUrl === null)('provision-database on a real Postgres', () => {
-	const url = provisioningUrl ?? ''
+	const url = provisioningUrl === null ? '' : provisionerUrl(provisioningUrl)
 
 	test("a first deploy creates the schema with its marker, applies both bundles, and hands Hyperdrive a login that lands in the application's schema", async () => {
 		const appId = `pd${randomBytes(4).toString('hex')}`
@@ -157,6 +181,58 @@ describe.skipIf(provisioningUrl === null)('provision-database on a real Postgres
 		} finally {
 			await runtime.close()
 		}
+	})
+
+	test('a runtime role that changed its own password is refused, and deleting the config recovers it as a first provisioning', async () => {
+		const appId = `pd${randomBytes(4).toString('hex')}`
+		created.push({ appId, scope: 'stage' }, { appId, scope: 'prod' })
+		const account: FakeCloudflareAccount = { hyperdrive: [], hyperdriveWrites: [] }
+		const directory = await migrationsDir()
+		await provisionDatabase(input(url, appId, directory, account))
+		// Application code may always change its own role's password, whatever the platform grants.
+		const runtime = PostgresDatabase.connect(originUrl(account, 0), { max: 1 })
+		try {
+			await runtime.prepare("INSERT INTO notes (id, body) VALUES ('kept', 'survives the recovery')").run()
+			await runtime.prepare(`ALTER ROLE CURRENT_USER PASSWORD '${randomBytes(16).toString('hex')}'`).run()
+		} finally {
+			await runtime.close()
+		}
+		const refused = await provisionDatabase(input(url, appId, directory, account)).then(
+			() => '',
+			(error: unknown) => (error instanceof Error ? error.message : String(error)),
+		)
+		expect(refused).toContain("or the role's password was changed in the database (a role may always change its own); nothing was migrated or changed")
+		expect(refused).toContain('delete the Hyperdrive config `stage-' + appId + '-database` and deploy again')
+		expect(refused).not.toContain(PROVISIONER_PASSWORD)
+		expect(account.hyperdriveWrites?.map(({ method }) => method)).toEqual(['POST'])
+		// The operator deletes the config: the next deploy is the environment's first provisioning, which keeps the marked
+		// schema and its rows, resets both passwords and creates a config again.
+		account.hyperdrive?.splice(0)
+		const id = await provisionDatabase(input(url, appId, directory, account))
+		expect(id).toMatch(/^[0-9a-f]{32}$/)
+		expect(account.hyperdriveWrites?.map(({ method }) => method)).toEqual(['POST', 'POST'])
+		const recovered = PostgresDatabase.connect(originUrl(account, 1), { max: 1 })
+		try {
+			expect(await recovered.prepare("SELECT body FROM notes WHERE id = 'kept'").first()).toEqual({ body: 'survives the recovery' })
+		} finally {
+			await recovered.close()
+		}
+		// And the deploy after it keeps the password again.
+		await provisionDatabase(input(url, appId, directory, account))
+		expect(account.hyperdriveWrites?.map(({ method }) => method)).toEqual(['POST', 'POST', 'PUT'])
+	})
+
+	test('a provisioning password shorter than 20 characters is refused before the database or Cloudflare is reached', async () => {
+		const account: FakeCloudflareAccount = { hyperdrive: [], hyperdriveWrites: [] }
+		const short = new URL(url)
+		short.password = 'short-password-019'
+		const refused = await provisionDatabase(input(short.toString(), 'pdshort', await migrationsDir(), account)).then(
+			() => '',
+			(error: unknown) => (error instanceof Error ? error.message : String(error)),
+		)
+		expect(refused).toContain('the password in `DATABASE_URL` (`database.provisioningSecret`) is shorter than 20 characters')
+		expect(refused).not.toContain('short-password-019')
+		expect(account.hyperdriveWrites).toEqual([])
 	})
 
 	test("another environment's schema is refused before a Hyperdrive config is written, and the error names no credential", async () => {

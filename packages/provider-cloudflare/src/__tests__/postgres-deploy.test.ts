@@ -1,7 +1,7 @@
 import { type ContractArtifact, contractDigest, FABRIKA_APPLICATION_OBJECT, parseManagedEnvironment } from '@fabrika/auth-core'
 import type { ProvisionApplicationDatabaseInput, ProvisionedApplicationDatabase } from '@fabrika/platform-node'
 import { afterAll, beforeEach, describe, expect, test } from 'bun:test'
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { Worker } from 'oblaka-iac'
@@ -266,9 +266,38 @@ describe('a Postgres environment deploys', () => {
 			hyperdriveWrites: [],
 		}
 		const result = await deploy({ account, database: { current: false } })
-		expect(failure(result)).toContain('Rotating the provisioning credential is not supported yet')
+		expect(failure(result)).toContain('either that credential changed since the Hyperdrive config `stage-notes-database` was written')
+		expect(failure(result)).toContain("or the role's password was changed in the database")
 		expect(account.hyperdriveWrites).toEqual([])
 		expect(rec.order).not.toContain('wrangler deploy application')
+	})
+
+	test('a check of the configs or the bundle that deploy-worker would fail runs before the migration', async () => {
+		const assets = join(APP_DIR, 'linked-assets')
+		await mkdir(assets, { recursive: true })
+		await symlink('/etc', join(assets, 'etc'))
+		const account: FakeCloudflareAccount = { hyperdrive: [], hyperdriveWrites: [] }
+		const config = appConfig({ worker: appWorker({ assets: { binding: 'ASSETS', directory: 'linked-assets' } }) })
+		const result = await deploy({ account, config })
+		expect(failure(result)).toContain('assets directory `linked-assets` contains `etc`, which is a symbolic link')
+		expect(result.steps.find((step) => step.error !== undefined)?.id).toBe('provision-database')
+		expect(rec.provisioned).toEqual([])
+		expect(account.hyperdriveWrites).toEqual([])
+		expect(rec.order).not.toContain('wrangler deploy application')
+	})
+
+	test('a provisioning password shorter than 20 characters is refused by name before anything is read or written', async () => {
+		const account: FakeCloudflareAccount = { hyperdrive: [], hyperdriveWrites: [] }
+		const short = 'postgres://owner:nineteen-chars-pw01@db.example.com:5432/notes_db?sslmode=require'
+		const refused = failure(await deploy({ account, provisioningUrl: short }))
+		expect(refused).toContain('the password in `DATABASE_URL` (`database.provisioningSecret`) is shorter than 20 characters')
+		expect(refused).not.toContain('nineteen-chars-pw01')
+		expect(refused).not.toContain('db.example.com')
+		expect(rec.provisioned).toEqual([])
+		expect(account.hyperdriveWrites).toEqual([])
+		// Twenty characters, percent-decoded as the server checks it.
+		const twenty = 'postgres://owner:twenty%40chars-pw-0001@db.example.com:5432/notes_db?sslmode=require'
+		expect(failure(await deploy({ provisioningUrl: twenty }))).toBe('')
 	})
 
 	test('a failed provisioning deploys nothing, and its error is what the provisioner said', async () => {

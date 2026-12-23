@@ -172,7 +172,7 @@ describe('the deploy of a Postgres build', () => {
 			configPath: join(prebuilt.appDir, prebuilt.manifest.configFile),
 			secrets: {},
 			vars: {},
-			databaseProvisioningUrl: 'postgres://owner:secret@db.example.com/demo',
+			databaseProvisioningUrl: 'postgres://owner:a-long-random-provisioning-secret@db.example.com/demo?sslmode=require',
 			managedEnvironment: parseManagedEnvironment({ FABRIKA_IAM_ISSUER: 'https://iam.example.com' }),
 			approved: {
 				...access('postgres'),

@@ -11,7 +11,7 @@ import type {
 	ProvisionApplicationDatabaseInput,
 	ProvisionedApplicationDatabase,
 } from '@fabrika/platform-node'
-import { findHyperdriveConfig, writeHyperdriveConfig } from './database'
+import { findHyperdriveConfig, passwordForms, writeHyperdriveConfig } from './database'
 import type { WorkerSecretsOptions } from './worker-secrets'
 
 /** What provisions the database: `@fabrika/platform-node` by default, a stand-in in tests. */
@@ -79,6 +79,25 @@ export interface ProvisionDatabaseInput {
 	readonly log: (line: string) => void
 }
 
+/**
+ * The shortest provisioning password the Cloudflare deployer accepts. Every role's password is
+ * `HMAC-SHA-256(password, "fabrika-db-role:<role>")`, and the runtime role's reaches Hyperdrive: whoever reads one derived
+ * password can test guesses of the provisioning password offline, so it must be long and random. Below 16 characters it
+ * would also slip past the by-value leak check (`holdsProvisioningCredential`). Zerops generates its own and is not checked.
+ */
+export const MIN_PROVISIONING_PASSWORD_LENGTH = 20
+
+/** Refuses a provisioning URL whose password is shorter than `MIN_PROVISIONING_PASSWORD_LENGTH`; names `secret`, never a value. */
+export const assertProvisioningPasswordStrength = (provisioningUrl: string, secret: string): void => {
+	// The decoded form, the password the server checks; a URL that does not parse is refused later by the provisioning.
+	const password = passwordForms(provisioningUrl).at(-1) ?? ''
+	if (password.length < MIN_PROVISIONING_PASSWORD_LENGTH) {
+		throw new Error(
+			`provision-database: the password in \`${secret}\` (\`database.provisioningSecret\`) is shorter than ${MIN_PROVISIONING_PASSWORD_LENGTH} characters; the database roles' passwords derive from it and one reaches Hyperdrive, so a short one can be guessed offline: give the provisioning role a long random password`,
+		)
+	}
+}
+
 /** The files of a copied bundle are exactly those its manifest lists: a file the build did not record is not applied. */
 const recorded = async (
 	provisioner: DatabaseProvisioner,
@@ -123,6 +142,7 @@ export const provisionDatabase = async (input: ProvisionDatabaseInput): Promise<
 			`provision-database: the application secret \`${secret}\` (\`database.provisioningSecret\`) is not set for environment \`${input.env}\``,
 		)
 	}
+	assertProvisioningPasswordStrength(url, secret)
 	signal.throwIfAborted()
 	const existing = await findHyperdriveConfig(input.api, name, signal)
 	// Checked against the manifest here; `provisionApplicationDatabase` reads the directory again and refuses an empty one.
@@ -135,6 +155,7 @@ export const provisionDatabase = async (input: ProvisionDatabaseInput): Promise<
 		appId: input.appId,
 		environment: { ...(input.installation === undefined ? {} : { installation: input.installation }), app: input.appId, environment: input.env },
 		roleScope: input.roleScope,
+		provisioningSecret: secret,
 		firstProvisioning: existing === null,
 		migrationsDirectory: input.migrations.app.directory,
 		framework: { bundle: FRAMEWORK_MIGRATION_BUNDLE, migrations: framework },
@@ -142,7 +163,7 @@ export const provisionDatabase = async (input: ProvisionDatabaseInput): Promise<
 	})
 	if (!provisioned.runtimePasswordCurrent) {
 		throw new Error(
-			`provision-database: the runtime role's password no longer derives from the provisioning credential in \`${secret}\`, which changed since the Hyperdrive config \`${name}\` was written; nothing was migrated or changed, and the running config keeps the old password, which still works. Rotating the provisioning credential is not supported yet: put the previous credential back in \`${secret}\``,
+			`provision-database: the runtime role no longer logs in with the password derived from the provisioning credential in \`${secret}\`: either that credential changed since the Hyperdrive config \`${name}\` was written, or the role's password was changed in the database (a role may always change its own); nothing was migrated or changed. If the credential changed, put the previous one back in \`${secret}\`. Otherwise, or to move to the new credential, delete the Hyperdrive config \`${name}\` and deploy again: the deploy provisions it as the first time and resets both roles' passwords (the application cannot reach the database in between); docs/reference/cloudflare-platform.md has both recoveries`,
 		)
 	}
 	log(

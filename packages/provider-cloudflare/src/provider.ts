@@ -1160,6 +1160,48 @@ export const undeclaredSecrets = (config: CloudflareAppConfig, run: Pick<Cloudfl
 	return Object.keys(run.secrets).filter((name) => !declared.has(name)).sort()
 }
 
+/**
+ * What `deploy-worker` checks of the generated configs and the bundle before its first upload, none of which depends on
+ * the database or on the Hyperdrive config's id: the configs oblaka wrote (not the generation checked before the run: a
+ * stateful binding can emit differently twice), the declared buckets, the references to Workers outside the
+ * application, a prebuilt bundle's configs, the Worker the secrets belong to and, unless `literalAssets` is false, the
+ * assets directories. `provision-database` runs it before its migration too; the application's SPA assets are staged
+ * only in `deploy-worker`, so there (`stagedAssetsPending`) their directory is left to that step's own check.
+ */
+const assertDeployable = async (
+	env: StepEnv,
+	options: { readonly stagedAssetsPending: boolean; readonly literalAssets?: boolean },
+): Promise<void> => {
+	const { run, worker, dir } = env
+	const configs = env.generatedConfigs
+	assertGeneratedConfigs(configs, env.bounds)
+	if (env.platformResources === 'refuse') assertDeclaredBuckets(configs, env.resources)
+	if (env.platformResources === 'refuse' && !run.dryRun) {
+		assertRunning(run.signal)
+		await assertNoForeignReferences(env.foreignReads, nameReferences(configs, env.bounds), ownScripts(env), env.bounds)
+	}
+	if (configs.length === 0) return
+	const application = `${runRemoteEnv(run)}-${applicationWorker(worker).options.name}`
+	// Every config before the first upload, so a refused one leaves nothing half deployed.
+	const prebuilt = env.prebuilt
+	if (prebuilt !== null) {
+		for (const generated of configs) {
+			assertPrebuiltConfig(generated, dirname(resolve(dir, generated.path)), generated.config.name === application, prebuilt.main)
+		}
+	}
+	// Only the config's own Worker gets the secrets and the delay: without it, both would be dropped without a word.
+	const carries = Object.keys(env.versionSecrets).length > 0 || env.codeUpdateDelay !== null
+	if (carries && !configs.some((generated) => generated.config.name === application)) {
+		throw new Error(`cloudflare: no generated config is the Worker \`${application}\` its secrets and code update delay belong to`)
+	}
+	if (options.literalAssets === false || env.platformResources !== 'refuse') return
+	for (const generated of configs) {
+		const staged = generated.config.name === application && env.spaAssets !== null && env.prebuilt === null
+		if (staged && options.stagedAssetsPending) continue
+		await assertLiteralAssets(generated, dirname(resolve(dir, generated.path)))
+	}
+}
+
 const runStep = async (spec: CloudflareStep, env: StepEnv): Promise<void> => {
 	const { config, run, credentials, worker, dir, cf } = env
 	const { signal, dryRun } = run
@@ -1240,6 +1282,9 @@ const runStep = async (spec: CloudflareStep, env: StepEnv): Promise<void> => {
 		case 'provision-database': {
 			const database = env.database
 			if (database === null) throw new Error('provision-database: the environment runs on no Postgres database')
+			// A migration cannot be taken back: every check `deploy-worker` makes of the configs and the bundle alone runs here
+			// first, so a deploy that would be refused there migrates nothing and writes no Hyperdrive config.
+			await assertDeployable(env, { stagedAssetsPending: true })
 			const id = await provisionDatabase({
 				appId: run.appId,
 				env: run.env,
@@ -1268,30 +1313,12 @@ const runStep = async (spec: CloudflareStep, env: StepEnv): Promise<void> => {
 				run.log(`  the secret ${name} is stored for this environment but not named in pipeline.secrets, so the Worker does not get it`)
 			}
 			const configs = env.generatedConfigs
-			// The configs oblaka wrote, not the generation checked before the run: a stateful binding can emit differently twice.
-			assertGeneratedConfigs(configs, env.bounds)
-			if (env.platformResources === 'refuse') assertDeclaredBuckets(configs, env.resources)
-			if (env.platformResources === 'refuse' && !dryRun) {
-				assertRunning(signal)
-				await assertNoForeignReferences(env.foreignReads, nameReferences(configs, env.bounds), ownScripts(env), env.bounds)
-			}
+			await assertDeployable(env, { stagedAssetsPending: false, literalAssets: false })
 			if (configs.length === 0) {
 				await wranglerDeploy(env, dir, env.versionSecrets, env.prebuilt !== null, env.codeUpdateDelay)
 				return
 			}
 			const application = `${runRemoteEnv(run)}-${applicationWorker(worker).options.name}`
-			// Every config before the first upload, so a refused one leaves nothing half deployed.
-			const prebuilt = env.prebuilt
-			if (prebuilt !== null) {
-				for (const generated of configs) {
-					assertPrebuiltConfig(generated, dirname(resolve(dir, generated.path)), generated.config.name === application, prebuilt.main)
-				}
-			}
-			// Only the config's own Worker gets the secrets and the delay: without it, both would be dropped without a word.
-			const carries = Object.keys(env.versionSecrets).length > 0 || env.codeUpdateDelay !== null
-			if (carries && !configs.some((generated) => generated.config.name === application)) {
-				throw new Error(`cloudflare: no generated config is the Worker \`${application}\` its secrets and code update delay belong to`)
-			}
 			let applicationDir: string | undefined
 			for (const generated of deployOrder(configs)) {
 				const generatedDir = dirname(resolve(dir, generated.path))
