@@ -27,7 +27,11 @@ export const GENERATED_CONTRACT_FILE = 'fabrika/contract.generated.ts'
 /** Where an application keeps its migrations, relative to its root; `fabrika db new` writes there. */
 export const MIGRATIONS_DIRECTORY = 'db/migrations'
 
-export type EntryRuntime = 'bun' | 'cloudflare'
+/**
+ * The runtime a generated entry is written for. `cloudflare-postgres` is an application on Cloudflare that keeps its data
+ * in Postgres through Hyperdrive (ADR-0065); `fabrika app build` writes it only when the deploy asks for it.
+ */
+export type EntryRuntime = 'bun' | 'cloudflare' | 'cloudflare-postgres'
 
 export * from './build-image.js'
 export * from './build-recipe.js'
@@ -59,6 +63,8 @@ export function generatedEntry(runtime: EntryRuntime): string {
 				"await serveContract(() => import('../src/app'), process.env)",
 				'',
 			].join('\n')
+		case 'cloudflare-postgres':
+			return cloudflarePostgresEntry()
 		case 'cloudflare':
 			return [
 				HEADER,
@@ -79,6 +85,18 @@ export function generatedEntry(runtime: EntryRuntime): string {
 }
 
 /**
+ * The entry of an application on Cloudflare that keeps its data in Postgres through Hyperdrive. Not written yet: until
+ * the Postgres runtime lands it is the SQLite entry with a marker line, which no deploy may ship, so the handshake of
+ * `fabrika app build --database=postgres` can be exercised end to end.
+ */
+export function cloudflarePostgresEntry(): string {
+	return generatedEntry('cloudflare').replace(HEADER, `${HEADER}\n${CLOUDFLARE_POSTGRES_PENDING}`)
+}
+
+/** The line that marks the stand-in Postgres entry. */
+export const CLOUDFLARE_POSTGRES_PENDING = '// fabrika: cloudflare-postgres stand-in, the SQLite entry; the Postgres runtime replaces it'
+
+/**
  * Writes the entrypoint under `root` and returns its path; the Cloudflare one also writes the migrations and the compiled
  * contract modules it imports. Either compiles the contract first, so an application `serve` refuses (a contract no kit
  * built, an endpoint without `.handle(…)`) fails the build instead of every boot. The Bun entry keeps no module of it: a
@@ -88,7 +106,7 @@ export async function writeGeneratedEntry(root: string, runtime: EntryRuntime): 
 	const path = join(root, GENERATED_ENTRY_FILE)
 	await mkdir(dirname(path), { recursive: true })
 	await writeFile(path, generatedEntry(runtime))
-	if (runtime === 'cloudflare') {
+	if (runtime === 'cloudflare' || runtime === 'cloudflare-postgres') {
 		await writeGeneratedMigrations(root)
 		await writeGeneratedContract(root)
 	} else {

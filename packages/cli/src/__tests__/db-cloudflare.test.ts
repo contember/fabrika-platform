@@ -1,5 +1,6 @@
 // `fabrika db` for an application on Cloudflare, whose `fabrika.config.ts` is `@fabrika/provider-cloudflare`'s: its
-// data layer is SQLite in its Durable Object (ADR-0065), so no command needs a database URL.
+// data layer is SQLite in its Durable Object (ADR-0065), so no command needs a database URL, unless its config chooses
+// Postgres through Hyperdrive.
 
 import { generateSqliteSchema } from '@fabrika/db/codegen-sqlite'
 import { SQLITE_FRAMEWORK_MIGRATIONS } from '@fabrika/db/migrations-sqlite'
@@ -100,6 +101,24 @@ describe('fabrika db on Cloudflare', () => {
 		// Without it, `fabrika.config.ts` is read: here a Zerops application, on Postgres.
 		expect(await failure(run(root, 'codegen', ['--verify']))).toBe('FABRIKA_APP_ID is required')
 		expect(await failure(run(root, 'codegen', ['--config=a.ts', '--config=b.ts']))).toStartWith('db: --config names one config file')
+	})
+
+	test('an application on Postgres through Hyperdrive is a Postgres application, as on Zerops', async () => {
+		const root = appRoot(
+			"import { defineApp } from '@fabrika/provider-cloudflare'\n\nexport default defineApp({ id: 'notes', database: { kind: 'postgres', provisioningSecret: 'NOTES_DB' } })\n",
+		)
+		writeMigration(root, '20261022120000_notes.sql', NOTES)
+		expect(await failure(run(root, 'migrate'))).toBe('FABRIKA_APP_ID is required')
+		expect(await failure(run(root, 'codegen'))).toBe('FABRIKA_APP_ID is required')
+		expect(await failure(run(root, 'migrate', [], { FABRIKA_APP_ID: 'notes' }))).toBe('FABRIKA_APP_DATABASE_URL is required')
+	})
+
+	test('a database the static read cannot settle is refused, before any database is touched', async () => {
+		const root = appRoot(
+			"import { defineApp } from '@fabrika/provider-cloudflare'\n\nexport default defineApp({ id: 'notes', database: { kind: 'postgres', provisioningSecret: process.env.DB } })\n",
+		)
+		expect(await failure(run(root, 'migrate'))).toStartWith('db: fabrika.config.ts: ')
+		expect(await failure(run(root, 'codegen'))).toStartWith('db: fabrika.config.ts: ')
 	})
 
 	test('a Zerops application still needs the Postgres environment for migrate and codegen', async () => {
