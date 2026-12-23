@@ -1257,6 +1257,27 @@ describe('build sandbox', () => {
 		events: string[] = [],
 	): RunnerEnv => ({ ...makeEnv(spawn), sandbox: passthroughSandbox(calls, events) })
 
+	test('a job whose approved access is on Postgres is refused before Git: this release would deploy it onto SQLite', async () => {
+		const rec: RecordedSpawn[] = []
+		const calls: SandboxCommand[] = []
+		const job = baseJob({
+			approvedAccess: {
+				kind: 'contract',
+				contract: notesArtifact,
+				contractDigest: contractDigest(notesArtifact),
+				storage: 'postgres',
+				provisioningSecret: 'NOTES_DB',
+			},
+		})
+		const status = await new Runner(job, withSandbox(makeSpawner(rec, () => ({ exitCode: 0 })), calls)).run()
+		expect(status.state).toBe('failed')
+		expect(status.error).toBe(
+			'this runner does not serve applications on Postgres (the approved access names `storage: postgres`); upgrade the platform',
+		)
+		expect(rec).toEqual([])
+		expect(calls).toEqual([])
+	})
+
 	test('a runner whose sandbox is unavailable refuses the run before Git', async () => {
 		const rec: RecordedSpawn[] = []
 		const env = makeEnv(makeSpawner(rec, () => ({ exitCode: 0 })))

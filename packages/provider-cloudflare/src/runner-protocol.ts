@@ -231,6 +231,16 @@ export const runnerJobRefusal = (error: z.ZodError): string =>
 		? "the job carries a field this runner does not know: Control runs a newer release than the runner; deploy the runner of Control's release"
 		: 'invalid job'
 
+/**
+ * Why this runner refuses the job's approved storage, or null. It knows `storage: 'postgres'` without serving it: its
+ * executor builds the Durable Object's SQLite entry, so it would move a Postgres environment onto an empty SQLite. The
+ * release after it serves Postgres.
+ */
+export const unservedJobStorage = (job: { readonly approvedAccess?: Pick<RunnerApprovedAccess, 'storage'> }): string | null =>
+	job.approvedAccess?.storage === 'postgres'
+		? 'this runner does not serve applications on Postgres (the approved access names `storage: postgres`); upgrade the platform'
+		: null
+
 /** Where the runner leaves the job's `RunnerApprovedAccess` as JSON for the executor — beside the checkout, never inside it. */
 export const APPROVED_ACCESS_FILE_ENV = 'FABRIKA_APPROVED_ACCESS_FILE'
 
