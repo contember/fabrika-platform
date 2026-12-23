@@ -27,7 +27,12 @@ export const GENERATED_CONTRACT_FILE = 'fabrika/contract.generated.ts'
 /** Where an application keeps its migrations, relative to its root; `fabrika db new` writes there. */
 export const MIGRATIONS_DIRECTORY = 'db/migrations'
 
-export type EntryRuntime = 'bun' | 'cloudflare'
+/**
+ * `cloudflare`: the application runs in its environment's Durable Object over the object's SQLite (ADR-0065).
+ * `cloudflare-postgres`: a Cloudflare application whose config chooses Postgres, reached through the Hyperdrive binding
+ * `FABRIKA_DATABASE` (`@fabrika/app/cloudflare-postgres`).
+ */
+export type EntryRuntime = 'bun' | 'cloudflare' | 'cloudflare-postgres'
 
 export * from './build-image.js'
 export * from './build-recipe.js'
@@ -37,6 +42,7 @@ export {
 	CLOUDFLARE_APPLICATION_BINDING,
 	CLOUDFLARE_APPLICATION_CLASS,
 	CLOUDFLARE_ASSETS_BINDING,
+	CLOUDFLARE_DATABASE_BINDING,
 	CLOUDFLARE_FILES_BINDING,
 	CLOUDFLARE_SERVICE_BINDING,
 	CLOUDFLARE_SERVICE_CLASS,
@@ -75,12 +81,28 @@ export function generatedEntry(runtime: EntryRuntime): string {
 				"export default createContractWorker(() => import('../src/app'), { migrations, approvedContract })",
 				'',
 			].join('\n')
+		case 'cloudflare-postgres':
+			return [
+				HEADER,
+				"import { createPostgresContractWorker, markProductionProcess, serviceClasses } from '@fabrika/app/cloudflare-postgres'",
+				"import { approvedContract } from './contract.generated'",
+				'',
+				'// The job object, under the class name the platform binds; on Postgres it runs the jobs and serves no request.',
+				"export { FabrikaJobObject as FabrikaApplication } from '@fabrika/app/cloudflare-postgres'",
+				'// The private service of ADR-0097 and its egress gate; the platform binds the class whether or not a service is declared.',
+				'export const { FabrikaService, FabrikaServiceEgress } = serviceClasses(approvedContract)',
+				'',
+				'// The test kits refuse to load from here on; the application is imported only after the framework took its variables.',
+				'markProductionProcess()',
+				"export default createPostgresContractWorker(() => import('../src/app'), { approvedContract })",
+				'',
+			].join('\n')
 	}
 }
 
 /**
  * Writes the entrypoint under `root` and returns its path; the Cloudflare one also writes the migrations and the compiled
- * contract modules it imports. Either compiles the contract first, so an application `serve` refuses (a contract no kit
+ * contract modules it imports, the Cloudflare Postgres one only the compiled contract. Each compiles the contract first, so an application `serve` refuses (a contract no kit
  * built, an endpoint without `.handle(…)`) fails the build instead of every boot. The Bun entry keeps no module of it: a
  * process has no isolate cap, and its boot compiles again.
  */
@@ -91,10 +113,21 @@ export async function writeGeneratedEntry(root: string, runtime: EntryRuntime): 
 	if (runtime === 'cloudflare') {
 		await writeGeneratedMigrations(root)
 		await writeGeneratedContract(root)
+	} else if (runtime === 'cloudflare-postgres') {
+		// Its migrations stay SQL files under `db/migrations`, which the deploy applies before the Worker serves.
+		await writeGeneratedContract(root)
 	} else {
 		await compileApplicationContract(root)
 	}
 	return path
+}
+
+/**
+ * The entry of a Cloudflare application on Postgres (`fabrika app build --database=postgres`) and the compiled contract
+ * it imports: `writeGeneratedEntry(root, 'cloudflare-postgres')`, under the name the CLI calls.
+ */
+export async function writeCloudflarePostgresEntry(root: string): Promise<string> {
+	return await writeGeneratedEntry(root, 'cloudflare-postgres')
 }
 
 /** The compiled contract module source: the artifact's shared encoding (`encodeArtifact`) as one string, verbatim. */
