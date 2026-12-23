@@ -188,6 +188,30 @@ describe('an agent narrowed to project A (ADR-0090 §4)', () => {
 	})
 })
 
+describe('an agent cut to named actions (ADR-0090 §2)', () => {
+	const status = async (path: string, body: unknown, token: string) => (await kit.fetch(path, post(body, token))).status
+
+	test('gets only the actions it asked for, though the person holds more', async () => {
+		const person = kit.testCaller([{ role: 'editor', scope: A }])
+		const { token } = await kit.agentGrant(person, { actions: ['tasks.write'] })
+		expect(await status('/api/tasks.get', { id: TA }, token)).toBe(403)
+		expect(await status('/api/tasks.count', { projectId: 'a' }, token)).toBe(403)
+		// A procedure that asks for no action stays open to it.
+		expect(await status('/api/self.whoami', {}, token)).toBe(200)
+		const uncut = await kit.agentGrant(person)
+		expect(await status('/api/tasks.get', { id: TA }, uncut.token)).toBe(200)
+	})
+
+	test('keeps the narrowing to one value, and gains no action the person does not hold', async () => {
+		const reader = kit.testCaller([{ role: 'reader', scope: A }, { role: 'reader', scope: B }])
+		const { token } = await kit.agentGrant(reader, { scope: 'read:project=a', actions: ['tasks.write', 'tasks.read'] })
+		expect(await status('/api/tasks.get', { id: TA }, token)).toBe(200)
+		expect(await status('/api/tasks.get', { id: TB }, token)).toBe(404)
+		const nobody = await kit.agentGrant(kit.testCaller([]), { actions: ['tasks.read'] })
+		expect(await status('/api/tasks.count', { projectId: 'a' }, nobody.token)).toBe(403)
+	})
+})
+
 describe('the agent caller and its scope', () => {
 	test('ctx.principal is the person and ctx.agent the grant; a person calling has ctx.agent null', async () => {
 		const person = kit.testCaller([{ role: 'reader', scope: A }])
@@ -218,6 +242,9 @@ describe('the agent caller and its scope', () => {
 		const person = kit.testCaller([{ role: 'reader', scope: A }])
 		await expect(kit.agentGrant(person, { scope: 'read:team=a' })).rejects.toThrow("'team' is not a dimension of the contract")
 		await expect(kit.agentGrant(person, { scope: 'admin' })).rejects.toThrow("'admin' is no agent scope")
+		await expect(kit.agentGrant(person, { actions: ['tasks.purge'] })).rejects.toThrow("'tasks.purge' is not an action of the contract")
+		await expect(kit.agentGrant(person, { actions: [] })).rejects.toThrow('actions names 1–32 different actions')
+		await expect(kit.agentGrant(person, { actions: ['tasks.read', 'tasks.read'] })).rejects.toThrow('actions names 1–32 different actions')
 		// Last: a later kit of an application named `notes` takes the file's kit over.
 		const notes = testKit(notesApp(new Map()))
 		await expect(notes.agentGrant(notes.testCaller([{ action: 'notes.read' }]))).rejects.toThrow("no group of the contract lists 'agent'")
