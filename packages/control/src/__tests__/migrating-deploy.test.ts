@@ -16,6 +16,7 @@ import {
 import { afterEach, describe, expect, test } from 'bun:test'
 import { runBackupSchedule } from '../backups'
 import {
+	advanceDataOperation,
 	type DataOperationDeps,
 	DEPLOY_FAILED_CODE,
 	DEPLOY_NOT_STARTED_CODE,
@@ -1136,6 +1137,43 @@ for (const backend of backends) {
 			const target = await recoveryTarget(dataDeps(), TARGET)
 			expect(target?.operation.id).toBe(failed.id)
 			expect(target?.resolutions).toEqual(['rollback', 'open'])
+		})
+
+		test('a gate refusal above a maintenance still running names the migration, and its roll back and open opens the environment', async () => {
+			const { b, fake, state, deps, deployFirst, candidateRun, operations, dataDeps } = await open()
+			await deployFirst()
+			state.failure = 'committed'
+			fake.resets = false
+			const second = await candidateRun([FIRST, SECOND])
+			await executeDeploy(deps(), { runId: second })
+			const [failed] = await operations()
+			if (failed === undefined) throw new Error('no migration')
+			fake.rewinds.get('application')?.sentinels.delete(failed.id)
+			fake.ledger = fake.ledger.filter((row) => row.name !== SECOND)
+			// The object stops answering: the maintenance stays running, then an open recovery of it is refused by the gate.
+			fake.fault = (sent) => sent.op === 'state' ? 'down' : undefined
+			const maintenance = await startMaintenance(dataDeps(), { ...TARGET, mode: 'read-only', actor: 'user:ada' })
+			if (maintenance.kind !== 'driven') throw new Error(`maintenance not driven: ${maintenance.kind}`)
+			expect(maintenance.operation).toMatchObject({ state: 'running' })
+			fake.fault = () => undefined
+			const refused = await startRecovery(dataDeps(), { ...TARGET, operationId: maintenance.operation.id, resolution: 'open', actor: 'user:ops' })
+			if (refused.kind !== 'driven') throw new Error(`recovery not driven: ${refused.kind}`)
+			expect(refused.operation).toMatchObject({ state: 'failed', error_code: REWOUND_BEFORE_ROLLBACK_CODE })
+			expect(await b.repositories.dataOperations.get(maintenance.operation.id)).toMatchObject({ state: 'running' })
+			expect(await recoveryTarget(dataDeps(), TARGET)).toMatchObject({
+				operation: { id: failed.id },
+				resolutions: ['rollback', 'open'],
+				stoppedBy: { id: refused.operation.id },
+			})
+			const rolled = await startRecovery(dataDeps(), { ...TARGET, operationId: failed.id, resolution: 'rollback', actor: 'user:ops' })
+			expect(rolled).toMatchObject({ kind: 'driven', operation: { state: 'succeeded' } })
+			expect(await recoveryTarget(dataDeps(), TARGET)).toBeNull()
+			expect(await recordedMaintenance(b, TARGET)).toBe('open')
+			// The maintenance is in no chain that recovery retires, so its record stays running; no pass drives it on.
+			expect(await b.repositories.dataOperations.get(maintenance.operation.id)).toMatchObject({ state: 'running' })
+			fake.sent.length = 0
+			expect(await advanceDataOperation(dataDeps(), maintenance.operation.id)).toMatchObject({ kind: 'refused', reason: 'superseded' })
+			expect(fake.requests()).toEqual([])
 		})
 
 		test('a failed migration a roll back and open may recover is the target with both; an open that succeeds past it leaves none', async () => {

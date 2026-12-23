@@ -59,7 +59,9 @@ application's framework release applies its own.
 
 **The window.** A platform release supports every framework minor released in the six months before it, and never
 fewer than the two minors before its own. A framework release newer than the platform is refused: the platform is
-upgraded first.
+upgraded first. The comparison ignores the prerelease (`compareReleases`), so a platform on a prerelease accepts a pin
+on a later prerelease of the same version, or on its final release, and reads it with its own reader. Nothing then says that the pin is newer: a
+contract that uses a declaration the reader does not know fails its read, and any other deploys.
 
 **How the platform holds it:**
 

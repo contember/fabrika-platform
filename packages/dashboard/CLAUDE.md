@@ -13,7 +13,7 @@ bun run gen          # regenerate src/buzola.gen.ts from src/routes/ (Buzola cod
 bun run dev          # vite on :18292, proxies /api → :18291 (run the worker's `bun run dev` alongside)
 bun run typecheck    # gen + tsrs --build
 bun run build        # gen + tsc + vite build → dist/ (what the worker serves)
-bun run test         # bun test src/__tests__ (excluded from tsc; a DOM test mounts happy-dom itself)
+bun run test         # bun test src/__tests__ (excluded from tsc; no DOM), then the DOM tests in src/__tests__/dom, isolated
 bun run ux           # UX checks against the seeded local stack (ux/README.md); `ux tasks` prints the task cards
 ```
 
@@ -144,7 +144,8 @@ brief): its personas and tasks are approved by a person, and a screen is judged 
   always do), asks for changes only (`changesOnly`) and lists keys with their credentials, never one read per key.
 - **The Operations layout keeps its own outage screen** ("Operations is unavailable" / "Retry
   connection"), not `RouteError`: an Operations outage must read as bounded to its plane
-  (`tests/browser/operations-outage-isolation.test.ts`).
+  (`tests/browser/operations-outage-isolation.test.ts`). A failed code chunk is no outage: both screens reload the
+  page once for it (`useChunkRetry`, `lib/chunk-retry.ts`).
 - **The Access rail is five items and stays five: Overview · Users · Credentials · Permissions · Audit.** Each answers
   a different question: what is the state of access, who are the people, what gets in without a person, what does a
   grant mean, what happened. External applications, set once, is a Settings tile. It was seven pages that cut the same
