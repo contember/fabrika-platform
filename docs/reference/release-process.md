@@ -138,6 +138,16 @@ second still parses the snapshots the second wrote. The second ships the runtime
 the field, and `POSTGRES_DATABASE_SINCE` names it: set the gate to that release's version before tagging it, and
 `release:validate` refuses the tag otherwise.
 
+`STORAGE_FIELD_SINCE` (beside it in `packages/provider-cloudflare/src/postgres-gate.ts`) names the first release, and
+`release:validate` holds the order like the other gates. It refuses `STORAGE_FIELD_SINCE` unless it sorts strictly below
+`POSTGRES_DATABASE_SINCE`, a release at or above it whose source lacks the reading (`STORAGE_FIELD_MARKERS`: both
+parsers of the field and Control's `assertStorageKept`), the gate naming a release already tagged without it, and a
+release above the gate while no release is tagged at it. So a
+platform rolled back from the Postgres release lands on a release that reads the field. Tag the first release before
+the second; if its tag lacks the field, move both gates up. Releases
+tagged between the two before this check existed came from `main` with the field merged; the check covers every
+release from the second on.
+
 A platform rolled back to the first release keeps a Postgres environment as it runs and deploys nothing new to it: it
 does not serve Postgres, and moving the environment onto its object's SQLite would start it on an empty database. Its
 Control refuses every new commit of such an environment before publishing, because it cannot read the commit's

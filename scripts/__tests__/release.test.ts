@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { z } from 'zod'
 import { readAppAgentSkill, renderAgentsFile } from '../../packages/app/src/agent-skill'
-import { POSTGRES_DATABASE_SINCE } from '../../packages/provider-cloudflare/src/postgres-gate'
+import { POSTGRES_DATABASE_SINCE, STORAGE_FIELD_SINCE } from '../../packages/provider-cloudflare/src/postgres-gate'
 import { SERVICES_SINCE } from '../../packages/provider-cloudflare/src/service-gate'
 import {
 	assertBumpForward,
@@ -13,6 +13,7 @@ import {
 	assertPostgresGate,
 	assertServicesGate,
 	assertStandaloneCheckout,
+	assertStorageFieldGate,
 	assertTagMatchesSource,
 	assertTagReachesFloors,
 	awaitRegistryTag,
@@ -43,6 +44,7 @@ import {
 	SERVICE_CLASS_MARKERS,
 	type SourceReader,
 	stagedAppSkill,
+	STORAGE_FIELD_MARKERS,
 	unifiedDiff,
 } from '../release'
 
@@ -343,6 +345,67 @@ describe('the Postgres gate (ADR-0065 §10)', () => {
 			`the Postgres gate ${gate} names a release already tagged without the Postgres runtime on Cloudflare`,
 		)
 		await expect(assert('0.9.0-dev.111', withRuntime, withRuntime)).resolves.toBeUndefined()
+	})
+})
+
+describe('the storage field gate, one release below the Postgres gate (ADR-0065 §10)', () => {
+	type Marker = (typeof STORAGE_FIELD_MARKERS)[number]
+	// A source tree that holds exactly `markers`; two markers share a text in different files.
+	const tree = (markers: readonly Marker[]): SourceReader => async (path) => {
+		const lines = markers.filter((marker) => marker.path === path).map((marker) => marker.text)
+		return lines.length === 0 ? null : `// …\n${lines.join('\n')}\n`
+	}
+	const withField = tree(STORAGE_FIELD_MARKERS)
+	const withoutField = tree([])
+	const assert = (
+		version: string,
+		source: SourceReader,
+		gateSource: SourceReader | null = null,
+		gate = STORAGE_FIELD_SINCE,
+		postgresGate = POSTGRES_DATABASE_SINCE,
+	) => assertStorageFieldGate({ tag: `v${version}`, version, gate, postgresGate, source, gateSource })
+
+	test('the constants put the storage field strictly below the Postgres gate', () => {
+		expect(Bun.semver.order(STORAGE_FIELD_SINCE, POSTGRES_DATABASE_SINCE)).toBe(-1)
+	})
+
+	test("this checkout's source reads the storage field", async () => {
+		const root = join(import.meta.dir, '..', '..')
+		const checkout: SourceReader = async (path) => {
+			const file = Bun.file(join(root, path))
+			return (await file.exists()) ? await file.text() : null
+		}
+		await expect(assert(STORAGE_FIELD_SINCE, checkout)).resolves.toBeUndefined()
+	})
+
+	test("the Postgres release whose predecessor, the storage field gate's tag, lacks the field is refused", async () => {
+		await expect(assert(POSTGRES_DATABASE_SINCE, withField, withoutField)).rejects.toThrow(
+			`the storage field gate ${STORAGE_FIELD_SINCE} names a release already tagged without the reading of the storage field`,
+		)
+		await expect(assert(POSTGRES_DATABASE_SINCE, withField, withField)).resolves.toBeUndefined()
+	})
+
+	test('a release above the gate refuses an untagged gate, whose rollback target would be an older release', async () => {
+		await expect(assert(POSTGRES_DATABASE_SINCE, withField, null)).rejects.toThrow(
+			`v${POSTGRES_DATABASE_SINCE} is above the storage field gate ${STORAGE_FIELD_SINCE}, but no release is tagged at it`,
+		)
+		await expect(assert(STORAGE_FIELD_SINCE, withField, null)).resolves.toBeUndefined()
+	})
+
+	test('a gate at or above the Postgres gate is refused, whatever the sources hold', async () => {
+		for (const gate of [POSTGRES_DATABASE_SINCE, '0.9.0', '1.0.0']) {
+			await expect(assert(POSTGRES_DATABASE_SINCE, withField, withField, gate)).rejects.toThrow(
+				`the storage field gate ${gate} is not below the Postgres gate ${POSTGRES_DATABASE_SINCE}`,
+			)
+		}
+	})
+
+	test('a release at or above the gate without one marker is refused; one below needs none', async () => {
+		for (const dropped of STORAGE_FIELD_MARKERS) {
+			const partial = tree(STORAGE_FIELD_MARKERS.filter((marker) => marker !== dropped))
+			await expect(assert(STORAGE_FIELD_SINCE, partial)).rejects.toThrow(`${dropped.path}: ${dropped.text}`)
+		}
+		await expect(assert('0.9.0-dev.110', withoutField)).resolves.toBeUndefined()
 	})
 })
 
