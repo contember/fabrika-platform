@@ -146,6 +146,7 @@ export function classifyAccess(baseline: AccessSnapshot, candidate: AccessSnapsh
 	compareFileAdoptions(changes, baseline, candidate)
 	compareDataLoss(changes, baseline, candidate)
 	compareSqlStatements(changes, baseline, candidate)
+	compareStorage(changes, baseline, candidate)
 	// The candidate's row of an endpoint, or the baseline's for a removed one.
 	const rows = new Map([...baseline.contract?.endpoints ?? [], ...candidate.contract?.endpoints ?? []].map((row) => [row.id, row]))
 	const list = changes.list.map((change) => withAudience(change, changes.reaching.get(subjectKey(change.subject)), rows))
@@ -1196,13 +1197,35 @@ function compareFileAdoptions(changes: Changes, baseline: AccessSnapshot, candid
  * already.
  */
 function compareDataLoss(changes: Changes, baseline: AccessSnapshot, candidate: AccessSnapshot): void {
+	// On Postgres through Hyperdrive no platform backup runs first (sprint D5): the line says whose backups there are.
+	const backups = candidate.storage === 'postgres' ? `; ${OPERATOR_BACKUPS}` : ''
 	for (const loss of dataLossBeyond(baseline.migrations, candidate)) {
 		const { does, what } = dataLossWords(loss)
 		changes.add(
 			subjectOf('migration', loss.file),
-			...ruled('migration.deletes-data', [closer('deletes-data', `${migrationName(loss.file)} ${does}: ${what}`, 'neutral')]),
+			...ruled('migration.deletes-data', [closer('deletes-data', `${migrationName(loss.file)} ${does}: ${what}${backups}`, 'neutral')]),
 		)
 	}
+}
+
+/** What a data change on Postgres through Hyperdrive runs behind: its cluster operator's backups, never the platform's. */
+const OPERATOR_BACKUPS = "the platform takes no backup before it, because the environment's Postgres is its operator's, who keeps its backups"
+
+/**
+ * The storage the application chose in `fabrika.config.ts` (Postgres through Hyperdrive on Cloudflare, ADR-0065). It
+ * admits no one, so the line is neutral, but whoever approves should know where the environment's data lives and who
+ * backs it up. The provider refuses a published environment's storage to change, so the line stands on a first
+ * publication.
+ */
+function compareStorage(changes: Changes, baseline: AccessSnapshot, candidate: AccessSnapshot): void {
+	const before = baseline.storage ?? null
+	const after = candidate.storage ?? null
+	if (before === after) return
+	const application = subjectOf('application', candidate.contract?.app ?? baseline.contract?.app ?? '')
+	const line = after === 'postgres'
+		? `The application keeps its data in Postgres through Hyperdrive, not in its Durable Object's SQLite: ${OPERATOR_BACKUPS}, and Control serves no data operation of it`
+		: "The application's data moves from Postgres back to its Durable Object's SQLite"
+	changes.add(application, ...ruled('application.database', [neutral(line)]))
 }
 
 /**

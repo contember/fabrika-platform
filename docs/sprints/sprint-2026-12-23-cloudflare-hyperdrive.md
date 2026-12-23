@@ -532,3 +532,54 @@ answers 403 on the list; that the pinned wrangler accepts the `hyperdrive` entry
 `FABRIKA_DATABASE` is defined in `src/database.ts` (`CLOUDFLARE_DATABASE_BINDING`) until WU4's `@fabrika/app/build`
 exports one. The installation in the marker is the IAM issuer's host, so a local deploy without the issuer writes a
 different marker than the runner and is refused on that schema. No package CLAUDE.md was updated (WU7).
+
+- **WU6 (2026-12-23).** Landed: the authoring field, the checker's read and rules, Control's snapshot, refusals and
+  data-operation answers, and the CLI handshake. What WU4 and WU5 build on:
+  - **Authoring.** `database?: { kind: 'postgres'; provisioningSecret: string }` on the Cloudflare `defineApp`
+    (`CloudflareAppConfig.database`, absent on SQLite). `configDatabase(value, pipeline)` in
+    `provider-cloudflare/src/authoring.ts` validates it: exact keys, an upper-case secret name that is no framework
+    variable, and not in `pipeline.secrets` or `pipeline.vars`. The deployer reads the loaded config's
+    `database.provisioningSecret`; Control can read the same name statically from
+    `applicationTarget(files).provisioningSecret` (`@fabrika/check/contract`).
+  - **Static read.** `applicationTarget(files)` in `@fabrika/check` answers `{ cloudflare, dialect, provisioningSecret?,
+    unreadable?, unsettled? }`. It follows const bindings, a namespace import and spreads of object literals. A
+    `database` it cannot read (`unreadable`) is refused by the checker (`cloudflare-database`), by Control
+    (`config-unreadable`) and by the CLI. A config it cannot follow (`unsettled`) counts as SQLite, and the CLI loads it
+    and refuses a loaded `database` the read did not see.
+  - **How the deployer learns the storage.** From the approved access: `RunnerApprovedAccess.storage === 'postgres'`
+    (WU1's field, which Control now writes). The snapshot records it only on a provider whose default dialect is SQLite,
+    read from the root `fabrika.config.ts`.
+  - **Gate.** `packages/provider-cloudflare/src/postgres-gate.ts` exports `POSTGRES_DATABASE_SINCE = '0.9.0-dev.112'`, a
+    placeholder that the release sets. It is import-free, and `release:validate` is not wired to it yet (WU5).
+    `servesPostgresStorage(release)` is in `contract-support.ts`. Cloudflare `validateAccess` refuses Postgres below the
+    gate, Postgres from a config other than the root `fabrika.config.ts`, a storage that differs from the published
+    one, and an owned contract on either storage.
+  - **CLI handshake.** The entry runtime is `'cloudflare-postgres'` (`@fabrika/app/build`'s `EntryRuntime`). Its writer
+    is the stand-in `cloudflarePostgresEntry()`, the SQLite entry under the marker line `CLOUDFLARE_POSTGRES_PENDING`;
+    WU4 replaces both. `fabrika app build --database=postgres` writes it. The deployer appends
+    `appBuildDatabaseArgument('postgres')` (`@fabrika/provider-contract/app-cli`) to `ENTRY_BUILD_ARGS` (WU5). Without
+    the option, a Postgres config is refused with "Upgrade the platform to release <cli version>". With it, a SQLite
+    config is refused. `db migrate`/`codegen` and `app dev` treat such an application as Postgres (`FABRIKA_APP_*`,
+    `FABRIKA_TEST_POSTGRES_URL`).
+  - **Control on Postgres.** `opsChannel`, `dataOperations` and `migrationBookmark` answer false. A data-changing
+    migration logs that the operator keeps backups and gets no `backupBeforeMigrations` and no barrier refusal. On a
+    protected environment its `migration.deletes-data` closer line waits for a person as on Zerops; the line names the
+    operator's backups. The first publication gets one neutral `application.database` line. Data views, content,
+    maintenance, restore, import, upload and files relocation answer 409 with `OPERATOR_DATABASE` before any ops
+    request. Daily backups skip it through `dataOperations`. SQLite snapshots and digests are unchanged (tested).
+  - **Deviations.**
+    - Files relocation is refused on Postgres, not "stays allowed": it restricts and opens the environment through
+      the ops channel, which a Postgres environment does not have.
+    - Owned contracts were refused nowhere on Cloudflare before. They are now refused by the checker on any
+      Cloudflare config and by Cloudflare `validateAccess`.
+    - A const-bound default export (`const config = defineApp(…); export default config`) now reads as Cloudflare in
+      the checker.
+    - Control reads the config with this platform's `@fabrika/check`, not the pinned release's reader. That is
+      harmless below the gate, which `validateAccess` refuses.
+    - The CLI's tsconfig.lib includes `package.json` for the version in the refusal.
+  - **Open for WU5.**
+    - The deployer must refuse a loaded config whose `database` disagrees with `access.storage` (the `unsettled` case
+      Control cannot see).
+    - It must refuse an owned contract.
+    - It must pass `--database=postgres`.
+    - It must wire `POSTGRES_DATABASE_SINCE` into `release:validate`.

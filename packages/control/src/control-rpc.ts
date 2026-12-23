@@ -45,7 +45,7 @@ import {
 } from './api/builder-pairing'
 import { dataDumpUseCase } from './api/data-dump'
 import { dataImportUploadUseCase } from './api/data-import'
-import { failUnavailable } from './api/data-operation-result'
+import { failUnavailable, refuseOperatorDatabase } from './api/data-operation-result'
 import { type DataUseCaseContext, recoverDataOperationUseCase, startDataOperationUseCase } from './api/data-operations'
 import { fail } from './api/domain'
 import {
@@ -1192,6 +1192,7 @@ async function readDataContentUseCase(c: DataUseCaseContext, input: { appId: str
 
 async function inspectData(c: DataUseCaseContext, target: { appId: string; env: string }, content: boolean): Promise<OpsInspection> {
 	if (c.ops === undefined) fail(503, 'data operations unavailable')
+	await refuseOperatorDatabase(c.repositories, target.appId, target.env)
 	const { object } = await recordedObjects(c, target)
 	const answer = await c.ops.inspect(target, { object, content }, AbortSignal.timeout(DATA_VIEW_TIMEOUT_MS))
 	if (answer.kind === 'unavailable') failUnavailable(answer.reason)

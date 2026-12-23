@@ -4,6 +4,7 @@ import type {
 	ProviderApprovedAccess,
 	ProviderDeployInput,
 	ProviderEnvelope,
+	ProviderEnvironment,
 	ProviderRegistration,
 	ProviderRegistrationInput,
 } from '@fabrika/provider-contract'
@@ -22,6 +23,7 @@ import {
 } from '..'
 import { checkoutRelativeDirectory, cloudflareRunnerJobSchema, type CloudflareRunOutcome, type CloudflareRunRecovery } from '../control'
 import { splitManagedEnvironment } from '../managed-secrets'
+import { POSTGRES_DATABASE_SINCE } from '../postgres-gate'
 import { type LocationHint, runnerApprovedAccessSchema, type RunnerIamReconcile } from '../runner-protocol'
 import { SERVICES_SINCE } from '../service-gate'
 import { PUBLISHED_PRERELEASES } from './published-prereleases'
@@ -1481,4 +1483,69 @@ describeControlProviderConformance('the Cloudflare control provider', {
 		const { dryRun: _dryRun, signal: _signal, events: _events, ...input } = deployInput()
 		return { provider, input, credentials: ['token-1', 'test-runner-key'], mutations: () => mutations, stops: () => stops }
 	},
+})
+
+describe('an environment on Postgres through Hyperdrive', () => {
+	const provider = createCloudflareControlProvider({
+		accountId: 'account',
+		apiToken: 'token',
+		runnerKey: 'key',
+		...sourceOptions,
+		prepareClone: async (source) => ({ repoUrl: source.repoUrl }),
+		startRun: async () => ({ state: 'succeeded' }),
+		cancelRun: async () => {},
+	})
+	const POSTGRES = { ...APPROVED, framework: POSTGRES_DATABASE_SINCE, storage: 'postgres' as const }
+	const environment = (configPath: string, access?: ProviderApprovedAccess): ProviderEnvironment => {
+		const { access: _published, ...base } = deployInput().environment
+		return { ...base, artifact: envelope(cloudflareArtifactCodec, cloudflareArtifact(configPath)), ...(access === undefined ? {} : { access }) }
+	}
+	const validate = (env: ProviderEnvironment, access: ProviderApprovedAccess): void => {
+		if (provider.validateAccess === undefined) throw new Error('the Cloudflare provider validates access')
+		provider.validateAccess({ environment: env, access })
+	}
+
+	test('has no ops channel, no data operations and no migration bookmark, at any release', () => {
+		for (const framework of ['0.9.0', POSTGRES_DATABASE_SINCE, '0.9.1']) {
+			const access = { ...POSTGRES, framework }
+			expect([provider.opsChannel?.(access), provider.dataOperations?.(access), provider.migrationBookmark?.(access)]).toEqual([false, false, false])
+		}
+		expect([provider.opsChannel?.(APPROVED), provider.dataOperations?.(APPROVED), provider.migrationBookmark?.(APPROVED)]).toEqual([true, true, true])
+	})
+
+	test('publishes from the gate on, from the root config, on a first publication or one on Postgres already', () => {
+		validate(environment('fabrika.config.ts'), POSTGRES)
+		validate(environment('./fabrika.config.ts', POSTGRES), POSTGRES)
+		// Nothing changes for an environment on its SQLite.
+		validate(environment('deploy.config.ts', APPROVED), APPROVED)
+	})
+
+	test('refuses a release below the gate, naming it', () => {
+		expect(() => validate(environment('fabrika.config.ts'), { ...POSTGRES, framework: '0.9.0-dev.110' })).toThrow(
+			`@fabrika/app 0.9.0-dev.110 cannot run on Postgres through Hyperdrive; raise its pin to ${POSTGRES_DATABASE_SINCE} or later`,
+		)
+	})
+
+	test('refuses an environment that deploys another config than the root one', () => {
+		expect(() => validate(environment('deploy.config.ts'), POSTGRES)).toThrow(
+			'deploys the config `deploy.config.ts`, and Control reads the database from `fabrika.config.ts`',
+		)
+	})
+
+	test("refuses to change a published environment's database, either way", () => {
+		expect(() => validate(environment('fabrika.config.ts', APPROVED), POSTGRES)).toThrow(
+			"runs on its Durable Object's SQLite, and this commit chooses Postgres through Hyperdrive; an environment's database cannot change",
+		)
+		expect(() => validate(environment('fabrika.config.ts', POSTGRES), APPROVED)).toThrow(
+			"runs on Postgres through Hyperdrive, and this commit chooses its Durable Object's SQLite",
+		)
+	})
+
+	test('refuses a contract that owns its database, on either storage (ADR-0098 rule 8)', () => {
+		for (const access of [APPROVED, POSTGRES]) {
+			expect(() => validate(environment('fabrika.config.ts'), { ...access, contract: { ...notesArtifact, database: 'owned' } })).toThrow(
+				"the contract owns its database (database: 'owned'), and Cloudflare runs no application's own database chain",
+			)
+		}
+	})
 })

@@ -16,7 +16,7 @@ import {
 import type { JsonValue } from '@fabrika/provider-contract'
 import { z } from 'zod'
 import { setBackupScheduleUseCase } from '../../../api/backup-schedule'
-import { BACKUP_NOT_SUCCEEDED, NO_DEPLOYS } from '../../../api/data-operation-result'
+import { BACKUP_NOT_SUCCEEDED, NO_DEPLOYS, refuseOperatorDatabase } from '../../../api/data-operation-result'
 import { type DataUseCaseContext, recoverDataOperationUseCase, requireFilesSource, startDataOperationUseCase } from '../../../api/data-operations'
 import { fail } from '../../../api/domain'
 import { resumeAppEnvUseCase, suspendAppEnvUseCase, type SuspensionUseCaseContext } from '../../../api/registry/suspension'
@@ -362,6 +362,7 @@ export const startDataOperationKind = requestKind<StartInput, OperationBefore>({
 	admit: async (c, input, requester) => {
 		if (input.kind === 'backup') fail(501, 'backups are not available in this release')
 		requireOperations(c)
+		await refuseOperatorDatabase(c.repositories, input.appId, input.env)
 		if (input.kind === 'restore' || input.kind === 'relocate' || input.kind === 'import') {
 			if (c.deploys === undefined) fail(503, NO_DEPLOYS)
 		}

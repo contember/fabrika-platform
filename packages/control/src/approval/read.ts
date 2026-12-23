@@ -3,10 +3,15 @@
 // migration list with checksums, and the database code the migrations declare, through the classifier the runner
 // applies them with (ADR-0017). A migration the environment applied and the commit changed is refused here, before the
 // build, by the checksum rule the runners refuse it with. The contract is read first: one that owns its database
-// (ADR-0098) has neither its tables nor its migrations read.
+// (ADR-0098) has neither its tables nor its migrations read. Where the provider's database is the application's own
+// SQLite, `fabrika.config.ts` at the root is read statically too, for the storage it chooses: Postgres through Hyperdrive
+// on Cloudflare (ADR-0065), in whose dialect the migrations are then classified.
 
 import { sha256Hex } from '@fabrika/auth-core'
 import {
+	type ApplicationTarget,
+	applicationTarget,
+	CONFIG_FILE,
 	CONTRACT_FILE,
 	CONTRACT_LIMITS,
 	isSqlStatementSource,
@@ -120,6 +125,7 @@ export type SnapshotRefusalCode =
 	| 'migrations-refused'
 	| 'migrations-unreadable'
 	| 'sources-too-large'
+	| 'config-unreadable'
 
 /**
  * The commit cannot be read as an access snapshot. The run log gets only the code and the number of problems: the
@@ -172,8 +178,19 @@ export interface SnapshotReadOptions {
 	readonly settled?: readonly MigrationEntry[]
 	/** The migrations the environment's database applied, each as it ran: a file among them whose text changed is refused. */
 	readonly applied?: readonly MigrationEntry[]
-	/** The database the provider runs the application's migrations on. */
+	/**
+	 * The database the provider runs the application's migrations on by default. Where it is `sqlite`, the root
+	 * `fabrika.config.ts` may choose Postgres instead (`storage`), which the snapshot then records and classifies in.
+	 */
 	readonly dialect?: MigrationDialect
+}
+
+/**
+ * The dialect a snapshot's migrations are classified in: Postgres when it chose Postgres storage, else the provider's.
+ * Every caller that classifies a snapshot's migrations again takes it from here, per environment.
+ */
+export function snapshotDialect(snapshot: Pick<AccessSnapshot, 'storage'>, providerDialect: MigrationDialect): MigrationDialect {
+	return snapshot.storage === 'postgres' ? 'postgres' : providerDialect
 }
 
 /**
@@ -219,11 +236,13 @@ export async function readAccessSnapshot(
 	if (read.contract.app !== appId) {
 		throw new SnapshotRefused('contract-app-mismatch')
 	}
+	const storage = dialect === 'sqlite' ? await readStorage(commit, inRepository) : undefined
 	// An application that owns its database (ADR-0098) runs its own migrations: the platform reads none of them.
 	const migrations = read.contract.database === 'owned' ? [] : await readMigrations(commit, root)
 	const changed = changedAppliedMigrations(applied, migrations)
 	if (changed.length > 0) throw new AppliedMigrationsChanged(changed.map((name) => `${MIGRATIONS_DIR}${name}`))
-	const { databaseCode, fileAdoptions, dataLoss } = readDatabaseCode(migrations, appId, settled, accessTables, dialect)
+	const migrationDialect = snapshotDialect(storage === undefined ? {} : { storage }, dialect)
+	const { databaseCode, fileAdoptions, dataLoss } = readDatabaseCode(migrations, appId, settled, accessTables, migrationDialect)
 	const declaresSql = Object.values(read.contract.declared ?? {}).some((reach) => reach.sql !== null)
 	const sqlStatements = declaresSql ? await readSqlStatementEntries(commit, root, files) : undefined
 	const snapshot: AccessSnapshot = {
@@ -234,12 +253,34 @@ export async function readAccessSnapshot(
 		...(fileAdoptions.length === 0 ? {} : { fileAdoptions }),
 		...(dataLoss.length === 0 ? {} : { dataLoss }),
 		...(sqlStatements === undefined ? {} : { sqlStatements }),
+		...(storage === undefined ? {} : { storage }),
 		checker: reader.checker,
 		framework,
 	}
 	// Refused here, where the run log names it, rather than by the database when the run records it.
 	if (!storedSnapshotFits(snapshot)) throw new SnapshotRefused('contract-too-large')
 	return snapshot
+}
+
+/**
+ * The storage the root `fabrika.config.ts` chooses, read statically with this platform's reader as the checker reads it
+ * (`applicationTarget`): `postgres` only when a Cloudflare `defineApp` argument states `database: { kind: 'postgres', … }`.
+ * Every other config, an argument the read cannot follow (`unsettled`; the deployer refuses a loaded `database` Control
+ * did not approve) and a root without one choose none. A `database` the read sees but cannot settle is refused: the
+ * deployer would load a database Control never approved.
+ */
+async function readStorage(commit: CommitFiles, inRepository: (path: string) => string): Promise<'postgres' | undefined> {
+	if (!commit.paths.has(inRepository(CONFIG_FILE))) return undefined
+	const text = await commit.read(inRepository(CONFIG_FILE), SNAPSHOT_LIMITS.readerFileBytes)
+	let target: ApplicationTarget
+	try {
+		target = applicationTarget(new Map([[CONFIG_FILE, text]]))
+	} catch {
+		// An unexpected reader error may quote the checkout; only the code leaves this function.
+		throw new SnapshotRefused('config-unreadable')
+	}
+	if (target.unreadable !== undefined) throw new SnapshotRefused('config-unreadable')
+	return target.cloudflare && target.dialect === 'postgres' ? 'postgres' : undefined
 }
 
 function readContract(

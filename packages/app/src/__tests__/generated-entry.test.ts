@@ -2,6 +2,7 @@
 // expects it.
 
 import {
+	CLOUDFLARE_POSTGRES_PENDING,
 	CONTRACT_FILE as BUILT_CONTRACT_FILE,
 	type EntryRuntime,
 	GENERATED_CONTRACT_FILE,
@@ -52,7 +53,7 @@ describe('the generated entrypoint', () => {
 		expect(BUILT_CONTRACT_FILE).toBe(CONTRACT_FILE)
 	})
 
-	const runtimes: readonly EntryRuntime[] = ['bun', 'cloudflare']
+	const runtimes: readonly EntryRuntime[] = ['bun', 'cloudflare', 'cloudflare-postgres']
 	for (const runtime of runtimes) {
 		test(`an application with the ${runtime} entrypoint has no finding`, async () => {
 			expect(await checkApplication({ root: fixtures, files: applicationFiles(runtime) })).toEqual([])
@@ -93,6 +94,16 @@ describe('the generated entrypoint', () => {
 			)
 			if (typeof text !== 'string' || !isContractImplementation(served)) throw new Error('the generated modules are not what the build writes')
 			expect(canonicalArtifactDigest(parseEncodedArtifact(JSON.parse(text)))).toBe(contractDigest(compileContract(served.contract, {})))
+		})
+	})
+
+	test('the Postgres entry on Cloudflare is, until the Postgres runtime lands, the SQLite one under a marker line', async () => {
+		const entry = generatedEntry('cloudflare-postgres')
+		expect(entry).toContain(CLOUDFLARE_POSTGRES_PENDING)
+		expect(entry.replace(`\n${CLOUDFLARE_POSTGRES_PENDING}`, '')).toBe(generatedEntry('cloudflare'))
+		await withRoot(applicationFiles('cloudflare-postgres'), async (root) => {
+			expect(readFileSync(await writeGeneratedEntry(root, 'cloudflare-postgres'), 'utf8')).toBe(entry)
+			expect(existsSync(join(root, GENERATED_CONTRACT_FILE))).toBe(true)
 		})
 	})
 

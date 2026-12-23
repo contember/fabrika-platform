@@ -1,10 +1,30 @@
 import type { DataOperationDto } from '@fabrika/control-contract'
 import { DATA_IMPORT_SINCE } from '../approval/floors'
+import { approvedSnapshot } from '../approval/snapshot'
 import { type DataOperationOutcome, type OpsUnavailable, toDataOperationDto } from '../data-operations'
+import type { ControlRepositories } from '../db'
 import { fail } from './domain'
 
 /** Why a restore or a relocation is refused where Control cannot run an operation's own deploy. */
 export const NO_DEPLOYS = 'restores and relocations are unavailable: this composition does not deploy from a data operation'
+
+/**
+ * Why Control serves no data operation of an environment on Postgres through Hyperdrive (sprint D3, D5): no ops channel
+ * reaches its data, and its cluster is its operator's, who backs it up. A files relocation freezes the environment
+ * through its object's maintenance barrier, which such an environment does not have either.
+ */
+export const OPERATOR_DATABASE =
+	"the environment keeps its data in Postgres through Hyperdrive, which its operator runs and backs up: Control serves no data view, maintenance, backup, restore, import or files relocation of it; use the database's own tools and its provider's backups"
+
+/**
+ * Refuse, as `not_served` in its own words, a data operation of an environment whose published access keeps its data in
+ * Postgres, before any ops request: its transport holds no ops key for it and would answer `no_channel`, whose words
+ * send the operator to a domain and a release that change nothing. An environment that does not exist is the caller's.
+ */
+export async function refuseOperatorDatabase(repositories: Pick<ControlRepositories, 'registry'>, appId: string, env: string): Promise<void> {
+	const row = await repositories.registry.getAppEnv(appId, env)
+	if (row !== null && approvedSnapshot(row).snapshot.storage === 'postgres') fail(409, OPERATOR_DATABASE)
+}
 
 /** The refusal of a backup restore whose backup is not `succeeded`, at the start and when a request captures it. */
 export const BACKUP_NOT_SUCCEEDED = 'that backup did not succeed: only a succeeded backup is restored'

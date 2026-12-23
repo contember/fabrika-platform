@@ -3,6 +3,8 @@ export {
 	type ApplicationWorkerOptions,
 	type CloudflareAppConfig,
 	type CloudflareAppConfigInput,
+	type CloudflarePostgresDatabase,
+	configDatabase,
 	defineApp,
 	isCloudflareAppConfig,
 	type ResourceContext,

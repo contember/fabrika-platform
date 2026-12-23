@@ -36,6 +36,7 @@ import {
 	runsInObject,
 	servesDataOperations,
 	servesOps,
+	servesPostgresDatabase,
 	servesRawSql,
 	servesServices,
 } from './contract-support'
@@ -46,6 +47,7 @@ import { createCloudflareDumpUploads } from './dump-uploads'
 import { environmentRemains } from './environment-remains'
 import { createCloudflareFilesRelocation } from './files-relocation'
 import { isNamePrefix } from './platform-names'
+import { POSTGRES_DATABASE_SINCE } from './postgres-gate'
 import {
 	applicationObjectsSchema,
 	isFileRetentionDays,
@@ -518,6 +520,53 @@ const rollbackCodeUpdate = async (
 	}
 }
 
+/** The application's database as an approved access names it: Postgres through Hyperdrive, or its Durable Object's SQLite. */
+const accessStorage = (access: ProviderApprovedAccess): 'sqlite' | 'postgres' => access.storage ?? 'sqlite'
+
+const storageName = (storage: 'sqlite' | 'postgres'): string => (storage === 'sqlite' ? "its Durable Object's SQLite" : 'Postgres through Hyperdrive')
+
+/** The config Control reads the storage from: `fabrika.config.ts` at the application's root. */
+const ROOT_CONFIG = 'fabrika.config.ts'
+
+/**
+ * Refuse a candidate whose database the environment cannot serve, before it publishes (`validateAccess`):
+ * - a contract that owns its database: Cloudflare runs no application's own database chain (ADR-0098 rule 8);
+ * - Postgres from an application release whose entry cannot run on it (`servesPostgresDatabase`);
+ * - Postgres in an environment that deploys a config other than the root one, which Control read it from;
+ * - a database other than the one the environment's published access names: Fabrika moves no data between the object's
+ *   SQLite and Postgres, so an environment keeps the database it was first published with.
+ */
+const validateStorage = (environment: ProviderEnvironment, access: ProviderApprovedAccess): void => {
+	if (access.contract.database === 'owned') {
+		throw new Error(
+			"cloudflare: the contract owns its database (database: 'owned'), and Cloudflare runs no application's own database chain (ADR-0098 rule 8); deploy it to Zerops",
+		)
+	}
+	const storage = accessStorage(access)
+	if (storage === 'postgres') {
+		const release = applicationRelease(access)
+		if (!servesPostgresDatabase(release)) {
+			throw new Error(
+				`cloudflare: @fabrika/app ${release} cannot run on Postgres through Hyperdrive; raise its pin to ${POSTGRES_DATABASE_SINCE} or later, or remove \`database\` from ${ROOT_CONFIG}`,
+			)
+		}
+		const { configPath } = decodeEnvelope('artifact', 'cloudflare', environment.artifact, cloudflareArtifactCodec)
+		if (checkoutRelativeDirectory(configPath) !== ROOT_CONFIG) {
+			throw new Error(
+				`cloudflare: environment \`${environment.env}\` deploys the config \`${configPath}\`, and Control reads the database from \`${ROOT_CONFIG}\` at the application's root: an environment on Postgres deploys that config`,
+			)
+		}
+	}
+	const published = environment.access
+	if (published !== undefined && accessStorage(published) !== storage) {
+		throw new Error(
+			`cloudflare: environment \`${environment.env}\` runs on ${storageName(accessStorage(published))}, and this commit chooses ${
+				storageName(storage)
+			}; an environment's database cannot change, so deploy the change to a new environment`,
+		)
+	}
+}
+
 /** Build the Cloudflare control capability over its runner and source-resolution ports. */
 /** Cloudflare's egress addresses share GitHub's 60 anonymous reads an hour with other tenants (ADR-0029). */
 export const CLOUDFLARE_SOURCE: ProviderSourceCapabilities = { binding: 'connection', anonymous: 'refused' }
@@ -526,12 +575,16 @@ export const createCloudflareControlProvider = (options: CloudflareControlOption
 	id: 'cloudflare',
 	// The application's Worker forwards each request to its Durable Object with the environment's proxy secret.
 	applicationHopSecret: true,
-	// The environment's object serves Control's ops requests from the release that gets the composed row.
-	opsChannel: (access) => servesOps(applicationRelease(access)),
+	// The environment's object serves Control's ops requests from the release that gets the composed row. An environment
+	// on Postgres has none (sprint D3): its object only schedules jobs, and its database is its operator's to back up.
+	opsChannel: (access) => accessStorage(access) === 'sqlite' && servesOps(applicationRelease(access)),
 	// From the release whose object holds the barrier; the 0.9.0 prereleases before it serve only `inspect`.
-	dataOperations: (access) => servesOps(applicationRelease(access)) && servesDataOperations(applicationRelease(access)),
+	dataOperations: (access) =>
+		accessStorage(access) === 'sqlite' && servesOps(applicationRelease(access)) && servesDataOperations(applicationRelease(access)),
 	// From the release whose object records a bookmark and binds its version metadata; the deploy writes that binding.
-	migrationBookmark: (access) => servesOps(applicationRelease(access)) && recordsMigrationBookmark(applicationRelease(access)),
+	migrationBookmark: (access) =>
+		accessStorage(access) === 'sqlite' && servesOps(applicationRelease(access)) && recordsMigrationBookmark(applicationRelease(access)),
+	validateAccess: ({ environment, access }) => validateStorage(environment, access),
 	// A contract's private service runs in a container the platform owns (ADR-0097); `buildJob` refuses it below the gate.
 	servesServices: true,
 	normalizeRegistration,

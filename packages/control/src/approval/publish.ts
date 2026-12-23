@@ -184,7 +184,10 @@ export interface PublicationInput {
 	readonly app: { readonly id: string; readonly repo_url: string }
 	/** The repository-relative application root the provider executes from (`ControlProvider.applicationRoot`); null is invalid. */
 	readonly root: string | null
-	/** The dialect the application's migrations are classified in (`ControlProvider.applicationDialect`). */
+	/**
+	 * The provider's dialect (`ControlProvider.applicationDialect`). The snapshot's own storage overrides it per environment
+	 * (`snapshotDialect`): Postgres through Hyperdrive on Cloudflare.
+	 */
 	readonly dialect: MigrationDialect
 	readonly commitSha: string
 	readonly sourceBinding?: { readonly connectionId: string; readonly installationId: number }
@@ -439,6 +442,7 @@ async function readAtCommit(
 /** Where the author finds what the run log does not name: the checkout's text stays out of the log. */
 function refusalHint(error: SnapshotRefused): string {
 	// `fabrika db migrate` names them too, but only on Postgres: on Cloudflare the object migrates itself and it runs nothing.
+	if (error.code === 'config-unreadable') return '`fabrika-check` names the `database` of fabrika.config.ts it cannot read (rule cloudflare-database)'
 	return error.code === 'migrations-refused' || error.code === 'migrations-unreadable'
 		? '`fabrika-check` names each refused statement by file and line (rule migration-refused)'
 		: '`fabrika-check` names the problems'

@@ -1,5 +1,5 @@
 import { applicationMigrations as sqliteApplicationMigrations } from '@fabrika/app/build'
-import { type ApplicationDialect, applicationDialect, CONFIG_FILE } from '@fabrika/check'
+import { type ApplicationDialect, CONFIG_FILE } from '@fabrika/check'
 import { CodegenError, type GeneratedModule, generateSchema, leftOutText, SCHEMA_FILE } from '@fabrika/db/codegen'
 import { generateSqliteSchema } from '@fabrika/db/codegen-sqlite'
 import { FRAMEWORK_MIGRATION_BUNDLE, FRAMEWORK_MIGRATIONS } from '@fabrika/db/migrations'
@@ -17,6 +17,7 @@ import {
 import { SQL } from 'bun'
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
+import { settleTarget } from './config-database.js'
 
 /** The checker's `migration-name` contract (`@fabrika/check`, `db/migrations/`). */
 const MIGRATIONS_DIR = 'db/migrations'
@@ -39,7 +40,8 @@ file that already ran has changed: an applied migration is immutable, so a chang
 
 An application whose ${CONFIG_FILE} default-exports @fabrika/provider-cloudflare's defineApp runs on SQLite in its
 Durable Object, which applies the migrations itself when it boots: \`migrate\` refuses, \`codegen\` applies them to an
-in-memory database; neither needs a database URL.
+in-memory database; neither needs a database URL. One whose config chooses Postgres through Hyperdrive
+(\`database: { kind: 'postgres', … }\`) is a Postgres application here, as on Zerops.
 `
 
 export interface DbCommandDependencies {
@@ -60,10 +62,14 @@ const refuseArguments = (command: string, argv: readonly string[]): void => {
 	if (argv.length > 0) throw new Error(`db ${command} takes no argument ${argv[0]}\n\n${DB_USAGE}`)
 }
 
-/** The dialect the config at `configPath` names, read as the checker reads `fabrika.config.ts`; Postgres without a config. */
+/**
+ * The dialect the config at `configPath` names, read as the checker and Control read `fabrika.config.ts`: SQLite on
+ * Cloudflare unless its `database` chooses Postgres through Hyperdrive; Postgres without a config.
+ */
 const dialectAt = async (cwd: string, configPath: string = CONFIG_FILE): Promise<ApplicationDialect> => {
-	const config = await readFile(join(cwd, configPath), 'utf8').catch(() => undefined)
-	return applicationDialect(new Map(config === undefined ? [] : [[CONFIG_FILE, config]]))
+	const settled = await settleTarget(cwd, 'unsettled', configPath)
+	if ('refusal' in settled) throw new Error(`db: ${settled.refusal}`)
+	return settled.target.dialect
 }
 
 const CONFIG_OPTION = '--config='
