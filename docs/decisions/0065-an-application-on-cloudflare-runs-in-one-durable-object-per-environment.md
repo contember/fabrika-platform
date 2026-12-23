@@ -1,11 +1,11 @@
 ---
 id: 0065
-title: An application on Cloudflare runs in one Durable Object per environment, over its SQLite
+title: An application on Cloudflare runs in one Durable Object per environment, over its SQLite or Postgres through Hyperdrive
 status: proposed
 date: 2026-10-22
 ---
 
-# 0065 — An application on Cloudflare runs in one Durable Object per environment, over its SQLite
+# 0065 — An application on Cloudflare runs in one Durable Object per environment, over its SQLite or Postgres through Hyperdrive
 
 ## Context
 
@@ -22,8 +22,10 @@ interactive transaction: one that stays open across the handler's awaits and rol
 The databases Cloudflare offers a Worker:
 
 - **D1** runs statements and atomic batches. It has no `BEGIN`, so no interactive transaction.
-- **Hyperdrive** reaches a Postgres outside Cloudflare. The data layer would stay one dialect, but every installation
-  would run a database on another cloud, and every statement would cross to it.
+- **Hyperdrive** reaches a Postgres outside Cloudflare, pooled per transaction. The data layer stays one dialect and
+  keeps Postgres's roles, row locks and throughput, but the installation's operator runs the database on another
+  cloud, and every statement crosses to it. Some applications already have such a database, or need more than one
+  object's thread, Postgres's own tooling, or `database`-level isolation between roles.
 - **A Durable Object's SQLite** runs in the object's own thread, next to its code. `ctx.storage.transaction(async)`
   is an interactive transaction: it rolls back across awaits, including a `fetch`, and the object serves no other
   event while it is open. Measured on a live account (2026-10): `BEGIN` in `sql.exec` is refused; a 10 s transaction
@@ -33,11 +35,16 @@ The databases Cloudflare offers a Worker:
 A Durable Object does not move, and placement cannot put a Worker next to one. A request that crosses from the Worker
 to the object for every statement pays that latency per statement, and cannot hold a transaction across the calls.
 
+A Worker can be placed near the database it calls (Smart Placement), and a Hyperdrive connection keeps a Postgres
+transaction open across a handler's awaits, so an application on Postgres keeps every promise above without the
+object.
+
 ## Decision
 
 **On Cloudflare, an application environment runs in one Durable Object, which boots the application and owns its
 SQLite database. The Worker serves the SPA and link mounts' files and runs relay handlers itself (§9), and forwards
-every other request to it.**
+every other request to it. An application that states `database: { kind: 'postgres', … }` in its config runs instead
+in its Worker over Postgres through Hyperdrive, and its object only runs the jobs (§10).**
 
 1. **One object per `<app>@<env>`.** The application's Worker exports the object class; its `fetch` forwards every
    request but a static or a relay one (§9) to the object named by the environment, and its `scheduled` handler forwards the repair tick (§5). The object
@@ -162,6 +169,46 @@ every other request to it.**
    `X-Fabrika-Tick`, so only its own call carries it, and the object honours it only after the proxy secret. The
    maintenance barrier admits a step as a write. A step runs within the object's handler limit (at most 25 s).
 
+10. **An application may choose Postgres through Hyperdrive.** The author writes
+    `database: { kind: 'postgres', provisioningSecret: '<SECRET>' }` in `defineApp`, with string literals. The
+    environment's operator supplies the Postgres cluster: the secret, set in Control per environment, holds the direct
+    (not pooled) URL of a role that may create roles. SQLite stays the default, an environment's database never changes
+    after its first publication, and nothing changes for an application that does not choose Postgres.
+    - **Control reads the choice statically** from the root `fabrika.config.ts` and records `storage: 'postgres'` in the
+      access snapshot; the field is not the contract's `database: 'owned'`, which Cloudflare refuses on either storage
+      ([ADR-0098](0098-an-application-on-a-foreign-runtime-owns-its-database.md) rule 8). The approval page says that the environment's
+      backups are its operator's, and a data-changing migration on a protected environment waits for a person, as on
+      Zerops.
+    - **The deployer provisions, never the checkout.** The isolated build copies `db/migrations/*.sql` and the
+      framework's migrations at the application's release into the bundle as data, and asks the application's CLI for
+      the `cloudflare-postgres` entry (`fabrika app build --database=postgres`). The step `provision-database`, between
+      `provision-resources` and `deploy-worker`, runs those migrations from the runner's own code over the provisioning
+      URL ([ADR-0086](0086-a-cloudflare-deploy-builds-without-credentials-and-deploys-without-repository-code.md) holds), creates the schema
+      `app_<id>`, the migration role and the runtime role `run_<id>`, sets the runtime role's default `search_path` to
+      the schema, and writes the Hyperdrive config `<prefix><env>-<app>-database` over the runtime role with caching
+      disabled, read back before any Worker binds it. The runtime role's password derives from the provisioning
+      credential, so an ordinary deploy rewrites the config with the password the role already has; a changed
+      credential is refused before any write. The provisioning URL reaches no log, the sandbox, the checkout or the
+      Worker; it is refused by value under any other secret or variable.
+    - **One environment per schema.** `COMMENT ON SCHEMA app_<id>` carries `<installation>/<app>@<env>`, written when the
+      schema is created and compared on every deploy. A foreign marker, or an unmarked schema on a first deploy, fails
+      closed, so two environments, or two installations, never share a schema: each environment needs a database or a
+      cluster of its own.
+    - **The Worker serves, the object schedules.** The platform binds `FABRIKA_DATABASE` (the Hyperdrive config) and
+      Smart Placement; an authored `hyperdrive` or `placement` is refused. Each request gets a postgres.js client of its
+      own (at most 3 connections, unprepared), which ends after its `waitUntil` work; the schema is the runtime role's
+      default `search_path`, checked on the isolate's first connection. The object (`FabrikaJobObject`, bound as
+      `FabrikaApplication` under the same `v0001` class) stores nothing: its alarm is lowered by a wake notice from the
+      Worker and re-armed at most 60 s ahead while the contract has a job, and it takes leases and runs due jobs over
+      Postgres, as Bun's timer does (§5). Relays run in the Worker; a private service is refused on Postgres.
+    - **No ops channel.** The environment has no ops row, no maintenance barrier, no Data Studio, export, import,
+      backup or restore by the platform: the cluster is the operator's, and Control answers those operations
+      `OPERATOR_DATABASE`.
+    - **The release gate.** The deploy and Control refuse a Postgres environment whose application pins a release below
+      `POSTGRES_DATABASE_SINCE` (`packages/provider-cloudflare/src/postgres-gate.ts`), whose entry would run on the
+      object's SQLite beside an empty database; `release:validate` refuses a gate that names a release tagged without
+      the `@fabrika/app/cloudflare-postgres` runtime.
+
 ## Consequences
 
 - The paved road runs on Cloudflare: `ctx.db`, jobs, kicks, webhooks, public procedures, relays, files and signed
@@ -197,12 +244,26 @@ every other request to it.**
   ([ADR-0062](0062-a-platform-release-serves-older-framework-releases.md)). On its first deploy at 0.9 the provider adds
   the object class, its migration and the bucket.
 
+- An environment on Postgres through Hyperdrive (§10) runs in its Worker, near its database, at the throughput the
+  operator's cluster gives. It pays a network round trip per statement, and its operator runs and backs up the
+  cluster. Every Cloudflare application deploy refuses `CLOUDFLARE_API_TOKEN` in `pipeline.secrets` or `pipeline.vars`,
+  because a local deploy reads declared values from its own environment, where that name holds the operator's token.
+- The Postgres road rolls out in two releases: the first parses the snapshot's `storage` without writing it, so a
+  Control rolled back from the second still reads what it wrote; the second ships the runtime and names itself in the
+  gate. A platform upgrade alone changes nothing for an environment on SQLite; a removed Postgres environment's
+  Hyperdrive config is left on the account, and deleting it, rotating the provisioning credential and platform backups
+  for such an environment are backlog items.
+
 ## Alternatives considered
 
 - **D1 with batches.** Loses the interactive transaction the framework promises; every handler would have to be a
   single batch, which `getForUpdate`, fenced jobs and validated output cannot be.
-- **Hyperdrive to an external Postgres.** Keeps one dialect, but needs a database outside Cloudflare and a network
-  hop per statement; deferred, not rejected, for applications that already run a Postgres.
+- **Hyperdrive to an external Postgres for every application.** Keeps one dialect, but needs a database outside
+  Cloudflare and a network hop per statement for every installation. It is the opt-in of §10, not the default.
+- **The application's own `fabrika db migrate` in the runner, with the provisioning URL.** It would run checkout code
+  beside a credential, which ADR-0086 forbids; the deployer runs the migrations as data instead.
+- **A schema per application, shared by its environments.** Cheaper for an operator with one cluster, but a stage
+  migration would change production's data; the schema marker refuses it.
 - **The Worker handles the request and calls the object per domain operation.** Fewer round trips than per
   statement, but no transaction spans two calls, so the handler's transaction cannot be the object's.
 - **An `ASSETS` binding the application declares, which the checker or the deploy requires.** It cannot serve two

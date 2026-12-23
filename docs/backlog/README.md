@@ -188,3 +188,6 @@ rest of custom domains, a client address on a dedicated IPv4, a release and reco
 - [324](324-two-environments-can-name-one-files-bucket.md): A files bucket is `<env>-<app>-files`, so environments of two applications whose names join alike share one bucket.
 - [325](325-switching-histories-sweeps-files-a-kept-state-names.md): Serving another history again after `env restore --backup` sweeps stored files the kept state's rows still name, after the file retention.
 - [326](326-the-azure-provider-to-a-first-real-installation.md): What the Azure provider lacks compared with AWS, in the order an operator meets it: infrastructure, a Blob Storage store, the platform's services, the install commands, the namespace proxy, a contract's data, the suites.
+- [327](327-a-removed-environment-leaves-its-hyperdrive-config.md): Removing a Postgres environment on Cloudflare leaves its Hyperdrive config, with the runtime role's password, on the account.
+- [328](328-rotate-the-postgres-provisioning-credential-on-cloudflare.md): Changing a Postgres environment's provisioning credential makes every deploy fail until the previous one is back; no rotation path.
+- [329](329-platform-backups-for-postgres-environments-on-cloudflare.md): A Postgres environment on Cloudflare gets no platform backup, restore, export, import or Data Studio; its cluster's operator keeps backups.

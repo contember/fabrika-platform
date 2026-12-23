@@ -135,6 +135,57 @@ it to fact without a probe.
   restores: an object idle for hours took writes at T−45 s to T−43 s, and the restore to T lacked all of them. With the
   writes 5.5 min before T and the object idle across T, the restore to T held exactly the rows of T.
 
+## Hyperdrive
+
+An application may keep its data in Postgres through Hyperdrive instead of its object's SQLite
+([ADR-0065](../decisions/0065-an-application-on-cloudflare-runs-in-one-durable-object-per-environment.md) §10). The
+claims below are _not verified live_ unless they say so: `hyperdrive.live.test.ts` of `packages/provider-cloudflare`
+probes each of them on an account and prints what it found.
+
+**What the operator supplies, per environment:**
+
+- **A Postgres database of its own.** One cluster, or at least one database, per application environment: the schema
+  `app_<id>` carries the marker `<installation>/<app>@<env>`, and a deploy refuses a schema another environment or
+  installation marked, or an unmarked one on a first deploy.
+- **The provisioning URL**, in the application secret that `database.provisioningSecret` names, set in Control for the
+  environment. It is the direct connection, not a pooler's (PgBouncer, a provider's "pooled" endpoint), of a role with
+  `CREATEROLE` or a superuser, and it asks for TLS (`sslmode=require` or stricter). Only the runner's own code connects
+  with it: it creates the migration role and the runtime role `run_<id>`, applies the migrations, and derives the
+  runtime role's password from it.
+- **The account token** the installation deploys with needs the permission **Hyperdrive Edit** beside its Workers and
+  R2 permissions. A token without it answers 403 on the configs' list.
+
+**What the platform does not do:** it takes no backups of the database and restores none, offers no Data Studio,
+export or import for the environment, and runs no maintenance barrier; the cluster's own tools do that. Rotating the
+provisioning credential is not supported: a deploy whose credential changed since the config was written is refused
+before it writes anything, and putting the previous credential back resumes deploys. Removing an environment leaves its
+Hyperdrive config `<prefix><env>-<app>-database` on the account (`environment-remains` lists it); delete it with
+Cloudflare's own tools.
+
+**The facts the deploy and the runtime rely on:**
+
+- **The REST API.** `GET /accounts/{id}/hyperdrive/configs` is paged with `result_info`; `POST` creates a config from
+  `{ name, origin: { scheme, host, port, database, user, password }, caching }` and `PUT …/configs/{id}` replaces it
+  whole. `caching: { disabled: true }` is sent on every write, because a `PUT` without `caching` resets it to the
+  default, which caches reads; the deploy reads the config back and refuses one that does not say caching is disabled.
+  A read answers no origin password. The deploy's errors carry the HTTP status and Cloudflare's error codes only,
+  because an error body may echo the origin.
+- **Pooling is per transaction.** A connection keeps no session state between transactions, so the runtime sends no
+  startup parameter and no session `SET`: the schema is the runtime role's default `search_path`, which provisioning
+  sets, and a statement-level setting is `set_config(…, true)`. Statements are unprepared. Inside one transaction,
+  `pg_backend_pid()` and `xact_start` name one server backend, so the lease fence's cancel
+  (`pg_cancel_backend`, matched by both, from another connection of the same role) reaches it. Probed locally
+  (2026-12-23) under `wrangler dev` 4.170.0 with local Hyperdrive over PostgreSQL 18, and through PgBouncer 1.26.2 in
+  transaction mode in CI (`bun run test:pooler`); not yet through Hyperdrive's own pool.
+- **A Worker opens at most six connections at once**, shared with its other outbound calls; the runtime's client takes
+  at most three (`HYPERDRIVE_CLIENT_MAX`).
+- **wrangler 4.170.0 accepts `hyperdrive: [{ binding, id }]` and `placement: { mode: 'smart' }`** in a generated
+  `wrangler.jsonc` and bundles the `cloudflare-postgres` entry with postgres.js under the `workerd` condition (probed
+  with `--dry-run`).
+- **Client latency.** Probed locally (2026-12-23, `wrangler dev`, local Hyperdrive, Postgres on the same host): a new
+  client's connection and first statement took 8–17 ms, the next statement on it 0–3 ms. The live suite prints the
+  same two numbers through Hyperdrive and Smart Placement.
+
 ## R2
 
 - **A 40 MB upload streams into a multipart object.** Probed live (2026-11-20): an application file of 40,000,000

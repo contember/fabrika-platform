@@ -598,6 +598,36 @@ first and the object again, and it never boots the application.
   (`lopata/testing`); `@fabrika/db`'s `*-sqlite.test.ts` run the framework's statements on `bun:sqlite`
   (`bunSqliteStorage`, foreign keys on, transactions nested as savepoints, as workerd nests them).
 
+#### On Postgres through Hyperdrive
+
+An application whose config states `database: { kind: 'postgres', provisioningSecret }` runs in its Worker over
+Postgres instead of in its object over SQLite
+([ADR-0065](../decisions/0065-an-application-on-cloudflare-runs-in-one-durable-object-per-environment.md) §10). The
+deployer asks `fabrika app build --database=postgres` for the `cloudflare-postgres` entry
+(`@fabrika/app/cloudflare-postgres`), which exports the Worker (`createPostgresContractWorker`) and the job object
+`FabrikaJobObject` as `FabrikaApplication`; without the option the build refuses such a config, and with it a config on
+SQLite.
+
+- **The Worker serves every request itself.** Statics and relays as above; an ops request is refused (a Postgres
+  environment has no ops channel). The application boots once per isolate, with a backoff after a failed boot. Each
+  request opens a postgres.js client of its own over the `FABRIKA_DATABASE` binding's connection string (at most
+  `HYPERDRIVE_CLIENT_MAX` connections, unprepared, `connectHyperdrive`), which ends after the request's `waitUntil` work
+  settled. The data layer is `openHyperdrive` (`@fabrika/db/hyperdrive`): the schema `app_<id>` of the application that
+  `FABRIKA_IAM_APP_ID` names is the runtime role's default `search_path`, checked by `current_schema()` until one
+  connection of the isolate passed. Transactions, row locks and the guard are Postgres's, as on Bun.
+- **The job object only schedules.** It stores nothing; its alarm is a projection of the wakes in Postgres. The
+  Worker's first request per isolate sends it a wake due now when the contract has jobs, and a request whose writes left
+  a wake tells it afterwards (`POST /__fabrika/wake`, `X-Fabrika-Wake-Delay`); the object lowers its alarm to it. Each
+  alarm takes leases and runs due jobs over Postgres, as Bun's timer does (`kickRuns: 'scheduler'`), and re-arms at most
+  `POSTGRES_ALARM_REFRESH_MS` (60 s) ahead while the contract has a job, 30 s after an error. The cron trigger's repair
+  tick reaches it as on SQLite. The lease fence and the cancel of a lost lease are the Postgres ones: `pg_backend_pid()`
+  and `transaction_timestamp()` inside the fenced transaction, and `pg_cancel_backend` from another connection.
+- **Refused on Postgres.** A private service (the boot fails with its own message, and the deploy refuses it first),
+  and every data operation of the ops channel: Control answers data views, maintenance, backups, restore and import
+  `OPERATOR_DATABASE`.
+- `cloudflare-postgres-adapter.test.ts` and `cloudflare-postgres-runtime.test.ts` (Lopata) of `packages/app` run the
+  Worker and the object against `FABRIKA_TEST_POSTGRES_URL`.
+
 ### The staged kit's data handles (`ctx.db`)
 
 A handler of the staged kit (`app.group(…)` with `.handle(…)`, its cron jobs and webhooks) reaches data through

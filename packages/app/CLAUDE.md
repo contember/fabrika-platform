@@ -107,7 +107,14 @@ src/
     r2-files.ts       r2FileObjectStore: the FileObjectStore port over the FABRIKA_FILES bucket (conditional puts,
                       multipart above R2_PART_BYTES, the etag as the version)
     names.ts          the class and binding names the provider shares: FabrikaApplication, FABRIKA_APPLICATION,
-                      FABRIKA_FILES, ASSETS, FABRIKA_VERSION, FabrikaService, FABRIKA_SERVICE, FabrikaServiceEgress
+                      FABRIKA_FILES, ASSETS, FABRIKA_VERSION, FabrikaService, FABRIKA_SERVICE, FabrikaServiceEgress,
+                      FABRIKA_DATABASE (the Hyperdrive binding of an application on Postgres)
+    worker.ts         what both Cloudflare Workers share: the proxy secret, the object's name and location hint, the
+                      bundled artifact's statics
+    postgres-runtime.ts  the Postgres Worker's and job object's shared half: the isolate's boot, one postgres.js
+                      client per event (connectHyperdrive), the wake notice
+  cloudflare-postgres.ts  @fabrika/app/cloudflare-postgres: createPostgresContractWorker (the Worker serves every
+                      request over Postgres through Hyperdrive) and FabrikaJobObject (the alarm that runs the jobs)
                       (re-exported by @fabrika/app/build)
     service.ts        the private service (ADR-0097): serviceClasses (FabrikaService, its container started without
                       internet or environment, the hop secret first; FabrikaServiceEgress, the gate to declared origins)
@@ -1496,6 +1503,25 @@ object directly over `bunSqliteStorage` (the IAM binding, the assets, the crash 
   re-arm. A kick runs in the object after its commit. A scanning file kind does not boot there (`sqliteProblems`).
 - **Every handler holds the object's transaction.** workerd resets an object whose transaction runs about 30 s, so the
   provider refuses a procedure's or a webhook's `timeoutMs` above 25 s (`CLOUDFLARE_MAX_HANDLER_MS`).
+
+### On Postgres through Hyperdrive
+
+A config with `database: { kind: 'postgres', … }` gets the `cloudflare-postgres` entry (`generatedEntry`,
+`writeCloudflarePostgresEntry`; `fabrika app build --database=postgres`), which writes the contract module and no
+migrations module: the deployer migrates Postgres
+([ADR-0065](../../docs/decisions/0065-an-application-on-cloudflare-runs-in-one-durable-object-per-environment.md) §10).
+
+- **The Worker serves every request.** Statics and relays as on SQLite, ops refused (`opsRefusal`), the application
+  booted once per isolate. Each request runs on a postgres.js client of its own (`connectHyperdrive`, at most
+  `HYPERDRIVE_CLIENT_MAX`), ended after its `waitUntil` work; the request is rebuilt from its parts with the proxy
+  secret set and `X-Fabrika-Tick`/`X-Fabrika-Relay-Step` dropped. The schema is `app_<app>` of `FABRIKA_IAM_APP_ID`.
+- **`FabrikaJobObject` only schedules** (`kickRuns: 'scheduler'`): a wake notice lowers its alarm, each alarm takes
+  leases and runs due jobs, and it re-arms at most `POSTGRES_ALARM_REFRESH_MS` ahead while the contract has a job. It
+  stores nothing, never throws, and answers only the proxy secret.
+- **A private service is refused at boot** (`BootOptions.servicesRefused`); a relay runs in the Worker.
+- The fixture is `src/__tests__/cloudflare-postgres-fixture/`; `cloudflare-postgres-adapter.test.ts` and
+  `cloudflare-postgres-runtime.test.ts` (Lopata) need `FABRIKA_TEST_POSTGRES_URL`, and `cloudflare-bundle.test.ts`
+  loads the entry in workerd. The SQLite entries are pinned byte for byte (`generated-entry.test.ts`).
 
 ## Jobs
 

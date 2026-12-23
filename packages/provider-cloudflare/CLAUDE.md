@@ -157,6 +157,21 @@ this one import.
   the published access's (an environment's database never changes), and a contract that owns its database on either
   storage (ADR-0098 rule 8). On Postgres `opsChannel`, `dataOperations` and `migrationBookmark` answer false: the
   environment has no ops channel, and its backups are its operator's.
+- **The deploy of a Postgres environment** (`src/provider.ts`, `src/database.ts`, `src/provision-database.ts`,
+  `src/postgres-bundle.ts`). `deploymentDatabase` reads the loaded config's `database` with `configDatabase` and refuses
+  one that disagrees with the approved `storage` in either direction, or below `servesPostgresDatabase`. The build copies
+  `db/migrations/*.sql` to `postgres/app/` and the framework's migrations at the application's release to
+  `postgres/framework/` and asks the CLI with `appBuildDatabaseArgument('postgres')`. `provision-database` (between
+  `provision-resources` and `deploy-worker`) runs `provisionApplicationDatabase` from the runner's own code over the
+  provisioning URL (`CloudflareDeployRun.databaseProvisioningUrl`, read by the secret's name from the run's values),
+  with the marker `<IAM issuer host>/<app>@<env>`, then POSTs or PUTs `<prefix><env>-<app>-database` with caching
+  disabled and reads it back; a runtime password that no longer derives from the credential is refused before any
+  write. `withApplicationRuntime` binds `FABRIKA_DATABASE` (`CLOUDFLARE_DATABASE_BINDING` of `@fabrika/app/build`) at
+  `PENDING_HYPERDRIVE_ID` and Smart Placement; the step writes the real id, and `deploy-worker` refuses a config still
+  pending. `assertProvisioningCredentialKept` refuses the URL or its password by value under another name; a private
+  service beside Postgres is refused (D4). `assertNoAccountToken` refuses `CLOUDFLARE_API_TOKEN` in `pipeline.secrets` or
+  `pipeline.vars` on every application deploy, local included. `hyperdrive.live.test.ts` probes all of it on a real
+  account and cluster.
 - **From `servesOps` the platform composes Control's ops channel** (ADR-0069, `src/provider.ts`): `platformProxied`
   builds the proxy's table with `contractProxyTable(…, { ops: true })`, which adds the canonical ops row, and
   `withApplicationRuntime` writes `FABRIKA_APPLICATION_OBJECT` and `FABRIKA_APPLICATION_OBJECTS` as plain vars from the

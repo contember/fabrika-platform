@@ -45,7 +45,7 @@ The source tree carries the version of its next release. An installation does no
 
 When the development of a minor that breaks the framework starts, the source version moves to that minor first (`release:bump --tag=v0.7.0`, before the first breaking change). Otherwise the source still carries the previous minor's newest release, and bun links the bundled reader of that minor to the working tree instead of installing it from npm ([The framework window](#the-framework-window)).
 
-`release:validate` therefore refuses a tag whose version differs from the source version, and the release workflow stops before anything is packed. It also refuses a tag that sorts below a publish floor of its source (`PUBLISH_FLOORS`, `packages/control/src/approval/floors.ts`): a floor names the first release that enforces its fields, and a release ships every enforcement its source carries. It refuses a release at or above the migration bookmark gate (`MIGRATION_BOOKMARK_SINCE`, `packages/provider-cloudflare/src/migration-bookmark-gate.ts`) whose framework source lacks the migrating boot (`MIGRATING_BOOT_MARKERS`), and a gate that names a release already tagged without it: Control migrates a candidate at or above the gate without a read-only window, trusting its object to record a bookmark first ([ADR-0069](../decisions/0069-control-reaches-an-application-environments-object.md) Rollout). To read that tag it asks `origin` and fetches the tag when the checkout lacks it. Set the version before tagging:
+`release:validate` therefore refuses a tag whose version differs from the source version, and the release workflow stops before anything is packed. It also refuses a tag that sorts below a publish floor of its source (`PUBLISH_FLOORS`, `packages/control/src/approval/floors.ts`): a floor names the first release that enforces its fields, and a release ships every enforcement its source carries. It refuses a release at or above the migration bookmark gate (`MIGRATION_BOOKMARK_SINCE`, `packages/provider-cloudflare/src/migration-bookmark-gate.ts`) whose framework source lacks the migrating boot (`MIGRATING_BOOT_MARKERS`), and a gate that names a release already tagged without it: Control migrates a candidate at or above the gate without a read-only window, trusting its object to record a bookmark first ([ADR-0069](../decisions/0069-control-reaches-an-application-environments-object.md) Rollout). It refuses, in the same way, a release at or above the Postgres gate (`POSTGRES_DATABASE_SINCE`, `packages/provider-cloudflare/src/postgres-gate.ts`) whose framework source lacks the `@fabrika/app/cloudflare-postgres` runtime, and a gate that names a release already tagged without it: Control and the deploy let an application at or above the gate run on Postgres through Hyperdrive, trusting its entry to read `FABRIKA_DATABASE` ([ADR-0065](../decisions/0065-an-application-on-cloudflare-runs-in-one-durable-object-per-environment.md) §10). To read that tag it asks `origin` and fetches the tag when the checkout lacks it. Set the version before tagging:
 
 ```bash
 bun run release:bump --tag=v1.2.3
@@ -129,6 +129,20 @@ The steps and checks below are those of a Cloudflare installation. A Zerops inst
    - An unauthenticated request to the environment's domain answers a redirect to staging's IAM login.
    - No Worker outside staging's prefix changed since the snapshot of step 1. Another deployer in a shared account changes its own Workers meanwhile, so match each change against the times of staging's runs.
 5. **Upgrade production** as in step 2.
+
+### Postgres through Hyperdrive
+
+The road ships in two releases. The first only teaches Control and the runner to read the access snapshot's
+`storage: 'postgres'` without writing it; roll it out to every installation first, so a Control rolled back from the
+second still parses the snapshots the second wrote. The second ships the runtime, the deploy and Control's writing of
+the field, and `POSTGRES_DATABASE_SINCE` names it: set the gate to that release's version before tagging it, and
+`release:validate` refuses the tag otherwise.
+
+On the second release every Cloudflare application deploy, a local one included, refuses `CLOUDFLARE_API_TOKEN` in
+`pipeline.secrets` or `pipeline.vars`. Before upgrading, search the applications' configs for it and rename the
+application's own secret. An installation whose applications choose Postgres adds **Hyperdrive Edit** to its account
+token ([Cloudflare platform](cloudflare-platform.md#hyperdrive)); the upgrade changes no generated file or variable of
+an environment on SQLite.
 
 ## Cutting a hotfix
 
