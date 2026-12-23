@@ -15,20 +15,36 @@ Validation is enforced with [Zod](https://zod.dev). Limits are centralized in [`
 
 The Cloudflare config is defined programmatically in [`oblaka.ts`](oblaka.ts)
 using [`oblaka-iac`](https://github.com/contember/oblaka). The committed
-[`oblaka.ts`](oblaka.ts) is the source of truth; `wrangler.jsonc` is
-auto-generated — never edit it by hand. It is **committed** (env `local`), because its `migrations` array is the only
-record of the `ReviewProject` Durable Object's migration history: oblaka reads it back when it regenerates the config
-for a deploy. After changing `oblaka.ts`, run `bun run oblaka` and commit the result.
+[`oblaka.ts`](oblaka.ts) is the source of truth; the wrangler configs are auto-generated — never edit them by hand.
+Both are **committed**, and each carries its own env's `migrations` array, the only record of the `ReviewProject`
+Durable Object's migration history: oblaka reads it back when it regenerates that file.
 
-| Command                | Generates                      | Used for                |
-| ---------------------- | ------------------------------ | ----------------------- |
-| `bun run oblaka`       | `wrangler.jsonc` (env `local`) | local dev via Miniflare |
-| `bun run oblaka:stage` | `wrangler.jsonc` (env `stage`) | staging deploy          |
-| `bun run oblaka:prod`  | `wrangler.jsonc` (env `prod`)  | production deploy       |
+| Command                  | Generates                          | Used for                |
+| ------------------------ | ---------------------------------- | ----------------------- |
+| `bun run oblaka`         | `wrangler.jsonc` (env `local`)     | local dev via Miniflare |
+| `bun run provision:prod` | `wrangler.prod.jsonc` (env `prod`) | production deploy       |
 
-`oblaka-iac` auto-prefixes R2 bucket and KV namespace names with the env
-(e.g. `canvas-share-blobs` becomes `stage-canvas-share-blobs`) so the same
-config produces isolated stage and prod resources.
+After changing `oblaka.ts`, regenerate **both** files and commit them. `wrangler.prod.jsonc` holds the real resource ids
+and CI deploys exactly that file, so it can only come from `provision:prod`, which reads oblaka's remote state. Running
+oblaka for env `prod` without `--remote` writes placeholder names and ids into it.
+
+### Provisioning
+
+Creating or changing Cloudflare resources is a separate, manual step, so the CI deploy token never needs the right to
+do it. After a change to `oblaka.ts` that adds or changes a resource, someone with that right runs, from this directory:
+
+```bash
+CLOUDFLARE_ACCOUNT_ID=<account id> bun run provision:prod   # credentials: CLOUDFLARE_API_TOKEN or `wrangler login`
+```
+
+It creates what is missing, records it in oblaka's state (KV namespace `agent-state-kv`) and rewrites
+`wrangler.prod.jsonc`; commit that file. A change that adds no resource (a var, a compatibility flag, a Durable Object
+class migration) only needs `bun run provision:prod --dry-run`: it reads the state, changes nothing on Cloudflare and
+still rewrites the file, so read access is enough. Never use `--dry-run` when a resource is added: the file would get a
+placeholder id.
+
+`oblaka-iac` prefixes the Worker, R2 bucket and KV namespace names with the env (e.g. `canvas-share-blobs` becomes
+`prod-canvas-share-blobs`).
 
 ## Local development
 
@@ -63,32 +79,26 @@ bun run typecheck   # typecheck src/
 
 ## Continuous deployment
 
-The repo ships GitHub Actions workflows that deploy the worker automatically:
-
-| Workflow                        | Trigger                                                                                                                                  | Env     |
-| ------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- | ------- |
-| `canvas-share-deploy-stage.yml` | Push to `main` touching `packages/canvas-share/**`, `packages/agent-canvas/daemon/client/**`, or `packages/agent-canvas/daemon/build.ts` | `stage` |
-| `canvas-share-deploy-prod.yml`  | Release tag push (`v*`)                                                                                                                  | `prod`  |
-
-Both call the reusable `canvas-share-deploy.yml`, which:
+`canvas-share-deploy-prod.yml` deploys the worker to `prod` on a release tag push (`v*`) or by hand
+(`workflow_dispatch`). It calls the reusable `canvas-share-deploy.yml`, which:
 
 1. Installs deps + builds the daemon runtime bundles (auto-mirrored into `public/assets/`)
-2. Runs `bunx oblaka oblaka.ts --env <env> --remote` to create or update the R2 bucket and KV namespace on Cloudflare
-3. Sets `SHARE_AUTH_TOKEN` via `wrangler secret bulk` (skipped if no token is configured for the env)
-4. Runs `bunx wrangler deploy`
+2. Runs `bunx wrangler deploy --config wrangler.<env>.jsonc --secrets-file <file>`. The file carries
+   `SHARE_AUTH_TOKEN` when it is configured for the env; a secret left out keeps its previous value.
+
+It does not create or change any resource; see [Provisioning](#provisioning).
 
 ### Required GitHub secrets
 
-| Secret                   | Purpose                                                                      |
-| ------------------------ | ---------------------------------------------------------------------------- |
-| `CLOUDFLARE_API_TOKEN`   | Account-owned token with Workers + R2 + KV permissions on the target account |
-| `CLOUDFLARE_ACCOUNT_ID`  | Account id the worker deploys to                                             |
-| `SHARE_AUTH_TOKEN_STAGE` | Bearer token daemons must use to POST to stage (optional)                    |
-| `SHARE_AUTH_TOKEN_PROD`  | Bearer token daemons must use to POST to prod (optional)                     |
+Set on the GitHub environment the deploy runs in (`prod`):
 
-Both stage and prod use the same Cloudflare account; oblaka auto-prefixes resource names so stage and prod get separate `stage-canvas-share-blobs` and `prod-canvas-share-blobs` buckets (same for KV).
+| Name                                  | Kind     | Purpose                                                         |
+| ------------------------------------- | -------- | --------------------------------------------------------------- |
+| `CANVAS_DEPLOY_CLOUDFLARE_API_TOKEN`  | secret   | Account-owned token that can deploy this Worker                 |
+| `CANVAS_DEPLOY_CLOUDFLARE_ACCOUNT_ID` | variable | Account id the worker deploys to                                |
+| `SHARE_AUTH_TOKEN`                    | secret   | Bearer token daemons must use to POST (optional; open if unset) |
 
-Use GitHub Environments (`Settings → Environments → stage / prod`) to gate prod deploys behind a manual approval if you want belt-and-suspenders safety.
+Use the GitHub Environment (`Settings → Environments → prod`) to gate prod deploys behind a manual approval if you want belt-and-suspenders safety.
 
 ## Manual production deploy
 
@@ -96,30 +106,28 @@ If you'd rather deploy by hand instead of via CI:
 
 1. (Recommended) Generate a shared bearer token to gate share creation:
    ```bash
-   openssl rand -hex 32 | bunx wrangler secret put SHARE_AUTH_TOKEN --env prod
+   openssl rand -hex 32 | bunx wrangler secret put SHARE_AUTH_TOKEN --config wrangler.prod.jsonc
    ```
    Without this, anyone on the internet can pump shares into your R2 bucket.
    Set the same value as `CANVAS_SHARE_AUTH_TOKEN` on the daemon side.
 
 2. (Optional) Override default 30-day share expiration:
    ```bash
-   echo "604800" | bunx wrangler secret put SHARE_TTL_SECONDS --env prod  # 7 days
+   echo "604800" | bunx wrangler secret put SHARE_TTL_SECONDS --config wrangler.prod.jsonc  # 7 days
    ```
 
-3. Build daemon bundles + deploy. The deploy script regenerates
-   `wrangler.jsonc` for the target env, then runs `wrangler deploy`.
-   The R2 bucket and KV namespace are created automatically by oblaka
-   on first deploy:
+3. Build daemon bundles + deploy the committed `wrangler.prod.jsonc`.
+   On a fresh account, run [Provisioning](#provisioning) first:
    ```bash
    cd ../..
    bun run build
    cd packages/canvas-share
-   bun run deploy:prod   # or deploy:stage
+   bun run deploy:prod
    ```
 
 4. Configure the daemon:
    ```bash
-   export CANVAS_SHARE_ENDPOINT=https://canvas-share.<subdomain>.workers.dev
+   export CANVAS_SHARE_ENDPOINT=https://prod-canvas-share.<subdomain>.workers.dev
    export CANVAS_SHARE_AUTH_TOKEN=<the token you generated>
    bunx agent-canvas daemon restart
    ```
