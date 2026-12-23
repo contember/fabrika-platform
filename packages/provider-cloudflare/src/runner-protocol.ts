@@ -184,6 +184,11 @@ export interface RunnerApprovedAccess {
 	 * such a job, since this object is strict, rather than deploy a Postgres application onto SQLite. Nothing acts on it yet.
 	 */
 	readonly storage?: 'postgres'
+	/**
+	 * With `postgres`: the application secret that holds the provisioning URL (`ProviderApprovedAccess.provisioningSecret`).
+	 * Accepted ahead of the release that acts on it, like `storage`. Nothing acts on it yet.
+	 */
+	readonly provisioningSecret?: string
 }
 
 export const runnerApprovedAccessSchema = z.object({
@@ -195,6 +200,7 @@ export const runnerApprovedAccessSchema = z.object({
 	isolatedBuild: z.literal(true).optional(),
 	namePrefix: z.string().min(1).refine(isNamePrefix).optional(),
 	storage: z.literal('postgres').optional(),
+	provisioningSecret: z.string().regex(/^[A-Z][A-Z0-9_]{0,127}$/).optional(),
 })
 	.strict()
 	.transform((access, context): RunnerApprovedAccess => {
@@ -212,6 +218,7 @@ export const runnerApprovedAccessSchema = z.object({
 			...(access.isolatedBuild === undefined ? {} : { isolatedBuild: access.isolatedBuild }),
 			...(access.namePrefix === undefined ? {} : { namePrefix: access.namePrefix }),
 			...(access.storage === undefined ? {} : { storage: access.storage }),
+			...(access.provisioningSecret === undefined ? {} : { provisioningSecret: access.provisioningSecret }),
 		}
 	})
 

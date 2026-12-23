@@ -367,6 +367,7 @@ const runnerApprovedAccess = (environment: ProviderEnvironment, namePrefix: stri
 			isolatedBuild: true,
 			...(namePrefix === '' ? {} : { namePrefix }),
 			...(environment.access.storage === undefined ? {} : { storage: environment.access.storage }),
+			...(environment.access.provisioningSecret === undefined ? {} : { provisioningSecret: environment.access.provisioningSecret }),
 		}
 
 const buildJob = async (options: CloudflareControlOptions, input: ProviderDeployInput): Promise<CloudflareRunnerJob> => {
