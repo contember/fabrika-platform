@@ -78,7 +78,8 @@ A narrowed scope has the following rules:
 person holds. Without them it carries every action, as the table says. The following rules hold:
 
 - Each action is one the environment's approved contract declares, by its exact name and never a pattern. IAM checks it
-  at the device start (`invalid_scope`). An action a later deploy removes gives nothing, because no procedure asks for it.
+  at the device start (`invalid_scope`). An action a later deploy removes opens no procedure of its own. While the
+  person still holds it, it counts as one of the actions they hold, below, and it works again if a deploy brings it back.
 - The device page lists each asked action with the contract's description and where the person holds it now, all
   selected. The person may take actions away and add none. A request for actions keeps at least one, and a request that
   names none cannot be approved as one that does.
