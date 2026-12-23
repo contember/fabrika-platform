@@ -156,18 +156,23 @@ Postgres in `validateAccess` and in every deploy, dry runs included; its runner 
 sends the environment no ops request and takes no backup of it. Its proxy table and IAM reconcile still read the
 published snapshot, so the running Worker keeps serving. Upgrading again resumes deploys.
 
-On the second release every Cloudflare application deploy, a local one included, refuses `CLOUDFLARE_API_TOKEN` in
-`pipeline.secrets` or `pipeline.vars`. Before upgrading, search the applications' configs for it and rename the
-application's own secret.
-
-On the same release Cloudflare refuses a contract that declares `database: 'owned'`, on either storage: in the
-checker, in Control's `validateAccess` before it publishes, and in every deploy. ADR-0098 rule 8 always said Cloudflare
-runs no application's own database chain, but nothing enforced it, so an application on its object's SQLite that
-declares it deployed until now and stops deploying after the upgrade. Before upgrading, search the Cloudflare
-applications' contracts for `database: 'owned'`: such an application moves to Zerops, or drops the declaration and
-lets the platform run its migrations. An installation whose applications choose Postgres adds **Hyperdrive Edit** to its account
-token ([Cloudflare platform](cloudflare-platform.md#hyperdrive)); the upgrade changes no generated file or variable of
+An installation whose applications choose Postgres adds **Hyperdrive Edit** to its account token
+([Cloudflare platform](cloudflare-platform.md#hyperdrive)); the upgrade changes no generated file or variable of
 an environment on SQLite.
+
+#### Breaking for existing applications on Cloudflare
+
+The second release refuses two things that deployed before it. An application that has either stops deploying after
+the upgrade, though its running Worker keeps serving. Check every Cloudflare application before upgrading:
+
+1. **`CLOUDFLARE_API_TOKEN` in `pipeline.secrets` or `pipeline.vars`.** Every Cloudflare application deploy, a local
+   one included, refuses it: a local deploy reads declared values from the process environment, where that name finds
+   the account token. The checker reports it (`cloudflare-account-token`) where it can read the name statically.
+   Search the applications' configs for it and rename the application's own secret or variable.
+2. **`database: 'owned'` in the contract**, on either storage: refused by the checker, by Control's `validateAccess`
+   before it publishes, and by every deploy. ADR-0098 rule 8 always said Cloudflare runs no application's own database
+   chain, but nothing enforced it. Search the Cloudflare applications' contracts for it: such an application moves to
+   Zerops, or drops the declaration and lets the platform run its migrations.
 
 ## Cutting a hotfix
 

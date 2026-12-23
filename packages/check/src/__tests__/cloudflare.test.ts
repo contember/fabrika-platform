@@ -214,3 +214,42 @@ describe('an application on Cloudflare that runs on Postgres through Hyperdrive'
 		expect(await findingsOf('cloudflare-database', onPostgres())).toEqual([])
 	})
 })
+
+describe('cloudflare-account-token', () => {
+	const withConfig = (config: string): Map<string, string> => {
+		const files = application(true)
+		files.set('fabrika.config.ts', config)
+		return files
+	}
+	const pipeline = (value: string, before = '') =>
+		withConfig(`${before}${CLOUDFLARE_CONFIG.replace('resources: () => []', `resources: () => [], pipeline: ${value}`)}`)
+
+	test('refuses CLOUDFLARE_API_TOKEN in pipeline.secrets or pipeline.vars, at the config', async () => {
+		expect(await findingsOf('cloudflare-account-token', pipeline("{ secrets: ['CLOUDFLARE_API_TOKEN'] }"))).toEqual([
+			'fabrika.config.ts:1 refusal pipeline.secrets of fabrika.config.ts names CLOUDFLARE_API_TOKEN, the account token the platform deploys with: every Cloudflare deploy refuses it',
+		])
+		expect(await findingsOf('cloudflare-account-token', pipeline("{ secrets: ['STRIPE_KEY'], vars: ['CLOUDFLARE_API_TOKEN'] }"))).toEqual([
+			expect.stringContaining('pipeline.vars of fabrika.config.ts names CLOUDFLARE_API_TOKEN'),
+		])
+		expect(
+			await findingsOf(
+				'cloudflare-account-token',
+				pipeline('{ ...shared, vars: [...names] }', "const names = ['CLOUDFLARE_API_TOKEN'] as const\nconst shared = { secrets: names }\n"),
+			),
+		).toEqual([expect.stringContaining('pipeline.secrets and pipeline.vars of fabrika.config.ts name CLOUDFLARE_API_TOKEN')])
+	})
+
+	test('leaves another name, a config off Cloudflare and what the read cannot follow to the deploy', async () => {
+		expect(await findingsOf('cloudflare-account-token', pipeline("{ secrets: ['MY_CLOUDFLARE_API_TOKEN'], vars: ['CLOUDFLARE_ACCOUNT_ID'] }"))).toEqual(
+			[],
+		)
+		expect(await findingsOf('cloudflare-account-token', application(true))).toEqual([])
+		const zerops = application(false)
+		zerops.set(
+			'fabrika.config.ts',
+			"import { defineApp } from '@fabrika/provider-zerops'\n\nexport default defineApp({ id: 'notes', pipeline: { secrets: ['CLOUDFLARE_API_TOKEN'] } })\n",
+		)
+		expect(await findingsOf('cloudflare-account-token', zerops)).toEqual([])
+		expect(await findingsOf('cloudflare-account-token', pipeline("{ secrets: [process.env.NAME ?? ''] }"))).toEqual([])
+	})
+})

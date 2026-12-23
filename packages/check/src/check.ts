@@ -5,7 +5,7 @@ import { readdir, readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { type AstNode, type ParsedModule, parseModule, walk } from './ast'
 import { contractModules, ownsDatabase, readContractModule } from './contract'
-import { applicationTarget } from './dialect'
+import { applicationTarget, declaredAccountToken } from './dialect'
 import { compareFindings, type Finding, reporter } from './finding'
 import { ModuleGraph } from './graph'
 import {
@@ -26,7 +26,7 @@ import { ReaderProblems } from './reader/problems'
 import { readTablesValue } from './reader/tables'
 import { type ModuleReference, moduleReferences } from './references'
 import { type ImportMappings, readImportMappings } from './resolution'
-import { checkCloudflareContract, cloudflareDatabaseRefusal, cloudflareOwnedDatabaseRefusal } from './rules/cloudflare'
+import { checkCloudflareContract, cloudflareAccountTokenRefusal, cloudflareDatabaseRefusal, cloudflareOwnedDatabaseRefusal } from './rules/cloudflare'
 import { checkContractCompiles } from './rules/compile'
 import { checkContractRead } from './rules/contract'
 import { checkFrameworkWrite, trustedBindings } from './rules/framework'
@@ -373,6 +373,8 @@ export const checkApplication = async (input: CheckInput): Promise<Finding[]> =>
 	const target = applicationTarget(tree.files)
 	if (target.unreadable !== undefined) findings.push(cloudflareDatabaseRefusal(target.unreadable))
 	if (owned && target.cloudflare) findings.push(cloudflareOwnedDatabaseRefusal(target.dialect))
+	const accountToken = declaredAccountToken(tree.files)
+	if (accountToken.length > 0) findings.push(cloudflareAccountTokenRefusal(accountToken))
 	if (owned) return findings.sort(compareFindings)
 
 	findings.push(...checkMigrationNames(checkedPaths))

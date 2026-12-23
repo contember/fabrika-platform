@@ -1,6 +1,6 @@
 import { isProvisioningSecretName } from '@fabrika/auth-core'
 import { type AstNode, child, children, identifierName, type ParsedModule, parseModule, staticKey, stringField } from './ast'
-import { type Located, ModuleGraph, unwrapValue } from './graph'
+import { type Located, ModuleGraph, objectEntries, unwrapValue } from './graph'
 import { CONFIG_FILE } from './layout'
 
 /** The database an application's data layer runs on: SQLite in its Durable Object on Cloudflare (ADR-0065), else Postgres. */
@@ -64,24 +64,69 @@ const MAX_SPREAD_DEPTH = 16
  * `database` it sees but cannot read is `unreadable`.
  */
 export const applicationTarget = (files: ReadonlyMap<string, string>): ApplicationTarget => {
-	const text = files.get(CONFIG_FILE)
-	if (text === undefined) return NOT_CLOUDFLARE
-	const parsed = parseModule(CONFIG_FILE, text)
-	if (!parsed.ok) return NOT_CLOUDFLARE
-	const graph = new ModuleGraph(new Map([[CONFIG_FILE, parsed.module]]))
-	const call = defaultExport(graph, parsed.module)
-	if (call === undefined || call.node.type !== 'CallExpression' || !isCloudflareDefineApp(graph, call.module, child(call.node, 'callee'))) {
-		return NOT_CLOUDFLARE
-	}
-	const argument = children(call.node, 'arguments')[0]
-	if (argument === undefined || argument === null) return CLOUDFLARE_SQLITE
-	const database = databaseProperty(graph, { module: call.module, node: argument }, 0)
+	const call = cloudflareDefineApp(files)
+	if (call === undefined) return NOT_CLOUDFLARE
+	const { graph, argument } = call
+	if (argument === undefined) return CLOUDFLARE_SQLITE
+	const database = databaseProperty(graph, argument, 0)
 	if (database.kind === 'absent') return CLOUDFLARE_SQLITE
 	if (database.kind === 'unsettled') return { ...CLOUDFLARE_SQLITE, unsettled: database.reason }
 	const read = postgresChoice(graph, database.property)
 	return 'secret' in read
 		? { cloudflare: true, dialect: 'postgres', provisioningSecret: read.secret }
 		: { ...CLOUDFLARE_SQLITE, unreadable: `\`database\` ${read.problem}; write it as ${READABLE_DATABASE_SHAPE}` }
+}
+
+/** The default export of `fabrika.config.ts` when it is a call of the Cloudflare `defineApp`, with its argument. */
+const cloudflareDefineApp = (files: ReadonlyMap<string, string>): { readonly graph: ModuleGraph; readonly argument?: Located } | undefined => {
+	const text = files.get(CONFIG_FILE)
+	if (text === undefined) return undefined
+	const parsed = parseModule(CONFIG_FILE, text)
+	if (!parsed.ok) return undefined
+	const graph = new ModuleGraph(new Map([[CONFIG_FILE, parsed.module]]))
+	const call = defaultExport(graph, parsed.module)
+	if (call === undefined || call.node.type !== 'CallExpression' || !isCloudflareDefineApp(graph, call.module, child(call.node, 'callee'))) {
+		return undefined
+	}
+	const argument = children(call.node, 'arguments')[0]
+	return argument === undefined || argument === null ? { graph } : { graph, argument: { module: call.module, node: argument } }
+}
+
+/** The account token the Cloudflare platform deploys with, which no application may declare as its own value. */
+export const CLOUDFLARE_ACCOUNT_TOKEN = 'CLOUDFLARE_API_TOKEN'
+
+/**
+ * The lists of `pipeline` in a Cloudflare `fabrika.config.ts` that name `CLOUDFLARE_API_TOKEN`: `secrets`, `vars` or
+ * both. Read statically, through `const` bindings, spreads of object literals and spreads of array literals; what the
+ * read cannot follow names nothing here, and the deploy, which loads the config, refuses it all the same.
+ */
+export const declaredAccountToken = (files: ReadonlyMap<string, string>): readonly ('secrets' | 'vars')[] => {
+	const call = cloudflareDefineApp(files)
+	const config = call?.argument === undefined ? undefined : call.graph.resolveValue(call.argument)
+	if (call === undefined || config === undefined) return []
+	const pipelineValue = objectEntries(call.graph, config).get('pipeline')
+	const pipeline = pipelineValue === undefined ? undefined : call.graph.resolveValue(pipelineValue)
+	if (pipeline === undefined) return []
+	const lists = objectEntries(call.graph, pipeline)
+	return (['secrets', 'vars'] as const).filter((list) => {
+		const value = lists.get(list)
+		return value !== undefined && arrayStrings(call.graph, value, 0).includes(CLOUDFLARE_ACCOUNT_TOKEN)
+	})
+}
+
+/** The fixed strings an array value holds, through `const` bindings and spreads of array literals. */
+const arrayStrings = (graph: ModuleGraph, value: Located, depth: number): string[] => {
+	const array = graph.resolveValue(value)
+	if (array === undefined || array.node.type !== 'ArrayExpression' || depth > MAX_SPREAD_DEPTH) return []
+	return children(array.node, 'elements').flatMap((element): string[] => {
+		if (element === null) return []
+		if (element.type === 'SpreadElement') {
+			const spread = child(element, 'argument')
+			return spread === undefined ? [] : arrayStrings(graph, { module: array.module, node: spread }, depth + 1)
+		}
+		const text = graph.resolveString({ module: array.module, node: element })
+		return text === undefined ? [] : [text]
+	})
 }
 
 /** The database an application's data layer runs on, read statically from `fabrika.config.ts` (`applicationTarget`). */
