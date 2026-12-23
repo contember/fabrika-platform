@@ -3,9 +3,11 @@
 // shared run (`cancelRun`, `reconcileRun`) over the same attempt.
 //
 // What this first version deploys, and what it refuses before anything is sent:
-// - A contract application with no database, no jobs and no files: a contract with table policies, a job or a file
-//   collection is refused, because the database server, the schedule and the storage account that would serve them are
-//   not built. No source maps either: the deploy reports its artifacts `not_applicable`.
+// - A contract application with no jobs and no files: a contract with a job or a file collection is refused, because the
+//   schedule and the storage account that would serve them are not built. No source maps either: the deploy reports its
+//   artifacts `not_applicable`.
+// - One with a database uses its namespace's server (`application-database.ts`). Migrations that may change stored data
+//   are refused, because the backup Control asks for before them is not built.
 // - The target holds only what the installation shares (subscription, resource group, location, registry), and those
 //   come from Control's composition (`installation`), never from a registrant: `normalizeRegistration` replaces a
 //   submitted target with them, and a stored one that differs is refused. Everything of one environment's own (the
@@ -26,8 +28,7 @@
 //   offer.
 //
 // The namespace capability (`namespace.ts`) is composed in: it makes a namespace's managed environment, and at an
-// environment's registration the identity its image is pulled with. NOT BUILT YET: a namespace's proxy, so an
-// application deployed here is reachable only inside its managed environment, and the installation's template.
+// environment's registration the identity its image is pulled with. The namespace's proxy is `proxy-republish.ts`'s.
 
 import { containerImage } from '@fabrika/app/build'
 import { FABRIKA_CONTRACT_DIGEST, isFrameworkVariableName, isManagedCredential } from '@fabrika/auth-core'
@@ -43,6 +44,7 @@ import {
 	type ProviderSourceBinding,
 	reconcileRun,
 } from '@fabrika/provider-contract'
+import { azureDatabaseCertificates, type AzureDatabaseValues, azureDatabaseValues, requireAzureDatabase } from './application-database'
 import { acrClient } from './azure/acr'
 import type { ArmClientOptions } from './azure/arm'
 import { type BlobBlockWriter, blobBlockWriter } from './azure/blob-upload'
@@ -65,7 +67,7 @@ import { azureNamespaceCapabilities, type AzureNamespaceClients, type AzureProxy
 import { checkAzureDatabaseKey } from './namespace-database'
 import { type AzureProxyIam, checkAzureProxyIam } from './proxy-app'
 import { type AzureProxyRepublishContext, withAzureProxyRepublish } from './proxy-republish'
-import { type AzureEnvironmentResources, azureEnvironmentResources } from './resources'
+import { type AzureEnvironmentResources, azureEnvironmentResources, azureNamespaceDatabaseServer } from './resources'
 import { azureRunAttempt } from './run-attempt'
 import { azureSecretName } from './workloads'
 
@@ -173,7 +175,6 @@ const bindingOf = (binding: ProviderSourceBinding | undefined): { readonly priva
 function refuseUnsupported(access: ProviderEnvironment['access']): NonNullable<ProviderEnvironment['access']> {
 	if (access === undefined) throw new Error('azure: the environment has no approved contract to deploy')
 	const { contract } = access
-	if (Object.keys(contract.tables).length > 0) throw new Error('azure: a contract with a database is not deployed on Azure yet')
 	if (Object.keys(contract.jobs).length > 0) throw new Error('azure: a contract with jobs is not deployed on Azure yet')
 	if (Object.keys(contract.files).length > 0 || Object.keys(contract.fileKinds ?? {}).length > 0) {
 		throw new Error('azure: a contract with file collections is not deployed on Azure yet')
@@ -275,6 +276,7 @@ export function createAzureControlProvider(options: AzureControlProviderOptions)
 	}
 
 	const { proxySource } = options
+	const databaseKey = checkAzureDatabaseKey(options.databaseKey)
 	const sleep = options.sleep ?? pause
 	const installationScope = { subscriptionId: installation.subscriptionId, resourceGroup: installation.resourceGroup }
 	const namespaceClients = options.namespaceClients
@@ -295,7 +297,7 @@ export function createAzureControlProvider(options: AzureControlProviderOptions)
 				iam: checkAzureProxyIam(options.proxyIam),
 				clients: clientsOf(installation),
 				virtualNetwork: options.virtualNetwork,
-				databaseKey: checkAzureDatabaseKey(options.databaseKey),
+				databaseKey,
 				source: { upload: ({ dataFile, ...input }) => options.source.upload({ ...input, archive: { kind: 'platform', dataFile } }) },
 				lookup: options.lookup ?? lookupHostRecord,
 				sleep,
@@ -340,7 +342,12 @@ export function createAzureControlProvider(options: AzureControlProviderOptions)
 			if (input.environment.kind === 'dev' || input.devSandbox !== undefined) {
 				throw new Error('azure: a dev environment is not deployed on Azure yet')
 			}
-			if (input.backupBeforeMigrations !== undefined) throw new Error('azure: a contract with a database is not deployed on Azure yet')
+			if (input.backupBeforeMigrations !== undefined) {
+				const files = input.backupBeforeMigrations.migrations.join(', ')
+				throw new Error(
+					`azure: the migrations ${files} may change stored data, which needs a backup first, and backups before a deploy are not built on Azure yet`,
+				)
+			}
 			if (input.app.id !== input.environment.appId) throw new Error('azure: the environment belongs to another application')
 			const target = targetOf(input.environment)
 			const resources = resourcesOf(input.environment)
@@ -348,8 +355,14 @@ export function createAzureControlProvider(options: AzureControlProviderOptions)
 			const access = refuseUnsupported(input.environment.access)
 			// The namespace's Container Apps environment is the only network an application is reachable in.
 			if (input.environment.namespace === undefined) throw new Error('azure: the environment is placed in no namespace')
-			const namespace = checkAzureNamespaceTarget(input.environment.namespace, installation)
+			const placement = input.environment.namespace
+			const namespace = checkAzureNamespaceTarget(placement, installation)
 			const values = azureAppValues(input, access.contractDigest)
+			const clients = clientsOf(target)
+			const hasDatabase = Object.keys(access.contract.tables).length > 0
+			const database: AzureDatabaseValues = hasDatabase
+				? azureDatabaseValues(input.app.id, databaseKey, azureNamespaceDatabaseServer(installation, placement))
+				: { server: {}, init: {} }
 			// A secret's variable becomes a secret's name of the container app, which is shorter than a variable may be:
 			// one that does not fit is refused here, before anything is built, not when the app is rendered after the build.
 			for (const name of Object.keys(values.secret)) azureSecretName(name)
@@ -361,7 +374,8 @@ export function createAzureControlProvider(options: AzureControlProviderOptions)
 					checkRelease: access.checker,
 					sourceRoot: SOURCE_ROOT,
 					runtimeRoot: RUNTIME_ROOT,
-					database: false,
+					// An image is built as root, where the build's own PostgreSQL does not start.
+					database: hasDatabase && { schemaChecks: 'init' },
 					sourceMaps: false,
 					jobs: [],
 					files: false,
@@ -370,10 +384,14 @@ export function createAzureControlProvider(options: AzureControlProviderOptions)
 				baseImage: options.baseImage,
 				spaCommands: [],
 				runtimePackages: [],
-				runtimeFiles: [],
+				runtimeFiles: hasDatabase ? [await azureDatabaseCertificates()] : [],
 				sourceMapUpload: null,
 				runtimeUser: RUNTIME_USER,
 			})
+			// The republish Control runs before a deploy made the server; a republish that ran out of time stops no deploy.
+			if (hasDatabase && !input.dryRun) {
+				await requireAzureDatabase({ namespace: placement, installation, virtualNetwork: options.virtualNetwork, clients, signal: input.signal })
+			}
 			const commitSha = input.app.source.ref
 			const result = await azureDeploy({
 				appId: input.app.id,
@@ -387,14 +405,14 @@ export function createAzureControlProvider(options: AzureControlProviderOptions)
 					managedEnvironment: namespace.managedEnvironment,
 					healthPath: artifact.healthPath,
 					environment: values.plain,
-					secrets: values.secret,
-					// Without a database the recipe has no init command, and a job without a command takes no secret.
-					initSecrets: {},
+					secrets: { ...values.secret, ...database.server },
+					// The migrations read nothing of the application's own secrets.
+					initSecrets: database.init,
 					cpu: AZURE_APP_CPU,
 					minReplicas: AZURE_APP_REPLICAS,
 					maxReplicas: AZURE_APP_REPLICAS,
 				},
-				clients: clientsOf(target),
+				clients,
 				source: {
 					upload: async (parts, signal) => {
 						await options.source.upload({ repository, commitSha, archive: { kind: 'application', ...bindingOf(input.sourceBinding) }, parts, signal })
