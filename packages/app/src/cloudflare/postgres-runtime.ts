@@ -94,8 +94,13 @@ export function connectHyperdrive(connectionString: string, max: number = HYPERD
  * attempt's statement, the finish) has a connection of its own. On one client, attempts whose statements outlive their
  * deadline (a lock wait, a slow query) held every connection, and the cancel that would stop them queued behind them, so
  * did every other job's renewal and finish: nothing ended them but the server's own timeout. These statements are short
- * and never wait on an attempt's locks (an attempt's transaction is cancelled before its lease is finished or renewed),
- * so one connection serves them all.
+ * and never wait on an attempt's locks, so one connection serves them all:
+ * - an attempt's transaction is cancelled before its lease is finished or renewed;
+ * - an attempt's `ctx.kick` only records the kick in memory (`kickRecorder`). Its wake, the pending flag
+ *   (`markPending`/`takePending` on `fabrika_job_kicks`) and the kicked run come after the attempt committed and its
+ *   lease finished, each a statement of its own outside any attempt, and a failed attempt's kicks are dropped. So no
+ *   attempt's transaction ever holds a kick row the control connection could wait on (pinned in
+ *   `cloudflare-postgres-adapter.test.ts`).
  */
 export const JOB_WORK_CONNECTIONS = HYPERDRIVE_CLIENT_MAX - 1
 export const JOB_CONTROL_CONNECTIONS = 1

@@ -779,6 +779,65 @@ describe.skipIf(!hasPostgres)('the job object', () => {
 	)
 
 	test(
+		'an attempt held past its deadline after it kicked another job holds no kick row: the control statements never wait on it',
+		inProcess(async () => {
+			const clock = virtualClock()
+			const target = deploy({ clock })
+			await target.object.alarm()
+			await target.settled()
+			const now = Date.now()
+			// Two, one per work connection, so both are in their transaction, past `stall1`'s kick, when they wait.
+			await admin((sql) =>
+				sql.unsafe(
+					`insert into ${SCHEMA}.fabrika_wakes (id, job, due_at, reason) select gen_random_uuid(), job, ${now}, 'claim' from unnest($1::text[]) as job`,
+					[['stall1', 'stall2']],
+				)
+			)
+			const holder = new SQL({ url, adapter: 'postgres', max: 1 })
+			const locked = await holder.reserve()
+			// The runtime role, as the alarm's control connection: it gives up rather than wait on a lock.
+			const control = new SQL({ url: runtimeUrl, adapter: 'postgres', max: 1 })
+			const kickRowLocks = async () =>
+				(await rows<{ held: number }>(
+					`select count(*)::int as held from pg_locks l join pg_class c on c.oid = l.relation where c.relname = 'fabrika_job_kicks'`,
+				))[0]?.held
+			try {
+				await locked.unsafe('begin')
+				await locked.unsafe(`lock table ${SCHEMA}.pings in access exclusive mode`)
+				target.state.alarm = null
+				await target.object.alarm()
+				await until(async () => (await lockWaiters()) === JOB_WORK_CONNECTIONS)
+				// `stall1` kicked `tally` and waits on the lock: its kick is only recorded, so no transaction holds a kick row.
+				expect(await kickRowLocks()).toBe(0)
+				await control.begin(async (sql) => {
+					await sql.unsafe(`set local lock_timeout = '1s'`)
+					await sql.unsafe(
+						`insert into ${SCHEMA}.fabrika_job_kicks (job, pending) values ('tally', true) on conflict (job) do update set pending = true`,
+					)
+					await sql.unsafe(`update ${SCHEMA}.fabrika_job_kicks set pending = false where job = 'tally' and pending returning job`)
+				})
+				// Past the deadline: the control connection cancels both attempts and finishes their leases while the lock holds.
+				clock.advance(JOB_LIMITS.timeoutMs - SEGMENT_FINISH_RESERVE_MS)
+				await until(async () => (await lockWaiters()) === 0)
+				await target.settled()
+				const leases = await rows<{ holder: string | null }>(`select holder from ${SCHEMA}.fabrika_job_leases where job in ('stall1', 'stall2')`)
+				expect(leases).toHaveLength(2)
+				expect(leases.filter((lease) => lease.holder !== null)).toEqual([])
+				expect(target.clients.every((client) => client.ended)).toBe(true)
+			} finally {
+				await locked.unsafe('rollback')
+				locked.release()
+				await holder.close()
+				await control.close()
+			}
+			// The failed attempt's kick went with its writes: `tally` neither ran nor got a wake for it.
+			expect(target.world.runs).toEqual([])
+			expect(await rows(`select reason from ${SCHEMA}.fabrika_wakes where job = 'tally' and reason = 'kick'`)).toEqual([])
+		}),
+		30_000,
+	)
+
+	test(
 		'a wake nothing projected is found by the next alarm, which arms at it',
 		inProcess(async () => {
 			const target = deploy()
