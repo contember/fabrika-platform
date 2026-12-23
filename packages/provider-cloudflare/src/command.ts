@@ -2,10 +2,9 @@ import { type AppEnvironment, type ApplicationObjects, parseAppEnvironmentId, pa
 import { readFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { z } from 'zod'
-import type { CloudflareAppConfig } from './authoring'
+import { type CloudflareAppConfig, configDatabase } from './authoring'
 import type { StateNamespaceOwner } from './bounds'
 import { type CloudflareCollaborators, type CommandOutput, defaultCloudflareCollaborators, loadCloudflareConfig } from './collaborators'
-import { configDatabase } from './database'
 import { buildCloudflareBundle, type CloudflareBuildResult, fetchCheckTools, parseBuildValues } from './isolated-build'
 import { openPrebuiltApplication, type PrebuiltMigrations } from './isolated-deploy'
 import { type CloudflareDeployResult, type CloudflareDeployRun, createCloudflareDeployer, type PlatformIamTarget } from './provider'
@@ -328,7 +327,7 @@ const deploySource = async (
 	const stateNamespace = options.stateNamespace ?? options.stateNamespaces?.[source.config.id]
 	// A Postgres environment's provisioning URL, by the secret its config names: from the runner's values file, which holds
 	// every secret Control stores for the environment, never from `pipeline.secrets`, which reach the Worker.
-	const database = configDatabase(source.config)
+	const database = configDatabase(source.config.database, source.config.pipeline)
 	const provisioningUrl = database === null ? undefined : authored(database.provisioningSecret)
 	return deploy({
 		appId: source.config.id,

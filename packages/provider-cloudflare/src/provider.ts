@@ -1,6 +1,7 @@
 import {
 	CLOUDFLARE_APPLICATION_BINDING,
 	CLOUDFLARE_APPLICATION_CLASS,
+	CLOUDFLARE_DATABASE_BINDING,
 	CLOUDFLARE_FILES_BINDING,
 	CLOUDFLARE_SERVICE_BINDING,
 	CLOUDFLARE_VERSION_BINDING,
@@ -44,6 +45,7 @@ import {
 	runSteps,
 	type SchemaReconciler,
 } from '@fabrika/provider-contract'
+import { appBuildDatabaseArgument } from '@fabrika/provider-contract/app-cli'
 import { isPolicyOrigin } from '@fabrika/proxy-core/headers'
 import { contractProxyTable, FABRIKA_PROXY_MANIFEST_JSON } from '@fabrika/proxy-core/manifest'
 import { createHash } from 'node:crypto'
@@ -52,7 +54,7 @@ import { mkdir, mkdtemp, open, readdir, rename, rm, stat, writeFile } from 'node
 import { basename, dirname, isAbsolute, relative, resolve } from 'node:path'
 import { DurableObject, type GeneratedConfig, R2Bucket, ServiceReference, VersionMetadata, Worker } from 'oblaka-iac'
 import { assertLiteralAssets } from './assets'
-import type { CloudflareAppConfig } from './authoring'
+import { type CloudflareAppConfig, type CloudflarePostgresDatabase, configDatabase } from './authoring'
 import {
 	type ApplicationRuntime,
 	assertDeclaredBuckets,
@@ -90,16 +92,7 @@ import {
 	servesServices,
 } from './contract-support'
 import { assertCustomDomainsOwned } from './custom-domains'
-import {
-	assertNoAccountToken,
-	assertProvisioningCredentialKept,
-	CLOUDFLARE_DATABASE_BINDING,
-	configDatabase,
-	hyperdriveConfigName,
-	PENDING_HYPERDRIVE_ID,
-	type PostgresDatabaseConfig,
-	SMART_PLACEMENT,
-} from './database'
+import { assertNoAccountToken, assertProvisioningCredentialKept, hyperdriveConfigName, PENDING_HYPERDRIVE_ID, SMART_PLACEMENT } from './database'
 import { deployOrder } from './deploy-order'
 import { filesBucketName, filesBucketRemote } from './files-bucket'
 import { assertNoForeignReferences, type ForeignReferenceReads, foreignReferenceReads } from './foreign-references'
@@ -341,9 +334,6 @@ const APPLICATION_CLI = ['node_modules', '.bin', 'fabrika']
 
 const ENTRY_BUILD_ARGS = ['app', 'build', '--provider=cloudflare']
 
-/** What asks the application's CLI for the entry of a Postgres environment; an environment on SQLite is built without it. */
-const POSTGRES_ENTRY_ARG = '--database=postgres'
-
 /** The config the application CLI reads when it is named nothing else; an older `fabrika db` takes no `--config`. */
 const DEFAULT_CONFIG = 'fabrika.config.ts'
 
@@ -518,7 +508,7 @@ export const runChecks = async (target: CheckTarget, run: CheckRun, cf: Pick<Clo
 	// An older `fabrika db` refuses any argument, so the default config is not named.
 	const config = target.config === DEFAULT_CONFIG ? [] : [`--config=${target.config}`]
 	const schemaTypes = schema && target.tables ? [...SCHEMA_TYPES_CHECK, ...config] : null
-	const entryArgs = [...ENTRY_BUILD_ARGS, `--config=${target.config}`, ...(target.postgres === true ? [POSTGRES_ENTRY_ARG] : [])]
+	const entryArgs = [...ENTRY_BUILD_ARGS, `--config=${target.config}`, ...(target.postgres === true ? [appBuildDatabaseArgument('postgres')] : [])]
 	if (run.dryRun) {
 		const steps = target.regeneratesEntry
 			? [
@@ -934,7 +924,7 @@ interface StepEnv {
 
 /** What `provision-database` provisions: the declared secret, the Hyperdrive config the Worker binds, and the migrations. */
 interface StepDatabase {
-	readonly declared: PostgresDatabaseConfig
+	readonly declared: CloudflarePostgresDatabase
 	/** The holder `bounds.application.database` reads: the config's id, once written. */
 	readonly runtime: DatabaseRuntime
 	readonly migrations: DatabaseMigrations
@@ -1498,8 +1488,8 @@ const servedContract = async (
  * agree with what Control approved from its static read in both directions. Postgres needs a contract application on the
  * object runtime and, for a release Control names, `servesPostgresDatabase`; a local deploy runs as this release.
  */
-const deploymentDatabase = (config: CloudflareAppConfig, run: CloudflareDeployRun, application: boolean): PostgresDatabaseConfig | null => {
-	const database = configDatabase(config)
+const deploymentDatabase = (config: CloudflareAppConfig, run: CloudflareDeployRun, application: boolean): CloudflarePostgresDatabase | null => {
+	const database = configDatabase(config.database, config.pipeline)
 	if (run.approved !== undefined && (run.approved.storage === 'postgres') !== (database !== null)) {
 		throw new Error(
 			database === null
@@ -1645,8 +1635,6 @@ export const createCloudflareDeployer = (options: CloudflareDeployerOptions) => 
 		assertProvisioningCredentialKept({
 			secret: database.provisioningSecret,
 			provisioningUrl: run.databaseProvisioningUrl,
-			declaredSecrets: loaded.config.pipeline?.secrets ?? [],
-			declaredVars: loaded.config.pipeline?.vars ?? [],
 			secrets: run.secrets,
 			vars: run.vars,
 			workerVars: application.options.vars ?? {},

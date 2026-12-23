@@ -255,6 +255,29 @@ describe('a Postgres environment deploys', () => {
 		expect(rec.logs.join('\n')).toContain('[dry-run] would write the Hyperdrive config stage-notes-database')
 	})
 
+	test('the application Worker carries everything the Postgres runtime reads, and no object variable', async () => {
+		const result = await deploy()
+		expect(failure(result)).toBe('')
+		const deployed = rec.deployed[0]
+		expect(deployed).toMatchObject({
+			main: ENTRY,
+			hyperdrive: [{ binding: 'FABRIKA_DATABASE' }],
+			placement: { mode: 'smart' },
+			// The job object keeps the `v0001` SQLite class: it stores nothing, and only its alarm is used.
+			migrations: [{ tag: 'v0001', new_sqlite_classes: ['FabrikaApplication'] }, { tag: 'v0002', new_sqlite_classes: ['FabrikaService'] }],
+			durable_objects: {
+				bindings: [{ name: 'FABRIKA_APPLICATION', class_name: 'FabrikaApplication' }, { name: 'FABRIKA_SERVICE', class_name: 'FabrikaService' }],
+			},
+			r2_buckets: [{ binding: 'FABRIKA_FILES', bucket_name: 'stage-notes-files' }],
+		})
+		const crons: unknown = typeof deployed === 'object' && deployed !== null ? Reflect.get(Reflect.get(deployed, 'triggers') ?? {}, 'crons') : undefined
+		expect(Array.isArray(crons) && crons.length === 1).toBe(true)
+		const vars: unknown = typeof deployed === 'object' && deployed !== null ? Reflect.get(deployed, 'vars') : undefined
+		expect(Object.keys(typeof vars === 'object' && vars !== null ? vars : {}).filter((name) => name.startsWith('FABRIKA_APPLICATION_OBJECT'))).toEqual(
+			[],
+		)
+	})
+
 	test('a Postgres environment gets no ops channel (D3)', async () => {
 		const result = await deploy()
 		expect(failure(result)).toBe('')
@@ -275,13 +298,13 @@ describe('what a Postgres deploy refuses before anything runs', () => {
 
 	test('a malformed database field', async () => {
 		expect(await refusal({ config: appConfig({ database: { kind: 'postgres', provisioningSecret: 'DATABASE_URL', url: 'x' } }) })).toContain(
-			"the config's `database` is not",
+			"`database` is not `{ kind: 'postgres', provisioningSecret: '<SECRET>' }`",
 		)
 	})
 
 	test('the provisioning secret declared for the Worker, or its value under another name', async () => {
 		expect(await refusal({ config: appConfig({ pipeline: { secrets: ['DATABASE_URL'] } }), secrets: { DATABASE_URL: PROVISIONING } })).toContain(
-			"`DATABASE_URL` holds the database's provisioning URL",
+			'`database.provisioningSecret` `DATABASE_URL` is declared in pipeline.secrets or pipeline.vars',
 		)
 		const copied = await refusal({ config: appConfig({ pipeline: { vars: ['PG'] } }), vars: { PG: PROVISIONING } })
 		expect(copied).toContain("`PG` holds the database's provisioning URL or its password")

@@ -9,6 +9,7 @@ import { MAX_SOURCE_MAP_BYTES, MAX_SOURCE_MAP_TOTAL_BYTES, MAX_SOURCE_MAPS } fro
 import { copyFile, lstat, mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { basename, dirname, isAbsolute, join, parse, relative, resolve } from 'node:path'
 import { Worker } from 'oblaka-iac'
+import { configDatabase } from './authoring'
 import {
 	BUILD_APP_DIR,
 	BUILD_ASSETS_DIR,
@@ -29,7 +30,6 @@ import { runnerWorkerGraph } from './checkout'
 import { type CloudflareCollaborators, type CommandOutput, defaultCloudflareCollaborators } from './collaborators'
 import { configSchema } from './config-schema'
 import { pinsGeneratedEntry, runsInObject } from './contract-support'
-import { configDatabase } from './database'
 import { remoteEnvironment } from './platform-names'
 import {
 	APPLICATION_MIGRATIONS_DIR,
@@ -234,7 +234,7 @@ export const buildCloudflareBundle = async (options: CloudflareBuildOptions): Pr
 	const objectRuntime = approved === undefined || (release !== undefined && runsInObject(release))
 	const regeneratesEntry = objectRuntime && release !== undefined && pinsGeneratedEntry(release)
 	// Postgres is what Control approved from its static read; the config's own field must agree (the deploy checks it again).
-	const database = configDatabase(config)
+	const database = configDatabase(config.database, config.pipeline)
 	if (approved !== undefined && (approved.storage === 'postgres') !== (database !== null)) {
 		throw refuse(
 			approved.storage === 'postgres'

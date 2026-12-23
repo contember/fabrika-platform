@@ -2,7 +2,6 @@ import { describe, expect, test } from 'bun:test'
 import {
 	assertNoAccountToken,
 	assertProvisioningCredentialKept,
-	configDatabase,
 	findHyperdriveConfig,
 	holdsProvisioningCredential,
 	hyperdriveConfigName,
@@ -22,30 +21,7 @@ const api = (account: FakeCloudflareAccount, fetch?: CloudflareApiFetch) => ({
 	fetch: fetch ?? fakeCloudflareApi(account),
 })
 
-describe('the config field that chooses Postgres', () => {
-	test('reads exactly `{ kind: postgres, provisioningSecret }`, and none as SQLite', () => {
-		expect(configDatabase({ id: 'notes' })).toBeNull()
-		expect(configDatabase({ database: { kind: 'postgres', provisioningSecret: 'DATABASE_URL' } })).toEqual({
-			kind: 'postgres',
-			provisioningSecret: 'DATABASE_URL',
-		})
-	})
-
-	test('refuses any other shape: a checkout config is not trusted', () => {
-		for (
-			const database of [
-				null,
-				'postgres',
-				{ kind: 'mysql', provisioningSecret: 'DATABASE_URL' },
-				{ kind: 'postgres' },
-				{ kind: 'postgres', provisioningSecret: 'not a name' },
-				{ kind: 'postgres', provisioningSecret: 'DATABASE_URL', url: 'postgres://x' },
-			]
-		) {
-			expect(() => configDatabase({ database })).toThrow("cloudflare: the config's `database` is not")
-		}
-	})
-
+describe("the environment's Hyperdrive config name", () => {
 	test("names the environment's Hyperdrive config under the installation's prefix", () => {
 		expect(hyperdriveConfigName('', { app: 'notes', env: 'stage' })).toBe('stage-notes-database')
 		expect(hyperdriveConfigName('stg-', { app: 'notes', env: 'stage' })).toBe('stg-stage-notes-database')
@@ -134,8 +110,6 @@ describe('the provisioning credential stays in the runner', () => {
 	const exposure = (over: Partial<ProvisioningExposure> = {}): ProvisioningExposure => ({
 		secret: 'DATABASE_URL',
 		provisioningUrl: PROVISIONING,
-		declaredSecrets: [],
-		declaredVars: [],
 		secrets: {},
 		vars: {},
 		workerVars: {},
@@ -143,11 +117,9 @@ describe('the provisioning credential stays in the runner', () => {
 		...over,
 	})
 
-	test('its secret is declared for the Worker under no name', () => {
+	test('its secret is named by no Worker variable or binding', () => {
 		for (
 			const over of [
-				{ declaredSecrets: ['DATABASE_URL'] },
-				{ declaredVars: ['DATABASE_URL'] },
 				{ workerVars: { DATABASE_URL: 'x' } },
 				{ bindings: ['DATABASE_URL'] },
 			]

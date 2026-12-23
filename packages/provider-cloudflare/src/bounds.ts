@@ -1,6 +1,7 @@
 import {
 	CLOUDFLARE_APPLICATION_BINDING,
 	CLOUDFLARE_APPLICATION_CLASS,
+	CLOUDFLARE_DATABASE_BINDING,
 	CLOUDFLARE_FILES_BINDING,
 	CLOUDFLARE_SERVICE_BINDING,
 	CLOUDFLARE_SERVICE_CLASS,
@@ -13,7 +14,7 @@ import { dirname, resolve } from 'node:path'
 import type { GeneratedConfig, Worker } from 'oblaka-iac'
 import { CloudflareClient } from 'oblaka-iac/src/client'
 import { ResourceProcessor } from 'oblaka-iac/src/commands/resource-processor'
-import { CLOUDFLARE_DATABASE_BINDING, PENDING_HYPERDRIVE_ID, SMART_PLACEMENT } from './database'
+import { PENDING_HYPERDRIVE_ID, SMART_PLACEMENT } from './database'
 import { foreignApplication, isNamePrefix, PLATFORM_RESOURCE_NAMES, remoteEnvironment, STATE_NAMESPACE_SUFFIX } from './platform-names'
 import {
 	CLOSED_ENVIRONMENT_FLAGS,

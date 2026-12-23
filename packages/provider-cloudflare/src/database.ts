@@ -1,5 +1,5 @@
-// An application on Postgres through Cloudflare Hyperdrive (ADR-0065 §10): the config field that chooses it, the
-// environment's Hyperdrive config over Cloudflare's REST API, and the refusals that keep the provisioning credential in
+// An application on Postgres through Cloudflare Hyperdrive (ADR-0065 §10): the environment's Hyperdrive config over
+// Cloudflare's REST API, and the refusals that keep the provisioning credential in
 // the runner. The provisioning URL and the runtime role's password are credentials: neither reaches a log line, an
 // error, a generated config or the Worker. Oblaka-free and free of `@fabrika/platform-node`, because
 // `environment-remains.ts` (the `./runner` entry, which Control's Worker bundles) lists the configs through it.
@@ -7,9 +7,6 @@
 import { z } from 'zod'
 import { applicationPrefix } from './platform-names'
 import { CF_API, cloudflareList, cloudflareResult, type WorkerSecretsOptions } from './worker-secrets'
-
-/** The binding the platform gives the application Worker of a Postgres environment: its Hyperdrive config. */
-export const CLOUDFLARE_DATABASE_BINDING = 'FABRIKA_DATABASE'
 
 /** The placement the platform gives that Worker: Smart Placement runs it near the database it reaches on every request. */
 export const SMART_PLACEMENT: { readonly mode: 'smart' } = Object.freeze({ mode: 'smart' })
@@ -24,37 +21,6 @@ export const HYPERDRIVE_ID = /^[0-9a-f]{32}$/
  * this one.
  */
 export const PENDING_HYPERDRIVE_ID = '0'.repeat(32)
-
-/** What `defineApp({ database })` declares: the environment's data lives in Postgres, reached through Hyperdrive. */
-export interface PostgresDatabaseConfig {
-	readonly kind: 'postgres'
-	/**
-	 * The application secret (in Control's vault, never in `pipeline.secrets`) holding the provisioning URL: a superuser's
-	 * or a CREATEROLE role's connection URL, which only the runner's own code connects with.
-	 */
-	readonly provisioningSecret: string
-}
-
-/** A secret's name as Control stores one and a Worker reads one. */
-const SECRET_NAME = /^[A-Za-z_][A-Za-z0-9_]{0,127}$/
-
-const databaseSchema = z.object({ kind: z.literal('postgres'), provisioningSecret: z.string().regex(SECRET_NAME) }).strict()
-
-/**
- * The database a loaded config declares, or null for the object's SQLite. A config is checkout code, so the field is read
- * without trusting its type: anything but exactly `{ kind: 'postgres', provisioningSecret }` is refused.
- */
-export const configDatabase = (config: unknown): PostgresDatabaseConfig | null => {
-	const declared: unknown = typeof config === 'object' && config !== null ? Reflect.get(config, 'database') : undefined
-	if (declared === undefined) return null
-	const parsed = databaseSchema.safeParse(declared)
-	if (!parsed.success) {
-		throw new Error(
-			"cloudflare: the config's `database` is not `{ kind: 'postgres', provisioningSecret: '<SECRET_NAME>' }`; an application on SQLite declares none",
-		)
-	}
-	return parsed.data
-}
 
 /** The environment's Hyperdrive config: `<prefix><env>-<app>-database`, a name of its own, as its other resources have. */
 export const hyperdriveConfigName = (namePrefix: string, environment: { readonly app: string; readonly env: string }): string =>
@@ -176,12 +142,10 @@ export const holdsProvisioningCredential = (value: unknown, provisioningUrl: str
 	)
 }
 
-/** What the provisioning refusals read: the config's declared names, the run's values and the Worker's authored vars. */
+/** What the provisioning refusals read: the run's values and the Worker's composed vars and bindings. */
 export interface ProvisioningExposure {
 	readonly secret: string
 	readonly provisioningUrl: string | undefined
-	readonly declaredSecrets: readonly string[]
-	readonly declaredVars: readonly string[]
 	readonly secrets: Readonly<Record<string, string>>
 	readonly vars: Readonly<Record<string, string>>
 	readonly workerVars: Readonly<Record<string, unknown>>
@@ -189,16 +153,17 @@ export interface ProvisioningExposure {
 }
 
 /**
- * The provisioning URL stays in the runner. Its secret is never declared for the Worker (`pipeline.secrets` or
- * `pipeline.vars`), nor named by a Worker variable or binding; and its value, or its password raw or percent-decoded,
- * is under no other secret, variable or Worker variable. Every refusal names the variable, never a value.
+ * The provisioning URL stays in the runner. Its secret is named by no Worker variable or binding (a name in
+ * `pipeline.secrets` or `pipeline.vars` is refused with the config's `database`, `configDatabase`); and its value, or its
+ * password raw or percent-decoded, is under no other secret, variable or Worker variable. Every refusal names the
+ * variable, never a value.
  */
 export const assertProvisioningCredentialKept = (exposure: ProvisioningExposure): void => {
 	const { secret } = exposure
-	const named = [...exposure.declaredSecrets, ...exposure.declaredVars, ...Object.keys(exposure.workerVars), ...exposure.bindings]
+	const named = [...Object.keys(exposure.workerVars), ...exposure.bindings]
 	if (named.includes(secret)) {
 		throw new Error(
-			`cloudflare: \`${secret}\` holds the database's provisioning URL (\`database.provisioningSecret\`), which never reaches the Worker; drop it from \`pipeline.secrets\`, \`pipeline.vars\` and the Worker's variables and bindings`,
+			`cloudflare: \`${secret}\` holds the database's provisioning URL (\`database.provisioningSecret\`), which never reaches the Worker; drop it from the Worker's variables and bindings`,
 		)
 	}
 	const url = exposure.provisioningUrl
