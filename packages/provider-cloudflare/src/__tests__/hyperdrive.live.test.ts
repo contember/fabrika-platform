@@ -53,7 +53,7 @@ import { join, resolve } from 'node:path'
 import { findHyperdriveConfig, hyperdriveConfigs, PENDING_HYPERDRIVE_ID, SMART_PLACEMENT, writeHyperdriveConfig } from '../database'
 import { CF_API, cloudflareResult, type WorkerSecretsOptions } from '../worker-secrets'
 import type { LiveWorkload } from './helpers/hyperdrive-live-iam'
-import type { HyperdriveProbeReport } from './helpers/hyperdrive-probe'
+import type { BindingExposure, HyperdriveProbeReport } from './helpers/hyperdrive-probe'
 
 const ACCOUNT_VAR = 'FABRIKA_LIVE_CF_ACCOUNT_ID'
 const TOKEN_VAR = 'FABRIKA_LIVE_CF_API_TOKEN'
@@ -137,7 +137,7 @@ export default defineApp({ id: '${APP}', database: { kind: 'postgres', provision
  */
 const liveEntry = (workloads: readonly LiveWorkload[]): string =>
 	`import entry, { FabrikaApplication as JobObject, FabrikaService, FabrikaServiceEgress } from './fabrika/entry.generated'
-import { hyperdriveProbe } from ${JSON.stringify(PROBE)}
+import { bindingExposure, hyperdriveProbe } from ${JSON.stringify(PROBE)}
 import { liveIam } from ${JSON.stringify(LIVE_IAM)}
 const iam = liveIam(${JSON.stringify(ISSUER)}, ${JSON.stringify(`${APP}@${ENVIRONMENT}`)}, ${JSON.stringify(workloads)})
 const withIam = (env) => ({ ...env, IAM: iam })
@@ -148,6 +148,10 @@ export default {
 		if (new URL(request.url).pathname === '/__live/probe') {
 			if (request.headers.get('x-live-probe') !== env.FABRIKA_PROXY_SECRET) return new Response(null, { status: 404 })
 			return Response.json(await hyperdriveProbe(env.${CLOUDFLARE_DATABASE_BINDING}.connectionString, '${SCHEMA}'))
+		}
+		if (new URL(request.url).pathname === '/__live/exposure') {
+			if (request.headers.get('x-live-probe') !== env.FABRIKA_PROXY_SECRET) return new Response(null, { status: 404 })
+			return Response.json(await bindingExposure(env.${CLOUDFLARE_DATABASE_BINDING}, request.headers.get('x-live-origin-sha256') ?? ''))
 		}
 		return entry.fetch(request, withIam(env), ctx)
 	},
@@ -337,6 +341,7 @@ describe.skipIf(live === null)('an application on Postgres through Hyperdrive, a
 			provisioned = true
 			const database = await provisionApplicationDatabase({
 				provisioningUrl,
+				provisioningSecret: URL_VAR,
 				appId: APP,
 				environment: { installation: 'live.invalid', app: APP, environment: ENVIRONMENT },
 				// As the deployer names them: after the remote environment, which has no name prefix here.
@@ -383,6 +388,13 @@ describe.skipIf(live === null)('an application on Postgres through Hyperdrive, a
 			const read = await cloudflareResult(api, 'reading the config', `${configsUrl}/${id}`, { method: 'GET', codesOnly: true, signal: signal() })
 			console.info(`hyperdrive.live: the read-back carries ${JSON.stringify(Object.keys(field(read, 'origin') ?? {}).sort())} of its origin`)
 			expect(field(field(read, 'origin'), 'password')).toBeUndefined()
+			// The leg from Hyperdrive to the origin: the deploy sends no TLS setting, so this is Cloudflare's default. `mtls`
+			// holds certificate ids and a mode, no secret; anything but a TLS mode would send the runtime role's password in
+			// plain text.
+			const mtls = field(read, 'mtls')
+			const originTls = field(mtls, 'sslmode')
+			console.info(`hyperdrive.live: the origin TLS the config reads back with: mtls ${mtls === undefined ? 'absent' : JSON.stringify(mtls)}`)
+			expect(originTls === undefined || originTls === 'require' || originTls === 'verify-ca' || originTls === 'verify-full').toBe(true)
 			// A PUT without the password: does Hyperdrive keep the stored one, or refuse?
 			const { password: _password, ...withoutPassword } = origin
 			const partial = await outcome(() =>
@@ -494,6 +506,18 @@ describe.skipIf(live === null)('an application on Postgres through Hyperdrive, a
 				const report: HyperdriveProbeReport = await response.json()
 				return report
 			}
+			// The binding hands the Worker Hyperdrive's own credential, never the origin's: the derived runtime password stays
+			// out of the Worker. Compared inside it by SHA-256, so neither value is sent back or printed.
+			const exposure = await globalThis.fetch(`${workerOrigin}/__live/exposure`, {
+				headers: { 'x-live-probe': proxySecret, 'x-live-origin-sha256': new Bun.CryptoHasher('sha256').update(origin.password).digest('hex') },
+				redirect: 'manual',
+			})
+			if (!exposure.ok) throw new Error(`the exposure probe answered ${exposure.status}`)
+			const exposed: BindingExposure = await exposure.json()
+			console.info(`hyperdrive.live: the binding's ${exposed.checked.join(', ')} compared with the origin password: ${exposed.exposes.length} match(es)`)
+			expect(exposed.checked).toContain('password')
+			expect(exposed.checked).toContain('connectionString')
+			expect(exposed.exposes).toEqual([])
 			const roundTrips: number[] = []
 			const reports: HyperdriveProbeReport[] = []
 			for (let attempt = 0; attempt < 3; attempt++) {

@@ -183,3 +183,36 @@ export async function hyperdriveProbe(connectionString: string, expected: string
 		await client.end({ timeout: 5 })
 	}
 }
+
+/** Which of the binding's credential fields carry the origin's password, compared by SHA-256: neither value leaves the Worker. */
+export interface BindingExposure {
+	/** The fields the binding had as strings, in this order: `connectionString` is compared by its password, raw and decoded. */
+	readonly checked: readonly string[]
+	readonly exposes: readonly string[]
+}
+
+const sha256 = async (value: string): Promise<string> =>
+	Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(value))), (byte) => byte.toString(16).padStart(2, '0'))
+		.join('')
+
+export async function bindingExposure(binding: unknown, originSha256: string): Promise<BindingExposure> {
+	const checked: string[] = []
+	const exposes: string[] = []
+	for (const name of ['connectionString', 'user', 'password', 'host', 'database']) {
+		const value: unknown = typeof binding === 'object' && binding !== null ? Reflect.get(binding, name) : undefined
+		if (typeof value !== 'string') continue
+		checked.push(name)
+		const candidates = [value]
+		if (name === 'connectionString') {
+			try {
+				const password = new URL(value).password
+				candidates.push(password, decodeURIComponent(password))
+			} catch {
+				// Not a URL: the whole string was compared.
+			}
+		}
+		const hashes = await Promise.all(candidates.map(sha256))
+		if (originSha256 === '' || hashes.includes(originSha256)) exposes.push(name)
+	}
+	return { checked, exposes }
+}
