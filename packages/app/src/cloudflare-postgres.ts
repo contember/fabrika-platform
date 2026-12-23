@@ -12,8 +12,9 @@ import { timingSafeEqual } from 'node:crypto'
 import type { ContractWorker } from './cloudflare.js'
 import { ALARM_RETRY_MS, ALARM_SLACK_MS, type ImplementationLoader, runScheduled, TICK_HEADER } from './cloudflare/application.js'
 import {
+	JOB_ATTEMPT_CONNECTIONS,
+	JOB_ATTEMPTS_PER_ALARM,
 	JOB_CONTROL_CONNECTIONS,
-	JOB_WORK_CONNECTIONS,
 	jobObject,
 	notifyWake,
 	POSTGRES_ALARM_REFRESH_MS,
@@ -293,9 +294,9 @@ export class FabrikaJobObject {
 
 	/**
 	 * One alarm: the startup repair once per instance, then per job a crashed holder reaped and the lease taken for a due
-	 * wake (or the pending flag set for the run holding it). The runs are handed to the event, not awaited: a long job
-	 * would hold back every other wake. No wake is consumed here, only by its run's finish. Last, the alarm is armed from
-	 * the database.
+	 * wake (or the pending flag set for the run holding it), until `JOB_ATTEMPTS_PER_ALARM` runs started; the jobs after
+	 * that are the next alarm's. The run is handed to the event, not awaited: a long job would hold back every other wake.
+	 * No wake is consumed here, only by its run's finish. Last, the alarm is armed from the database.
 	 *
 	 * The alarm's own statements project nothing: before a take holds the lease, the wake it takes is still due, and a
 	 * projection of it would lower the alarm to now, which the arm cannot raise. The arm reads what they left instead.
@@ -310,14 +311,21 @@ export class FabrikaJobObject {
 				await this.#clock.wait(early, new AbortController().signal)
 			}
 			// A job whose lease is held past its expiry but which the contract no longer declares is reaped too.
+			let started = 0
 			for (const job of [...scheduler.jobs, ...(await scheduler.orphans())]) {
+				// The rest wait for the next alarm, which the arm below sets to now while one of them is due
+				// (`JOB_ATTEMPTS_PER_ALARM`).
+				if (started >= JOB_ATTEMPTS_PER_ALARM) {
+					break
+				}
 				const taken = await scheduler.take(job)
 				if (taken.reaped) {
 					event.track(scheduler.crashed(job))
 				}
 				const fence: LeaseFence | null = taken.fence
 				if (fence !== null) {
-					event.track(event.run(() => runScheduled(scheduler, job, fence, this.#clock)))
+					started++
+					event.track(event.runAttempt(() => runScheduled(scheduler, job, fence, this.#clock)))
 				}
 			}
 		})
@@ -392,8 +400,8 @@ export class FabrikaJobObject {
 	}
 
 	/**
-	 * An event of this object: its clients, and a projection that lowers its own alarm. The job attempts it starts get a
-	 * client of their own, so the statements that stop or finish them always have a connection (`JOB_WORK_CONNECTIONS`).
+	 * An event of this object: its control client, and a projection that lowers its own alarm. The job run it starts gets
+	 * a client of its own (`runAttempt`), so the statements that stop or finish it always have a connection.
 	 */
 	#event(app: ContractApp): PostgresEvent {
 		const application = this.#application
@@ -403,7 +411,7 @@ export class FabrikaJobObject {
 		return new PostgresEvent(
 			application.connect(this.#env, JOB_CONTROL_CONNECTIONS),
 			(transaction) => this.#projected(app, transaction),
-			application.connect(this.#env, JOB_WORK_CONNECTIONS),
+			{ openAttempt: () => application.connect(this.#env, JOB_ATTEMPT_CONNECTIONS) },
 		)
 	}
 

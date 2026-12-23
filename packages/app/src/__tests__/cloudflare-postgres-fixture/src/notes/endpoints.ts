@@ -1,6 +1,7 @@
 // A write that kicks the job, a write that throws after it wrote, a write that puts a file, a read, a public procedure a
 // test holds, the job `tally` that counts the notes (due at 03:00 UTC, so only a kick or a test's alarm runs it while a
-// test runs), and a relay whose step records a ping, which the Worker runs itself (ADR-0100).
+// test runs), jobs that a test holds or co-schedules, and relays whose step records a ping, which the Worker runs itself
+// (ADR-0100).
 
 import { z } from 'zod/v4'
 import { app } from '../app-kit'
@@ -67,6 +68,25 @@ export const stall2 = stall()
 export const stall3 = stall()
 export const stall4 = stall()
 
+/**
+ * A job that reads `ctx.db` inside its `ctx.transaction`: the read is a statement of its own, so the attempt holds a
+ * second connection while its transaction holds the first. `inside`, which a test holds until every such attempt is in
+ * its transaction, runs between the two. Due at 03:00 UTC, so only a test's wakes run them.
+ */
+const nested = () =>
+	app.cron('0 3 * * *', { actions: ['notes.read', 'notes.write'] }).handle(async ({ ctx }) => {
+		const world = cfpgDeps.get()
+		await ctx.transaction(async (tx) => {
+			await tx.db.app('notes.write').pings.insert({})
+			await world.inside?.()
+			const page = await ctx.db.app('notes.read').pings.list()
+			world.runs.push({ job: 'nested', notes: page.items.length })
+		})
+	})
+export const nested1 = nested()
+export const nested2 = nested()
+export const nested3 = nested()
+
 const ping = app.step({ input: z.strictObject({}), output: z.strictObject({ pings: z.int() }) }).handle(async ({ ctx }) => {
 	await ctx.db.app('notes.write').pings.insert({})
 	return { pings: (await ctx.db.app('notes.read').pings.list()).items.length }
@@ -78,3 +98,14 @@ export const hook = app.relay('/hook', {
 	steps: { ping },
 	limits: { maxBytes: 1024, timeoutMs: 5_000 },
 }).handle(async ({ ctx }) => new Response(JSON.stringify(await ctx.run.ping({})), { status: 200, headers: { 'Content-Type': 'application/json' } }))
+
+/** More steps at once than a request's client has connections: each holds one in its own transaction and needs no other. */
+export const fanout = app.relay('/fanout', {
+	methods: ['POST'],
+	actions: ['notes.read', 'notes.write'],
+	steps: { ping },
+	limits: { maxBytes: 1024, timeoutMs: 5_000 },
+}).handle(async ({ ctx }) => {
+	const answers = await Promise.all([1, 2, 3, 4, 5, 6].map(() => ctx.run.ping({})))
+	return new Response(JSON.stringify({ steps: answers.length }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+})

@@ -235,8 +235,8 @@ by type.
 - **Every reserved connection runs unprepared** (`prepare: false` over whatever Kysely asks): the pooler hands each
   transaction another origin connection, which would not hold a statement prepared on the last one.
 - **The client is opened with `HYPERDRIVE_CLIENT_OPTIONS` and at most `HYPERDRIVE_CLIENT_MAX` (3) connections.** A Worker
-  invocation holds at most six open connections, shared with its `fetch`es and bindings, so the client leaves half to
-  them. `fetch_types` stays on: postgres.js (pinned at 3.4.11) never resolves `reserve()` on a pool without an open
+  invocation holds at most six open connections, shared with its `fetch`es and bindings, so an event's clients leave
+  half to them (the job object's alarm splits its three: `@fabrika/app`'s `JOB_*_CONNECTIONS`). `fetch_types` stays on: postgres.js (pinned at 3.4.11) never resolves `reserve()` on a pool without an open
   connection when it is off (porsager/postgres#1219), and Kysely reserves every connection. Every built-in array type is
   kept as text and decoded by the engine as Bun.SQL decodes it (`ARRAY_ELEMENTS`; any other built-in array, `uuid[]` or a
   range, as an array of its elements' text, as there), because postgres.js's own array decoding reads a `NULL` element

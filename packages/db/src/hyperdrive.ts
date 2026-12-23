@@ -146,13 +146,16 @@ const asIs = (raw: string): string => raw
 const textParameter = (to: number): PostgresJsType => Object.freeze({ to, from: [], serialize: parameterText, parse: asIs })
 
 /**
- * The most connections one event's postgres.js client opens: `postgres(url, { max: HYPERDRIVE_CLIENT_MAX, ... })`.
+ * The most Hyperdrive connections one event opens: a Worker's request on one client,
+ * `postgres(url, { max: HYPERDRIVE_CLIENT_MAX, ... })`; the job object's alarm on a control client and one job run's
+ * client, which add up to it (`JOB_*_CONNECTIONS` in `@fabrika/app`'s `cloudflare/postgres-runtime.ts`).
  * A Worker invocation may hold at most six simultaneous open connections, and that limit is shared by every outbound
  * connection the event makes: a `fetch`, a service binding, a cache or KV read, and each Hyperdrive socket. An event
- * past it queues its next connection until one closes, so a client that could take five or six would stall the
- * outbound calls a handler makes while its transaction is open (a webhook, a mail, an object read) behind its own
- * Postgres sockets. Three leaves the other half to them. One invocation's transaction holds one connection; the rest
- * serve the reads and fixed statements that run beside it (a lease renewal, a cancel).
+ * past it queues its next connection until one closes, and a postgres.js socket stays open until its client ends, so
+ * a client that could take five or six would stall the outbound calls a handler makes while its transaction is open (a
+ * webhook, a mail, an object read) behind its own Postgres sockets. Three leaves the other half to them. A request's
+ * invocation, and each relay step, runs in one transaction that holds one connection and needs no other, so any number
+ * of them queue on three without waiting on each other.
  */
 export const HYPERDRIVE_CLIENT_MAX = 3
 

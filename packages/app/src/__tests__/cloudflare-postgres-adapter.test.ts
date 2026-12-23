@@ -36,7 +36,7 @@ import {
 } from '../cloudflare-postgres'
 import { HYPERDRIVE_CLIENT_MAX } from '../cloudflare-postgres'
 import { ALARM_RETRY_MS, TICK_HEADER } from '../cloudflare/application'
-import { connectHyperdrive, JOB_CONTROL_CONNECTIONS, JOB_WORK_CONNECTIONS } from '../cloudflare/postgres-runtime'
+import { connectHyperdrive, JOB_ATTEMPT_CONNECTIONS, JOB_ATTEMPTS_PER_ALARM, JOB_CONTROL_CONNECTIONS } from '../cloudflare/postgres-runtime'
 import { JOB_LIMITS } from '../contract/defaults'
 import { type JobClock, SEGMENT_FINISH_RESERVE_MS } from '../jobs/runner'
 import { type CfpgApp, cfpgApp } from './cloudflare-postgres-fixture/src/app'
@@ -353,6 +353,36 @@ async function until(condition: () => Promise<boolean>, ms = 10_000): Promise<vo
 	}
 }
 
+/** Writes a wake due now for each of `jobs`, behind the framework's back. */
+async function dueNow(jobs: readonly string[]): Promise<void> {
+	const now = Date.now()
+	await admin((sql) =>
+		sql.unsafe(
+			`insert into ${SCHEMA}.fabrika_wakes (id, job, due_at, reason) select gen_random_uuid(), job, ${now}, 'claim' from unnest($1::text[]) as job`,
+			[jobs],
+		)
+	)
+}
+
+/**
+ * Fires the job object's alarm once per job of `jobs`, each due now: an alarm starts `JOB_ATTEMPTS_PER_ALARM` runs and
+ * leaves the rest due, so its arm sets the next alarm to now. Answers the clients each alarm opened.
+ */
+async function startRuns(target: Deployed, jobs: readonly string[]): Promise<OpenedClient[][]> {
+	const opened: OpenedClient[][] = []
+	for (let started = 0; started < jobs.length; started += JOB_ATTEMPTS_PER_ALARM) {
+		const before = target.clients.length
+		target.state.alarm = null
+		await target.object.alarm()
+		opened.push(target.clients.slice(before))
+		if (started + JOB_ATTEMPTS_PER_ALARM < jobs.length) {
+			// More due jobs than this alarm started: the next alarm is due at once.
+			expect(target.state.alarm ?? Number.POSITIVE_INFINITY).toBeLessThanOrEqual(Date.now())
+		}
+	}
+	return opened
+}
+
 /** Runs `work` with the process environment restored afterwards: a boot scrubs every FABRIKA_* variable from it. */
 const inProcess = (work: () => Promise<void>) => () => keepingProcessEnvironment(work)
 
@@ -504,6 +534,29 @@ describe.skipIf(!hasPostgres)('relays and the object name', () => {
 			expect(await rows(`select created_by from ${SCHEMA}.pings`)).toHaveLength(2)
 			// Only the isolate's start notice reached the job object; no step call did.
 			expect(target.sent.map((request) => new URL(request.url).pathname)).toEqual([WAKE_PATH])
+			expect(target.clients.every((client) => client.ended)).toBe(true)
+		}),
+	)
+
+	test(
+		"a relay's steps, more at once than a request's client has connections, each in its own transaction, all complete",
+		inProcess(async () => {
+			const target = deploy()
+			const answer = await target.worker.fetch(
+				new Request(`${ORIGIN}/fanout/ping`, {
+					method: 'POST',
+					headers: { [ENDPOINT_HEADER]: endpointHeaderFor(target.served.implementation, 'POST', '/fanout/ping') ?? '' },
+					body: '{}',
+				}),
+				target.env,
+				target.exec,
+			)
+			expect(answer.status).toBe(200)
+			expect(await answer.json()).toEqual({ steps: 6 })
+			await target.settled()
+			expect(await rows(`select id from ${SCHEMA}.pings`)).toHaveLength(6)
+			const requestClients = target.clients.filter((client) => client.max === HYPERDRIVE_CLIENT_MAX)
+			expect(requestClients).toHaveLength(1)
 			expect(target.clients.every((client) => client.ended)).toBe(true)
 		}),
 	)
@@ -730,7 +783,7 @@ describe.skipIf(!hasPostgres)('the job object', () => {
 	)
 
 	test(
-		'more due jobs than connections, each held on a lock past its deadline: the timeout still cancels every one',
+		'more due jobs than an alarm runs, each held on a lock past its deadline: the timeout still cancels every one',
 		inProcess(async () => {
 			const clock = virtualClock()
 			const target = deploy({ clock })
@@ -738,26 +791,21 @@ describe.skipIf(!hasPostgres)('the job object', () => {
 			await target.object.alarm()
 			await target.settled()
 			const stalls = ['stall1', 'stall2', 'stall3', 'stall4']
-			const now = Date.now()
-			await admin((sql) =>
-				sql.unsafe(
-					`insert into ${SCHEMA}.fabrika_wakes (id, job, due_at, reason) select gen_random_uuid(), job, ${now}, 'claim' from unnest($1::text[]) as job`,
-					[stalls],
-				)
-			)
+			await dueNow(stalls)
 			// The lock every run's insert waits on, held by the test until the end.
 			const holder = new SQL({ url, adapter: 'postgres', max: 1 })
 			const locked = await holder.reserve()
 			try {
 				await locked.unsafe('begin')
 				await locked.unsafe(`lock table ${SCHEMA}.pings in access exclusive mode`)
-				target.state.alarm = null
-				await target.object.alarm()
-				// Every work connection waits on the lock: the attempts hold them all.
-				await until(async () => (await lockWaiters()) === JOB_WORK_CONNECTIONS)
-				const alarmClients = target.clients.slice(-2).map((client) => client.max).sort()
-				expect(alarmClients).toEqual([JOB_CONTROL_CONNECTIONS, JOB_WORK_CONNECTIONS].sort())
-				expect(JOB_CONTROL_CONNECTIONS + JOB_WORK_CONNECTIONS).toBe(HYPERDRIVE_CLIENT_MAX)
+				const opened = await startRuns(target, stalls)
+				// Each alarm opened its control client and one run's client, no more than an event's share of connections.
+				for (const alarm of opened) {
+					expect(alarm.map((client) => client.max).sort()).toEqual([JOB_ATTEMPT_CONNECTIONS, JOB_CONTROL_CONNECTIONS].sort())
+				}
+				expect(JOB_CONTROL_CONNECTIONS + JOB_ATTEMPTS_PER_ALARM * JOB_ATTEMPT_CONNECTIONS).toBe(HYPERDRIVE_CLIENT_MAX)
+				// Every run waits on the lock, each on its own client.
+				await until(async () => (await lockWaiters()) === stalls.length)
 				// Each attempt's deadline passes, not yet its segment's: the runner cancels what it holds, then finishes.
 				clock.advance(JOB_LIMITS.timeoutMs - SEGMENT_FINISH_RESERVE_MS)
 				await until(async () => (await lockWaiters()) === 0)
@@ -778,6 +826,38 @@ describe.skipIf(!hasPostgres)('the job object', () => {
 		30_000,
 	)
 
+	for (const count of [2, 3]) {
+		test(
+			`${count} co-scheduled jobs, each reading ctx.db inside its ctx.transaction while all are in theirs, complete`,
+			inProcess(async () => {
+				const target = deploy()
+				await target.object.alarm()
+				await target.settled()
+				const jobs = ['nested1', 'nested2', 'nested3'].slice(0, count)
+				// Every attempt waits inside its transaction until all of them are in theirs; only then does each read.
+				let arrived = 0
+				const all = Promise.withResolvers<void>()
+				target.world.inside = async () => {
+					if (++arrived === count) all.resolve()
+					await all.promise
+				}
+				await dueNow(jobs)
+				await startRuns(target, jobs)
+				const inTime = await Promise.race([target.settled().then(() => true), Bun.sleep(10_000).then(() => false)])
+				expect(inTime).toBe(true)
+				expect(arrived).toBe(count)
+				expect(target.world.runs.filter((run) => run.job === 'nested')).toHaveLength(count)
+				const leases = await rows<{ holder: string | null; last_status: string | null }>(
+					`select holder, last_status from ${SCHEMA}.fabrika_job_leases where job in (${jobs.map((job) => `'${job}'`).join(', ')})`,
+				)
+				expect(leases).toEqual(Array.from({ length: count }, () => ({ holder: null, last_status: 'succeeded' })))
+				expect(await rows(`select id from ${SCHEMA}.pings`)).toHaveLength(count)
+				expect(target.clients.every((client) => client.ended)).toBe(true)
+			}),
+			30_000,
+		)
+	}
+
 	test(
 		'an attempt held past its deadline after it kicked another job holds no kick row: the control statements never wait on it',
 		inProcess(async () => {
@@ -785,14 +865,8 @@ describe.skipIf(!hasPostgres)('the job object', () => {
 			const target = deploy({ clock })
 			await target.object.alarm()
 			await target.settled()
-			const now = Date.now()
-			// Two, one per work connection, so both are in their transaction, past `stall1`'s kick, when they wait.
-			await admin((sql) =>
-				sql.unsafe(
-					`insert into ${SCHEMA}.fabrika_wakes (id, job, due_at, reason) select gen_random_uuid(), job, ${now}, 'claim' from unnest($1::text[]) as job`,
-					[['stall1', 'stall2']],
-				)
-			)
+			// Two, each in its transaction, past `stall1`'s kick, when they wait.
+			await dueNow(['stall1', 'stall2'])
 			const holder = new SQL({ url, adapter: 'postgres', max: 1 })
 			const locked = await holder.reserve()
 			// The runtime role, as the alarm's control connection: it gives up rather than wait on a lock.
@@ -804,9 +878,8 @@ describe.skipIf(!hasPostgres)('the job object', () => {
 			try {
 				await locked.unsafe('begin')
 				await locked.unsafe(`lock table ${SCHEMA}.pings in access exclusive mode`)
-				target.state.alarm = null
-				await target.object.alarm()
-				await until(async () => (await lockWaiters()) === JOB_WORK_CONNECTIONS)
+				await startRuns(target, ['stall1', 'stall2'])
+				await until(async () => (await lockWaiters()) === 2)
 				// `stall1` kicked `tally` and waits on the lock: its kick is only recorded, so no transaction holds a kick row.
 				expect(await kickRowLocks()).toBe(0)
 				await control.begin(async (sql) => {

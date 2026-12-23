@@ -621,9 +621,11 @@ SQLite.
   alarm takes leases and runs due jobs over Postgres, as Bun's timer does (`kickRuns: 'scheduler'`), and re-arms at most
   `POSTGRES_ALARM_REFRESH_MS` (60 s) ahead while the contract has a job, 30 s after an error. The cron trigger's repair
   tick reaches it as on SQLite. The lease fence and the cancel of a lost lease are the Postgres ones: `pg_backend_pid()`
-  and `transaction_timestamp()` inside the fenced transaction, and `pg_cancel_backend` from another connection. The
-  alarm's job attempts share two of the event's three connections; the take, renewals, cancels and finishes keep the
-  third (`JOB_WORK_CONNECTIONS`), so a timed-out attempt is cancelled even when every attempt's statement still waits.
+  and `transaction_timestamp()` inside the fenced transaction, and `pg_cancel_backend` from another connection. Each
+  alarm starts one job run, whose attempts get a client of two connections of their own (a `ctx.db` read inside
+  `ctx.transaction` needs the second); the take, renewals, cancels and finishes keep a third
+  (`JOB_CONTROL_CONNECTIONS`), so a timed-out attempt is cancelled even while its statement still waits. Other due jobs
+  stay due, and the alarm arms at once for the next (`JOB_ATTEMPTS_PER_ALARM`).
 - **Refused on Postgres.** A private service (the boot fails with its own message, and the deploy refuses it first),
   and every data operation of the ops channel: Control answers data views, maintenance, backups, restore and import
   `OPERATOR_DATABASE`.

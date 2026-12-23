@@ -8,6 +8,8 @@ export interface CfpgWorld {
 	readonly runs: { readonly job: string; readonly notes: number }[]
 	/** Awaited by each run before it counts: a test holds a run here. */
 	hold?: () => Promise<void>
+	/** Awaited by each `nested*` attempt inside its transaction, between its write and its read outside it. */
+	inside?: () => Promise<void>
 }
 
 /** The application variable that names a boot's world. */

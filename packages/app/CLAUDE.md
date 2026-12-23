@@ -1517,9 +1517,13 @@ migrations module: the deployer migrates Postgres
   secret set and `X-Fabrika-Tick`/`X-Fabrika-Relay-Step` dropped. The schema is `app_<app>` of `FABRIKA_IAM_APP_ID`.
 - **`FabrikaJobObject` only schedules** (`kickRuns: 'scheduler'`): a wake notice lowers its alarm, each alarm takes
   leases and runs due jobs, and it re-arms at most `POSTGRES_ALARM_REFRESH_MS` ahead while the contract has a job. It
-  stores nothing, never throws, and answers only the proxy secret. Its event has two clients: job attempts (a frame
-  with a fence, `runsJobAttempt`) share `JOB_WORK_CONNECTIONS`, every other statement keeps `JOB_CONTROL_CONNECTIONS`,
-  so the cancel of a timed-out attempt always has a connection. Never route a lease statement through the work client.
+  stores nothing, never throws, and answers only the proxy secret. An alarm starts at most `JOB_ATTEMPTS_PER_ALARM` (1)
+  run and leaves the other due jobs to the next alarm, which its arm sets to now. Every statement outside an attempt
+  keeps the event's `JOB_CONTROL_CONNECTIONS` client, so the cancel of a timed-out attempt always has a connection; the
+  run's attempts (a frame with a fence, `runsJobAttempt`) get a client of `JOB_ATTEMPT_CONNECTIONS` (2) of their own
+  (`PostgresEvent.runAttempt`), because a job's `ctx.db` read inside its `ctx.transaction` needs a second connection.
+  The three add up to `HYPERDRIVE_CLIENT_MAX`. Never route a lease statement through an attempt's client, and never let
+  two attempts share one.
 - **A private service is refused at boot** (`BootOptions.servicesRefused`); a relay runs in the Worker.
 - The fixture is `src/__tests__/cloudflare-postgres-fixture/`; `cloudflare-postgres-adapter.test.ts` and
   `cloudflare-postgres-runtime.test.ts` (Lopata) need `FABRIKA_TEST_POSTGRES_URL`, and `cloudflare-bundle.test.ts`

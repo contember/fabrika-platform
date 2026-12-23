@@ -213,10 +213,15 @@ Cloudflare's own tools.
   (`pg_cancel_backend`, matched by both, from another connection of the same role) reaches it. Probed locally
   (2026-12-23) under `wrangler dev` 4.170.0 with local Hyperdrive over PostgreSQL 18, and through PgBouncer 1.26.2 in
   transaction mode in CI (`bun run test:pooler`); not yet through Hyperdrive's own pool.
-- **A Worker opens at most six connections at once**, shared with its other outbound calls; the runtime's client takes
-  at most three (`HYPERDRIVE_CLIENT_MAX`). The job object's alarm splits them: its job attempts share two, and the take,
-  the lease renewals, the cancel of a timed-out attempt and the finishes keep the third, so an attempt that holds its
-  connection past its deadline is still cancelled (`JOB_WORK_CONNECTIONS`, `packages/app/src/cloudflare/postgres-runtime.ts`).
+- **A Worker invocation opens at most six connections at once**, shared with its other outbound calls, and a
+  postgres.js socket stays open until its client ends. An event takes at most three Hyperdrive connections
+  (`HYPERDRIVE_CLIENT_MAX`) and leaves three to the application's `fetch`es and bindings. A request takes them on one
+  client: its invocation, and each relay step, is one transaction on one connection. The job object's alarm takes one
+  for the take, the lease renewals, the cancel of a timed-out attempt and the finish, and starts one job run, whose
+  attempts get a client of two: a job's `ctx.db` read inside its `ctx.transaction` is a statement of its own beside the
+  transaction, so an attempt that shared connections with another could wait on it forever. Other due jobs stay due;
+  the alarm arms at once and the next alarm, an invocation of its own, takes the next. 1 + 1 × 2 = 3
+  (`JOB_*_CONNECTIONS`, `JOB_ATTEMPTS_PER_ALARM`, `packages/app/src/cloudflare/postgres-runtime.ts`).
 - **wrangler 4.170.0 accepts `hyperdrive: [{ binding, id }]` and `placement: { mode: 'smart' }`** in a generated
   `wrangler.jsonc` and bundles the `cloudflare-postgres` entry with postgres.js under the `workerd` condition (probed
   with `--dry-run`).

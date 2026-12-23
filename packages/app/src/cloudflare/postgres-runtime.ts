@@ -89,21 +89,37 @@ export function connectHyperdrive(connectionString: string, max: number = HYPERD
 }
 
 /**
- * How the job object's alarm splits the event's `HYPERDRIVE_CLIENT_MAX` connections. The job attempts it starts share
- * `JOB_WORK_CONNECTIONS`, and every statement outside an attempt (the take, a lease renewal, the cancel of a timed-out
- * attempt's statement, the finish) has a connection of its own. On one client, attempts whose statements outlive their
- * deadline (a lock wait, a slow query) held every connection, and the cancel that would stop them queued behind them, so
- * did every other job's renewal and finish: nothing ended them but the server's own timeout. These statements are short
- * and never wait on an attempt's locks, so one connection serves them all:
- * - an attempt's transaction is cancelled before its lease is finished or renewed;
- * - an attempt's `ctx.kick` only records the kick in memory (`kickRecorder`). Its wake, the pending flag
- *   (`markPending`/`takePending` on `fabrika_job_kicks`) and the kicked run come after the attempt committed and its
- *   lease finished, each a statement of its own outside any attempt, and a failed attempt's kicks are dropped. So no
- *   attempt's transaction ever holds a kick row the control connection could wait on (pinned in
- *   `cloudflare-postgres-adapter.test.ts`).
+ * How the job object's alarm spends the event's `HYPERDRIVE_CLIENT_MAX` connections (the Worker's request spends them
+ * on one client). A Workers invocation holds at most six simultaneous open connections, every `fetch`, service binding,
+ * R2 or KV call and Hyperdrive socket counted, and a postgres.js socket stays open until its client ends. So an event
+ * keeps to three database sockets and leaves three to what the application calls out to (a job that streams a `fetch`
+ * body into R2 holds two at once):
+ *
+ *   JOB_CONTROL_CONNECTIONS + JOB_ATTEMPTS_PER_ALARM × JOB_ATTEMPT_CONNECTIONS = 1 + 1 × 2 = 3 = HYPERDRIVE_CLIENT_MAX
+ *
+ * - Control: every statement outside an attempt (the take, a lease renewal, the cancel of a timed-out attempt's
+ *   statement, the finish) runs on one connection of its own. On a client the attempts also used, attempts whose
+ *   statements outlived their deadline (a lock wait, a slow query) held every connection, and the cancel that would stop
+ *   them queued behind them, as did every other job's renewal and finish. These statements are short and never wait on an
+ *   attempt's locks:
+ *   - an attempt's transaction is cancelled before its lease is finished or renewed;
+ *   - an attempt's `ctx.kick` only records the kick in memory (`kickRecorder`). Its wake, the pending flag
+ *     (`markPending`/`takePending` on `fabrika_job_kicks`) and the kicked run come after the attempt committed and its
+ *     lease finished, each a statement of its own outside any attempt, and a failed attempt's kicks are dropped. So no
+ *     attempt's transaction ever holds a kick row the control connection could wait on (pinned in
+ *     `cloudflare-postgres-adapter.test.ts`).
+ * - An attempt: a client of its own, of two connections, opened by its first statement. A job reads `ctx.db` outside
+ *   its `ctx.transaction`, each read a statement of its own, so a read inside the transaction's callback needs a second
+ *   connection while the transaction holds the first, as on Bun's pool. Attempts that shared connections could each hold
+ *   one in a transaction and wait for another, until the server's idle-in-transaction timeout failed them all. The
+ *   attempts of one run (its in-process retries) follow one another, so they share the run's client.
+ * - One attempt per alarm. The alarm takes the lease of one due job and leaves every other due job's wake as it is; the
+ *   arm then finds that wake due and sets the alarm to now, so the next alarm, an invocation with its own connections,
+ *   takes the next job. A long job holds back no other: each runs in the alarm that took it.
  */
-export const JOB_WORK_CONNECTIONS = HYPERDRIVE_CLIENT_MAX - 1
 export const JOB_CONTROL_CONNECTIONS = 1
+export const JOB_ATTEMPT_CONNECTIONS = 2
+export const JOB_ATTEMPTS_PER_ALARM = 1
 
 /** The connection string of the environment's Hyperdrive binding; it is a credential, so no message quotes it. */
 function connectionStringOf(env: Readonly<Record<string, unknown>>): string {
@@ -121,25 +137,50 @@ function connectionStringOf(env: Readonly<Record<string, unknown>>): string {
 
 /**
  * One event of the Worker or the job object: its client, the projection of the wakes its writes change, and the work it
- * handed to `waitUntil`, which its client outlives.
+ * handed to `waitUntil`, which its client outlives. A job run's scope (`runAttempt`) is an event too, sharing its
+ * parent's client and giving the run's attempts a client of their own.
  */
 export class PostgresEvent {
-	/** Every statement's client; in the job object's alarm, every statement outside a job attempt's. */
+	/** Every statement's client; in a job run's scope, every statement outside the run's attempts. */
 	readonly client: PostgresEventClient
-	/** The job attempts' own client, when the event runs jobs (`JOB_WORK_CONNECTIONS`); `null` shares `client`. */
+	/** A job run's attempts' own client, in its scope (`runAttempt`); `null` elsewhere. */
 	readonly #work: PostgresEventClient | null
+	/** Opens a job run's attempt client; `null` on an event that runs no job. */
+	readonly #openAttempt: (() => PostgresEventClient) | null
 	readonly #project: (transaction: Session) => Promise<void>
 	readonly #tracked = new Set<Promise<void>>()
 
-	constructor(client: PostgresEventClient, project: (transaction: Session) => Promise<void>, work: PostgresEventClient | null = null) {
+	constructor(
+		client: PostgresEventClient,
+		project: (transaction: Session) => Promise<void>,
+		jobs: { readonly openAttempt?: () => PostgresEventClient; readonly work?: PostgresEventClient } = {},
+	) {
 		this.client = client
 		this.#project = project
-		this.#work = work
+		this.#openAttempt = jobs.openAttempt ?? null
+		this.#work = jobs.work ?? null
 	}
 
-	/** The client a statement runs on: a job attempt's on the work client, when there is one, everything else on `client`. */
+	/** The client a statement runs on: a job attempt's on its run's client, in a run's scope, everything else on `client`. */
 	clientForStatement(): PostgresEventClient {
 		return this.#work !== null && runsJobAttempt() ? this.#work : this.client
+	}
+
+	/**
+	 * Runs one job run in a scope of its own: its attempts' statements on a client of `JOB_ATTEMPT_CONNECTIONS` opened for
+	 * it, every other statement on this event's client. The run's client ends once the run and the work it handed on
+	 * settled; this event's client is not the scope's to end.
+	 */
+	async runAttempt(run: () => Promise<void>): Promise<void> {
+		if (this.#openAttempt === null) {
+			throw new Error("this event runs no job: only the job object's alarm opens a job run's client")
+		}
+		const scope = new PostgresEvent(this.client, this.#project, { work: this.#openAttempt() })
+		try {
+			await scope.run(run)
+		} finally {
+			await scope.end()
+		}
 	}
 
 	/** `BootOptions.projectWakes` of the event: it runs in the transaction of every change of a wake or a lease. */
@@ -169,16 +210,15 @@ export class PostgresEvent {
 		}
 	}
 
-	/** Ends the client once the tracked work settled; never rejects. */
+	/** Ends the client once the tracked work settled (a run's scope ends only its run's client); never rejects. */
 	async end(): Promise<void> {
 		await this.settled()
-		for (const client of this.#work === null ? [this.client] : [this.#work, this.client]) {
-			try {
-				await client.end({ timeout: CLIENT_END_TIMEOUT_S })
-			} catch {
-				// A driver error may quote the connection string.
-				console.error("fabrika: an event's database client did not end cleanly: driver_failed")
-			}
+		const client = this.#work ?? this.client
+		try {
+			await client.end({ timeout: CLIENT_END_TIMEOUT_S })
+		} catch {
+			// A driver error may quote the connection string.
+			console.error("fabrika: an event's database client did not end cleanly: driver_failed")
 		}
 	}
 }
