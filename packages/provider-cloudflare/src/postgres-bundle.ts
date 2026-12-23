@@ -1,4 +1,4 @@
-// A Postgres environment's migrations as data (ADR-0086, D1 of the Hyperdrive sprint): the application's own
+// A Postgres environment's migrations as data (ADR-0086, ADR-0065 §10): the application's own
 // `db/migrations/*.sql`, and the framework's tables at the release the APPLICATION pins (ADR-0062: the platform serves
 // older framework releases, so its own copy of them is not the application's). The build sandbox reads both from the
 // checkout and copies them into its output; the deploy applies the copy with the platform's own code.

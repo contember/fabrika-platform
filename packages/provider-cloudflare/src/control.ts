@@ -569,7 +569,7 @@ export const createCloudflareControlProvider = (options: CloudflareControlOption
 	// The application's Worker forwards each request to its Durable Object with the environment's proxy secret.
 	applicationHopSecret: true,
 	// The environment's object serves Control's ops requests from the release that gets the composed row. An environment
-	// on Postgres has none (sprint D3): its object only schedules jobs, and its database is its operator's to back up.
+	// on Postgres has none (ADR-0065 §10): its object only schedules jobs, and its database is its operator's to back up.
 	opsChannel: (access) => accessStorage(access) === 'sqlite' && servesOps(applicationRelease(access)),
 	// From the release whose object holds the barrier; the 0.9.0 prereleases before it serve only `inspect`.
 	dataOperations: (access) =>

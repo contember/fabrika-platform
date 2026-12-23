@@ -327,7 +327,7 @@ export const buildCloudflareBundle = async (options: CloudflareBuildOptions): Pr
 		sourceMapsIncomplete = await copySourceMaps(dir, join(options.outDir, BUILD_SOURCE_MAPS_DIR))
 	}
 
-	// A Postgres environment's migrations, as data the deploy applies with the platform's own code (D1): never the
+	// A Postgres environment's migrations, as data the deploy applies with the platform's own code (ADR-0065 §10): never the
 	// checkout's own `fabrika db migrate`, which would hold the provisioning URL.
 	let postgres: BuildManifest['database']
 	if (database !== null) {

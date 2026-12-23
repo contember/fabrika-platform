@@ -1,4 +1,4 @@
-// The `provision-database` step of a Postgres environment (ADR-0065 §10, D1 of the Hyperdrive sprint): between
+// The `provision-database` step of a Postgres environment (ADR-0065 §10): between
 // `provision-resources` and `deploy-worker`, the runner's own code provisions the application's roles and schema and
 // applies the bundle's migrations over the provisioning URL (`@fabrika/platform-node`), then writes the environment's
 // Hyperdrive config over the runtime role. No checkout code runs here, and the provisioning URL reaches no sandbox, no
@@ -115,7 +115,7 @@ const recorded = async (
 /**
  * Provision the environment's database and write its Hyperdrive config; answers the config's id, or null on a dry run.
  *
- * The password order (review P3) is chosen so that Hyperdrive never holds a password the runtime role does not have:
+ * The password order is chosen so that Hyperdrive never holds a password the runtime role does not have:
  *
  * - No config of that name yet: nothing reaches the database through Hyperdrive, so the runtime role's password is reset
  *   to the derived one (`reset`) and the config is created with it. This is also the environment's first provisioning:

@@ -338,7 +338,7 @@ describe('a Postgres environment deploys', () => {
 		)
 	})
 
-	test('a Postgres environment gets no ops channel (D3)', async () => {
+	test('a Postgres environment gets no ops channel', async () => {
 		const result = await deploy()
 		expect(failure(result)).toBe('')
 		const vars: unknown = typeof rec.deployed[0] === 'object' && rec.deployed[0] !== null ? Reflect.get(rec.deployed[0], 'vars') : undefined
@@ -383,7 +383,7 @@ describe('what a Postgres deploy refuses before anything runs', () => {
 		}
 	})
 
-	test('a private service beside Postgres (D4)', async () => {
+	test('a private service beside Postgres', async () => {
 		const contract: ContractArtifact = {
 			...notesArtifact,
 			services: {

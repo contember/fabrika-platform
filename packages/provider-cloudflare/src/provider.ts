@@ -1620,7 +1620,7 @@ export const createCloudflareDeployer = (options: CloudflareDeployerOptions) => 
 	// An older release's entry exports no object, and a Control older than the runner names no release (ADR-0062).
 	const objectRuntime = run.approved === undefined || (run.approved.framework !== undefined && runsInObject(run.approved.framework))
 	const database = deploymentDatabase(loaded.config, run, platformResources === 'refuse' && contract !== null && objectRuntime)
-	// D4: a private service is not served beside Postgres in the first version.
+	// A private service is not served beside Postgres (ADR-0065 §10).
 	const [service] = Object.keys(contract?.services ?? {})
 	if (database !== null && service !== undefined) {
 		throw new Error(`cloudflare: the contract declares the private service \`${service}\`, which an environment on Postgres does not run yet`)
@@ -1631,7 +1631,7 @@ export const createCloudflareDeployer = (options: CloudflareDeployerOptions) => 
 	const authored = runnerWorkerGraph(loaded.config.resources({ env: run.env, domain: run.domain }))
 	// Only a release Control named pins the entry or serves ops; a local deploy names none and keeps its authored `main`.
 	const release = run.approved?.framework
-	// D3: a Postgres environment has no ops channel; its migrations run in `provision-database`, before the Worker deploys.
+	// A Postgres environment has no ops channel (ADR-0065 §10); its migrations run in `provision-database`, before the Worker deploys.
 	const opsRelease = release !== undefined && servesOps(release) && database === null
 	// Fabrika's own components compose their own proxies; every application gets the platform's. Without a domain no
 	// Custom Domain carries the ops channel, so the proxy gets no ops row (ADR-0069).

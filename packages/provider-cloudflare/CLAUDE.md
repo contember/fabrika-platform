@@ -171,7 +171,7 @@ this one import.
   that name (`provisioningSecretRefusal`) and `buildValuesOf` never hands one to the build. `withApplicationRuntime` binds `FABRIKA_DATABASE` (`CLOUDFLARE_DATABASE_BINDING` of `@fabrika/app/build`) at
   `PENDING_HYPERDRIVE_ID` and Smart Placement; the step writes the real id, and `deploy-worker` refuses a config still
   pending. `assertProvisioningCredentialKept` refuses the URL or its password by value under another name; a private
-  service beside Postgres is refused (D4). `assertNoAccountToken` refuses `CLOUDFLARE_API_TOKEN` in `pipeline.secrets` or
+  service beside Postgres is refused (ADR-0065 §10). `assertNoAccountToken` refuses `CLOUDFLARE_API_TOKEN` in `pipeline.secrets` or
   `pipeline.vars` on every application deploy, local included. `hyperdrive.live.test.ts` probes all of it on a real
   account and cluster.
 - **From `servesOps` the platform composes Control's ops channel** (ADR-0069, `src/provider.ts`): `platformProxied`

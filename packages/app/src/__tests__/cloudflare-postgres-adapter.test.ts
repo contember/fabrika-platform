@@ -81,7 +81,7 @@ async function admin<T>(work: (sql: SQL) => Promise<T>): Promise<T> {
 	}
 }
 
-/** What the deploy's `provision-database` step does (WU3): roles, the marked schema, the migrations, the search_path. */
+/** What the deploy's `provision-database` step does: roles, the marked schema, the migrations, the search_path. */
 async function provision(): Promise<void> {
 	await dropApplicationDatabase(url, APP, 'prod')
 	await provisionApplicationDatabase({

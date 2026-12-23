@@ -74,7 +74,7 @@ const CLIENT_END_TIMEOUT_S = 5
 
 const DAY_MS = 86_400_000
 
-/** The problem a contract that declares a private service boots with on Postgres (sprint D4). */
+/** The problem a contract that declares a private service boots with on Postgres, which runs no private service (ADR-0065 §10). */
 const SERVICES_REFUSED =
 	"the contract declares a private service, which an application on Postgres does not run yet; keep it on the Durable Object's SQLite or drop the service"
 

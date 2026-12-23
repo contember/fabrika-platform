@@ -9,7 +9,7 @@ import { ControlApiError, fail } from './domain'
 export const NO_DEPLOYS = 'restores and relocations are unavailable: this composition does not deploy from a data operation'
 
 /**
- * Why Control serves no data operation of an environment on Postgres through Hyperdrive (sprint D3, D5): no ops channel
+ * Why Control serves no data operation of an environment on Postgres through Hyperdrive (ADR-0065 §10): no ops channel
  * reaches its data, and its cluster is its operator's, who backs it up. A files relocation freezes the environment
  * through its object's maintenance barrier, which such an environment does not have either.
  */

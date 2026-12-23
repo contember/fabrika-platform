@@ -18,7 +18,7 @@ import { platformDatabaseProvisioner } from '../provision-database'
 import { APPROVED_ACCESS_FILE_ENV, DEPLOY_VALUES_FILE_ENV, type RunnerApprovedAccess } from '../runner-protocol'
 import { fakeCloudflareApi } from './helpers/cloudflare-api'
 
-// The two halves of an isolated deploy of a Postgres environment (ADR-0086, D1): the build copies the application's
+// The two halves of an isolated deploy of a Postgres environment (ADR-0086, ADR-0065 §10): the build copies the application's
 // migrations and the framework's at the application's own release as data; the deploy applies that copy with the
 // platform's own code and never runs the checkout's `fabrika db migrate`.
 

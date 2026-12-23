@@ -1197,7 +1197,7 @@ function compareFileAdoptions(changes: Changes, baseline: AccessSnapshot, candid
  * already.
  */
 function compareDataLoss(changes: Changes, baseline: AccessSnapshot, candidate: AccessSnapshot): void {
-	// On Postgres through Hyperdrive no platform backup runs first (sprint D5): the line says whose backups there are.
+	// On Postgres through Hyperdrive no platform backup runs first (ADR-0065 §10): the line says whose backups there are.
 	const backups = candidate.storage === 'postgres' ? `; ${OPERATOR_BACKUPS}` : ''
 	for (const loss of dataLossBeyond(baseline.migrations, candidate)) {
 		const { does, what } = dataLossWords(loss)

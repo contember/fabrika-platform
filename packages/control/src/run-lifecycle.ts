@@ -1331,7 +1331,7 @@ async function deployUnder(
 					+ `Let the ${operation} finish, then deploy the change on its own`,
 			)
 		}
-		// Postgres through Hyperdrive (sprint D5): the cluster is its operator's, who backs it up. Control takes no backup of it,
+		// Postgres through Hyperdrive (ADR-0065 §10): the cluster is its operator's, who backs it up. Control takes no backup of it,
 		// through the migration phase or the provider, and the approval of the data change is the guard on a protected one.
 		const operatorBackups = approvedAccess?.storage === 'postgres'
 		if (deletingFiles.length > 0 && operatorBackups) {

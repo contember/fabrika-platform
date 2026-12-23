@@ -4,7 +4,7 @@
 // the stateless Worker boots the application once per isolate and serves every request itself over the
 // `FABRIKA_DATABASE` Hyperdrive binding, and a small Durable Object (the class and binding names of ADR-0065, so the
 // platform binds it as it binds the SQLite one) runs only the jobs, from its alarm. The database is the operator's: no
-// ops channel, no maintenance barrier, no backup or restore runs here (sprint D3, D5).
+// ops channel, no maintenance barrier, no backup or restore runs here (ADR-0065 §10).
 
 import { OPS_PREFIX, opsRefusal, PROXY_SECRET_HEADER, recordRequestId, RELAY_STEP_HEADER } from '@fabrika/auth-core'
 import type { LeaseFence, Session } from '@fabrika/db/framework'
@@ -57,7 +57,7 @@ export { serviceClasses, type ServiceContainer, type ServiceState } from './clou
  * here too (ADR-0100). A request whose writes left a wake (a kick, a claim) tells the job object afterwards, which lowers
  * its alarm to it; the isolate's first request tells it a wake is due now, which starts the scheduler of a fresh
  * environment. `scheduled` forwards the repair tick to the job object. An ops request is refused: a Postgres environment
- * has no ops channel (sprint D3).
+ * has no ops channel (ADR-0065 §10).
  */
 export function createPostgresContractWorker(load: ImplementationLoader, options: PostgresWorkerOptions = {}): ContractWorker {
 	const application = registerPostgresApplication(load, options)
@@ -244,7 +244,7 @@ export class FabrikaJobObject {
 			return new Response(null, { status: 204 })
 		}
 		if (path.startsWith(OPS_PREFIX)) {
-			// A Postgres environment has no ops channel: its database is the operator's (sprint D3).
+			// A Postgres environment has no ops channel: its database is the operator's (ADR-0065 §10).
 			return opsRefusal()
 		}
 		return new Response(null, { status: 404 })

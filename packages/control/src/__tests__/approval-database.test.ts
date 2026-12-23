@@ -2,7 +2,7 @@
 // records `storage: 'postgres'` from the static read of the root `fabrika.config.ts` and classifies the migrations in
 // Postgres' dialect; an environment without it keeps its snapshot and digest byte for byte. The approval states where
 // the data lives and that its backups are the cluster operator's, a data change on a protected environment waits for a
-// person as on Zerops, and the deploy takes no backup of its own (sprint D3, D5).
+// person as on Zerops, and the deploy takes no backup of its own (ADR-0065 §10).
 
 import type { AccessChangeDto } from '@fabrika/control-contract'
 import { uuidv7 } from '@fabrika/platform'
