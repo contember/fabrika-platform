@@ -19,6 +19,7 @@ Lifecycle (full detail in [`../CLAUDE.md`](../CLAUDE.md)):
 
 ## Active
 
+- [Postgres through Hyperdrive on Cloudflare](sprint-2026-12-23-cloudflare-hyperdrive.md) — a contract application on Cloudflare chooses Postgres over its object's SQLite, rewritten from draft PR #85 on today's main, ending in a live deploy.
 - [An application on a foreign runtime](sprint-2026-12-15-owned-database-runtime.md) — ADR-0098 built far enough for one opted-in application on a Zerops test installation, behind the proxy and IAM, read by a connector.
 - [Platform feedback loops](sprint-2026-11-02-platform-feedback-loops.md) — seven features from [specs](../specs/README.md) that show people and agents what their change did; specs reviewed, starts with the verify-first wave.
 - [Provider-neutral core](sprint-2026-10-23-provider-neutral-core.md) — what is the same on every cloud moves out of the provider packages into Control or a neutral library (ADR-0011).
