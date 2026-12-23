@@ -323,10 +323,11 @@ describe('the Postgres gate (ADR-0065 §10)', () => {
 
 	test('a release at or above the gate without the runtime is refused; one below needs none', async () => {
 		for (const version of [gate, '0.9.0', '1.0.0']) {
-			await expect(assert(version, withoutRuntime)).rejects.toThrow(
+			const gateSource = version === gate ? null : withRuntime
+			await expect(assert(version, withoutRuntime, gateSource)).rejects.toThrow(
 				`v${version} is at or above the Postgres gate ${gate}, but its framework source lacks the Postgres runtime on Cloudflare`,
 			)
-			await expect(assert(version, withRuntime)).resolves.toBeUndefined()
+			await expect(assert(version, withRuntime, gateSource)).resolves.toBeUndefined()
 		}
 		await expect(assert('0.9.0-dev.111', withoutRuntime)).resolves.toBeUndefined()
 	})
@@ -345,6 +346,12 @@ describe('the Postgres gate (ADR-0065 §10)', () => {
 			`the Postgres gate ${gate} names a release already tagged without the Postgres runtime on Cloudflare`,
 		)
 		await expect(assert('0.9.0-dev.111', withRuntime, withRuntime)).resolves.toBeUndefined()
+	})
+	test('a release above the gate refuses an untagged gate, as the storage field gate does', async () => {
+		for (const version of ['0.9.0', '1.0.0']) {
+			await expect(assert(version, withRuntime, null)).rejects.toThrow(`v${version} is above the Postgres gate ${gate}, but no release is tagged at it`)
+		}
+		await expect(assert(gate, withRuntime, null)).resolves.toBeUndefined()
 	})
 })
 

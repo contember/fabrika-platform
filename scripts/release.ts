@@ -432,11 +432,19 @@ export const assertServicesGate = (input: GateInput): Promise<void> =>
  * Control approves Postgres only for a release at or above it, so the release must ship the runtime that reads the
  * binding (review blocker of the Hyperdrive work: a version check that let through a release without the code).
  */
-export const assertPostgresGate = (input: GateInput): Promise<void> =>
-	assertReleaseGate(
+export const assertPostgresGate = async (input: GateInput): Promise<void> => {
+	// As the storage field gate: a release above the gate is validated after the gate's release, so its tag missing means
+	// the version check would let through releases whose predecessor at the gate was never tagged with the runtime.
+	if (input.gateSource === null && compareVersions(input.version, input.gate, 'Postgres gate') > 0) {
+		throw new Error(
+			`${input.tag} is above the Postgres gate ${input.gate}, but no release is tagged at it.\nTag the Postgres runtime first, or move POSTGRES_DATABASE_SINCE up.`,
+		)
+	}
+	await assertReleaseGate(
 		{ name: 'Postgres gate', constant: 'POSTGRES_DATABASE_SINCE', what: 'the Postgres runtime on Cloudflare', markers: POSTGRES_RUNTIME_MARKERS },
 		input,
 	)
+}
 
 /**
  * The storage field ships one release before the Postgres gate, so a platform rolled back from the gate's release still
