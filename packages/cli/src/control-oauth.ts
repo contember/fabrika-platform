@@ -1,9 +1,10 @@
 // The command-line client's OAuth half: `fabrika control auth device` asks IAM for an RFC 8628 device grant that a person
 // approves in the browser, and every later Control call without FABRIKA_CONTROL_KEY refreshes an access token for the
-// one console resource it calls (RFC 8707). The refresh token lives in the credential helper alone, never on stdout.
+// one console resource it calls (RFC 8707). `fabrika agent` runs the same grant at an application (`agent.ts`). The
+// refresh token lives in the credential helper alone, never on stdout.
 //
 // IAM rotates the refresh token on every refresh and treats a second use of a spent one as a replay that revokes the
-// grant. So a refresh runs under a per-origin file lock (lock, `get`, refresh, `store`, unlock), and neither a device
+// grant. So a refresh runs under a file lock per stored grant (lock, `get`, refresh, `store`, unlock), and neither a device
 // code nor a refresh token is sent again after an answer that did not arrive: IAM may have spent it.
 
 import type { RpcFetch } from '@fabrika/app'
@@ -15,14 +16,7 @@ import {
 	type ControlCliPreset,
 	controlCliPresetPaths,
 } from '@fabrika/control-contract'
-import {
-	IAM_ADMIN_GRANT_MAX_LIFETIME_SECONDS,
-	IAM_ADMIN_OAUTH_SCOPE,
-	IAM_ADMIN_RPC_PATH,
-	OAUTH_CLI_GRANT_MAX_LIFETIME_SECONDS,
-	OAUTH_DEVICE_GRANT_LIFETIMES_SECONDS,
-	type OAuthDeviceGrantLifetime,
-} from '@fabrika/iam-contract'
+import { IAM_ADMIN_OAUTH_SCOPE, IAM_ADMIN_RPC_PATH, OAUTH_DEVICE_GRANT_LIFETIMES_SECONDS, type OAuthDeviceGrantLifetime } from '@fabrika/iam-contract'
 import { createHash, randomUUID } from 'node:crypto'
 import { link, mkdir, open, readFile, stat, unlink, writeFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
@@ -35,11 +29,17 @@ export const CREDENTIAL_HELPER_VARIABLE = 'FABRIKA_CONTROL_CREDENTIAL_HELPER'
 /** RFC 8628 §3.4. */
 const DEVICE_CODE_GRANT_TYPE = 'urn:ietf:params:oauth:grant-type:device_code'
 
-const RESTART = 'run `fabrika control auth device` again'
+/** One of IAM's built-in public clients, and the command that obtains a new grant for it, as its refusals name it. */
+export interface GrantClient {
+	readonly id: string
+	readonly login: string
+}
+
+const CONSOLE_CLIENT: GrantClient = { id: OAUTH_CLI_CLIENT_ID, login: '`fabrika control auth device`' }
 
 /** Where the refresh token lives between runs: a command with `get` and `store`, in the style of a git credential helper. */
 export interface CredentialHelper {
-	/** The refresh token stored for `origin`, or null when none is. */
+	/** The refresh token stored under `origin`, a key the helper reads nothing into, or null when none is. */
 	get(origin: string): Promise<string | null>
 	store(origin: string, refreshToken: string): Promise<void>
 }
@@ -192,7 +192,7 @@ export function defaultControlOAuthDependencies(
 	}
 }
 
-interface AuthorizationServer {
+export interface AuthorizationServer {
 	readonly issuer: string
 	readonly tokenEndpoint: string
 	readonly deviceEndpoint: string
@@ -213,6 +213,8 @@ const tokensSchema = z.object({
 	token_type: z.string().regex(/^bearer$/i),
 	expires_in: z.number().int().nonnegative(),
 	refresh_token: z.string().min(1).optional(),
+	/** What the person approved, which may be less than the request. */
+	scope: z.string().optional(),
 })
 /** What is left to keep of a 200 answer the CLI cannot otherwise read: IAM may have rotated the refresh token in it. */
 const rotatedSchema = z.object({ refresh_token: z.string().min(1) })
@@ -249,11 +251,19 @@ async function getJson(url: string, deps: ControlOAuthDependencies): Promise<unk
  * read without following a redirect, and every endpoint must be on the issuer's own origin.
  */
 async function discover(origin: string, deps: ControlOAuthDependencies): Promise<AuthorizationServer> {
-	const resource = `${origin}${CONTROL_RPC_PATH}`
-	const published = protectedResourceSchema.safeParse(await getJson(`${origin}/.well-known/oauth-protected-resource${CONTROL_RPC_PATH}`, deps))
-	if (!published.success || published.data.resource !== resource) {
-		throw new Error(`${origin} publishes no OAuth resource for its RPC: this installation does not serve the command-line client's OAuth`)
-	}
+	return resourceServer(
+		`${origin}${CONTROL_RPC_PATH}`,
+		`${origin} publishes no OAuth resource for its RPC: this installation does not serve the command-line client's OAuth`,
+		deps,
+	)
+}
+
+/** The authorization server that `resource`'s RFC 9728 metadata names; `absent` is the whole message when it publishes none. */
+export async function resourceServer(resource: string, absent: string, deps: ControlOAuthDependencies): Promise<AuthorizationServer> {
+	const { origin, pathname } = new URL(resource)
+	const metadata = `${origin}/.well-known/oauth-protected-resource${pathname === '/' ? '' : pathname}`
+	const published = protectedResourceSchema.safeParse(await getJson(metadata, deps))
+	if (!published.success || published.data.resource !== resource) throw new Error(absent)
 	const issuer = published.data.authorization_servers[0]
 	if (issuer === undefined || credentialOriginOf(issuer) !== issuer) {
 		throw new Error(`${origin} names an authorization server that is not an https origin`)
@@ -324,11 +334,10 @@ export const parseControlCliPreset = (raw: string): ControlCliPreset | null => C
 const lifetimeFlag = (seconds: number): string => seconds < 2 * 86_400 ? `${seconds / 3600}h` : `${seconds / 86_400}d`
 
 /**
- * `--lifetime`: hours (`24h`) or days (`7d`) naming a lifetime IAM offers the command line, an hour at most for `admin`.
- * IAM caps a longer request itself; refusing it here says so before the person is asked.
+ * `--lifetime`: hours (`24h`) or days (`7d`) naming a lifetime IAM offers, `longest` seconds at most. IAM caps a longer
+ * request itself; refusing it here says so before the person is asked.
  */
-export function parseDeviceLifetime(raw: string, admin: boolean): OAuthDeviceGrantLifetime {
-	const longest = admin ? IAM_ADMIN_GRANT_MAX_LIFETIME_SECONDS : OAUTH_CLI_GRANT_MAX_LIFETIME_SECONDS
+export function parseDeviceLifetime(raw: string, longest: number): OAuthDeviceGrantLifetime {
 	const offered = OAUTH_DEVICE_GRANT_LIFETIMES_SECONDS.filter((seconds) => seconds <= longest)
 	const match = /^([1-9][0-9]{0,3})([hd])$/.exec(raw)
 	const seconds = match === null ? null : Number(match[1]) * (match[2] === 'd' ? 86_400 : 3600)
@@ -338,7 +347,7 @@ export function parseDeviceLifetime(raw: string, admin: boolean): OAuthDeviceGra
 }
 
 /** What the person running the command reads about the grant's lifetime. */
-function lifetimeNote(lifetime: OAuthDeviceGrantLifetime | undefined, fallback: string): string {
+export function lifetimeNote(lifetime: OAuthDeviceGrantLifetime | undefined, fallback: string): string {
 	if (lifetime === undefined) return fallback
 	const shorter = OAUTH_DEVICE_GRANT_LIFETIMES_SECONDS.some((seconds) => seconds < lifetime)
 	return shorter ? `It asks for ${lifetimeFlag(lifetime)}; the person who approves may pick a shorter time.` : `It asks for ${lifetimeFlag(lifetime)}.`
@@ -353,6 +362,7 @@ export async function authorizeDevice(request: DeviceGrantRequest, deps: Control
 	const resources = controlCliPresetPaths(request.preset).map((path) => `${request.origin}${path}`)
 	const scope = request.app === undefined ? request.preset : `${request.preset}:${request.app}`
 	await runDeviceGrant(
+		CONSOLE_CLIENT,
 		server,
 		{ scope, resources, lifetime: request.lifetime },
 		request.origin,
@@ -370,6 +380,7 @@ export async function authorizeDevice(request: DeviceGrantRequest, deps: Control
 export async function authorizeAdminDevice(origin: string, deps: ControlOAuthDependencies, lifetime?: OAuthDeviceGrantLifetime): Promise<void> {
 	const server = await discover(origin, deps)
 	await runDeviceGrant(
+		CONSOLE_CLIENT,
 		server,
 		{ scope: IAM_ADMIN_OAUTH_SCOPE, resources: [`${server.issuer}${IAM_ADMIN_RPC_PATH}`], lifetime },
 		server.issuer,
@@ -382,20 +393,34 @@ export async function authorizeAdminDevice(origin: string, deps: ControlOAuthDep
 	)
 }
 
-/** Start a device grant, tell the person where to approve it, poll until they do, and store its refresh token under `storeOrigin`. */
-async function runDeviceGrant(
+/** What a device start asks for. */
+export interface DeviceGrantAsk {
+	readonly scope: string
+	readonly resources: readonly string[]
+	readonly lifetime: OAuthDeviceGrantLifetime | undefined
+	/** The name the person and the application see for the agent. */
+	readonly label?: string
+}
+
+/**
+ * Start a device grant, tell the person where to approve it, poll until they do, and store its refresh token under
+ * `storeKey`. Answers the scope they approved, when IAM names it.
+ */
+export async function runDeviceGrant(
+	client: GrantClient,
 	server: AuthorizationServer,
-	asked: { scope: string; resources: readonly string[]; lifetime: OAuthDeviceGrantLifetime | undefined },
-	storeOrigin: string,
+	asked: DeviceGrantAsk,
+	storeKey: string,
 	lifetimeNote: string,
 	deps: ControlOAuthDependencies,
-): Promise<void> {
+): Promise<string | undefined> {
 	const [first] = asked.resources
 	if (first === undefined) throw new Error('a device grant names at least one resource')
-	const form = new URLSearchParams({ client_id: OAUTH_CLI_CLIENT_ID, scope: asked.scope })
+	const form = new URLSearchParams({ client_id: client.id, scope: asked.scope })
 	for (const resource of asked.resources) form.append('resource', resource)
 	// An IAM older than the parameter ignores it and offers every lifetime, as without it.
 	if (asked.lifetime !== undefined) form.set('lifetime', String(asked.lifetime))
+	if (asked.label !== undefined) form.set('agent_label', asked.label)
 	const response = await postForm(server.deviceEndpoint, form, deps, `${server.issuer} could not be reached to start the device grant`)
 	if (response.status === 429) {
 		await response.body?.cancel().catch(() => undefined)
@@ -415,22 +440,25 @@ async function runDeviceGrant(
 		: started.data.verification_uri
 	deps.note(`Open ${page} and confirm the code ${started.data.user_code}.`)
 	deps.note(`${lifetimeNote} The code expires in ${Math.ceil(started.data.expires_in / 60)} minutes.`)
-	const refreshToken = await pollDevice(server, started.data, first, deps)
-	const release = await deps.lock(storeOrigin)
+	const approved = await pollDevice(client, server, started.data, first, deps)
+	const release = await deps.lock(storeKey)
 	try {
-		await deps.helper.store(storeOrigin, refreshToken)
+		await deps.helper.store(storeKey, approved.refreshToken)
 	} finally {
 		await release()
 	}
+	return approved.scope
 }
 
 async function pollDevice(
+	client: GrantClient,
 	server: AuthorizationServer,
 	started: z.infer<typeof deviceStartSchema>,
 	resource: string,
 	deps: ControlOAuthDependencies,
-): Promise<string> {
-	const form = new URLSearchParams({ grant_type: DEVICE_CODE_GRANT_TYPE, client_id: OAUTH_CLI_CLIENT_ID, device_code: started.device_code, resource })
+): Promise<{ readonly refreshToken: string; readonly scope?: string }> {
+	const restart = `run ${client.login} again`
+	const form = new URLSearchParams({ grant_type: DEVICE_CODE_GRANT_TYPE, client_id: client.id, device_code: started.device_code, resource })
 	let interval = started.interval ?? 5
 	const deadline = deps.now() + started.expires_in * 1000
 	while (deps.now() < deadline) {
@@ -439,15 +467,16 @@ async function pollDevice(
 			server.tokenEndpoint,
 			form,
 			deps,
-			`${server.issuer} did not answer the device code. It is not sent again, because IAM may have redeemed it; ${RESTART}`,
+			`${server.issuer} did not answer the device code. It is not sent again, because IAM may have redeemed it; ${restart}`,
 		)
 		const answer = await tokenAnswer(response)
 		// An answer this CLI cannot read still keeps the grant when it carries the refresh token.
-		if (answer.kind === 'unreadable' && answer.refreshToken !== undefined) return answer.refreshToken
-		if (answer.kind === 'unreadable') throw new Error(`IAM answered the device code with HTTP ${response.status}. It is not sent again; ${RESTART}`)
+		if (answer.kind === 'unreadable' && answer.refreshToken !== undefined) return { refreshToken: answer.refreshToken }
+		if (answer.kind === 'unreadable') throw new Error(`IAM answered the device code with HTTP ${response.status}. It is not sent again; ${restart}`)
 		if (answer.kind === 'tokens') {
 			if (answer.tokens.refresh_token === undefined) throw new Error('IAM approved the grant but issued no refresh token')
-			return answer.tokens.refresh_token
+			const { refresh_token: refreshToken, scope } = answer.tokens
+			return { refreshToken, ...(scope === undefined ? {} : { scope }) }
 		}
 		if (answer.error === 'authorization_pending') continue
 		if (answer.error === 'slow_down') {
@@ -458,25 +487,43 @@ async function pollDevice(
 		if (answer.error === 'expired_token') break
 		throw new Error(`IAM refused the device code: ${answer.error}`)
 	}
-	throw new Error(`The code expired before anyone approved it; ${RESTART}`)
+	throw new Error(`The code expired before anyone approved it; ${restart}`)
 }
 
+/** The grant a bearer refreshes: the key the helper holds it under, its client, and how messages name it. */
+export interface StoredGrant {
+	readonly client: GrantClient
+	readonly key: string
+	readonly name: string
+	/** What to do when IAM says the grant does not cover the resource. */
+	readonly uncovered: string
+}
+
+const consoleGrant = (origin: string): StoredGrant => ({
+	client: CONSOLE_CLIENT,
+	key: origin,
+	name: origin,
+	uncovered: `approve a preset that does with ${CONSOLE_CLIENT.login}`,
+})
+
 /** Why IAM refused a refresh, as the person can act on it. */
-function refreshRefusal(origin: string, resource: string, error: string): string {
-	if (error === 'invalid_grant') return `The grant for ${origin} expired, was revoked, or its refresh token was used twice; ${RESTART}`
-	if (error === 'invalid_target') {
-		return `The grant for ${origin} does not cover ${resource}; approve a preset that does with \`fabrika control auth device\``
+function refreshRefusal(grant: StoredGrant, resource: string, error: string): string {
+	if (error === 'invalid_grant') {
+		return `The grant for ${grant.name} expired, was revoked, or its refresh token was used twice; run ${grant.client.login} again`
 	}
+	if (error === 'invalid_target') return `The grant for ${grant.name} does not cover ${resource}; ${grant.uncovered}`
 	return `IAM refused the refresh: ${error}`
 }
 
 /** Stores the token IAM rotated; once it is lost, the stored one is spent. */
-async function storeRotated(origin: string, refreshToken: string, deps: ControlOAuthDependencies): Promise<void> {
+async function storeRotated(grant: StoredGrant, refreshToken: string, deps: ControlOAuthDependencies): Promise<void> {
 	try {
-		await deps.helper.store(origin, refreshToken)
+		await deps.helper.store(grant.key, refreshToken)
 	} catch (error) {
 		const reason = error instanceof Error ? error.message : 'it failed'
-		throw new Error(`IAM rotated the refresh token, but storing the new one failed (${reason}); the stored one is spent: ${RESTART}`)
+		throw new Error(
+			`IAM rotated the refresh token, but storing the new one failed (${reason}); the stored one is spent: run ${grant.client.login} again`,
+		)
 	}
 }
 
@@ -488,7 +535,7 @@ export type ControlBearer = (resource: string) => Promise<string>
  * process's memory only. Concurrent calls for one resource share one refresh.
  */
 export function controlOAuthBearer(origin: string, deps: ControlOAuthDependencies): ControlBearer {
-	return grantBearer(origin, () => discover(origin, deps), deps)
+	return grantBearer(consoleGrant(origin), () => discover(origin, deps), deps)
 }
 
 /**
@@ -496,36 +543,36 @@ export function controlOAuthBearer(origin: string, deps: ControlOAuthDependencie
  * IAM's origin. IAM's own metadata names the endpoints, so this needs no Control origin.
  */
 export function iamAdminOAuthBearer(issuer: string, deps: ControlOAuthDependencies): () => Promise<string> {
-	const bearer = grantBearer(issuer, () => authorizationServer(issuer, deps), deps)
+	const bearer = grantBearer(consoleGrant(issuer), () => authorizationServer(issuer, deps), deps)
 	return () => bearer(`${issuer}${IAM_ADMIN_RPC_PATH}`)
 }
 
-/** Access tokens refreshed through the grant the helper holds under `origin`, kept in this process's memory only. */
-function grantBearer(origin: string, locate: () => Promise<AuthorizationServer>, deps: ControlOAuthDependencies): ControlBearer {
+/** Access tokens refreshed through the stored `grant`, kept in this process's memory only. */
+export function grantBearer(grant: StoredGrant, locate: () => Promise<AuthorizationServer>, deps: ControlOAuthDependencies): ControlBearer {
 	let server: Promise<AuthorizationServer> | undefined
 	const held = new Map<string, { readonly token: string; readonly refreshAt: number }>()
 	const pending = new Map<string, Promise<string>>()
 	const refresh = async (resource: string): Promise<string> => {
 		server ??= locate()
 		const { issuer, tokenEndpoint } = await server
-		const release = await deps.lock(origin)
+		const release = await deps.lock(grant.key)
 		try {
-			const stored = await deps.helper.get(origin)
-			if (stored === null) throw new Error(`${CREDENTIAL_HELPER_VARIABLE} holds no grant for ${origin}; run \`fabrika control auth device\` first`)
-			const form = new URLSearchParams({ grant_type: 'refresh_token', client_id: OAUTH_CLI_CLIENT_ID, refresh_token: stored, resource })
+			const stored = await deps.helper.get(grant.key)
+			if (stored === null) throw new Error(`${CREDENTIAL_HELPER_VARIABLE} holds no grant for ${grant.name}; run ${grant.client.login} first`)
+			const form = new URLSearchParams({ grant_type: 'refresh_token', client_id: grant.client.id, refresh_token: stored, resource })
 			const response = await postForm(
 				tokenEndpoint,
 				form,
 				deps,
-				`${issuer} did not answer the refresh. If it arrived there, the stored refresh token is spent and the next call fails; then ${RESTART}`,
+				`${issuer} did not answer the refresh. If it arrived there, the stored refresh token is spent and the next call fails; then run ${grant.client.login} again`,
 			)
 			const answer = await tokenAnswer(response)
 			if (answer.kind === 'unreadable') {
-				if (answer.refreshToken !== undefined) await storeRotated(origin, answer.refreshToken, deps)
+				if (answer.refreshToken !== undefined) await storeRotated(grant, answer.refreshToken, deps)
 				throw new Error(`IAM answered the refresh with HTTP ${response.status}, in a shape this CLI cannot read`)
 			}
-			if (answer.kind === 'error') throw new Error(refreshRefusal(origin, resource, answer.error))
-			if (answer.tokens.refresh_token !== undefined) await storeRotated(origin, answer.tokens.refresh_token, deps)
+			if (answer.kind === 'error') throw new Error(refreshRefusal(grant, resource, answer.error))
+			if (answer.tokens.refresh_token !== undefined) await storeRotated(grant, answer.tokens.refresh_token, deps)
 			// Refreshed 30 seconds early, so a token does not expire between this check and Control's.
 			held.set(resource, { token: answer.tokens.access_token, refreshAt: deps.now() + Math.max(0, answer.tokens.expires_in - 30) * 1000 })
 			return answer.tokens.access_token

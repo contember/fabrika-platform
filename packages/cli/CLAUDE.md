@@ -1,7 +1,7 @@
 # @fabrika/cli
 
 The single public `fabrika` executable. It parses the top-level `platform`,
-`app`, `namespace`, `control`, `env`, `operations`, `builder`, `db`, `job`, and `connect` command areas, resolves one provider where a
+`app`, `namespace`, `control`, `env`, `operations`, `agent`, `builder`, `db`, `job`, and `connect` command areas, resolves one provider where a
 command has one, then delegates to an installation or provider package. It
 contains no provider implementation and never branches on a provider id. `src/namespace.ts` is the Control RPC
 half of `fabrika namespace`: the provider's `NamespaceCli` plans and builds the namespace, this package holds
@@ -154,6 +154,20 @@ holds no write: a triage, alert or health-check procedure is never reachable fro
   `operations.read`), 4 not found. `runOperationsCli` returns the code and takes its environment, fetch and output as
   `OperationsIo`; `packages/operations/src/__tests__/cli-read.test.ts` runs it against the real operator RPC on the
   Cloudflare Worker adapter.
+
+## The `agent` area
+
+`src/agent.ts` gives an agent access to one deployed application as the person who approves it
+([ADR-0090](../../docs/decisions/0090-a-device-grant-reaches-an-application-as-the-person.md),
+[`cli-device-grant.md`](../../docs/reference/cli-device-grant.md#with-the-cli)). It calls neither Control nor a provider.
+
+- It runs `control-oauth.ts`'s device grant and refresh as IAM's client `agent-cli`, with every invariant of the console
+  grant above. IAM is found from the application's own resource metadata.
+- **One stored grant per IAM, origin and scope** (`agentCredentialKey`): a helper keys by origin alone, so each grant gets an
+  origin of its own under `.invalid`, and an application that names another IAM finds no grant to send there. Changing that key orphans every stored grant.
+- The access token never leaves the process: `call` sends it to the application's origin alone, follows no redirect, and
+  drops an answer that repeats it. stdout carries the procedure's `result` only.
+- `packages/local-stack/__tests__/agent-login.e2e.test.ts` runs both commands against IAM and the proxy.
 
 ## The `db` area
 

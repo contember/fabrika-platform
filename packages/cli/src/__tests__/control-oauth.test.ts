@@ -1,4 +1,5 @@
 import { RpcError, type RpcFetch } from '@fabrika/app'
+import { IAM_ADMIN_GRANT_MAX_LIFETIME_SECONDS, OAUTH_CLI_GRANT_MAX_LIFETIME_SECONDS } from '@fabrika/iam-contract'
 import { afterEach, describe, expect, test } from 'bun:test'
 import { createHash } from 'node:crypto'
 import { mkdtemp, readFile, rm, unlink, utimes, writeFile } from 'node:fs/promises'
@@ -246,16 +247,16 @@ describe('fabrika control auth device', () => {
 	})
 
 	test('--lifetime takes hours or days naming a lifetime IAM offers the command line, an hour alone for admin', () => {
-		expect(parseDeviceLifetime('1h', false)).toBe(3600)
-		expect(parseDeviceLifetime('24h', false)).toBe(86_400)
-		expect(parseDeviceLifetime('1d', false)).toBe(86_400)
-		expect(parseDeviceLifetime('7d', false)).toBe(604_800)
-		expect(parseDeviceLifetime('168h', false)).toBe(604_800)
-		expect(parseDeviceLifetime('1h', true)).toBe(3600)
+		expect(parseDeviceLifetime('1h', OAUTH_CLI_GRANT_MAX_LIFETIME_SECONDS)).toBe(3600)
+		expect(parseDeviceLifetime('24h', OAUTH_CLI_GRANT_MAX_LIFETIME_SECONDS)).toBe(86_400)
+		expect(parseDeviceLifetime('1d', OAUTH_CLI_GRANT_MAX_LIFETIME_SECONDS)).toBe(86_400)
+		expect(parseDeviceLifetime('7d', OAUTH_CLI_GRANT_MAX_LIFETIME_SECONDS)).toBe(604_800)
+		expect(parseDeviceLifetime('168h', OAUTH_CLI_GRANT_MAX_LIFETIME_SECONDS)).toBe(604_800)
+		expect(parseDeviceLifetime('1h', IAM_ADMIN_GRANT_MAX_LIFETIME_SECONDS)).toBe(3600)
 		for (const raw of ['2h', '30d', '3600', '0h', '01h', '1H', ' 1h', '1.5h', 'week', '']) {
-			expect(() => parseDeviceLifetime(raw, false)).toThrow('--lifetime must be one of 1h, 24h, 7d')
+			expect(() => parseDeviceLifetime(raw, OAUTH_CLI_GRANT_MAX_LIFETIME_SECONDS)).toThrow('--lifetime must be one of 1h, 24h, 7d')
 		}
-		expect(() => parseDeviceLifetime('24h', true)).toThrow('--lifetime must be one of 1h')
+		expect(() => parseDeviceLifetime('24h', IAM_ADMIN_GRANT_MAX_LIFETIME_SECONDS)).toThrow('--lifetime must be one of 1h')
 	})
 
 	test('`create` asks for the console RPC alone, with no app', async () => {
