@@ -490,7 +490,7 @@ export const withoutControlKey = (text: string, env: Readonly<Record<string, str
 }
 
 /** Whether a JSON body holds `key`, also behind JSON escapes, which a plain search of the text would miss. */
-const carriesKey = (text: string, key: string): boolean => {
+export const carriesKey = (text: string, key: string): boolean => {
 	if (text.includes(key)) return true
 	try {
 		return JSON.stringify(JSON.parse(text)).includes(JSON.stringify(key).slice(1, -1))

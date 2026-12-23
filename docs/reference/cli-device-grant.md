@@ -160,7 +160,7 @@ calls a procedure served over GET, with its input in the path's query string. A 
 `call` neither sends nor receives files.
 
 **An application may have one grant per scope on one machine.** `call` uses the grant that `login` asked for with the
-same `--scope`. The CLI stores each under its own `origin`, `https://<host>.<hash of origin and scope>.fabrika-agent.invalid`
+same `--scope`. The CLI stores each under its own `origin`, `https://<host>.<hash of IAM, origin and scope>.fabrika-agent.invalid`
 (a port's colon becomes a dash), so a helper that knows only an origin keeps them apart and needs no change. `.invalid` is
 no real domain. A second `login` with the same scope replaces the stored grant; the older one stays valid until it ends
 or the person revokes it on their account page, which is also how a grant is ended early: the CLI has no logout.

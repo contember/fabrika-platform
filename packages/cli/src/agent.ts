@@ -18,7 +18,7 @@ import {
 	resourceServer,
 	runDeviceGrant,
 } from './control-oauth.js'
-import { withoutEchoedKey } from './control.js'
+import { carriesKey } from './control.js'
 import { credentialOriginOf } from './credential-origin.js'
 
 export const AGENT_USAGE = `fabrika agent — an agent's access to one deployed application, as the person who approves it
@@ -63,11 +63,12 @@ interface AgentGrantRequest {
 /**
  * The key the credential helper stores a grant under. A helper keeps one token per `origin`, and an application may have a
  * grant per scope, so each gets an origin of its own: under `.invalid` (RFC 6761), where no real one lies, and made of the
- * letters, digits, dots and dashes every helper already takes in a host.
+ * letters, digits, dots and dashes every helper already takes in a host. `issuer` is the IAM that issued the grant, so an
+ * application that later names another authorization server finds no grant to send there.
  */
-export function agentCredentialKey({ origin, scope }: AgentGrantRequest): string {
+export function agentCredentialKey({ origin, scope }: AgentGrantRequest, issuer: string): string {
 	const host = new URL(origin).host.replaceAll(/[^A-Za-z0-9.-]/g, '-')
-	const digest = createHash('sha256').update(`${origin}\n${scope}`).digest('hex').slice(0, 32)
+	const digest = createHash('sha256').update(`${issuer}\n${origin}\n${scope}`).digest('hex').slice(0, 32)
 	return `https://${host}.${digest}.fabrika-agent.invalid`
 }
 
@@ -125,11 +126,12 @@ async function login(argv: readonly string[], deps: AgentCommandDependencies): P
 	const lifetime: OAuthDeviceGrantLifetime | undefined = rawLifetime === undefined
 		? undefined
 		: parseDeviceLifetime(rawLifetime, AGENT_GRANT_MAX_LIFETIME_SECONDS)
+	const server = await locate(request.origin, deps.oauth)
 	const approved = await runDeviceGrant(
 		AGENT_CLIENT,
-		await locate(request.origin, deps.oauth),
+		server,
 		{ scope: request.scope, resources: [request.origin], lifetime, ...(label === undefined ? {} : { label }) },
-		agentCredentialKey(request),
+		agentCredentialKey(request, server.issuer),
 		lifetimeNote(lifetime, 'The person who approves picks how long the grant lasts.'),
 		deps.oauth,
 	)
@@ -139,7 +141,8 @@ async function login(argv: readonly string[], deps: AgentCommandDependencies): P
 	deps.oauth.note(`Approved. Call the application with: fabrika agent call ${request.origin} <path> --scope=${request.scope}`)
 }
 
-const answerSchema = z.object({ result: z.unknown().optional(), error: z.unknown().optional() })
+/** The framework's envelope and nothing else: a procedure without a result answers `{}`, and other JSON is a file. */
+const answerSchema = z.strictObject({ result: z.unknown().optional(), error: z.unknown().optional() })
 const refusalSchema = z.object({ type: z.string(), message: z.string(), issues: z.unknown().optional(), data: z.unknown().optional() })
 
 /** What the application refused, on one line and, where it says more (the input's issues, a link), that as JSON below. */
@@ -151,17 +154,26 @@ function refusal(status: number, error: unknown): Error {
 	return new Error(`HTTP ${status} ${type}: ${message}${more}`)
 }
 
-/** The refusal of an answer without a JSON body: the proxy names a scope that would do in its challenge (RFC 6750 §3.1). */
-function proxyRefusal(response: Response): Error {
+/** The refusal of an answer that is no envelope. The proxy's challenge says why (RFC 6750 §3.1); a grant is refused only with one. */
+function proxyRefusal(response: Response, requested: string): Error {
 	if (response.ok) return new Error('the application answered no JSON result; agent call receives no file')
+	const challenge = response.headers.get('www-authenticate') ?? ''
 	if (response.status === 401) {
+		if (!/\berror="invalid_token"/.test(challenge)) {
+			return new Error("HTTP 401: the procedure is not open to agents: its contract does not list the caller 'agent'. Another login does not help")
+		}
 		return new Error(
 			"HTTP 401: the application refused the agent's token. The grant ended, or the environment no longer lets an agent write; "
 				+ `run ${AGENT_CLIENT.login} again`,
 		)
 	}
-	const needed = /\berror="insufficient_scope".*\bscope="([^"]+)"/.exec(response.headers.get('www-authenticate') ?? '')?.[1]
+	const needed = /\berror="insufficient_scope".*\bscope="([^"]+)"/.exec(challenge)?.[1]
 	const scope = needed === undefined ? null : parseAgentScope(needed)
+	if (scope !== null && agentScopeToken(scope) === requested) {
+		return new Error(
+			`HTTP ${response.status}: the procedure needs ${requested}, and the person approved this grant for less; run ${AGENT_CLIENT.login} again to ask anew`,
+		)
+	}
 	if (scope !== null) return new Error(`HTTP ${response.status}: the procedure needs --scope=${agentScopeToken(scope)}`)
 	return new Error(`HTTP ${response.status}: the application refused the call`)
 }
@@ -172,6 +184,14 @@ function procedureUrl(origin: string, path: string, get: boolean): string {
 	if (url === null || url.origin !== origin || url.hash !== '') throw new Error('the path starts with /, as /api/<group>.<procedure>')
 	if (!get && url.search !== '') throw new Error('a query string is the input of a --get call; pass this one with --input')
 	return url.href
+}
+
+function parsedJson(text: string): unknown {
+	try {
+		return JSON.parse(text)
+	} catch {
+		return null
+	}
 }
 
 async function jsonInput(path: string, read: (path: string) => Promise<string>): Promise<string> {
@@ -193,21 +213,22 @@ async function call(argv: readonly string[], deps: AgentCommandDependencies): Pr
 	if (get && input !== undefined) throw new Error('a --get call takes its input in the query string, not from --input')
 	const url = procedureUrl(request.origin, path, get)
 	const body = get ? undefined : input === undefined ? '{}' : await jsonInput(input, deps.readInput)
+	const server = await locate(request.origin, deps.oauth)
 	const bearer = grantBearer(
 		{
 			client: AGENT_CLIENT,
-			key: agentCredentialKey(request),
+			key: agentCredentialKey(request, server.issuer),
 			name: `${request.scope} at ${request.origin}`,
 			uncovered: `the application no longer lists the caller 'agent', or its address moved`,
 		},
-		() => locate(request.origin, deps.oauth),
+		() => Promise.resolve(server),
 		deps.oauth,
 	)
 	const token = await bearer(request.origin)
 	const headers = { accept: 'application/json', authorization: `Bearer ${token}` }
-	let sent: Response
+	let response: Response
 	try {
-		sent = await deps.oauth.fetch(
+		response = await deps.oauth.fetch(
 			url,
 			body === undefined
 				? { method: 'GET', headers, redirect: 'manual' }
@@ -216,9 +237,10 @@ async function call(argv: readonly string[], deps: AgentCommandDependencies): Pr
 	} catch {
 		throw new Error(`${request.origin} did not answer. A call that changes data may have run`)
 	}
-	const response = await withoutEchoedKey(sent, token, { service: 'The application', label: 'the access token' })
-	const answer = answerSchema.safeParse(await response.json().catch(() => null))
-	if (!answer.success) throw proxyRefusal(response)
+	const text = await response.text()
+	if (carriesKey(text, token)) throw new Error("The application's answer carried the access token; it was dropped")
+	const answer = answerSchema.safeParse(response.headers.has('content-disposition') ? null : parsedJson(text))
+	if (!answer.success) throw proxyRefusal(response, request.scope)
 	if (!response.ok || answer.data.error !== undefined) throw refusal(response.status, answer.data.error)
 	deps.write(`${JSON.stringify(answer.data.result ?? null, null, 2)}\n`)
 }

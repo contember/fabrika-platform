@@ -163,8 +163,8 @@ holds no write: a triage, alert or health-check procedure is never reachable fro
 
 - It runs `control-oauth.ts`'s device grant and refresh as IAM's client `agent-cli`, with every invariant of the console
   grant above. IAM is found from the application's own resource metadata.
-- **One stored grant per origin and scope** (`agentCredentialKey`): a helper keys by origin alone, so each grant gets an
-  origin of its own under `.invalid`. Changing that key orphans every stored grant.
+- **One stored grant per IAM, origin and scope** (`agentCredentialKey`): a helper keys by origin alone, so each grant gets an
+  origin of its own under `.invalid`, and an application that names another IAM finds no grant to send there. Changing that key orphans every stored grant.
 - The access token never leaves the process: `call` sends it to the application's origin alone, follows no redirect, and
   drops an answer that repeats it. stdout carries the procedure's `result` only.
 - `packages/local-stack/__tests__/agent-login.e2e.test.ts` runs both commands against IAM and the proxy.

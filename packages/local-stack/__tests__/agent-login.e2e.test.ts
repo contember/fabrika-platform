@@ -28,13 +28,13 @@ afterEach(async () => {
 	for (const cleanup of cleanups.splice(0).reverse()) await cleanup()
 })
 
-const row = (kind: 'query' | 'mutation', name: string) =>
+const row = (kind: 'query' | 'mutation', name: string, callers = ['human', 'agent']) =>
 	endpointRow({
 		id: `api.deals.${name}`,
 		kind,
 		method: 'POST',
 		path: `/api/deals.${name}`,
-		callers: ['human', 'agent'],
+		callers,
 		requirement: { kind: 'member' },
 		admission: { contentTypes: ['application/json'], maxBytes: 1024 },
 	})
@@ -94,7 +94,13 @@ async function installation() {
 		IAM: new HttpIamGateway({ origin: IAM_PRIVATE, key: PROXY_KEY, fetch: (input, init) => iamHandler(new Request(input, init)) }),
 		FABRIKA_IAM_ISSUER: ISSUER,
 		FABRIKA_PROXY_MANIFEST_JSON: JSON.stringify({
-			apps: [contractAppWith([row('query', 'list'), row('mutation', 'update')], [], { id: APP_ID, hosts: [APP_HOST], upstream: 'APP' })],
+			apps: [
+				contractAppWith([row('query', 'list'), row('mutation', 'update'), row('mutation', 'purge', ['human'])], [], {
+					id: APP_ID,
+					hosts: [APP_HOST],
+					upstream: 'APP',
+				}),
+			],
 		}),
 		APP: { fetch: application },
 	}, silentLogger)
@@ -212,4 +218,5 @@ test('two grants of one agent live side by side, and each call reaches the appli
 	])
 
 	await expect(cli.call('/api/deals.update', '--input=-')).rejects.toThrow('HTTP 403: the procedure needs --scope=write')
+	await expect(cli.call('/api/deals.purge')).rejects.toThrow('HTTP 401: the procedure is not open to agents')
 })

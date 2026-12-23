@@ -7,7 +7,9 @@ const APP = 'https://crm.example.test'
 const IAM = 'https://iam.example.test'
 
 /** An application's metadata and procedures, and IAM's endpoints: refresh tokens rotate, and a spent one is refused. */
-function fakeApplication(options: { approvedScope?: string; metadata?: () => Response; answer?: (request: Request) => Response } = {}) {
+function fakeApplication(
+	options: { approvedScope?: string; issuer?: () => string; metadata?: () => Response; answer?: (request: Request) => Response } = {},
+) {
 	const starts: URLSearchParams[] = []
 	const calls: Request[] = []
 	const live = new Map<string, string>()
@@ -20,10 +22,11 @@ function fakeApplication(options: { approvedScope?: string; metadata?: () => Res
 	const fetch: RpcFetch = async (input, init) => {
 		const request = new Request(input, init)
 		if (request.url === `${APP}/.well-known/oauth-protected-resource`) {
-			return options.metadata?.() ?? Response.json({ resource: APP, authorization_servers: [IAM] })
+			return options.metadata?.() ?? Response.json({ resource: APP, authorization_servers: [options.issuer?.() ?? IAM] })
 		}
-		if (request.url === `${IAM}/.well-known/oauth-authorization-server`) {
-			return Response.json({ issuer: IAM, token_endpoint: `${IAM}/oauth/token`, device_authorization_endpoint: `${IAM}/oauth/device_authorization` })
+		if (request.url.endsWith('/.well-known/oauth-authorization-server')) {
+			const { origin: issuer } = new URL(request.url)
+			return Response.json({ issuer, token_endpoint: `${issuer}/oauth/token`, device_authorization_endpoint: `${issuer}/oauth/device_authorization` })
 		}
 		if (request.url.startsWith(APP)) {
 			calls.push(request.clone())
@@ -130,12 +133,23 @@ describe('the stored grants of one application', () => {
 		await expect(cli.run('call', APP, '/api/deals.list', '--scope=write')).rejects.toThrow(`holds no grant for write at ${APP}`)
 	})
 
+	test('an application that later names another authorization server gets no refresh token sent there', async () => {
+		let issuer = IAM
+		const application = fakeApplication({ issuer: () => issuer })
+		const cli = commandLine(application)
+		await cli.run('login', APP)
+		issuer = 'https://other-iam.example.test'
+		await expect(cli.run('call', APP, '/api/deals.list')).rejects.toThrow(`holds no grant for read at ${APP}`)
+		expect([...cli.stored.values()]).toEqual(['rt-1'])
+	})
+
 	test('a key is an https origin of letters, digits, dots and dashes that no application can have', () => {
 		const keys = [
-			agentCredentialKey({ origin: APP, scope: 'read' }),
-			agentCredentialKey({ origin: APP, scope: 'write' }),
-			agentCredentialKey({ origin: 'http://localhost:18080', scope: 'read' }),
-			agentCredentialKey({ origin: 'http://[::1]:18080', scope: 'read' }),
+			agentCredentialKey({ origin: APP, scope: 'read' }, IAM),
+			agentCredentialKey({ origin: APP, scope: 'read' }, 'https://other-iam.example.test'),
+			agentCredentialKey({ origin: APP, scope: 'write' }, IAM),
+			agentCredentialKey({ origin: 'http://localhost:18080', scope: 'read' }, IAM),
+			agentCredentialKey({ origin: 'http://[::1]:18080', scope: 'read' }, IAM),
 		]
 		expect(new Set(keys).size).toBe(keys.length)
 		for (const key of keys) {
@@ -191,23 +205,35 @@ describe('fabrika agent call', () => {
 				status: 403,
 				headers: { 'www-authenticate': `Bearer resource_metadata="${APP}/x", error="insufficient_scope", scope="write:project=p-1"` },
 			}),
+			new Response('forbidden', { status: 403, headers: { 'www-authenticate': 'Bearer error="insufficient_scope", scope="read"' } }),
+			new Response('unauthorized', { status: 401, headers: { 'www-authenticate': 'Bearer error="invalid_token"' } }),
 			new Response('unauthorized', { status: 401 }),
 			new Response(null, { status: 302, headers: { location: 'https://evil.example.test/' } }),
 			new Response('a,b', { headers: { 'content-type': 'text/csv' } }),
+			Response.json({ rows: [1, 2] }),
+			Response.json({ result: 1 }, { headers: { 'content-disposition': 'attachment; filename="report.json"' } }),
 		]
 		const cli = await signedIn(fakeApplication({ answer: () => answers.shift() ?? Response.error() }))
 		const call = () => cli.run('call', APP, '/api/deals.update')
 		await expect(call()).rejects.toThrow(/^HTTP 400 validation: Invalid input\n[^]*"id"/)
 		await expect(call()).rejects.toThrow('HTTP 403: the procedure needs --scope=write:project=p-1')
+		await expect(call()).rejects.toThrow('the person approved this grant for less')
 		await expect(call()).rejects.toThrow('run `fabrika agent login` again')
+		await expect(call()).rejects.toThrow('the procedure is not open to agents')
 		await expect(call()).rejects.toThrow('HTTP 302: the application refused the call')
-		await expect(call()).rejects.toThrow('agent call receives no file')
+		for (let file = 0; file < 3; file++) await expect(call()).rejects.toThrow('agent call receives no file')
 		expect(cli.output).toEqual([])
 	})
 
-	test('drops an answer that repeats the access token', async () => {
-		const cli = await signedIn(fakeApplication({ answer: (request) => Response.json({ result: request.headers.get('authorization') }) }))
-		await expect(cli.run('call', APP, '/api/echo')).rejects.toThrow("The application's answer carried the access token; it was dropped")
+	test('drops an answer that repeats the access token, whatever its content type', async () => {
+		const types = ['application/json', 'text/plain']
+		const cli = await signedIn(fakeApplication({
+			answer: (request) =>
+				new Response(JSON.stringify({ result: request.headers.get('authorization') }), { headers: { 'content-type': types.shift() ?? '' } }),
+		}))
+		for (let answer = 0; answer < 2; answer++) {
+			await expect(cli.run('call', APP, '/api/echo')).rejects.toThrow("The application's answer carried the access token; it was dropped")
+		}
 		expect(cli.output).toEqual([])
 	})
 })
