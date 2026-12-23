@@ -806,3 +806,39 @@ different marker than the runner and is refused on that schema. No package CLAUD
 - **Tests** (PostgreSQL 18): `scripts/__tests__/release.test.ts` 59 pass, 1 skip (the pack); the roles suite 52 pass;
   `bun test packages/provider-cloudflare` 782 pass, 4 skip (live suites); Control's approval, run-lifecycle and publish
   suites 976 pass; 0 fail. Format, lint and typecheck are green. Nothing here needs `feat/control-storage-field`.
+
+### Review round 4 (2026-12-23)
+
+- **P2, two job attempts in one alarm deadlocking on shared connections** (`fix(app)`). Verified: a job's `ctx.db`
+  read inside its `ctx.transaction` runs on `data.direct()`, a connection of its own, and every attempt shared one
+  client of two. Two co-scheduled attempts, each in its transaction, waited on each other; a test with
+  `JOB_ATTEMPT_CONNECTIONS = 1` reproduces the stall. Now each job run gets a lazily opened client of
+  `JOB_ATTEMPT_CONNECTIONS` (2), ended once the run settled (`PostgresEvent.runAttempt`; a run's in-process retries
+  follow one another and share it), the control client keeps `JOB_CONTROL_CONNECTIONS` (1), and an alarm starts
+  `JOB_ATTEMPTS_PER_ALARM` (1) run. The other due jobs stay due, so the arm sets the next alarm to now and that
+  invocation, with its own six connections, takes the next; a long job holds back none. 1 + 1 × 2 = 3 =
+  `HYPERDRIVE_CLIENT_MAX`, which leaves three of the invocation's six to the application's own `fetch`es and bindings
+  (a job streaming a `fetch` body into R2 holds two). A request is not exposed: it has no `ctx.transaction`, and its
+  invocation and each relay step are one transaction on one connection, so any number queue on three. Tests: two and
+  three co-scheduled `nested*` jobs, each held inside its transaction until all are, then reading `ctx.db`, complete;
+  the four-stall cancel test fires one alarm per job; a relay running six steps at once on a request's client completes.
+- **P3, `fetch_types`' round trip** (`test(provider-cloudflare)`, `docs`). postgres.js not patched. The probe times the
+  type query on its own on an open connection and the reservation it is part of; the live suite prints both.
+  Locally (`wrangler dev`, local Hyperdrive, PostgreSQL 18): 1–3 ms of a 5–11 ms reservation. Documented in
+  `cloudflare-platform.md`; backlog 331.
+- **P3, user-defined arrays** (`fix(db)`). Verified, and the premise corrected: Bun.SQL 1.5 (with `prepare: false`, as
+  the Bun engine runs) answers an enum array, a domain over one and an array of a domain as their text
+  (`{a,NULL,"b c","NULL"}`), not as arrays. So the engine keeps them as text too: on every reservation `keepArraysText`
+  replaces each parser postgres.js added from the fetched types (`.array` marked) with the text as it came.
+  `HyperdriveClient` carries the client's `options.parsers`. The parity probe against Bun.SQL covers an enum array with
+  `NULL` elements and the label `'NULL'`, empty and nested ones, a domain over an enum array and an array of an integer
+  domain; a second connection of the same client keeps the text parser.
+- **P3, the live suite through workerd** (`test(provider-cloudflare)`). It covered Hyperdrive only through the probe.
+  It now also sends a relay request whose step writes and reads, has the alarm run `tally` to `succeeded` (a stand-in
+  IAM bundled into the Worker mints the workload tokens), and holds a lock that the fixture's new `overrun` job (5 s
+  limit) waits on: the waiting backend is cancelled while the lock still holds, and the lease finishes `failed` with no
+  ping committed. Not run against an account (no credentials here); the same steps passed under `wrangler dev` with
+  local Hyperdrive over PostgreSQL 18, the job 60 s after its wake (the alarm's refresh).
+- **Tests** (PostgreSQL 18): `bun test packages/db` 1566 pass, 5 skip; `bun run test:postgres-js` 1652 pass, 5 skip;
+  `bun run test:lopata` 175 pass (`cloudflare-postgres-adapter` 22); `bun run test:pooler` 197 pass; the bundle,
+  generated-entry and CLI Postgres suites 24 pass; 0 fail everywhere. Format, lint and typecheck are green.
