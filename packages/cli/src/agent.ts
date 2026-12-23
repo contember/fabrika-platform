@@ -239,7 +239,7 @@ async function call(argv: readonly string[], deps: AgentCommandDependencies): Pr
 	}
 	const text = await response.text()
 	if (carriesKey(text, token)) throw new Error("The application's answer carried the access token; it was dropped")
-	const answer = answerSchema.safeParse(response.headers.has('content-disposition') ? null : parsedJson(text))
+	const answer = answerSchema.safeParse(response.ok && response.headers.has('content-disposition') ? null : parsedJson(text))
 	if (!answer.success) throw proxyRefusal(response, request.scope)
 	if (!response.ok || answer.data.error !== undefined) throw refusal(response.status, answer.data.error)
 	deps.write(`${JSON.stringify(answer.data.result ?? null, null, 2)}\n`)

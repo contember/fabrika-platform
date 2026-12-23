@@ -201,6 +201,10 @@ describe('fabrika agent call', () => {
 	test("a refusal names the application's error, or the scope the proxy asks for, and prints nothing on stdout", async () => {
 		const answers = [
 			Response.json({ error: { type: 'validation', message: 'Invalid input', issues: [{ path: ['id'] }] } }, { status: 400 }),
+			Response.json({ error: { type: 'not_found', message: 'No such report' } }, {
+				status: 404,
+				headers: { 'content-disposition': 'attachment' },
+			}),
 			new Response('forbidden', {
 				status: 403,
 				headers: { 'www-authenticate': `Bearer resource_metadata="${APP}/x", error="insufficient_scope", scope="write:project=p-1"` },
@@ -216,6 +220,7 @@ describe('fabrika agent call', () => {
 		const cli = await signedIn(fakeApplication({ answer: () => answers.shift() ?? Response.error() }))
 		const call = () => cli.run('call', APP, '/api/deals.update')
 		await expect(call()).rejects.toThrow(/^HTTP 400 validation: Invalid input\n[^]*"id"/)
+		await expect(call()).rejects.toThrow('HTTP 404 not_found: No such report')
 		await expect(call()).rejects.toThrow('HTTP 403: the procedure needs --scope=write:project=p-1')
 		await expect(call()).rejects.toThrow('the person approved this grant for less')
 		await expect(call()).rejects.toThrow('run `fabrika agent login` again')
