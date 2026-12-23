@@ -1,5 +1,6 @@
 import { createDaemonLifecycle, type DaemonEvent, DaemonStartError, ensureRuntimeDir } from '@fabrika/daemon-kit'
 import { join } from 'path'
+import { bunVersionWarning } from './bun-version.ts'
 import { BASE_URL, CLI_AUTH_FILE, PACKAGE_ROOT, PID_FILE, TEMP_DIR, VERSION } from './config.ts'
 
 interface CanvasHealth {
@@ -22,7 +23,11 @@ function report(event: DaemonEvent) {
 	if (event.type === 'version-mismatch') {
 		console.error(`Daemon version mismatch (daemon: ${event.running}, CLI: ${VERSION}), restarting...`)
 	}
-	if (event.type === 'starting') console.error('Starting canvas daemon...')
+	if (event.type === 'starting') {
+		console.error('Starting canvas daemon...')
+		const warning = bunVersionWarning(Bun.version)
+		if (warning !== null) console.error(warning)
+	}
 	if (event.type === 'started') console.error('Daemon started.')
 }
 

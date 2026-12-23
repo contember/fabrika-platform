@@ -31,7 +31,9 @@ This installs:
 - The `/canvas` skill so Claude knows how to use it
 - A `SessionStart` hook that sets up session IDs automatically
 
-**Requires [Bun](https://bun.sh/) runtime.**
+**Requires the [Bun](https://bun.sh/) runtime, 1.5.0 or newer recommended.** On an older Bun the CLI prints a warning when
+it starts the daemon, and goes on: a push that queues behind another may work from a stale directory listing and not find a
+file created in between ([oven-sh/bun#49710](https://github.com/oven-sh/bun/issues/49710)).
 
 ## Usage in Claude Code
 
