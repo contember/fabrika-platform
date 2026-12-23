@@ -423,6 +423,7 @@ describe.skipIf(!hasPostgres)('the application role family', () => {
 					const directory = bundle({ '20261011120000_init.sql': NOTES[0]?.sql ?? '', 'README.md': 'not a migration' })
 					const input = {
 						provisioningUrl: provisioner.url(),
+						provisioningSecret: 'DATABASE_URL',
 						appId,
 						environment,
 						roleScope: SCOPE,
@@ -464,6 +465,7 @@ describe.skipIf(!hasPostgres)('the application role family', () => {
 					const appId = scopedApp()
 					const absent = {
 						provisioningUrl: provisioner.url(),
+						provisioningSecret: 'DATABASE_URL',
 						appId,
 						environment,
 						roleScope: SCOPE,
@@ -483,7 +485,7 @@ describe.skipIf(!hasPostgres)('the application role family', () => {
 					expect(await provisionApplicationDatabase({ ...input, firstProvisioning: false })).toMatchObject({ runtimePasswordCurrent: false })
 					// The pooler still holds the previous password, and it still logs in.
 					expect([...await as(previous, (sql) => sql.unsafe('SELECT current_user AS who'))]).toEqual([{ who: runtime }])
-					await setApplicationRuntimePassword(provisioner.url(), appId, SCOPE)
+					await setApplicationRuntimePassword({ provisioningUrl: provisioner.url(), provisioningSecret: 'DATABASE_URL', appId, roleScope: SCOPE })
 					expect(await refusal(previous, 'SELECT 1')).toContain('password authentication failed')
 					expect(await provisionApplicationDatabase({ ...input, firstProvisioning: false })).toMatchObject({ runtimePasswordCurrent: true })
 				})
@@ -493,6 +495,7 @@ describe.skipIf(!hasPostgres)('the application role family', () => {
 					const first = bundle({ '20261011120000_init.sql': NOTES[0]?.sql ?? '' })
 					const input = {
 						provisioningUrl: provisioner.url(),
+						provisioningSecret: 'DATABASE_URL',
 						appId,
 						environment,
 						roleScope: SCOPE,
@@ -717,6 +720,7 @@ describe.skipIf(!hasPostgres)('environments in two databases of one cluster', ()
 		scoped.push({ url, appId, scope })
 		return await provisionApplicationDatabase({
 			provisioningUrl: url,
+			provisioningSecret: 'DATABASE_URL',
 			appId,
 			environment: { installation: 'acme', app: appId, environment },
 			roleScope: scope,

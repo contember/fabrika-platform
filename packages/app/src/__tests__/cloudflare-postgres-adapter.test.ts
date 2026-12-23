@@ -86,6 +86,7 @@ async function provision(): Promise<void> {
 	await dropApplicationDatabase(url, APP, 'prod')
 	await provisionApplicationDatabase({
 		provisioningUrl: url,
+		provisioningSecret: 'DATABASE_URL',
 		appId: APP,
 		environment: { app: APP, environment: 'prod' },
 		roleScope: 'prod',

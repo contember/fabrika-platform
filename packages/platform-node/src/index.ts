@@ -34,6 +34,7 @@ export {
 	environmentRuntimeUrl,
 	type PostgresApplicationMigrations,
 	type PostgresApplicationMigrationsConfig,
+	type PostgresMigrateOptions,
 } from './application-postgres-migrations'
 export {
 	type ApplicationDatabaseEnvironment,
@@ -42,6 +43,9 @@ export {
 	provisionApplicationDatabase,
 	type ProvisionApplicationDatabaseInput,
 	type ProvisionedApplicationDatabase,
+	provisioningConnector,
+	type ProvisioningSslMode,
+	provisioningTls,
 	readApplicationMigrationFiles,
 	setApplicationRuntimePassword,
 } from './application-postgres-provisioning'

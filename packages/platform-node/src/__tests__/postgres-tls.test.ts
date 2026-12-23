@@ -13,7 +13,13 @@ import { describe, expect, test } from 'bun:test'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { applicationRuntimeUrl } from '../application-postgres-migrations'
+import { applicationRuntimeUrl, dropApplicationDatabase, environmentRuntimeUrl } from '../application-postgres-migrations'
+import {
+	provisionApplicationDatabase,
+	provisioningConnector,
+	provisioningTls,
+	setApplicationRuntimePassword,
+} from '../application-postgres-provisioning'
 import { postgresRoleUrl, scramVerifier } from '../application-postgres-roles'
 import { PostgresDatabase } from '../sql-postgres'
 
@@ -35,6 +41,81 @@ describe("a derived role URL keeps the provisioning URL's TLS parameters", () =>
 		expect(url.username).toBe('run_tasks')
 		expect(url.searchParams.get('sslmode')).toBe('verify-full')
 		expect(url.searchParams.get('sslrootcert')).toBe('/etc/fabrika/database-ca.pem')
+	})
+})
+
+describe('a provisioning URL asks for TLS unless its host is loopback (the Cloudflare deployer)', () => {
+	const PASSWORD = 'pr0visioning-pass-word-0123'
+	const remote = (query: string, host = 'db.example.invalid'): string => `postgres://owner:${PASSWORD}@${host}:5432/notes${query}`
+	const refusal = (url: string): string => {
+		try {
+			provisioningTls(url, 'DATABASE_URL')
+		} catch (error) {
+			return error instanceof Error ? error.message : String(error)
+		}
+		throw new Error('accepted')
+	}
+
+	test('an absent sslmode, disable, allow or prefer is refused by the secret, never the URL', () => {
+		const cases: ReadonlyArray<readonly [string, string]> = [
+			['', 'names no `sslmode`'],
+			['?sslmode=disable', 'has `sslmode=disable`'],
+			['?sslmode=allow', 'has `sslmode=allow`'],
+			['?sslmode=prefer', 'has `sslmode=prefer`'],
+			['?sslmode=Prefer', 'has `sslmode=prefer`'],
+			['?ssl=true', 'names no `sslmode`'],
+			['?sslmode=bogus', 'has an `sslmode` Postgres does not know'],
+			['?sslmode=require&sslmode=disable', 'names `sslmode` more than once'],
+		]
+		for (const [query, said] of cases) {
+			const message = refusal(remote(query))
+			expect(message).toContain(`the provisioning URL in \`DATABASE_URL\` ${said}`)
+			expect(message).not.toContain(PASSWORD)
+			expect(message).not.toContain('db.example.invalid')
+			expect(message).not.toContain('owner')
+		}
+	})
+
+	test('require, verify-ca and verify-full are accepted as the mode every connection uses', () => {
+		expect(provisioningTls(remote('?sslmode=require'), 'DATABASE_URL')).toBe('require')
+		expect(provisioningTls(remote('?sslmode=REQUIRE'), 'DATABASE_URL')).toBe('require')
+		expect(provisioningTls(remote('?sslmode=verify-ca&sslrootcert=%2Fca.pem'), 'DATABASE_URL')).toBe('verify-ca')
+		expect(provisioningTls(remote('?sslmode=verify-full&sslrootcert=%2Fca.pem'), 'DATABASE_URL')).toBe('verify-full')
+	})
+
+	test('a loopback host may go without, and then connects as its URL says', () => {
+		for (const host of ['127.0.0.1', '127.1.2.3', 'localhost', '[::1]']) {
+			expect(provisioningTls(remote('', host), 'DATABASE_URL')).toBeNull()
+			expect(provisioningTls(remote('?sslmode=disable', host), 'DATABASE_URL')).toBeNull()
+			expect(provisioningTls(remote('?sslmode=require', host), 'DATABASE_URL')).toBe('require')
+		}
+		for (const host of ['128.0.0.1', 'localhost.example.com', '10.0.0.1', '[::2]']) expect(refusal(remote('', host))).toContain('names no `sslmode`')
+	})
+
+	test('every provisioning entry point refuses before it connects: the provisioning, the runtime password, the connector', async () => {
+		const migrations = await mkdtemp(join(tmpdir(), 'fabrika-tls-migrations-'))
+		try {
+			await writeFile(join(migrations, '20260101000000_notes.sql'), 'CREATE TABLE notes (id TEXT PRIMARY KEY);\n')
+			const url = remote('?sslmode=prefer')
+			const input = {
+				provisioningUrl: url,
+				provisioningSecret: 'DATABASE_URL',
+				appId: 'notes',
+				environment: { app: 'notes', environment: 'stage' },
+				roleScope: 'stage',
+				migrationsDirectory: migrations,
+			}
+			for (const runtimePassword of ['keep', 'reset'] as const) {
+				await expect(provisionApplicationDatabase({ ...input, firstProvisioning: false, runtimePassword })).rejects.toThrow(
+					'the provisioning URL in `DATABASE_URL` has `sslmode=prefer`',
+				)
+			}
+			await expect(setApplicationRuntimePassword({ provisioningUrl: url, provisioningSecret: 'DATABASE_URL', appId: 'notes', roleScope: 'stage' }))
+				.rejects.toThrow('the provisioning URL in `DATABASE_URL` has `sslmode=prefer`')
+			expect(() => provisioningConnector(url, 'DATABASE_URL')).toThrow('has `sslmode=prefer`')
+		} finally {
+			await rm(migrations, { recursive: true, force: true })
+		}
 	})
 })
 
@@ -122,6 +203,62 @@ describe.skipIf(!hasServer)('sslmode=verify-full against a server signed by a pr
 			code: 'ERR_INVALID_ARG_TYPE',
 			message: expect.stringContaining('caFile'),
 		})
+	})
+
+	test("the provisioning connector applies the URL's mode to every connection, a derived role's included", async () => {
+		const provisioning = withTls({ sslmode: 'require' })
+		const connect = provisioningConnector(provisioning, 'DATABASE_URL')
+		for (const url of [provisioning, withTls({}), withTls({ sslmode: 'disable' })]) {
+			const database = connect(url)
+			try {
+				expect(await database.prepare('SELECT ssl FROM pg_stat_ssl WHERE pid = pg_backend_pid()').first()).toEqual({ ssl: true })
+			} finally {
+				await database.close()
+			}
+		}
+		// verify-full holds the URL's `sslrootcert` and checks the name.
+		const verified = withTls({ sslmode: 'verify-full', sslrootcert: caFile })
+		const strict = provisioningConnector(verified, 'DATABASE_URL')(verified)
+		try {
+			expect(await strict.prepare('SELECT ssl FROM pg_stat_ssl WHERE pid = pg_backend_pid()').first()).toEqual({ ssl: true })
+		} finally {
+			await strict.close()
+		}
+		const wrongName = withTls({ sslmode: 'verify-full', sslrootcert: caFile }, '127.0.0.1')
+		const refused = provisioningConnector(wrongName, 'DATABASE_URL')(wrongName)
+		try {
+			await expect(refused.prepare('SELECT 1').first()).rejects.toMatchObject({ code: 'ERR_TLS_CERT_ALTNAME_INVALID' })
+		} finally {
+			await refused.close()
+		}
+	})
+
+	test('an application database provisioned over verify-full: every role connects, and the runtime role logs in over TLS', async () => {
+		const provisioning = withTls({ sslmode: 'verify-full', sslrootcert: caFile })
+		const appId = `tls${crypto.randomUUID().replaceAll('-', '').slice(0, 10)}`
+		const migrations = await mkdtemp(join(tmpdir(), 'fabrika-tls-migrations-'))
+		try {
+			await writeFile(join(migrations, '20260101000000_notes.sql'), 'CREATE TABLE notes (id TEXT PRIMARY KEY);\n')
+			const input = {
+				provisioningUrl: provisioning,
+				provisioningSecret: 'DATABASE_URL',
+				appId,
+				environment: { app: appId, environment: 'stage' },
+				roleScope: 'stage',
+				migrationsDirectory: migrations,
+			}
+			expect(await provisionApplicationDatabase({ ...input, firstProvisioning: true, runtimePassword: 'reset' })).toMatchObject({
+				applied: ['app/20260101000000_notes.sql'],
+			})
+			// `keep` also checks the runtime role's login, on a connection of its own.
+			expect(await provisionApplicationDatabase({ ...input, firstProvisioning: false, runtimePassword: 'keep' })).toMatchObject({
+				runtimePasswordCurrent: true,
+			})
+			expect(await session(environmentRuntimeUrl(provisioning, appId, 'stage'))).toEqual({ ssl: true })
+		} finally {
+			await dropApplicationDatabase(provisioning, appId, 'stage')
+			await rm(migrations, { recursive: true, force: true })
+		}
 	})
 
 	test('a role URL derived from a verify-full provisioning URL connects over TLS', async () => {

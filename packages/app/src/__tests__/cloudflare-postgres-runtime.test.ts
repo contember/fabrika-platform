@@ -68,6 +68,7 @@ beforeAll(async () => {
 	// What the deploy's `provision-database` step does: roles, the marked schema, the migrations, the role's search_path.
 	await provisionApplicationDatabase({
 		provisioningUrl: url,
+		provisioningSecret: 'DATABASE_URL',
 		appId: APP,
 		environment: { app: APP, environment: 'prod' },
 		roleScope: 'prod',

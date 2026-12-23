@@ -71,7 +71,16 @@ export interface PostgresApplicationMigrations {
 	 * schema; then it applies the plan as the migration role and grants the runtime role. No migration runs as the
 	 * provisioning credential, and a credential that cannot create roles is refused.
 	 */
-	migrate(provisioningUrl: string, migrations?: readonly PostgresMigration[], options?: PostgresRoleProvisioningOptions): Promise<string[]>
+	migrate(provisioningUrl: string, migrations?: readonly PostgresMigration[], options?: PostgresMigrateOptions): Promise<string[]>
+}
+
+/** `migrate`'s options: the role provisioning's, and how a connection is opened (one each, `max: 1`, by default). */
+export interface PostgresMigrateOptions extends PostgresRoleProvisioningOptions {
+	/**
+	 * Opens the provisioning connection and the migration role's, from their URLs. The Cloudflare deployer passes
+	 * `provisioningConnector`'s, which refuses a provisioning URL without TLS and connects with its `sslmode`.
+	 */
+	readonly connect?: (url: string) => PostgresDatabase
 }
 
 /** The first 48 bits of SHA-256(`fabrika-db:<appId>`), plus one: applications sharing a database do not serialize each other. */
@@ -177,18 +186,19 @@ export function definePostgresApplicationMigrations(config: PostgresApplicationM
 	const migrate = async (
 		provisioningUrl: string,
 		migrations: readonly PostgresMigration[] = read(),
-		options: PostgresRoleProvisioningOptions = {},
+		options: PostgresMigrateOptions = {},
 	): Promise<string[]> => {
+		const { connect = (url: string) => PostgresDatabase.connect(url, { max: 1 }), ...provisioning } = options
 		const planned = planWith(migrations, roles.runtime)
 		const migrationUrl = postgresRoleUrl(provisioningUrl, roles.migration)
 		// One connection each: the advisory lock is session state.
-		const admin = PostgresDatabase.connect(provisioningUrl, { max: 1 })
+		const admin = connect(provisioningUrl)
 		try {
-			await provisionPostgresRoles(admin, provisioningUrl, roles, { key: lockKey, timeoutMs: advisoryLockTimeoutMs }, options)
+			await provisionPostgresRoles(admin, provisioningUrl, roles, { key: lockKey, timeoutMs: advisoryLockTimeoutMs }, provisioning)
 		} finally {
 			await admin.close()
 		}
-		const owner = PostgresDatabase.connect(migrationUrl, { max: 1 })
+		const owner = connect(migrationUrl)
 		try {
 			return await applyPostgresMigrations(owner, planned)
 		} finally {

@@ -33,8 +33,13 @@ export interface ApplicationRuntimeCredential {
 }
 
 export interface ProvisionApplicationDatabaseInput {
-	/** The operator's provisioning credential: a superuser's or a CREATEROLE role's connection URL. */
+	/**
+	 * The operator's provisioning credential: a superuser's or a CREATEROLE role's connection URL. Its `sslmode` must be
+	 * `require`, `verify-ca` or `verify-full` unless its host is loopback (`provisioningTls`).
+	 */
 	readonly provisioningUrl: string
+	/** The secret that holds `provisioningUrl`, named in the refusals; never its value. */
+	readonly provisioningSecret: string
 	readonly appId: string
 	readonly environment: ApplicationDatabaseEnvironment
 	/**
@@ -78,6 +83,54 @@ export interface ProvisionedApplicationDatabase {
 const MAX_MIGRATION_BYTES = 4 * 1024 * 1024
 const INVALID_PASSWORD = '28P01'
 
+/** The `sslmode`s that make a client use TLS or fail: Bun.SQL's names, which are libpq's. */
+export type ProvisioningSslMode = 'require' | 'verify-ca' | 'verify-full'
+const TLS_MODES: ReadonlySet<string> = new Set<ProvisioningSslMode>(['require', 'verify-ca', 'verify-full'])
+const PLAIN_MODES: ReadonlySet<string> = new Set(['disable', 'allow', 'prefer'])
+const isTlsMode = (mode: string): mode is ProvisioningSslMode => TLS_MODES.has(mode)
+
+/** A loopback host: the test and local stacks, which no one between the deployer and the database can read. */
+const isLoopbackHost = (hostname: string): boolean =>
+	hostname === 'localhost' || hostname === '[::1]' || /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(hostname)
+
+/**
+ * The TLS a provisioning connection uses, from the URL's `sslmode`; `null` leaves a loopback URL to its own parameters.
+ * The provisioning credential crosses the network to a database Hyperdrive also reaches, so on any other host the URL must
+ * say `sslmode=require`, `verify-ca` or `verify-full`: an absent one, `disable`, `allow` or `prefer` is refused (the last
+ * two fall back to plain text against a server that offers no TLS, or an attacker in the path that strips it). The mode
+ * is then passed to Bun.SQL as its `tls` option, which overrides whatever else the URL says (`ssl=…`); the URL's
+ * `sslrootcert`, which `verify-ca` and `verify-full` read the CA from, still applies. The refusal names `secret`, never
+ * the URL.
+ */
+export function provisioningTls(provisioningUrl: string, secret: string): ProvisioningSslMode | null {
+	let url: URL
+	try {
+		url = new URL(provisioningUrl)
+	} catch {
+		throw new PostgresMigrationError(`the provisioning credential in \`${secret}\` is not a connection URL`)
+	}
+	const modes = url.searchParams.getAll('sslmode').map((mode) => mode.toLowerCase())
+	if (modes.length > 1) throw new PostgresMigrationError(`the provisioning URL in \`${secret}\` names \`sslmode\` more than once`)
+	const [mode] = modes
+	if (mode !== undefined && isTlsMode(mode)) return mode
+	if (isLoopbackHost(url.hostname)) return null
+	throw new PostgresMigrationError(
+		`the provisioning URL in \`${secret}\` ${
+			mode === undefined ? 'names no `sslmode`' : PLAIN_MODES.has(mode) ? `has \`sslmode=${mode}\`` : 'has an `sslmode` Postgres does not know'
+		}, so the provisioning credential could cross the network unencrypted: set \`sslmode=require\`, \`verify-ca\` or \`verify-full\` in it (with \`sslrootcert\` for the last two)`,
+	)
+}
+
+/**
+ * Opens every connection of a provisioning: the provisioning role's, the migration role's and the runtime role's login
+ * check, each `max: 1`, with the provisioning URL's TLS (`provisioningTls`, which refuses here, before any connection).
+ * The derived role URLs keep the provisioning URL's host and query, so one mode holds for all of them.
+ */
+export function provisioningConnector(provisioningUrl: string, secret: string): (url: string) => PostgresDatabase {
+	const tls = provisioningTls(provisioningUrl, secret)
+	return (url) => PostgresDatabase.connect(url, tls === null ? { max: 1 } : { max: 1, tls })
+}
+
 /**
  * Provisions one environment's roles and the application's schema and applies the bundle's migrations as the migration
  * role, through `definePostgresApplicationMigrations(…).migrate`. The schema carries the environment's marker.
@@ -98,10 +151,11 @@ export async function provisionApplicationDatabase(input: ProvisionApplicationDa
 	const files = readApplicationMigrationFiles(input.migrationsDirectory)
 	// Validates names and SQL before any connection is opened.
 	migrations.plan(files)
+	const connect = provisioningConnector(input.provisioningUrl, input.provisioningSecret)
 	const environment = { marker: environmentMarker(input.environment), first: input.firstProvisioning }
 	const runtime = applicationRuntimeCredential(input.provisioningUrl, input.appId, input.roleScope)
 	if (input.runtimePassword === 'keep') {
-		const admin = PostgresDatabase.connect(input.provisioningUrl, { max: 1 })
+		const admin = connect(input.provisioningUrl)
 		let runtimeExists: boolean
 		try {
 			await admin.prepare('SET search_path TO pg_catalog, pg_temp').run()
@@ -110,26 +164,27 @@ export async function provisionApplicationDatabase(input: ProvisionApplicationDa
 			await admin.close()
 		}
 		// A runtime role created by this provisioning gets its derived password, so only an existing one is checked.
-		if (runtimeExists && !(await runtimeLogsIn(environmentRuntimeUrl(input.provisioningUrl, input.appId, input.roleScope)))) {
+		if (runtimeExists && !(await runtimeLogsIn(connect(environmentRuntimeUrl(input.provisioningUrl, input.appId, input.roleScope))))) {
 			return { schema: migrations.schema, applied: [], runtime, runtimePasswordCurrent: false }
 		}
 	}
-	const applied = await migrations.migrate(input.provisioningUrl, files, { environment, runtimePassword: input.runtimePassword })
+	const applied = await migrations.migrate(input.provisioningUrl, files, { environment, runtimePassword: input.runtimePassword, connect })
 	return { schema: migrations.schema, applied, runtime, runtimePasswordCurrent: true }
 }
 
 /** Sets the runtime role's password to the derived one in `applicationRuntimeCredential`, under the migration lock. */
-export async function setApplicationRuntimePassword(
-	provisioningUrl: string,
-	appId: string,
-	roleScope: string,
-	options: { readonly advisoryLockTimeoutMs?: number } = {},
-): Promise<void> {
-	const admin = PostgresDatabase.connect(provisioningUrl, { max: 1 })
+export async function setApplicationRuntimePassword(input: {
+	readonly provisioningUrl: string
+	readonly provisioningSecret: string
+	readonly appId: string
+	readonly roleScope: string
+	readonly advisoryLockTimeoutMs?: number
+}): Promise<void> {
+	const admin = provisioningConnector(input.provisioningUrl, input.provisioningSecret)(input.provisioningUrl)
 	try {
-		await setPostgresRuntimePassword(admin, provisioningUrl, environmentDatabaseRoles(appId, roleScope), {
-			key: applicationMigrationLockKey(appId),
-			timeoutMs: options.advisoryLockTimeoutMs ?? DEFAULT_MIGRATION_ADVISORY_LOCK_TIMEOUT_MS,
+		await setPostgresRuntimePassword(admin, input.provisioningUrl, environmentDatabaseRoles(input.appId, input.roleScope), {
+			key: applicationMigrationLockKey(input.appId),
+			timeoutMs: input.advisoryLockTimeoutMs ?? DEFAULT_MIGRATION_ADVISORY_LOCK_TIMEOUT_MS,
 		})
 	} finally {
 		await admin.close()
@@ -151,8 +206,7 @@ export function applicationRuntimeCredential(provisioningUrl: string, appId: str
 }
 
 /** One login as the runtime role with its derived password. A wrong password is `false`; any other failure throws. */
-async function runtimeLogsIn(runtimeUrl: string): Promise<boolean> {
-	const runtime = PostgresDatabase.connect(runtimeUrl, { max: 1 })
+async function runtimeLogsIn(runtime: PostgresDatabase): Promise<boolean> {
 	try {
 		await runtime.prepare('SELECT 1 AS one').first()
 		return true
