@@ -779,3 +779,30 @@ different marker than the runner and is refused on that schema. No package CLAUD
     - the bundle, generated-entry and CLI Postgres suites: 55 pass;
     - 0 fail everywhere.
   - Format, lint and typecheck are green in both worktrees.
+
+### Review round 3 (2026-12-23)
+
+- **P3, the two-release rollout enforced** (`fix(release)`). Verified: nothing refused a Postgres release whose
+  predecessor did not read the storage field. `STORAGE_FIELD_SINCE` (`0.9.0-dev.111`, beside the Postgres gate) names
+  the first release, and `release:validate` asserts it like the other gates over `STORAGE_FIELD_MARKERS` (both parsers of
+  `storage` and `provisioningSecret`, and Control's `assertStorageKept`, present on both branches). It also refuses the
+  gate unless it sorts strictly below `POSTGRES_DATABASE_SINCE`, and refuses a release above the gate while no release is
+  tagged at it. Documented in `release-process.md`.
+- **P3, a long IAM domain** (`fix(provider-cloudflare)`). Verified: the marker's installation part took 63 characters,
+  one DNS label. It now takes a host of up to 253 (`[A-Za-z0-9][A-Za-z0-9._-]{0,252}` in the marker,
+  `[A-Za-z0-9][A-Za-z0-9.-]{0,252}` for the issuer's host); application and environment keep 63, so a marker is at most
+  381 characters. Tested at 253 and 254, in the deploy and in Postgres (the comment is written whole and compared).
+- **P3, the provisioning secret check before publication** (`fix(control)`). Verified: the check ran after
+  `publishRunSnapshot`. It now runs in the publication's `validateAccess` on the candidate's access, before
+  classification, parking and publication, and stays before the provider for a deploy that publishes nothing.
+- **P3, Hyperdrive config ownership** (`fix(provider-cloudflare)`). The deploy's lookup was already unambiguous: only
+  the platform writes configs, each under `<prefix><env>-<app>-database`, so `notes-database` writes
+  `…-database-database`; a registered deployment sharing the prefix is refused with its Worker name first. A test pins
+  the pair. `environmentRemains` was wrong: its prefix ownership gave `notes`' own config `prod-notes-database` to a
+  registered `notes-database` and the reverse. It now matches the environment's exact config name.
+- **P3, tests and comment** (`test(control)`). An end-to-end case: a published SQLite environment, a commit adding
+  `database: { kind: 'postgres', … }`, read statically, refused before publication with the publication and deploys
+  unchanged. `compareStorage`'s comment names Control's refusal.
+- **Tests** (PostgreSQL 18): `scripts/__tests__/release.test.ts` 59 pass, 1 skip (the pack); the roles suite 52 pass;
+  `bun test packages/provider-cloudflare` 782 pass, 4 skip (live suites); Control's approval, run-lifecycle and publish
+  suites 976 pass; 0 fail. Format, lint and typecheck are green. Nothing here needs `feat/control-storage-field`.
