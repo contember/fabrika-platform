@@ -143,6 +143,9 @@ application that does not choose Postgres.
   - The snapshot schema accepts `storage: z.literal('postgres').optional()` and nothing writes it.
   - The digest includes it when present.
   - `RunnerApprovedAccess` accepts `storage?: 'postgres'`.
+  - _Superseded — see Run log (rounds 1 and 2): the release also carries `provisioningSecret` (outside the digest),
+    refuses to deploy a Postgres environment, and Control refuses a candidate whose storage differs from the published
+    one (`assertStorageKept`)._
 - **Acceptance.**
   - Snapshot parse/digest round-trip tests with and without the field.
   - A test that today's stored snapshots keep the same digest.
@@ -179,6 +182,8 @@ application that does not choose Postgres.
   code over a URL (no checkout code).
 - **Scope.**
   - On every migrate, the role default `SET search_path TO app_<id>` (from #85).
+  - _Superseded — see Run log (round 1): on Cloudflare the roles are per environment, `mig_<id>_<hash>` and
+    `dml_<id>_<hash>` (`environmentDatabaseRoles`); the schema stays `app_<id>`._
   - **The environment marker.** `COMMENT ON SCHEMA app_<id>` carries `<installation>/<app>@<env>`. It is written when
     the schema is created and compared otherwise. A different marker, or an existing schema without one on a
     Cloudflare first deploy, fails closed with `PostgresMigrationError`. This also covers the first-deploy "the
@@ -228,6 +233,9 @@ application that does not choose Postgres.
        and read back.
   - The order follows review P3: the PUT first with a new password, then rotate it in the role. Alternatively, a
     failed PUT keeps the old password unchanged. Either way, the order never leaves Hyperdrive with a dead password.
+  - _Superseded — see Run log (WU5, round 1, round 3): the config is `<prefix><env>-<app>-database`; with a config in
+    place the role keeps its password (`keep`), and a rotated provisioning credential is refused before any migration
+    or password write. Rotation is unsupported (backlog 328)._
   - Platform-owned additions after `rebuildApplicationWorker`: the `FABRIKA_DATABASE` binding and Smart Placement.
     bounds admits them only in exactly that form.
   - **The gate** `postgres-gate.ts` with `POSTGRES_DATABASE_SINCE` set to the release that ships WU2–WU6. It is
@@ -254,6 +262,7 @@ application that does not choose Postgres.
     - for a Postgres environment, sets `opsChannel`/`dataOperations`/`migrationBookmark` false. Data views,
       maintenance, backups, restore and import answer `not_served` with their own wording. Relocation of the R2
       bucket stays allowed;
+    - _Superseded — see Run log (WU6): they answer 409 `operator_database`, and files relocation is refused too._
     - the approval page carries the `application.database` line and the backup line per D5.
   - Checker:
     - `applicationTarget` with `unreadable`/`unsettled` (from #85);
@@ -302,6 +311,8 @@ application that does not choose Postgres.
   - Measure per-request client latency and the cost of the per-minute wake (review P3).
   - The test then cleans up after itself.
 - **Acceptance.** The live test passes against the supplied account. The numbers go in the run log and in the reference.
+- _Superseded — see Run log (Integration, round 4): `hyperdrive.live.test.ts` exists, but the live run against an
+  account is still pending._
 
 ## Out of scope (explicit)
 

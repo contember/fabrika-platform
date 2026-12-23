@@ -17,9 +17,10 @@ export const OPERATOR_DATABASE =
 	"the environment keeps its data in Postgres through Hyperdrive, which its operator runs and backs up: Control serves no data view, maintenance, backup, restore, import or files relocation of it; use the database's own tools and its provider's backups"
 
 /**
- * Refuse, as `not_served` in its own words, a data operation of an environment whose published access keeps its data in
- * Postgres, before any ops request: its transport holds no ops key for it and would answer `no_channel`, whose words
- * send the operator to a domain and a release that change nothing. An environment that does not exist is the caller's.
+ * Refuse, with a 409 of type `operator_database` in its own words, a data operation of an environment whose published
+ * access keeps its data in Postgres, before any ops request: its transport holds no ops key for it and would answer
+ * `no_channel`, whose words send the operator to a domain and a release that change nothing. An environment that does
+ * not exist is the caller's.
  */
 export async function refuseOperatorDatabase(repositories: Pick<ControlRepositories, 'registry'>, appId: string, env: string): Promise<void> {
 	const row = await repositories.registry.getAppEnv(appId, env)

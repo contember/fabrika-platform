@@ -208,8 +208,10 @@ in its Worker over Postgres through Hyperdrive, and its object only runs the job
       Worker and re-armed at most 60 s ahead while the contract has a job, and it takes leases and runs due jobs over
       Postgres, as Bun's timer does (§5). Relays run in the Worker; a private service is refused on Postgres.
     - **No ops channel.** The environment has no ops row, no maintenance barrier, no Data Studio, export, import,
-      backup or restore by the platform: the cluster is the operator's, and Control answers those operations
-      `OPERATOR_DATABASE`.
+      backup or restore by the platform: the cluster is the operator's, and Control answers those operations a 409 of
+      type `operator_database`. "Take offline" (suspension) is refused the same way, with the operator's own steps,
+      because it closes the object over the ops channel
+      ([backlog 333](../backlog/333-suspend-a-postgres-environment-on-cloudflare.md)).
     - **The release gate.** The deploy and Control refuse a Postgres environment whose application pins a release below
       `POSTGRES_DATABASE_SINCE` (`packages/provider-cloudflare/src/postgres-gate.ts`), whose entry would run on the
       object's SQLite beside an empty database; `release:validate` refuses a gate that names a release tagged without

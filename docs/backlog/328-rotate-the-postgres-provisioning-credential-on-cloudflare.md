@@ -12,8 +12,10 @@ environment's secret makes every deploy fail until the previous one is put back.
 ## Problem
 
 `provision-database` (`packages/provider-cloudflare/src/provision-database.ts`) refuses a deploy whose
-`runtimePasswordCurrent` is false, after the migrations and before any write, because neither order of "set the role's
-password" and "PUT the Hyperdrive config" keeps the running Worker connected: the first leaves the live config with a
+`runtimePasswordCurrent` is false. With a config already in place it provisions in `keep` mode, which checks the runtime
+role's login before any migration or password write, so a refused deploy leaves the database, both roles and the
+config as they were. It refuses because neither order of "set the role's password" and "PUT the Hyperdrive config"
+keeps the running Worker connected: the first leaves the live config with a
 dead password until the PUT lands, the second may be refused if Hyperdrive checks the origin on PUT. So an operator who
 must rotate the credential (a leak, a policy) cannot.
 
@@ -23,8 +25,9 @@ longer logs in").
 
 ## Approach / acceptance
 
-A rotation that never leaves the live config without a working password, for example a second runtime role
-(`run_<id>_b`) that the new config logs in as, granted like the first, with the old role dropped on the next deploy.
+A rotation that never leaves the live config without a working password, for example a second runtime role of
+the environment (a second `dml_…` role beside `dml_<id>_<hash>`, `environmentDatabaseRoles`) that the new config logs in
+as, granted like the first, with the old role dropped on the next deploy.
 Whether Hyperdrive validates the origin on PUT decides the order (`hyperdrive.live.test.ts` prints it). Acceptance: a
 test against real Postgres changes the provisioning credential between two deploys, both succeed, and a request in
 between still reads.
