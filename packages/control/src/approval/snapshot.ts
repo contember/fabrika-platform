@@ -72,8 +72,8 @@ export interface AccessSnapshot {
 	/**
 	 * Where the application keeps its data when it is not its provider's default: `postgres` for a Cloudflare application
 	 * on Postgres through Hyperdrive, absent for the Durable Object's SQLite and on every other provider. The approver
-	 * approves it, so it is part of the digest when present. This release only reads it; nothing writes it yet, so that a
-	 * Control rolled back to this release still parses the snapshot of a Postgres environment.
+	 * approves it, so it is part of the digest, only when present. The read writes it from the static read of the root
+	 * `fabrika.config.ts` (`readStorage` in `read.ts`).
 	 */
 	readonly storage?: 'postgres'
 	/**
