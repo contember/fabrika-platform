@@ -290,6 +290,30 @@ describe('a data-changing migration on a protected environment on Postgres', () 
 		expect([...w.logs.values()].join('\n')).not.toContain('hunter2')
 	})
 
+	test('a commit that adds Postgres to a published SQLite environment is read statically and refused before it publishes', async () => {
+		const w = await world(commitOf(SQLITE_CONFIG))
+		await publish(w)
+		const before = await w.db.registry.getAppEnv('notes', 'prod')
+		expect(before?.published_snapshot_json).not.toBeNull()
+		expect(w.deploys).toHaveLength(1)
+		expect(w.deploys[0]?.environment.access?.storage).toBeUndefined()
+
+		// The same application, its config now naming Postgres: the static read finds the storage in the commit.
+		w.files = commitOf(POSTGRES_CONFIG)
+		const { runId, status, classification } = await deploy(w)
+		expect(status).toBe('failed')
+		expect(classification).toBeNull()
+		const stored = (await w.db.runs.getRun(runId))?.snapshot_json ?? null
+		expect(stored === null ? null : parseSnapshot(await w.db.runs.document(stored)).storage).toBe('postgres')
+		const after = await w.db.registry.getAppEnv('notes', 'prod')
+		expect(after?.published_snapshot_json).toBe(before?.published_snapshot_json)
+		expect(after?.published_run_id).toBe(before?.published_run_id)
+		expect(w.deploys).toHaveLength(1)
+		expect([...w.logs.values()].join('\n')).toContain(
+			"environment `prod` keeps its data in its provider's default storage, and this commit's snapshot names `postgres` storage: an environment's storage never changes once published",
+		)
+	})
+
 	test('on the SQLite of the same provider, without an installed barrier, the deploy is still refused', async () => {
 		const w = await world(commitOf(SQLITE_CONFIG))
 		await publish(w)
