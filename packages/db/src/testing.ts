@@ -124,7 +124,11 @@ interface PostgresJsClient extends HyperdriveClient {
 }
 
 function isPostgresJsClient(value: unknown): value is PostgresJsClient {
-	return typeof value === 'function' && typeof Reflect.get(value, 'reserve') === 'function' && typeof Reflect.get(value, 'end') === 'function'
+	if (typeof value !== 'function' || typeof Reflect.get(value, 'reserve') !== 'function' || typeof Reflect.get(value, 'end') !== 'function') {
+		return false
+	}
+	const options: unknown = Reflect.get(value, 'options')
+	return typeof options === 'object' && options !== null && typeof Reflect.get(options, 'parsers') === 'object'
 }
 
 /**
@@ -143,10 +147,17 @@ function lazyPostgresJs(url: string, options: { readonly max: number; readonly s
 		if (!isPostgresJsClient(client)) throw new Error('postgres.js returned no client')
 		return client
 	}
+	// Its parsers once it is open; the engine reads them only after a reservation resolved.
+	let parsers: Record<number, unknown> = {}
 	return {
 		reserve: async (reserveOptions) => {
 			opened ??= open()
-			return (await opened).reserve(reserveOptions)
+			const client = await opened
+			parsers = client.options.parsers
+			return client.reserve(reserveOptions)
+		},
+		get options() {
+			return { parsers }
 		},
 		end: async (endOptions) => {
 			if (opened !== undefined) await (await opened).end(endOptions)

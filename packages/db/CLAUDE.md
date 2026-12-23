@@ -240,7 +240,10 @@ by type.
   connection when it is off (porsager/postgres#1219), and Kysely reserves every connection. Every built-in array type is
   kept as text and decoded by the engine as Bun.SQL decodes it (`ARRAY_ELEMENTS`; any other built-in array, `uuid[]` or a
   range, as an array of its elements' text, as there), because postgres.js's own array decoding reads a `NULL` element
-  as `'NULL'`, a `bool[]` as all `false` and throws on a `json[]` holding a null. Booleans, bytea, JSON, dates and
+  as `'NULL'`, a `bool[]` as all `false` and throws on a `json[]` holding a null. A user-defined array (an enum's, a
+  domain's; postgres.js adds its parser from the types it fetches) is kept as its text, `{a,NULL,"b c"}`, which is what
+  Bun.SQL answers for one: `keepArraysText` swaps those parsers on every reservation, so `HyperdriveClient` carries the
+  client's `options.parsers`. Booleans, bytea, JSON, dates and
   timestamps send their parameters as text, as Bun.SQL does, so the server parses them. A JS number is declared with the
   type Bun.SQL 1.5 gives it (`numberType`): `int4` for an int32, `int8` for any other safe integer, `float8` for anything
   else, -0 and NaN included. The probes pin each boundary; a Bun upgrade that moves one fails them.

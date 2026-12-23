@@ -207,11 +207,16 @@ function deploy(options: Omit<PostgresWorkerOptions, 'connect'> & { readonly var
 		const opened: OpenedClient = { connectionString, max, ended: false }
 		clients.push(opened)
 		if (deployed.broken) {
-			return { reserve: () => Promise.reject(new Error('connection refused')), end: async () => void (opened.ended = true) }
+			return {
+				reserve: () => Promise.reject(new Error('connection refused')),
+				options: { parsers: {} },
+				end: async () => void (opened.ended = true),
+			}
 		}
 		const sql = connectHyperdrive(connectionString, max)
 		return {
 			reserve: () => sql.reserve(),
+			options: sql.options,
 			end: async (endOptions) => {
 				opened.ended = true
 				await sql.end(endOptions)

@@ -74,7 +74,12 @@ describe('the Hyperdrive engine cannot be replaced or reconfigured by an applica
 		expect(Object.isFrozen(options)).toBe(true)
 		expect(Object.isFrozen(options.types)).toBe(true)
 		for (const type of Object.values(options.types)) expect(Object.isFrozen(type)).toBe(true)
-		expect(() => hyperdrive.openHyperdrive({ schema: 'Bad-Schema', client: () => ({ reserve: () => Promise.reject(new Error('unused')) }) })).toThrow(
+		expect(() =>
+			hyperdrive.openHyperdrive({
+				schema: 'Bad-Schema',
+				client: () => ({ reserve: () => Promise.reject(new Error('unused')), options: { parsers: {} } }),
+			})
+		).toThrow(
 			QueryRefusedError,
 		)
 	})

@@ -15,9 +15,13 @@ export interface HyperdriveConnection extends PostgresJSReservedSql {
 	typed(value: string, type: number): unknown
 }
 
-/** The part of a postgres.js client the engine reads: one reserved connection per transaction or statement. */
+/**
+ * The part of a postgres.js client the engine reads: one reserved connection per transaction or statement, and the
+ * client's value parsers by type oid, whose user-defined array types the engine keeps as text (`keepArraysText`).
+ */
 export interface HyperdriveClient {
 	reserve(options?: Parameters<PostgresJSSql['reserve']>[0]): Promise<HyperdriveConnection>
+	readonly options: { readonly parsers: Record<number, unknown> }
 }
 
 export interface HyperdriveOptions {
@@ -34,7 +38,8 @@ export interface HyperdriveOptions {
 
 /**
  * The array type of every built-in element type: postgres.js decodes none of them, so each reaches the engine as its
- * text, which the engine decodes as Bun.SQL does. User-defined arrays (an enum's) stay postgres.js's to decode.
+ * text, which the engine decodes as Bun.SQL does. A user-defined array (an enum's, a domain's) is kept as text too
+ * (`keepArraysText`), as Bun.SQL answers it.
  */
 const BUILT_IN_ARRAY_TYPES: readonly number[] = [
 	143,
@@ -163,10 +168,12 @@ export const HYPERDRIVE_CLIENT_MAX = 3
  * What the engine's postgres.js client is opened with besides its URL and `max`:
  * `postgres(url, { max: HYPERDRIVE_CLIENT_MAX, ...these })`. Unprepared. `fetch_types` stays on: postgres.js 3.4.11
  * (pinned) still never resolves `reserve()` on a pool without an open connection when it is off
- * (porsager/postgres#1219: closed upstream, yet 3.4.11 still hangs, checked 2026-12-23), and Kysely reserves every connection. The array types it then fetches are
- * kept as text (`arrayText`), because its own array decoding reads a `NULL` element as the string `'NULL'`, a `bool[]`
- * as all `false`, and throws on a `json[]` holding a null; the engine decodes them. The others send their parameters as
- * text (`parameterText`).
+ * (porsager/postgres#1219: closed upstream, yet 3.4.11 still hangs, checked 2026-12-23), and Kysely reserves every
+ * connection. It costs each new connection one catalog query before its first statement (measured by the live suite).
+ * The built-in array types are kept as text (`arrayText`), because its own array decoding reads a `NULL` element as the
+ * string `'NULL'`, a `bool[]` as all `false`, and throws on a `json[]` holding a null; the engine decodes them. The
+ * user-defined ones it fetches stay text too (`keepArraysText`). The others send their parameters as text
+ * (`parameterText`).
  */
 export const HYPERDRIVE_CLIENT_OPTIONS: {
 	readonly prepare: false
@@ -247,6 +254,8 @@ export function openHyperdrive(options: HyperdriveOptions): Database {
 				throw new NoClientError()
 			}
 			const connection = await current.reserve()
+			// The connection fetched the array types before `reserve` resolved; none of its statements ran yet.
+			keepArraysText(current.options.parsers)
 			if (!checked) {
 				try {
 					await verify(connection)
@@ -265,6 +274,19 @@ export function openHyperdrive(options: HyperdriveOptions): Database {
 }
 // Application modules load after this one: a replaced opener would receive the event's client.
 Object.freeze(openHyperdrive)
+
+/**
+ * Replaces, in place, every array parser postgres.js added from the types it fetched (a user-defined array: an enum's,
+ * a domain's, a composite's) with the text as it came. Bun.SQL (1.5) answers such an array as its text,
+ * `{a,NULL,"b c"}`, and postgres.js's own decoding would read an unquoted `NULL` element as the string `'NULL'`, the
+ * same as a quoted one. A built-in array is `arrayText`'s already, so its parser carries no `array` mark and stays.
+ * postgres.js adds a type's parser only where none is set, so a connection that fetches the types later keeps these.
+ */
+function keepArraysText(parsers: Record<number, unknown>): void {
+	for (const [oid, parser] of Object.entries(parsers)) {
+		if (typeof parser === 'function' && Reflect.get(parser, 'array') === true) Reflect.set(parsers, oid, asIs)
+	}
+}
 
 function firstSchema(rows: unknown): string | null {
 	if (!Array.isArray(rows)) return null

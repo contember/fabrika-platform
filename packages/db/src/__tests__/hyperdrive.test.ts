@@ -40,7 +40,8 @@ const FIXTURE = [{
 	name: '20261028120000_fixture.sql',
 	sql: `${migration}
 		insert into organizations (id, name) values ('o1', 'Org');
-		insert into workspaces (id, organization_id, name, created_by) values ('w1', 'o1', 'W1', 'u');`,
+		insert into workspaces (id, organization_id, name, created_by) values ('w1', 'o1', 'W1', 'u');
+		create type probe_mood as enum ('a', 'b c', 'NULL');`,
 }]
 const authority = new TestAuthority('job:purge')
 const runtimeRole = `run_${schema.slice('app_'.length)}`
@@ -111,6 +112,10 @@ async function refusal(work: Promise<unknown>): Promise<unknown> {
 beforeAll(async () => {
 	if (!hasPostgres) return
 	await migrations.migrate(url, FIXTURE)
+	// An application migration creates no domain (ADR-0017); the probes read one over an array and an array of one.
+	await superuser((sql) =>
+		sql.unsafe(`create domain ${schema}.probe_moods as ${schema}.probe_mood[]; create domain ${schema}.probe_positive as int check (value > 0)`)
+	)
 	await setSearchPath()
 	client = runtimeClient()
 	database = openHyperdrive({ schema, client: () => client })
@@ -183,6 +188,7 @@ describe.skipIf(!hasPostgres)('the Hyperdrive engine on Postgres', () => {
 				if (failures-- > 0) throw new Error('connection lost')
 				return real.reserve()
 			},
+			options: real.options,
 		}
 		const engine = openHyperdrive({ schema, client: () => flaky })
 		const select = () => runApplicationStatement(sessionOf({ database: engine }), 'select 1 as one', [], 'read')
@@ -199,9 +205,11 @@ describe.skipIf(!hasPostgres)('the Hyperdrive engine on Postgres', () => {
 			hung = resolve
 		})
 		let abandon: () => void = () => undefined
+		const stalledClient = runtimeClient(1)
 		const stalled: HyperdriveClient = {
+			options: stalledClient.options,
 			reserve: async () => {
-				const connection = await runtimeClient(1).reserve()
+				const connection = await stalledClient.reserve()
 				abandon = () => connection.release()
 				return Object.assign(connection, {
 					unsafe: () => {
@@ -257,6 +265,7 @@ describe.skipIf(!hasPostgres)('the Hyperdrive engine on Postgres', () => {
 					},
 				})
 			},
+			options: real.options,
 		}
 		const engine = openHyperdrive({ schema, client: () => spied })
 		const stores = defineStores({ database: engine, capabilities: authority })
@@ -405,6 +414,11 @@ const PROBES: readonly Probe[] = [
 		parameters: [literal],
 	})),
 	{
+		label: "a user-defined array (an enum's, a domain over one, a domain's) with NULL elements is its text, as Bun.SQL answers it",
+		text: `select array['a', null, 'b c', 'NULL']::probe_mood[] e, '{}'::probe_mood[] empty,
+			array[array['a', 'b c'], array[null, 'a']]::probe_mood[] nested, array['a', null]::probe_moods dm, array[1, null, 2]::probe_positive[] d`,
+	},
+	{
 		label: 'text parameters, as the server parses them by the type it infers',
 		text:
 			`select $1::timestamptz a, $2::timestamp b, $3::date c, $4::bool d, $5::bool e, $6::jsonb f, $7::json g, $8::bytea h, $9::int8 i, $10::numeric j,
@@ -448,6 +462,15 @@ const PROBES: readonly Probe[] = [
 ]
 
 describe.skipIf(!hasPostgres)('postgres.js through the engine reads and binds as Bun.SQL does', () => {
+	test("an enum array's NULL element stays apart from the label 'NULL', on a connection opened after the types were kept", async () => {
+		const text = `select array['NULL', null]::probe_mood[] v`
+		expect(await runApplicationStatement(sessionOf({ database }), text, [], 'read')).toEqual([{ v: '{"NULL",NULL}' }])
+		// A second connection of the client fetches the types again; the text parser it finds stays.
+		const engine = openHyperdrive({ schema, client: () => client })
+		const session = sessionOf({ database: engine })
+		const both = await Promise.all([1, 2].map(() => runApplicationStatement(session, `select pg_sleep(0.05), (${text}) v`, [], 'read')))
+		expect(both).toMatchObject([[{ v: '{"NULL",NULL}' }], [{ v: '{"NULL",NULL}' }]])
+	})
 	test('a number where its type has no operator is refused on both, with the same SQLSTATE', async () => {
 		const bun = new SQL({ url: applicationRuntimeUrl(url, appId), adapter: 'postgres', max: 1, prepare: false })
 		try {
