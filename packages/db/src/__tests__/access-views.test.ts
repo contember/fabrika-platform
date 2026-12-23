@@ -5,7 +5,7 @@
 // Every case runs on SQLite and, with FABRIKA_TEST_POSTGRES_URL, on Postgres.
 
 import type { TypedColumnList } from '@fabrika/db'
-import { openPostgres } from '@fabrika/db/postgres'
+import { openTestPostgres } from '@fabrika/db/testing'
 import { SQL } from 'bun'
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'bun:test'
 import { z } from 'zod/v4'
@@ -511,7 +511,7 @@ suite('postgres', async () => {
 		await sql.unsafe(`create schema ${schema}`)
 		await sql.unsafe(`set search_path to ${schema}; ${migrationOf('now()', 'timestamptz')}`)
 	})
-	const database = openPostgres({ url: url ?? '', schema, max: 2 })
+	const database = openTestPostgres({ url: url ?? '', schema, max: 2 })
 	postgres = database
 	return {
 		database,
