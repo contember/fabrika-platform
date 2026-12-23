@@ -55,6 +55,9 @@ describe('applicationTarget', () => {
 			`${CF}export default defineApp({ id: 'notes', database: { provisioningSecret: 'X' } })\n`,
 			`${CF}export default defineApp({ id: 'notes', database: { kind: 'postgres' } })\n`,
 			`${CF}export default defineApp({ id: 'notes', database: { kind: 'postgres', provisioningSecret: process.env.X } })\n`,
+			`${CF}export default defineApp({ id: 'notes', database: { kind: 'postgres', provisioningSecret: 'db-url' } })\n`,
+			`${CF}export default defineApp({ id: 'notes', database: { kind: 'postgres', provisioningSecret: 'FABRIKA_DB' } })\n`,
+			`${CF}export default defineApp({ id: 'notes', database: { kind: 'postgres', provisioningSecret: 'N${'A'.repeat(128)}' } })\n`,
 			`${CF}const extra = {}\nexport default defineApp({ id: 'notes', database: { ...extra, kind: 'postgres', provisioningSecret: 'X' } })\n`,
 		]
 		for (const form of forms) {

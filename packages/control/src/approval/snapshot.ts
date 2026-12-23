@@ -2,7 +2,7 @@
 // path that publishes access reads it through.
 
 import { schemaFromContract } from '@fabrika/app/contract'
-import { canonicalJson, type ContractArtifact, encodeArtifact, sha256Hex } from '@fabrika/auth-core'
+import { canonicalJson, type ContractArtifact, encodeArtifact, PROVISIONING_SECRET_NAME, sha256Hex } from '@fabrika/auth-core'
 import type { FileAdoption, MigrationDataLoss, MigrationDeviation } from '@fabrika/platform-node/sql'
 import { FRAMEWORK_RELEASE_PATTERN, type ProviderApprovedAccess } from '@fabrika/provider-contract'
 import { z } from 'zod'
@@ -126,9 +126,6 @@ const dataLossSchema = z.object({
 	file: z.string().min(1),
 	line: z.number().int().positive(),
 }).strict() satisfies z.ZodType<MigrationDataLoss>
-
-/** An application secret's name, as `defineApp`'s `database.provisioningSecret` takes one. */
-const PROVISIONING_SECRET_NAME = /^[A-Z][A-Z0-9_]{0,127}$/
 
 const snapshotSchema = z.object({
 	version: z.literal(1),

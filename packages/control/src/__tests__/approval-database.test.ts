@@ -90,6 +90,38 @@ describe('the snapshot of a Cloudflare application on Postgres', () => {
 	})
 })
 
+describe("the provisioning secret's name", () => {
+	const named = (name: string) =>
+		`${CLOUDFLARE}export default defineApp({ id: 'notes', database: { kind: 'postgres', provisioningSecret: '${name}' } })\n`
+	// Each would be published and then fail `parseSnapshot` on every later path: the next deploy's baseline, the proxy
+	// table, the IAM reconcile.
+	const REFUSED = ['db-url', 'notes_db', 'FABRIKA_DB', `N${'A'.repeat(128)}`]
+
+	test('a name the stored snapshot could not parse back is refused by the read, with a code', async () => {
+		for (const name of REFUSED) {
+			await expect(snapshotOf(commitOf(named(name)))).rejects.toEqual(new SnapshotRefused('config-unreadable'))
+		}
+		// The longest name the snapshot parses is read, and reads back.
+		const longest = await snapshotOf(commitOf(named(`N${'A'.repeat(127)}`)))
+		expect(parseSnapshot(serializeSnapshot(longest)).provisioningSecret).toBe(`N${'A'.repeat(127)}`)
+	})
+
+	test('a lowercase or an over-long name fails the run before anything is published or deployed', async () => {
+		for (const name of ['db-url', `N${'A'.repeat(128)}`]) {
+			const w = await world(commitOf(named(name)))
+			const { runId, status, classification } = await deploy(w)
+			expect(status).toBe('failed')
+			expect(classification).toBeNull()
+			expect((await w.db.runs.getRun(runId))?.snapshot_json).toBeNull()
+			expect((await w.db.registry.getAppEnv('notes', 'prod'))?.published_snapshot_json).toBeNull()
+			expect(w.deploys).toEqual([])
+			const logs = [...w.logs.values()].join('\n')
+			expect(logs).toContain('snapshot refused (config-unreadable, 1 problem)')
+			expect(logs).not.toContain(name)
+		}
+	})
+})
+
 const facts = (changes: readonly AccessChangeDto[]) => changes.map(({ effect, line, review, rule }) => ({ effect, line, review, rule }))
 
 describe('the approval of an environment on Postgres', () => {

@@ -42,8 +42,10 @@ describe('configDatabase', () => {
 	})
 
 	test('refuses a provisioning secret that is no application secret name', () => {
-		for (const name of ['notes_db', '1DB', 'FABRIKA_DATABASE', 'FABRIKA_JOB_NIGHTLY', '']) {
+		for (const name of ['notes_db', 'db-url', '1DB', 'FABRIKA_DATABASE', 'FABRIKA_JOB_NIGHTLY', '', `N${'A'.repeat(128)}`]) {
 			expect(() => configDatabase({ kind: 'postgres', provisioningSecret: name })).toThrow('is not an application secret name')
 		}
+		// As long as a stored snapshot and a runner job take one (`PROVISIONING_SECRET_NAME`).
+		expect(configDatabase({ kind: 'postgres', provisioningSecret: `N${'A'.repeat(127)}` })?.provisioningSecret).toHaveLength(128)
 	})
 })

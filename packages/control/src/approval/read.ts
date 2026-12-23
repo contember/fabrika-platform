@@ -7,7 +7,7 @@
 // SQLite, `fabrika.config.ts` at the root is read statically too, for the storage it chooses: Postgres through Hyperdrive
 // on Cloudflare (ADR-0065), in whose dialect the migrations are then classified.
 
-import { sha256Hex } from '@fabrika/auth-core'
+import { isProvisioningSecretName, sha256Hex } from '@fabrika/auth-core'
 import {
 	type ApplicationTarget,
 	applicationTarget,
@@ -285,8 +285,12 @@ async function readStorage(
 	}
 	if (target.unreadable !== undefined) throw new SnapshotRefused('config-unreadable')
 	if (!target.cloudflare || target.dialect !== 'postgres') return {}
-	// The reader settles a Postgres `database` only with its secret's name; one without is not read.
-	if (target.provisioningSecret === undefined) throw new SnapshotRefused('config-unreadable')
+	// The reader settles a Postgres `database` only with its secret's name; one without is not read. A name the stored
+	// snapshot cannot parse back (`PROVISIONING_SECRET_NAME`) would make the published environment unreadable on every
+	// later path, so it is refused here, before anything is stored.
+	if (target.provisioningSecret === undefined || !isProvisioningSecretName(target.provisioningSecret)) {
+		throw new SnapshotRefused('config-unreadable')
+	}
 	return { storage: 'postgres', provisioningSecret: target.provisioningSecret }
 }
 

@@ -6,6 +6,7 @@ import {
 	isManagedCredential,
 	parseApplicationObjects,
 	parseFileRetentionDays,
+	PROVISIONING_SECRET_NAME,
 } from '@fabrika/auth-core'
 import { FRAMEWORK_RELEASE_PATTERN } from '@fabrika/provider-contract'
 import { z } from 'zod'
@@ -201,7 +202,7 @@ export const runnerApprovedAccessSchema = z.object({
 	isolatedBuild: z.literal(true).optional(),
 	namePrefix: z.string().min(1).refine(isNamePrefix).optional(),
 	storage: z.literal('postgres').optional(),
-	provisioningSecret: z.string().regex(/^[A-Z][A-Z0-9_]{0,127}$/).optional(),
+	provisioningSecret: z.string().regex(PROVISIONING_SECRET_NAME).optional(),
 })
 	.strict()
 	.transform((access, context): RunnerApprovedAccess => {

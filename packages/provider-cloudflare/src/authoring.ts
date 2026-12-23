@@ -1,5 +1,5 @@
 import { GENERATED_ENTRY_FILE } from '@fabrika/app/build'
-import { isFrameworkVariableName } from '@fabrika/auth-core'
+import { isFrameworkVariableName, isProvisioningSecretName } from '@fabrika/auth-core'
 import { APP_PROVIDER, type AppConfigBase, type AppPipeline, isProviderAuthoredApp, type ProviderAuthoredApp } from '@fabrika/provider-contract'
 import { Worker } from 'oblaka-iac'
 import { iamServiceReference } from './proxy'
@@ -32,9 +32,6 @@ export interface CloudflarePostgresDatabase {
 	readonly provisioningSecret: string
 }
 
-/** The upper-case name of an application secret, as Control's vault names one. */
-const SECRET_NAME = /^[A-Z][A-Z0-9_]*$/
-
 const DATABASE_SHAPE = "`{ kind: 'postgres', provisioningSecret: '<SECRET>' }`"
 
 /**
@@ -51,9 +48,9 @@ export const configDatabase = (value: unknown, pipeline?: AppPipeline): Cloudfla
 	if (keys !== 'kind,provisioningSecret' || kind !== 'postgres' || typeof provisioningSecret !== 'string') {
 		throw new Error(`cloudflare: \`database\` is not ${DATABASE_SHAPE}`)
 	}
-	if (!SECRET_NAME.test(provisioningSecret) || provisioningSecret.startsWith('FABRIKA_') || isFrameworkVariableName(provisioningSecret)) {
+	if (!isProvisioningSecretName(provisioningSecret) || isFrameworkVariableName(provisioningSecret)) {
 		throw new Error(
-			`cloudflare: \`database.provisioningSecret\` \`${provisioningSecret}\` is not an application secret name (upper-case letters, digits and _, not FABRIKA_*)`,
+			`cloudflare: \`database.provisioningSecret\` \`${provisioningSecret}\` is not an application secret name (upper-case letters, digits and _, at most 128, not FABRIKA_*)`,
 		)
 	}
 	const declared = [...(pipeline?.secrets ?? []), ...(pipeline?.vars ?? [])]

@@ -1,3 +1,4 @@
+import { isProvisioningSecretName } from '@fabrika/auth-core'
 import { type AstNode, child, children, identifierName, type ParsedModule, parseModule, staticKey, stringField } from './ast'
 import { type Located, ModuleGraph, unwrapValue } from './graph'
 import { CONFIG_FILE } from './layout'
@@ -174,5 +175,8 @@ const postgresChoice = (graph: ModuleGraph, located: Located): { readonly secret
 	const secretValue = secret === undefined ? undefined : child(secret, 'value')
 	const name = secretValue === undefined ? undefined : graph.resolveString({ module: database.module, node: secretValue })
 	if (name === undefined) return { problem: 'names no `provisioningSecret` as a string literal' }
+	if (!isProvisioningSecretName(name)) {
+		return { problem: 'names a `provisioningSecret` that is no application secret name (upper-case letters, digits and _, at most 128, not FABRIKA_*)' }
+	}
 	return { secret: name }
 }

@@ -268,3 +268,19 @@ const PLATFORM_TRANSPORT_VARIABLES: ReadonlySet<string> = new Set(
 export function isPlatformTransportVariable(name: string): boolean {
 	return PLATFORM_TRANSPORT_VARIABLES.has(name)
 }
+
+/**
+ * The name of the application secret that holds a Postgres database's provisioning URL (`database.provisioningSecret` of
+ * a Cloudflare `defineApp`), as a stored access snapshot and a runner job carry it: upper case, digits and `_`, at most
+ * 128 characters. Both parse it with this pattern, so a name that fails it must never be written: see
+ * `isProvisioningSecretName`.
+ */
+export const PROVISIONING_SECRET_NAME = /^[A-Z][A-Z0-9_]{0,127}$/
+
+/**
+ * Whether `name` may name the provisioning secret: it matches `PROVISIONING_SECRET_NAME` and is not the framework's
+ * `FABRIKA_*`. The config, the static read and Control's snapshot refuse any other name before it is published.
+ */
+export function isProvisioningSecretName(name: string): boolean {
+	return PROVISIONING_SECRET_NAME.test(name) && !name.startsWith('FABRIKA_')
+}
