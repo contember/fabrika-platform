@@ -842,7 +842,7 @@ describe('backups', () => {
 	test('starting a backup says that writes stop and how long it can take, then calls data.start', async () => {
 		const effect = renderToStaticMarkup(<BackupEffect />)
 		expect(effect).toContain('every write is refused with a 503')
-		expect(effect).toContain('Restore reaches any time of the last 30 days')
+		expect(effect).toContain('Restore reaches any time of the last 30 days since the last restore or import')
 		const calls: Call[] = []
 		const started = operation('op-3', { kind: 'backup', step: 'restrict' })
 		expect(await startBackup(createControlClient(fakeControl(calls, { 'data.start': result(started) })), 'notes', 'prod')).toEqual({

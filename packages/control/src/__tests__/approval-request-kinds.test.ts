@@ -702,7 +702,7 @@ for (const backend of backends) {
 				const { id } = await ask(w, 'data.backups.setSchedule', { appId: 'notes', env: 'prod', daily: false })
 				expect((await getApprovalRequestUseCase(context(w, BOB), id)).description.facts[0]).toEqual({
 					label: 'Now',
-					value: { text: 'daily backups on', agent: false },
+					value: { text: 'not opted out, though no daily backup runs at present', agent: false },
 				})
 				expect(await decide(w, id, 'approve')).toMatchObject({ state: 'executed', result: { daily: false } })
 				expect((await w.db.backups.getSchedule('notes', 'prod'))?.daily).toBe(0)

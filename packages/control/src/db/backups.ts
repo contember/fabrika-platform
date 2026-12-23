@@ -16,7 +16,7 @@ export interface BackupRow {
 	env: string
 	/** The `backup` or `migrate` data operation that takes it. */
 	operation_id: string
-	/** 1 for the backup a migration phase takes before its deploy, 0 for a daily one. */
+	/** 1 for the backup a migration phase takes before its deploy, 0 for any other. */
 	pre_migration: number
 	/** 1 for the backup a side restore takes of its original once rewound: the rows at the target time. */
 	rewound: number
@@ -117,7 +117,7 @@ export interface BackupCompletion {
 	tables: readonly BackupTableRows[]
 }
 
-/** A backup whose rehearsal passed, which a later daily backup may rely on instead of rehearsing. */
+/** A backup whose rehearsal passed, which a later one may rely on instead of rehearsing. */
 export interface RehearsalBasis {
 	readonly id: string
 	/** When its rehearsal passed. */
@@ -191,7 +191,7 @@ export function backupCheckpoint(
 }
 
 /**
- * Control's record of an environment's consistent backups (ADR-0070) and their daily schedule. Every write of a backup
+ * Control's record of an environment's consistent backups (ADR-0070) and each environment's stored choice of a daily one. Every write of a backup
  * or its parts is fenced on the environment's deploy lease in the same statement, as the operation that takes it is.
  */
 export class BackupRepository {

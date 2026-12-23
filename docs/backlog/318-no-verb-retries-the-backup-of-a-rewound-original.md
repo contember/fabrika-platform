@@ -14,7 +14,7 @@ verb takes its backup again, so those rows are unreachable through Control. P3, 
 A side restore's `check` backs the rewound original up and rehearses it (ADR-0070 §9 step 7,
 `packages/control/src/data-operations.ts`). When that export or rehearsal fails, the restore fails `export_failed`:
 the clone serves, and the original stays `inspect`, holding the rows at T. A recovery resumes only a running operation,
-`data.start` kind `backup` answers 501 and would back up the serving object, so nothing takes the backup again.
+`data.start` kind `backup` backs up the serving object, so nothing takes the backup again.
 
 `fabrika env restore --backup` (ADR-0070 §9) does not close it: it serves a recorded backup again, and here there is
 no backup to serve. It takes no backup of a non-serving object either; its own freeze backup is of the serving one.

@@ -156,7 +156,7 @@ function rehearsalOf(
 
 /** Why nothing turns daily backups on (ADR-0070 §8). */
 export const DAILY_BACKUPS_STOPPED =
-	'daily backups are off in every environment: a backup stops all writes while it runs. A person can start one; a restore still reaches any time of the last 30 days'
+	'daily backups are off in every environment: a backup stops all writes while it runs. A person can start one; a restore still reaches any time of the last 30 days since the last restore or import'
 
 /** `daily` is what runs, not the stored choice: no environment takes a scheduled backup. */
 export function toBackupScheduleDto(

@@ -476,7 +476,7 @@ export const OPS_DUMP_MAX_PARTS = 10_000
 /** The largest manifest a reader accepts, in UTF-8 bytes. */
 export const OPS_DUMP_MANIFEST_MAX_BYTES = 4 * 1024 * 1024
 
-/** The object a scheduled backup is rehearsed in. Every deploy at a gated release lists it; nothing serves from it. */
+/** The object a backup is rehearsed in. Every deploy at a gated release lists it; nothing serves from it. */
 export const OPS_REHEARSAL_OBJECT = 'rehearsal'
 
 /** A dump: the object it was taken from, the id Control gave it (a UUID), and whether it is a consistent backup. */

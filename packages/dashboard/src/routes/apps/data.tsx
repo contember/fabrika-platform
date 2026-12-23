@@ -1289,8 +1289,8 @@ export function BackupsSection(
 					<p className="section-note">
 						Daily backups are off in every environment, because taking a backup stops all writes. Restore above still brings back any time of the last{' '}
 						{RESTORE_WINDOW_DAYS}{' '}
-						days: Cloudflare keeps that history itself. A backup is taken when a person starts one, and by a restore. It counts once a trial import of it
-						passed, or the last one did within 30 days, and is kept for {RESTORE_WINDOW_DAYS}{' '}
+						days since the last restore or import: Cloudflare keeps that history itself. A backup is taken when a person starts one, and by a restore. It
+						counts once a trial import of it passed, or the last one did within 30 days, and is kept for {RESTORE_WINDOW_DAYS}{' '}
 						days. The provider may keep backups of its own of whole databases, restored outside the platform{opensProviderBackups
 							? (
 								<>
@@ -1352,8 +1352,14 @@ export function BackupEffect() {
 				until the backup is written: every write is refused with a 503, an incoming webhook or event too, and no job runs. What a sender does not send
 				again is lost.
 			</p>
-			<p>It starts within about five minutes and takes longer the more data there is: a database of 2.6 GB took 28 minutes.</p>
-			<p>To go back to an earlier time you do not need a backup: Restore reaches any time of the last {RESTORE_WINDOW_DAYS} days.</p>
+			<p>
+				It starts within about five minutes and takes longer the more data there is: a database of 2.6 GB took 28 minutes. A deploy waits for it at most
+				20 minutes, then fails.
+			</p>
+			<p>
+				To go back to an earlier time you do not need a backup: Restore reaches any time of the last {RESTORE_WINDOW_DAYS}{' '}
+				days since the last restore or import.
+			</p>
 		</>
 	)
 }

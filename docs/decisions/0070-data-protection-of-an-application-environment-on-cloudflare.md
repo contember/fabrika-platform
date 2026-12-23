@@ -362,7 +362,8 @@ passed and flags one older than 30 days.
   until one exists that leaves the application writable
   ([backlog 334](../backlog/334-a-scheduled-backup-that-leaves-the-application-writable.md)). Until then the 30-day
   point-in-time recovery Cloudflare keeps (§9) is what recovers old data, and nothing here depends on a daily dump: a
-  restore to a time takes its own backup. What is given up is a daily copy apart from the object's own history, and its
+  restore to a time takes its own backup. That history belongs to one object, so it starts again with the clone of each
+  restore or import; the frozen original keeps what came before. What is given up is a daily copy apart from the object's own history, and its
   rehearsal. The schedule answers `daily: false`, refuses to be turned on, and keeps a stored opt-out for the day backups
   run again.
 - **By a person.** `data.start` with kind `backup` (`data.manage`, the console's "Back up now…") records one. The

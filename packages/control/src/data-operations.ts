@@ -302,7 +302,7 @@ export type DriveResult = 'succeeded' | 'failed' | 'interrupted' | 'paused' | 'l
 export const BACKUP_FAILED_CODE = 'backup_failed'
 export const REHEARSAL_FAILED_CODE = 'rehearsal_failed'
 
-/** A daily backup relies on a passed rehearsal at most this old instead of rehearsing itself. */
+/** A `backup` operation relies on a passed rehearsal at most this old instead of rehearsing itself. */
 export const REHEARSAL_INTERVAL_S = 30 * 24 * 60 * 60
 
 /** A dump is kept 30 days (ADR-0070 §5); an older one is expired and never offered for a restore. */
@@ -3411,7 +3411,7 @@ class OperationDriver {
 	}
 
 	/**
-	 * The passed rehearsal a daily backup may rely on instead of rehearsing: the environment's newest, with no rehearsal
+	 * The passed rehearsal a `backup` operation may rely on instead of rehearsing: the environment's newest, with no rehearsal
 	 * after it that failed or began and did not pass, passed within `REHEARSAL_INTERVAL_S`, whatever changed in the dump
 	 * since. `null` once the rehearsal began.
 	 */

@@ -594,7 +594,7 @@ for (const backend of backends) {
 			const id = await f.start()
 			const pass = () => runBackupSchedule({ ...f.deps(), repositories: f.b.repositories, provider: f.provider })
 			expect(await f.locks.acquire(runLeaseKey(APP, ENV), 'someone-else', 60_000)).toBe(true)
-			// Busy: the restore, and the daily backup the environment is due, are both left to the lease's holder.
+			// Busy: the restore is left to the lease's holder.
 			expect(await pass()).toMatchObject({ resumed: 1, skipped: 1, succeeded: 0 })
 			expect(f.fake.requests()).toEqual(['inspect'])
 			expect(await f.operations()).toMatchObject([{ id, state: 'running', step: 'list' }])

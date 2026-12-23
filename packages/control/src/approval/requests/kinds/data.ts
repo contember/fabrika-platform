@@ -72,8 +72,10 @@ export const setBackupScheduleKind = requestKind<ScheduleInput, ScheduleBefore>(
 	describe: (input, before) => ({
 		summary: [ownText(`${input.daily ? 'Take' : 'Stop taking'} daily backups of ${input.appId}@${input.env}`)],
 		facts: [
-			...(before === null ? [] : [{ label: 'Now', value: ownText(before.daily ? 'daily backups on' : 'daily backups off') }]),
-			...(input.daily ? [] : [{ label: 'Kept', value: ownText('the backup before each migration still runs') }]),
+			...(before === null
+				? []
+				: [{ label: 'Now', value: ownText(before.daily ? 'not opted out, though no daily backup runs at present' : 'opted out') }]),
+			...(input.daily ? [] : [{ label: 'Kept', value: ownText('the restore point of each migration') }]),
 		],
 	}),
 })
@@ -477,7 +479,9 @@ export const startDataOperationKind = requestKind<StartInput, OperationBefore>({
 				facts: [
 					{
 						label: 'Read-only',
-						value: ownText('every write is refused with a 503 and no job runs until the backup is written; the time grows with the data'),
+						value: ownText(
+							'every write is refused with a 503 and no job runs until the backup is written; the time grows with the data, and a deploy waits at most 20 minutes for it',
+						),
 					},
 					...objectFacts(before),
 				],
