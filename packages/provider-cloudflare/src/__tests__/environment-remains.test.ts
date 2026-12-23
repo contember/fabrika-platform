@@ -142,6 +142,18 @@ describe('what a Cloudflare account holds of an environment', () => {
 		}
 	}
 
+	test('its Hyperdrive config is its own beside an application named `<app>-database`, whose config is not', async () => {
+		// `crm-database` in `prod` holds the names under `prod-crm-database`, which is also `crm`'s config name; its own
+		// config is `prod-crm-database-database`. A config is the environment's by its exact name, not by prefix.
+		const installationApps = () => Promise.resolve([{ app: 'crm', env: 'prod' }, { app: 'crm-database', env: 'prod' }])
+		expect(await remains({ hyperdrive: [{ id: 'a'.repeat(32), name: 'prod-crm-database' }] }, { installationApps })).toBe(
+			'the Hyperdrive config `prod-crm-database`',
+		)
+		expect(await remains({ hyperdrive: [{ id: 'a'.repeat(32), name: 'prod-crm-database-database' }] }, { installationApps })).toBeNull()
+		// Without the neighbour registered too, a config under the prefix that is not the environment's own name is not its.
+		expect(await remains({ hyperdrive: [{ id: 'a'.repeat(32), name: 'prod-crm-api-database' }] })).toBeNull()
+	})
+
 	test("another environment's Hyperdrive config is not this one's, and a token without Hyperdrive permission reads none", async () => {
 		expect(await remains({ hyperdrive: [{ id: 'a'.repeat(32), name: 'stage-crm-database' }] })).toBeNull()
 		expect(await remains({ hyperdriveRefused: true })).toBeNull()

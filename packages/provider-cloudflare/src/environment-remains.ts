@@ -6,7 +6,7 @@
 
 import type { AppEnvironment } from '@fabrika/auth-core'
 import { z } from 'zod'
-import { hyperdriveConfigs } from './database'
+import { hyperdriveConfigName, hyperdriveConfigs } from './database'
 import { accountUrl, kvNamespaces, recordedResources } from './oblaka-state'
 import { applicationPrefix, foreignApplication, isUnderPrefix, remoteEnvironment, STATE_NAMESPACE_SUFFIX } from './platform-names'
 import { accountQueues } from './resource-ownership'
@@ -79,9 +79,12 @@ export async function environmentRemains(options: WorkerSecretsOptions, input: E
 	const queue = own((await accountQueues(options, 'listing the queues', signal)).map(({ queue_name }) => queue_name))
 	if (queue !== undefined) return `the queue \`${queue}\``
 	// A Postgres environment's config (`<prefix><env>-<app>-database`) outlives the environment: the deploy reads a config
-	// of that name as an environment provisioned before.
-	const hyperdrive = own(await hyperdriveNames(options, signal))
-	if (hyperdrive !== undefined) return `the Hyperdrive config \`${hyperdrive}\``
+	// of that name as an environment provisioned before. Only the platform writes Hyperdrive configs, each under its
+	// environment's exact name, so the name decides, not a prefix: `crm`'s config `prod-crm-database` is also the prefix of
+	// an application `crm-database`, whose own config is `prod-crm-database-database`. A deployment sharing this
+	// environment's prefix makes the name another's, as for the Worker.
+	const hyperdrive = hyperdriveConfigName(namePrefix, self)
+	if (!isForeign(prefix) && (await hyperdriveNames(options, signal)).includes(hyperdrive)) return `the Hyperdrive config \`${hyperdrive}\``
 	return null
 }
 

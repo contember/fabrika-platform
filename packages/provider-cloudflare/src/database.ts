@@ -22,7 +22,12 @@ export const HYPERDRIVE_ID = /^[0-9a-f]{32}$/
  */
 export const PENDING_HYPERDRIVE_ID = '0'.repeat(32)
 
-/** The environment's Hyperdrive config: `<prefix><env>-<app>-database`, a name of its own, as its other resources have. */
+/**
+ * The environment's Hyperdrive config: `<prefix><env>-<app>-database`, a name of its own, as its other resources have.
+ * Only the platform writes Hyperdrive configs (an authored one is refused), so a config of this exact name is this
+ * environment's: an application `<app>-database` writes `…-database-database`, and a registered deployment that shares
+ * the environment's prefix is refused with its Worker name before any step. Read it by the exact name, never by prefix.
+ */
 export const hyperdriveConfigName = (namePrefix: string, environment: { readonly app: string; readonly env: string }): string =>
 	`${applicationPrefix(namePrefix, environment)}-database`
 

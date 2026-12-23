@@ -136,6 +136,7 @@ interface DeployOptions {
 	readonly secrets?: Readonly<Record<string, string>>
 	readonly vars?: Readonly<Record<string, string>>
 	readonly issuer?: string
+	readonly installationApps?: readonly { readonly app: string; readonly env: string }[]
 }
 
 const deploy = (options: DeployOptions = {}) => {
@@ -152,6 +153,7 @@ const deploy = (options: DeployOptions = {}) => {
 		vars: options.vars ?? {},
 		...(options.provisioningUrl === null ? {} : { databaseProvisioningUrl: options.provisioningUrl ?? PROVISIONING }),
 		managedEnvironment: parseManagedEnvironment({ FABRIKA_IAM_ISSUER: options.issuer ?? 'https://iam.example.com' }),
+		...(options.installationApps === undefined ? {} : { installationApps: options.installationApps }),
 		...(options.approved === false ? {} : {
 			approved: {
 				kind: 'contract' as const,
@@ -242,6 +244,20 @@ describe('a Postgres environment deploys', () => {
 			"the IAM issuer's host cannot name this installation in the database's environment marker",
 		)
 		expect(rec.provisioned).toHaveLength(1)
+	})
+
+	test('its Hyperdrive config is named after the whole environment, so an application `<app>-database` beside it never shares it', async () => {
+		// `notes-database` in `stage` holds the names under `stage-notes-database`; its own config is `…-database-database`.
+		const installationApps = [{ app: 'notes', env: 'stage' }, { app: 'notes-database', env: 'stage' }]
+		const neighbour = { id: EXISTING, name: 'stage-notes-database-database', caching: { disabled: true } }
+		const account: FakeCloudflareAccount = { hyperdrive: [neighbour], hyperdriveWrites: [] }
+		expect(failure(await deploy({ account, installationApps }))).toBe('')
+		expect(rec.provisioned[0]?.firstProvisioning).toBe(true)
+		expect(account.hyperdriveWrites?.map(({ method, body }) => [method, Reflect.get(Object(body), 'name')])).toEqual([[
+			'POST',
+			'stage-notes-database',
+		]])
+		expect(account.hyperdrive?.find((config) => config.id === EXISTING)?.name).toBe('stage-notes-database-database')
 	})
 
 	test('a runtime password that no longer derives from the credential leaves the running config alone and fails before the Worker', async () => {
