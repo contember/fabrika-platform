@@ -1,6 +1,6 @@
-// The framework release of an environment's published snapshot: what `0068_fleet_overview.sql` takes out of the snapshots an
-// installation already holds, on both dialects, and what an environment's own answer says of it. The Postgres half skips
-// when FABRIKA_TEST_POSTGRES_URL is unset.
+// The framework release and the storage of an environment's published snapshot: what `0068_fleet_overview.sql` and
+// `0069_published_storage.sql` take out of the snapshots an installation already holds, on both dialects, and what an
+// environment's own answer says of them. The Postgres halves skip when FABRIKA_TEST_POSTGRES_URL is unset.
 
 import { PostgresDatabase } from '@fabrika/platform-node'
 import { Database } from 'bun:sqlite'
@@ -94,6 +94,65 @@ describe(`${MIGRATION} takes the framework out of each published snapshot`, () =
 		try {
 			const migrations = postgresMigrations()
 			await applyMigrations(db, migrations.filter(({ name }) => name < MIGRATION))
+			await db.prepare(SEED_APP).run()
+			for (const [env, snapshot] of SEEDED) await db.prepare(SEED_ENV).bind(env, snapshot === null ? null : 'run-1', snapshot).run()
+			await applyMigrations(db)
+			const { results } = await db.prepare(READ).all<Read>()
+			expect(byEnv(results)).toEqual(expected)
+		} finally {
+			await db.close()
+			await admin.prepare(`DROP SCHEMA ${schema} CASCADE`).run()
+			await admin.close()
+		}
+	}, POSTGRES_SETUP_TIMEOUT_MS)
+})
+
+const STORAGE_MIGRATION = '0069_published_storage.sql'
+
+describe(`${STORAGE_MIGRATION} takes the storage out of each published snapshot`, () => {
+	const text = (name: string) => ({ version: 1, contract: { description: name }, migrations: [], checker: '0.8.1', framework: '0.9.0' })
+	const SEEDED: [string, string | null, string | null][] = [
+		['postgres', JSON.stringify({ ...text('Notes'), storage: 'postgres', provisioningSecret: 'NOTES_DATABASE_URL' }), 'postgres'],
+		['nested', JSON.stringify({ ...text('Notes'), contract: { storage: 'postgres' } }), null],
+		['default', JSON.stringify(text('Notes')), null],
+		['unpublished', null, null],
+		// Postgres reads no field of a document with either escape; `\\u0000` is a backslash and text.
+		['nul', JSON.stringify({ ...text('a\u0000b \\u0000 \\'), storage: 'postgres' }), 'postgres'],
+		['surrogate', JSON.stringify({ ...text('a\ud800b é "\\"'), storage: 'postgres' }), 'postgres'],
+		['nul-default', JSON.stringify(text('a\u0000b')), null],
+	]
+	const expected = Object.fromEntries(SEEDED.map(([env, , storage]) => [env, storage]))
+	const SEED_APP = "INSERT INTO apps (id, repo_url) VALUES ('notes', 'github.com/acme/notes')"
+	const SEED_ENV =
+		`INSERT INTO app_envs (app_id, env, provider, provider_target_json, provider_artifact_json, published_run_id, published_snapshot_json)
+		VALUES ('notes', ?, 'harbor', '{}', '{}', ?, ?)`
+	const READ = 'SELECT env, published_storage FROM app_envs'
+	interface Read {
+		env: string
+		published_storage: string | null
+	}
+	const byEnv = (rows: Read[]) => Object.fromEntries(rows.map((row) => [row.env, row.published_storage]))
+
+	test('on SQLite', () => {
+		const sqlite = new Database(':memory:')
+		sqlite.exec('PRAGMA foreign_keys = ON')
+		sqlite.exec(migrationsText((name) => name < STORAGE_MIGRATION))
+		sqlite.exec(SEED_APP)
+		for (const [env, snapshot] of SEEDED) sqlite.query(SEED_ENV).run(env, snapshot === null ? null : 'run-1', snapshot)
+		sqlite.exec(migrationsText((name) => name === STORAGE_MIGRATION))
+		expect(byEnv(sqlite.query<Read, []>(READ).all())).toEqual(expected)
+		sqlite.close()
+	})
+
+	test.skipIf(!hasPostgres)('on Postgres', async () => {
+		if (postgresUrl === null) throw new Error('unreachable: the test is skipped')
+		const schema = `control_storage_migration_${Math.random().toString(36).slice(2, 10)}`
+		const admin = PostgresDatabase.connect(postgresUrl)
+		await admin.prepare(`CREATE SCHEMA ${schema}`).run()
+		const db = PostgresDatabase.connect(postgresUrl, { connection: { search_path: schema }, max: 1 })
+		try {
+			const migrations = postgresMigrations()
+			await applyMigrations(db, migrations.filter(({ name }) => name < STORAGE_MIGRATION))
 			await db.prepare(SEED_APP).run()
 			for (const [env, snapshot] of SEEDED) await db.prepare(SEED_ENV).bind(env, snapshot === null ? null : 'run-1', snapshot).run()
 			await applyMigrations(db)
