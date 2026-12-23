@@ -773,8 +773,9 @@ export class ContractRuntime {
 				? fields
 				: this.#parts.tokens.verifyFields(served.row.input, await this.#fileInput(served, body.multipart, work), carried)
 			// The handler's time starts after the last body byte, so a slow upload does not eat it.
-			budget = handlerSignal(request, admission.timeoutMs)
-			const { signal } = budget
+			const handlerTime = handlerSignal(request, admission.timeoutMs)
+			budget = handlerTime
+			const { signal } = handlerTime
 			const answer = await enclosedAnswer(invocation, this.#hold(served.row.id, exec), async () => {
 				let ran: { readonly replay: Response } | { readonly result: unknown; readonly identity: string | null }
 				try {
@@ -856,14 +857,14 @@ export class ContractRuntime {
 						Date.now(),
 					)
 				outcome = 'committing'
-				await commitAnswer(invocation, signal, answer)
+				await commitAnswer(invocation, handlerTime, answer)
 				return answer
 			})
 			this.#kickAll(kicks.kicked(), exec)
 			return answer
 		} catch (error) {
-			// The fence refuses inside the transaction, before its COMMIT: a known rollback, so what it staged goes now.
-			if (error instanceof MaintenanceFenceError) {
+			// A commit refused before its COMMIT is a known rollback, so what the request staged goes now.
+			if (refusedCommit(error)) {
 				outcome = 'open'
 			}
 			if (heldActionsRefused(served.row, caller, error)) {
@@ -1601,7 +1602,7 @@ export class ContractRuntime {
 				const answer: PushSubscriptionAnswer = { status: await push.binding(session, principal, endpoint), endpoint }
 				frame.end()
 				const response = jsonResponse(answer, 200)
-				await commitAnswer(invocation, budget.signal, response)
+				await commitAnswer(invocation, budget, response)
 				return response
 			})
 		} finally {
@@ -1661,7 +1662,7 @@ export class ContractRuntime {
 				}
 				frame.end()
 				const response = jsonResponse(answer, 200)
-				await commitAnswer(invocation, budget.signal, response)
+				await commitAnswer(invocation, budget, response)
 				return response
 			})
 		} finally {
@@ -1784,8 +1785,9 @@ export class ContractRuntime {
 				? fields
 				: this.#parts.tokens.verifyFields(served.row.input, await this.#fileInput(served, body.multipart, work), carried)
 			// The handler's time starts after the last body byte, so a slow upload does not eat it.
-			budget = handlerSignal(request, served.admission.timeoutMs)
-			const { signal } = budget
+			const handlerTime = handlerSignal(request, served.admission.timeoutMs)
+			budget = handlerTime
+			const { signal } = handlerTime
 			const answer = await enclosedAnswer(invocation, this.#hold(served.row.id, exec), async () => {
 				let result: unknown
 				try {
@@ -1832,14 +1834,14 @@ export class ContractRuntime {
 					? await this.#fileKinds(served.row.id).download(work, served.row.id, output.kind, result)
 					: outputResponse(served.row, approvedOutput(served.row, served.output), result, request, carried)
 				outcome = 'committing'
-				await commitAnswer(invocation, signal, answer)
+				await commitAnswer(invocation, handlerTime, answer)
 				return answer
 			})
 			this.#kickAll(kicks.kicked(), exec)
 			return answer
 		} catch (error) {
-			// The fence refuses inside the transaction, before its COMMIT: a known rollback, so what it staged goes now.
-			if (error instanceof MaintenanceFenceError) {
+			// A commit refused before its COMMIT is a known rollback, so what the request staged goes now.
+			if (refusedCommit(error)) {
 				outcome = 'open'
 			}
 			throw error
@@ -1997,8 +1999,8 @@ export class ContractRuntime {
 		} catch (error) {
 			await invocation?.rollback()
 			// Only a known rollback deletes what the delivery staged; after a commit that may have happened, the sweep decides.
-			// The fence refuses inside the transaction, before its COMMIT, so its refusal is a known rollback.
-			if (!committing || error instanceof MaintenanceFenceError) {
+			// A commit refused before its COMMIT is a known rollback too.
+			if (!committing || refusedCommit(error)) {
 				await this.#parts.fileKinds?.release(work)
 			}
 			// The provider redelivers a failed delivery; giving the claim back lets the redelivery run at once. The unsigned
@@ -2449,13 +2451,19 @@ async function enclosedAnswer<A extends Response | FileDownload>(invocation: Inv
 	}
 }
 
+/** Whether a commit was refused before its COMMIT, a known rollback: by the maintenance fence, or past the request's time. */
+function refusedCommit(error: unknown): boolean {
+	return error instanceof MaintenanceFenceError || (error instanceof ServerFault && error.reason === 'request_cancelled')
+}
+
 /**
- * Commits the invocation of an answer that is ready: a file's object stream was opened before the commit, so a failed
- * commit cancels it and nothing of it is sent.
+ * Commits the invocation of an answer that is ready, within the endpoint's own time: synchronous work may have kept the
+ * abort timer from firing, so the deadline itself decides. A file's object stream was opened before the commit, so a
+ * failed commit cancels it and nothing of it is sent.
  */
-async function commitAnswer(invocation: Invocation | null, signal: AbortSignal, answer: Response | FileDownload): Promise<void> {
+async function commitAnswer(invocation: Invocation | null, budget: Deadline, answer: Response | FileDownload): Promise<void> {
 	try {
-		await invocation?.commit(signal)
+		await invocation?.commit(budget.signal, budget.at)
 	} catch (error) {
 		if (answer instanceof FileDownload) {
 			await answer.body.cancel()
