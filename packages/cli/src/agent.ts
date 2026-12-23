@@ -2,7 +2,17 @@
 // `login` runs the device grant of IAM's client `agent-cli`; `call` sends one procedure call with an access token that
 // never leaves this process.
 
-import { AGENT_CLIENT_ID, agentScopeToken, DEFAULT_AGENT_SCOPE_MODE, isAgentLabel, parseAgentScope } from '@fabrika/auth-core'
+import {
+	AGENT_CLIENT_ID,
+	type AgentGrantScope,
+	agentGrantScopeTokens,
+	agentScopeToken,
+	DEFAULT_AGENT_SCOPE_MODE,
+	isAgentLabel,
+	MAX_AGENT_GRANT_ACTIONS,
+	parseAgentGrantScope,
+	parseAgentScope,
+} from '@fabrika/auth-core'
 import { AGENT_GRANT_MAX_LIFETIME_SECONDS, type OAuthDeviceGrantLifetime } from '@fabrika/iam-contract'
 import { createHash } from 'node:crypto'
 import { z } from 'zod'
@@ -24,8 +34,8 @@ import { credentialOriginOf } from './credential-origin.js'
 export const AGENT_USAGE = `fabrika agent — an agent's access to one deployed application, as the person who approves it
 
 Usage:
-  fabrika agent login <origin> [--scope=<scope>] [--lifetime=<1h|24h|7d|30d>] [--label=<name>]
-  fabrika agent call <origin> <path> [--scope=<scope>] [--input=<file>|-] [--get]
+  fabrika agent login <origin> [--scope=<scope>] [--action=<action>]… [--lifetime=<1h|24h|7d|30d>] [--label=<name>]
+  fabrika agent call <origin> <path> [--scope=<scope>] [--action=<action>]… [--input=<file>|-] [--get]
 
 <origin> is the application environment's own address, https://<host>. An agent reaches the RPC mounts whose groups list
 the caller 'agent' in the application's contract.
@@ -39,7 +49,9 @@ call sends one JSON request to a procedure, as POST /api/<group>.<procedure>, an
 application serves over GET, whose input is the path's query string. Files are neither sent nor received.
 
 --scope is read (the default) or write, or either narrowed to one value of a dimension the application declares:
-read:project=p-1. Each scope is a grant of its own, so call takes the --scope that login asked for.
+read:project=p-1. --action cuts the grant to one action of the application's contract, --action=deals.update, and may be
+repeated; without it the agent gets every action the person holds. The person may take actions away from the request, and
+add none. Each scope with its actions is a grant of its own, so call takes the --scope and --action that login asked for.
 
 The refresh token is stored through ${CREDENTIAL_HELPER_VARIABLE}, a command that takes get and store, and is never
 printed. The person ends the grant on their IAM account page.
@@ -54,7 +66,7 @@ export interface AgentCommandDependencies {
 	readonly write: (text: string) => void
 }
 
-/** One grant this machine may hold: the application's origin and the scope token it was asked with. */
+/** One grant this machine may hold: the application's origin and the scope it was asked with, its tokens joined by a space. */
 interface AgentGrantRequest {
 	readonly origin: string
 	readonly scope: string
@@ -75,12 +87,14 @@ export function agentCredentialKey({ origin, scope }: AgentGrantRequest, issuer:
 interface AgentArguments {
 	readonly positionals: readonly string[]
 	readonly values: ReadonlyMap<string, string>
+	readonly actions: readonly string[]
 	readonly get: boolean
 }
 
 function parseArguments(command: string, argv: readonly string[], allowed: readonly string[]): AgentArguments {
 	const positionals: string[] = []
 	const values = new Map<string, string>()
+	const actions: string[] = []
 	let get = false
 	for (const arg of argv) {
 		if (!arg.startsWith('-')) {
@@ -95,29 +109,56 @@ function parseArguments(command: string, argv: readonly string[], allowed: reado
 			continue
 		}
 		if (value === undefined || value === '') throw new Error(`--${name} needs a value: --${name}=<value>`)
+		if (name === 'action') {
+			actions.push(value)
+			continue
+		}
 		if (values.has(name)) throw new Error(`--${name} is given twice`)
 		values.set(name, value)
 	}
-	return { positionals, values, get }
+	return { positionals, values, actions, get }
 }
 
-function grantRequest(command: string, raw: string | undefined, values: ReadonlyMap<string, string>): AgentGrantRequest {
+function grantRequest(
+	command: string,
+	raw: string | undefined,
+	{ values, actions }: AgentArguments,
+): AgentGrantRequest & { readonly granted: AgentGrantScope } {
 	if (raw === undefined) throw new Error(`agent ${command} needs the application's origin\n\n${AGENT_USAGE}`)
 	const origin = credentialOriginOf(raw)
 	if (origin === null) throw new Error("the application's origin must be https://<host> alone; plain http only to localhost")
 	const scope = parseAgentScope(values.get('scope') ?? DEFAULT_AGENT_SCOPE_MODE)
 	if (scope === null) throw new Error('--scope must be read, write, read:<dimension>=<value> or write:<dimension>=<value>')
-	return { origin, scope: agentScopeToken(scope) }
+	const tokens = agentGrantScopeTokens({ scope, actions: actions.length === 0 ? null : actions })
+	const granted = parseAgentGrantScope(tokens)
+	if (granted === null) {
+		throw new Error(
+			`--action is an action of the application's contract, as deals.update, each given once and at most ${MAX_AGENT_GRANT_ACTIONS} of them`,
+		)
+	}
+	return { origin, scope: tokens.join(' '), granted }
 }
 
-const locate = (origin: string, deps: ControlOAuthDependencies): Promise<AuthorizationServer> =>
-	resourceServer(origin, `${origin} takes no agent: it is no application whose approved contract lists the caller 'agent'`, deps)
+/** The flags that name a grant, as a person would type them. */
+const grantFlags = ({ scope, actions }: AgentGrantScope): string =>
+	[`--scope=${agentScopeToken(scope)}`, ...(actions ?? []).map((action) => `--action=${action}`)].join(' ')
+
+/** The IAM of the application; refused before any grant is asked for or spent when it cannot cut one to the named actions. */
+async function locate(origin: string, granted: AgentGrantScope, deps: ControlOAuthDependencies): Promise<AuthorizationServer> {
+	const absent = `${origin} takes no agent: it is no application whose approved contract lists the caller 'agent'`
+	const server = await resourceServer(origin, absent, deps)
+	if (granted.actions !== null && !server.agentActions) {
+		throw new Error(`${server.issuer} cannot cut a grant to actions; the installation needs an upgrade before --action works there`)
+	}
+	return server
+}
 
 async function login(argv: readonly string[], deps: AgentCommandDependencies): Promise<void> {
-	const { positionals, values } = parseArguments('login', argv, ['scope', 'lifetime', 'label'])
+	const args = parseArguments('login', argv, ['scope', 'action', 'lifetime', 'label'])
+	const { positionals, values } = args
 	const [raw, ...extra] = positionals
 	if (extra.length > 0) throw new Error(`agent login takes one origin, not also ${extra[0]}`)
-	const request = grantRequest('login', raw, values)
+	const request = grantRequest('login', raw, args)
 	const label = values.get('label')
 	if (label !== undefined && !isAgentLabel(label)) {
 		throw new Error('--label is at most 64 characters, with no control character and no space at either end')
@@ -126,7 +167,7 @@ async function login(argv: readonly string[], deps: AgentCommandDependencies): P
 	const lifetime: OAuthDeviceGrantLifetime | undefined = rawLifetime === undefined
 		? undefined
 		: parseDeviceLifetime(rawLifetime, AGENT_GRANT_MAX_LIFETIME_SECONDS)
-	const server = await locate(request.origin, deps.oauth)
+	const server = await locate(request.origin, request.granted, deps.oauth)
 	const approved = await runDeviceGrant(
 		AGENT_CLIENT,
 		server,
@@ -138,7 +179,7 @@ async function login(argv: readonly string[], deps: AgentCommandDependencies): P
 	if (approved !== undefined && approved !== request.scope) {
 		deps.oauth.note(`The person approved ${approved}, not ${request.scope}.`)
 	}
-	deps.oauth.note(`Approved. Call the application with: fabrika agent call ${request.origin} <path> --scope=${request.scope}`)
+	deps.oauth.note(`Approved. Call the application with: fabrika agent call ${request.origin} <path> ${grantFlags(request.granted)}`)
 }
 
 /** The framework's envelope and nothing else: a procedure without a result answers `{}`, and other JSON is a file. */
@@ -204,16 +245,17 @@ async function jsonInput(path: string, read: (path: string) => Promise<string>):
 }
 
 async function call(argv: readonly string[], deps: AgentCommandDependencies): Promise<void> {
-	const { positionals, values, get } = parseArguments('call', argv, ['scope', 'input', 'get'])
+	const args = parseArguments('call', argv, ['scope', 'action', 'input', 'get'])
+	const { positionals, values, get } = args
 	const [raw, path, ...extra] = positionals
 	if (extra.length > 0) throw new Error(`agent call takes one origin and one path, not also ${extra[0]}`)
-	const request = grantRequest('call', raw, values)
+	const request = grantRequest('call', raw, args)
 	if (path === undefined) throw new Error(`agent call needs the procedure's path\n\n${AGENT_USAGE}`)
 	const input = values.get('input')
 	if (get && input !== undefined) throw new Error('a --get call takes its input in the query string, not from --input')
 	const url = procedureUrl(request.origin, path, get)
 	const body = get ? undefined : input === undefined ? '{}' : await jsonInput(input, deps.readInput)
-	const server = await locate(request.origin, deps.oauth)
+	const server = await locate(request.origin, request.granted, deps.oauth)
 	const bearer = grantBearer(
 		{
 			client: AGENT_CLIENT,
@@ -240,7 +282,7 @@ async function call(argv: readonly string[], deps: AgentCommandDependencies): Pr
 	const text = await response.text()
 	if (carriesKey(text, token)) throw new Error("The application's answer carried the access token; it was dropped")
 	const answer = answerSchema.safeParse(response.ok && response.headers.has('content-disposition') ? null : parsedJson(text))
-	if (!answer.success) throw proxyRefusal(response, request.scope)
+	if (!answer.success) throw proxyRefusal(response, agentScopeToken(request.granted.scope))
 	if (!response.ok || answer.data.error !== undefined) throw refusal(response.status, answer.data.error)
 	deps.write(`${JSON.stringify(answer.data.result ?? null, null, 2)}\n`)
 }

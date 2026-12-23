@@ -196,10 +196,17 @@ export interface AuthorizationServer {
 	readonly issuer: string
 	readonly tokenEndpoint: string
 	readonly deviceEndpoint: string
+	/** It cuts an agent's grant to named actions; an IAM from before that refuses such a request. */
+	readonly agentActions: boolean
 }
 
 const protectedResourceSchema = z.object({ resource: z.string(), authorization_servers: z.array(z.string()).min(1) })
-const serverMetadataSchema = z.object({ issuer: z.string(), token_endpoint: z.string(), device_authorization_endpoint: z.string() })
+const serverMetadataSchema = z.object({
+	issuer: z.string(),
+	token_endpoint: z.string(),
+	device_authorization_endpoint: z.string(),
+	agent_action_scopes_supported: z.boolean().optional(),
+})
 const deviceStartSchema = z.object({
 	device_code: z.string().min(1).max(256),
 	user_code: z.string().regex(/^[A-Z0-9-]{4,16}$/),
@@ -280,7 +287,12 @@ async function authorizationServer(issuer: string, deps: ControlOAuthDependencie
 	) {
 		throw new Error(`${issuer} publishes no OAuth metadata this CLI can use`)
 	}
-	return { issuer, tokenEndpoint: server.data.token_endpoint, deviceEndpoint: server.data.device_authorization_endpoint }
+	return {
+		issuer,
+		tokenEndpoint: server.data.token_endpoint,
+		deviceEndpoint: server.data.device_authorization_endpoint,
+		agentActions: server.data.agent_action_scopes_supported === true,
+	}
 }
 
 /** One form POST, never redirected and never retried; `lost` is the whole message when no answer arrives. */

@@ -8,7 +8,8 @@ const IAM = 'https://iam.example.test'
 
 /** An application's metadata and procedures, and IAM's endpoints: refresh tokens rotate, and a spent one is refused. */
 function fakeApplication(
-	options: { approvedScope?: string; issuer?: () => string; metadata?: () => Response; answer?: (request: Request) => Response } = {},
+	options: { approvedScope?: string; actions?: boolean; issuer?: () => string; metadata?: () => Response; answer?: (request: Request) => Response } =
+		{},
 ) {
 	const starts: URLSearchParams[] = []
 	const calls: Request[] = []
@@ -26,7 +27,12 @@ function fakeApplication(
 		}
 		if (request.url.endsWith('/.well-known/oauth-authorization-server')) {
 			const { origin: issuer } = new URL(request.url)
-			return Response.json({ issuer, token_endpoint: `${issuer}/oauth/token`, device_authorization_endpoint: `${issuer}/oauth/device_authorization` })
+			return Response.json({
+				issuer,
+				token_endpoint: `${issuer}/oauth/token`,
+				device_authorization_endpoint: `${issuer}/oauth/device_authorization`,
+				...(options.actions === false ? {} : { agent_action_scopes_supported: true }),
+			})
 		}
 		if (request.url.startsWith(APP)) {
 			calls.push(request.clone())
@@ -106,12 +112,41 @@ describe('fabrika agent login', () => {
 		expect(cli.notes).toContain('The person approved read, not write.')
 	})
 
+	test('asks for the actions in order, and names what the person took away', async () => {
+		const application = fakeApplication({ approvedScope: 'write action:deals.read' })
+		const cli = commandLine(application)
+		await cli.run('login', APP, '--action=deals.update', '--scope=write', '--action=deals.read')
+		expect(application.starts[0]?.get('scope')).toBe('write action:deals.read action:deals.update')
+		expect(cli.notes).toContain('The person approved write action:deals.read, not write action:deals.read action:deals.update.')
+		expect(cli.notes.join('\n')).toContain(`fabrika agent call ${APP} <path> --scope=write --action=deals.read --action=deals.update`)
+		// The grant answers to the flags it was asked with, in any order.
+		await cli.run('call', APP, '/api/deals.list', '--scope=write', '--action=deals.update', '--action=deals.read')
+		await expect(cli.run('call', APP, '/api/deals.list', '--scope=write')).rejects.toThrow(`holds no grant for write at ${APP}`)
+	})
+
+	test('refuses --action at an IAM that does not announce it, before it asks anyone or spends a refresh', async () => {
+		const options = { actions: true }
+		const application = fakeApplication(options)
+		const cli = commandLine(application)
+		await cli.run('login', APP, '--action=deals.read')
+		options.actions = false
+		const refused = `${IAM} cannot cut a grant to actions; the installation needs an upgrade`
+		await expect(cli.run('login', APP, '--action=deals.read')).rejects.toThrow(refused)
+		await expect(cli.run('call', APP, '/api/deals.list', '--action=deals.read')).rejects.toThrow(refused)
+		expect(application.starts).toHaveLength(1)
+		expect([...cli.stored.values()]).toEqual(['rt-1'])
+		await cli.run('login', APP)
+	})
+
 	test('refuses, before anyone is asked, what is no application for agents and what IAM would refuse', async () => {
 		const application = fakeApplication({ metadata: () => new Response('not found', { status: 404 }) })
 		const cli = commandLine(application)
 		await expect(cli.run('login', APP)).rejects.toThrow("no application whose approved contract lists the caller 'agent'")
 		await expect(cli.run('login', 'http://crm.example.test')).rejects.toThrow('must be https://<host> alone')
 		await expect(cli.run('login', APP, '--scope=admin')).rejects.toThrow('--scope must be read, write')
+		for (const actions of [['--action=*'], ['--action=deals.*'], ['--action=deals.read', '--action=deals.read'], ['--action=deals']]) {
+			await expect(cli.run('login', APP, ...actions)).rejects.toThrow("--action is an action of the application's contract")
+		}
 		await expect(cli.run('login', APP, '--lifetime=2d')).rejects.toThrow('--lifetime must be one of 1h, 24h, 7d, 30d')
 		await expect(cli.run('login', APP, '--label= x')).rejects.toThrow('--label is at most 64 characters')
 		await expect(cli.run('login', APP, '--scopes=read')).rejects.toThrow('agent login takes no --scopes')
