@@ -1,6 +1,5 @@
 import { Link, Outlet, useNavigate, useRoute } from '@buzola/router'
-import { createRpcClient } from '@fabrika/app'
-import { CONTROL_ACTIONS, type ControlRpcContract } from '@fabrika/control-contract'
+import { CONTROL_ACTIONS } from '@fabrika/control-contract'
 import { NavDrawer } from '@fabrika/ui'
 import { type RefObject, useCallback, useEffect, useId, useRef, useState } from 'react'
 // The console ships from the installation's own checkout, whose packages carry the release's version
@@ -10,7 +9,7 @@ import { type Command, CommandPalette, shortcutLabel, usePaletteShortcut } from 
 import { GateScreen } from '../components/GateScreen'
 import { BrandMark, Icon, type IconName } from '../components/Icon'
 import { RouteError } from '../components/RouteError'
-import { api } from '../lib/api'
+import { api, quietControl } from '../lib/api'
 import { type ConsoleCaller, holdsAtApp, mayOpen, type NavPage, opensDataView } from '../lib/console-access'
 import { ConsoleAccessContext } from '../lib/console-caller'
 import { sharedGrantRequests } from '../lib/grant-requests-read'
@@ -242,9 +241,6 @@ const MAIN_ID = 'console-main'
 /** How often the rail's count reads the lists again while the console is visible, and the least time between two reads. */
 const WAITING_REFRESH_MS = 60_000
 const WAITING_MIN_GAP_MS = 15_000
-
-/** The rail's reads start no sign-in: the page's own reads answer an expired session, and a count is not worth a bounce. */
-const quietControl = createRpcClient<ControlRpcContract>({ baseUrl: '/api/rpc', bounceOnAuth: false })
 
 /**
  * How many decisions wait for this viewer (`lib/waiting-decisions.ts`), for the count beside Approvals. Control's lists

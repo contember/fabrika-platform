@@ -45,7 +45,7 @@ export interface RunRow {
 	classification_json: string | null
 	/** The human approval of the classified change, bound to both digests. */
 	approval_json: string | null
-	/** The newer run whose success stopped this one before it started (ADR-0050 §6); NULL for every other run. */
+	/** The newer run whose approval or success stopped this one before it started (ADR-0050 §6); NULL for every other run. */
 	superseded_by: string | null
 	/** Whether the version the run deploys installs the maintenance barrier (0 or 1); NULL for a dry run and for older runs. */
 	migration_barrier: number | null
@@ -156,7 +156,7 @@ export const serializeProviderJson = (value: JsonValue): string => {
 
 // ── Runs ─────────────────────────────────────────────────────────────────────
 
-/** A parked run a success superseded in its own write: what its settlement line needs. */
+/** A parked run that a newer run's approval or success superseded in its own write: what its settlement line needs. */
 export type SupersededRun = Pick<RunRow, 'id' | 'log_key'>
 
 const DOCUMENT_REFERENCE = /^sha256:([0-9a-f]{64})$/
@@ -215,8 +215,8 @@ export class RunRepository {
 	}
 
 	/**
-	 * Every lifecycle write is holder-fenced on the run's `<app>:<env>` lease. A success passes `supersede`: the same
-	 * batch, which still holds the locked lease row, fails the older parked runs of its environment and lane
+	 * Every lifecycle write is holder-fenced on the run's `<app>:<env>` lease. An approval and a success pass `supersede`:
+	 * the same batch, which still holds the locked lease row, fails the older parked runs of its environment and lane
 	 * (`supersedeParkedRuns`) and hands them to `supersede.into` for their settlement lines.
 	 */
 	private async mutateRun(
@@ -224,7 +224,7 @@ export class RunRepository {
 		sql: string,
 		values: (string | number | null)[],
 		fence: LeaseFence,
-		supersede?: { readonly into: SupersededRun[] | undefined },
+		supersede?: { readonly into: SupersededRun[] | undefined; readonly approvalJson?: string },
 		after: readonly SqlStatement[] = [],
 	): Promise<boolean> {
 		// The lease row must stay locked through the mutation: an EXISTS alone races takeover on Postgres.
@@ -236,7 +236,7 @@ export class RunRepository {
 				AND EXISTS (SELECT 1 FROM deploy_locks
 					WHERE lock_key = runs.app_id || ':' || runs.env AND holder = ? AND expires_at > ?)
 				RETURNING id, log_key`).bind(...values, fence.holder, fence.nowMs),
-			...(supersede === undefined ? [] : [this.supersedeParkedRuns(id, fence)]),
+			...(supersede === undefined ? [] : [this.supersedeParkedRuns(id, supersede.approvalJson ?? null, fence)]),
 			...after,
 		])
 		supersede?.into?.push(...(results[2]?.results ?? []).map((row) => ({ id: row.id, log_key: row.log_key })))
@@ -465,20 +465,23 @@ export class RunRepository {
 	}
 
 	/**
-	 * Fail every older run of the environment and lane that waits for approval once `succeededId` succeeded, as
-	 * `markRunSuperseded` fails a pending one: approving it could never deploy, so it leaves the approval queue at once. An
-	 * approval it held lapsed, as on a refusal. Part of the success write's batch, so it holds that write's lease.
+	 * Fail every older run of the environment and lane that waits for approval once `newerId` was approved or succeeded, so
+	 * it leaves the approval queue at once, and for good: a newer run that then fails brings none back (ADR-0050 §6). An
+	 * approval it held lapsed, as on a refusal. Part of that write's batch, so it holds its lease; with `approvalJson` it
+	 * counts only the approval that batch wrote, so one that did not land retires nothing.
 	 */
-	private supersedeParkedRuns(succeededId: string, fence: LeaseFence): SqlStatement {
+	private supersedeParkedRuns(newerId: string, approvalJson: string | null, fence: LeaseFence): SqlStatement {
+		const stands = approvalJson === null ? `newer.status = 'succeeded'` : `newer.status = 'pending' AND newer.approval_json = ?`
 		return this.d1.prepare(`UPDATE runs SET status = 'failed', finished_at = ?, superseded_by = ?, approval_json = NULL
 			WHERE app_id = (SELECT app_id FROM runs WHERE id = ?) AND env = (SELECT env FROM runs WHERE id = ?) AND id < ?
 				AND status = 'awaiting_approval' AND cancel_requested_at IS NULL
 				AND EXISTS (SELECT 1 FROM runs newer
-					WHERE newer.id = ? AND newer.lane IS NOT DISTINCT FROM runs.lane AND newer.status = 'succeeded')
+					WHERE newer.id = ? AND newer.lane IS NOT DISTINCT FROM runs.lane
+						AND ${stands})
 				AND EXISTS (SELECT 1 FROM deploy_locks
 					WHERE lock_key = runs.app_id || ':' || runs.env AND holder = ? AND expires_at > ?)
 			RETURNING id, log_key`)
-			.bind(this.now(), succeededId, succeededId, succeededId, succeededId, succeededId, fence.holder, fence.nowMs)
+			.bind(this.now(), newerId, newerId, newerId, newerId, newerId, ...(approvalJson === null ? [] : [approvalJson]), fence.holder, fence.nowMs)
 	}
 
 	/** Record one resolved commit while the active run still accepts provider lifecycle writes. */
@@ -564,12 +567,14 @@ export class RunRepository {
 	 * approver read (`storedClassification`, the row's `classification_json` as read, the reference or the text), its
 	 * deadline has not passed, and it still holds the first approval the decision read (`partial`, null for none): a
 	 * second approver completes only the first one's approval. Executed under the run's lease, like every lifecycle write.
+	 * The older parked runs it superseded are handed back in `superseded`.
 	 */
 	async approveParkedRun(
 		id: string,
 		expected: { readonly classification: string; readonly partial: string | null },
 		approvalJson: string,
 		fence: LeaseFence,
+		superseded?: SupersededRun[],
 	): Promise<boolean> {
 		return this.mutateRun(
 			id,
@@ -578,6 +583,7 @@ export class RunRepository {
 				AND (approval_deadline IS NULL OR approval_deadline > ?) AND partial_approval_json IS NOT DISTINCT FROM ?`,
 			[approvalJson, id, expected.classification, this.now(), expected.partial],
 			fence,
+			{ into: superseded, approvalJson },
 		)
 	}
 

@@ -252,9 +252,11 @@ describe('where a run stands', () => {
 		const stage = (rest: Partial<ApprovalDto>) => approvalStage({ ...APPROVAL, ...rest, run: { ...RUN, status: 'failed' } })
 		expect(stage({ approval: approved, supersededBy: 'run-2' })).toEqual({
 			lamp: 'stop',
-			text: 'Approved, then superseded: a newer run published first, so this one did not deploy',
+			text: 'Approved, then superseded: a newer run was approved or published first, so this one did not deploy',
 		})
-		expect(stage({ outcome: 'no-widening', supersededBy: 'run-2' }).text).toBe('Superseded: a newer run published first, so this one did not deploy')
+		expect(stage({ outcome: 'no-widening', supersededBy: 'run-2' }).text).toBe(
+			'Superseded: a newer run was approved or published first, so this one did not deploy',
+		)
 	})
 })
 

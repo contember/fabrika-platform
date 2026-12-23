@@ -1,17 +1,18 @@
 import { createPage, Link } from '@buzola/router'
 import type { GrantRequestDto } from '@fabrika/iam-contract'
-import { Fragment, type ReactNode, useState } from 'react'
+import { Fragment, type ReactNode, useCallback, useEffect, useState } from 'react'
 import { ApprovalPlansSection } from '../../components/ApprovalPlansSection'
 import { GrantRequests } from '../../components/GrantRequests'
 import { ReviewLink } from '../../components/ReviewLink'
 import { Chip, RunStatus, Status } from '../../components/Status'
 import { EmptyState, Table } from '../../components/Table'
 import { effectCounts } from '../../lib/access-changes'
-import { api, type ApprovalDto, type ApprovalPlanDto, type ApprovalRequestDto } from '../../lib/api'
+import { api, type ApprovalDto, type ApprovalPlanDto, type ApprovalRequestDto, quietControl } from '../../lib/api'
 import { deployTurn, planTurn, requestTurn } from '../../lib/approval-turn'
 import { fmtAgo, fmtDate, fmtStamp, shortSha } from '../../lib/format'
 import { quietIamClient } from '../../lib/iam'
 import { consoleSession } from '../../lib/session'
+import { useRefreshWhenChanged } from '../../lib/waiting-refresh'
 import { requestCategoryLabel, requestEnvLabel, RequestSummary } from './requests/detail'
 
 // Approvals: deploy runs whose access change waits for a person on a protected environment (ADR-0050), plans approved
@@ -42,21 +43,29 @@ export default createPage()
 		}
 	})
 	.route('/approvals')
-	.render(({ data }) => <ApprovalsPage {...data} />)
+	.render(({ data, invalidate }) => <ApprovalsPage {...data} refresh={invalidate} />)
 
 /**
  * The page holds the grant requests itself: one decided in place leaves the list, and the tally, the section count and
  * the section order follow it, so the line under the title and the rows never disagree.
  */
-function ApprovalsPage({ approvals, requests, plans, requestsIamUnreachable, grantRequests: loaded, me }: {
+function ApprovalsPage({ approvals, requests, plans, requestsIamUnreachable, grantRequests: loaded, me, refresh }: {
 	approvals: readonly ApprovalDto[]
 	requests: readonly ApprovalRequestDto[]
 	plans: readonly ApprovalPlanDto[]
 	requestsIamUnreachable: boolean
 	grantRequests: readonly GrantRequestDto[] | null
 	me: string | null
+	refresh: () => void
 }) {
 	const [grantRequests, setGrantRequests] = useState(loaded)
+	useEffect(() => setGrantRequests(loaded), [loaded])
+	// A deploy decided in another tab, or retired by a newer one's approval, leaves the open list.
+	const deploysChanged = useCallback(async () => {
+		const ids = (items: readonly ApprovalDto[]) => items.map((approval) => approval.run.id).join()
+		return ids((await quietControl.approvals.list()).items) !== ids(approvals)
+	}, [approvals])
+	useRefreshWhenChanged(deploysChanged, refresh)
 	const sections: { readonly key: string; readonly count: number; readonly node: ReactNode }[] = [
 		{ key: 'deploys', count: approvals.length, node: <WaitingDeploys approvals={approvals} viewerId={me} /> },
 		{

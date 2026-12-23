@@ -47,8 +47,8 @@ export function fixtureRuns(runs: RunRepository, locks: DeployLocks, now: () => 
 		snapshot: (id: string, snapshotJson: string) => owned(id, (fence) => runs.recordRunSnapshot(id, snapshotJson, fence)),
 		publish: (id: string, expected: Parameters<RunRepository['publishRunSnapshot']>[1], snapshotJson: string) =>
 			owned(id, (fence) => runs.publishRunSnapshot(id, expected, snapshotJson, fence)),
-		approve: (id: string, classificationJson: string, approvalJson: string) =>
-			owned(id, (fence) => runs.approveParkedRun(id, { classification: classificationJson, partial: null }, approvalJson, fence)),
+		approve: (id: string, classificationJson: string, approvalJson: string, superseded?: SupersededRun[]) =>
+			owned(id, (fence) => runs.approveParkedRun(id, { classification: classificationJson, partial: null }, approvalJson, fence, superseded)),
 		reject: (id: string, classificationJson: string) => owned(id, (fence) => runs.rejectParkedRun(id, classificationJson, fence)),
 		partial: (id: string, expected: Parameters<RunRepository['recordPartialApproval']>[1], approvalJson: string) =>
 			owned(id, (fence) => runs.recordPartialApproval(id, expected, approvalJson, fence)),

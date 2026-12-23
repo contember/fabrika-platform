@@ -66,7 +66,7 @@ import { frameworkLockfile, memoryCommits } from './helpers/commits'
 import { BASE, edited, largeContract, WITH_EXPORT, WITHOUT_REMOVE } from './helpers/contracts'
 import { createHarness, harnessDatabase, queryRows } from './helpers/harness'
 import { kitFiles } from './helpers/kit-contract'
-import { fixtureProtect, makeFakeLock } from './helpers/lock'
+import { fixtureProtect, fixtureRuns, makeFakeLock } from './helpers/lock'
 import { consoleTokenHeaders, type FakePasskeyIam, fakePasskeyIam, protectAsConsole } from './helpers/passkeys'
 import { protectionRaceScenario } from './helpers/protection-race'
 import { refusedClaimScenario } from './helpers/refused-claims'
@@ -276,6 +276,7 @@ function approvals(w: World, caller: AuthContext, request = consoleRequest()): A
 		auth: caller,
 		queue: { send: (message) => Promise.resolve(void w.queued.push(message)) },
 		lock: makeFakeLock(w.db),
+		runLogs: mapRunLogs(w.logs),
 		request,
 		...(stepUp === null ? {} : { stepUp }),
 	}
@@ -1101,6 +1102,36 @@ describe('approved access through the run lifecycle', () => {
 		expect(w.queued).toEqual([])
 		expect(w.deploys.map((input) => input.runId)).toEqual([next.runId])
 		expect((await published(w, 'prod')).runId).toBe(next.runId)
+	})
+
+	test('approving a newer run takes the older one off the approvals list at once, and it stays off when the newer one fails', async () => {
+		const w = world()
+		await seed(w)
+		w.files = DELETES_NOTES
+		const older = await deploy(w, 'prod')
+		const refused = await deploy(w, 'prod')
+		const newer = await deploy(w, 'prod')
+		const offered = async () => (await listApprovalsUseCase(approvals(w, auth()))).items.map((item) => item.run.id)
+		expect(await offered()).toEqual([newer.runId, refused.runId, older.runId])
+
+		// A refusal retires nothing: nothing replaces the older run.
+		await refuse(w, refused.runId)
+		expect(await offered()).toEqual([newer.runId, older.runId])
+
+		await approve(w, newer.runId)
+		expect((await run(w, newer.runId)).status).toBe('pending')
+		expect(w.deploys).toEqual([])
+		expect(await offered()).toEqual([])
+		expect(await run(w, older.runId)).toMatchObject({ status: 'failed', superseded_by: newer.runId, approval_json: null })
+		expect(w.logs.get(`runs/${older.runId}/control.ndjson`)).toContain(`superseded by run ${newer.runId}`)
+		expect((await getApprovalUseCase(approvals(w, auth()), older.runId)).supersededBy).toBe(newer.runId)
+		await expect(approve(w, older.runId)).rejects.toMatchObject({ httpStatus: 409 })
+		expect(w.queued).toEqual([{ runId: newer.runId }])
+
+		await fixtureRuns(w.db.runs, makeFakeLock(w.db)).start(newer.runId)
+		await fixtureRuns(w.db.runs, makeFakeLock(w.db)).finish(newer.runId, 'failed')
+		expect(await offered()).toEqual([])
+		expect(await run(w, older.runId)).toMatchObject({ status: 'failed', superseded_by: newer.runId })
 	})
 
 	test('a success supersedes only older waiting runs of its own environment', async () => {
