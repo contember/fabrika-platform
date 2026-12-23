@@ -90,7 +90,7 @@ const PLAIN_MODES: ReadonlySet<string> = new Set(['disable', 'allow', 'prefer'])
 const isTlsMode = (mode: string): mode is ProvisioningSslMode => TLS_MODES.has(mode)
 
 /** A loopback host: the test and local stacks, which no one between the deployer and the database can read. */
-const isLoopbackHost = (hostname: string): boolean =>
+export const isLoopbackHost = (hostname: string): boolean =>
 	hostname === 'localhost' || hostname === '[::1]' || /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(hostname)
 
 /**

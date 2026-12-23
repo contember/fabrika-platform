@@ -113,6 +113,34 @@ describe('fabrika db on Cloudflare', () => {
 		expect(await failure(run(root, 'migrate', [], { FABRIKA_APP_ID: 'notes' }))).toBe('FABRIKA_APP_DATABASE_URL is required')
 	})
 
+	test("migrate refuses an environment's database: the deploy migrates it, with roles and a marker of its own", async () => {
+		const root = appRoot(
+			"import { defineApp } from '@fabrika/provider-cloudflare'\n\nexport default defineApp({ id: 'notes', database: { kind: 'postgres', provisioningSecret: 'NOTES_DB' } })\n",
+		)
+		writeMigration(root, '20261022120000_notes.sql', NOTES)
+		const url = 'postgres://owner:s3cret-password-value@db.example.com:5432/notes?sslmode=require'
+		const refused = await failure(run(root, 'migrate', [], { FABRIKA_APP_ID: 'notes', FABRIKA_APP_DATABASE_URL: url }))
+		expect(refused).toStartWith('db migrate: this application runs on Postgres through Hyperdrive on Cloudflare')
+		expect(refused).toContain('DROP SCHEMA app_<id> CASCADE')
+		expect(refused).not.toContain('s3cret')
+		expect(refused).not.toContain('db.example.com')
+		expect(await failure(run(root, 'migrate', [], { FABRIKA_APP_ID: 'notes', FABRIKA_APP_DATABASE_URL: 'not a url' }))).toBe(
+			'db migrate: FABRIKA_APP_DATABASE_URL is not a connection URL',
+		)
+		// A loopback database passes the check and reaches the connection: here nothing listens on the port.
+		for (const host of ['localhost', '127.0.0.1', '[::1]']) {
+			const local = await failure(run(root, 'migrate', [], { FABRIKA_APP_ID: 'notes', FABRIKA_APP_DATABASE_URL: `postgres://p:p@${host}:1/notes` }))
+			expect(local).not.toStartWith('db migrate: this application')
+		}
+	})
+
+	test('a Zerops application may migrate any database it is given', async () => {
+		const root = appRoot(ZEROPS_CONFIG)
+		writeMigration(root, '20261022120000_notes.sql', NOTES)
+		const answer = await failure(run(root, 'migrate', [], { FABRIKA_APP_ID: 'notes', FABRIKA_APP_DATABASE_URL: 'postgres://p:p@db.invalid:1/notes' }))
+		expect(answer).not.toStartWith('db migrate: this application')
+	})
+
 	test('a database the static read cannot settle is refused, before any database is touched', async () => {
 		const root = appRoot(
 			"import { defineApp } from '@fabrika/provider-cloudflare'\n\nexport default defineApp({ id: 'notes', database: { kind: 'postgres', provisioningSecret: process.env.DB } })\n",

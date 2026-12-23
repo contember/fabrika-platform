@@ -40,6 +40,7 @@ export {
 	type ApplicationDatabaseEnvironment,
 	type ApplicationRuntimeCredential,
 	applicationRuntimeCredential,
+	isLoopbackHost,
 	provisionApplicationDatabase,
 	type ProvisionApplicationDatabaseInput,
 	type ProvisionedApplicationDatabase,

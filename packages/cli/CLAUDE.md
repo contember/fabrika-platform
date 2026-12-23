@@ -162,7 +162,7 @@ holds no write: a triage, alert or health-check procedure is never reachable fro
 no provider. The runner is `@fabrika/platform-node`'s application wrapper and the
 renderer is `@fabrika/db/codegen`; this file only parses arguments and reports.
 
-The dialect is `@fabrika/check`'s `applicationDialect`, read statically from `fabrika.config.ts` (`dialectAt`): an
+The dialect is `@fabrika/check`'s `applicationDialect`, read statically from `fabrika.config.ts` (`targetAt`): an
 application whose config default-exports `@fabrika/provider-cloudflare`'s `defineApp` is on SQLite, in its Durable
 Object ([ADR-0065](../../docs/decisions/0065-an-application-on-cloudflare-runs-in-one-durable-object-per-environment.md)),
 and every other one, a missing config included, on Postgres. A Cloudflare config whose `database` chooses Postgres
@@ -181,7 +181,11 @@ Postgres through Hyperdrive, keep their own.
   the migration role `app_<id>` over ONE connection (the advisory lock is session state)
   (ADR-0017). It applies the framework's tables (`@fabrika/db/migrations`, bundle `fabrika`)
   before `db/migrations/`. `codegen` reads the catalog with the provisioning credential. On SQLite `db migrate`
-  refuses and says why: the object applies the migrations itself when it boots.
+  refuses and says why: the object applies the migrations itself when it boots. On Postgres through Hyperdrive it
+  takes only a loopback database (`isLoopbackHost` of `@fabrika/platform-node`): the deploy provisions each
+  environment's database with roles and a schema marker of its own, and this command's `app_<id>`/`run_<id>` and
+  unmarked schema would make that environment's first deploy refuse it. The refusal names the recovery (drop them) and
+  never the URL.
 - `db codegen [--verify]` writes `src/db/schema.generated.ts` from the migrated schema; `--verify` writes nothing and
   fails when the file differs. Both first print a `<table>.<column> (<type>, generated) is left out` line for each
   generated column the module leaves out. On SQLite the schema is the bundles the object applies,
