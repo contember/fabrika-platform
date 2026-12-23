@@ -1543,15 +1543,6 @@ describe('an environment on Postgres through Hyperdrive', () => {
 		)
 	})
 
-	test("refuses to change a published environment's database, either way", () => {
-		expect(() => validate(environment('fabrika.config.ts', APPROVED), POSTGRES)).toThrow(
-			"runs on its Durable Object's SQLite, and this commit chooses Postgres through Hyperdrive; an environment's database cannot change",
-		)
-		expect(() => validate(environment('fabrika.config.ts', POSTGRES), APPROVED)).toThrow(
-			"runs on Postgres through Hyperdrive, and this commit chooses its Durable Object's SQLite",
-		)
-	})
-
 	test('refuses a contract that owns its database, on either storage (ADR-0098 rule 8)', () => {
 		for (const access of [APPROVED, POSTGRES]) {
 			expect(() => validate(environment('fabrika.config.ts'), { ...access, contract: { ...notesArtifact, database: 'owned' } })).toThrow(

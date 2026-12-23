@@ -3092,6 +3092,57 @@ describe("a run's log keeps Control's lines beside the executor's (ADR-0044)", (
 	})
 })
 
+describe("an environment's storage", () => {
+	const publishedStage = async (w: World): Promise<AccessSnapshot> => {
+		await seed(w)
+		expect((await deploy(w, 'stage')).status).toBe('succeeded')
+		const recorded = approvedSnapshotOf(await w.db.registry.getAppEnv('notes', 'stage'))
+		if (recorded === null) throw new Error('nothing is published')
+		return recorded
+	}
+
+	test('a commit read without a storage is refused where the publication names one, so a rolled-back Control cannot move it', async () => {
+		const w = world()
+		const recorded = await publishedStage(w)
+		const onPostgres: AccessSnapshot = { ...recorded, storage: 'postgres', provisioningSecret: 'NOTES_DB' }
+		w.sqlite.query("UPDATE app_envs SET published_snapshot_json = ? WHERE app_id = 'notes' AND env = 'stage'").run(serializeSnapshot(onPostgres))
+		const before = await published(w, 'stage')
+		const refused = await deploy(w, 'stage')
+		expect(refused.status).toBe('failed')
+		expect(w.logs.get(`runs/${refused.runId}/control.ndjson`)).toContain(
+			"access: environment `stage` keeps its data in `postgres` storage, and this commit's snapshot names its provider's default storage",
+		)
+		expect(w.deploys).toHaveLength(1)
+		expect(await published(w, 'stage')).toEqual(before)
+	})
+
+	test('a candidate that names a storage the publication does not is refused too', async () => {
+		const w = world()
+		const recorded = await publishedStage(w)
+		const runId = await createdRun(w, 'stage')
+		w.sqlite.query('UPDATE runs SET snapshot_json = ? WHERE id = ?').run(serializeSnapshot({ ...recorded, storage: 'postgres' }), runId)
+		const refused = await executeDeploy(deps(w), { runId })
+		expect(refused.status).toBe('failed')
+		expect(w.logs.get(`runs/${runId}/control.ndjson`)).toContain(
+			"access: environment `stage` keeps its data in its provider's default storage, and this commit's snapshot names `postgres` storage",
+		)
+		expect(w.deploys).toHaveLength(1)
+	})
+
+	test('a first publication may name a storage', async () => {
+		const w = world()
+		await seed(w)
+		const runId = await createdRun(w, 'stage')
+		const read = await deploy(w, 'prod')
+		expect(read.status).toBe('awaiting_approval')
+		const stored = (await run(w, read.runId)).snapshot_json
+		if (stored === null) throw new Error('the parked run stored no snapshot')
+		w.sqlite.query('UPDATE runs SET snapshot_json = ? WHERE id = ?').run(serializeSnapshot({ ...parseSnapshot(stored), storage: 'postgres' }), runId)
+		expect((await executeDeploy(deps(w), { runId })).status).toBe('succeeded')
+		expect(approvedSnapshotOf(await w.db.registry.getAppEnv('notes', 'stage'))?.storage).toBe('postgres')
+	})
+})
+
 describe('an application that owns its database (ADR-0098 rule 4)', () => {
 	const OWNED = edited("app: 'notes',", "app: 'notes',\n\tdatabase: 'owned',")
 

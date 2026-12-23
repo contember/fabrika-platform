@@ -270,6 +270,7 @@ export async function publishRunSnapshot(
 		assertMountCompatibility(candidate, active, input.log)
 		assertDevLauncher(candidate, appEnv, input.log)
 		assertOwnedDatabaseUnprotected(candidate, appEnv, input.log)
+		assertStorageKept(candidate, published, appEnv, input.log)
 		await assertMailCustody(deps.repositories.runs, run, candidate, published, input.log)
 		assertRelationGrants(candidate, input.log)
 		assertServicesServed(candidate, input.servesServices === true, input.log)
@@ -503,6 +504,30 @@ function assertOwnedDatabaseUnprotected(candidate: AccessSnapshot, appEnv: AppEn
 	if (appEnv.protected !== 1 || candidate.contract?.database !== 'owned') return
 	log(`access: ${OWNED_DATABASE_PROTECTED}`)
 	throw new OwnedDatabaseProtected()
+}
+
+/** The candidate keeps its data elsewhere than the environment's publication: refused before anything publishes, whoever approves. */
+export class StorageChangeRefused extends Error {
+	override readonly name = 'StorageChangeRefused'
+}
+
+const storageName = (
+	storage: AccessSnapshot['storage'],
+): string => (storage === undefined ? "its provider's default storage" : `\`${storage}\` storage`)
+
+/**
+ * An environment keeps the storage it was first published with (`AccessSnapshot.storage`): no deploy moves its data
+ * between two stores, so a candidate that names another would start the application on an empty one. A Control older than
+ * the release that reads a storage reads none from every commit, so this also stops a rolled-back Control from moving a
+ * published environment back to its provider's default.
+ */
+function assertStorageKept(candidate: AccessSnapshot, published: ActiveSnapshot, appEnv: AppEnvRow, log: (line: string) => void): void {
+	if (published.runId === null || published.snapshot.storage === candidate.storage) return
+	const refusal = `environment \`${appEnv.env}\` keeps its data in ${storageName(published.snapshot.storage)}, and this commit's snapshot names ${
+		storageName(candidate.storage)
+	}: an environment's storage never changes once published (a platform release that cannot read the commit's storage reads the provider's default; upgrade the platform), so deploy a change of storage to a new environment`
+	log(`access: ${refusal}`)
+	throw new StorageChangeRefused(refusal)
 }
 
 /**

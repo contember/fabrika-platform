@@ -524,8 +524,6 @@ const rollbackCodeUpdate = async (
 /** The application's database as an approved access names it: Postgres through Hyperdrive, or its Durable Object's SQLite. */
 const accessStorage = (access: ProviderApprovedAccess): 'sqlite' | 'postgres' => access.storage ?? 'sqlite'
 
-const storageName = (storage: 'sqlite' | 'postgres'): string => (storage === 'sqlite' ? "its Durable Object's SQLite" : 'Postgres through Hyperdrive')
-
 /** The config Control reads the storage from: `fabrika.config.ts` at the application's root. */
 const ROOT_CONFIG = 'fabrika.config.ts'
 
@@ -533,9 +531,10 @@ const ROOT_CONFIG = 'fabrika.config.ts'
  * Refuse a candidate whose database the environment cannot serve, before it publishes (`validateAccess`):
  * - a contract that owns its database: Cloudflare runs no application's own database chain (ADR-0098 rule 8);
  * - Postgres from an application release whose entry cannot run on it (`servesPostgresDatabase`);
- * - Postgres in an environment that deploys a config other than the root one, which Control read it from;
- * - a database other than the one the environment's published access names: Fabrika moves no data between the object's
- *   SQLite and Postgres, so an environment keeps the database it was first published with.
+ * - Postgres in an environment that deploys a config other than the root one, which Control read it from.
+ *
+ * A database other than the one the environment's publication names is refused by Control for every provider
+ * (`assertStorageKept`): Fabrika moves no data between the object's SQLite and Postgres.
  */
 const validateStorage = (environment: ProviderEnvironment, access: ProviderApprovedAccess): void => {
 	if (access.contract.database === 'owned') {
@@ -560,14 +559,6 @@ const validateStorage = (environment: ProviderEnvironment, access: ProviderAppro
 				`cloudflare: environment \`${environment.env}\` deploys the config \`${configPath}\`, and Control reads the database from \`${ROOT_CONFIG}\` at the application's root: an environment on Postgres deploys that config`,
 			)
 		}
-	}
-	const published = environment.access
-	if (published !== undefined && accessStorage(published) !== storage) {
-		throw new Error(
-			`cloudflare: environment \`${environment.env}\` runs on ${storageName(accessStorage(published))}, and this commit chooses ${
-				storageName(storage)
-			}; an environment's database cannot change, so deploy the change to a new environment`,
-		)
 	}
 }
 
