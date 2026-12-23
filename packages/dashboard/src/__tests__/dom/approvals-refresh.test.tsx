@@ -197,3 +197,34 @@ test('the notice of a decision keeps the focus and announces how the run ended',
 	expect(notice?.textContent).toContain('Approved, then failed')
 	expect(notice?.textContent).not.toContain('The deploy runs now')
 })
+
+test('an approval that lapses after a decision here offers the decision again, and the notice says so', async () => {
+	const approval = { principalId: 'p-ada', label: 'ada', approvedAt: 2, holds: true }
+	const waits = { ...one, ...waiting('run-older', 'aaaaaaa'), approvers: 2, supersededBy: undefined, partialApproval: undefined, approval: null }
+	one = waits
+	const page = await open(detail.component, '/approvals/:id', '/approvals/run-older')
+	await click(byText(page, 'button', 'Approve and deploy', HTMLButtonElement))
+	await settle()
+	const notice = document.activeElement
+	one = { ...waits, approval, run: { ...waits.run, status: 'running' } }
+	await comeBack()
+	expect(notice?.textContent).toContain('The deploy runs now')
+
+	// An older run published first, so Control parks this one again under the approval that no longer holds.
+	const lapsed = { ...waits, approval: { ...approval, holds: false } }
+	one = lapsed
+	await comeBack()
+	expect(notice?.textContent).toContain('Approval lapsed')
+	expect(notice?.textContent).not.toContain('Your approval is recorded')
+	expect(document.activeElement).toBe(notice)
+
+	// The next decision answers the lapsed approval: its notice is about the new one, before the run moves on too.
+	await click(byText(page, 'button', 'Approve and deploy', HTMLButtonElement))
+	await settle()
+	expect(document.activeElement).toBe(notice)
+	expect(notice?.textContent).toContain('Your approval is recorded')
+	expect([...page.querySelectorAll('button')].some((button) => button.textContent?.includes('Approve and deploy'))).toBe(false)
+	one = { ...lapsed, approval: { ...approval, approvedAt: 3 }, run: { ...waits.run, status: 'running' } }
+	await comeBack()
+	expect(notice?.textContent).toContain('The deploy runs now')
+})

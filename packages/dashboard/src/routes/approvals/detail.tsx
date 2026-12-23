@@ -69,16 +69,20 @@ function ApprovalPage({ approval, me, onDecided }: { approval: ApprovalDto; me: 
 	const { run } = approval
 	const waiting = run.status === 'awaiting_approval'
 	const stage = approvalStage(approval)
-	const [decided, setDecided] = useState<'approve' | 'reject' | null>(null)
+	const [decided, setDecided] = useState<{ readonly decision: 'approve' | 'reject'; readonly lapsedAt: number | null } | null>(null)
 	const notice = useRef<HTMLDivElement>(null)
 	const ended = run.status === 'failed' || run.status === 'succeeded'
-	// An approval's notice stays once the run ended or is being cancelled, and says so: it may hold the focus, and as a
-	// live region it announces the change.
-	const settled = decided === 'approve' && (ended || run.cancelRequestedAt !== null)
+	// An approval that lapsed after the decision made here parks the run again (ADR-0050): the decision is open once more.
+	const lapsedAt = waiting && approval.approval?.holds === false ? approval.approval.approvedAt : null
+	const lapsed = decided !== null && lapsedAt !== null && lapsedAt !== decided.lapsedAt
+	const undecided = waiting && (decided === null || lapsed)
+	// An approval's notice stays once the run ended, is being cancelled or waits again, and says so: it may hold the focus,
+	// and as a live region it announces the change.
+	const settled = decided?.decision === 'approve' && (ended || lapsed || run.cancelRequestedAt !== null)
 	const stopped = settled && stage.lamp === 'stop'
 	const now = Math.floor(Date.now() / 1000)
 	// The folded head's Decide points at the plate only when the plate holds this reader's move.
-	const yourMove = waiting && decided === null && (approval.deadline === undefined || approval.deadline > now)
+	const yourMove = undecided && (approval.deadline === undefined || approval.deadline > now)
 		&& deployTurn(approval, me).lamp === 'wait'
 
 	// A newer run's approval retires this one, another person may decide it, and an approved run goes on: an open page
@@ -139,20 +143,22 @@ function ApprovalPage({ approval, me, onDecided }: { approval: ApprovalDto; me: 
 						<strong>
 							{settled
 								? `${stage.text}.`
-								: DECIDED_TEXT[decidedOutcome(decided, { stillWaiting: waiting, firstApproverId: approval.partialApproval?.principalId ?? null }, me)]}
+								: DECIDED_TEXT[
+									decidedOutcome(decided.decision, { stillWaiting: waiting, firstApproverId: approval.partialApproval?.principalId ?? null }, me)
+								]}
 						</strong>{' '}
 						<Link to="approvals">Back to Approvals</Link>
 					</p>
 				</div>
 			)}
 
-			{waiting && decided === null && (
+			{undecided && (
 				<Decision
 					approval={approval}
 					me={me}
 					now={now}
 					onDone={(decision) => {
-						setDecided(decision)
+						setDecided({ decision, lapsedAt })
 						announceDecision('deploy')
 						onDecided()
 					}}
