@@ -7,6 +7,7 @@ import { z } from 'zod'
 import { type AppAgentSkill, readAppAgentSkill, renderAgentsFile } from '../packages/app/src/agent-skill'
 import { PUBLISH_FLOORS } from '../packages/control/src/approval/floors'
 import { MIGRATION_BOOKMARK_SINCE } from '../packages/provider-cloudflare/src/migration-bookmark-gate'
+import { POSTGRES_DATABASE_SINCE } from '../packages/provider-cloudflare/src/postgres-gate'
 import { SERVICES_SINCE } from '../packages/provider-cloudflare/src/service-gate'
 import { checkConsumerDeclarations, declarationManifest, emitDeclarations, shipsDeclarations, tsconfigTypes } from './declarations'
 
@@ -321,6 +322,16 @@ export const SERVICE_CLASS_MARKERS: readonly { readonly path: string; readonly t
 	{ path: 'packages/app/src/build.ts', text: 'export const { FabrikaService, FabrikaServiceEgress } = serviceClasses(approvedContract)' },
 ]
 
+/**
+ * What the framework source holds when it ships the Postgres runtime on Cloudflare (ADR-0065 §10): the published
+ * `@fabrika/app/cloudflare-postgres` entry and the job object it exports. From the gate the deploy binds `FABRIKA_DATABASE` instead of running on the object's
+ * SQLite, so a release without these would deploy a Worker that ignores its database.
+ */
+export const POSTGRES_RUNTIME_MARKERS: readonly { readonly path: string; readonly text: string }[] = [
+	{ path: 'packages/app/package.json', text: '"./cloudflare-postgres"' },
+	{ path: 'packages/app/src/cloudflare-postgres.ts', text: 'export class FabrikaJobObject' },
+]
+
 /** Reads a file of one source tree by its repository path; null when the tree has no such file. */
 export type SourceReader = (path: string) => Promise<string | null>
 
@@ -399,6 +410,17 @@ export const assertMigrationBookmarkGate = (input: GateInput): Promise<void> =>
 export const assertServicesGate = (input: GateInput): Promise<void> =>
 	assertReleaseGate(
 		{ name: 'services gate', constant: 'SERVICES_SINCE', what: "the private service's classes", markers: SERVICE_CLASS_MARKERS },
+		input,
+	)
+
+/**
+ * From `servesPostgresDatabase`' gate the deploy provisions a Postgres environment and binds its Hyperdrive config, and
+ * Control approves Postgres only for a release at or above it, so the release must ship the runtime that reads the
+ * binding (review blocker of the Hyperdrive work: a version check that let through a release without the code).
+ */
+export const assertPostgresGate = (input: GateInput): Promise<void> =>
+	assertReleaseGate(
+		{ name: 'Postgres gate', constant: 'POSTGRES_DATABASE_SINCE', what: 'the Postgres runtime on Cloudflare', markers: POSTGRES_RUNTIME_MARKERS },
 		input,
 	)
 
@@ -1609,6 +1631,13 @@ const main = async (): Promise<void> => {
 			gate: SERVICES_SINCE,
 			source: checkoutSource,
 			gateSource: options.version === SERVICES_SINCE ? null : await gateTagSource(SERVICES_SINCE),
+		})
+		await assertPostgresGate({
+			tag: options.tag,
+			version: options.version,
+			gate: POSTGRES_DATABASE_SINCE,
+			source: checkoutSource,
+			gateSource: options.version === POSTGRES_DATABASE_SINCE ? null : await gateTagSource(POSTGRES_DATABASE_SINCE),
 		})
 	}
 	if (options.command === 'validate' || options.command === 'pack') {
