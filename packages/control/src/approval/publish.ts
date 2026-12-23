@@ -185,8 +185,8 @@ export interface PublicationInput {
 	/** The repository-relative application root the provider executes from (`ControlProvider.applicationRoot`); null is invalid. */
 	readonly root: string | null
 	/**
-	 * The provider's dialect (`ControlProvider.applicationDialect`). The snapshot's own storage overrides it per environment
-	 * (`snapshotDialect`): Postgres through Hyperdrive on Cloudflare.
+	 * The provider's dialect (`ControlProvider.applicationDialect`). The snapshot's own storage overrides it when the read
+	 * classifies the migrations (`readAccessSnapshot`): Postgres through Hyperdrive on Cloudflare.
 	 */
 	readonly dialect: MigrationDialect
 	readonly commitSha: string

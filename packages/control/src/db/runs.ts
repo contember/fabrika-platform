@@ -681,12 +681,13 @@ export class RunRepository {
 	 * the protection revision the run classified against, fenced on the run's lease. False when another publication, a
 	 * registry write or a protection change won. `planEntries` are the approved plan entries that let the run through
 	 * (ADR-0050 §5): the swap also needs each of them still active and unexpired, and consumes them in the same batch, so
-	 * an entry revoked meanwhile fails the swap and an entry covers one publication at most.
+	 * an entry revoked meanwhile fails the swap and an entry covers one publication at most. `snapshot.storage` is the
+	 * environment's published storage, null for the provider's default; required, so no caller clears it by leaving it out.
 	 */
 	async publishRunSnapshot(
 		id: string,
 		expected: { readonly generation: number; readonly protectionRevision: number },
-		snapshot: { readonly json: string; readonly framework: string | null; readonly storage?: string | null },
+		snapshot: { readonly json: string; readonly framework: string | null; readonly storage: string | null },
 		fence: LeaseFence,
 		planEntries: readonly string[] = [],
 	): Promise<boolean> {
@@ -717,7 +718,7 @@ export class RunRepository {
 				id,
 				snapshot.json,
 				snapshot.framework,
-				snapshot.storage ?? null,
+				snapshot.storage,
 				id,
 				expected.generation,
 				expected.protectionRevision,

@@ -186,14 +186,6 @@ export interface SnapshotReadOptions {
 }
 
 /**
- * The dialect a snapshot's migrations are classified in: Postgres when it chose Postgres storage, else the provider's.
- * Every caller that classifies a snapshot's migrations again takes it from here, per environment.
- */
-export function snapshotDialect(snapshot: Pick<AccessSnapshot, 'storage'>, providerDialect: MigrationDialect): MigrationDialect {
-	return snapshot.storage === 'postgres' ? 'postgres' : providerDialect
-}
-
-/**
  * The snapshot of the application at `root` (repository-relative, `''` for the root) in `commit`. A commit without
  * `fabrika.contract.ts` is refused (`ContractMissing`), whatever its configuration says, and one that changed an
  * `applied` migration (`AppliedMigrationsChanged`).
@@ -241,7 +233,8 @@ export async function readAccessSnapshot(
 	const migrations = read.contract.database === 'owned' ? [] : await readMigrations(commit, root)
 	const changed = changedAppliedMigrations(applied, migrations)
 	if (changed.length > 0) throw new AppliedMigrationsChanged(changed.map((name) => `${MIGRATIONS_DIR}${name}`))
-	const migrationDialect = snapshotDialect(storage === undefined ? {} : { storage }, dialect)
+	// Its migrations are classified in Postgres when the root configuration chose Postgres storage, else in the provider's.
+	const migrationDialect = storage === 'postgres' ? 'postgres' : dialect
 	const { databaseCode, fileAdoptions, dataLoss } = readDatabaseCode(migrations, appId, settled, accessTables, migrationDialect)
 	const declaresSql = Object.values(read.contract.declared ?? {}).some((reach) => reach.sql !== null)
 	const sqlStatements = declaresSql ? await readSqlStatementEntries(commit, root, files) : undefined

@@ -13,7 +13,7 @@ import { completeApprovalUseCase } from '../approval/api'
 import { classifyAccess } from '../approval/diff'
 import { planCommitReader } from '../approval/plans/read'
 import { parseClassification, type StoredClassification } from '../approval/publish'
-import { readAccessSnapshot, snapshotDialect, type SnapshotReadOptions, SnapshotRefused } from '../approval/read'
+import { readAccessSnapshot, type SnapshotReadOptions, SnapshotRefused } from '../approval/read'
 import { type AccessSnapshot, approvedAccess, EMPTY_SNAPSHOT, parseSnapshot, serializeSnapshot, snapshotDigest } from '../approval/snapshot'
 import type { ControlRepositories } from '../db'
 import { executeDeploy, type RunDeps } from '../run-lifecycle'
@@ -60,7 +60,6 @@ describe('the snapshot of a Cloudflare application on Postgres', () => {
 		expect(parseSnapshot(serializeSnapshot(snapshot)).provisioningSecret).toBe('NOTES_DB')
 		const { provisioningSecret: _name, ...unnamed } = snapshot
 		expect(snapshotDigest(snapshot)).toBe(snapshotDigest(unnamed))
-		expect(snapshotDialect(snapshot, 'sqlite')).toBe('postgres')
 		expect(parseSnapshot(serializeSnapshot(snapshot)).storage).toBe('postgres')
 		await expect(snapshotOf(commitOf(POSTGRES_CONFIG, [NOTES_MIGRATION, STRICT_MIGRATION]))).rejects.toEqual(
 			new SnapshotRefused('migrations-refused', 1),

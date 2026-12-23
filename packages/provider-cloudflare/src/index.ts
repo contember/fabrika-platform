@@ -4,7 +4,6 @@ export {
 	type CloudflareAppConfig,
 	type CloudflareAppConfigInput,
 	type CloudflarePostgresDatabase,
-	configDatabase,
 	defineApp,
 	isCloudflareAppConfig,
 	type ResourceContext,
