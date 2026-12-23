@@ -1,7 +1,13 @@
 import type { SqlDatabase } from '@fabrika/platform'
 import { createHash } from 'node:crypto'
 import { existsSync } from 'node:fs'
-import { type ApplicationDatabaseRoles, dropPostgresRoles, postgresRoleUrl, provisionPostgresRoles } from './application-postgres-roles'
+import {
+	type ApplicationDatabaseRoles,
+	dropPostgresRoles,
+	type PostgresRoleProvisioningOptions,
+	postgresRoleUrl,
+	provisionPostgresRoles,
+} from './application-postgres-roles'
 import { applicationDatabaseSchema, validateApplicationId } from './application-schema'
 import { classifyMigrations, type DatabaseObject } from './migration-classify'
 import {
@@ -59,7 +65,7 @@ export interface PostgresApplicationMigrations {
 	 * schema; then it applies the plan as the migration role and grants the runtime role. No migration runs as the
 	 * provisioning credential, and a credential that cannot create roles is refused.
 	 */
-	migrate(provisioningUrl: string, migrations?: readonly PostgresMigration[]): Promise<string[]>
+	migrate(provisioningUrl: string, migrations?: readonly PostgresMigration[], options?: PostgresRoleProvisioningOptions): Promise<string[]>
 }
 
 /** The first 48 bits of SHA-256(`fabrika-db:<appId>`), plus one: applications sharing a database do not serialize each other. */
@@ -131,13 +137,17 @@ export function definePostgresApplicationMigrations(config: PostgresApplicationM
 	}
 	const apply = async (db: SqlDatabase, migrations: readonly PostgresMigration[] = read()): Promise<string[]> =>
 		applyPostgresMigrations(db, plan(migrations))
-	const migrate = async (provisioningUrl: string, migrations: readonly PostgresMigration[] = read()): Promise<string[]> => {
+	const migrate = async (
+		provisioningUrl: string,
+		migrations: readonly PostgresMigration[] = read(),
+		options: PostgresRoleProvisioningOptions = {},
+	): Promise<string[]> => {
 		const planned = planWith(migrations, roles.runtime)
 		const migrationUrl = postgresRoleUrl(provisioningUrl, roles.migration)
 		// One connection each: the advisory lock is session state.
 		const admin = PostgresDatabase.connect(provisioningUrl, { max: 1 })
 		try {
-			await provisionPostgresRoles(admin, provisioningUrl, roles, { key: lockKey, timeoutMs: advisoryLockTimeoutMs })
+			await provisionPostgresRoles(admin, provisioningUrl, roles, { key: lockKey, timeoutMs: advisoryLockTimeoutMs }, options)
 		} finally {
 			await admin.close()
 		}

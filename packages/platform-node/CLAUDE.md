@@ -133,8 +133,22 @@ Read this before moving a service onto this driver.
   role's effective ones. The migration lock wait is bounded (`advisoryLockTimeoutMs`): any role may take it. Never
   apply an application's plan as the provisioning credential and never fall back to it: a credential that cannot
   create roles, a schema the migration role does not own, and a widened role are refused. Passwords are HMAC-derived from the provisioning
-  password and sent only as SCRAM verifiers; never put a derived password in SQL text. `apply(db)` grants nothing and
-  exists for the runner's own tests. `dropApplicationDatabase` is for throwaway test databases.
+  password and sent only as SCRAM verifiers; never put a derived password in SQL text. The derivation (`postgresRoleUrl`,
+  `applicationRuntimeUrl`, `applicationRuntimeCredential`) is platform protocol: the Cloudflare deployer hands the
+  runtime role's derived password to Hyperdrive, so changing it breaks every installed application's connection. Each
+  migrate resets both roles' session defaults, the role-wide ones and those for this database (which override them),
+  and gives the runtime role exactly one, `search_path` = its schema, in the same transaction as the reset: through
+  Hyperdrive, which documents no startup parameters, the role's default is the only `search_path` the data layer gets.
+  `apply(db)` grants nothing and exists for the runner's own tests. `dropApplicationDatabase` is for throwaway test databases.
+- **The environment marker** (`PostgresRoleProvisioningOptions.environment`, `environmentMarker`): the schema and the
+  roles are per application, so two environments on one database would share them. A caller that names its environment
+  gets `<installation>/<app>@<environment>` as the schema's comment, written by the owner in the transaction that creates
+  the schema and compared on every later provisioning, before either role is touched: a different comment is refused,
+  and so is an unmarked existing schema when `first` is set. A caller without one (Zerops today) neither checks nor
+  writes it. `provisionApplicationDatabase` (`application-postgres-provisioning.ts`) is the deployer's entry point: it
+  reads the bundle's `*.sql` as data (no link followed, regular files only), always passes the marker, and with
+  `runtimePassword: 'keep'` leaves an existing runtime role's password for the caller to change
+  (`setApplicationRuntimePassword`) once the pooler holds the new one; `runtimePasswordCurrent` says whether it has to.
 - **`@fabrika/platform-node/sql` is runtime-neutral.** `sql.ts` reaches only `migration-sql.ts`, `sqlite-sql.ts` (`lexSqlite`, SQLite's lexical rules for
   `ctx.sql` and the checker),
   `sql-names.ts`, `pg-catalog-names.ts`, `migration-classify.ts`, `application-schema.ts` (`applicationDatabaseSchema`,

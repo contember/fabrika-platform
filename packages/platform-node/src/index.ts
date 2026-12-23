@@ -33,7 +33,18 @@ export {
 	type PostgresApplicationMigrations,
 	type PostgresApplicationMigrationsConfig,
 } from './application-postgres-migrations'
-export type { ApplicationDatabaseRoles } from './application-postgres-roles'
+export {
+	type ApplicationDatabaseEnvironment,
+	type ApplicationRuntimeCredential,
+	applicationRuntimeCredential,
+	provisionApplicationDatabase,
+	type ProvisionApplicationDatabaseInput,
+	type ProvisionedApplicationDatabase,
+	readApplicationMigrationFiles,
+	setApplicationRuntimePassword,
+} from './application-postgres-provisioning'
+export { type ApplicationDatabaseRoles, environmentMarker, type PostgresRoleProvisioningOptions } from './application-postgres-roles'
+
 export { applicationDatabaseSchema } from './application-schema'
 export { FileSystemAssetServer, type FileSystemAssetServerOptions } from './asset-server-fs'
 export {
