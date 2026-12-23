@@ -164,9 +164,11 @@ this one import.
   `postgres/framework/` and asks the CLI with `appBuildDatabaseArgument('postgres')`. `provision-database` (between
   `provision-resources` and `deploy-worker`) runs `provisionApplicationDatabase` from the runner's own code over the
   provisioning URL (`CloudflareDeployRun.databaseProvisioningUrl`, read by the secret's name from the run's values),
-  with the marker `<IAM issuer host>/<app>@<env>`, then POSTs or PUTs `<prefix><env>-<app>-database` with caching
-  disabled and reads it back; a runtime password that no longer derives from the credential is refused before any
-  write. `withApplicationRuntime` binds `FABRIKA_DATABASE` (`CLOUDFLARE_DATABASE_BINDING` of `@fabrika/app/build`) at
+  with the marker `<IAM issuer host>/<app>@<env>` and the roles named after `<prefix><env>` (`roleScope`), then POSTs
+  or PUTs `<prefix><env>-<app>-database` with caching disabled and reads it back; a runtime password that no longer
+  derives from the credential is refused before any migration or write. The secret's name is the one Control approved
+  (`RunnerApprovedAccess.provisioningSecret`; `deploySource` refuses another): the runner refuses a job with a variable of
+  that name (`provisioningSecretRefusal`) and `buildValuesOf` never hands one to the build. `withApplicationRuntime` binds `FABRIKA_DATABASE` (`CLOUDFLARE_DATABASE_BINDING` of `@fabrika/app/build`) at
   `PENDING_HYPERDRIVE_ID` and Smart Placement; the step writes the real id, and `deploy-worker` refuses a config still
   pending. `assertProvisioningCredentialKept` refuses the URL or its password by value under another name; a private
   service beside Postgres is refused (D4). `assertNoAccountToken` refuses `CLOUDFLARE_API_TOKEN` in `pipeline.secrets` or

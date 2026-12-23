@@ -190,3 +190,4 @@ rest of custom domains, a client address on a dedicated IPv4, a release and reco
 - [327](327-a-removed-environment-leaves-its-hyperdrive-config.md): Removing a Postgres environment on Cloudflare leaves its Hyperdrive config, with the runtime role's password, on the account.
 - [328](328-rotate-the-postgres-provisioning-credential-on-cloudflare.md): Changing a Postgres environment's provisioning credential makes every deploy fail until the previous one is back; no rotation path.
 - [329](329-platform-backups-for-postgres-environments-on-cloudflare.md): A Postgres environment on Cloudflare gets no platform backup, restore, export, import or Data Studio; its cluster's operator keeps backups.
+- [330](330-verify-framework-migrations-against-the-release-checksums.md): The framework's migrations come from the checkout's `node_modules` and skip Control's data-loss classification, on Zerops and on Cloudflare over Postgres; nothing checks them against the release.

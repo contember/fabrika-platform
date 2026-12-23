@@ -184,16 +184,22 @@ in its Worker over Postgres through Hyperdrive, and its object only runs the job
       the `cloudflare-postgres` entry (`fabrika app build --database=postgres`). The step `provision-database`, between
       `provision-resources` and `deploy-worker`, runs those migrations from the runner's own code over the provisioning
       URL ([ADR-0086](0086-a-cloudflare-deploy-builds-without-credentials-and-deploys-without-repository-code.md) holds), creates the schema
-      `app_<id>`, the migration role and the runtime role `run_<id>`, sets the runtime role's default `search_path` to
+      `app_<id>` and the environment's own migration and runtime roles, sets the runtime role's default `search_path` to
       the schema, and writes the Hyperdrive config `<prefix><env>-<app>-database` over the runtime role with caching
       disabled, read back before any Worker binds it. The runtime role's password derives from the provisioning
       credential, so an ordinary deploy rewrites the config with the password the role already has; a changed
-      credential is refused before any write. The provisioning URL reaches no log, the sandbox, the checkout or the
-      Worker; it is refused by value under any other secret or variable.
-    - **One environment per schema.** `COMMENT ON SCHEMA app_<id>` carries `<installation>/<app>@<env>`, written when the
-      schema is created and compared on every deploy. A foreign marker, or an unmarked schema on a first deploy, fails
-      closed, so two environments, or two installations, never share a schema: each environment needs a database or a
-      cluster of its own.
+      credential is refused before any migration or password write. The provisioning URL is read from a secret only and
+      reaches no log, the sandbox, the checkout or the Worker; a variable of its name is refused by Control and the
+      runner, and its value is refused under any other secret or variable.
+    - **One environment per schema, roles per environment.** `COMMENT ON SCHEMA app_<id>` carries
+      `<installation>/<app>@<env>`, written when the schema is created and compared on every deploy. A foreign marker,
+      or an unmarked schema on a first deploy, fails closed, so two environments, or two installations, never share a
+      schema: each environment needs a database of its own. Roles belong to the cluster, so they are the environment's:
+      `mig_<id>_<hash>` and `dml_<id>_<hash>`, the hash over the application and the remote environment
+      `<prefix><env>`. Environments in separate databases of one cluster share no role and no password; a role of the
+      environment that is used in another database (the same remote environment elsewhere) is refused before it
+      changes. The marker names the installation by its IAM issuer's host; the operator rewrites it after that domain
+      changes ([Cloudflare platform](../reference/cloudflare-platform.md#hyperdrive)).
     - **The Worker serves, the object schedules.** The platform binds `FABRIKA_DATABASE` (the Hyperdrive config) and
       Smart Placement; an authored `hyperdrive` or `placement` is refused. Each request gets a postgres.js client of its
       own (at most 3 connections, unprepared), which ends after its `waitUntil` work; the schema is the runtime role's

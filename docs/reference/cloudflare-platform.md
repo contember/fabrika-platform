@@ -144,16 +144,52 @@ probes each of them on an account and prints what it found.
 
 **What the operator supplies, per environment:**
 
-- **A Postgres database of its own.** One cluster, or at least one database, per application environment: the schema
-  `app_<id>` carries the marker `<installation>/<app>@<env>`, and a deploy refuses a schema another environment or
-  installation marked, or an unmarked one on a first deploy.
-- **The provisioning URL**, in the application secret that `database.provisioningSecret` names, set in Control for the
-  environment. It is the direct connection, not a pooler's (PgBouncer, a provider's "pooled" endpoint), of a role with
-  `CREATEROLE` or a superuser, and it asks for TLS (`sslmode=require` or stricter). Only the runner's own code connects
-  with it: it creates the migration role and the runtime role `run_<id>`, applies the migrations, and derives the
-  runtime role's password from it.
+- **A Postgres database of its own.** At least one database per application environment: the schema `app_<id>`
+  carries the marker `<installation>/<app>@<env>`, and a deploy refuses a schema another environment or installation
+  marked, or an unmarked one on a first deploy.
+- **The provisioning URL**, in the application secret (never a variable) that `database.provisioningSecret` names,
+  set in Control for the environment. It is the direct connection, not a pooler's (PgBouncer, a provider's "pooled"
+  endpoint), of a role with `CREATEROLE` or a superuser, and it asks for TLS (`sslmode=require` or stricter). Only the
+  runner's own code connects with it: it creates the environment's migration and runtime roles, applies the
+  migrations, and derives each role's password from it. Control refuses a run of an environment that also has a
+  variable of that name, and the runner refuses such a job before the build: variables reach the build sandbox.
 - **The account token** the installation deploys with needs the permission **Hyperdrive Edit** beside its Workers and
   R2 permissions. A token without it answers 403 on the configs' list.
+
+**What environments may share.** Postgres roles belong to the cluster, a schema to one database, so the roles are each
+environment's own: `mig_<id>_<hash>` owns the schema and runs the migrations, `dml_<id>_<hash>` is the runtime role,
+where the hash is over the application id and the remote environment `<prefix><env>`, the name every other resource of
+the environment carries (`environmentDatabaseRoles`, `packages/platform-node`). So:
+
+- **Environments of one application in separate databases of one cluster** have separate roles and passwords; a deploy
+  of one changes nothing of the other. They may use the same provisioning credential.
+- **Two environments in one database** are refused: they would share the schema `app_<id>`, and the marker says whose
+  it is.
+- **The same remote environment in two databases** (two installations with the same name prefix, or one environment
+  moved to another database) would share roles. A deploy refuses, before it changes either role, a role of the
+  environment that owns objects or holds privileges in another database of the cluster (`pg_shdepend`). An
+  environment that moves databases drops its schema and roles in the old one first.
+- **Different applications** never share a schema or a role.
+
+**When the marker no longer matches.** The marker's installation is the host of the installation's IAM issuer
+(`FABRIKA_IAM_ISSUER`); no other stable installation id reaches the deploy. Two cases change it, and the deploy then
+refuses the schema as another environment's:
+
+- **The installation's IAM domain changed.** After checking that the schema is this environment's, the operator
+  rewrites the marker with the provisioning credential, `COMMENT ON SCHEMA app_<id> IS '<new IAM host>/<app>@<env>'`,
+  and deploys again. The roles are named after the remote environment, not the marker, so they stay.
+- **The environment was first deployed locally** (`fabrika deploy` without an installation, marker `<app>@<env>`). The
+  operator writes the installation's marker the same way before the environment's first deploy through Control. A
+  local deploy without the issuer writes `<app>@<env>` again, so deploy one environment from one place. This holds
+  when the installation has no name prefix: with one, every resource of the environment, its roles included, gets a
+  new name, so the environment starts over there; drop the local schema and roles first.
+
+**Where the framework's migrations come from.** The build copies the framework's migrations (`fabrika_*`, the bundle
+`fabrika`) from the `@fabrika/db` that the application's own `@fabrika/app` resolves in the checkout's `node_modules`,
+at the application's pinned release, as Zerops runs them from the application's `fabrika db migrate`. The deploy
+checks them as data (names, size, no link) and applies them before the application's, but Control's approval
+classifies only `db/migrations/` of the commit: a checkout that ships altered framework migrations is not shown to the
+approver as a data change. Backlog 330 verifies them against the release's known checksums.
 
 **What the platform does not do:** it takes no backups of the database and restores none, offers no Data Studio,
 export or import for the environment, and runs no maintenance barrier; the cluster's own tools do that. Rotating the
@@ -178,7 +214,9 @@ Cloudflare's own tools.
   (2026-12-23) under `wrangler dev` 4.170.0 with local Hyperdrive over PostgreSQL 18, and through PgBouncer 1.26.2 in
   transaction mode in CI (`bun run test:pooler`); not yet through Hyperdrive's own pool.
 - **A Worker opens at most six connections at once**, shared with its other outbound calls; the runtime's client takes
-  at most three (`HYPERDRIVE_CLIENT_MAX`).
+  at most three (`HYPERDRIVE_CLIENT_MAX`). The job object's alarm splits them: its job attempts share two, and the take,
+  the lease renewals, the cancel of a timed-out attempt and the finishes keep the third, so an attempt that holds its
+  connection past its deadline is still cancelled (`JOB_WORK_CONNECTIONS`, `packages/app/src/cloudflare/postgres-runtime.ts`).
 - **wrangler 4.170.0 accepts `hyperdrive: [{ binding, id }]` and `placement: { mode: 'smart' }`** in a generated
   `wrangler.jsonc` and bundles the `cloudflare-postgres` entry with postgres.js under the `workerd` condition (probed
   with `--dry-run`).

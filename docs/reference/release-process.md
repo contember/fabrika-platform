@@ -133,14 +133,21 @@ The steps and checks below are those of a Cloudflare installation. A Zerops inst
 ### Postgres through Hyperdrive
 
 The road ships in two releases. The first only teaches Control and the runner to read the access snapshot's
-`storage: 'postgres'` without writing it; roll it out to every installation first, so a Control rolled back from the
+`storage: 'postgres'` and `provisioningSecret` without writing them; roll it out to every installation first, so a Control rolled back from the
 second still parses the snapshots the second wrote. The second ships the runtime, the deploy and Control's writing of
 the field, and `POSTGRES_DATABASE_SINCE` names it: set the gate to that release's version before tagging it, and
 `release:validate` refuses the tag otherwise.
 
 On the second release every Cloudflare application deploy, a local one included, refuses `CLOUDFLARE_API_TOKEN` in
 `pipeline.secrets` or `pipeline.vars`. Before upgrading, search the applications' configs for it and rename the
-application's own secret. An installation whose applications choose Postgres adds **Hyperdrive Edit** to its account
+application's own secret.
+
+On the same release Cloudflare refuses a contract that declares `database: 'owned'`, on either storage: in the
+checker, in Control's `validateAccess` before it publishes, and in every deploy. ADR-0098 rule 8 always said Cloudflare
+runs no application's own database chain, but nothing enforced it, so an application on its object's SQLite that
+declares it deployed until now and stops deploying after the upgrade. Before upgrading, search the Cloudflare
+applications' contracts for `database: 'owned'`: such an application moves to Zerops, or drops the declaration and
+lets the platform run its migrations. An installation whose applications choose Postgres adds **Hyperdrive Edit** to its account
 token ([Cloudflare platform](cloudflare-platform.md#hyperdrive)); the upgrade changes no generated file or variable of
 an environment on SQLite.
 

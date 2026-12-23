@@ -700,3 +700,43 @@ different marker than the runner and is refused on that schema. No package CLAUD
     - `local-stack` `prepare-secrets`: 2;
     - `local-stack` `fixture.test.ts`: timeouts that pass alone on this branch and time out on main.
   - `test:pooler` on PostgreSQL 18: 195 pass, 0 fail.
+
+### Review round 1 (2026-12-23)
+
+- **P1, roles per environment** (`fix(platform-node)`). Postgres roles are the cluster's, so the Cloudflare path now
+  names them after the environment: `mig_<id>_<hash>` and `dml_<id>_<hash>`, the hash over the application id and the
+  remote environment `<prefix><env>` (`environmentDatabaseRoles`, `ProvisionApplicationDatabaseInput.roleScope`). The
+  schema stays `app_<id>`. The scope is the remote environment rather than the marker, because the marker's
+  installation is the IAM issuer's host, which may change (P3 below), and renamed roles would orphan the schema. Two
+  installations with the same name prefix deploying one environment name into two databases would share roles; that
+  case is refused instead: a role of the environment that owns objects or holds privileges in another database
+  (`pg_shdepend`) stops the deploy before either role changes. Zerops passes no scope and is unchanged.
+- **P2, a rotated credential refused before anything is written.** In `keep` mode `provisionApplicationDatabase` reads
+  the marker, the roles' use in other databases and the runtime login first, and answers
+  `runtimePasswordCurrent: false` having applied and changed nothing.
+- **P2, the provisioning URL and the build** (`fix(control)`). Control records the secret's name beside `storage`
+  (`AccessSnapshot.provisioningSecret`, outside the digest) and passes it to the runner. Control refuses a run of an
+  environment with a variable of that name; the runner refuses such a job before Git and a Postgres job without the
+  name; `buildValuesOf` drops a variable of that name; the executor refuses a config naming another secret. The new
+  field ships in the same release as `storage`, which is not tagged yet, so the two-release rollout holds.
+- **P2, connections of the job object's alarm** (`fix(app)`). The alarm's event has a work client of two connections
+  for job attempts and a client of one for the take, renewals, cancels and finishes, chosen by the request frame's
+  fence. A test with four jobs held on a lock past their deadline (virtual job clock) cancels and finishes every one
+  while the lock is held; on the single client it times out.
+- **P3, the marker's installation.** No stable installation id reaches the deploy (only the name prefix and the IAM
+  issuer), so the issuer's host stays. `cloudflare-platform.md` documents the operator's `COMMENT ON SCHEMA` for a
+  changed IAM domain and for an environment first deployed locally.
+- **P3, `database: 'owned'` on Cloudflare.** The refusal stays. `release-process.md` lists it next to the
+  `CLOUDFLARE_API_TOKEN` refusal: a Cloudflare application on SQLite that declares it stops deploying after the upgrade.
+- **P3, framework migrations from `node_modules`.** Not redesigned: parity with Zerops, documented in
+  `cloudflare-platform.md` and `zerops-platform.md`, and backlog 330 verifies them against the release's checksums.
+- **Tests** (PostgreSQL 18):
+  - `bun test packages/platform-node`: 468 pass, 26 skip (S3, Azurite, TLS server half), 0 fail; the role suite 49
+    pass, among them two databases of one cluster with independent roles and passwords, and a role used in another
+    database refused;
+  - `bun test packages/provider-cloudflare`: 780 pass, 4 skip (live suites), 0 fail;
+  - `bun test packages/runner-container`: 110 pass, 0 fail;
+  - `bun run test:lopata`: 171 pass, 0 fail (`cloudflare-postgres-adapter` 18);
+  - Control's approval, run-lifecycle and data-operations suites: 1048 pass, 0 fail;
+  - `bun run test:pooler`: 195 pass, 0 fail;
+  - `scripts/__tests__`: 169 pass, 2 fail (`declarations.test.ts`, the consumer type check; the branch changes nothing it reads, not checked on `main`).
