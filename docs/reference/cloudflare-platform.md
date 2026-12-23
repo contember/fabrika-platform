@@ -228,7 +228,13 @@ Either recovery works for both:
   This is also how to move to a new provisioning credential until rotation exists (backlog 328).
 
 **What the platform does not do:** it takes no backups of the database and restores none, offers no Data Studio,
-export or import for the environment, and runs no maintenance barrier; the cluster's own tools do that. Rotating the
+export or import for the environment, and runs no maintenance barrier; the cluster's own tools do that. Control cannot
+take the environment offline either: suspension closes the environment's object through its ops channel, which a
+Postgres environment does not have, so "Take offline" is refused before anything is recorded. To stop it serving,
+remove the application Worker's route or custom domain in Cloudflare and deploy nothing to the environment meanwhile,
+since a deploy routes it again; to stop its access to the data as well, disable the runtime role's login in the
+cluster (`ALTER ROLE dml_<id>_<hash> NOLOGIN`) and end that role's sessions. Backlog 333 brings suspension to these
+environments. Rotating the
 provisioning credential without downtime is not supported (above, and backlog 328). Removing an environment leaves its
 Hyperdrive config `<prefix><env>-<app>-database` on the account (`environment-remains` lists it); delete it with
 Cloudflare's own tools.

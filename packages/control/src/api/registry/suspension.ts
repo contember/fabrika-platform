@@ -5,7 +5,7 @@ import { ProviderNamespaceError } from '@fabrika/provider-contract'
 import { requirePersonToResume } from '../../approval/human'
 import { type HeldOperation, type OpsTransport, recordedMaintenance, startMaintenance } from '../../data-operations'
 import type { AppEnvRow } from '../../db'
-import { dataOperationResult } from '../data-operation-result'
+import { dataOperationResult, refuseOperatorDatabaseSuspension } from '../data-operation-result'
 import { fail } from '../domain'
 import { syncChangedNamespaceProxies, toProviderNamespace } from '../namespaces'
 import { runActor } from '../runs'
@@ -29,6 +29,8 @@ export interface SuspensionUseCaseContext extends RegistryUseCaseContext {
  */
 export async function suspendAppEnvUseCase(c: SuspensionUseCaseContext, appId: string, env: string, now: number): Promise<AppEnvDto> {
 	const row = await requireAppEnv(c, appId, env)
+	// Before anything is recorded: the object's close goes through an ops channel such an environment does not have.
+	refuseOperatorDatabaseSuspension(row)
 	if (c.provider.namespaces?.republish !== undefined) return toAppEnvDto(await suspendBehindProxy(c, row, now))
 	return toAppEnvDto(await suspendObject(c, row, now))
 }

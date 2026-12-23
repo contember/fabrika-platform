@@ -16,7 +16,7 @@ import {
 import type { JsonValue } from '@fabrika/provider-contract'
 import { z } from 'zod'
 import { setBackupScheduleUseCase } from '../../../api/backup-schedule'
-import { BACKUP_NOT_SUCCEEDED, NO_DEPLOYS, refuseOperatorDatabase } from '../../../api/data-operation-result'
+import { BACKUP_NOT_SUCCEEDED, NO_DEPLOYS, refuseOperatorDatabase, refuseOperatorDatabaseSuspension } from '../../../api/data-operation-result'
 import { type DataUseCaseContext, recoverDataOperationUseCase, requireFilesSource, startDataOperationUseCase } from '../../../api/data-operations'
 import { fail } from '../../../api/domain'
 import { resumeAppEnvUseCase, suspendAppEnvUseCase, type SuspensionUseCaseContext } from '../../../api/registry/suspension'
@@ -157,6 +157,8 @@ function suspensionKind(kind: 'apps.environments.suspend' | 'apps.environments.r
 		requesterAt: 'app',
 		captureBefore: async (c, input) => {
 			const appEnv = (await c.repositories.registry.getAppEnv(input.appId, input.env)) ?? fail(404, 'app env not found')
+			// Refused when it is asked for, not after a person approved what can never run.
+			if (suspend) refuseOperatorDatabaseSuspension(appEnv)
 			return {
 				generation: appEnv.generation,
 				suspendedAt: appEnv.suspended_at,

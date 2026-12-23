@@ -2,7 +2,7 @@ import type { DataOperationDto } from '@fabrika/control-contract'
 import { DATA_IMPORT_SINCE } from '../approval/floors'
 import { approvedSnapshot } from '../approval/snapshot'
 import { type DataOperationOutcome, type OpsUnavailable, toDataOperationDto } from '../data-operations'
-import type { ControlRepositories } from '../db'
+import type { AppEnvRow, ControlRepositories } from '../db'
 import { fail } from './domain'
 
 /** Why a restore or a relocation is refused where Control cannot run an operation's own deploy. */
@@ -24,6 +24,21 @@ export const OPERATOR_DATABASE =
 export async function refuseOperatorDatabase(repositories: Pick<ControlRepositories, 'registry'>, appId: string, env: string): Promise<void> {
 	const row = await repositories.registry.getAppEnv(appId, env)
 	if (row !== null && approvedSnapshot(row).snapshot.storage === 'postgres') fail(409, OPERATOR_DATABASE)
+}
+
+/**
+ * Why Control cannot take an environment on Postgres through Hyperdrive offline: suspension closes the environment's
+ * object through its ops channel and waits for the object to acknowledge it (ADR-0069 §3), and such an environment has
+ * neither. What stops it instead is the operator's, in Cloudflare and in the cluster.
+ */
+export const OPERATOR_DATABASE_SUSPENSION =
+	"the environment keeps its data in Postgres through Hyperdrive and has no ops channel, so Control cannot take it offline: to stop it serving, remove the application Worker's route or custom domain in Cloudflare and deploy nothing to the environment meanwhile, since a deploy routes it again; to stop its access to the data as well, disable its runtime role's login in the cluster (`ALTER ROLE dml_… NOLOGIN`) and end that role's sessions"
+
+/** Refuse suspending an environment whose published access keeps its data in Postgres, before anything is recorded. */
+export function refuseOperatorDatabaseSuspension(
+	row: Pick<AppEnvRow, 'app_id' | 'env' | 'published_run_id' | 'published_snapshot_json' | 'generation'>,
+): void {
+	if (approvedSnapshot(row).snapshot.storage === 'postgres') fail(409, OPERATOR_DATABASE_SUSPENSION)
 }
 
 /** The refusal of a backup restore whose backup is not `succeeded`, at the start and when a request captures it. */

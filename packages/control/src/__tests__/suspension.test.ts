@@ -8,12 +8,14 @@ import { CONTROL_ACTIONS, STRICT_POLICY } from '@fabrika/control-contract'
 import { type ControlProvider, ProviderNamespaceError, type ProviderNamespaceMember } from '@fabrika/provider-contract'
 import { describe, expect, test } from 'bun:test'
 import { z } from 'zod'
+import { notesArtifact } from '../../../auth-core/src/__tests__/fixtures/notes-artifact'
+import { OPERATOR_DATABASE_SUSPENSION } from '../api/data-operation-result'
 import { republishNamespace } from '../api/namespaces'
 import { storedPolicy } from '../approval/categories'
 import { type OpsAnswer, type OpsDataAnswer, type OpsFencedAnswer, type OpsInspection, type OpsTransport, startMaintenance } from '../data-operations'
 import { acquireLease, namespaceLeaseKey, runLeaseKey } from '../lease'
 import type { ControlRpcDeps } from '../services'
-import { createHarness } from './helpers/harness'
+import { createHarness, harnessDatabase } from './helpers/harness'
 import { authWithPermissions } from './helpers/iam'
 import { fixtureProtect, makeFakeLock } from './helpers/lock'
 import { fakeControlProvider, providerEnvironment, TEST_PROVIDER_ID } from './helpers/provider'
@@ -355,6 +357,30 @@ describe("through the environment's object", () => {
 
 		expect((await call(deps, 'suspend')).status).toBe(409)
 		expect(await deps.repositories.registry.getAppEnv(APP, ENV)).toMatchObject({ suspended_at: null, suspended_from_mode: null })
+		expect(object.modes).toEqual([])
+	})
+
+	test('an environment on Postgres through Hyperdrive is refused in its own words, before anything is recorded or sent', async () => {
+		const { deps, audits, object } = await objectHarness()
+		const snapshot = JSON.stringify({ version: 1, contract: notesArtifact, migrations: [], storage: 'postgres', checker: '0.9.0' })
+		await harnessDatabase(deps.repositories).prepare(
+			'UPDATE app_envs SET published_run_id = ?, published_snapshot_json = ? WHERE app_id = ? AND env = ?',
+		)
+			.bind('01920000-0000-7000-8000-0000000000aa', snapshot, APP, ENV).run()
+
+		const refused = await call(deps, 'suspend')
+		expect(refused.status).toBe(409)
+		expect(refused.body.error).toBe(OPERATOR_DATABASE_SUSPENSION)
+		expect(refused.body.error).not.toContain('needs a domain')
+		expect(await deps.repositories.registry.getAppEnv(APP, ENV)).toMatchObject({ suspended_at: null, suspended_from_mode: null })
+		expect(object.modes).toEqual([])
+		expect(audits).toEqual([])
+
+		// Protected, where the suspension would wait for a person: refused when it is asked for, too.
+		await fixtureProtect(deps.repositories.registry, makeFakeLock(deps.repositories), TARGET, true, Date.now, storedPolicy(STRICT_POLICY))
+		const asked = await call(keyOf(deps, audits), 'suspend')
+		expect(asked.status).toBe(409)
+		expect(asked.body.error).toBe(OPERATOR_DATABASE_SUSPENSION)
 		expect(object.modes).toEqual([])
 	})
 

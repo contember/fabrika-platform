@@ -1028,7 +1028,8 @@ other environment, before the provider prepares anything, and the write maps a r
   (`storageChangeRefusal`, `publish.ts`). The first publication on Postgres gets a neutral
   `application.database` line (`diff.ts`), and a data change's line names the operator's backups. Data views, maintenance,
   restore, import and files relocation answer 409 with `OPERATOR_DATABASE` (`api/data-operation-result.ts`) before any ops
-  request; daily backups skip the environment because `dataOperations` is false.
+  request; daily backups skip the environment because `dataOperations` is false. Suspension answers 409 with
+  `OPERATOR_DATABASE_SUSPENSION`, before anything is recorded and when a request for it is made (backlog 333).
 - **An application is read by the reader of the framework release it pins (ADR-0062, `readers.ts`, `formats.ts`).**
   `readAccessSnapshot` reads the `@fabrika/app` release from `<root>/bun.lock` and picks this release's reader for its
   own minor, or the bundled npm alias of an older one (`@fabrika/check-0.4`, `@fabrika/check-0.5`,
