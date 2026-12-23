@@ -879,3 +879,37 @@ different marker than the runner and is refused on that schema. No package CLAUD
   786 pass, 4 skip (live suites), `provision-database.postgres` 6 pass; `packages/runner-container` 110 pass;
   `scripts/__tests__/release.test.ts` 60 pass, 1 skip (the pack); `bun run test:lopata` 175 pass; 0 fail everywhere.
   Format, lint and typecheck are green.
+
+### Review round 6 (2026-12-23)
+
+- **P2, suspension of a Postgres environment** (`fix(control)`). Verified: Cloudflare suspension went `suspendObject` →
+  `startMaintenance` → `inspect` → `no_channel`, so the 409 told the operator to add a domain and redeploy. Honouring it
+  was considered and not taken in this PR: Control can write to the environment's bucket with the account token's S3
+  credentials (`createR2S3Client`) and the Worker has `FABRIKA_FILES`, but suspension's contract is a close the object
+  acknowledges, and a per-isolate cached R2 read can acknowledge nothing; it also needs the fail-open/closed choice, the
+  job object's half and a release gate. So Control refuses it up front (`OPERATOR_DATABASE_SUSPENSION`), before anything
+  is recorded and when a request for it is made, naming route or custom domain removal and `ALTER ROLE dml_… NOLOGIN`.
+  `cloudflare-platform.md` says so; backlog 333 brings suspension to these environments.
+- **P2, the dashboard's wording** (`fix(control)`, `feat(dashboard)`). Control's refusals of data operations and of
+  suspension on such an environment carry the error type `operator_database` (`OPERATOR_DATABASE_REFUSAL`), and
+  `AppEnvDto.storage` names the published storage. The Data page reads that refusal as its own state (the data is the
+  operator's; use its tools and backups; what the platform does not do), its backups section and operations history
+  say the same, and the state lamp asks no view of such an environment (`source: 'operator'`). SQLite rendering is
+  unchanged (the no-channel tests stand).
+- **P2, the app skill** (`docs(app)`). A "Cloudflare on Postgres" part in `SKILL.md` and `app-setup.md`, and the
+  SQLite-only sentences of `table-and-migration.md`, `tests.md`, `dev.md` and `endpoint.md` now say SQLite.
+- **P3, the fleet's backup** (`fix(control)`). A publication writes the snapshot's storage beside its framework
+  (`0069_published_storage.sql`, backfilled from the published snapshots, under the `published_framework_run_id` guard);
+  the fleet answers `storage: 'postgres'` with `backup: null`, and the cell reads "Operator's backups".
+- **P3, the pull request check and plans** (`fix(control)`). `storageChangeRefusal` (`publish.ts`) is the one check: the
+  check run fails with the deploy's words, a plan is refused 409, and the unreachable "moves from Postgres back to
+  SQLite" line is gone.
+- **P3, `fabrika db migrate`** (`fix(cli)`). For a Cloudflare config on Postgres it takes only a loopback database
+  (`isLoopbackHost`, now exported by `platform-node`) and names the recovery (drop `app_<id>` and the roles `app_<id>`,
+  `run_<id>`), never the URL.
+- **P3, extra keys in `database`** (`fix(check)`). The static read refuses any key but `kind` and `provisioningSecret`
+  as an unreadable `database` (rule cloudflare-database), so Control never publishes what `configDatabase` refuses.
+- **Tests** (PostgreSQL 18): Control's approval, run-lifecycle, data-operations, suspension, fleet, pull-request-check,
+  postgres-schema, published-framework and worker-migrations suites 1195 pass (57 files, the Postgres halves ran);
+  `packages/check` 523 pass; `packages/cli` 386 pass; the dashboard's `bun run test` 676 + 13 (DOM) pass and its build
+  passes; the skill's code and agent-skill suites 38 pass; 0 fail everywhere. Format, lint and typecheck are green.
