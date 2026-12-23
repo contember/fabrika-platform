@@ -87,11 +87,13 @@ function ApprovalPage({ approval, me, onDecided }: { approval: ApprovalDto; me: 
 
 	// A newer run's approval retires this one, another person may decide it, and an approved run goes on: an open page
 	// follows it to its end.
+	const approvedAt = approval.approval?.approvedAt
 	const movedOn = useCallback(async () => {
 		if (ended) return false
-		const { run: latest } = await quietControl.approvals.get({ runId: run.id })
-		return latest.status !== run.status || latest.cancelRequestedAt !== run.cancelRequestedAt
-	}, [ended, run.id, run.status, run.cancelRequestedAt])
+		const { run: latest, approval: given } = await quietControl.approvals.get({ runId: run.id })
+		// An approval may lapse between two checks: the run waits at both, under another approval.
+		return latest.status !== run.status || latest.cancelRequestedAt !== run.cancelRequestedAt || given?.approvedAt !== approvedAt
+	}, [ended, run.id, run.status, run.cancelRequestedAt, approvedAt])
 	useRefreshWhenChanged(movedOn, onDecided)
 
 	useEffect(() => {

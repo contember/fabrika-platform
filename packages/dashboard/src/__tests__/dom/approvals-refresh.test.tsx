@@ -228,3 +228,18 @@ test('an approval that lapses after a decision here offers the decision again, a
 	await comeBack()
 	expect(notice?.textContent).toContain('The deploy runs now')
 })
+
+test('an approval that was given and lapsed between two checks offers the decision again', async () => {
+	const waits = { ...one, ...waiting('run-older', 'aaaaaaa'), approvers: 2, supersededBy: undefined, partialApproval: undefined, approval: null }
+	one = waits
+	const page = await open(detail.component, '/approvals/:id', '/approvals/run-older')
+	await click(byText(page, 'button', 'Approve and deploy', HTMLButtonElement))
+	await settle()
+	expect(page.textContent).toContain('Your approval is recorded')
+
+	// A second person approved and an older run published first, while this page did not look: it waits before and after.
+	one = { ...waits, approval: { principalId: 'p-bob', label: 'bob', approvedAt: 2, holds: false } }
+	await comeBack()
+	expect(document.activeElement?.textContent).toContain('Approval lapsed')
+	expect(byText(page, 'button', 'Approve and deploy', HTMLButtonElement)).toBeDefined()
+})
