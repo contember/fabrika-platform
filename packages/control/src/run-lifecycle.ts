@@ -593,8 +593,8 @@ const assertDeclaredSecretsSet = async (
 /**
  * An environment on Postgres keeps its provisioning URL in the application secret the approved config names
  * (`ProviderApprovedAccess.provisioningSecret`). A variable of that name is refused before any provider step: variables
- * reach the build and are no secrets, so the URL would leave the deploy. The runner refuses such a job too; this names
- * it before the run starts. A missing secret is the provider's to refuse. Names only, never a value.
+ * reach the build and are no secrets, so the URL would leave the deploy. Control checks the candidate's access before it
+ * publishes, and the approved access again before the provider. The runner refuses such a job too. A missing secret is the provider's to refuse. Names only, never a value.
  */
 const assertProvisioningSecretKept = (access: ProviderApprovedAccess | undefined, env: string, vars: Readonly<Record<string, string>>): void => {
 	const name = access?.provisioningSecret
@@ -1125,6 +1125,9 @@ async function deployUnder(
 				...(sourceBinding === undefined ? {} : { sourceBinding }),
 				...(sandbox === null ? {} : { workspaceBaseline: sandbox.baseline }),
 				validateAccess: async (access, row) => {
+					// Before the candidate publishes: a published snapshot is what the proxy and IAM serve, so a run refused after
+					// publication would already have changed the environment's access.
+					assertProvisioningSecretKept(access, row.env, await resolveVars(deps.repositories.registry, app.id, row.env))
 					// Publishing is what routes a member, so it is refused like a registry write that would take a sibling's host.
 					await assertNamespaceHostsFree(deps, row.namespace_id, await publishedRouting(deps.repositories, row, access, sandbox))
 					if (deps.provider.validateAccess === undefined) return
@@ -1188,6 +1191,8 @@ async function deployUnder(
 		// Resolved here rather than at the provider call, so a reserved secret name fails before any effect.
 		const secrets = await resolveSecrets(deps, app.id, appEnv)
 		assertUnmanagedNames('secret', app.id, Object.keys(secrets))
+		// Checked again here: a deploy that publishes nothing (a dry run, a redeploy of the published snapshot) reached no
+		// publication, and a variable may have been set since.
 		assertProvisioningSecretKept(registration.environment.access, appEnv.env, vars)
 		const managedEnvironment: Record<string, string | null> = {
 			[FABRIKA_RELEASE]: null,

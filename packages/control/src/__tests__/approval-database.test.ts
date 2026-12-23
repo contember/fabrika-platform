@@ -261,20 +261,33 @@ describe('a data-changing migration on a protected environment on Postgres', () 
 		)
 	})
 
-	test('a variable named like the provisioning secret refuses the run before the provider, naming no value', async () => {
+	test('a variable named like the provisioning secret refuses the run before it publishes, naming no value', async () => {
 		const w = await world(commitOf(POSTGRES_CONFIG))
 		await w.db.registry.upsertAppVar({ appId: 'notes', env: 'prod', name: 'NOTES_DB', value: 'postgres://owner:hunter2@db/notes' })
-		const first = await deploy(w)
-		let status = first.status
-		if (status === 'awaiting_approval') {
-			await approve(w, first.runId, first.classification)
-			status = (await executeDeploy(deps(w), { runId: first.runId })).status
-		}
+		const { status, classification } = await deploy(w)
 		expect(status).toBe('failed')
+		// Refused before classification and publication: no person was asked, and the proxy and IAM serve nothing new.
+		expect(classification).toBeNull()
+		expect((await w.db.registry.getAppEnv('notes', 'prod'))?.published_snapshot_json).toBeNull()
 		expect(w.deploys).toEqual([])
 		const logs = [...w.logs.values()].join('\n')
 		expect(logs).toContain("environment `prod` has a variable `NOTES_DB`, the name its database's provisioning URL is read from")
 		expect(logs).not.toContain('hunter2')
+	})
+
+	test('on a published Postgres environment, a variable set since keeps the publication as it was', async () => {
+		const w = await world(commitOf(POSTGRES_CONFIG))
+		await publish(w)
+		const before = await w.db.registry.getAppEnv('notes', 'prod')
+		await w.db.registry.upsertAppVar({ appId: 'notes', env: 'prod', name: 'NOTES_DB', value: 'postgres://owner:hunter2@db/notes' })
+		w.files = commitOf(POSTGRES_CONFIG, [NOTES_MIGRATION, { name: '20261201000000_tags.sql', sql: 'CREATE TABLE tags (id TEXT PRIMARY KEY);\n' }])
+		const { status } = await deploy(w)
+		expect(status).toBe('failed')
+		const after = await w.db.registry.getAppEnv('notes', 'prod')
+		expect(after?.published_snapshot_json).toBe(before?.published_snapshot_json)
+		expect(after?.published_run_id).toBe(before?.published_run_id)
+		expect(w.deploys).toHaveLength(1)
+		expect([...w.logs.values()].join('\n')).not.toContain('hunter2')
 	})
 
 	test('on the SQLite of the same provider, without an installed barrier, the deploy is still refused', async () => {
