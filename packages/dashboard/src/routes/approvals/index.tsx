@@ -1,6 +1,6 @@
 import { createPage, Link } from '@buzola/router'
 import type { GrantRequestDto } from '@fabrika/iam-contract'
-import { Fragment, type ReactNode, useCallback, useState } from 'react'
+import { Fragment, type ReactNode, useCallback, useEffect, useState } from 'react'
 import { ApprovalPlansSection } from '../../components/ApprovalPlansSection'
 import { GrantRequests } from '../../components/GrantRequests'
 import { ReviewLink } from '../../components/ReviewLink'
@@ -59,6 +59,7 @@ function ApprovalsPage({ approvals, requests, plans, requestsIamUnreachable, gra
 	refresh: () => void
 }) {
 	const [grantRequests, setGrantRequests] = useState(loaded)
+	useEffect(() => setGrantRequests(loaded), [loaded])
 	// A deploy decided in another tab, or retired by a newer one's approval, leaves the open list.
 	const deploysChanged = useCallback(async () => {
 		const ids = (items: readonly ApprovalDto[]) => items.map((approval) => approval.run.id).join()

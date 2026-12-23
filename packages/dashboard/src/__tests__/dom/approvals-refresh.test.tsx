@@ -4,8 +4,9 @@ import { buildRouteTree, createMemoryNavigationAdapter, Router } from '@buzola/r
 import { BuzolaProvider, Outlet } from '@buzola/router/react'
 import { afterAll, afterEach, expect, spyOn, test } from 'bun:test'
 import { act } from 'react'
-import { mount, type Mounted } from '../../../../ui/src/__tests__/dom'
+import { byText, click, mount, type Mounted } from '../../../../ui/src/__tests__/dom'
 import list from '../../routes/approvals'
+import detail from '../../routes/approvals/detail'
 
 const waiting = (id: string, commit: string) => ({
 	run: {
@@ -28,12 +29,29 @@ const waiting = (id: string, commit: string) => ({
 })
 
 let offered = [waiting('run-newer', 'bbbbbbb'), waiting('run-older', 'aaaaaaa')]
+let one: object = {
+	...waiting('run-older', 'aaaaaaa'),
+	approvers: 2,
+	outcome: 'widening',
+	endpoints: [],
+	candidateDigest: 'c',
+	baselineDigest: 'b',
+	baselineRunId: null,
+	protected: true,
+	categories: [],
+	approval: null,
+}
 let refusing = false
 const calls: string[] = []
 let mounted: Mounted | undefined
 const fetching = spyOn(globalThis, 'fetch').mockImplementation(async (_url, init) => {
 	const call: { method: string } = JSON.parse(String(init?.body))
 	calls.push(call.method)
+	if (call.method === 'approvals.get') return Response.json({ result: one })
+	if (call.method === 'approvals.complete') {
+		one = { ...one, partialApproval: { principalId: 'p-ada', label: 'ada', approvedAt: 1 } }
+		return Response.json({ result: one })
+	}
 	if (refusing) return Response.json({ error: { type: 'unavailable', message: 'down' } }, { status: 503 })
 	return Response.json({ result: { items: call.method === 'approvals.list' ? offered : [] } })
 })
@@ -48,19 +66,17 @@ const settle = () =>
 		await Bun.sleep(5)
 	})
 
-async function comeBack(): Promise<void> {
-	calls.length = 0
-	await act(async () => {
-		window.dispatchEvent(new Event('focus'))
-	})
-	await settle()
-}
-
-test('coming back to an open approvals list drops the deploys no longer offered, and reloads only then', async () => {
+async function open(component: typeof list.component | typeof detail.component, path: string, at: string): Promise<HTMLElement> {
 	const router = new Router({
-		routes: buildRouteTree([{ path: '/', component: list.component, isIndex: true }]),
-		adapter: createMemoryNavigationAdapter(),
-		pageRegistry: { apps: '/apps', 'approvals/detail': '/approvals/:id' },
+		routes: buildRouteTree([{ path, component }]),
+		adapter: createMemoryNavigationAdapter({ initialURL: `http://localhost${at}` }),
+		pageRegistry: {
+			apps: '/apps',
+			approvals: '/approvals',
+			'apps/detail': '/apps/:id',
+			'approvals/detail': '/approvals/:id',
+			'runs/detail': '/runs/:id',
+		},
 	})
 	mounted = await mount(
 		<BuzolaProvider router={router}>
@@ -68,7 +84,20 @@ test('coming back to an open approvals list drops the deploys no longer offered,
 		</BuzolaProvider>,
 	)
 	await settle()
-	const page = mounted.container
+	return mounted.container
+}
+
+async function comeBack(): Promise<void> {
+	calls.length = 0
+	await act(async () => {
+		document.dispatchEvent(new Event('visibilitychange'))
+		window.dispatchEvent(new Event('focus'))
+	})
+	await settle()
+}
+
+test('coming back to an open approvals list drops the deploys no longer offered, and reloads only then', async () => {
+	const page = await open(list.component, '/approvals', '/approvals')
 	expect(page.textContent).toContain('aaaaaaa')
 	expect(page.textContent).toContain('bbbbbbb')
 
@@ -87,4 +116,17 @@ test('coming back to an open approvals list drops the deploys no longer offered,
 	await comeBack()
 	expect(page.textContent).not.toContain('aaaaaaa')
 	expect(page.textContent).toContain('No deploy waits for approval')
+})
+
+test('an open approval page whose first approval came to nothing says the run was superseded, never that it deploys', async () => {
+	const page = await open(detail.component, '/approvals/:id', '/approvals/run-older')
+	await click(byText(page, 'button', 'Approve and deploy', HTMLButtonElement))
+	await settle()
+	expect(page.textContent).toContain('Your approval is recorded')
+
+	one = { ...one, ...waiting('run-older', 'aaaaaaa'), approvers: 2, supersededBy: 'run-newer', partialApproval: undefined }
+	one = { ...one, run: { ...waiting('run-older', 'aaaaaaa').run, status: 'failed' } }
+	await comeBack()
+	expect(page.textContent).toContain('Superseded: a newer run was approved or published first')
+	expect(page.textContent).not.toContain('The deploy runs now')
 })

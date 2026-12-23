@@ -71,6 +71,8 @@ function ApprovalPage({ approval, me, onDecided }: { approval: ApprovalDto; me: 
 	const stage = approvalStage(approval)
 	const [decided, setDecided] = useState<'approve' | 'reject' | null>(null)
 	const notice = useRef<HTMLDivElement>(null)
+	// A first approval confirmed here approved nothing when the run then left the queue unapproved: the status says why.
+	const lapsed = decided === 'approve' && !waiting && approval.approval === null
 	const now = Math.floor(Date.now() / 1000)
 	// The folded head's Decide points at the plate only when the plate holds this reader's move.
 	const yourMove = waiting && decided === null && (approval.deadline === undefined || approval.deadline > now)
@@ -125,7 +127,7 @@ function ApprovalPage({ approval, me, onDecided }: { approval: ApprovalDto; me: 
 				</div>
 			</div>
 
-			{decided !== null && (
+			{decided !== null && !lapsed && (
 				<div ref={notice} tabIndex={-1} className="notice decided-notice" role="status">
 					<Icon name="check" size={16} />
 					<p>

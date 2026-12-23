@@ -10,11 +10,18 @@ const REFRESH_MS = 60_000
 export function useRefreshWhenChanged(changed: () => Promise<boolean>, refresh: () => void): void {
 	useEffect(() => {
 		let current = true
+		// Coming back to a hidden tab raises both events: one check at a time.
+		let checking = false
 		const check = () => {
-			if (document.visibilityState !== 'visible') return
-			changed().then((moved) => {
-				if (moved && current) refresh()
-			}, () => undefined)
+			if (checking || document.visibilityState !== 'visible') return
+			checking = true
+			changed()
+				.then((moved) => {
+					if (moved && current) refresh()
+				}, () => undefined)
+				.finally(() => {
+					checking = false
+				})
 		}
 		const timer = window.setInterval(check, REFRESH_MS)
 		window.addEventListener('focus', check)
