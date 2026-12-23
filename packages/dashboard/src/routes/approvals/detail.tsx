@@ -69,21 +69,32 @@ function ApprovalPage({ approval, me, onDecided }: { approval: ApprovalDto; me: 
 	const { run } = approval
 	const waiting = run.status === 'awaiting_approval'
 	const stage = approvalStage(approval)
-	const [decided, setDecided] = useState<'approve' | 'reject' | null>(null)
+	const [decided, setDecided] = useState<{ readonly decision: 'approve' | 'reject'; readonly lapsedAt: number | null } | null>(null)
 	const notice = useRef<HTMLDivElement>(null)
-	// The notice of an approval says the deploy runs or waits for a second person: once the run ended, the status says how.
-	const ended = decided === 'approve' && (run.status === 'failed' || run.status === 'succeeded')
+	const ended = run.status === 'failed' || run.status === 'succeeded'
+	// An approval that lapsed after the decision made here parks the run again (ADR-0050): the decision is open once more.
+	const lapsedAt = waiting && approval.approval?.holds === false ? approval.approval.approvedAt : null
+	const lapsed = decided !== null && lapsedAt !== null && lapsedAt !== decided.lapsedAt
+	const undecided = waiting && (decided === null || lapsed)
+	// An approval's notice stays once the run ended, is being cancelled or waits again, and says so: it may hold the focus,
+	// and as a live region it announces the change.
+	const settled = decided?.decision === 'approve' && (ended || lapsed || run.cancelRequestedAt !== null)
+	const stopped = settled && stage.lamp === 'stop'
 	const now = Math.floor(Date.now() / 1000)
 	// The folded head's Decide points at the plate only when the plate holds this reader's move.
-	const yourMove = waiting && decided === null && (approval.deadline === undefined || approval.deadline > now)
+	const yourMove = undecided && (approval.deadline === undefined || approval.deadline > now)
 		&& deployTurn(approval, me).lamp === 'wait'
 
-	// A newer run's approval retires this one, and another person may decide it: an open page follows.
-	const decidedElsewhere = useCallback(
-		async () => waiting && (await quietControl.approvals.get({ runId: run.id })).run.status !== 'awaiting_approval',
-		[waiting, run.id],
-	)
-	useRefreshWhenChanged(decidedElsewhere, onDecided)
+	// A newer run's approval retires this one, another person may decide it, and an approved run goes on: an open page
+	// follows it to its end.
+	const approvedAt = approval.approval?.approvedAt
+	const movedOn = useCallback(async () => {
+		if (ended) return false
+		const { run: latest, approval: given } = await quietControl.approvals.get({ runId: run.id })
+		// An approval may lapse between two checks: the run waits at both, under another approval.
+		return latest.status !== run.status || latest.cancelRequestedAt !== run.cancelRequestedAt || given?.approvedAt !== approvedAt
+	}, [ended, run.id, run.status, run.cancelRequestedAt, approvedAt])
+	useRefreshWhenChanged(movedOn, onDecided)
 
 	useEffect(() => {
 		if (decided === null) return
@@ -127,25 +138,29 @@ function ApprovalPage({ approval, me, onDecided }: { approval: ApprovalDto; me: 
 				</div>
 			</div>
 
-			{decided !== null && !ended && (
-				<div ref={notice} tabIndex={-1} className="notice decided-notice" role="status">
-					<Icon name="check" size={16} />
+			{decided !== null && (
+				<div ref={notice} tabIndex={-1} className={`notice decided-notice${stopped ? ' notice-bad' : ''}`} role="status">
+					<Icon name={stopped ? 'alert' : settled && !ended ? 'clock' : 'check'} size={16} />
 					<p>
 						<strong>
-							{DECIDED_TEXT[decidedOutcome(decided, { stillWaiting: waiting, firstApproverId: approval.partialApproval?.principalId ?? null }, me)]}
+							{settled
+								? `${stage.text}.`
+								: DECIDED_TEXT[
+									decidedOutcome(decided.decision, { stillWaiting: waiting, firstApproverId: approval.partialApproval?.principalId ?? null }, me)
+								]}
 						</strong>{' '}
 						<Link to="approvals">Back to Approvals</Link>
 					</p>
 				</div>
 			)}
 
-			{waiting && decided === null && (
+			{undecided && (
 				<Decision
 					approval={approval}
 					me={me}
 					now={now}
 					onDone={(decision) => {
-						setDecided(decision)
+						setDecided({ decision, lapsedAt })
 						announceDecision('deploy')
 						onDecided()
 					}}

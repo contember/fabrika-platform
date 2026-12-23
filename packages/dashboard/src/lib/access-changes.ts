@@ -117,7 +117,7 @@ export function reviewReason(change: AccessChangeDto): string | null {
 		case 'terminal':
 			return "The application decides who is signed in on a shared computer, within the terminal's ceiling."
 		case 'deletes-data':
-			return 'It deletes, overwrites or may change stored data, and no later deploy brings it back. The platform backs the data up before the migration runs.'
+			return 'It deletes, overwrites or may change stored data, and no later deploy brings it back. Unless the line says otherwise, an environment that holds data is backed up, or gets a restore point, before the migration runs; an empty one has nothing to keep.'
 		case 'service':
 			return 'It runs an image no check reads: a person approves which image, and how large, on a protected environment.'
 		case undefined:
