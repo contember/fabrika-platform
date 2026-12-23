@@ -2,7 +2,7 @@
 // presents, the scope it approved and the narrowing of the person's permissions to one scope value.
 
 import type { CredentialedEndpointKind } from './contract'
-import { isScopeParameterText, parseOAuthScopes } from './oauth'
+import { isScopeParameterText, MAX_OAUTH_SCOPE_LENGTH, parseOAuthScopes } from './oauth'
 import { narrowPermissions, uniquePermissions } from './permissions'
 import { DIMENSION_NAME, parseRelationInside, type PermissionEntry, type Scope } from './types'
 
@@ -64,6 +64,8 @@ const ACTION_SCOPE_PREFIX = 'action:'
 const DECLARED_ACTION = /^[A-Za-z][A-Za-z0-9_-]*(?:\.[A-Za-z][A-Za-z0-9_-]*)+$/
 
 export const MAX_AGENT_GRANT_ACTIONS = 32
+/** What an OAuth scope token leaves for the action's name after `action:`. */
+export const MAX_AGENT_GRANT_ACTION_LENGTH = MAX_OAUTH_SCOPE_LENGTH - ACTION_SCOPE_PREFIX.length
 /** The longest scope an agent grant holds, as one space-separated string: its resource token carries it in a header. */
 export const MAX_AGENT_GRANT_SCOPE_LENGTH = 2048
 

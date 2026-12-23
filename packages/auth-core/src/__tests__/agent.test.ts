@@ -6,6 +6,7 @@ import {
 	agentScopeAdmits,
 	agentScopeToken,
 	liesWithinValue,
+	MAX_AGENT_GRANT_ACTION_LENGTH,
 	MAX_AGENT_GRANT_ACTIONS,
 	MAX_AGENT_GRANT_SCOPE_LENGTH,
 	narrowToAgentGrant,
@@ -107,7 +108,10 @@ describe('the scope tokens of an agent grant (ADR-0090 §2)', () => {
 		const actions = (count: number, length: number) => Array.from({ length: count }, (_, index) => `action:a${index}.`.padEnd(length, 'x'))
 		expect(parseAgentGrantScope(['read', ...actions(MAX_AGENT_GRANT_ACTIONS, 20)])?.actions).toHaveLength(MAX_AGENT_GRANT_ACTIONS)
 		expect(parseAgentGrantScope(['read', ...actions(MAX_AGENT_GRANT_ACTIONS + 1, 20)])).toBeNull()
-		// `read` and ten more tokens, each with the space before it.
+		const named = (length: number) => parseAgentGrantScope(['read', 'action:a.'.padEnd('action:'.length + length, 'x')])
+		expect(named(MAX_AGENT_GRANT_ACTION_LENGTH)).not.toBeNull()
+		expect(named(MAX_AGENT_GRANT_ACTION_LENGTH + 1)).toBeNull()
+		// `read`, then twelve actions, each with the space before it.
 		const token = Math.floor((MAX_AGENT_GRANT_SCOPE_LENGTH - 4) / 12) - 1
 		const rest = MAX_AGENT_GRANT_SCOPE_LENGTH - 4 - 11 * (token + 1)
 		const longest = ['read', ...actions(11, token), 'action:z.'.padEnd(rest - 1, 'x')]
@@ -119,7 +123,7 @@ describe('the scope tokens of an agent grant (ADR-0090 §2)', () => {
 
 describe('narrowToAgentGrant (ADR-0090 §3)', () => {
 	const held: PermissionEntry[] = [
-		{ action: 'task.*', scope: null, source: 'role:editor' },
+		{ action: 'task.*', scope: null, source: 'grant' },
 		{ action: 'note.read', scope: projectA, source: 'grant' },
 		{ action: 'task.read', scope: { type: '~rel', value: 'owner' }, source: 'grant' },
 	]
@@ -131,7 +135,7 @@ describe('narrowToAgentGrant (ADR-0090 §3)', () => {
 
 	test('a held pattern becomes the granted actions it covers, each where it is held', () => {
 		expect(narrow('write', 'action:task.read')).toEqual([
-			{ action: 'task.read', scope: null, source: 'role:editor' },
+			{ action: 'task.read', scope: null, source: 'grant' },
 			{ action: 'task.read', scope: { type: '~rel', value: 'owner' }, source: 'grant' },
 		])
 	})
@@ -140,7 +144,7 @@ describe('narrowToAgentGrant (ADR-0090 §3)', () => {
 		expect(narrow('write:project=a', 'action:task.write', 'action:deal.read')).toEqual([{
 			action: 'task.write',
 			scope: projectA,
-			source: 'role:editor',
+			source: 'grant',
 		}])
 		expect(narrow('write', 'action:deal.read')).toEqual([])
 	})

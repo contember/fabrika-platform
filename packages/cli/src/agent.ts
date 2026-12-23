@@ -9,7 +9,9 @@ import {
 	agentScopeToken,
 	DEFAULT_AGENT_SCOPE_MODE,
 	isAgentLabel,
+	MAX_AGENT_GRANT_ACTION_LENGTH,
 	MAX_AGENT_GRANT_ACTIONS,
+	MAX_AGENT_GRANT_SCOPE_LENGTH,
 	parseAgentGrantScope,
 	parseAgentScope,
 } from '@fabrika/auth-core'
@@ -133,7 +135,8 @@ function grantRequest(
 	const granted = parseAgentGrantScope(tokens)
 	if (granted === null) {
 		throw new Error(
-			`--action is an action of the application's contract, as deals.update, each given once and at most ${MAX_AGENT_GRANT_ACTIONS} of them`,
+			`--action is an action of the application's contract, as deals.update, each given once: at most ${MAX_AGENT_GRANT_ACTIONS} of them, `
+				+ `${MAX_AGENT_GRANT_ACTION_LENGTH} characters each and ${MAX_AGENT_GRANT_SCOPE_LENGTH} in all with the scope`,
 		)
 	}
 	return { origin, scope: tokens.join(' '), granted }
