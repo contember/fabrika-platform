@@ -16,13 +16,13 @@ const provisioningUrl = process.env[URL_VAR] ?? null
 if (provisioningUrl === null) console.warn(`provision-database.postgres.test.ts skipped: set ${URL_VAR} to run it`)
 
 const FRAMEWORK = [{ name: '0001_framework.sql', sql: 'CREATE TABLE fabrika_marker (id TEXT PRIMARY KEY);\n' }]
-const created: string[] = []
+const created: { readonly appId: string; readonly scope: string }[] = []
 const roles: string[] = []
 const dirs: string[] = []
 
 afterAll(async () => {
 	if (provisioningUrl === null) return
-	for (const appId of created) await dropApplicationDatabase(provisioningUrl, appId)
+	for (const { appId, scope } of created) await dropApplicationDatabase(provisioningUrl, appId, scope)
 	const admin = PostgresDatabase.connect(provisioningUrl, { max: 1 })
 	try {
 		for (const role of roles) await admin.prepare(`DROP ROLE IF EXISTS ${role}`).run()
@@ -40,14 +40,22 @@ const migrationsDir = async (): Promise<string> => {
 	return join(dir, 'app')
 }
 
-const input = (url: string, appId: string, directory: string, account: FakeCloudflareAccount, env = 'stage'): ProvisionDatabaseInput => ({
+const input = (
+	url: string,
+	appId: string,
+	directory: string,
+	account: FakeCloudflareAccount,
+	env = 'stage',
+	names: readonly string[] = ['20260101000000_notes.sql'],
+): ProvisionDatabaseInput => ({
 	appId,
 	env,
+	roleScope: env,
 	installation: 'iam.example.com',
 	name: `${env}-${appId}-database`,
 	secret: 'DATABASE_URL',
 	provisioningUrl: url,
-	migrations: { app: { directory, names: ['20260101000000_notes.sql'] }, framework: { migrations: FRAMEWORK } },
+	migrations: { app: { directory, names }, framework: { migrations: FRAMEWORK } },
 	api: { accountId: 'acc-1', apiToken: 'tok-1', fetch: fakeCloudflareApi(account) },
 	provisioner: platformDatabaseProvisioner,
 	dryRun: false,
@@ -70,7 +78,7 @@ describe.skipIf(provisioningUrl === null)('provision-database on a real Postgres
 
 	test("a first deploy creates the schema with its marker, applies both bundles, and hands Hyperdrive a login that lands in the application's schema", async () => {
 		const appId = `pd${randomBytes(4).toString('hex')}`
-		created.push(appId)
+		created.push({ appId, scope: 'stage' }, { appId, scope: 'prod' })
 		const account: FakeCloudflareAccount = { hyperdrive: [], hyperdriveWrites: [] }
 		const id = await provisionDatabase(input(url, appId, await migrationsDir(), account))
 		expect(id).toMatch(/^[0-9a-f]{32}$/)
@@ -96,7 +104,7 @@ describe.skipIf(provisioningUrl === null)('provision-database on a real Postgres
 
 	test('a later deploy keeps the runtime password, and the config it PUTs still logs in', async () => {
 		const appId = `pd${randomBytes(4).toString('hex')}`
-		created.push(appId)
+		created.push({ appId, scope: 'stage' }, { appId, scope: 'prod' })
 		const account: FakeCloudflareAccount = { hyperdrive: [], hyperdriveWrites: [] }
 		const directory = await migrationsDir()
 		const id = await provisionDatabase(input(url, appId, directory, account))
@@ -111,9 +119,9 @@ describe.skipIf(provisioningUrl === null)('provision-database on a real Postgres
 		}
 	})
 
-	test('a rotated provisioning credential is refused before any write, and the running config still logs in', async () => {
+	test('a rotated provisioning credential is refused before any write, a pending migration included, and the running config still logs in', async () => {
 		const appId = `pd${randomBytes(4).toString('hex')}`
-		created.push(appId)
+		created.push({ appId, scope: 'stage' }, { appId, scope: 'prod' })
 		const account: FakeCloudflareAccount = { hyperdrive: [], hyperdriveWrites: [] }
 		const directory = await migrationsDir()
 		await provisionDatabase(input(url, appId, directory, account))
@@ -130,10 +138,19 @@ describe.skipIf(provisioningUrl === null)('provision-database on a real Postgres
 		const rotated = new URL(url)
 		rotated.username = role
 		rotated.password = password
-		await expect(provisionDatabase(input(rotated.toString(), appId, directory, account))).rejects.toThrow(
-			'Rotating the provisioning credential is not supported yet',
+		// The deploy brings a migration too: it must not run under a credential the deploy then refuses.
+		await writeFile(join(directory, '20260102000000_more.sql'), 'CREATE TABLE more (id TEXT PRIMARY KEY);\n')
+		const names = ['20260101000000_notes.sql', '20260102000000_more.sql']
+		await expect(provisionDatabase(input(rotated.toString(), appId, directory, account, 'stage', names))).rejects.toThrow(
+			'nothing was migrated or changed',
 		)
 		expect(account.hyperdriveWrites?.map(({ method }) => method)).toEqual(['POST'])
+		const check = PostgresDatabase.connect(url, { max: 1 })
+		try {
+			expect(await check.prepare(`SELECT to_regclass('app_${appId}.more')::text AS more`).first()).toEqual({ more: null })
+		} finally {
+			await check.close()
+		}
 		const runtime = PostgresDatabase.connect(originUrl(account, 0), { max: 1 })
 		try {
 			expect(await runtime.prepare('SELECT 1 AS one').first()).toEqual({ one: 1 })
@@ -144,7 +161,7 @@ describe.skipIf(provisioningUrl === null)('provision-database on a real Postgres
 
 	test("another environment's schema is refused before a Hyperdrive config is written, and the error names no credential", async () => {
 		const appId = `pd${randomBytes(4).toString('hex')}`
-		created.push(appId)
+		created.push({ appId, scope: 'stage' }, { appId, scope: 'prod' })
 		const directory = await migrationsDir()
 		await provisionDatabase(input(url, appId, directory, { hyperdrive: [], hyperdriveWrites: [] }, 'prod'))
 		const account: FakeCloudflareAccount = { hyperdrive: [], hyperdriveWrites: [] }

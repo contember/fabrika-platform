@@ -1243,6 +1243,7 @@ const runStep = async (spec: CloudflareStep, env: StepEnv): Promise<void> => {
 			const id = await provisionDatabase({
 				appId: run.appId,
 				env: run.env,
+				roleScope: runRemoteEnv(run),
 				...(database.installation === undefined ? {} : { installation: database.installation }),
 				name: database.runtime.name,
 				secret: database.declared.provisioningSecret,

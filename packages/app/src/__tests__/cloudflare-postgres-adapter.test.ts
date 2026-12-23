@@ -17,7 +17,7 @@ import {
 	RELAY_STEP_HEADER,
 } from '@fabrika/auth-core'
 import { FRAMEWORK_MIGRATION_BUNDLE, FRAMEWORK_MIGRATIONS } from '@fabrika/db/migrations'
-import { applicationRuntimeUrl, dropApplicationDatabase, provisionApplicationDatabase } from '@fabrika/platform-node'
+import { dropApplicationDatabase, environmentRuntimeUrl, provisionApplicationDatabase } from '@fabrika/platform-node'
 import { SQL } from 'bun'
 import { afterAll, beforeAll, beforeEach, describe, expect, setSystemTime, spyOn, test } from 'bun:test'
 import { createTestEnv, type TestEnv } from 'lopata/testing'
@@ -80,11 +80,12 @@ async function admin<T>(work: (sql: SQL) => Promise<T>): Promise<T> {
 
 /** What the deploy's `provision-database` step does (WU3): roles, the marked schema, the migrations, the search_path. */
 async function provision(): Promise<void> {
-	await dropApplicationDatabase(url, APP)
+	await dropApplicationDatabase(url, APP, 'prod')
 	await provisionApplicationDatabase({
 		provisioningUrl: url,
 		appId: APP,
 		environment: { app: APP, environment: 'prod' },
+		roleScope: 'prod',
 		firstProvisioning: true,
 		migrationsDirectory: join(FIXTURE_ROOT, MIGRATIONS_DIRECTORY),
 		framework: { bundle: FRAMEWORK_MIGRATION_BUNDLE, migrations: FRAMEWORK_MIGRATIONS },
@@ -98,14 +99,14 @@ let r2: TestEnv | null = null
 beforeAll(async () => {
 	if (!hasPostgres) return
 	await provision()
-	runtimeUrl = applicationRuntimeUrl(url, APP)
+	runtimeUrl = environmentRuntimeUrl(url, APP, 'prod')
 	r2 = await createTestEnv({ bindings: { FILES: 'r2' } })
 })
 
 afterAll(async () => {
 	r2?.dispose()
 	if (!hasPostgres) return
-	await dropApplicationDatabase(url, APP)
+	await dropApplicationDatabase(url, APP, 'prod')
 })
 
 beforeEach(async () => {

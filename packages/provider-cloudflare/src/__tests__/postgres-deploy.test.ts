@@ -212,6 +212,8 @@ describe('a Postgres environment deploys', () => {
 			provisioningUrl: PROVISIONING,
 			appId: 'notes',
 			environment: { installation: 'iam.example.com', app: 'notes', environment: 'stage' },
+			// The roles are named after the remote environment, the name every resource of the environment carries.
+			roleScope: 'stage',
 			firstProvisioning: true,
 			migrationsDirectory: join(APP_DIR, 'db', 'migrations'),
 			runtimePassword: 'reset',

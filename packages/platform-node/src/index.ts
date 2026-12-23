@@ -30,6 +30,8 @@ export {
 	DEFAULT_MIGRATION_STATEMENT_TIMEOUT_MS,
 	definePostgresApplicationMigrations,
 	dropApplicationDatabase,
+	environmentDatabaseRoles,
+	environmentRuntimeUrl,
 	type PostgresApplicationMigrations,
 	type PostgresApplicationMigrationsConfig,
 } from './application-postgres-migrations'

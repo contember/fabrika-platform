@@ -59,6 +59,11 @@ export interface DatabaseMigrations {
 export interface ProvisionDatabaseInput {
 	readonly appId: string
 	readonly env: string
+	/**
+	 * What the environment's database roles are named after: `<name prefix><env>`, the remote environment every other
+	 * resource of the environment is named in. Roles are the cluster's, so two environments never share them.
+	 */
+	readonly roleScope: string
 	/** The installation's identity in the schema's environment marker (the IAM issuer's host); absent outside one. */
 	readonly installation?: string
 	/** The Hyperdrive config's name, `<prefix><env>-<app>-database`. */
@@ -100,9 +105,10 @@ const recorded = async (
  *   credential's does, so on every ordinary deploy it is current, and the PUT carries the password the role already has.
  *   When it is not current (the provisioning credential was rotated), neither order is safe: setting the role's
  *   password first leaves the running config dead until the PUT lands, and a PUT first leaves it dead until the role
- *   is set (or fails outright, if Hyperdrive checks the origin). The deploy is refused instead, after the migrations
- *   (which ran as on any deploy, under the Worker that serves), and both keep the old password, which still works.
- *   Rotating the provisioning credential is not supported yet.
+ *   is set (or fails outright, if Hyperdrive checks the origin). The deploy is refused instead, before it writes
+ *   anything: `provisionApplicationDatabase` checks the runtime role's login (after the marker and the roles' use in
+ *   another database) before any migration or password change, so the database, the role and the config stay as they
+ *   were. Rotating the provisioning credential is not supported yet.
  */
 export const provisionDatabase = async (input: ProvisionDatabaseInput): Promise<string | null> => {
 	const { name, secret, log, signal } = input
@@ -128,21 +134,22 @@ export const provisionDatabase = async (input: ProvisionDatabaseInput): Promise<
 		provisioningUrl: url,
 		appId: input.appId,
 		environment: { ...(input.installation === undefined ? {} : { installation: input.installation }), app: input.appId, environment: input.env },
+		roleScope: input.roleScope,
 		firstProvisioning: existing === null,
 		migrationsDirectory: input.migrations.app.directory,
 		framework: { bundle: FRAMEWORK_MIGRATION_BUNDLE, migrations: framework },
 		runtimePassword: existing === null ? 'reset' : 'keep',
 	})
+	if (!provisioned.runtimePasswordCurrent) {
+		throw new Error(
+			`provision-database: the runtime role's password no longer derives from the provisioning credential in \`${secret}\`, which changed since the Hyperdrive config \`${name}\` was written; nothing was migrated or changed, and the running config keeps the old password, which still works. Rotating the provisioning credential is not supported yet: put the previous credential back in \`${secret}\``,
+		)
+	}
 	log(
 		provisioned.applied.length === 0
 			? `  the Postgres database ${provisioned.schema} is up to date`
 			: `  applied to ${provisioned.schema}: ${provisioned.applied.join(', ')}`,
 	)
-	if (!provisioned.runtimePasswordCurrent) {
-		throw new Error(
-			`provision-database: the runtime role's password no longer derives from the provisioning credential in \`${secret}\`, which changed since the Hyperdrive config \`${name}\` was written; the running config keeps the old password, which still works. Rotating the provisioning credential is not supported yet: put the previous credential back in \`${secret}\``,
-		)
-	}
 	signal.throwIfAborted()
 	const id = await writeHyperdriveConfig(input.api, { name, existing, origin: originOf(provisioned.runtime) }, signal)
 	log(`  ${existing === null ? 'created' : 'updated'} the Hyperdrive config ${name} (${id}), caching disabled`)

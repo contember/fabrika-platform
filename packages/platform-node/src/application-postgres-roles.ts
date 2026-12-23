@@ -14,7 +14,8 @@ export interface ApplicationDatabaseRoles {
 	readonly runtime: string
 }
 
-const ROLE_NAME = /^(?:app|run)_[a-z0-9_]{1,59}$/
+/** `app_`/`run_`: an application's family (Zerops); `mig_`/`dml_`: one environment's (`environmentDatabaseRoles`). */
+const ROLE_NAME = /^(?:app|run|mig|dml)_[a-z0-9_]{1,59}$/
 
 function validateRoles(roles: ApplicationDatabaseRoles): void {
 	for (const name of [roles.schema, roles.migration, roles.runtime]) {
@@ -101,6 +102,58 @@ function checkEnvironmentMarker(schema: string, found: string | null, expected: 
 
 const sqlLiteral = (value: string): string => `'${value.replaceAll("'", "''")}'`
 
+interface SchemaRow {
+	readonly owner: string
+	readonly marker: string | null
+}
+
+/**
+ * What a provisioning reads before it writes anything, over the provisioning credential's session (its `search_path`
+ * already `pg_catalog`): the schema with its owner and marker, the marker checked against the environment's, and, for an
+ * environment's own roles, that neither role is used in another database of the cluster. Answers whether the runtime
+ * role exists. Writes nothing, so a caller may run it before it decides to write.
+ */
+export async function inspectSchemaAndRoles(
+	admin: SqlDatabase,
+	roles: ApplicationDatabaseRoles,
+	environment: PostgresRoleProvisioningOptions['environment'],
+): Promise<{ readonly schema: SchemaRow | null; readonly runtimeExists: boolean }> {
+	validateRoles(roles)
+	const marker = environment === undefined ? undefined : validateEnvironmentMarker(environment.marker)
+	const schema = await admin.prepare(
+		"SELECT pg_get_userbyid(nspowner) AS owner, obj_description(oid, 'pg_namespace') AS marker FROM pg_namespace WHERE nspname = ?",
+	).bind(roles.schema).first<SchemaRow>()
+	if (schema !== null && marker !== undefined && environment !== undefined) {
+		checkEnvironmentMarker(roles.schema, schema.marker, marker, environment.first)
+	}
+	if (environment !== undefined) await verifyOneDatabase(admin, roles)
+	const runtime = await admin.prepare('SELECT true AS present FROM pg_roles WHERE rolname = ?').bind(roles.runtime).first()
+	return { schema, runtimeExists: runtime !== null }
+}
+
+/**
+ * Postgres roles belong to the cluster, an environment's schema to one database. An environment's roles are its own
+ * (`environmentDatabaseRoles`), so they own nothing and hold no privilege in any other database: when they do, another
+ * environment of the same name and application (another installation with the same name prefix) uses them in that
+ * database, or this environment moved to another database. Sharing them would hand one environment's deploy the other's
+ * password and DML, so the provisioning stops before it changes either role. `pg_shdepend` records every owner and
+ * grantee of an object in any database of the cluster; a database a role owns is recorded as a shared object.
+ */
+async function verifyOneDatabase(admin: SqlDatabase, roles: ApplicationDatabaseRoles): Promise<void> {
+	const { results } = await admin.prepare(`
+		SELECT DISTINCT r.rolname AS role, quote_ident(d.datname) AS database
+			FROM pg_shdepend s
+			JOIN pg_roles r ON r.oid = s.refobjid
+			JOIN pg_database d ON d.oid = CASE WHEN s.dbid = 0 AND s.classid = 'pg_database'::regclass THEN s.objid ELSE s.dbid END
+			WHERE s.refclassid = 'pg_authid'::regclass AND r.rolname IN (?, ?) AND d.datname <> current_database()
+			ORDER BY 1, 2`).bind(roles.migration, roles.runtime).all<{ role: string; database: string }>()
+	if (results.length === 0) return
+	const held = results.map((row) => `${row.role} in database ${row.database}`).join(', ')
+	throw new PostgresMigrationError(
+		`the database roles of this environment are used in another database of the cluster (${held}): another environment of the same name uses them there, or this environment moved databases. Roles are the cluster's and an environment's are never shared across databases, so nothing was changed; remove that environment's schema and roles from the other database, or deploy this environment under another name`,
+	)
+}
+
 interface ProvisioningRole {
 	readonly rolname: string
 	readonly rolsuper: boolean
@@ -142,13 +195,8 @@ export async function provisionPostgresRoles(
 				}, which is neither a superuser nor holds CREATEROLE, so it cannot create the application's database roles ${roles.migration} and ${roles.runtime}; nothing runs as the provisioning credential instead`,
 			)
 		}
-		const schema = await admin.prepare(
-			"SELECT pg_get_userbyid(nspowner) AS owner, obj_description(oid, 'pg_namespace') AS marker FROM pg_namespace WHERE nspname = ?",
-		).bind(roles.schema).first<{ owner: string; marker: string | null }>()
-		// Before any role is touched: the roles are per application too, so another environment's would be changed.
-		if (schema !== null && marker !== undefined && options.environment !== undefined) {
-			checkEnvironmentMarker(roles.schema, schema.marker, marker, options.environment.first)
-		}
+		// Before any role is touched: a foreign schema or a role another database uses is refused, and nothing changes.
+		const { schema } = await inspectSchemaAndRoles(admin, roles, options.environment)
 		const database = await admin.prepare('SELECT quote_ident(current_database()) AS name').first<{ name: string }>()
 		if (database === null) throw new PostgresMigrationError('the provisioning session names no current database')
 		for (const role of [roles.migration, roles.runtime]) {

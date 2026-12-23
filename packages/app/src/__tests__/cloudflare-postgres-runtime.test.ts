@@ -8,7 +8,7 @@
 import { compileContract } from '@fabrika/app/contract'
 import { encodedArtifactJson } from '@fabrika/auth-core'
 import { FRAMEWORK_MIGRATION_BUNDLE, FRAMEWORK_MIGRATIONS } from '@fabrika/db/migrations'
-import { applicationRuntimeUrl, dropApplicationDatabase, provisionApplicationDatabase } from '@fabrika/platform-node'
+import { dropApplicationDatabase, environmentRuntimeUrl, provisionApplicationDatabase } from '@fabrika/platform-node'
 import { SQL } from 'bun'
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from 'bun:test'
 import { createTestEnv, TestClock, type TestEnv } from 'lopata/testing'
@@ -64,12 +64,13 @@ async function admin<T>(work: (sql: SQL) => Promise<T>): Promise<T> {
 
 beforeAll(async () => {
 	if (!hasPostgres) return
-	await dropApplicationDatabase(url, APP)
+	await dropApplicationDatabase(url, APP, 'prod')
 	// What the deploy's `provision-database` step does: roles, the marked schema, the migrations, the role's search_path.
 	await provisionApplicationDatabase({
 		provisioningUrl: url,
 		appId: APP,
 		environment: { app: APP, environment: 'prod' },
+		roleScope: 'prod',
 		firstProvisioning: true,
 		migrationsDirectory: join(FIXTURE_ROOT, MIGRATIONS_DIRECTORY),
 		framework: { bundle: FRAMEWORK_MIGRATION_BUNDLE, migrations: FRAMEWORK_MIGRATIONS },
@@ -79,7 +80,7 @@ beforeAll(async () => {
 
 afterAll(async () => {
 	if (!hasPostgres) return
-	await dropApplicationDatabase(url, APP)
+	await dropApplicationDatabase(url, APP, 'prod')
 })
 
 beforeEach(async () => {
@@ -124,7 +125,7 @@ async function deploy(): Promise<Deployed> {
 	deployed.push(testEnv)
 	const tokens = workloadTokensFor(served.implementation, undefined, ISSUER, APP_ENV)
 	testEnv.env['IAM'] = { getJwks: () => keySource.getJwks(), mintFromKey: (input: { app: string; key: string }) => tokens.exchange(input) }
-	testEnv.env[CLOUDFLARE_DATABASE_BINDING] = { connectionString: applicationRuntimeUrl(url, APP) }
+	testEnv.env[CLOUDFLARE_DATABASE_BINDING] = { connectionString: environmentRuntimeUrl(url, APP, 'prod') }
 	return { testEnv, served, world }
 }
 

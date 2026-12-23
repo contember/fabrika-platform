@@ -15,6 +15,8 @@ import {
 	applicationRuntimeUrl,
 	definePostgresApplicationMigrations,
 	dropApplicationDatabase,
+	environmentDatabaseRoles,
+	environmentRuntimeUrl,
 } from '../application-postgres-migrations.js'
 import {
 	applicationRuntimeCredential,
@@ -384,8 +386,10 @@ describe.skipIf(!hasPostgres)('the application role family', () => {
 
 			describe("the deployer's entry point", () => {
 				const bundles: string[] = []
-				afterAll(() => {
+				const scoped: { readonly appId: string; readonly scope: string }[] = []
+				afterAll(async () => {
 					for (const directory of bundles) rmSync(directory, { recursive: true, force: true })
+					for (const { appId, scope } of scoped) await dropApplicationDatabase(provisioner.url(), appId, scope)
 				})
 				const bundle = (files: Record<string, string>): string => {
 					const directory = mkdtempSync(join(tmpdir(), 'fabrika-bundle-'))
@@ -394,50 +398,62 @@ describe.skipIf(!hasPostgres)('the application role family', () => {
 					return directory
 				}
 				const environment = { app: 'notes', environment: 'production' }
+				const SCOPE = 'production'
+				const scopedApp = (): string => {
+					const appId = `roles-${hex()}`
+					scoped.push({ appId, scope: SCOPE })
+					return appId
+				}
 
 				test('applies the bundle files once, marks the schema, and hands back a credential whose fresh session finds the tables', async () => {
-					const app = application()
+					const appId = scopedApp()
 					const directory = bundle({ '20261011120000_init.sql': NOTES[0]?.sql ?? '', 'README.md': 'not a migration' })
+					const input = {
+						provisioningUrl: provisioner.url(),
+						appId,
+						environment,
+						roleScope: SCOPE,
+						firstProvisioning: true,
+						migrationsDirectory: directory,
+						runtimePassword: 'reset' as const,
+					}
+					const first = await provisionApplicationDatabase(input)
+					const roles = environmentDatabaseRoles(appId, SCOPE)
+					expect({ schema: first.schema, applied: first.applied, current: first.runtimePasswordCurrent }).toEqual({
+						schema: roles.schema,
+						applied: ['app/20261011120000_init.sql'],
+						current: true,
+					})
+					expect(first.runtime).toEqual(applicationRuntimeCredential(provisioner.url(), appId, SCOPE))
+					expect(first.runtime.user).toBe(roles.runtime)
+					// The environment's roles, never the application's family: no `app_`/`run_` role was created for it.
+					const family = applicationDatabaseRoles(appId)
+					expect([
+						...await as(superuserUrl, (sql) => sql.unsafe('SELECT rolname FROM pg_roles WHERE rolname IN ($1, $2)', [family.runtime, family.schema])),
+					])
+						.toEqual([])
+					expect((await provisionApplicationDatabase(input)).applied).toEqual([])
+					// Only host, port, database, user and password, as a pooler's origin holds them: no startup parameter.
+					const { host, port, database, user, password } = first.runtime
+					const sql = new SQL({ hostname: host, port, database, username: user, password, adapter: 'postgres', max: 1, prepare: false })
 					try {
-						const input = {
-							provisioningUrl: provisioner.url(),
-							appId: app.appId,
-							environment,
-							firstProvisioning: true,
-							migrationsDirectory: directory,
-							runtimePassword: 'reset' as const,
-						}
-						const first = await provisionApplicationDatabase(input)
-						expect({ schema: first.schema, applied: first.applied, current: first.runtimePasswordCurrent }).toEqual({
-							schema: app.migrations.schema,
-							applied: ['app/20261011120000_init.sql'],
-							current: true,
-						})
-						expect(first.runtime).toEqual(applicationRuntimeCredential(provisioner.url(), app.appId))
-						expect((await provisionApplicationDatabase(input)).applied).toEqual([])
-						// Only host, port, database, user and password, as a pooler's origin holds them: no startup parameter.
-						const { host, port, database, user, password } = first.runtime
-						const sql = new SQL({ hostname: host, port, database, username: user, password, adapter: 'postgres', max: 1, prepare: false })
-						try {
-							await sql.unsafe("INSERT INTO notes (id, title) VALUES ('n1', 'Unqualified')")
-							expect([...await sql.unsafe('SELECT current_schema() AS schema, count(*)::int AS n FROM notes')]).toEqual([{
-								schema: app.migrations.schema,
-								n: 1,
-							}])
-						} finally {
-							await sql.close()
-						}
+						await sql.unsafe("INSERT INTO notes (id, title) VALUES ('n1', 'Unqualified')")
+						expect([...await sql.unsafe('SELECT current_schema() AS schema, count(*)::int AS n FROM notes')]).toEqual([{
+							schema: roles.schema,
+							n: 1,
+						}])
 					} finally {
-						rmSync(directory, { recursive: true, force: true })
+						await sql.close()
 					}
 				})
 
 				test("`keep` leaves the runtime role's password until the caller sets it, and says whether it is current", async () => {
-					const app = application()
+					const appId = scopedApp()
 					const absent = {
 						provisioningUrl: provisioner.url(),
-						appId: app.appId,
+						appId,
 						environment,
+						roleScope: SCOPE,
 						firstProvisioning: true,
 						migrationsDirectory: join(tmpdir(), `fabrika-absent-${hex()}`),
 						runtimePassword: 'keep' as const,
@@ -448,15 +464,47 @@ describe.skipIf(!hasPostgres)('the application role family', () => {
 					const input = { ...absent, migrationsDirectory: directory }
 					// A role created here gets its derived password either way.
 					expect(await provisionApplicationDatabase(input)).toMatchObject({ applied: ['app/20261011120000_init.sql'], runtimePasswordCurrent: true })
-					const { runtime } = applicationDatabaseRoles(app.appId)
+					const { runtime } = environmentDatabaseRoles(appId, SCOPE)
 					const previous = withCredential(superuserUrl, runtime, `old${hex()}`)
 					await as(superuserUrl, (sql) => sql.unsafe(`ALTER ROLE ${runtime} PASSWORD '${new URL(previous).password}'`))
 					expect(await provisionApplicationDatabase({ ...input, firstProvisioning: false })).toMatchObject({ runtimePasswordCurrent: false })
 					// The pooler still holds the previous password, and it still logs in.
 					expect([...await as(previous, (sql) => sql.unsafe('SELECT current_user AS who'))]).toEqual([{ who: runtime }])
-					await setApplicationRuntimePassword(provisioner.url(), app.appId)
+					await setApplicationRuntimePassword(provisioner.url(), appId, SCOPE)
 					expect(await refusal(previous, 'SELECT 1')).toContain('password authentication failed')
 					expect(await provisionApplicationDatabase({ ...input, firstProvisioning: false })).toMatchObject({ runtimePasswordCurrent: true })
+				})
+
+				test('a rotated credential in `keep` mode is refused before anything is written: no migration applied, no password changed', async () => {
+					const appId = scopedApp()
+					const first = bundle({ '20261011120000_init.sql': NOTES[0]?.sql ?? '' })
+					const input = {
+						provisioningUrl: provisioner.url(),
+						appId,
+						environment,
+						roleScope: SCOPE,
+						firstProvisioning: true,
+						migrationsDirectory: first,
+						runtimePassword: 'reset' as const,
+					}
+					await provisionApplicationDatabase(input)
+					const roles = environmentDatabaseRoles(appId, SCOPE)
+					// What the running pooler holds: the runtime role's password, which no longer derives from the credential.
+					const previous = withCredential(superuserUrl, roles.runtime, `old${hex()}`)
+					await as(superuserUrl, (sql) => sql.unsafe(`ALTER ROLE ${roles.runtime} PASSWORD '${new URL(previous).password}'`))
+					const migrationLogin = postgresRoleUrl(provisioner.url(), roles.migration)
+					const pending = bundle({
+						'20261011120000_init.sql': NOTES[0]?.sql ?? '',
+						'20261012120000_more.sql': 'CREATE TABLE more (id TEXT PRIMARY KEY)',
+					})
+					const answer = await provisionApplicationDatabase({ ...input, migrationsDirectory: pending, firstProvisioning: false, runtimePassword: 'keep' })
+					expect({ applied: answer.applied, current: answer.runtimePasswordCurrent }).toEqual({ applied: [], current: false })
+					const ledger = await as(superuserUrl, (sql) => sql.unsafe(`SELECT name FROM ${roles.schema}.fabrika_migrations ORDER BY name`))
+					expect([...ledger].map((row: { name: string }) => row.name)).toEqual(['20261011120000_init.sql'])
+					expect([...await as(superuserUrl, (sql) => sql.unsafe('SELECT to_regclass($1) AS more', [`${roles.schema}.more`]))]).toEqual([{ more: null }])
+					// Neither role's password changed: the pooler's and the migration role's derived one both still log in.
+					expect([...await as(previous, (sql) => sql.unsafe('SELECT current_user AS who'))]).toEqual([{ who: roles.runtime }])
+					expect([...await as(migrationLogin, (sql) => sql.unsafe('SELECT current_user AS who'))]).toEqual([{ who: roles.migration }])
 				})
 			})
 
@@ -629,6 +677,99 @@ describe.skipIf(!hasPostgres)('the application role family', () => {
 	})
 })
 
+// Two databases of one cluster, as two environments of one application on one Postgres server use them: the roles are
+// the cluster's, so each environment's must be its own.
+describe.skipIf(!hasPostgres)('environments in two databases of one cluster', () => {
+	const databases: string[] = []
+	const scoped: { readonly url: string; readonly appId: string; readonly scope: string }[] = []
+	const bundles: string[] = []
+	const inDatabase = (name: string): string => {
+		const parsed = new URL(superuserUrl)
+		parsed.pathname = `/${name}`
+		return parsed.toString()
+	}
+	const newDatabase = async (): Promise<string> => {
+		const name = `fabrika_envs_${hex()}`
+		await as(superuserUrl, (sql) => sql.unsafe(`CREATE DATABASE ${name}`))
+		databases.push(name)
+		return inDatabase(name)
+	}
+	const bundle = (): string => {
+		const directory = mkdtempSync(join(tmpdir(), 'fabrika-bundle-'))
+		bundles.push(directory)
+		writeFileSync(join(directory, '20261011120000_init.sql'), NOTES[0]?.sql ?? '')
+		return directory
+	}
+	const provision = async (url: string, appId: string, scope: string, environment: string, first = true) => {
+		scoped.push({ url, appId, scope })
+		return await provisionApplicationDatabase({
+			provisioningUrl: url,
+			appId,
+			environment: { installation: 'acme', app: appId, environment },
+			roleScope: scope,
+			firstProvisioning: first,
+			migrationsDirectory: bundle(),
+			runtimePassword: first ? 'reset' : 'keep',
+		})
+	}
+
+	afterAll(async () => {
+		for (const { url, appId, scope } of scoped.reverse()) {
+			try {
+				await dropApplicationDatabase(url, appId, scope)
+			} catch {
+				// A role the other database still uses is dropped with that database's turn.
+			}
+		}
+		for (const name of databases) await as(superuserUrl, (sql) => sql.unsafe(`DROP DATABASE IF EXISTS ${name} WITH (FORCE)`))
+		for (const directory of bundles) rmSync(directory, { recursive: true, force: true })
+	})
+
+	test('two environments get independent roles and passwords; a deploy of one leaves the other logging in', async () => {
+		const appId = `envs-${hex()}`
+		const stagingUrl = await newDatabase()
+		const productionUrl = await newDatabase()
+		const staging = await provision(stagingUrl, appId, 'staging', 'staging')
+		const production = await provision(productionUrl, appId, 'production', 'production')
+		expect(staging.schema).toBe(production.schema)
+		expect(staging.runtime.user).not.toBe(production.runtime.user)
+		expect(staging.runtime.password).not.toBe(production.runtime.password)
+		const login = (runtime: typeof staging.runtime) =>
+			as(
+				withCredential(inDatabase(runtime.database), runtime.user, runtime.password),
+				(sql) => sql.unsafe('SELECT current_user AS who, current_schema() AS schema'),
+			)
+		// Each runtime role reaches its own database only: CONNECT is PUBLIC's, but its schema and grants are not there.
+		expect([...await login(production.runtime)]).toEqual([{ who: production.runtime.user, schema: production.schema }])
+		// Staging's next deploys (`reset` and `keep`) change nothing of production's.
+		await provision(stagingUrl, appId, 'staging', 'staging')
+		expect(await provision(stagingUrl, appId, 'staging', 'staging', false)).toMatchObject({ runtimePasswordCurrent: true, applied: [] })
+		expect([...await login(production.runtime)]).toEqual([{ who: production.runtime.user, schema: production.schema }])
+		expect([...await login(staging.runtime)]).toEqual([{ who: staging.runtime.user, schema: staging.schema }])
+	})
+
+	test('an environment whose roles another database already uses is refused before either role changes', async () => {
+		const appId = `envs-${hex()}`
+		const firstUrl = await newDatabase()
+		const secondUrl = await newDatabase()
+		const first = await provision(firstUrl, appId, 'production', 'production')
+		// Another installation with the same name prefix deploys `production` of the same application into another database.
+		for (const firstProvisioning of [true, false]) {
+			await expect(provision(secondUrl, appId, 'production', 'production', firstProvisioning)).rejects.toThrow(
+				`the database roles of this environment are used in another database of the cluster (`,
+			)
+		}
+		const roles = environmentDatabaseRoles(appId, 'production')
+		const firstName = new URL(firstUrl).pathname.slice(1)
+		await expect(provision(secondUrl, appId, 'production', 'production')).rejects.toThrow(`${roles.migration} in database ${firstName}`)
+		// Nothing changed: the first environment's runtime role still logs in, and the second database got no schema.
+		expect([...await as(withCredential(firstUrl, first.runtime.user, first.runtime.password), (sql) => sql.unsafe('SELECT 1 AS one'))]).toEqual([{
+			one: 1,
+		}])
+		expect([...await as(secondUrl, (sql) => sql.unsafe('SELECT to_regnamespace($1) AS schema', [first.schema]))]).toEqual([{ schema: null }])
+	})
+})
+
 describe("reading a bundle's migrations", () => {
 	test('reads the sorted *.sql regular files and refuses a link or a directory in their place', () => {
 		const directory = mkdtempSync(join(tmpdir(), 'fabrika-bundle-'))
@@ -669,14 +810,14 @@ describe('the environment marker', () => {
 	})
 
 	test('a runtime credential splits the derived URL, with the default port when the URL names none', () => {
-		expect(applicationRuntimeCredential('postgresql://db:s3cret@db.example:6432/main?sslmode=require', 'notes')).toEqual({
+		expect(applicationRuntimeCredential('postgresql://db:s3cret@db.example:6432/main?sslmode=require', 'notes', 'production')).toEqual({
 			host: 'db.example',
 			port: 6432,
 			database: 'main',
-			user: 'run_notes',
-			password: new URL(applicationRuntimeUrl('postgresql://db:s3cret@db.example:6432/main', 'notes')).password,
+			user: environmentDatabaseRoles('notes', 'production').runtime,
+			password: new URL(environmentRuntimeUrl('postgresql://db:s3cret@db.example:6432/main', 'notes', 'production')).password,
 		})
-		expect(applicationRuntimeCredential('postgresql://db:s3cret@db.example/main', 'notes').port).toBe(5432)
+		expect(applicationRuntimeCredential('postgresql://db:s3cret@db.example/main', 'notes', 'production').port).toBe(5432)
 	})
 })
 
@@ -684,6 +825,26 @@ describe('the role family names', () => {
 	test('the migration role is named like the schema, the runtime role run_<id>, both within 63 bytes', () => {
 		expect(applicationDatabaseRoles('my-app')).toEqual({ schema: 'app_my_app', migration: 'app_my_app', runtime: 'run_my_app' })
 		expect(applicationDatabaseRoles('a'.repeat(59)).runtime).toHaveLength(63)
+	})
+
+	test("an environment's roles: mig_/dml_ with the application id and a hash of the scope, within 63 bytes, distinct per scope", () => {
+		const production = environmentDatabaseRoles('my-app', 'production')
+		expect(production.schema).toBe('app_my_app')
+		expect(production.migration).toMatch(/^mig_my_app_[0-9a-f]{10}$/)
+		expect(production.runtime).toBe(`dml_${production.migration.slice('mig_'.length)}`)
+		expect(environmentDatabaseRoles('my-app', 'production')).toEqual(production)
+		const staging = environmentDatabaseRoles('my-app', 'staging')
+		expect(staging.schema).toBe(production.schema)
+		expect(staging.migration).not.toBe(production.migration)
+		expect(staging.runtime).not.toBe(production.runtime)
+		const long = environmentDatabaseRoles('a'.repeat(59), 'production')
+		expect(long.migration).toHaveLength(63)
+		expect(long.runtime).toHaveLength(63)
+		// The hash covers the whole id, so two long ids that share the cut part still differ.
+		expect(environmentDatabaseRoles(`${'a'.repeat(58)}b`, 'production').migration).not.toBe(long.migration)
+		expect(() => environmentDatabaseRoles('my-app', '')).toThrow('Invalid environment role scope')
+		const password = (scope: string) => new URL(environmentRuntimeUrl('postgresql://db:s3cret@db:6432/db', 'notes', scope)).password
+		expect(password('production')).not.toBe(password('staging'))
 	})
 
 	test('a role URL keeps the host, the database and the options, with the role and its derived password', () => {

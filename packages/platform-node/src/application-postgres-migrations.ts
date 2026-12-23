@@ -45,6 +45,12 @@ export interface PostgresApplicationMigrationsConfig {
 	 * application's, in the same ledger and under the same checksum rule.
 	 */
 	readonly framework?: { readonly bundle: string; readonly migrations: readonly PostgresMigration[] }
+	/**
+	 * Names the roles after one environment (`environmentDatabaseRoles`) instead of the application: the platform's
+	 * provisioning of an environment whose cluster other environments of the application may share (Cloudflare over
+	 * Hyperdrive). The schema stays `app_<id>`, one per database. Absent, the application's own family (Zerops).
+	 */
+	readonly roleScope?: string
 }
 
 export interface PostgresApplicationMigrations {
@@ -80,16 +86,47 @@ export function applicationDatabaseRoles(appId: string): ApplicationDatabaseRole
 	return { schema, migration: schema, runtime: `run_${schema.slice('app_'.length)}` }
 }
 
+/** The longest application-id part of an environment's role name: `mig_` + it + `_` + the scope hash stay within 63 bytes. */
+const ENVIRONMENT_ROLE_SLUG_LENGTH = 48
+const ENVIRONMENT_ROLE_HASH_LENGTH = 10
+
+/**
+ * One environment's roles, for a cluster several environments of the application may share: Postgres roles belong to
+ * the cluster, the schema to one database. The schema is still `app_<id>`; the migration role is `mig_<id>_<hash>` and the
+ * runtime role `dml_<id>_<hash>`, where the hash is the first 40 bits of SHA-256 over the application id and `scope`, the
+ * environment's stable name (the Cloudflare deployer's `<name prefix><env>`). The id part is cut to 48 characters, so the
+ * name stays within Postgres's 63 bytes; the hash covers the whole id. Neither prefix is an application family's
+ * (`app_`, `run_`), and the hash has a fixed length, so no other application's or environment's name equals one.
+ */
+export function environmentDatabaseRoles(appId: string, scope: string): ApplicationDatabaseRoles {
+	const schema = applicationDatabaseSchema(appId)
+	if (scope === '' || scope.length > 255) throw new PostgresMigrationError('Invalid environment role scope: 1 to 255 characters')
+	const hash = createHash('sha256').update(`fabrika-db-environment:${appId}\n${scope}`, 'utf8').digest('hex').slice(0, ENVIRONMENT_ROLE_HASH_LENGTH)
+	const slug = schema.slice('app_'.length, 'app_'.length + ENVIRONMENT_ROLE_SLUG_LENGTH)
+	return { schema, migration: `mig_${slug}_${hash}`, runtime: `dml_${slug}_${hash}` }
+}
+
+const rolesOf = (appId: string, roleScope: string | undefined): ApplicationDatabaseRoles =>
+	roleScope === undefined ? applicationDatabaseRoles(appId) : environmentDatabaseRoles(appId, roleScope)
+
 /** The runtime role's connection URL, derived from the provisioning credential the platform hands the application. */
 export function applicationRuntimeUrl(provisioningUrl: string, appId: string): string {
 	return postgresRoleUrl(provisioningUrl, applicationDatabaseRoles(appId).runtime)
 }
 
-/** Drops an application's schema and both of its roles, as the provisioning credential: for throwaway test databases. */
-export async function dropApplicationDatabase(provisioningUrl: string, appId: string): Promise<void> {
+/** An environment's runtime role's connection URL (`environmentDatabaseRoles`), derived from the provisioning credential. */
+export function environmentRuntimeUrl(provisioningUrl: string, appId: string, roleScope: string): string {
+	return postgresRoleUrl(provisioningUrl, environmentDatabaseRoles(appId, roleScope).runtime)
+}
+
+/**
+ * Drops an application's schema and both of its roles (an environment's, given `roleScope`), as the provisioning
+ * credential: for throwaway test databases.
+ */
+export async function dropApplicationDatabase(provisioningUrl: string, appId: string, roleScope?: string): Promise<void> {
 	const admin = PostgresDatabase.connect(provisioningUrl, { max: 1 })
 	try {
-		await dropPostgresRoles(admin, applicationDatabaseRoles(appId))
+		await dropPostgresRoles(admin, rolesOf(appId, roleScope))
 	} finally {
 		await admin.close()
 	}
@@ -97,7 +134,7 @@ export async function dropApplicationDatabase(provisioningUrl: string, appId: st
 
 /** An application's migration wrapper: its schema, ledger, lock and timeouts are derived, never configured. */
 export function definePostgresApplicationMigrations(config: PostgresApplicationMigrationsConfig): PostgresApplicationMigrations {
-	const roles = applicationDatabaseRoles(config.appId)
+	const roles = rolesOf(config.appId, config.roleScope)
 	const { schema } = roles
 	const lockKey = applicationMigrationLockKey(config.appId)
 	const advisoryLockTimeoutMs = config.advisoryLockTimeoutMs ?? DEFAULT_MIGRATION_ADVISORY_LOCK_TIMEOUT_MS

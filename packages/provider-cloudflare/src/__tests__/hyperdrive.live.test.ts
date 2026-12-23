@@ -209,6 +209,8 @@ describe.skipIf(live === null)('an application on Postgres through Hyperdrive, a
 				provisioningUrl,
 				appId: APP,
 				environment: { installation: 'live.invalid', app: APP, environment: ENVIRONMENT },
+				// As the deployer names them: after the remote environment, which has no name prefix here.
+				roleScope: ENVIRONMENT,
 				firstProvisioning: true,
 				migrationsDirectory: join(FIXTURE, 'db', 'migrations'),
 				framework: { bundle: FRAMEWORK_MIGRATION_BUNDLE, migrations: FRAMEWORK_MIGRATIONS },
@@ -405,7 +407,7 @@ describe.skipIf(live === null)('an application on Postgres through Hyperdrive, a
 				if (removed !== 'accepted') left.push(`the Hyperdrive config ${id}`)
 			}
 			if (provisioned) {
-				const dropped = await outcome(() => dropApplicationDatabase(provisioningUrl, APP))
+				const dropped = await outcome(() => dropApplicationDatabase(provisioningUrl, APP, ENVIRONMENT))
 				if (dropped !== 'accepted') left.push(`the schema ${SCHEMA} and its roles`)
 			}
 			rmSync(root, { recursive: true, force: true })
