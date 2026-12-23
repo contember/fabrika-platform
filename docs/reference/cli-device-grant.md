@@ -92,6 +92,9 @@ a command, run as `sh -c '<helper> get'` or `sh -c '<helper> store'`, in the sty
 - `get` reads `origin=<console origin>` on stdin and prints `refresh_token=<token>`, or nothing when it holds none;
 - `store` reads `origin=<console origin>` and `refresh_token=<token>` on stdin.
 
+A helper keeps one token per `origin` and reads nothing into the name: for a grant to an application the CLI passes a
+made-up origin ([below](#with-the-cli)), and no request ever goes there.
+
 A helper that keeps the token in the operating system's secret store is a few lines of shell. `FABRIKA_CONTROL_KEY`
 wins when both variables are set, so an existing setup does not change.
 
@@ -139,8 +142,32 @@ the grant records it, and a `write` grant without it is not served there. A pers
 with a link to add one on the IAM account page. An environment with no gate mirrored serves `read` only. IAM reads the gate at every exchange, so a tightened gate refuses a `write` grant's
 next token (`write_refused`).
 
-Any RFC 8628 client obtains it. The `fabrika` CLI has no command for an application grant yet; the requests below
-drive it with curl. Every request is a form post (`application/x-www-form-urlencoded`) without a client secret, every
+### With the CLI
+
+```bash
+export FABRIKA_CONTROL_CREDENTIAL_HELPER=<your helper>
+fabrika agent login https://<host> --scope=write:project=p-1 --lifetime=7d --label='Import agent'
+fabrika agent call https://<host> /api/deals.update --scope=write:project=p-1 --input=deal.json
+```
+
+`login` prints the page and the code on stderr, waits for the person and stores the refresh token through the
+[credential helper](#the-credential-helper). `--scope` is `read` when omitted. When the person approves `read` for a
+`write` request, the command says so.
+
+`call` refreshes an access token, sends one request and prints the procedure's `result` as JSON on stdout. The access
+token stays in the process. It posts the JSON of `--input` (a file, or `-` for stdin), or `{}` without it; `--get`
+calls a procedure served over GET, with its input in the path's query string. A refusal goes to stderr and exits 1.
+`call` neither sends nor receives files.
+
+**An application may have one grant per scope on one machine.** `call` uses the grant that `login` asked for with the
+same `--scope`. The CLI stores each under its own `origin`, `https://<host>.<hash of origin and scope>.fabrika-agent.invalid`
+(a port's colon becomes a dash), so a helper that knows only an origin keeps them apart and needs no change. `.invalid` is
+no real domain. A second `login` with the same scope replaces the stored grant; the older one stays valid until it ends
+or the person revokes it on their account page, which is also how a grant is ended early: the CLI has no logout.
+
+### With another client
+
+Any RFC 8628 client obtains the grant; the requests below drive it with curl. Every request is a form post (`application/x-www-form-urlencoded`) without a client secret, every
 answer is JSON, and an error answers `{ "error": "<code>" }` with status 400 (401 for `invalid_client`). Follow no
 redirect: a 3xx is a failure.
 

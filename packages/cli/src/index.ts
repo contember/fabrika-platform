@@ -28,6 +28,7 @@ Usage:
   fabrika control <key|apps|namespaces|register|deploy|runs|access|external-apps|oauth-clients> [options]
   fabrika env <inspect|maintenance|operations|recover|backups|restore|relocate-files|import> <app> <env> [arguments] [--json]
   fabrika operations <issues|issue|releases|health> [options] [--json]
+  fabrika agent <login|call> <application origin> [options]
   fabrika builder <init|next|advance|gate|ensure-daemon|induce|build> [options]
   fabrika db <new|migrate|codegen> [options]
   fabrika job run <name>
@@ -67,6 +68,9 @@ provider-neutral, loads no installation package, and speaks the same typed API t
 
 \`fabrika env\` shows an application environment's data and backups through the control plane, puts it into
 maintenance, restores its data as of a past time, or recovers a stuck operation. Run \`fabrika env --help\` for its surface.
+
+\`fabrika agent\` gives an agent access to one deployed application as the person who approves it in the browser, and
+calls the application's procedures. Run \`fabrika agent --help\` for its surface.
 
 \`fabrika operations\` reads Operations — issues and their events, releases, health — through the console's API, with
 FABRIKA_CONTROL_KEY. It is read-only. Run \`fabrika operations --help\` for its surface.
@@ -282,6 +286,11 @@ export const runCli = async (argv: readonly string[]): Promise<void> => {
 		console.info(ENV_USAGE)
 		return
 	}
+	if (parsed.help && parsed.area === 'agent') {
+		const { AGENT_USAGE } = await import('./agent.js')
+		console.info(AGENT_USAGE)
+		return
+	}
 	if (parsed.help && parsed.area === 'operations') {
 		const { OPERATIONS_USAGE } = await import('./operations.js')
 		console.info(OPERATIONS_USAGE)
@@ -345,6 +354,11 @@ export const runCli = async (argv: readonly string[]): Promise<void> => {
 	if (parsed.area === 'env') {
 		const { runEnvCli } = await import('./data.js')
 		await runEnvCli(parsed.command, parsed.rest)
+		return
+	}
+	if (parsed.area === 'agent') {
+		const { runAgentCli } = await import('./agent.js')
+		await runAgentCli(parsed.command, parsed.rest)
 		return
 	}
 	if (parsed.area === 'operations') {

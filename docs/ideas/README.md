@@ -31,4 +31,4 @@ decided work or status.
   category (off, plan, person, refuse): one-off requests a person approves from one link, and plans approved with the
   pull request and matched at deploy; decided defaults, the settings for the alternatives and a ten-PR plan.
 - [A key for an application's own actions](agent-keys-for-application-actions.md): an agent asks and a person approves
-  once; a CLI command over the device grant that exists, the same grant cut to named actions, or a requested service key.
+  once; decided: a CLI command over the device grant that exists, then the same grant cut to named actions, and no service key.

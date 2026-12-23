@@ -2,14 +2,15 @@
 
 **In short**
 
-- Most of this is built. Under [ADR-0090](../decisions/0090-a-device-grant-reaches-an-application-as-the-person.md) an
-  agent asks for access to one application environment, a person approves it once in the browser (a write at a protected
-  environment with a passkey), and the credential reaches only the agent. What is missing is a `fabrika` command for it.
-- **Recommended: option A, build that command.** The platform does not change. About 45 minutes of an agent's work and 40
-  minutes of waiting.
-- If the person's whole set of actions is too much to hand over, option B lets the agent ask for named actions only.
-- Option C, a real `px_` key through `request-key`, pays off only for an agent that runs without its person. A
-  stolen one works unnoticed until it expires, also after the person has left.
+- Most of this is built and in use: a deployed application is already called by an agent this way. Under
+  [ADR-0090](../decisions/0090-a-device-grant-reaches-an-application-as-the-person.md) an agent asks for access to one
+  application environment, a person approves it once in the browser (a write at a protected environment with a passkey),
+  and the credential reaches only the agent. What was missing is a `fabrika` command for it.
+- **Decided: options A and B.** A is that command, `fabrika agent`
+  ([reference](../reference/cli-device-grant.md#with-the-cli)); the platform does not change. B then lets the agent ask
+  for named actions only, and needs a platform release.
+- **Decided against option C**, a real `px_` key through `request-key`: an agent stays bound to the sign-in of its person.
+  A stolen key works unnoticed until it expires, also after the person has left.
 
 ## The need
 
@@ -33,21 +34,22 @@ It is built in IAM, in the proxy and in the framework. The steps are in
 | The credential reaches only the agent       | Yes, though not as an encrypted message. IAM answers it over TLS to the process that holds the device code. It passes neither Control nor the approver's browser, and IAM stores only its hash. |
 | Only the actions the agent needs            | No. The agent gets everything the person may do there, narrowed to reads and to one value at most.                                                                                              |
 | Works without the person                    | No. It acts as the person and ends with the login they approved it under.                                                                                                                       |
-| A command for it                            | No. The reference drives it with five curl requests, and the agent has to keep and rotate the refresh token itself.                                                                             |
+| A command for it                            | Not before option A. Another client can drive it with five requests, and then has to keep and rotate the refresh token itself.                                                                  |
 
 Two conditions apply today and stay in options A and B:
 
-- **The application must list the caller `agent`** on each group of procedures an agent may call. Of the examples only
-  `examples/app` does. Adding it changes the contract, so it takes a deploy, and it shows in the approval of that deploy.
+- **The application must list the caller `agent`**, and it does so for a whole RPC mount at once: every group of one mount
+  that names callers names the same ones, in the same order. To open only some procedures to agents, their groups go to
+  a mount of their own, under another path. Of the examples only `examples/app` lists `agent`. Adding it changes the
+  contract, so it takes a deploy, and it shows in the approval of that deploy.
 - **The grant ends with the approving login.** After a password sign-in that is up to 30 days. After an OIDC sign-in it
   is 12 hours by default (`FABRIKA_IAM_OIDC_SESSION_HOURS`), so "approve once" then means once a day.
 
-## Option A: a command over the grant that exists (recommended, cheapest)
+## Option A: a command over the grant that exists (built first)
 
 ```bash
 fabrika agent login https://crm.example.com --scope=write:project=p-1 --lifetime=24h --label='Import agent'
-fabrika agent call  https://crm.example.com /api/deals.update < input.json
-fabrika agent logout https://crm.example.com
+fabrika agent call  https://crm.example.com /api/deals.update --scope=write:project=p-1 --input=deal.json
 ```
 
 ```mermaid
@@ -69,18 +71,19 @@ sequenceDiagram
 - **Who asks:** any process that reaches the environment's origin. It needs no credential; IAM limits how often one
   starts.
 - **Who approves:** the person whose rights are used, for themselves. No administrator takes part.
-- **What it may do:** what the person may do there now, on groups that list `agent`, narrowed by the scope. A right the
+- **What it may do:** what the person may do there now, on the mounts that list `agent`, narrowed by the scope. A right the
   person loses is gone within 300 s.
 - **For how long:** an hour, a day, a week or 30 days, never past the login. The person may shorten it.
 - **Delivery:** the refresh token goes to the credential helper the CLI already uses, and never to the output.
   `agent call` keeps the access token in memory, so no secret enters the agent's conversation.
 - **Reuses:** the device flow, the refresh under a lock and the helper in `packages/cli/src/control-oauth.ts`, which
-  today fix the client `fabrika-cli` and the console's resources.
-- **Changes:** the CLI and its documentation. The client and the resource become parameters, the helper's key becomes
-  origin and scope (ADR-0090 asks for that), and `call` sends one JSON request. No server, schema or protocol change, so
-  installations need no upgrade.
-- **Leaves out:** a choice of single actions, agents without their person, and in the first version file uploads and
-  downloads.
+  before this option fixed the client `fabrika-cli` and the console's resources.
+- **Changes:** the CLI and its documentation. The client and the resource become parameters, and `call` sends one JSON
+  request. No server, schema or protocol change, so installations need no upgrade.
+- **Two grants to one application:** a credential helper knows only an origin, so a second grant with another scope would
+  replace the first. The CLI therefore gives each scope a made-up origin of its own under `.invalid`. No helper changes.
+- **Leaves out:** a choice of single actions, agents without their person, file uploads and downloads, and a `logout`: the
+  person revokes the grant on their account page, and the helper has no way to forget a token.
 
 ## Option B: A, and the agent names the actions
 
@@ -164,11 +167,10 @@ A needs a release of the CLI only. B needs a platform release and an upgrade of 
 ## What could be dropped
 
 - **From A:** `agent call`. `login` could be the whole feature if the agent brought its own HTTP client, but then the access
-  token has to be printed for it, and it ends up in the agent's conversation. Keep `call`, drop `logout` first: the person
-  can revoke on the account page.
+  token has to be printed for it, and it ends up in the agent's conversation. So `call` stays and `logout` was dropped.
 - **From B:** taking actions away on the page. The person then approves the list or refuses it.
 - **From C:** the scope value.
-- **All of it:** the grant works today with curl. That costs nothing and leaves each agent to store and rotate its token,
+- **All of it:** the grant works without the CLI. That costs nothing and leaves each agent to store and rotate its token,
   where one mistake revokes the grant.
 
 ## Not a way to get this
@@ -179,14 +181,15 @@ A needs a release of the CLI only. B needs a platform release and an upgrade of 
 - **A role for the agent's own principal** (`request-grant`) gives a role to a principal that already has a credential. It
   delivers no key.
 
+## Decided
+
+1. **Is it enough that the agent holds all the person's rights within the scope?** No: B follows A.
+2. **Does an agent have to work without its person, for example overnight on a server or in CI?** No, so C is not built.
+
 ## Open questions
 
-1. **Is it enough that the agent holds all the person's rights within the scope?** Default: yes, build A. Build B when an
-   application appears whose `write` is too much to hand over even for one project.
-2. **Does an agent have to work without its person, for example overnight on a server or in CI?** Default: no. A yes is
-   the one reason to build C.
-3. **Is a 12-hour grant after an OIDC sign-in enough?** Default: yes. Raising the cap lengthens every OIDC login of the
+1. **Is a 12-hour grant after an OIDC sign-in enough?** Default: yes. Raising the cap lengthens every OIDC login of the
    installation, not only agents' grants.
-4. **Should new applications list `agent` from the start?** Default: no, each group opts in, because the application's
+2. **Should new applications list `agent` from the start?** Default: no, each mount opts in, because the application's
    author knows which procedures need the person at the screen.
-5. **Should a `read` grant at a protected environment take a passkey too?** Default: no, as ADR-0090 decided.
+3. **Should a `read` grant at a protected environment take a passkey too?** Default: no, as ADR-0090 decided.
