@@ -24,7 +24,8 @@ import { notesArtifact } from '../../../auth-core/src/__tests__/fixtures/notes-a
 import { SQLITE_FRAMEWORK_MIGRATIONS } from '../../../db/src/migrations-sqlite'
 import { bunSqliteStorage } from '../../../db/src/sqlite-bun'
 import { migrateSqlite } from '../../../db/src/sqlite-migrate'
-import { advanceDataOperation, type DataOperationDeps, httpOpsTransport, type OpsTarget, startBackup } from '../data-operations'
+import { advanceDataOperation, type DataOperationDeps, httpOpsTransport, type OpsTarget } from '../data-operations'
+import { takeBackup } from './helpers/backup'
 import { createHarness } from './helpers/harness'
 import { providerEnvironment } from './helpers/provider'
 
@@ -139,14 +140,14 @@ async function storedManifest(bucket: unknown, dump: string) {
 /** A backup whose first pass ended after `begin` and the only part, before `complete`. */
 async function pausedBackup(context: Awaited<ReturnType<typeof setup>>) {
 	let budget = 2
-	const paused = await startBackup(context.deps(() => budget-- <= 0), { ...TARGET, actor: 'user:test' })
+	const paused = await takeBackup(context.deps(() => budget-- <= 0), { ...TARGET, actor: 'user:test' })
 	if (paused.kind !== 'driven') throw new Error('the backup did not start')
-	expect(paused).toMatchObject({ result: 'paused', operation: { state: 'running', step: 'backup', generation: 1 } })
+	expect(paused).toMatchObject({ result: 'paused', operation: { state: 'running', step: 'backup', generation: 2 } })
 	expect(context.env.sent).toEqual([
 		'inspect application @undefined',
-		'state application @1',
-		'export application begin @1',
-		'export application part @1',
+		'state application @2',
+		'export application begin @2',
+		'export application part @2',
 	])
 	const [backup] = await context.harness.repositories.backups.listForEnvironment(APP, ENV, { limit: 1 })
 	if (backup === undefined) throw new Error('no backup')
@@ -164,10 +165,10 @@ test('a dump continues across a read-only generation published again: the export
 		// The rehearsal target does not answer, so the operation stops once the dump is complete and the object open.
 		expect(resumed).toMatchObject({ result: 'interrupted', operation: { state: 'running', step: 'verify' } })
 		expect(env.sent.slice(0, 4)).toEqual([
-			'state application @2',
-			'export application begin @2',
-			'export application complete @2',
 			'state application @3',
+			'export application begin @3',
+			'export application complete @3',
+			'state application @4',
 		])
 		const [done] = await harness.repositories.backups.listForEnvironment(APP, ENV, { limit: 1 })
 		expect(done).toMatchObject({ id: backup.id, dump_id: backup.dump_id, upload_id: backup.upload_id, state: 'running', parts: 1 })
@@ -190,12 +191,12 @@ test('an open between two passes ends the dump: the exporter refuses its begin, 
 		const resumed = await advanceDataOperation(deps(), operation.id)
 		expect(resumed).toMatchObject({ result: 'interrupted', operation: { state: 'running', step: 'verify' } })
 		expect(env.sent.slice(0, 6)).toEqual([
-			'state application @3',
-			'export application begin @3',
-			'export application begin @3',
-			'export application part @3',
-			'export application complete @3',
 			'state application @4',
+			'export application begin @4',
+			'export application begin @4',
+			'export application part @4',
+			'export application complete @4',
+			'state application @5',
 		])
 		const [done] = await harness.repositories.backups.listForEnvironment(APP, ENV, { limit: 1 })
 		if (done === undefined) throw new Error('no backup')

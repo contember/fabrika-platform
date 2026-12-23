@@ -20,7 +20,6 @@ import {
 	type createControlClient,
 	type CursorList,
 	type DataBackupDto,
-	type DataBackupScheduleDto,
 	type DataOperationDto,
 	type DataOperationResolution,
 	type DataOperationState,
@@ -36,7 +35,7 @@ import { fmtAgo, fmtBytes, fmtDate, fmtStamp } from '../../lib/format'
 import { consoleSession } from '../../lib/session'
 
 // An application environment's data (ADR-0069, ADR-0070): what its object reports, its backups, the operations Control
-// ran on it, and the maintenance, backup schedule, restore and recovery controls. consoleAccess only shows or hides a
+// ran on it, and the maintenance, backup, restore and recovery controls. consoleAccess only shows or hides a
 // control; each procedure decides.
 
 type ControlClient = ReturnType<typeof createControlClient>
@@ -166,30 +165,18 @@ async function dataAction(act: () => Promise<DataOperationDto>): Promise<DataAct
 }
 
 export async function loadDataView(client: ControlClient, appId: string, env: string) {
-	const [view, operations, recovery, backups, schedule] = await Promise.all([
+	const [view, operations, recovery, backups] = await Promise.all([
 		dataRead(() => client.data.view({ appId, env })),
 		dataRead(() => client.data.operations.list({ appId, env, limit: OPERATION_PAGE })),
 		dataRead(() => client.data.operations.recovery({ appId, env })),
 		dataRead(() => client.data.backups.list({ appId, env, limit: BACKUP_PAGE })),
-		dataRead(() => client.data.backups.schedule({ appId, env })),
 	])
-	return { view, operations, recovery, backups, schedule }
+	return { view, operations, recovery, backups }
 }
 
-/** A schedule change: Control answers a caller without `data.manage` as 404 (or 403). */
-export type ScheduleAction =
-	| { readonly kind: 'done'; readonly schedule: DataBackupScheduleDto }
-	| { readonly kind: 'not-allowed' }
-	| { readonly kind: 'refused'; readonly message: string }
-
-export async function setBackupSchedule(client: ControlClient, appId: string, env: string, daily: boolean): Promise<ScheduleAction> {
-	try {
-		return { kind: 'done', schedule: await client.data.backups.setSchedule({ appId, env, daily }) }
-	} catch (cause) {
-		if (!(cause instanceof ApiError)) throw cause
-		if (cause.httpStatus === 403 || cause.httpStatus === 404) return { kind: 'not-allowed' }
-		return { kind: 'refused', message: cause.message }
-	}
+/** Control records the backup; its maintenance pass takes it, and the environment is read-only from then until the dump is written. */
+export function startBackup(client: ControlClient, appId: string, env: string): Promise<DataAction> {
+	return dataAction(() => client.data.start({ appId, env, kind: 'backup' }))
 }
 
 export function startRestore(client: ControlClient, appId: string, env: string, at: string): Promise<DataAction> {
@@ -389,7 +376,6 @@ function DataTab({ frame, env, data, onChanged }: {
 				operations={data.operations}
 				recovery={data.recovery}
 				backups={data.backups}
-				schedule={data.schedule}
 				onChanged={changed}
 			/>
 		</AppFrame>
@@ -422,7 +408,6 @@ export function DataPage(
 				operations={data.operations}
 				recovery={data.recovery}
 				backups={data.backups}
-				schedule={data.schedule}
 				onChanged={onChanged}
 			/>
 		</>
@@ -441,14 +426,13 @@ function BackLink({ appId }: { appId: string }) {
 }
 
 export function DataView(
-	{ appId, env, view, operations, recovery, backups, schedule, onChanged }: {
+	{ appId, env, view, operations, recovery, backups, onChanged }: {
 		appId: string
 		env: string
 		view: DataRead<DataViewDto>
 		operations: DataRead<CursorList<DataOperationDto>>
 		recovery: DataRead<DataRecoveryDto>
 		backups: DataRead<CursorList<DataBackupDto>>
-		schedule: DataRead<DataBackupScheduleDto>
 		onChanged: () => void
 	},
 ) {
@@ -469,7 +453,6 @@ export function DataView(
 			operations={operations}
 			recovery={recovery}
 			backups={backups}
-			schedule={schedule}
 			onChanged={onChanged}
 			manages={mayDo(access, CONTROL_ACTIONS.DATA_MANAGE, { app: appId, env })}
 			// Content is a global grant only (ADR-0069 §2): an unknown answer or a grant at the app or the environment does not offer it.
@@ -479,14 +462,13 @@ export function DataView(
 }
 
 export function DataSections(
-	{ appId, env, view, operations, recovery, backups, schedule, onChanged, manages, readsContent }: {
+	{ appId, env, view, operations, recovery, backups, onChanged, manages, readsContent }: {
 		appId: string
 		env: string
 		view: DataRead<DataViewDto>
 		operations: DataRead<CursorList<DataOperationDto>>
 		recovery: DataRead<DataRecoveryDto>
 		backups: DataRead<CursorList<DataBackupDto>>
-		schedule: DataRead<DataBackupScheduleDto>
 		onChanged: () => void
 		manages: boolean
 		readsContent: boolean
@@ -510,7 +492,7 @@ export function DataSections(
 				/>
 			)}
 			{view.kind === 'ok'
-				? <StateSection appId={appId} env={env} view={view.value} backups={backups} schedule={schedule} readsContent={readsContent} />
+				? <StateSection appId={appId} env={env} view={view.value} backups={backups} readsContent={readsContent} />
 				: <ReadProblem read={view} />}
 			{view.kind === 'ok' && manages && (
 				<MaintenanceControl key={view.value.maintenance.mode} appId={appId} env={env} current={view.value.maintenance.mode} onChanged={onChanged} />
@@ -520,8 +502,7 @@ export function DataSections(
 				appId={appId}
 				env={env}
 				backups={backups}
-				schedule={schedule}
-				manages={manages}
+				manages={manages && view.kind === 'ok'}
 				reachable={view.kind !== 'no-channel'}
 				onChanged={onChanged}
 			/>
@@ -669,12 +650,11 @@ function operationTitle(kind: DataOperationDto['kind']): string {
 }
 
 export function StateSection(
-	{ appId, env, view, backups, schedule, readsContent }: {
+	{ appId, env, view, backups, readsContent }: {
 		appId: string
 		env: string
 		view: DataViewDto
 		backups: DataRead<CursorList<DataBackupDto>>
-		schedule: DataRead<DataBackupScheduleDto>
 		readsContent: boolean
 	},
 ) {
@@ -694,7 +674,7 @@ export function StateSection(
 				</Field>
 				<Field label="Database size">{fmtBytes(view.database.sizeBytes)}</Field>
 				<Field label="Last backup">
-					<LastBackup backups={backups} schedule={schedule} />
+					<LastBackup backups={backups} />
 				</Field>
 				<Field label="Boot failure">
 					{bootFailure === null ? <span className="muted">none</span> : <Status lamp="stop">{fmtIso(bootFailure.at)}</Status>}
@@ -737,19 +717,12 @@ export function BootFailureText({ failure }: { failure: BootFailureContent }) {
 	return <pre>{failure.stack === null ? failure.message : `${failure.message}\n\n${failure.stack}`}</pre>
 }
 
-/** The newest backup that passed its trial import, and whether a daily one follows. */
-function LastBackup({ backups, schedule }: { backups: DataRead<CursorList<DataBackupDto>>; schedule: DataRead<DataBackupScheduleDto> }) {
-	const daily = schedule.kind === 'ok' ? <div className="muted small">daily {schedule.value.daily ? 'on' : 'off'}</div> : null
+/** The newest backup that passed its trial import. */
+function LastBackup({ backups }: { backups: DataRead<CursorList<DataBackupDto>> }) {
 	if (backups.kind !== 'ok') return <span className="muted">not readable</span>
 	const last = backups.value.items.find((backup) => backup.state === 'succeeded')
-	return (
-		<>
-			{last === undefined
-				? <span className="muted">none yet</span>
-				: <span title={fmtStamp(last.createdAt)}>{fmtAgo(last.createdAt)}</span>}
-			{daily}
-		</>
-	)
+	if (last === undefined) return <span className="muted">none yet</span>
+	return <span title={fmtStamp(last.createdAt)}>{fmtAgo(last.createdAt)}</span>
 }
 
 /** The three modes a person sets, the current one chosen; `inspect` is a restore's, never offered. */
@@ -1293,16 +1266,12 @@ export function RestoreEffect({ time }: { time: RestoreInstant }) {
 	)
 }
 
-/**
- * `reachable` is false when the environment has no data channel: a backup is a data operation over that channel, so
- * none runs, and the schedule, which Control still answers, would promise one.
- */
+/** `reachable` is false when the environment has no data channel: a backup is a data operation over that channel, so none can be taken. */
 export function BackupsSection(
-	{ appId, env, backups, schedule, manages, reachable, onChanged }: {
+	{ appId, env, backups, manages, reachable, onChanged }: {
 		appId: string
 		env: string
 		backups: DataRead<CursorList<DataBackupDto>>
-		schedule: DataRead<DataBackupScheduleDto>
 		manages: boolean
 		reachable: boolean
 		onChanged: () => void
@@ -1318,10 +1287,11 @@ export function BackupsSection(
 			{reachable
 				? (
 					<p className="section-note">
-						The platform backs up this environment's data before each migration and, unless turned off, once a day. A backup counts once a trial import of
-						it passed, or the last one did within 30 days. Each is kept for {RESTORE_WINDOW_DAYS}{' '}
-						days, as far back as a restore reaches. The provider may keep backups of its own of whole databases, restored outside the
-						platform{opensProviderBackups
+						Daily backups are off in every environment, because taking a backup stops all writes. Restore above still brings back any time of the last{' '}
+						{RESTORE_WINDOW_DAYS}{' '}
+						days since the last restore or import: Cloudflare keeps that history itself. A backup is taken when a person starts one, and by a restore. It
+						counts once a trial import of it passed, or the last one did within 30 days, and is kept for {RESTORE_WINDOW_DAYS}{' '}
+						days. The provider may keep backups of its own of whole databases, restored outside the platform{opensProviderBackups
 							? (
 								<>
 									; <Link to="settings/backups">Provider backups</Link> shows what it reports
@@ -1332,66 +1302,77 @@ export function BackupsSection(
 				)
 				: (
 					<p className="section-note">
-						Daily backups do not run here.
+						Daily backups are off, and no backup can be taken here while the console cannot reach the data.
 					</p>
 				)}
-			{reachable && schedule.kind === 'ok' && (
-				<ScheduleControl key={String(schedule.value.daily)} appId={appId} env={env} schedule={schedule.value} manages={manages} onChanged={onChanged} />
-			)}
+			{reachable && manages && <BackupControl appId={appId} env={env} onChanged={onChanged} />}
 			{backups.kind === 'ok'
-				? <BackupsTable page={backups.value} daily={reachable && schedule.kind === 'ok' ? schedule.value.daily : null} reachable={reachable} />
+				? <BackupsTable page={backups.value} reachable={reachable} />
 				: <ReadProblem read={backups} />}
 		</section>
 	)
 }
 
-function ScheduleControl(
-	{ appId, env, schedule, manages, onChanged }: {
-		appId: string
-		env: string
-		schedule: DataBackupScheduleDto
-		manages: boolean
-		onChanged: () => void
-	},
-) {
-	const [busy, setBusy] = useState(false)
-	const [outcome, setOutcome] = useState<ScheduleAction | null>(null)
+function BackupControl({ appId, env, onChanged }: { appId: string; env: string; onChanged: () => void }) {
+	const [open, setOpen] = useState(false)
+	const [outcome, setOutcome] = useState<DataAction | null>(null)
 
-	async function toggle() {
-		setBusy(true)
-		const next = await setBackupSchedule(api, appId, env, !schedule.daily)
+	async function start() {
+		const next = await startBackup(api, appId, env)
 		setOutcome(next)
-		setBusy(false)
 		if (next.kind === 'done') onChanged()
 	}
 
 	return (
 		<>
 			<div className="toolbar">
-				<span>
-					Daily backups <Status lamp={schedule.daily ? 'ok' : 'idle'}>{schedule.daily ? 'on' : 'off'}</Status>
-				</span>
-				{manages && (
-					<button type="button" className="small" onClick={toggle} disabled={busy}>
-						{schedule.daily ? 'Turn off daily backups' : 'Turn on daily backups'}
-					</button>
-				)}
-				{!schedule.daily && <span className="hint">Off stops the daily backup only: the backup before a migration still runs.</span>}
+				<button type="button" onClick={() => setOpen(true)} disabled={outcome?.kind === 'not-in-release'}>Back up now…</button>
+				<span className="hint">Stops all writes while it runs.</span>
 			</div>
-			{outcome?.kind === 'not-allowed' && <p className="notice" role="status">You are not allowed to do this on this environment.</p>}
-			{outcome?.kind === 'refused' && <p className="error-text" role="alert">{outcome.message}</p>}
+			{outcome !== null && <ActionOutcome outcome={outcome} />}
+			{open && (
+				<ConfirmDialog
+					title={`Stop the writes of ${appId} ${env} for a backup?`}
+					body={<BackupEffect />}
+					confirmLabel="Stop writes and back up"
+					onConfirm={start}
+					onClose={() => setOpen(false)}
+				/>
+			)}
 		</>
 	)
 }
 
-/** `daily` is the schedule, `null` when it could not be read: the empty list says what produces the first backup. */
-function BackupsTable({ page, daily, reachable }: { page: CursorList<DataBackupDto>; daily: boolean | null; reachable: boolean }) {
+/** What a backup costs the application while it runs (ADR-0070 §8). */
+export function BackupEffect() {
+	return (
+		<>
+			<p>
+				The environment is <strong>read-only</strong>{' '}
+				until the backup is written: every write is refused with a 503, an incoming webhook or event too, and no job runs. What a sender does not send
+				again is lost.
+			</p>
+			<p>
+				It starts within about five minutes and takes longer the more data there is: a database of 2.6 GB took 28 minutes. A deploy waits for it at most
+				20 minutes, then fails.
+			</p>
+			<p>
+				To go back to an earlier time you do not need a backup: Restore reaches any time of the last {RESTORE_WINDOW_DAYS}{' '}
+				days since the last restore or import.
+			</p>
+		</>
+	)
+}
+
+function BackupsTable({ page, reachable }: { page: CursorList<DataBackupDto>; reachable: boolean }) {
 	return (
 		<>
 			<Table
 				colSpan={6}
 				isEmpty={page.items.length === 0}
-				empty={reachable ? <EmptyState title="No backups yet" body={emptyBackupsBody(daily)} /> : <EmptyState title="No backups" />}
+				empty={reachable
+					? <EmptyState title="No backups yet" body="One is taken when a person starts it, and by a restore." />
+					: <EmptyState title="No backups" />}
 				head={
 					<tr>
 						<th className="grow">Backup</th>
@@ -1463,13 +1444,6 @@ function BackupsTable({ page, daily, reachable }: { page: CursorList<DataBackupD
 			{page.nextCursor !== null && <p className="hint">The newest {page.items.length} backups; older ones are not shown.</p>}
 		</>
 	)
-}
-
-function emptyBackupsBody(daily: boolean | null): string | undefined {
-	if (daily === null) return undefined
-	return daily
-		? 'The first one is taken by the next daily backup or the next migration.'
-		: 'Daily backups are off: the first one is taken before the next migration.'
 }
 
 export function ActionOutcome({ outcome }: { outcome: DataAction }) {

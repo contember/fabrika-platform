@@ -464,8 +464,8 @@ export interface FleetEnvironmentDto {
 	workspaces: { open: number; oldestCreatedAt: number | null }
 	/**
 	 * The platform's own backups: absent for a caller without a global `data.read`, null where the provider's data is not
-	 * Control's to back up. `daily`: the daily schedule covers the environment, which has a domain, a published run and no
-	 * opt-out. It stays true for a published contract with no data to back up, which this list does not read.
+	 * Control's to back up. `daily`: false, since Control starts no scheduled backup; an older Control answers whether its daily
+	 * schedule covers the environment.
 	 */
 	backup?: { lastSucceededAt: number | null; daily: boolean } | null
 }

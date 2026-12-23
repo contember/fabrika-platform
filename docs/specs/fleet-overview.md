@@ -51,7 +51,7 @@ and does not take the page down (the `overviewRead` pattern, `packages/dashboard
 | Framework        | `framework` of the published snapshot, against `PLATFORM_WINDOW`                              | Control    |
 | Dev sandboxes    | per `dev` environment: count by state, parked count, oldest `activity_at`                     | Control    |
 | Workspaces       | open workspaces (no `abandoned_at`) and the oldest one's age                                  | Control    |
-| Last backup      | newest `app_env_backups` row in `succeeded`, and the schedule opt-out                         | Control    |
+| Last backup      | newest `app_env_backups` row in `succeeded`                                                   | Control    |
 | Last sign-in     | latest `app_sign_ins.signed_in_at` for `<app>@<env>`, and people signed in within 30 and 90 d | IAM        |
 | Issues           | unresolved issue count and the last event time of the environment's source                    | Operations |
 | State            | `serving`, or `retired` with the date its retention ends                                      | Control    |
@@ -88,10 +88,9 @@ page shows an id IAM no longer answers as "unknown".
 Retiring is a reversible state between serving and deleted. It is per environment; retiring an application retires
 each of its environments.
 
-1. **Backup.** On Cloudflare, a `backup` data operation of the environment, the one the daily schedule starts
+1. **Backup.** On Cloudflare, a `backup` data operation of the environment, the one the console's Data page starts
    (`packages/control/src/backups.ts`, [ADR-0070](../decisions/0070-data-protection-of-an-application-environment-on-cloudflare.md)
-   §7). Today `data.start` with kind `backup` answers 501 (`packages/control/src/control-rpc.ts:797`); retire lifts that
-   for itself by calling the backup path directly. The retire waits for `succeeded`; a failed backup stops the retire
+   §8). The retire waits for `succeeded`; a failed backup stops the retire
    with the environment still serving. Zerops drives no data operation, so there is no platform backup: the retire asks
    the person to confirm that, and Zerops keeps the database service anyway (below).
 2. **Stop serving.** On Cloudflare, a `maintenance` data operation to `closed` (ADR-0069 §3: ops requests only, no job,

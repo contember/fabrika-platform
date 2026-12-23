@@ -20,7 +20,7 @@ import { BACKUP_NOT_SUCCEEDED, NO_DEPLOYS } from '../../../api/data-operation-re
 import { type DataUseCaseContext, recoverDataOperationUseCase, requireFilesSource, startDataOperationUseCase } from '../../../api/data-operations'
 import { fail } from '../../../api/domain'
 import { resumeAppEnvUseCase, suspendAppEnvUseCase, type SuspensionUseCaseContext } from '../../../api/registry/suspension'
-import { dailyBackups } from '../../../backups'
+import { DAILY_BACKUPS_STOPPED, dailyBackups } from '../../../backups'
 import { recordedMaintenance, recordedObjects, toDataOperationDto } from '../../../data-operations'
 import type { BackupRow, DataOperationRow } from '../../../db'
 import {
@@ -56,6 +56,9 @@ export const setBackupScheduleKind = requestKind<ScheduleInput, ScheduleBefore>(
 	before: scheduleBefore,
 	coordinates: (input) => ({ appId: input.appId, env: input.env }),
 	requesterAction: CONTROL_ACTIONS.DATA_MANAGE,
+	admit: async (_c, input) => {
+		if (input.daily) fail(409, DAILY_BACKUPS_STOPPED)
+	},
 	captureBefore: async (c, input) => ({
 		generation: await generationOf(c, input.appId, input.env),
 		daily: await dailyNow(c, input),
@@ -69,8 +72,10 @@ export const setBackupScheduleKind = requestKind<ScheduleInput, ScheduleBefore>(
 	describe: (input, before) => ({
 		summary: [ownText(`${input.daily ? 'Take' : 'Stop taking'} daily backups of ${input.appId}@${input.env}`)],
 		facts: [
-			...(before === null ? [] : [{ label: 'Now', value: ownText(before.daily ? 'daily backups on' : 'daily backups off') }]),
-			...(input.daily ? [] : [{ label: 'Kept', value: ownText('the backup before each migration still runs') }]),
+			...(before === null
+				? []
+				: [{ label: 'Now', value: ownText(before.daily ? 'not opted out, though no daily backup runs at present' : 'opted out') }]),
+			...(input.daily ? [] : [{ label: 'Kept', value: ownText('the restore point of each migration') }]),
 		],
 	}),
 })
@@ -238,7 +243,7 @@ const objectsField = z.object({ serving: z.string(), listed: z.array(z.string())
 
 /**
  * The backup a restore of a recorded backup names, as the page shows it: the object it was taken from, when, and by
- * what (`daily`, `pre-migration`, `freeze` for a restore's backup before it freezes, `rewound`), and for a `rewound` one
+ * what (`daily` for one of its own operation, also one a person started, `pre-migration`, `freeze` for a restore's backup before it freezes, `rewound`), and for a `rewound` one
  * the target time of the restore that took it, which its rows hold; `null` when it is not the environment's.
  */
 const backupField = z.object({
@@ -288,7 +293,7 @@ async function backupBeforeOf(
 function backupOrigin(backup: Pick<BackupRow, 'pre_migration' | 'rewound'>, taking: DataOperationRow['kind'] | undefined): BackupBefore['origin'] {
 	if (backup.pre_migration === 1) return 'pre-migration'
 	if (backup.rewound === 1) return 'rewound'
-	// Only the schedule starts a `backup` operation; a restore's other backup is the one it takes before it freezes.
+	// A `backup` operation, which a schedule once started; a restore's other backup is the one it takes before it freezes.
 	return taking === 'restore' ? 'freeze' : 'daily'
 }
 
@@ -304,7 +309,7 @@ function backupFacts(before: OperationBefore | null): ApprovalRequestDescription
 	if (backup === null) return [{ label: 'Taken', value: ownText('not a backup of this environment: the start refuses it') }]
 	const taken = new Date(backup.createdAt * 1000).toISOString()
 	return [
-		{ label: 'Taken', value: ownText(`${taken}, a ${backup.origin} backup of object ${backup.object}`) },
+		{ label: 'Taken', value: ownText(`${taken}, a ${backup.origin === 'daily' ? '' : `${backup.origin} `}backup of object ${backup.object}`) },
 		...(backup.rowsAt === undefined ? [{ label: 'Stops serving', value: ownText(`every write since ${taken}`) }] : [
 			{
 				label: 'Rows as of',
@@ -360,7 +365,6 @@ export const startDataOperationKind = requestKind<StartInput, OperationBefore>({
 	coordinates: (input) => ({ appId: input.appId, env: input.env }),
 	requesterAction: CONTROL_ACTIONS.DATA_MANAGE,
 	admit: async (c, input, requester) => {
-		if (input.kind === 'backup') fail(501, 'backups are not available in this release')
 		requireOperations(c)
 		if (input.kind === 'restore' || input.kind === 'relocate' || input.kind === 'import') {
 			if (c.deploys === undefined) fail(503, NO_DEPLOYS)
@@ -469,10 +473,23 @@ export const startDataOperationKind = requestKind<StartInput, OperationBefore>({
 				],
 			}
 		}
-		const mode = input.kind === 'maintenance' ? input.mode : 'backup'
+		if (input.kind === 'backup') {
+			return {
+				summary: [ownText(`Take a backup of ${input.appId}@${input.env}, which stops its writes`)],
+				facts: [
+					{
+						label: 'Read-only',
+						value: ownText(
+							'every write is refused with a 503 and no job runs until the backup is written; the time grows with the data, and a deploy waits at most 20 minutes for it',
+						),
+					},
+					...objectFacts(before),
+				],
+			}
+		}
 		return {
-			summary: [ownText(`Put ${input.appId}@${input.env} into maintenance \`${mode}\``)],
-			facts: [{ label: 'Mode', value: ownText(mode) }, ...objectFacts(before)],
+			summary: [ownText(`Put ${input.appId}@${input.env} into maintenance \`${input.mode}\``)],
+			facts: [{ label: 'Mode', value: ownText(input.mode) }, ...objectFacts(before)],
 		}
 	},
 })
