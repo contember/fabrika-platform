@@ -8,8 +8,10 @@ import type { AccessChangeDto } from '@fabrika/control-contract'
 import { uuidv7 } from '@fabrika/platform'
 import type { ControlProvider, ProviderDeployInput } from '@fabrika/provider-contract'
 import { describe, expect, test } from 'bun:test'
+import { ControlApiError } from '../api/domain'
 import { completeApprovalUseCase } from '../approval/api'
 import { classifyAccess } from '../approval/diff'
+import { planCommitReader } from '../approval/plans/read'
 import { parseClassification, type StoredClassification } from '../approval/publish'
 import { readAccessSnapshot, snapshotDialect, type SnapshotReadOptions, SnapshotRefused } from '../approval/read'
 import { type AccessSnapshot, approvedAccess, EMPTY_SNAPSHOT, parseSnapshot, serializeSnapshot, snapshotDigest } from '../approval/snapshot'
@@ -139,6 +141,8 @@ describe('the approval of an environment on Postgres', () => {
 		expect(classifyAccess(candidate, candidate).changes).toEqual([])
 		const sqlite = await snapshotOf(commitOf(SQLITE_CONFIG))
 		expect(classifyAccess(EMPTY_SNAPSHOT, sqlite).changes.filter((change) => change.rule === 'application.database')).toEqual([])
+		// No data moves between two stores: a change back is refused before anything classifies, and no line describes one.
+		expect(classifyAccess(candidate, sqlite).changes.filter((change) => change.rule === 'application.database')).toEqual([])
 	})
 
 	test("a data change is a closer-review line that names the operator's backups; on SQLite it does not", async () => {
@@ -312,6 +316,24 @@ describe('a data-changing migration on a protected environment on Postgres', () 
 		expect([...w.logs.values()].join('\n')).toContain(
 			"environment `prod` keeps its data in its provider's default storage, and this commit's snapshot names `postgres` storage: an environment's storage never changes once published",
 		)
+	})
+
+	test('a plan of a commit that changes the storage is refused in the words the deploy refuses it with', async () => {
+		const w = await world(commitOf(SQLITE_CONFIG))
+		await publish(w)
+		const app = await w.db.registry.getApp('notes')
+		const appEnv = await w.db.registry.getAppEnv('notes', 'prod')
+		if (app === null || appEnv === null) throw new Error('the world has no prod')
+		const read = planCommitReader({ repositories: w.db, provider: provider(w), commits: deps(w).commits ?? memoryCommits() })
+		// The published commit itself plans as before.
+		expect((await read(app, appEnv, COMMIT)).storage).toBeUndefined()
+		w.files = commitOf(POSTGRES_CONFIG)
+		const refused = await read(app, appEnv, COMMIT).then(() => null, (error: unknown) => error)
+		expect(refused).toBeInstanceOf(ControlApiError)
+		expect(refused instanceof ControlApiError ? [refused.httpStatus, refused.message] : null).toEqual([
+			409,
+			"the commit cannot be planned: environment `prod` keeps its data in its provider's default storage, and this commit's snapshot names `postgres` storage: an environment's storage never changes once published (a platform release that cannot read the commit's storage reads the provider's default; upgrade the platform), so deploy a change of storage to a new environment",
+		])
 	})
 
 	test('on the SQLite of the same provider, without an installed barrier, the deploy is still refused', async () => {

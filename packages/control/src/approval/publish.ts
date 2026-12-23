@@ -519,13 +519,19 @@ const storageName = (
  * An environment keeps the storage it was first published with (`AccessSnapshot.storage`): no deploy moves its data
  * between two stores, so a candidate that names another would start the application on an empty one. A Control older than
  * the release that reads a storage reads none from every commit, so this also stops a rolled-back Control from moving a
- * published environment back to its provider's default.
+ * published environment back to its provider's default. Null when the candidate keeps it, or nothing is published yet.
+ * The pull request check and a plan refuse with the same words (`pull-request-check.ts`, `plans/read.ts`).
  */
-function assertStorageKept(candidate: AccessSnapshot, published: ActiveSnapshot, appEnv: AppEnvRow, log: (line: string) => void): void {
-	if (published.runId === null || published.snapshot.storage === candidate.storage) return
-	const refusal = `environment \`${appEnv.env}\` keeps its data in ${storageName(published.snapshot.storage)}, and this commit's snapshot names ${
+export function storageChangeRefusal(candidate: Pick<AccessSnapshot, 'storage'>, published: ActiveSnapshot, env: string): string | null {
+	if (published.runId === null || published.snapshot.storage === candidate.storage) return null
+	return `environment \`${env}\` keeps its data in ${storageName(published.snapshot.storage)}, and this commit's snapshot names ${
 		storageName(candidate.storage)
 	}: an environment's storage never changes once published (a platform release that cannot read the commit's storage reads the provider's default; upgrade the platform), so deploy a change of storage to a new environment`
+}
+
+function assertStorageKept(candidate: AccessSnapshot, published: ActiveSnapshot, appEnv: AppEnvRow, log: (line: string) => void): void {
+	const refusal = storageChangeRefusal(candidate, published, appEnv.env)
+	if (refusal === null) return
 	log(`access: ${refusal}`)
 	throw new StorageChangeRefused(refusal)
 }

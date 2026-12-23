@@ -1023,7 +1023,9 @@ other environment, before the provider prepares anything, and the write maps a r
   On a provider whose default dialect is SQLite, `readAccessSnapshot` reads that file statically with `@fabrika/check`'s
   `applicationTarget` and, when its `database` chooses Postgres, records `storage: 'postgres'` and classifies the
   migrations in Postgres (`snapshotDialect`); a `database` it cannot read refuses the read (`config-unreadable`). Without
-  it nothing changes, the snapshot and its digest included. The first publication on Postgres gets a neutral
+  it nothing changes, the snapshot and its digest included. An environment's storage never changes once published: the
+  deploy, the pull request check and a plan refuse a candidate with another one in the same words
+  (`storageChangeRefusal`, `publish.ts`). The first publication on Postgres gets a neutral
   `application.database` line (`diff.ts`), and a data change's line names the operator's backups. Data views, maintenance,
   restore, import and files relocation answer 409 with `OPERATOR_DATABASE` (`api/data-operation-result.ts`) before any ops
   request; daily backups skip the environment because `dataOperations` is false.

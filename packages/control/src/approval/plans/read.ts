@@ -7,7 +7,7 @@ import { fail } from '../../api/domain'
 import type { AppEnvRow, AppRow, ControlRepositories } from '../../db'
 import type { CommitSource } from '../../github/source/commit-files'
 import { SourceFailure, SourceRateLimited } from '../../github/source/failure'
-import { runningSnapshot } from '../publish'
+import { runningSnapshot, storageChangeRefusal } from '../publish'
 import { AppliedMigrationsChanged, ContractMissing, readAccessSnapshot, snapshotReads, SnapshotRefused } from '../read'
 import { FrameworkReleaseRefused } from '../readers'
 import { type AccessSnapshot, approvedSnapshot } from '../snapshot'
@@ -44,11 +44,16 @@ export function planCommitReader(deps: {
 			})
 			const running = await deps.repositories.runs.getLatestSucceededRunWithSnapshot({ appId: appEnv.app_id, env: appEnv.env })
 			const applied = running === null ? [] : (await runningSnapshot(deps.repositories.runs, running))?.migrations ?? []
-			return await readAccessSnapshot(commit, root, app.id, {
-				settled: approvedSnapshot(appEnv).snapshot.migrations,
+			const published = approvedSnapshot(appEnv)
+			const candidate = await readAccessSnapshot(commit, root, app.id, {
+				settled: published.snapshot.migrations,
 				applied,
 				dialect: deps.provider.applicationDialect ?? 'postgres',
 			})
+			// The deploy refuses a change of storage before it classifies anything, so no plan approves one.
+			const storage = storageChangeRefusal(candidate, published, appEnv.env)
+			if (storage !== null) fail(409, `the commit cannot be planned: ${storage}`)
+			return candidate
 		} catch (error) {
 			if (error instanceof ContractMissing || error instanceof FrameworkReleaseRefused) fail(409, `the commit cannot be planned: ${error.message}`)
 			if (error instanceof SnapshotRefused) fail(409, `the commit cannot be planned: ${error.message}; \`fabrika-check\` names the problems`)

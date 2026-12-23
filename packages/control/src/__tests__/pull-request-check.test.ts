@@ -300,6 +300,27 @@ describe('the access check of a pull request head', () => {
 		}
 	})
 
+	test('a head whose storage differs from the publication is a failure in the words the deploy refuses it with', async () => {
+		const w = await world()
+		// `stage` published on Postgres through Hyperdrive; the head names no storage, as a SQLite config reads.
+		const row = await w.db.registry.getAppEnv('notes', 'stage')
+		const published: unknown = JSON.parse(row?.published_snapshot_json ?? 'null')
+		if (typeof published !== 'object' || published === null) throw new Error('stage is not published')
+		w.sqlite.query(`UPDATE app_envs SET published_snapshot_json = ? WHERE app_id = 'notes' AND env = 'stage'`).run(
+			JSON.stringify({ ...published, storage: 'postgres' }),
+		)
+
+		await job(w, UNCHANGED)
+
+		const stage = w.posted.find((check) => check.input.name.includes('stage'))
+		expect(stage?.input).toMatchObject({ conclusion: 'failure', title: 'The deploy would refuse this commit' })
+		expect(stage?.input.summary).toContain(
+			"environment `stage` keeps its data in `postgres` storage, and this commit's snapshot names its provider's default storage",
+		)
+		const live = w.posted.find((check) => check.input.name.includes('live'))
+		expect(live?.input.conclusion).toBe('success')
+	})
+
 	test('a second delivery of the same head posts nothing; a new baseline replaces the check run the head has', async () => {
 		const w = await world()
 		await job(w, WIDENS)

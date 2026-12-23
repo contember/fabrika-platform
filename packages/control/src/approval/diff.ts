@@ -1214,17 +1214,15 @@ const OPERATOR_BACKUPS = "the platform takes no backup before it, because the en
 /**
  * The storage the application chose in `fabrika.config.ts` (Postgres through Hyperdrive on Cloudflare, ADR-0065). It
  * admits no one, so the line is neutral, but whoever approves should know where the environment's data lives and who
- * backs it up. Control refuses a candidate whose storage differs from the environment's publication before it classifies
- * (`assertStorageKept` in `publish.ts`), for every provider, so the line stands on a first publication.
+ * backs it up. A storage never changes once published: the deploy, the pull request check and a plan refuse a candidate
+ * whose storage differs from the publication before they classify (`storageChangeRefusal` in `publish.ts`), so the line
+ * stands only on a first publication, and no data ever moves between two stores.
  */
 function compareStorage(changes: Changes, baseline: AccessSnapshot, candidate: AccessSnapshot): void {
-	const before = baseline.storage ?? null
-	const after = candidate.storage ?? null
-	if (before === after) return
+	if (candidate.storage !== 'postgres' || baseline.storage === 'postgres') return
 	const application = subjectOf('application', candidate.contract?.app ?? baseline.contract?.app ?? '')
-	const line = after === 'postgres'
-		? `The application keeps its data in Postgres through Hyperdrive, not in its Durable Object's SQLite: ${OPERATOR_BACKUPS}, and Control serves no data operation of it`
-		: "The application's data moves from Postgres back to its Durable Object's SQLite"
+	const line =
+		`The application keeps its data in Postgres through Hyperdrive, not in its Durable Object's SQLite: ${OPERATOR_BACKUPS}, and Control serves no data operation of it`
 	changes.add(application, ...ruled('application.database', [neutral(line)]))
 }
 
