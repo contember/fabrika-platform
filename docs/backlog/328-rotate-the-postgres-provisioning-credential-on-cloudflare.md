@@ -17,6 +17,10 @@ password" and "PUT the Hyperdrive config" keeps the running Worker connected: th
 dead password until the PUT lands, the second may be refused if Hyperdrive checks the origin on PUT. So an operator who
 must rotate the credential (a leak, a policy) cannot.
 
+Until then the only way to a new credential has downtime: delete the environment's Hyperdrive config and deploy, which
+provisions as the first time and resets both roles' passwords (`cloudflare-platform.md`, "When the runtime role no
+longer logs in").
+
 ## Approach / acceptance
 
 A rotation that never leaves the live config without a working password, for example a second runtime role

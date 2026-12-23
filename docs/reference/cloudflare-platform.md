@@ -149,10 +149,22 @@ probes each of them on an account and prints what it found.
   marked, or an unmarked one on a first deploy.
 - **The provisioning URL**, in the application secret (never a variable) that `database.provisioningSecret` names,
   set in Control for the environment. It is the direct connection, not a pooler's (PgBouncer, a provider's "pooled"
-  endpoint), of a role with `CREATEROLE` or a superuser, and it asks for TLS (`sslmode=require` or stricter). Only the
-  runner's own code connects with it: it creates the environment's migration and runtime roles, applies the
-  migrations, and derives each role's password from it. Control refuses a run of an environment that also has a
-  variable of that name, and the runner refuses such a job before the build: variables reach the build sandbox.
+  endpoint), of a role with `CREATEROLE` or a superuser. Only the runner's own code connects with it: it creates the
+  environment's migration and runtime roles, applies the migrations, and derives each role's password from it. Control
+  refuses a run of an environment that also has a variable of that name, and the runner refuses such a job before the
+  build: variables reach the build sandbox. Two rules on its value, each refused before the database is reached, by the
+  secret's name and never its value:
+  - **TLS.** Its `sslmode` is `require`, `verify-ca` or `verify-full` (with `sslrootcert` naming the CA for the last
+    two). An absent `sslmode`, `disable`, `allow` or `prefer` is refused, since the last two fall back to plain text.
+    Every connection of the provisioning (the provisioning role's, the migration role's, the runtime role's login
+    check) passes that mode to Bun.SQL as its `tls` option, which overrides any other TLS parameter of the URL and
+    still reads `sslrootcert` (`provisioningConnector`, `packages/platform-node`). Only a loopback host (`localhost`,
+    `127.0.0.0/8`, `::1`), as the test and local stacks use, may go without; it then connects as its URL says.
+  - **Password length.** Its password is at least 20 characters. Each role's password is `HMAC-SHA-256(password,
+    "fabrika-db-role:<role>")`, and the runtime role's reaches Hyperdrive, so a weak provisioning password could be
+    guessed offline from any one derived password; below 16 characters the check that keeps it out of the Worker's
+    variables (`holdsProvisioningCredential`) would not catch it inside a longer value either. Give the provisioning
+    role a long random password. Zerops generates its own and checks none.
 - **The account token** the installation deploys with needs the permission **Hyperdrive Edit** beside its Workers and
   R2 permissions. A token without it answers 403 on the configs' list.
 
@@ -191,10 +203,33 @@ checks them as data (names, size, no link) and applies them before the applicati
 classifies only `db/migrations/` of the commit: a checkout that ships altered framework migrations is not shown to the
 approver as a data change. Backlog 330 verifies them against the release's known checksums.
 
+**When the runtime role no longer logs in with its derived password.** A later deploy keeps the runtime role's
+password and first checks that `dml_<id>_<hash>` still logs in with the one derived from the provisioning credential.
+When it does not, the deploy is refused before any migration or password change, and the running config keeps working
+with whatever password it holds. Two causes look the same to it:
+
+- **The provisioning credential changed** (a new password, another role). Putting the previous credential back in the
+  secret resumes deploys. Moving to the new one is the second recovery below.
+- **The role's password was changed in the database**, by an operator or by application code: in Postgres a role may
+  always change its own password (`ALTER ROLE CURRENT_USER PASSWORD …`), and nothing the platform grants or revokes
+  prevents it. The running Worker then fails to connect as well, since Hyperdrive still holds the derived one.
+
+Either recovery works for both:
+
+- **Set the role's password back to the derived one.** With the provisioning credential, `ALTER ROLE dml_<id>_<hash>
+  PASSWORD '<derived>'`, where `<derived>` is the base64url (unpadded) HMAC-SHA-256 under the provisioning password of
+  `fabrika-db-role:dml_<id>_<hash>`, for example `P=… R=dml_… bun -e 'console.log(require("node:crypto").createHmac("sha256",
+  process.env.P).update("fabrika-db-role:" + process.env.R).digest("base64url"))'` with `P` read without echo. The next
+  deploy passes the check. This keeps the running config and needs the credential the config was written with.
+- **Delete the Hyperdrive config `<prefix><env>-<app>-database`** with Cloudflare's own tools, then deploy. With no
+  config of that name the deploy is the environment's first provisioning: the schema's marker is this environment's,
+  so it is kept, both roles' passwords are reset to the values the current credential derives, and a new config is
+  created and bound. The application cannot reach the database from the deletion until that deploy's Worker is live.
+  This is also how to move to a new provisioning credential until rotation exists (backlog 328).
+
 **What the platform does not do:** it takes no backups of the database and restores none, offers no Data Studio,
 export or import for the environment, and runs no maintenance barrier; the cluster's own tools do that. Rotating the
-provisioning credential is not supported: a deploy whose credential changed since the config was written is refused
-before it writes anything, and putting the previous credential back resumes deploys. Removing an environment leaves its
+provisioning credential without downtime is not supported (above, and backlog 328). Removing an environment leaves its
 Hyperdrive config `<prefix><env>-<app>-database` on the account (`environment-remains` lists it); delete it with
 Cloudflare's own tools.
 
@@ -206,6 +241,15 @@ Cloudflare's own tools.
   default, which caches reads; the deploy reads the config back and refuses one that does not say caching is disabled.
   A read answers no origin password. The deploy's errors carry the HTTP status and Cloudflare's error codes only,
   because an error body may echo the origin.
+- **Hyperdrive's leg to the origin: TLS, the certificate not checked (not verified).** The deploy sends no origin TLS
+  setting, so the config runs with Cloudflare's default, which as far as we know encrypts but verifies the server's
+  certificate only against a CA uploaded to the account. Whoever can answer for the database's host on that path could
+  take the runtime role's password. The live suite reads the config back and prints its `mtls` setting ("the origin
+  TLS the config reads back with") and refuses a mode other than `require`, `verify-ca` or `verify-full`; it has not run
+  against an account yet. Backlog 332 uploads the database's CA and writes `verify-full`.
+- **The binding hands the Worker Hyperdrive's credential, not the origin's.** The live suite compares, inside the
+  Worker and by SHA-256, the binding's `connectionString` (its password raw and decoded), `user`, `password`, `host`
+  and `database` with the derived runtime password, and expects no match (not verified until it runs).
 - **Pooling is per transaction.** A connection keeps no session state between transactions, so the runtime sends no
   startup parameter and no session `SET`: the schema is the runtime role's default `search_path`, which provisioning
   sets, and a statement-level setting is `set_config(…, true)`. Statements are unprepared. Inside one transaction,
