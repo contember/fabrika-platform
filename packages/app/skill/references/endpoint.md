@@ -500,7 +500,8 @@ export const workloadRows = (
 ## Raw SQL: `sql: 'read'`
 
 Raw SQL is legitimate for a join, a report, an `OR` filter, or a bulk write. Declare it on the endpoint;
-`ctx.sql` exists only there. It runs on Postgres and, on Cloudflare, on SQLite (the rules of each are below).
+`ctx.sql` exists only there. It runs on Postgres and, on Cloudflare over the object's SQLite, on SQLite (the rules of
+each are below).
 
 ```ts src/reports/endpoints.ts
 import { attachment } from '@fabrika/app/contract'

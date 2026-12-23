@@ -187,7 +187,10 @@ INSERT INTO priorities (code, label, rank) VALUES ('low', 'Low', 1), ('normal', 
 ## On Cloudflare: SQLite migrations
 
 An application on Cloudflare (its `fabrika.config.ts` imports `defineApp` from `@fabrika/provider-cloudflare`) writes
-its migrations in SQLite. Its Durable Object applies them when it boots, each file once in name order, in a transaction
+its migrations in SQLite, unless its config chooses Postgres (`database: { kind: 'postgres', … }`, `app-setup.md`): then
+they are Postgres, everything above holds, and the deploy migrates each environment's database, so `fabrika db migrate`
+runs only against a loopback database. Before a migration that changes data there, tell the human that the platform takes
+no backup: the operator's own backups are all that stand behind it. Its Durable Object applies them when it boots, each file once in name order, in a transaction
 of its own, so there is no `fabrika db migrate`; `fabrika db codegen` applies them to an in-memory database and needs
 no URL. The rules above for keys, chains, composite foreign keys, `version` and `created_by` hold unchanged, and the
 database enforces foreign keys.
