@@ -1,16 +1,9 @@
-import { buildRouteTree, createMemoryNavigationAdapter, Router } from '@buzola/router'
-import { BuzolaProvider } from '@buzola/router/react'
 import { describe, expect, test } from 'bun:test'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { RouteError } from '../components/RouteError'
 import { ApiError } from '../lib/api'
 
-const render = (error: Error) =>
-	renderToStaticMarkup(
-		<BuzolaProvider router={new Router({ routes: buildRouteTree([]), adapter: createMemoryNavigationAdapter(), pageRegistry: {} })}>
-			<RouteError error={error} />
-		</BuzolaProvider>,
-	)
+const render = (error: Error) => renderToStaticMarkup(<RouteError error={error} />)
 const page = (httpStatus: number) => render(new ApiError({ type: 'internal', message: 'pg: relation secret_table does not exist', httpStatus }))
 
 describe('the page a failed route shows', () => {

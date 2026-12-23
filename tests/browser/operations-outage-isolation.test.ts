@@ -154,10 +154,13 @@ browserTest(
 
 			await step('Operations recovers after its service restarts', {
 				intent: 'restarting Operations restores the plane without resetting shared platform state',
-				manual: 'Restart the Operations service and return to its overview. Verify that the summary cards load again.',
+				manual:
+					'Return to Operations, which is still unavailable. Restart its service and select "Retry connection". Verify that the summary cards load.',
 			}, async () => {
-				await startOperationsAndWait()
 				await open(`${BASE_URL}/operations`)
+				await expect(byRole('heading', 'Operations is unavailable', { exact: true, level: 1 })).toBeVisible({ timeout: 15_000 })
+				await startOperationsAndWait()
+				await byRole('button', 'Retry connection', { exact: true }).click()
 				await expectOperationsOverview()
 				expect(await operationsWitness()).toEqual(requireWitness(before))
 			})
