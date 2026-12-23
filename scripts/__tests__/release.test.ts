@@ -4,11 +4,13 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { z } from 'zod'
 import { readAppAgentSkill, renderAgentsFile } from '../../packages/app/src/agent-skill'
+import { POSTGRES_DATABASE_SINCE } from '../../packages/provider-cloudflare/src/postgres-gate'
 import { SERVICES_SINCE } from '../../packages/provider-cloudflare/src/service-gate'
 import {
 	assertBumpForward,
 	assertMigrationBookmarkGate,
 	assertPackedImports,
+	assertPostgresGate,
 	assertServicesGate,
 	assertStandaloneCheckout,
 	assertTagMatchesSource,
@@ -29,6 +31,7 @@ import {
 	packedFiles,
 	parseOptions,
 	parseReleaseManifest,
+	POSTGRES_RUNTIME_MARKERS,
 	publishCommand,
 	readPackages,
 	REGISTRY_BACKOFF_MS,
@@ -295,6 +298,51 @@ describe('the services gate (ADR-0097)', () => {
 			`the services gate ${gate} names a release already tagged without the private service's classes`,
 		)
 		await expect(assert('0.9.0-dev.90', withClasses, withClasses)).resolves.toBeUndefined()
+	})
+})
+
+describe('the Postgres gate (ADR-0065 §10)', () => {
+	const tree = (files: Readonly<Record<string, string>>): SourceReader => async (path) => files[path] ?? null
+	const withRuntime = tree(Object.fromEntries(POSTGRES_RUNTIME_MARKERS.map((marker) => [marker.path, `// …\n${marker.text}\n`])))
+	const withoutRuntime = tree({ 'packages/app/package.json': '{ "name": "@fabrika/app" }\n' })
+	const gate = POSTGRES_DATABASE_SINCE
+	const assert = (version: string, source: SourceReader, gateSource: SourceReader | null = null) =>
+		assertPostgresGate({ tag: `v${version}`, version, gate, source, gateSource })
+
+	test("passes this checkout's own validation: its source version is below the gate or ships the runtime", async () => {
+		const root = join(import.meta.dir, '..', '..')
+		const checkout: SourceReader = async (path) => {
+			const file = Bun.file(join(root, path))
+			return (await file.exists()) ? await file.text() : null
+		}
+		const version = z.object({ version: z.string() }).parse(JSON.parse(await readFile(join(root, 'packages', 'app', 'package.json'), 'utf8'))).version
+		await expect(assert(version, checkout)).resolves.toBeUndefined()
+	})
+
+	test('a release at or above the gate without the runtime is refused; one below needs none', async () => {
+		for (const version of [gate, '0.9.0', '1.0.0']) {
+			await expect(assert(version, withoutRuntime)).rejects.toThrow(
+				`v${version} is at or above the Postgres gate ${gate}, but its framework source lacks the Postgres runtime on Cloudflare`,
+			)
+			await expect(assert(version, withRuntime)).resolves.toBeUndefined()
+		}
+		await expect(assert('0.9.0-dev.111', withoutRuntime)).resolves.toBeUndefined()
+	})
+
+	test('a source that drops one marker lacks the runtime', async () => {
+		for (const dropped of POSTGRES_RUNTIME_MARKERS) {
+			const partial = tree(
+				Object.fromEntries(POSTGRES_RUNTIME_MARKERS.filter((marker) => marker !== dropped).map((marker) => [marker.path, marker.text])),
+			)
+			await expect(assert(gate, partial)).rejects.toThrow(`${dropped.path}: ${dropped.text}`)
+		}
+	})
+
+	test('a gate that names a release already tagged without the runtime is refused, so a version check cannot let it through', async () => {
+		await expect(assert('0.9.0-dev.111', withRuntime, withoutRuntime)).rejects.toThrow(
+			`the Postgres gate ${gate} names a release already tagged without the Postgres runtime on Cloudflare`,
+		)
+		await expect(assert('0.9.0-dev.111', withRuntime, withRuntime)).resolves.toBeUndefined()
 	})
 })
 

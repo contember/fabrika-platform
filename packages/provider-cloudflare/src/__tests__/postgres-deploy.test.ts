@@ -1,0 +1,352 @@
+import { type ContractArtifact, contractDigest, FABRIKA_APPLICATION_OBJECT, parseManagedEnvironment } from '@fabrika/auth-core'
+import type { ProvisionApplicationDatabaseInput, ProvisionedApplicationDatabase } from '@fabrika/platform-node'
+import { afterAll, beforeEach, describe, expect, test } from 'bun:test'
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { dirname, join } from 'node:path'
+import { Worker } from 'oblaka-iac'
+import { notesArtifact } from '../../../auth-core/src/__tests__/fixtures/notes-artifact'
+import type { CloudflareAppConfig, CloudflareCollaborators, CommandResult, CommandSpec } from '..'
+import { createCloudflareDeployer, defineApp, generateWranglerConfigs } from '..'
+import { PENDING_HYPERDRIVE_ID } from '../database'
+import { buildPlan } from '../plan'
+import { POSTGRES_DATABASE_SINCE } from '../postgres-gate'
+import type { DatabaseProvisioner } from '../provision-database'
+import { type FakeCloudflareAccount, fakeCloudflareApi } from './helpers/cloudflare-api'
+
+const PROVISIONING = 'postgres://owner:pr%40vision-secret-0123456789@db.example.com:5432/notes_db'
+const RUNTIME = { host: 'db.example.com', port: 5432, database: 'notes_db', user: 'run_notes', password: 'derived-runtime-password' }
+const ENTRY = 'fabrika/entry.generated.ts'
+const EXISTING = 'b'.repeat(32)
+const FRAMEWORK = [{ name: '0001_webhooks.sql', sql: 'CREATE TABLE fabrika_webhook_bindings (id TEXT PRIMARY KEY);' }]
+
+/** The checkout the runner installed: the application's CLI, its built SPA mounts and its migrations. */
+const REPO = await mkdtemp(join(tmpdir(), 'fabrika-postgres-deploy-'))
+const APP_DIR = join(REPO, 'app')
+const linkCli = async (): Promise<void> => {
+	const cli = join(APP_DIR, 'node_modules', '.bin', 'fabrika')
+	await mkdir(dirname(cli), { recursive: true })
+	await writeFile(cli, '')
+}
+await linkCli()
+for (const mount of ['dist/app', 'dist/share']) {
+	await mkdir(join(APP_DIR, mount), { recursive: true })
+	await writeFile(join(APP_DIR, mount, 'index.html'), '<!doctype html>')
+}
+await mkdir(join(APP_DIR, 'db', 'migrations'), { recursive: true })
+await writeFile(join(APP_DIR, 'db', 'migrations', '20260101000000_notes.sql'), 'CREATE TABLE notes (id TEXT PRIMARY KEY);\n')
+
+afterAll(async () => {
+	await rm(REPO, { recursive: true, force: true })
+})
+
+interface Recorded {
+	commands: CommandSpec[]
+	provisioned: ProvisionApplicationDatabaseInput[]
+	logs: string[]
+	/** The application Worker's generated config as `wrangler deploy` read it from disk. */
+	deployed: unknown[]
+	order: string[]
+}
+
+let rec: Recorded
+beforeEach(() => {
+	rec = { commands: [], provisioned: [], logs: [], deployed: [], order: [] }
+})
+
+const DATABASE = { kind: 'postgres', provisioningSecret: 'DATABASE_URL' } as const
+
+/** A checkout's config is plain JavaScript: `database` reaches the deployer whatever its type says. */
+const appConfig = (over: { readonly database?: unknown; readonly pipeline?: CloudflareAppConfig['pipeline']; readonly worker?: Worker } = {}) => {
+	const config = defineApp({
+		id: 'notes',
+		...(over.pipeline === undefined ? {} : { pipeline: over.pipeline }),
+		resources: () => over.worker ?? appWorker(),
+	})
+	return Object.assign(config, { database: 'database' in over ? over.database : DATABASE })
+}
+
+const appWorker = (raw: Record<string, unknown> = {}): Worker => {
+	const worker = new Worker({ dir: '.', workers_dev: false, preview_urls: false, name: 'notes', compatibility_flags: [], bindings: {}, main: ENTRY })
+	Object.assign(worker.options, raw)
+	return worker
+}
+
+const succeeded = (spec: CommandSpec): CommandResult => ({
+	exitCode: 0,
+	stdout: spec.args[0] === 'secret' && spec.args[1] === 'list' ? '[]' : '',
+	stderr: '',
+})
+
+interface FakeDatabase {
+	readonly current?: boolean
+	readonly fails?: Error
+}
+
+const provisioner = (database: FakeDatabase): DatabaseProvisioner => ({
+	provision: async (input): Promise<ProvisionedApplicationDatabase> => {
+		rec.order.push('provision-database')
+		rec.provisioned.push(input)
+		if (database.fails !== undefined) throw database.fails
+		return { schema: 'app_notes', applied: ['fabrika/0001_webhooks.sql'], runtime: RUNTIME, runtimePasswordCurrent: database.current ?? true }
+	},
+	readMigrations: async () => [],
+})
+
+const collaborators = (config: CloudflareAppConfig, account: FakeCloudflareAccount, database: FakeDatabase): CloudflareCollaborators => ({
+	loadConfig: async () => ({ config, cwd: APP_DIR }),
+	readContract: async () => notesArtifact,
+	runCommand: async (spec) => {
+		rec.commands.push(spec)
+		if (spec.command === 'bun' && spec.args.join(' ') === 'install --frozen-lockfile') await linkCli()
+		if (spec.command === 'wrangler' && spec.args[0] === 'deploy') {
+			rec.order.push(`wrangler deploy ${spec.cwd === APP_DIR ? 'application' : 'proxy'}`)
+			if (spec.cwd === APP_DIR) {
+				rec.deployed.push(JSON.parse((await readFile(join(spec.cwd, 'wrangler.jsonc'), 'utf8')).replace(/^\/\*\*[\s\S]*?\*\/\n/, '')))
+			}
+		}
+		return succeeded(spec)
+	},
+	provision: async (input) => {
+		if (input.definition === undefined) throw new Error('nothing to provision')
+		rec.order.push('provision-resources')
+		const { configs } = await generateWranglerConfigs(input.definition, input.env)
+		// What oblaka writes: the application's config beside it (the proxy's lives in this package and is left alone).
+		for (const generated of configs) {
+			if (generated.config.name === 'stage-notes') await writeFile(join(APP_DIR, generated.path), generated.content)
+		}
+		return { wranglerConfigs: [...configs], wranglerConfig: configs[0]?.config ?? {} }
+	},
+	writeOutcome: async () => {},
+	cloudflareApi: fakeCloudflareApi(account),
+	databaseProvisioner: provisioner(database),
+	frameworkMigrations: async () => FRAMEWORK,
+})
+
+interface DeployOptions {
+	readonly config?: CloudflareAppConfig
+	readonly account?: FakeCloudflareAccount
+	readonly database?: FakeDatabase
+	readonly storage?: 'postgres' | null
+	readonly framework?: string
+	readonly approved?: false
+	readonly contract?: ContractArtifact
+	readonly dryRun?: boolean
+	readonly provisioningUrl?: string | null
+	readonly secrets?: Readonly<Record<string, string>>
+	readonly vars?: Readonly<Record<string, string>>
+}
+
+const deploy = (options: DeployOptions = {}) => {
+	const config = options.config ?? appConfig()
+	const contract = options.contract ?? notesArtifact
+	const account = options.account ?? { hyperdrive: [] }
+	return createCloudflareDeployer({ accountId: 'acc-1', apiToken: 'tok-1', collaborators: collaborators(config, account, options.database ?? {}) })({
+		appId: 'notes',
+		env: 'stage',
+		domain: 'stage.example.com',
+		cwd: REPO,
+		configPath: 'app/fabrika.config.ts',
+		secrets: options.secrets ?? {},
+		vars: options.vars ?? {},
+		...(options.provisioningUrl === null ? {} : { databaseProvisioningUrl: options.provisioningUrl ?? PROVISIONING }),
+		managedEnvironment: parseManagedEnvironment({ FABRIKA_IAM_ISSUER: 'https://iam.example.com' }),
+		...(options.approved === false ? {} : {
+			approved: {
+				kind: 'contract' as const,
+				contract,
+				contractDigest: contractDigest(contract),
+				framework: options.framework ?? POSTGRES_DATABASE_SINCE,
+				checker: POSTGRES_DATABASE_SINCE,
+				...(options.storage === null ? {} : { storage: options.storage ?? 'postgres' }),
+			},
+		}),
+		dryRun: options.dryRun ?? false,
+		signal: new AbortController().signal,
+		log: (line) => {
+			rec.logs.push(line)
+		},
+	})
+}
+
+const failure = (result: Awaited<ReturnType<typeof deploy>>): string =>
+	result.steps.flatMap((step) => step.error === undefined ? [] : [step.error]).join('\n')
+
+const refusal = async (options: DeployOptions): Promise<string> =>
+	deploy(options).then((result) => failure(result), (error: unknown) => (error instanceof Error ? error.message : String(error)))
+
+describe('a Postgres environment deploys', () => {
+	test('migrates and writes its Hyperdrive config between provisioning and the Worker, which binds it with Smart Placement', async () => {
+		const account: FakeCloudflareAccount = { hyperdrive: [], hyperdriveWrites: [] }
+		const result = await deploy({ account })
+		expect(failure(result)).toBe('')
+		expect(result.steps.map((step) => step.id)).toEqual(['check', 'provision-resources', 'provision-database', 'deploy-worker'])
+		expect(rec.order).toEqual(['provision-resources', 'provision-database', 'wrangler deploy application', 'wrangler deploy proxy'])
+		const created = account.hyperdrive?.[0]
+		expect(created?.name).toBe('stage-notes-database')
+		expect(account.hyperdriveWrites?.[0]?.body).toEqual({
+			name: 'stage-notes-database',
+			origin: { scheme: 'postgres', ...RUNTIME },
+			caching: { disabled: true },
+		})
+		expect(rec.deployed).toHaveLength(1)
+		expect(rec.deployed[0]).toMatchObject({
+			hyperdrive: [{ binding: 'FABRIKA_DATABASE', id: created?.id }],
+			placement: { mode: 'smart' },
+		})
+	})
+
+	test("asks the application's CLI for the Postgres entry, and runs the platform's provisioning, never the checkout's `db migrate`", async () => {
+		await deploy()
+		const lines = rec.commands.map((spec) => [spec.command.endsWith('fabrika') ? 'fabrika' : spec.command, ...spec.args].join(' '))
+		expect(lines).toContain('fabrika app build --provider=cloudflare --config=fabrika.config.ts --database=postgres')
+		expect(lines.some((line) => line.includes('db migrate'))).toBe(false)
+		// No command of the deploy carries the provisioning URL, in its argv or its environment.
+		expect(JSON.stringify(rec.commands)).not.toContain('vision-secret')
+		expect(rec.logs.join('\n')).not.toContain('vision-secret')
+	})
+
+	test('provisions a first environment with its marker and a reset runtime password, and a later one keeping it', async () => {
+		await deploy()
+		expect(rec.provisioned[0]).toMatchObject({
+			provisioningUrl: PROVISIONING,
+			appId: 'notes',
+			environment: { installation: 'iam.example.com', app: 'notes', environment: 'stage' },
+			firstProvisioning: true,
+			migrationsDirectory: join(APP_DIR, 'db', 'migrations'),
+			runtimePassword: 'reset',
+		})
+		expect(rec.provisioned[0]?.framework?.bundle).toBe('fabrika')
+		expect(rec.provisioned[0]?.framework?.migrations.length).toBeGreaterThan(0)
+		const account: FakeCloudflareAccount = {
+			hyperdrive: [{ id: EXISTING, name: 'stage-notes-database', caching: { disabled: true } }],
+			hyperdriveWrites: [],
+		}
+		const result = await deploy({ account })
+		expect(failure(result)).toBe('')
+		expect(rec.provisioned[1]).toMatchObject({ firstProvisioning: false, runtimePassword: 'keep' })
+		expect(account.hyperdriveWrites?.map(({ method, id }) => [method, id])).toEqual([['PUT', EXISTING]])
+		expect(rec.deployed.at(-1)).toMatchObject({ hyperdrive: [{ binding: 'FABRIKA_DATABASE', id: EXISTING }] })
+	})
+
+	test('a runtime password that no longer derives from the credential leaves the running config alone and fails before the Worker', async () => {
+		const account: FakeCloudflareAccount = {
+			hyperdrive: [{ id: EXISTING, name: 'stage-notes-database', caching: { disabled: true } }],
+			hyperdriveWrites: [],
+		}
+		const result = await deploy({ account, database: { current: false } })
+		expect(failure(result)).toContain('Rotating the provisioning credential is not supported yet')
+		expect(account.hyperdriveWrites).toEqual([])
+		expect(rec.order).not.toContain('wrangler deploy application')
+	})
+
+	test('a failed provisioning deploys nothing, and its error is what the provisioner said', async () => {
+		const result = await deploy({ database: { fails: new Error('provision-database: schema app_notes belongs to "x/notes@prod"') } })
+		expect(failure(result)).toContain('belongs to')
+		expect(rec.order).not.toContain('wrangler deploy application')
+	})
+
+	test('a dry run writes nothing and carries the pending id', async () => {
+		const account: FakeCloudflareAccount = { hyperdrive: [], hyperdriveWrites: [] }
+		const result = await deploy({ account, dryRun: true })
+		expect(failure(result)).toBe('')
+		expect(rec.provisioned).toEqual([])
+		expect(account.hyperdriveWrites).toEqual([])
+		expect(rec.logs.join('\n')).toContain('[dry-run] would write the Hyperdrive config stage-notes-database')
+	})
+
+	test('a Postgres environment gets no ops channel (D3)', async () => {
+		const result = await deploy()
+		expect(failure(result)).toBe('')
+		const vars: unknown = typeof rec.deployed[0] === 'object' && rec.deployed[0] !== null ? Reflect.get(rec.deployed[0], 'vars') : undefined
+		expect(typeof vars === 'object' && vars !== null && FABRIKA_APPLICATION_OBJECT in vars).toBe(false)
+	})
+})
+
+describe('what a Postgres deploy refuses before anything runs', () => {
+	test('a storage Control approved that the config does not declare, in both directions', async () => {
+		expect(await refusal({ config: appConfig({ database: undefined }) })).toContain('Control approved Postgres for this environment')
+		expect(await refusal({ storage: null })).toContain('declares a Postgres `database`, and Control approved none')
+	})
+
+	test('an application below the gate', async () => {
+		expect(await refusal({ framework: '0.9.0-dev.111' })).toContain('which an application on framework 0.9.0-dev.111 cannot run on Cloudflare')
+	})
+
+	test('a malformed database field', async () => {
+		expect(await refusal({ config: appConfig({ database: { kind: 'postgres', provisioningSecret: 'DATABASE_URL', url: 'x' } }) })).toContain(
+			"the config's `database` is not",
+		)
+	})
+
+	test('the provisioning secret declared for the Worker, or its value under another name', async () => {
+		expect(await refusal({ config: appConfig({ pipeline: { secrets: ['DATABASE_URL'] } }), secrets: { DATABASE_URL: PROVISIONING } })).toContain(
+			"`DATABASE_URL` holds the database's provisioning URL",
+		)
+		const copied = await refusal({ config: appConfig({ pipeline: { vars: ['PG'] } }), vars: { PG: PROVISIONING } })
+		expect(copied).toContain("`PG` holds the database's provisioning URL or its password")
+		expect(copied).not.toContain('vision-secret')
+		const workerVar = await refusal({ config: appConfig({ worker: appWorker({ vars: { PASSWORD: 'pr@vision-secret-0123456789' } }) }) })
+		expect(workerVar).toContain('`PASSWORD` holds')
+	})
+
+	test('a provisioning secret with no value for the environment', async () => {
+		expect(await refusal({ provisioningUrl: null })).toContain('the application secret `DATABASE_URL` (`database.provisioningSecret`) is not set')
+	})
+
+	test('an authored Hyperdrive binding or placement', async () => {
+		for (const raw of [{ hyperdrive: [{ binding: 'DB', id: 'c'.repeat(32) }] }, { placement: { mode: 'smart' } }]) {
+			expect(await refusal({ config: appConfig({ worker: appWorker(raw) }) })).toContain('which the platform writes for an environment on Postgres')
+		}
+	})
+
+	test('a private service beside Postgres (D4)', async () => {
+		const contract: ContractArtifact = {
+			...notesArtifact,
+			services: {
+				render: { image: `registry.example.com/render@sha256:${'a'.repeat(64)}`, port: 8080, vcpu: 0.25, memoryMib: 256, maxInstances: 1, egress: [] },
+			},
+		}
+		expect(await refusal({ contract })).toContain('the private service `render`, which an environment on Postgres does not run yet')
+	})
+})
+
+describe('what every Cloudflare application deploy refuses', () => {
+	test('the account token declared as its own secret or variable, a local deploy included', async () => {
+		for (const pipeline of [{ secrets: ['CLOUDFLARE_API_TOKEN'] }, { vars: ['CLOUDFLARE_API_TOKEN'] }]) {
+			const config = appConfig({ database: undefined, pipeline })
+			expect(await refusal({ config, storage: null })).toContain('`CLOUDFLARE_API_TOKEN` is the name of the account token')
+			expect(await refusal({ config, approved: false })).toContain('`CLOUDFLARE_API_TOKEN` is the name of the account token')
+		}
+	})
+
+	test('a contract that owns its database (ADR-0098 rule 8)', async () => {
+		const contract: ContractArtifact = { ...notesArtifact, database: 'owned' }
+		expect(await refusal({ config: appConfig({ database: undefined }), storage: null, contract })).toContain('`database: owned`')
+	})
+
+	test('an authored Hyperdrive binding or placement on SQLite, which only the platform writes', async () => {
+		for (const raw of [{ hyperdrive: [{ binding: 'DB', id: 'c'.repeat(32) }] }, { placement: { mode: 'smart' } }]) {
+			const result = await refusal({ config: appConfig({ database: undefined, worker: appWorker(raw) }), storage: null })
+			expect(result).toContain('which only the platform writes, and only into the application Worker of an environment on Postgres')
+		}
+	})
+})
+
+describe('the plan', () => {
+	const worker = appWorker()
+	test('an environment on SQLite plans exactly as before', () => {
+		const config = defineApp({ id: 'notes', resources: () => worker })
+		expect(buildPlan(config, worker, { regeneratesEntry: true })).toEqual(buildPlan(config, worker, { regeneratesEntry: true }, false))
+		expect(buildPlan(config, worker, { regeneratesEntry: true }).map((step) => step.id)).toEqual(['check', 'provision-resources', 'deploy-worker'])
+	})
+
+	test("a Postgres environment's step comes right after provisioning", () => {
+		const config = defineApp({ id: 'notes', resources: () => worker })
+		expect(buildPlan(config, worker, null, true).map((step) => step.kind)).toEqual(['provision-resources', 'provision-database', 'deploy-worker'])
+	})
+
+	test('the pending id is no Hyperdrive id a config is ever created with', () => {
+		expect(PENDING_HYPERDRIVE_ID).toBe('0'.repeat(32))
+	})
+})

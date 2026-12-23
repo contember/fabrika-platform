@@ -468,3 +468,67 @@ PostgresApplicationMigrations.migrate(provisioningUrl, migrations?, options?: Po
   - Through PgBouncer:
     - `test:pooler`: 194 pass, 0 fail, 0 skip on 18;
     - on 17, 67 pass (`hyperdrive.test.ts` only).
+
+### WU5 (2026-12-23, branch `hd/wu5`)
+
+Done in `packages/provider-cloudflare` and `scripts/release.ts`.
+
+- **Build half.** For a job whose approved access says `storage: 'postgres'` the build copies the application's
+  `db/migrations/*.sql` (top level, regular files) to `postgres/app/` and writes the framework's
+  `FRAMEWORK_MIGRATIONS` to `postgres/framework/`, both beside the application directory, never in it
+  (`src/postgres-bundle.ts`, layout in `build-manifest.ts`). The framework's migrations come from the `@fabrika/db` that
+  the application's own `@fabrika/app` resolves, at the application's pin (ADR-0062), imported in the sandbox and
+  checked as data. The manifest records `database: { kind, provisioningSecret, migrations: { app, framework } }`. The
+  check step passes `--database=postgres` to `fabrika app build` only for such a job. A mismatch between the approved
+  storage and the config's `database` is refused in both directions, in the build and again in the deploy.
+- **`provision-database`** (`src/provision-database.ts`), after `provision-resources`, before any D1 `migrate` and
+  `deploy-worker`. It reads the provisioning URL by the name `database.provisioningSecret` from the run's values
+  (`CloudflareDeployRun.databaseProvisioningUrl`, set by `deploySource`), refuses a deploy without it before any step,
+  checks the copied files against the manifest's lists, and calls `provisionApplicationDatabase` (loaded with a dynamic
+  import, so nothing else of the deployer loads Bun.SQL). The schema marker's installation is the host of
+  `FABRIKA_IAM_ISSUER`. `firstProvisioning` is "no Hyperdrive config of that name exists".
+- **Password order.** No config yet: `runtimePassword: 'reset'`, then POST. A config exists: `keep`, then PUT with the
+  password the role already has. When `runtimePasswordCurrent` is false (the provisioning credential was rotated), the
+  deploy is refused after the migrations and before any write, so both sides keep the old, working password. This
+  settles WU3's open item 1 without depending on whether Hyperdrive validates the origin on PUT.
+- **Hyperdrive config** `<prefix><env>-<app>-database` (`src/database.ts`): list, POST or PUT by id with
+  `caching: { disabled: true }`, then a GET read-back that must show caching disabled. Errors carry the HTTP status
+  and Cloudflare error codes only (`cloudflareEnvelope`'s new `codesOnly`). The composition writes
+  `hyperdrive: [{ binding: 'FABRIKA_DATABASE', id: '0'×32 }]` and `placement: { mode: 'smart' }` into the application
+  Worker; `provision-database` rewrites the generated application config with the real id, and `deploy-worker`
+  refuses a non-dry run without it. `bounds.ts` admits `hyperdrive`/`placement` only in exactly that form on the
+  application Worker of a Postgres environment; the manifest's `WORKER_OPTIONS` and `BUILD_RESOURCE_KINDS` stay
+  closed. oblaka 0.0.23 passes both raw `Config` keys through (`resource-processor.ts` spreads the Worker's options).
+- **Gate.** `POSTGRES_DATABASE_SINCE = '0.9.0-dev.112'` (source version is dev.110; WU1 ships as dev.111) in the
+  import-free `src/postgres-gate.ts`, `servesPostgresDatabase` in `contract-support.ts`. The deploy refuses a Postgres
+  job below it or without a named release. `release:validate` asserts it with `assertPostgresGate` and the markers
+  the coordinator fixed, **which WU4 must ship**:
+  `packages/app/package.json` containing `"./cloudflare-postgres"`, and `packages/app/src/cloudflare-postgres.ts`
+  containing `export class FabrikaJobObject`. `scripts/__tests__/release.test.ts` covers a release at or above the gate
+  without them, a dropped marker, a gate naming a release tagged without them (the review blocker), and this checkout.
+- **Refusals.** The provisioning secret's name in `pipeline.secrets`/`vars`, a Worker var or binding; its value, or its
+  password raw or percent-decoded (exact, or as a substring from 16 characters), under any other secret, var or Worker
+  var. `CLOUDFLARE_API_TOKEN` in `pipeline.secrets`/`vars` for every application deploy, the local one included,
+  before the declared values are read. An `owned` contract on every Cloudflare application deploy (ADR-0098 rule 8). A
+  private service beside Postgres (D4). An authored `hyperdrive`/`placement`.
+- **D3.** A Postgres environment gets no ops row.
+- **`environment-remains`** also lists Hyperdrive configs. A 403 there reads as none: the config holds no data, and a
+  token that cannot read Hyperdrive cannot write a config through a deploy either; every other failure is no answer.
+- **Dependencies.** `provider-cloudflare` → `@fabrika/platform-node` and `@fabrika/db` (both already in the runner
+  image's workspace), with tsconfig references. Control's `./runner` graph reaches `database.ts` only, which imports
+  neither.
+- **Tests.** `database.test.ts`, `postgres-deploy.test.ts`, `postgres-isolated.test.ts` (fakes), and
+  `provision-database.postgres.test.ts` against real Postgres: first provisioning with the marker and the role's
+  `search_path`, a later PUT that still logs in, a rotated credential refused with the old config still logging in, a
+  foreign marker refused before any Hyperdrive write.
+
+**WU8 must verify live:** the Hyperdrive REST shapes (list paging and `result_info`, POST and PUT bodies, whether a PUT
+needs the whole body including the password, the GET read-back showing `caching.disabled`, the error codes); whether
+create/PUT validates the origin connection; the token permission name (Hyperdrive Edit) and that a token without it
+answers 403 on the list; that the pinned wrangler accepts the `hyperdrive` entry and `placement: { mode: 'smart' }` from
+`wrangler.jsonc` with `--no-bundle`; that an all-zero id is never needed live (only dry runs carry it).
+
+**Deviations.** `servesPostgresDatabase` sits in `contract-support.ts`, which WU6 may also touch. The binding name
+`FABRIKA_DATABASE` is defined in `src/database.ts` (`CLOUDFLARE_DATABASE_BINDING`) until WU4's `@fabrika/app/build`
+exports one. The installation in the marker is the IAM issuer's host, so a local deploy without the issuer writes a
+different marker than the runner and is refused on that schema. No package CLAUDE.md was updated (WU7).

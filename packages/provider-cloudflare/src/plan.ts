@@ -1,7 +1,7 @@
 import { Worker } from 'oblaka-iac'
 import type { CloudflareAppConfig } from './authoring'
 
-export type CloudflareStepKind = 'build' | 'check' | 'provision-resources' | 'migrate' | 'deploy-worker' | 'reconcile-schema'
+export type CloudflareStepKind = 'build' | 'check' | 'provision-resources' | 'provision-database' | 'migrate' | 'deploy-worker' | 'reconcile-schema'
 
 /** The steps that change neither data nor any Worker: the build and the checks run locally, and provisioning only adds resources. */
 const UNTOUCHING_STEPS: ReadonlySet<string> = new Set(['build', 'check', 'provision-resources'])
@@ -58,12 +58,14 @@ const ENTRY_BUILD = '`fabrika app build --provider=cloudflare`'
 /**
  * `checks`: an application deploy Control approved, which the check step checks before any resource is touched; null for
  * a local or a platform deploy. With `regeneratesEntry` the release pins the generated entry, which that step regenerates
- * after the tests.
+ * after the tests. `provisionsDatabase`: the environment runs on Postgres through Hyperdrive, so `provision-database`
+ * migrates it and writes its Hyperdrive config after the resources are provisioned and before any Worker deploys.
  */
 export const buildPlan = (
 	config: CloudflareAppConfig,
 	worker: Worker,
 	checks: { readonly regeneratesEntry: boolean } | null,
+	provisionsDatabase = false,
 ): readonly CloudflareStep[] => {
 	const steps: CloudflareStep[] = []
 
@@ -83,6 +85,14 @@ export const buildPlan = (
 	}
 
 	steps.push({ id: 'provision-resources', kind: 'provision-resources', description: 'Provision Cloudflare resources via oblaka' })
+
+	if (provisionsDatabase) {
+		steps.push({
+			id: 'provision-database',
+			kind: 'provision-database',
+			description: "Migrate the Postgres database with the bundle's migrations and write its Hyperdrive config",
+		})
+	}
 
 	for (const database of findMigratableDatabases(worker)) {
 		steps.push({
