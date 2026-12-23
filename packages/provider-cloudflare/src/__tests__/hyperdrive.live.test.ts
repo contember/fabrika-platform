@@ -1,0 +1,415 @@
+// What an application on Postgres through Hyperdrive relies on of Cloudflare and of the operator's Postgres (ADR-0065
+// §10), probed against a REAL account and a REAL cluster.
+//
+// Opt-in, the convention of the other live suites: configure it and it runs, leave it unconfigured and it skips with a
+// message saying what to set and what the run does.
+//
+//   FABRIKA_LIVE_CF_ACCOUNT_ID=<account id> FABRIKA_LIVE_CF_API_TOKEN=<an installation's account token> \
+//   FABRIKA_LIVE_HYPERDRIVE_POSTGRES_URL=<the direct, non-pooler URL of a role with CREATEROLE, over TLS> \
+//     bun test packages/provider-cloudflare/src/__tests__/hyperdrive.live.test.ts
+//
+// Optional: FABRIKA_LIVE_CF_API_TOKEN_WITHOUT_HYPERDRIVE, a token of the same account without "Hyperdrive Edit", checks
+// that the list answers 403 to it.
+//
+// WHAT IT DOES TO THE ACCOUNT AND THE CLUSTER. Under one fresh run id it creates, and deletes again however the run ends:
+// the application's schema and two roles (`app_<id>`, `run_<id>`) in the cluster; two Hyperdrive configs
+// (`fabrika-live-hd-<run>-…`); an R2 bucket; and a Worker built from `@fabrika/app`'s `cloudflare-postgres-fixture` by
+// `fabrika app build --database=postgres`, bound as a deploy binds it (Hyperdrive, Smart Placement, the job object), on
+// workers.dev. It touches nothing it did not create.
+//
+// WHAT IT VERIFIES. The Hyperdrive REST shapes the deploy uses (the paged list, POST, PUT by id, the read-back with caching
+// disabled, the error answers), whether a write checks the origin, whether a PUT needs the whole body, the token
+// permission; that the pinned wrangler deploys `hyperdrive` and `placement: { mode: 'smart' }`; the provisioning over
+// TLS as a CREATEROLE role; and from inside the Worker: the runtime role's `search_path` across fresh pooled connections,
+// a transaction over several awaits, `set_config(…, true)` leaving nothing behind, the lease fence's pid and the cancel by
+// it, the application booting and its job object's startup repair writing to Postgres. It prints the per-request client
+// latency it measured.
+//
+// The token and both URLs are read here and passed to the clients only. They are never logged, never asserted on, and
+// never in a message: a failed command prints its exit code and stderr, which wrangler writes without them.
+
+import { CLOUDFLARE_DATABASE_BINDING } from '@fabrika/app/build'
+import { parseEncodedArtifact } from '@fabrika/app/contract'
+import { canonicalArtifactDigest, contractWorkloads, workloadKeyVariable } from '@fabrika/auth-core'
+import { FRAMEWORK_MIGRATION_BUNDLE, FRAMEWORK_MIGRATIONS } from '@fabrika/db/migrations'
+import { dropApplicationDatabase, provisionApplicationDatabase } from '@fabrika/platform-node'
+import { SQL } from 'bun'
+import { describe, expect, test } from 'bun:test'
+import { cpSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { join, resolve } from 'node:path'
+import { findHyperdriveConfig, hyperdriveConfigs, PENDING_HYPERDRIVE_ID, SMART_PLACEMENT, writeHyperdriveConfig } from '../database'
+import { CF_API, cloudflareResult, type WorkerSecretsOptions } from '../worker-secrets'
+import type { HyperdriveProbeReport } from './helpers/hyperdrive-probe'
+
+const ACCOUNT_VAR = 'FABRIKA_LIVE_CF_ACCOUNT_ID'
+const TOKEN_VAR = 'FABRIKA_LIVE_CF_API_TOKEN'
+const URL_VAR = 'FABRIKA_LIVE_HYPERDRIVE_POSTGRES_URL'
+const NARROW_TOKEN_VAR = 'FABRIKA_LIVE_CF_API_TOKEN_WITHOUT_HYPERDRIVE'
+
+function readLive(env: NodeJS.ProcessEnv) {
+	const accountId = env[ACCOUNT_VAR]
+	const apiToken = env[TOKEN_VAR]
+	const provisioningUrl = env[URL_VAR]
+	if (!accountId || !apiToken || !provisioningUrl) return null
+	return { accountId, apiToken, provisioningUrl, narrowToken: env[NARROW_TOKEN_VAR] ?? '' }
+}
+
+const live = readLive(process.env)
+
+export const skipReason = `skipped: set ${ACCOUNT_VAR}, ${TOKEN_VAR} (an account API token with Workers Scripts, R2 and Hyperdrive Edit) and `
+	+ `${URL_VAR} (the direct, non-pooler URL of a Postgres role with CREATEROLE, over TLS) to deploy a throwaway application on `
+	+ 'Postgres through Hyperdrive — it creates a schema and roles, two Hyperdrive configs, an R2 bucket and a Worker, and deletes them again'
+
+if (live === null) {
+	console.warn(`hyperdrive.live.test.ts ${skipReason}`)
+}
+
+const RUN = `${Date.now().toString(36)}${Math.floor(Math.random() * 36 ** 4).toString(36)}`
+const PREFIX = `fabrika-live-hd-${RUN}`
+/** The application id: lower-case letters and digits, so its schema is `app_<id>`. */
+const APP = `hdlive${RUN}`
+const SCHEMA = `app_${APP}`
+const ENVIRONMENT = 'live'
+const STEP_MS = 120_000
+const REPO = resolve(import.meta.dir, '..', '..', '..', '..')
+const FIXTURE = join(REPO, 'packages', 'app', 'src', '__tests__', 'cloudflare-postgres-fixture')
+const CLI = join(REPO, 'packages', 'cli', 'src', 'index.ts')
+const WRANGLER = join(REPO, 'packages', 'provider-cloudflare', 'node_modules', '.bin', 'wrangler')
+const PROBE = join(import.meta.dir, 'helpers', 'hyperdrive-probe.ts')
+
+const signal = (): AbortSignal => AbortSignal.timeout(STEP_MS)
+
+/** The copy's own vocabulary: a fixed id, where the fixture derives one per process for its suites. */
+const VOCABULARY = `import { defineVocabulary } from '@fabrika/app/contract'
+export const CFPG_APP = '${APP}'
+export const vocabulary = defineVocabulary({
+	app: CFPG_APP,
+	dimensions: { workspace: {}, note: { in: 'workspace' } },
+	actions: { 'notes.read': 'Read notes', 'notes.write': 'Write notes', 'notes.ping': 'Ping the notes anyone may' },
+	roles: { editor: { grants: ['notes.read', 'notes.write'] } },
+})
+`
+
+/** One world for the whole isolate: the fixture registers one per test. */
+const WORLD = `import { defineDeps } from '@fabrika/app/implement'
+export interface CfpgWorld { readonly runs: { readonly job: string; readonly notes: number }[]; hold?: () => Promise<void> }
+export const WORLD_VARIABLE = 'CFPG_WORLD'
+const world: CfpgWorld = { runs: [] }
+export const registerWorld = (_world: CfpgWorld): string => 'live'
+export const cfpgDeps = defineDeps(() => world)
+`
+
+const APPLICATION = `import { serve } from '@fabrika/app/implement'
+import { scoped } from '@fabrika/db'
+import { contract } from '../fabrika.contract'
+import { tables } from './db/tables'
+import { cfpgDeps } from './world'
+export default serve(contract, { database: scoped(tables), deps: cfpgDeps })
+`
+
+const CONFIG = `import { defineApp } from '@fabrika/provider-cloudflare'
+export default defineApp({ id: '${APP}', database: { kind: 'postgres', provisioningSecret: 'LIVE_DATABASE_URL' } })
+`
+
+/**
+ * The deployed module: the generated entry, with an IAM stand-in (no workload token is minted, so no job runs to its end;
+ * the startup repair and the leases need none) and one probe route, which answers only to the proxy secret.
+ */
+const LIVE_ENTRY = `import entry, { FabrikaApplication as JobObject, FabrikaService, FabrikaServiceEgress } from './fabrika/entry.generated'
+import { hyperdriveProbe } from ${JSON.stringify(PROBE)}
+const iam = { getJwks: async () => ({ keys: [] }), mintFromKey: async () => { throw new Error('the live test mints no workload token') } }
+const withIam = (env) => ({ ...env, IAM: iam })
+export class FabrikaApplication extends JobObject { constructor(state, env) { super(state, withIam(env)) } }
+export { FabrikaService, FabrikaServiceEgress }
+export default {
+	async fetch(request, env, ctx) {
+		if (new URL(request.url).pathname === '/__live/probe') {
+			if (request.headers.get('x-live-probe') !== env.FABRIKA_PROXY_SECRET) return new Response(null, { status: 404 })
+			return Response.json(await hyperdriveProbe(env.${CLOUDFLARE_DATABASE_BINDING}.connectionString, '${SCHEMA}'))
+		}
+		return entry.fetch(request, withIam(env), ctx)
+	},
+	scheduled: (controller, env, ctx) => entry.scheduled(controller, withIam(env), ctx),
+}
+`
+
+interface Command {
+	readonly exitCode: number
+	readonly stdout: string
+	readonly stderr: string
+}
+
+const run = (args: readonly string[], cwd: string, env: Readonly<Record<string, string>>): Command => {
+	const result = Bun.spawnSync([...args], {
+		cwd,
+		env: { PATH: process.env['PATH'] ?? '', HOME: process.env['HOME'] ?? '', ...env },
+		stdout: 'pipe',
+		stderr: 'pipe',
+	})
+	return { exitCode: result.exitCode, stdout: result.stdout.toString(), stderr: result.stderr.toString() }
+}
+
+const succeeded = (what: string, command: Command): Command => {
+	if (command.exitCode !== 0) throw new Error(`${what}: exit ${command.exitCode}\n${command.stderr.slice(-2000)}`)
+	return command
+}
+
+const field = (value: unknown, key: string): unknown => (typeof value === 'object' && value !== null ? Reflect.get(value, key) : undefined)
+
+const median = (values: readonly number[]): number => [...values].sort((a, b) => a - b)[Math.floor(values.length / 2)] ?? Number.NaN
+
+const percentile95 = (values: readonly number[]): number =>
+	[...values].sort((a, b) => a - b)[Math.min(values.length - 1, Math.ceil(values.length * 0.95) - 1)] ?? Number.NaN
+
+/** The message of what `work` threw, or `'none'`; a write that should be refused may also be accepted, and both are facts. */
+const outcome = async (work: () => Promise<unknown>): Promise<string> =>
+	work().then(() => 'accepted', (error: unknown) => (error instanceof Error ? error.message : String(error)))
+
+async function eventually<T>(read: () => Promise<T>, done: (value: T) => boolean, timeoutMs: number): Promise<T> {
+	const deadline = Date.now() + timeoutMs
+	for (;;) {
+		const value = await read()
+		if (done(value) || Date.now() > deadline) return value
+		await Bun.sleep(2_000)
+	}
+}
+
+describe.skipIf(live === null)('an application on Postgres through Hyperdrive, against a real account and cluster', () => {
+	const { accountId, apiToken, provisioningUrl, narrowToken } = live ?? { accountId: '', apiToken: '', provisioningUrl: '', narrowToken: '' }
+	const api: WorkerSecretsOptions = { accountId, apiToken, fetch: (url, init) => globalThis.fetch(url, init) }
+	const configsUrl = `${CF_API}/accounts/${encodeURIComponent(accountId)}/hyperdrive/configs`
+	const wranglerEnv = { CLOUDFLARE_API_TOKEN: apiToken, CLOUDFLARE_ACCOUNT_ID: accountId, WRANGLER_SEND_METRICS: 'false' }
+	const admin = (): SQL => new SQL({ url: provisioningUrl, adapter: 'postgres', max: 1 })
+
+	test('provisions, binds, deploys and serves, then removes everything it created', async () => {
+		const configs: string[] = []
+		let bucket: string | null = null
+		let worker: string | null = null
+		let provisioned = false
+		const root = mkdtempSync(join(import.meta.dir, '.tmp-hyperdrive-live-'))
+		try {
+			// ─── The cluster: TLS, CREATEROLE ─────────────────────────────────────
+			const sql = admin()
+			try {
+				const [connection] = await sql.unsafe('select ssl, version from pg_stat_ssl where pid = pg_backend_pid()')
+				const [role] = await sql.unsafe('select rolcreaterole, rolsuper from pg_roles where rolname = current_user')
+				console.info(`hyperdrive.live: the provisioning connection: TLS ${String(field(connection, 'ssl'))} (${String(field(connection, 'version'))})`)
+				console.info(
+					`hyperdrive.live: the provisioning role: CREATEROLE ${String(field(role, 'rolcreaterole'))}, superuser ${String(field(role, 'rolsuper'))}`,
+				)
+				expect(field(connection, 'ssl')).toBe(true)
+				expect(field(role, 'rolcreaterole') === true || field(role, 'rolsuper') === true).toBe(true)
+			} finally {
+				await sql.close()
+			}
+
+			// ─── Provisioning, as `provision-database` runs it ────────────────────
+			provisioned = true
+			const database = await provisionApplicationDatabase({
+				provisioningUrl,
+				appId: APP,
+				environment: { installation: 'live.invalid', app: APP, environment: ENVIRONMENT },
+				firstProvisioning: true,
+				migrationsDirectory: join(FIXTURE, 'db', 'migrations'),
+				framework: { bundle: FRAMEWORK_MIGRATION_BUNDLE, migrations: FRAMEWORK_MIGRATIONS },
+				runtimePassword: 'reset',
+			})
+			expect(database.schema).toBe(SCHEMA)
+			expect(database.runtimePasswordCurrent).toBe(true)
+			const origin = database.runtime
+
+			// ─── The Hyperdrive REST shapes ───────────────────────────────────────
+			const listed = await hyperdriveConfigs(api, signal())
+			console.info(`hyperdrive.live: the account lists ${listed.length} Hyperdrive config(s)`)
+			const rejected = await outcome(() => hyperdriveConfigs({ ...api, apiToken: 'not-a-token' }, signal()))
+			console.info(`hyperdrive.live: the list with an invalid token: ${rejected}`)
+			expect(rejected).not.toBe('accepted')
+			if (narrowToken !== '') {
+				const narrow = await outcome(() => hyperdriveConfigs({ ...api, apiToken: narrowToken }, signal()))
+				console.info(`hyperdrive.live: the list with a token without Hyperdrive Edit: ${narrow}`)
+				expect(narrow).toContain('403')
+			}
+
+			// Does a write check the origin? A config over a wrong password, under a name of its own.
+			const badName = `${PREFIX}-badorigin`
+			const bad = await outcome(async () => {
+				configs.push(
+					await writeHyperdriveConfig(api, { name: badName, existing: null, origin: { ...origin, password: `${origin.password}x` } }, signal()),
+				)
+			})
+			console.info(`hyperdrive.live: creating a config whose origin refuses the password: ${bad}`)
+			expect(bad).not.toContain(origin.password)
+
+			const name = `${PREFIX}-database`
+			expect(await findHyperdriveConfig(api, name, signal())).toBeNull()
+			const id = await writeHyperdriveConfig(api, { name, existing: null, origin }, signal())
+			configs.push(id)
+			expect(id).not.toBe(PENDING_HYPERDRIVE_ID)
+			expect(await findHyperdriveConfig(api, name, signal())).toBe(id)
+			// A PUT by id with the whole body keeps the id and reads back with caching disabled (`writeHyperdriveConfig` checks it).
+			expect(await writeHyperdriveConfig(api, { name, existing: id, origin }, signal())).toBe(id)
+			const read = await cloudflareResult(api, 'reading the config', `${configsUrl}/${id}`, { method: 'GET', codesOnly: true, signal: signal() })
+			console.info(`hyperdrive.live: the read-back carries ${JSON.stringify(Object.keys(field(read, 'origin') ?? {}).sort())} of its origin`)
+			expect(field(field(read, 'origin'), 'password')).toBeUndefined()
+			// A PUT without the password: does Hyperdrive keep the stored one, or refuse?
+			const { password: _password, ...withoutPassword } = origin
+			const partial = await outcome(() =>
+				cloudflareResult(api, 'updating the config without its password', `${configsUrl}/${id}`, {
+					method: 'PUT',
+					json: { name, origin: { scheme: 'postgres', ...withoutPassword }, caching: { disabled: true } },
+					codesOnly: true,
+					signal: signal(),
+				})
+			)
+			console.info(`hyperdrive.live: a PUT without the password: ${partial}`)
+			// Whatever it answered, the deploy's own write puts the whole config back.
+			expect(await writeHyperdriveConfig(api, { name, existing: id, origin }, signal())).toBe(id)
+			// A PUT by an id that does not exist.
+			const missing = await outcome(() => writeHyperdriveConfig(api, { name, existing: 'f'.repeat(32), origin }, signal()))
+			console.info(`hyperdrive.live: a PUT by an unknown id: ${missing}`)
+			expect(missing).not.toBe('accepted')
+
+			// ─── The application, built as the deploy builds it ───────────────────
+			cpSync(FIXTURE, root, { recursive: true })
+			writeFileSync(join(root, 'src', 'vocabulary.ts'), VOCABULARY)
+			writeFileSync(join(root, 'src', 'world.ts'), WORLD)
+			writeFileSync(join(root, 'src', 'app.ts'), APPLICATION)
+			writeFileSync(join(root, 'fabrika.config.ts'), CONFIG)
+			succeeded(
+				'fabrika app build',
+				run(['bun', CLI, 'app', 'build', '--provider=cloudflare', '--config=fabrika.config.ts', '--database=postgres'], root, {}),
+			)
+			writeFileSync(join(root, 'live-entry.ts'), LIVE_ENTRY)
+			const generated: unknown = await import(join(root, 'fabrika', 'contract.generated.ts'))
+			const approved = field(generated, 'approvedContract')
+			if (typeof approved !== 'string') throw new Error('the build wrote no approved contract')
+			const artifact = parseEncodedArtifact(JSON.parse(approved))
+			const proxySecret = Array.from(crypto.getRandomValues(new Uint8Array(32)), (byte) => byte.toString(16).padStart(2, '0')).join('')
+			const vars: Record<string, string> = {
+				FABRIKA_IAM_APP_ID: `${APP}@${ENVIRONMENT}`,
+				FABRIKA_IAM_ISSUER: 'https://iam.invalid',
+				FABRIKA_CONTRACT_DIGEST: canonicalArtifactDigest(artifact),
+				FABRIKA_PROXY_SECRET: proxySecret,
+				...Object.fromEntries(
+					contractWorkloads(artifact).map((workload) => [workloadKeyVariable(workload.kind, workload.name), `px_live_${workload.name}`]),
+				),
+			}
+
+			bucket = `${PREFIX}-files`
+			succeeded('wrangler r2 bucket create', run([WRANGLER, 'r2', 'bucket', 'create', bucket], root, wranglerEnv))
+			worker = PREFIX
+			// What the deploy writes for the application Worker of a Postgres environment (`withApplicationRuntime`).
+			const wrangler = {
+				name: worker,
+				main: 'live-entry.ts',
+				compatibility_date: '2025-10-01',
+				compatibility_flags: ['nodejs_compat_v2', 'nodejs_compat_do_not_populate_process_env', 'disallow_importable_env'],
+				workers_dev: true,
+				preview_urls: false,
+				vars,
+				hyperdrive: [{ binding: CLOUDFLARE_DATABASE_BINDING, id }],
+				placement: { mode: SMART_PLACEMENT.mode },
+				triggers: { crons: ['* * * * *'] },
+				migrations: [{ tag: 'v0001', new_sqlite_classes: ['FabrikaApplication'] }, { tag: 'v0002', new_sqlite_classes: ['FabrikaService'] }],
+				durable_objects: {
+					bindings: [{ name: 'FABRIKA_APPLICATION', class_name: 'FabrikaApplication' }, { name: 'FABRIKA_SERVICE', class_name: 'FabrikaService' }],
+				},
+				r2_buckets: [{ binding: 'FABRIKA_FILES', bucket_name: bucket }],
+			}
+			writeFileSync(join(root, 'wrangler.jsonc'), JSON.stringify(wrangler, null, '\t'))
+			const deployed = succeeded('wrangler deploy', run([WRANGLER, 'deploy', '--config', 'wrangler.jsonc'], root, wranglerEnv))
+			console.info(`hyperdrive.live: wrangler deployed the Worker with hyperdrive and placement (${deployed.stdout.split('\n').length} lines of output)`)
+
+			const subdomain = field(
+				await cloudflareResult(api, 'reading the workers.dev subdomain', `${CF_API}/accounts/${encodeURIComponent(accountId)}/workers/subdomain`, {
+					method: 'GET',
+					signal: signal(),
+				}),
+				'subdomain',
+			)
+			if (typeof subdomain !== 'string' || subdomain === '') throw new Error('the account has no workers.dev subdomain')
+			const workerOrigin = `https://${worker}.${subdomain}.workers.dev`
+
+			// ─── The application boots on Postgres, and its job object repairs ─────
+			const health = await eventually(
+				() =>
+					globalThis.fetch(`${workerOrigin}/healthz`, { redirect: 'manual' }).then(async (response) => ({
+						status: response.status,
+						body: await response.text(),
+					})),
+				(answer) => answer.status !== 404 && answer.status !== 522 && answer.status !== 530,
+				90_000,
+			)
+			console.info(`hyperdrive.live: GET /healthz answered ${health.status}`)
+			expect(health.status).toBeLessThan(500)
+			const leases = async (): Promise<number> => {
+				const sql = admin()
+				try {
+					const [row] = await sql.unsafe(`select count(*)::int as n from ${SCHEMA}.fabrika_job_leases where job = 'tally'`)
+					return Number(field(row, 'n'))
+				} finally {
+					await sql.close()
+				}
+			}
+			expect(await eventually(leases, (count) => count > 0, 120_000)).toBeGreaterThan(0)
+
+			// ─── What the runtime relies on of Hyperdrive, from inside the Worker ──
+			const probe = async (): Promise<HyperdriveProbeReport> => {
+				const response = await globalThis.fetch(`${workerOrigin}/__live/probe`, { headers: { 'x-live-probe': proxySecret }, redirect: 'manual' })
+				if (!response.ok) throw new Error(`the probe answered ${response.status}`)
+				const report: HyperdriveProbeReport = await response.json()
+				return report
+			}
+			const roundTrips: number[] = []
+			const reports: HyperdriveProbeReport[] = []
+			for (let attempt = 0; attempt < 3; attempt++) {
+				const started = performance.now()
+				reports.push(await probe())
+				roundTrips.push(performance.now() - started)
+			}
+			for (const report of reports) {
+				expect(report.searchPath.schemas.every((schema) => schema === SCHEMA)).toBe(true)
+				expect(new Set(report.transaction.pids).size).toBe(1)
+				expect(new Set(report.transaction.began).size).toBe(1)
+				expect(report.transaction.committed).toBe(true)
+				expect(report.setConfig.inside).toBe('set')
+				expect(report.setConfig.after.every((value) => value === '')).toBe(true)
+				// 57014 query_canceled: the cancel by pid and xact_start reached the backend Hyperdrive held for the transaction.
+				expect(report.cancel.matched).toBe(true)
+				expect(report.cancel.sqlstate).toBe('57014')
+				expect(report.cancel.waitedMs).toBeLessThan(10_000)
+			}
+			const first = reports.flatMap((report) => report.latency.first)
+			const next = reports.flatMap((report) => report.latency.next)
+			console.info(
+				`hyperdrive.live: a fresh client's connect and first statement: median ${median(first)} ms, p95 ${
+					percentile95(first)
+				} ms (${first.length} samples)`,
+			)
+			console.info(`hyperdrive.live: the next statement on it: median ${median(next)} ms, p95 ${percentile95(next)} ms`)
+			console.info(`hyperdrive.live: a whole probe request from here: ${roundTrips.map((ms) => Math.round(ms)).join(', ')} ms`)
+		} finally {
+			const left: string[] = []
+			if (worker !== null) {
+				const removed = run([WRANGLER, 'delete', '--name', worker, '--force'], root, wranglerEnv)
+				if (removed.exitCode !== 0) left.push(`the Worker ${worker}`)
+			}
+			if (bucket !== null) {
+				const removed = run([WRANGLER, 'r2', 'bucket', 'delete', bucket], root, wranglerEnv)
+				if (removed.exitCode !== 0) left.push(`the R2 bucket ${bucket}`)
+			}
+			for (const id of configs) {
+				const removed = await outcome(() =>
+					cloudflareResult(api, 'deleting a Hyperdrive config', `${configsUrl}/${id}`, { method: 'DELETE', codesOnly: true, signal: signal() })
+				)
+				if (removed !== 'accepted') left.push(`the Hyperdrive config ${id}`)
+			}
+			if (provisioned) {
+				const dropped = await outcome(() => dropApplicationDatabase(provisioningUrl, APP))
+				if (dropped !== 'accepted') left.push(`the schema ${SCHEMA} and its roles`)
+			}
+			rmSync(root, { recursive: true, force: true })
+			if (left.length > 0) console.error(`hyperdrive.live: could not remove ${left.join(', ')}; delete them by hand`)
+		}
+	}, 900_000)
+})
