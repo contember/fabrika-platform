@@ -4,7 +4,7 @@
 // its memory still knows whom it serves.
 
 import { ClockWatch } from './clocks'
-import type { LiveGrant } from './grant'
+import type { LiveKeys } from './grant'
 import { type ChangeLog, type LoggedChange, randomId } from './log'
 import { LIVE_CLOSE, LIVE_LIMITS, LIVE_PROTOCOL, LIVE_TOPIC, parseClientFrame, type ServerFrame } from './protocol'
 
@@ -61,8 +61,8 @@ export interface HubPorts {
 	readonly log: ChangeLog
 	/** Calls `tick` at `at` or earlier; an earlier wake-up asked for before stays. */
 	wake(at: number): void
-	/** The grant a text of this environment is, or `null`. */
-	grant(text: string): LiveGrant | null
+	/** The environment's: they read a grant, and hide from a page what its cursor says. */
+	readonly keys: Pick<LiveKeys, 'read' | 'hide' | 'reveal'>
 	now(): number
 	/** The deployed release, which a page compares with its own. */
 	readonly release: string | null
@@ -125,7 +125,7 @@ export class LiveHub {
 			epoch: this.#ports.log.epoch,
 			connection: connection.id,
 			version: this.#ports.release,
-			...this.#cursor(connection),
+			...this.#cursor(connection, now),
 		})
 		this.#ports.wake(deadline(connection))
 	}
@@ -170,7 +170,7 @@ export class LiveHub {
 		if (this.#ended(socket, now)) return false
 		if (before.external !== after.external) this.#tell(socket, now, { type: 'access' })
 		// What the page need not be told again if it has to come back.
-		else if (!after.external) this.#tell(socket, now, { type: 'cursor', cursor: this.#ports.log.head() })
+		else if (!after.external) this.#tell(socket, now, { type: 'cursor', cursor: this.#place(now) })
 		this.#ports.wake(deadline(after))
 		return true
 	}
@@ -200,6 +200,7 @@ export class LiveHub {
 		const topics = new Set(change.topics)
 		const logged = this.#ports.log.append(change.ids, [...topics], now)
 		if (logged === null) return
+		const cursor = this.#place(now)
 		for (const socket of this.#ports.sockets()) {
 			const connection = socket.connection()
 			const heard = connection.held.filter((group) => group.until > now).flatMap((group) => group.topics.filter((topic) => topics.has(topic)))
@@ -207,7 +208,7 @@ export class LiveHub {
 			this.#tell(socket, now, {
 				type: 'changed',
 				topics: heard,
-				...(connection.external ? {} : { cursor: logged.cursor }),
+				...(connection.external ? {} : { cursor }),
 				...(change.origin === connection.id ? { origin: connection.id } : {}),
 			})
 		}
@@ -265,18 +266,28 @@ export class LiveHub {
 	 * the gap: that there was a change they may not see is not theirs to know.
 	 */
 	#resume(socket: HubSocket, epoch: string, cursor: string, grants: readonly string[], now: number): void {
-		const { log } = this.#ports
 		const { external } = socket.connection()
-		const gap = !external && epoch === log.epoch ? log.after(cursor, now) : null
+		const gap = external ? null : this.#since(epoch, cursor, now)
 		const missed = this.#take(socket, grants, gap, now)
-		if (!external && gap === null) this.#tell(socket, now, { type: 'reset', cursor: log.head() })
-		else if (!this.#catchUp(socket, missed, now) && !external) this.#tell(socket, now, { type: 'cursor', cursor: log.head() })
+		if (!external && gap === null) this.#tell(socket, now, { type: 'reset', cursor: this.#place(now) })
+		else if (!this.#catchUp(socket, missed, now) && !external) this.#tell(socket, now, { type: 'cursor', cursor: this.#place(now) })
+	}
+
+	/**
+	 * What came after `cursor`, or `null` when that cannot be told. Told by the time that passed: whether the log still knows
+	 * the place would depend on what changed since, which may be nothing the page is to know of.
+	 */
+	#since(epoch: string, cursor: string, now: number): readonly LoggedChange[] | null {
+		const { log, keys } = this.#ports
+		const [at, place] = keys.reveal(cursor)?.split(' ') ?? []
+		if (place === undefined || epoch !== log.epoch || Number(at) <= now - LIVE_LIMITS.changesMs) return null
+		return log.after(place, now)
 	}
 
 	/** Tells of `topics`; whether there was anything to tell. */
 	#catchUp(socket: HubSocket, topics: ReadonlySet<string>, now: number): boolean {
 		if (topics.size === 0) return false
-		this.#tell(socket, now, { type: 'changed', topics: [...topics], ...this.#cursor(socket.connection()) })
+		this.#tell(socket, now, { type: 'changed', topics: [...topics], ...this.#cursor(socket.connection(), now) })
 		return true
 	}
 
@@ -291,11 +302,11 @@ export class LiveHub {
 		this.#expire(socket, now)
 		const { principal, external } = socket.connection()
 		const endedAt = log.endedAt(principal)
-		const reach = gap === null ? log.reach(now) : Number.NEGATIVE_INFINITY
+		const reach = gap === null ? Math.max(log.reach(now), now - LIVE_LIMITS.changesMs) : Number.NEGATIVE_INFINITY
 		const taken: { readonly text: string; readonly from: number; readonly until: number; readonly topics: readonly string[] }[] = []
 		const stale: string[] = []
 		for (const text of texts) {
-			const grant = this.#ports.grant(text)
+			const grant = this.#ports.keys.read(text)
 			const from = (grant?.startedAt ?? now) - LIVE_LIMITS.clocksMs
 			// Read before the application took something away from its person, it may cover what they lost.
 			const own = grant !== null && grant.principal === principal && grant.external === external && !isBefore(grant.startedAt, endedAt)
@@ -353,8 +364,13 @@ export class LiveHub {
 		if (socket.open && !this.#ended(socket, now)) socket.send(JSON.stringify(frame))
 	}
 
-	#cursor(connection: LiveConnection): { readonly cursor?: string } {
-		return connection.external ? {} : { cursor: this.#ports.log.head() }
+	#cursor(connection: LiveConnection, now: number): { readonly cursor?: string } {
+		return connection.external ? {} : { cursor: this.#place(now) }
+	}
+
+	/** Where the log is, for a page to come back with. Hidden: one that stays the same says that nobody did anything. */
+	#place(now: number): string {
+		return this.#ports.keys.hide(`${now} ${this.#ports.log.head()}`)
 	}
 
 	/** Closes a connection that is past its time. Asked before every frame, because the wake-up that ends it may be late. */

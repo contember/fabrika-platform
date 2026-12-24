@@ -86,7 +86,7 @@ export type ClientFrame = z.output<typeof clientFrameSchema>
 const cursor = z.string().optional()
 
 const serverFrameSchema = z.discriminatedUnion('type', [
-	/** `cursor` is absent for an external person, in every frame: that it moved would tell them something happened. */
+	/** `cursor` looks new in every frame, moved or not. An external person gets none: their page reads anew when it comes back. */
 	z.object({ type: z.literal('hello'), v: z.number(), epoch: z.string(), connection: z.string(), version: z.string().nullable(), cursor }),
 	/** These topics changed. `origin` names the connection whose own request changed them, only to that connection. */
 	z.object({ type: z.literal('changed'), topics, cursor, origin: z.string().optional() }),
