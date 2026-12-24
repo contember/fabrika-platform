@@ -219,7 +219,7 @@ interface SentSignInWords {
 
 function sentSignInMessage(words: SentSignInWords): IamMailCatalog['sentSignIn'] {
 	return ({ appName, actionUrl }) => ({
-		subject: words.subject(appName),
+		subject: words.subject(nameWithoutAddress(appName)),
 		text: [words.link, actionUrl, words.lifetime, words.ignore].join('\n\n'),
 		html: `<p>${escapeHtml(words.link)}</p><p><a href="${escapeHtml(actionUrl)}">${escapeHtml(words.button)}</a></p><p>${
 			escapeHtml(words.lifetime)
