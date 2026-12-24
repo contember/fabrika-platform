@@ -1543,6 +1543,45 @@ describe('the namespace proxy follows the registry', () => {
 		expect(asked).toEqual([])
 	})
 
+	test("a removal holds the environment's run lease for the provider call, and releases it before the registry delete", async () => {
+		const held: boolean[] = []
+		const { deps, sqlite } = makeDeps({
+			provider: removingProvider([], () => {
+				// A deploy that starts during the call cannot take the environment: the removal holds its lease.
+				const row = sqlite.query('SELECT holder FROM deploy_locks WHERE lock_key = ? AND expires_at > ?').get('notes:prod', Date.now())
+				held.push(row !== null)
+				return Promise.resolve({ state: 'removed', removed: ['the config `c`'], kept: [] })
+			}),
+		})
+		await seedNamespaces(deps)
+		await seedRoutedApp(deps, 'notes', ['prod'])
+		expect(await deleteAppEnvUseCase(context(deps, { synced: [] }), 'notes', 'prod')).toMatchObject({
+			ok: true,
+			removed: ['app env notes/prod: the config `c`'],
+		})
+		expect(held).toEqual([true])
+		expect(sqlite.query('SELECT holder FROM deploy_locks WHERE lock_key = ? AND expires_at > ?').get('notes:prod', Date.now())).toBeNull()
+	})
+
+	test('a removal is not asked while a run its holder left is still running', async () => {
+		const asked: string[] = []
+		const { deps, sqlite } = makeDeps({
+			provider: removingProvider(asked, () => Promise.resolve({ state: 'removed', removed: ['the config `c`'], kept: [] })),
+		})
+		await seedNamespaces(deps)
+		await seedRoutedApp(deps, 'notes', ['prod'])
+		const id = uuidv7()
+		await deps.repositories.runs.createRun({ id, appId: 'notes', env: 'prod', ref: 'main', trigger: 'manual', actor: 'user:test' })
+		sqlite.query('UPDATE runs SET status = ? WHERE id = ?').run('running', id)
+
+		const refused = deleteAppEnvUseCase(context(deps, { synced: [] }), 'notes', 'prod')
+		await expect(refused).rejects.toMatchObject({ httpStatus: 409 })
+		await expect(refused).rejects.toThrow('a deployment of app env notes/prod is running; nothing was deleted, retry')
+		expect(asked).toEqual([])
+		// Refused, it holds nothing: the lease it took is released.
+		expect(sqlite.query('SELECT holder FROM deploy_locks WHERE lock_key = ? AND expires_at > ?').get('notes:prod', Date.now())).toBeNull()
+	})
+
 	test('a failed republish is reported, and the registry change stands', async () => {
 		const { deps } = makeDeps({ provider: namespacedProvider })
 		await seedNamespaces(deps)
