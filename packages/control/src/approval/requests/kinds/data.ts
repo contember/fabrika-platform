@@ -217,7 +217,7 @@ function suspensionKind(kind: 'apps.environments.suspend' | 'apps.environments.r
 				const now = Math.floor(Date.now() / 1000)
 				const row = suspend
 					? await suspendAppEnvUseCase(context, input.appId, input.env, now)
-					: await resumeAppEnvUseCase(context, input.appId, input.env)
+					: await resumeAppEnvUseCase(context, input.appId, input.env, now)
 				return { appId: row.appId, env: row.env, suspended: row.suspendedAt !== undefined }
 			}),
 		follow: (c, input, execution) => followSuspension(c, input, execution, suspend),

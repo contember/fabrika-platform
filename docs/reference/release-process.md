@@ -156,6 +156,14 @@ Postgres in `validateAccess` and in every deploy, dry runs included; its runner 
 sends the environment no ops request and takes no backup of it. Its proxy table and IAM reconcile still read the
 published snapshot, so the running Worker keeps serving. Upgrading again resumes deploys.
 
+**Resume every suspended Postgres environment before you roll back.** The first release does not know the switch that
+takes such an environment offline (`FABRIKA_SUSPENDED` on its Worker). There `resume` answers success and clears
+Control's record, but the Worker keeps the binding and answers 503, and no deploy removes it, since that release
+deploys nothing to a Postgres environment. It fails closed: the environment stays offline while Control shows it
+online. During the rollback the variable is removed only by hand, in the Worker's settings in the Cloudflare dashboard.
+After the upgrade back run `fabrika control apps environments resume --app=<app> --env=<env>`: without a record,
+`resume` reads the switch on the Worker and clears it.
+
 An application that chooses Postgres on a platform that cannot read the choice yet publishes without a storage, and its
 build then fails. The upgrade repairs it: Control lets an environment's storage change until a run of it deployed
 ([Cloudflare platform](cloudflare-platform.md#hyperdrive)), so deploy the same commit again.

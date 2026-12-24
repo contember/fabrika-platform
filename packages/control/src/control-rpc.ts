@@ -496,7 +496,7 @@ export function createControlRpcRouter(
 						gated(
 							ctx,
 							{ kind: 'apps.environments.resume', category: 'data', coordinates: input, input },
-							() => resumeAppEnvUseCase(suspensionContext(ctx), input.appId, input.env),
+							() => resumeAppEnvUseCase(suspensionContext(ctx), input.appId, input.env, nowSeconds()),
 						)
 					)
 				),

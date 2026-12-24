@@ -1083,7 +1083,8 @@ other environment, before the provider prepares anything, and the write maps a r
   clears it. An environment the provider's switch covers (`suspensionSwitch`: on Cloudflare one on Postgres through
   Hyperdrive) is recorded and switched under its run lease, by the row read again under that lease
   (`underDeployLease`): never decide on the row from before it, since another `suspend`, `resume` or deploy may have
-  finished in between. The suspension changes no `generation`. Both verbs are retries: a repeated suspend republishes (or closes)
+  finished in between. Without a record `resume` reads the switch and clears one that is set, which a rolled-back Control
+  leaves. The suspension changes no `generation`. Both verbs are retries: a repeated suspend republishes (or closes)
   again. A suspended environment cannot change namespace (`apps.environments.put`), whose pin may not read the flag.
   A protected environment is resumed only by a person in the console (`requirePersonToResume`, `src/approval/human.ts`),
   whatever its `data` mode; an approved resume request executes as its approver, who is one. While it is suspended,

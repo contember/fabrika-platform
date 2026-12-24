@@ -447,7 +447,10 @@ forwards no repair tick; the job object's alarm, wake notice and repair tick run
 flight at the switch finishes on the version that admitted it, and the code update cuts off a job run in flight, which
 the scheduler reaps as crashed after `resume`. A deploy of the suspended environment writes the binding again (Control
 hands it as a managed variable), so it stays offline; a runner older than the name refuses that job. `resume` removes
-the binding the same way and clears the record once Cloudflare confirms it; the first request of the new version starts
+the binding the same way and clears the record once Cloudflare confirms it. Without a record it reads the binding on the
+Worker first: one that is there is removed, and only when there is none `resume` answers 409 "not suspended". So it also
+brings back an environment whose record a rolled-back Control cleared
+([Rolling a release out](release-process.md#postgres-through-hyperdrive)). The first request of the new version starts
 the scheduler again.
 
 The suspension stops the application and touches no role: the runtime slot the Hyperdrive config holds can still log

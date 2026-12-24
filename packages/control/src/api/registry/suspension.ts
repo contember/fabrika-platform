@@ -45,10 +45,10 @@ export async function suspendAppEnvUseCase(c: SuspensionUseCaseContext, appId: s
  * Undo `suspendAppEnvUseCase`: the proxy routes the environment again, the provider clears its switch, or the object
  * returns to the mode it was in.
  */
-export async function resumeAppEnvUseCase(c: SuspensionUseCaseContext, appId: string, env: string): Promise<AppEnvDto> {
+export async function resumeAppEnvUseCase(c: SuspensionUseCaseContext, appId: string, env: string, now: number): Promise<AppEnvDto> {
 	const row = await requireAppEnv(c, appId, env)
 	requirePersonToResume(c.auth, c.admission, row)
-	if (resumedSwitch(c.provider, row) !== null) return toAppEnvDto(await resumeBySwitch(c, row))
+	if (resumedSwitch(c.provider, row) !== null) return toAppEnvDto(await resumeBySwitch(c, row, now))
 	if (c.provider.namespaces?.republish !== undefined) return toAppEnvDto(await resumeBehindProxy(c, row))
 	return toAppEnvDto(await resumeObject(c, row))
 }
@@ -128,12 +128,20 @@ async function suspendBySwitch(c: SuspensionUseCaseContext, asked: AppEnvRow, no
  * The record stays until the provider confirms the switch is cleared, so a retry still knows to clear it. The record is
  * read under the lease, as `suspendBySwitch` reads it: clearing the switch beside a suspension recorded since the
  * caller's read would leave the environment serving with Control showing it offline.
+ *
+ * Without a record the provider's switch decides. A Control from before the switch clears only the record, so after a
+ * rollback of the platform and the upgrade back the Worker may hold a switch Control knows nothing of: a switch that is
+ * set is recorded and cleared, and only one that is not set reads as an environment that is not suspended.
  */
-async function resumeBySwitch(c: SuspensionUseCaseContext, asked: AppEnvRow): Promise<AppEnvRow> {
-	return await underDeployLease(c, asked, async (lease, row) => {
-		requirePersonToResume(c.auth, c.admission, row)
-		const suspension = resumedSwitch(c.provider, row) ?? switchGone(row)
-		if (row.suspended_at === null) fail(409, `app env ${row.app_id}/${row.env} is not suspended`)
+async function resumeBySwitch(c: SuspensionUseCaseContext, asked: AppEnvRow, now: number): Promise<AppEnvRow> {
+	return await underDeployLease(c, asked, async (lease, found) => {
+		requirePersonToResume(c.auth, c.admission, found)
+		const suspension = resumedSwitch(c.provider, found) ?? switchGone(found)
+		if (found.suspended_at === null && !(await readSwitch(c, found, suspension, lease))) {
+			fail(409, `app env ${found.app_id}/${found.env} is not suspended`)
+		}
+		// A switch without a record gets one first, so a clearing the provider does not confirm is retried like any other.
+		const row = found.suspended_at === null ? (await recordSuspension(c, found, { at: now, fromMode: null })).row : found
 		const version = await setSwitch(c, row, suspension, false, lease)
 		await c.auth.audit({
 			action: 'app.env.resume',
@@ -144,6 +152,27 @@ async function resumeBySwitch(c: SuspensionUseCaseContext, asked: AppEnvRow): Pr
 		if (version === null) fail(502, switchUnconfirmed(false))
 		return clearSuspension(c, row)
 	})
+}
+
+/** Whether the environment's Worker holds the switch, of an environment Control records no suspension of. */
+async function readSwitch(c: SuspensionUseCaseContext, row: AppEnvRow, suspension: ProviderSuspension, lease: Lease): Promise<boolean> {
+	const environment = await providerEnvironment(c.repositories, row)
+	lease.assertHeld()
+	try {
+		return await suspension.read({ environment, signal: AbortSignal.any([c.signal, lease.signal]) })
+	} catch (error) {
+		lease.assertHeld()
+		// The message only, as in `setSwitch`.
+		console.error(
+			`suspension: the provider did not read ${FABRIKA_SUSPENDED} of ${row.app_id}/${row.env}: ${
+				error instanceof Error ? error.message : 'unknown error'
+			}`,
+		)
+		fail(
+			502,
+			`Control records no suspension of app env ${row.app_id}/${row.env}, and the provider did not say whether its Worker holds ${FABRIKA_SUSPENDED}: nothing was changed; resume again`,
+		)
+	}
 }
 
 /** The version the provider confirmed serves with the switch as asked, or null when it could not confirm one. */

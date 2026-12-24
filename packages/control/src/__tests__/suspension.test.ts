@@ -565,6 +565,45 @@ describe("with the provider's switch (Postgres through Hyperdrive)", () => {
 		expect(await deps.repositories.registry.getAppEnv(APP, ENV)).toMatchObject({ suspended_at: null })
 	})
 
+	test('resume clears a switch Control has no record of, as a rollback of the platform leaves it, and refuses only where none is set', async () => {
+		const { deps, audits, toggle } = await switchHarness()
+		expect((await call(deps, 'suspend')).status).toBe(200)
+		// A Control from before the switch resumes such an environment by clearing its record alone (`v0.9.0-dev.112`).
+		const recorded = (await deps.repositories.registry.getAppEnv(APP, ENV))?.suspended_at ?? null
+		expect(await deps.repositories.registry.setAppEnvSuspension(APP, ENV, null, recorded)).not.toBeNull()
+		expect(toggle.holds).toBe(true)
+
+		// The provider cannot say: nothing is changed, and it is not reported as an environment that serves.
+		toggle.unreadable = true
+		const unread = await call(deps, 'resume')
+		expect(unread.status).toBe(502)
+		expect(unread.body.error).toContain('did not say whether its Worker holds FABRIKA_SUSPENDED: nothing was changed')
+		expect(toggle.sets).toEqual([true])
+
+		// Cut off once the switch was written: the suspension is on the record again, so the retry finishes the clearing.
+		toggle.interrupt = 'after'
+		expect((await call(deps, 'resume')).status).toBe(502)
+		expect(toggle.holds).toBe(false)
+		expect((await deps.repositories.registry.getAppEnv(APP, ENV))?.suspended_at).toEqual(expect.any(Number))
+
+		const resumed = await call(deps, 'resume')
+		expect(resumed.status).toBe(200)
+		expect(resumed.body.suspendedAt).toBeUndefined()
+		expect(toggle.sets).toEqual([true, false, false])
+		expect(toggle.holds).toBe(false)
+		expect(await deps.repositories.registry.getAppEnv(APP, ENV)).toMatchObject({ suspended_at: null })
+		expect(audits.map((event) => [event.action, event.metadata])).toEqual([
+			['app.env.suspend', { switch: 'FABRIKA_SUSPENDED', version: 'v1' }],
+			['app.env.resume', { switch: 'FABRIKA_SUSPENDED', version: null }],
+			['app.env.resume', { switch: 'FABRIKA_SUSPENDED', version: 'v3' }],
+		])
+
+		const serving = await call(deps, 'resume')
+		expect(serving.status).toBe(409)
+		expect(serving.body.error).toContain('is not suspended')
+		expect(toggle.sets).toEqual([true, false, false])
+	})
+
 	test("the provider's refusal (the application's release) is a 409 before anything is recorded or set", async () => {
 		const { deps, audits, toggle } = await switchHarness()
 		toggle.refusal = "the environment's application pins @fabrika/app 0.9.0-dev.90, whose Worker reads no FABRIKA_SUSPENDED"
