@@ -10,7 +10,15 @@ import type { ProviderApprovedAccess, ProviderSuspension, ProviderSuspensionInpu
 import { deployServingNow, servingVersion } from './code-update'
 import { servesPostgresDatabase } from './contract-support'
 import { POSTGRES_DATABASE_SINCE } from './postgres-gate'
-import { applicationScript, cloudflareResult, readSettings, settingsUrl, type WorkerSecretsOptions } from './worker-secrets'
+import {
+	applicationScript,
+	cloudflareResult,
+	findApplicationScript,
+	findSettings,
+	readSettings,
+	settingsUrl,
+	type WorkerSecretsOptions,
+} from './worker-secrets'
 
 /** Whether the bindings hold the switch: a plain-text `FABRIKA_SUSPENDED` whose text, where Cloudflare lists it, is set. */
 const holdsSwitch = (bindings: readonly { readonly type: string; readonly name: string; readonly [field: string]: unknown }[]): boolean =>
@@ -65,15 +73,18 @@ export async function setWorkerSuspension(options: WorkerSecretsOptions, script:
 	return serving
 }
 
-/** Whether the version that serves the environment's application Worker holds the switch. */
+/** Whether the version that serves the environment's application Worker holds the switch; one that does not exist holds none. */
 export async function readApplicationSuspension(
 	options: WorkerSecretsOptions,
 	environment: { readonly appId: string; readonly env: string },
 	signal: AbortSignal,
 ): Promise<boolean> {
-	const script = await applicationScript(options, environment, signal)
+	const script = await findApplicationScript(options, environment, signal)
+	if (script === null) return false
+	const settings = await findSettings(options, script, signal)
+	if (settings === null) return false
 	await servingVersion(options, script, signal)
-	return holdsSwitch((await readSettings(options, script, signal)).bindings)
+	return holdsSwitch(settings.bindings)
 }
 
 /** The application's database as an approved access names it. */

@@ -427,7 +427,7 @@ export interface ProviderSuspension {
 	 * and runs every job; throws, naming what it could not confirm, otherwise. Repeating it is harmless.
 	 */
 	set(input: ProviderSuspensionInput & { readonly suspended: boolean }): Promise<ProviderSuspensionConfirmation>
-	/** Whether the version that serves the environment holds the switch; throws when the provider cannot tell. */
+	/** Whether the version that serves the environment holds the switch: false when none exists; throws when the provider cannot tell. */
 	read(input: ProviderSuspensionInput): Promise<boolean>
 }
 

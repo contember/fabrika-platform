@@ -59,9 +59,11 @@ const settingsSchema = z.object({ bindings: z.array(z.object({ type: z.string(),
  * Cloudflare's API over the proxy and its application Worker. A settings PATCH writes a new version of the Worker and
  * deploys it at 100%, as Cloudflare does; a deployment POST records the code update. `listsText` decides whether the
  * settings list a plain-text binding's text; `ignorePatch` answers a PATCH without changing anything; `split` serves two
- * versions; `refuse` answers that request, counted from 0, with a 400 whose message echoes what it was sent.
+ * versions; `missing` names a Worker the account does not hold; `refuse` answers that request, counted from 0, with a 400 whose message echoes what it was sent.
  */
-function cloudflare(options: { listsText?: boolean; ignorePatch?: boolean; split?: boolean; holds?: boolean; refuse?: number } = {}) {
+function cloudflare(
+	options: { listsText?: boolean; ignorePatch?: boolean; split?: boolean; holds?: boolean; refuse?: number; missing?: string } = {},
+) {
 	const sent: Sent[] = []
 	let bindings: Binding[] = [
 		{ type: 'secret_text', name: 'FABRIKA_PROXY_SECRET' },
@@ -82,6 +84,9 @@ function cloudflare(options: { listsText?: boolean; ignorePatch?: boolean; split
 		sent.push({ method, url, authorization: new Headers(init.headers).get('authorization'), redirect: init.redirect, body })
 		if (sent.length - 1 === options.refuse) {
 			return Response.json({ success: false, result: null, errors: [{ code: 10021, message: `${ECHOED} ${TOKEN}` }] }, { status: 400 })
+		}
+		if (options.missing !== undefined && url.startsWith(`${API}/${options.missing}/`)) {
+			return Response.json({ success: false, result: null, errors: [{ code: 10007, message: 'not found' }] }, { status: 404 })
 		}
 		const ok = (result: unknown) => Response.json({ success: true, result, errors: [] })
 		if (url === `${API}/prod-notes-proxy/settings`) return ok({ bindings: [{ type: 'service', name: 'APP', service: 'prod-notes' }] })
@@ -185,6 +190,14 @@ describe('the switch of an environment on Postgres', () => {
 		expect(await suspension.read({ environment, signal })).toBe(true)
 		expect(await suspension.set({ environment, suspended: false, signal })).toEqual({ version: 'v2' })
 		expect(await suspension.read({ environment, signal })).toBe(false)
+	})
+
+	test('an environment without its proxy or its application Worker holds no switch, and none can be set on it', async () => {
+		for (const missing of ['prod-notes-proxy', 'prod-notes']) {
+			const { suspension } = cloudflare({ missing, holds: true })
+			expect(await suspension.read({ environment, signal })).toBe(false)
+			await expect(suspension.set({ environment, suspended: true, signal })).rejects.toThrow('(HTTP 404, Cloudflare error 10007)')
+		}
 	})
 
 	test("a refusal of any of its calls names the status and Cloudflare's code, never the message, which Control would log", async () => {

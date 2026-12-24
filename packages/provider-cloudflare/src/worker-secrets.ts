@@ -48,6 +48,7 @@ const resultInfoSchema = z.object({
 const LIST_PAGE_SIZE = 100
 const bindingSchema = z.object({ type: z.string(), name: z.string() }).passthrough()
 const settingsSchema = z.object({ bindings: z.array(bindingSchema) }).passthrough()
+type WorkerSettings = z.infer<typeof settingsSchema>
 const serviceBindingSchema = z.object({ type: z.literal('service'), name: z.string(), service: z.string() }).passthrough()
 
 /** The remote name of the platform's proxy Worker of an application environment, in the env oblaka provisions it into. */
@@ -87,10 +88,33 @@ export async function applicationScript(
 	environment: { readonly appId: string; readonly env: string },
 	signal: AbortSignal,
 ): Promise<string> {
+	const names = environmentScripts(options, environment)
+	return applicationBoundBy(await readSettings(options, names.proxy, signal), names)
+}
+
+/** `applicationScript`, or null when the account holds no proxy Worker of the environment: nothing of it is deployed. */
+export async function findApplicationScript(
+	options: WorkerSecretsOptions,
+	environment: { readonly appId: string; readonly env: string },
+	signal: AbortSignal,
+): Promise<string | null> {
+	const names = environmentScripts(options, environment)
+	const settings = await findSettings(options, names.proxy, signal)
+	return settings === null ? null : applicationBoundBy(settings, names)
+}
+
+interface EnvironmentScripts {
+	/** The name every Worker of the environment is, or starts with. */
+	readonly own: string
+	readonly proxy: string
+}
+
+const environmentScripts = (options: WorkerSecretsOptions, environment: { readonly appId: string; readonly env: string }): EnvironmentScripts => {
 	const env = remoteEnvironment(options.namePrefix ?? '', environment.env)
-	const own = `${env}-${environment.appId}`
-	const proxy = proxyScriptName(environment.appId, env)
-	const proxySettings = await readSettings(options, proxy, signal)
+	return { own: `${env}-${environment.appId}`, proxy: proxyScriptName(environment.appId, env) }
+}
+
+function applicationBoundBy(proxySettings: WorkerSettings, { own, proxy }: EnvironmentScripts): string {
 	const application = proxySettings.bindings
 		.map((binding) => serviceBindingSchema.safeParse(binding))
 		.flatMap((parsed) => parsed.success && parsed.data.name === APPLICATION_BINDING ? [parsed.data.service] : [])
@@ -110,14 +134,29 @@ export const scriptUrl = (options: WorkerSecretsOptions, script: string): string
 export const settingsUrl = (options: WorkerSecretsOptions, script: string): string => `${scriptUrl(options, script)}/settings`
 
 /** The bindings of the version `script` runs, each by its type and name, its other fields as Cloudflare answers them. */
-export async function readSettings(options: WorkerSecretsOptions, script: string, signal: AbortSignal): Promise<z.infer<typeof settingsSchema>> {
-	const result = await cloudflareResult(options, `reading the settings of ${script}`, settingsUrl(options, script), {
+export async function readSettings(options: WorkerSecretsOptions, script: string, signal: AbortSignal): Promise<WorkerSettings> {
+	return parseSettings(
+		script,
+		await cloudflareResult(options, settingsRead(script), settingsUrl(options, script), { method: 'GET', codesOnly: true, signal }),
+	)
+}
+
+/** `readSettings`, or null when the account holds no Worker `script`. */
+export async function findSettings(options: WorkerSecretsOptions, script: string, signal: AbortSignal): Promise<WorkerSettings | null> {
+	const result = await cloudflareResult(options, settingsRead(script), settingsUrl(options, script), {
 		method: 'GET',
+		nullOn: 404,
 		codesOnly: true,
 		signal,
 	})
+	return result === null ? null : parseSettings(script, result)
+}
+
+const settingsRead = (script: string): string => `reading the settings of ${script}`
+
+function parseSettings(script: string, result: unknown): WorkerSettings {
 	const settings = settingsSchema.safeParse(result)
-	if (!settings.success) throw new Error(`cloudflare: reading the settings of ${script}: unexpected response`)
+	if (!settings.success) throw new Error(`cloudflare: ${settingsRead(script)}: unexpected response`)
 	return settings.data
 }
 
