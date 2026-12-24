@@ -289,7 +289,8 @@ const NAMED_REFERENCES: ReadonlyMap<string, string> = new Map([
 function referenced(numeric: string, name: string): string {
 	if (numeric === '') return NAMED_REFERENCES.get(name) ?? VALUE
 	const code = /^x/i.test(name) ? Number.parseInt(name.slice(1), 16) : Number.parseInt(name, 10)
-	return code > 0x10ffff ? VALUE : String.fromCodePoint(code).replaceAll(MARKERS, VALUE)
+	// HTML reads 0 and 128–159 as characters that are seen, not as the control characters of those numbers.
+	return code === 0 || (code >= 0x80 && code <= 0x9f) || code > 0x10ffff ? VALUE : String.fromCodePoint(code).replaceAll(MARKERS, VALUE)
 }
 
 function placeholderProblems(kind: MessageKind, part: string, value: string): string[] {
