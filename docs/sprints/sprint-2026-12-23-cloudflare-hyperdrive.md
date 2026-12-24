@@ -1238,3 +1238,45 @@ A second independent review of the 333/327/328 delta. Each finding checked again
   packages/control packages/cli packages/provider-contract` 7517 pass, 35 skip, 0 fail (312 files);
   `bun run test:pooler` 197 pass across 8 files. On PostgreSQL 15: `application-postgres-roles.test.ts` and
   `provision-database.postgres.test.ts` 70 pass, 0 fail. Format, lint and typecheck are green.
+
+### Review round d4 (added work) (2026-12-24)
+
+The final review's P3s, each checked against the code first, and the gate.
+
+- **ADR-0065 §10 on the retirement's evidence** (`b284a548a`). It said a session of the old slot counts only if it
+  started after the move; since d3 every session counts, whenever it started, while busy or active in the window. The
+  ADR and the live suite's comments now say so.
+- **The config's slot cut off during a pending rotation** (`f6fe96744`). With both slots logging in and only the slot
+  carrying the `fabrika-pooler-since` record set `NOLOGIN`, a deploy with the same credential was refused as
+  `password-changed`, and one with a new credential gave that slot the new password and `LOGIN` back. A slot that may
+  not log in yet carries the record is the config's slot cut off (no deploy records a slot that cannot log in, and a
+  retirement clears both records), so the deploy now refuses `login-disabled` naming it, before any write. The refusal,
+  `cloudflare-platform.md`, ADR-0065 and Control's `OPERATOR_DATABASE_SUSPENSION` say so; "disable both slots while a
+  rotation is pending" stays the guidance. New real-Postgres case in `provision-database.postgres.test.ts` (fails on
+  the previous code with `password-changed`); the roles suite's hand-set stale record on a retired slot is now refused
+  the same way and goes on once the record is cleared.
+- **A refusal after the provider removal** (`f7b1139fe`). A 409 of the registry delete (the environment changed, a
+  claim release refused) after `removeEnvironment` deleted something now appends what the provider already removed, as
+  a lost lease did. Tests: an environment's delete and an application's delete whose fence no longer matches.
+- **`removeEnvironment`'s doc** (`f7b1139fe`) no longer claims it runs after every other refusal: it runs after the
+  admission checks, and the registry delete may still refuse after it, naming what it removed. Moving the claim
+  release's refusals before the call was not simple (they ask the provider whether a claimed resource is gone).
+- **SQLite and a stale running run** (`f7b1139fe`). The contract's answer gains `none` (the provider wrote nothing for
+  the environment; Cloudflare on SQLite). Control asks every environment `check` first; only one that does not answer
+  `none` is held back by a run still marked running whose holder went, and asked to remove. An SQLite environment on
+  Cloudflare deletes as before this branch. Test: two environments answering `none`, each with a stale running run,
+  delete.
+- **Cleanup** (`bb5918c19`). `anyLeaseHeld` is private again with one doc comment; `RETIRE_ACTIVITY_WINDOW_MS` lives
+  in the runtime-neutral `application-schema.ts`, exported from `@fabrika/platform-node/sql`, which `provision-database`
+  imports instead of keeping a copy.
+- **Gate.** `bun install`, format, lint, typecheck green. `bun run check:ci` (no `cpu-lease` on this machine, 477 s):
+  quality, proxy image, the database certificate check, release artifacts, builds, shards 1–3's main suites, Lopata,
+  agent-interface and DOM, and `test:pooler` pass. Failures, all in the set known on this arm64 macOS machine: the
+  three platform images (Docker amd64 emulation, `@fabrika/dashboard build` SIGILL); the runner image smoke ("the step
+  inherited a descriptor of the runner: 0"); the builder suite 274 pass, 2 fail (a `/private/var` macOS path in
+  `platform-cli.test.ts`, the child-process canvas custody); shard 4 11447 pass, 116 skip, 5 fail, 1 error of 11568:
+  `scripts/__tests__/declarations.test.ts` (2), BSD tar in `deployable.test.ts` (the unhandled error; fails alone too,
+  `--one-top-level`), and two local-stack timeouts under load (`prepare-secrets.test.ts` 14 pass alone, twice;
+  `fixture.test.ts` passes alone). The tofu job was skipped (no `tofu`). Separately: `bun run test:pooler` 197 pass
+  across 8 files (PostgreSQL 18); on `postgres:15` `application-postgres-roles.test.ts` and
+  `provision-database.postgres.test.ts` 71 pass, 0 fail.
