@@ -220,7 +220,9 @@ export class FabrikaLiveObject {
 				return socket
 			})
 		)
-		const init: WebSocketResponseInit = { status: 101, webSocket: client }
+		const init: ResponseInit = { status: 101 }
+		// In workerd the socket travels beside the status. Whether `ResponseInit` knows of it depends on the types of whoever compiles this.
+		Reflect.set(init, 'webSocket', client)
 		return new Response(null, init)
 	}
 
@@ -353,11 +355,6 @@ function connectionOf(ws: LiveObjectSocket): LiveConnection | null {
 const connectionTag = (id: string): string => `c:${id}`
 /** A tag is short, and nothing bounds the name of a person here. */
 const personTag = (principal: string): string => `p:${createHash('sha256').update(principal).digest('base64url')}`
-
-/** The answer that accepts a WebSocket in workerd: the socket travels beside the status, not in the body. */
-interface WebSocketResponseInit extends ResponseInit {
-	readonly webSocket: unknown
-}
 
 /** An instance of a class only workerd has. */
 function construct(name: string, ...args: unknown[]): unknown {
