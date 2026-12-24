@@ -399,6 +399,38 @@ export interface ProviderManagedCredentials {
 	write(input: ProviderManagedCredentialsInput): Promise<void>
 }
 
+/** The environment a suspension switch acts on, and the signal that bounds its calls. */
+export interface ProviderSuspensionInput {
+	readonly environment: ProviderEnvironment
+	readonly signal: AbortSignal
+}
+
+/** What the provider confirmed of a switch it set: the version that serves every request now, with the switch as set. */
+export interface ProviderSuspensionConfirmation {
+	readonly version: string
+}
+
+/**
+ * Takes an environment offline where neither a namespace proxy nor its object's maintenance can: a switch the
+ * environment's own runtime reads (on Cloudflare, `FABRIKA_SUSPENDED` on the Worker of an environment on Postgres through
+ * Hyperdrive, ADR-0065 §10). Control records the suspension, then sets the switch, and reports the environment offline
+ * only on the provider's confirmation; a deploy of a suspended environment writes the switch again
+ * (`FABRIKA_SUSPENDED` among the managed variables).
+ */
+export interface ProviderSuspension {
+	/** Whether an environment at this approved access is taken offline by this switch rather than its object's maintenance. */
+	covers(access: ProviderApprovedAccess): boolean
+	/** Why this switch cannot take an environment it covers offline (its application's release), or null when it can. */
+	refusal(access: ProviderApprovedAccess): string | null
+	/**
+	 * Sets the switch on the version the environment runs and confirms that a version holding it serves every new request
+	 * and runs every job; throws, naming what it could not confirm, otherwise. Repeating it is harmless.
+	 */
+	set(input: ProviderSuspensionInput & { readonly suspended: boolean }): Promise<ProviderSuspensionConfirmation>
+	/** Whether the version that serves the environment holds the switch; throws when the provider cannot tell. */
+	read(input: ProviderSuspensionInput): Promise<boolean>
+}
+
 /** One way a service of an environment is reachable past the environment's proxy, in words an operator acts on. */
 export interface ProviderExposureFinding {
 	/** The service as the provider names it (a Zerops hostname). */
@@ -1032,6 +1064,8 @@ export interface ControlProvider {
 	readonly secrets?: ProviderManagedSecrets
 	/** Absent means a managed credential reaches an environment only with a deploy. */
 	readonly managedCredentials?: ProviderManagedCredentials
+	/** Absent means an environment this provider runs is taken offline only by its namespace proxy or its object, if at all. */
+	readonly suspension?: ProviderSuspension
 	/** Absent means exposure is read back only by a deploy, if at all. */
 	readonly exposure?: ProviderExposure
 	readonly namespaces?: ProviderNamespaceCapabilities

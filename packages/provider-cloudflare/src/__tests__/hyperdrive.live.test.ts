@@ -40,6 +40,7 @@ import {
 	contractWorkloads,
 	ENDPOINT_HEADER,
 	endpointDigest,
+	FABRIKA_SUSPENDED,
 	formatEndpointHeader,
 	planEndpoint,
 	workloadKeyVariable,
@@ -52,6 +53,7 @@ import { cpSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { findHyperdriveConfig, hyperdriveConfigs, PENDING_HYPERDRIVE_ID, SMART_PLACEMENT, writeHyperdriveConfig } from '../database'
 import { MIN_PROVISIONING_PASSWORD_LENGTH } from '../provision-database'
+import { setWorkerSuspension } from '../suspension'
 import { CF_API, cloudflareResult, type WorkerSecretsOptions } from '../worker-secrets'
 import type { LiveWorkload } from './helpers/hyperdrive-live-iam'
 import type { BindingExposure, HyperdriveProbeReport } from './helpers/hyperdrive-probe'
@@ -310,6 +312,51 @@ async function applicationOnHyperdrive(
 	}
 }
 
+/**
+ * What "Take offline" of an environment on Postgres relies on: the settings PATCH that adds a plain-text
+ * `FABRIKA_SUSPENDED` keeps every other binding (the wrangler vars, Hyperdrive, the job object, the bucket); the version
+ * it creates is the one the deployments list serves at 100%; the immediate code update resets the job object onto it.
+ * Then no request reaches the application, and a wake due meanwhile is not taken for longer than the alarm's refresh and
+ * a repair tick; clearing the switch serves again, and the wake runs.
+ */
+async function suspensionOnHyperdrive(
+	api: WorkerSecretsOptions,
+	worker: string,
+	workerOrigin: string,
+	runtime: ApplicationRuntimeCredential,
+): Promise<void> {
+	const status = async (): Promise<number> => (await globalThis.fetch(`${workerOrigin}/healthz`, { redirect: 'manual' })).status
+	const sql = runtimeSql(runtime)
+	const generation = async (): Promise<number> => {
+		const [row] = await sql.unsafe(`select coalesce(max(generation), 0)::int as n from fabrika_job_leases where job = 'tally'`)
+		return Number(field(row, 'n'))
+	}
+	try {
+		const offline = await setWorkerSuspension(api, worker, true, signal())
+		console.info(`hyperdrive.live: suspended: version ${offline} serves at 100% with ${FABRIKA_SUSPENDED}`)
+		const refused = await eventually(status, (answer) => answer === 503, 60_000)
+		console.info(`hyperdrive.live: GET /healthz while suspended answered ${refused}`)
+		expect(refused).toBe(503)
+		const before = await generation()
+		await dueNow(sql, 'tally')
+		// Past the alarm's refresh (60 s) and a repair tick (each minute): the job object takes no lease meanwhile.
+		await Bun.sleep(75_000)
+		expect(await status()).toBe(503)
+		expect(await generation()).toBe(before)
+		const online = await setWorkerSuspension(api, worker, false, signal())
+		console.info(`hyperdrive.live: resumed: version ${online} serves at 100% without ${FABRIKA_SUSPENDED}`)
+		const served = await eventually(status, (answer) => answer < 500, 60_000)
+		console.info(`hyperdrive.live: GET /healthz after resume answered ${served}`)
+		expect(served).toBeLessThan(500)
+		// The resumed isolate's first request starts the scheduler, which takes the wake left while it was offline.
+		const taken = await eventually(generation, (now) => now > before, 180_000)
+		console.info(`hyperdrive.live: the wake left while offline ran ${taken > before ? 'after' : 'never, even after'} the resume`)
+		expect(taken).toBeGreaterThan(before)
+	} finally {
+		await sql.close()
+	}
+}
+
 describe.skipIf(live === null)('an application on Postgres through Hyperdrive, against a real account and cluster', () => {
 	const { accountId, apiToken, provisioningUrl, narrowToken } = live ?? { accountId: '', apiToken: '', provisioningUrl: '', narrowToken: '' }
 	const api: WorkerSecretsOptions = { accountId, apiToken, fetch: (url, init) => globalThis.fetch(url, init) }
@@ -558,6 +605,9 @@ describe.skipIf(live === null)('an application on Postgres through Hyperdrive, a
 
 			// ─── The application in workerd: a request, an alarm's job, a fence cancel ──
 			await applicationOnHyperdrive(workerOrigin, artifact, database.runtime)
+
+			// ─── Suspension: the switch on the Worker, confirmed by Cloudflare (ADR-0065 §10) ──
+			await suspensionOnHyperdrive(api, worker, workerOrigin, database.runtime)
 		} finally {
 			const left: string[] = []
 			if (worker !== null) {

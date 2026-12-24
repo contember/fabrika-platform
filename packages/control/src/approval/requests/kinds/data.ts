@@ -13,16 +13,17 @@ import {
 	IMPORT_DUMP_PATTERN,
 	IMPORT_FILES_MAX_KEYS,
 } from '@fabrika/control-contract'
-import type { JsonValue } from '@fabrika/provider-contract'
+import type { JsonValue, ProviderSuspension } from '@fabrika/provider-contract'
 import { z } from 'zod'
 import { setBackupScheduleUseCase } from '../../../api/backup-schedule'
-import { BACKUP_NOT_SUCCEEDED, NO_DEPLOYS, refuseOperatorDatabase, refuseOperatorDatabaseSuspension } from '../../../api/data-operation-result'
+import { BACKUP_NOT_SUCCEEDED, NO_DEPLOYS, refuseOperatorDatabase, resumedSwitch, suspensionSwitch } from '../../../api/data-operation-result'
 import { type DataUseCaseContext, recoverDataOperationUseCase, requireFilesSource, startDataOperationUseCase } from '../../../api/data-operations'
 import { fail } from '../../../api/domain'
 import { resumeAppEnvUseCase, suspendAppEnvUseCase, type SuspensionUseCaseContext } from '../../../api/registry/suspension'
 import { dailyBackups } from '../../../backups'
 import { recordedMaintenance, recordedObjects, toDataOperationDto } from '../../../data-operations'
-import type { BackupRow, DataOperationRow } from '../../../db'
+import type { AppEnvRow, BackupRow, DataOperationRow } from '../../../db'
+import { providerEnvironment } from '../../../run-lifecycle'
 import {
 	type RequestActionContext,
 	type RequestExecution,
@@ -105,10 +106,14 @@ function suspensionContext(c: RequestExecutionContext, execution: RequestExecuti
 	}
 }
 
+/** How long the follow of a suspension waits for the provider's read of its switch. */
+const SWITCH_READ_TIMEOUT_MS = 30_000
+
 /**
  * Settle an interrupted suspension or resumption: by its operation of the environment's object where one was recorded,
  * which the maintenance pass carries on while it runs; behind a namespace proxy by the registry's record, which the
- * republish follows. Without the provider the sweep cannot tell the two apart.
+ * republish follows; with the provider's switch by what the provider reads of it beside the record. Without the
+ * provider the sweep cannot tell them apart.
  */
 async function followSuspension(
 	c: RequestKindContext,
@@ -135,6 +140,8 @@ async function followSuspension(
 		return { state: 'executed', result }
 	}
 	if (c.provider === undefined) return { state: 'unknown' }
+	const suspension = resumedSwitch(c.provider, appEnv)
+	if (suspension !== null) return await followSwitch(c, appEnv, suspension, suspend, result)
 	if (c.provider.namespaces?.republish !== undefined) return observed(recorded === suspend, result)
 	if (!suspend && !recorded) return { state: 'executed', result }
 	return {
@@ -142,6 +149,39 @@ async function followSuspension(
 		error: suspend
 			? `${NO_OPERATION}: the object still serves, though Control may have recorded the suspension; suspend again, or resume`
 			: `${NO_OPERATION}: the object is still offline; resume again`,
+	}
+}
+
+/** Executed only when the provider reads the switch as asked and the record agrees; a read that fails tells nothing. */
+async function followSwitch(
+	c: RequestKindContext,
+	appEnv: AppEnvRow,
+	suspension: ProviderSuspension,
+	suspend: boolean,
+	result: JsonValue,
+): Promise<RequestOutcome | { readonly state: 'unknown' }> {
+	let holds: boolean
+	try {
+		const environment = await providerEnvironment(c.repositories, appEnv)
+		holds = await suspension.read({ environment, signal: AbortSignal.timeout(SWITCH_READ_TIMEOUT_MS) })
+	} catch {
+		return { state: 'unknown' }
+	}
+	const recorded = appEnv.suspended_at !== null
+	if (holds === suspend && recorded === suspend) return { state: 'executed', result }
+	if (suspend) {
+		return {
+			state: 'failed',
+			error: holds
+				? 'the Worker holds the switch, but Control records no suspension; suspend again, or resume'
+				: "the environment's Worker does not hold the switch, so it may still serve; suspend again, or resume",
+		}
+	}
+	return {
+		state: 'failed',
+		error: holds
+			? "the environment's Worker still holds the switch, so it is offline; resume again"
+			: 'the Worker serves again, but Control still records the suspension; resume again to clear it',
 	}
 }
 
@@ -158,7 +198,7 @@ function suspensionKind(kind: 'apps.environments.suspend' | 'apps.environments.r
 		captureBefore: async (c, input) => {
 			const appEnv = (await c.repositories.registry.getAppEnv(input.appId, input.env)) ?? fail(404, 'app env not found')
 			// Refused when it is asked for, not after a person approved what can never run.
-			if (suspend) refuseOperatorDatabaseSuspension(appEnv)
+			if (suspend) suspensionSwitch(c.provider, appEnv)
 			return {
 				generation: appEnv.generation,
 				suspendedAt: appEnv.suspended_at,

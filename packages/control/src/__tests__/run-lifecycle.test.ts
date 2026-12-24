@@ -1007,6 +1007,7 @@ describe('provider-neutral run lifecycle', () => {
 			FABRIKA_PUSH_KEYS: null,
 			FABRIKA_OPS_KEY_DIGESTS: null,
 			FABRIKA_EGRESS_REFUSED_HOSTS: null,
+			FABRIKA_SUSPENDED: null,
 		})
 		// Control marks each credential once, so a provider writes it as a secret without a rule of its own.
 		expect(Object.keys(input.managedEnvironment).filter((name) => input.managedEnvironment[name]?.credential).sort()).toEqual([
@@ -1206,6 +1207,7 @@ describe('provider-neutral run lifecycle', () => {
 			FABRIKA_PUSH_KEYS: null,
 			FABRIKA_OPS_KEY_DIGESTS: null,
 			FABRIKA_EGRESS_REFUSED_HOSTS: null,
+			FABRIKA_SUSPENDED: null,
 		})
 		expect(pendingInputs[0]?.environment.operationsOrigin).toBeUndefined()
 
@@ -1240,6 +1242,7 @@ describe('provider-neutral run lifecycle', () => {
 			FABRIKA_PUSH_KEYS: null,
 			FABRIKA_OPS_KEY_DIGESTS: null,
 			FABRIKA_EGRESS_REFUSED_HOSTS: null,
+			FABRIKA_SUSPENDED: null,
 		})
 		// The origin a proxy's `connect-src` admits, stated by Control so no provider parses the DSN for it.
 		expect(activeInputs[0]?.environment.operationsOrigin).toBe(new URL(dsn).origin)

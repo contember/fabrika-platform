@@ -157,9 +157,10 @@ proxy. A manifest with no proxy target needs no domain.
 \`apps environments suspend\` takes an environment offline in an incident, such as a compromised or leaked application.
 Behind a Zerops namespace proxy every request to it answers 503 once the republished proxy is live, which takes the
 minutes of a proxy build; \`namespaces get\` follows it. A namespace pinned to an older proxy source is refused with the
-re-pin to run first. On Cloudflare the environment's object goes into maintenance \`closed\`. \`resume\` restores the
-routing it had, or on Cloudflare the maintenance mode it was in. Neither stops the application's service, nor
-revokes a key. Repeating either is a retry.
+re-pin to run first. On Cloudflare the environment's object goes into maintenance \`closed\`; one on Postgres through
+Hyperdrive gets \`FABRIKA_SUSPENDED\` on its Worker instead, and the command returns once Cloudflare serves that version.
+\`resume\` restores the routing it had, or on Cloudflare the maintenance mode it was in, or removes the switch. Neither
+stops a Zerops service, nor revokes a key. Repeating either is a retry.
 
 \`apps environments delete\` deletes an environment's registration: its settings, the keys and credentials the
 platform handed it, its list of backups. It deletes nothing at the provider. On Zerops the environment reserves the

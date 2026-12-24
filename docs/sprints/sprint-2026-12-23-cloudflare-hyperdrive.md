@@ -978,3 +978,58 @@ different marker than the runner and is refused on that schema. No package CLAUD
   descriptors), the builder suite (274 pass, 2 fail on both), and in shard 4 (11416 pass, 116 skip, 5 fail, 1 error)
   `declarations.test.ts` (2) and `deployable.test.ts`'s BSD `tar` error on both, plus the `prepare-secrets` and
   `fixture.test.ts` 5 s timeouts under load, which pass alone. The tofu job did not run (no tofu).
+
+### Suspension (333) (2026-12-24, branch `hd/sus`)
+
+- **Design, decided before the code.** The candidates, against the code at this branch:
+  - (a) _The object's maintenance._ A SQLite environment's every ordinary invocation runs in its one object, so
+    `closed` there (R2 barrier, drain, acknowledgement) stops all of it. A Postgres environment's Worker serves requests
+    itself and its object runs only jobs: closing the object would stop the jobs and leave every request served. Not
+    the carrier.
+  - (b) _The proxy manifest's `suspended` entry._ Cloudflare has a proxy Worker per environment that runs the same
+    proxy-core decision, which already answers a suspended entry 503. But its manifest is a bundle-time `define`, so
+    only a new upload changes it, and that bundle is the deploy's (the runner builds it); a variable the proxy read
+    instead would be honoured only by proxies deployed at this platform release, which Control cannot tell apart. It
+    also cannot stop the jobs, so the application's side needs a change anyway.
+  - (c) _A new Worker version with a suspension variable._ Control writes `FABRIKA_SUSPENDED=1` as a plain-text binding
+    on the application Worker the proxy binds (the settings PATCH `writeApplicationSecrets` already uses for workload
+    keys, which deploys the new version at once and inherits every other binding), then deploys that version again
+    with an immediate Durable Object code update (`updateObjectsNow`, the rollback's call), which resets the job object
+    onto it. Confirmation is Cloudflare's own: the deployments list names one version at 100% and the script's settings
+    carry the binding. The Worker answers every request but its statics 503 with `Retry-After` while it holds the
+    variable, and the job object's alarm, wake and repair tick run nothing and arm nothing. Resume removes the binding
+    the same way. One Worker reads it, at the framework release Postgres itself starts at (`POSTGRES_DATABASE_SINCE`,
+    unreleased, so no Postgres environment runs a Worker that ignores it).
+  - (d) _An R2 record the Worker reads._ Cached per isolate with a TTL: no confirmation across isolates, and a
+    fail-open/closed choice on an R2 error. Rejected, as round 6 did.
+    Chosen: (c). It has a real confirmation, survives a deploy (Control hands `FABRIKA_SUSPENDED` as a managed variable
+    while the environment is suspended, so the deploy writes it again; an executor older than the name refuses the job
+    instead of deploying the environment back online), and changes the protocol by one additive framework variable.
+- **ADR-0022 classification.** The refusal decides nothing about who: it resolves no principal, reads no policy and
+  selects no endpoint. It is the same class as the SQLite object's maintenance barrier, which answers `closed` with
+  503 inside the application's runtime and which suspension on Cloudflare already uses: an availability state of the
+  environment, neither enforcement nor authorization nor admission. The proxy's decision is untouched, and only the
+  proxy runs it. On Zerops the namespace proxy answers a suspended entry because there the proxy is the only part
+  Control can switch; on Cloudflare it is the environment's own runtime, for both storages.
+- **What it does not do.** Requests in flight at the switch finish on the version that admitted them, and the
+  immediate code update cuts off a job run in flight in the object, which the scheduler then reaps as crashed after
+  resume (the SQLite close drains instead). To verify live: that the settings GET lists a `plain_text` binding by name,
+  that a PATCH inheriting it by `{ type, name }` keeps it, and that the deployment the PATCH creates is the one the
+  deployments list answers first.
+- **Landed** (`feat(app)`, `feat(provider-cloudflare)`, `feat(control)`, `docs`). `FABRIKA_SUSPENDED` is a public managed
+  framework variable; the `cloudflare-postgres` Worker and `FabrikaJobObject` honour it. `ControlProvider.suspension`
+  (`ProviderSuspension`: `covers`, `refusal`, `set`, `read`) is Cloudflare's `createCloudflareSuspension`
+  (`suspension.ts`; `deployServingNow` and `servingVersion` split out of `updateObjectsNow`). Control's
+  `suspendAppEnvUseCase`/`resumeAppEnvUseCase` take the switch before the proxy and object paths (`suspensionSwitch`,
+  `resumedSwitch` in `data-operation-result.ts`), under the deploy lease and with no run running; the approval kind
+  refuses at request time and follows an interrupted execution by `read`; `executeDeploy` hands the variable. The
+  up-front refusal stays only for a composition without a switch. The dashboard needs no change: its lamp reads
+  `suspendedAt` before the storage. Backlog 333 is deleted.
+- **Tests** (PostgreSQL 18): `bun test packages/control` 5706 pass, 3 skip, 0 fail (new: five switch cases in
+  `suspension.test.ts`, `suspension-deploy.test.ts` 3, three request cases in `approval-request-external-kinds.test.ts`
+  on both backends); `cloudflare-postgres-adapter.test.ts` 23 pass (new: the suspended environment, then resumed);
+  `cloudflare-postgres-runtime.test.ts` 4, `generated-entry` 15, `cloudflare-runtime-adapter` 22; `bun test
+  packages/provider-cloudflare` 791 pass, 4 skip (new `suspension.test.ts` 5); `packages/auth-core` 713,
+  `packages/provider-zerops` 1283 pass, 53 skip, `packages/runner-container` 110, `packages/check` 527,
+  `packages/cli/src` 358; 0 fail everywhere. Format, lint and typecheck are green. The live suite's suspension half has
+  not run (no account here).

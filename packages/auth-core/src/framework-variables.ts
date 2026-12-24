@@ -39,6 +39,25 @@ export const FABRIKA_APPLICATION_OBJECTS = 'FABRIKA_APPLICATION_OBJECTS'
  */
 export const FABRIKA_APPLICATION_LOCATION_HINT = 'FABRIKA_APPLICATION_LOCATION_HINT'
 
+/**
+ * Set on the Worker of an application environment that Control took offline where its object's maintenance cannot (on
+ * Cloudflare, an environment on Postgres through Hyperdrive, ADR-0065 §10): the Worker answers every request but its
+ * static files 503 and its job object runs nothing. Control writes it as `SUSPENDED_VALUE`; a deploy writes it again
+ * while the suspension is recorded, and removes it otherwise.
+ */
+export const FABRIKA_SUSPENDED = 'FABRIKA_SUSPENDED'
+
+/** The value Control writes under `FABRIKA_SUSPENDED`. */
+export const SUSPENDED_VALUE = '1'
+
+/**
+ * Whether the environment holds a suspension: any value but an absent or empty one, so a value this release does not
+ * know keeps the environment offline rather than serving it.
+ */
+export function isSuspended(value: unknown): boolean {
+	return typeof value === 'string' ? value.trim() !== '' : value !== undefined && value !== null
+}
+
 /** The location hints a Durable Object takes (`locationHint`), a superset of R2's. */
 export const APPLICATION_LOCATION_HINTS = ['wnam', 'enam', 'sam', 'weur', 'eeur', 'apac', 'oc', 'afr', 'me'] as const
 
@@ -128,6 +147,7 @@ export const FRAMEWORK_VARIABLE_NAMES = [
 	FABRIKA_APPLICATION_OBJECTS,
 	FABRIKA_APPLICATION_LOCATION_HINT,
 	FABRIKA_FILE_RETENTION_DAYS,
+	FABRIKA_SUSPENDED,
 ] as const
 
 export type FrameworkVariableName = (typeof FRAMEWORK_VARIABLE_NAMES)[number]

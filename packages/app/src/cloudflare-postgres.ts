@@ -6,7 +6,7 @@
 // platform binds it as it binds the SQLite one) runs only the jobs, from its alarm. The database is the operator's: no
 // ops channel, no maintenance barrier, no backup or restore runs here (ADR-0065 §10).
 
-import { OPS_PREFIX, opsRefusal, PROXY_SECRET_HEADER, recordRequestId, RELAY_STEP_HEADER } from '@fabrika/auth-core'
+import { FABRIKA_SUSPENDED, isSuspended, OPS_PREFIX, opsRefusal, PROXY_SECRET_HEADER, recordRequestId, RELAY_STEP_HEADER } from '@fabrika/auth-core'
 import type { LeaseFence, Session } from '@fabrika/db/framework'
 import { timingSafeEqual } from 'node:crypto'
 import type { ContractWorker } from './cloudflare.js'
@@ -28,7 +28,7 @@ import {
 } from './cloudflare/postgres-runtime.js'
 import { proxySecretOf, selectionOf, staticsOf, staticWarnings } from './cloudflare/worker.js'
 import type { ContractApp, WorkerSelection } from './implement/boot.js'
-import { REQUEST_ID_HEADER } from './implement/dispatch.js'
+import { maintenanceRefusal, REQUEST_ID_HEADER } from './implement/dispatch.js'
 import { proxySecretDigest } from './implement/hop.js'
 import { answerStatic, maybeStatic, type StaticRuntime } from './implement/statics.js'
 import { type JobClock, type JobScheduler, systemClock } from './jobs/runner.js'
@@ -58,6 +58,10 @@ export { serviceClasses, type ServiceContainer, type ServiceState } from './clou
  * its alarm to it; the isolate's first request tells it a wake is due now, which starts the scheduler of a fresh
  * environment. `scheduled` forwards the repair tick to the job object. An ops request is refused: a Postgres environment
  * has no ops channel (ADR-0065 §10).
+ *
+ * While the Worker holds `FABRIKA_SUSPENDED` (Control took the environment offline), it serves its static files and
+ * answers every other request 503 with `Retry-After`, as the SQLite object does in maintenance `closed`: the application
+ * neither boots nor opens a connection, and the repair tick is not forwarded.
  */
 export function createPostgresContractWorker(load: ImplementationLoader, options: PostgresWorkerOptions = {}): ContractWorker {
 	const application = registerPostgresApplication(load, options)
@@ -83,6 +87,9 @@ export function createPostgresContractWorker(load: ImplementationLoader, options
 				if (served !== null) {
 					return served
 				}
+			}
+			if (suspended(env)) {
+				return maintenanceRefusal()
 			}
 			const secret = proxySecretOf(env)
 			const outcome = await application.current(env, (promise) => exec.waitUntil(promise))
@@ -125,6 +132,9 @@ export function createPostgresContractWorker(load: ImplementationLoader, options
 			}
 		},
 		async scheduled(controller, env) {
+			if (suspended(env)) {
+				return
+			}
 			const tick = new Request('https://application.invalid/', {
 				method: 'POST',
 				headers: { [PROXY_SECRET_HEADER]: proxySecretOf(env), [TICK_HEADER]: String(controller.scheduledTime) },
@@ -137,6 +147,11 @@ export function createPostgresContractWorker(load: ImplementationLoader, options
 			}
 		},
 	}
+}
+
+/** Whether Control took the environment offline: the Worker and its job object then run none of the application. */
+function suspended(env: Readonly<Record<string, unknown>>): boolean {
+	return isSuspended(env[FABRIKA_SUSPENDED])
 }
 
 /**
@@ -192,6 +207,11 @@ const digits = (value: string | null): value is string => value !== null && DIGI
  * (its own through `projectWakes`, a request's through the Worker's wake notice), and every alarm re-arms it from the
  * database at most `POSTGRES_ALARM_REFRESH_MS` ahead while the contract has a job, so a projection that was lost still
  * runs within that.
+ *
+ * While the environment holds `FABRIKA_SUSPENDED`, the object runs nothing: an alarm that fires boots nothing, takes no
+ * lease and arms nothing, and a wake notice or a repair tick is answered without effect. Control resumes the environment
+ * with a new version and an immediate code update, so this instance never outlives the suspension; the first request or
+ * repair tick of the resumed environment starts the scheduler again, as on a fresh one.
  */
 export class FabrikaJobObject {
 	readonly #state: JobObjectState
@@ -232,13 +252,19 @@ export class FabrikaJobObject {
 		}
 		const tick = request.headers.get(TICK_HEADER)
 		if (tick !== null) {
-			return digits(tick) ? await this.#tick() : new Response(null, { status: 400 })
+			if (!digits(tick)) {
+				return new Response(null, { status: 400 })
+			}
+			return suspended(this.#env) ? new Response(null, { status: 204 }) : await this.#tick()
 		}
 		const path = new URL(request.url).pathname
 		if (path === WAKE_PATH && request.method === 'POST') {
 			const delay = request.headers.get(WAKE_DELAY_HEADER)
 			if (!digits(delay)) {
 				return new Response(null, { status: 400 })
+			}
+			if (suspended(this.#env)) {
+				return new Response(null, { status: 204 })
 			}
 			await this.#lower(Date.now() + Number(delay))
 			return new Response(null, { status: 204 })
@@ -255,6 +281,9 @@ export class FabrikaJobObject {
 	 * an internal error arms it again in `ALARM_RETRY_MS` and is reported.
 	 */
 	async alarm(): Promise<void> {
+		if (suspended(this.#env)) {
+			return
+		}
 		this.#firing = { setSince: false }
 		let scheduler: JobScheduler | null = null
 		let event: PostgresEvent | null = null
