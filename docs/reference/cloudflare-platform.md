@@ -529,14 +529,16 @@ A rotation needs the same: it cannot start while no slot logs in.
   alarm runs to its end, its workload token minted by a stand-in IAM in the Worker; and a job attempt held on a lock
   past its 5 s limit, whose cancel stops the backend Hyperdrive gave its transaction while the lock still holds, so the
   lease finishes `failed`. All three passed in the live run; the alarm had run the due job 20 s after its wake.
-- **An application under traffic.** Run on 2026-12-24 with an application of three tables, a queue job and a cron, deployed
+- **An application under traffic.** Run on 2026-12-24 with an application of four tables, a queue job and a cron, deployed
   with `fabrika app deploy`, while three callers listed, read and wrote without a pause:
   - a deploy with a migration that adds a column and an index: 462 calls, none failed;
   - a deploy after the provisioning secret changed, which moves the config to the other slot: 408 calls, none failed;
   - a deploy whose migration fails on the environment's rows: the run names the file, the server's message and SQLSTATE
     23502, the Worker is not deployed, and the running version keeps answering;
   - every session of the runtime role ended four times a second for 15 s, with six callers: calls failed at once with 500
-    or 503, none hung, the slowest answered one took 1.2 s, and the application answered again when it stopped.
+    or 503, none hung, the slowest answered one took 1.2 s, and the application answered again when it stopped. The job run cut off
+    in its middle held its lease until it expired (`limits.timeoutMs` and one minute, 15 minutes by default); the job then
+    ran again by itself and finished what was left.
 - **The suspension switch.** What "Take offline" relies on of Cloudflare's API, which held in the live run: the settings
   GET lists a `plain_text` binding by its type and name; a settings
   PATCH that names an existing binding by `{ type, name }` alone keeps it as it was (the workload key write relies on
