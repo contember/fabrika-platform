@@ -1,9 +1,10 @@
 // Authority an artifact states that an older framework release would not enforce or run (ADR-0062): a relation, a
-// role's `via`, a table's `confers`, `when`, `relationWhen` or `access`, an action held through a relation only. The
-// reader of the current minor reads them from any release of that minor, so a deploy of a release before the first one that enforces them is refused before anything publishes.
+// role's `via`, a table's `confers`, `when`, `relationWhen` or `access`, an action held through a relation only, an
+// endpoint only a live session reaches. The reader of the current minor reads them from any release of that minor, so a
+// deploy of a release before the first one that enforces them is refused before anything publishes.
 
 import type { ContractArtifact } from '@fabrika/auth-core'
-import { RELATION_ACTIONS_SINCE, RELATION_GRANTS_SINCE, RELATION_WHEN_SINCE } from './floors'
+import { LIVE_SESSION_SINCE, RELATION_ACTIONS_SINCE, RELATION_GRANTS_SINCE, RELATION_WHEN_SINCE } from './floors'
 import { comparePrecedence, FRAMEWORK_PACKAGE, parseRelease, type Release } from './readers'
 
 /** The fields of a contract one floor guards, as `field` or `field of name`. */
@@ -13,7 +14,7 @@ export interface FloorFields {
 }
 
 /** Each floor with the fields of `contract` that only a release from it enforces, in ascending order of the floors. */
-export function relationFloors(contract: ContractArtifact): FloorFields[] {
+export function enforcementFloors(contract: ContractArtifact): FloorFields[] {
 	const grants: string[] = []
 	const relationWhen: string[] = []
 	for (const relation of Object.keys(contract.relations ?? {})) grants.push(`relation ${relation}`)
@@ -26,32 +27,36 @@ export function relationFloors(contract: ContractArtifact): FloorFields[] {
 		if (table.relationWhen !== undefined && Object.keys(table.relationWhen).length > 0) relationWhen.push(`relationWhen of table ${name}`)
 		if (table.access !== undefined && Object.keys(table.access).length > 0) relationWhen.push(`access of table ${name}`)
 	}
+	const sessions = contract.endpoints.filter((row) => row.session !== undefined).map((row) => `session of endpoint ${row.id}`)
 	const relationOnly = (contract.relationActions ?? []).map((action) => `relation-only action ${action}`)
 	return [
 		{ since: RELATION_GRANTS_SINCE, fields: grants },
 		{ since: RELATION_WHEN_SINCE, fields: relationWhen },
 		{ since: RELATION_ACTIONS_SINCE, fields: relationOnly },
+		{ since: LIVE_SESSION_SINCE, fields: sessions },
 	]
 }
 
 /** Every field of `contract` that some floor guards. */
-export function relationFields(contract: ContractArtifact): string[] {
-	return relationFloors(contract).flatMap(({ fields }) => fields)
+export function enforcedFields(contract: ContractArtifact): string[] {
+	return enforcementFloors(contract).flatMap(({ fields }) => fields)
 }
 
 /**
  * Why the application's pinned release cannot run `contract`, or null when it can. A snapshot without a release was
  * read before Control recorded one, so it is an older application. The refusal names the highest floor it misses.
  */
-export function relationGrantsRefusal(contract: ContractArtifact | null, framework: string | undefined): string | null {
+export function enforcementRefusal(contract: ContractArtifact | null, framework: string | undefined): string | null {
 	const release = framework === undefined ? null : parseRelease(framework)
-	const missed = (contract === null ? [] : relationFloors(contract)).filter(({ since, fields }) =>
+	const missed = (contract === null ? [] : enforcementFloors(contract)).filter(({ since, fields }) =>
 		fields.length > 0 && (release === null || comparePrecedence(release, since) < 0)
 	)
 	const highest = missed.at(-1)
 	if (highest === undefined) return null
 	const fields = missed.flatMap((floor) => floor.fields)
-	return `the contract declares ${fields.length} relation grant field${fields.length === 1 ? '' : 's'} (${fields.slice(0, 3).join(', ')}${
-		fields.length > 3 ? ', …' : ''
-	}), which ${FRAMEWORK_PACKAGE} enforces from ${highest.since.text}, and the application pins ${framework ?? 'an older release'}; raise the pin`
+	return `the contract declares ${fields.length} field${fields.length === 1 ? '' : 's'} an earlier release would not enforce (${
+		fields.slice(0, 3).join(', ')
+	}${fields.length > 3 ? ', …' : ''}), which ${FRAMEWORK_PACKAGE} enforces from ${highest.since.text}, and the application pins ${
+		framework ?? 'an older release'
+	}; raise the pin`
 }

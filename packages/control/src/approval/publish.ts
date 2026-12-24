@@ -30,7 +30,7 @@ import type { LeaseFence } from '../lease'
 import { mailCustodyRefusal } from '../mail-transport'
 import { appEnvPolicy, appEnvSettings, countsGitHubReviews, isDefaultCategories } from './categories'
 import { type AccessEffect, type AccessOutcome, classifyAccess, isJobStartLine } from './diff'
-import { relationGrantsRefusal } from './enforcement'
+import { enforcementRefusal } from './enforcement'
 import type { ImportGitHubReviews } from './plans/github'
 import { activeCoverage } from './plans/parked'
 import { AppliedMigrationsChanged, ContractMissing, readAccessSnapshot, readLockfile, snapshotReads, SnapshotRefused } from './read'
@@ -269,7 +269,7 @@ export async function publishRunSnapshot(
 		assertOwnedDatabaseUnprotected(candidate, appEnv, input.log)
 		assertStorageKept(candidate, published, appEnv, input.log)
 		await assertMailCustody(deps.repositories.runs, run, candidate, published, input.log)
-		assertRelationGrants(candidate, input.log)
+		assertEnforced(candidate, input.log)
 		assertServicesServed(candidate, input.servesServices === true, input.log)
 		await input.validateAccess?.(access, appEnv)
 		const classification = classify(active, candidate, appEnv)
@@ -546,9 +546,9 @@ async function assertMailCustody(
 	throw new FrameworkReleaseRefused(refusal)
 }
 
-/** A contract whose relation grants the pinned release would not enforce: refused before anything publishes. */
-function assertRelationGrants(candidate: AccessSnapshot, log: (line: string) => void): void {
-	const refusal = relationGrantsRefusal(candidate.contract, candidate.framework)
+/** A contract that states authority the pinned release would not enforce: refused before anything publishes. */
+function assertEnforced(candidate: AccessSnapshot, log: (line: string) => void): void {
+	const refusal = enforcementRefusal(candidate.contract, candidate.framework)
 	if (refusal === null) return
 	log(`access: ${refusal}`)
 	throw new FrameworkReleaseRefused(refusal)

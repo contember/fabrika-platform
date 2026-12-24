@@ -308,6 +308,11 @@ other environment, before the provider prepares anything, and the write maps a r
   workload's or mount's keys and deletes the membership transport key with the last of them, which no later write
   restores, so a deploy that fails afterwards would leave the running version without them. A field the new schema
   changes rather than removes keeps the running value. A dry run and a dev bootstrap narrow nothing ahead.
+- **A version that rests on what an older IAM does not do is not published under one (ADR-0104).** `assertIamServes`
+  (`src/iam-features.ts`) reads the `features` of IAM's `me` with the provisioning key, before the run's snapshot is
+  published, when its contract needs one (`IAM_FEATURES`, `@fabrika/iam-contract`): a proxy table built later would serve
+  the published contract before the old version. A missing feature, no answer or no key fails the run. A contract that
+  needs none asks nothing. The port is spread with `iamSchemaDeps`.
 - **The return origin is `app_envs.public_origin` (ADR-0022).** `projectedReturnOrigins` (`src/return-origins.ts`)
   reads it from the DEPLOYING environment only. Never collect another environment's origin: registered under
   `notes@prod`, a `stage` host would be handed production sessions. No origin → the field is ABSENT, not
@@ -1042,12 +1047,12 @@ other environment, before the provider prepares anything, and the write maps a r
   diff still serve; the upcast gives a job's `timeout` as `timeoutMs` (15 min without one) and a webhook the 10 s it ran
   with. A model change adds its upcast rule in `formats.ts`, and `framework-compat.test.ts` keeps every older minor of
   the window reading as its own platform read it.
-- **Relation fields publish only to a framework that enforces them** (ADR-0073 §5, `src/approval/enforcement.ts`, the
+- **A field an older framework would ignore publishes only to one that enforces it** (ADR-0073 §5, `src/approval/enforcement.ts`, the
   floors in `src/approval/floors.ts`).
-  `relationGrantsRefusal` refuses a snapshot that declares a relation, a role's `via`, a table's `confers` or `when`
-  for an application pinned before `RELATION_GRANTS_SINCE`, a table's `relationWhen` before `RELATION_WHEN_SINCE`, and
-  an action held through a relation only (`relationActions`, ADR-0103) before `RELATION_ACTIONS_SINCE`
-  (`relationFloors`, one list of floors; the refusal names the highest one missed), compared by prerelease precedence
+  `enforcementRefusal` refuses a snapshot that declares a relation, a role's `via`, a table's `confers` or `when`
+  for an application pinned before `RELATION_GRANTS_SINCE`, a table's `relationWhen` before `RELATION_WHEN_SINCE`,
+  an action held through a relation only (`relationActions`, ADR-0103) before `RELATION_ACTIONS_SINCE`, and an endpoint's
+  `session` (ADR-0104) before `LIVE_SESSION_SINCE` (`enforcementFloors`, one list of floors; the refusal names the highest one missed), compared by prerelease precedence
   (`comparePrecedence`), before anything publishes: a reader that ignores a narrowing field widens access. A floor is
   the first release whose source enforces its fields, so a field that lands between releases takes the next prerelease
   after the source version; `enforcement-floors.test.ts` holds every floor at or below the source version or at that
@@ -1057,13 +1062,15 @@ other environment, before the provider prepares anything, and the write maps a r
   `table.access`, a role's `via`): a new `via` action, source table, reveal, read-through or write-through action
   widens, a longer or self delegation widens, an added `when` or `relationWhen` narrows, a removed or changed one
   widens. A job that holds a relation-only action widens on a line of its own (`job.relation-action`), in a first version too; an
-  action that stops being relation-only widens and one that becomes it narrows (`action.held`). An added or changed access view widens with closer review, and a removed one narrows (ADR-0076); the
+  action that stops being relation-only widens and one that becomes it narrows (`action.held`). An endpoint that loses
+  `session: 'live'` widens, because the person's own key calls it then, and one that gains it narrows
+  (`endpoint.session`). An added or changed access view widens with closer review, and a removed one narrows (ADR-0076); the
   database-code line of a view that some table names under `access` says which relations its SQL decides, and an entry
   that newly names an already-deployed view shows its SQL again. `access` counts at `RELATION_WHEN_SINCE`: an older
   release refuses the field at build and boot rather than ignoring it, and the floor turns that failure into a refusal
   before anything publishes. A member
   reveal keyed by a read-through dimension names its path and shows its `assign` as a reveal's. `writeThrough` and such
-  a member reveal reach less when ignored, so `relationFields` does not count them. A membership role's `via` needs no
+  a member reveal reach less when ignored, so `enforcedFields` does not count them. A membership role's `via` needs no
   floor of its own: a framework before `0.9.0-dev.14` refuses to build one, and reads no `~relin` entry, which IAM
   signs for a scoped grant of a role with `via`; `relation-token-compat.test.ts` holds every auth-core release of the
   window to reading neither `~rel` nor `~relin` as a value or a global grant.

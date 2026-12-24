@@ -21,6 +21,7 @@ import { GitHubConnectionWebhookSecretProvider } from './github/connections/webh
 import type { CommitSource } from './github/source/commit-files'
 import { ConnectionWebhookVerifier, type PushWebhookVerifier } from './github/triggers/push-event'
 import { controlPublicOrigin } from './iam'
+import { iamFeatures, type IamFeaturesPort } from './iam-features'
 import { iamProvisioningClient } from './iam-provisioning'
 import { iamAdminSchema, type IamSchemaPort } from './iam-schema'
 import { iamBrandSource, type InstallationBrandSource } from './installation-brand'
@@ -133,12 +134,19 @@ export async function buildRunDeps(env: Env, provider: ControlProvider): Promise
 	}
 }
 
-/** A succeeded run's schema goes to IAM at the installation's issuer; an installation that names none writes no schema. */
-export function iamSchemaDeps(env: Env): { iamSchema?: IamSchemaPort } {
+/**
+ * A succeeded run's schema goes to IAM at the installation's issuer; an installation that names none writes no schema.
+ * With the provisioning key a deploy also asks that IAM what it does, before it publishes a version that needs it.
+ */
+export function iamSchemaDeps(
+	env: Pick<Env, 'FABRIKA_IAM_ISSUER' | 'FABRIKA_IAM_PROVISIONING_KEY'>,
+): { iamSchema?: IamSchemaPort; iamFeatures?: IamFeaturesPort } {
 	const origin = env.FABRIKA_IAM_ISSUER?.trim() ?? ''
 	if (origin === '') return {}
 	const provisioningKey = env.FABRIKA_IAM_PROVISIONING_KEY?.trim() ?? ''
-	return { iamSchema: iamAdminSchema({ origin, ...(provisioningKey === '' ? {} : { provisioningKey }) }) }
+	if (provisioningKey !== '') return { iamSchema: iamAdminSchema({ origin, provisioningKey }), iamFeatures: iamFeatures({ origin, provisioningKey }) }
+	const read = () => Promise.reject(new Error('this Control holds no FABRIKA_IAM_PROVISIONING_KEY'))
+	return { iamSchema: iamAdminSchema({ origin }), iamFeatures: { read } }
 }
 
 /** The token keys live in the vault, so an installation without one keeps none, and a contract with a purpose does not deploy. */

@@ -28,6 +28,7 @@ import {
 	endpointMembers,
 	type EndpointRequirement,
 	type EndpointRow,
+	type EndpointSession,
 	type FileCollectionArtifact,
 	type FileKindArtifact,
 	type FileShape,
@@ -1668,6 +1669,8 @@ function endpointChanges(id: string, from: EndpointRow, to: EndpointRow): RuledL
 		...ruled('endpoint.route', valueChange(`${name} route`, `${from.method} ${from.path}`, `${to.method} ${to.path}`)),
 		...ruled('endpoint.callers', setChanges(name, from.callers, to.callers, 'gains caller', 'loses caller')),
 		...ruled('endpoint.requirement', requirementChanges(name, from.requirement, to.requirement)),
+		// Where people no longer call, or anyone does, the line of the callers says it: the session went with the person.
+		...ruled('endpoint.session', to.requirement === null || !to.callers.includes('human') ? [] : sessionChange(name, from.session, to.session)),
 		...admissionChanges(name, from, to),
 		...ruled('endpoint.cross-origin', crossOriginChanges(name, from.crossOrigin, to.crossOrigin)),
 		...ruled('endpoint.cache', cacheChange(name, from.cache, to.cache)),
@@ -1697,6 +1700,14 @@ function requirementChanges(name: string, from: EndpointRequirement | null, to: 
 function globalActions(requirement: EndpointRequirement | null): readonly string[] | null {
 	if (requirement?.kind === 'anyOf') return requirement.actions
 	return requirement?.kind === 'action' && requirement.access.form === 'app' ? [requirement.action] : null
+}
+
+/** `session: 'live'` (ADR-0104): without it a person's own `px_` key, and so a script that holds it, calls the endpoint too. */
+function sessionChange(name: string, from: EndpointSession | undefined, to: EndpointSession | undefined): Line[] {
+	if (from === to) return []
+	return to === undefined
+		? [widening(`${name} no longer needs a signed-in browser session: a person's own key calls it too`)]
+		: [narrowing(`${name} needs a signed-in browser session: a person's own key no longer calls it`)]
 }
 
 /**
@@ -2020,7 +2031,7 @@ function segmentsOf(path: string): string[] {
 function audience(row: EndpointRow): string {
 	if (row.kind === 'public-spa' || row.kind === 'public') return 'for anyone, without signing in'
 	if (row.requirement === null) return `for anonymous ${row.kind} requests`
-	return `for ${row.callers.join(', ')} callers ${requirementPhrase(row.requirement)}`
+	return `for ${row.callers.join(', ')} callers ${requirementPhrase(row.requirement)}${row.session === undefined ? '' : ', signed in to a browser'}`
 }
 
 /** What a credentialed caller must hold: `who are members`, or `` with `notes.read` (on `note`) ``. */
