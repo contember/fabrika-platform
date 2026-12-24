@@ -1051,8 +1051,8 @@ other environment, before the provider prepares anything, and the write maps a r
   floors in `src/approval/floors.ts`).
   `enforcementRefusal` refuses a snapshot that declares a relation, a role's `via`, a table's `confers` or `when`
   for an application pinned before `RELATION_GRANTS_SINCE`, a table's `relationWhen` before `RELATION_WHEN_SINCE`,
-  an action held through a relation only (`relationActions`, ADR-0103) before `RELATION_ACTIONS_SINCE`, and an endpoint's
-  `session` (ADR-0104) before `LIVE_SESSION_SINCE` (`enforcementFloors`, one list of floors; the refusal names the highest one missed), compared by prerelease precedence
+  an action held through a relation only (`relationActions`, ADR-0103) before `RELATION_ACTIONS_SINCE`, an endpoint's
+  `session` (ADR-0104) before `LIVE_SESSION_SINCE`, and a `signsOut` or `members.signOut` (§6) before `SIGN_OUTS_SINCE` (`enforcementFloors`, one list of floors; the refusal names the highest one missed), compared by prerelease precedence
   (`comparePrecedence`), before anything publishes: a reader that ignores a narrowing field widens access. A floor is
   the first release whose source enforces its fields, so a field that lands between releases takes the next prerelease
   after the source version; `enforcement-floors.test.ts` holds every floor at or below the source version or at that
@@ -1064,7 +1064,9 @@ other environment, before the provider prepares anything, and the write maps a r
   widens. A job that holds a relation-only action widens on a line of its own (`job.relation-action`), in a first version too; an
   action that stops being relation-only widens and one that becomes it narrows (`action.held`). An endpoint that loses
   `session: 'live'` widens, because the person's own key calls it then, and one that gains it narrows
-  (`endpoint.session`). An added or changed access view widens with closer review, and a removed one narrows (ADR-0076); the
+  (`endpoint.session`). A site that signs another person out of the installation and the action in `members.signOut` widen
+  with closer review, one that signs its own caller out widens, the job that finishes them is neutral (`reach.signs-out`,
+  `application.sign-out`). An added or changed access view widens with closer review, and a removed one narrows (ADR-0076); the
   database-code line of a view that some table names under `access` says which relations its SQL decides, and an entry
   that newly names an already-deployed view shows its SQL again. `access` counts at `RELATION_WHEN_SINCE`: an older
   release refuses the field at build and boot rather than ignoring it, and the floor turns that failure into a refusal

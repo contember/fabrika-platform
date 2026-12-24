@@ -37,6 +37,12 @@ export const RELATION_ACTIONS_SINCE: Release = { text: '0.9.0-dev.113', major: 0
  */
 export const LIVE_SESSION_SINCE: Release = { text: '0.9.0-dev.113', major: 0, minor: 9, patch: 0 }
 
+/**
+ * The first framework release that knows `signsOut` and `members.signOut` (ADR-0104 §6). An earlier one builds the
+ * contract without them, so nothing would ask IAM, and its reader would show the approver no such reach.
+ */
+export const SIGN_OUTS_SINCE: Release = { text: '0.9.0-dev.113', major: 0, minor: 9, patch: 0 }
+
 /** Every publish floor, in ascending order. */
 export const PUBLISH_FLOORS: readonly Release[] = [
 	RELATION_GRANTS_SINCE,
@@ -44,4 +50,5 @@ export const PUBLISH_FLOORS: readonly Release[] = [
 	DATA_IMPORT_SINCE,
 	RELATION_ACTIONS_SINCE,
 	LIVE_SESSION_SINCE,
+	SIGN_OUTS_SINCE,
 ]

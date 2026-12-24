@@ -59,6 +59,7 @@ import {
 	type RoleArtifact,
 	type SchemaShape,
 	type ServiceArtifact,
+	type SignOutReach,
 	type StringShape,
 	type TableActionArtifact,
 	tableActions,
@@ -814,6 +815,7 @@ function compareDeclared(
 				...workloadActionChanges(name, sites[site]?.actions ?? [], after[site]?.actions ?? []),
 				...bindsChange(name, sites[site]?.binds, after[site]?.binds),
 				...signsChanges(name, sites[site]?.signs ?? [], after[site]?.signs ?? []),
+				...signsOutChange(name, sites[site]?.signsOut, after[site]?.signsOut),
 				...egressChanges(name, sites[site]?.egress ?? [], after[site]?.egress ?? []),
 				...clientCertificateChanges(name, sites[site]?.clientCertificates ?? {}, after[site]?.clientCertificates ?? {}),
 			]),
@@ -901,6 +903,30 @@ function signsChanges(name: string, from: readonly string[], to: readonly string
 			return []
 		}),
 	)
+}
+
+/**
+ * Whose sessions a site ends (`signsOut`, ADR-0104 §6). It reaches past the application: the person is signed out of
+ * every application of the installation, so another person's is closer review. A job that finishes such requests gives
+ * nobody a new one: IAM checks again whether whoever asked may.
+ */
+function signsOutChange(name: string, before: SignOutReach | undefined, after: SignOutReach | undefined): RuledLine[] {
+	if (before === after) return []
+	const gained = after === undefined ? [] : [
+		after === 'members'
+			? closer('people', `${name} signs another person of the application out of every application of the installation`)
+			: after === 'self'
+			? widening(`${name} signs its caller out of every application of the installation`)
+			: neutral(`${name} asks IAM again for sign-outs it did not answer`),
+	]
+	const lost = before === undefined ? [] : [
+		before === 'members'
+			? narrowing(`${name} no longer signs another person out`)
+			: before === 'self'
+			? narrowing(`${name} no longer signs its caller out of the installation`)
+			: neutral(`${name} no longer asks IAM again for sign-outs it did not answer`),
+	]
+	return ruled('reach.signs-out', [...gained, ...lost])
 }
 
 /**
@@ -2695,13 +2721,13 @@ function presentationChanges(baseline: ContractArtifact, candidate: ContractArti
 
 /**
  * The application's own people: who administers its global roles in IAM's console, who lists everyone holding one of
- * its roles, and whether that list shows labels, which spell users' addresses.
+ * its roles, whether that list shows labels, which spell users' addresses, and who signs one of them out.
  */
 function peopleChanges(baseline: ContractArtifact, candidate: ContractArtifact): RuledLine[] {
 	const changes: RuledLine[] = []
 	const before = baseline.members
 	const after = candidate.members
-	if (canonicalJson(before ?? null) !== canonicalJson(after ?? null)) {
+	if (before?.manage !== after?.manage || before?.list !== after?.list) {
 		changes.push(
 			...ruled('application.people', [
 				after === undefined
@@ -2709,6 +2735,18 @@ function peopleChanges(baseline: ContractArtifact, candidate: ContractArtifact):
 					: closer(
 						'people',
 						`Holders of \`${after.manage}\` grant and revoke the application's global roles in IAM's console, and holders of \`${after.list}\` list everyone holding one of its roles`,
+					),
+			]),
+		)
+	}
+	if (before?.signOut !== after?.signOut) {
+		changes.push(
+			...ruled('application.sign-out', [
+				after?.signOut === undefined
+					? narrowing('The application no longer signs its people out of the installation for anybody else')
+					: closer(
+						'people',
+						`Holders of \`${after.signOut}\` in the whole application sign any person holding one of its roles out of every application of the installation`,
 					),
 			]),
 		)
