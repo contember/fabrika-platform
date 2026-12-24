@@ -108,6 +108,23 @@ export class RunnerContainer extends Container<Env> {
 		}
 	}
 
+	/** Throwaway: start the measurement once, then answer its state; the container goes once the state is final. */
+	async measure(job: unknown): Promise<unknown> {
+		const final = await this.ctx.storage.get('measured')
+		if (final !== undefined) return final
+		if ((await this.ctx.storage.get('measuring')) === undefined) {
+			await this.startAndWaitForPorts()
+			await this.ctx.storage.put('measuring', Date.now())
+			return (await this.containerFetch('http://container/measure', { method: 'POST', body: JSON.stringify(job) })).json()
+		}
+		const state: unknown = await (await this.containerFetch('http://container/measure')).json()
+		if (typeof state === 'object' && state !== null && 'phase' in state && (state.phase === 'done' || state.phase === 'idle')) {
+			await this.ctx.storage.put('measured', state)
+			await this.destroy()
+		}
+		return state
+	}
+
 	cancelDeploy(): Promise<void> {
 		return this.runGate.cancel(() => this.destroy())
 	}

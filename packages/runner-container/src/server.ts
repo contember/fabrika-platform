@@ -19,6 +19,7 @@ import {
 	RUNNER_STATUS_PATH,
 	runnerJobRefusal,
 } from '@fabrika/provider-cloudflare/runner'
+import { measure, measured } from './measure/measure'
 import { Runner, type RunnerEnv } from './runner'
 
 const json = (body: unknown, status = 200): Response =>
@@ -104,6 +105,10 @@ export const createServer = (env: RunnerEnv): RunnerServer => {
 
 	const handle = async (request: Request): Promise<Response> => {
 		const url = new URL(request.url)
+		if (url.pathname === '/measure') {
+			if (request.method === 'POST') void measure(await request.json(), env.workspace)
+			return json(measured())
+		}
 		if (request.method === 'POST' && url.pathname === RUNNER_RUN_PATH) {
 			return handleRun(request)
 		}

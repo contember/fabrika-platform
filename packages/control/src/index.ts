@@ -9,6 +9,7 @@ import { createSourceConnections } from './github/connections/port'
 import { dispatchMail } from './mail-relay/dispatch'
 import { decodeMailDispatchMessage, type MailDispatchMessage } from './mail-relay/queue'
 import { workerMcpRoute } from './mcp/worker'
+import { measureExports } from './measure-exports'
 import { cloudflareControlProvider, controlEnv, type WorkerBindings } from './platform-cf'
 import { reconcileProviderRuns } from './provider-reconcile'
 import { type ControlJobMessage, operationDeploys } from './run-lifecycle'
@@ -141,6 +142,11 @@ export class Vozka extends WorkerEntrypoint<WorkerBindings> {
 
 	/** The cron handler (`triggers.crons`, every 5 min): poll public repos, then sweep orphaned runs. */
 	override async scheduled(_controller: ScheduledController): Promise<void> {
+		this.ctx.waitUntil(
+			measureExports(this.env).catch((error: unknown) =>
+				console.warn('export measure failed', error instanceof Error ? error.message.slice(0, 200) : 'unknown')
+			),
+		)
 		const env = this.control
 		const { opsTransport } = opsTransportDeps(env)
 		const operations = env.OPERATIONS

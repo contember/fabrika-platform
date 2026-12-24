@@ -68,6 +68,12 @@ export class VozkaRunner extends WorkerEntrypoint<Env> {
 		return relayRun(dispatchingContainer(job.runId, open), env.RUN_LOGS, job)
 	}
 
+	/** Throwaway: see `RunnerContainer.measure`. */
+	async measure(id: string, runnerKey: string, job: unknown): Promise<unknown> {
+		await assertRunnerKey(this.env.FABRIKA_RUNNER_KEY, runnerKey)
+		return await this.env.RUNNER.get(this.env.RUNNER.idFromName(`measure-${id}`)).measure(job)
+	}
+
 	/**
 	 * Cancel an in-flight run: DESTROY its container (kills the deploy child mid-flight — the in-flight
 	 * `startRun` relay then errors out). Idempotent. The control plane records the cancellation itself.
