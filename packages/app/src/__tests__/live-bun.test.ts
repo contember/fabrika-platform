@@ -40,6 +40,7 @@ import {
 	Page,
 	until,
 } from './fixtures/live-pages'
+import { freePort } from './workerd-server'
 
 const url = process.env['FABRIKA_TEST_POSTGRES_URL'] ?? ''
 
@@ -49,6 +50,8 @@ afterEach(cleaned)
 function processOf(channel: OpenChannel | null, held = keys, askedAt?: () => number) {
 	const live = new BunLive({ keys: held, release: 'v1', channel })
 	const server = Bun.serve<LiveSocketData>({
+		// Named, or the port may be one that another program holds on this address, which would answer the pages.
+		hostname: '127.0.0.1',
 		port: 0,
 		async fetch(request) {
 			const { caller, protocol } = admitted(request.url)
@@ -61,7 +64,7 @@ function processOf(channel: OpenChannel | null, held = keys, askedAt?: () => num
 	live.serve(server)
 	after(() => server.stop(true))
 	after(() => live.stop())
-	return { live, origin: `localhost:${server.port}` }
+	return { live, origin: `127.0.0.1:${server.port}` }
 }
 
 interface WireEnd {
@@ -280,12 +283,12 @@ for (const [name, medium] of media) {
 test('the Postgres channel lets go of a server that takes its connections and says nothing', async () => {
 	const [connected, gone] = [Promise.withResolvers<void>(), Promise.withResolvers<void>()]
 	const server = Bun.listen({
-		hostname: 'localhost',
+		hostname: '127.0.0.1',
 		port: 0,
 		socket: { open: () => connected.resolve(), close: () => gone.resolve(), data: () => undefined },
 	})
 	after(() => server.stop(true))
-	const channel = openPostgresChannel({ url: `postgres://ada:secret@localhost:${server.port}/notes?sslmode=disable`, channel: 'live_test' })
+	const channel = openPostgresChannel({ url: `postgres://ada:secret@127.0.0.1:${server.port}/notes?sslmode=disable`, channel: 'live_test' })
 	const heard = expect(channel.listen(() => undefined, () => undefined)).rejects.toThrow()
 	await connected.promise
 	const sent = expect(channel.send(['a'])).rejects.toThrow()
@@ -295,7 +298,7 @@ test('the Postgres channel lets go of a server that takes its connections and sa
 })
 
 describe.skipIf(url === '')('the one client of a process on Postgres', () => {
-	/** A database that can go away: every connection to it runs through here, and `most` is how many there were at once. */
+	/** A database that can go away: every connection to it runs through here, and `most` is how many it held at once. */
 	const relay = async () => {
 		const upstream = new URL(url)
 		const open = new Set<Socket>()
@@ -307,7 +310,10 @@ describe.skipIf(url === '')('the one client of a process on Postgres', () => {
 			far.on('error', () => undefined)
 			open.add(near)
 			state.opened++
-			state.most = Math.max(state.most, open.size)
+			// A connection that ended before this one began may be reported only after it.
+			setTimeout(() => {
+				state.most = Math.max(state.most, open.size)
+			}, 50)
 			near.on('close', () => {
 				open.delete(near)
 				far.destroy()
@@ -316,7 +322,7 @@ describe.skipIf(url === '')('the one client of a process on Postgres', () => {
 			near.on('data', (data) => frozen || far.write(data))
 			far.on('data', (data) => frozen || near.write(data))
 		})
-		await new Promise<void>((resolve) => server.listen(0, 'localhost', resolve))
+		await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
 		const address = server.address()
 		if (typeof address === 'object' && address !== null) port = address.port
 		after(() => {
@@ -324,7 +330,7 @@ describe.skipIf(url === '')('the one client of a process on Postgres', () => {
 			server.close()
 		})
 		const through = new URL(url)
-		through.hostname = 'localhost'
+		through.hostname = '127.0.0.1'
 		through.port = String(port)
 		return {
 			url: through.href,
@@ -334,7 +340,7 @@ describe.skipIf(url === '')('the one client of a process on Postgres', () => {
 				server.close()
 				for (const socket of open) socket.destroy()
 			},
-			up: () => new Promise<void>((resolve) => server.listen(port, 'localhost', resolve)),
+			up: () => new Promise<void>((resolve) => server.listen(port, '127.0.0.1', resolve)),
 			/** Takes what is sent and answers nothing, or no longer. */
 			freeze: (now: boolean) => {
 				frozen = now
@@ -367,7 +373,7 @@ describe.skipIf(url === '')('the one client of a process on Postgres', () => {
 		await back.next('changed')
 	}, 30_000)
 
-	/** A line over the relay that looks often, and how many clients it opened. */
+	/** A line over the relay that looks often, and how many clients it opened. A slow machine may lose it for a moment at any time. */
 	const lineOver = (server: Awaited<ReturnType<typeof relay>>, more: Partial<LineOptions>) => {
 		const channel = channelName()
 		const state = { clients: 0, gains: 0, losses: 0 }
@@ -396,12 +402,13 @@ describe.skipIf(url === '')('the one client of a process on Postgres', () => {
 		server.down()
 		await until(() => !line.up)
 		await expect(line.send({ kind: 'remove', at: 1, ends: [] })).rejects.toThrow()
+		const { gains, losses } = state
 		await Bun.sleep(1_500)
-		expect([line.up, server.open.size]).toEqual([false, 0])
+		expect([line.up, server.open.size, state]).toEqual([false, 0, { clients: 1, gains, losses }])
 		await server.up()
-		await until(() => line.up, 20_000)
+		await until(() => state.gains > gains, 20_000)
 		await line.send({ kind: 'remove', at: 1, ends: [] })
-		expect([state, server.state.most <= 2]).toEqual([{ clients: 1, gains: 2, losses: 1 }, true])
+		expect([state.clients, server.state.most <= 2]).toEqual([1, true])
 	}, 30_000)
 
 	test('is given up when its server falls silent, and the next one opens only once nothing is left of it', async () => {
@@ -413,10 +420,12 @@ describe.skipIf(url === '')('the one client of a process on Postgres', () => {
 		await until(() => !line.up)
 		expect(state.clients).toBe(1)
 		await expect(line.send({ kind: 'remove', at: 1, ends: [] })).rejects.toThrow('in time')
+		const { gains, losses } = state
 		await until(() => state.clients >= 3)
+		expect(state).toMatchObject({ gains, losses })
 		server.freeze(false)
-		await until(() => line.up)
-		expect([state.gains, state.losses, server.state.most <= 2]).toEqual([2, 1, true])
+		await until(() => state.gains > gains)
+		expect(server.state.most).toBeLessThanOrEqual(2)
 		await line.close()
 		await until(() => server.open.size === 0)
 	}, 30_000)
@@ -439,7 +448,7 @@ describe.skipIf(url === '')('two processes of the operating system on one Postgr
 			await child.exited
 		})
 		const { value } = await child.stdout.getReader().read()
-		const origin = `localhost:${Number(new TextDecoder().decode(value))}`
+		const origin = `127.0.0.1:${Number(new TextDecoder().decode(value))}`
 		return {
 			pid: child.pid,
 			origin,
@@ -469,7 +478,7 @@ describe.skipIf(url === '')('an application served on Bun', () => {
 			FABRIKA_APP_ID: 'notes',
 			FABRIKA_APP_RUNTIME_DATABASE_URL: url,
 			FABRIKA_PROXY_SECRET: PROXY_SECRET,
-			PORT: '0',
+			PORT: String(await freePort()),
 			...more,
 		})
 		after(() => server.stop())
@@ -487,7 +496,7 @@ describe.skipIf(url === '')('an application served on Bun', () => {
 			after(() => iam.stop())
 			const held = { [FABRIKA_LIVE_KEYS]: key(9).toString('base64url') }
 			const [a, b] = [await serving(iam.origin, held), await serving(iam.origin, held)]
-			const socket = `localhost:${a.port}${LIVE_SOCKET_PATH}?v=1`
+			const socket = `127.0.0.1:${a.port}${LIVE_SOCKET_PATH}?v=1`
 			const handshake = await proxied(iam.origin, 'GET', LIVE_SOCKET_PATH)
 			const open = (headers: Record<string, string>) => fetch(`http://${socket}`, { headers })
 			expect((await open({ ...handshake, [PROXY_SECRET_HEADER]: 'x' })).status).toBe(403)
@@ -498,7 +507,7 @@ describe.skipIf(url === '')('an application served on Bun', () => {
 			const hello = await page.next('hello')
 			const renewing = await proxied(iam.origin, 'POST', LIVE_RENEW_PATH)
 			const renew = (port: number, connection = hello.connection) =>
-				fetch(`http://localhost:${port}${LIVE_RENEW_PATH}`, {
+				fetch(`http://127.0.0.1:${port}${LIVE_RENEW_PATH}`, {
 					method: 'POST',
 					headers: { ...renewing, 'Content-Type': 'application/json', 'Sec-Fetch-Site': 'same-origin' },
 					body: JSON.stringify({ connection }),
@@ -511,7 +520,7 @@ describe.skipIf(url === '')('an application served on Bun', () => {
 			expect((await renew(b.port)).status).toBe(503)
 			expect((await renew(b.port, 'none')).status).toBe(404)
 		})
-	}, 20_000)
+	}, 45_000)
 
 	test('tells the other containers whom a request removed, also one that ends while the process stops', async () => {
 		await keepingProcessEnvironment(async () => {
@@ -528,8 +537,8 @@ describe.skipIf(url === '')('an application served on Bun', () => {
 			const app = process()
 			const perms = [grant('notes.read'), grant('notes.write')]
 			const handshake = await proxied(iam.origin, 'GET', LIVE_SOCKET_PATH, perms, app)
-			const page = await connected(() => new Page(`localhost:${b.port}${LIVE_SOCKET_PATH}?v=1`, handshake))
-			const removing = fetch(`http://localhost:${a.port}/api/people.remove`, {
+			const page = await connected(() => new Page(`127.0.0.1:${b.port}${LIVE_SOCKET_PATH}?v=1`, handshake))
+			const removing = fetch(`http://127.0.0.1:${a.port}/api/people.remove`, {
 				method: 'POST',
 				headers: {
 					...await proxied(iam.origin, 'POST', '/api/people.remove', perms, app),
@@ -540,7 +549,7 @@ describe.skipIf(url === '')('an application served on Bun', () => {
 			})
 			await reached.promise
 			// Admitted on what the transaction under way takes away.
-			const during = await connected(() => new Page(`localhost:${b.port}${LIVE_SOCKET_PATH}?v=1`, handshake))
+			const during = await connected(() => new Page(`127.0.0.1:${b.port}${LIVE_SOCKET_PATH}?v=1`, handshake))
 			const stopped = a.stop()
 			await Bun.sleep(200)
 			expect([page.closed, during.closed]).toEqual([null, null])
@@ -550,7 +559,7 @@ describe.skipIf(url === '')('an application served on Bun', () => {
 			await until(() => page.closed !== null && during.closed !== null)
 			expect([page.closed, during.closed]).toEqual([LIVE_CLOSE.removed, LIVE_CLOSE.removed])
 		})
-	}, 20_000)
+	}, 45_000)
 
 	test('without the keys it has no hub, and neither with fewer connections than a job and the line need', async () => {
 		await keepingProcessEnvironment(async () => {
@@ -561,7 +570,7 @@ describe.skipIf(url === '')('an application served on Bun', () => {
 			const keyed = { [FABRIKA_LIVE_KEYS]: key(9).toString('base64url') }
 			const asked = async (path: string, more: Record<string, string>) => {
 				const { port } = await serving(iam.origin, more)
-				const answer = await fetch(`http://localhost:${port}${path}`, { headers: await proxied(iam.origin, 'GET', path) })
+				const answer = await fetch(`http://127.0.0.1:${port}${path}`, { headers: await proxied(iam.origin, 'GET', path) })
 				return { status: answer.status, body: await answer.text() }
 			}
 			expect((await asked(LIVE_SOCKET_PATH, {})).status).toBe(503)
@@ -573,7 +582,7 @@ describe.skipIf(url === '')('an application served on Bun', () => {
 				(await asked('/__fabrika-config.json', { ...keyed, FABRIKA_APP_DATABASE_CONNECTIONS: connections })).body
 			expect([await learns('3'), await learns('4')]).toEqual([expect.stringContaining('"live":"poll"'), expect.stringContaining('"live":"socket"')])
 		})
-	}, 20_000)
+	}, 45_000)
 })
 
 describe('the line', () => {

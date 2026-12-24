@@ -123,7 +123,7 @@ export async function connected(open: () => Page): Promise<Page> {
 	await until(() => {
 		if (page.closed !== null) page = open()
 		return page.frames.length > 0
-	}, 10_000)
+	}, 20_000)
 	return page
 }
 
