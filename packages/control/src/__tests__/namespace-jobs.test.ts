@@ -482,7 +482,7 @@ describe('namespace provisioning outlives the request that asked for it', () => 
 		})
 	})
 
-	test('a deploy deferred for a running backup is queued again with the backup it waits for', async () => {
+	test('a deploy deferred for a backup that restricts writes is queued again with the backup it waits for', async () => {
 		const harness = createHarness()
 		const sent: ControlJobMessage[] = []
 		await harness.repositories.registry.createApp({ id: 'notes', repoUrl: 'github.com/acme/notes' })
@@ -492,7 +492,7 @@ describe('namespace provisioning outlives the request that asked for it', () => 
 		const backup = uuidv7()
 		const generation = await harness.repositories.dataOperations.allocateGeneration('notes', 'prod')
 		await harness.repositories.dataOperations.create(
-			{ id: backup, appId: 'notes', env: 'prod', kind: 'backup', step: 'verify', targetMode: 'open', generation, actor: 'user:test' },
+			{ id: backup, appId: 'notes', env: 'prod', kind: 'backup', step: 'backup', targetMode: 'read-only', generation, actor: 'user:test' },
 			lease.fence(),
 		)
 		await lease.release()

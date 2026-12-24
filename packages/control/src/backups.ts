@@ -11,6 +11,7 @@ import {
 	backupExpired,
 	type DataOperationDeps,
 	type DataOperationOutcome,
+	recordedMaintenance,
 	REHEARSAL_INTERVAL_S,
 	servesMeanwhile,
 	startBackup,
@@ -28,6 +29,8 @@ export const BACKUP_RETRY_S = 60 * 60
  * export Cloudflare answers incomplete after one large transaction.
  */
 export const BACKUP_FAILING_REPORT_S = 12 * 60 * 60
+/** A start that is refused leaves no record to count from, so of the passes it is refused in, the first of each hour reports. */
+const BACKUP_REFUSED_REPORT_S = { every: 60 * 60, within: 5 * 60 }
 /** Database exports running at once: Cloudflare serves two of an account, and the other is left to a person's. */
 export const BACKUP_EXPORTS = 1
 /** The actor a scheduled backup records. */
@@ -129,7 +132,10 @@ export async function runBackupSchedule(deps: BackupScheduleDeps): Promise<Backu
 			left = driven?.kind === 'driven' && driven.operation.step === 'backup' && servesMeanwhile(driven.operation)
 			return driven
 		})
-		if (!created) continue
+		if (!created) {
+			await reportRefused(deps, row, history, now)
+			continue
+		}
 		summary.started++
 		if (left) exporting++
 		await reportFailing(deps, row, history, now)
@@ -142,10 +148,29 @@ export async function runBackupSchedule(deps: BackupScheduleDeps): Promise<Backu
  * so at most hourly and as one issue. Nothing is recorded, and what Operations does not take stands in the log.
  */
 async function reportFailing(deps: BackupScheduleDeps, row: AppEnvRow, history: BackupHistory, now: () => number): Promise<void> {
-	const { failingSince, lastSucceeded, lastFailureCode } = history
-	if (failingSince === null || failingSince > now() - BACKUP_FAILING_REPORT_S) return
+	const { failingSince, lastFailed, lastFailureCode } = history
+	const since = now() - BACKUP_FAILING_REPORT_S
+	// The newest failure is recent too: backups turned off for days are not failing since the one before that.
+	if (failingSince === null || failingSince > since || lastFailed === null || lastFailed <= since) return
+	await report(deps, row, history, `keep failing (${lastFailureCode ?? 'no code'})`, now)
+}
+
+/**
+ * Tells them too when a backup cannot even start, as with an object that does not answer or an operation left unsettled:
+ * once the last good backup, or the environment without one, is as old as when a failing one is reported. A mode a person
+ * set stops the backups on purpose.
+ */
+async function reportRefused(deps: BackupScheduleDeps, row: AppEnvRow, history: BackupHistory, now: () => number): Promise<void> {
+	if ((history.lastSucceeded ?? row.created_at) > now() - BACKUP_INTERVAL_S - BACKUP_FAILING_REPORT_S) return
+	if (now() % BACKUP_REFUSED_REPORT_S.every >= BACKUP_REFUSED_REPORT_S.within) return
+	const mode = await recordedMaintenance(deps, { appId: row.app_id, env: row.env })
+	if (mode === 'open' || mode === 'unsettled') await report(deps, row, history, 'cannot start', now)
+}
+
+async function report(deps: BackupScheduleDeps, row: AppEnvRow, history: BackupHistory, what: string, now: () => number): Promise<void> {
+	const { lastSucceeded } = history
 	const last = lastSucceeded === null ? 'it has no good backup' : `its last good backup is from ${new Date(lastSucceeded * 1000).toISOString()}`
-	const message = `the backups of ${row.app_id}/${row.env} keep failing (${lastFailureCode ?? 'no code'}); ${last}`
+	const message = `the backups of ${row.app_id}/${row.env} ${what}; ${last}`
 	console.error(`backup schedule: ${message}`)
 	try {
 		const ingest = deps.ingest ?? ((request) => fetch(request))
@@ -154,7 +179,6 @@ async function reportFailing(deps: BackupScheduleDeps, row: AppEnvRow, history: 
 			message,
 			level: 'error',
 			fingerprint: ['fabrika-backup-failing'],
-			tags: { failing_since: new Date(failingSince * 1000).toISOString() },
 		})
 		if (delivery.outcome !== 'refused' && delivery.outcome !== 'failed') return
 		console.error(`backup schedule: the Operations of ${row.app_id}/${row.env} did not take the report (${delivery.status ?? 'no answer'})`)

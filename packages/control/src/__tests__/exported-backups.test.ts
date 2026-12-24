@@ -7,10 +7,12 @@ import { type SqlDatabase, SqlDeployLocks, uuidv7 } from '@fabrika/platform'
 import type { ProviderDatabaseExportInput, ProviderDatabaseExportStatus } from '@fabrika/provider-contract'
 import { afterEach, describe, expect, test } from 'bun:test'
 import { notesArtifact } from '../../../auth-core/src/__tests__/fixtures/notes-artifact'
+import { suspendAppEnvUseCase } from '../api/registry/suspension'
 import { BACKUP_FAILING_REPORT_S, BACKUP_INTERVAL_S, BACKUP_RETRY_S, type BackupScheduleDeps, runBackupSchedule } from '../backups'
 import {
 	BACKUP_FAILED_CODE,
 	BACKUP_SUPERSEDED_CODE,
+	EXPORT_START_LIMIT_S,
 	EXPORTED_BACKUP_LIMIT_S,
 	type OpsTarget,
 	recordedMaintenance,
@@ -18,12 +20,14 @@ import {
 	runningBackup,
 	startBackup,
 	startMaintenance,
+	startRecovery,
 } from '../data-operations'
 import { type ControlRepositories, createControlRepositories } from '../db'
 import { createHarness } from './helpers/harness'
+import { allowAllAuth } from './helpers/iam'
 import { type ExportedDump, FakeEnvironments, GATED, key } from './helpers/ops-environments'
 import { createPostgres, hasPostgres, skipReason } from './helpers/postgres'
-import { providerEnvironment, TEST_PROVIDER_ID } from './helpers/provider'
+import { fakeControlProvider, providerEnvironment, TEST_PROVIDER_ID } from './helpers/provider'
 
 if (!hasPostgres) console.warn(`exported-backups.test.ts Postgres half ${skipReason}`)
 
@@ -72,6 +76,8 @@ class FakeExports {
 	readonly stored = new Map<string, string>()
 	readonly stopped: string[] = []
 	down = false
+	/** Answers, but starts no job, as for a Worker with no single application binding. */
+	refuses = false
 	/** Every job ends as soon as it starts, with this. */
 	outcome: ProviderDatabaseExportStatus = { state: 'running' }
 
@@ -80,6 +86,7 @@ class FakeExports {
 	readonly provider = {
 		start: (input: ProviderDatabaseExportInput) => {
 			if (this.down) return Promise.reject(new Error('the runner is away'))
+			if (this.refuses) return Promise.reject(new Error('no such object'))
 			if (!this.jobs.has(input.dump)) {
 				this.jobs.set(input.dump, { input, status: { state: 'running' } })
 				if (this.outcome.state !== 'running') this.end(this.outcome)
@@ -183,6 +190,13 @@ for (const backend of backends) {
 			const pass = () => runBackupSchedule(deps)
 			const backups = async (env = ENV) => [...(await b.repositories.backups.listForEnvironment(APP, env, { limit: 50 }))]
 			return { b, fake, exports, events, deps, environment, pass, backups }
+		}
+
+		const ingestConfig = async (b: Backend): Promise<void> => {
+			await b.db.prepare(`INSERT INTO operations_ingest_configs
+				(app_id, env, service_key, credential_id, public_key, ingest_project_id, dsn, activated_revision, created_at, updated_at)
+				VALUES (?, ?, 'default', 'ingest-credential', ?, '7', ?, 1, ?, ?)`)
+				.bind(APP, ENV, PUBLIC_KEY, `https://${PUBLIC_KEY}@ops.example.test/7`, T0, T0).run()
 		}
 
 		/** What the object that serves was sent, except reads. */
@@ -306,6 +320,91 @@ for (const backend of backends) {
 			expect(await w.pass()).toMatchObject({ started: 1 })
 		})
 
+		test('suspending the environment ends the backup and stops its job', async () => {
+			const w = await world()
+			await w.pass()
+			const context = {
+				repositories: w.b.repositories,
+				provider: { ...fakeControlProvider, databaseExports: w.exports.provider },
+				auth: allowAllAuth(),
+				signal: new AbortController().signal,
+				reservedHosts: [],
+				maintenance: { lock: w.deps.lock, ops: w.fake },
+			}
+			expect((await suspendAppEnvUseCase(context, APP, ENV, seconds)).suspendedAt).toBe(seconds)
+			expect(w.exports.stopped).toHaveLength(1)
+			expect(await w.backups()).toMatchObject([{ state: 'failed', error_code: BACKUP_SUPERSEDED_CODE }])
+		})
+
+		test('a running backup is not recovered: a recovery would close the object', async () => {
+			const w = await world()
+			await w.pass()
+			const [backup] = await w.backups()
+			for (const resolution of ['resume', 'open'] as const) {
+				expect(await startRecovery(w.deps, { ...TARGET, operationId: backup?.operation_id ?? '', resolution, actor: 'user:test' }))
+					.toEqual({ kind: 'refused', reason: 'not_recoverable' })
+			}
+			expect(written(w.fake)).toEqual([])
+			w.exports.end({ state: 'succeeded' })
+			expect(await w.pass()).toMatchObject({ succeeded: 1 })
+		})
+
+		test('a rehearsal carried on by later passes sends the object that serves nothing', async () => {
+			const w = await world()
+			await w.pass()
+			w.exports.end({ state: 'succeeded' })
+			let parts = 0
+			w.fake.fault = (sent) => sent.op === 'import' && sent.step === 'part' && parts++ % 4 < 3 ? 'lose' : undefined
+			let passes = 0
+			while ((await w.backups())[0]?.state === 'running' && passes++ < 10) await w.pass()
+			expect(passes).toBeGreaterThan(2)
+			expect(await w.backups()).toMatchObject([{ state: 'succeeded', rehearsal: 'passed' }])
+			expect(written(w.fake)).toEqual([])
+		})
+
+		test('a job that cannot be started gives its turn up within minutes', async () => {
+			const w = await world()
+			await w.environment('staging')
+			w.exports.refuses = true
+			expect(await w.pass()).toMatchObject({ started: 1, unfinished: 1 })
+			seconds = T0 + EXPORT_START_LIMIT_S
+			expect(await w.pass()).toMatchObject({ failed: 1, started: 1 })
+			const [first, second] = [await w.backups(ENV), await w.backups('staging')]
+			expect([...first, ...second].map((backup) => backup.error_code).sort()).toEqual(['export_not_started', null])
+		})
+
+		test('an environment whose backup cannot start is reported hourly, unless a person closed it', async () => {
+			const w = await world()
+			await ingestConfig(w.b)
+			await w.b.db.prepare('UPDATE app_envs SET created_at = ? WHERE app_id = ?').bind(T0, APP).run()
+			w.fake.fault = (sent) => sent.op === 'inspect' ? 'down' : undefined
+			const reported = T0 + BACKUP_INTERVAL_S + BACKUP_FAILING_REPORT_S
+			for (seconds = T0; seconds < reported; seconds += PASS) await w.pass()
+			expect(w.events).toEqual([])
+			for (; seconds < reported + 3 * 60 * 60; seconds += PASS) await w.pass()
+			expect(w.events).toHaveLength(3)
+			expect(w.events[0]).toContain('the backups of crm/prod cannot start; it has no good backup')
+			expect(await w.backups()).toEqual([])
+
+			w.fake.fault = () => undefined
+			await startMaintenance(w.deps, { ...TARGET, mode: 'closed', actor: 'user:test' })
+			for (const end = seconds + 2 * 60 * 60; seconds < end; seconds += PASS) await w.pass()
+			expect(w.events).toHaveLength(3)
+		})
+
+		test('a failure from before the backups were turned off is not reported as a failing one', async () => {
+			const w = await world()
+			await ingestConfig(w.b)
+			w.exports.outcome = { state: 'failed', code: 'export_cut' }
+			await w.pass()
+			await w.pass()
+			expect(await w.backups()).toMatchObject([{ state: 'failed' }])
+			seconds = T0 + 10 * BACKUP_INTERVAL_S
+			await w.pass()
+			expect(await w.backups()).toHaveLength(2)
+			expect(w.events).toEqual([])
+		})
+
 		test('a provider that does not answer leaves the backup running, and it fails overdue in the end', async () => {
 			const w = await world()
 			w.exports.down = true
@@ -319,10 +418,7 @@ for (const backend of backends) {
 
 		test('an environment whose backups keep failing is reported to its own Operations, at most hourly, until one succeeds', async () => {
 			const w = await world()
-			await w.b.db.prepare(`INSERT INTO operations_ingest_configs
-				(app_id, env, service_key, credential_id, public_key, ingest_project_id, dsn, activated_revision, created_at, updated_at)
-				VALUES (?, ?, 'default', 'ingest-credential', ?, '7', ?, 1, ?, ?)`)
-				.bind(APP, ENV, PUBLIC_KEY, `https://${PUBLIC_KEY}@ops.example.test/7`, T0, T0).run()
+			await ingestConfig(w.b)
 			w.exports.outcome = { state: 'succeeded' }
 			await w.pass()
 			await w.pass()

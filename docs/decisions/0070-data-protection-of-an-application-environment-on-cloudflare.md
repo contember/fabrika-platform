@@ -392,10 +392,15 @@ passed and flags one older than 30 days.
   schedule: a platform must not stop an application's writes by itself every day.
 - **It gives way.** Control's record reads `open` during such a backup, so no deploy, suspension or person waits for it.
   A migrating deploy, or any other data operation, ends it: the backup fails as `superseded`, its job is stopped, and
-  the schedule tries again an hour later. Its operation ends after twelve hours without an answer.
+  the schedule tries again an hour later. It ends after twelve hours without an answer, and after fifteen minutes when
+  the job could not be started, since it holds the installation's only turn. It is never recovered: a recovery closes
+  the object. A pass that carries on its rehearsal publishes nothing to the serving object, where a new generation
+  would refuse the writes already admitted.
 - **A failed backup never falls back to `read-only`.** It is tried again an hour after it ended, at a new bookmark. From
   twelve hours after the first failure since the last good backup, which is then at least 36 hours old, each further
-  attempt reports to the environment's own Operations as one issue (`BackupFailing`). Until a backup succeeds, the 30-day
+  attempt reports to the environment's own Operations as one issue (`BackupFailing`). A backup that cannot even start
+  leaves no record; it is reported hourly once the last good one is 36 hours old, unless a person closed the
+  environment. Until a backup succeeds, the 30-day
   point-in-time recovery Cloudflare keeps (§9) and the earlier backups cover the data. That history belongs to one
   object, so it starts again with the clone of each restore or import; the frozen original keeps what came before.
 - **By a person.** `data.start` with kind `backup` (`data.manage`, the console's "Back up now") records the same

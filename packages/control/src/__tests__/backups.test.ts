@@ -453,8 +453,8 @@ for (const backend of backends) {
 			fake.sent.length = 0
 			const third = await runBackupSchedule(schedule({ passSpent: () => false }))
 			expect(third).toMatchObject({ continued: 1, succeeded: 1 })
+			// The object already serves again, so the pass that carries on its rehearsal sends it nothing.
 			expect(fake.requests()).toEqual([
-				'state application open @6',
 				'state rehearsal inspect @6',
 				'import part 3 @6',
 				'import link 2 @6',

@@ -315,6 +315,9 @@ export const BACKUP_SUPERSEDED_CODE = 'superseded'
 export const BACKUP_OVERDUE_CODE = 'overdue'
 /** Longer than an export job's own limit and the import of a large dump: past it, a backup nothing answers for has failed. */
 export const EXPORTED_BACKUP_LIMIT_S = 12 * 60 * 60
+/** The code of an exported backup whose job could not be started in `EXPORT_START_LIMIT_S`: it holds the only turn. */
+export const EXPORT_NOT_STARTED_CODE = 'export_not_started'
+export const EXPORT_START_LIMIT_S = 15 * 60
 
 /** A `backup` operation relies on a passed rehearsal at most this old instead of rehearsing itself. */
 export const REHEARSAL_INTERVAL_S = 30 * 24 * 60 * 60
@@ -1007,7 +1010,8 @@ export interface StartRecoveryInput {
 /**
  * Recover an environment whose operation is stuck: under a fresh lease, read the object's published state, fence it at a
  * fresh generation, then resume the interrupted operation from its recorded step, open the object, or roll back and
- * open. Only a running operation resumes; a failed one can be opened past. A roll back and open recovers the bookmark
+ * open. Only a running operation resumes; a failed one can be opened past. A backup that runs while the environment
+ * serves is not stuck (`recoveryTarget`), and a recovery would close the object. A roll back and open recovers the bookmark
  * migration under the chain of recoveries that stopped on it, the environment's newest, once `rollbackOf` allows it.
  * A recovery that resumes a restore or a relocation is only recorded here, and the maintenance pass drives it; every
  * other one is driven in this call, and the pass carries on one this call left running.
@@ -1020,7 +1024,7 @@ export async function startRecovery(deps: DataOperationDeps, input: StartRecover
 		const recoverable = input.resolution === 'rollback'
 			? rollbackOf(interrupted) !== 'ineligible'
 				&& (await deps.repositories.dataOperations.latestBookmarkMigration(input.appId, input.env))?.id === interrupted.id
-			: interrupted.state === 'running' || (interrupted.state === 'failed' && input.resolution === 'open')
+			: (interrupted.state === 'running' && !servesMeanwhile(interrupted)) || (interrupted.state === 'failed' && input.resolution === 'open')
 		if (!recoverable) return { kind: 'refused', reason: 'not_recoverable' }
 		const newest = await latestOperation(deps, input)
 		const latest = newest?.id === interrupted.id ? newest : await yielded(deps, driver, input)
@@ -1783,6 +1787,9 @@ class OperationDriver {
 				// At `resume` that is the resumed operation's own successor fence, in the modes its step holds; the mode the
 				// recovery copied when it entered `resume` may be one that operation left since (`open` before a restore froze
 				// the original), and publishing it would open what that step keeps frozen.
+				fenced = { kind: 'acked', row }
+			} else if (servesMeanwhile(row)) {
+				// Only the rehearsal is left, which fences its own object; a fence here would refuse writes the application has begun.
 				fenced = { kind: 'acked', row }
 			} else {
 				fenced = await this.publish(row, row.target_mode)
@@ -3472,10 +3479,13 @@ class OperationDriver {
 		const { databaseExports: exports, files, dumpUploads: uploads } = this.deps
 		if (exports === undefined || files === undefined || uploads === undefined) return { kind: 'interrupted' }
 		const unanswered: DataStop = this.overdue(backup) ? { kind: 'failed', code: BACKUP_OVERDUE_CODE } : { kind: 'interrupted' }
+		const unstarted: DataStop = this.olderThan(backup, EXPORT_START_LIMIT_S)
+			? { kind: 'failed', code: EXPORT_NOT_STARTED_CODE }
+			: { kind: 'interrupted' }
 		if (backup.bookmark === null) {
 			const { object, dump_id: dump } = backup
 			const begun = await this.exportStep({ object, generation: null, consistent: false, dump, step: 'begin' })
-			if (begun.kind === 'interrupted') return unanswered
+			if (begun.kind === 'interrupted') return unstarted
 			if (begun.kind !== 'ok') return begun
 			if (begun.value.step !== 'begin') return invalidAnswer()
 			this.lease.assertWritten(await this.backups.begun(backup.id, begun.value, this.lease.fence()))
@@ -3489,7 +3499,7 @@ class OperationDriver {
 		if (status.kind !== 'ok') return unanswered
 		if (status.value === null) {
 			const started = await this.startExport(exports, { object, dump, bookmark, bucket })
-			return started ? { kind: 'paused' } : unanswered
+			return started ? { kind: 'paused' } : unstarted
 		}
 		if (status.value.state === 'failed') return { kind: 'failed', code: status.value.code }
 		if (status.value.state === 'running') return this.overdue(backup) ? unanswered : { kind: 'paused' }
@@ -3511,7 +3521,11 @@ class OperationDriver {
 	}
 
 	private overdue(backup: BackupRow): boolean {
-		return backup.created_at <= Math.floor(this.now() / 1000) - EXPORTED_BACKUP_LIMIT_S
+		return this.olderThan(backup, EXPORTED_BACKUP_LIMIT_S)
+	}
+
+	private olderThan(backup: BackupRow, seconds: number): boolean {
+		return backup.created_at <= Math.floor(this.now() / 1000) - seconds
 	}
 
 	private async startExport(

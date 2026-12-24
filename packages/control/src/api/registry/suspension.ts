@@ -3,7 +3,7 @@ import type { AppEnvDto } from '@fabrika/control-contract'
 import type { DeployLocks } from '@fabrika/platform'
 import { ProviderNamespaceError } from '@fabrika/provider-contract'
 import { requirePersonToResume } from '../../approval/human'
-import { type HeldOperation, type OpsTransport, recordedMaintenance, startMaintenance } from '../../data-operations'
+import { type DataOperationDeps, type HeldOperation, type OpsTransport, recordedMaintenance, startMaintenance } from '../../data-operations'
 import type { AppEnvRow } from '../../db'
 import { dataOperationResult } from '../data-operation-result'
 import { fail } from '../domain'
@@ -139,9 +139,10 @@ async function resumeObject(c: SuspensionUseCaseContext, row: AppEnvRow): Promis
 
 function maintenanceDeps(
 	c: SuspensionUseCaseContext,
-): { repositories: SuspensionUseCaseContext['repositories']; lock: DeployLocks; ops: OpsTransport } {
+): Pick<DataOperationDeps, 'lock' | 'ops' | 'databaseExports'> & { repositories: SuspensionUseCaseContext['repositories'] } {
 	if (c.maintenance === undefined) fail(409, `a ${c.provider.id} environment cannot be taken offline from Control here`)
-	return { repositories: c.repositories, lock: c.maintenance.lock, ops: c.maintenance.ops }
+	const { databaseExports } = c.provider
+	return { repositories: c.repositories, ...c.maintenance, ...(databaseExports === undefined ? {} : { databaseExports }) }
 }
 
 function heldOf(c: SuspensionUseCaseContext): { readonly held?: HeldOperation } {
