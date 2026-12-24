@@ -27,7 +27,7 @@ DROP TABLE oauth_grants;
 DROP TABLE auth_codes;
 
 CREATE TABLE sessions_rebuilt (
-	id                    TEXT PRIMARY KEY,
+	id                    TEXT NOT NULL PRIMARY KEY,
 	token_hash            TEXT NOT NULL UNIQUE,
 	principal_id          TEXT NOT NULL REFERENCES principals(id) ON DELETE CASCADE,
 	idp_sub               TEXT,

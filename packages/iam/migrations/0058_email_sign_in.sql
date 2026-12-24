@@ -16,7 +16,7 @@ ALTER TABLE membership_invitations ADD COLUMN recipient_name TEXT;
 -- code is not stored: IAM derives it from the row's id under a key of its own, because a plain hash of six digits is
 -- found at once in a leaked database. `principal_id` is written after the request was answered and stays NULL for an
 -- address nobody may sign in with, whose row keeps only the address' hash. A request that a newer one of the same
--- browser replaced ends by its `expires_at`.
+-- browser replaced, or a revocation, ends by an `expires_at` moved back to `created_at`.
 CREATE TABLE email_sign_in_attempts (
 	id            TEXT NOT NULL PRIMARY KEY,
 	email_hash    TEXT NOT NULL,
