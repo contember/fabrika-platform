@@ -51,7 +51,8 @@ export function emailSentPage(input: {
 
 /**
  * The page a mailed link opens. It holds nothing yet: the token is behind the `#`, so the shared script copies it into the
- * form and this page's own posts it to be read, which spends nothing.
+ * form and this page's own posts it to be read, which spends nothing. Without scripts there is nothing to post, so the
+ * button shows itself by one.
  */
 export function emailOpenPage(presentation: AppPresentation): Response {
 	const pages = catalogFor(presentation.locale).pages
@@ -64,9 +65,9 @@ export function emailOpenPage(presentation: AppPresentation): Response {
 		content: `<h1>${escapeHtml(title)}</h1><p>${escapeHtml(text.openText)}</p><noscript><p>${escapeHtml(text.openNoScript)}</p></noscript>
 		<form method="post" action="${escapeHtml(`${EMAIL_INSPECT_PATH}${appQuery(presentation)}`)}">
 			<input id="action-token" type="hidden" name="token" value="">
-			<button type="submit">${escapeHtml(text.openSubmit)}</button>
+			<button type="submit" hidden>${escapeHtml(text.openSubmit)}</button>
 		</form>`,
-		script: `if(actionToken&&actionToken.value)actionToken.form.submit();`,
+		script: `actionToken.form.querySelector('button').hidden=false;if(actionToken.value)actionToken.form.submit();`,
 	})
 }
 

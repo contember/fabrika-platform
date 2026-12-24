@@ -14,18 +14,7 @@ import { BUN_PASSWORD_HASHING } from '../node/password-hashing'
 import { hashToken } from '../secret'
 import { generateTotpSecret, totpCode, totpStep } from '../totp'
 import { adminTokenFor, TEST_SIGNING_KEYS } from './helpers/harness'
-import {
-	ATTEMPT_COOKIE,
-	DEVICE_COOKIE,
-	ISSUER,
-	mailEngines,
-	type MailWorld,
-	mailWorld,
-	readMail,
-	RETURN_URL,
-	setCookie,
-	visit,
-} from './helpers/mail-sign-in'
+import { DEVICE_COOKIE, ISSUER, mailEngines, type MailWorld, mailWorld, readMail, RETURN_URL, setCookie, visit } from './helpers/mail-sign-in'
 
 const HOUR = 3_600
 const DAY = 24 * HOUR
@@ -48,9 +37,9 @@ const maxAge = (header: string | null): number | null => {
 
 for (const engine of mailEngines('email-sign-in-sessions.test.ts')) {
 	describe.skipIf(engine.skip)(`sessions of a sign-in by mail (${engine.name})`, () => {
-		async function signedIn(world: MailWorld, fields: Record<string, string> = {}) {
+		async function signedIn(world: MailWorld, fields: Record<string, string> = {}, services = world.services) {
 			const person = await world.person()
-			const browser = world.browser()
+			const browser = world.browser({ services })
 			await browser.ask(person.email, fields)
 			const response = await browser.open(readMail(world.outbox.to(person.email).at(-1)).token)
 			expect(response.status).toBe(302)
@@ -87,14 +76,84 @@ for (const engine of mailEngines('email-sign-in-sessions.test.ts')) {
 			expect(moved?.['parent']).toBe(moved?.['child'])
 			expect(await after(120 * DAY, () => visit(world.services, session))).toBe(true)
 
-			// A day's setting records a visit after half of it, so the same holds within hours.
+			// A day's setting moves an end more than half a day behind, so the same holds within hours.
 			const day = world.configure({ mail: { sessionSeconds: DAY } })
-			const other = await signedIn(world)
-			const enter = () => other.browser.enter(undefined, day)
-			await enter()
-			const second = await after(11 * HOUR, enter)
-			expect(await after(22 * HOUR, () => visit(day, second.session))).toBe(true)
-			expect(await after(33 * HOUR, () => visit(day, second.session))).toBe(true)
+			const other = await signedIn(world, {}, day)
+			await other.browser.enter()
+			const second = await after(13 * HOUR, () => other.browser.enter())
+			const before = await ends(world, second.session)
+			expect(await after(13 * HOUR, () => visit(day, second.session))).toBe(true)
+			const later = await ends(world, second.session)
+			expect(Number(later?.['parent']) - Number(before?.['parent'])).toBeGreaterThan(12 * HOUR)
+			expect(await after(36 * HOUR, () => visit(day, second.session))).toBe(true)
+		})
+
+		test("in the year's last months a new session still takes the whole of it", async () => {
+			const world = await mailWorld(engine)
+			const { browser } = await signedIn(world)
+			const { session } = await browser.enter()
+			// The last recorded visit leaves the end half a day short of the year.
+			for (const day of [70, 140, 210, 274.5]) expect(await after(day * DAY, () => visit(world.services, session))).toBe(true)
+			const last = await after(364.25 * DAY, () => browser.enter())
+			expect(await after(364.25 * DAY, () => visit(world.services, last.session))).toBe(true)
+			// At the year's end there is no further to move, so the next token writes nothing.
+			const moved = await ends(world, last.session)
+			expect(await after(364.5 * DAY, () => visit(world.services, last.session))).toBe(true)
+			expect(await ends(world, last.session)).toEqual(moved)
+			expect(await after(364.75 * DAY, () => visit(world.services, last.session))).toBe(true)
+			expect(await after(YEAR + 60, () => visit(world.services, last.session))).toBe(false)
+		})
+
+		test("signing in where somebody else is signed in ends that person's login, and their application's session with it", async () => {
+			const world = await mailWorld(engine)
+			const first = await signedIn(world)
+			const theirs = await first.browser.enter()
+			const elsewhere = world.browser()
+			const person = await world.person()
+			await elsewhere.ask(person.email)
+			const { token } = readMail(world.outbox.to(person.email).at(-1))
+			// Reading the link leaves the login that is there alone.
+			await first.browser.inspect(token)
+			expect(await visit(world.services, theirs.session)).toBe(true)
+			expect((await first.browser.open(token)).status).toBe(302)
+			// The application finds its session ended and starts a sign-in, which enters as the person who signed in here.
+			expect(await visit(world.services, theirs.session)).toBe(false)
+			expect(await world.reasons(first.person.id)).toEqual(['email_link_login', 'handoff', 'replaced_by_email_login'])
+			const mine = await first.browser.enter()
+			expect(await world.value('SELECT principal_id FROM sessions WHERE token_hash = ?', await hashToken(mine.session))).toBe(person.id)
+
+			// So does an earlier login of the same person, or the next one would end only the last: here on a computer that they
+			// now say is not theirs.
+			await elsewhere.ask(person.email)
+			expect((await first.browser.open(readMail(world.outbox.to(person.email).at(-1)).token, { ephemeral: '1' })).status).toBe(302)
+			expect(await visit(world.services, mine.session)).toBe(false)
+			expect((await first.browser.enter()).ephemeral).toBe(true)
+		})
+
+		test('a login that cannot be opened leaves the one that is there', async () => {
+			const world = await mailWorld(engine)
+			const first = await signedIn(world)
+			const theirs = await first.browser.enter()
+			const person = await world.person()
+			await first.browser.ask(person.email)
+			const { token } = readMail(world.outbox.to(person.email).at(-1))
+			const { sessions } = world.repositories
+			const statements = sessions.createSessionStatements.bind(sessions)
+			const failing = spyOn(sessions, 'createSessionStatements').mockImplementation((...input) => [
+				...statements(...input),
+				world.recording.prepare('INSERT INTO no_such_table (id) VALUES (1)'),
+			])
+			const quiet = spyOn(console, 'error').mockImplementation(() => {})
+			try {
+				const refused = await first.browser.open(token)
+				expect(refused.status).toBe(503)
+				expect(setCookie(refused, SESSION_COOKIE)).toBeNull()
+			} finally {
+				failing.mockRestore()
+				quiet.mockRestore()
+			}
+			expect(await world.logins(person.id)).toBe(0)
+			expect(await visit(world.services, theirs.session)).toBe(true)
 		})
 
 		test('without a visit the session ends after ninety days, in the application and at IAM', async () => {
@@ -284,10 +343,14 @@ for (const engine of mailEngines('email-sign-in-sessions.test.ts')) {
 					action: 'iam.second_factor.enrol',
 					resourceType: 'principal',
 				})
+				await world.db.prepare("UPDATE principals SET locale = 'uk' WHERE id = ?").bind(person.id).run()
 				const browser = world.browser()
 				await browser.ask(person.email, { ephemeral: '1' })
 				const mail = readMail(world.outbox.to(person.email).at(-1))
 				const first = proof === 'link' ? await browser.open(mail.token) : await browser.enterCode(person.email, mail.code)
+				// In the language of the mail, on the first page and on the one after a wrong code.
+				expect(await first.clone().text()).toContain('<html lang="uk">')
+				expect(await (await browser.send('/auth/second-factor', { code: '000000' })).text()).toContain('<html lang="uk">')
 				expect(setCookie(first, SESSION_COOKIE)).toBeNull()
 				expect(setCookie(first, SECOND_FACTOR_COOKIE)).not.toBeNull()
 				expect(await world.logins(person.id)).toBe(0)
@@ -417,7 +480,6 @@ for (const engine of mailEngines('email-sign-in-sessions.test.ts')) {
 			const { session } = await browser.enter()
 			await browser.send('/auth/logout', {})
 			expect(await visit(world.services, session)).toBe(false)
-			expect(browser.cookies.has(ATTEMPT_COOKIE)).toBe(false)
 			browser.cookies.delete(LOGIN_ARRIVAL_COOKIE)
 			expect(await (await browser.send('/auth/login')).text()).toContain('name="known"')
 		})

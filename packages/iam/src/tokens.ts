@@ -165,9 +165,11 @@ function recordVisit(services: Services, session: SignedInSessionRow, now: numbe
 	const { email } = services.config.authentication
 	if (session.authentication_method !== 'email' || session.ephemeral === 1) return null
 	const stale = emailSessionSlideSeconds(email)
-	const expiresAt = Math.min(now + email.sessionSeconds, session.signed_in_at + EMAIL_SESSION_CAP_SECONDS)
+	const uncapped = now + email.sessionSeconds
+	const expiresAt = Math.min(uncapped, session.signed_in_at + EMAIL_SESSION_CAP_SECONDS)
 	const usedBefore = now - stale
-	const endsBefore = expiresAt - stale
+	// Measured before the cap: near it, an end hours short of the cap is as stale as any, and still moves the rest of the way.
+	const endsBefore = Math.min(uncapped - stale, expiresAt - 1)
 	if ((session.last_used_at ?? session.created_at) > usedBefore && session.expires_at > endsBefore) return null
 	const ids = session.parent_session_id === null ? [session.id] : [session.id, session.parent_session_id]
 	return async () => {

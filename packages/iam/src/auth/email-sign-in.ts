@@ -41,7 +41,7 @@ import { unixNow } from '../repositories/sql'
 import { hashToken, timingSafeEqualHex } from '../secret'
 import type { Services } from '../services'
 import { getSigner } from '../signing'
-import { clearCookie, readCookie, serializeCookie } from './cookies'
+import { readCookie, serializeCookie } from './cookies'
 import { methodNotAllowed, readForm, safeRedirect, sameOrigin } from './http'
 import { type KnownDevice, readKnownDevice } from './known-device'
 import type { AuthEnv } from './oidc-flight'
@@ -156,6 +156,7 @@ async function handleStart(context: Context): Promise<Response> {
 	}
 	const id = uuidv7()
 	const token = randomToken(32)
+	const expiresAt = unixNow() + EMAIL_SIGN_IN_TTL_SECONDS
 	await services.repositories.emailSignIn.open({
 		id,
 		emailHash,
@@ -166,19 +167,24 @@ async function handleStart(context: Context): Promise<Response> {
 		locale: presentation.personLocale,
 		clientLabel: clientLabel(request.headers.get('User-Agent')),
 		ephemeral: notMyComputer,
-		expiresAt: unixNow() + EMAIL_SIGN_IN_TTL_SECONDS,
+		expiresAt,
 	})
-	ctx.waitUntil(afterAnswer(() => deliver(context, { id, token, email, presentation, exempt: deviceKey !== null })))
+	ctx.waitUntil(afterAnswer(context, () => deliver(context, { id, token, email, presentation, expiresAt, exempt: deviceKey !== null })))
 	return response
 }
 
 /**
  * Run `work` once the answer has left: a turn of the event loop later, because a driver may do its first query at once and
- * the answer would wait for it.
+ * the answer would wait for it. Work that fails sent nothing, and says so in `auth_log`: nobody else can tell.
  */
-async function afterAnswer(work: () => Promise<void>): Promise<void> {
+async function afterAnswer(context: Context, work: () => Promise<void>): Promise<void> {
 	await new Promise((resolve) => setTimeout(resolve, 0))
-	await work().catch(() => console.error('A sign-in mail request failed'))
+	try {
+		await work()
+	} catch {
+		console.error('A sign-in mail request failed')
+		await record(context, null, 'email_send_failed')
+	}
 }
 
 async function requestRefused(
@@ -207,7 +213,14 @@ async function requestRefused(
  */
 async function deliver(
 	context: Context,
-	input: { readonly id: string; readonly token: string; readonly email: string; readonly presentation: AppPresentation; readonly exempt: boolean },
+	input: {
+		readonly id: string
+		readonly token: string
+		readonly email: string
+		readonly presentation: AppPresentation
+		readonly expiresAt: number
+		readonly exempt: boolean
+	},
 ): Promise<void> {
 	const { services, env } = context
 	const lookup = await services.repositories.passwords.lookupActionUser(input.email)
@@ -218,7 +231,7 @@ async function deliver(
 	const allowed = maySignInByEmail(principal, services.config)
 	if (allowed && !await emailSignIn.bindPrincipal(input.id, principal.id, presentation.personLocale)) return
 	// Only requests at the same moment get here together over the limit; the ones after them were refused before the attempt.
-	if (await attemptBlocked(services, await hashToken(INSTALLATION_KEY), INSTALLATION_MAILS) && !input.exempt) {
+	if (!input.exempt && await attemptBlocked(services, await hashToken(INSTALLATION_KEY), INSTALLATION_MAILS)) {
 		return record(context, principal.id, 'email_start_throttled')
 	}
 	const idempotencyKey = `iam-email-sign-in-${input.id}`
@@ -234,7 +247,7 @@ async function deliver(
 					recipient: input.email,
 					actionUrl: linkUrl(services, presentation, input.token),
 					code: await (await getSigner(env)).emailCode(input.id),
-					expiresAt: unixNow() + EMAIL_SIGN_IN_TTL_SECONDS,
+					expiresAt: input.expiresAt,
 				},
 				idempotencyKey,
 			})
@@ -266,18 +279,16 @@ function linkUrl(services: Services, presentation: AppPresentation, token: strin
 
 /**
  * Sign in the browser that asked, by the code. A try is counted before it is compared, on the attempt and for the day, and
- * the answer reads those counts, so a burst gets no more of them. An attempt that names nobody is counted, compared and
- * refused like a wrong code.
+ * the answer reads those counts, so a burst gets no more of them; the day's count of a right one is taken back once it has
+ * signed in. An attempt that names nobody is counted, compared and refused like a wrong code.
  */
 async function handleCode(context: Context): Promise<Response> {
-	const { request, services, env } = context
+	const { request, services, env, ctx } = context
 	if (!sameOrigin(request, services.config)) return crossOrigin(context)
 	const form = await readForm(request)
 	if (form === null) return malformedForm(context)
 	const asked = readAddress(form)
 	if (asked === null) return malformedForm(context)
-	// The page's own destination, checked like any other, and not the attempt's: a person with two tabs open lands where the
-	// one they typed the code into was going, and its `form-action` admits that origin and no other.
 	const { presentation, destination } = await readDestination(services, request, form.get('app'), form.get('redirect'))
 	const again = (problem: CodeProblem) =>
 		emailSentPage({ presentation, destination, address: asked, notMyComputer: form.get('ephemeral') === '1', problem })
@@ -304,8 +315,30 @@ async function handleCode(context: Context): Promise<Response> {
 	if (attempt.code_attempts > CODES_PER_ATTEMPT || await attemptBlocked(services, dayKey, CODES_DAY)) {
 		return refuse(attempt, 'email_code_throttled', 'throttled')
 	}
-	const signedIn = right ? await signIn(context, attempt, 'code', { destination, presentation, ephemeral: attempt.ephemeral === 1 }) : null
-	return signedIn ?? refuse(attempt, 'email_code_invalid', 'invalid')
+	const signedIn = right
+		? await signIn(context, attempt, 'code', {
+			...await codeLanding(context, attempt, { presentation, destination }),
+			ephemeral: attempt.ephemeral === 1,
+		})
+		: null
+	if (signedIn === null) return refuse(attempt, 'email_code_invalid', 'invalid')
+	// Lost, it costs the person one try of the day.
+	ctx.waitUntil(services.repositories.passwords.takeBackLoginFailure(dayKey).catch(() => console.error('A code try could not be taken back')))
+	return signedIn
+}
+
+/**
+ * Where a code lands: where the attempt was going, like its link. A person with tabs of two applications may type the code
+ * of the newest mail into the page of the other one, whose `form-action` admits its own origin alone; that sign-in lands
+ * where the page was going, because the browser would stop the other landing.
+ */
+async function codeLanding(
+	{ request, services }: Context,
+	attempt: EmailSignInAttemptRow,
+	page: { readonly presentation: AppPresentation; readonly destination: EmailSignInDestination },
+): Promise<{ readonly presentation: AppPresentation; readonly destination: EmailSignInDestination }> {
+	const asked = await readDestination(services, request, attempt.app, attempt.return_url, attempt.locale)
+	return asked.destination.origin === page.destination.origin ? asked : page
 }
 
 // ── The link ──────────────────────────────────────────────────────────────────
@@ -419,10 +452,12 @@ async function signIn(
 	const { request, services, env, ctx, requestId, client } = context
 	const person = await attemptPerson(services, attempt)
 	if (person === null || !await services.repositories.emailSignIn.consume(attempt.id, proof)) return null
+	// Before the session, as an identity provider's claim does: one of a person not active yet would be worth nothing.
 	if (person.activated_at === null) {
 		await services.repositories.principals.activateUser(person.id, selfEvent(requestId, person.id, 'iam.principal.activate'))
 	}
-	const response = await issueSession(request, services, env, ctx, {
+	// The attempt's cookie stays for its fifteen minutes: the browser may wait for another mail, asked for meanwhile.
+	return issueSession(request, services, env, ctx, {
 		principalId: person.id,
 		email: person.email,
 		authenticationMethod: 'email',
@@ -436,8 +471,6 @@ async function signIn(
 		ephemeral: input.ephemeral,
 		app: input.destination.app,
 	})
-	response.headers.append('Set-Cookie', clearCookie(EMAIL_ATTEMPT_COOKIE, { path: '/' }))
-	return response
 }
 
 /**

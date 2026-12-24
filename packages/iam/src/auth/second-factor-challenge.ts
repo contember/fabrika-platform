@@ -115,10 +115,14 @@ export async function challengeSecondFactor(services: Services, env: AuthEnv, re
 
 /**
  * The code form for `pending`, again with `problem`. Its `form-action` admits the one origin the verified login lands
- * on: the handoff's registered origin, the IAM-chosen landing, or the console for a login with no destination.
+ * on: the handoff's registered origin, the IAM-chosen landing, or the console for a login with no destination. A mail
+ * sign-in has spoken the person's own language by now, and goes on in it.
  */
 export async function challengePage(services: Services, request: Request, pending: PendingLogin, problem?: ChallengeProblem): Promise<Response> {
-	const presentation = await presentationFor(services, pending.handoff?.app ?? pending.app, { request })
+	const locale = pending.authenticationMethod === 'email'
+		? (await services.repositories.principals.getPrincipalById(pending.principalId))?.locale ?? null
+		: null
+	const presentation = await presentationFor(services, pending.handoff?.app ?? pending.app, { request, locale })
 	const destination = pending.handoff?.returnUrl ?? pending.redirect ?? await installationConsole(services)
 	const origin = destination === null ? null : normalizeOrigin(destination)
 	return secondFactorChallengePage({

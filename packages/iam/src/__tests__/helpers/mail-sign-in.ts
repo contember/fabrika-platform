@@ -21,7 +21,6 @@ export const APP = 'notes'
 export const APP_ORIGIN = 'https://notes.example.test'
 export const RETURN_URL = `${APP_ORIGIN}/orders/12?tab=files`
 
-export const ATTEMPT_COOKIE = '__Host-fabrika_email_attempt'
 export const DEVICE_COOKIE = '__Host-fabrika_device'
 
 /** Every statement that reached the database, in order, so a test can compare what two requests did. */

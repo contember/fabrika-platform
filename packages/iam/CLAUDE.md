@@ -997,6 +997,8 @@ fails if that stops being true — it is the guard, not documentation of one.
 - **OPENING A SIGN-IN LINK SPENDS NOTHING.** `GET /auth/email/open` is a static page, its script posts the token to
   `/auth/email/inspect`, which only reads, and the button's `POST /auth/email/open` signs in. A scanner that runs scripts
   reaches the button and no further, so no page of the flow may press it.
+- **A MAIL SIGN-IN REPLACES THE LOGIN ITS BROWSER HOLDS** (`issueSession`, `createSession`'s `replaced`, ADR-0102), in the
+  batch that opens the new one. The applications would go on with the old login's sessions otherwise, another person's too.
 - **Never log a secret, a key, or an error object that may quote a connection string.** Log which
   surfaces are enabled, not what enabled them. `src/log.ts` (`logError`/`logWarn`) is the ONE place a
   caught value becomes a log line, and it emits only an `Error`'s own message — a driver error

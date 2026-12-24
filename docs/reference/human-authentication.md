@@ -101,7 +101,8 @@ sessions it opened at their next use; the permissions stay for when it is on aga
 4. The link opens a page of IAM with a button. The button signs in the browser it is pressed in, whichever that is.
    In a browser that did not ask, the page also says which browser asked and when, and shows the code for it: an
    installed web app on a phone has its own cookies, and a link never opens in it.
-5. The sign-in lands on the page of the application the person came from.
+5. The sign-in lands on the page of the application the person came from. A login that browser already held, theirs or
+   somebody else's, ends with it.
 
 Opening the link, and the page reading what it is, change nothing, so a mail scanner cannot spend it. The page needs
 JavaScript to read the link; without it the person types the code.
@@ -129,8 +130,8 @@ An application words the message as `signIn` in its `mail` ([below](#language-an
 | -------------------------------- | ------------------------------------------------- |
 | messages to one address          | 5 in 15 minutes, 20 in 24 hours                   |
 | requests from one client address | 30 in 15 minutes                                  |
-| messages of the installation     | 1000 in 15 minutes                                |
-| codes tried                      | 5 for one message, 20 in 24 hours for one address |
+| messages of the installation     | 1000 in 15 minutes, known browsers aside          |
+| wrong codes                      | 5 for one message, 20 in 24 hours for one address |
 
 Over a limit the page is the same and no message goes out; the last one sent still works. The refusal lasts 15 minutes
 from the first refused request, however often the person asks meanwhile, and a day's limit then refuses until its day is
@@ -141,9 +142,9 @@ activity an administrator sees.
 ### How long it lasts
 
 A session ends `FABRIKA_IAM_EMAIL_SESSION_DAYS` after the person last used an application, and 365 days after the
-sign-in whatever happens. IAM moves the end at most once a day, when an application's proxy renews its token. A lower
-value counts for the sessions that exist too, at their next use. A confirmed second factor is asked for after the link and
-after the code.
+sign-in whatever happens. IAM moves the end at most once a day (twice with a setting of one day), when an application's
+proxy renews its token. A lower value counts for the sessions that exist too, at their next use. A confirmed second
+factor is asked for after the link and after the code.
 
 "Sign out everywhere", disabling the person and moving their mailbox also end the messages already sent.
 
@@ -578,14 +579,11 @@ A page takes its language from the first of these that names one IAM speaks:
    primary subtag (`uk-UA` is `uk`);
 6. the installation's default, `en`.
 
-An e-mail has no request, so it takes the person's language, else the
-application's, else the default; a forgot-password e-mail to a person without a
-language of their own is written in the language of the page that asked for it.
-An application that declares a language shows every page it showed before; only
-a language the person was given wins over it. An application that serves people
-of several languages either names each person's on their invitation or declares
-no `locale` and lets the browser choose. A stored value IAM no longer speaks
-counts as none.
+An e-mail has no request, so it takes the person's language, else the application's, else the default; a forgot-password
+or sign-in e-mail to a person without a language of their own is written in the language of the page that asked for it.
+An application that declares a language shows every page it showed before; only a language the person was given wins
+over it. An application that serves people of several languages either names each person's on their invitation or
+declares no `locale` and lets the browser choose. A stored value IAM no longer speaks counts as none.
 
 The sign-in an application's proxy starts names the language the application
 left for the browser on its own host: an application may set the host-only

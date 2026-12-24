@@ -76,6 +76,12 @@ export function sessionTerminal(row: Pick<SessionRow, 'terminal_id' | 'asserted_
 	return row.terminal_id === null || row.asserted_by === null ? null : { terminalId: row.terminal_id, assertedBy: row.asserted_by }
 }
 
+/** The login a new one takes the place of, by its cookie's hash, with the `logout` row its end writes. */
+export interface ReplacedLogin {
+	readonly tokenHash: string
+	readonly log: LogoutLogInput
+}
+
 /** A session to create. */
 export interface NewSession {
 	tokenHash: string
@@ -122,6 +128,14 @@ export function activeSessionQuery(tokenHash: string, now: number): SqlQuery {
 	}
 }
 
+/** The end of the session with this cookie, unless it has ended. */
+function revocation(tokenHash: string, now: number): SqlChange {
+	return {
+		sql: 'UPDATE sessions SET revoked_at = ? WHERE token_hash = ? AND revoked_at IS NULL RETURNING id, principal_id, terminal_id, asserted_by',
+		binds: [now, tokenHash],
+	}
+}
+
 export class SessionRepository {
 	constructor(
 		protected readonly db: SqlDatabase,
@@ -131,11 +145,15 @@ export class SessionRepository {
 	/**
 	 * Create a session. Only the hash of the opaque cookie value is stored; returns the new id. A login passes its
 	 * `auth_log` row, written in the same batch: a session nobody logged is never opened. A child session is a sign-in to
-	 * its app, which the batch records as the principal's last one there (`app_sign_ins`).
+	 * its app, which the batch records as the principal's last one there (`app_sign_ins`). `replaced` ends in it too, so
+	 * the browser has the one or the other whatever fails.
 	 */
-	async createSession(input: NewSession, log?: AuthLogInput): Promise<string> {
+	async createSession(input: NewSession, log?: AuthLogInput, replaced?: ReplacedLogin): Promise<string> {
 		const id = uuidv7()
-		await this.db.batch(this.createSessionStatements(id, input, log))
+		await this.db.batch([
+			...(replaced === undefined ? [] : this.loggedLogout(replaced.tokenHash, replaced.log)),
+			...this.createSessionStatements(id, input, log),
+		])
 		return id
 	}
 
@@ -262,35 +280,37 @@ export class SessionRepository {
 	 * principal: one statement on Postgres, `changes()` right after the revocation on SQLite (see `AuditWriter`).
 	 */
 	async revokeSessionByHash(tokenHash: string, log?: LogoutLogInput): Promise<boolean> {
-		const now = unixNow()
-		const revoke: SqlChange = {
-			sql: 'UPDATE sessions SET revoked_at = ? WHERE token_hash = ? AND revoked_at IS NULL RETURNING id, principal_id, terminal_id, asserted_by',
-			binds: [now, tokenHash],
-		}
 		if (log === undefined) {
-			return (await this.writer.run([revoke], undefined)).length > 0
+			return (await this.writer.run([revocation(tokenHash, unixNow())], undefined)).length > 0
 		}
+		const [revoked] = await this.db.batch(this.loggedLogout(tokenHash, log))
+		return (revoked?.results.length ?? 0) > 0
+	}
+
+	/** The statements of a logout with its row, for one batch. The first answers with the session they ended, if any. */
+	private loggedLogout(tokenHash: string, log: LogoutLogInput): SqlStatement[] {
+		const now = unixNow()
+		const revoke = revocation(tokenHash, now)
 		const values = [log.requestId, log.app, log.reason ?? null, now, log.client?.ip ?? null, log.client?.userAgent ?? null]
 		const columns =
 			'(request_id, app, kind, principal_id, credential_id, decision, reason, privileged, created_at, client_ip, user_agent, terminal_id, asserted_by)'
 		if (this.writer.dialect === 'postgres') {
-			const { results } = await this.db
-				.prepare(`WITH changed AS (${revoke.sql}), logged AS (
-					INSERT INTO auth_log ${columns} SELECT ?, ?, 'logout', principal_id, NULL, 'allow', ?, 0, ?, ?, ?, terminal_id, asserted_by FROM changed
-				) SELECT id FROM changed`)
-				.bind(...revoke.binds, ...values)
-				.all()
-			return results.length > 0
+			return [
+				this.db
+					.prepare(`WITH changed AS (${revoke.sql}), logged AS (
+						INSERT INTO auth_log ${columns} SELECT ?, ?, 'logout', principal_id, NULL, 'allow', ?, 0, ?, ?, ?, terminal_id, asserted_by FROM changed
+					) SELECT id FROM changed`)
+					.bind(...revoke.binds, ...values),
+			]
 		}
-		const [revoked] = await this.db.batch([
+		return [
 			this.db.prepare(revoke.sql).bind(...revoke.binds),
 			this.db
 				.prepare(`INSERT INTO auth_log ${columns}
 					SELECT ?, ?, 'logout', principal_id, NULL, 'allow', ?, 0, ?, ?, ?, terminal_id, asserted_by FROM sessions
 					WHERE token_hash = ? AND changes() > 0`)
 				.bind(...values, tokenHash),
-		])
-		return (revoked?.results.length ?? 0) > 0
+		]
 	}
 
 	/**

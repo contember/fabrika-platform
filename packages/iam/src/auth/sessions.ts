@@ -137,26 +137,36 @@ export async function issueSession(
 	const sessionToken = randomToken(32)
 	const { sessionSeconds, cookieSeconds } = loginLifetime(method, input.ephemeral === true, services.config)
 	const expiresAt = Math.floor(Date.now() / 1000) + sessionSeconds
+	// A mail's link opens in whatever browser the person's mail client does, and that one may be signed in already, as somebody
+	// else or on the person's own computer for 90 days. The applications would go on with the sessions of that login.
+	const held = method === 'email' ? readCookie(request.headers.get('Cookie'), SESSION_COOKIE) : null
 	let sessionId: string
 	try {
-		sessionId = await services.repositories.sessions.createSession({
-			tokenHash: await hashToken(sessionToken),
-			principalId: input.principalId,
-			idpSub: input.idpSub,
-			email: input.email,
-			authenticationMethod: input.authenticationMethod,
-			expiresAt,
-			ephemeral: input.ephemeral === true,
-		}, {
-			requestId: input.requestId,
-			client: input.client,
-			app: IAM_APP,
-			kind: 'authenticate',
-			principalId: input.principalId,
-			decision: 'allow',
-			reason: input.reason,
-			privileged: await administersIam(services, input.principalId),
-		})
+		sessionId = await services.repositories.sessions.createSession(
+			{
+				tokenHash: await hashToken(sessionToken),
+				principalId: input.principalId,
+				idpSub: input.idpSub,
+				email: input.email,
+				authenticationMethod: input.authenticationMethod,
+				expiresAt,
+				ephemeral: input.ephemeral === true,
+			},
+			{
+				requestId: input.requestId,
+				client: input.client,
+				app: IAM_APP,
+				kind: 'authenticate',
+				principalId: input.principalId,
+				decision: 'allow',
+				reason: input.reason,
+				privileged: await administersIam(services, input.principalId),
+			},
+			held === null ? undefined : {
+				tokenHash: await hashToken(held),
+				log: { requestId: input.requestId, client: input.client, app: IAM_APP, reason: 'replaced_by_email_login' },
+			},
+		)
 	} catch (err) {
 		logError(`login could not be recorded for request '${input.requestId}'`, err)
 		return authFailurePage(await installationPresentation(services, { request }), { kind: 'login_unavailable' }, 503)

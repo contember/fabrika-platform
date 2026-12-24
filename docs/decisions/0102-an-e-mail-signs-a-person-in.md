@@ -65,20 +65,26 @@ the browser that asked. Both spend the same attempt, once.**
   nowhere**: a hash of six digits is a hash of a million candidates. Rotating the signing key ends the codes already
   sent, and no link.
 - **It works only with the attempt's cookie**, which the requesting browser holds. Whoever reads a code over someone's
-  shoulder, or out of a mail, has no browser to type it into. It lands where the page it was typed into was going, so in
-  a browser with two tabs it is the tab that decides.
+  shoulder, or out of a mail, has no browser to type it into. It lands where its message was asked for, like the link.
+  Typed into the page of another application, it lands where that page was going, because the browser lets a form
+  redirect to its own application alone (`form-action`).
 - Every try is counted before it is compared, in one statement whose answer decides: 5 on an attempt, 20 in 24 hours on
-  an address, the right ones included. Out of tries, the code is refused even when right, and the link still works:
-  otherwise anybody who knows an address could lock its owner out.
+  an address, where a code that signed in is taken back. Out of tries, the code is refused even when right, and the link
+  still works: otherwise anybody who knows an address could lock its owner out. The count comes before the comparison,
+  so two right codes at the very moment of the day's last try end like two wrong ones: one is refused and the day is
+  over.
 
 ### One attempt, spent once
 
 The link and the code are two proofs of one row (`email_sign_in_attempts`). It is spent by one guarded `UPDATE` that a
 single request can win. It lives 15 minutes. A new request ends the earlier attempts of its own browser, and never
-another browser's, or typing someone's address would cancel their sign-in. A refused request ends nothing, so the
-message already sent keeps working. The exception is requests at the very moment the installation reaches its own limit:
-that one is charged by a message going out, after the attempt is open. Disabling a person, signing them out everywhere
-and taking the method away end their open attempts in the same transaction.
+another browser's, or typing someone's address would cancel their sign-in. (Two first requests sent at once, before the
+browser holds a cookie, are two browsers to IAM, and both mails work.) A refused request ends nothing, so the message
+already sent keeps working. The exception is requests at the very moment the installation reaches its own limit: that
+one is charged by a message going out, after the attempt is open. A sign-in that fails once the attempt is spent,
+because the session cannot be written, costs the message, and the person asks for another; they stay activated, as after
+a failed sign-in at an identity provider. Disabling a person, signing them out everywhere and taking the method away end
+their open attempts in the same transaction.
 
 ### The answer says nothing
 
@@ -95,21 +101,26 @@ and taking the method away end their open attempts in the same transaction.
 ### The limits
 
 An address gets 5 messages in 15 minutes and 20 in 24 hours, a client address makes 30 requests in 15 minutes, and an
-installation sends 1000 messages in 15 minutes. They are charged for an address nobody has too, or the limit would be the
-oracle; the installation's limit counts only messages that go out, so made-up addresses cannot spend it. A browser
-that already signed the person in (the known-device cookie) spends limits of its own, so strangers who exhaust an
-address' limits do not lock its owner out of the browser they use.
+installation sends 1000 messages in 15 minutes to browsers that do not know the person. They are charged for an address
+nobody has too, or the limit would be the oracle; the installation's limit counts only messages that go out, so made-up
+addresses cannot spend it. A browser that already signed the person in (the known-device cookie) spends limits of its
+own, so strangers who exhaust an address' limits do not lock its owner out of the browser they use.
 
 ### How long it lasts
 
 - A session of this method ends 90 days after the person last used an application (`EMAIL_SESSION_DAYS`, 1 to 365), and
-  365 days after the sign-in whatever happens. It moves at most once a day, when an application renews its token,
-  because that is the one moment IAM regularly sees a person working. The cookie outlives it up to the 365 days: the row
-  decides, not the cookie.
+  365 days after the sign-in whatever happens. It moves at most once a day (twice with a setting of one day), when an
+  application renews its token, because that is the one moment IAM regularly sees a person working. The cookie outlives
+  it up to the 365 days: the row decides, not the cookie.
 - "This is not my computer" makes a session of 8 hours that does not move, in a cookie that ends with the browser, and
   the browser is not remembered. The choice is made where the login opens: with the request in the browser that asked, on
   the link's page in any other.
 - The other methods keep their lengths.
+- **It replaces the login its browser holds.** A link opens in the browser the person's mail client picks, which may be
+  signed in already, as another person or as the same one for 90 days on a computer that is not theirs, and the
+  applications would go on with the sessions of that login. It ends in the transaction that opens the new one, as a
+  sign-out ends it: with its application sessions and the connections approved under it. An application may serve a token
+  it already holds for up to 30 seconds more ([ADR-0022](0022-the-proxy-is-the-only-enforcement-point.md)).
 
 ### The list of methods leaves the database
 

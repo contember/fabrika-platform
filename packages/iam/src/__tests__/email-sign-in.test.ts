@@ -10,7 +10,6 @@ import { hashToken } from '../secret'
 import {
 	APP,
 	APP_ORIGIN,
-	ATTEMPT_COOKIE,
 	type Browser,
 	DEVICE_COOKIE,
 	mailEngines,
@@ -66,7 +65,6 @@ for (const engine of mailEngines('email-sign-in.test.ts')) {
 				expect(response.status).toBe(302)
 				expect(response.headers.get('Location')).toBe(RETURN_URL)
 				expect(signedIn(response)).toBe(true)
-				expect(browser.cookies.has(ATTEMPT_COOKIE)).toBe(false)
 				expect(await world.reasons(person.id)).toEqual(['email_link_login'])
 				expect((await browser.enter()).session).not.toBe('')
 			})
@@ -109,6 +107,9 @@ for (const engine of mailEngines('email-sign-in.test.ts')) {
 				const page = await (await world.browser().send(`${link.pathname}${link.search}`)).text()
 				expect(page).toContain('action="/auth/email/inspect')
 				expect(page).not.toContain(mail.token)
+				// Without scripts nothing can read the link, so the page offers no button that would call it invalid.
+				expect(page).toContain('<noscript><p>The link cannot be read without JavaScript.')
+				expect(page).toContain('<button type="submit" hidden>')
 			})
 
 			test('a link and a code racing for one attempt open one session, and so do two links', async () => {
@@ -191,6 +192,34 @@ for (const engine of mailEngines('email-sign-in.test.ts')) {
 				expect(signedIn(await elsewhere.open(theirs.token))).toBe(true)
 			})
 
+			test("signing in with another browser's link leaves a browser's own mail working, code and all", async () => {
+				const world = await mailWorld(engine)
+				const first = await mailed(world)
+				const second = await mailed(world)
+				expect(signedIn(await second.browser.open(first.mail.token))).toBe(true)
+				expect(signedIn(await second.browser.enterCode(second.person.email, second.mail.code))).toBe(true)
+
+				// So does an earlier link of its own that is answered after the newer request.
+				const { person, browser, mail } = await mailed(world)
+				const { sessions } = world.repositories
+				const create = sessions.createSession.bind(sessions)
+				const asked = Promise.withResolvers<void>()
+				const held = spyOn(sessions, 'createSession').mockImplementation(async (...input) => {
+					await asked.promise
+					return create(...input)
+				})
+				try {
+					const opening = browser.answer('/auth/email/open', { token: mail.token })
+					while (held.mock.calls.length === 0) await new Promise((resolve) => setTimeout(resolve, 1))
+					await browser.ask(person.email)
+					asked.resolve()
+					expect(signedIn(await opening)).toBe(true)
+				} finally {
+					held.mockRestore()
+				}
+				expect(signedIn(await browser.enterCode(person.email, readMail(world.outbox.to(person.email).at(-1)).code))).toBe(true)
+			})
+
 			test('away from the browser that asked, the link says who asked and shows the code', async () => {
 				const world = await mailWorld(engine)
 				const { browser, mail } = await mailed(world)
@@ -232,11 +261,19 @@ for (const engine of mailEngines('email-sign-in.test.ts')) {
 					const byCode = await browser.send('/auth/email/code', { app: APP, redirect, email: person.email, code: mail.code })
 					expect(byCode.headers.get('Location')).toBe(`${APP_ORIGIN}/`)
 				}
-				// Two tabs: a code lands where the tab it was typed into was going, which is the only origin that page may go to.
+				// Two tabs: the newest mail's code, typed into the older one, lands where that mail was asked for.
 				const { person, browser } = await mailed(world)
 				await browser.ask(person.email, { redirect: `${APP_ORIGIN}/second` })
 				const { code } = readMail(world.outbox.to(person.email).at(-1))
-				expect((await browser.enterCode(person.email, code)).headers.get('Location')).toBe(RETURN_URL)
+				expect((await browser.enterCode(person.email, code)).headers.get('Location')).toBe(`${APP_ORIGIN}/second`)
+				// Of two applications: the page the code is typed into may go to its own origin alone, so it lands there.
+				await world.repositories.handoff.setReturnOrigins('ledger', ['https://ledger.example.test'])
+				const both = await mailed(world)
+				const older = await both.browser.ask(both.person.email)
+				expect(older.headers.get('Content-Security-Policy')).toContain(`form-action 'self' ${APP_ORIGIN};`)
+				await both.browser.ask(both.person.email, { app: 'ledger', redirect: 'https://ledger.example.test/books' })
+				const ledger = readMail(world.outbox.to(both.person.email).at(-1))
+				expect((await both.browser.enterCode(both.person.email, ledger.code)).headers.get('Location')).toBe(RETURN_URL)
 				// An origin the application no longer registers by the time the link is used.
 				const { mail } = await mailed(world)
 				await world.repositories.handoff.setReturnOrigins(APP, ['https://moved.example.test'])
@@ -441,8 +478,12 @@ for (const engine of mailEngines('email-sign-in.test.ts')) {
 				await browser.open(mail.token)
 				await world.db.prepare('UPDATE password_login_throttles SET attempt_count = 999 WHERE login_key_hash = ?').bind(key).run()
 				try {
-					await world.browser().ask(person.email)
+					// A browser that knows its person takes none of the mails the others share.
+					await browser.ask(person.email)
 					expect(world.outbox.to(person.email)).toHaveLength(2)
+					expect(await spent()).toBe(999)
+					await world.browser().ask(person.email)
+					expect(world.outbox.to(person.email)).toHaveLength(3)
 					// The thousandth went out. The next one is the first the installation does not send, and it ends no earlier mail.
 					const other = await world.person()
 					const waiting = world.browser()
@@ -452,7 +493,7 @@ for (const engine of mailEngines('email-sign-in.test.ts')) {
 					expect(world.outbox.to(other.email)).toHaveLength(1)
 					expect(signedIn(await waiting.open(readMail(world.outbox.to(other.email).at(-1)).token))).toBe(true)
 					await browser.ask(person.email)
-					expect(world.outbox.to(person.email)).toHaveLength(3)
+					expect(world.outbox.to(person.email)).toHaveLength(4)
 				} finally {
 					await world.db.prepare('DELETE FROM password_login_throttles WHERE login_key_hash = ?').bind(key).run()
 				}
@@ -482,6 +523,34 @@ for (const engine of mailEngines('email-sign-in.test.ts')) {
 					expect(signedIn(await stranger.browser.open(stranger.mail.token))).toBe(true)
 					const again = await guess(own)
 					expect(signedIn(await own.enterCode(person.email, again.mail.code))).toBe(true)
+				})
+			})
+
+			test('a right code spends none of the twenty wrong ones', async () => {
+				const world = await mailWorld(engine)
+				const person = await world.person()
+				const spent = async () =>
+					world.value('SELECT attempt_count FROM password_login_throttles WHERE login_key_hash = ?', `${await emailAddressHash(person.email)}:codes`)
+				const enter = async (wrongFirst: number) => {
+					const browser = world.browser()
+					// On somebody else's computer, so that no browser gets a count of its own.
+					await browser.ask(person.email, { ephemeral: '1' })
+					const { code } = readMail(world.outbox.to(person.email).at(-1))
+					for (let n = 0; n < wrongFirst; n += 1) await browser.enterCode(person.email, code === '000000' ? '000001' : '000000')
+					return browser.enterCode(person.email, code)
+				}
+				expect(signedIn(await enter(0))).toBe(true)
+				expect(await spent()).toBeNull()
+				for (let i = 1; i <= 4; i += 1) {
+					expect(signedIn(await enter(4))).toBe(true)
+					expect(await spent()).toBe(4 * i)
+				}
+				await later(16 * MINUTE, async () => {
+					expect(signedIn(await enter(3))).toBe(true)
+					expect(await spent()).toBe(19)
+					// The twentieth wrong one is the last try of the day.
+					expect(signedIn(await enter(1))).toBe(false)
+					expect((await world.reasons(person.id)).at(-1)).toBe('email_code_throttled')
 				})
 			})
 
@@ -537,6 +606,25 @@ for (const engine of mailEngines('email-sign-in.test.ts')) {
 				expect(message?.html).toContain('Přihlásit se')
 				expect(readMail(message).code).toHaveLength(6)
 
+				// The time it names is the attempt's, however long the work after the answer took.
+				const asked = Math.ceil(Date.now() / MINUTE) * MINUTE
+				const expiries: (string | undefined)[] = []
+				for (const delay of [0, 3 * MINUTE]) {
+					const slow = await world.person()
+					const browser = world.browser()
+					try {
+						setSystemTime(new Date(asked))
+						await browser.answer('/auth/email/start', { app, email: slow.email })
+						setSystemTime(new Date(asked + delay))
+						await browser.work.settle()
+					} finally {
+						setSystemTime()
+					}
+					expiries.push(/Platí do (.+)\./.exec(world.outbox.to(slow.email)[0]?.text ?? '')?.[1])
+				}
+				expect(expiries[0]).toBeDefined()
+				expect(expiries[1]).toBe(expiries[0])
+
 				// A person with a language of their own reads it in the mail and on the page the link opens.
 				const ukrainian = await world.person()
 				await world.db.prepare("UPDATE principals SET locale = 'uk' WHERE id = ?").bind(ukrainian.id).run()
@@ -544,6 +632,10 @@ for (const engine of mailEngines('email-sign-in.test.ts')) {
 				const mail = world.outbox.to(ukrainian.email).at(-1)
 				expect(mail?.subject).toBe('Вхід до застосунку Portál')
 				expect(await (await world.browser().inspect(readMail(mail).token)).text()).toContain('<html lang="uk">')
+
+				// One without reads the language of the page that asked, as in a forgot-password mail (ADR-0077).
+				await world.browser().send('/auth/email/start?locale=uk', { app, email: czech.email })
+				expect(world.outbox.to(czech.email).at(-1)?.subject).toBe('Вхід до застосунку Portál')
 			})
 
 			test('who signs in another way is told so, with no link and no code', async () => {
@@ -574,6 +666,23 @@ for (const engine of mailEngines('email-sign-in.test.ts')) {
 				// Not even a code issued a moment before.
 				await expect(browser.enter(APP, narrowed.services)).rejects.toThrow('the code was refused: invalid_code')
 				await expect(browser.enter(APP, world.configure({ mail: { enabled: false } }))).rejects.toThrow('the code was refused: invalid_code')
+			})
+
+			test('a request that fails after its answer says so in the log', async () => {
+				const world = await mailWorld(engine)
+				const person = await world.person()
+				const failed = () => world.value("SELECT COUNT(*) FROM auth_log WHERE reason = 'email_send_failed'")
+				const before = Number(await failed())
+				const failing = spyOn(world.repositories.emailSignIn, 'bindPrincipal').mockRejectedValue(new Error('the database is away'))
+				const quiet = spyOn(console, 'error').mockImplementation(() => {})
+				try {
+					expect((await world.browser().ask(person.email)).status).toBe(200)
+				} finally {
+					failing.mockRestore()
+					quiet.mockRestore()
+				}
+				expect(world.outbox.to(person.email)).toHaveLength(0)
+				expect(Number(await failed())).toBe(before + 1)
 			})
 
 			test('nobody and a disabled person get no mail', async () => {

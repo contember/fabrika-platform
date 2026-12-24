@@ -463,6 +463,20 @@ export class PasswordRepository {
 		)
 	}
 
+	/**
+	 * Take back one attempt that `recordLoginFailure` counted before anybody knew that it was a right one. A block stays: an
+	 * attempt that reached it was refused, so there is none to take back.
+	 */
+	async takeBackLoginFailure(loginKeyHash: string): Promise<void> {
+		// The first statement leaves nothing for the second: a row counts one attempt at least.
+		await this.db.batch([
+			this.db.prepare('DELETE FROM password_login_throttles WHERE login_key_hash = ? AND attempt_count = 1 AND blocked_until IS NULL')
+				.bind(loginKeyHash),
+			this.db.prepare(`UPDATE password_login_throttles SET attempt_count = attempt_count - 1
+				WHERE login_key_hash = ? AND attempt_count > 1 AND blocked_until IS NULL`).bind(loginKeyHash),
+		])
+	}
+
 	async clearLoginFailures(loginKeyHash: string): Promise<void> {
 		await this.db.prepare('DELETE FROM password_login_throttles WHERE login_key_hash = ?').bind(loginKeyHash).run()
 	}
