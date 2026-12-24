@@ -82,7 +82,7 @@ export interface GcpPlatformCredentials {
 }
 
 const TEXT = z.string().min(1)
-const oidcSchema = z.strictObject({ issuer: TEXT, clientId: TEXT, clientSecret: TEXT })
+const oidcSchema = z.strictObject({ issuer: TEXT, clientId: TEXT, clientSecret: TEXT, requiredClaims: TEXT.optional() })
 const authenticationSchema = z.union([
 	z.strictObject({ passwordEnabled: z.literal(false), oidc: oidcSchema }),
 	z.strictObject({ passwordEnabled: z.literal(true), oidc: oidcSchema }),

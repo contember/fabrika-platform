@@ -28,7 +28,10 @@ const choices: GcpInstallationChoices = {
 	environment: 'prod',
 	hosts: { iam: 'id.example.com', control: 'fabrika.example.com', operations: 'ops.example.com' },
 	mcp: false,
-	authentication: { passwordEnabled: true, oidc: { issuer: 'https://sso.example.com', clientId: 'fabrika', clientSecret: 'oidc-secret' } },
+	authentication: {
+		passwordEnabled: true,
+		oidc: { issuer: 'https://sso.example.com', clientId: 'fabrika', clientSecret: 'oidc-secret', requiredClaims: '{"hd":"example.com"}' },
+	},
 	email,
 }
 
@@ -75,6 +78,14 @@ describe("the installation's credentials", () => {
 		expect(await settle(secrets, { choices })).toEqual(installed)
 		expect(requests.filter((request) => request.startsWith('POST'))).toHaveLength(1)
 		for (const secret of ['oidc-secret', 'mail-secret', installed.generated.adminPassword]) expect(lines.join('\n')).not.toContain(secret)
+	})
+
+	test('a document whose sign-in names no required claims reads as before', async () => {
+		const sso = { issuer: 'https://sso.example.com', clientId: 'fabrika', clientSecret: 'oidc-secret' }
+		const plain: GcpInstallationChoices = { ...choices, authentication: { passwordEnabled: true, oidc: sso } }
+		const text = encodeGcpCredentials({ choices: plain, generated: generateGcpCredentials() })
+		expect(text).not.toContain('requiredClaims')
+		expect((await settle(fakeSecrets([text]).secrets)).choices).toEqual(plain)
 	})
 
 	test('an install over a document changes the choices and makes no credential again', async () => {

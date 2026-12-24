@@ -61,10 +61,13 @@ describe('the arguments', () => {
 			operation: { kind: 'install', choices: CHOICES },
 		})
 		const sso = [...INSTALL, '--auth-methods=oidc', '--oidc-issuer=https://sso.example.com', '--oidc-client-id=fabrika', '--mcp-authoring=on', '--yes']
-		const parsed = parseGcpPlatformArgs('install', sso, { FABRIKA_IAM_OIDC_CLIENT_SECRET: 'oidc-secret' })
+		const parsed = parseGcpPlatformArgs('install', sso, {
+			FABRIKA_IAM_OIDC_CLIENT_SECRET: 'oidc-secret',
+			FABRIKA_IAM_OIDC_REQUIRED_CLAIMS: '{"hd":"example.com"}',
+		})
 		expect(parsed.unattended).toBe(true)
 		expect(parsed.operation).toMatchObject({
-			choices: { mcp: true, authentication: { passwordEnabled: false, oidc: { clientSecret: 'oidc-secret' } } },
+			choices: { mcp: true, authentication: { passwordEnabled: false, oidc: { clientSecret: 'oidc-secret', requiredClaims: '{"hd":"example.com"}' } } },
 		})
 	})
 

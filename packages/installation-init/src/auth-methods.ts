@@ -2,6 +2,7 @@
 // it, and the OIDC client's coordinates. What a provider writes for them, and what it defaults to when the operator
 // names none, is the provider's own.
 
+import { parseOidcRequiredClaims } from '@fabrika/auth-core'
 import { type CommandEnv, readEnv, readFlag, requiredSetting, setting } from './options'
 import type { InstallationAuthentication } from './service-environment'
 
@@ -14,6 +15,8 @@ export const OIDC_ISSUER_INPUT = 'FABRIKA_IAM_OIDC_ISSUER'
 export const OIDC_CLIENT_ID_INPUT = 'FABRIKA_IAM_OIDC_CLIENT_ID'
 /** A credential: environment only, and no flag. */
 export const OIDC_CLIENT_SECRET_INPUT = 'FABRIKA_IAM_OIDC_CLIENT_SECRET'
+/** Optional JSON (`parseOidcRequiredClaims`), so environment only as well: no shell has to quote it on a command line. */
+export const OIDC_REQUIRED_CLAIMS_INPUT = 'FABRIKA_IAM_OIDC_REQUIRED_CLAIMS'
 
 const OIDC_ENABLED_VARIABLE = 'FABRIKA_IAM_OIDC_ENABLED'
 const PASSWORD_ENABLED_VARIABLE = 'FABRIKA_IAM_PASSWORD_ENABLED'
@@ -31,6 +34,8 @@ export interface OidcClient {
 	readonly clientId: string
 	/** Never logged, never printed. */
 	readonly clientSecret: string
+	/** The claims every sign-in's id_token must carry, as IAM reads them (`OIDC_REQUIRED_CLAIMS`); absent for none. */
+	readonly requiredClaims?: string
 }
 
 const authMethods = (oidcEnabled: boolean, passwordEnabled: boolean): AuthMethods => {
@@ -83,8 +88,21 @@ export const checkedOidcIssuer = (issuer: string): string => {
 }
 
 /**
+ * The claims a sign-in must carry, when the environment names any. IAM refuses to start with a value it cannot read, so
+ * this does too, one of spaces alone included: read as unset, it would leave the check off. The value goes on as JSON of
+ * one line without an apostrophe, which every installer's file and command line carries unchanged.
+ */
+export const readRequiredClaims = (env: CommandEnv): { readonly requiredClaims?: string } => {
+	const given = env[OIDC_REQUIRED_CLAIMS_INPUT]
+	parseOidcRequiredClaims(given, OIDC_REQUIRED_CLAIMS_INPUT)
+	if (given === undefined || given === '') return {}
+	return { requiredClaims: JSON.stringify(JSON.parse(given)).replaceAll("'", '\\u0027') }
+}
+
+/**
  * An install's sign-in methods, password alone where it names none, and with OIDC its client: the issuer and the client
- * id from a flag or the variable beside it, the client's secret from the environment only. There are no placeholders:
+ * id from a flag or the variable beside it, the client's secret and the claims a sign-in must carry, if any, from the
+ * environment only. There are no placeholders:
  * IAM refuses to boot with OIDC on and any of the three missing, so a run that turns OIDC on names a real client.
  */
 export const readInstallationAuthentication = (argv: readonly string[], env: CommandEnv): InstallationAuthentication => {
@@ -99,6 +117,7 @@ export const readInstallationAuthentication = (argv: readonly string[], env: Com
 		issuer: checkedOidcIssuer(requiredSetting(setting(argv, env, OIDC_ISSUER_FLAG, OIDC_ISSUER_INPUT), OIDC_ISSUER_FLAG, OIDC_ISSUER_INPUT)),
 		clientId: requiredSetting(setting(argv, env, OIDC_CLIENT_ID_FLAG, OIDC_CLIENT_ID_INPUT), OIDC_CLIENT_ID_FLAG, OIDC_CLIENT_ID_INPUT),
 		clientSecret,
+		...readRequiredClaims(env),
 	}
 	return methods.passwordEnabled ? { passwordEnabled: true, oidc } : { passwordEnabled: false, oidc }
 }

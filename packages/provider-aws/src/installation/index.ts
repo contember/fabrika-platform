@@ -107,7 +107,7 @@ The installation's choices (an install names each but the certificates; an upgra
                                     An earlier install keeps the trail it has
 
 Install only: --auth-methods=<oidc|password|oidc,password> (password unless named), --oidc-issuer and
---oidc-client-id with FABRIKA_IAM_OIDC_CLIENT_SECRET in the environment, and --email-provider,
+--oidc-client-id with FABRIKA_IAM_OIDC_CLIENT_SECRET (and FABRIKA_IAM_OIDC_REQUIRED_CLAIMS, optional) in the environment, and --email-provider,
 --email-from, --email-from-name with the provider's own variables.
 
 \`admin\` comes last, once the hosts point at the platform's balancer: it registers the console and IAM's vocabulary

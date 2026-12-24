@@ -115,6 +115,14 @@ describe('the sign-in methods', () => {
 		}
 	})
 
+	test('the claims a sign-in must carry are written only when the operator names them', () => {
+		const requiredClaims = '{"hd":"example.com"}'
+		const named = installationServiceEnvironment(input({ authentication: { passwordEnabled: false, oidc: { ...oidc, requiredClaims } } }))
+		expect(named.iam.get('OIDC_REQUIRED_CLAIMS')).toBe(requiredClaims)
+		const unnamed = installationServiceEnvironment(input({ authentication: { passwordEnabled: false, oidc } }))
+		expect(unnamed.iam.has('OIDC_REQUIRED_CLAIMS')).toBe(false)
+	})
+
 	test('a deploy writes no sign-in variable, so one an operator set by hand survives it', () => {
 		const env = deployedServiceEnvironment({
 			environment: 'stage',

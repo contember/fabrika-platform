@@ -152,6 +152,17 @@ describe('Cloudflare init arguments', () => {
 		expect(() => parse([...REQUIRED, '--oidc-client-id=real'])).toThrow('OIDC is not among the IAM authentication methods')
 	})
 
+	test('the claims a sign-in must carry come from the environment, and a value IAM would refuse stops init', () => {
+		const oidc = required('--auth-methods=oidc')
+		const claims = '{"hd":"example.com"}'
+		// With password alone too: the Environment may hold a value IAM refuses, and this is how `init` replaces it.
+		for (const argv of [oidc, required('--auth-methods=password')]) {
+			expect(parse(argv)).not.toHaveProperty('requiredClaims')
+			expect(parse(argv, { ...CREDENTIALS, FABRIKA_IAM_OIDC_REQUIRED_CLAIMS: claims }).requiredClaims).toBe(claims)
+			expect(() => parse(argv, { ...CREDENTIALS, FABRIKA_IAM_OIDC_REQUIRED_CLAIMS: '{}' })).toThrow('FABRIKA_IAM_OIDC_REQUIRED_CLAIMS')
+		}
+	})
+
 	test('Resend needs a sender and its key; none refuses a sender', () => {
 		const resend = required('--email-provider=resend')
 		expect(() => parse(resend)).toThrow('FABRIKA_EMAIL_FROM is missing')

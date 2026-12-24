@@ -18,9 +18,11 @@ export {
 	OIDC_CLIENT_SECRET_INPUT,
 	OIDC_ISSUER_FLAG,
 	OIDC_ISSUER_INPUT,
+	OIDC_REQUIRED_CLAIMS_INPUT,
 	type OidcClient,
 	readAuthMethods,
 	readInstallationAuthentication,
+	readRequiredClaims,
 	refuseFlags,
 } from './auth-methods'
 export { CHECKOUT_FLAG, sidecarCheckoutDir } from './checkout'
@@ -142,6 +144,7 @@ export {
 	deriveIamProxySecret,
 	IAM_OAUTH_CONFIG_VARIABLE,
 	IAM_OIDC_CLIENT_SECRET_VARIABLE,
+	IAM_OIDC_REQUIRED_CLAIMS_VARIABLE,
 	INSTALLATION_SECRET_VARIABLES,
 	type InstallationAuthentication,
 	installationServiceEnvironment,

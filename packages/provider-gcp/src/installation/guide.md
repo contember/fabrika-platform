@@ -58,7 +58,8 @@ bun install --frozen-lockfile
    sign-in and store none.
 3. With single sign-on or a mail service, put their credentials into the environment, not on the command line:
    `FABRIKA_IAM_OIDC_CLIENT_SECRET` and the mail provider's own variables. In a shell, `read -rs NAME && export NAME`
-   keeps a value out of its history.
+   keeps a value out of its history. To admit accounts of one organization only, export
+   `FABRIKA_IAM_OIDC_REQUIRED_CLAIMS` too, for Google `{"hd":"example.com"}`.
 4. Run the install:
 
    ```bash
@@ -119,7 +120,8 @@ module**, apply the module of that release first and save its outputs again, bef
 workflow's rights are in the module.
 
 **To change the hosts, how people sign in, or the mail**, run `install` again and name every choice, the unchanged ones
-too: what you leave out is set to its default. The platform's keys and passwords stay. An installation that moves to
+too: what you leave out is set to its default, so a missing `FABRIKA_IAM_OIDC_REQUIRED_CLAIMS` admits accounts of every
+organization again. A release from before those claims does not read an installation that names them. The platform's keys and passwords stay. An installation that moves to
 another host does not answer there until the new host's certificate is issued, and no longer answers at the old one, so
 make the new records as soon as the run prints them.
 
