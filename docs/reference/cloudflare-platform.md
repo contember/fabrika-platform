@@ -138,9 +138,10 @@ it to fact without a probe.
 ## Hyperdrive
 
 An application may keep its data in Postgres through Hyperdrive instead of its object's SQLite
-([ADR-0065](../decisions/0065-an-application-on-cloudflare-runs-in-one-durable-object-per-environment.md) §10). The
-claims below are _not verified live_ unless they say so: `hyperdrive.live.test.ts` of `packages/provider-cloudflare`
-probes each of them on an account and prints what it found.
+([ADR-0065](../decisions/0065-an-application-on-cloudflare-runs-in-one-durable-object-per-environment.md) §10). A claim
+below that names no live run is _not verified live_. `hyperdrive.live.test.ts` of `packages/provider-cloudflare` probes
+them on an account and prints what it found; "the live run" below is its run of 2026-12-24, against a managed
+PostgreSQL 18 cluster with 25 connection slots.
 
 **What the operator supplies, per environment:**
 
@@ -280,9 +281,10 @@ the new one. The next deploy finds the old slot retired and goes on as after an 
 
 A session's start (`backend_start`) of another role is visible only to a superuser, a member with that role's
 privileges, or `pg_read_all_stats`. A provisioning role that is none of these sees no start, so for it the 15 minutes
-alone decide; Cloudflare documents no bound on how long an edge keeps a config, and `hyperdrive.live.test.ts` prints
-what it observed. Every session of the old slot counts, whenever it started, as long as it is not idle (a query runs
-or a transaction is open, however long ago it began) or it started or went idle within the last 15 minutes (its
+alone decide; Cloudflare documents no bound on how long an edge keeps a config. In the live run Hyperdrive connected as
+the new slot within 174 ms of the `PUT`, and 20 s after it the old slot held no session: one account, a few requests
+from one place, so no bound either. Every session of the old slot counts, whenever it started, as long as it is not
+idle (a query runs or a transaction is open, however long ago it began) or it started or went idle within the last 15 minutes (its
 `backend_start` or `state_change`): an edge that still holds the old config serves through pooled connections it may
 have opened before the move, and each query it runs moves `state_change` into the window. A connection left idle for
 longer carries no traffic, and would keep working after the retirement anyway, so it does not hold the retirement back
@@ -478,22 +480,21 @@ A rotation needs the same: it cannot start while no slot logs in.
   runtime slot the config holds. A `POST` connects to the origin first: a wrong password answers 400 with code 2013, a
   login name the server refuses 400 with code 2015 (verified the same day). The deploy's errors carry the HTTP status and Cloudflare's error codes only,
   because an error body may echo the origin.
-- **Hyperdrive's leg to the origin: TLS, the certificate not checked (not verified).** The deploy sends no origin TLS
-  setting, so the config runs with Cloudflare's default, which as far as we know encrypts but verifies the server's
-  certificate only against a CA uploaded to the account. Whoever can answer for the database's host on that path could
-  take the runtime role's password. The live suite reads the config back and prints its `mtls` setting ("the origin
-  TLS the config reads back with") and refuses a mode other than `require`, `verify-ca` or `verify-full`; it has not run
-  against an account yet. Backlog 332 uploads the database's CA and writes `verify-full`.
+- **Hyperdrive's leg to the origin: TLS, the certificate not checked.** The deploy sends no origin TLS setting, so the
+  config runs with Cloudflare's default and reads back with `mtls: {}`. In the live run that default connected to a
+  server that refuses a connection without TLS, so it encrypts. That it verifies the server's certificate only against a
+  CA uploaded to the account is not verified. Whoever can answer for the database's host on that path could take the
+  runtime role's password. Backlog 332 uploads the database's CA and writes `verify-full`.
 - **The binding hands the Worker Hyperdrive's credential, not the origin's.** The live suite compares, inside the
   Worker and by SHA-256, the binding's `connectionString` (its password raw and decoded), `user`, `password`, `host`
-  and `database` with the derived runtime password, and expects no match (not verified until it runs).
+  and `database` with the derived runtime password; the live run found no match.
 - **Pooling is per transaction.** A connection keeps no session state between transactions, so the runtime sends no
   startup parameter and no session `SET`: the schema is the runtime role's default `search_path`, which provisioning
   sets, and a statement-level setting is `set_config(…, true)`. Statements are unprepared. Inside one transaction,
   `pg_backend_pid()` and `xact_start` name one server backend, so the lease fence's cancel
   (`pg_cancel_backend`, matched by both, from another connection of the same role) reaches it. Probed locally
   (2026-12-23) under `wrangler dev` 4.170.0 with local Hyperdrive over PostgreSQL 18, and through PgBouncer 1.26.2 in
-  transaction mode in CI (`bun run test:pooler`); not yet through Hyperdrive's own pool.
+  transaction mode in CI (`bun run test:pooler`), and through Hyperdrive's own pool in the live run.
 - **A Worker invocation opens at most six connections at once**, shared with its other outbound calls, and a
   postgres.js socket stays open until its client ends. An event takes at most three Hyperdrive connections
   (`HYPERDRIVE_CLIENT_MAX`) and leaves three to the application's `fetch`es and bindings. A request takes them on one
@@ -504,31 +505,31 @@ A rotation needs the same: it cannot start while no slot logs in.
   the alarm arms at once and the next alarm, an invocation of its own, takes the next. 1 + 1 × 2 = 3
   (`JOB_*_CONNECTIONS`, `JOB_ATTEMPTS_PER_ALARM`, `packages/app/src/cloudflare/postgres-runtime.ts`).
 - **wrangler 4.170.0 accepts `hyperdrive: [{ binding, id }]` and `placement: { mode: 'smart' }`** in a generated
-  `wrangler.jsonc` and bundles the `cloudflare-postgres` entry with postgres.js under the `workerd` condition (probed
-  with `--dry-run`).
+  `wrangler.jsonc` and bundles the `cloudflare-postgres` entry with postgres.js under the `workerd` condition. The live
+  run deployed such a Worker, and its `/healthz` answered 200.
 - **Client latency.** Probed locally (2026-12-23, `wrangler dev`, local Hyperdrive, Postgres on the same host): a new
-  client's connection and first statement took 5–17 ms, the next statement on it 0–3 ms. The live suite prints the
-  same two numbers through Hyperdrive and Smart Placement.
+  client's connection and first statement took 5–17 ms, the next statement on it 0–3 ms. Through
+  Hyperdrive and Smart Placement, in the live run (36 samples): connection and first statement 38 ms median, 69 ms p95;
+  the next statement 16 ms median, 17 ms p95.
 - **Every new connection sends one catalog query first.** postgres.js's `fetch_types` stays on, because postgres.js
   3.4.11 never resolves `reserve()` on a fresh pool with it off (porsager/postgres#1219), and `reserve()` resolves only
   after the query answered: `select b.oid, b.typarray from pg_catalog.pg_type a left join pg_catalog.pg_type b on b.oid
   = a.typelem where a.typcategory = 'A' group by b.oid, b.typarray order by b.oid`. Each event opens its own client, so
   each pays it once per connection it opens; Hyperdrive does not cache its answer for the next event. Probed locally
-  (same setup): 1–3 ms of a fresh connection's 5–11 ms reservation. The live suite prints it on its own ("the
-  per-connection type query"), timed on an open connection, beside the reservation it is part of. Backlog 331 drops
+  (same setup): 1–3 ms of a fresh connection's 5–11 ms reservation. In the live run it took 17 ms median and
+  32 ms p95 on an open connection, of a reservation's 22 ms and 54 ms. Backlog 331 drops
   it once upstream allows.
 - **What the live suite runs in workerd through real Hyperdrive** (`hyperdrive.live.test.ts`), on postgres.js's `cf`
   build rather than the Node build the local suites use: a relay request whose step writes and reads; a due job the
   alarm runs to its end, its workload token minted by a stand-in IAM in the Worker; and a job attempt held on a lock
   past its 5 s limit, whose cancel stops the backend Hyperdrive gave its transaction while the lock still holds, so the
-  lease finishes `failed`. The same steps passed locally under `wrangler dev` with local Hyperdrive over PostgreSQL 18
-  (2026-12-23).
-- **The suspension switch (not verified live).** What "Take offline" assumes of Cloudflare's API, which the live suite
-  checks and no run has passed yet: the settings GET lists a `plain_text` binding by its type and name; a settings
+  lease finishes `failed`. All three passed in the live run; the alarm had run the due job 20 s after its wake.
+- **The suspension switch.** What "Take offline" relies on of Cloudflare's API, which held in the live run: the settings
+  GET lists a `plain_text` binding by its type and name; a settings
   PATCH that names an existing binding by `{ type, name }` alone keeps it as it was (the workload key write relies on
   the same, for the other binding types); the version that PATCH creates is the first deployment's single version at
-  100%; and a request after the immediate code update reaches the new version. The suite then checks that the Worker
-  answers 503, that a wake due while it is offline is not taken for 75 s, and that it runs after `resume`. The
+  100%; and a request after the immediate code update reaches the new version. The Worker then
+  answered 503, a wake due while it was offline was not taken for 75 s, and it ran after `resume`. The
   runtime's half is covered locally (`cloudflare-postgres-adapter.test.ts`, "a suspended environment").
 
 ## R2
