@@ -97,7 +97,7 @@ export class BunLive implements LivePort {
 				return currentLog()
 			},
 			wake: (at) => this.#wakeAt(at),
-			grant: (text) => keys.read(text),
+			keys,
 			now: () => Date.now(),
 			release: options.release,
 		})
