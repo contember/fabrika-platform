@@ -50,12 +50,15 @@ export function under(id: string, prefix: string): boolean {
 	return id === prefix || id.startsWith(`${prefix}.`)
 }
 
-abstract class Entry<S> {
+/** Whether a refusal says something about the query; no answer, and a server in trouble, do not. */
+const decides = (error: FabrikaError): boolean => error.kind !== 'other' || (error.status !== 0 && error.status !== 429 && error.status < 500)
+
+abstract class Entry<S extends { readonly status: QueryStatus; readonly error: FabrikaError | null; readonly fetching: boolean }> {
 	snapshot: S
 	protected sequence = 0
 	readonly #listeners = new Set<Listener>()
 
-	constructor(readonly target: StoreTarget, readonly input: unknown, initial: S) {
+	constructor(readonly target: StoreTarget, readonly input: unknown, private readonly initial: S) {
 		this.snapshot = initial
 	}
 
@@ -73,7 +76,19 @@ abstract class Entry<S> {
 		for (const listener of [...this.#listeners]) listener()
 	}
 
+	/** Forgets what it holds and loads it again; an answer under way is dropped. */
+	wipe(): void {
+		this.publish(this.initial)
+		void this.load()
+	}
+
 	abstract load(): Promise<void>
+
+	/**
+	 * Reads again behind the view: the snapshot changes only when the answer does, so a form the page seeded from it is
+	 * left alone. A refusal takes the data away; a request that got no answer leaves it. True when it was answered.
+	 */
+	abstract refresh(): Promise<boolean>
 }
 
 export class QueryEntry extends Entry<QuerySnapshot> {
@@ -92,6 +107,22 @@ export class QueryEntry extends Entry<QuerySnapshot> {
 			if (sequence !== this.sequence) return
 			this.publish({ ...this.snapshot, status: 'error', error: this.mapError(error), fetching: false })
 		}
+	}
+
+	async refresh(): Promise<boolean> {
+		if (this.snapshot.fetching) return false
+		const sequence = ++this.sequence
+		let next: QuerySnapshot
+		try {
+			next = { status: 'success', data: await this.target.run(this.input), error: null, fetching: false }
+		} catch (refusal) {
+			const error = this.mapError(refusal)
+			if (!decides(error)) return false
+			next = { status: 'error', data: undefined, error, fetching: false }
+		}
+		if (sequence !== this.sequence) return false
+		if (stableKey(next) !== stableKey(this.snapshot)) this.publish(next)
+		return true
 	}
 }
 
@@ -124,25 +155,46 @@ export class PagesEntry extends Entry<PagesSnapshot> {
 		const sequence = ++this.sequence
 		this.publish({ ...this.snapshot, fetching: true })
 		try {
-			const items: unknown[] = []
-			let next: string | null = null
-			let loaded = 0
-			do {
-				const page = pageOf(await this.#request(next))
-				if (sequence !== this.sequence) return
-				if (page === null) {
-					this.#refuse(NOT_A_PAGE)
-					return
-				}
-				items.push(...page.items)
-				next = page.next
-				loaded++
-			} while (next !== null && loaded < this.#pages)
-			this.publish({ status: 'success', items, next, error: null, fetching: false, loadingMore: false })
+			const read = await this.#read(sequence)
+			if (sequence !== this.sequence) return
+			if (read === null) this.#refuse(NOT_A_PAGE)
+			else this.publish(read)
 		} catch (error) {
 			if (sequence !== this.sequence) return
 			this.#refuse(this.mapError(error))
 		}
+	}
+
+	/** As many pages as the view asked for, from the first cursor; `null` for an answer that is no page. */
+	async #read(sequence: number): Promise<PagesSnapshot | null> {
+		const items: unknown[] = []
+		let next: string | null = null
+		let loaded = 0
+		do {
+			const page = pageOf(await this.#request(next))
+			if (page === null) return null
+			items.push(...page.items)
+			next = page.next
+			loaded++
+		} while (next !== null && loaded < this.#pages && sequence === this.sequence)
+		return { status: 'success', items, next, error: null, fetching: false, loadingMore: false }
+	}
+
+	async refresh(): Promise<boolean> {
+		if (this.snapshot.fetching) return false
+		const sequence = ++this.sequence
+		const refused = (error: FabrikaError): PagesSnapshot => ({ status: 'error', items: [], next: null, error, fetching: false, loadingMore: false })
+		let read: PagesSnapshot
+		try {
+			read = await this.#read(sequence) ?? refused(NOT_A_PAGE)
+		} catch (refusal) {
+			const error = this.mapError(refusal)
+			if (!decides(error)) return false
+			read = refused(error)
+		}
+		if (sequence !== this.sequence) return false
+		if (stableKey(read) !== stableKey(this.snapshot)) this.publish(read)
+		return true
 	}
 
 	#refuse(error: FabrikaError): void {
@@ -181,6 +233,8 @@ export class PagesEntry extends Entry<PagesSnapshot> {
 
 export class QueryStore {
 	readonly #entries = new Map<string, QueryEntry | PagesEntry>()
+	/** How many times everything was dropped: a value read before the last time is not shown again. */
+	wipes = 0
 
 	constructor(private readonly mapError: (error: unknown) => FabrikaError) {}
 
@@ -200,6 +254,28 @@ export class QueryStore {
 		const entry = new PagesEntry(target, input, pages, this.mapError)
 		this.#entries.set(key, entry)
 		return entry
+	}
+
+	/**
+	 * Reads every entry a view shows again, behind the view, and forgets the rest, so their next view loads; true when all
+	 * were answered. One that waits for a sign-in is asked for only with `again`: its client may answer with a redirect.
+	 */
+	async refresh(again: boolean): Promise<boolean> {
+		const reads: Promise<boolean>[] = []
+		for (const [key, entry] of this.#entries) {
+			if (!entry.watched) this.#entries.delete(key)
+			else if (again || entry.snapshot.error?.kind !== 'unauthenticated') reads.push(entry.refresh())
+		}
+		return (await Promise.all(reads)).every((answered) => answered)
+	}
+
+	/** Drops every answer, and loads again what a view shows. */
+	wipe(): void {
+		this.wipes++
+		for (const [key, entry] of this.#entries) {
+			if (entry.watched) entry.wipe()
+			else this.#entries.delete(key)
+		}
 	}
 
 	/** Refetches every entry under one of `prefixes` that a view shows, and forgets the rest, so their next view loads. */
