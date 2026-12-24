@@ -233,6 +233,16 @@ deploy fails leaves the config on the new slot (which works) and the old slot lo
 retires it. Every deploy runs `retire-database-role`, which changes nothing when only one slot may log in. Rotating back
 moves to the first slot again the same way.
 
+While both slots log in, a job attempt's transaction can run as the old slot while the fence's `pg_cancel_backend` (the
+end of an attempt, `packages/db/src/job-leases.ts`) goes out over a connection of the new one. Postgres lets a role
+cancel only the backends of a role whose privileges it has, and shows it another role's `xact_start` as null, so that
+cancel matches no row and does nothing, without an error (checked on Postgres 18). The miss is bounded and changes no
+data: the fence set the transaction's `statement_timeout` and `idle_in_transaction_session_timeout` to the attempt's
+remaining time, so its statement ends at the attempt's deadline at the latest, and the client has already abandoned
+the transaction, whose `ROLLBACK` waits behind that statement, so nothing it wrote commits. The slots are not made members of each other for it: a membership runs
+one way (Postgres refuses a cycle), would have to flip with every rotation, and would widen what `verifyRoles` holds the
+family to.
+
 **Rotating to another role** needs that role to administer the environment's roles. Postgres 16 and later let a
 `CREATEROLE` role alter only the roles it holds `ADMIN` on, which it gets for the roles it creates. The deploy checks it
 before it writes anything and names the grant; run it with the old credential or as a superuser before the rotation:
