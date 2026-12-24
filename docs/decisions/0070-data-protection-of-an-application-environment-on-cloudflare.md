@@ -747,9 +747,9 @@ above that size at the scan, before anything is frozen.
   (2026-12-24) on objects that held 2 MB: 68 MB in one transaction exported whole, 75 to 90 MB did not, and 90 MB split
   into two transactions did. Time alone does not end it. In every case measured, on databases of 90 to 190 MB, it
   ended once the writes since Cloudflare's last base copy, the large transaction included, came to about the size of the
-  database, which is when a new base seems to be taken. That is an observation, not a documented rule. A migration that
-  rewrites most of the database therefore exports at once, and one of 100 MB in a database of several gigabytes may
-  block the backup until gigabytes more are written. Such a backup fails, is never recorded as good, and is retried and
+  database, which is when a new base seems to be taken. That is an observation, not a documented rule. It follows
+  that a migration which rewrites the whole database exports at once (measured on 100 MB), and that one of 100 MB in a
+  database of several gigabytes may block the backup until gigabytes more are written. Such a backup fails, is never recorded as good, and is retried and
   reported (§8). The point-in-time recovery still covers the state after the transaction: an object was recovered to a
   moment after it, exact. An older bookmark would only give the state before the transaction, which the previous backup
   already holds. An import writes at most 16 MiB a transaction (§6). A booting object applies every pending migration

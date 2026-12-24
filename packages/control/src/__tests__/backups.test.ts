@@ -21,6 +21,7 @@ import {
 	recordedMaintenance,
 	REHEARSAL_FAILED_CODE,
 	startBackup,
+	startRecovery,
 } from '../data-operations'
 import { type ControlRepositories, createControlRepositories } from '../db'
 import { LEASE_TTL_MS, runLeaseKey } from '../lease'
@@ -465,6 +466,28 @@ for (const backend of backends) {
 			expect(fake.begins).toBe(1)
 			expect(await backupsOf(b)).toMatchObject([{ state: 'succeeded', parts: 3, rehearsal: 'passed', dump_id: begun?.id, upload_id: 'upload-1' }])
 			expect(await recordedMaintenance(b, TARGET)).toBe('open')
+		})
+
+		test('a resumed backup that serves again is not resumed once more, and its object stays open', async () => {
+			const { b, fake, deps, schedule } = await open()
+			await startBackup(deps(), { ...TARGET, actor: 'user:test' })
+			let budget = 4
+			await runBackupSchedule(schedule({ passSpent: () => budget-- <= 0 }))
+			const [backup] = await b.repositories.dataOperations.listForEnvironment(APP, ENV, { limit: 1 })
+			expect(backup).toMatchObject({ kind: 'backup', state: 'running', target_mode: 'read-only' })
+
+			fake.fault = (sent) => sent.op === 'import' ? 'down' : undefined
+			const resume = (operationId: string) => startRecovery(deps(), { ...TARGET, operationId, resolution: 'resume', actor: 'user:ops' })
+			expect(await resume(backup?.id ?? '')).toMatchObject({ kind: 'driven', result: 'interrupted' })
+			const [recovery] = await b.repositories.dataOperations.listForEnvironment(APP, ENV, { limit: 1 })
+			expect(recovery).toMatchObject({ kind: 'recovery', state: 'running' })
+			expect(fake.published.get(key(TARGET, 'application'))?.mode).toBe('open')
+			expect(await resume(recovery?.id ?? '')).toEqual({ kind: 'refused', reason: 'not_recoverable' })
+
+			fake.fault = () => undefined
+			await runBackupSchedule(schedule())
+			expect(await backupsOf(b)).toMatchObject([{ state: 'succeeded' }])
+			expect(fake.published.get(key(TARGET, 'application'))?.mode).toBe('open')
 		})
 
 		test('a dump whose stretch an open ended starts again under a new dump id, its recorded parts dropped', async () => {

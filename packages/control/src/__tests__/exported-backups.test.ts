@@ -23,6 +23,7 @@ import {
 	startRecovery,
 } from '../data-operations'
 import { type ControlRepositories, createControlRepositories } from '../db'
+import { acquireLease, runLeaseKey } from '../lease'
 import { createHarness } from './helpers/harness'
 import { allowAllAuth } from './helpers/iam'
 import { type ExportedDump, FakeEnvironments, GATED, key } from './helpers/ops-environments'
@@ -390,6 +391,24 @@ for (const backend of backends) {
 			await startMaintenance(w.deps, { ...TARGET, mode: 'closed', actor: 'user:test' })
 			for (const end = seconds + 2 * 60 * 60; seconds < end; seconds += PASS) await w.pass()
 			expect(w.events).toHaveLength(3)
+		})
+
+		test('neither a deploy that holds the lease nor a backup that runs is reported as one that cannot start', async () => {
+			const w = await world()
+			await ingestConfig(w.b)
+			await w.b.db.prepare('UPDATE app_envs SET created_at = ? WHERE app_id = ?').bind(T0 - 3 * BACKUP_INTERVAL_S, APP).run()
+			const lease = await acquireLease(new SqlDeployLocks(w.b.db), runLeaseKey(APP, ENV))
+			expect(lease).not.toBeNull()
+			expect(await w.pass()).toMatchObject({ started: 0, skipped: 1 })
+			await lease?.release()
+			expect(w.events).toEqual([])
+
+			await w.pass()
+			w.exports.end({ state: 'succeeded' })
+			w.fake.fault = (sent) => sent.op === 'import' ? 'down' : undefined
+			for (const end = seconds + 2 * 60 * 60; seconds < end; seconds += PASS) await w.pass()
+			expect(await w.backups()).toMatchObject([{ state: 'running' }])
+			expect(w.events).toEqual([])
 		})
 
 		test('a failure from before the backups were turned off is not reported as a failing one', async () => {

@@ -25,8 +25,8 @@ export const BACKUP_INTERVAL_S = 24 * 60 * 60
 export const BACKUP_RETRY_S = 60 * 60
 /**
  * How long after its first failure since the last good backup an environment's own Operations are told, by each later
- * attempt: a daily backup is then at least 36 hours old. The attempts before it cover what passes by itself, such as an
- * export Cloudflare answers incomplete after one large transaction.
+ * attempt: a daily backup is then at least 36 hours old. The attempts before it cover what passes by itself, such as a
+ * download cut short.
  */
 export const BACKUP_FAILING_REPORT_S = 12 * 60 * 60
 /** A start that is refused leaves no record to count from, so of the passes it is refused in, the first of each hour reports. */
@@ -125,15 +125,16 @@ export async function runBackupSchedule(deps: BackupScheduleDeps): Promise<Backu
 		if (history === null) continue
 		// Only a backup the pass created counts against the starts; a refused environment leaves the budget to the next.
 		let left = false
+		let started: DataOperationOutcome | null = null
 		const created = await turn(summary, row, async () => {
-			const started = await startBackup(driving, { appId: row.app_id, env: row.env, actor: BACKUP_SCHEDULE_ACTOR })
+			started = await startBackup(driving, { appId: row.app_id, env: row.env, actor: BACKUP_SCHEDULE_ACTOR })
 			if (started.kind !== 'started') return started
 			const driven = await advanceDataOperation(driving, started.operation.id)
 			left = driven?.kind === 'driven' && driven.operation.step === 'backup' && servesMeanwhile(driven.operation)
 			return driven
 		})
 		if (!created) {
-			await reportRefused(deps, row, history, now)
+			await reportRefused(deps, row, history, started, now)
 			continue
 		}
 		summary.started++
@@ -158,12 +159,20 @@ async function reportFailing(deps: BackupScheduleDeps, row: AppEnvRow, history: 
 /**
  * Tells them too when a backup cannot even start, as with an object that does not answer or an operation left unsettled:
  * once the last good backup, or the environment without one, is as old as when a failing one is reported. A mode a person
- * set stops the backups on purpose.
+ * set stops the backups on purpose, and a deploy or a backup that runs is no failure.
  */
-async function reportRefused(deps: BackupScheduleDeps, row: AppEnvRow, history: BackupHistory, now: () => number): Promise<void> {
+async function reportRefused(
+	deps: BackupScheduleDeps,
+	row: AppEnvRow,
+	history: BackupHistory,
+	outcome: DataOperationOutcome | null,
+	now: () => number,
+): Promise<void> {
+	if (outcome?.kind === 'busy') return
 	if ((history.lastSucceeded ?? row.created_at) > now() - BACKUP_INTERVAL_S - BACKUP_FAILING_REPORT_S) return
 	if (now() % BACKUP_REFUSED_REPORT_S.every >= BACKUP_REFUSED_REPORT_S.within) return
 	const mode = await recordedMaintenance(deps, { appId: row.app_id, env: row.env })
+	if (mode === 'open' && outcome?.kind === 'refused' && outcome.reason === 'operation_running') return
 	if (mode === 'open' || mode === 'unsettled') await report(deps, row, history, 'cannot start', now)
 }
 

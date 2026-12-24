@@ -1026,6 +1026,8 @@ export async function startRecovery(deps: DataOperationDeps, input: StartRecover
 				&& (await deps.repositories.dataOperations.latestBookmarkMigration(input.appId, input.env))?.id === interrupted.id
 			: (interrupted.state === 'running' && !servesMeanwhile(interrupted)) || (interrupted.state === 'failed' && input.resolution === 'open')
 		if (!recoverable) return { kind: 'refused', reason: 'not_recoverable' }
+		// Nor is a recovery of such a backup resumed again: the first one goes on by itself.
+		if (input.resolution === 'resume' && servesMeanwhile(await driver.recovered(interrupted.id))) return { kind: 'refused', reason: 'not_recoverable' }
 		const newest = await latestOperation(deps, input)
 		const latest = newest?.id === interrupted.id ? newest : await yielded(deps, driver, input)
 		if (latest !== null && latest.id !== interrupted.id && latest.state === 'running') return { kind: 'refused', reason: 'operation_running' }
