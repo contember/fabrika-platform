@@ -1,7 +1,6 @@
 // The changes a hub remembers for a page that comes back (ADR-0105): at most `LIVE_LIMITS.changes` of them, with at most
 // `LIVE_LIMITS.changedTopics` and one change more, for at most `LIVE_LIMITS.changesMs`. That bounds what one frame may make
-// it read. A change is topics only. Its cursor is random, so a page that holds two of them cannot tell how many changes of
-// others lie between.
+// it read. A change is topics only. A page never sees its cursor as it is (`LiveKeys.hide`).
 
 import { LIVE_LIMITS } from './protocol'
 
