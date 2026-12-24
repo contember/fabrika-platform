@@ -1,6 +1,8 @@
 // How an application's runtime reaches the hub of its environment (ADR-0105). The runtime decides who may connect; an
 // adapter knows where the hub is and how a handshake becomes a socket there.
 
+import { z } from 'zod/v4'
+import { ServerFault } from '../implement/faults'
 import type { LiveCaller, LiveChange, LiveEnd } from './hub'
 
 export interface LivePort {
@@ -18,3 +20,14 @@ export interface LivePort {
 	remove(ends: readonly LiveEnd[], at: number): Promise<void>
 	publish(change: LiveChange): Promise<void>
 }
+
+/** The hub cannot be asked now. The page refreshes by the clock, and it is no failure of the application. */
+export const liveUnavailable = (message: string) => new ServerFault('live_unavailable', message, 503)
+
+/** How long a hub in another place may take to hear something. */
+export const LIVE_TELL_MS = 10_000
+
+/** A caller, a change and the ends of connections as an adapter tells them to the hub's other places. */
+export const callerSchema = z.object({ principal: z.string(), external: z.boolean(), askedAt: z.number(), validUntil: z.number() })
+export const changeSchema = z.object({ ids: z.array(z.string()), topics: z.array(z.string()), origin: z.string().nullable() })
+export const endsSchema = z.array(z.object({ principal: z.string(), connection: z.string().optional() }))

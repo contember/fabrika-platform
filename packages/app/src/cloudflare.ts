@@ -2,9 +2,11 @@
 
 import { OPS_PREFIX, opsRefusal, parseOpsOperation, PROXY_SECRET_HEADER, recordRequestId, RELAY_STEP_HEADER } from '@fabrika/auth-core'
 import { type ContractWorkerOptions, type ImplementationLoader, registerApplication, TICK_HEADER } from './cloudflare/application.js'
+import { proxySecretOf } from './cloudflare/bindings.js'
+import { withLiveSocket } from './cloudflare/live.js'
 import { jsonBody, objectNamed, opsAccess, opsAuthenticated } from './cloudflare/ops.js'
 import { relayWorker } from './cloudflare/relay.js'
-import { applicationObject, applicationObjects, proxySecretOf, selectionOf, staticsOf, staticWarnings } from './cloudflare/worker.js'
+import { applicationObject, applicationObjects, selectionOf, staticsOf, staticWarnings } from './cloudflare/worker.js'
 import type { FetchService, RequestExecutionContext } from './fetch.js'
 import { mayDeclareRelay, type WorkerSelection } from './implement/boot.js'
 import { REQUEST_ID_HEADER } from './implement/dispatch.js'
@@ -19,6 +21,7 @@ export {
 	FabrikaApplication,
 	type ImplementationLoader,
 } from './cloudflare/application.js'
+export { FabrikaLiveObject, type LiveObjectSocket, type LiveObjectState } from './cloudflare/live.js'
 export { serviceClasses, type ServiceContainer, type ServiceState } from './cloudflare/service.js'
 
 /** Minimal structural view of a Workers `ExecutionContext`. */
@@ -147,7 +150,7 @@ export function createContractWorker(load: ImplementationLoader, options: Contra
 			if (ops) {
 				return await forwardOps(forwarded, env)
 			}
-			return await applicationObject(env, applicationObjects(env).object)(forwarded)
+			return await withLiveSocket(request, await applicationObject(env, applicationObjects(env).object)(forwarded), env)
 		},
 		async scheduled(controller, env) {
 			const tick = new Request('https://application.invalid/', {

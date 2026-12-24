@@ -7,6 +7,7 @@
 import { z } from 'zod/v4'
 import type { LiveKeys } from './grant'
 import { randomId } from './log'
+import { callerSchema, changeSchema, endsSchema, LIVE_TELL_MS } from './port'
 
 /** One client of the medium, which comes back by itself after a connection of its was lost. */
 export interface Channel {
@@ -23,16 +24,11 @@ export interface Channel {
 
 export type OpenChannel = () => Channel
 
-const callerSchema = z.object({ principal: z.string(), external: z.boolean(), askedAt: z.number(), validUntil: z.number() })
-
 const messageSchema = z.discriminatedUnion('kind', [
 	/** The sender hears itself. */
 	z.object({ kind: z.literal('beat'), beat: z.string() }),
-	z.object({
-		kind: z.literal('changed'),
-		change: z.object({ ids: z.array(z.string()), topics: z.array(z.string()), origin: z.string().nullable() }),
-	}),
-	z.object({ kind: z.literal('remove'), at: z.number(), ends: z.array(z.object({ principal: z.string(), connection: z.string().optional() })) }),
+	z.object({ kind: z.literal('changed'), change: changeSchema }),
+	z.object({ kind: z.literal('remove'), at: z.number(), ends: endsSchema }),
 	z.object({ kind: z.literal('renew'), call: z.string(), connection: z.string(), caller: callerSchema }),
 	/** The renewal `call` found its connection. */
 	z.object({ kind: z.literal('renewed'), call: z.string() }),
@@ -50,8 +46,6 @@ const BEAT_MS = 15_000
 const SILENT_MS = 60_000
 /** Between two tries to begin listening, while the medium refuses. */
 const RETRY_MS = { first: 1_000, most: 30_000 }
-/** How long whoever says something waits for the medium to take it. */
-const TELL_MS = 10_000
 /** How long a client may take to end before that is reported. */
 const CLOSE_MS = 5_000
 
@@ -111,7 +105,7 @@ export class LiveLine {
 	/** Rejects when the medium did not take it in time. It may take it later all the same. */
 	async send(message: LineMessage): Promise<void> {
 		const channel = this.#open()
-		if (await settled(this.#say(channel, message), this.#options.tellMs ?? TELL_MS)) return
+		if (await settled(this.#say(channel, message), this.#options.tellMs ?? LIVE_TELL_MS)) return
 		this.#replace(channel)
 		throw new Error('the live line did not take the message in time')
 	}

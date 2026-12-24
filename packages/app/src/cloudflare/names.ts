@@ -30,6 +30,12 @@ export const CLOUDFLARE_SERVICE_BINDING = 'FABRIKA_SERVICE'
 /** The named entrypoint a service's declared egress is intercepted to: the gate that forwards only to declared origins. */
 export const CLOUDFLARE_SERVICE_EGRESS_ENTRYPOINT = 'FabrikaServiceEgress'
 
+/** The Durable Object class that holds the live connections of an environment's pages (ADR-0105). */
+export const CLOUDFLARE_LIVE_CLASS = 'FabrikaLiveObject'
+
+/** The binding through which the Worker and the application reach it. */
+export const CLOUDFLARE_LIVE_BINDING = 'FABRIKA_LIVE'
+
 /**
  * The Hyperdrive binding through which the Worker and the job object of an application on Postgres reach its database
  * (`@fabrika/app/cloudflare-postgres`). Its `connectionString` is a credential: nothing logs it.
