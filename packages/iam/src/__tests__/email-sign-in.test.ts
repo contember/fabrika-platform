@@ -424,14 +424,15 @@ for (const engine of mailEngines('email-sign-in.test.ts')) {
 				const { person, browser, mail } = await mailed(world)
 				expect(await spent()).toBe(1)
 				await browser.open(mail.token)
-				for (let i = 0; i < 1_000; i += 1) {
-					await world.repositories.passwords.recordLoginFailure({ loginKeyHash: key, windowSeconds: 900, maxAttempts: 1_001, blockSeconds: 900 })
-				}
+				await world.db.prepare('UPDATE password_login_throttles SET attempt_count = 999 WHERE login_key_hash = ?').bind(key).run()
 				try {
 					await world.browser().ask(person.email)
-					expect(world.outbox.to(person.email)).toHaveLength(1)
-					await browser.ask(person.email)
 					expect(world.outbox.to(person.email)).toHaveLength(2)
+					// The thousandth went out. The next one is the first the installation does not send.
+					await world.browser().ask(person.email)
+					expect(world.outbox.to(person.email)).toHaveLength(2)
+					await browser.ask(person.email)
+					expect(world.outbox.to(person.email)).toHaveLength(3)
 				} finally {
 					await world.db.prepare('DELETE FROM password_login_throttles WHERE login_key_hash = ?').bind(key).run()
 				}
