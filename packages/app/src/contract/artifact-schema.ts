@@ -671,7 +671,12 @@ function artifactSchemaOf(shape: z.ZodType<SchemaShape>): z.ZodType<ContractArti
 		directories: record(z.strictObject({ dimension: name, lists: z.boolean() })).optional(),
 		locale: z.enum(LOCALES).optional(),
 		displayName: z.string().refine((value) => displayNameProblem(value) === null, 'not a display name').optional(),
-		mail: z.strictObject({ invitation: mailLocales('invitation'), enrollment: mailLocales('enrollment'), reset: mailLocales('reset') }).partial()
+		mail: z.strictObject({
+			invitation: mailLocales('invitation'),
+			enrollment: mailLocales('enrollment'),
+			reset: mailLocales('reset'),
+			signIn: mailLocales('signIn'),
+		}).partial()
 			.optional(),
 		members: z.strictObject({ manage: action, list: action }).optional(),
 		directory: z.literal('labels').optional(),

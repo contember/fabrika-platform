@@ -38,6 +38,24 @@ export interface PasswordActionValues {
 	readonly expiresAt: number
 }
 
+/** A sign-in by mail (ADR-0102): the link signs in the browser that opens it, `code` the one that asked. */
+export interface SignInValues {
+	/** The application the person signs in to; `null` for a sign-in on the installation itself. */
+	readonly appName: string | null
+	readonly recipient: string
+	readonly actionUrl: string
+	/** Six digits. */
+	readonly code: string
+	readonly expiresAt: number
+}
+
+/** How a person whose address may not sign in by mail signs in; both when either works. */
+export interface OtherSignIn {
+	readonly appName: string | null
+	readonly singleSignOn: boolean
+	readonly password: boolean
+}
+
 /**
  * The closed set of values each IAM message is rendered from. Every value is plain text; a template escapes it. IAM
  * builds the action URL itself, and a template places it. `expiresAt` is the link's expiry in seconds since the epoch.
@@ -60,6 +78,7 @@ export interface MessageValues {
 	}
 	readonly enrollment: PasswordActionValues
 	readonly reset: PasswordActionValues
+	readonly signIn: SignInValues
 }
 
 /** One template per message. IAM's catalog supplies a default set per language. */
@@ -76,6 +95,8 @@ export interface ApplicationMailText {
 export interface IamMailCatalog {
 	readonly messages: MessageTemplates
 	readonly applicationMail: ApplicationMailText
+	/** The answer to a sign-in mail asked for an address that signs in another way. Its words are IAM's alone: it carries no link and no code. */
+	readonly otherSignIn: (values: OtherSignIn) => RenderedMessage
 }
 
 /** Escape a value for HTML text and a quoted attribute, as IAM's pages do. */
@@ -126,6 +147,47 @@ function passwordMessage(intro: (action: string) => string, ignore: string) {
 	})
 }
 
+/** A sign-in message in one language's words. */
+interface SignInWords {
+	readonly subject: (appName: string | null) => string
+	readonly link: string
+	readonly button: string
+	/** Introduces the code: it is typed where the person asked for the mail. */
+	readonly code: string
+	readonly lifetime: string
+	readonly ignore: string
+}
+
+function signInMessage(words: SignInWords): MessageTemplates['signIn'] {
+	return ({ appName, actionUrl, code }) => ({
+		subject: words.subject(appName),
+		text: [words.link, actionUrl, words.code, code, words.lifetime, words.ignore].join('\n\n'),
+		html: `<p>${escapeHtml(words.link)}</p><p><a href="${escapeHtml(actionUrl)}">${escapeHtml(words.button)}</a></p><p>${
+			escapeHtml(words.code)
+		}</p><p><strong>${escapeHtml(code)}</strong></p><p>${escapeHtml(words.lifetime)}</p><p>${escapeHtml(words.ignore)}</p>`,
+	})
+}
+
+/** The words of the answer to an address that signs in another way. */
+interface OtherSignInWords {
+	readonly subject: (appName: string | null) => string
+	readonly asked: string
+	readonly way: { readonly singleSignOn: string; readonly password: string; readonly either: string; readonly none: string }
+	readonly ignore: string
+}
+
+function otherSignInMessage(words: OtherSignInWords): IamMailCatalog['otherSignIn'] {
+	return ({ appName, singleSignOn, password }) => {
+		const way = singleSignOn && password ? words.way.either : singleSignOn ? words.way.singleSignOn : password ? words.way.password : words.way.none
+		const paragraphs = [words.asked, way, words.ignore]
+		return {
+			subject: words.subject(appName),
+			text: paragraphs.join('\n\n'),
+			html: paragraphs.map((paragraph) => `<p>${escapeHtml(paragraph)}</p>`).join(''),
+		}
+	}
+}
+
 const expiryIn = (tag: string): ApplicationMailText['expiry'] => {
 	const format = new Intl.DateTimeFormat(tag, { dateStyle: 'long', timeStyle: 'short', timeZone: 'UTC' })
 	return (expiresAt) => `${format.format(new Date(expiresAt * 1000))} UTC`
@@ -161,11 +223,30 @@ function enCatalog(): IamMailCatalog {
 					appName === null ? 'reset your Fabrika password' : `reset your password for ${appName}`,
 					actionUrl,
 				),
+			signIn: signInMessage({
+				subject: (appName) => (appName === null ? 'Sign in' : `Sign in to ${appName}`),
+				link: 'Open this link to sign in on this device:',
+				button: 'Sign in',
+				code: 'Signing in on another device, or in an installed app? Type this code where you asked for it:',
+				lifetime: 'The link and the code work once, for 15 minutes.',
+				ignore: 'Did you not ask to sign in? Delete this message, and nothing happens. Never read the code to anybody.',
+			}),
 		},
 		applicationMail: {
-			button: { invitation: 'Accept the invitation', enrollment: 'Set your password', reset: 'Reset your password' },
+			button: { invitation: 'Accept the invitation', enrollment: 'Set your password', reset: 'Reset your password', signIn: 'Sign in' },
 			expiry: expiryIn('en-GB'),
 		},
+		otherSignIn: otherSignInMessage({
+			subject: (appName) => (appName === null ? 'Signing in' : `Signing in to ${appName}`),
+			asked: 'Somebody asked for a sign-in link for this address. This address signs in another way.',
+			way: {
+				singleSignOn: "On the sign-in page, continue with your organization's single sign-on.",
+				password: 'On the sign-in page, use your password.',
+				either: "On the sign-in page, continue with your organization's single sign-on or use your password.",
+				none: 'Ask the person who gave you access to turn a sign-in on for you.',
+			},
+			ignore: 'If it was not you, you can ignore this message.',
+		}),
 	}
 }
 
@@ -192,11 +273,30 @@ function csCatalog(): IamMailCatalog {
 				password(appName === null ? 'Nastavení hesla' : `Nastavení hesla pro aplikaci ${appName}`, 'si nastavíte heslo', actionUrl),
 			reset: ({ appName, actionUrl }) =>
 				password(appName === null ? 'Obnovení hesla' : `Obnovení hesla pro aplikaci ${appName}`, 'si obnovíte heslo', actionUrl),
+			signIn: signInMessage({
+				subject: (appName) => (appName === null ? 'Přihlášení' : `Přihlášení do aplikace ${appName}`),
+				link: 'Tímto odkazem se přihlásíte na tomto zařízení:',
+				button: 'Přihlásit se',
+				code: 'Přihlašujete se na jiném zařízení nebo v nainstalované aplikaci? Tam, kde jste o přihlášení požádali, opište tenhle kód:',
+				lifetime: 'Odkaz i kód fungují jednou a platí 15 minut.',
+				ignore: 'O přihlášení jste nežádali? Mail smažte, nic se nestane. Kód nikomu neříkejte.',
+			}),
 		},
 		applicationMail: {
-			button: { invitation: 'Přijmout pozvánku', enrollment: 'Nastavit heslo', reset: 'Obnovit heslo' },
+			button: { invitation: 'Přijmout pozvánku', enrollment: 'Nastavit heslo', reset: 'Obnovit heslo', signIn: 'Přihlásit se' },
 			expiry: expiryIn('cs'),
 		},
+		otherSignIn: otherSignInMessage({
+			subject: (appName) => (appName === null ? 'Přihlášení' : `Přihlášení do aplikace ${appName}`),
+			asked: 'Někdo požádal o přihlašovací odkaz pro tuhle adresu. Tahle adresa se přihlašuje jinak.',
+			way: {
+				singleSignOn: 'Na přihlašovací stránce pokračujte přes jednotné přihlášení své organizace.',
+				password: 'Na přihlašovací stránce použijte své heslo.',
+				either: 'Na přihlašovací stránce pokračujte přes jednotné přihlášení své organizace, nebo použijte své heslo.',
+				none: 'Požádejte toho, kdo vám přístup dal, ať vám přihlášení zapne.',
+			},
+			ignore: 'Pokud jste to nebyli vy, můžete tento e-mail ignorovat.',
+		}),
 	}
 }
 
@@ -227,11 +327,30 @@ function ukCatalog(): IamMailCatalog {
 				password(appName === null ? 'Створення пароля' : `Створення пароля для застосунку ${appName}`, 'створити пароль', actionUrl),
 			reset: ({ appName, actionUrl }) =>
 				password(appName === null ? 'Відновлення пароля' : `Відновлення пароля для застосунку ${appName}`, 'відновити пароль', actionUrl),
+			signIn: signInMessage({
+				subject: (appName) => (appName === null ? 'Вхід' : `Вхід до застосунку ${appName}`),
+				link: 'Відкрийте це посилання, щоб увійти на цьому пристрої:',
+				button: 'Увійти',
+				code: 'Входите на іншому пристрої або у встановленому застосунку? Введіть цей код там, де ви просили про вхід:',
+				lifetime: 'Посилання й код діють один раз протягом 15 хвилин.',
+				ignore: 'Ви не просили про вхід? Видаліть цей лист, і нічого не станеться. Нікому не повідомляйте код.',
+			}),
 		},
 		applicationMail: {
-			button: { invitation: 'Прийняти запрошення', enrollment: 'Створити пароль', reset: 'Відновити пароль' },
+			button: { invitation: 'Прийняти запрошення', enrollment: 'Створити пароль', reset: 'Відновити пароль', signIn: 'Увійти' },
 			expiry: expiryIn('uk'),
 		},
+		otherSignIn: otherSignInMessage({
+			subject: (appName) => (appName === null ? 'Вхід' : `Вхід до застосунку ${appName}`),
+			asked: 'Хтось попросив посилання для входу для цієї адреси. Ця адреса входить в інший спосіб.',
+			way: {
+				singleSignOn: 'На сторінці входу продовжте через єдиний вхід вашої організації.',
+				password: 'На сторінці входу скористайтеся своїм паролем.',
+				either: 'На сторінці входу продовжте через єдиний вхід вашої організації або скористайтеся своїм паролем.',
+				none: 'Попросіть того, хто надав вам доступ, увімкнути для вас вхід.',
+			},
+			ignore: 'Якщо це були не ви, просто проігноруйте цей лист.',
+		}),
 	}
 }
 
@@ -263,6 +382,7 @@ const PLACEHOLDER_VALUES: {
 	invitation: ({ recipient, inviterLabel, companyLabel, message, actionUrl }) => ({ recipient, inviterLabel, companyLabel, message, actionUrl }),
 	enrollment: ({ recipient, actionUrl }) => ({ recipient, actionUrl }),
 	reset: ({ recipient, actionUrl }) => ({ recipient, actionUrl }),
+	signIn: ({ recipient, actionUrl, code }) => ({ recipient, actionUrl, code }),
 }
 
 /** What an IAM e-mail of one application is rendered with, beside its message's values. */

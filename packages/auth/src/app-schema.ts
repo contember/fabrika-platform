@@ -240,7 +240,12 @@ const appSchemaShape = z.object({
 		const problem = displayNameProblem(value)
 		if (problem !== null) ctx.addIssue({ code: 'custom', message: `the display name ${problem}` })
 	}).optional(),
-	mail: z.object({ invitation: mailLocales('invitation'), enrollment: mailLocales('enrollment'), reset: mailLocales('reset') }).strict().partial()
+	mail: z.object({
+		invitation: mailLocales('invitation'),
+		enrollment: mailLocales('enrollment'),
+		reset: mailLocales('reset'),
+		signIn: mailLocales('signIn'),
+	}).strict().partial()
 		.optional(),
 	members: z.object({ manage: z.string().min(1), list: z.string().min(1) }).optional(),
 	directory: z.literal('labels').optional(),

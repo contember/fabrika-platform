@@ -42,7 +42,7 @@ function rendered(catalog: Catalog): Map<string, string> {
 			for (const [key, child] of Object.entries(value)) walk(`${path}.${key}`, child)
 		}
 	}
-	const { pages, messages, applicationMail } = catalog
+	const { pages, messages, applicationMail, otherSignIn } = catalog
 	walk('pages', pages)
 	for (const appName of [null, 'Portal']) {
 		out.set(`pages.signIn.title(${appName})`, pages.signIn.title(appName))
@@ -53,6 +53,18 @@ function rendered(catalog: Catalog): Map<string, string> {
 			const message = messages[kind]({ appName, recipient: 'person@example.test', actionUrl: 'https://iam.test/x', expiresAt: EXPIRES_AT })
 			walk(`messages.${kind}(${appName})`, message)
 		}
+		walk(
+			`messages.signIn(${appName})`,
+			messages.signIn({ appName, recipient: 'person@example.test', actionUrl: 'https://iam.test/x', code: '012345', expiresAt: EXPIRES_AT }),
+		)
+		for (const singleSignOn of [true, false]) {
+			for (const password of [true, false]) {
+				walk(`otherSignIn(${appName}, ${singleSignOn}, ${password})`, otherSignIn({ appName, singleSignOn, password }))
+			}
+		}
+	}
+	for (const from of [null, 'Chrome, Windows']) {
+		for (const minutes of [0, 1, 2, 5, 11]) out.set(`pages.emailSignIn.requested(${from}, ${minutes})`, pages.emailSignIn.requested(from, minutes))
 	}
 	out.set('pages.chooseAccount.continueAs', pages.chooseAccount.continueAs('person@example.test'))
 	for (const purpose of ['enrollment', 'reset'] as const) out.set(`pages.setPassword.title(${purpose})`, pages.setPassword.title(purpose))
@@ -116,6 +128,18 @@ describe('the catalog', () => {
 			const reset = messages.reset({ appName: null, recipient: 'p@example.test', actionUrl: 'https://iam.test/r#token=t', expiresAt: EXPIRES_AT })
 			expect(reset.text).toContain('https://iam.test/r#token=t')
 			expect(reset.html).toContain('https://iam.test/r#token=t')
+			const signIn = messages.signIn({
+				appName: 'Portal',
+				recipient: 'p@example.test',
+				actionUrl: 'https://iam.test/r#token=t',
+				code: '012345',
+				expiresAt: EXPIRES_AT,
+			})
+			expect(signIn.text).toContain('https://iam.test/r#token=t')
+			expect(signIn.html).toContain('href="https://iam.test/r#token=t"')
+			expect(signIn.text).toContain('012345')
+			expect(signIn.html).toContain('012345')
+			expect(signIn.subject).not.toContain('012345')
 		}
 	})
 

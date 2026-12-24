@@ -6,7 +6,7 @@
 
 import type { Locale } from './locale'
 
-export const MESSAGE_KINDS = ['invitation', 'enrollment', 'reset'] as const
+export const MESSAGE_KINDS = ['invitation', 'enrollment', 'reset', 'signIn'] as const
 
 export type MessageKind = (typeof MESSAGE_KINDS)[number]
 
@@ -19,6 +19,8 @@ export const MAIL_PLACEHOLDERS = {
 	invitation: ['displayName', 'recipient', 'inviterLabel', 'companyLabel', 'message', 'actionUrl', 'appUrl', 'expiry'],
 	enrollment: ['displayName', 'recipient', 'actionUrl', 'appUrl', 'expiry'],
 	reset: ['displayName', 'recipient', 'actionUrl', 'appUrl', 'expiry'],
+	/** `code` is the six digits that sign in the browser that asked, beside the link (ADR-0102). */
+	signIn: ['displayName', 'recipient', 'actionUrl', 'code', 'appUrl', 'expiry'],
 } as const satisfies { readonly [K in MessageKind]: readonly string[] }
 
 export type MailPlaceholder<K extends MessageKind> = (typeof MAIL_PLACEHOLDERS)[K][number]
@@ -55,6 +57,10 @@ export function mailTemplateProblems(kind: MessageKind, template: MailTemplate):
 	problems.push(...placeholderProblems(kind, 'the subject', subject), ...placeholderProblems(kind, 'the text', text))
 	if (subject.includes('{{actionUrl}}')) problems.push('the subject names {{actionUrl}}: the one-time link belongs in the text, never in a header')
 	if (!text.includes('{{actionUrl}}')) problems.push('the text has no {{actionUrl}}: IAM puts the one-time link there')
+	if (kind === 'signIn') {
+		if (subject.includes(CODE)) problems.push('the subject names {{code}}: a locked phone shows subjects')
+		if (!text.includes(CODE)) problems.push('the text has no {{code}}: whoever cannot open the link types it')
+	}
 	if (template.html !== undefined) problems.push(...htmlProblems(kind, template.html))
 	return problems
 }
@@ -66,6 +72,7 @@ function htmlProblems(kind: MessageKind, html: string): string[] {
 	if (parsed.ok && !parsed.tokens.some((token) => token.kind === 'open' && token.href === ACTION_URL)) {
 		problems.push('the HTML has no <a href="{{actionUrl}}">: IAM puts the one-time link there')
 	}
+	if (kind === 'signIn' && !html.includes(CODE)) problems.push('the HTML has no {{code}}: whoever cannot open the link types it')
 	return problems
 }
 
@@ -93,6 +100,7 @@ export const MAIL_HTML_ELEMENTS = [
 
 const VOID_ELEMENTS: readonly string[] = ['br', 'hr']
 const ACTION_URL = '{{actionUrl}}'
+const CODE = '{{code}}'
 const APP_URL = '{{appUrl}}'
 const MAILTO = /^mailto:[^\s"'<>{}&]+$/
 const CHARACTER_REFERENCE = /^&(?:[A-Za-z][A-Za-z0-9]{1,31}|#[0-9]{1,7}|#x[0-9A-Fa-f]{1,6});/

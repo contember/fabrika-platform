@@ -15,6 +15,32 @@ export const en: Catalog = {
 			singleSignOn: 'Continue with single sign-on',
 			invalidCredentials: 'Invalid email or password.',
 		},
+		emailSignIn: {
+			submit: 'Send a sign-in link',
+			notMyComputer: 'This is not my computer',
+			otherAddress: 'Use another address',
+			invalidAddress: 'Enter the whole email address.',
+			sentTitle: 'Check your email',
+			sentText: 'If we know this address, we sent it a link and a six-digit code. They work for 15 minutes.',
+			codeLabel: 'Six-digit code',
+			codeSubmit: 'Sign in',
+			resend: 'Send again',
+			invalidCode: 'The code does not match. Type it again, or use the link in the email.',
+			tooManyCodes: 'Too many codes were tried. Use the link in the email.',
+			openText: 'Checking the sign-in link.',
+			openSubmit: 'Continue',
+			openNoScript: 'The link cannot be read without JavaScript. Type the code from the email where you asked to sign in.',
+			confirmAs: 'You are signing in as',
+			confirmSubmit: 'Sign in on this device',
+			requested: (from, minutes) => {
+				const when = minutes === 0 ? 'moments ago' : minutes === 1 ? 'a minute ago' : `${minutes} minutes ago`
+				return from === null ? `Somebody asked for this sign-in ${when} in another browser.` : `Somebody asked for this sign-in ${when} in ${from}.`
+			},
+			otherBrowser: 'This signs in this browser. Signing in on a computer, or in an installed app? Type this code there:',
+			invalidTitle: 'The link no longer works',
+			invalidText: 'It expired, you have used it already, or we sent a newer one.',
+			requestNew: 'Send a new link',
+		},
 		chooseAccount: {
 			title: (appName) => (appName === null ? 'Continue to the application' : `Continue to ${appName}`),
 			signedInAs: 'You are signed in as',

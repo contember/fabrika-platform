@@ -501,10 +501,26 @@ describe('buildArtifact refuses a declaration the types would refuse', () => {
 			'mail.reset.en: the text has no {{actionUrl}}: IAM puts the one-time link there',
 			'mail.enrollment.cs: the subject has no words of its own: a value may be empty',
 			'mail.enrollment.cs: the subject names {{actionUrl}}: the one-time link belongs in the text, never in a header',
-			"mail 'welcome': is not a message IAM sends (allowed: 'invitation', 'enrollment', 'reset')",
+			"mail 'welcome': is not a message IAM sends (allowed: 'invitation', 'enrollment', 'reset', 'signIn')",
 		])
 		const reset = { subject: 'Nové heslo do {{displayName}}', text: 'Odkaz: {{actionUrl}} (platí do {{expiry}})' }
 		expect(buildArtifact({ ...base, mail: { reset: { cs: reset } } }, noteTables).mail).toEqual({ reset: { cs: reset } })
+	})
+
+	test('a sign-in e-mail whose text or HTML has no {{code}}, or whose subject shows it', () => {
+		const signIn = (template: { subject: string; text: string; html?: string }) => ({ signIn: { en: template } })
+		expect(build({ ...base, mail: signIn({ subject: 'Your code {{code}}', text: '{{actionUrl}}', html: '<a href="{{actionUrl}}">Sign in</a>' }) }))
+			.toEqual([
+				'mail.signIn.en: the subject names {{code}}: a locked phone shows subjects',
+				'mail.signIn.en: the text has no {{code}}: whoever cannot open the link types it',
+				'mail.signIn.en: the HTML has no {{code}}: whoever cannot open the link types it',
+			])
+		const whole = {
+			subject: 'Sign in to {{displayName}}',
+			text: '{{actionUrl}} {{code}} {{expiry}}',
+			html: '<a href="{{actionUrl}}">Sign in</a><p>{{code}}</p>',
+		}
+		expect(buildArtifact({ ...base, mail: signIn(whole) }, noteTables).mail).toEqual(signIn(whole))
 	})
 
 	test('an HTML body of an e-mail outside the closed subset, and one inside it carried to the artifact', () => {

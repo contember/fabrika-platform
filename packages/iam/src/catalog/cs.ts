@@ -15,6 +15,32 @@ export const cs: Catalog = {
 			singleSignOn: 'Pokračovat přes jednotné přihlášení',
 			invalidCredentials: 'Neplatný e-mail nebo heslo.',
 		},
+		emailSignIn: {
+			submit: 'Poslat přihlašovací odkaz',
+			notMyComputer: 'Tohle není můj počítač',
+			otherAddress: 'Použít jinou adresu',
+			invalidAddress: 'Zadejte celou e-mailovou adresu.',
+			sentTitle: 'Podívejte se do e-mailu',
+			sentText: 'Pokud tuhle adresu známe, poslali jsme na ni odkaz a šestimístný kód. Platí 15 minut.',
+			codeLabel: 'Šestimístný kód',
+			codeSubmit: 'Přihlásit se',
+			resend: 'Poslat znovu',
+			invalidCode: 'Kód nesedí. Zkuste ho opsat znovu, nebo použijte odkaz z mailu.',
+			tooManyCodes: 'Kód už zadat nejde, pokusů bylo moc. Použijte odkaz z mailu.',
+			openText: 'Ověřujeme přihlašovací odkaz.',
+			openSubmit: 'Pokračovat',
+			openNoScript: 'Bez JavaScriptu odkaz přečíst nejde. Opište kód z mailu tam, kde jste o přihlášení požádali.',
+			confirmAs: 'Přihlásíte se jako',
+			confirmSubmit: 'Přihlásit se na tomto zařízení',
+			requested: (from, minutes) => {
+				const when = minutes === 0 ? 'před chvílí' : minutes === 1 ? 'před minutou' : `před ${minutes} minutami`
+				return from === null ? `O přihlášení někdo požádal ${when} v jiném prohlížeči.` : `O přihlášení někdo požádal ${when} v prohlížeči ${from}.`
+			},
+			otherBrowser: 'Přihlásíte tenhle prohlížeč. Přihlašujete se na počítači nebo v nainstalované aplikaci? Opište tam tenhle kód:',
+			invalidTitle: 'Odkaz už neplatí',
+			invalidText: 'Buď vypršel, už jste ho použili, nebo jsme poslali novější.',
+			requestNew: 'Poslat nový odkaz',
+		},
 		chooseAccount: {
 			title: (appName) => (appName === null ? 'Pokračovat do aplikace' : `Pokračovat do aplikace ${appName}`),
 			signedInAs: 'Jste přihlášeni jako',
