@@ -1,4 +1,4 @@
-// Signing in with an e-mailed link or a six-digit code (ADR-0102). The request for a mail answers the same page for every
+// Signing in with an e-mailed link or an eight-digit code (ADR-0102). The request for a mail answers the same page for every
 // address, before anything about the address is looked up; opening a link spends nothing; the link and the code spend one
 // attempt, once, and both open their session through `issueSession`.
 
@@ -21,7 +21,6 @@ import type { AuditEventInput, EmailSignInAttemptRow, EmailSignInProof, Principa
 import { emailAddressHash, emailFieldSchema } from '../email-identity'
 import { EMAIL_START_PATH, type EmailSignInDestination, maskedAddress, OTHER_ADDRESS_PARAM, type RequestedAddress } from '../email-sign-in-form'
 import {
-	type CodeProblem,
 	EMAIL_CODE_PATH,
 	EMAIL_INSPECT_PATH,
 	EMAIL_OPEN_PATH,
@@ -46,7 +45,7 @@ import { readCookie, serializeCookie } from './cookies'
 import { methodNotAllowed, readForm, safeRedirect, sameOrigin } from './http'
 import { type KnownDevice, readKnownDevice } from './known-device'
 import type { AuthEnv } from './oidc-flight'
-import { issueSession, type LoginRefusal, refuseLogin } from './sessions'
+import { currentLogin, issueSession, type LoginRefusal, refuseLogin } from './sessions'
 import { attemptBlocked, type AttemptLimit, isSpent } from './throttle'
 
 /** Names the browser that asked, which alone may use the code. Host-only, outside the proxy's stripped `__Host-px_` prefix on purpose. */
@@ -58,22 +57,28 @@ export const EMAIL_SIGN_IN_TTL_SECONDS = 15 * 60
 const QUARTER_HOUR = 15 * 60
 const DAY = 24 * 60 * 60
 
-/** Mails to one address, or from one browser its person signed in before: five in 15 minutes, twenty in a day. */
+/** Mails to one address, or for one proof of its own (`ownLimit`): five in 15 minutes, twenty in a day. */
 const MAILS_BURST: AttemptLimit = { maxAttempts: 6, windowSeconds: QUARTER_HOUR }
 const MAILS_DAY: AttemptLimit = { maxAttempts: 21, windowSeconds: DAY }
+/** Mails to one address that one client address may ask for: five in a day, so no single client uses all twenty up. */
+const CLIENT_MAILS_DAY: AttemptLimit = { maxAttempts: 6, windowSeconds: DAY }
 /** Requests of one client address: thirty in 15 minutes. */
 const CLIENT_REQUESTS: AttemptLimit = { maxAttempts: 31, windowSeconds: QUARTER_HOUR }
+/** Requests of everybody whose client address IAM does not see, together: three hundred in 15 minutes. */
+const UNSEEN_CLIENT_REQUESTS: AttemptLimit = { maxAttempts: 301, windowSeconds: QUARTER_HOUR }
 /** Mails of the installation: a thousand in 15 minutes. */
 const INSTALLATION_MAILS: AttemptLimit = { maxAttempts: 1_001, windowSeconds: QUARTER_HOUR }
 /** Codes tried against one attempt, and in a day against one address or from one browser its person signed in before. */
 const CODES_PER_ATTEMPT = 5
 const CODES_DAY: AttemptLimit = { maxAttempts: 21, windowSeconds: DAY }
+/** Wrong codes of one client address in a day, whatever addresses they are for. */
+const CLIENT_CODES_DAY: AttemptLimit = { maxAttempts: 101, windowSeconds: DAY }
 
 const INSTALLATION_KEY = 'email-sign-in:installation'
 
 const TOKEN = /^[A-Za-z0-9_-]{32,128}$/
 const BROWSER_ID = /^[A-Za-z0-9_-]{43}$/
-const CODE = /^[0-9]{6}$/
+const CODE = /^[0-9]{8}$/
 
 interface Context {
 	readonly request: Request
@@ -148,10 +153,11 @@ async function handleStart(context: Context): Promise<Response> {
 	const response = emailSentPage({ presentation, destination, address: asked, notMyComputer })
 	response.headers.append('Set-Cookie', attemptCookie(browser))
 
-	// A browser that signed the address in before spends limits of its own, so nobody else can use them up.
-	const deviceKey = device !== null && person?.email === email ? device.deviceId : null
 	const emailHash = await emailAddressHash(email)
-	if (await requestRefused(services, { emailHash, deviceKey, clientAddress: context.clientAddress })) {
+	// Who showed that the address is theirs spends limits of their own, so nobody else can use them up: a browser that signed it
+	// in before, and a link that arrived there, for as long as IAM remembers it.
+	const ownLimit = asked.kind === 'link' ? `link:${emailHash}` : device !== null && person?.email === email ? `device:${device.deviceId}` : null
+	if (await requestRefused(services, { emailHash, ownLimit, clientAddress: context.clientAddress })) {
 		ctx.waitUntil(record(context, null, 'email_start_throttled'))
 		return response
 	}
@@ -170,7 +176,7 @@ async function handleStart(context: Context): Promise<Response> {
 		ephemeral: notMyComputer,
 		expiresAt,
 	})
-	ctx.waitUntil(afterAnswer(context, () => deliver(context, { id, token, email, presentation, expiresAt, exempt: deviceKey !== null })))
+	ctx.waitUntil(afterAnswer(context, () => deliver(context, { id, token, email, presentation, expiresAt, exempt: ownLimit !== null })))
 	return response
 }
 
@@ -190,21 +196,29 @@ async function afterAnswer(context: Context, work: () => Promise<void>): Promise
 
 async function requestRefused(
 	services: Services,
-	input: { readonly emailHash: string; readonly deviceKey: string | null; readonly clientAddress: string | null },
+	{ emailHash, ownLimit, clientAddress }: { readonly emailHash: string; readonly ownLimit: string | null; readonly clientAddress: string | null },
 ): Promise<boolean> {
-	if (input.deviceKey !== null) {
-		const key = await hashToken(`email-sign-in:device:${input.deviceKey}`)
+	if (ownLimit !== null) {
+		const key = await hashToken(`email-sign-in:${ownLimit}`)
 		return await attemptBlocked(services, key, MAILS_BURST) || await attemptBlocked(services, `${key}:day`, MAILS_DAY)
 	}
-	if (
-		input.clientAddress !== null && await attemptBlocked(services, await hashToken(`email-sign-in:client:${input.clientAddress}`), CLIENT_REQUESTS)
-	) {
-		return true
-	}
+	// An installation may not see its clients (`src/client-address.ts`). One count for them all then bounds what a flood of
+	// made-up addresses writes, and is no client's share of an address.
+	const client = await clientKey(clientAddress)
+	if (await attemptBlocked(services, client, clientAddress === null ? UNSEEN_CLIENT_REQUESTS : CLIENT_REQUESTS)) return true
 	// Read here and charged by a mail that goes out (`deliver`): made-up addresses must not spend it.
 	if (await isSpent(services, await hashToken(INSTALLATION_KEY), INSTALLATION_MAILS)) return true
-	return await attemptBlocked(services, `${input.emailHash}:mails`, MAILS_BURST)
-		|| await attemptBlocked(services, `${input.emailHash}:mails:day`, MAILS_DAY)
+	const share = `${client}:${emailHash}`
+	if (clientAddress !== null && await attemptBlocked(services, share, CLIENT_MAILS_DAY)) return true
+	const refused = await attemptBlocked(services, `${emailHash}:mails`, MAILS_BURST)
+		|| await attemptBlocked(services, `${emailHash}:mails:day`, MAILS_DAY)
+	// The client's share counts mails, and this one goes to nobody.
+	if (refused && clientAddress !== null) await services.repositories.passwords.takeBackLoginFailure(share)
+	return refused
+}
+
+function clientKey(clientAddress: string | null): Promise<string> {
+	return hashToken(clientAddress === null ? 'email-sign-in:unseen-clients' : `email-sign-in:client:${clientAddress}`)
 }
 
 /**
@@ -280,8 +294,9 @@ function linkUrl(services: Services, presentation: AppPresentation, token: strin
 
 /**
  * Sign in the browser that asked, by the code. A try is counted before it is compared, on the attempt and for the day, and
- * the answer reads those counts, so a burst gets no more of them; the day's count of a right one is taken back once it has
- * signed in. An attempt that names nobody is counted, compared and refused like a wrong code.
+ * the answer reads those counts, so a burst gets no more of them; the day's counts of a right one are taken back once it
+ * has signed in. An attempt that names nobody is counted, compared and refused like a wrong code, and the page is the same
+ * whether the code was wrong or one too many.
  */
 async function handleCode(context: Context): Promise<Response> {
 	const { request, services, env, ctx } = context
@@ -291,30 +306,22 @@ async function handleCode(context: Context): Promise<Response> {
 	const asked = readAddress(form)
 	if (asked === null) return malformedForm(context)
 	const { presentation, destination } = await readDestination(services, form.get('app'), form.get('redirect'), { request })
-	const again = (problem: CodeProblem) =>
-		emailSentPage({ presentation, destination, address: asked, notMyComputer: form.get('ephemeral') === '1', problem })
-	const refuse = (attempt: EmailSignInAttemptRow | null, reason: LoginRefusal, problem: CodeProblem) =>
-		refuseLogin(
-			services,
-			request,
-			{ requestId: context.requestId, client: context.client, principalId: attempt?.principal_id ?? null, reason },
-			() => again(problem),
-		)
+	const again = () => emailSentPage({ presentation, destination, address: asked, notMyComputer: form.get('ephemeral') === '1', refusedCode: true })
+	const refuse = (attempt: EmailSignInAttemptRow | null, reason: LoginRefusal) =>
+		refuseLogin(services, request, { requestId: context.requestId, client: context.client, principalId: attempt?.principal_id ?? null, reason }, again)
 
 	const code = (form.get('code') ?? '').replaceAll(/\s/g, '')
-	// Not six digits is a slip of the hand and no guess: it costs nothing.
-	if (!CODE.test(code)) return again('invalid')
+	// Not eight digits is a slip of the hand and no guess: it costs nothing.
+	if (!CODE.test(code)) return again()
 	const browser = readCookie(request.headers.get('Cookie'), EMAIL_ATTEMPT_COOKIE)
 	const attempt = browser === null ? null : await services.repositories.emailSignIn.spendCodeAttempt(await hashToken(browser))
-	if (attempt === null) return refuse(null, 'email_code_invalid', 'invalid')
+	if (attempt === null) return refuse(null, 'email_code_invalid')
 
-	const device = await readKnownDevice(env, request)
-	const dayKey = device !== null && device.principalId === attempt.principal_id
-		? `${await hashToken(`email-sign-in:device:${device.deviceId}`)}:codes`
-		: `${attempt.email_hash}:codes`
+	const counts = await dayCounts(context, attempt)
 	const right = timingSafeEqualHex(code, await (await getSigner(env)).emailCode(attempt.id))
-	if (attempt.code_attempts > CODES_PER_ATTEMPT || await attemptBlocked(services, dayKey, CODES_DAY)) {
-		return refuse(attempt, 'email_code_throttled', 'throttled')
+	if (attempt.code_attempts > CODES_PER_ATTEMPT) return refuse(attempt, 'email_code_throttled')
+	for (const { key, limit } of counts) {
+		if (await attemptBlocked(services, key, limit)) return refuse(attempt, 'email_code_throttled')
 	}
 	const signedIn = right
 		? await signIn(context, attempt, 'code', {
@@ -322,10 +329,29 @@ async function handleCode(context: Context): Promise<Response> {
 			ephemeral: attempt.ephemeral === 1,
 		})
 		: null
-	if (signedIn === null) return refuse(attempt, 'email_code_invalid', 'invalid')
+	if (signedIn === null) return refuse(attempt, 'email_code_invalid')
 	// Lost, it costs the person one try of the day.
-	ctx.waitUntil(services.repositories.passwords.takeBackLoginFailure(dayKey).catch(() => console.error('A code try could not be taken back')))
+	for (const { key } of counts) {
+		ctx.waitUntil(services.repositories.passwords.takeBackLoginFailure(key).catch(() => console.error('A code try could not be taken back')))
+	}
 	return signedIn
+}
+
+/**
+ * What a code counts towards for the day: a browser that signed the person in before has a count of its own, any other the
+ * client's, so one client does not guess at everybody's address, and then the address'. No count is the installation's:
+ * whoever used it up would take the code from everybody. That is why clients IAM does not see have none together.
+ */
+async function dayCounts(
+	{ request, env, clientAddress }: Context,
+	attempt: EmailSignInAttemptRow,
+): Promise<{ readonly key: string; readonly limit: AttemptLimit }[]> {
+	const device = await readKnownDevice(env, request)
+	if (device !== null && device.principalId === attempt.principal_id) {
+		return [{ key: `${await hashToken(`email-sign-in:device:${device.deviceId}`)}:codes`, limit: CODES_DAY }]
+	}
+	const address = { key: `${attempt.email_hash}:codes`, limit: CODES_DAY }
+	return clientAddress === null ? [address] : [{ key: `${await clientKey(clientAddress)}:codes`, limit: CLIENT_CODES_DAY }, address]
 }
 
 /**
@@ -356,6 +382,7 @@ async function handleInspect(context: Context): Promise<Response> {
 	if (link === null) return malformedForm(context)
 	if (link.open === null) return invalidLink(link)
 	const { attempt, email } = link.open
+	const held = await currentLogin(request, services)
 	return emailConfirmPage({
 		presentation: link.presentation,
 		destination: link.destination,
@@ -366,6 +393,7 @@ async function handleInspect(context: Context): Promise<Response> {
 			minutesAgo: Math.max(0, Math.floor((unixNow() - attempt.created_at) / 60)),
 			code: await (await getSigner(env)).emailCode(attempt.id),
 		},
+		ends: held === null ? null : { samePerson: held.principal.id === attempt.principal_id, label: held.principal.email ?? held.principal.id },
 	})
 }
 

@@ -1,3 +1,4 @@
+import { groupedCode } from '@fabrika/auth-core'
 import { type AppPresentation, appQuery, localeQuery } from './app-presentation'
 import { catalogFor } from './catalog'
 import { emailRequestForm, type EmailSignInDestination, notMyComputerBox, type RequestedAddress, requestFields } from './email-sign-in-form'
@@ -12,8 +13,6 @@ export const EMAIL_INSPECT_PATH = '/auth/email/inspect'
 /** How long the button that asks for another mail waits: most mails arrive sooner. */
 const RESEND_AFTER_SECONDS = 30
 
-export type CodeProblem = 'invalid' | 'throttled'
-
 /**
  * The answer to every request for a sign-in mail, and the form for its code. It is built from what the browser sent and
  * nothing IAM knows, so it says nothing about the address.
@@ -23,26 +22,26 @@ export function emailSentPage(input: {
 	readonly destination: EmailSignInDestination
 	readonly address: RequestedAddress
 	readonly notMyComputer: boolean
-	readonly problem?: CodeProblem
+	/** A code did not sign the person in. Why stays in `auth_log`: a count that is over would say that somebody else asked too. */
+	readonly refusedCode?: boolean
 }): Response {
-	const { presentation, problem } = input
+	const { presentation, refusedCode = false } = input
 	const text = catalogFor(presentation.locale).pages.emailSignIn
 	const fields = requestFields(input.destination, input.address, input.notMyComputer)
-	const refused = problem === undefined ? '' : alert(problem === 'invalid' ? text.invalidCode : text.tooManyCodes)
 	return htmlPage({
 		locale: presentation.locale,
 		brand: presentation.brand,
 		title: text.sentTitle,
-		content: `<h1>${escapeHtml(text.sentTitle)}</h1>${refused}<p>${escapeHtml(text.sentText)}</p>
+		content: `<h1>${escapeHtml(text.sentTitle)}</h1>${refusedCode ? alert(text.refusedCode) : ''}<p>${escapeHtml(text.sentText)}</p>
 		<form method="post" action="${escapeHtml(`${EMAIL_CODE_PATH}${localeQuery(presentation)}`)}">
 			${fields}
 			<label>${
 			escapeHtml(text.codeLabel)
-		}<input name="code" type="text" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9 ]*" maxlength="12" spellcheck="false" required autofocus></label>
+		}<input name="code" type="text" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9\\s]*" maxlength="24" spellcheck="false" required autofocus></label>
 			<button type="submit">${escapeHtml(text.codeSubmit)}</button>
 		</form>
 		<hr>${emailRequestForm({ text, presentation, fields, label: text.resend, id: 'resend' })}`,
-		status: problem === undefined ? 200 : 401,
+		status: refusedCode ? 401 : 200,
 		formActionOrigin: input.destination.origin ?? undefined,
 		script:
 			`var resend=document.querySelector('#resend button');if(resend){resend.disabled=true;setTimeout(function(){resend.disabled=false;},${RESEND_AFTER_SECONDS}000);}`,
@@ -79,18 +78,23 @@ export function emailConfirmPage(input: {
 	readonly address: string
 	/** Null in the browser that asked. */
 	readonly elsewhere: { readonly from: string | null; readonly minutesAgo: number; readonly code: string } | null
+	/** The login this browser holds, which the new one ends; null when it holds none. */
+	readonly ends: { readonly samePerson: boolean; readonly label: string } | null
 }): Response {
-	const { presentation, elsewhere } = input
+	const { presentation, elsewhere, ends } = input
 	const pages = catalogFor(presentation.locale).pages
 	const text = pages.emailSignIn
 	const title = pages.signIn.title(presentation.displayName)
 	const asked = elsewhere === null ? '' : `<p>${escapeHtml(text.requested(elsewhere.from, elsewhere.minutesAgo))}</p>`
-	const other = elsewhere === null ? '' : `<hr><p>${escapeHtml(text.otherBrowser)}</p><p><strong>${escapeHtml(elsewhere.code)}</strong></p>`
+	const ending = ends === null ? '' : `<p>${escapeHtml(ends.samePerson ? text.endsOwnLogin : text.endsLoginOf(ends.label))}</p>`
+	const other = elsewhere === null
+		? ''
+		: `<hr><p>${escapeHtml(text.otherBrowser)}</p><p><strong>${escapeHtml(groupedCode(elsewhere.code))}</strong></p>`
 	return htmlPage({
 		locale: presentation.locale,
 		brand: presentation.brand,
 		title,
-		content: `<h1>${escapeHtml(title)}</h1><p>${escapeHtml(text.confirmAs)} <strong>${escapeHtml(input.address)}</strong>.</p>${asked}
+		content: `<h1>${escapeHtml(title)}</h1><p>${escapeHtml(text.confirmAs)} <strong>${escapeHtml(input.address)}</strong>.</p>${ending}${asked}
 		<form method="post" action="${escapeHtml(`${EMAIL_OPEN_PATH}${appQuery(presentation)}`)}">
 			<input type="hidden" name="token" value="${escapeHtml(input.token)}">
 			${elsewhere === null ? '' : notMyComputerBox(text)}

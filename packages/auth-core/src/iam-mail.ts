@@ -44,7 +44,7 @@ export interface SignInValues {
 	readonly appName: string | null
 	readonly recipient: string
 	readonly actionUrl: string
-	/** Six digits. */
+	/** Eight digits; the message shows them by four. */
 	readonly code: string
 	readonly expiresAt: number
 }
@@ -161,11 +161,16 @@ interface SignInWords {
 function signInMessage(words: SignInWords): MessageTemplates['signIn'] {
 	return ({ appName, actionUrl, code }) => ({
 		subject: words.subject(appName),
-		text: [words.link, actionUrl, words.code, code, words.lifetime, words.ignore].join('\n\n'),
+		text: [words.link, actionUrl, words.code, groupedCode(code), words.lifetime, words.ignore].join('\n\n'),
 		html: `<p>${escapeHtml(words.link)}</p><p><a href="${escapeHtml(actionUrl)}">${escapeHtml(words.button)}</a></p><p>${
 			escapeHtml(words.code)
-		}</p><p><strong>${escapeHtml(code)}</strong></p><p>${escapeHtml(words.lifetime)}</p><p>${escapeHtml(words.ignore)}</p>`,
+		}</p><p><strong>${escapeHtml(groupedCode(code))}</strong></p><p>${escapeHtml(words.lifetime)}</p><p>${escapeHtml(words.ignore)}</p>`,
 	})
+}
+
+/** The code as people read it aloud and copy it: by four. */
+export function groupedCode(code: string): string {
+	return code.replaceAll(/(\d{4})(?=\d)/g, '$1 ')
 }
 
 /** The words of the answer to an address that signs in another way. */
@@ -382,7 +387,7 @@ const PLACEHOLDER_VALUES: {
 	invitation: ({ recipient, inviterLabel, companyLabel, message, actionUrl }) => ({ recipient, inviterLabel, companyLabel, message, actionUrl }),
 	enrollment: ({ recipient, actionUrl }) => ({ recipient, actionUrl }),
 	reset: ({ recipient, actionUrl }) => ({ recipient, actionUrl }),
-	signIn: ({ recipient, actionUrl, code }) => ({ recipient, actionUrl, code }),
+	signIn: ({ recipient, actionUrl, code }) => ({ recipient, actionUrl, code: groupedCode(code) }),
 }
 
 /** What an IAM e-mail of one application is rendered with, beside its message's values. */

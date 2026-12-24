@@ -21,17 +21,18 @@ export const cs: Catalog = {
 			otherAddress: 'Použít jinou adresu',
 			invalidAddress: 'Zadejte celou e-mailovou adresu.',
 			sentTitle: 'Podívejte se do e-mailu',
-			sentText: 'Pokud tuhle adresu známe, poslali jsme na ni odkaz a šestimístný kód. Platí 15 minut.',
-			codeLabel: 'Šestimístný kód',
+			sentText: 'Pokud tuhle adresu známe, poslali jsme na ni odkaz a osmimístný kód. Platí 15 minut.',
+			codeLabel: 'Osmimístný kód',
 			codeSubmit: 'Přihlásit se',
 			resend: 'Poslat znovu',
-			invalidCode: 'Kód nesedí. Zkuste ho opsat znovu, nebo použijte odkaz z mailu.',
-			tooManyCodes: 'Kód už zadat nejde, pokusů bylo moc. Použijte odkaz z mailu.',
+			refusedCode: 'Tímhle kódem se přihlásit nepodařilo. Zkuste ho opsat znovu, nebo použijte odkaz z mailu.',
 			openText: 'Ověřujeme přihlašovací odkaz.',
 			openSubmit: 'Pokračovat',
 			openNoScript: 'Bez JavaScriptu odkaz přečíst nejde. Opište kód z mailu tam, kde jste o přihlášení požádali.',
 			confirmAs: 'Přihlásíte se jako',
 			confirmSubmit: 'Přihlásit se na tomto zařízení',
+			endsOwnLogin: 'Tady už přihlášení jste. Tohle přihlášení nahradí to stávající.',
+			endsLoginOf: (label) => `V tomto prohlížeči je teď přihlášený účet ${label}. Jeho přihlášení skončí, i v aplikacích, které jím jsou otevřené.`,
 			requested: (from, minutes) => {
 				const when = minutes === 0 ? 'před chvílí' : minutes === 1 ? 'před minutou' : `před ${minutes} minutami`
 				return from === null ? `O přihlášení někdo požádal ${when} v jiném prohlížeči.` : `O přihlášení někdo požádal ${when} v prohlížeči ${from}.`

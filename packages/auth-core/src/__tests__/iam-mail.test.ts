@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test'
-import { iamMailCatalog, iamMessageTemplate, mailLocale, type MessageValues } from '../iam-mail'
+import { groupedCode, iamMailCatalog, iamMessageTemplate, mailLocale, type MessageValues } from '../iam-mail'
 import { LOCALES } from '../locale'
 
 const INVITATION: MessageValues['invitation'] = {
@@ -71,4 +71,9 @@ describe('iamMessageTemplate', () => {
 		const message = iamMessageTemplate('invitation', { ...rendering, maxSubjectLength: 10, locale: 'en', template })(INVITATION)
 		expect(message.subject).toBe('Portal in…')
 	})
+})
+
+test('a code is read by four', () => {
+	expect(groupedCode('12345678')).toBe('1234 5678')
+	expect(groupedCode('00000000')).toBe('0000 0000')
 })

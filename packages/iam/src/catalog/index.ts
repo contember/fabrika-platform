@@ -37,9 +37,8 @@ export interface PageText {
 		readonly codeLabel: string
 		readonly codeSubmit: string
 		readonly resend: string
-		readonly invalidCode: string
-		/** Too many codes were tried; the link still works. */
-		readonly tooManyCodes: string
+		/** A wrong code and one too many alike; the link still works. */
+		readonly refusedCode: string
 		/** The link's page until its script has read the token. */
 		readonly openText: string
 		readonly openSubmit: string
@@ -48,6 +47,9 @@ export interface PageText {
 		/** Followed by the address that signs in. */
 		readonly confirmAs: string
 		readonly confirmSubmit: string
+		/** This browser is signed in already, as the same person or as another one, and the new sign-in takes the place of that one. */
+		readonly endsOwnLogin: string
+		readonly endsLoginOf: (label: string) => string
 		/** A link opened in another browser than the one that asked; `from` is that browser, or null when unknown. */
 		readonly requested: (from: string | null, minutesAgo: number) => string
 		/** Followed by the code. */

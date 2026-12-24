@@ -21,17 +21,18 @@ export const en: Catalog = {
 			otherAddress: 'Use another address',
 			invalidAddress: 'Enter the whole email address.',
 			sentTitle: 'Check your email',
-			sentText: 'If we know this address, we sent it a link and a six-digit code. They work for 15 minutes.',
-			codeLabel: 'Six-digit code',
+			sentText: 'If we know this address, we sent it a link and an eight-digit code. They work for 15 minutes.',
+			codeLabel: 'Eight-digit code',
 			codeSubmit: 'Sign in',
 			resend: 'Send again',
-			invalidCode: 'The code does not match. Type it again, or use the link in the email.',
-			tooManyCodes: 'Too many codes were tried. Use the link in the email.',
+			refusedCode: 'The code did not sign you in. Type it again, or use the link in the email.',
 			openText: 'Checking the sign-in link.',
 			openSubmit: 'Continue',
 			openNoScript: 'The link cannot be read without JavaScript. Type the code from the email where you asked to sign in.',
 			confirmAs: 'You are signing in as',
 			confirmSubmit: 'Sign in on this device',
+			endsOwnLogin: 'You are signed in here already. This sign-in takes the place of the one you have.',
+			endsLoginOf: (label) => `This browser is signed in as ${label}. That sign-in ends, in every application opened with it.`,
 			requested: (from, minutes) => {
 				const when = minutes === 0 ? 'moments ago' : minutes === 1 ? 'a minute ago' : `${minutes} minutes ago`
 				return from === null ? `Somebody asked for this sign-in ${when} in another browser.` : `Somebody asked for this sign-in ${when} in ${from}.`

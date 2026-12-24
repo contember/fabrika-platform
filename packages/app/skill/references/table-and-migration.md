@@ -64,7 +64,7 @@ export const vocabulary = defineVocabulary({
   the HTML part itself. Every message fills
   `{{displayName}}`, `{{recipient}}`, `{{actionUrl}}`, `{{appUrl}}` and `{{expiry}}`; an invitation also `{{inviterLabel}}`,
   `{{companyLabel}}` and `{{message}}`. `signIn`, the message of an installation that signs people in by e-mail, also fills
-  `{{code}}`, six digits the text and the `html` must hold and the subject must not. Another placeholder is refused. A message or language without a template is IAM's
+  `{{code}}`, eight digits the text and the `html` must hold and the subject must not. Another placeholder is refused. A message or language without a template is IAM's
   own wording.
 - An `html` beside `subject` and `text` is the message's own HTML body, in a closed subset: `<p>`, `<br>`, `<strong>`,
   `<b>`, `<em>`, `<i>`, `<u>`, `<span>`, `<div>`, `<h1>`–`<h3>`, `<ul>`, `<ol>`, `<li>`, `<blockquote>`, `<hr>` and

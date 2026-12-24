@@ -55,7 +55,7 @@ function rendered(catalog: Catalog): Map<string, string> {
 		}
 		walk(
 			`messages.signIn(${appName})`,
-			messages.signIn({ appName, recipient: 'person@example.test', actionUrl: 'https://iam.test/x', code: '012345', expiresAt: EXPIRES_AT }),
+			messages.signIn({ appName, recipient: 'person@example.test', actionUrl: 'https://iam.test/x', code: '01234567', expiresAt: EXPIRES_AT }),
 		)
 		for (const singleSignOn of [true, false]) {
 			for (const password of [true, false]) {
@@ -66,6 +66,7 @@ function rendered(catalog: Catalog): Map<string, string> {
 	for (const from of [null, 'Chrome, Windows']) {
 		for (const minutes of [0, 1, 2, 5, 11]) out.set(`pages.emailSignIn.requested(${from}, ${minutes})`, pages.emailSignIn.requested(from, minutes))
 	}
+	out.set('pages.emailSignIn.endsLoginOf', pages.emailSignIn.endsLoginOf('person@example.test'))
 	out.set('pages.chooseAccount.continueAs', pages.chooseAccount.continueAs('person@example.test'))
 	for (const purpose of ['enrollment', 'reset'] as const) out.set(`pages.setPassword.title(${purpose})`, pages.setPassword.title(purpose))
 	out.set('pages.setPassword.rule', pages.setPassword.rule(12, 128))
@@ -130,16 +131,16 @@ describe('the catalog', () => {
 			expect(reset.html).toContain('https://iam.test/r#token=t')
 			const signIn = messages.signIn({
 				appName: 'Portal',
-				recipient: 'p@example.test',
 				actionUrl: 'https://iam.test/r#token=t',
-				code: '012345',
+				recipient: 'p@example.test',
+				code: '01234567',
 				expiresAt: EXPIRES_AT,
 			})
 			expect(signIn.text).toContain('https://iam.test/r#token=t')
 			expect(signIn.html).toContain('href="https://iam.test/r#token=t"')
-			expect(signIn.text).toContain('012345')
-			expect(signIn.html).toContain('012345')
-			expect(signIn.subject).not.toContain('012345')
+			expect(signIn.text).toContain('0123 4567')
+			expect(signIn.html).toContain('0123 4567')
+			expect(signIn.subject).not.toContain('0123')
 		}
 	})
 

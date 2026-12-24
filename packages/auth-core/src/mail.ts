@@ -19,7 +19,7 @@ export const MAIL_PLACEHOLDERS = {
 	invitation: ['displayName', 'recipient', 'inviterLabel', 'companyLabel', 'message', 'actionUrl', 'appUrl', 'expiry'],
 	enrollment: ['displayName', 'recipient', 'actionUrl', 'appUrl', 'expiry'],
 	reset: ['displayName', 'recipient', 'actionUrl', 'appUrl', 'expiry'],
-	/** `code` is the six digits that sign in the browser that asked, beside the link (ADR-0102). */
+	/** `code` is the eight digits that sign in the browser that asked, beside the link (ADR-0102). */
 	signIn: ['displayName', 'recipient', 'actionUrl', 'code', 'appUrl', 'expiry'],
 } as const satisfies { readonly [K in MessageKind]: readonly string[] }
 

@@ -52,7 +52,7 @@ interface LoadedKey {
 	publicJwk: PublicJwk
 	/** The HMAC key of IAM's internal cookies, derived from this key's private scalar (`deriveHmacKey`). */
 	internalKey: CryptoKey
-	/** The HMAC key of the six-digit sign-in codes (ADR-0102), derived the same way for that purpose alone. */
+	/** The HMAC key of the codes of sign-in mails (ADR-0102), derived the same way for that purpose alone. */
 	emailCodeKey: CryptoKey
 }
 
@@ -146,9 +146,9 @@ export class Signer {
 	}
 
 	/**
-	 * The six digits of the attempt `attemptId` (ADR-0102). Nothing stores them: a hash of six digits is found at once, and
-	 * this is computed again to compare. Under the ACTIVE key, so a rotation ends the codes already sent. 48 bits modulo a
-	 * million favour no code by more than one in 10^8.
+	 * The eight digits of the attempt `attemptId` (ADR-0102). IAM stores them nowhere: a hash of eight digits is found at
+	 * once, and this is computed again to compare. Under the ACTIVE key, so a rotation ends the codes already sent. 48 bits
+	 * modulo a hundred million favour no code by more than one part in a million.
 	 */
 	async emailCode(attemptId: string): Promise<string> {
 		const active = this.keys[0]
@@ -156,7 +156,7 @@ export class Signer {
 			throw new Error('Signer has no keys')
 		}
 		const mac = new DataView(await crypto.subtle.sign('HMAC', active.emailCodeKey, new TextEncoder().encode(attemptId)))
-		return String((mac.getUint32(0) * 0x1_0000 + mac.getUint16(4)) % 1_000_000).padStart(6, '0')
+		return String((mac.getUint32(0) * 0x1_0000 + mac.getUint16(4)) % 100_000_000).padStart(8, '0')
 	}
 
 	/** The public key set — active key first, then any rotation keys. */

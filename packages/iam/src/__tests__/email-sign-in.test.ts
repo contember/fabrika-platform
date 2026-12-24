@@ -44,6 +44,12 @@ async function visible(response: Response): Promise<{ status: number; headers: [
 
 const signedIn = (response: Response): boolean => setCookie(response, SESSION_COOKIE) !== null
 
+/** A code as the mail and the page write it. */
+const byFour = (code: string): string => `${code.slice(0, 4)} ${code.slice(4)}`
+
+/** A wrong code. */
+const otherThan = (code: string): string => (code === '00000000' ? '00000001' : '00000000')
+
 for (const engine of mailEngines('email-sign-in.test.ts')) {
 	describe.skipIf(engine.skip)(`signing in by mail (${engine.name})`, () => {
 		/** A person, the browser that asked for their mail, and the mail. */
@@ -69,10 +75,10 @@ for (const engine of mailEngines('email-sign-in.test.ts')) {
 				expect((await browser.enter()).session).not.toBe('')
 			})
 
-			test('a code signs in the browser that asked, spaces and all', async () => {
+			test('a code signs in the browser that asked', async () => {
 				const world = await mailWorld(engine)
 				const { person, browser, mail } = await mailed(world)
-				const response = await browser.enterCode(person.email, ` ${mail.code.slice(0, 3)} ${mail.code.slice(3)} `)
+				const response = await browser.enterCode(person.email, mail.code)
 				expect(response.status).toBe(302)
 				expect(response.headers.get('Location')).toBe(RETURN_URL)
 				expect(await world.reasons(person.id)).toEqual(['email_code_login'])
@@ -147,7 +153,7 @@ for (const engine of mailEngines('email-sign-in.test.ts')) {
 				await other.ask((await world.person()).email)
 				expect(signedIn(await other.enterCode(person.email, mail.code))).toBe(false)
 
-				const wrong = mail.code === '000000' ? '000001' : '000000'
+				const wrong = otherThan(mail.code)
 				for (let i = 0; i < 5; i += 1) expect((await browser.enterCode(person.email, wrong)).status).toBe(401)
 				const sixth = await browser.enterCode(person.email, mail.code)
 				expect(sixth.status).toBe(401)
@@ -159,19 +165,34 @@ for (const engine of mailEngines('email-sign-in.test.ts')) {
 			test('a burst of guesses gets five tries, not more', async () => {
 				const world = await mailWorld(engine)
 				const { person, browser, mail } = await mailed(world)
-				const wrong = Array.from({ length: 40 }, (_, i) => String(i).padStart(6, '0')).filter((code) => code !== mail.code)
+				const wrong = Array.from({ length: 40 }, (_, i) => String(i).padStart(8, '0')).filter((code) => code !== mail.code)
 				await Promise.all(wrong.map((code) => browser.enterCode(person.email, code)))
 				expect((await world.reasons(person.id)).filter((reason) => reason === 'email_code_invalid')).toHaveLength(5)
 			})
 
-			test('what is not six digits costs no try', async () => {
+			test('what is not eight digits costs no try', async () => {
 				const world = await mailWorld(engine)
 				const { person, browser, mail } = await mailed(world)
-				for (const code of ['', '12345', '1234567', 'abcdef', mail.token]) {
+				for (const code of ['', '1234567', '123456789', 'abcdefgh', mail.token]) {
 					expect((await browser.enterCode(person.email, code)).status).toBe(401)
 				}
 				expect(await world.value('SELECT code_attempts FROM email_sign_in_attempts WHERE principal_id = ?', person.id)).toBe(0)
 				expect(signedIn(await browser.enterCode(person.email, mail.code))).toBe(true)
+			})
+
+			test('a code is copied and pasted as the mail and the page write it, by four', async () => {
+				const world = await mailWorld(engine)
+				for (const between of [' ', '\u00a0', '  ', '\t']) {
+					const { person, browser, mail } = await mailed(world)
+					expect(world.outbox.to(person.email)[0]?.html).toContain(`<strong>${byFour(mail.code)}</strong>`)
+					expect(signedIn(await browser.enterCode(person.email, ` ${mail.code.slice(0, 4)}${between}${mail.code.slice(4)}\n`))).toBe(true)
+				}
+				// The field takes as much as such a paste has, and lets the browser submit it.
+				const [, pattern = '', maxLength = ''] = /name="code"[^>]* pattern="([^"]+)" maxlength="(\d+)"/.exec(
+					await (await world.browser().ask((await world.person()).email)).text(),
+				) ?? []
+				expect(' 1234 \u00a05678 ').toMatch(new RegExp(`^(?:${pattern})$`, 'v'))
+				expect(Number(maxLength)).toBeGreaterThanOrEqual(' 1234 \u00a05678 '.length)
 			})
 
 			test("a newer request ends the same browser's earlier mail and nobody else's; a refused one ends none", async () => {
@@ -224,9 +245,9 @@ for (const engine of mailEngines('email-sign-in.test.ts')) {
 				const world = await mailWorld(engine)
 				const { browser, mail } = await mailed(world)
 				const own = await (await browser.inspect(mail.token)).text()
-				expect(own).not.toContain(mail.code)
+				expect(own).not.toContain(byFour(mail.code))
 				const elsewhere = await later(2 * MINUTE, async () => (await world.browser().inspect(mail.token)).text())
-				expect(elsewhere).toContain(mail.code)
+				expect(elsewhere).toContain(`<strong>${byFour(mail.code)}</strong>`)
 				expect(elsewhere).toContain('Chrome, Windows')
 				expect(elsewhere).toContain('2 minutes')
 			})
@@ -334,7 +355,7 @@ for (const engine of mailEngines('email-sign-in.test.ts')) {
 					const browser = world.browser()
 					await browser.ask(email)
 					const sent = world.outbox.to(email).at(-1)?.text ?? ''
-					const code = sent.includes('314159') ? '271828' : '314159'
+					const code = sent.includes('3141 5926') ? '27182818' : '31415926'
 					answers.push({ kind, answer: withoutAddress(await visible(await browser.enterCode(email, code)), email) })
 				}
 				for (const { kind, answer } of answers) expect({ kind, answer }).toEqual({ kind, answer: answers[0]!.answer })
@@ -405,7 +426,7 @@ for (const engine of mailEngines('email-sign-in.test.ts')) {
 					const { person, browser, mail } = await mailed(world)
 					const nobody = `stranger-${person.id}@example.test`
 					await world.browser().ask(nobody)
-					const wrong = mail.code === '000000' ? '000001' : '000000'
+					const wrong = otherThan(mail.code)
 					await browser.enterCode(person.email, wrong)
 					await browser.inspect(mail.token)
 					expect(signedIn(await browser.open(mail.token))).toBe(true)
@@ -420,7 +441,7 @@ for (const engine of mailEngines('email-sign-in.test.ts')) {
 						await world.rows('SELECT * FROM password_login_throttles'),
 						logged.map(String),
 					])
-					for (const secret of [mail.token, `"${mail.code}"`, nobody, person.email, browser.cookies.get(DEVICE_COOKIE) ?? 'a cookie']) {
+					for (const secret of [mail.token, mail.code, byFour(mail.code), nobody, person.email, browser.cookies.get(DEVICE_COOKIE) ?? 'a cookie']) {
 						expect(kept).not.toContain(secret)
 					}
 					expect(await world.reasons(person.id)).toContain('email_send_failed')
@@ -473,6 +494,146 @@ for (const engine of mailEngines('email-sign-in.test.ts')) {
 				expect(world.outbox.to(person.email)).toHaveLength(1)
 			})
 
+			test('one client asks for five mails a day to one address, and the ones it is refused cost the address none', async () => {
+				const world = await mailWorld(engine)
+				const person = await world.person()
+				const address = '198.51.100.8'
+				const ask = (at: number, from: { address?: string } = {}) => later(at * MINUTE, () => world.browser(from).ask(person.email))
+				for (let i = 0; i < 4; i += 1) await ask(0, { address })
+				for (let round = 1; round < 9; round += 1) {
+					for (let i = 0; i < 3; i += 1) await ask(round * 16, { address })
+				}
+				expect(world.outbox.to(person.email)).toHaveLength(5)
+				// Fifteen of the address' twenty are left for everybody else, and the client may still ask for others.
+				for (let round = 9; round < 13; round += 1) {
+					for (let i = 0; i < 4; i += 1) await ask(round * 16)
+				}
+				expect(world.outbox.to(person.email)).toHaveLength(20)
+				const other = await world.person()
+				await later(13 * 16 * MINUTE, () => world.browser({ address }).ask(other.email))
+				expect(world.outbox.to(other.email)).toHaveLength(1)
+			})
+
+			test('a request that the address refuses costs the client none of its five', async () => {
+				const world = await mailWorld(engine)
+				const person = await world.person()
+				const address = '198.51.100.9'
+				for (let i = 0; i < 5; i += 1) await world.browser().ask(person.email)
+				for (let i = 0; i < 6; i += 1) await world.browser({ address }).ask(person.email)
+				expect(world.outbox.to(person.email)).toHaveLength(5)
+				await later(31 * MINUTE, async () => {
+					for (let i = 0; i < 5; i += 1) await world.browser({ address }).ask(person.email)
+				})
+				expect(world.outbox.to(person.email)).toHaveLength(10)
+			})
+
+			test('a link that arrived gets its reader a new mail when strangers used the address up, five times', async () => {
+				const world = await mailWorld(engine)
+				const { person, mail } = await mailed(world)
+				await later(16 * MINUTE, async () => {
+					for (let i = 0; i < 6; i += 1) await world.browser().ask(person.email)
+					const sent = world.outbox.to(person.email).length
+					const fromLink = (token: string) => world.browser().send('/auth/email/start', { app: APP, redirect: RETURN_URL, token })
+					await fromLink('A'.repeat(43))
+					expect(world.outbox.to(person.email)).toHaveLength(sent)
+					await fromLink(mail.token)
+					expect(world.outbox.to(person.email)).toHaveLength(sent + 1)
+					// Every link to the address counts together, so following the newest one does not start again.
+					for (let i = 0; i < 6; i += 1) await fromLink(readMail(world.outbox.to(person.email).at(-1)).token)
+					expect(world.outbox.to(person.email)).toHaveLength(sent + 5)
+				})
+			})
+
+			test('clients IAM does not see share three hundred requests, and no count that one of them could use up for an address or a code', async () => {
+				const world = await mailWorld(engine)
+				const key = await hashToken('email-sign-in:unseen-clients')
+				const clear = () => world.db.prepare('DELETE FROM password_login_throttles WHERE login_key_hash = ?').bind(key).run()
+				const unseen = () => world.browser({ address: null })
+				await clear()
+				try {
+					const person = await world.person()
+					for (let i = 0; i < 4; i += 1) await unseen().ask(person.email)
+					await later(16 * MINUTE, async () => {
+						for (let i = 0; i < 4; i += 1) await unseen().ask(person.email)
+						expect(world.outbox.to(person.email)).toHaveLength(8)
+						const browser = unseen()
+						await browser.ask(person.email)
+						await browser.enterCode(person.email, otherThan(readMail(world.outbox.to(person.email).at(-1)).code))
+						expect((await world.reasons(person.id)).at(-1)).toBe('email_code_invalid')
+						expect(await world.value('SELECT attempt_count FROM password_login_throttles WHERE login_key_hash = ?', `${key}:codes`)).toBeNull()
+
+						await world.db.prepare('UPDATE password_login_throttles SET attempt_count = 299 WHERE login_key_hash = ?').bind(key).run()
+						const [last, late] = [await world.person(), await world.person()]
+						await unseen().ask(last.email)
+						expect(world.outbox.to(last.email)).toHaveLength(1)
+						await unseen().ask(late.email)
+						expect(world.outbox.to(late.email)).toHaveLength(0)
+						await world.browser().ask(late.email)
+						expect(world.outbox.to(late.email)).toHaveLength(1)
+					})
+				} finally {
+					await clear()
+				}
+			})
+
+			test('a hundred wrong codes a day close the code to one client, whomever they are for, and not to others, a known browser or the link', async () => {
+				const world = await mailWorld(engine)
+				const address = '198.51.100.9'
+				const key = `${await hashToken(`email-sign-in:client:${address}`)}:codes`
+				const asked = async (from: string | undefined) => {
+					const person = await world.person()
+					const browser = world.browser(from === undefined ? {} : { address: from })
+					await browser.ask(person.email)
+					return { person, browser, mail: readMail(world.outbox.to(person.email).at(-1)) }
+				}
+				const known = await asked(address)
+				expect(signedIn(await known.browser.enterCode(known.person.email, known.mail.code))).toBe(true)
+				// A right one counts for nothing.
+				expect(await world.value('SELECT attempt_count FROM password_login_throttles WHERE login_key_hash = ?', key)).toBeNull()
+
+				const first = await asked(address)
+				await first.browser.enterCode(first.person.email, otherThan(first.mail.code))
+				await world.db.prepare('UPDATE password_login_throttles SET attempt_count = 99 WHERE login_key_hash = ?').bind(key).run()
+				await first.browser.enterCode(first.person.email, otherThan(first.mail.code))
+				expect(await world.reasons(first.person.id)).toEqual(['email_code_invalid', 'email_code_invalid'])
+				const next = await asked(address)
+				expect(signedIn(await next.browser.enterCode(next.person.email, next.mail.code))).toBe(false)
+				expect(await world.reasons(next.person.id)).toEqual(['email_code_throttled'])
+				// The refused try is the client's and not the address', and the link does not ask.
+				expect(
+					await world.value(
+						'SELECT attempt_count FROM password_login_throttles WHERE login_key_hash = ?',
+						`${await emailAddressHash(next.person.email)}:codes`,
+					),
+				).toBeNull()
+				expect(signedIn(await next.browser.open(next.mail.token))).toBe(true)
+
+				const elsewhere = await asked(undefined)
+				expect(signedIn(await elsewhere.browser.enterCode(elsewhere.person.email, elsewhere.mail.code))).toBe(true)
+				await known.browser.ask(known.person.email)
+				const again = readMail(world.outbox.to(known.person.email).at(-1))
+				expect(signedIn(await known.browser.enterCode(known.person.email, again.code))).toBe(true)
+			})
+
+			test('a code one too many looks like a wrong one, so it does not say that somebody else tried', async () => {
+				const world = await mailWorld(engine)
+				const person = await world.person()
+				const answer = async (at: number, spent: number) =>
+					later(at * MINUTE, async () => {
+						const browser = world.browser()
+						await browser.ask(person.email)
+						const { code } = readMail(world.outbox.to(person.email).at(-1))
+						await world.db.prepare('UPDATE password_login_throttles SET attempt_count = ? WHERE login_key_hash = ?')
+							.bind(spent, `${await emailAddressHash(person.email)}:codes`).run()
+						return visible(await browser.enterCode(person.email, spent === 20 ? code : otherThan(code)))
+					})
+				const wrong = await answer(0, 0)
+				const tooMany = await answer(1, 20)
+				expect(await world.reasons(person.id)).toEqual(['email_code_invalid', 'email_code_throttled'])
+				expect(tooMany).toEqual(wrong)
+				expect(wrong.body).toContain('role="alert"')
+			})
+
 			test("made-up addresses do not spend the installation's mails, and a full installation sends none but to a known browser", async () => {
 				const world = await mailWorld(engine)
 				const key = await hashToken('email-sign-in:installation')
@@ -516,7 +677,7 @@ for (const engine of mailEngines('email-sign-in.test.ts')) {
 				const guess = async (browser: Browser) => {
 					await browser.ask(person.email)
 					const mail = readMail(world.outbox.to(person.email).at(-1))
-					return { browser, mail, wrong: mail.code === '000000' ? '000001' : '000000' }
+					return { browser, mail, wrong: otherThan(mail.code) }
 				}
 				for (let i = 0; i < 4; i += 1) {
 					const { browser, wrong } = await guess(world.browser())
@@ -543,7 +704,7 @@ for (const engine of mailEngines('email-sign-in.test.ts')) {
 					// On somebody else's computer, so that no browser gets a count of its own.
 					await browser.ask(person.email, { ephemeral: '1' })
 					const { code } = readMail(world.outbox.to(person.email).at(-1))
-					for (let n = 0; n < wrongFirst; n += 1) await browser.enterCode(person.email, code === '000000' ? '000001' : '000000')
+					for (let n = 0; n < wrongFirst; n += 1) await browser.enterCode(person.email, code === '00000000' ? '00000001' : '00000000')
 					return browser.enterCode(person.email, code)
 				}
 				expect(signedIn(await enter(0))).toBe(true)
@@ -611,7 +772,7 @@ for (const engine of mailEngines('email-sign-in.test.ts')) {
 				expect(message?.subject).toBe('Vstup do Portál')
 				expect(message?.text).toContain('Odkaz: https://iam.example.test/auth/email/open?app=')
 				expect(message?.html).toContain('Přihlásit se')
-				expect(readMail(message).code).toHaveLength(6)
+				expect(readMail(message).code).toHaveLength(8)
 
 				// The time it names is the attempt's, however long the work after the answer took.
 				const asked = Math.ceil(Date.now() / MINUTE) * MINUTE
@@ -653,7 +814,7 @@ for (const engine of mailEngines('email-sign-in.test.ts')) {
 					const [message, ...more] = world.outbox.to(person.email)
 					expect(more).toEqual([])
 					expect(() => readMail(message)).toThrow()
-					expect(`${message?.subject}${message?.text}${message?.html}`).not.toMatch(/token=|\b[0-9]{6}\b/)
+					expect(`${message?.subject}${message?.text}${message?.html}`).not.toMatch(/token=|[0-9]{4} [0-9]{4}/)
 					expect(message?.text.includes('single sign-on')).toBe(kind === 'internal')
 				}
 			})

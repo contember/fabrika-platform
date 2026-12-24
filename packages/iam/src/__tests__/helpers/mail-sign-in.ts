@@ -207,9 +207,9 @@ export interface MailedSignIn {
 /** What a sign-in mail holds. Throws for a mail that is none. */
 export function readMail(message: EmailMessage | undefined): MailedSignIn {
 	const link = /https:\/\/iam\.example\.test\/auth\/email\/open\S*#token=([A-Za-z0-9_-]{43})/.exec(message?.text ?? '')
-	const code = /\b([0-9]{6})\b/.exec((message?.text ?? '').replace(link?.[0] ?? '', ''))
+	const code = /\b([0-9]{4}) ([0-9]{4})\b/.exec((message?.text ?? '').replace(link?.[0] ?? '', ''))
 	if (link === null || code === null) throw new Error(`no link and code in the mail '${message?.subject}'`)
-	return { link: link[0], token: link[1] ?? '', code: code[1] ?? '' }
+	return { link: link[0], token: link[1] ?? '', code: `${code[1]}${code[2]}` }
 }
 
 /** One browser on IAM's host. */
