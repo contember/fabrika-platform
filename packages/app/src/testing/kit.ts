@@ -1170,6 +1170,6 @@ export function bootTestKit<C extends AnyContract>(
 		}),
 		standIn,
 		callerOf: (value) => [...memberships.keys()].find((caller) => caller === value),
-		runScheduledJob: (name, runOptions) => call(() => application.jobs.run(name, runOptions)),
+		runScheduledJob: (name, runOptions) => call(async () => await application.jobs.run(name, runOptions)),
 	}
 }
