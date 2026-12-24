@@ -12,6 +12,7 @@
 import {
 	FABRIKA_HOP_HEADERS,
 	IAM_PROXY_SECRET_VARIABLE,
+	LIVE_SOCKET_PATH,
 	LOCALE_COOKIE,
 	PROXY_SECRET_HEADER,
 	proxySecretVariable,
@@ -19,6 +20,7 @@ import {
 } from '@fabrika/auth-core'
 import {
 	CLIENT_ADDRESS_HEADER,
+	DECIDED_AT_HEADER,
 	DELEGATION_HEADER,
 	ENDPOINT_HEADER,
 	errorPage,
@@ -287,6 +289,7 @@ describe('the per-app chain is fail-closed by construction', () => {
 							CLIENT_ADDRESS_HEADER,
 							ENDPOINT_HEADER,
 							DELEGATION_HEADER,
+							DECIDED_AT_HEADER,
 							PROXY_SECRET_HEADER,
 							RELAY_STEP_HEADER,
 							REQUEST_ID_HEADER,
@@ -600,8 +603,8 @@ describe('a contract app — the endpoint table', () => {
 		expect(first.request?.delete).toContain(DELEGATION_HEADER)
 	})
 
-	test('the endpoint and the delegation grant are copied back only from a 2xx, and only when set', () => {
-		for (const header of [ENDPOINT_HEADER, DELEGATION_HEADER]) {
+	test('the endpoint, the delegation grant and the time of the decision are copied back only from a 2xx, and only when set', () => {
+		for (const header of [ENDPOINT_HEADER, DELEGATION_HEADER, DECIDED_AT_HEADER]) {
 			expect(copies).toContainEqual({
 				match: [{ not: [{ vars: { [placeholder(header)]: [''] } }] }],
 				handle: [{ handler: 'headers', request: { set: { [header]: [placeholder(header)] } } }],
@@ -988,6 +991,33 @@ describe('a contract app — the response headers', () => {
 			match: undefined,
 			handle: files[0]?.handle.filter((_, index) => index !== 1),
 		})
+	})
+
+	test('a live row gets the one route whose 101 keeps the headers of its handshake (ADR-0105)', () => {
+		const live = endpointRow({
+			id: '__fabrika.live.socket',
+			kind: 'live',
+			method: 'GET',
+			path: LIVE_SOCKET_PATH,
+			callers: ['human'],
+			requirement: { kind: 'member' },
+			admission: null,
+		})
+		const stepsOf = (endpoints: ContractProxyApp['endpoints']) =>
+			rawSubrouteOf(defined(buildCaddyConfig({ apps: [{ ...contract, endpoints }] }, OPTIONS).apps.http.servers['proxy']?.routes[0])).routes
+		const without = stepsOf([download])
+		const withLive = stepsOf([download, live])
+		const route = withLive[without.length - 2]
+		expect(route?.match).toEqual([{ header: { [ENDPOINT_HEADER]: ['__fabrika.live.socket@*'] } }])
+		expect(route?.terminal).toBe(true)
+		const answer = { set: policyValues(policy), delete: REMOVED }
+		expect(route?.handle.slice(0, 2)).toEqual([
+			{ handler: 'headers', response: { require: { status_code: [100, 102, 103] }, delete: ['*'] } },
+			{ handler: 'headers', response: { require: { status_code: [101] }, ...answer } },
+		])
+		expect(upstreamOf(route).headers).toEqual({ request: defined(upstreamOf(without.at(-1)).headers?.request), response: answer })
+		// Every other route is what it is without the row, so a 101 of any other endpoint still loses its headers.
+		expect(withLive.filter((step) => step !== route)).toEqual(without)
 	})
 
 	test('an app without a download endpoint has no file route', () => {

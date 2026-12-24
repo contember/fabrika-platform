@@ -20,6 +20,12 @@ export const FABRIKA_TOKEN_KEYS = 'FABRIKA_TOKEN_KEYS'
  * sender still signs older subscriptions with. Written only for a contract that declares notifications.
  */
 export const FABRIKA_PUSH_KEYS = 'FABRIKA_PUSH_KEYS'
+/**
+ * The keys an environment signs with what an open page may hear about (ADR-0105): 32 random bytes each, base64url
+ * without padding, joined by `,`, the signing key first, then each retired key that grants still in use were signed
+ * with. Written only for a contract that declares realtime.
+ */
+export const FABRIKA_LIVE_KEYS = 'FABRIKA_LIVE_KEYS'
 /** The environment's canonical origin (`https://crm.example`), which `ctx.url` builds absolute links on. */
 export const FABRIKA_APP_ORIGIN = 'FABRIKA_APP_ORIGIN'
 /** The digests of the environment's ops keys, which the object checks Control's key against (`parseOpsKeyDigests`, ADR-0069). */
@@ -140,6 +146,7 @@ export const FRAMEWORK_VARIABLE_NAMES = [
 	FABRIKA_SOURCE_MAP_UPLOAD_KEY,
 	FABRIKA_TOKEN_KEYS,
 	FABRIKA_PUSH_KEYS,
+	FABRIKA_LIVE_KEYS,
 	FABRIKA_APP_ORIGIN,
 	FABRIKA_OPS_KEY_DIGESTS,
 	FABRIKA_EGRESS_REFUSED_HOSTS,
