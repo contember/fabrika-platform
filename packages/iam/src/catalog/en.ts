@@ -42,6 +42,27 @@ export const en: Catalog = {
 			invalidText: 'It expired, you have used it already, or we sent a newer one.',
 			requestNew: 'Send a new link',
 		},
+		enterInvitation: {
+			openText: 'Opening the invitation.',
+			openNoScript: 'The invitation cannot be opened without JavaScript. Allow it, or open the link in another browser.',
+			title: (appName) => (appName === null ? 'Invitation' : `Invitation to ${appName}`),
+			greeting: ({ name, company, appName }) => {
+				const access = `${company === null ? 'You have' : `${company} has`} access ready${appName === null ? ' here' : ` in ${appName}`}.`
+				return `Hello${name === null ? '' : `, ${name}`}. ${access}`
+			},
+			enterAs: (address) => `You enter as ${address}. You need no password.`,
+			enter: 'Enter',
+			haveAccountTitle: 'You already have an account here',
+			haveAccountText: (address) => `We will send a sign-in link and a code to ${address}. Signing in accepts the invitation too.`,
+			usedTitle: 'You have already used this invitation',
+			usedText: 'A sign-in link lets you in. We will send it to the address the invitation was for.',
+			endedText: 'It expired, or we sent a newer one. If a new one does not arrive, ask the person who invited you for another invitation.',
+			otherAccountText: (address) => `The invitation is for ${address}, and this browser is signed in with another account.`,
+			signOutAndContinue: 'Sign out and continue',
+			notAcceptedTitle: 'The invitation was not accepted',
+			notAcceptedText: 'You are signed in. Open the link in the invitation once more.',
+			goOn: 'Continue',
+		},
 		chooseAccount: {
 			title: (appName) => (appName === null ? 'Continue to the application' : `Continue to ${appName}`),
 			signedInAs: 'You are signed in as',

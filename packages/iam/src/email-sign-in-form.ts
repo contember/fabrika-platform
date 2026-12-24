@@ -22,11 +22,12 @@ export interface EmailSignInDestination {
 	readonly origin: string | null
 }
 
-/** Whose mailbox a request asks for: typed, the person this browser already signed in, or the one an old link was for. */
+/** Whose mailbox a request asks for: typed, the person this browser already signed in, or the one an old link or an invitation was for. */
 export type RequestedAddress =
 	| { readonly kind: 'typed'; readonly email: string }
 	| { readonly kind: 'known' }
 	| { readonly kind: 'link'; readonly token: string }
+	| { readonly kind: 'invitation'; readonly token: string }
 
 /** The hidden fields that ask for the same mail again; a null `address` leaves it to the form's own field. */
 export function requestFields(
@@ -39,6 +40,7 @@ export function requestFields(
 	if (address?.kind === 'typed') fields.push(['email', address.email])
 	if (address?.kind === 'known') fields.push(['known', '1'])
 	if (address?.kind === 'link') fields.push(['token', address.token])
+	if (address?.kind === 'invitation') fields.push(['invitation', address.token])
 	if (notMyComputer) fields.push(['ephemeral', '1'])
 	return fields.map(([name, value]) => `<input type="hidden" name="${name}" value="${escapeHtml(value)}">`).join('')
 }

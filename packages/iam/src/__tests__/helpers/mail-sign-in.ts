@@ -6,6 +6,7 @@ import type { EmailDeliveryResult, EmailMessage, EmailSender } from '@fabrika/em
 import { type SqlDatabase, type SqlQueryResult, type SqlRunResult, type SqlStatement, uuidv7 } from '@fabrika/platform'
 import { afterAll, beforeAll } from 'bun:test'
 import { handleAuth } from '../../auth/routes'
+import type { DataKeyring } from '../../data-key'
 import { createIamRepositories, type PrincipalRow, type SqlDialect } from '../../db'
 import type { EmailSignInConfig } from '../../email-sign-in-config'
 import type { RequestContext } from '../../env'
@@ -13,6 +14,7 @@ import { exchangeAuthCode } from '../../handoff'
 import { pkceChallenge, randomToken } from '../../oidc'
 import type { Services } from '../../services'
 import { mintToken } from '../../tokens'
+import { generateTotpSecret, totpCode, totpStep } from '../../totp'
 import { createHarness, makeServicesFor, type MakeServicesOptions, TEST_SIGNING_ENV, TestSqlDatabase } from './harness'
 import { createPostgres, hasPostgres, type PostgresFixture, skipReason } from './postgres'
 
@@ -191,11 +193,13 @@ export async function mailWorld(engine: MailEngine, options: MailWorldOptions = 
 	}
 }
 
-interface BrowserSettings {
+export interface BrowserSettings {
 	readonly services?: Services
 	readonly userAgent?: string
 	/** The address the ingress saw; each browser has its own by default. */
 	readonly address?: string | null
+	/** The country Cloudflare says a request came from (`request.cf.country`); none elsewhere. */
+	readonly country?: string
 }
 
 export interface MailedSignIn {
@@ -236,6 +240,7 @@ export class Browser {
 			},
 			...(form === undefined ? {} : { body: new URLSearchParams(form) }),
 		})
+		if (this.settings.country !== undefined) Object.defineProperty(request, 'cf', { value: { country: this.settings.country } })
 		const response = await handleAuth(request, this.services, TEST_SIGNING_ENV, this.work, this.address)
 		for (const header of response.headers.getSetCookie()) {
 			const [pair = '', ...attributes] = header.split('; ')
@@ -295,6 +300,30 @@ export async function visit(services: Services, session: string, app: string = A
 	const outcome = await mintToken(services, TEST_SIGNING_ENV, { app, session, requestId: uuidv7() })
 	await outcome.visit?.()
 	return outcome.result.ok
+}
+
+/** Give a person a confirmed second factor, and return its secret. `world` must hold `keyring`. */
+export async function confirmSecondFactor(world: MailWorld, keyring: DataKeyring, person: PrincipalRow): Promise<Uint8Array<ArrayBuffer>> {
+	const secret = generateTotpSecret()
+	const sealed = await keyring.seal(person.id, secret)
+	await world.repositories.secondFactors.begin(person.id, sealed)
+	await world.repositories.secondFactors.confirm(
+		{ principalId: person.id, ciphertext: sealed.ciphertext, step: totpStep(Date.now() / 1000) - 2, recoveryCodeHashes: [] },
+		{
+			requestId: 'seed',
+			principalId: person.id,
+			principalLabel: person.id,
+			app: 'propustka',
+			action: 'iam.second_factor.enrol',
+			resourceType: 'principal',
+		},
+	)
+	return secret
+}
+
+/** The code of a second factor's secret now, as its app shows it. */
+export function secondFactorCode(secret: Uint8Array<ArrayBuffer>): Promise<string> {
+	return totpCode(secret, totpStep(Date.now() / 1000))
 }
 
 /** The `Set-Cookie` of `name` in a response, attributes included, or null. */

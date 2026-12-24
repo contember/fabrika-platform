@@ -35,6 +35,8 @@ export interface InvitationRow {
 	acceptance_id: string | null
 	revoked_at: number | null
 	created_at: number
+	/** The invited person's name as the inviting application gave it (plain text), or NULL. */
+	recipient_name: string | null
 	/** The invited person's company as the inviting application names it (plain text), or NULL. */
 	company_label: string | null
 	/** The inviter's personal message (plain text), or NULL. */
@@ -126,6 +128,7 @@ export interface InviterCheck {
 export interface NewPrincipalEvents {
 	readonly principal: AuditEventInput
 	readonly acceptance: AuditEventInput
+	/** Written only for a person who gets a password. */
 	readonly password: AuditEventInput
 }
 
@@ -469,6 +472,7 @@ export class MembershipRepository {
 		email: string
 		invitedBy: string
 		expiresAt: number
+		recipientName?: string | null
 		companyLabel?: string | null
 		message?: string | null
 		locale?: string | null
@@ -478,8 +482,9 @@ export class MembershipRepository {
 		const key = [input.app, input.scope.type, input.scope.value, input.roleKey, input.email]
 		const opened = this.writer.changed([{
 			sql: `INSERT INTO membership_invitations
-					(id, token_hash, app, scope_type, scope_value, role_key, email, invited_by, expires_at, created_at, company_label, message, locale)
-				VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+					(id, token_hash, app, scope_type, scope_value, role_key, email, invited_by, expires_at, created_at, recipient_name, company_label,
+						message, locale)
+				VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 				ON CONFLICT (app, scope_type, scope_value, role_key, email) WHERE accepted_at IS NULL AND revoked_at IS NULL DO NOTHING
 				RETURNING *`,
 			binds: [
@@ -489,6 +494,7 @@ export class MembershipRepository {
 				input.invitedBy,
 				input.expiresAt,
 				now,
+				input.recipientName ?? null,
 				input.companyLabel ?? null,
 				input.message ?? null,
 				input.locale ?? null,
@@ -519,24 +525,59 @@ export class MembershipRepository {
 
 	/**
 	 * Give an open invitation a new link and a new lifetime (a resend): the old token's hash is replaced, so its link
-	 * stops working. A label, message or locale the call names replaces the stored one; NULL keeps it. Answers the
+	 * stops working. A name, label, message or locale the call names replaces the stored one; NULL keeps it. Answers the
 	 * invitation when it was still open, and `audit` is written exactly then.
 	 */
 	async rotateInvitation(
-		input: { id: string; tokenHash: string; expiresAt: number; companyLabel: string | null; message: string | null; locale: string | null },
+		input: {
+			id: string
+			tokenHash: string
+			expiresAt: number
+			recipientName: string | null
+			companyLabel: string | null
+			message: string | null
+			locale: string | null
+		},
 		audit?: AuditEventInput,
 	): Promise<InvitationRow | null> {
 		const now = unixNow()
 		const rotate: SqlChange = {
 			sql: `UPDATE membership_invitations
-				SET token_hash = ?, expires_at = ?, company_label = COALESCE(?, company_label), message = COALESCE(?, message),
-					locale = COALESCE(?, locale)
+				SET token_hash = ?, expires_at = ?, recipient_name = COALESCE(?, recipient_name), company_label = COALESCE(?, company_label),
+					message = COALESCE(?, message), locale = COALESCE(?, locale)
 				WHERE id = ? AND accepted_at IS NULL AND revoked_at IS NULL AND expires_at > ?
 				RETURNING *`,
-			binds: [input.tokenHash, input.expiresAt, input.companyLabel, input.message, input.locale, input.id, now],
+			binds: [input.tokenHash, input.expiresAt, input.recipientName, input.companyLabel, input.message, input.locale, input.id, now],
 		}
 		const [rotated] = await this.writer.run<InvitationRow>([rotate], audit)
 		return rotated ?? null
+	}
+
+	/**
+	 * Give an open invitation a new link, because its mailbox asked to sign in (ADR-0102): nothing else about it changes, its
+	 * expiry included, and the link it replaces stops working. Null when another link replaced that one first, or the
+	 * invitation is no longer open.
+	 */
+	async replaceInvitationLink(invitation: InvitationRow, tokenHash: string, audit: AuditEventInput): Promise<InvitationRow | null> {
+		const replace: SqlChange = {
+			sql: `UPDATE membership_invitations SET token_hash = ?
+				WHERE id = ? AND token_hash = ? AND accepted_at IS NULL AND revoked_at IS NULL AND expires_at > ?
+				RETURNING *`,
+			binds: [tokenHash, invitation.id, invitation.token_hash, unixNow()],
+		}
+		const [replaced] = await this.writer.run<InvitationRow>([replace], audit)
+		return replaced ?? null
+	}
+
+	/** The open invitations of a normalized mailbox, newest first, `app`'s before the others, at most `limit`. */
+	async listOpenInvitationsFor(email: string, app: string | null, limit: number): Promise<InvitationRow[]> {
+		const { results } = await this.db
+			.prepare(`SELECT * FROM membership_invitations
+				WHERE email = ? AND accepted_at IS NULL AND revoked_at IS NULL AND expires_at > ?
+				ORDER BY CASE WHEN app = ? THEN 0 ELSE 1 END, created_at DESC, id DESC LIMIT ?`)
+			.bind(email, unixNow(), app ?? '', limit)
+			.all<InvitationRow>()
+		return results
 	}
 
 	async getInvitationByHash(tokenHash: string): Promise<InvitationRow | null> {
@@ -665,8 +706,8 @@ export class MembershipRepository {
 	/**
 	 * Accept an invitation to a role declared external for a mailbox no principal holds, creating its principal, in ONE
 	 * transaction: an `external` user labelled with the invited address, active, with its mailbox claimed; the
-	 * acceptance and its grant as `acceptInvitation` writes them; an enabled password account holding `password`; and the
-	 * three records. After the inviter's locks (`checkedAuthority`), the new principal's row is the first of its rows
+	 * acceptance and its grant as `acceptInvitation` writes them; an enabled password account holding `password`, or
+	 * without one the permission to sign in by mail and no password account at all (ADR-0102); and their records. After the inviter's locks (`checkedAuthority`), the new principal's row is the first of its rows
 	 * written, as every writer of a principal's rows starts at it (`principalLockStatements`); nobody else sees it before
 	 * the commit.
 	 *
@@ -678,7 +719,7 @@ export class MembershipRepository {
 	 * mailbox, which rolls the batch back: `account_exists`.
 	 */
 	async acceptAsNewPrincipal(
-		input: { readonly invitation: InvitationRow; readonly inviter: InviterCheck; readonly password: StoredPasswordHash },
+		input: { readonly invitation: InvitationRow; readonly inviter: InviterCheck; readonly password: StoredPasswordHash | null },
 		events: (principalId: string) => NewPrincipalEvents,
 	): Promise<NewPrincipalAcceptance> {
 		const { invitation, password } = input
@@ -695,8 +736,8 @@ export class MembershipRepository {
 		const eligible = eligibleGrantBinds({ principalId, app: invitation.app, roleKey: invitation.role_key })
 		const accepted = `EXISTS (SELECT 1 FROM membership_invitations WHERE id = ? AND acceptance_id = ?)`
 		const create = this.writer.changed([{
-			sql: `INSERT INTO principals (id, type, external_id, email, label, activated_at, created_at, affiliation, locale)
-				SELECT ?, 'user', NULL, ?, ?, ?, ?, 'external', ?
+			sql: `INSERT INTO principals (id, type, external_id, email, label, activated_at, created_at, affiliation, locale, email_sign_in_at)
+				SELECT ?, 'user', NULL, ?, ?, ?, ?, 'external', ?, ?
 				WHERE EXISTS (
 						SELECT 1 FROM membership_invitations
 						WHERE id = ? AND token_hash = ? AND accepted_at IS NULL AND revoked_at IS NULL AND expires_at > ?)
@@ -710,6 +751,7 @@ export class MembershipRepository {
 				now,
 				now,
 				invitation.locale,
+				password === null ? now : null,
 				invitation.id,
 				invitation.token_hash,
 				now,
@@ -747,15 +789,17 @@ export class MembershipRepository {
 				acceptanceId,
 				...eligible,
 			)
-		const account = this.db
-			.prepare(`INSERT INTO password_accounts (principal_id, state, created_at, updated_at) SELECT ?, 'enabled', ?, ? WHERE ${accepted}`)
-			.bind(principalId, now, now, invitation.id, acceptanceId)
-		const credential = this.writer.changed([{
+		const account = password === null ? [] : [
+			this.db
+				.prepare(`INSERT INTO password_accounts (principal_id, state, created_at, updated_at) SELECT ?, 'enabled', ?, ? WHERE ${accepted}`)
+				.bind(principalId, now, now, invitation.id, acceptanceId),
+		]
+		const credential = password === null ? [] : this.writer.changed([{
 			sql: `INSERT INTO password_credentials (principal_id, algorithm, parameters, salt, password_hash, created_at, updated_at)
 				SELECT ?, ?, ?, ?, ?, ?, ? WHERE ${accepted}
 				RETURNING principal_id`,
 			binds: [principalId, password.algorithm, password.parameters, password.salt, password.passwordHash, now, now, invitation.id, acceptanceId],
-		}], recorded.password)
+		}], recorded.password).statements
 		// No principal without the grant it was created for: this NOT NULL violation rolls the batch back, principal included.
 		const guard = this.db
 			.prepare(`INSERT INTO contract_apps (app, created_at) SELECT ?, NULL
@@ -772,7 +816,7 @@ export class MembershipRepository {
 				invitation.scope_type,
 				invitation.scope_value,
 			)
-		const statements = [...authority.locks, ...create.statements, claim, ...accept.statements, grant, account, ...credential.statements, guard]
+		const statements = [...authority.locks, ...create.statements, claim, ...accept.statements, grant, ...account, ...credential, guard]
 		let results: SqlQueryResult<{ id: string }>[]
 		try {
 			results = await this.db.batch<{ id: string }>(statements)

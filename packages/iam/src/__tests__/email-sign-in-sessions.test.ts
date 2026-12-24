@@ -681,7 +681,7 @@ for (const engine of mailEngines('email-sign-in-sessions.test.ts')) {
 				await inside.open((await mailTo(inside)).token)
 				const { session } = await inside.enter()
 				expect(await visit(world.services, session)).toBe(true)
-				const secret = await enrolFactor(world, keyring, person.id)
+				const secret = await confirmSecondFactor(world, keyring, person)
 				const underWay = world.browser()
 				expect(setCookie(await underWay.open((await mailTo(underWay)).token), SECOND_FACTOR_COOKIE)).not.toBeNull()
 				const waiting = world.browser()
@@ -692,7 +692,7 @@ for (const engine of mailEngines('email-sign-in-sessions.test.ts')) {
 				// Permitted again, none of it comes back to life.
 				await permit(person.id)
 				expect([kind, await visit(world.services, session)]).toEqual([kind, false])
-				const finished = await underWay.send('/auth/second-factor', { code: await totpCode(secret, totpStep(Date.now() / 1000)) })
+				const finished = await underWay.send('/auth/second-factor', { code: await secondFactorCode(secret) })
 				expect([kind, setCookie(finished, SESSION_COOKIE)]).toEqual([kind, null])
 				for (const answer of [await waiting.enterCode(person.email, mail.code), await waiting.open(mail.token)]) {
 					expect([kind, setCookie(answer, SESSION_COOKIE), setCookie(answer, SECOND_FACTOR_COOKIE)]).toEqual([kind, null, null])

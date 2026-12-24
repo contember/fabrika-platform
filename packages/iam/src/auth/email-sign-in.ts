@@ -17,7 +17,7 @@ import {
 import { maySignInByEmail } from '../auth'
 import { catalogFor } from '../catalog'
 import { clientLabel } from '../client-label'
-import type { AuditEventInput, EmailSignInAttemptRow, EmailSignInProof, PrincipalRow } from '../db'
+import type { AuditEventInput, EmailSignInAttemptRow, EmailSignInProof, InvitationRow, PrincipalRow } from '../db'
 import { emailAddressHash, emailFieldSchema } from '../email-identity'
 import { EMAIL_START_PATH, type EmailSignInDestination, maskedAddress, OTHER_ADDRESS_PARAM, type RequestedAddress } from '../email-sign-in-form'
 import {
@@ -31,6 +31,7 @@ import {
 } from '../email-sign-in-pages'
 import type { RequestContext } from '../env'
 import { normalizeOrigin, resolveReturnUrl } from '../handoff'
+import { invitationOfLink, isOpenInvitation, reofferableInvitation, reofferInvitation } from '../membership'
 import { EMAIL_SEND_DEADLINE_MS, renderEmail } from '../messages'
 import { randomToken } from '../oidc'
 import { authFailurePage, loginPage, type LoginPageEmail } from '../password-pages'
@@ -126,16 +127,16 @@ async function handleStart(context: Context): Promise<Response> {
 	if (!sameOrigin(request, services.config)) return crossOrigin(context)
 	const form = await readForm(request)
 	if (form === null) return malformedForm(context)
-	const { presentation, destination } = await readDestination(services, form.get('app'), form.get('redirect'), { request })
+	const asked = readAddress(form)
+	const invitation = asked?.kind === 'invitation' ? await invitationOfLink(services, asked.token) : null
+	// A sign-in for an invitation goes where the invitation does, whatever the form says.
+	const { presentation, destination } = invitation === null
+		? await readDestination(services, form.get('app'), form.get('redirect'), { request })
+		: await readDestination(services, invitation.app, null, { request, locale: invitation.locale })
 	const notMyComputer = form.get('ephemeral') === '1'
 	const device = await readKnownDevice(env, request)
 	const person = await knownPerson(services, device)
-	const asked = readAddress(form)
-	const email = asked === null ? null : asked.kind === 'typed'
-		? asked.email
-		: asked.kind === 'known'
-		? person?.email ?? null
-		: await linkOwner(services, asked.token)
+	const email = asked === null ? null : await askedMailbox(services, asked, { person, invitation })
 	// Not an address, a browser that no longer knows its person, or a link too old to say whose it was: ask for the address.
 	if (asked === null || email === null) {
 		return loginPage({
@@ -174,6 +175,7 @@ async function handleStart(context: Context): Promise<Response> {
 		locale: presentation.personLocale,
 		clientLabel: clientLabel(request.headers.get('User-Agent')),
 		ephemeral: notMyComputer,
+		invitationId: invitation !== null && isOpenInvitation(invitation) ? invitation.id : null,
 		expiresAt,
 	})
 	ctx.waitUntil(afterAnswer(context, () => deliver(context, { id, token, email, presentation, expiresAt, exempt: ownLimit !== null })))
@@ -223,8 +225,9 @@ function clientKey(clientAddress: string | null): Promise<string> {
 
 /**
  * After the answer: find the person and send what they may have. A person the method is on for gets the link and the code; a
- * known one who signs in another way is told which way; nobody and a disabled person get nothing. A mail that does not go
- * out leaves its row in `auth_log`, which an administrator reads; the person sees the same page either way.
+ * known one who signs in another way is told which way; a mailbox nobody here holds gets its open invitation again; nobody
+ * else gets anything. A mail that does not go out leaves its row in `auth_log`, which an administrator reads; the person
+ * sees the same page either way.
  */
 async function deliver(
 	context: Context,
@@ -239,6 +242,7 @@ async function deliver(
 ): Promise<void> {
 	const { services, env } = context
 	const lookup = await services.repositories.passwords.lookupActionUser(input.email)
+	if (lookup.status === 'missing') return deliverInvitation(context, input)
 	if (lookup.status !== 'found' || lookup.principal.disabled_at !== null) return
 	const { principal, account } = lookup
 	const { emailSignIn } = services.repositories
@@ -280,6 +284,32 @@ async function deliver(
 		// A provider's error may carry the address or the message.
 		console.error('A sign-in mail could not be sent')
 		await record(context, principal.id, 'email_send_failed')
+	}
+}
+
+/**
+ * Send a mailbox nobody here holds its open invitation again, when accepting it would let them in by mail. The limit is
+ * charged before the link is replaced: a mail that may not go out leaves the one the person has working. No browser knows
+ * a person that is not there, so none is exempt from it.
+ */
+async function deliverInvitation(
+	context: Context,
+	input: { readonly email: string; readonly presentation: AppPresentation },
+): Promise<void> {
+	const { services } = context
+	const offer = await reofferableInvitation(services, input.email, input.presentation.app)
+	if (offer === null) return
+	if (await attemptBlocked(services, await hashToken(INSTALLATION_KEY), INSTALLATION_MAILS)) {
+		return record(context, null, 'email_start_throttled')
+	}
+	const message = await reofferInvitation(services, offer, context.requestId)
+	if (message === null) return
+	try {
+		if (services.email === null) throw new Error('no transport')
+		await services.email.send(message, AbortSignal.timeout(EMAIL_SEND_DEADLINE_MS))
+	} catch {
+		console.error('An invitation could not be sent again')
+		await record(context, null, 'email_send_failed')
 	}
 }
 
@@ -502,6 +532,7 @@ async function signIn(
 		attemptId: attempt.id,
 		app: input.destination.app,
 		brand: input.presentation.brand,
+		invitationId: attempt.invitation_id,
 	})
 }
 
@@ -531,9 +562,29 @@ async function readDestination(
 function readAddress(form: URLSearchParams): RequestedAddress | null {
 	const token = form.get('token')
 	if (token !== null) return TOKEN.test(token) ? { kind: 'link', token } : null
+	const invitation = form.get('invitation')
+	if (invitation !== null) return TOKEN.test(invitation) ? { kind: 'invitation', token: invitation } : null
 	if (form.get('known') === '1') return { kind: 'known' }
 	const email = emailFieldSchema.safeParse(form.get('email'))
 	return email.success ? { kind: 'typed', email: email.data } : null
+}
+
+/** The mailbox a request names, or null when it no longer names one. `invitation` is the one its token is for. */
+async function askedMailbox(
+	services: Services,
+	asked: RequestedAddress,
+	known: { readonly person: PrincipalRow | null; readonly invitation: InvitationRow | null },
+): Promise<string | null> {
+	switch (asked.kind) {
+		case 'typed':
+			return asked.email
+		case 'known':
+			return known.person?.email ?? null
+		case 'link':
+			return linkOwner(services, asked.token)
+		case 'invitation':
+			return known.invitation?.email ?? null
+	}
 }
 
 /** The address of the person a link was for, whether or not it still works: whoever holds it read that mailbox. */

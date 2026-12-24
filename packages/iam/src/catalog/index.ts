@@ -58,6 +58,28 @@ export interface PageText {
 		readonly invalidText: string
 		readonly requestNew: string
 	}
+	/** An invitation where people sign in by mail (ADR-0102): one button enters, and nobody chooses a password. */
+	readonly enterInvitation: {
+		/** The link's page until its script has read the token. */
+		readonly openText: string
+		readonly openNoScript: string
+		readonly title: (appName: string | null) => string
+		/** Greets the person by the name the inviting application gave; `company` is the invitation's label. */
+		readonly greeting: (input: { readonly name: string | null; readonly company: string | null; readonly appName: string | null }) => string
+		readonly enterAs: (address: string) => string
+		readonly enter: string
+		readonly haveAccountTitle: string
+		readonly haveAccountText: (address: string) => string
+		readonly usedTitle: string
+		readonly usedText: string
+		readonly endedText: string
+		readonly otherAccountText: (address: string) => string
+		readonly signOutAndContinue: string
+		/** The person is signed in, and accepting did not work for a passing reason. */
+		readonly notAcceptedTitle: string
+		readonly notAcceptedText: string
+		readonly goOn: string
+	}
 	/** A handoff a browser already signed in here may continue, or end to sign in with another account. */
 	readonly chooseAccount: {
 		readonly title: (appName: string | null) => string
