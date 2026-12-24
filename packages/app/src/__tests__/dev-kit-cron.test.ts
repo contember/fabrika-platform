@@ -47,7 +47,7 @@ test('each job knows its minutes, and runs beside a kicked run that is still goi
 	const fresh = await testDatabase({ migrations: new URL('./cloudflare-fixture/db/migrations/', import.meta.url), label: 'dev-kit-cron.test.ts' })
 	const log = spyOn(console, 'error').mockImplementation(() => {})
 	try {
-		const { kit, cronJobs } = devKit(serve(contract, { database: scoped(tables) }), { database: fresh.database })
+		const { kit, kicked, cronJobs } = devKit(serve(contract, { database: scoped(tables) }), { database: fresh.database })
 		const jobs = new Map(cronJobs().map((job) => [job.name, job]))
 		const due = (at: string) => [...jobs.values()].filter((job) => job.isDueAt(new Date(at))).map((job) => job.name)
 		expect([...jobs.values()].map((job) => [job.name, job.everyMinute])).toEqual([['deliver', true], ['nightly', false]])
@@ -63,10 +63,10 @@ test('each job knows its minutes, and runs beside a kicked run that is still goi
 		expect(await jobs.get('deliver')?.run(signal)).toEqual({ status: 'skipped' })
 		// The scheduler says it, once for many minutes; a line of the runner's own would come with each.
 		expect(log.mock.calls).toEqual([])
-		expect(ran).toEqual(['nightly'])
+		expect([ran, kicked.running()]).toEqual([['nightly'], true])
 		opened.resolve()
-		await kit.drain()
-		expect(ran).toEqual(['nightly', 'deliver'])
+		await kicked.ended()
+		expect([ran, kicked.running()]).toEqual([['nightly', 'deliver'], false])
 	} finally {
 		opened.resolve()
 		log.mockRestore()

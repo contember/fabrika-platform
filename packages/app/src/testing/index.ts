@@ -40,6 +40,7 @@ export {
 } from './dev'
 export {
 	type JobName,
+	type KickedRuns,
 	TEST_ENVIRONMENT,
 	TEST_ISSUER,
 	TEST_PUSH_KEY,
