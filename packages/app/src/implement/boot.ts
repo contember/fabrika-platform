@@ -15,6 +15,7 @@ import {
 	endpointDirectory,
 	endpointMembers,
 	type EndpointRow,
+	FABRIKA_LIVE_KEYS,
 	FABRIKA_PUSH_KEYS,
 	type IamMembershipRpc,
 	type IamTerminalRpc,
@@ -50,9 +51,18 @@ import {
 	type RelayMountDeclaration,
 	SURFACE_SECTIONS,
 } from '../contract/declaration'
-import { challengeRowId, exportBase, PUSH_INBOX_ROW_ID, PUSH_SUBSCRIPTION_ROW_ID, PUSH_WORKER_ROW_ID, spaPrefixRowId } from '../contract/defaults'
+import {
+	challengeRowId,
+	exportBase,
+	LIVE_RENEW_ROW_ID,
+	LIVE_SOCKET_ROW_ID,
+	PUSH_INBOX_ROW_ID,
+	PUSH_SUBSCRIPTION_ROW_ID,
+	PUSH_WORKER_ROW_ID,
+	spaPrefixRowId,
+} from '../contract/defaults'
 import type { AnyContract, Schema } from '../contract/define'
-import { handlerOf, kitOriginOf } from '../contract/handled'
+import { callerOf, handlerOf, kitOriginOf } from '../contract/handled'
 import { schemaFromShape } from '../contract/schema-from-shape'
 import type { RequestExecutionContext } from '../fetch'
 import { FILE_SWEEP_JOB, FILE_SWEEP_SCHEDULE, FILE_SWEEP_TIMEOUT_MS, storedFileKinds } from '../files/kinds'
@@ -68,6 +78,8 @@ import {
 } from '../jobs/report'
 import { bindJobs, type ContractJobs, type ProcessSchedule } from '../jobs/runner'
 import { environmentScrubber } from '../jobs/scrub'
+import { readLiveKeys } from '../live/grant'
+import type { LivePort } from '../live/port'
 import { hasShape } from './approved'
 import { type BrowserConfig, browserConfigs } from './browser-config'
 import { createCapabilityIssuer, requestIsReadOnly } from './capability'
@@ -103,6 +115,7 @@ import { checkContractDigest, type FrameworkVariables, type IamKeySource, isCred
 import type { ContractDatabase, ContractImplementation, ImplementationDatabase } from './implement'
 import { approvedDeclaration, approvedReach, isSiteHandler, type SiteDeclaration, siteHandler } from './invocation'
 import { declaredIssuersApproved, isolateJwks, issuerVerifiers, type JwksFetch, type JwksRegistry, jwksRegistry } from './issuers'
+import type { LiveReach } from './live-site'
 import type { ReadDirectory } from './membership'
 import type { NotifyRules } from './notify'
 import { type AdmissionOptions, InFlightShare, type ProcedureAdmission, procedureAdmission, publicShareOf } from './public'
@@ -218,6 +231,11 @@ export interface BootOptions {
 	 * notifying environment; with neither the subscription row records nothing (503). The test kit passes one.
 	 */
 	readonly pushKey?: string
+	/**
+	 * The hub of the environment's live connections (ADR-0105), which an adapter that has one supplies for a contract
+	 * with `realtime`. Without it the live rows answer 503, and the application's pages refresh by the clock.
+	 */
+	readonly live?: LivePort
 	/**
 	 * The author's own run only (`fabrika app dev`, a test that passes it to the kit): what a request's 5xx or a job
 	 * attempt threw, whole, beside the code and reason its log line names: a handler's own error, or a framework failure
@@ -544,11 +562,10 @@ function boundHandler(
 /** `ctx.caller` of a site: its table must be one of the contract's, and the site must reach data to read it. */
 function callerOfSite(
 	id: string,
-	bound: BoundHandler,
+	caller: CallerDeclaration | null,
 	artifact: ContractArtifact,
 	problems: string[],
 ): { readonly caller?: CallerDeclaration } {
-	const caller = bound.caller
 	if (caller === null) {
 		return {}
 	}
@@ -1316,7 +1333,7 @@ function bootOnce(app: ContractImplementation, options: BootOptions, binding: Bi
 						...servicesOf(bound),
 						site: servedSite(procedure.type, bound),
 						...(mount.kind === 'rpc' ? { group: true } : {}),
-						...callerOfSite(id, bound, artifact, problems),
+						...callerOfSite(id, bound.caller, artifact, problems),
 						...egressOf(bound, certificates),
 						...bindsOf(id, bound.declaration, artifact, problems),
 						...admissionOf(id, artifact, options, problems),
@@ -1377,12 +1394,14 @@ function bootOnce(app: ContractImplementation, options: BootOptions, binding: Bi
 		locate: (dimension: string, key: string, using: Session) =>
 			database === null || !owned.has(dimension) ? null : database.locate(dimension, key, using),
 	})
+	const live: LiveReach = Object.freeze({ declared: artifact.realtime === true, hub: options.live ?? null })
 	const jobs = bindJobs({
 		artifact,
 		handlers,
 		database,
 		framework,
 		notify,
+		live,
 		ownedDimensions: owned,
 		reporter: reporterFor('fabrika.jobs') ?? logReporter,
 		credentials: workloads,
@@ -1482,6 +1501,20 @@ function bootOnce(app: ContractImplementation, options: BootOptions, binding: Bi
 	} else if (artifact.notifications === true) {
 		problems.push('the contract declares notifications, and its artifact has no inbox row')
 	}
+	const rule = callerOf(app.contract)
+	const liveCaller = rule === undefined ? {} : callerOfSite(LIVE_SOCKET_ROW_ID, rule, artifact, problems)
+	for (const [id, kind] of [[LIVE_SOCKET_ROW_ID, 'live-socket'], [LIVE_RENEW_ROW_ID, 'live-renew']] as const) {
+		const row = rows.get(id)
+		if (isCredentialed(row) && row.source.kind === 'live') {
+			endpoints.set(id, { kind, row, ...liveCaller })
+		} else if (artifact.realtime === true) {
+			problems.push(`the contract declares realtime, and its artifact has no row '${id}'`)
+		}
+	}
+	const liveKeys = readLiveKeys(options.environment.framework[FABRIKA_LIVE_KEYS], problems)
+	if (live.declared && live.hub !== null && liveKeys === null) {
+		problems.push('the contract declares realtime, and the environment holds no FABRIKA_LIVE_KEYS, without which its hub admits no grant')
+	}
 	undeclaredHandlers(handlers, declared, [], problems)
 	const data = bound?.data ?? null
 	if (artifact.notifications === true && data === null) {
@@ -1547,6 +1580,7 @@ function bootOnce(app: ContractImplementation, options: BootOptions, binding: Bi
 		origin,
 		certificates,
 		services,
+		live,
 		relays,
 		servesRelays: options.servesRelays === true,
 	})

@@ -20,7 +20,7 @@ export const LIVE_CLOSE = Object.freeze({
 	removed: 4403,
 	/** It was not renewed in time: renew, and what the proxy answers says whether to connect again. */
 	expired: 4408,
-	/** The person opened more connections than one may hold; this was the oldest. */
+	/** The person opened more connections than one may hold; this was the one the proxy admitted first. */
 	superseded: 4409,
 	/** The hub does not speak the page's protocol; a newer page does. */
 	version: 4426,
@@ -31,9 +31,11 @@ export const LIVE_LIMITS = Object.freeze({
 	framesPerSecond: 20,
 	connectionsPerPerson: 20,
 	topicsPerConnection: 1_000,
+	/** The most in one frame, and the most a connection holds. Topics that start and end together count as one. */
 	grantsPerConnection: 100,
-	/** How many changes the hub keeps for a page that comes back, and for how long. */
+	/** How many changes the hub keeps for a page that comes back, how many topics in them, and for how long. */
 	changes: 10_000,
+	changedTopics: 100_000,
 	changesMs: 10 * 60_000,
 	/**
 	 * How long a connection lives on one admission. With the proxy's revocation feed (30 s) that makes 70 s at most from
@@ -47,8 +49,11 @@ export const LIVE_LIMITS = Object.freeze({
 	renewBeforeMs: Object.freeze({ least: 15_000, most: 20_000 }),
 	/** How soon it asks again while no renewal comes. The page keeps no clock of its own, which a hidden one runs slowly. */
 	renewAgainMs: 5_000,
-	/** How much older than its subscription a change may be and still be told, for clocks that differ. */
-	skewMs: 2_000,
+	/**
+	 * How far the clocks of two machines may be apart. What is compared across them errs by this much to the safe side: a
+	 * connection is ended rather than kept, and a change told once more rather than not at all.
+	 */
+	clocksMs: 5_000,
 })
 
 /** A topic as it travels: 8 bytes of an HMAC over its name, base64url. The name never leaves the application. */
@@ -59,19 +64,22 @@ export const LIVE_CONNECTION = /^[A-Za-z0-9_-]{22}$/
 
 const topics = z.array(z.string().regex(LIVE_TOPIC))
 const grants = z.array(z.string())
+/** Grants as a page sends them: a frame has no more than a connection holds, and each is short enough to be named back in one. */
+const presented = z.array(z.string().max(LIVE_LIMITS.frameBytes / 2).regex(/^[A-Za-z0-9_.-]*$/)).max(LIVE_LIMITS.grantsPerConnection)
 
 const clientFrameSchema = z.discriminatedUnion('type', [
 	/**
 	 * Tell me about what these grants cover; a grant is what a query's answer carried. What changed since that query was
-	 * read, and this connection was not told yet, comes at once. A query whose topic changes while it is being read is read again.
+	 * read comes at once, unless a grant this connection holds told of it already. A query whose topic changes while it is
+	 * being read is read again.
 	 */
-	z.object({ type: z.literal('sub'), grants }),
+	z.object({ type: z.literal('sub'), grants: presented }),
 	z.object({ type: z.literal('unsub'), topics }),
 	/**
 	 * I am back: what did I miss after `cursor` of `epoch`? Its grants are those the lost connection had taken, which a
 	 * `pong` that came after their `sub` proves. Any other goes into a `sub`: nobody was telling of its topics.
 	 */
-	z.object({ type: z.literal('resume'), epoch: z.string(), cursor: z.string(), grants }),
+	z.object({ type: z.literal('resume'), epoch: z.string(), cursor: z.string(), grants: presented }),
 ])
 export type ClientFrame = z.output<typeof clientFrameSchema>
 

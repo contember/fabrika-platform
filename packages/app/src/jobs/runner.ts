@@ -53,6 +53,7 @@ import {
 	type SiteDeclaration,
 	undeclaredSql,
 } from '../implement/invocation'
+import { type LiveReach, liveSite } from '../implement/live-site'
 import { jobLinkIssuing, type JobLinkMount } from '../implement/membership'
 import { notifier, type NotifyRules } from '../implement/notify'
 import { servicesContext, type ServiceTransport } from '../implement/services'
@@ -312,6 +313,10 @@ interface RunnerContext {
 	/** What `tx.notify` may be about and open, and the table it writes (ADR-0088 §6). */
 	readonly notify: NotifyRules
 	readonly notifications: Notifications
+	/** The hub `tx.live` reaches (ADR-0105). */
+	readonly live: LiveReach
+	/** What the run's transactions still tell the hub: the run ends after it, its attempts do not wait. It never rejects. */
+	readonly telling?: Promise<void>[]
 }
 
 export interface JobBindingInput {
@@ -323,6 +328,7 @@ export interface JobBindingInput {
 	readonly framework: FrameworkTables | null
 	/** What a job's `tx.notify` may be about and open: the rules every site of the boot shares. */
 	readonly notify: NotifyRules
+	readonly live: LiveReach
 	readonly ownedDimensions: ReadonlySet<string>
 	/** Where failures and missed runs go: Operations, or the server log without a DSN. */
 	readonly reporter: OperationsReporter
@@ -475,6 +481,7 @@ export function bindJobs(input: JobBindingInput, problems: string[]): BoundJobs 
 		kick: (name: string) => kick(name),
 		guardsNextFire: input.schedule !== undefined,
 		notify: input.notify,
+		live: input.live,
 		notifications: tables.notifications,
 	})
 	const jobs: ContractJobs = Object.freeze({
@@ -1087,8 +1094,9 @@ async function runOnce(
 	retries: Retries,
 ): Promise<JobRunResult> {
 	const progress: Progress = { attempts: 0 }
+	const telling: Promise<void>[] = []
 	try {
-		return await runLeased(job, context, clock, progress, acquisition, control, retries)
+		return await runLeased(job, { ...context, telling }, clock, progress, acquisition, control, retries)
 	} catch {
 		if (control.signal.aborted) {
 			// A stopped run's lease write is refused by the object's write fence; the lease expires and the schedule runs it.
@@ -1097,6 +1105,8 @@ async function runOnce(
 		}
 		// Only the lease store throws here: the handler's errors stay inside its attempt. Its message may quote the URL.
 		return failed(job, progress.attempts, failure('driver_failed'), context.reporter)
+	} finally {
+		await Promise.all(telling)
 	}
 }
 
@@ -1632,9 +1642,10 @@ function kitJobContext(
 			// Its own files: a rollback releases only what this transaction staged, never a file of a concurrent one.
 			const own = new FileWork(frame, frame.id)
 			let rolledBack = false
+			let open = true
+			const live = liveSite(context.live, job, boundTo(frame, () => !open, 'tx.live'))
 			try {
-				return await data.transaction(async (session) => {
-					let open = true
+				const result = await data.transaction(async (session) => {
 					const writes = jobHandles(frame, data, site, principal, 'mutation', async () => session, () => !open, undefined, binding)
 					try {
 						const sql = site.sql === null ? undeclaredSql(job, 'job', 'tx.sql') : jobSql(frame, data, site.sql, session, () => !open)
@@ -1651,7 +1662,9 @@ function kitJobContext(
 							session: async () => session,
 							check: boundTo(frame, () => !open, 'tx.notify'),
 						})
-						return await body(Object.freeze({ db: siteData(writes, (action) => writes.app(app(action))), sql, files, ref: located, notify }))
+						return await body(
+							Object.freeze({ db: siteData(writes, (action) => writes.app(app(action))), sql, files, ref: located, notify, ...live.context }),
+						)
 					} catch (error) {
 						rolledBack = true
 						throw error
@@ -1659,6 +1672,10 @@ function kitJobContext(
 						open = false
 					}
 				})
+				// Not a part of the attempt: a hub that answers late must not run again what was committed.
+				const told = live.send()
+				if (told !== null) context.telling?.push(told)
+				return result
 			} catch (error) {
 				// A transaction the work threw out of is a known rollback; a failed commit is not, and the sweep decides.
 				if (rolledBack) await kinds?.release(own)
