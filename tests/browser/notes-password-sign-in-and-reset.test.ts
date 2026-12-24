@@ -1,14 +1,14 @@
 import { SESSION_COOKIE } from '@fabrika/auth-core'
 import { createPasswordPerson, issuePasswordLink, type PasswordPerson } from '@fabrika/local-stack/browser-support'
 import { browserTest, expect, getContext, getPage, invariant, step } from '@opice/harness'
-import { choosePassword, expectOnIam, expectSignedInToNotes, IAM_URL, newMailbox, newPassword, NOTES_URL, signInFromNotes } from './support/notes'
+import { choosePassword, CONTROL_URL, expectOnIam, expectSignedInToNotes, newMailbox, newPassword, NOTES_URL, signInFromNotes } from './support/notes'
 
 /** Open a one-time link, choose the password, and wait for IAM's answer. */
 async function setPasswordFromLink(link: string, title: string, password: string): Promise<void> {
 	await getPage().goto(link)
 	await choosePassword({ title, label: 'New password', button: title }, password)
-	// An administrator's action keeps no application, so it lands on IAM's own origin, signed in there.
-	await expect.poll(() => new URL(getPage().url()).origin).toBe(IAM_URL)
+	// An administrator's action keeps no application, so it lands on the console.
+	await expect.poll(() => new URL(getPage().url()).origin).toBe(CONTROL_URL)
 }
 
 browserTest(

@@ -2,11 +2,13 @@
 // a password from a one-time link, and is checked to be back in Notes. Every link comes from the captured mail.
 
 import { SESSION_COOKIE } from '@fabrika/auth-core'
-import { IAM_ORIGIN, NOTES_ORIGIN } from '@fabrika/local-stack/ports'
+import { CONTROL_ORIGIN, IAM_ORIGIN, NOTES_ORIGIN } from '@fabrika/local-stack/ports'
 import { byRole, expect, getContext, getPage } from '@opice/harness'
 import { randomUUID } from 'node:crypto'
 
 export const IAM_URL = process.env['FABRIKA_BROWSER_IAM_ORIGIN'] ?? IAM_ORIGIN
+/** The console, where a completed action that names no application lands. */
+export const CONTROL_URL = process.env['FABRIKA_BROWSER_BASE_URL'] ?? CONTROL_ORIGIN
 export const NOTES_URL = process.env['FABRIKA_BROWSER_APP_URL'] ?? NOTES_ORIGIN
 
 export function newPassword(): string {
@@ -34,11 +36,12 @@ export async function openNotesSignedOut(): Promise<void> {
 	await expect(byRole('heading', 'Přihlášení', { exact: true, level: 1 })).toBeVisible()
 }
 
-/** Fill IAM's Czech sign-in form and submit it. */
+/** Fill IAM's Czech password form and submit it. The page has an address of its own for a sign-in by e-mail, when that is on. */
 export async function submitSignIn(email: string, password: string): Promise<void> {
-	await getPage().getByLabel('E-mail', { exact: true }).fill(email)
-	await getPage().getByLabel('Heslo').fill(password)
-	await byRole('button', 'Přihlásit se', { exact: true }).click()
+	const form = getPage().locator('form:has(input[type="password"])')
+	await form.getByLabel('E-mail', { exact: true }).fill(email)
+	await form.getByLabel('Heslo').fill(password)
+	await form.getByRole('button', { name: 'Přihlásit se', exact: true }).click()
 }
 
 /** Start from a browser with no session anywhere, open Notes, and sign in on IAM's Czech sign-in page. */
@@ -68,4 +71,24 @@ export async function choosePassword(page: PasswordPage, password: string): Prom
 	await expect(byRole('heading', page.title, { exact: true, level: 1 })).toBeVisible()
 	await getPage().getByLabel(page.label).fill(password)
 	await byRole('button', page.button, { exact: true }).click()
+}
+
+export interface GuestInvitation {
+	readonly workspaceId: string
+	readonly email: string
+	readonly label?: string
+	readonly message?: string
+	readonly resend?: boolean
+}
+
+/** Call `people.guests.invite` from the Notes page, as the signed-in person's browser does, and answer the status. */
+export async function inviteGuest(invitation: GuestInvitation): Promise<number> {
+	return getPage().evaluate(async (body) => {
+		const response = await fetch('/people/guests.invite', {
+			method: 'POST',
+			headers: { 'content-type': 'application/json' },
+			body: JSON.stringify(body),
+		})
+		return response.status
+	}, invitation)
 }
