@@ -233,6 +233,27 @@ describe('exchangeAuthCode', () => {
 		})
 	})
 
+	test('a code outlives no sign-in method: a login the installation no longer honours opens nothing', async () => {
+		const { harness, services, sessionId } = await scenario()
+		const sessions = () => harness.sqlite.query<{ n: number }, []>('SELECT COUNT(*) AS n FROM sessions').get()?.n
+		const before = sessions()
+		const off = harness.makeServices({ issuer: ISSUER, environment: 'stage', authentication: { oidc: false, password: true } })
+		const disabled = await exchangeAuthCode(off, {
+			app: 'notes',
+			code: await codeFor(services, sessionId),
+			verifier: HANDOFF_VERIFIER,
+			requestId: 'r1',
+		})
+		expect(disabled.result).toEqual({ ok: false, reason: 'invalid_code' })
+
+		// A login a later release opened before a rollback to this one.
+		const code = await codeFor(services, sessionId)
+		harness.sqlite.run("UPDATE sessions SET authentication_method = 'later_method', idp_sub = NULL WHERE id = ?", [sessionId])
+		const unknown = await exchangeAuthCode(services, { app: 'notes', code, verifier: HANDOFF_VERIFIER, requestId: 'r2' })
+		expect(unknown.result).toEqual({ ok: false, reason: 'invalid_code' })
+		expect(sessions()).toBe(before)
+	})
+
 	test('a code cannot be redeemed without the verifier held by the initiating browser', async () => {
 		const { services, sessionId } = await scenario()
 		const code = await codeFor(services, sessionId)
