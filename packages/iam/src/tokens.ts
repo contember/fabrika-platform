@@ -141,6 +141,8 @@ export async function mintToken(services: Services, env: MintEnv, input: MintTok
 			label: principal.label,
 			...mailboxClaim(principal),
 			session: true,
+			// The application's own session. A login at IAM may mint too (ADR-0023), and its id would be the same at every application.
+			...(principal.type === 'user' && session.app !== null ? { sessionId: session.id } : {}),
 			...(onTerminal === null ? {} : { terminal: { id: onTerminal.id, label: onTerminal.label } }),
 			permissions,
 			issuedAt: now,
@@ -553,5 +555,15 @@ export async function signAccessToken(
 	}
 	const signer = await getSigner(env)
 	const claims: AccessTokenClaims = buildAccessClaims({ ...params, iss: services.config.issuer })
-	return signAccessClaims(claims, bound, (payload) => signer.sign(payload))
+	let named = false
+	const token = await signAccessClaims(claims, bound, (payload) => {
+		named = payload.sid !== undefined
+		return signer.sign(payload)
+	})
+	if (claims.sid !== undefined && !named && token.length <= bound) {
+		console.warn(
+			`access token for '${params.subject}' at app '${params.app}' has no room for its session id; an endpoint that needs a live session refuses it`,
+		)
+	}
+	return token
 }

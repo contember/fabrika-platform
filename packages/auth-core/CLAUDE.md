@@ -90,6 +90,11 @@ bun test               # agent · app-environment · canonical-path · client-ad
   both or neither** (ADR-0067 §6), only beside `ptype: 'user'` and `session`; `parseAccessClaims` refuses the token
   otherwise. Its `perms` may carry source `terminal`. A parser older than that source refuses such a token whole, so
   only an application whose framework knows terminals may be an asserter.
+- **A person's session token names its session, `sid`** (ADR-0104): the id of the row at IAM, at most
+  `MAX_SESSION_ID_LENGTH`, only beside `ptype: 'user'` and `session`; the builder throws and the parser refuses it
+  otherwise. `liveSession(claims)` is the one reading of "signed in to a browser" (no `act`, no `terminal`), shared by the
+  proxy and the framework; never test `session` alone for it. The claim is optional: an older IAM signs none, and then
+  `liveSession` is null. A row's `session` is in its digest only where declared.
 - **A person's token that acts for an agent carries `act: { sub: 'agent-cli', grant, scope, label? }`** (ADR-0090), only
   beside `ptype: 'user'`, without `session`, `terminal`, OAuth claims or a link; `buildAccessClaims` throws and
   `parseAccessClaims` refuses it otherwise. A narrowed scope (`read:<dimension>=<value>`) requires every entry to lie

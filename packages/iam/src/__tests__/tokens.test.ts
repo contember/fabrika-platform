@@ -8,11 +8,11 @@ import {
 	permits,
 	satisfies,
 } from '@fabrika/auth-core'
-import { describe, expect, test } from 'bun:test'
-import { createLocalJWKSet, jwtVerify } from 'jose'
+import { describe, expect, spyOn, test } from 'bun:test'
+import { createLocalJWKSet, decodeJwt, jwtVerify } from 'jose'
 import { hashToken } from '../secret'
 import { getSigner } from '../signing'
-import { mintFromKey, mintToken } from '../tokens'
+import { mintFromKey, mintToken, signAccessToken } from '../tokens'
 import { createHarness, seedGrant, seedInlineGrant, seedService, seedUser } from './helpers/harness'
 
 const ENV = { FABRIKA_IAM_SIGNING_KEYS: '', ENVIRONMENT: 'local' }
@@ -305,6 +305,32 @@ describe('the access token size bound', () => {
 		const session = await h.signSession(principalId)
 		const { result } = await mintToken(services, ENV, { app: 'example-app', session, requestId: 'wide' })
 		expect(result).toEqual({ ok: false, reason: 'token_too_large' })
+	})
+
+	test("a person's token that has no room for the session id is signed without it, as before the claim existed", async () => {
+		const services = createHarness().makeServices({ issuer: 'https://iam.test' })
+		const person = {
+			app: 'example-app',
+			subject: 'user-1',
+			type: 'user' as const,
+			label: 'a@b.cz',
+			session: true as const,
+			permissions: [],
+			issuedAt: 1000,
+			expiresAt: 1300,
+		}
+		const before = await signAccessToken(services, ENV, person, MAX_ACCESS_TOKEN_BYTES)
+		const warn = spyOn(console, 'warn').mockImplementation(() => {})
+		try {
+			const named = await signAccessToken(services, ENV, { ...person, sessionId: 'session-1' }, MAX_ACCESS_TOKEN_BYTES)
+			expect(parseAccessClaims(decodeJwt(named))).toMatchObject({ sid: 'session-1' })
+			expect(warn).not.toHaveBeenCalled()
+			const tight = await signAccessToken(services, ENV, { ...person, sessionId: 'session-1' }, before.length)
+			expect(parseAccessClaims(decodeJwt(tight))).toEqual(parseAccessClaims(decodeJwt(before)))
+			expect(warn.mock.calls.flat().join()).toContain('has no room for its session id')
+		} finally {
+			warn.mockRestore()
+		}
 	})
 
 	test('mintFromKey refuses the same token for a key of that principal', async () => {

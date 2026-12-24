@@ -1152,6 +1152,10 @@ fails if that stops being true — it is the guard, not documentation of one.
   opaque `__Host-px_session` cookie, `mintFromKey` from a `px_` credential; `mintFromGrant` (`src/agent-grant.ts`) signs
   through the same `signAccessToken` for an agent's grant. Both end in `signAccessToken`,
   so this runs about once per TTL per app — not per request.
+- **`mintToken` alone names a session** (`sid`, ADR-0104), for a person and never for a service that is signed in: the id
+  of the row the cookie resolved to, the application's child session, not the sign-in above it, which would join a
+  person's movements across applications. An application compares it and keeps it, so it stays the row's id for the
+  session's whole life; whatever renews a session must renew that row (`session-identity.test.ts`).
 - **On D1 `mintToken` and `mintFromKey` read the database in ONE batch** (`MintReadRepository`, `src/repositories/mint-reads.ts`).
   On D1 each statement run alone is a round trip of tens of milliseconds, so the batch carries every read the decision
   may need: a read that depends on another's row is keyed on the cookie's or key's hash through a subquery, whether the

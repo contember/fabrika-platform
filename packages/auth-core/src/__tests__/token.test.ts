@@ -6,6 +6,7 @@ import {
 	type AccessTokenPayload,
 	accessTokenPayload,
 	buildAccessClaims,
+	MAX_SESSION_ID_LENGTH,
 	parseAccessClaims,
 	principalKind,
 	signAccessClaims,
@@ -304,6 +305,51 @@ describe('the mailbox of a user token', () => {
 	})
 })
 
+describe('the session id of a person signed in', () => {
+	const signedIn = {
+		iss: ISS,
+		app: 'console',
+		subject: 'user-1',
+		type: 'user' as const,
+		label: 'ann@example.com',
+		permissions: perms,
+		issuedAt: 1,
+		expiresAt: 2,
+		session: true as const,
+	}
+	const longest = 's'.repeat(MAX_SESSION_ID_LENGTH)
+
+	test('round-trips, and a session token of an older IAM parses without it', () => {
+		for (const sessionId of ['0199-session', longest]) {
+			expect(parseAccessClaims(JSON.parse(JSON.stringify(buildAccessClaims({ ...signedIn, sessionId }))))?.sid).toBe(sessionId)
+		}
+		const older = parseAccessClaims(JSON.parse(JSON.stringify(buildAccessClaims(signedIn))))
+		expect(older).not.toBeNull()
+		expect(older).not.toHaveProperty('sid')
+	})
+
+	test("travels only beside a person's session, whether built or parsed", () => {
+		const claims = buildAccessClaims({ ...signedIn, sessionId: 'session-1' })
+		const { session: _session, ...unmarked } = claims
+		expect(() => buildAccessClaims({ ...signedIn, session: undefined, sessionId: 'session-1' })).toThrow()
+		expect(parseAccessClaims(unmarked)).toBeNull()
+		for (const other of [{ type: 'service' as const }, { type: 'job' as const, workload: 'digest' }, { type: undefined }]) {
+			expect(() => buildAccessClaims({ ...signedIn, ...other, sessionId: 'session-1' })).toThrow()
+		}
+		expect(parseAccessClaims({ ...buildAccessClaims({ ...signedIn, type: 'service' }), sid: 'session-1' })).toBeNull()
+		expect(parseAccessClaims({ ...buildAccessClaims({ ...signedIn, session: undefined, type: 'job', workload: 'digest' }), sid: 'session-1' }))
+			.toBeNull()
+		expect(parseAccessClaims({ ...buildAccessClaims({ ...signedIn, session: undefined, type: undefined }), sid: 'session-1' })).toBeNull()
+	})
+
+	test('is a text of 1 to 64 characters', () => {
+		for (const sid of ['', ' session-1', `${longest}s`, 7, null, true]) {
+			expect(parseAccessClaims({ ...buildAccessClaims(signedIn), sid })).toBeNull()
+			if (typeof sid === 'string') expect(() => buildAccessClaims({ ...signedIn, sessionId: sid })).toThrow()
+		}
+	})
+})
+
 describe('the session mark of a principal token', () => {
 	const sessionParams = {
 		iss: ISS,
@@ -446,5 +492,20 @@ describe('the compact layout of global grants', () => {
 		}
 		await signAccessClaims(scopedOnly, 1, sign)
 		expect(signed).toEqual([accessTokenPayload(scopedOnly, 'entries')])
+	})
+
+	test('a token that has no room for the session id is signed as it was before the claim existed, in either layout', async () => {
+		const sign = (payload: AccessTokenPayload) => Promise.resolve(JSON.stringify(payload))
+		const before = { ...claims, session: true as const }
+		const named = { ...before, sid: '0190a0a0-0000-7000-8000-0000000000e1' }
+		for (const layout of ['entries', 'compact'] as const) {
+			const bytes = (await sign(accessTokenPayload(before, layout))).length
+			expect(await signAccessClaims(named, bytes, sign)).toBe(await signAccessClaims(before, bytes, sign))
+			expect(await signAccessClaims(before, bytes, sign)).toBe(await sign(accessTokenPayload(before, layout)))
+		}
+		const full = (await sign(accessTokenPayload(named, 'entries'))).length
+		expect(JSON.parse(await signAccessClaims(named, full, sign))).toMatchObject({ sid: named.sid })
+		// Above every bound the smallest is answered, for the caller to refuse.
+		expect(JSON.parse(await signAccessClaims(named, 1, sign))).not.toHaveProperty('sid')
 	})
 })

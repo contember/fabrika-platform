@@ -629,11 +629,20 @@ export interface AuthLogDto {
 
 // ── Me ────────────────────────────────────────────────────────────────────────
 
+/**
+ * What an IAM does that an older release does not, where a contract may rest on it (ADR-0062). Control asks for the ones a
+ * version needs before it publishes the version. `session-id`: a session's token names the session (ADR-0104).
+ */
+export const IAM_FEATURES = ['session-id'] as const
+export type IamFeature = (typeof IAM_FEATURES)[number]
+
 export interface MeDto {
 	id: string
 	type: PrincipalType
 	label: string
 	permissions: PermissionEntry[]
+	/** The `IAM_FEATURES` of the IAM that answers; an IAM before the first of them answers without the field. */
+	features?: readonly string[]
 }
 
 // ── Typed admin RPC ──────────────────────────────────────────────────────────
