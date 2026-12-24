@@ -401,6 +401,12 @@ describe('a contract application is refused at compile time', () => {
 		expect(zeropsContractRun(unscanned, contractDigest(unscanned))).not.toHaveProperty('scan')
 	})
 
+	test('says that the contract has live connections only when it has', () => {
+		const live: ContractArtifact = { ...notesArtifact, realtime: true }
+		expect(zeropsContractRun(live, contractDigest(live)).realtime).toBe(true)
+		expect(zeropsContractRun(notesArtifact, contractDigest(notesArtifact))).not.toHaveProperty('realtime')
+	})
+
 	test('without a health endpoint for the readiness check', () => {
 		const withoutHealth: ContractArtifact = { ...notesArtifact, endpoints: notesArtifact.endpoints.filter((row) => row.kind !== 'health') }
 		expect(() => zeropsContractRun(withoutHealth, contractDigest(withoutHealth))).toThrow("c.health('/healthz')")

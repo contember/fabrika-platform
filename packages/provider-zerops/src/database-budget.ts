@@ -22,6 +22,11 @@ export const ZEROPS_START_CONNECTIONS = 1
 
 /** The fewest connections a process may have: a job's fenced write and its cancellation each need one at once. */
 export const MIN_PROCESS_CONNECTIONS = 2
+/**
+ * What a process of an application with live connections needs beside them: one connection listens to its siblings and one
+ * sends (ADR-0105). `@fabrika/app/bun` runs no hub in a process that has fewer.
+ */
+export const LIVE_LINE_CONNECTIONS = 2
 /** The most a process gets, however large the database: the pool every process had before the platform sized it. */
 export const MAX_PROCESS_CONNECTIONS = 10
 
@@ -34,6 +39,8 @@ export interface ZeropsDatabaseDemand {
 	readonly maxContainers: number
 	/** The crontab lines that run `fabrika job run`, each its own process on one container. */
 	readonly jobs: number
+	/** The contract declares `realtime`, so each process has a live line beside its pool. */
+	readonly realtime?: boolean
 }
 
 /** `max_connections` of a Zerops PostgreSQL service with `ramGB` of RAM and this autoscaling profile. */
@@ -51,17 +58,19 @@ export function zeropsPostgresMaxConnections(ramGB: number, profile: string | un
  */
 const poolHolders = (demand: ZeropsDatabaseDemand): number => 2 * demand.maxContainers + demand.jobs
 
+const fewest = (demand: ZeropsDatabaseDemand): number => MIN_PROCESS_CONNECTIONS + (demand.realtime === true ? LIVE_LINE_CONNECTIONS : 0)
+
 /**
  * The connections each process may open so that all of them, with one container's init commands, stay within what the
- * application's roles can take; `null` when that is below `MIN_PROCESS_CONNECTIONS`.
+ * application's roles can take; `null` when that is below what one needs.
  */
 export function zeropsProcessConnections(maxConnections: number, demand: ZeropsDatabaseDemand): number | null {
 	const available = maxConnections - ZEROPS_POSTGRES_UNAVAILABLE_CONNECTIONS - ZEROPS_START_CONNECTIONS
 	const share = Math.floor(available / poolHolders(demand))
-	return share < MIN_PROCESS_CONNECTIONS ? null : Math.min(share, MAX_PROCESS_CONNECTIONS)
+	return share < fewest(demand) ? null : Math.min(share, MAX_PROCESS_CONNECTIONS)
 }
 
-/** The smallest RAM step at which each process gets at least `MIN_PROCESS_CONNECTIONS`, or null when none does. */
+/** The smallest RAM step at which each process gets what it needs, or null when none does. */
 export function zeropsDatabaseMinRam(demand: ZeropsDatabaseDemand, profile: string | undefined): number | null {
 	return ZEROPS_POSTGRES_RAM_STEPS_GB.find((ram) => zeropsProcessConnections(zeropsPostgresMaxConnections(ram, profile), demand) !== null) ?? null
 }
