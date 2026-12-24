@@ -31,7 +31,9 @@
 // sends on every new connection (`fetch_types`, kept on for porsager/postgres#1219). Last, it rotates the provisioning
 // credential under the running Worker as a deploy does (the other runtime slot, a PUT, the retirement), probing the
 // Worker throughout and expecting no failed probe, and prints how soon Hyperdrive connects as the new slot and how long
-// the old slot keeps sessions.
+// the old slot keeps sessions. Then it removes an environment of its own name prefix (`fabrika-live-hdrm-`) whose Workers
+// never existed, expecting its config deleted and a second removal to find it gone, and records whether Cloudflare
+// deletes the config a deployed Worker binds.
 //
 // The token and both URLs are read here and passed to the clients only. They are never logged, never asserted on, and
 // never in a message: a failed command prints its exit code and stderr, which wrangler writes without them.
@@ -61,7 +63,16 @@ import { SQL } from 'bun'
 import { describe, expect, test } from 'bun:test'
 import { cpSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
-import { findHyperdriveConfig, hyperdriveConfigs, PENDING_HYPERDRIVE_ID, SMART_PLACEMENT, writeHyperdriveConfig } from '../database'
+import {
+	deleteHyperdriveConfig,
+	findHyperdriveConfig,
+	hyperdriveConfigName,
+	hyperdriveConfigs,
+	PENDING_HYPERDRIVE_ID,
+	SMART_PLACEMENT,
+	writeHyperdriveConfig,
+} from '../database'
+import { removeEnvironment } from '../environment-removal'
 import { MIN_PROVISIONING_PASSWORD_LENGTH } from '../provision-database'
 import { CF_API, cloudflareResult, type WorkerSecretsOptions } from '../worker-secrets'
 import type { LiveWorkload } from './helpers/hyperdrive-live-iam'
@@ -95,6 +106,8 @@ const RUN = `${Date.now().toString(36)}${Math.floor(Math.random() * 36 ** 4).toS
 const PREFIX = `fabrika-live-hd-${RUN}`
 /** The application id: lower-case letters and digits, so its schema is `app_<id>`. */
 const APP = `hdlive${RUN}`
+/** The name prefix of the removal check's environment, `<prefix><RUN>-<APP>`; nothing else of the run carries it. */
+const REMOVAL_PREFIX = 'fabrika-live-hdrm-'
 const SCHEMA = `app_${APP}`
 const ENVIRONMENT = 'live'
 const STEP_MS = 120_000
@@ -646,6 +659,43 @@ describe.skipIf(live === null)('an application on Postgres through Hyperdrive, a
 				}`,
 			)
 			expect(probing.failures).toEqual([])
+
+			// ─── Removing an environment deletes its config (removeEnvironment) ───
+			// A config of its own under an environment's name whose Workers never existed: the removal deletes it, and a
+			// second removal finds it gone. With a token without Hyperdrive Edit, it deletes nothing and names the config.
+			const removedSelf = { app: APP, env: RUN }
+			const removedName = hyperdriveConfigName(REMOVAL_PREFIX, removedSelf)
+			const removedId = await writeHyperdriveConfig(api, { name: removedName, existing: null, origin: moved.runtime }, signal())
+			configs.push(removedId)
+			const removalOptions = { ...api, namePrefix: REMOVAL_PREFIX }
+			const removalInput = { self: removedSelf, storage: 'postgres' as const, installation: [removedSelf] }
+			if (narrowToken !== '') {
+				const narrow = await removeEnvironment({ ...removalOptions, apiToken: narrowToken }, removalInput, signal())
+				console.info(
+					`hyperdrive.live: removing with a token without Hyperdrive Edit: ${narrow.state}, ${
+						narrow.state === 'removed' ? narrow.removed.length : 0
+					} removed`,
+				)
+				expect(narrow.state === 'removed' && narrow.removed.length === 0 && narrow.kept.some((line) => line.includes(removedName))).toBe(true)
+			}
+			const removal = await removeEnvironment(removalOptions, removalInput, signal())
+			expect(removal).toMatchObject({ state: 'removed', removed: [`the Hyperdrive config \`${removedName}\``] })
+			expect(await findHyperdriveConfig(api, removedName, signal())).toBeNull()
+			configs.splice(configs.indexOf(removedId), 1)
+			expect(await removeEnvironment(removalOptions, removalInput, signal())).toMatchObject({ state: 'removed', removed: [] })
+			// A DELETE of an id that no longer exists: what `deleteHyperdriveConfig` reads as gone.
+			expect(await deleteHyperdriveConfig(api, { id: removedId, name: removedName }, signal())).toBe('gone')
+			// Does Cloudflare refuse to delete a config a deployed Worker binds? The removal never asks it to; the answer is
+			// recorded. If it deletes, the running Worker loses its database, which the probe then shows.
+			const bound = await deleteHyperdriveConfig(api, { id, name }, signal()).catch((error: unknown) =>
+				error instanceof Error ? error.message : String(error)
+			)
+			console.info(`hyperdrive.live: deleting the config the running Worker binds: ${bound}`)
+			if (bound === 'deleted') {
+				configs.splice(configs.indexOf(id), 1)
+				const after = await outcome(() => probe())
+				console.info(`hyperdrive.live: the Worker's probe after its config was deleted: ${after}`)
+			}
 		} finally {
 			const left: string[] = []
 			if (worker !== null) {

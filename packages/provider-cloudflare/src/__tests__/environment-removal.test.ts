@@ -1,0 +1,152 @@
+import { contractDigest } from '@fabrika/auth-core'
+import { environmentDatabaseRoles } from '@fabrika/platform-node'
+import type { ProviderEnvironment, ProviderEnvironmentRemoval } from '@fabrika/provider-contract'
+import { describe, expect, test } from 'bun:test'
+import { schemaFromContract } from '../../../app/src/contract/platform'
+import { notesArtifact } from '../../../auth-core/src/__tests__/fixtures/notes-artifact'
+import { cloudflareArtifact, cloudflareArtifactCodec, cloudflareStoredTargetCodec, createCloudflareControlProvider } from '..'
+import { type FakeCloudflareAccount, fakeCloudflareApi } from './helpers/cloudflare-api'
+
+const ISSUER = 'https://iam.example.com'
+const CONFIG = 'a'.repeat(32)
+const ACCESS = {
+	contract: notesArtifact,
+	contractDigest: contractDigest(notesArtifact),
+	schema: schemaFromContract(notesArtifact),
+	checker: '0.9.0',
+	framework: '0.9.0',
+}
+
+const environment = (storage: 'sqlite' | 'postgres' | null): ProviderEnvironment => ({
+	appId: 'crm',
+	env: 'prod',
+	domain: 'crm.example.com',
+	target: { provider: 'cloudflare', version: 1, payload: cloudflareStoredTargetCodec.encode({}) },
+	artifact: { provider: 'cloudflare', version: 1, payload: cloudflareArtifactCodec.encode(cloudflareArtifact()) },
+	...(storage === null
+		? {}
+		: { access: { ...ACCESS, ...(storage === 'postgres' ? { storage: 'postgres', provisioningSecret: 'CRM_DATABASE_URL' } : {}) } }),
+})
+
+/** What the control provider removes of `crm` in `prod` (the prefix `fab-` unless asked otherwise). */
+async function removal(account: FakeCloudflareAccount, storage: 'sqlite' | 'postgres' | null = 'postgres'): Promise<ProviderEnvironmentRemoval> {
+	const provider = cloudflare(account)
+	if (provider.removeEnvironment === undefined) throw new Error('the Cloudflare provider removes what it deletes of an environment')
+	return provider.removeEnvironment({ environment: environment(storage), signal: new AbortController().signal })
+}
+
+const cloudflare = (account: FakeCloudflareAccount) =>
+	createCloudflareControlProvider({
+		accountId: 'account',
+		apiToken: 'token',
+		runnerKey: 'key',
+		namePrefix: 'fab-',
+		installationApps: () => Promise.resolve([{ app: 'crm', env: 'prod' }]),
+		resolveSource: () => Promise.reject(new Error('not asked')),
+		prepareClone: () => Promise.reject(new Error('not asked')),
+		startRun: () => Promise.reject(new Error('not asked')),
+		cancelRun: () => Promise.resolve(),
+		cloudflareFetch: fakeCloudflareApi(account),
+	})
+
+const roles = environmentDatabaseRoles('crm', 'fab-prod')
+const databaseLine = (kept: readonly string[]): string | undefined => kept.find((line) => line.includes(roles.schema))
+
+describe("removing an environment's Hyperdrive config", () => {
+	test('deletes the config of the removed Postgres environment once its Workers are gone, and names what stays', async () => {
+		const deletes: string[] = []
+		const hyperdrive = [{ id: CONFIG, name: 'fab-prod-crm-database' }, { id: 'b'.repeat(32), name: 'fab-stage-crm-database' }]
+		const answer = await removal({ hyperdrive, hyperdriveDeletes: deletes, workers: { 'fab-stage-crm': ISSUER } })
+
+		expect(deletes).toEqual([CONFIG])
+		expect(hyperdrive.map(({ name }) => name)).toEqual(['fab-stage-crm-database'])
+		if (answer.state !== 'removed') throw new Error('removed')
+		expect(answer.removed).toEqual(['the Hyperdrive config `fab-prod-crm-database`'])
+		// The operator's database stays theirs: the schema and the three roles, named, with the statements that drop them.
+		const line = databaseLine(answer.kept) ?? ''
+		for (const name of [roles.schema, roles.migration, roles.runtime, roles.standby]) expect(line).toContain(name)
+		expect(line).toContain('the platform drops none of them')
+		expect(line).toContain(`DROP SCHEMA ${roles.schema} CASCADE`)
+		expect(line).toContain(`DROP ROLE ${roles.standby}, ${roles.runtime}, ${roles.migration}`)
+		expect(answer.kept).toHaveLength(1)
+		// What a later registration of the same name asks: the account holds nothing of the environment any more.
+		expect(
+			await cloudflare({ hyperdrive, workers: { 'fab-stage-crm': ISSUER } }).environmentRemains?.({
+				environment: environment('postgres'),
+				signal: new AbortController().signal,
+			}),
+		).toBeNull()
+	})
+
+	test('a second removal finds nothing to delete and still names what stays', async () => {
+		const deletes: string[] = []
+		const account: FakeCloudflareAccount = { hyperdrive: [{ id: CONFIG, name: 'fab-prod-crm-database' }], hyperdriveDeletes: deletes }
+		await removal(account)
+		const again = await removal(account)
+		expect(deletes).toEqual([CONFIG])
+		expect(again).toMatchObject({ state: 'removed', removed: [] })
+		if (again.state === 'removed') expect(databaseLine(again.kept)).toBeDefined()
+	})
+
+	test('while the application Worker or its proxy exists, nothing is deleted and the removal waits', async () => {
+		for (const script of ['fab-prod-crm', 'fab-prod-crm-proxy']) {
+			const deletes: string[] = []
+			const answer = await removal({
+				hyperdrive: [{ id: CONFIG, name: 'fab-prod-crm-database' }],
+				hyperdriveDeletes: deletes,
+				workers: { [script]: ISSUER },
+			})
+			expect(answer.state).toBe('running')
+			if (answer.state === 'running') expect(answer.running).toContain(`\`${script}\``)
+			expect(deletes).toEqual([])
+		}
+	})
+
+	test('a token without Hyperdrive permission deletes nothing, blocks nothing, and names the config among what stays', async () => {
+		const refused = await removal({ hyperdriveRefused: true })
+		const deleteRefused = await removal({ hyperdrive: [{ id: CONFIG, name: 'fab-prod-crm-database' }], hyperdriveDeleteRefused: true })
+		for (const answer of [refused, deleteRefused]) {
+			if (answer.state !== 'removed') throw new Error('removed')
+			expect(answer.removed).toEqual([])
+			expect(answer.kept[0]).toContain(
+				"the account token may not read or delete Hyperdrive configs (Hyperdrive Edit), so delete it with Cloudflare's own tools",
+			)
+			expect(answer.kept[0]).toContain('`fab-prod-crm-database`')
+			expect(databaseLine(answer.kept)).toBeDefined()
+		}
+	})
+
+	test('an environment on SQLite, or one approved before storage was recorded, makes no Cloudflare call', async () => {
+		for (const storage of ['sqlite', null] as const) {
+			const seen: string[] = []
+			expect(await removal({ seen, hyperdriveRefused: true, workers: { 'fab-prod-crm': ISSUER } }, storage)).toEqual({
+				state: 'removed',
+				removed: [],
+				kept: [],
+			})
+			expect(seen).toEqual([])
+		}
+	})
+
+	test('a failure other than a refusal throws with the status and codes only', async () => {
+		const failing = fakeCloudflareApi({ hyperdrive: [{ id: CONFIG, name: 'fab-prod-crm-database' }] })
+		const provider = createCloudflareControlProvider({
+			accountId: 'account',
+			apiToken: 'token',
+			runnerKey: 'key',
+			namePrefix: 'fab-',
+			installationApps: () => Promise.resolve([{ app: 'crm', env: 'prod' }]),
+			resolveSource: () => Promise.reject(new Error('not asked')),
+			prepareClone: () => Promise.reject(new Error('not asked')),
+			startRun: () => Promise.reject(new Error('not asked')),
+			cancelRun: () => Promise.resolve(),
+			cloudflareFetch: (url, init) =>
+				init.method === 'DELETE'
+					? Promise.resolve(Response.json({ success: false, errors: [{ code: 2001, message: 'the origin password is hunter2' }] }, { status: 500 }))
+					: failing(url, init),
+		})
+		const failed = provider.removeEnvironment?.({ environment: environment('postgres'), signal: new AbortController().signal })
+		await expect(failed).rejects.toThrow('deleting the Hyperdrive config `fab-prod-crm-database` failed (HTTP 500, Cloudflare error 2001)')
+		await expect(failed).rejects.not.toThrow('hunter2')
+	})
+})

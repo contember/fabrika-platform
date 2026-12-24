@@ -275,9 +275,24 @@ Postgres environment does not have, so "Take offline" is refused before anything
 remove the application Worker's route or custom domain in Cloudflare and deploy nothing to the environment meanwhile,
 since a deploy routes it again; to stop its access to the data as well, disable the runtime slots' login in the
 cluster (`ALTER ROLE dml_<id>_<hash> NOLOGIN` and the same for `dm2_<id>_<hash>`) and end their sessions. Backlog 333 brings suspension to these
-environments. Removing an environment leaves its
-Hyperdrive config `<prefix><env>-<app>-database` on the account (`environment-remains` lists it); delete it with
-Cloudflare's own tools.
+environments.
+
+**Removing a Postgres environment** (deleting it, or its application) deletes its Hyperdrive config
+`<prefix><env>-<app>-database` (`removeEnvironment`, `src/environment-removal.ts`), which carries the runtime slot's
+password and which a later environment of the same name would otherwise adopt. Control asks before the registry delete
+and not while a run holds the environment's lease. The config goes only once neither the application Worker
+`<prefix><env>-<app>` nor its proxy `<prefix><env>-<app>-proxy` exists: while one does, the delete is refused with 409
+and nothing is deleted, so delete the Workers in Cloudflare first, as for every other resource of a removed environment
+(the platform deletes no Worker). A config already gone is no error, so a retried delete converges. A token without
+Hyperdrive Edit deletes nothing and blocks nothing: the answer names the config among what stays, for Cloudflare's own
+tools. A failure of any other kind is 502, and the environment stays registered for a retry. An environment on SQLite is
+asked nothing of Hyperdrive.
+
+The operator's database is never touched. The answer (`kept`, printed by `fabrika control apps environments delete`)
+names what stays: the schema `app_<id>` with its data and the roles `mig_<id>_<hash>`, `dml_<id>_<hash>` and
+`dm2_<id>_<hash>`, with the statements that drop them, run with the provisioning credential: `SET ROLE mig_…; DROP
+SCHEMA app_<id> CASCADE; DROP OWNED BY mig_…; RESET ROLE; DROP ROLE dm2_…, dml_…, mig_…;`. A new environment of the
+same name in the same database finds the schema's marker its own and adopts the data; drop it first to start empty.
 
 **The facts the deploy and the runtime rely on:**
 

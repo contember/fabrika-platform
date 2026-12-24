@@ -66,6 +66,8 @@ export interface FakeCloudflareAccount {
 	readonly hyperdriveWriteFailures?: { remaining: number }
 	/** The id of every Hyperdrive config deleted, in order. */
 	readonly hyperdriveDeletes?: string[]
+	/** The token may read Hyperdrive configs but not delete them: a DELETE answers 403 with code 10000. */
+	readonly hyperdriveDeleteRefused?: boolean
 	/** Every URL asked for, in order. */
 	readonly seen?: string[]
 	/** Every request's `authorization` header and redirect mode, in order. */
@@ -287,6 +289,9 @@ const hyperdriveAnswer = (account: FakeCloudflareAccount, path: string, init: Re
 			: answer(shown(found))
 	}
 	if (method === 'DELETE') {
+		if (account.hyperdriveDeleteRefused === true) {
+			return Response.json({ success: false, errors: [{ code: 10000, message: 'Authentication error' }], result: null }, { status: 403 })
+		}
 		if (found === undefined) return Response.json({ success: false, errors: [{ code: 2008, message: 'not found' }], result: null }, { status: 404 })
 		configs.splice(configs.indexOf(found), 1)
 		account.hyperdriveDeletes?.push(found.id)

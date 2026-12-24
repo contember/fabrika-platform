@@ -263,9 +263,9 @@ in its Worker over Postgres through Hyperdrive, and its object only runs the job
 - The Postgres road rolls out in two releases: the first parses the snapshot's `storage` without writing it, so a
   Control rolled back from the second still reads what it wrote, and refuses to publish or deploy a Postgres
   environment, so the rollback never moves one onto an empty SQLite; the second ships the runtime and names itself in
-  the gate. A platform upgrade alone changes nothing for an environment on SQLite; a removed Postgres environment's
-  Hyperdrive config is left on the account, and deleting it and platform backups for such an environment are backlog
-  items. Rotating the provisioning credential is a deploy, with no downtime; an environment provisioned before the second
+  the gate. A platform upgrade alone changes nothing for an environment on SQLite. Removing a Postgres environment
+  deletes its Hyperdrive config once its Workers are gone and leaves the database, its schema and roles to the operator,
+  naming them; platform backups for such an environment are a backlog item. Rotating the provisioning credential is a deploy, with no downtime; an environment provisioned before the second
   runtime slot existed gets it, unable to log in, on its next deploy.
 
 ## Alternatives considered

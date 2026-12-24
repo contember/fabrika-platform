@@ -46,6 +46,7 @@ import {
 import { updateObjectsNow } from './code-update'
 import { createCloudflareDumpUploads } from './dump-uploads'
 import { environmentRemains } from './environment-remains'
+import { removeEnvironment } from './environment-removal'
 import { createCloudflareFilesRelocation } from './files-relocation'
 import { isNamePrefix } from './platform-names'
 import { POSTGRES_DATABASE_SINCE } from './postgres-gate'
@@ -587,6 +588,14 @@ export const createCloudflareControlProvider = (options: CloudflareControlOption
 		const self = { app: environment.appId, env: environment.env }
 		const installation = await options.installationApps?.(signal) ?? []
 		return environmentRemains(cloudflareApi(options), { self, stateNamespace: target.stateNamespace, installation }, signal)
+	},
+	// A Postgres environment's Hyperdrive config, once its Workers are gone (ADR-0065 §10); nothing else is deleted.
+	removeEnvironment: async ({ environment, signal }) => {
+		const storage = environment.access === undefined ? 'sqlite' : accessStorage(environment.access)
+		if (storage === 'sqlite') return { state: 'removed', removed: [], kept: [] }
+		const self = { app: environment.appId, env: environment.env }
+		const installation = await options.installationApps?.(signal) ?? []
+		return removeEnvironment(cloudflareApi(options), { self, storage, installation }, signal)
 	},
 	// A key Control re-issues reaches the application Worker as a secret of a new version, without a deploy.
 	managedCredentials: {

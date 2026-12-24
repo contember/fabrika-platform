@@ -156,15 +156,25 @@ export interface OkResponse {
  * A deleted environment, and the resource names it released first: per namespace, each confirmed gone at the provider.
  * Empty when it held none; absent from an older Control.
  */
-export interface DeleteAppEnvResponse extends OkResponse {
+export interface DeleteAppEnvResponse extends OkResponse, ProviderRemovalLines {
 	readonly released?: readonly { readonly namespaceId: string; readonly resourceKeys: readonly string[] }[]
 	/** Present when the delete committed but Control could not record some of its audit entries; it names log references. */
 	readonly warning?: string
 }
 
-export interface DeleteAppResponse extends OkResponse {
+export interface DeleteAppResponse extends OkResponse, ProviderRemovalLines {
 	/** Present when the delete committed but Control could not record some of its audit entries; it names log references. */
 	readonly warning?: string
+}
+
+/**
+ * What the provider deleted of a deleted environment before the delete, and what it left as the operator's, each named
+ * for a person with how to remove it (Cloudflare: a Postgres environment's Hyperdrive config, and its database's schema
+ * and roles). Absent when there is nothing to name, and from an older Control.
+ */
+export interface ProviderRemovalLines {
+	readonly removed?: readonly string[]
+	readonly kept?: readonly string[]
 }
 
 export interface NamespaceIdInput {
