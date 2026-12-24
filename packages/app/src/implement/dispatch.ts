@@ -782,11 +782,16 @@ export class ContractRuntime {
 					ran = await runInRequest(frame, async () => {
 						const membership = this.#membershipRequest(served.row, caller, request, frame)
 						const binding = this.#parts.fileKinds?.binding(work)
-						// Before the access form, which may ask IAM to create a scope: a person without a row, or one it refuses, is a 403 here.
-						const callerRow = served.caller === undefined ? {} : {
-							caller: await resolveCaller(served.caller, this.#callerHandles(served.row, invocation, caller.subject, binding), caller.principal),
-						}
-						const access = await this.#access(served.row, caller, input, frame, membership)
+						const readCaller = async () =>
+							served.caller === undefined ? {} : {
+								caller: await resolveCaller(served.caller, this.#callerHandles(served.row, invocation, caller.subject, binding), caller.principal),
+							}
+						const { access, callerRow } = await admitted(
+							served.row,
+							() => this.#access(served.row, caller, input, frame, membership),
+							readCaller,
+							(error, answered) => this.#overruled(served.row.id, request, exec, error, answered),
+						)
 						// After every check that refuses the caller, before the handler: a refused caller never reads a receipt.
 						const identity = keyed === null ? null : await requestIdentity(input, query, work, `'${served.row.id}'`)
 						if (keyed !== null && identity !== null && invocation !== null) {
@@ -995,6 +1000,17 @@ export class ContractRuntime {
 			throw new ServerFault('facility_unbound', 'a site reaches data through ctx.db, and boot bound no @fabrika/db layer')
 		}
 		return data
+	}
+
+	/**
+	 * The access form failed with `error`, and reading the caller's row ended the request with `answered` instead. A
+	 * failure is still logged and reported, or a broken access view would go unseen; a refusal is dropped.
+	 */
+	#overruled(endpoint: string, request: Request, exec: RequestExecutionContext | undefined, error: unknown, answered: unknown): void {
+		if (error instanceof MaintenanceFenceError || errorResponse(error, endpoint).status < 500) return
+		const requestId = request.headers.get(REQUEST_ID_HEADER)
+		const delivery = this.#parts.failures.record({ endpoint, selected: true, requestId, status: errorResponse(answered, endpoint).status, error })
+		exec?.waitUntil(delivery)
 	}
 
 	/** Where an invocation of `site` reports a long hold of its transaction: `FailureReports`, its delivery kept alive like a failure's. */
@@ -1679,6 +1695,10 @@ export class ContractRuntime {
 	 * and dimension, and locates a key of a dimension a table owns in the writer's transaction, so a value Postgres cannot
 	 * cast fails the writer, not here. A row lives seven days, though, and a later deploy within them that gives a
 	 * dimension an owning table (a bare scope value now keyed by a `uuid`) can still make an older row fail here.
+	 *
+	 * It reads outside the inbox's transaction, on a second connection, on purpose. That transaction may have waited for
+	 * the lock on the subscription, and Postgres answers `now()` in it with the time before the wait: an access view that
+	 * compares a grant's end with `now()` would still admit one that ended meanwhile.
 	 */
 	async #mayRead(caller: Caller, about: NotificationAbout, frame: RequestFrame): Promise<boolean> {
 		if (!this.#parts.actions.includes(about.action)) {
@@ -2425,6 +2445,38 @@ async function openMultipart(
 interface Hold {
 	readonly site: string
 	readonly held: (heldMs: number) => void
+}
+
+/**
+ * What the access form hands out (`decide`) and the caller's row (`readCaller`, ADR-0079), whose refusal answers before
+ * any of the access form.
+ *
+ * The access form is decided first, while no transaction is open: each of its reads takes a connection of its own, and a
+ * request that kept one and waited for a second would wait for ever once as many of them as the pool has connections ran
+ * at once. Its refusal waits until the row was read; where that throws too, `overruled` gets both. The row is read in the
+ * invocation's transaction, so the handler reads by the same `now()`. A `creates` form reads no row and asks IAM to create
+ * a scope, so there the row comes first.
+ */
+async function admitted<A, R>(
+	row: CredentialedEndpoint,
+	decide: () => Promise<A>,
+	readCaller: () => Promise<R>,
+	overruled: (error: unknown, answered: unknown) => void,
+): Promise<{ readonly access: A; readonly callerRow: R }> {
+	if (row.requirement.kind === 'action' && row.requirement.access.form === 'creates') {
+		const callerRow = await readCaller()
+		return { access: await decide(), callerRow }
+	}
+	const [decided] = await Promise.allSettled([decide()])
+	let callerRow: R
+	try {
+		callerRow = await readCaller()
+	} catch (error) {
+		if (decided.status === 'rejected') overruled(decided.reason, error)
+		throw error
+	}
+	if (decided.status === 'rejected') throw decided.reason
+	return { access: decided.value, callerRow }
 }
 
 /** Runs `work` in the invocation's transaction (`Invocation.enclose`), or as is without one. */
