@@ -94,9 +94,13 @@ for (const engine of engines) {
 			expect(await attempts.consume(unknown.id, 'link')).toBe(false)
 			expect(await attempts.consume(unknown.id, 'code')).toBe(false)
 
-			const late = await bound({ expiresAt: unixNow() + 2 })
-			await Bun.sleep(2_100)
-			expect(await attempts.consume(late.id, 'link')).toBe(false)
+			const late = await bound({ expiresAt: unixNow() + 60 })
+			setSystemTime(Date.now() + 61_000)
+			try {
+				expect(await attempts.consume(late.id, 'link')).toBe(false)
+			} finally {
+				setSystemTime()
+			}
 			// Reading it still says whose it was, so the page can offer a new link.
 			expect((await attempts.findByToken(late.tokenHash))?.principal_id).not.toBeNull()
 		})
