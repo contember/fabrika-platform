@@ -176,6 +176,7 @@ src/
     contract.ts       createClient: the typed client of a contract mount; createGroupClient over groupMount: the same
                       client of some groups of an RPC mount, from the group values alone; download, the call of an
                       attachment procedure; ResultOf, InputOf
+    answer.ts         readAnswer: an answer parsed with the page's own output schema, the fields it does not declare left out
     share.ts          shareKey: the key the share SPA's bootstrap kept
     caller.ts         parsePageCaller: the caller document an SPA mount serves at <prefix>/__fabrika-me.json
     locale.ts         rememberSignInLocale: the language the next sign-in its proxy starts speaks (ADR-0077)
@@ -1225,6 +1226,12 @@ vocabulary (`packages/db/CLAUDE.md`).
 - **An answer is parsed with the procedure's output schema** before the caller sees
   it. The tree's type is tied to the value by one structural check (`coversTree`),
   not a cast.
+- **A page built before the release that answers it reads the answer without the fields it does not know**
+  (`client/answer.ts`, `client-newer-server.test.ts`): it deletes them from its own decoded value, then the strict schema
+  judges the rest, so it is never loosened. In a plain `z.union` it deletes nothing: no rule that picks a branch there
+  (the first that accepts the reduced value, as the server's `project` does, or the one whose literals match) keeps a new
+  branch or a new enum value refused. One pass, no strict parse before it, which costs more than the whole reading; no
+  value of an answer reaches a zod error map.
 - **A key client sends no cookie** (`credentials: 'omit'`): a request presents one
   credential. A link mount's client requires its key. In a browser (`location` set) a
   client with a key refuses a `baseUrl` of another origin; a script names its target.
