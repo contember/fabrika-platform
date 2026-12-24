@@ -45,6 +45,7 @@ import { LEASE_TTL_MS, runLeaseKey } from '../lease'
 import { Vault } from '../vault'
 import { memoryCommits } from './helpers/commits'
 import { createHarness, harnessDatabase } from './helpers/harness'
+import { fixtureRuns } from './helpers/lock'
 import { createPostgres, hasPostgres, skipReason } from './helpers/postgres'
 import { fakeControlProvider, TEST_PROVIDER_ID } from './helpers/provider'
 import { FakeSwitch, POSTGRES_RUN_ID, POSTGRES_SNAPSHOT } from './helpers/suspension-switch'
@@ -822,6 +823,40 @@ for (const backend of backends) {
 				expect((await sweep(w)).settled).toBe(1)
 				expect(await row(w, lost.id)).toMatchObject({ state: 'failed', error: expect.stringContaining('resume again') })
 				expect(w.toggle.holds).toBe(true)
+			})
+
+			test("an interrupted suspend on Postgres settles only once the environment's jobs run on the version that holds the switch", async () => {
+				const w = await world('switch')
+				const cut = await ask(w, 'apps.environments.suspend', { appId: 'notes', env: 'prod' })
+				// The switch is written and Control dies before the jobs move: the read and the record both say suspended.
+				w.toggle.interrupt = 'after'
+				expect((await decide(w, cut.id, 'approve')).state).not.toBe('executed')
+				expect((await appEnv(w)).suspended_at).toEqual(expect.any(Number))
+				expect(w.toggle).toMatchObject({ holds: true, jobsUpdated: false, sets: [true] })
+
+				// A deploy whose holder went may still be writing the Worker, so the set waits for it.
+				const owned = fixtureRuns(w.db.runs, w.locks)
+				const run = await w.db.runs.createRun({
+					id: uuidv7(),
+					appId: 'notes',
+					env: 'prod',
+					ref: 'refs/heads/main',
+					trigger: 'manual',
+					actor: 'user:test',
+				})
+				await owned.start(run.id)
+				expect((await sweep(w)).settled).toBe(0)
+				expect(w.toggle.sets).toEqual([true])
+				await owned.finish(run.id, 'failed')
+
+				// The repeat is cut off too: nothing is settled.
+				w.toggle.interrupt = 'after'
+				expect((await sweep(w)).settled).toBe(0)
+				expect((await row(w, cut.id)).state).toBe('unknown')
+
+				expect((await sweep(w)).settled).toBe(1)
+				expect((await row(w, cut.id)).state).toBe('executed')
+				expect(w.toggle).toMatchObject({ holds: true, jobsUpdated: true, sets: [true, true, true] })
 			})
 
 			test('an interrupted suspend behind a namespace proxy is settled by the suspension the registry recorded', async () => {

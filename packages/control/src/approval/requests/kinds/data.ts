@@ -111,14 +111,15 @@ function suspensionContext(c: RequestExecutionContext, execution: RequestExecuti
 	}
 }
 
-/** How long the follow of a suspension waits for the provider's read of its switch. */
+/** How long the follow of a suspension waits for the provider's read of its switch, and for the repeated set after it. */
 const SWITCH_READ_TIMEOUT_MS = 30_000
+const SWITCH_SET_TIMEOUT_MS = 60_000
 
 /**
  * Settle an interrupted suspension or resumption: by its operation of the environment's object where one was recorded,
  * which the maintenance pass carries on while it runs; behind a namespace proxy by the registry's record, which the
- * republish follows; with the provider's switch by what the provider reads of it beside the record. Without the
- * provider the sweep cannot tell them apart.
+ * republish follows; with the provider's switch by what the provider reads of it beside the record, a suspension
+ * once a repeated set confirmed it. Without the provider the sweep cannot tell them apart.
  */
 async function followSuspension(
 	c: RequestKindContext,
@@ -146,7 +147,7 @@ async function followSuspension(
 	}
 	if (c.provider === undefined) return { state: 'unknown' }
 	const suspension = resumedSwitch(c.provider, appEnv)
-	if (suspension !== null) return await followSwitch(c, appEnv, suspension, suspend, result)
+	if (suspension !== null) return await followSwitch(c, appEnv, suspension, execution, suspend, result)
 	if (c.provider.namespaces?.republish !== undefined) return observed(recorded === suspend, result)
 	if (!suspend && !recorded) return { state: 'executed', result }
 	return {
@@ -157,22 +158,37 @@ async function followSuspension(
 	}
 }
 
-/** Executed only when the provider reads the switch as asked and the record agrees; a read that fails tells nothing. */
+/**
+ * Executed only when the provider reads the switch as asked and the record agrees; a call that fails tells nothing.
+ *
+ * A suspension settles only once a repeated set confirmed it: the read answers for the version that serves requests, and
+ * an execution cut between writing the switch and moving the environment's jobs onto that version left the earlier one
+ * still running them. A run still marked running may be deploying the Worker, which the set would undo, so the request
+ * waits for it to settle. A resumption clears its record only after its set was confirmed, so the record says it.
+ */
 async function followSwitch(
 	c: RequestKindContext,
 	appEnv: AppEnvRow,
 	suspension: ProviderSuspension,
+	execution: RequestExecution,
 	suspend: boolean,
 	result: JsonValue,
 ): Promise<RequestOutcome | { readonly state: 'unknown' }> {
+	const within = (ms: number): AbortSignal => AbortSignal.any([execution.signal, AbortSignal.timeout(ms)])
+	const recorded = appEnv.suspended_at !== null
 	let holds: boolean
 	try {
 		const environment = await providerEnvironment(c.repositories, appEnv)
-		holds = await suspension.read({ environment, signal: AbortSignal.timeout(SWITCH_READ_TIMEOUT_MS) })
+		holds = await suspension.read({ environment, signal: within(SWITCH_READ_TIMEOUT_MS) })
+		if (suspend && holds && recorded) {
+			const running = await c.repositories.runs.listRuns({ appId: appEnv.app_id, env: appEnv.env, statuses: ['running'], limit: 1 })
+			if (running.length > 0) return { state: 'unknown' }
+			execution.lease.assertHeld()
+			await suspension.set({ environment, suspended: true, signal: within(SWITCH_SET_TIMEOUT_MS) })
+		}
 	} catch {
 		return { state: 'unknown' }
 	}
-	const recorded = appEnv.suspended_at !== null
 	if (holds === suspend && recorded === suspend) return { state: 'executed', result }
 	if (suspend) {
 		return {

@@ -10,6 +10,8 @@ export type SwitchInterruption = 'before' | 'after' | null
  */
 export class FakeSwitch {
 	holds = false
+	/** Whether the environment's jobs run on the version the last set wrote: false after a set cut off once it had written. */
+	jobsUpdated = true
 	/** Each set, in order: `true` for a suspension. */
 	readonly sets: boolean[] = []
 	/** The next set fails, before or after the switch changed. */
@@ -28,6 +30,7 @@ export class FakeSwitch {
 			if (interruption === 'before') return Promise.reject(new Error('cloudflare: the provider dropped the request'))
 			this.sets.push(suspended)
 			this.holds = suspended
+			this.jobsUpdated = interruption !== 'after'
 			if (interruption === 'after') return Promise.reject(new Error('cloudflare: the provider dropped the confirmation'))
 			return Promise.resolve({ version: `v${this.sets.length}` })
 		},
