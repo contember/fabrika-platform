@@ -412,7 +412,9 @@ describe.skipIf(live === null)('an application on Postgres through Hyperdrive, a
 				console.info(
 					`hyperdrive.live: the provisioning role: CREATEROLE ${String(field(role, 'rolcreaterole'))}, superuser ${String(field(role, 'rolsuper'))}`,
 				)
-				expect(field(connection, 'ssl')).toBe(true)
+				// A service that routes by the login ends TLS at its proxy, so the server reports the proxy's own leg; the URL's
+				// `sslmode` still makes this client use TLS or fail.
+				if (loginSuffix(new URL(provisioningUrl)) === '') expect(field(connection, 'ssl')).toBe(true)
 				expect(field(role, 'rolcreaterole') === true || field(role, 'rolsuper') === true).toBe(true)
 			} finally {
 				await sql.close()

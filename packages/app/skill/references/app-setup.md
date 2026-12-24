@@ -304,7 +304,8 @@ the build read it without running the file, and refuse a form they cannot settle
 `process.env`, another key). `provisioningSecret` names the application secret that holds the provisioning URL, which the
 human sets in Control per environment as a secret, never a variable, and which no `pipeline.secrets` or `pipeline.vars`
 names. The URL connects directly (no pooler) as a role that may create roles, with `sslmode=require`, `verify-ca` or
-`verify-full`, and a password of at least 20 characters. Each environment has a database of its own. `package.json` pins
+`verify-full`, and a password of at least 20 characters. On PlanetScale that is the branch's connection string on port
+5432, with its `<role>.<branch id>` login as the console shows it. Each environment has a database of its own. `package.json` pins
 `@fabrika/app` at `0.9.0-dev.113` or later.
 
 The deploy builds with `fabrika app build --provider=cloudflare --database=postgres`, migrates the environment's database
