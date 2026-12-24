@@ -90,20 +90,30 @@ export class LiveKeys {
 	 * during a rotation the two sides of a deploy share one of them only.
 	 */
 	seal(text: string): string {
-		return this.#keys.map((key) => {
-			const nonce = randomBytes(NONCE_BYTES)
-			const cipher = createCipheriv('aes-256-gcm', lineKey(key), nonce)
-			return Buffer.concat([nonce, cipher.update(text), cipher.final(), cipher.getAuthTag()]).toString('base64url')
-		}).join('.')
+		return this.#keys.map((key) => encrypted(key, 'line', text)).join('.')
 	}
 
 	/** What another process of this environment sealed, or `null` for anything else. */
 	unseal(sealed: string): string | null {
-		for (const part of sealed.split('.')) {
+		return this.#decrypted('line', sealed.split('.'))
+	}
+
+	/** `text` for a page to bring back. It looks different each time, so a page cannot tell whether two of them say the same. */
+	hide(text: string): string {
+		return encrypted(this.#current(), 'page', text)
+	}
+
+	/** What was hidden, or `null` for anything this environment did not hide. */
+	reveal(hidden: string): string | null {
+		return this.#decrypted('page', [hidden])
+	}
+
+	#decrypted(purpose: Purpose, parts: readonly string[]): string | null {
+		for (const part of parts) {
 			const bytes = Buffer.from(part, 'base64url')
 			if (bytes.length < NONCE_BYTES + TAG_BYTES) continue
 			for (const key of this.#keys) {
-				const cipher = createDecipheriv('aes-256-gcm', lineKey(key), bytes.subarray(0, NONCE_BYTES), { authTagLength: TAG_BYTES })
+				const cipher = createDecipheriv('aes-256-gcm', sealKey(key, purpose), bytes.subarray(0, NONCE_BYTES), { authTagLength: TAG_BYTES })
 				cipher.setAuthTag(bytes.subarray(-TAG_BYTES))
 				try {
 					return Buffer.concat([cipher.update(bytes.subarray(NONCE_BYTES, -TAG_BYTES)), cipher.final()]).toString()
@@ -133,7 +143,16 @@ function fingerprints(key: Buffer, names: Iterable<string>): string[] {
 	return [...names].map((name) => createHmac('sha256', key).update(`topic\0${name}`).digest().subarray(0, TOPIC_BYTES).toString('base64url'))
 }
 
-const lineKey = (key: Buffer): Buffer => createHmac('sha256', key).update('line').digest()
+/** Whom a sealed text is for: what one was given is nothing to the other. */
+type Purpose = 'line' | 'page'
+
+const sealKey = (key: Buffer, purpose: Purpose): Buffer => createHmac('sha256', key).update(purpose).digest()
+
+function encrypted(key: Buffer, purpose: Purpose, text: string): string {
+	const nonce = randomBytes(NONCE_BYTES)
+	const cipher = createCipheriv('aes-256-gcm', sealKey(key, purpose), nonce)
+	return Buffer.concat([nonce, cipher.update(text), cipher.final(), cipher.getAuthTag()]).toString('base64url')
+}
 
 function signature(key: Buffer, body: string): Buffer {
 	return createHmac('sha256', key).update(`grant\0${body}`).digest()

@@ -236,7 +236,7 @@ export class FabrikaLiveObject {
 			wake: (at) => {
 				this.#wanted = Math.min(at, this.#wanted ?? at)
 			},
-			grant: (text) => keys.read(text),
+			keys,
 			now: () => Date.now(),
 			release,
 		})
