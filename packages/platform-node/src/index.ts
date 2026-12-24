@@ -52,6 +52,7 @@ export {
 	RETIRE_STANDBY_AFTER_MS,
 	retireApplicationStandby,
 	type RuntimeSlotRefusal,
+	type UnfinishedRotation,
 } from './application-postgres-provisioning'
 export {
 	type ApplicationDatabaseRoles,

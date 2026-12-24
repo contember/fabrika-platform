@@ -4,6 +4,7 @@ import {
 	findHyperdriveConfig,
 	holdsProvisioningCredential,
 	hyperdriveConfigName,
+	hyperdriveConfigUser,
 	type ProvisioningExposure,
 	writeHyperdriveConfig,
 } from '../database'
@@ -56,6 +57,17 @@ describe('the Hyperdrive REST client', () => {
 		expect(await writeHyperdriveConfig(api(account), { name: 'stage-notes-database', existing, origin: ORIGIN }, signal)).toBe(existing)
 		expect(account.hyperdriveWrites?.map(({ method, id }) => [method, id])).toEqual([['PUT', existing]])
 		expect(account.hyperdriveWrites?.[0]?.body).toMatchObject({ caching: { disabled: true } })
+	})
+
+	test('reads the user a config logs in as, and null when the answer names none', async () => {
+		const account: FakeCloudflareAccount = { hyperdrive: [] }
+		const name = 'stage-notes-database'
+		const id = await writeHyperdriveConfig(api(account), { name, existing: null, origin: ORIGIN }, signal)
+		expect(await hyperdriveConfigUser(api(account), { id, name }, signal)).toBe(ORIGIN.user)
+		expect(await hyperdriveConfigUser(api({ ...account, hyperdriveHidesUser: true }), { id, name }, signal)).toBeNull()
+		await expect(hyperdriveConfigUser(api(account), { id, name: 'prod-notes-database' }, signal)).rejects.toThrow(
+			'reading the Hyperdrive config `prod-notes-database`: unexpected response',
+		)
 	})
 
 	test('finds none of another name, and refuses two of one name', async () => {

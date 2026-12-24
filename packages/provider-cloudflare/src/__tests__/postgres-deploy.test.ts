@@ -6,12 +6,13 @@ import {
 	parseManagedEnvironment,
 	SUSPENDED_VALUE,
 } from '@fabrika/auth-core'
-import type {
-	PendingRetirement,
-	ProvisionApplicationDatabaseInput,
-	ProvisionedApplicationDatabase,
-	RuntimeSlotRefusal,
-	StandbyRetirement,
+import {
+	environmentDatabaseRoles,
+	type PendingRetirement,
+	type ProvisionApplicationDatabaseInput,
+	type ProvisionedApplicationDatabase,
+	type RuntimeSlotRefusal,
+	type StandbyRetirement,
 } from '@fabrika/platform-node'
 import { afterAll, beforeEach, describe, expect, test } from 'bun:test'
 import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises'
@@ -32,7 +33,9 @@ import { answerPostgresServer, stubPostgresServer } from './helpers/postgres-ser
 const PROVISIONING = 'postgres://owner:pr%40vision-secret-0123456789@db.example.com:5432/notes_db'
 /** When a deploy may retire the slot a rotation left, by the database's clock. */
 const RETIRE_AT = Date.UTC(2026, 11, 24, 12, 15)
-const RUNTIME = { host: 'db.example.com', port: 5432, database: 'notes_db', user: 'run_notes', password: 'derived-runtime-password' }
+/** The environment's first runtime slot: what the deploy reads back from the config it wrote. */
+const RUNTIME_ROLE = environmentDatabaseRoles('notes', 'stage').runtime
+const RUNTIME = { host: 'db.example.com', port: 5432, database: 'notes_db', user: RUNTIME_ROLE, password: 'derived-runtime-password' }
 const ENTRY = 'fabrika/entry.generated.ts'
 const EXISTING = 'b'.repeat(32)
 const FRAMEWORK = [{ name: '0001_webhooks.sql', sql: 'CREATE TABLE fabrika_webhook_bindings (id TEXT PRIMARY KEY);' }]
@@ -119,7 +122,7 @@ const provisioner = (database: FakeDatabase): DatabaseProvisioner => ({
 			return {
 				state: 'refused',
 				reason: database.refused,
-				roles: [RUNTIME.user],
+				roles: [RUNTIME_ROLE],
 				...(database.pending === undefined ? {} : { pending: database.pending }),
 			}
 		}
@@ -127,6 +130,7 @@ const provisioner = (database: FakeDatabase): DatabaseProvisioner => ({
 			state: 'provisioned',
 			schema: 'app_notes',
 			applied: ['fabrika/0001_webhooks.sql'],
+			runtimeRole: RUNTIME_ROLE,
 			runtime: RUNTIME,
 			rotated: database.rotated ?? false,
 			retired: database.retiredEarly ?? null,
@@ -250,7 +254,7 @@ describe('a Postgres environment deploys', () => {
 			provisioningSecret: 'DATABASE_URL',
 			appId: 'notes',
 			roleScope: 'stage',
-			runtimeRole: RUNTIME.user,
+			runtimeRole: RUNTIME_ROLE,
 			moved: true,
 		}])
 		const created = account.hyperdrive?.[0]
@@ -357,6 +361,10 @@ describe('a Postgres environment deploys', () => {
 				'login-disabled',
 				'may not log in (NOLOGIN), and the deploy hands Hyperdrive neither that role nor the other one while the role the config holds cannot connect (to cut an environment off its data while a rotation is pending, disable both roles). If the login was disabled on purpose (an environment taken offline and cut off its data), enable it again on the role the Hyperdrive config `stage-notes-database` names as its user',
 			],
+			[
+				'rotation-unfinished',
+				'Nothing says whether the Hyperdrive config `stage-notes-database` moved to',
+			],
 			['rotation-interrupted', 'a rotation of that credential did not finish before it changed again, and no record of it says which role'],
 			[
 				'retirement-pending',
@@ -458,7 +466,7 @@ describe('a Postgres environment deploys', () => {
 			vars: { [FABRIKA_SUSPENDED]: SUSPENDED_VALUE },
 		})
 		expect(rec.order.slice(-3)).toEqual(['retire-database-role', 'wrangler deploy application', 'wrangler deploy proxy'])
-		expect(rec.retired.map((input) => ({ role: input.runtimeRole, moved: input.moved }))).toEqual([{ role: RUNTIME.user, moved: true }])
+		expect(rec.retired.map((input) => ({ role: input.runtimeRole, moved: input.moved }))).toEqual([{ role: RUNTIME_ROLE, moved: true }])
 	})
 
 	test('a retirement runs whether or not the Worker deploys, and one that fails is a warning, never a failed run', async () => {
@@ -483,7 +491,7 @@ describe('a Postgres environment deploys', () => {
 		const warning = retiring.notices?.[0] ?? ''
 		expect(retiring.notices).toHaveLength(1)
 		expect(warning).toMatch(
-			/^warning: retire-database-role: the migration lock of app_notes was not free; if dml_\w+, the runtime role the Hyperdrive config does not hold, still logs in, it does until a later deploy retires it, or retire it by hand with the provisioning credential: `ALTER ROLE dml_\w+ NOLOGIN PASSWORD NULL;`$/,
+			/^warning: retire-database-role: the migration lock of app_notes was not free; if dm2_\w+, the runtime role the Hyperdrive config does not hold, still logs in, it does until a later deploy retires it, or retire it by hand with the provisioning credential: `ALTER ROLE dm2_\w+ NOLOGIN PASSWORD NULL;`$/,
 		)
 		expect(rec.logs.join('\n')).toContain(warning)
 		expect(rec.order).toContain('wrangler deploy application')

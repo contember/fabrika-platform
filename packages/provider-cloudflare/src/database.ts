@@ -49,6 +49,9 @@ const writtenSchema = z.object({
 	caching: z.object({ disabled: z.boolean().optional() }).passthrough().optional(),
 }).passthrough()
 
+/** A read's origin: every part but the user is ignored, and a user Cloudflare does not answer is absent, not an error. */
+const readSchema = writtenSchema.extend({ origin: z.object({ user: z.string().min(1) }).optional().catch(undefined) })
+
 /** The account's Hyperdrive configs, by id and name. A list answer carries no origin password. */
 export async function hyperdriveConfigs(
 	options: WorkerSecretsOptions,
@@ -92,6 +95,23 @@ export function configNamed(configs: ReadonlyArray<{ readonly id: string; readon
 /** The id of the account's Hyperdrive config named `name`, or null; two of that name are refused, not guessed between. */
 export async function findHyperdriveConfig(options: WorkerSecretsOptions, name: string, signal: AbortSignal): Promise<string | null> {
 	return configNamed(await hyperdriveConfigs(options, signal), name)
+}
+
+/**
+ * What the Hyperdrive config `id` (named `name`) logs in to the database as: its origin's user, which is no credential.
+ * Cloudflare answers it as it was written (verified 2026-12-24); null should an answer ever name none.
+ */
+export async function hyperdriveConfigUser(
+	options: WorkerSecretsOptions,
+	input: { readonly id: string; readonly name: string },
+	signal: AbortSignal,
+): Promise<string | null> {
+	const what = `reading the Hyperdrive config \`${input.name}\``
+	const read = readSchema.safeParse(
+		await cloudflareResult(options, what, `${configsUrl(options)}/${input.id}`, { method: 'GET', codesOnly: true, signal }),
+	)
+	if (!read.success || read.data.id !== input.id || read.data.name !== input.name) throw new Error(`cloudflare: ${what}: unexpected response`)
+	return read.data.origin?.user ?? null
 }
 
 /**

@@ -308,12 +308,11 @@ describe.skipIf(provisioningUrl === null)('provision-database on a real Postgres
 		await expect(provisionDatabase(input(rotated, appId, directory, failing))).rejects.toThrow('updating the Hyperdrive config')
 		expect(account.hyperdriveWrites?.map(({ method }) => method)).toEqual(['POST'])
 		expect(await logIn(originUrl(account, 0), 'SELECT 1 AS one')).toEqual([{ one: 1 }])
-		// The retry chooses the prepared role again: it already logs in with the new credential's password. It is no
-		// rotation to the provisioning any more, so the move this deploy made is told by no answer: the retirement finds
-		// no record of it and writes one, retiring nothing.
+		// The retry chooses the prepared role again: it already logs in with the new credential's password. The config still
+		// names the first role, so this deploy knows that it moves it; the retirement records the move and retires nothing.
 		const moved = await provisionDatabase(input(rotated, appId, directory, account))
 		expect(moved?.runtimeRole).toMatch(/^dm2_/)
-		expect(moved?.moved).toBe(false)
+		expect(moved?.moved).toBe(true)
 		expect(account.hyperdriveWrites?.map(({ method }) => method)).toEqual(['POST', 'PUT'])
 		expect(await retire(rotated, appId, moved)).toContain('or was not recorded there yet')
 		// Its Worker deploy fails too: the retirement ran before it, and both configs still log in.
@@ -323,7 +322,7 @@ describe.skipIf(provisioningUrl === null)('provision-database on a real Postgres
 		await elapse(moved?.runtimeRole ?? '', userOf(account, 0))
 		const logs: string[] = []
 		const next = await provisionDatabase({ ...input(rotated, appId, directory, account), log: (line) => logs.push(line) })
-		expect(next).toEqual(moved)
+		expect(next).toMatchObject({ runtimeRole: moved?.runtimeRole, moved: false })
 		expect(logs.join('\n')).toContain(`${userOf(account, 0)} no longer logs in: the record of the earlier rotation showed`)
 		expect(await retire(rotated, appId, next)).toContain(`only ${moved?.runtimeRole} logs in`)
 		expect(await loginFailure(originUrl(account, 0))).toContain('password authentication failed')
@@ -394,10 +393,10 @@ describe.skipIf(provisioningUrl === null)('provision-database on a real Postgres
 		expect(refused).toContain('may not log in (NOLOGIN)')
 		expect(refused).toContain(`the Hyperdrive config \`stage-${appId}-database\` names as its user`)
 		expect(account.hyperdriveWrites?.map(({ method }) => method)).toEqual(['POST', 'PUT', 'PUT'])
-		// LOGIN on the slot the config does not name revives nothing: it has no password since its retirement, so the
-		// deploy tells it from a rotation and refuses again, writing nothing.
+		// LOGIN on the slot the config does not name revives nothing: it has no password since its retirement, and the deploy
+		// still refuses for the slot the config names.
 		await operator(`ALTER ROLE ${retired} LOGIN`)
-		expect(await refusal()).toContain("the role's password was changed in the database")
+		expect(await refusal()).toContain(`the runtime role ${live} of the environment may not log in (NOLOGIN)`)
 		await operator(`ALTER ROLE ${retired} NOLOGIN`)
 		// LOGIN on the slot the config names: it kept its password, the config connects, and the deploy goes on over it.
 		await operator(`ALTER ROLE ${live} LOGIN`)
@@ -437,6 +436,123 @@ describe.skipIf(provisioningUrl === null)('provision-database on a real Postgres
 		// LOGIN on the slot the config names brings the deploy back, over the same slot.
 		await logIn(rotated, `ALTER ROLE ${live} LOGIN`)
 		expect(await provisionDatabase(input(rotated, appId, directory, account))).toEqual({ id: moved?.id ?? '', runtimeRole: live, moved: false })
+	})
+
+	test('the slot the config names cut off before its move was recorded: no credential brings it back, and enabling it does', async () => {
+		const appId = `pd${randomBytes(4).toString('hex')}`
+		created.push({ appId, scope: 'stage' })
+		const account: FakeCloudflareAccount = { hyperdrive: [], hyperdriveWrites: [] }
+		const directory = await migrationsDir()
+		await provisionDatabase(input(url, appId, directory, account))
+		const second = await rotatedCredential()
+		// The deploy moved the config and died before `retire-database-role`: no record says so in the database.
+		const live = (await provisionDatabase(input(second, appId, directory, account)))?.runtimeRole ?? ''
+		const old = userOf(account, 0)
+		expect([live.slice(0, 4), old.slice(0, 4)]).toEqual(['dm2_', 'dml_'])
+		await logIn(second, `ALTER ROLE ${live} NOLOGIN`)
+		// A third credential, the one the config was written with, and the one before it, which the other slot still has.
+		for (const credential of [await rotatedCredential(), second, url]) {
+			const refused = await failureOf(provisionDatabase(input(credential, appId, directory, account)))
+			expect(refused).toContain(`the runtime role ${live} of the environment may not log in (NOLOGIN)`)
+			expect(refused).toContain(`\`ALTER ROLE ${live} LOGIN\``)
+			expect(await loginFailure(originUrl(account, 1))).toContain('not permitted to log in')
+		}
+		expect(account.hyperdriveWrites?.map(({ method }) => method)).toEqual(['POST', 'PUT'])
+		await logIn(second, `ALTER ROLE ${live} LOGIN`)
+		expect(await provisionDatabase(input(second, appId, directory, account))).toMatchObject({ runtimeRole: live, moved: false })
+	})
+
+	test('a rotation whose write failed, then both slots disabled and the one the config names enabled again: the refusal names the prepared slot, and enabling it finishes the rotation', async () => {
+		const appId = `pd${randomBytes(4).toString('hex')}`
+		created.push({ appId, scope: 'stage' })
+		const account: FakeCloudflareAccount = { hyperdrive: [], hyperdriveWrites: [] }
+		const directory = await migrationsDir()
+		await provisionDatabase(input(url, appId, directory, account))
+		await logIn(originUrl(account, 0), "INSERT INTO notes (id, body) VALUES ('kept', 'before the rotation')")
+		const rotated = await rotatedCredential()
+		await expect(provisionDatabase(input(rotated, appId, directory, { ...account, hyperdriveWriteFailures: { remaining: 1 } }))).rejects.toThrow(
+			'updating the Hyperdrive config',
+		)
+		const live = userOf(account, 0)
+		const prepared = live.replace(/^dml_/, 'dm2_')
+		const refusal = (over: Partial<FakeCloudflareAccount> = {}): Promise<string> =>
+			failureOf(provisionDatabase(input(rotated, appId, directory, { ...account, ...over })))
+		// "Taking it offline" while a rotation is pending: both slots disabled. The refusal names the one the config holds.
+		for (const role of [live, prepared]) await logIn(rotated, `ALTER ROLE ${role} NOLOGIN`)
+		expect(await refusal()).toContain(`the runtime role ${live} of the environment may not log in (NOLOGIN)`)
+		await logIn(rotated, `ALTER ROLE ${live} LOGIN`)
+		expect(await logIn(originUrl(account, 0), 'SELECT 1 AS one')).toEqual([{ one: 1 }])
+		// The config works, so the refusal neither calls its role's password changed nor suggests deleting it.
+		const refused = await refusal()
+		expect(refused).toContain('a rotation to the provisioning credential in `DATABASE_URL` did not finish')
+		expect(refused).toContain(`${prepared} may not log in since (NOLOGIN). The Hyperdrive config \`stage-${appId}-database\` still holds ${live}`)
+		expect(refused).toContain(`\`ALTER ROLE ${prepared} LOGIN\``)
+		// The same where Cloudflare does not say which role the config holds.
+		const unknown = await refusal({ hyperdriveHidesUser: true })
+		expect(unknown).toContain(`Nothing says whether the Hyperdrive config \`stage-${appId}-database\` moved to ${prepared} already`)
+		for (const message of [refused, unknown]) {
+			expect(message).not.toContain('delete the Hyperdrive config')
+			expect(message).not.toContain('was changed in the database')
+			expect(message).toContain('nothing was migrated or changed')
+		}
+		expect(account.hyperdriveWrites?.map(({ method }) => method)).toEqual(['POST'])
+		await logIn(rotated, `ALTER ROLE ${prepared} LOGIN`)
+		expect(await provisionDatabase(input(rotated, appId, directory, account))).toMatchObject({ runtimeRole: prepared, moved: true })
+		for (const index of [0, 1]) {
+			expect(await logIn(originUrl(account, index), "SELECT body FROM notes WHERE id = 'kept'")).toEqual([{ body: 'before the rotation' }])
+		}
+	})
+
+	test('a third credential after a rotation whose write failed is refused naming the slot the config holds, and retiring the other one lets it rotate', async () => {
+		const appId = `pd${randomBytes(4).toString('hex')}`
+		created.push({ appId, scope: 'stage' })
+		const account: FakeCloudflareAccount = { hyperdrive: [], hyperdriveWrites: [] }
+		const directory = await migrationsDir()
+		await provisionDatabase(input(url, appId, directory, account))
+		const failing = { ...account, hyperdriveWriteFailures: { remaining: 1 } }
+		await expect(provisionDatabase(input(await rotatedCredential(), appId, directory, failing))).rejects.toThrow('updating the Hyperdrive config')
+		const live = userOf(account, 0)
+		const prepared = live.replace(/^dml_/, 'dm2_')
+		const third = await rotatedCredential()
+		const refused = await failureOf(provisionDatabase(input(third, appId, directory, account)))
+		expect(refused).toContain(`The Hyperdrive config \`stage-${appId}-database\` holds ${live}`)
+		const advice = `ALTER ROLE ${prepared} NOLOGIN PASSWORD NULL;`
+		expect(refused).toContain(advice)
+		await logIn(third, advice)
+		expect(await provisionDatabase(input(third, appId, directory, account))).toMatchObject({ runtimeRole: prepared, moved: true })
+		// The config before the move and the one after it both log in.
+		for (const index of [0, 1]) expect(await logIn(originUrl(account, index), 'SELECT 1 AS one')).toEqual([{ one: 1 }])
+	})
+
+	test("a config whose user Cloudflare leaves out or that names another role deploys by the database's records, and the log says so", async () => {
+		const appId = `pd${randomBytes(4).toString('hex')}`
+		created.push({ appId, scope: 'stage' })
+		const account: FakeCloudflareAccount = { hyperdrive: [], hyperdriveWrites: [] }
+		const silent = { ...account, hyperdriveHidesUser: true }
+		const directory = await migrationsDir()
+		const logs: string[] = []
+		const deploy = (credential: string, cloudflare: FakeCloudflareAccount) => {
+			logs.length = 0
+			return provisionDatabase({ ...input(credential, appId, directory, cloudflare), log: (line) => logs.push(line) })
+		}
+		await deploy(url, account)
+		expect(logs.join('\n')).not.toContain('goes by the records in the database')
+		const rotated = await rotatedCredential()
+		const moved = await deploy(rotated, silent)
+		expect(moved).toMatchObject({ runtimeRole: userOf(account, 1), moved: true })
+		const which = `the Hyperdrive config stage-${appId}-database logs in as`
+		expect(logs.join('\n')).toContain(`Cloudflare does not say which role ${which}; the deploy goes by the records in the database`)
+		// The record the retirement wrote names the slot the config holds, so cutting it off still stops every credential.
+		expect(await retire(rotated, appId, moved)).toContain('still logs in')
+		await logIn(rotated, `ALTER ROLE ${moved?.runtimeRole} NOLOGIN`)
+		for (const credential of [rotated, await rotatedCredential()]) {
+			expect(await failureOf(deploy(credential, silent))).toContain(`the runtime role ${moved?.runtimeRole} of the environment may not log in (NOLOGIN)`)
+		}
+		await logIn(rotated, `ALTER ROLE ${moved?.runtimeRole} LOGIN`)
+		// Edited by hand to a role that is no slot of the environment: the deploy puts its own back, which is a move.
+		for (const config of account.hyperdrive ?? []) config.user = 'someone_else'
+		expect(await deploy(rotated, account)).toMatchObject({ runtimeRole: moved?.runtimeRole, moved: true })
+		expect(logs.join('\n')).toContain(`${which} none of the environment's runtime roles; the deploy goes by the records in the database`)
 	})
 
 	test('a runtime role that changed its own password is refused, and deleting the config recovers it as a first provisioning', async () => {

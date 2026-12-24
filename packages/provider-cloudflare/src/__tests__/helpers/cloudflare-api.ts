@@ -55,9 +55,11 @@ export interface FakeCloudflareAccount {
 	readonly dnsRecords?: ReadonlyArray<{ readonly name: string; readonly type: string }>
 	/**
 	 * The account's Hyperdrive configs, written to by a create (POST) and a replace (PUT) as Cloudflare answers them: the
-	 * origin without its password. Absent, none.
+	 * origin without its password, `user` its user. Absent, none.
 	 */
-	readonly hyperdrive?: Array<{ id: string; name: string; caching?: { disabled?: boolean } }>
+	readonly hyperdrive?: Array<{ id: string; name: string; caching?: { disabled?: boolean }; user?: string }>
+	/** The answers leave out the origin's user, which Cloudflare's do not. */
+	readonly hyperdriveHidesUser?: boolean
 	/** Every Hyperdrive write: its method, the config's id (null for a create) and the JSON body sent. */
 	readonly hyperdriveWrites?: Array<{ readonly method: string; readonly id: string | null; readonly body: unknown }>
 	/** The token holds no Hyperdrive permission: every Hyperdrive call answers 403 with code 10000. */
@@ -256,7 +258,11 @@ export function fakeCloudflareApi(account: FakeCloudflareAccount = {}): Cloudfla
 	}
 }
 
-const hyperdriveConfigSchema = z.object({ name: z.string(), caching: z.object({ disabled: z.boolean().optional() }).optional() }).passthrough()
+const hyperdriveConfigSchema = z.object({
+	name: z.string(),
+	origin: z.object({ user: z.string() }).passthrough(),
+	caching: z.object({ disabled: z.boolean().optional() }).optional(),
+}).passthrough()
 
 /** Hyperdrive's configs as the fake account holds them: list (paged), read, create and replace. */
 const hyperdriveAnswer = (account: FakeCloudflareAccount, path: string, init: RequestInit): Response => {
@@ -265,10 +271,16 @@ const hyperdriveAnswer = (account: FakeCloudflareAccount, path: string, init: Re
 	}
 	const configs = account.hyperdrive ?? []
 	const id = /\/hyperdrive\/configs\/([^/]+)$/.exec(path)?.[1] ?? null
-	const shown = (config: { id: string; name: string; caching?: { disabled?: boolean } }) => ({
+	const shown = (config: { id: string; name: string; caching?: { disabled?: boolean }; user?: string }) => ({
 		id: config.id,
 		name: config.name,
-		origin: { scheme: 'postgres', host: 'db.example.com', port: 5432, database: 'app', user: 'run_x' },
+		origin: {
+			scheme: 'postgres',
+			host: 'db.example.com',
+			port: 5432,
+			database: 'app',
+			...(account.hyperdriveHidesUser === true ? {} : { user: config.user ?? 'run_x' }),
+		},
 		caching: config.caching ?? { disabled: false },
 	})
 	const method = init.method ?? 'GET'
@@ -309,6 +321,7 @@ const hyperdriveAnswer = (account: FakeCloudflareAccount, path: string, init: Re
 		const created = {
 			id: `${configs.length + 1}`.padStart(32, 'a'),
 			name: written.name,
+			user: written.origin.user,
 			...(written.caching === undefined ? {} : { caching: written.caching }),
 		}
 		configs.push(created)
@@ -316,6 +329,7 @@ const hyperdriveAnswer = (account: FakeCloudflareAccount, path: string, init: Re
 	}
 	if (method === 'PUT' && found !== undefined) {
 		found.name = written.name
+		found.user = written.origin.user
 		if (written.caching === undefined) delete found.caching
 		else found.caching = written.caching
 		return answer(shown(found))

@@ -71,6 +71,7 @@ import {
 	findHyperdriveConfig,
 	hyperdriveConfigName,
 	hyperdriveConfigs,
+	hyperdriveConfigUser,
 	PENDING_HYPERDRIVE_ID,
 	SMART_PLACEMENT,
 	writeHyperdriveConfig,
@@ -466,8 +467,8 @@ describe.skipIf(live === null)('an application on Postgres through Hyperdrive, a
 			const read = await cloudflareResult(api, 'reading the config', `${configsUrl}/${id}`, { method: 'GET', codesOnly: true, signal: signal() })
 			console.info(`hyperdrive.live: the read-back carries ${JSON.stringify(Object.keys(field(read, 'origin') ?? {}).sort())} of its origin`)
 			expect(field(field(read, 'origin'), 'password')).toBeUndefined()
-			// The deploy does not read it, but an operator reads which runtime slot the config holds from the read-back's user.
-			console.info(`hyperdrive.live: the read-back names the origin's user: ${String(field(field(read, 'origin'), 'user') === origin.user)}`)
+			// The deploy reads which runtime slot the config holds from the read-back's user.
+			expect(await hyperdriveConfigUser(api, { id, name }, signal())).toBe(origin.user)
 			// The leg from Hyperdrive to the origin: the deploy sends no TLS setting, so this is Cloudflare's default. `mtls`
 			// holds certificate ids and a mode, no secret; anything but a TLS mode would send the runtime role's password in
 			// plain text.

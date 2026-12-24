@@ -188,15 +188,16 @@ in its Worker over Postgres through Hyperdrive, and its object only runs the job
       the schema, and writes the Hyperdrive config `<prefix><env>-<app>-database` over the runtime role with caching
       disabled, read back before any Worker binds it. The runtime role's password derives from the provisioning
       credential, so an ordinary deploy rewrites the config with the password the role already has. The runtime role
-      has two slots granted alike, so a changed credential is a rotation: the deploy sets the slot the config does not
-      hold to the new derived password and moves the config to it; a later deploy ends the old slot's login (before
+      has two slots granted alike, so a changed credential is a rotation: the deploy reads which slot the config holds
+      from the config itself, sets the other to the new derived password and moves the config to it; a later deploy ends the old slot's login (before
       its migrations, or in `retire-database-role`) once the database records that the config has held the new slot
       for 15 minutes and no session of the old one, whenever it started, is busy or was active in the last 15 minutes. That never
       fails a deploy, nor waits for its Worker: a retirement it cannot make now is a warning the next deploy retries,
       and until it is made every run ends with a notice that says when a deploy makes it and the statement that makes
       it by hand. Until then both slots log in, and the config never holds a password its role lacks. A credential
       changed again before that retires the old slot first once the record qualifies, and otherwise waits for it. The
-      provisioning needs Postgres 15 or later. A slot whose password was changed in the database, a disabled login (both slots, or the one the config holds), or
+      provisioning needs Postgres 15 or later. A slot whose password was changed in the database, a disabled login (both slots, or the one the config holds, which
+      no credential turns back on), a slot disabled between its preparation and the config's move to it, or
       a rotation overtaken by another credential with no record of the earlier one is refused before any migration or
       password write. The provisioning URL is read from a secret only and
       reaches no log, the sandbox, the checkout or the Worker; a variable of its name is refused by Control and the

@@ -93,6 +93,11 @@ export interface PostgresRoleProvisioningOptions {
 	 * and login are never changed here: it may be the slot the pooler still uses (`retirePostgresStandby`).
 	 */
 	readonly runtimePassword?: 'reset' | 'keep'
+	/**
+	 * The pooler does not hold `roles.runtime` yet, and is written over it after this provisioning: the slot is marked as
+	 * prepared (`isPreparedSlot`) in the transaction that lets it log in. Only a family with a standby slot has the mark.
+	 */
+	readonly prepared?: boolean
 }
 
 /** A marker component: letters, digits, `.`, `_` and `-`, so the comment needs no quoting and reads unambiguously. */
@@ -138,7 +143,7 @@ interface SchemaRow {
 	readonly marker: string | null
 }
 
-/** Whether a role of the family exists, whether it may log in, and its comment (a runtime slot's `fabrika-pooler-since` record). */
+/** Whether a role of the family may log in, and its comment (a runtime slot's `fabrika-pooler-since` record or `fabrika-prepared` mark). */
 export interface FamilyRoleState {
 	readonly login: boolean
 	readonly note: string | null
@@ -297,6 +302,8 @@ export async function provisionPostgresRoles(
 		const order = roles.standby === undefined ? [roles.runtime, roles.migration] : [roles.runtime, roles.standby, roles.migration]
 		for (const role of order) {
 			const exists = await admin.prepare('SELECT true AS present FROM pg_roles WHERE rolname = ?').bind(role).first()
+			// The slot the pooler stays on, which the caller saw log in: `LOGIN` here would undo an operator who disabled it since.
+			const keeps = exists !== null && role === roles.runtime && options.runtimePassword === 'keep'
 			// Defaults are NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS; `verifyRoles` holds an existing role to them.
 			if (role === roles.standby) {
 				// Created without a password and unable to log in, so it is granted as the runtime role is from the start.
@@ -304,17 +311,16 @@ export async function provisionPostgresRoles(
 				// The pooler is written over `roles.runtime` after this: a record of an earlier move to the other slot no longer
 				// says where the pooler is (`retirePostgresStandby`), so it goes before the write that could make it wrong.
 				else await admin.prepare(`COMMENT ON ROLE ${role} IS NULL`).run()
-			} else if (exists === null) {
-				const verifier = scramVerifier(derivedPassword(password, role))
-				await admin.prepare(`CREATE ROLE ${role} LOGIN NOINHERIT PASSWORD '${verifier}'`).run()
-			} else if (role === roles.runtime && options.runtimePassword === 'keep') {
-				await admin.prepare(`ALTER ROLE ${role} WITH LOGIN`).run()
-			} else {
-				const verifier = scramVerifier(derivedPassword(password, role))
-				await admin.prepare(`ALTER ROLE ${role} WITH LOGIN PASSWORD '${verifier}'`).run()
-				// A runtime slot given a new password is one the pooler moves to: no record of an earlier move vouches for it
-				// (`retirePostgresStandby`).
-				if (role === roles.runtime && roles.standby !== undefined) await admin.prepare(`COMMENT ON ROLE ${role} IS NULL`).run()
+			} else if (!keeps || options.prepared === true) {
+				const login = keeps ? 'LOGIN' : `LOGIN PASSWORD '${scramVerifier(derivedPassword(password, role))}'`
+				const written = admin.prepare(exists === null ? `CREATE ROLE ${role} NOINHERIT ${login}` : `ALTER ROLE ${role} WITH ${login}`)
+				// The runtime slot the pooler moves to: no record of an earlier move vouches for it (`retirePostgresStandby`), and the
+				// mark says the pooler is not on it yet. In one transaction with the password: a retry finds the slot logging in and
+				// keeps it, so a crash between the two would lose the mark.
+				const note = options.prepared === true ? `'${PREPARED_SLOT}'` : 'NULL'
+				await admin.batch(
+					role === roles.runtime && roles.standby !== undefined ? [written, admin.prepare(`COMMENT ON ROLE ${role} IS ${note}`)] : [written],
+				)
 			}
 			// A role may set its own session defaults, for every database (`ALTER ROLE CURRENT_USER SET …`) or for this one
 			// (`… IN DATABASE`), which overrides the first; each deploy starts it clean of both. A runtime slot's one default
@@ -355,6 +361,15 @@ export async function provisionPostgresRoles(
 const POOLER_SINCE = /^fabrika-pooler-since:(\d{1,16})$/
 /** Whether a runtime slot's comment is the record that the pooler moved to it (`POOLER_SINCE`). */
 export const carriesPoolerRecord = (note: string | null): boolean => POOLER_SINCE.test(note ?? '')
+/**
+ * The comment a runtime slot carries from the deploy that gave it the current credential's password until a deploy records
+ * the pooler on it (`fabrika-pooler-since`, or no comment once it logs in alone) or writes the pooler over the other slot.
+ * On a slot the pooler does not hold, it says that a rotation prepared the slot and did not finish: the pooler still
+ * holds the other one, with the credential before the rotation.
+ */
+const PREPARED_SLOT = 'fabrika-prepared'
+/** Whether a runtime slot's comment says that a rotation prepared it for the pooler (`PREPARED_SLOT`). */
+export const isPreparedSlot = (note: string | null): boolean => note === PREPARED_SLOT
 const poolerSince = (ms: number): string => `'fabrika-pooler-since:${Math.floor(ms)}'`
 
 /** What `retirePostgresStandby` found, and did. */

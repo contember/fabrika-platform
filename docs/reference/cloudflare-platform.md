@@ -242,7 +242,8 @@ derives from the credential, and Hyperdrive holds the runtime role's, so the fir
 runtime slot to the other and the running Worker never holds a password its role lacks; a later deploy ends the old
 slot's login once the database shows the move has taken:
 
-1. `provision-database` finds that no slot that may log in does so with the password the new credential derives, while
+1. `provision-database` reads from the config's `origin.user` which slot it holds, and never takes that slot for the
+   free one. It finds that no slot that may log in does so with the password the new credential derives, while
    the migration role does not either (it still has the old credential's). That is a rotation. It sets the other slot
    to the new derived password, `LOGIN` and the environment's `search_path`, before it resets the migration role and
    applies the migrations; the migrations' grants reach both slots alike.
@@ -297,7 +298,8 @@ then `pg_terminate_backend` for its sessions).
 lock held for more than 10 s by another environment's migration, a dropped connection) is a warning in the run's log,
 and the next deploy tries again. The deploy writes the moved slot before the migration role, so a run that fails at any
 step is retried by deploying again: the moved slot already logs in with the new credential, so the retry chooses it and
-goes on. A run that fails before its retirement step leaves no record, so the first later deploy that finds both slots
+goes on. When the config's write is what failed, the config still names the slot it held, so the retry knows it moves the
+config and records the move as step 3 does. A run that fails before its retirement step leaves no record, so the first later deploy that finds both slots
 logging in records the move, and one after it retires. Every deploy runs `retire-database-role`, which changes nothing
 when only one slot may log in (and removes the password of a slot set `NOLOGIN` by hand that kept one). Rotating back
 moves to the first slot again the same way.
@@ -309,9 +311,9 @@ rotates onto it, all before its migrations. Otherwise it is refused before it wr
 naming the slot the config holds, the slot still to retire, and either the time from which a deploy retires it (deploy
 again then, with the new credential left in place) or the sessions that hold it back with the statement that ends
 them, and the statement that retires it now by hand (`ALTER ROLE <old slot> NOLOGIN PASSWORD NULL`), after which a
-deploy rotates. Without a record (the earlier rotation's deploy failed after its write and no deploy since recorded the
-move), which slot the config holds cannot be told from the database, and the deploy is refused as an overtaken
-rotation (below).
+deploy rotates. Without a record on the slot the config holds (the earlier rotation's deploy failed before or after its
+write and no deploy since recorded the move), nothing says since when the config has held it, and the deploy is refused
+as an overtaken rotation (below).
 
 While both slots log in, a job attempt's transaction can run as the old slot while the fence's `pg_cancel_backend` (the
 end of an attempt, `packages/db/src/job-leases.ts`) goes out over a connection of the new one. Postgres lets a role
@@ -334,7 +336,7 @@ nightly); the role-family and provisioning suites (`application-postgres-roles.t
 `provision-database.postgres.test.ts`) were run by hand on 15 when this path changed, and no CI job runs 15.
 
 **When no runtime slot logs in with its derived password.** A later deploy reads, before it writes anything, which slot
-may log in and whether it does so with the password the current credential derives. Three cases are not a rotation, and
+may log in and whether it does so with the password the current credential derives. Four cases are not a rotation, and
 each is refused before any migration or password change, while the running config keeps working with whatever password
 it holds:
 
@@ -345,15 +347,28 @@ it holds:
   still holds the derived one.
 - **Both slots are `NOLOGIN`, or the slot the config holds is**: someone disabled the environment's login in the
   database, for example to cut a suspended environment off its data (see "Taking it offline"). While a rotation is
-  pending, the slot the config holds is the one that carries the record of the move; with only that one disabled the
-  deploy refuses the same way, with this credential or a new one, rather than hand the config the other slot or give
-  the disabled one a new password. `ALTER ROLE <slot> LOGIN` on the slot the config names as its user, which kept its
-  password, then deploy.
+  pending, the slot the config holds is the one it names as its user, whether or not the move was recorded; with only
+  that one disabled the deploy refuses the same way, with this credential or any other, rather than hand the config the
+  other slot or give the disabled one a new password and its login back. `ALTER ROLE <slot> LOGIN` on the slot the
+  refusal names, which kept its password, then deploy.
+- **A rotation prepared a slot, and that slot was disabled before the config moved to it** (`rotation-unfinished`): the
+  config's write failed, both slots were disabled to cut the environment off, and only the one the config holds was
+  enabled again. The config works: its slot has the password of the credential before the rotation. The deploy tells
+  the prepared slot by the comment the rotation left on it (`fabrika-prepared`, gone once the move is recorded).
+  `ALTER ROLE <prepared slot> LOGIN`, then deploy, which moves the config to it. Nothing is to be deleted. If the
+  prepared slot logs in but not with the password it was given, set that password back first (the command below).
 - **A rotation was overtaken by another credential**: both slots may log in, neither with the current credential, and
-  no record of the earlier rotation says which one the config holds. Put the credential of the unfinished rotation
-  back, deploy, then change it. With a record, the deploy waits for the earlier rotation's retirement instead (above).
+  the slot the config holds carries no record of the earlier rotation. Put the credential of the unfinished rotation
+  back, deploy, then change it. Or, once no session of the other slot is active, retire that slot by hand (`ALTER ROLE
+  <the slot the config does not name> NOLOGIN PASSWORD NULL`), after which a deploy rotates onto it. With a record, the
+  deploy waits for the earlier rotation's retirement instead (above).
 
-For a changed password, either recovery works:
+Should Cloudflare ever answer a config without its origin's user, or with one that is no slot of the environment (a
+config edited by hand), the deploy says so in its log and goes by the records in the database alone. They miss a
+config's write whose deploy ended before `retire-database-role` recorded it: until a later deploy records the move,
+disable both slots to cut the environment off.
+
+For a changed password, set it back; delete the config only when the Worker cannot reach the database any more:
 
 - **Set the role's password back to the derived one.** With the provisioning credential, `ALTER ROLE <slot>
   PASSWORD '<derived>'`, where `<slot>` is the slot the config holds (the one that may log in) and `<derived>` is the
@@ -434,7 +449,10 @@ A rotation needs the same: it cannot start while no slot logs in.
   `{ name, origin: { scheme, host, port, database, user, password }, caching }` and `PUT …/configs/{id}` replaces it
   whole. `caching: { disabled: true }` is sent on every write, because a `PUT` without `caching` resets it to the
   default, which caches reads; the deploy reads the config back and refuses one that does not say caching is disabled.
-  A read answers no origin password. The deploy's errors carry the HTTP status and Cloudflare's error codes only,
+  A read answers no origin password: `GET …/configs/{id}` answers an `origin` of exactly `host`, `port`, `database`,
+  `scheme` and `user`, the user as it was written (verified on an account, 2026-12-24), which is how a deploy knows the
+  runtime slot the config holds. A `POST` connects to the origin first: a wrong password answers 400 with code 2013, a
+  login name the server refuses 400 with code 2015 (verified the same day). The deploy's errors carry the HTTP status and Cloudflare's error codes only,
   because an error body may echo the origin.
 - **Hyperdrive's leg to the origin: TLS, the certificate not checked (not verified).** The deploy sends no origin TLS
   setting, so the config runs with Cloudflare's default, which as far as we know encrypts but verifies the server's

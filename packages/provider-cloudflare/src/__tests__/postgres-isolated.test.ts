@@ -427,6 +427,7 @@ describe('the deploy of a Postgres build', () => {
 						state: 'provisioned',
 						schema: 'app_demo',
 						applied: [],
+						runtimeRole: 'run_demo',
 						runtime: { host: 'db.example.com', port: 5432, database: 'demo', user: 'run_demo', password: 'derived' },
 						rotated: false,
 						retired: null,

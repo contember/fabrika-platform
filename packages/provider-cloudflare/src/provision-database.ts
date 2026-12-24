@@ -13,9 +13,10 @@ import type {
 	ProvisionedApplicationDatabase,
 	RuntimeSlotRefusal,
 	StandbyRetirement,
+	UnfinishedRotation,
 } from '@fabrika/platform-node'
 import { environmentDatabaseRoleNames, RETIRE_ACTIVITY_WINDOW_MS } from '@fabrika/platform-node/sql'
-import { findHyperdriveConfig, writeHyperdriveConfig } from './database'
+import { findHyperdriveConfig, hyperdriveConfigUser, writeHyperdriveConfig } from './database'
 import type { WorkerSecretsOptions } from './worker-secrets'
 
 /** What provisions the database: `@fabrika/platform-node` by default, a stand-in in tests. */
@@ -162,6 +163,15 @@ export interface ProvisionedDatabase {
 }
 
 /**
+ * The runtime slot of the environment, by its role's name, that a Hyperdrive config logs in as with `user`; null for no
+ * user or one of another role. The one place that reads a role from a login user.
+ */
+const slotOfUser = async (input: ProvisionDatabaseInput, user: string | null): Promise<string | null> => {
+	const { runtime, standby } = await environmentDatabaseRoleNames(input.appId, input.roleScope)
+	return user === runtime || user === standby ? user : null
+}
+
+/**
  * Provision the environment's database and write its Hyperdrive config; answers the config's id and the runtime slot it
  * was written with, or null on a dry run.
  *
@@ -171,12 +181,14 @@ export interface ProvisionedDatabase {
  *   reset to the derived one (`reset`) and the config is created with it. This is also the environment's first
  *   provisioning: an existing schema without its marker is refused, not adopted.
  * - A config exists (`keep`): the runtime role has two slots, `dml_…` and `dm2_…`, and no slot that may log in has its
- *   password changed. On an ordinary deploy the slot the config holds logs in with the derived password, and the PUT
- *   carries what it already has. When the provisioning credential was rotated, no slot does: the other slot gets the new
- *   derived password and the same grants, and the PUT moves the config to it, so the running Worker goes from one working
- *   password to another. The slot it left keeps logging in until `retire-database-role` of a later deploy ends it.
- *   Every case `provisionApplicationDatabase` cannot tell from a rotation (a password changed in the database, a slot
- *   set `NOLOGIN`, a rotation interrupted by another credential) is refused before anything is written.
+ *   password changed. The config is read first for the slot it holds (`slotOfUser`), which the provisioning never takes for
+ *   the free one; disabled in the database, it stops the deploy. On an ordinary deploy that slot logs in with the derived
+ *   password, and the PUT carries what the config already has. When the provisioning credential was rotated, no slot does:
+ *   the other slot gets the new derived password and the same grants, and the PUT moves the config to it, so the running
+ *   Worker goes from one working password to another. The slot it left keeps logging in until `retire-database-role` of a
+ *   later deploy ends it.
+ *   Every case that is not a rotation it can finish (a password changed in the database, a slot set `NOLOGIN`, a rotation
+ *   interrupted by another credential) is refused before anything is written (`RuntimeSlotRefusal`).
  */
 export const provisionDatabase = async (input: ProvisionDatabaseInput): Promise<ProvisionedDatabase | null> => {
 	const { name, secret, log, signal } = input
@@ -194,6 +206,15 @@ export const provisionDatabase = async (input: ProvisionDatabaseInput): Promise<
 	assertProvisioningPasswordStrength(url, secret)
 	signal.throwIfAborted()
 	const existing = await findHyperdriveConfig(input.api, name, signal)
+	const user = existing === null ? null : await hyperdriveConfigUser(input.api, { id: existing, name }, signal)
+	// Null when Cloudflare names no user, or one that is no slot of the environment (a config edited by hand).
+	const held = await slotOfUser(input, user)
+	if (existing !== null && held === null) {
+		const said = user === null
+			? `Cloudflare does not say which role the Hyperdrive config ${name} logs in as`
+			: `the Hyperdrive config ${name} logs in as none of the environment's runtime roles`
+		log(`  ${said}; the deploy goes by the records in the database, which miss a move that stopped before it was recorded`)
+	}
 	// Checked against the manifest here; `provisionApplicationDatabase` reads the directory again and refuses an empty one.
 	await recorded(input.provisioner, 'application', input.migrations.app)
 	const frameworkSource = input.migrations.framework
@@ -209,6 +230,7 @@ export const provisionDatabase = async (input: ProvisionDatabaseInput): Promise<
 		migrationsDirectory: input.migrations.app.directory,
 		framework: { bundle: FRAMEWORK_MIGRATION_BUNDLE, migrations: framework },
 		runtimePassword: existing === null ? 'reset' : 'keep',
+		...(held === null ? {} : { pooledRole: held }),
 		signal,
 		// Logged when it happens, so a migration that fails afterwards leaves the retirement in the run's log.
 		onRetired: (role) =>
@@ -216,7 +238,7 @@ export const provisionDatabase = async (input: ProvisionDatabaseInput): Promise<
 				`  ${role} no longer logs in: the record of the earlier rotation showed the Hyperdrive config had left it long enough ago, so it was retired before the migrations`,
 			),
 	})
-	if (provisioned.state === 'refused') throw new Error(slotRefusal(provisioned, secret, name))
+	if (provisioned.state === 'refused') throw new Error(slotRefusal(provisioned, { secret, name, held }))
 	log(
 		provisioned.applied.length === 0
 			? `  the Postgres database ${provisioned.schema} is up to date`
@@ -224,31 +246,65 @@ export const provisionDatabase = async (input: ProvisionDatabaseInput): Promise<
 	)
 	if (provisioned.rotated) {
 		log(
-			`  the provisioning credential in \`${secret}\` changed: the runtime role ${provisioned.runtime.user} now holds the password it derives, and the Hyperdrive config moves to it; the role it leaves logs in until a later deploy retires it`,
+			`  the provisioning credential in \`${secret}\` changed: the runtime role ${provisioned.runtimeRole} now holds the password it derives, and the Hyperdrive config moves to it; the role it leaves logs in until a later deploy retires it`,
+		)
+	} else if (held !== null && held !== provisioned.runtimeRole) {
+		log(
+			`  the Hyperdrive config moves from ${held} to ${provisioned.runtimeRole}, which logs in with the provisioning credential in \`${secret}\` already; ${held} logs in until a later deploy retires it`,
 		)
 	}
 	signal.throwIfAborted()
 	const id = await writeHyperdriveConfig(input.api, { name, existing, origin: originOf(provisioned.runtime) }, signal)
-	log(`  ${existing === null ? 'created' : 'updated'} the Hyperdrive config ${name} (${id}) over ${provisioned.runtime.user}, caching disabled`)
-	return { id, runtimeRole: provisioned.runtime.user, moved: existing === null || provisioned.rotated }
+	log(`  ${existing === null ? 'created' : 'updated'} the Hyperdrive config ${name} (${id}) over ${provisioned.runtimeRole}, caching disabled`)
+	const moved = existing === null || provisioned.rotated || (user !== null && held !== provisioned.runtimeRole)
+	return { id, runtimeRole: provisioned.runtimeRole, moved }
 }
 
-/** Why a deploy stopped before it wrote anything, and how the operator goes on. Names roles, the secret and the config, never a value. */
+/**
+ * Why a deploy stopped before it wrote anything, and how the operator goes on. Names roles, the secret and the config,
+ * never a value. `held` is the slot the config logs in as, null when Cloudflare did not say.
+ */
 const slotRefusal = (
-	refusal: { readonly reason: RuntimeSlotRefusal; readonly roles: readonly string[]; readonly pending?: PendingRetirement },
-	secret: string,
-	name: string,
+	refusal: {
+		readonly reason: RuntimeSlotRefusal
+		readonly roles: readonly string[]
+		readonly pending?: PendingRetirement
+		readonly unfinished?: UnfinishedRotation
+	},
+	{ secret, name, held }: { readonly secret: string; readonly name: string; readonly held: string | null },
 ): string => {
-	const { reason, pending } = refusal
+	const { reason, pending, unfinished } = refusal
 	const listed = refusal.roles.join(' and ')
 	const tail = 'nothing was migrated or changed; docs/reference/cloudflare-platform.md has the recoveries'
 	switch (reason) {
 		case 'password-changed':
-			return `provision-database: the runtime role ${listed} no longer logs in with the password derived from the provisioning credential in \`${secret}\`, while the migration role still does: the credential is the one the last deploy used, and the role's password was changed in the database (a role may always change its own). The Worker cannot reach the database either. Set the role's password back to the derived one, or delete the Hyperdrive config \`${name}\` and deploy again, which provisions it as the first time and resets the passwords; ${tail}`
+			return `provision-database: the runtime role ${listed} no longer logs in with the password derived from the provisioning credential in \`${secret}\`, while the migration role still does: the credential is the one the last deploy used, and the role's password was changed in the database (a role may always change its own). Set the role's password back to the derived one. Only if the Worker cannot reach the database any more, you may instead delete the Hyperdrive config \`${name}\` and deploy again, which provisions it as the first time and resets the passwords; ${tail}`
 		case 'login-disabled':
-			return `provision-database: the runtime role ${listed} of the environment may not log in (NOLOGIN), and the deploy hands Hyperdrive neither that role nor the other one while the role the config holds cannot connect (to cut an environment off its data while a rotation is pending, disable both roles). If the login was disabled on purpose (an environment taken offline and cut off its data), enable it again on the role the Hyperdrive config \`${name}\` names as its user, which still holds its password (\`ALTER ROLE <that role> LOGIN\` with the provisioning credential), then deploy or resume; ${tail}`
-		case 'rotation-interrupted':
-			return `provision-database: both runtime roles ${listed} log in and neither with the password the provisioning credential in \`${secret}\` derives: a rotation of that credential did not finish before it changed again, and no record of it says which role the Hyperdrive config \`${name}\` holds. Put the credential of the unfinished rotation back in \`${secret}\` and deploy, then change it; ${tail}`
+			return `provision-database: the runtime role ${listed} of the environment may not log in (NOLOGIN), and the deploy hands Hyperdrive neither that role nor the other one while the role the config holds cannot connect (to cut an environment off its data while a rotation is pending, disable both roles). If the login was disabled on purpose (an environment taken offline and cut off its data), enable it again on the role the Hyperdrive config \`${name}\` names as its user${
+				held === null ? '' : `, ${held}`
+			}, which still holds its password (\`ALTER ROLE ${held ?? '<that role>'} LOGIN\` with the provisioning credential), then deploy or resume; ${tail}`
+		case 'rotation-unfinished': {
+			const prepared = unfinished?.prepared ?? listed
+			const [state, repair] = unfinished?.logsIn === true
+				? ['no longer logs in with the password it was given', `Set ${prepared}'s password back to the one the credential derives`]
+				: ['may not log in since (NOLOGIN)', `Enable ${prepared} with the provisioning credential (\`ALTER ROLE ${prepared} LOGIN\`)`]
+			const config = held === null
+				? `Nothing says whether the Hyperdrive config \`${name}\` moved to ${prepared} already; if it did and the login was disabled to cut the environment off its data, enabling it ends that`
+				: `The Hyperdrive config \`${name}\` still holds ${held}, with the password of the credential before the rotation, and needs no repair`
+			return `provision-database: a rotation to the provisioning credential in \`${secret}\` did not finish: a deploy prepared the runtime role ${prepared} for it, and ${prepared} ${state}. ${config}. ${repair}, then deploy, which moves the config to it; ${tail}`
+		}
+		case 'rotation-interrupted': {
+			const overtaken =
+				`provision-database: both runtime roles ${listed} log in and neither with the password the provisioning credential in \`${secret}\` derives: a rotation of that credential did not finish before it changed again`
+			const back = `Put the credential of the unfinished rotation back in \`${secret}\` and deploy, then change it`
+			const left = refusal.roles.find((role) => role !== held)
+			if (held === null || left === undefined) {
+				return `${overtaken}, and no record of it says which role the Hyperdrive config \`${name}\` holds. ${back}; ${tail}`
+			}
+			return `${overtaken}. The Hyperdrive config \`${name}\` holds ${held}. ${back}; or, once no session of ${left} is active, retire that role with the provisioning credential (\`${
+				retireStatement(left)
+			}\`) and deploy, which rotates it to the new credential; ${tail}`
+		}
 		case 'retirement-pending': {
 			if (pending === undefined) {
 				return `provision-database: the earlier rotation of the provisioning credential in \`${secret}\` is not retired yet; ${tail}`

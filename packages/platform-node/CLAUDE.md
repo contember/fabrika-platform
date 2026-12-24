@@ -151,7 +151,11 @@ Read this before moving a service onto this driver.
   everything that may refuse first (marker, roles used elsewhere, the provisioning role's ADMIN on them, which slot logs
   in with the derived password) and answers the slot to hand the pooler: the current one, or on a rotated credential
   the other slot, set to the new derived password before the migration role is reset; a password changed in the
-  database, a disabled login or an overtaken rotation is `refused`, having applied and changed nothing.
+  database, a disabled login or an unfinished or overtaken rotation is `refused`, having applied and changed nothing.
+  `pooledRole` is the slot the pooler itself says it holds: never taken for the free one, and refused while it is
+  `NOLOGIN`. Without it the role comments decide, which miss a move no deploy recorded. A slot the pooler is about to
+  move to carries `fabrika-prepared` until the move is recorded. `runtimeRole` in the answer is the slot's name in the
+  database; name a role by it, never by `runtime.user`, which is what a client logs in as.
   `retireApplicationStandby` ends the other slot's login (`NOLOGIN`, no password) only in a later deploy than the one
   that moved the pooler: it records the move as `fabrika-pooler-since:<ms>` on the active slot's comment and retires once
   that record is `RETIRE_STANDBY_AFTER_MS` old and no session of the other slot started after it. The ADMIN check runs

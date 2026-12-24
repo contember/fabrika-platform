@@ -690,7 +690,7 @@ describe.skipIf(!hasPostgres)('the application role family', () => {
 					// Rotating back to the first credential moves to the first slot again, with a password of its own.
 					const back = provisioned(await provisionApplicationDatabase({ ...keep, provisioningUrl: provisioner.url() }))
 					expect({ user: back.runtime.user, rotated: back.rotated }).toEqual({ user: roles.runtime, rotated: true })
-					expect(await note(roles.runtime)).toBeNull()
+					expect(await note(roles.runtime)).toBe('fabrika-prepared')
 					expect([
 						...await as(
 							withCredential(superuserUrl, back.runtime.user, back.runtime.password),
@@ -839,7 +839,7 @@ describe.skipIf(!hasPostgres)('the application role family', () => {
 						.toEqual([{ n: 0 }])
 					// The slot the pooler held until now still logs in, and holds no record any more: this deploy's write moves it.
 					expect(await login(roles.standby)).toEqual({ login: true, none: false })
-					expect([await note(roles.runtime), await note(roles.standby)]).toEqual([null, null])
+					expect([await note(roles.runtime), await note(roles.standby)]).toEqual(['fabrika-prepared', null])
 					expect(await retireApplicationStandby({ ...retire, provisioningUrl: third, runtimeRole: roles.runtime, moved: true })).toMatchObject({
 						state: 'waiting',
 						reason: 'recorded',
@@ -864,6 +864,74 @@ describe.skipIf(!hasPostgres)('the application role family', () => {
 					expect(told).toEqual([roles.standby])
 					expect(await login(roles.standby)).toEqual({ login: false, none: true })
 					expect([await note(roles.runtime), await note(roles.standby)]).toEqual([null, null])
+				})
+
+				test('the slot the pooler says it holds decides where the records in the database say nothing or something else', async () => {
+					const appId = scopedApp()
+					const roles = environmentDatabaseRoles(appId, SCOPE)
+					const set = (statement: string) => as(superuserUrl, (sql) => sql.unsafe(statement))
+					const slots = async () => [
+						...await as(
+							superuserUrl,
+							(sql) =>
+								sql.unsafe('SELECT rolname, rolcanlogin AS login, rolpassword AS password FROM pg_authid WHERE rolname IN ($1, $2) ORDER BY 1', [
+									roles.runtime,
+									roles.standby,
+								]),
+						),
+					]
+					const input = {
+						provisioningUrl: provisioner.url(),
+						provisioningSecret: 'DATABASE_URL',
+						appId,
+						environment,
+						roleScope: SCOPE,
+						firstProvisioning: true,
+						migrationsDirectory: bundle({ '20261011120000_init.sql': NOTES[0]?.sql ?? '' }),
+						runtimePassword: 'reset' as const,
+					}
+					expect(provisioned(await provisionApplicationDatabase(input)).runtimeRole).toBe(roles.runtime)
+					const second = await rotatedProvisioner(roles)
+					const silent = { ...input, provisioningUrl: second, firstProvisioning: false, runtimePassword: 'keep' as const }
+					const keep = { ...silent, pooledRole: roles.runtime }
+					await expect(provisionApplicationDatabase({ ...keep, pooledRole: roles.migration })).rejects.toThrow('is no runtime slot of')
+					// The rotation prepares the other slot, and the pooler's write fails: the pooler still holds the first.
+					expect(provisioned(await provisionApplicationDatabase(keep))).toMatchObject({ runtimeRole: roles.standby, rotated: true })
+					expect(await note(roles.standby)).toBe('fabrika-prepared')
+					const unfinished = (logsIn: boolean) => ({
+						state: 'refused' as const,
+						reason: 'rotation-unfinished' as const,
+						roles: [roles.standby],
+						unfinished: { prepared: roles.standby, logsIn },
+					})
+					// The prepared slot disabled: with or without the pooler's word, its login is what is missing.
+					await set(`ALTER ROLE ${roles.standby} NOLOGIN`)
+					const disabled = await slots()
+					expect(await provisionApplicationDatabase(keep)).toEqual(unfinished(false))
+					expect(await provisionApplicationDatabase(silent)).toEqual(unfinished(false))
+					expect(await slots()).toEqual(disabled)
+					// Enabled with another password: only the pooler's word tells that it is not the pooler's slot that changed.
+					await set(`ALTER ROLE ${roles.standby} LOGIN PASSWORD 'changed-by-hand-0123456789'`)
+					expect(await provisionApplicationDatabase(keep)).toEqual(unfinished(true))
+					// The pooler on the prepared slot, cut off before any deploy recorded the move: no credential brings it back,
+					// a third one, the one it was prepared for, or the one before it, with which the other slot still logs in.
+					await set(`ALTER ROLE ${roles.standby} NOLOGIN`)
+					const cutOff = await slots()
+					for (const provisioningUrl of [await rotatedProvisioner(roles), second, provisioner.url()]) {
+						expect(await provisionApplicationDatabase({ ...keep, provisioningUrl, pooledRole: roles.standby })).toEqual({
+							state: 'refused',
+							reason: 'login-disabled',
+							roles: [roles.standby],
+						})
+					}
+					expect(await slots()).toEqual(cutOff)
+					// The pooler moved back by hand while the other slot carries an old record of it: that record retires nothing.
+					await set(`ALTER ROLE ${roles.standby} LOGIN PASSWORD '${decodeURIComponent(new URL(postgresRoleUrl(second, roles.standby)).password)}'`)
+					await set(`COMMENT ON ROLE ${roles.standby} IS 'fabrika-pooler-since:1'`)
+					expect(provisioned(await provisionApplicationDatabase(keep))).toMatchObject({ runtimeRole: roles.standby, rotated: false, retired: null })
+					expect((await slots()).map((slot) => Reflect.get(Object(slot), 'login'))).toEqual([true, true])
+					// Both slots in the deployer's reach again: the pooler stays on its own, and its record and login are left alone.
+					expect(await note(roles.standby)).toBe('fabrika-prepared')
 				})
 
 				test('a session of the old slot opened before the move holds its retirement back while it is busy, whenever it started', async () => {
