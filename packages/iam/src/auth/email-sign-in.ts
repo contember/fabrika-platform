@@ -6,7 +6,6 @@ import { uuidv7 } from '@fabrika/platform'
 import { IAM_APP } from '../admin/router'
 import {
 	type AppPresentation,
-	appQuery,
 	installationLanding,
 	installationPresentation,
 	landingUrl,
@@ -20,6 +19,7 @@ import { clientLabel } from '../client-label'
 import type { AuditEventInput, EmailSignInAttemptRow, EmailSignInProof, InvitationRow, PrincipalRow } from '../db'
 import { emailAddressHash, emailFieldSchema } from '../email-identity'
 import { EMAIL_START_PATH, type EmailSignInDestination, maskedAddress, OTHER_ADDRESS_PARAM, type RequestedAddress } from '../email-sign-in-form'
+import { EMAIL_SIGN_IN_TTL_SECONDS, installationMailRefused, installationMailsBlocked, isSentAttempt, signInLinkUrl } from '../email-sign-in-link'
 import {
 	EMAIL_CODE_PATH,
 	EMAIL_INSPECT_PATH,
@@ -47,13 +47,10 @@ import { methodNotAllowed, readForm, safeRedirect, sameOrigin } from './http'
 import { type KnownDevice, readKnownDevice } from './known-device'
 import type { AuthEnv } from './oidc-flight'
 import { currentLogin, issueSession, type LoginRefusal, refuseLogin } from './sessions'
-import { attemptBlocked, type AttemptLimit, isSpent } from './throttle'
+import { attemptBlocked, type AttemptLimit } from './throttle'
 
 /** Names the browser that asked, which alone may use the code. Host-only, outside the proxy's stripped `__Host-px_` prefix on purpose. */
 export const EMAIL_ATTEMPT_COOKIE = '__Host-fabrika_email_attempt'
-
-/** How long a link and its code work. */
-export const EMAIL_SIGN_IN_TTL_SECONDS = 15 * 60
 
 const QUARTER_HOUR = 15 * 60
 const DAY = 24 * 60 * 60
@@ -67,15 +64,11 @@ const CLIENT_MAILS_DAY: AttemptLimit = { maxAttempts: 6, windowSeconds: DAY }
 const CLIENT_REQUESTS: AttemptLimit = { maxAttempts: 31, windowSeconds: QUARTER_HOUR }
 /** Requests of everybody whose client address IAM does not see, together: three hundred in 15 minutes. */
 const UNSEEN_CLIENT_REQUESTS: AttemptLimit = { maxAttempts: 301, windowSeconds: QUARTER_HOUR }
-/** Mails of the installation: a thousand in 15 minutes. */
-const INSTALLATION_MAILS: AttemptLimit = { maxAttempts: 1_001, windowSeconds: QUARTER_HOUR }
 /** Codes tried against one attempt, and in a day against one address or from one browser its person signed in before. */
 const CODES_PER_ATTEMPT = 5
 const CODES_DAY: AttemptLimit = { maxAttempts: 21, windowSeconds: DAY }
 /** Wrong codes of one client address in a day, whatever addresses they are for. */
 const CLIENT_CODES_DAY: AttemptLimit = { maxAttempts: 101, windowSeconds: DAY }
-
-const INSTALLATION_KEY = 'email-sign-in:installation'
 
 const TOKEN = /^[A-Za-z0-9_-]{32,128}$/
 const BROWSER_ID = /^[A-Za-z0-9_-]{43}$/
@@ -219,7 +212,7 @@ async function requestRefused(
 	const client = await clientKey(clientAddress)
 	if (await attemptBlocked(services, client, clientAddress === null ? UNSEEN_CLIENT_REQUESTS : CLIENT_REQUESTS)) return true
 	// Read here and charged by a mail that goes out (`deliver`): made-up addresses must not spend it.
-	if (await isSpent(services, await hashToken(INSTALLATION_KEY), INSTALLATION_MAILS)) return true
+	if (await installationMailsBlocked(services)) return true
 	const share = `${client}:${emailHash}`
 	if (clientAddress !== null && await attemptBlocked(services, share, CLIENT_MAILS_DAY)) return true
 	const refused = await attemptBlocked(services, `${emailHash}:mails`, MAILS_BURST)
@@ -260,9 +253,7 @@ async function deliver(
 	const allowed = maySignInByEmail(principal, services.config)
 	if (allowed && !await emailSignIn.bindPrincipal(input.id, principal.id, presentation.personLocale)) return
 	// Only requests at the same moment get here together over the limit; the ones after them were refused before the attempt.
-	if (!input.exempt && await attemptBlocked(services, await hashToken(INSTALLATION_KEY), INSTALLATION_MAILS)) {
-		return record(context, principal.id, 'email_start_throttled')
-	}
+	if (!input.exempt && await installationMailRefused(services)) return record(context, principal.id, 'email_start_throttled')
 	const idempotencyKey = `iam-email-sign-in-${input.id}`
 	try {
 		if (services.email === null) throw new Error('no transport')
@@ -274,7 +265,7 @@ async function deliver(
 				values: {
 					appName: presentation.displayName,
 					recipient: input.email,
-					actionUrl: linkUrl(services, presentation, input.token),
+					actionUrl: signInLinkUrl(services, presentation, input.token),
 					code: await (await getSigner(env)).emailCode(input.id),
 					expiresAt: input.expiresAt,
 				},
@@ -309,22 +300,13 @@ async function deliverInvitation(
 	const { services } = context
 	const offer = await reofferableInvitation(services, input.email, input.presentation.app)
 	if (offer === null) return
-	if (await attemptBlocked(services, await hashToken(INSTALLATION_KEY), INSTALLATION_MAILS)) {
-		return record(context, null, 'email_start_throttled')
-	}
+	if (await installationMailRefused(services)) return record(context, null, 'email_start_throttled')
 	try {
 		await reofferInvitation(services, offer, context.requestId)
 	} catch {
 		console.error('An invitation could not be sent again')
 		await record(context, null, 'email_send_failed')
 	}
-}
-
-/** The token rides behind the `#`, so no request, log or referrer holds it; the page's script posts it. */
-function linkUrl(services: Services, presentation: AppPresentation, token: string): string {
-	const url = new URL(`${EMAIL_OPEN_PATH}${appQuery(presentation)}`, services.config.issuer)
-	url.hash = new URLSearchParams({ token }).toString()
-	return url.toString()
 }
 
 // ── The code ──────────────────────────────────────────────────────────────────
@@ -425,7 +407,7 @@ async function handleInspect(context: Context): Promise<Response> {
 		destination: link.destination,
 		token: link.token,
 		address: email,
-		elsewhere: await isOwnBrowser(request, attempt) ? null : {
+		asked: await isOwnBrowser(request, attempt) ? 'here' : isSentAttempt(attempt) ? 'nobody' : {
 			from: attempt.client_label,
 			minutesAgo: Math.max(0, Math.floor((unixNow() - attempt.created_at) / 60)),
 			code: await (await getSigner(env)).emailCode(attempt.id),

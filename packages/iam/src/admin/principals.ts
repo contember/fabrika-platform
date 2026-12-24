@@ -18,6 +18,7 @@ import { resolvePermissionsAt } from '../resolve'
 import { heldReach } from './api-keys'
 import { listRolesUseCase } from './app-schema'
 import { type AdminContext, adminEvent, fail, requireCredentialsMode } from './context'
+import { emailSignInState, requireEmailSignInFor } from './email-sign-in'
 import { grantAuthorLabels, toGrantDtos } from './grant-support'
 import { cursorOf, normalizeLimit } from './pagination'
 import { canManagePrincipal, managesApp, requireActableTarget, requireInvitableMailbox } from './user-admin'
@@ -134,6 +135,7 @@ export async function getPrincipalUseCase(c: AdminContext, input: PrincipalIdInp
 					? 'disabled'
 					: passwordAccount?.state ?? 'disabled',
 			},
+			email: { state: emailSignInState(c.services, row), permitted: row.email_sign_in_at !== null },
 		},
 	}
 	return detail
@@ -148,15 +150,24 @@ export async function invitePrincipalUseCase(c: AdminContext, input: InviteReque
 	if (existing.status !== 'missing') {
 		return fail(409, 'a user with this email already exists')
 	}
+	const affiliation = input.affiliation ?? 'internal'
+	const emailSignIn = input.emailSignIn === true
+	if (emailSignIn) requireEmailSignInFor(c, affiliation)
 	let principal: PrincipalRow
 	try {
 		// The mailbox is what identifies the human; the spelling the admin typed survives as the label.
-		const affiliation = input.affiliation ?? 'internal'
 		principal = await c.services.repositories.principals.inviteUser(
 			normalizedEmail,
 			email,
-			(principalId) => adminEvent(c, { action: 'iam.principal.invite', resourceType: 'principal', resourceId: principalId, metadata: { affiliation } }),
+			(principalId) =>
+				adminEvent(c, {
+					action: 'iam.principal.invite',
+					resourceType: 'principal',
+					resourceId: principalId,
+					metadata: { affiliation, ...(emailSignIn ? { emailSignIn } : {}) },
+				}),
 			affiliation,
+			emailSignIn,
 		)
 	} catch (cause) {
 		if ((await c.services.repositories.passwords.lookupActionUser(normalizedEmail)).status !== 'missing') {

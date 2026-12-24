@@ -57,16 +57,21 @@ export function principalStatus(row: PrincipalRow): PrincipalStatus {
  * On Postgres, the first statement of every transaction that writes more than one of a principal's rows among
  * `principals`, `password_accounts`, `password_credentials`, `password_action_tokens` and `sessions`: it takes the
  * principal row `FOR NO KEY UPDATE`, so every such writer waits at the same row before it locks anything else, and two
- * of them never hold each other's rows. The writers: `promoteToInternal`, `refreshUserLabel`, `SessionRepository`'s
- * `createMailSession` and `revokeSessionsForPrincipal`, and `PasswordRepository`'s `upsertCredential`, `disableCredential`,
- * `completeAction` and action-token issuance. A new one must start here too. `FOR NO KEY UPDATE`
- * leaves a foreign-key check (an inserted session, token or grant) unblocked. `principalId` is SQL that yields the id,
- * with its binds. SQLite and D1 run one writer at a time and need none.
+ * of them never hold each other's rows. The writers: `promoteToInternal`, `refreshUserLabel`, `disableEmailSignIn`,
+ * `SessionRepository`'s `createMailSession`, `revokeSessionsForPrincipal` and `revokeOtherSessions`, and
+ * `PasswordRepository`'s `upsertCredential`, `disableCredential`, `completeAction` and action-token issuance. A new
+ * one must start here too. `FOR NO KEY UPDATE` leaves a foreign-key check (an inserted session, token or grant)
+ * unblocked. `principalId` is SQL that yields the id, with its binds. SQLite and D1 run one writer at a time and
+ * need none.
  */
 export function principalLockStatements(db: SqlDatabase, dialect: SqlDialect, principalId: SqlChange): SqlStatement[] {
 	if (dialect !== 'postgres') return []
 	return [db.prepare(`SELECT id FROM principals WHERE id = (${principalId.sql}) FOR NO KEY UPDATE`).bind(...principalId.binds)]
 }
+
+/** An enabled external person with an address who may not sign in by mail yet (ADR-0102). */
+const EXTERNAL_WITHOUT_EMAIL_SIGN_IN =
+	"type = 'user' AND affiliation = 'external' AND email IS NOT NULL AND disabled_at IS NULL AND email_sign_in_at IS NULL"
 
 export class PrincipalRepository {
 	constructor(
@@ -174,20 +179,23 @@ export class PrincipalRepository {
 	/**
 	 * Invite a user by mailbox (external_id NULL = unclaimed), reserving it and writing `audit` in the same transaction.
 	 * An installation or a user administrator (ADR-0058) creates an `external` one; OIDC never claims it (ADR-0051).
+	 * `emailSignIn` gives them the permission to sign in by mail from the start (ADR-0102).
 	 */
 	async inviteUser(
 		email: string,
 		label: string = email,
 		audit?: (principalId: string) => AuditEventInput,
 		affiliation: PrincipalAffiliation = 'internal',
+		emailSignIn: boolean = false,
 	): Promise<PrincipalRow> {
 		const id = uuidv7()
 		const mailbox = normalizeEmailIdentity(email)
+		const now = unixNow()
 		return this.insertUser([
 			this.db
-				.prepare(`INSERT INTO principals (id, type, external_id, email, label, created_at, affiliation)
-					VALUES (?, 'user', NULL, ?, ?, ?, ?) RETURNING *`)
-				.bind(id, mailbox, label, unixNow(), affiliation),
+				.prepare(`INSERT INTO principals (id, type, external_id, email, label, created_at, affiliation, email_sign_in_at)
+					VALUES (?, 'user', NULL, ?, ?, ?, ?, ?) RETURNING *`)
+				.bind(id, mailbox, label, now, affiliation, emailSignIn ? now : null),
 			this.claimMailboxStatement(mailbox, id),
 			...(audit === undefined ? [] : [auditEventStatement(this.db, audit(id))]),
 		])
@@ -318,6 +326,69 @@ export class PrincipalRepository {
 			sql: `UPDATE principals SET activated_at = ? WHERE id = ? AND type = 'user' AND activated_at IS NULL AND disabled_at IS NULL RETURNING id`,
 			binds: [unixNow(), id],
 		}, audit)
+	}
+
+	/**
+	 * Let a person sign in by mail (ADR-0102), while they are enabled and `mailbox` is still theirs: the permission is given to
+	 * whoever reads the address the administrator saw. Returns whether this call gave it; `audit` is written only then.
+	 */
+	enableEmailSignIn(id: string, mailbox: string, audit?: AuditEventInput): Promise<boolean> {
+		return this.guardedUpdate({
+			sql: `UPDATE principals SET email_sign_in_at = ? WHERE id = ? AND email = ? AND type = 'user' AND disabled_at IS NULL AND email_sign_in_at IS NULL
+				RETURNING id`,
+			binds: [unixNow(), id, mailbox],
+		}, audit)
+	}
+
+	/**
+	 * Take that permission away and end what it opened, in one transaction: the person's sessions of the method, application
+	 * ones included, and `openMails`, the end of the mails still open. `audit` is written when any of it changed something.
+	 * On Postgres the principal row is locked first (`principalLockStatements`).
+	 */
+	async disableEmailSignIn(id: string, openMails: SqlChange, audit?: AuditEventInput): Promise<void> {
+		const change = this.writer.changed([
+			openMails,
+			{
+				sql: `UPDATE sessions SET revoked_at = ? WHERE principal_id = ? AND authentication_method = 'email' AND revoked_at IS NULL RETURNING id`,
+				binds: [unixNow(), id],
+			},
+			{ sql: 'UPDATE principals SET email_sign_in_at = NULL WHERE id = ? AND email_sign_in_at IS NOT NULL RETURNING id', binds: [id] },
+		], audit)
+		await this.db.batch([...this.lockStatements(id), ...change.statements])
+	}
+
+	/** How many enabled people hold the permission, in all and among external ones, and how many external ones do not. */
+	async countEmailSignIn(): Promise<{ permitted: number; permittedExternals: number; externalsWithout: number }> {
+		const row = await this.db
+			.prepare(`SELECT COUNT(CASE WHEN email_sign_in_at IS NOT NULL THEN 1 END) AS permitted,
+					COUNT(CASE WHEN email_sign_in_at IS NOT NULL AND affiliation = 'external' THEN 1 END) AS permitted_externals,
+					COUNT(CASE WHEN ${EXTERNAL_WITHOUT_EMAIL_SIGN_IN} THEN 1 END) AS externals_without
+				FROM principals WHERE type = 'user' AND disabled_at IS NULL`)
+			.first<{ permitted: number; permitted_externals: number; externals_without: number }>()
+		return {
+			permitted: Number(row?.permitted ?? 0),
+			permittedExternals: Number(row?.permitted_externals ?? 0),
+			externalsWithout: Number(row?.externals_without ?? 0),
+		}
+	}
+
+	/**
+	 * Give the permission to every external person without it, while there are exactly `expected` of them: the number is what
+	 * the administrator confirmed, and one statement counts and writes. Returns how many got it, 0 when the number changed.
+	 * On Postgres their rows are locked first: the statement that counts then starts after a change of one of them that was
+	 * under way, instead of counting the person and leaving them out of the write.
+	 */
+	async enableEmailSignInForExternals(expected: number, audit?: AuditEventInput): Promise<number> {
+		const lock = this.writer.dialect === 'postgres'
+			? [this.db.prepare(`SELECT id FROM principals WHERE ${EXTERNAL_WITHOUT_EMAIL_SIGN_IN} ORDER BY id FOR NO KEY UPDATE`)]
+			: []
+		const change = this.writer.changed([{
+			sql: `UPDATE principals SET email_sign_in_at = ? WHERE ${EXTERNAL_WITHOUT_EMAIL_SIGN_IN}
+				AND (SELECT COUNT(*) FROM principals WHERE ${EXTERNAL_WITHOUT_EMAIL_SIGN_IN}) = ? RETURNING id`,
+			binds: [unixNow(), expected],
+		}], audit)
+		const results = await this.db.batch([...lock, ...change.statements])
+		return change.rows(results, lock.length).length
 	}
 
 	/** Disable a principal. Returns whether this call disabled it; `audit` is written only then. */

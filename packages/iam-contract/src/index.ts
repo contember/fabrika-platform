@@ -27,6 +27,7 @@ import type {
 	WorkloadKind,
 } from '@fabrika/auth-core'
 import type { InstallationBrand } from '@fabrika/proxy-core/brand'
+import type { EmailSignInPolicyDto, EmailSignInState, EnabledExternalsResponse, EnableExternalsRequest, SignInLinkDelivery } from './email-sign-in'
 import type {
 	ExternalAppDto,
 	ExternalAppInput,
@@ -122,6 +123,11 @@ export interface PrincipalDetail extends PrincipalListItem {
 			delivery: 'email' | 'manual'
 			latestAction: { purpose: 'enrollment' | 'reset'; createdAt: number; expiresAt: number; closedAt: number | null } | null
 		}
+		/**
+		 * An e-mailed link or code (ADR-0102): globally opt-in, then a permission of each person. `permitted` says they hold
+		 * it, also while the installation's setting keeps it from working.
+		 */
+		email: { state: EmailSignInState; permitted: boolean }
 	}
 }
 
@@ -141,8 +147,10 @@ export interface PrincipalAppAccess {
 
 export interface InviteRequest {
 	email: string
-	/** Omitted: `internal`. An `external` user signs in by password only, and OIDC never claims it. */
+	/** Omitted: `internal`. An `external` user signs in by password or by e-mail, and OIDC never claims it. */
 	affiliation?: PrincipalAffiliation
+	/** Let the person sign in with an e-mailed link or code from the start (ADR-0102). A 409 where the method does not serve them. */
+	emailSignIn?: boolean
 }
 
 export interface UpdatePrincipalRequest {
@@ -1045,6 +1053,19 @@ export interface IamAdminRpcContract {
 		disable: RpcProcedure<PrincipalIdInput, OkResponse>
 	}
 	/**
+	 * Who may sign in with an e-mailed link or code (ADR-0102). `enable` gives a person the permission, `disable` takes it
+	 * and ends the sign-ins it opened, `send` mails the person a link to sign in with, to their own address and never to the
+	 * administrator. `enableExternals`, which gives it to every external person at once, is an installation administrator's. They write `iam.email_sign_in.enable`, `.disable`, `.send` and `.enable_externals`.
+	 */
+	emailSignIn: {
+		get: RpcProcedure<void, EmailSignInPolicyDto>
+		enable: RpcProcedure<PrincipalIdInput, OkResponse>
+		disable: RpcProcedure<PrincipalIdInput, OkResponse>
+		enableExternals: RpcProcedure<EnableExternalsRequest, EnabledExternalsResponse>
+		/** `app` as for a password link: the application whose words the mail takes and which the sign-in opens. */
+		send: RpcProcedure<IssuePasswordActionInput, SignInLinkDelivery>
+	}
+	/**
 	 * At an application whose grants wait for approval (ADR-0083), each change runs its checks and answers `pending`
 	 * with a grant request instead of changing anything.
 	 */
@@ -1272,6 +1293,7 @@ export type {
 	RoleDef,
 }
 export * from './access'
+export * from './email-sign-in'
 export * from './oauth'
 export * from './oauth-registry'
 export * from './passkeys'
