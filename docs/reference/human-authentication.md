@@ -1,7 +1,8 @@
 # Human authentication
 
 IAM composes OIDC and password authentication as independent capabilities. The
-combination is derived from two switches; there is no separate hybrid mode.
+combination is derived from two switches; there is no separate hybrid mode. A third
+method, [an e-mailed link or code](#signing-in-by-e-mail), stands beside either.
 
 | OIDC | Password | Login behavior                                                 |
 | ---- | -------- | -------------------------------------------------------------- |
@@ -70,6 +71,80 @@ Cloudflare, a deploy variable of IAM's Worker (`pipeline.vars` in
 installer writes it. IAM reads it at boot, so a change takes effect when `iam` restarts
 or redeploys.
 
+## Signing in by e-mail
+
+A person asks for a message and signs in with its link or its six-digit code
+([ADR-0102](../decisions/0102-an-e-mail-signs-a-person-in.md)). It is for people who come rarely and would forget a
+password, and it is off by default.
+
+### Turning it on
+
+| Variable of the installation        | Default    | Meaning                                                                                                    |
+| ----------------------------------- | ---------- | ---------------------------------------------------------------------------------------------------------- |
+| `FABRIKA_IAM_EMAIL_SIGN_IN_ENABLED` | `false`    | `true` turns the method on. IAM refuses to boot without an e-mail provider, and without OIDC or passwords. |
+| `FABRIKA_IAM_EMAIL_SIGN_IN_FOR`     | `external` | `everyone` includes people of the organization.                                                            |
+| `FABRIKA_IAM_EMAIL_SESSION_DAYS`    | `90`       | How long a session lasts after the person's last visit, 1 to 365 whole days.                               |
+
+They are set where `FABRIKA_IAM_OIDC_SESSION_HOURS` is (above): on Zerops as variables of the `iam` service, on
+Cloudflare as deploy variables of IAM's Worker. IAM reads them at boot, and a value it does not know fails the boot.
+
+Turning the method on lets nobody in by itself. Each person needs a permission of their own
+(`principals.email_sign_in_at`), as with a password; no interface of IAM gives it yet. Turning it off, or narrowing it to external people, ends the
+sessions it opened at their next use; the permissions stay for when it is on again.
+
+### What the person sees
+
+1. The sign-in page asks for an address, above the password form and the single sign-on button where those are on. A
+   browser the person signed in with before offers their address, masked, and "Use another address".
+2. The answer is always the same page: if IAM knows the address, a message is on its way. It has a field for the code.
+3. The message holds a link and a code. Both work once, for 15 minutes, and using one ends the other.
+4. The link opens a page of IAM with a button. The button signs in the browser it is pressed in, whichever that is.
+   In a browser that did not ask, the page also says which browser asked and when, and shows the code for it: an
+   installed web app on a phone has its own cookies, and a link never opens in it.
+5. The sign-in lands on the page of the application the person came from.
+
+Opening the link, and the page reading what it is, change nothing, so a mail scanner cannot spend it. The page needs
+JavaScript to read the link; without it the person types the code.
+
+"This is not my computer" makes a sign-in of 8 hours in cookies that end with the browser, and the browser is not
+remembered.
+
+### Who gets what message
+
+| The address belongs to                                                       | Message                                     |
+| ---------------------------------------------------------------------------- | ------------------------------------------- |
+| a person the method is on for                                                | the link and the code                       |
+| a person who signs in another way (internal under `external`, not permitted) | which way they sign in, no link and no code |
+| nobody, or a disabled person                                                 | none                                        |
+
+The page never says which it was, and neither does the time it takes. Who the address belongs to is looked up after
+the answer. An administrator sees a message that could not be sent as `email_send_failed` in the sign-in log.
+
+An application words the message as `signIn` in its `mail` ([below](#language-and-the-application)); the text must place
+`{{actionUrl}}` and `{{code}}`, and the subject may not name the code, because a locked phone shows subjects.
+
+### Limits
+
+| What                             | Limit                                             |
+| -------------------------------- | ------------------------------------------------- |
+| messages to one address          | 5 in 15 minutes, 20 in 24 hours                   |
+| requests from one client address | 30 in 15 minutes                                  |
+| messages of the installation     | 1000 in 15 minutes                                |
+| codes tried                      | 5 for one message, 20 in 24 hours for one address |
+
+Over a limit the page is the same and no message goes out; the last one sent still works. A browser the person signed in
+with before has limits of its own, so strangers who use up an address' limits do not lock its owner out of it. Used-up
+codes never close the link. Refused codes count towards the unusual sign-in activity an administrator sees.
+
+### How long it lasts
+
+A session ends `FABRIKA_IAM_EMAIL_SESSION_DAYS` after the person last used an application, and 365 days after the
+sign-in whatever happens. IAM moves the end at most once a day, when an application's proxy renews its token. A lower
+value counts for the sessions that exist too, at their next use. A confirmed second factor is asked for after the link and
+after the code.
+
+"Sign out everywhere", disabling the person and moving their mailbox also end the messages already sent.
+
 ## Two-step sign-in for administrators
 
 An administrator can add a second factor: a time-based code from an authenticator app (TOTP, RFC 6238: HMAC-SHA1,
@@ -88,6 +163,7 @@ in `issueSession` (`auth/sessions.ts`), so it covers every way a person signs in
 
 - a password;
 - an OIDC callback;
+- an e-mailed link or code;
 - a completed password setup or reset link;
 - an invitation that creates the person.
 
@@ -531,9 +607,10 @@ on a browser where the person has not signed in yet, that page follows the
 application's or the browser's language.
 
 An application may also word IAM's e-mails itself with `mail` in its vocabulary:
-per message (`invitation`, `enrollment`, `reset`) and language, a one-line
+per message (`invitation`, `enrollment`, `reset`, `signIn`) and language, a one-line
 subject and a plain text with `{{name}}` placeholders from a closed set per
-message. The text must place `{{actionUrl}}`, the link IAM builds. IAM fills the
+message. The text must place `{{actionUrl}}`, the link IAM builds, and a `signIn`
+text `{{code}}` too. IAM fills the
 placeholders, sends the text as filled, and builds the HTML part itself: the
 escaped text as paragraphs and its own button to the link. The checker refuses
 an unknown placeholder or a text without the link, and so does the reconcile.

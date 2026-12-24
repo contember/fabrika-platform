@@ -38,10 +38,13 @@ the browser that asked. Both spend the same attempt, once.**
   ([ADR-0020](0020-compose-human-authentication-methods.md)), and says for whom: `EMAIL_SIGN_IN_FOR` is `external`
   (the default) or `everyone`. Without a mail transport IAM refuses to boot, because a method that can only fail
   should not be offered.
+- **It is never the only method.** IAM refuses to boot with neither OIDC nor passwords beside it: each person's
+  permission is given by somebody already signed in, so an installation's first administrator has no way in by mail.
 - **Each person needs their own permission**, `principals.email_sign_in_at`. Switching the method on sets it for nobody.
   Accepting an invitation sets it, and an administrator may, for one person or for every external one.
 - Both are read when the link or the code is used, not only when the mail was asked for: a person disabled, or a
-  method switched off, in between signs nobody in.
+  method switched off, in between signs nobody in. They are read again at every use of the session, so narrowing the
+  method to external people ends the sessions of internal ones.
 - A confirmed second factor is asked for after the link and after the code, because every login opens its session
   through `issueSession`. The mailbox is one factor.
 
@@ -49,11 +52,12 @@ the browser that asked. Both spend the same attempt, once.**
 
 - 32 random bytes; IAM stores their SHA-256. It carries them after the `#`, so no request, proxy log or `Referer` holds
   them.
-- **Opening it changes nothing.** `GET` serves a page. The page reads the token and asks IAM what it is, which spends
-  nothing either, and shows a button. Only the button's `POST`, from IAM's own page, spends it.
+- **Opening it changes nothing.** `GET` serves a page. The page's script reads the token and asks IAM what it is, which
+  spends nothing either, and shows a button. Only the button's `POST`, from IAM's own page, spends it.
 - It works in any browser, because the person's mailbox is the proof. In another browser than the one that asked, the
   page says where and when the request was made and also shows the code, for the person to type into the browser or
   installed application they came from.
+- A link that no longer works offers a new message to the same mailbox without naming it.
 
 ### The code
 
@@ -63,8 +67,8 @@ the browser that asked. Both spend the same attempt, once.**
 - **It works only with the attempt's cookie**, which the requesting browser holds. Whoever reads a code over someone's
   shoulder, or out of a mail, has no browser to type it into.
 - Every try is counted before it is compared, in one statement whose answer decides: 5 on an attempt, 20 in 24 hours on
-  an address. Out of tries, the code is refused even when right, and the link still works: otherwise anybody who knows an
-  address could lock its owner out.
+  an address, the right ones included. Out of tries, the code is refused even when right, and the link still works:
+  otherwise anybody who knows an address could lock its owner out.
 
 ### One attempt, spent once
 
@@ -79,8 +83,9 @@ their open attempts in the same transaction.
 - The answer to a request is the same page, status, headers and cookies for a known address, an unknown one, a disabled
   person, a person who signs in another way and a refused request.
 - **It does not depend on time either.** Before the answer IAM checks the origin, the shape and the limits, and writes an
-  attempt that names nobody, whatever the address. Finding the person, naming them on the attempt and sending the
-  mail happen after the answer. A code for an attempt that names nobody is computed, compared and refused like a wrong one.
+  attempt that names nobody, whatever the address: the database gets the same statements. Finding the person, naming
+  them on the attempt and sending the mail happen after the answer. A code for an attempt that names nobody is computed,
+  compared and refused like a wrong one.
 - The message says what the page does not: a person who may use the method gets the link and the code; an invited one
   their invitation again; a known one who signs in another way is told which way, with no link; an unknown address and a
   disabled person get nothing.
@@ -100,7 +105,8 @@ address' limits do not lock its owner out of the browser they use.
   because that is the one moment IAM regularly sees a person working. The cookie outlives it up to the 365 days: the row
   decides, not the cookie.
 - "This is not my computer" makes a session of 8 hours that does not move, in a cookie that ends with the browser, and
-  the browser is not remembered.
+  the browser is not remembered. The choice is made where the login opens: with the request in the browser that asked, on
+  the link's page in any other.
 - The other methods keep their lengths.
 
 ### The list of methods leaves the database
@@ -121,7 +127,8 @@ method this release does not know opens nothing.
 - **What stays possible.** Someone who knows an address can guess its code 20 times a day, 1 in 50 000; the refusals
   count towards the sign-in signals, so a rise is visible. They can use up the address' messages for the day, which
   keeps the owner out of browsers that do not know them yet, and not out of the ones that do. A person talked into
-  reading their code to someone who asked for it signs that someone in; the message says who asked and from where.
+  reading their code to someone who asked for it signs that someone in; the message asks them never to, and the link's
+  page says which browser asked and when.
 - Without JavaScript the link's page cannot read what follows the `#`, so the person types the code.
 - Mail becomes a condition of signing in: an outage of the transport keeps new sign-ins of this method out, and running
   sessions in.
@@ -138,6 +145,10 @@ brings two migrations, which run before its code does. `0058` only adds. `0059` 
 - **Going back to the release before** needs no migration back. It inserts sessions with its own list of columns, which
   the new ones do not disturb, and refuses a session of a method it does not know: those people sign in again once the
   newer release is back, and password and OIDC keep working.
+
+An application's proxy from before this release does not know that a session ends with the browser, and keeps the
+application's cookie of a "not my computer" sign-in for its 8 hours. An application may word the message (`signIn` in its
+`mail`) only once its installation's IAM runs this release: an older one refuses the kind it does not know.
 
 Switching the method on takes the new variables, which an installation's workflow passes after `platform init` runs
 again on Cloudflare, or which are set on the `iam` service elsewhere.

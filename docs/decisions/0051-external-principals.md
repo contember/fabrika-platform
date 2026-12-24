@@ -77,8 +77,9 @@ so `issueKey` refuses those modes for an external issuer, the credential's batch
 and exchange admit only an internal approver, in the approving and claiming statements too. Share links stay under the
 link mount's own contract.
 
-**Authentication.** An external principal authenticates by password only
-([ADR-0020](0020-compose-human-authentication-methods.md)). OIDC never claims an external principal and never creates
+**Authentication.** An external principal authenticates by password
+([ADR-0020](0020-compose-human-authentication-methods.md)) or, where the installation switched it on and the person is
+allowed it, by an e-mailed link or code ([ADR-0102](0102-an-e-mail-signs-a-person-in.md)). OIDC never claims an external principal and never creates
 one: an IdP presenting its mailbox is refused with the fixed `LoginRefusal` `oidc_external_principal`, and the
 allowlist's bypass for a known principal admits only an internal one. After promotion, OIDC may claim the row.
 
