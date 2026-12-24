@@ -73,7 +73,7 @@ or redeploys.
 
 ## Signing in by e-mail
 
-A person asks for a message and signs in with its link or its six-digit code
+A person asks for a message and signs in with its link or its eight-digit code
 ([ADR-0102](../decisions/0102-an-e-mail-signs-a-person-in.md)). It is for people who come rarely and would forget a
 password, and it is off by default.
 
@@ -102,7 +102,7 @@ sessions it opened at their next use; the permissions stay for when it is on aga
    In a browser that did not ask, the page also says which browser asked and when, and shows the code for it: an
    installed web app on a phone has its own cookies, and a link never opens in it.
 5. The sign-in lands on the page of the application the person came from. A login that browser already held, theirs or
-   somebody else's, ends with it.
+   somebody else's, ends with it; the link's page says so, and whose it is, before the button.
 
 Opening the link, and the page reading what it is, change nothing, so a mail scanner cannot spend it. The page needs
 JavaScript to read the link; without it the person types the code.
@@ -126,18 +126,22 @@ An application words the message as `signIn` in its `mail` ([below](#language-an
 
 ### Limits
 
-| What                             | Limit                                             |
-| -------------------------------- | ------------------------------------------------- |
-| messages to one address          | 5 in 15 minutes, 20 in 24 hours                   |
-| requests from one client address | 30 in 15 minutes                                  |
-| messages of the installation     | 1000 in 15 minutes, known browsers aside          |
-| wrong codes                      | 5 for one message, 20 in 24 hours for one address |
+| What                                                   | Limit                                                                          |
+| ------------------------------------------------------ | ------------------------------------------------------------------------------ |
+| messages to one address                                | 5 in 15 minutes, 20 a day, 5 of them for one client address                    |
+| requests from one client address                       | 30 in 15 minutes                                                               |
+| requests of all clients whose address IAM does not see | 300 in 15 minutes                                                              |
+| messages of the installation                           | 1000 in 15 minutes, limits of one's own aside                                  |
+| wrong codes                                            | 5 for one message, 20 a day for one address, 100 a day from one client address |
 
 Over a limit the page is the same and no message goes out; the last one sent still works. The refusal lasts 15 minutes
 from the first refused request, however often the person asks meanwhile, and a day's limit then refuses until its day is
-over. A browser the person signed in with before has limits of its own, so strangers who use up an address' limits do
-not lock its owner out of it. Used-up codes never close the link. Refused codes count towards the unusual sign-in
+over. Strangers who use up an address' limits do not lock its owner out: a browser the person signed in with before has
+limits of its own, and so does asking for a new message from a link that arrived in the last day. Used-up codes never
+close the link, and their page looks like the one after a wrong code. Refused codes count towards the unusual sign-in
 activity an administrator sees.
+
+Which clients IAM sees is the installation's `CLIENT_ADDRESS_HEADER`. Without it no limit of one client address applies.
 
 ### How long it lasts
 
@@ -146,7 +150,9 @@ sign-in whatever happens. IAM moves the end at most once a day (twice with a set
 proxy renews its token. A lower value counts for the sessions that exist too, at their next use. A confirmed second
 factor is asked for after the link and after the code.
 
-"Sign out everywhere", disabling the person and moving their mailbox also end the messages already sent.
+"Sign out everywhere", disabling the person and moving their mailbox also end the messages already sent, and a sign-in
+that still waits for its second factor. An identity provider moves the mailbox over SCIM, or at a sign-in that names
+another address; the permission then goes with the old one.
 
 ## Two-step sign-in for administrators
 

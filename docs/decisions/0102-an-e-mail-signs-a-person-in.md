@@ -29,7 +29,7 @@ What a mailbox sign-in has to survive makes it a decision rather than a form:
 ## Decision
 
 **IAM gets a third independent sign-in method, `email`, off by default. A person who asks for it gets one message
-with a link and a six-digit code. The link signs in the browser where the person confirms it; the code signs in only
+with a link and an eight-digit code. The link signs in the browser where the person confirms it; the code signs in only
 the browser that asked. Both spend the same attempt, once.**
 
 ### Who may use it
@@ -56,24 +56,28 @@ the browser that asked. Both spend the same attempt, once.**
   spends nothing either, and shows a button. Only the button's `POST`, from IAM's own page, spends it.
 - It works in any browser, because the person's mailbox is the proof. In another browser than the one that asked, the
   page says where and when the request was made and also shows the code, for the person to type into the browser or
-  installed application they came from.
+  installed application they came from. In a browser that is signed in already it says whose sign-in ends and who comes
+  in its place.
 - A link that no longer works offers a new message to the same mailbox without naming it.
 
 ### The code
 
-- Six digits, `HMAC(key, attempt id)` under a key derived from IAM's signing key for this purpose alone. **It is stored
-  nowhere**: a hash of six digits is a hash of a million candidates. Rotating the signing key ends the codes already
+- Eight digits, written by four, `HMAC(key, attempt id)` under a key derived from IAM's signing key for this purpose
+  alone. **IAM stores it nowhere**: a hash of eight digits is found by trying them all. The message itself, link and
+  code, waits in the mail transport until it goes out, where the installation's queue keeps it readable ([backlog 202](../backlog/202-relayed-mail-content-is-plaintext-at-rest.md)). Rotating the signing key ends the codes already
   sent, and no link.
 - **It works only with the attempt's cookie**, which the requesting browser holds. Whoever reads a code over someone's
   shoulder, or out of a mail, has no browser to type it into. It lands where its message was asked for, like the link.
   Typed into the page of another application, it lands where that page was going, because the browser lets a form
   redirect to its own application alone (`form-action`). So the page of an application whose registered origin changes
   while it is open signs the person in without taking them there, like every other form of IAM.
-- Every try is counted before it is compared, in one statement whose answer decides: 5 on an attempt, 20 in 24 hours on
-  an address, where a code that signed in is taken back. Out of tries, the code is refused even when right, and the link
-  still works: otherwise anybody who knows an address could lock its owner out. The count comes before the comparison,
-  so two right codes at the very moment of the day's last try end like two wrong ones: one is refused and the day is
-  over.
+- Every try is counted before it is compared, in one statement whose answer decides: 5 on an attempt, 20 a day on an
+  address and 100 a day from a client address, where a code that signed in is taken back. Out of tries, the code is
+  refused even when right, and the link still works: otherwise anybody who knows an address could lock its owner out.
+  The installation has no count of its own, because whoever used it up would take the code from everybody. The page is
+  the same for a wrong code and for one too many, or it would say that somebody else tried. The count comes before the
+  comparison, so two right codes at the very moment of the day's last try end like two wrong ones: one is refused and
+  the day is over.
 
 ### One attempt, spent once
 
@@ -84,8 +88,9 @@ browser holds a cookie, are two browsers to IAM, and both mails work.) A refused
 already sent keeps working. The exception is requests at the very moment the installation reaches its own limit: that
 one is charged by a message going out, after the attempt is open. A sign-in that fails once the attempt is spent,
 because the session cannot be written, costs the message, and the person asks for another; they stay activated, as after
-a failed sign-in at an identity provider. Disabling a person, signing them out everywhere and taking the method away end
-their open attempts in the same transaction.
+a failed sign-in at an identity provider. Disabling a person, signing them out everywhere, moving them to another
+mailbox and taking the method away end their attempts in the same transaction: the open ones, and one spent moments ago,
+whose sign-in is still asked for a second factor or on its way to its session.
 
 ### The answer says nothing
 
@@ -102,11 +107,16 @@ their open attempts in the same transaction.
 
 ### The limits
 
-An address gets 5 messages in 15 minutes and 20 in 24 hours, a client address makes 30 requests in 15 minutes, and an
-installation sends 1000 messages in 15 minutes to browsers that do not know the person. They are charged for an address
-nobody has too, or the limit would be the oracle; the installation's limit counts only messages that go out, so made-up
-addresses cannot spend it. A browser that already signed the person in (the known-device cookie) spends limits of its
-own, so strangers who exhaust an address' limits do not lock its owner out of the browser they use.
+An address gets 5 messages in 15 minutes and 20 a day, and 5 of the 20 at most because of one client address. A client
+address makes 30 requests in 15 minutes, and an installation sends 1000 messages in 15 minutes. They are charged for an
+address nobody has too, or the limit would be the oracle; the installation's limit counts only messages that go out, so
+made-up addresses cannot spend it. Who showed that the address is theirs spends limits of their own, 5 and 20 again: a
+browser that already signed the person in (the known-device cookie), and whoever asks by a link that arrived there in
+the last day. So strangers who exhaust an address' limits do not lock its owner out of the browser they use, nor out of
+a new one while they have such a link.
+
+An installation may not see its clients' addresses. All of them then share 300 requests in 15 minutes, and the counts of
+one client, for an address and for codes, do not exist.
 
 ### How long it lasts
 
@@ -114,6 +124,9 @@ own, so strangers who exhaust an address' limits do not lock its owner out of th
   365 days after the sign-in whatever happens. It moves at most once a day (twice with a setting of one day), when an
   application renews its token, because that is the one moment IAM regularly sees a person working. The cookie outlives
   it up to the 365 days: the row decides, not the cookie.
+- **It ends with the mailbox that opened it.** When the identity provider names another mailbox for a person, over SCIM
+  or at a sign-in, the permission, the sessions of this method and the open messages end: they were for whoever reads
+  the old one.
 - "This is not my computer" makes a session of 8 hours that does not move, in a cookie that ends with the browser, and
   the browser is not remembered. The choice is made where the login opens: with the request in the browser that asked, on
   the link's page in any other.
@@ -139,11 +152,15 @@ method this release does not know opens nothing.
   else. An invitation can create an account with the password method off.
 - **The mailbox is the account.** Whoever reads it signs in, as with a password reset today. A person with more to
   protect confirms a second factor.
-- **What stays possible.** Someone who knows an address can guess its code 20 times a day, 1 in 50 000; the refusals
-  count towards the sign-in signals, so a rise is visible. They can use up the address' messages for the day, which
-  keeps the owner out of browsers that do not know them yet, and not out of the ones that do. A person talked into
-  reading their code to someone who asked for it signs that someone in; the message asks them never to, and the link's
-  page says which browser asked and when.
+- **Guessing codes stays possible, and rare.** 20 tries a day at one account are 1 in 5 million. 100 accounts give 1 in
+  50 000 a day and take 20 client addresses; 1000 accounts give 1 in 5000 a day, about 7 % in a year, and take 200. One
+  client address has 100 tries however many accounts there are, 1 in a million a day. Each guessed account gets 4
+  messages a day it did not ask for, and the refusals count towards the sign-in signals, so a rise is visible. A
+  confirmed second factor stops a guess that hits.
+- **Somebody with 4 client addresses can use up an address' messages for the day.** That keeps the owner out of browsers
+  that do not know them, unless they hold a link of the last day, and not out of the ones that do.
+- A person talked into reading their code to someone who asked for it signs that someone in; the message asks them never
+  to, and the link's page says which browser asked and when.
 - Without JavaScript the link's page cannot read what follows the `#`, so the person types the code.
 - Mail becomes a condition of signing in: an outage of the transport keeps new sign-ins of this method out, and running
   sessions in.
