@@ -20,13 +20,14 @@
 	},
 	"dependencies": {
 		"zod": "^3.25.76",
+		"@fabrika/app": "workspace:*",
+		"@fabrika/auth-core": "workspace:*",
 		"@fabrika/check": "workspace:*",
 		"@fabrika/control-contract": "workspace:*",
 		"@fabrika/provider-cloudflare": "workspace:*",
 		"@fabrika/provider-contract": "workspace:*"
 	},
 	"devDependencies": {
-		"@fabrika/app": "workspace:*",
 		"@types/bun": "^1.4.3"
 	}
 }

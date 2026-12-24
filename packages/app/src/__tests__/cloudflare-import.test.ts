@@ -54,9 +54,10 @@ import { SQLITE_FRAMEWORK_MIGRATIONS } from '@fabrika/db/migrations-sqlite'
 import type { SqliteStorage } from '@fabrika/db/sqlite'
 import { migrateSqlite, type SqliteMigrationBundle } from '@fabrika/db/sqlite-migrate'
 import { Database as BunDatabase } from 'bun:sqlite'
+import { Database } from 'bun:sqlite'
 import { afterEach, describe, expect, test } from 'bun:test'
 import { createTestEnv, type TestEnv } from 'lopata/testing'
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { copyFileSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { bunSqliteStorage } from '../../../db/src/sqlite-bun'
@@ -68,7 +69,7 @@ import { describeDumpSchema, IMPORT_MARKER_KEY, importStep, type ImportStorage, 
 import { MaintenanceBarrier } from '../cloudflare/maintenance'
 import { CLOUDFLARE_FILES_BINDING } from '../cloudflare/names'
 import { OPS_ENDPOINT, type OpsTarget } from '../cloudflare/ops'
-import { dumpSqliteFile, FILE_BOOKMARK, writeDumpSqliteFile } from '../dump-file'
+import { dumpSqliteFile, dumpSqliteFileTo, FILE_BOOKMARK, writeDumpSqliteFile } from '../dump-file'
 import { notesApp as fixtureApp } from './cloudflare-fixture/src/app'
 import type { NotesWorld } from './cloudflare-fixture/src/world'
 import { frameworkEnvFor, keepingProcessEnvironment, keySource, ORIGIN, PROXY_SECRET, workloadTokensFor } from './fixtures/implement/harness'
@@ -532,6 +533,56 @@ describe('a consistent backup', () => {
 		expect(await refusal(target, { ...scope(), step: 'part', part: 1, digest: other })).toEqual({ refused: 'digest_mismatch', table: null })
 		expect(one(target.storage, 'SELECT count(*) FROM employees')).toBe(0)
 		expect(parseOpsImportPartAck((await step(target, { ...scope(), step: 'part', part: 1, digest })).body)).toMatchObject({ part: 1 })
+	})
+
+	test('a dump written into a bucket uploads each part before the next and reads the log beside the file without merging it', async () => {
+		const directory = mkdtempSync(join(tmpdir(), 'fabrika-dump-to-'))
+		const writer = new Database(join(directory, 'live.sqlite'))
+		try {
+			writer.run('PRAGMA journal_mode = WAL')
+			writer.run('PRAGMA wal_autocheckpoint = 0')
+			writer.run('CREATE TABLE rows (id INTEGER PRIMARY KEY, body BLOB NOT NULL)')
+			for (let id = 1; id <= 20; id++) writer.run('INSERT INTO rows VALUES (?, randomblob(1000000))', [id])
+			const path = join(directory, 'main.sqlite')
+			for (const suffix of ['', '-wal']) copyFileSync(join(directory, `live.sqlite${suffix}`), `${path}${suffix}`)
+			const log = readFileSync(`${path}-wal`)
+			const calls: string[] = []
+			const target = { object: 'application', dump: SOURCE.dump, bookmark: 'the-bookmark', contractDigest: `sha256:${'b'.repeat(64)}` }
+
+			const written = await dumpSqliteFileTo(path, target, {
+				createMultipartUpload: (key) => {
+					calls.push(`create ${key}`)
+					return { uploadId: 'upload' }
+				},
+				resumeMultipartUpload: () => ({
+					uploadPart: async (part, bytes) => {
+						await Bun.sleep(1)
+						calls.push(`part ${part} ${bytes.byteLength}`)
+						return { etag: `etag-${part}` }
+					},
+					complete: (parts) => {
+						calls.push(`complete ${parts.map((part) => part.etag).join(',')}`)
+					},
+				}),
+				head: () => null,
+				put: (key) => {
+					calls.push(`put ${key}`)
+				},
+			})
+
+			expect(written.manifest).toMatchObject({ ...target, consistent: true, tables: [{ name: 'rows', rows: 20 }] })
+			expect(written.manifest.parts.length).toBeGreaterThan(1)
+			expect(calls).toEqual([
+				`create __fabrika/backups/application/${SOURCE.dump}/data.ndjson.gz`,
+				...written.manifest.parts.map(({ part, size }) => `part ${part} ${size}`),
+				`complete ${written.manifest.parts.map(({ part }) => `etag-${part}`).join(',')}`,
+				`put __fabrika/backups/application/${SOURCE.dump}/manifest.json`,
+			])
+			expect(readFileSync(`${path}-wal`).equals(log)).toBe(true)
+		} finally {
+			writer.close()
+			rmSync(directory, { recursive: true, force: true })
+		}
 	})
 
 	test('a dump of a SQLite file imports, its rows keeping their keys, and the file is left unchanged', async () => {
