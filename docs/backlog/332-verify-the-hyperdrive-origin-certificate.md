@@ -16,7 +16,7 @@ certificate. Whoever can answer for the database's host on that path gets the ru
 database, user, password) and `caching`, nothing about TLS. The deployer's own connections refuse a provisioning URL
 without `sslmode=require`, `verify-ca` or `verify-full` (`provisioningTls`, `packages/platform-node`), but that covers
 only the leg from the runner. What the config reads back with is printed by the live suite (`hyperdrive.live.test.ts`,
-"the origin TLS the config reads back with"); it has not run against an account yet.
+"the origin TLS the config reads back with"): `mtls: {}` in the live run of 2026-12-24.
 
 ## Approach / acceptance
 

@@ -286,8 +286,8 @@ the new one. The next deploy finds the old slot retired and goes on as after an 
 A session's start (`backend_start`) of another role is visible only to a superuser, a member with that role's
 privileges, or `pg_read_all_stats`. A provisioning role that is none of these sees no start, so for it the 15 minutes
 alone decide; Cloudflare documents no bound on how long an edge keeps a config. In the live run Hyperdrive connected as
-the new slot within 174 ms of the `PUT`, and 20 s after it the old slot held no session: one account, a few requests
-from one place, so no bound either. Every session of the old slot counts, whenever it started, as long as it is not
+the new slot within 182 ms of the `PUT`, 20 s after it the old slot held no session, and none of 378 requests from the
+`PUT` to the retirement 15 minutes later failed: one account, requests from one place, so no bound either. Every session of the old slot counts, whenever it started, as long as it is not
 idle (a query runs or a transaction is open, however long ago it began) or it started or went idle within the last 15 minutes (its
 `backend_start` or `state_change`): an edge that still holds the old config serves through pooled connections it may
 have opened before the move, and each query it runs moves `state_change` into the window. A connection left idle for
@@ -409,7 +409,8 @@ goes through while its Workers run, and they keep serving until the operator del
 still marked running whose holder went (the provider answers `none`), only for a live run lease, as before. A Postgres environment's
 registration is not deleted first, because the config would then outlive the only record through which Control finds
 and deletes it, still carrying the runtime role's password, and a later environment of the same name would adopt it.
-A config already gone is no error, so a retried delete converges. A token without
+A config already gone is no error, so a retried delete converges. Cloudflare itself guards nothing here: in the live run it
+deleted a config a running Worker bound, and the Worker's next request failed. A token without
 Hyperdrive Edit deletes nothing and blocks nothing: the answer names the config among what stays, for Cloudflare's own
 tools. A failure of any other kind is 502, and the environment stays registered for a retry; a lease lost during the
 call (its renewal failed) is 409, retry. Deleting an application asks each of its environments first whether a Worker
@@ -538,7 +539,8 @@ A rotation needs the same: it cannot start while no slot logs in.
   build rather than the Node build the local suites use: a relay request whose step writes and reads; a due job the
   alarm runs to its end, its workload token minted by a stand-in IAM in the Worker; and a job attempt held on a lock
   past its 5 s limit, whose cancel stops the backend Hyperdrive gave its transaction while the lock still holds, so the
-  lease finishes `failed`. All three passed in the live run; the alarm had run the due job 20 s after its wake.
+  lease finishes `failed`. All three passed in the live run; the alarm ran the due job, whose wake the suite
+  wrote behind the framework's back, 20 to 63 s later, at its next 60 s refresh.
 - **An application under traffic.** Run on 2026-12-24 with an application of four tables, a queue job and a cron, deployed
   with `fabrika app deploy`, while three callers listed, read and wrote without a pause:
   - a deploy with a migration that adds a column and an index: 462 calls, none failed;
