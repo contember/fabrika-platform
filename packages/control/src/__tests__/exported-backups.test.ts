@@ -494,6 +494,8 @@ for (const backend of backends) {
 			w.events.length = 0
 			w.exports.outcome = { state: 'failed', code: 'export_cut' }
 			await attempts(seconds + BACKUP_INTERVAL_S + BACKUP_RETRY_S)
+			// Only an attempt after a failed one could report the failures from before the success.
+			expect((await w.backups()).filter((backup) => backup.error_code === 'export_cut').length).toBeGreaterThanOrEqual(2)
 			expect(w.events).toEqual([])
 		})
 	})
