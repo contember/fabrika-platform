@@ -14,7 +14,7 @@ import { PASSWORD_MIN_LENGTH_FLOOR } from '@fabrika/iam-contract'
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
 import { LOCAL_DEV_ADMIN_ID, sessionUsable } from '../auth'
 import { handleAuth } from '../auth/routes'
-import { type AuthenticationMethod, createPostgresIamRepositories, type IamRepositories } from '../db'
+import { type AuthenticationMethod, createPostgresIamRepositories, type IamRepositories, type SignedInSessionRow } from '../db'
 import type { RequestContext } from '../env'
 import { pkceChallenge } from '../oidc'
 import { hashToken } from '../secret'
@@ -78,6 +78,16 @@ describe('sessionUsable', () => {
 		// The bypass is the case the naive rule broke: a local installation runs with OIDC off.
 		expect(sessionUsable(method('local_dev'), config(false, true, true), now)).toBe(true)
 		expect(sessionUsable(method('local_dev'), config(true, true, false), now)).toBe(false)
+	})
+
+	test('answers false for a method this release does not know, whatever the installation allows', async () => {
+		const harness = createHarness()
+		const principalId = seedUser(harness.sqlite, { email: 'human@contember.com', sub: 'sub-1' })
+		await harness.signSession(principalId, { idpSub: null, authenticationMethod: 'password' })
+		harness.sqlite.run("UPDATE sessions SET authentication_method = 'later_method'")
+		const session = harness.sqlite.query<SignedInSessionRow, []>('SELECT *, created_at AS signed_in_at FROM sessions').get()
+		if (session === null) throw new Error('no session')
+		expect(sessionUsable(session, config(true, true, true), session.created_at)).toBe(false)
 	})
 })
 

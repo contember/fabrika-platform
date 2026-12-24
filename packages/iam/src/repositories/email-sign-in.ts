@@ -1,5 +1,5 @@
 import { type SqlDatabase } from '@fabrika/platform'
-import type { SqlChange } from './audit'
+import type { SqlChange, SqlDialect } from './audit'
 import { unixNow } from './sql'
 
 /** What spent an attempt: the link's page, or the code typed into the browser that asked. */
@@ -48,16 +48,21 @@ export interface NewEmailSignInAttempt {
 
 /** The attempts to sign in by mail. Every change that decides a sign-in is one guarded statement, so a burst decides once. */
 export class EmailSignInRepository {
-	constructor(protected readonly db: SqlDatabase) {}
+	constructor(protected readonly db: SqlDatabase, protected readonly dialect: SqlDialect = 'sqlite') {}
 
 	/**
 	 * Open an attempt and end the browser's earlier ones, in one batch: the newest mail is the one that works. Another
-	 * browser's attempts stay, so nobody ends a person's sign-in by typing their address. Two requests of one browser at
-	 * once may leave both links working, but a code is only ever compared with the newer attempt (`spendCodeAttempt`).
+	 * browser's attempts stay, so nobody ends a person's sign-in by typing their address. On Postgres the browser's requests
+	 * wait for each other, because two at once would each end what they see and leave both working; SQLite and D1 run one
+	 * writer at a time.
 	 */
 	async open(input: NewEmailSignInAttempt): Promise<void> {
 		const now = unixNow()
+		const lock = this.dialect === 'postgres'
+			? [this.db.prepare('SELECT pg_advisory_xact_lock(hashtextextended(?, 0))').bind(`email-sign-in:${input.browserHash}`)]
+			: []
 		await this.db.batch([
+			...lock,
 			this.db
 				.prepare('UPDATE email_sign_in_attempts SET expires_at = ? WHERE browser_hash = ? AND consumed_at IS NULL AND expires_at > ?')
 				.bind(now, input.browserHash, now),
@@ -132,13 +137,15 @@ export class EmailSignInRepository {
 
 	/**
 	 * The end of every open attempt of a person, as a change that whatever takes their sign-ins away groups with its own: a
-	 * mail sent a minute before must not sign them back in.
+	 * mail sent a minute before must not sign them back in. `emailHash` is their address', so a request that has not named
+	 * its person yet ends too, and its mail is never sent; null for a person without one.
 	 */
-	endForPrincipalChange(principalId: string): SqlChange {
+	endForPrincipalChange(principalId: string, emailHash: string | null): SqlChange {
 		const now = unixNow()
 		return {
-			sql: 'UPDATE email_sign_in_attempts SET expires_at = ? WHERE principal_id = ? AND consumed_at IS NULL AND expires_at > ? RETURNING id',
-			binds: [now, principalId, now],
+			sql: `UPDATE email_sign_in_attempts SET expires_at = ?
+				WHERE (principal_id = ? OR (principal_id IS NULL AND email_hash = ?)) AND consumed_at IS NULL AND expires_at > ? RETURNING id`,
+			binds: [now, principalId, emailHash, now],
 		}
 	}
 
