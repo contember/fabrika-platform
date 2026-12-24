@@ -92,9 +92,19 @@ export function configNamed(configs: ReadonlyArray<{ readonly id: string; readon
 	return config.id
 }
 
-/** The id of the account's Hyperdrive config named `name`, or null; two of that name are refused, not guessed between. */
+/**
+ * The id of the account's Hyperdrive config named `name`, or null; two of that name are refused, not guessed between. The
+ * first call of a Postgres deploy, so it is where a token without the permission is told apart: Cloudflare's own answer
+ * is a bare "Authentication error".
+ */
 export async function findHyperdriveConfig(options: WorkerSecretsOptions, name: string, signal: AbortSignal): Promise<string | null> {
-	return configNamed(await hyperdriveConfigs(options, signal), name)
+	const configs = await permittedHyperdriveConfigs(options, signal)
+	if (configs === null) {
+		throw new Error(
+			`cloudflare: the account token may not read Hyperdrive configs (HTTP ${NOT_PERMITTED}); an environment on Postgres needs the permission "Hyperdrive Edit" on it`,
+		)
+	}
+	return configNamed(configs, name)
 }
 
 /**

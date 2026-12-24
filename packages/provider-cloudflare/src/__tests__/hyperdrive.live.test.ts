@@ -441,9 +441,9 @@ describe.skipIf(live === null)('an application on Postgres through Hyperdrive, a
 			console.info(`hyperdrive.live: the list with an invalid token: ${rejected}`)
 			expect(rejected).not.toBe('accepted')
 			if (narrowToken !== '') {
-				const narrow = await outcome(() => hyperdriveConfigs({ ...api, apiToken: narrowToken }, signal()))
+				const narrow = await outcome(() => findHyperdriveConfig({ ...api, apiToken: narrowToken }, `${PREFIX}-database`, signal()))
 				console.info(`hyperdrive.live: the list with a token without Hyperdrive Edit: ${narrow}`)
-				expect(narrow).toContain('403')
+				expect(narrow).toContain('needs the permission "Hyperdrive Edit"')
 			}
 
 			// Does a write check the origin? A config over a wrong password, under a name of its own.

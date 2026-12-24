@@ -615,6 +615,12 @@ describe('what a Postgres deploy refuses before anything runs', () => {
 		expect(workerVar).toContain('`PASSWORD` holds')
 	})
 
+	test('an account token without the Hyperdrive permission, by the permission it lacks and before the database is reached', async () => {
+		const refused = await refusal({ account: { hyperdriveRefused: true } })
+		expect(refused).toContain('needs the permission "Hyperdrive Edit"')
+		expect(rec.provisioned).toEqual([])
+	})
+
 	test('a provisioning secret with no value for the environment', async () => {
 		expect(await refusal({ provisioningUrl: null })).toContain('the application secret `DATABASE_URL` (`database.provisioningSecret`) is not set')
 	})
