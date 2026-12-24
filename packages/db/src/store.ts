@@ -982,8 +982,9 @@ export function scopeTerms(context: TableContext, capability: unknown, use: Scop
 	}
 	if (grant.kind === 'app') {
 		if (use === 'read' && !readsEvery) {
-			// The action is held as a global grant, so its scope is every row of a table it reaches.
-			checkAppReach(context, grant)
+			// The action is held as a global grant, so its scope is every row of a table it reads, as `ctx.db.app` lists it.
+			if (model.scope.mode === 'app') appGrant(context, capability, 'read')
+			else checkAppReach(context, grant)
 		}
 		return 'all'
 	}
@@ -1146,9 +1147,9 @@ function namedActions(model: TableModel, grant: AppGrant): readonly string[] {
 }
 
 /**
- * Refuses a table `ctx.db.app` does not list for the capability (`applicationTables` in `orm.ts`): it lists an
- * application table under any action the table names, and the rows of a dimension or child table under its read
- * action or an action of its `appRead`.
+ * Refuses a table the capability does not reach through `ctx.db.app` (`applicationTables` in `orm.ts`): an application
+ * table that names none of its actions (which of them allows an operation is `operationActions`), and the rows of a
+ * dimension or child table under another action than its read action or one of its `appRead`.
  */
 function checkAppReach(context: TableContext, grant: AppGrant): void {
 	const model = context.model

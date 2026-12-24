@@ -596,7 +596,8 @@ export const reports = app.group({ callers: ['human'] }, (r) => ({
   `sql: 'read'` site it also renders access held through a relation, a reveal, `readThrough`, a view's parent row or
   under a `when`, over the rows `ctx.db` lists; a `sql: 'write'` site is refused such a read, so read those rows through
   `ctx.db` there. The capability is the access form's: `ctx.target` for `on` and `in`, `ctx.within` for `over`; a job passes the `Ref` or
-  `Within` it minted to `tx.sql.scope`. A table the capability does not reach is a type error at the table name. A
+  `Within` it minted to `tx.sql.scope`. A table the capability does not reach is a type error at the table name; so is
+  an application table read under an action that only writes it. A
   reference table is shared by every scope and needs no fragment, and no statement writes it. An application table
   needs none either (the intake job of `references/public-intake.md`).
 - **A fragment states what it scopes.** `use` is `'read'` by default; the table an `update` or `delete` writes takes

@@ -824,10 +824,11 @@ type RefFragment<Ix extends AnyDbIndex, D extends string, A extends string> = {
 }[TableName<Ix>]
 
 /**
- * What a `Within` writes on a `'write'` site: the table of a fragment of `use: 'update'` or `'delete'` whose action it
- * holds, a column's own write action included (the statement's columns are the approver's to review, not checked).
+ * What a `Within` or an `app` capability writes on a `'write'` site: the table of a fragment of `use: 'update'` or
+ * `'delete'` whose action it holds, a column's own write action included (the statement's columns are the approver's to
+ * review, not checked).
  */
-type WithinWrites<E extends IndexedTable, M extends 'read' | 'write'> = M extends 'write'
+type FragmentWrites<E extends IndexedTable, M extends 'read' | 'write'> = M extends 'write'
 	? E['actions']['update'] | E['actions']['delete'] | (keyof E['writes'] & string)
 	: never
 
@@ -837,15 +838,16 @@ type WithinWrites<E extends IndexedTable, M extends 'read' | 'write'> = M extend
  */
 type WithinFragment<Ix extends AnyDbIndex, D extends string, A extends string, M extends 'read' | 'write'> = {
 	[T in TableName<Ix>]: Ix['tables'][T]['mode'] extends 'app' ? (A extends Ix['tables'][T]['actions']['read'] ? T : never)
-		: D extends Ix['tables'][T]['reach'] ? (A extends Ix['tables'][T]['actions']['read'] | WithinWrites<Ix['tables'][T], M> ? T : never)
+		: D extends Ix['tables'][T]['reach'] ? (A extends Ix['tables'][T]['actions']['read'] | FragmentWrites<Ix['tables'][T], M> ? T : never)
 		: [M, T] extends ['read', WithinIn<Ix, D>] ? (A extends Ix['tables'][T]['actions']['read'] ? T : never)
 		: never
 }[TableName<Ix>]
 
-/** The tables a fragment of an `app` capability of `A` reaches: as `ctx.db.app` lists them for that action. */
-type AppFragment<Ix extends AnyDbIndex, A extends string> = {
-	[T in TableName<Ix>]: Ix['tables'][T]['mode'] extends 'app'
-		? ([Ix['tables'][T]['readsAny']] extends [true] ? T : A extends NamedActions<Ix['tables'][T]> ? T : never)
+/** The tables a fragment of an `app` capability of `A` reaches: as `ctx.db.app` lists them for that action, or writes on `M`. */
+type AppFragment<Ix extends AnyDbIndex, A extends string, M extends 'read' | 'write'> = {
+	[T in TableName<Ix>]: Ix['tables'][T]['mode'] extends 'app' ? ([Ix['tables'][T]['readsAny']] extends [true] ? T
+			: A extends Ix['tables'][T]['actions']['read'] | FragmentWrites<Ix['tables'][T], M> ? T
+			: never)
 		: Ix['tables'][T]['mode'] extends 'dimension' | 'child' ? (A extends Ix['tables'][T]['actions']['read'] | Ix['tables'][T]['appRead'] ? T : never)
 		: never
 }[TableName<Ix>]
@@ -861,7 +863,7 @@ export type FragmentTable<Ix extends AnyDbIndex, C, M extends 'read' | 'write'> 
 	: GrantOf<C> extends { readonly kind: 'within'; readonly dimension: infer D extends string; readonly action: infer A extends string }
 		? string extends D | A ? TableName<Ix> : OrNoTable<WithinFragment<Ix, D, A, M>, A>
 	: GrantOf<C> extends { readonly kind: 'app'; readonly action: infer A extends string }
-		? string extends A ? TableName<Ix> : OrNoTable<AppFragment<Ix, A>, A>
+		? string extends A ? TableName<Ix> : OrNoTable<AppFragment<Ix, A, M>, A>
 	: TableName<Ix>
 
 /** The tables, or the message that says none takes a fragment of `A`: a parameter of type `never` names no fix. */

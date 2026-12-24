@@ -549,14 +549,13 @@ describe('ctx.sql.scope of an app capability reaches what ctx.db.app reaches', (
 		)
 	})
 
-	test('an application table by any action its policy names, and by no other', async () => {
+	test('an application table by its read action, and by no other', async () => {
 		dialect.log.length = 0
 		await sql(z.object({}))`select s.id from settings s where ${sql.scope(authority.app('settings.read'), 'settings', { alias: 's' })}`
-		await sql(z.object({}))`select s.id from settings s where ${sql.scope(authority.app('settings.edit'), 'settings', { alias: 's' })}`
-		expect(dialect.log.map((statement) => statement.sql)).toEqual([
-			'select s.id from settings s where (true)',
-			'select s.id from settings s where (true)',
-		])
+		expect(dialect.log.map((statement) => statement.sql)).toEqual(['select s.id from settings s where (true)'])
+		expect(() => sql.scope(authority.app('settings.edit'), 'settings')).toThrow(
+			'read on settings requires settings.read; the capability holds settings.edit',
+		)
 		expect(() => sql.scope(authority.app('notes.read'), 'settings')).toThrow(
 			'an app capability of notes.read does not reach settings: settings does not name the action',
 		)
@@ -594,6 +593,8 @@ describe("ctx.sql.scope takes the operation its author states: a fragment marked
 		expect(() => sql.scope(authority.within('workspace', 'notes.read', ['w1']), 'notes', update)).toThrow(
 			'UPDATE of notes needs its update action notes.write; the capability holds notes.read',
 		)
+		// Without a `use` the fragment reads, on this site too: the types pass an action that updates the table here.
+		expect(() => sql.scope(authority.app('settings.edit'), 'settings')).toThrow('read on settings requires settings.read')
 		expect(() => sql.scope(authority.app('settings.read'), 'settings', update)).toThrow(
 			'UPDATE of settings needs its update action settings.edit; the capability holds settings.read',
 		)
@@ -942,7 +943,7 @@ describe.skipIf(opened === null)("ctx.sql.scope: the capability's whole predicat
 					row,
 				) => row.id)
 			expect(await settings('settings.read')).toEqual(['setting-1', 'setting-2'])
-			expect(await settings('settings.edit')).toEqual(['setting-1', 'setting-2'])
+			expect(() => work.sql.scope(alice.app('settings.edit'), 'settings')).toThrow('read on settings requires settings.read')
 			expect(() => work.sql.scope(alice.app('notes.read'), 'settings')).toThrow('settings does not name the action')
 			expect(() => work.sql.scope(alice.app('secrets.admin'), 'notes')).toThrow(
 				'ctx.db.app lists it for its read action notes.read or one of its appRead (notes.export) only',

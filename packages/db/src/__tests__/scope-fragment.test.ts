@@ -183,6 +183,7 @@ const vocabulary = {
 		'notes.read': 'Read notes',
 		'settings.read': 'Read public settings',
 		'settings.audit': 'Read every setting',
+		'settings.add': 'Add a setting',
 	},
 	relations: { member: { dimension: 'project' }, teammate: { dimension: 'team' } },
 	roles: {},
@@ -215,7 +216,8 @@ const tables = defineTables(vocabulary, columns)({
 	},
 	settings: {
 		scope: { app: 'the settings of the whole desk' },
-		actions: { read: ['settings.read', 'settings.audit'] },
+		actions: { read: ['settings.read', 'settings.audit'], insert: 'settings.add' },
+		insert: ['public'],
 		when: { 'settings.read': { public: { eq: true } } },
 	},
 	task_lines: { scope: { child: 'projects', key: 'id' }, actions: { read: 'tasks.read' } },
@@ -418,6 +420,10 @@ function suite(dialect: 'sqlite' | 'postgres', open: () => Promise<Backend>, clo
 			['any of two application actions, one without a condition', () => alice.anyOf(['settings.read', 'settings.audit']), {
 				settings: ['s-private', 's-public'],
 			}],
+			['an application action that only inserts', () => alice.app('settings.add'), {}],
+			['an application action that only inserts beside one that reads', () => alice.anyOf(['settings.add', 'settings.read']), {
+				settings: ['s-public'],
+			}],
 			['any of two application actions over records', () => alice.anyOf(['notes.read', 'tasks.read']), {
 				notes: ['n1', 'n4', 'n5'],
 				tasks: ['k1', 'k2', 'k3', 'k4', 'k5'],
@@ -428,6 +434,15 @@ function suite(dialect: 'sqlite' | 'postgres', open: () => Promise<Backend>, clo
 			const read = await both(capability())
 			expect(read.sql).toEqual(read.db)
 			expect(read.sql).toMatchObject(expected)
+		})
+
+		test('an application table is read with its read action only, on a site that writes too', async () => {
+			for (const mode of ['read', 'write'] as const) {
+				await invoke(alice, async (_, sql) => {
+					expect(() => sql.scope(alice.app('settings.add'), 'settings')).toThrow('read on settings requires settings.read or settings.audit')
+					expect(await READS.settings(sql, sql.scope(alice.app('settings.audit'), 'settings', { alias: 'x' }))).toHaveLength(2)
+				}, mode)
+			}
 		})
 
 		test('a stranger gets no row and a count of zero, not an error', async () => {

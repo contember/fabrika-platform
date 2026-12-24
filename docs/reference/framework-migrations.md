@@ -106,7 +106,11 @@ From the release after `0.9.0-dev.112`, `ctx.sql.scope` on a `sql: 'read'` site 
 same capability also where it was refused before: a capability held through a relation, a reveal or `readThrough`, a
 view, and an action with a `when`. A call that failed for some callers succeeds for them. A `Within` whose node a
 `memberReveals` row also reveals used to answer fewer rows than `ctx.db`, without an error; it now answers them all.
-Nothing in the application needs to change.
+A read fragment of an application table takes the table's read action, as `ctx.db.app` lists it. One under an action that
+only writes the table is refused with `wrong_action`, and is a type error on a `sql: 'read'` site. On a `sql: 'write'`
+site an action that updates or deletes the table still passes the types, for a fragment with that `use`, so look there
+for one without a `use`. Declare the endpoint under the table's read action. Nothing else in the application needs to
+change.
 
 A dimension, child or application table with a `version` column is versioned, and one with a `created_by` column has
 its writer stamped there, without `version: 'version'` or `createdBy: 'created_by'` in its policy. Those lines may go:
