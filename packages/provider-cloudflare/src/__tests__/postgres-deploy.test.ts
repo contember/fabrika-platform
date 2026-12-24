@@ -6,7 +6,13 @@ import {
 	parseManagedEnvironment,
 	SUSPENDED_VALUE,
 } from '@fabrika/auth-core'
-import type { ProvisionApplicationDatabaseInput, ProvisionedApplicationDatabase, RuntimeSlotRefusal, StandbyRetirement } from '@fabrika/platform-node'
+import type {
+	PendingRetirement,
+	ProvisionApplicationDatabaseInput,
+	ProvisionedApplicationDatabase,
+	RuntimeSlotRefusal,
+	StandbyRetirement,
+} from '@fabrika/platform-node'
 import { afterAll, beforeEach, describe, expect, test } from 'bun:test'
 import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -22,6 +28,8 @@ import type { DatabaseProvisioner, RetireStandbyInput } from '../provision-datab
 import { type FakeCloudflareAccount, fakeCloudflareApi } from './helpers/cloudflare-api'
 
 const PROVISIONING = 'postgres://owner:pr%40vision-secret-0123456789@db.example.com:5432/notes_db'
+/** When a deploy may retire the slot a rotation left, by the database's clock. */
+const RETIRE_AT = Date.UTC(2026, 11, 24, 12, 15)
 const RUNTIME = { host: 'db.example.com', port: 5432, database: 'notes_db', user: 'run_notes', password: 'derived-runtime-password' }
 const ENTRY = 'fabrika/entry.generated.ts'
 const EXISTING = 'b'.repeat(32)
@@ -89,6 +97,9 @@ const succeeded = (spec: CommandSpec): CommandResult => ({
 interface FakeDatabase {
 	readonly refused?: RuntimeSlotRefusal
 	readonly rotated?: boolean
+	/** The provisioning retired the slot an earlier rotation left before its migrations. */
+	readonly retiredEarly?: string
+	readonly pending?: PendingRetirement
 	readonly fails?: Error
 	readonly retireFails?: Error
 	/** What the retirement answers; by default a rotation is recorded, and an ordinary deploy finds only one slot logging in. */
@@ -102,8 +113,22 @@ const provisioner = (database: FakeDatabase): DatabaseProvisioner => ({
 		rec.order.push('provision-database')
 		rec.provisioned.push(input)
 		if (database.fails !== undefined) throw database.fails
-		if (database.refused !== undefined) return { state: 'refused', reason: database.refused, roles: [RUNTIME.user] }
-		return { state: 'provisioned', schema: 'app_notes', applied: ['fabrika/0001_webhooks.sql'], runtime: RUNTIME, rotated: database.rotated ?? false }
+		if (database.refused !== undefined) {
+			return {
+				state: 'refused',
+				reason: database.refused,
+				roles: [RUNTIME.user],
+				...(database.pending === undefined ? {} : { pending: database.pending }),
+			}
+		}
+		return {
+			state: 'provisioned',
+			schema: 'app_notes',
+			applied: ['fabrika/0001_webhooks.sql'],
+			runtime: RUNTIME,
+			rotated: database.rotated ?? false,
+			retired: database.retiredEarly ?? null,
+		}
 	},
 	readMigrations: async () => [],
 	retire: async (input) => {
@@ -111,7 +136,7 @@ const provisioner = (database: FakeDatabase): DatabaseProvisioner => ({
 		rec.retired.push(input)
 		if (database.retireFails !== undefined) throw database.retireFails
 		if (database.retirement !== undefined) return database.retirement
-		return input.moved ? { state: 'waiting', role: 'dml_previous', reason: 'recorded', afterMs: 15 * 60_000 } : { state: 'none' }
+		return input.moved ? { state: 'waiting', role: 'dml_previous', reason: 'recorded', afterMs: 15 * 60_000, retireAt: RETIRE_AT } : { state: 'none' }
 	},
 })
 
@@ -307,7 +332,11 @@ describe('a Postgres environment deploys', () => {
 				'login-disabled',
 				'may not log in (NOLOGIN), so the deploy would hand Hyperdrive a role that cannot connect. If the login was disabled on purpose (an environment taken offline and cut off its data), enable it again on the role the Hyperdrive config `stage-notes-database` names as its user',
 			],
-			['rotation-interrupted', 'a rotation of that credential did not finish before it changed again'],
+			['rotation-interrupted', 'a rotation of that credential did not finish before it changed again, and no record of it says which role'],
+			[
+				'retirement-pending',
+				"the provisioning credential in `DATABASE_URL` changed again before the earlier rotation finished: the Hyperdrive config `stage-notes-database` holds dm2_notes, and dml_notes, which that rotation left, still logs in with the credential before it and cannot take the new one yet. To finish it, deploy again at or after 2026-12-24T12:15:00.000Z (the database's clock) (that deploy retires dml_notes and rotates to the new credential), or retire it now with the provisioning credential: `ALTER ROLE dml_notes NOLOGIN PASSWORD NULL;`, then deploy",
+			],
 		]
 		for (const [refused, words] of causes) {
 			rec.provisioned.length = 0
@@ -315,7 +344,12 @@ describe('a Postgres environment deploys', () => {
 				hyperdrive: [{ id: EXISTING, name: 'stage-notes-database', caching: { disabled: true } }],
 				hyperdriveWrites: [],
 			}
-			const result = await deploy({ account, database: { refused } })
+			const pending: PendingRetirement = {
+				active: 'dm2_notes',
+				standby: 'dml_notes',
+				wait: { state: 'waiting', role: 'dml_notes', reason: 'recent', remainingMs: 60_000, retireAt: RETIRE_AT },
+			}
+			const result = await deploy({ account, database: { refused, ...(refused === 'retirement-pending' ? { pending } : {}) } })
 			expect(failure(result)).toContain(words)
 			expect(failure(result)).toContain('nothing was migrated or changed')
 			expect(failure(result)).not.toContain('vision-secret')
@@ -339,6 +373,10 @@ describe('a Postgres environment deploys', () => {
 		expect(logs).toContain('the provisioning credential in `DATABASE_URL` changed')
 		expect(logs).toContain('dml_previous still logs in: the Hyperdrive config moved to')
 		expect(logs).toContain('a deploy at least 15 min from now retires it')
+		// The run ends with what finishes the rotation: when a deploy does, or the statement that does it by hand.
+		expect(result.notices).toEqual([
+			"rotation pending: dml_previous still logs in with the provisioning credential before the rotation. Deploy again at or after 2026-12-24T12:15:00.000Z (the database's clock) to retire it, or retire it by hand now with the provisioning credential: `ALTER ROLE dml_previous NOLOGIN PASSWORD NULL;` (after a leak of the old credential, do that now and end its sessions: `SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE usename = 'dml_previous';`)",
+		])
 		// The next deploy is an ordinary one over the moved slot: not a move, so the retirement may end the old login.
 		rec.logs.length = 0
 		rec.retired.length = 0
@@ -346,12 +384,25 @@ describe('a Postgres environment deploys', () => {
 		expect(failure(later)).toBe('')
 		expect(rec.retired.map((input) => input.moved)).toEqual([false])
 		expect(rec.logs.join('\n')).toContain('dml_previous no longer logs in')
+		expect(later.notices).toBeUndefined()
 		rec.logs.length = 0
-		await deploy({ account, database: { retirement: { state: 'waiting', role: 'dml_previous', reason: 'recent', remainingMs: 90_000 } } })
+		const recent = await deploy({
+			account,
+			database: { retirement: { state: 'waiting', role: 'dml_previous', reason: 'recent', remainingMs: 90_000, retireAt: RETIRE_AT } },
+		})
 		expect(rec.logs.join('\n')).toContain('a deploy in 2 min or later retires it')
+		expect(recent.notices?.[0]).toContain('Deploy again at or after 2026-12-24T12:15:00.000Z')
 		rec.logs.length = 0
-		await deploy({ account, database: { retirement: { state: 'waiting', role: 'dml_previous', reason: 'sessions', sessions: 3 } } })
+		const sessions = await deploy({ account, database: { retirement: { state: 'waiting', role: 'dml_previous', reason: 'sessions', sessions: 3 } } })
 		expect(rec.logs.join('\n')).toContain('3 session(s) of it started after the Hyperdrive config moved')
+		expect(sessions.notices?.[0]).toStartWith(
+			"rotation pending: 3 session(s) of dml_previous started after the Hyperdrive config moved and were active in the last 15 min, so it is not retired. If nothing of yours connects as dml_previous, end them (`SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE usename = 'dml_previous';`) and deploy again, or retire it by hand now",
+		)
+		// A slot an earlier rotation left, retired by the provisioning before the migrations, is named in the log.
+		rec.logs.length = 0
+		const early = await deploy({ account, database: { retiredEarly: 'dml_previous' } })
+		expect(failure(early)).toBe('')
+		expect(rec.logs.join('\n')).toContain('dml_previous no longer logs in: the record of the earlier rotation showed')
 	})
 
 	test('a suspended environment whose credential rotated deploys offline over the moved config, and retires the slot it left', async () => {
@@ -396,9 +447,12 @@ describe('a Postgres environment deploys', () => {
 		})
 		expect(failure(retiring)).toBe('')
 		expect(retiring.steps.find((step) => step.id === 'retire-database-role')?.status).toBe('succeeded')
-		expect(rec.logs.join('\n')).toContain(
-			'warning: retire-database-role: the migration lock of app_notes was not free; the role the Hyperdrive config left, if any, logs in until the next deploy retires it',
+		const warning = retiring.notices?.[0] ?? ''
+		expect(retiring.notices).toHaveLength(1)
+		expect(warning).toMatch(
+			/^warning: retire-database-role: the migration lock of app_notes was not free; if dml_\w+, the runtime role the Hyperdrive config does not hold, still logs in, it does until a later deploy retires it, or retire it by hand with the provisioning credential: `ALTER ROLE dml_\w+ NOLOGIN PASSWORD NULL;`$/,
 		)
+		expect(rec.logs.join('\n')).toContain(warning)
 		expect(rec.order).toContain('wrangler deploy application')
 		expect(rec.order).toContain('wrangler deploy proxy')
 	})

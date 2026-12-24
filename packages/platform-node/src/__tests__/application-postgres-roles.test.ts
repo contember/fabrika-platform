@@ -632,7 +632,7 @@ describe.skipIf(!hasPostgres)('the application role family', () => {
 						runtimeRole: roles.standby,
 						moved: true,
 					}
-					expect(await retireApplicationStandby(retire)).toEqual({ state: 'waiting', role: roles.runtime, reason: 'recorded', afterMs: 15 * 60_000 })
+					expect(await retireApplicationStandby(retire)).toMatchObject({ state: 'waiting', role: roles.runtime, reason: 'recorded', afterMs: 15 * 60_000 })
 					expect(await note(roles.standby)).toMatch(/^fabrika-pooler-since:\d+$/)
 					// A later deploy within the wait retires nothing either, and keeps the record.
 					const later = { ...retire, moved: false }
@@ -656,7 +656,9 @@ describe.skipIf(!hasPostgres)('the application role family', () => {
 					} finally {
 						await lingering.close()
 					}
-					expect(seen || provisioner !== superuser).toBe(true)
+					// A superuser reads every start; a CREATEROLE role does from Postgres 16, where its ADMIN grant above inherits the
+					// slot's privileges, and does not on 15, which grants it no membership at all.
+					expect(seen).toBe(provisioner === superuser || await serverVersion() >= 160000)
 					// The confirming deploy, once the wait has passed: the slot the pooler left stops logging in, once.
 					if (seen) {
 						await as(superuserUrl, (sql) => sql.unsafe(`SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE usename = $1`, [roles.runtime]))
@@ -755,6 +757,150 @@ describe.skipIf(!hasPostgres)('the application role family', () => {
 					await as(superuserUrl, (sql) => sql.unsafe(`SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE usename = $1`, [roles.runtime]))
 					await Bun.sleep(100)
 					expect(await retireApplicationStandby({ ...finish, moved: false })).toEqual({ state: 'retired', role: roles.runtime })
+				})
+
+				test('a second rotation before the first is retired waits for it, or retires it first once its record qualifies; an ordinary deploy retires before its migrations', async () => {
+					const appId = scopedApp()
+					const roles = environmentDatabaseRoles(appId, SCOPE)
+					const login = async (role: string) =>
+						[
+							...await as(
+								superuserUrl,
+								(sql) => sql.unsafe('SELECT rolcanlogin AS login, rolpassword IS NULL AS none FROM pg_authid WHERE rolname = $1', [role]),
+							),
+						][0]
+					const input = {
+						provisioningUrl: provisioner.url(),
+						provisioningSecret: 'DATABASE_URL',
+						appId,
+						environment,
+						roleScope: SCOPE,
+						firstProvisioning: true,
+						migrationsDirectory: bundle({ '20261011120000_init.sql': NOTES[0]?.sql ?? '' }),
+						runtimePassword: 'reset' as const,
+					}
+					const first = provisioned(await provisionApplicationDatabase(input))
+					const second = await rotatedProvisioner(roles)
+					const keep = { ...input, provisioningUrl: second, firstProvisioning: false, runtimePassword: 'keep' as const }
+					const moved = provisioned(await provisionApplicationDatabase(keep))
+					expect({ user: moved.runtime.user, rotated: moved.rotated, retired: moved.retired }).toEqual({
+						user: roles.standby,
+						rotated: true,
+						retired: null,
+					})
+					// The deploy that moved the pooler records the move after its write.
+					const retire = { provisioningUrl: second, provisioningSecret: 'DATABASE_URL', appId, roleScope: SCOPE, runtimeRole: roles.standby }
+					expect(await retireApplicationStandby({ ...retire, moved: true })).toMatchObject({ state: 'waiting', reason: 'recorded' })
+					// The credential leaks again, before the first rotation is retired: the record names the slot the pooler holds,
+					// and the deploy tells the operator what finishes the first rotation, changing nothing.
+					const third = await rotatedProvisioner(roles)
+					const refused = await provisionApplicationDatabase({ ...keep, provisioningUrl: third })
+					expect(refused).toMatchObject({
+						state: 'refused',
+						reason: 'retirement-pending',
+						roles: [roles.runtime, roles.standby],
+						pending: { active: roles.standby, standby: roles.runtime, wait: { state: 'waiting', role: roles.runtime, reason: 'recent' } },
+					})
+					const wait = refused.state === 'refused' ? refused.pending?.wait : undefined
+					expect(wait?.reason === 'recent' ? wait.retireAt - Date.now() : 0).toBeGreaterThan(14 * 60_000)
+					expect(await login(roles.runtime)).toEqual({ login: true, none: false })
+					expect([...await as(withCredential(superuserUrl, first.runtime.user, first.runtime.password), (sql) => sql.unsafe('SELECT 1 AS one'))]).toEqual([
+						{ one: 1 },
+					])
+					await Bun.sleep(100)
+					// Once the record qualifies, the same deploy retires the slot the first rotation left and rotates onto it.
+					const rotatedAgain = provisioned(await provisionApplicationDatabase({ ...keep, provisioningUrl: third, retireAfterMs: 0 }))
+					expect({ user: rotatedAgain.runtime.user, rotated: rotatedAgain.rotated, retired: rotatedAgain.retired }).toEqual({
+						user: roles.runtime,
+						rotated: true,
+						retired: roles.runtime,
+					})
+					expect(await refusal(withCredential(superuserUrl, first.runtime.user, first.runtime.password), 'SELECT 1')).toContain(
+						'password authentication failed',
+					)
+					expect([
+						...await as(
+							withCredential(superuserUrl, rotatedAgain.runtime.user, rotatedAgain.runtime.password),
+							(sql) => sql.unsafe('SELECT count(*)::int AS n FROM notes'),
+						),
+					])
+						.toEqual([{ n: 0 }])
+					// The slot the pooler held until now still logs in, and holds no record any more: this deploy's write moves it.
+					expect(await login(roles.standby)).toEqual({ login: true, none: false })
+					expect([await note(roles.runtime), await note(roles.standby)]).toEqual([null, null])
+					expect(await retireApplicationStandby({ ...retire, provisioningUrl: third, runtimeRole: roles.runtime, moved: true })).toMatchObject({
+						state: 'waiting',
+						reason: 'recorded',
+					})
+					expect(await note(roles.standby)).toBeNull()
+					// An ordinary deploy whose record qualifies retires the other slot before its migrations, so a migration that
+					// fails does not hold the retirement back.
+					const broken = {
+						...keep,
+						provisioningUrl: third,
+						retireAfterMs: 0,
+						migrationsDirectory: bundle({
+							'20261011120000_init.sql': NOTES[0]?.sql ?? '',
+							'20261012120000_more.sql': 'CREATE TABLE more (id INTEGER PRIMARY KEY); INSERT INTO more (id) VALUES (1), (1)',
+						}),
+					}
+					await expect(provisionApplicationDatabase(broken)).rejects.toThrow('Postgres migration app/20261012120000_more.sql failed')
+					expect(await login(roles.standby)).toEqual({ login: false, none: true })
+					expect([await note(roles.runtime), await note(roles.standby)]).toEqual([null, null])
+				})
+
+				test('an idle session of the old slot does not hold its retirement back, and a standby set NOLOGIN by hand loses its password', async () => {
+					const appId = scopedApp()
+					const roles = environmentDatabaseRoles(appId, SCOPE)
+					const input = {
+						provisioningUrl: provisioner.url(),
+						provisioningSecret: 'DATABASE_URL',
+						appId,
+						environment,
+						roleScope: SCOPE,
+						firstProvisioning: true,
+						migrationsDirectory: bundle({ '20261011120000_init.sql': NOTES[0]?.sql ?? '' }),
+						runtimePassword: 'reset' as const,
+					}
+					const first = provisioned(await provisionApplicationDatabase(input))
+					const pooled = withCredential(superuserUrl, first.runtime.user, first.runtime.password)
+					const second = await rotatedProvisioner(roles)
+					provisioned(await provisionApplicationDatabase({ ...input, provisioningUrl: second, firstProvisioning: false, runtimePassword: 'keep' }))
+					const retire = { provisioningUrl: second, provisioningSecret: 'DATABASE_URL', appId, roleScope: SCOPE, runtimeRole: roles.standby }
+					expect(await retireApplicationStandby({ ...retire, moved: true })).toMatchObject({ state: 'waiting', reason: 'recorded' })
+					// A pooled connection of the old slot opened after the move and left idle.
+					const idle = new SQL({ url: pooled, adapter: 'postgres', max: 1, prepare: false })
+					try {
+						await idle.unsafe('SELECT 1')
+						await Bun.sleep(200)
+						const seen = provisioner === superuser || await serverVersion() >= 160000
+						// Active within the window, it holds the retirement back where the provisioning role can see it.
+						if (seen) {
+							expect(await retireApplicationStandby({ ...retire, moved: false, retireAfterMs: 0 })).toMatchObject({
+								state: 'waiting',
+								reason: 'sessions',
+								sessions: 1,
+							})
+						}
+						// Idle for longer than the window, it carries no traffic: the slot is retired, and the session runs on.
+						expect(await retireApplicationStandby({ ...retire, moved: false, retireAfterMs: 0, activityWindowMs: 100 })).toEqual({
+							state: 'retired',
+							role: roles.runtime,
+						})
+						expect([...await idle.unsafe('SELECT 1 AS one')]).toEqual([{ one: 1 }])
+					} finally {
+						await idle.close()
+					}
+					// The cut-off of an offline environment sets a slot NOLOGIN by hand and keeps its password; the next
+					// retirement removes the password too, so a later LOGIN alone does not revive it.
+					await as(superuserUrl, (sql) => sql.unsafe(`ALTER ROLE ${roles.runtime} PASSWORD 'kept-by-hand-1234567890'`))
+					expect(await retireApplicationStandby({ ...retire, moved: false })).toEqual({ state: 'none' })
+					expect([
+						...await as(
+							superuserUrl,
+							(sql) => sql.unsafe('SELECT rolcanlogin, rolpassword IS NULL AS none FROM pg_authid WHERE rolname = $1', [roles.runtime]),
+						),
+					]).toEqual([{ rolcanlogin: false, none: true }])
 				})
 			})
 

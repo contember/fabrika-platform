@@ -41,6 +41,7 @@ export {
 	type ApplicationRuntimeCredential,
 	applicationRuntimeCredential,
 	isLoopbackHost,
+	type PendingRetirement,
 	provisionApplicationDatabase,
 	type ProvisionApplicationDatabaseInput,
 	type ProvisionedApplicationDatabase,
@@ -56,6 +57,7 @@ export {
 	type ApplicationDatabaseRoles,
 	environmentMarker,
 	type PostgresRoleProvisioningOptions,
+	RETIRE_ACTIVITY_WINDOW_MS,
 	type StandbyRetirement,
 } from './application-postgres-roles'
 

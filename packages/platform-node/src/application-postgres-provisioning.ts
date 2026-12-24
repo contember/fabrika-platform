@@ -7,6 +7,7 @@ import { join } from 'node:path'
 import { applicationMigrationLockKey, definePostgresApplicationMigrations, environmentDatabaseRoles } from './application-postgres-migrations'
 import {
 	type ApplicationDatabaseRoles,
+	carriesPoolerRecord,
 	environmentMarker,
 	inspectSchemaAndRoles,
 	postgresRoleUrl,
@@ -66,6 +67,8 @@ export interface ProvisionApplicationDatabaseInput {
 	 */
 	readonly runtimePassword: 'reset' | 'keep'
 	readonly advisoryLockTimeoutMs?: number
+	/** How long the pooler holds a slot before the other may be retired (`RETIRE_STANDBY_AFTER_MS`); tests shorten it. */
+	readonly retireAfterMs?: number
 }
 
 /**
@@ -75,10 +78,22 @@ export interface ProvisionApplicationDatabaseInput {
  * - `password-changed`: the migration role still logs in with its derived password, so the credential is the one the
  *   last deploy used, and the live slot's password was changed in the database (a role may always change its own).
  * - `login-disabled`: the runtime slots exist and neither may log in: someone set them `NOLOGIN`.
- * - `rotation-interrupted`: both slots may log in and neither with the current credential: a rotation that did not
- *   finish was followed by another credential, so which slot the pooler holds cannot be told from the database.
+ * - `rotation-interrupted`: both slots may log in and neither with the current credential, and no record says which one
+ *   the pooler holds: a rotation that did not finish was followed by another credential.
+ * - `retirement-pending`: both slots may log in and neither with the current credential, the record of the earlier
+ *   rotation names the slot the pooler holds (`pending.active`), and the slot it left (`pending.standby`) may not be
+ *   retired yet (`pending.wait`). Once it is (a deploy after `retireAt`, or by hand), the new credential rotates.
  */
-export type RuntimeSlotRefusal = 'password-changed' | 'login-disabled' | 'rotation-interrupted'
+export type RuntimeSlotRefusal = 'password-changed' | 'login-disabled' | 'rotation-interrupted' | 'retirement-pending'
+
+/** Why a second rotation waits for the first one's retirement (`retirement-pending`). */
+export interface PendingRetirement {
+	/** The slot the pooler holds, by the record the earlier rotation's deploy wrote on it. */
+	readonly active: string
+	/** The slot the earlier rotation left, which still logs in with the credential before it. */
+	readonly standby: string
+	readonly wait: Extract<StandbyRetirement, { state: 'waiting' }>
+}
 
 export type ProvisionedApplicationDatabase =
 	| {
@@ -95,12 +110,19 @@ export type ProvisionedApplicationDatabase =
 		 * `retireApplicationStandby`.
 		 */
 		readonly rotated: boolean
+		/**
+		 * The slot an earlier rotation left, retired by this provisioning before its migrations because the record of that
+		 * rotation qualified (`retireApplicationStandby`'s conditions); null when none was.
+		 */
+		readonly retired: string | null
 	}
 	| {
 		readonly state: 'refused'
 		readonly reason: RuntimeSlotRefusal
 		/** The runtime slots the refusal is about. Nothing was applied or changed. */
 		readonly roles: readonly string[]
+		/** For `retirement-pending`: which slot the pooler holds and what the retirement of the other waits on. */
+		readonly pending?: PendingRetirement
 	}
 
 /** Largest migration file read from a bundle. The bundle comes from an untrusted build; a migration is far smaller. */
@@ -168,10 +190,17 @@ export function provisioningConnector(provisioningUrl: string, secret: string): 
  * - none does, the migration role does not either, and one slot may log in: the provisioning credential was rotated. The
  *   other slot gets the new derived password, its login and the same grants, and is the one to hand the pooler; the slot
  *   the pooler holds keeps logging in, untouched, until a later deploy retires it (`retireApplicationStandby`);
+ * - both slots may log in, neither with the current derived password, and the record of the earlier rotation names the
+ *   slot the pooler holds: the credential changed again before that rotation's retirement. When the record already
+ *   qualifies (`retireApplicationStandby`'s conditions), the slot the earlier rotation left is retired first and the new
+ *   credential rotates onto it; otherwise `retirement-pending`;
  * - otherwise the answer is `refused` and nothing was applied or changed.
  *
- * A migration and a runtime slot's password are written only after that choice, and the rotated slot before the
- * migration role, so a retry after a failure at any point chooses the same slot again.
+ * On an ordinary deploy whose slot carries such a record, the other slot is retired here too, before the migrations, so a
+ * migration that fails does not hold the retirement back (the `retire-database-role` step after the pooler's write
+ * records a move and retires otherwise). A retirement only ever acts on a record, which a deploy writes after the pooler
+ * holds the slot. A migration and a runtime slot's password are written only after that choice, and the rotated slot
+ * before the migration role, so a retry after a failure at any point chooses the same slot again.
  */
 export async function provisionApplicationDatabase(input: ProvisionApplicationDatabaseInput): Promise<ProvisionedApplicationDatabase> {
 	const migrations = definePostgresApplicationMigrations({
@@ -186,10 +215,22 @@ export async function provisionApplicationDatabase(input: ProvisionApplicationDa
 	migrations.plan(files)
 	const connect = provisioningConnector(input.provisioningUrl, input.provisioningSecret)
 	const environment = { marker: environmentMarker(input.environment), first: input.firstProvisioning }
+	const retire: RetireOnRecord = {
+		connect,
+		provisioningUrl: input.provisioningUrl,
+		lockKey: applicationMigrationLockKey(input.appId),
+		retireAfterMs: input.retireAfterMs ?? RETIRE_STANDBY_AFTER_MS,
+	}
 	const slot: SlotChoice = input.runtimePassword === 'keep'
-		? await chooseRuntimeSlot(connect, input.provisioningUrl, migrations.roles, environment)
-		: { state: 'chosen', active: migrations.roles.runtime, password: 'reset', rotated: false }
+		? await chooseRuntimeSlot(connect, input.provisioningUrl, migrations.roles, environment, retire)
+		: { state: 'chosen', active: migrations.roles.runtime, password: 'reset', rotated: false, retired: null, standbyLogsIn: false }
 	if (slot.state === 'refused') return slot
+	let retired = slot.retired
+	if (retired === null && slot.password === 'keep' && slot.standbyLogsIn) {
+		// Best effort: the `retire-database-role` step after the pooler's write tries again and reports what stops it.
+		const early = await retireOnRecord(retire, withActiveRuntime(migrations.roles, slot.active)).catch(() => null)
+		if (early?.state === 'retired') retired = early.role
+	}
 	const applied = await migrations.migrate(input.provisioningUrl, files, {
 		environment,
 		runtimePassword: slot.password,
@@ -202,12 +243,44 @@ export async function provisionApplicationDatabase(input: ProvisionApplicationDa
 		applied,
 		runtime: runtimeCredential(input.provisioningUrl, slot.active),
 		rotated: slot.rotated,
+		retired,
 	}
 }
 
 type SlotChoice =
-	| { readonly state: 'chosen'; readonly active: string; readonly password: 'reset' | 'keep'; readonly rotated: boolean }
-	| { readonly state: 'refused'; readonly reason: RuntimeSlotRefusal; readonly roles: readonly string[] }
+	| {
+		readonly state: 'chosen'
+		readonly active: string
+		readonly password: 'reset' | 'keep'
+		readonly rotated: boolean
+		/** The slot retired while choosing (a second rotation whose first one's record qualified). */
+		readonly retired: string | null
+		/** The slot not chosen may still log in. */
+		readonly standbyLogsIn: boolean
+	}
+	| { readonly state: 'refused'; readonly reason: RuntimeSlotRefusal; readonly roles: readonly string[]; readonly pending?: PendingRetirement }
+
+/** What a retirement during the provisioning needs. */
+interface RetireOnRecord {
+	readonly connect: (url: string) => PostgresDatabase
+	readonly provisioningUrl: string
+	readonly lockKey: number
+	readonly retireAfterMs: number
+}
+
+/** Retires `roles.standby` only on a qualifying record on `roles.runtime`, writing none (`retirePostgresStandby` with `record: false`). */
+async function retireOnRecord(retire: RetireOnRecord, roles: ApplicationDatabaseRoles): Promise<StandbyRetirement> {
+	const admin = retire.connect(retire.provisioningUrl)
+	try {
+		return await retirePostgresStandby(admin, roles, { key: retire.lockKey, timeoutMs: RETIRE_LOCK_TIMEOUT_MS }, {
+			moved: false,
+			retireAfterMs: retire.retireAfterMs,
+			record: false,
+		})
+	} finally {
+		await admin.close()
+	}
+}
 
 /** The runtime slot a `keep` provisioning hands the pooler, read before anything is written (`provisionApplicationDatabase`). */
 async function chooseRuntimeSlot(
@@ -215,6 +288,7 @@ async function chooseRuntimeSlot(
 	provisioningUrl: string,
 	roles: ApplicationDatabaseRoles,
 	environment: { readonly marker: string; readonly first: boolean },
+	retire: RetireOnRecord,
 ): Promise<SlotChoice> {
 	const admin = connect(provisioningUrl)
 	let found: Awaited<ReturnType<typeof inspectSchemaAndRoles>>
@@ -231,13 +305,13 @@ async function chooseRuntimeSlot(
 	const login = slots.filter((slot) => slot.state?.login === true)
 	for (const slot of login) {
 		if (await logsIn(connect(postgresRoleUrl(provisioningUrl, slot.name)), slot.name)) {
-			return { state: 'chosen', active: slot.name, password: 'keep', rotated: false }
+			return { state: 'chosen', active: slot.name, password: 'keep', rotated: false, retired: null, standbyLogsIn: login.length > 1 }
 		}
 	}
 	if (login.length === 0) {
 		const existing = slots.filter((slot) => slot.state !== null).map((slot) => slot.name)
 		// No runtime role at all (dropped, or another database): it is created with its derived password, as the first time.
-		if (existing.length === 0) return { state: 'chosen', active: roles.runtime, password: 'reset', rotated: false }
+		if (existing.length === 0) return { state: 'chosen', active: roles.runtime, password: 'reset', rotated: false, retired: null, standbyLogsIn: false }
 		return { state: 'refused', reason: 'login-disabled', roles: existing }
 	}
 	const names = login.map((slot) => slot.name)
@@ -245,8 +319,32 @@ async function chooseRuntimeSlot(
 		return { state: 'refused', reason: 'password-changed', roles: names }
 	}
 	const next = slots.find((slot) => slot.state?.login !== true)
-	if (next === undefined) return { state: 'refused', reason: 'rotation-interrupted', roles: names }
-	return { state: 'chosen', active: next.name, password: 'reset', rotated: true }
+	if (next !== undefined) return { state: 'chosen', active: next.name, password: 'reset', rotated: true, retired: null, standbyLogsIn: true }
+	// Both slots log in, neither with the current credential: a rotation before this one has not been retired. The deploy
+	// that moved the pooler, after its write, recorded the move on the slot it moved to; a rotation and every write of
+	// the pooler clear a record that no longer holds, so exactly one record names the slot the pooler holds.
+	const recorded = login.filter((slot) => carriesPoolerRecord(slot.state?.note ?? null))
+	const [holder] = recorded
+	const left = login.find((slot) => slot.name !== holder?.name)
+	if (recorded.length !== 1 || holder === undefined || left === undefined) return { state: 'refused', reason: 'rotation-interrupted', roles: names }
+	const retirement = await retireOnRecord(retire, withActiveRuntime(roles, holder.name))
+	if (retirement.state === 'waiting') {
+		return {
+			state: 'refused',
+			reason: 'retirement-pending',
+			roles: names,
+			pending: { active: holder.name, standby: left.name, wait: retirement },
+		}
+	}
+	// Retired now (or by hand since the read): the new credential rotates onto the slot the earlier rotation left.
+	return {
+		state: 'chosen',
+		active: left.name,
+		password: 'reset',
+		rotated: true,
+		retired: retirement.state === 'retired' ? retirement.role : null,
+		standbyLogsIn: true,
+	}
 }
 
 /** How long the pooler holds a slot before a later deploy may retire the other one: time for every edge to take the move. */
@@ -269,6 +367,8 @@ export async function retireApplicationStandby(input: {
 	/** This deploy wrote the pooler over `runtimeRole` from another slot, or created it. */
 	readonly moved: boolean
 	readonly retireAfterMs?: number
+	/** How recently a session of the standby must have been active to hold the retirement back (`RETIRE_ACTIVITY_WINDOW_MS`). */
+	readonly activityWindowMs?: number
 	readonly advisoryLockTimeoutMs?: number
 }): Promise<StandbyRetirement> {
 	const connect = provisioningConnector(input.provisioningUrl, input.provisioningSecret)
@@ -278,7 +378,11 @@ export async function retireApplicationStandby(input: {
 		return await retirePostgresStandby(admin, roles, {
 			key: applicationMigrationLockKey(input.appId),
 			timeoutMs: input.advisoryLockTimeoutMs ?? RETIRE_LOCK_TIMEOUT_MS,
-		}, { moved: input.moved, retireAfterMs: input.retireAfterMs ?? RETIRE_STANDBY_AFTER_MS })
+		}, {
+			moved: input.moved,
+			retireAfterMs: input.retireAfterMs ?? RETIRE_STANDBY_AFTER_MS,
+			...(input.activityWindowMs === undefined ? {} : { activityWindowMs: input.activityWindowMs }),
+		})
 	} finally {
 		await admin.close()
 	}

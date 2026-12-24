@@ -311,11 +311,14 @@ describe.skipIf(provisioningUrl === null)('provision-database on a real Postgres
 		expect(await retire(rotated, appId, moved)).toContain('or was not recorded there yet')
 		// Its Worker deploy fails too: the retirement ran before it, and both configs still log in.
 		expect(await logIn(originUrl(account, 0), 'SELECT 1 AS one')).toEqual([{ one: 1 }])
-		// The next deploy, once the wait has passed, retires the old role whether or not its own Worker deploys.
+		// The next deploy, once the wait has passed, retires the old role before its migrations, whether or not its own
+		// Worker deploys; its retirement step then finds only the moved role logging in.
 		await elapse(moved?.runtimeRole ?? '', userOf(account, 0))
-		const next = await provisionDatabase(input(rotated, appId, directory, account))
+		const logs: string[] = []
+		const next = await provisionDatabase({ ...input(rotated, appId, directory, account), log: (line) => logs.push(line) })
 		expect(next).toEqual(moved)
-		expect(await retire(rotated, appId, next)).toContain('no longer logs in')
+		expect(logs.join('\n')).toContain(`${userOf(account, 0)} no longer logs in: the record of the earlier rotation showed`)
+		expect(await retire(rotated, appId, next)).toContain(`only ${moved?.runtimeRole} logs in`)
 		expect(await loginFailure(originUrl(account, 0))).toContain('password authentication failed')
 		expect(await logIn(originUrl(account, 2), 'SELECT count(*)::int AS n FROM notes')).toEqual([{ n: 0 }])
 	})
@@ -329,15 +332,22 @@ describe.skipIf(provisioningUrl === null)('provision-database on a real Postgres
 		const rotated = await rotatedCredential()
 		const moved = await provisionDatabase(input(rotated, appId, directory, account))
 		await retire(rotated, appId, moved)
-		await elapse(moved?.runtimeRole ?? '', userOf(account, 0))
+		// The next deploy within the wait retires nothing before its migrations; its retirement step runs once the wait passed.
 		const next = await provisionDatabase(input(rotated, appId, directory, account))
+		await elapse(moved?.runtimeRole ?? '', userOf(account, 0))
 		// Another environment of the application migrates: it holds the application's migration lock.
 		const holder = PostgresDatabase.connect(url, { max: 1 })
 		try {
 			await holder.prepare(`SELECT pg_advisory_lock(${applicationMigrationLockKey(appId)})`).run()
 			const logged = await retire(rotated, appId, next)
 			expect(logged).toContain('warning: retire-database-role: the migration lock of app_')
-			expect(logged).toContain('logs in until the next deploy retires it')
+			expect(logged).toContain(
+				`if ${
+					userOf(account, 0)
+				}, the runtime role the Hyperdrive config does not hold, still logs in, it does until a later deploy retires it, or retire it by hand with the provisioning credential: \`ALTER ROLE ${
+					userOf(account, 0)
+				} NOLOGIN PASSWORD NULL;\``,
+			)
 			expect(logged).not.toContain(PROVISIONER_PASSWORD)
 		} finally {
 			await holder.close()
@@ -357,7 +367,9 @@ describe.skipIf(provisioningUrl === null)('provision-database on a real Postgres
 		await retire(rotated, appId, moved)
 		const live = moved?.runtimeRole ?? ''
 		await elapse(live, userOf(account, 0))
-		expect(await retire(rotated, appId, await provisionDatabase(input(rotated, appId, directory, account)))).toContain('no longer logs in')
+		const logs: string[] = []
+		await provisionDatabase({ ...input(rotated, appId, directory, account), log: (line) => logs.push(line) })
+		expect(logs.join('\n')).toContain('no longer logs in')
 		const retired = decodeURIComponent(new URL(originUrl(account, 0)).username)
 		expect({ live: live.slice(0, 4), retired: retired.slice(0, 4) }).toEqual({ live: 'dm2_', retired: 'dml_' })
 		const operator = async (statement: string): Promise<void> => {

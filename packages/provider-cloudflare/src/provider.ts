@@ -932,6 +932,8 @@ interface StepEnv {
 	readonly foreignReads: ForeignReferenceReads
 	/** A Postgres environment's database, which `provision-database` provisions and binds; null on the object's SQLite. */
 	readonly database: StepDatabase | null
+	/** What the run shows at its end, after its steps (`CloudflareDeployResult.notices`). */
+	readonly notices: string[]
 	generatedConfigs: readonly GeneratedConfig[]
 }
 
@@ -1328,7 +1330,7 @@ const runStep = async (spec: CloudflareStep, env: StepEnv): Promise<void> => {
 		case 'retire-database-role': {
 			const database = env.database
 			if (database === null) throw new Error('retire-database-role: the environment runs on no Postgres database')
-			await retireDatabaseStandby({
+			const notice = await retireDatabaseStandby({
 				appId: run.appId,
 				roleScope: runRemoteEnv(run),
 				secret: database.declared.provisioningSecret,
@@ -1339,6 +1341,7 @@ const runStep = async (spec: CloudflareStep, env: StepEnv): Promise<void> => {
 				signal,
 				log: run.log,
 			})
+			if (notice !== null) env.notices.push(notice)
 			return
 		}
 		case 'deploy-worker': {
@@ -1535,6 +1538,12 @@ export interface CloudflareDeployResult {
 	readonly env: string
 	readonly status: 'succeeded' | 'failed'
 	readonly steps: readonly DeployStepResult[]
+	/**
+	 * What needs the operator although the run went on: a rotation of the database credential that a later deploy, or
+	 * a statement by hand, finishes, or the warning of a step that never fails the run. The executor prints them after
+	 * the steps on stderr, so the run's log in the console and `fabrika control runs log` end with them.
+	 */
+	readonly notices?: readonly string[]
 }
 
 const servedContract = async (
@@ -1775,10 +1784,11 @@ export const createCloudflareDeployer = (options: CloudflareDeployerOptions) => 
 				migrations: await databaseMigrations(options.prebuilt, loaded.cwd, cf),
 				installation: markerInstallation(run),
 			},
+		notices: [],
 		generatedConfigs: [],
 	}
 	const result = await runSteps(buildPlan(loaded.config, worker, env.checks, env.database !== null), run, (step) => runStep(step, env))
-	return { appId: run.appId, env: run.env, ...result }
+	return { appId: run.appId, env: run.env, ...result, ...(env.notices.length === 0 ? {} : { notices: [...env.notices] }) }
 }
 
 /** The SPA files `stageLocalAssets` staged for a local run: the mounts it copied, in the order a deploy stages them. */

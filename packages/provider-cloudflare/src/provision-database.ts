@@ -7,12 +7,14 @@
 import { FRAMEWORK_MIGRATION_BUNDLE } from '@fabrika/db/migrations'
 import type {
 	ApplicationRuntimeCredential,
+	PendingRetirement,
 	PostgresMigration,
 	ProvisionApplicationDatabaseInput,
 	ProvisionedApplicationDatabase,
 	RuntimeSlotRefusal,
 	StandbyRetirement,
 } from '@fabrika/platform-node'
+import { environmentDatabaseRoleNames } from '@fabrika/platform-node/sql'
 import { findHyperdriveConfig, passwordForms, writeHyperdriveConfig } from './database'
 import type { WorkerSecretsOptions } from './worker-secrets'
 
@@ -193,7 +195,12 @@ export const provisionDatabase = async (input: ProvisionDatabaseInput): Promise<
 		framework: { bundle: FRAMEWORK_MIGRATION_BUNDLE, migrations: framework },
 		runtimePassword: existing === null ? 'reset' : 'keep',
 	})
-	if (provisioned.state === 'refused') throw new Error(slotRefusal(provisioned.reason, provisioned.roles, secret, name))
+	if (provisioned.state === 'refused') throw new Error(slotRefusal(provisioned, secret, name))
+	if (provisioned.retired !== null) {
+		log(
+			`  ${provisioned.retired} no longer logs in: the record of the earlier rotation showed the Hyperdrive config had left it long enough ago, so it was retired before the migrations`,
+		)
+	}
 	log(
 		provisioned.applied.length === 0
 			? `  the Postgres database ${provisioned.schema} is up to date`
@@ -211,8 +218,13 @@ export const provisionDatabase = async (input: ProvisionDatabaseInput): Promise<
 }
 
 /** Why a deploy stopped before it wrote anything, and how the operator goes on. Names roles, the secret and the config, never a value. */
-const slotRefusal = (reason: RuntimeSlotRefusal, roles: readonly string[], secret: string, name: string): string => {
-	const listed = roles.join(' and ')
+const slotRefusal = (
+	refusal: { readonly reason: RuntimeSlotRefusal; readonly roles: readonly string[]; readonly pending?: PendingRetirement },
+	secret: string,
+	name: string,
+): string => {
+	const { reason, pending } = refusal
+	const listed = refusal.roles.join(' and ')
 	const tail = 'nothing was migrated or changed; docs/reference/cloudflare-platform.md has the recoveries'
 	switch (reason) {
 		case 'password-changed':
@@ -220,9 +232,34 @@ const slotRefusal = (reason: RuntimeSlotRefusal, roles: readonly string[], secre
 		case 'login-disabled':
 			return `provision-database: the runtime role ${listed} of the environment may not log in (NOLOGIN), so the deploy would hand Hyperdrive a role that cannot connect. If the login was disabled on purpose (an environment taken offline and cut off its data), enable it again on the role the Hyperdrive config \`${name}\` names as its user, which still holds its password (\`ALTER ROLE <that role> LOGIN\` with the provisioning credential), then deploy or resume; ${tail}`
 		case 'rotation-interrupted':
-			return `provision-database: both runtime roles ${listed} log in and neither with the password the provisioning credential in \`${secret}\` derives: a rotation of that credential did not finish before it changed again, so which role the Hyperdrive config \`${name}\` holds cannot be told. Put the credential of the unfinished rotation back in \`${secret}\` and deploy, then change it; ${tail}`
+			return `provision-database: both runtime roles ${listed} log in and neither with the password the provisioning credential in \`${secret}\` derives: a rotation of that credential did not finish before it changed again, and no record of it says which role the Hyperdrive config \`${name}\` holds. Put the credential of the unfinished rotation back in \`${secret}\` and deploy, then change it; ${tail}`
+		case 'retirement-pending': {
+			if (pending === undefined) {
+				return `provision-database: the earlier rotation of the provisioning credential in \`${secret}\` is not retired yet; ${tail}`
+			}
+			const { active, standby, wait } = pending
+			const finish = wait.reason === 'sessions'
+				? `${wait.sessions} session(s) of ${standby} started after the move and were active in the last ${
+					minutes(RETIRE_ACTIVITY_WINDOW_MS)
+				}; if nothing of yours uses it, end them (${terminateSessions(standby)}) and deploy again`
+				: wait.reason === 'unrecorded'
+				? 'deploy again'
+				: `deploy again at or after ${atDatabaseTime(wait.retireAt)}`
+			return `provision-database: the provisioning credential in \`${secret}\` changed again before the earlier rotation finished: the Hyperdrive config \`${name}\` holds ${active}, and ${standby}, which that rotation left, still logs in with the credential before it and cannot take the new one yet. To finish it, ${finish} (that deploy retires ${standby} and rotates to the new credential), or retire it now with the provisioning credential: \`${
+				retireStatement(standby)
+			}\`, then deploy; ${tail}`
+		}
 	}
 }
+
+/** The statement that retires `role` by hand, with the provisioning credential. */
+const retireStatement = (role: string): string => `ALTER ROLE ${role} NOLOGIN PASSWORD NULL;`
+/** The statement that ends `role`'s sessions, with the provisioning credential. */
+const terminateSessions = (role: string): string => `SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE usename = '${role}';`
+/** A time of the database's clock, as the run shows it. */
+const atDatabaseTime = (ms: number): string => `${new Date(ms).toISOString()} (the database's clock)`
+/** How long a session of the old slot counts as active (`RETIRE_ACTIVITY_WINDOW_MS` of `@fabrika/platform-node`, which this module loads lazily). */
+const RETIRE_ACTIVITY_WINDOW_MS = 15 * 60_000
 
 /**
  * The `retire-database-role` step, right after `provision-database`: the runtime slot the Hyperdrive config left in an
@@ -230,7 +267,9 @@ const slotRefusal = (reason: RuntimeSlotRefusal, roles: readonly string[], secre
  * opens nothing. Never in the deploy that moved the config, and only once the database records that the config has held
  * the new slot for 15 minutes (`RETIRE_STANDBY_AFTER_MS`) with no session of the old one started since (`retireApplicationStandby`).
  * It never fails the deploy and does not wait on the Worker's: what it cannot do now is a warning, and the next deploy
- * of the environment tries again.
+ * of the environment tries again. Answers what the run must show at its end (`CloudflareDeployResult.notices`): a
+ * rotation that is not finished, with when a deploy finishes it and the statement that finishes it by hand, or the
+ * warning; null when nothing waits.
  */
 export const retireDatabaseStandby = async (input: {
 	readonly appId: string
@@ -242,16 +281,17 @@ export const retireDatabaseStandby = async (input: {
 	readonly dryRun: boolean
 	readonly signal: AbortSignal
 	readonly log: (line: string) => void
-}): Promise<void> => {
+}): Promise<string | null> => {
 	if (input.dryRun) {
 		input.log('  [dry-run] would end the login of the runtime role the Hyperdrive config left in an earlier deploy')
-		return
+		return null
 	}
 	const url = input.provisioningUrl
 	const active = input.written.runtimeRole
 	if (url === undefined || url === '' || active === null) {
-		input.log('  warning: no Hyperdrive config was written, so no runtime role is retired; the next deploy tries again')
-		return
+		const warning = 'warning: no Hyperdrive config was written, so no runtime role is retired; the next deploy tries again'
+		input.log(`  ${warning}`)
+		return warning
 	}
 	input.signal.throwIfAborted()
 	let retirement: StandbyRetirement
@@ -267,10 +307,39 @@ export const retireDatabaseStandby = async (input: {
 	} catch (error) {
 		// The provisioner's messages name roles and SQLSTATEs, never a credential.
 		const message = error instanceof Error ? error.message : 'the retirement failed'
-		input.log(`  warning: ${message}; the role the Hyperdrive config left, if any, logs in until the next deploy retires it`)
-		return
+		const roles = await environmentDatabaseRoleNames(input.appId, input.roleScope)
+		const other = active === roles.runtime ? roles.standby : roles.runtime
+		const warning =
+			`warning: ${message}; if ${other}, the runtime role the Hyperdrive config does not hold, still logs in, it does until a later deploy retires it, or retire it by hand with the provisioning credential: \`${
+				retireStatement(other)
+			}\``
+		input.log(`  ${warning}`)
+		return warning
 	}
 	input.log(retirementLine(retirement, active))
+	return retirementNotice(retirement)
+}
+
+/** What a waiting retirement asks of the operator, at the end of the run: when a deploy finishes the rotation, and how to by hand. */
+const retirementNotice = (retirement: StandbyRetirement): string | null => {
+	if (retirement.state !== 'waiting') return null
+	const role = retirement.role
+	const byHand = `or retire it by hand now with the provisioning credential: \`${
+		retireStatement(role)
+	}\` (after a leak of the old credential, do that now and end its sessions: \`${terminateSessions(role)}\`)`
+	switch (retirement.reason) {
+		case 'recorded':
+		case 'recent':
+			return `rotation pending: ${role} still logs in with the provisioning credential before the rotation. Deploy again at or after ${
+				atDatabaseTime(retirement.retireAt)
+			} to retire it, ${byHand}`
+		case 'sessions':
+			return `rotation pending: ${retirement.sessions} session(s) of ${role} started after the Hyperdrive config moved and were active in the last ${
+				minutes(RETIRE_ACTIVITY_WINDOW_MS)
+			}, so it is not retired. If nothing of yours connects as ${role}, end them (\`${terminateSessions(role)}\`) and deploy again, ${byHand}`
+		case 'unrecorded':
+			return `rotation pending: ${role} still logs in and no record of the move says it may be retired; deploy again, ${byHand}`
+	}
 }
 
 const minutes = (ms: number): string => `${Math.max(1, Math.ceil(ms / 60_000))} min`
@@ -292,7 +361,13 @@ const retirementLine = (retirement: StandbyRetirement, active: string): string =
 						minutes(retirement.remainingMs)
 					} or later retires it`
 				case 'sessions':
-					return `  ${retirement.role} still logs in: ${retirement.sessions} session(s) of it started after the Hyperdrive config moved to ${active}, so something still connects with the old credential; a later deploy retires it once none does`
+					return `  ${retirement.role} still logs in: ${retirement.sessions} session(s) of it started after the Hyperdrive config moved to ${active} and were active in the last ${
+						minutes(RETIRE_ACTIVITY_WINDOW_MS)
+					}, so something still connects with the old credential; a later deploy retires it once none does (end them with \`${
+						terminateSessions(retirement.role)
+					}\`)`
+				case 'unrecorded':
+					return `  ${retirement.role} still logs in: no record of the move to ${active} says it may be retired`
 			}
 	}
 }

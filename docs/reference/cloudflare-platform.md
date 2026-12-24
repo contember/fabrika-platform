@@ -225,17 +225,41 @@ slot's login once the database shows the move has taken:
    the change; the old slot, untouched, still logs in for an edge that has not, and for any connection opened before.
 3. `retire-database-role`, the next step, retires nothing in the deploy that moved the config: it records the move on
    the new slot (its role comment, `fabrika-pooler-since:<ms>`, by the database's clock). `deploy-worker` follows.
-4. A later deploy's `retire-database-role` finds the config still on the new slot and the record of the move. Once the
-   record is 15 minutes old (`RETIRE_STANDBY_AFTER_MS`), and no session of the old slot started after it, it sets the
-   old slot `NOLOGIN` with no password and clears both records, so the old credential's derived password opens nothing
-   and a later `LOGIN` alone would not revive it. Before that it logs why it waits and retires nothing. Sessions the
-   old slot already holds run on until Hyperdrive closes them; after a leak, end them with `pg_terminate_backend` on
-   that role's `pg_stat_activity` rows, and set the old slot `NOLOGIN` by hand rather than wait for the deploy.
+4. A later deploy finds the config still on the new slot and the record of the move. Once the record is 15 minutes
+   old (`RETIRE_STANDBY_AFTER_MS`), and no session of the old slot that started after it was active in the last 15
+   minutes (`RETIRE_ACTIVITY_WINDOW_MS`), it sets the old slot `NOLOGIN` with no password and clears both records, so
+   the old credential's derived password opens nothing and a later `LOGIN` alone would not revive it. It does so in
+   `provision-database`, before the migrations, so a migration that fails does not hold it back; `retire-database-role`
+   does it otherwise. Before that it logs why it waits and retires nothing. Sessions the old slot already holds run on
+   until Hyperdrive closes them.
+
+**The run says when the rotation is not finished.** Until the old slot is retired, every deploy's run ends with a
+"Needs attention" block (the executor prints it on stderr after the step list, so it closes the run's log in the
+console and in `fabrika control runs log`): `rotation pending`, the time by the database's clock from which a deploy
+retires the old slot, and the statement that retires it by hand. A retirement that failed ends the run the same way,
+as a `warning:`. Nothing deploys on its own to finish a rotation: someone deploys again, or retires by hand.
+
+**After a leak, retire the old slot by hand at once.** The automatic retirement waits for evidence that no edge of
+Hyperdrive still uses the old slot, so for at least 15 minutes after the deploy that moved the config the leaked
+credential's derived password still logs in. Once that deploy has succeeded, with the provisioning credential:
+
+```sql
+ALTER ROLE dml_<id>_<hash> NOLOGIN PASSWORD NULL;  -- the slot the config left (dm2_… when the config moved to dml_…)
+SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE usename = 'dml_<id>_<hash>';
+```
+
+The config's user (the role the Hyperdrive config `<prefix><env>-<app>-database` names) is the slot to keep; the run's
+"Needs attention" line names the other one. An edge that still held the old config fails to connect until it takes
+the new one. The next deploy finds the old slot retired and goes on as after an automatic retirement.
 
 A session's start (`backend_start`) of another role is visible only to a superuser, a member with that role's
 privileges, or `pg_read_all_stats`. A provisioning role that is none of these sees no start, so for it the 15 minutes
 alone decide; Cloudflare documents no bound on how long an edge keeps a config, and `hyperdrive.live.test.ts` prints
-what it observed.
+what it observed. A session counts only while it was active within the last 15 minutes (its `backend_start` or
+`state_change`): a pooled connection an edge opened after the move and left idle carries no traffic, and would keep
+working after the retirement anyway, so it does not hold the retirement back for good. One that keeps running queries
+does; the run names it with the statement that ends it (`SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE
+usename = '<old slot>'`), after which the next deploy retires.
 
 `retire-database-role` never fails the deploy and does not wait on the Worker's: what it cannot do now (the migration
 lock held for more than 10 s by another environment's migration, a dropped connection) is a warning in the run's log,
@@ -243,8 +267,19 @@ and the next deploy tries again. The deploy writes the moved slot before the mig
 step is retried by deploying again: the moved slot already logs in with the new credential, so the retry chooses it and
 goes on. A run that fails before its retirement step leaves no record, so the first later deploy that finds both slots
 logging in records the move, and one after it retires. Every deploy runs `retire-database-role`, which changes nothing
-when only one slot may log in. Rotating back moves to the first slot again the same way; it needs the earlier rotation
-retired first (until then both slots log in, and the deploy refuses another credential as an overtaken rotation).
+when only one slot may log in (and removes the password of a slot set `NOLOGIN` by hand that kept one). Rotating back
+moves to the first slot again the same way.
+
+**Changing the credential again before the earlier rotation is retired** (it leaked again): both slots log in and
+neither with the new credential, and the record the earlier rotation's deploy wrote names the slot the config holds.
+When that record already qualifies for the retirement, the deploy retires the slot the earlier rotation left and
+rotates onto it, all before its migrations. Otherwise it is refused before it writes anything (`retirement-pending`),
+naming the slot the config holds, the slot still to retire, and either the time from which a deploy retires it (deploy
+again then, with the new credential left in place) or the sessions that hold it back with the statement that ends
+them, and the statement that retires it now by hand (`ALTER ROLE <old slot> NOLOGIN PASSWORD NULL`), after which a
+deploy rotates. Without a record (the earlier rotation's deploy failed after its write and no deploy since recorded the
+move), which slot the config holds cannot be told from the database, and the deploy is refused as an overtaken
+rotation (below).
 
 While both slots log in, a job attempt's transaction can run as the old slot while the fence's `pg_cancel_backend` (the
 end of an attempt, `packages/db/src/job-leases.ts`) goes out over a connection of the new one. Postgres lets a role
@@ -262,7 +297,9 @@ before it writes anything and names the grant; run it with the old credential or
 `GRANT mig_<id>_<hash>, dml_<id>_<hash>, dm2_<id>_<hash> TO <new role> WITH ADMIN OPTION`. A superuser needs nothing.
 Postgres 15 lets a `CREATEROLE` role alter every role that is not a superuser and grants it `ADMIN` on none it creates,
 so there the check does not run and no grant is needed. The provisioning needs Postgres 15 or later (its checks read
-`pg_parameter_acl`) and refuses an older server before it writes anything; it is tested on 15 and 18.
+`pg_parameter_acl`) and refuses an older server before it writes anything. CI runs every suite on Postgres 18 (and 17
+nightly); the role-family and provisioning suites (`application-postgres-roles.test.ts`,
+`provision-database.postgres.test.ts`) were run by hand on 15 when this path changed, and no CI job runs 15.
 
 **When no runtime slot logs in with its derived password.** A later deploy reads, before it writes anything, which slot
 may log in and whether it does so with the password the current credential derives. Three cases are not a rotation, and
@@ -277,9 +314,9 @@ it holds:
 - **Both slots are `NOLOGIN`**: someone disabled the environment's login in the database, for example to cut a
   suspended environment off its data (see "Taking it offline"). `ALTER ROLE <slot> LOGIN` on the slot the config names
   as its user, which kept its password, then deploy.
-- **A rotation was overtaken by another credential**: both slots may log in and neither with the current credential, so
-  which one the config holds cannot be told from the database. Put the credential of the unfinished rotation back,
-  deploy, then change it.
+- **A rotation was overtaken by another credential**: both slots may log in, neither with the current credential, and
+  no record of the earlier rotation says which one the config holds. Put the credential of the unfinished rotation
+  back, deploy, then change it. With a record, the deploy waits for the earlier rotation's retirement instead (above).
 
 For a changed password, either recovery works:
 
@@ -346,7 +383,9 @@ retires the old slot, both slots log in, so disable both) and end its sessions (
 role's `pg_stat_activity` rows).
 While no slot may log in, a deploy of the environment is refused before it writes anything (`login-disabled`, below), so
 the environment stays as it is. To bring it back, first `ALTER ROLE <the slot the config names> LOGIN` with the
-provisioning credential (it kept its password; the other slot has none since its retirement), then `resume` or deploy.
+provisioning credential (it kept its password), then `resume` or deploy. The other slot has no password: since its
+retirement, or, if it was disabled here before it was retired, since the first deploy after this one, which removes
+the password of a slot that may not log in.
 A rotation needs the same: it cannot start while no slot logs in.
 
 **The facts the deploy and the runtime rely on:**
