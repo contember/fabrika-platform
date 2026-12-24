@@ -189,8 +189,11 @@ in its Worker over Postgres through Hyperdrive, and its object only runs the job
       disabled, read back before any Worker binds it. The runtime role's password derives from the provisioning
       credential, so an ordinary deploy rewrites the config with the password the role already has. The runtime role
       has two slots granted alike, so a changed credential is a rotation: the deploy sets the slot the config does not
-      hold to the new derived password, moves the config to it, and once the Worker deployed ends the old slot's login
-      (`retire-database-role`); the config never holds a password its role lacks. A slot whose password was changed in
+      hold to the new derived password and moves the config to it; a later deploy ends the old slot's login
+      (`retire-database-role`) once the database records that the config has held the new slot for 15 minutes and no
+      session of the old one started since. That step never fails a deploy, nor waits for its Worker: a retirement it
+      cannot make now is a warning the next deploy retries. Until it runs, both slots log in, and the config never
+      holds a password its role lacks. The provisioning needs Postgres 15 or later. A slot whose password was changed in
       the database, a disabled login, or a rotation overtaken by another credential is refused before any migration or
       password write. The provisioning URL is read from a secret only and
       reaches no log, the sandbox, the checkout or the Worker; a variable of its name is refused by Control and the

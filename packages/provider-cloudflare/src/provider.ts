@@ -940,8 +940,11 @@ interface StepDatabase {
 	readonly declared: CloudflarePostgresDatabase
 	/** The holder `bounds.application.database` reads: the config's id, once written. */
 	readonly runtime: DatabaseRuntime
-	/** The runtime slot `provision-database` wrote the config with, which `retire-database-role` leaves logging in. */
-	readonly written: { runtimeRole: string | null }
+	/**
+	 * The runtime slot `provision-database` wrote the config with, which `retire-database-role` leaves logging in, and
+	 * whether this deploy moved the config there (created it, or a rotation), when the other slot is not retired yet.
+	 */
+	readonly written: { runtimeRole: string | null; moved: boolean }
 	readonly migrations: DatabaseMigrations
 	/** The schema marker's installation: the host of the installation's IAM issuer, absent outside an installation. */
 	readonly installation: string | undefined
@@ -1318,6 +1321,7 @@ const runStep = async (spec: CloudflareStep, env: StepEnv): Promise<void> => {
 			if (written === null) return
 			database.runtime.hyperdrive.id = written.id
 			database.written.runtimeRole = written.runtimeRole
+			database.written.moved = written.moved
 			await withHyperdriveId(env, written.id)
 			return
 		}
@@ -1329,7 +1333,7 @@ const runStep = async (spec: CloudflareStep, env: StepEnv): Promise<void> => {
 				roleScope: runRemoteEnv(run),
 				secret: database.declared.provisioningSecret,
 				provisioningUrl: run.databaseProvisioningUrl,
-				runtimeRole: database.written.runtimeRole,
+				written: database.written,
 				provisioner: cf.databaseProvisioner ?? platformDatabaseProvisioner,
 				dryRun,
 				signal,
@@ -1767,7 +1771,7 @@ export const createCloudflareDeployer = (options: CloudflareDeployerOptions) => 
 			: {
 				declared: database,
 				runtime: databaseRuntime,
-				written: { runtimeRole: null },
+				written: { runtimeRole: null, moved: false },
 				migrations: await databaseMigrations(options.prebuilt, loaded.cwd, cf),
 				installation: markerInstallation(run),
 			},

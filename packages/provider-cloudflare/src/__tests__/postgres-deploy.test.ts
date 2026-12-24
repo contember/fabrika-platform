@@ -6,7 +6,7 @@ import {
 	parseManagedEnvironment,
 	SUSPENDED_VALUE,
 } from '@fabrika/auth-core'
-import type { ProvisionApplicationDatabaseInput, ProvisionedApplicationDatabase, RuntimeSlotRefusal } from '@fabrika/platform-node'
+import type { ProvisionApplicationDatabaseInput, ProvisionedApplicationDatabase, RuntimeSlotRefusal, StandbyRetirement } from '@fabrika/platform-node'
 import { afterAll, beforeEach, describe, expect, test } from 'bun:test'
 import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -91,6 +91,8 @@ interface FakeDatabase {
 	readonly rotated?: boolean
 	readonly fails?: Error
 	readonly retireFails?: Error
+	/** What the retirement answers; by default a rotation is recorded, and an ordinary deploy finds only one slot logging in. */
+	readonly retirement?: StandbyRetirement
 	/** The application Worker's `wrangler deploy` fails, after the config was written. */
 	readonly workerFails?: boolean
 }
@@ -108,7 +110,8 @@ const provisioner = (database: FakeDatabase): DatabaseProvisioner => ({
 		rec.order.push('retire-database-role')
 		rec.retired.push(input)
 		if (database.retireFails !== undefined) throw database.retireFails
-		return database.rotated === true ? 'dml_previous' : null
+		if (database.retirement !== undefined) return database.retirement
+		return input.moved ? { state: 'waiting', role: 'dml_previous', reason: 'recorded', afterMs: 15 * 60_000 } : { state: 'none' }
 	},
 })
 
@@ -205,21 +208,22 @@ describe('a Postgres environment deploys', () => {
 		const account: FakeCloudflareAccount = { hyperdrive: [], hyperdriveWrites: [] }
 		const result = await deploy({ account })
 		expect(failure(result)).toBe('')
-		expect(result.steps.map((step) => step.id)).toEqual(['check', 'provision-resources', 'provision-database', 'deploy-worker', 'retire-database-role'])
+		expect(result.steps.map((step) => step.id)).toEqual(['check', 'provision-resources', 'provision-database', 'retire-database-role', 'deploy-worker'])
 		expect(rec.order).toEqual([
 			'provision-resources',
 			'provision-database',
+			'retire-database-role',
 			'wrangler deploy application',
 			'wrangler deploy proxy',
-			'retire-database-role',
 		])
-		// The slot the config was written with is the one the retirement leaves logging in.
+		// The slot the config was written with is the one the retirement leaves logging in; a created config is a move.
 		expect(rec.retired).toEqual([{
 			provisioningUrl: PROVISIONING,
 			provisioningSecret: 'DATABASE_URL',
 			appId: 'notes',
 			roleScope: 'stage',
 			runtimeRole: RUNTIME.user,
+			moved: true,
 		}])
 		const created = account.hyperdrive?.[0]
 		expect(created?.name).toBe('stage-notes-database')
@@ -321,18 +325,33 @@ describe('a Postgres environment deploys', () => {
 		}
 	})
 
-	test('a rotated credential moves the config to the other slot, and the slot it left is retired only after the Worker deployed', async () => {
+	test('a rotated credential moves the config to the other slot, and only a later deploy retires the slot it left', async () => {
 		const account: FakeCloudflareAccount = {
 			hyperdrive: [{ id: EXISTING, name: 'stage-notes-database', caching: { disabled: true } }],
 			hyperdriveWrites: [],
 		}
 		const result = await deploy({ account, database: { rotated: true } })
 		expect(failure(result)).toBe('')
-		expect(rec.order.slice(-3)).toEqual(['wrangler deploy application', 'wrangler deploy proxy', 'retire-database-role'])
 		expect(account.hyperdriveWrites?.map(({ method }) => method)).toEqual(['PUT'])
+		// The deploy that moved the config tells the retirement so, which records the move and retires nothing.
+		expect(rec.retired.map((input) => input.moved)).toEqual([true])
 		const logs = rec.logs.join('\n')
 		expect(logs).toContain('the provisioning credential in `DATABASE_URL` changed')
-		expect(logs).toContain('dml_previous no longer logs in')
+		expect(logs).toContain('dml_previous still logs in: the Hyperdrive config moved to')
+		expect(logs).toContain('a deploy at least 15 min from now retires it')
+		// The next deploy is an ordinary one over the moved slot: not a move, so the retirement may end the old login.
+		rec.logs.length = 0
+		rec.retired.length = 0
+		const later = await deploy({ account, database: { retirement: { state: 'retired', role: 'dml_previous' } } })
+		expect(failure(later)).toBe('')
+		expect(rec.retired.map((input) => input.moved)).toEqual([false])
+		expect(rec.logs.join('\n')).toContain('dml_previous no longer logs in')
+		rec.logs.length = 0
+		await deploy({ account, database: { retirement: { state: 'waiting', role: 'dml_previous', reason: 'recent', remainingMs: 90_000 } } })
+		expect(rec.logs.join('\n')).toContain('a deploy in 2 min or later retires it')
+		rec.logs.length = 0
+		await deploy({ account, database: { retirement: { state: 'waiting', role: 'dml_previous', reason: 'sessions', sessions: 3 } } })
+		expect(rec.logs.join('\n')).toContain('3 session(s) of it started after the Hyperdrive config moved')
 	})
 
 	test('a suspended environment whose credential rotated deploys offline over the moved config, and retires the slot it left', async () => {
@@ -354,25 +373,49 @@ describe('a Postgres environment deploys', () => {
 			hyperdrive: [{ binding: 'FABRIKA_DATABASE', id: EXISTING }],
 			vars: { [FABRIKA_SUSPENDED]: SUSPENDED_VALUE },
 		})
-		expect(rec.order.slice(-3)).toEqual(['wrangler deploy application', 'wrangler deploy proxy', 'retire-database-role'])
-		expect(rec.retired.map((input) => input.runtimeRole)).toEqual([RUNTIME.user])
+		expect(rec.order.slice(-3)).toEqual(['retire-database-role', 'wrangler deploy application', 'wrangler deploy proxy'])
+		expect(rec.retired.map((input) => ({ role: input.runtimeRole, moved: input.moved }))).toEqual([{ role: RUNTIME.user, moved: true }])
 	})
 
-	test('a Worker deploy that fails after the config moved retires nothing, and a retirement that fails fails the run after the Worker', async () => {
+	test('a retirement runs whether or not the Worker deploys, and one that fails is a warning, never a failed run', async () => {
 		const account: FakeCloudflareAccount = {
 			hyperdrive: [{ id: EXISTING, name: 'stage-notes-database', caching: { disabled: true } }],
 			hyperdriveWrites: [],
 		}
-		const failed = await deploy({ account, database: { rotated: true, workerFails: true } })
+		// A Worker deploy that keeps failing does not hold the retirement back: it acts on an earlier deploy's move.
+		const failed = await deploy({ account, database: { workerFails: true, retirement: { state: 'retired', role: 'dml_previous' } } })
 		expect(failed.steps.find((step) => step.error !== undefined)?.id).toBe('deploy-worker')
-		expect(account.hyperdriveWrites?.map(({ method }) => method)).toEqual(['PUT'])
-		expect(rec.order).not.toContain('retire-database-role')
-		expect(rec.retired).toEqual([])
+		expect(rec.order.indexOf('retire-database-role')).toBeLessThan(rec.order.indexOf('wrangler deploy application'))
+		expect(rec.logs.join('\n')).toContain('dml_previous no longer logs in')
 		rec.order.length = 0
-		const retiring = await deploy({ account, database: { rotated: true, retireFails: new Error('retire-database-role: the lock was not free') } })
-		expect(failure(retiring)).toContain('retire-database-role: the lock was not free')
-		expect(retiring.steps.find((step) => step.error !== undefined)?.id).toBe('retire-database-role')
+		rec.logs.length = 0
+		// The migration lock held by another environment's migration, or a dropped connection: the run goes on.
+		const retiring = await deploy({
+			account,
+			database: { retireFails: new Error('retire-database-role: the migration lock of app_notes was not free') },
+		})
+		expect(failure(retiring)).toBe('')
+		expect(retiring.steps.find((step) => step.id === 'retire-database-role')?.status).toBe('succeeded')
+		expect(rec.logs.join('\n')).toContain(
+			'warning: retire-database-role: the migration lock of app_notes was not free; the role the Hyperdrive config left, if any, logs in until the next deploy retires it',
+		)
 		expect(rec.order).toContain('wrangler deploy application')
+		expect(rec.order).toContain('wrangler deploy proxy')
+	})
+
+	test('an authz schema is reconciled even when the retirement fails', async () => {
+		const account: FakeCloudflareAccount = {
+			hyperdrive: [{ id: EXISTING, name: 'stage-notes-database', caching: { disabled: true } }],
+			hyperdriveWrites: [],
+		}
+		const config = appConfig()
+		const result = await deploy({
+			account,
+			config: Object.assign(config, { schema: { scopes: [], actions: [], roles: {}, contract: true } }),
+			database: { retireFails: new Error('retire-database-role: the database could not be reached') },
+		})
+		expect(failure(result)).toBe('')
+		expect(result.steps.map((step) => [step.id, step.status])).toContainEqual(['reconcile-schema', 'succeeded'])
 	})
 
 	test('a check of the configs or the bundle that deploy-worker would fail runs before the migration', async () => {
@@ -532,8 +575,8 @@ describe('the plan', () => {
 		expect(buildPlan(config, worker, null, true).map((step) => step.kind)).toEqual([
 			'provision-resources',
 			'provision-database',
-			'deploy-worker',
 			'retire-database-role',
+			'deploy-worker',
 		])
 	})
 

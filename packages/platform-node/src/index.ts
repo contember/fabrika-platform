@@ -48,10 +48,16 @@ export {
 	type ProvisioningSslMode,
 	provisioningTls,
 	readApplicationMigrationFiles,
+	RETIRE_STANDBY_AFTER_MS,
 	retireApplicationStandby,
 	type RuntimeSlotRefusal,
 } from './application-postgres-provisioning'
-export { type ApplicationDatabaseRoles, environmentMarker, type PostgresRoleProvisioningOptions } from './application-postgres-roles'
+export {
+	type ApplicationDatabaseRoles,
+	environmentMarker,
+	type PostgresRoleProvisioningOptions,
+	type StandbyRetirement,
+} from './application-postgres-roles'
 
 export { applicationDatabaseSchema } from './application-schema'
 export { FileSystemAssetServer, type FileSystemAssetServerOptions } from './asset-server-fs'

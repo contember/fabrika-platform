@@ -4,18 +4,14 @@
 
 import { closeSync, constants, fstatSync, lstatSync, openSync, readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import {
-	applicationMigrationLockKey,
-	DEFAULT_MIGRATION_ADVISORY_LOCK_TIMEOUT_MS,
-	definePostgresApplicationMigrations,
-	environmentDatabaseRoles,
-} from './application-postgres-migrations'
+import { applicationMigrationLockKey, definePostgresApplicationMigrations, environmentDatabaseRoles } from './application-postgres-migrations'
 import {
 	type ApplicationDatabaseRoles,
 	environmentMarker,
 	inspectSchemaAndRoles,
 	postgresRoleUrl,
 	retirePostgresStandby,
+	type StandbyRetirement,
 	withActiveRuntime,
 } from './application-postgres-roles'
 import { PostgresMigrationError } from './postgres-migration-error'
@@ -95,7 +91,8 @@ export type ProvisionedApplicationDatabase =
 		readonly runtime: ApplicationRuntimeCredential
 		/**
 		 * The provisioning credential changed since the pooler's slot was written: `runtime` is the other slot, set to the
-		 * new credential's derived password, while the slot the pooler holds keeps logging in until `retireApplicationStandby`.
+		 * new credential's derived password, while the slot the pooler holds keeps logging in until a later deploy's
+		 * `retireApplicationStandby`.
 		 */
 		readonly rotated: boolean
 	}
@@ -170,7 +167,7 @@ export function provisioningConnector(provisioningUrl: string, secret: string): 
  * - a slot that may log in does: it is the one to hand the pooler, and its password is left as it is;
  * - none does, the migration role does not either, and one slot may log in: the provisioning credential was rotated. The
  *   other slot gets the new derived password, its login and the same grants, and is the one to hand the pooler; the slot
- *   the pooler holds keeps logging in, untouched, until the caller retires it (`retireApplicationStandby`);
+ *   the pooler holds keeps logging in, untouched, until a later deploy retires it (`retireApplicationStandby`);
  * - otherwise the answer is `refused` and nothing was applied or changed.
  *
  * A migration and a runtime slot's password are written only after that choice, and the rotated slot before the
@@ -252,10 +249,16 @@ async function chooseRuntimeSlot(
 	return { state: 'chosen', active: next.name, password: 'reset', rotated: true }
 }
 
+/** How long the pooler holds a slot before a later deploy may retire the other one: time for every edge to take the move. */
+export const RETIRE_STANDBY_AFTER_MS = 15 * 60_000
+/** A retirement waits this long for the migration lock and is otherwise left to the next deploy. */
+const RETIRE_LOCK_TIMEOUT_MS = 10_000
+
 /**
- * Ends the login of the runtime slot other than `runtimeRole` (`NOLOGIN`, no password), under the migration lock: the
- * step after the pooler was handed `runtimeRole` and the Worker that binds it deployed. Answers the slot it retired, or
- * null when it could not log in already. Idempotent.
+ * Ends the login of the runtime slot other than `runtimeRole` (`NOLOGIN`, no password) once the evidence says no edge
+ * of the pooler uses it (`retirePostgresStandby`): never in the deploy that moved the pooler (`moved`), and only once
+ * the pooler has held `runtimeRole` for `retireAfterMs` (default `RETIRE_STANDBY_AFTER_MS`) by a record in the
+ * database. Waits at most `advisoryLockTimeoutMs` (default 10 s) for the migration lock. Idempotent.
  */
 export async function retireApplicationStandby(input: {
 	readonly provisioningUrl: string
@@ -263,17 +266,19 @@ export async function retireApplicationStandby(input: {
 	readonly appId: string
 	readonly roleScope: string
 	readonly runtimeRole: string
+	/** This deploy wrote the pooler over `runtimeRole` from another slot, or created it. */
+	readonly moved: boolean
+	readonly retireAfterMs?: number
 	readonly advisoryLockTimeoutMs?: number
-}): Promise<string | null> {
+}): Promise<StandbyRetirement> {
 	const connect = provisioningConnector(input.provisioningUrl, input.provisioningSecret)
 	const roles = withActiveRuntime(environmentDatabaseRoles(input.appId, input.roleScope), input.runtimeRole)
 	const admin = connect(input.provisioningUrl)
 	try {
-		const retired = await retirePostgresStandby(admin, roles, {
+		return await retirePostgresStandby(admin, roles, {
 			key: applicationMigrationLockKey(input.appId),
-			timeoutMs: input.advisoryLockTimeoutMs ?? DEFAULT_MIGRATION_ADVISORY_LOCK_TIMEOUT_MS,
-		})
-		return retired ? (roles.standby ?? null) : null
+			timeoutMs: input.advisoryLockTimeoutMs ?? RETIRE_LOCK_TIMEOUT_MS,
+		}, { moved: input.moved, retireAfterMs: input.retireAfterMs ?? RETIRE_STANDBY_AFTER_MS })
 	} finally {
 		await admin.close()
 	}

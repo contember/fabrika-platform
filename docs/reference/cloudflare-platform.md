@@ -212,26 +212,39 @@ with the release that is running, as on Zerops, whose init command migrates befo
 use, drop after the last release that reads it.
 
 **Rotating the provisioning credential.** Change the secret `database.provisioningSecret` names (a new password for the
-provisioning role, or another role) and deploy. Every role's password derives from the credential, and Hyperdrive holds
-the runtime role's, so the deploy moves the config from one runtime slot to the other and the running Worker never holds
-a password its role lacks:
+provisioning role, or another role) and deploy, then deploy again at least 15 minutes later. Every role's password
+derives from the credential, and Hyperdrive holds the runtime role's, so the first deploy moves the config from one
+runtime slot to the other and the running Worker never holds a password its role lacks; a later deploy ends the old
+slot's login once the database shows the move has taken:
 
 1. `provision-database` finds that no slot that may log in does so with the password the new credential derives, while
    the migration role does not either (it still has the old credential's). That is a rotation. It sets the other slot
    to the new derived password, `LOGIN` and the environment's `search_path`, before it resets the migration role and
    applies the migrations; the migrations' grants reach both slots alike.
-2. It `PUT`s the config over the new slot. From here the running Worker connects as the new slot; the old slot,
-   untouched, still logs in for any connection Hyperdrive opened before.
-3. `deploy-worker` deploys the Worker.
-4. `retire-database-role` sets the slot the config left `NOLOGIN` with no password, so the old credential's derived
-   password opens nothing and a later `LOGIN` alone would not revive it. Sessions it already holds run on until
-   Hyperdrive closes them; after a leak, end them with `pg_terminate_backend` on that role's `pg_stat_activity` rows.
+2. It `PUT`s the config over the new slot. From here Hyperdrive connects as the new slot as each of its edges takes
+   the change; the old slot, untouched, still logs in for an edge that has not, and for any connection opened before.
+3. `retire-database-role`, the next step, retires nothing in the deploy that moved the config: it records the move on
+   the new slot (its role comment, `fabrika-pooler-since:<ms>`, by the database's clock). `deploy-worker` follows.
+4. A later deploy's `retire-database-role` finds the config still on the new slot and the record of the move. Once the
+   record is 15 minutes old (`RETIRE_STANDBY_AFTER_MS`), and no session of the old slot started after it, it sets the
+   old slot `NOLOGIN` with no password and clears both records, so the old credential's derived password opens nothing
+   and a later `LOGIN` alone would not revive it. Before that it logs why it waits and retires nothing. Sessions the
+   old slot already holds run on until Hyperdrive closes them; after a leak, end them with `pg_terminate_backend` on
+   that role's `pg_stat_activity` rows, and set the old slot `NOLOGIN` by hand rather than wait for the deploy.
 
-The deploy writes the moved slot before the migration role, so a run that fails at any step is retried by deploying
-again: the moved slot already logs in with the new credential, so the retry chooses it and goes on. A run whose Worker
-deploy fails leaves the config on the new slot (which works) and the old slot logging in; the next deploy that succeeds
-retires it. Every deploy runs `retire-database-role`, which changes nothing when only one slot may log in. Rotating back
-moves to the first slot again the same way.
+A session's start (`backend_start`) of another role is visible only to a superuser, a member with that role's
+privileges, or `pg_read_all_stats`. A provisioning role that is none of these sees no start, so for it the 15 minutes
+alone decide; Cloudflare documents no bound on how long an edge keeps a config, and `hyperdrive.live.test.ts` prints
+what it observed.
+
+`retire-database-role` never fails the deploy and does not wait on the Worker's: what it cannot do now (the migration
+lock held for more than 10 s by another environment's migration, a dropped connection) is a warning in the run's log,
+and the next deploy tries again. The deploy writes the moved slot before the migration role, so a run that fails at any
+step is retried by deploying again: the moved slot already logs in with the new credential, so the retry chooses it and
+goes on. A run that fails before its retirement step leaves no record, so the first later deploy that finds both slots
+logging in records the move, and one after it retires. Every deploy runs `retire-database-role`, which changes nothing
+when only one slot may log in. Rotating back moves to the first slot again the same way; it needs the earlier rotation
+retired first (until then both slots log in, and the deploy refuses another credential as an overtaken rotation).
 
 While both slots log in, a job attempt's transaction can run as the old slot while the fence's `pg_cancel_backend` (the
 end of an attempt, `packages/db/src/job-leases.ts`) goes out over a connection of the new one. Postgres lets a role
@@ -279,16 +292,18 @@ For a changed password, either recovery works:
 - **Delete the Hyperdrive config `<prefix><env>-<app>-database`** with Cloudflare's own tools, then deploy. With no
   config of that name the deploy is the environment's first provisioning: the schema's marker is this environment's,
   so it is kept, the first slot's and the migration role's passwords are reset to the values the current credential
-  derives, a new config is created over the first slot, and `retire-database-role` ends the other slot's login. The
-  application cannot reach the database from the deletion until that deploy's Worker is live.
+  derives, and a new config is created over the first slot. That is a move, so a later deploy's `retire-database-role`
+  ends the other slot's login, as after a rotation. The application cannot reach the database from the deletion until
+  that deploy's Worker is live.
 
 **What the platform does not do:** it takes no backups of the database and restores none, offers no Data Studio,
 export or import for the environment, and runs no maintenance barrier; the cluster's own tools do that.
 
 **Removing a Postgres environment** (deleting it, or its application) deletes its Hyperdrive config
 `<prefix><env>-<app>-database` (`removeEnvironment`, `src/environment-removal.ts`), which carries the runtime slot's
-password and which a later environment of the same name would otherwise adopt. Control asks before the registry delete
-and not while a run holds the environment's lease. The config goes only once neither the application Worker
+password and which a later environment of the same name would otherwise adopt. Control asks before the registry delete,
+under the environment's run lease and with no run of it still running, so no deploy starts during the call and binds the
+config it deletes; it releases the lease before the registry delete, which checks the leases again. The config goes only once neither the application Worker
 `<prefix><env>-<app>` nor its proxy `<prefix><env>-<app>-proxy` exists: while one does, the delete is refused with 409,
 nothing is deleted, and the message names each Worker that exists with its `wrangler delete --name …`. Delete them, then
 delete the environment again. This is the order every environment's removal follows (the resources at the provider
@@ -326,8 +341,9 @@ the scheduler again.
 
 The suspension stops the application and touches no role: the runtime slot the Hyperdrive config holds can still log
 in. To cut the data off as well, disable in the cluster the login of the slot the config `<prefix><env>-<app>-database`
-names as its user (`ALTER ROLE dml_<id>_<hash> NOLOGIN`, or `dm2_…`; while a rotation's deploy has not finished, both
-slots log in, so disable both) and end its sessions (`pg_terminate_backend` over that role's `pg_stat_activity` rows).
+names as its user (`ALTER ROLE dml_<id>_<hash> NOLOGIN`, or `dm2_…`; after a rotation and before the later deploy that
+retires the old slot, both slots log in, so disable both) and end its sessions (`pg_terminate_backend` over that
+role's `pg_stat_activity` rows).
 While no slot may log in, a deploy of the environment is refused before it writes anything (`login-disabled`, below), so
 the environment stays as it is. To bring it back, first `ALTER ROLE <the slot the config names> LOGIN` with the
 provisioning credential (it kept its password; the other slot has none since its retirement), then `resume` or deploy.

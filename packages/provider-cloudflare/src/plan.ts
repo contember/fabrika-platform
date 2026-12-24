@@ -68,7 +68,8 @@ const ENTRY_BUILD = '`fabrika app build --provider=cloudflare`'
  * a local or a platform deploy. With `regeneratesEntry` the release pins the generated entry, which that step regenerates
  * after the tests. `provisionsDatabase`: the environment runs on Postgres through Hyperdrive, so `provision-database`
  * migrates it and writes its Hyperdrive config after the resources are provisioned and before any Worker deploys, and
- * `retire-database-role` ends the login of the runtime slot the config no longer holds once the Worker deployed.
+ * `retire-database-role` then ends the login of the runtime slot an earlier deploy moved the config from, once the
+ * database records that the config has held the new slot long enough; it never fails the run.
  */
 export const buildPlan = (
 	config: CloudflareAppConfig,
@@ -101,6 +102,13 @@ export const buildPlan = (
 			kind: 'provision-database',
 			description: "Migrate the Postgres database with the bundle's migrations and write its Hyperdrive config",
 		})
+		// Here, not after `deploy-worker`: it acts on what an earlier deploy moved, so a Worker deploy that fails does not
+		// hold it back, and it never fails the run, so it holds nothing back either.
+		steps.push({
+			id: 'retire-database-role',
+			kind: 'retire-database-role',
+			description: 'End the login of the runtime role the Hyperdrive config left in an earlier deploy (a warning, never a failure)',
+		})
 	}
 
 	for (const database of findMigratableDatabases(worker)) {
@@ -113,14 +121,6 @@ export const buildPlan = (
 
 	// `pipeline.secrets` ride in this upload: a `wrangler secret put` after it would deploy without its code update delay.
 	steps.push({ id: 'deploy-worker', kind: 'deploy-worker', description: 'Deploy the Worker (`wrangler deploy`)' })
-
-	if (provisionsDatabase) {
-		steps.push({
-			id: 'retire-database-role',
-			kind: 'retire-database-role',
-			description: 'End the login of the runtime role the Hyperdrive config no longer holds',
-		})
-	}
 
 	if (config.schema !== undefined) {
 		steps.push({ id: 'reconcile-schema', kind: 'reconcile-schema', description: 'Report the authz schema for the control plane to reconcile into IAM' })

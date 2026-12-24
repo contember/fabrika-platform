@@ -166,8 +166,10 @@ this one import.
   provisioning URL (`CloudflareDeployRun.databaseProvisioningUrl`, read by the secret's name from the run's values),
   with the marker `<IAM issuer host>/<app>@<env>` and the roles named after `<prefix><env>` (`roleScope`), then POSTs
   or PUTs `<prefix><env>-<app>-database` over the runtime slot it chose (`dml_…` or `dm2_…`) with caching disabled and
-  reads it back. A rotated credential moves the config to the other slot; `retire-database-role`, after `deploy-worker`,
-  ends the login of the slot the config left. A password changed in the database, a disabled login or an overtaken
+  reads it back. A rotated credential moves the config to the other slot; `retire-database-role`, right after
+  `provision-database`, ends the login of the slot the config left only in a later deploy, once the database records
+  that the config has held the new slot for 15 minutes and no session of the old one started since. It never fails the
+  run (a warning, retried by the next deploy). A password changed in the database, a disabled login or an overtaken
   rotation is refused before any migration or write (`slotRefusal`). The secret's name is the one Control approved
   (`RunnerApprovedAccess.provisioningSecret`; `deploySource` refuses another): the runner refuses a job with a variable of
   that name (`provisioningSecretRefusal`) and `buildValuesOf` never hands one to the build. `withApplicationRuntime` binds `FABRIKA_DATABASE` (`CLOUDFLARE_DATABASE_BINDING` of `@fabrika/app/build`) at

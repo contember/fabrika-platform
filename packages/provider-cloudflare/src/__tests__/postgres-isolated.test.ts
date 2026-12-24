@@ -159,7 +159,7 @@ describe('the deploy of a Postgres build', () => {
 						rotated: false,
 					}
 				},
-				retire: async () => null,
+				retire: async () => ({ state: 'none' }),
 			},
 		}
 		const result = await createCloudflareDeployer({
@@ -193,7 +193,7 @@ describe('the deploy of a Postgres build', () => {
 		await build(fx, access('postgres'))
 		const { result, provisioned, prebuilt } = await deploy(fx)
 		expect(result.steps.flatMap((step) => step.error === undefined ? [] : [step.error])).toEqual([])
-		expect(result.steps.map((step) => step.id)).toEqual(['provision-resources', 'provision-database', 'deploy-worker', 'retire-database-role'])
+		expect(result.steps.map((step) => step.id)).toEqual(['provision-resources', 'provision-database', 'retire-database-role', 'deploy-worker'])
 		expect(prebuilt.config).toMatchObject({ database: { kind: 'postgres', provisioningSecret: 'DATABASE_URL' } })
 		expect(provisioned[0]?.migrationsDirectory).toBe(join(fx.out, 'postgres', 'app'))
 		expect(provisioned[0]?.framework).toEqual({ bundle: 'fabrika', migrations: FRAMEWORK })

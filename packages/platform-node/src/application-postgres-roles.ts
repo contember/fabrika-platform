@@ -307,6 +307,9 @@ export async function provisionPostgresRoles(
 			} else {
 				const verifier = scramVerifier(derivedPassword(password, role))
 				await admin.prepare(`ALTER ROLE ${role} WITH LOGIN PASSWORD '${verifier}'`).run()
+				// A runtime slot given a new password is one the pooler moves to: no record of an earlier move vouches for it
+				// (`retirePostgresStandby`).
+				if (role === roles.runtime && roles.standby !== undefined) await admin.prepare(`COMMENT ON ROLE ${role} IS NULL`).run()
 			}
 			// A role may set its own session defaults, for every database (`ALTER ROLE CURRENT_USER SET …`) or for this one
 			// (`… IN DATABASE`), which overrides the first; each deploy starts it clean of both. A runtime slot's one default
@@ -340,25 +343,86 @@ export async function provisionPostgresRoles(
 }
 
 /**
- * Ends the standby slot's login once the pooler moved to `roles.runtime` (a successful deploy wrote it there): `NOLOGIN`
- * and no password, so a later `LOGIN` alone does not revive the credential it had. Sessions it already holds run on;
- * Postgres ends none. Answers whether it changed the slot: false when it could not log in already, or does not exist.
+ * The comment a runtime slot carries from the deploy that saw the pooler on it while the other slot still logged in:
+ * `fabrika-pooler-since:<ms>`, the database's clock in milliseconds since the epoch. It is the durable evidence
+ * `retirePostgresStandby` waits on; a slot that logs in alone, or the one a rotation moves to, carries none.
+ */
+const POOLER_SINCE = /^fabrika-pooler-since:(\d{1,16})$/
+const poolerSince = (ms: number): string => `'fabrika-pooler-since:${Math.floor(ms)}'`
+
+/** What `retirePostgresStandby` found, and did. */
+export type StandbyRetirement =
+	/** The standby slot does not exist or may not log in: nothing to retire. */
+	| { readonly state: 'none' }
+	/** The standby slot no longer logs in and has no password. */
+	| { readonly state: 'retired'; readonly role: string }
+	/**
+	 * The standby slot still logs in, because the evidence that no edge of the pooler uses it is not there yet:
+	 * - `recorded`: this deploy moved the pooler to `roles.runtime`, or no earlier deploy recorded it there; recorded now,
+	 *   and a deploy `afterMs` later may retire it.
+	 * - `recent`: the pooler has held `roles.runtime` for less than the wait, `remainingMs` more to go.
+	 * - `sessions`: `sessions` sessions of the standby slot started after the pooler moved, so something still connects
+	 *   with the old credential.
+	 */
+	| { readonly state: 'waiting'; readonly role: string; readonly reason: 'recorded'; readonly afterMs: number }
+	| { readonly state: 'waiting'; readonly role: string; readonly reason: 'recent'; readonly remainingMs: number }
+	| { readonly state: 'waiting'; readonly role: string; readonly reason: 'sessions'; readonly sessions: number }
+
+/**
+ * Ends the standby slot's login once the pooler has served `roles.runtime` long enough: `NOLOGIN` and no password, so a
+ * later `LOGIN` alone does not revive the credential it had. Sessions it already holds run on; Postgres ends none.
+ *
+ * Never in the deploy that moved the pooler (`moved`): that deploy, or the first later one that finds the standby still
+ * logging in without a record, writes `fabrika-pooler-since` on `roles.runtime`. A later deploy retires the standby only
+ * when that record is at least `retireAfterMs` old by the database's clock, and when no session of the standby started
+ * after it (`pg_stat_activity`; a provisioning role that is not a superuser and holds no `pg_read_all_stats` sees no
+ * other role's `backend_start`, so there the wait alone decides). The retirement clears both slots' records, so a
+ * record never outlives the move it was written for.
  */
 export async function retirePostgresStandby(
 	admin: SqlDatabase,
 	roles: ApplicationDatabaseRoles,
 	lock: { readonly key: number; readonly timeoutMs: number },
-): Promise<boolean> {
+	options: { readonly moved: boolean; readonly retireAfterMs: number },
+): Promise<StandbyRetirement> {
 	validateRoles(roles)
 	const standby = roles.standby
-	if (standby === undefined) return false
+	if (standby === undefined) return { state: 'none' }
 	await admin.prepare('SET search_path TO pg_catalog, pg_temp').run()
 	await acquireMigrationLock(admin, lock.key, lock.timeoutMs, roles.schema)
 	try {
-		const row = await admin.prepare('SELECT rolcanlogin FROM pg_roles WHERE rolname = ?').bind(standby).first<{ rolcanlogin: boolean }>()
-		if (row === null || !row.rolcanlogin) return false
-		await admin.prepare(`ALTER ROLE ${standby} WITH NOLOGIN PASSWORD NULL`).run()
-		return true
+		const { results } = await admin.prepare(`
+			SELECT rolname, rolcanlogin, shobj_description(oid, 'pg_authid') AS note, (extract(epoch FROM clock_timestamp()) * 1000)::float8 AS now
+				FROM pg_roles WHERE rolname IN (?, ?)`).bind(roles.runtime, standby).all<
+			{ rolname: string; rolcanlogin: boolean; note: string | null; now: number }
+		>()
+		const active = results.find((row) => row.rolname === roles.runtime)
+		const other = results.find((row) => row.rolname === standby)
+		if (active === undefined) throw new PostgresMigrationError(`the runtime role ${roles.runtime} does not exist`)
+		if (other === undefined || !other.rolcanlogin) {
+			// Nothing waits: a record left by a retirement done by hand would otherwise vouch for a later move.
+			if (active.note !== null) await admin.prepare(`COMMENT ON ROLE ${roles.runtime} IS NULL`).run()
+			return { state: 'none' }
+		}
+		const since = POOLER_SINCE.exec(active.note ?? '')?.[1]
+		if (options.moved || since === undefined) {
+			await admin.prepare(`COMMENT ON ROLE ${roles.runtime} IS ${poolerSince(active.now)}`).run()
+			return { state: 'waiting', role: standby, reason: 'recorded', afterMs: options.retireAfterMs }
+		}
+		const recordedAt = Number(since)
+		const remainingMs = recordedAt + options.retireAfterMs - active.now
+		if (remainingMs > 0) return { state: 'waiting', role: standby, reason: 'recent', remainingMs }
+		const late = await admin.prepare(
+			'SELECT count(*)::int AS sessions FROM pg_stat_activity WHERE usename = ? AND backend_start >= to_timestamp(?::float8 / 1000)',
+		).bind(standby, recordedAt).first<{ sessions: number }>()
+		const sessions = late?.sessions ?? 0
+		if (sessions > 0) return { state: 'waiting', role: standby, reason: 'sessions', sessions }
+		await admin.batch([
+			admin.prepare(`ALTER ROLE ${standby} WITH NOLOGIN PASSWORD NULL`),
+			admin.prepare(`COMMENT ON ROLE ${standby} IS NULL`),
+			admin.prepare(`COMMENT ON ROLE ${roles.runtime} IS NULL`),
+		])
+		return { state: 'retired', role: standby }
 	} finally {
 		await admin.prepare(`SELECT pg_advisory_unlock(${lock.key})`).run()
 	}

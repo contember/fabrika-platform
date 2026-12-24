@@ -29,9 +29,10 @@
 // past its 5 s limit, which the runner's cancel stops on the backend Hyperdrive gave its transaction while the lock still
 // holds. It prints the per-request client latency it measured, and separately the cost of the type query postgres.js
 // sends on every new connection (`fetch_types`, kept on for porsager/postgres#1219). Last, it rotates the provisioning
-// credential under the running Worker as a deploy does (the other runtime slot, a PUT, the retirement), probing the
-// Worker throughout and expecting no failed probe, and prints how soon Hyperdrive connects as the new slot and how long
-// the old slot keeps sessions. Then it removes an environment of its own name prefix (`fabrika-live-hdrm-`) whose Workers
+// credential under the running Worker as deploys do (the other runtime slot, a PUT, the move recorded, and the
+// retirement a later deploy makes on the production schedule, `RETIRE_STANDBY_AFTER_MS`, which keeps the run about 15
+// minutes longer), probing the Worker throughout and expecting no failed probe, and prints how soon Hyperdrive connects
+// as the new slot and how long the old slot keeps sessions. Then it removes an environment of its own name prefix (`fabrika-live-hdrm-`) whose Workers
 // never existed, expecting its config deleted and a second removal to find it gone, and records whether Cloudflare
 // deletes the config a deployed Worker binds.
 //
@@ -58,6 +59,7 @@ import {
 	environmentDatabaseRoles,
 	provisionApplicationDatabase,
 	type ProvisionApplicationDatabaseInput,
+	RETIRE_STANDBY_AFTER_MS,
 	retireApplicationStandby,
 } from '@fabrika/platform-node'
 import { SQL } from 'bun'
@@ -661,13 +663,15 @@ describe.skipIf(live === null)('an application on Postgres through Hyperdrive, a
 			})
 			if (moved.state !== 'provisioned') throw new Error(`hyperdrive.live: the rotation was refused (${moved.reason})`)
 			expect({ user: moved.runtime.user, rotated: moved.rotated }).toEqual({ user: roles.standby, rotated: true })
-			// The Worker is probed without a pause across the PUT and the retirement: a rotation without downtime fails none.
+			// The Worker is probed across the PUT, the production wait and the retirement, a quarter second apart: a rotation
+			// without downtime fails none.
 			const failures: string[] = []
 			const probing = { done: false, probes: 0, failures }
 			const prober = (async () => {
 				while (!probing.done) {
 					probing.probes++
 					await probe().catch((error: unknown) => probing.failures.push(error instanceof Error ? error.message : String(error)))
+					await Bun.sleep(250)
 				}
 			})()
 			const sessions = async (role: string): Promise<number> => {
@@ -679,8 +683,20 @@ describe.skipIf(live === null)('an application on Postgres through Hyperdrive, a
 					await sql.close()
 				}
 			}
+			// The retirement as the deploys run it, on the production schedule: the deploy that PUTs records the move, and a
+			// later one retires the old slot once the move is `RETIRE_STANDBY_AFTER_MS` old and no session of it started since.
+			const retirement = (moved: boolean) =>
+				retireApplicationStandby({
+					provisioningUrl: rotated.toString(),
+					provisioningSecret: URL_VAR,
+					appId: APP,
+					roleScope: ENVIRONMENT,
+					runtimeRole: roles.standby,
+					moved,
+				})
 			try {
 				expect(await writeHyperdriveConfig(api, { name, existing: id, origin: moved.runtime }, signal())).toBe(id)
+				expect(await retirement(true)).toMatchObject({ state: 'waiting', role: roles.runtime, reason: 'recorded' })
 				const startedOnNew = performance.now()
 				const onNew = await eventually(() => sessions(roles.standby), (count) => count > 0, 120_000)
 				console.info(
@@ -688,16 +704,26 @@ describe.skipIf(live === null)('an application on Postgres through Hyperdrive, a
 						Math.round(performance.now() - startedOnNew)
 					} ms (${onNew} session(s))`,
 				)
+				// A deploy soon after retires nothing yet.
+				expect(await retirement(false)).toMatchObject({ state: 'waiting', reason: 'recent' })
 				await Bun.sleep(20_000)
 				console.info(`hyperdrive.live: 20 s after the PUT the old slot still holds ${await sessions(roles.runtime)} session(s)`)
-				const retired = await retireApplicationStandby({
-					provisioningUrl: rotated.toString(),
-					provisioningSecret: URL_VAR,
-					appId: APP,
-					roleScope: ENVIRONMENT,
-					runtimeRole: roles.standby,
-				})
-				expect(retired).toBe(roles.runtime)
+				// Deploys a minute apart until one retires it: the wait passes, and then no session of the old slot may have
+				// started after the move. Each answer is printed: how long a stale edge kept connecting as the old slot.
+				const startedWaiting = performance.now()
+				const retired = await eventually(
+					async () => {
+						const answer = await retirement(false)
+						console.info(
+							`hyperdrive.live: a deploy's retirement ${Math.round((performance.now() - startedWaiting) / 1000)} s on: ${JSON.stringify(answer)}`,
+						)
+						if (answer.state !== 'retired') await Bun.sleep(58_000)
+						return answer
+					},
+					(answer) => answer.state === 'retired',
+					RETIRE_STANDBY_AFTER_MS + 300_000,
+				)
+				expect(retired).toEqual({ state: 'retired', role: roles.runtime })
 				await Bun.sleep(30_000)
 				console.info(`hyperdrive.live: 30 s after the retirement the old slot holds ${await sessions(roles.runtime)} session(s)`)
 			} finally {
@@ -782,5 +808,5 @@ describe.skipIf(live === null)('an application on Postgres through Hyperdrive, a
 			rmSync(root, { recursive: true, force: true })
 			if (left.length > 0) console.error(`hyperdrive.live: could not remove ${left.join(', ')}; delete them by hand`)
 		}
-	}, 900_000)
+	}, 900_000 + RETIRE_STANDBY_AFTER_MS + 300_000)
 })

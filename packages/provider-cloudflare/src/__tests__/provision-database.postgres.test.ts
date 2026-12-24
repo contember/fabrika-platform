@@ -2,13 +2,19 @@
 // Cloudflare's Hyperdrive API faked. Skips without FABRIKA_TEST_POSTGRES_URL, which must be a superuser's; no URL is
 // ever printed.
 
-import { dropApplicationDatabase, PostgresDatabase } from '@fabrika/platform-node'
+import { applicationMigrationLockKey, dropApplicationDatabase, PostgresDatabase } from '@fabrika/platform-node'
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
 import { randomBytes } from 'node:crypto'
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { platformDatabaseProvisioner, provisionDatabase, type ProvisionDatabaseInput, retireDatabaseStandby } from '../provision-database'
+import {
+	platformDatabaseProvisioner,
+	provisionDatabase,
+	type ProvisionDatabaseInput,
+	type ProvisionedDatabase,
+	retireDatabaseStandby,
+} from '../provision-database'
 import { type FakeCloudflareAccount, fakeCloudflareApi } from './helpers/cloudflare-api'
 
 const URL_VAR = 'FABRIKA_TEST_POSTGRES_URL'
@@ -105,19 +111,50 @@ const rotatedCredential = async (): Promise<string> => {
 	return rotated.toString()
 }
 
-/** `retire-database-role` over the platform's own provisioning. */
-const retire = (provisioning: string, appId: string, runtimeRole: string | null): Promise<void> =>
-	retireDatabaseStandby({
+/** `retire-database-role` over the platform's own provisioning, after `written`'s deploy; answers what it logged. */
+const retire = async (provisioning: string, appId: string, written: ProvisionedDatabase | null): Promise<string> => {
+	const logs: string[] = []
+	await retireDatabaseStandby({
 		appId,
 		roleScope: 'stage',
 		secret: 'DATABASE_URL',
 		provisioningUrl: provisioning,
-		runtimeRole,
+		written: { runtimeRole: written?.runtimeRole ?? null, moved: written?.moved ?? false },
 		provisioner: platformDatabaseProvisioner,
 		dryRun: false,
 		signal: new AbortController().signal,
-		log: () => {},
+		log: (line) => logs.push(line),
 	})
+	return logs.join('\n')
+}
+
+/**
+ * The time the production schedule waits passes: the record of the move on `role` is set back by 16 minutes, by the
+ * database's clock as the retirement reads it, and the test's own sessions of `left` have ended.
+ */
+const elapse = async (role: string, left: string): Promise<void> => {
+	if (provisioningUrl === null) throw new Error('no Postgres')
+	const admin = PostgresDatabase.connect(provisioningUrl, { max: 1 })
+	try {
+		const row = await admin.prepare("SELECT shobj_description(oid, 'pg_authid') AS note FROM pg_roles WHERE rolname = ?").bind(role).first<
+			{ note: string | null }
+		>()
+		const since = /^fabrika-pooler-since:(\d+)$/.exec(row?.note ?? '')?.[1]
+		if (since === undefined) throw new Error(`${role} carries no record of the move`)
+		await admin.prepare(`COMMENT ON ROLE ${role} IS 'fabrika-pooler-since:${Number(since) - 16 * 60_000}'`).run()
+		for (let attempt = 0; attempt < 50; attempt++) {
+			const open = await admin.prepare('SELECT count(*)::int AS n FROM pg_stat_activity WHERE usename = ?').bind(left).first<{ n: number }>()
+			if (open?.n === 0) return
+			await Bun.sleep(50)
+		}
+		throw new Error(`sessions of ${left} are still open`)
+	} finally {
+		await admin.close()
+	}
+}
+
+/** The role a config was written with, from its origin. */
+const userOf = (account: FakeCloudflareAccount, index: number): string => decodeURIComponent(new URL(originUrl(account, index)).username)
 
 /** The rows `statement` answers over one connection of `url`. */
 const logIn = async (url: string, statement: string): Promise<unknown[]> => {
@@ -185,7 +222,13 @@ describe.skipIf(provisioningUrl === null)('provision-database on a real Postgres
 		const account: FakeCloudflareAccount = { hyperdrive: [], hyperdriveWrites: [] }
 		const directory = await migrationsDir()
 		const written = await provisionDatabase(input(url, appId, directory, account))
-		expect(await provisionDatabase(input(url, appId, directory, account))).toEqual(written)
+		// The first deploy created the config, a move onto the first slot; this one moves nothing.
+		expect(written?.moved).toBe(true)
+		expect(await provisionDatabase(input(url, appId, directory, account))).toEqual({
+			id: written?.id ?? '',
+			runtimeRole: written?.runtimeRole ?? '',
+			moved: false,
+		})
 		expect(account.hyperdriveWrites?.map(({ method }) => method)).toEqual(['POST', 'PUT'])
 		expect(originUrl(account, 1)).toBe(originUrl(account, 0))
 		const runtime = PostgresDatabase.connect(originUrl(account, 1), { max: 1 })
@@ -196,7 +239,7 @@ describe.skipIf(provisioningUrl === null)('provision-database on a real Postgres
 		}
 	})
 
-	test('a rotated provisioning credential moves the config to the other runtime role with the data intact, and the retirement after the Worker ends the old one', async () => {
+	test('a rotated provisioning credential moves the config to the other runtime role with the data intact, and a later deploy retires the old one', async () => {
 		const appId = `pd${randomBytes(4).toString('hex')}`
 		created.push({ appId, scope: 'stage' })
 		const account: FakeCloudflareAccount = { hyperdrive: [], hyperdriveWrites: [] }
@@ -215,17 +258,34 @@ describe.skipIf(provisioningUrl === null)('provision-database on a real Postgres
 		expect(account.hyperdriveWrites?.map(({ method }) => method)).toEqual(['POST', 'PUT'])
 		expect(logs.join('\n')).toContain('the provisioning credential in `DATABASE_URL` changed')
 		expect(logs.join('\n')).not.toContain(PROVISIONER_PASSWORD)
-		// The running Worker reaches the data under either config until the retirement: the old one is untouched.
+		expect(moved?.moved).toBe(true)
+		// The deploy that moved the config retires nothing: it records the move.
+		expect(await retire(rotated, appId, moved)).toContain(`${userOf(account, 0)} still logs in: the Hyperdrive config moved to ${moved?.runtimeRole}`)
+		// The running Worker reaches the data under either config until a later deploy retires the old one.
 		for (const index of [0, 1]) {
 			expect(await logIn(originUrl(account, index), "SELECT body FROM notes WHERE id = 'kept'")).toEqual([{ body: 'before the rotation' }])
 			expect(await logIn(originUrl(account, index), 'SELECT count(*)::int AS n FROM more')).toEqual([{ n: 0 }])
 		}
-		await retire(rotated, appId, moved?.runtimeRole ?? null)
+		// The next deploy, within the wait: an ordinary PUT over the moved role, and the old one still logs in.
+		const second = await provisionDatabase(input(rotated, appId, directory, account, 'stage', names))
+		expect(second).toEqual({ id: moved?.id ?? '', runtimeRole: moved?.runtimeRole ?? '', moved: false })
+		expect(originUrl(account, 2)).toBe(originUrl(account, 1))
+		expect(await retire(rotated, appId, second)).toContain('the Hyperdrive config has held')
+		expect(await logIn(originUrl(account, 0), 'SELECT 1 AS one')).toEqual([{ one: 1 }])
+		// Once the wait has passed, a session the old config opens after the move still holds the retirement back.
+		await elapse(moved?.runtimeRole ?? '', userOf(account, 0))
+		const late = PostgresDatabase.connect(originUrl(account, 0), { max: 1 })
+		try {
+			await late.prepare('SELECT 1').run()
+			expect(await retire(rotated, appId, second)).toContain(`1 session(s) of it started after the Hyperdrive config moved to ${moved?.runtimeRole}`)
+		} finally {
+			await late.close()
+		}
+		await elapse(moved?.runtimeRole ?? '', userOf(account, 0))
+		expect(await retire(rotated, appId, second)).toContain(`${userOf(account, 0)} no longer logs in`)
 		expect(await loginFailure(originUrl(account, 0))).toContain('password authentication failed')
 		expect(await logIn(originUrl(account, 1), "SELECT body FROM notes WHERE id = 'kept'")).toEqual([{ body: 'before the rotation' }])
-		// Later deploys keep the moved role: an ordinary PUT over it.
-		expect(await provisionDatabase(input(rotated, appId, directory, account, 'stage', names))).toEqual(moved)
-		expect(originUrl(account, 2)).toBe(originUrl(account, 1))
+		expect(await retire(rotated, appId, second)).toContain(`only ${moved?.runtimeRole} logs in`)
 	})
 
 	test('a rotation whose Hyperdrive write or Worker deploy failed converges on the retry, and the old config logs in until it is retired', async () => {
@@ -241,18 +301,50 @@ describe.skipIf(provisioningUrl === null)('provision-database on a real Postgres
 		await expect(provisionDatabase(input(rotated, appId, directory, failing))).rejects.toThrow('updating the Hyperdrive config')
 		expect(account.hyperdriveWrites?.map(({ method }) => method)).toEqual(['POST'])
 		expect(await logIn(originUrl(account, 0), 'SELECT 1 AS one')).toEqual([{ one: 1 }])
-		// The retry chooses the prepared role again: it already logs in with the new credential's password.
+		// The retry chooses the prepared role again: it already logs in with the new credential's password. It is no
+		// rotation to the provisioning any more, so the move this deploy made is told by no answer: the retirement finds
+		// no record of it and writes one, retiring nothing.
 		const moved = await provisionDatabase(input(rotated, appId, directory, account))
 		expect(moved?.runtimeRole).toMatch(/^dm2_/)
+		expect(moved?.moved).toBe(false)
 		expect(account.hyperdriveWrites?.map(({ method }) => method)).toEqual(['POST', 'PUT'])
-		// The Worker deploy then fails, so `retire-database-role` never runs: both configs still log in, and the next
-		// deploy is an ordinary one over the moved role, after which the retirement ends the old one.
+		expect(await retire(rotated, appId, moved)).toContain('or was not recorded there yet')
+		// Its Worker deploy fails too: the retirement ran before it, and both configs still log in.
 		expect(await logIn(originUrl(account, 0), 'SELECT 1 AS one')).toEqual([{ one: 1 }])
-		expect(await provisionDatabase(input(rotated, appId, directory, account))).toEqual(moved)
-		await retire(rotated, appId, moved?.runtimeRole ?? null)
+		// The next deploy, once the wait has passed, retires the old role whether or not its own Worker deploys.
+		await elapse(moved?.runtimeRole ?? '', userOf(account, 0))
+		const next = await provisionDatabase(input(rotated, appId, directory, account))
+		expect(next).toEqual(moved)
+		expect(await retire(rotated, appId, next)).toContain('no longer logs in')
 		expect(await loginFailure(originUrl(account, 0))).toContain('password authentication failed')
 		expect(await logIn(originUrl(account, 2), 'SELECT count(*)::int AS n FROM notes')).toEqual([{ n: 0 }])
 	})
+
+	test('the retirement never fails the deploy: a migration lock another environment holds is a warning, and the next deploy retires', async () => {
+		const appId = `pd${randomBytes(4).toString('hex')}`
+		created.push({ appId, scope: 'stage' })
+		const account: FakeCloudflareAccount = { hyperdrive: [], hyperdriveWrites: [] }
+		const directory = await migrationsDir()
+		await provisionDatabase(input(url, appId, directory, account))
+		const rotated = await rotatedCredential()
+		const moved = await provisionDatabase(input(rotated, appId, directory, account))
+		await retire(rotated, appId, moved)
+		await elapse(moved?.runtimeRole ?? '', userOf(account, 0))
+		const next = await provisionDatabase(input(rotated, appId, directory, account))
+		// Another environment of the application migrates: it holds the application's migration lock.
+		const holder = PostgresDatabase.connect(url, { max: 1 })
+		try {
+			await holder.prepare(`SELECT pg_advisory_lock(${applicationMigrationLockKey(appId)})`).run()
+			const logged = await retire(rotated, appId, next)
+			expect(logged).toContain('warning: retire-database-role: the migration lock of app_')
+			expect(logged).toContain('logs in until the next deploy retires it')
+			expect(logged).not.toContain(PROVISIONER_PASSWORD)
+		} finally {
+			await holder.close()
+		}
+		expect(await logIn(originUrl(account, 0), 'SELECT 1 AS one')).toEqual([{ one: 1 }])
+		expect(await retire(rotated, appId, next)).toContain('no longer logs in')
+	}, 30_000)
 
 	test('a suspended environment cut off its data after a rotation: the deploy is refused until the slot the config names logs in again', async () => {
 		const appId = `pd${randomBytes(4).toString('hex')}`
@@ -262,8 +354,10 @@ describe.skipIf(provisioningUrl === null)('provision-database on a real Postgres
 		await provisionDatabase(input(url, appId, directory, account))
 		const rotated = await rotatedCredential()
 		const moved = await provisionDatabase(input(rotated, appId, directory, account))
-		await retire(rotated, appId, moved?.runtimeRole ?? null)
+		await retire(rotated, appId, moved)
 		const live = moved?.runtimeRole ?? ''
+		await elapse(live, userOf(account, 0))
+		expect(await retire(rotated, appId, await provisionDatabase(input(rotated, appId, directory, account)))).toContain('no longer logs in')
 		const retired = decodeURIComponent(new URL(originUrl(account, 0)).username)
 		expect({ live: live.slice(0, 4), retired: retired.slice(0, 4) }).toEqual({ live: 'dm2_', retired: 'dml_' })
 		const operator = async (statement: string): Promise<void> => {
@@ -280,7 +374,7 @@ describe.skipIf(provisioningUrl === null)('provision-database on a real Postgres
 		const refused = await refusal()
 		expect(refused).toContain('may not log in (NOLOGIN)')
 		expect(refused).toContain(`the Hyperdrive config \`stage-${appId}-database\` names as its user`)
-		expect(account.hyperdriveWrites?.map(({ method }) => method)).toEqual(['POST', 'PUT'])
+		expect(account.hyperdriveWrites?.map(({ method }) => method)).toEqual(['POST', 'PUT', 'PUT'])
 		// LOGIN on the slot the config does not name revives nothing: it has no password since its retirement, so the
 		// deploy tells it from a rotation and refuses again, writing nothing.
 		await operator(`ALTER ROLE ${retired} LOGIN`)
@@ -289,8 +383,8 @@ describe.skipIf(provisioningUrl === null)('provision-database on a real Postgres
 		// LOGIN on the slot the config names: it kept its password, the config connects, and the deploy goes on over it.
 		await operator(`ALTER ROLE ${live} LOGIN`)
 		expect(await logIn(originUrl(account, 1), 'SELECT count(*)::int AS n FROM notes')).toEqual([{ n: 0 }])
-		expect(await provisionDatabase(input(rotated, appId, directory, account))).toEqual(moved)
-		expect(originUrl(account, 2)).toBe(originUrl(account, 1))
+		expect(await provisionDatabase(input(rotated, appId, directory, account))).toEqual({ id: moved?.id ?? '', runtimeRole: live, moved: false })
+		expect(originUrl(account, 3)).toBe(originUrl(account, 1))
 	})
 
 	test('a runtime role that changed its own password is refused, and deleting the config recovers it as a first provisioning', async () => {

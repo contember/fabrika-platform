@@ -152,7 +152,10 @@ Read this before moving a service onto this driver.
   in with the derived password) and answers the slot to hand the pooler: the current one, or on a rotated credential
   the other slot, set to the new derived password before the migration role is reset; a password changed in the
   database, a disabled login or an overtaken rotation is `refused`, having applied and changed nothing.
-  `retireApplicationStandby` ends the other slot's login (`NOLOGIN`, no password) once the pooler moved.
+  `retireApplicationStandby` ends the other slot's login (`NOLOGIN`, no password) only in a later deploy than the one
+  that moved the pooler: it records the move as `fabrika-pooler-since:<ms>` on the active slot's comment and retires once
+  that record is `RETIRE_STANDBY_AFTER_MS` old and no session of the other slot started after it. The ADMIN check runs
+  on Postgres 16 and later only (before 16 a CREATEROLE role alters any role that is not a superuser).
 - **An environment's roles** (`environmentDatabaseRoles(appId, roleScope)`, `PostgresApplicationMigrationsConfig.roleScope`):
   roles belong to the cluster, so the deployer's entry point names them after the environment, `mig_<id>_<hash>` and
   two runtime slots `dml_<id>_<hash>`/`dm2_<id>_<hash>` (`ApplicationDatabaseRoles.standby`, granted alike; hash over the application id and the scope, the Cloudflare `<prefix><env>`), never the

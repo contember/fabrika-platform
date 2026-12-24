@@ -11,6 +11,7 @@ import type {
 	ProvisionApplicationDatabaseInput,
 	ProvisionedApplicationDatabase,
 	RuntimeSlotRefusal,
+	StandbyRetirement,
 } from '@fabrika/platform-node'
 import { findHyperdriveConfig, passwordForms, writeHyperdriveConfig } from './database'
 import type { WorkerSecretsOptions } from './worker-secrets'
@@ -20,17 +21,18 @@ export interface DatabaseProvisioner {
 	provision(input: ProvisionApplicationDatabaseInput): Promise<ProvisionedApplicationDatabase>
 	/** The `*.sql` files of a bundle directory, as data, never through a link (`readApplicationMigrationFiles`). */
 	readMigrations(directory: string): Promise<readonly PostgresMigration[]>
-	/** Ends the login of the runtime slot other than the one the config holds (`retireApplicationStandby`); answers it, or null. */
-	retire(input: RetireStandbyInput): Promise<string | null>
+	/** Ends the login of the runtime slot other than the one the config holds, once a later deploy may (`retireApplicationStandby`). */
+	retire(input: RetireStandbyInput): Promise<StandbyRetirement>
 }
 
-/** What `retire` needs: the provisioning credential and the slot the Hyperdrive config was written with. */
+/** What `retire` needs: the provisioning credential, the slot the Hyperdrive config was written with, and whether this deploy moved it there. */
 export interface RetireStandbyInput {
 	readonly provisioningUrl: string
 	readonly provisioningSecret: string
 	readonly appId: string
 	readonly roleScope: string
 	readonly runtimeRole: string
+	readonly moved: boolean
 }
 
 /**
@@ -134,10 +136,12 @@ const recorded = async (
 	return migrations
 }
 
-/** What `provision-database` wrote: the Hyperdrive config's id and the runtime slot it logs in as. */
+/** What `provision-database` wrote: the Hyperdrive config's id, the runtime slot it logs in as, and whether this write moved it there. */
 export interface ProvisionedDatabase {
 	readonly id: string
 	readonly runtimeRole: string
+	/** The config was created, or moved from the other slot by a rotation: the retirement waits for a later deploy. */
+	readonly moved: boolean
 }
 
 /**
@@ -153,7 +157,7 @@ export interface ProvisionedDatabase {
  *   password changed. On an ordinary deploy the slot the config holds logs in with the derived password, and the PUT
  *   carries what it already has. When the provisioning credential was rotated, no slot does: the other slot gets the new
  *   derived password and the same grants, and the PUT moves the config to it, so the running Worker goes from one working
- *   password to another. The slot it left keeps logging in until `retire-database-role`, after `deploy-worker`, ends it.
+ *   password to another. The slot it left keeps logging in until `retire-database-role` of a later deploy ends it.
  *   Every case `provisionApplicationDatabase` cannot tell from a rotation (a password changed in the database, a slot
  *   set `NOLOGIN`, a rotation interrupted by another credential) is refused before anything is written.
  */
@@ -197,13 +201,13 @@ export const provisionDatabase = async (input: ProvisionDatabaseInput): Promise<
 	)
 	if (provisioned.rotated) {
 		log(
-			`  the provisioning credential in \`${secret}\` changed: the runtime role ${provisioned.runtime.user} now holds the password it derives, and the Hyperdrive config moves to it; the role it leaves logs in until the Worker is deployed`,
+			`  the provisioning credential in \`${secret}\` changed: the runtime role ${provisioned.runtime.user} now holds the password it derives, and the Hyperdrive config moves to it; the role it leaves logs in until a later deploy retires it`,
 		)
 	}
 	signal.throwIfAborted()
 	const id = await writeHyperdriveConfig(input.api, { name, existing, origin: originOf(provisioned.runtime) }, signal)
 	log(`  ${existing === null ? 'created' : 'updated'} the Hyperdrive config ${name} (${id}) over ${provisioned.runtime.user}, caching disabled`)
-	return { id, runtimeRole: provisioned.runtime.user }
+	return { id, runtimeRole: provisioned.runtime.user, moved: existing === null || provisioned.rotated }
 }
 
 /** Why a deploy stopped before it wrote anything, and how the operator goes on. Names roles, the secret and the config, never a value. */
@@ -221,43 +225,76 @@ const slotRefusal = (reason: RuntimeSlotRefusal, roles: readonly string[], secre
 }
 
 /**
- * The `retire-database-role` step: after `deploy-worker`, the runtime slot the Hyperdrive config no longer holds stops
- * logging in (`NOLOGIN`, no password), so a rotated provisioning credential's old derived password opens nothing. Runs
- * on every deploy of a Postgres environment and changes nothing when that slot cannot log in already; a failed deploy
- * leaves it to the next one that succeeds.
+ * The `retire-database-role` step, right after `provision-database`: the runtime slot the Hyperdrive config left in an
+ * earlier deploy stops logging in (`NOLOGIN`, no password), so a rotated provisioning credential's old derived password
+ * opens nothing. Never in the deploy that moved the config, and only once the database records that the config has held
+ * the new slot for 15 minutes (`RETIRE_STANDBY_AFTER_MS`) with no session of the old one started since (`retireApplicationStandby`).
+ * It never fails the deploy and does not wait on the Worker's: what it cannot do now is a warning, and the next deploy
+ * of the environment tries again.
  */
 export const retireDatabaseStandby = async (input: {
 	readonly appId: string
 	readonly roleScope: string
 	readonly secret: string
 	readonly provisioningUrl: string | undefined
-	readonly runtimeRole: string | null
+	readonly written: { readonly runtimeRole: string | null; readonly moved: boolean }
 	readonly provisioner: DatabaseProvisioner
 	readonly dryRun: boolean
 	readonly signal: AbortSignal
 	readonly log: (line: string) => void
 }): Promise<void> => {
 	if (input.dryRun) {
-		input.log('  [dry-run] would end the login of the runtime role the Hyperdrive config does not hold')
+		input.log('  [dry-run] would end the login of the runtime role the Hyperdrive config left in an earlier deploy')
 		return
 	}
 	const url = input.provisioningUrl
-	if (url === undefined || url === '' || input.runtimeRole === null) {
-		throw new Error('retire-database-role: no Hyperdrive config was written for the database; `provision-database` runs first')
+	const active = input.written.runtimeRole
+	if (url === undefined || url === '' || active === null) {
+		input.log('  warning: no Hyperdrive config was written, so no runtime role is retired; the next deploy tries again')
+		return
 	}
 	input.signal.throwIfAborted()
-	const retired = await input.provisioner.retire({
-		provisioningUrl: url,
-		provisioningSecret: input.secret,
-		appId: input.appId,
-		roleScope: input.roleScope,
-		runtimeRole: input.runtimeRole,
-	})
-	input.log(
-		retired === null
-			? `  only ${input.runtimeRole} logs in`
-			: `  ${retired} no longer logs in; ${input.runtimeRole}, which the Hyperdrive config holds, does`,
-	)
+	let retirement: StandbyRetirement
+	try {
+		retirement = await input.provisioner.retire({
+			provisioningUrl: url,
+			provisioningSecret: input.secret,
+			appId: input.appId,
+			roleScope: input.roleScope,
+			runtimeRole: active,
+			moved: input.written.moved,
+		})
+	} catch (error) {
+		// The provisioner's messages name roles and SQLSTATEs, never a credential.
+		const message = error instanceof Error ? error.message : 'the retirement failed'
+		input.log(`  warning: ${message}; the role the Hyperdrive config left, if any, logs in until the next deploy retires it`)
+		return
+	}
+	input.log(retirementLine(retirement, active))
+}
+
+const minutes = (ms: number): string => `${Math.max(1, Math.ceil(ms / 60_000))} min`
+
+const retirementLine = (retirement: StandbyRetirement, active: string): string => {
+	switch (retirement.state) {
+		case 'none':
+			return `  only ${active} logs in`
+		case 'retired':
+			return `  ${retirement.role} no longer logs in; ${active}, which the Hyperdrive config holds, does`
+		case 'waiting':
+			switch (retirement.reason) {
+				case 'recorded':
+					return `  ${retirement.role} still logs in: the Hyperdrive config moved to ${active} in this deploy or was not recorded there yet; a deploy at least ${
+						minutes(retirement.afterMs)
+					} from now retires it`
+				case 'recent':
+					return `  ${retirement.role} still logs in: the Hyperdrive config has held ${active} for too short a time; a deploy in ${
+						minutes(retirement.remainingMs)
+					} or later retires it`
+				case 'sessions':
+					return `  ${retirement.role} still logs in: ${retirement.sessions} session(s) of it started after the Hyperdrive config moved to ${active}, so something still connects with the old credential; a later deploy retires it once none does`
+			}
+	}
 }
 
 const originOf = (runtime: ApplicationRuntimeCredential) => ({

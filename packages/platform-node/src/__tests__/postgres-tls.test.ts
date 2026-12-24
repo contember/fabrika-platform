@@ -112,6 +112,7 @@ describe('a provisioning URL asks for TLS unless its host is loopback (the Cloud
 					appId: 'notes',
 					roleScope: 'stage',
 					runtimeRole: environmentDatabaseRoles('notes', 'stage').runtime,
+					moved: false,
 				}),
 			).rejects.toThrow('the provisioning URL in `DATABASE_URL` has `sslmode=prefer`')
 			expect(() => provisioningConnector(url, 'DATABASE_URL')).toThrow('has `sslmode=prefer`')
