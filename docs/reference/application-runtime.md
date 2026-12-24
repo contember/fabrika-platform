@@ -1487,6 +1487,26 @@ where it does not (AWS, Azure, Google Cloud, a database with too few connections
 - answers `useLiveStatus()`: the state, when the page last read all it shows, whether a newer release is deployed, and
   the connection's id.
 
+An application whose page keeps what it read in a store of its own starts the same with `connectLive` of
+`@fabrika/app/client` (`src/client/connect-live.ts`), without React:
+
+```ts
+const live = connectLive({
+	spa: '/', // the prefix of the mount
+	refresh: async (again) =>
+		await store.readAgain({ alsoUnauthenticated: again }),
+	wipe: () => store.dropAll(),
+})
+live.status // { state, syncedAt, newVersion, connection }: another object whenever something changed
+const unsubscribe = live.subscribe(() => render(live.status))
+live.stop()
+```
+
+`refresh` reads what the page shows again and answers whether all of it was answered; a rejection counts as not. `wipe`
+drops everything the page read, because the person may read none of it any more, and asks again for what it shows; the
+store must also drop the answer to a request it sent before. What `wipe` throws is reported as an uncaught error, and the
+connection goes on. A page that has a `FabrikaProvider` too gives it `live={false}`, or it holds two connections.
+
 ## Repeated requests
 
 A mutation whose request carries `Idempotency-Key` is answered from a receipt when it is repeated
