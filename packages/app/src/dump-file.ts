@@ -10,6 +10,7 @@ import {
 	encodeOpsDumpRow,
 	foldOpsTableHash,
 	OPS_DUMP_KEY,
+	OPS_DUMP_MAX_PARTS,
 	OPS_DUMP_PAGE_ROWS,
 	OPS_DUMP_PART_MAX_RAW_BYTES,
 	OPS_DUMP_PART_MAX_ROWS,
@@ -21,9 +22,8 @@ import {
 	type OpsDumpSchemaEntry,
 	type OpsDumpTable,
 	type OpsDumpTablePlan,
+	type OpsExportPartAck,
 	type OpsExportScope,
-	type OpsUploadedPart,
-	parseOpsDumpManifest,
 	parseOpsExportBeginAck,
 	parseOpsExportCompleteAck,
 	parseOpsExportPartAck,
@@ -33,7 +33,7 @@ import { FILES_TABLE } from '@fabrika/db/migrations'
 import type { SqliteCursor, SqliteStorage, SqliteValue } from '@fabrika/db/sqlite'
 import { Database, type SQLQueryBindings } from 'bun:sqlite'
 import { unlink } from 'node:fs/promises'
-import { diagnosticExportStep } from './cloudflare/export.js'
+import { fileExportStep } from './cloudflare/export.js'
 import { gunzipWithin, insertRow, readPage } from './cloudflare/import.js'
 
 /** A dump of a file: its manifest, consistent, and its data, the bytes `data.ndjson.gz` holds. */
@@ -105,57 +105,109 @@ function storedFileKeysOf(database: Database): string[] | null {
 /** The bookmark a dump of a file records in the manifest's place of the object's. */
 export const FILE_BOOKMARK = 'file'
 
+/** What a dump written into a bucket names: the object it is of, its id, and the point of the object's history it holds. */
+export interface FileDumpTarget {
+	readonly object: string
+	readonly dump: string
+	readonly bookmark: string
+	/** The contract the file's rows were written under. */
+	readonly contractDigest: string
+}
+
+/** The calls a dump makes of the bucket it is written into, as an R2 binding answers them. */
+export interface DumpBucket {
+	createMultipartUpload(key: string): Promise<{ readonly uploadId: string }> | { readonly uploadId: string }
+	resumeMultipartUpload(key: string, uploadId: string): {
+		uploadPart(part: number, bytes: Uint8Array<ArrayBuffer>): Promise<{ readonly etag: string }> | { readonly etag: string }
+		complete(parts: readonly { readonly partNumber: number; readonly etag: string }[]): Promise<void> | void
+	}
+	head(key: string): Promise<{ readonly size: number } | null> | { readonly size: number } | null
+	put(key: string, value: string): Promise<void> | void
+}
+
+/** A dump written into a bucket: its manifest, and the answer to each part's step, which Control records of a dump. */
+export interface WrittenDump {
+	readonly manifest: OpsDumpManifest
+	readonly parts: readonly OpsExportPartAck[]
+}
+
+/**
+ * Dumps the SQLite database at `path`, opened read-only, into `bucket` under `target`'s keys, as the object's own
+ * consistent export writes them (ADR-0070 §2). Each part is uploaded before the next one is read, so memory holds one
+ * part however large the file is.
+ */
+export async function dumpSqliteFileTo(path: string, target: FileDumpTarget, bucket: DumpBucket): Promise<WrittenDump> {
+	return await inReadTransaction(path, (database) => dumpInto(database, target, bucket))
+}
+
 async function dumpOpen(database: Database, contractDigest: string): Promise<DumpedFile> {
 	const bucket = new MemoryBucket()
-	const scope: OpsExportScope = { object: OPS_IMPORT_OBJECT, generation: null, consistent: false, dump: Bun.randomUUIDv7() }
+	const target = { object: OPS_IMPORT_OBJECT, dump: Bun.randomUUIDv7(), bookmark: FILE_BOOKMARK, contractDigest }
+	const { manifest } = await dumpInto(database, target, bucket)
+	const data = bucket.objects.get(OPS_DUMP_KEY(scopeOf(target), 'data'))
+	if (data === undefined) {
+		throw new Error('the dump holds no data')
+	}
+	return { manifest, data }
+}
+
+/** Read in one transaction, the dump is consistent, which only an object's own export may otherwise claim. */
+function scopeOf(target: FileDumpTarget): OpsExportScope {
+	return { object: target.object, generation: null, consistent: true, dump: target.dump }
+}
+
+async function dumpInto(database: Database, target: FileDumpTarget, bucket: DumpBucket): Promise<WrittenDump> {
+	const scope = scopeOf(target)
 	const source = {
 		storage: readOnlyStorage(database),
 		bucket,
-		// A file has no bookmark; nothing restores to the one a dump records.
+		// The bookmark is the target's; the file itself has no history.
 		recovery: {
-			getCurrentBookmark: () => Promise.resolve(FILE_BOOKMARK),
+			getCurrentBookmark: () => Promise.resolve(target.bookmark),
 			getBookmarkForTime: () => Promise.reject(new Error('a file has no bookmarks')),
 			onNextSessionRestoreBookmark: () => Promise.reject(new Error('a file has no bookmarks')),
 			abort: () => {
 				throw new Error('a file has no session to abort')
 			},
 		},
-		contractDigest,
+		contractDigest: target.contractDigest,
 	}
-	const begun = parseOpsExportBeginAck(await answered(await diagnosticExportStep(source, { ...scope, step: 'begin' })))
+	const begun = parseOpsExportBeginAck(await answered(await fileExportStep(source, { ...scope, step: 'begin' })))
 	if (begun === null) {
 		throw new Error("the export's begin did not answer its acknowledgement")
 	}
-	const parts: OpsUploadedPart[] = []
-	const tables: OpsDumpTable[] = []
+	const parts: OpsExportPartAck[] = []
 	let cursor: OpsDumpCursor | null = null
 	do {
 		const part = parts.length + 1
+		if (part > OPS_DUMP_MAX_PARTS) {
+			throw new Error('the dump needs more parts than an upload holds')
+		}
 		const ack = parseOpsExportPartAck(
-			await answered(await diagnosticExportStep(source, { ...scope, step: 'part', uploadId: begun.uploadId, part, cursor })),
+			await answered(await fileExportStep(source, { ...scope, step: 'part', uploadId: begun.uploadId, part, cursor })),
 		)
 		if (ack === null) {
 			throw new Error("the export's part did not answer its acknowledgement")
 		}
-		parts.push(ack.uploaded)
-		tables.push(...ack.tables)
+		parts.push(ack)
 		cursor = ack.next
 	} while (cursor !== null)
 	const completed = parseOpsExportCompleteAck(
 		await answered(
-			await diagnosticExportStep(source, { ...scope, step: 'complete', uploadId: begun.uploadId, bookmark: begun.bookmark, parts, tables }),
+			await fileExportStep(source, {
+				...scope,
+				step: 'complete',
+				uploadId: begun.uploadId,
+				bookmark: begun.bookmark,
+				parts: parts.map((ack) => ack.uploaded),
+				tables: parts.flatMap((ack) => ack.tables),
+			}),
 		),
 	)
-	const data = bucket.objects.get(OPS_DUMP_KEY(scope, 'data'))
-	if (completed === null || data === undefined) {
+	if (completed === null) {
 		throw new Error("the export's complete did not answer its manifest")
 	}
-	// Read in one transaction, the dump is consistent, which only the object's export may otherwise claim.
-	const manifest = parseOpsDumpManifest({ ...completed.manifest, consistent: true })
-	if (manifest === null) {
-		throw new Error("the dump's manifest does not parse as the wire's manifest")
-	}
-	return { manifest, data }
+	return { manifest: completed.manifest, parts }
 }
 
 async function answered(response: Response): Promise<unknown> {
@@ -203,7 +255,7 @@ function storedValue(value: unknown): SqliteValue {
 }
 
 /** The calls the export makes of an R2 bucket, kept in memory: one multipart upload, then the manifest. */
-class MemoryBucket {
+class MemoryBucket implements DumpBucket {
 	readonly objects = new Map<string, Uint8Array<ArrayBuffer>>()
 	readonly #uploads = new Map<string, { readonly key: string; readonly parts: Map<number, Uint8Array<ArrayBuffer>> }>()
 
