@@ -4,8 +4,8 @@
  * Every entry — a contract application or an installation service — is protected by its endpoint table, in one pass
  * over ONE selected endpoint. A contract application's preflight is decided first, from the endpoint the requested
  * method selects, and never reaches a credential. Then: `planEndpoint` → a `px_` key whose caller kind the endpoint admits, or else the session
- * when `human` may call → the requirement (`satisfies`) → admission → the delegation grant. There is no fall-through
- * to another endpoint. On an installation row that admits `oauth`, a bearer that is not a `px_` key is an OAuth
+ * when `human` may call → the live session a row asks for (ADR-0104) → the requirement (`satisfies`) → admission → the
+ * delegation grant. There is no fall-through to another endpoint. On an installation row that admits `oauth`, a bearer that is not a `px_` key is an OAuth
  * resource token, verified locally. On an application row that lists `agent`, it is an agent's resource token of the
  * environment, verified locally and then exchanged for the person's token (ADR-0090). A key, a session or an agent's
  * grant is exchanged with IAM once, cached, and thereafter verified LOCALLY against the JWKS.
@@ -38,6 +38,7 @@ import {
 	type IamGrantRpc,
 	type IamRevocationRpc,
 	isLocale,
+	liveSession,
 	type Locale,
 	LOCALE_COOKIE,
 	LOCALE_PARAM,
@@ -46,6 +47,7 @@ import {
 	satisfies,
 	type Scope,
 	SESSION_COOKIE,
+	SESSION_REQUIRED,
 	TOKEN_REFRESH_SKEW_SECONDS,
 	type TokenCaller,
 } from '@fabrika/auth-core'
@@ -98,6 +100,11 @@ export type DenyReason =
 	 * key), or is a connector caller off an export path.
 	 */
 	| 'caller_kind'
+	/**
+	 * The endpoint needs the session of a person signed in to a browser (`session: 'live'`, ADR-0104), and the person came
+	 * with their own `px_` key or with a session asserted at a terminal.
+	 */
+	| 'session_required'
 	/** The token does not satisfy the endpoint's requirement. */
 	| 'insufficient_permission'
 	/** A session request that is not a `GET`, or a sign-out, did not come from the app's own origin. */
@@ -385,7 +392,8 @@ export class Authorizer {
 			return { outcome: 'deny', status: 403, reason: 'internal_error' }
 		}
 		// A listed origin's request is never session-authenticated: a session does not cross origins.
-		const caller = await this.endpointCaller(app, binding, callers, request, crossOrigin !== null)
+		const live = 'session' in row && row.session === 'live'
+		const caller = await this.endpointCaller(app, binding, callers, request, crossOrigin !== null, live)
 		if (!caller.ok) {
 			return caller.decision
 		}
@@ -395,6 +403,11 @@ export class Authorizer {
 		}
 		if (kind === AGENT_CALLER && (caller.claims.act === undefined || !agentScopeAdmits(caller.claims.act.scope.mode, row.kind))) {
 			return scopeDenial(row.kind, binding, caller.claims.act?.scope.within ?? null)
+		}
+		// The caller kind cannot tell a person's sign-in from the person's own key, so the row that needs one asks for it. A
+		// key decides even beside a valid cookie: `endpointCaller` never falls back from one to the other.
+		if (live && (!caller.session || liveSession(caller.claims) === null)) {
+			return { outcome: 'deny', status: 403, reason: SESSION_REQUIRED }
 		}
 		if (!satisfies(row.requirement, caller.claims.perms)) {
 			return caller.session
@@ -434,6 +447,7 @@ export class Authorizer {
 		callers: readonly TokenCaller[],
 		request: ForwardedRequest,
 		crossOrigin: boolean,
+		live: boolean,
 	): Promise<EndpointCaller> {
 		const authorization = request.headers.get('Authorization')
 		if (authorization !== null && authorization.trim() !== '') {
@@ -455,7 +469,7 @@ export class Authorizer {
 			const denial: Denial = { outcome: 'deny', status: 401, reason: 'no_credential' }
 			return { ok: false, decision: binding === null ? denial : { ...denial, challenge: { resource_metadata: binding.resource.resourceMetadata } } }
 		}
-		const session = await this.authorizeSession(app, request)
+		const session = await this.authorizeSession(app, request, live)
 		if (session.ok) {
 			return { ok: true, token: session.token, claims: session.claims, session: true }
 		}
@@ -626,8 +640,11 @@ export class Authorizer {
 	 *
 	 * Every tier additionally requires `ptype: 'user'`: a session asserts that a resolved USER principal
 	 * exists. Without the check a broken IAM could turn a service token into a human allow.
+	 *
+	 * `live` is a row that needs the session named (ADR-0104). A token cached from an IAM that did not name it yet is
+	 * minted anew there, so an upgraded IAM serves its signed-in people at once and not after the token's lifetime.
 	 */
-	private async authorizeSession(app: ProxyApp, request: ForwardedRequest): Promise<SessionAttempt> {
+	private async authorizeSession(app: ProxyApp, request: ForwardedRequest, live: boolean): Promise<SessionAttempt> {
 		const cookieHeader = request.headers.get('Cookie')
 		const now = this.now()
 
@@ -643,15 +660,16 @@ export class Authorizer {
 		const cached = this.cache?.get(key)
 		if (cached !== undefined && cached.expiresAt - now > TOKEN_REFRESH_SKEW_SECONDS) {
 			const verified = await this.verifier.verify(cached.token, audienceOf(app))
-			if (verified.ok && verified.claims.ptype === 'user' && await this.revocations.admits(verified.claims.sub, verified.claims.iat)) {
+			const unnamed = live && verified.ok && verified.claims.sid === undefined
+			if (verified.ok && verified.claims.ptype === 'user' && !unnamed && await this.revocations.admits(verified.claims.sub, verified.claims.iat)) {
 				return { ok: true, token: cached.token, claims: verified.claims }
 			}
 			if (!verified.ok && verified.reason === 'unavailable') {
 				// Nothing is wrong with the entry — we simply cannot check it. Keep it and say so.
 				return { ok: false, status: 'unavailable' }
 			}
-			// Only a token that PROVED bad is dropped (rotated key, revoked issuer, wrong principal), or one the revocation
-			// feed cannot vouch for (revoked since its mint, or the feed is stale).
+			// Only a token that PROVED bad is dropped (rotated key, revoked issuer, wrong principal), one the revocation
+			// feed cannot vouch for (revoked since its mint, or the feed is stale), or one without the session id `live` needs.
 			this.cache?.delete(key)
 		}
 

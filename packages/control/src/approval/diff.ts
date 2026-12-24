@@ -1597,6 +1597,8 @@ const ADMITS_NO_MORE: { readonly [Field in keyof EndpointRow]-?: (after: Endpoin
 	cache: (after, before) => canonicalJson(after.cache ?? null) === canonicalJson(before.cache ?? null),
 	// A forwarded `Authorization` reaches application code: a row that forwards where the removed one did not is shown.
 	authorization: (after, before) => after.authorization === undefined || after.authorization === before.authorization,
+	// A row that asks for a browser session turns a person's own key and a terminal away.
+	session: (after, before) => before.requirement === null || before.session === undefined || after.session === before.session,
 	// The rows that answer the removed row's paths now were selected by its method; the paths are the removed row's.
 	method: (after, before) => after.method === before.method,
 	path: () => true,

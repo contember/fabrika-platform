@@ -298,9 +298,9 @@ Besides its entries a manifest carries one presentation field, `brand`, the inst
 reservedPrefixes, snapshot, csp, operationsOrigin?, crossOrigins?, audience?, upstreamHost? }` per application;
 `snapshot` is the contract digest, `csp` the contract's named origins and `crossOrigins` the environment's.
 `audience` and `upstreamHost` are a dev sandbox entry's (below). Each endpoint row is `{ id, kind,
-method, path, callers, requirement, admission, delegation, crossOrigin?, response?, cache?, authorization?, digest }`,
-and the manifest parser refuses a row whose digest does not describe its rules. `response`, `cache` and
-`authorization` are absent unless declared, so every other row keeps its digest. Array order has no meaning. An
+method, path, callers, requirement, admission, delegation, crossOrigin?, response?, cache?, authorization?, session?,
+digest }`, and the manifest parser refuses a row whose digest does not describe its rules. `response`, `cache`,
+`authorization` and `session` are absent unless declared, so every other row keeps its digest. Array order has no meaning. An
 application row's method is `GET` or `POST`; `PUT`, `PATCH` and `DELETE` exist only on a relay row
 ([ADR-0100](0100-an-application-relays-a-streamed-request-outside-its-transaction.md)). The proxy makes one pass over one selected
 endpoint:
@@ -324,6 +324,9 @@ endpoint:
    equally terminal. On every other application row such a bearer is refused without asking IAM.
 4. **No key.** When `human` is a caller, the proxy uses the session, or answers with the login
    redirect of rule 4. When `human` is not a caller, the answer is 401, never a login redirect.
+   On a row with `session: 'live'` ([ADR-0104](0104-an-endpoint-may-need-a-live-browser-session.md)) the credential must
+   be this session, and its token must name it: a person's own key and a session asserted at a terminal get 403
+   `session_required`, before the requirement is read. It is the one denial whose reason the caller is told.
 5. **Requirement.** The token must satisfy the endpoint's requirement: `member` (any permission of this
    application), the action in some scope, for the `app` access form the action held as a global grant (an
    entry without a scope), because the endpoint reaches data of the whole application, for `anyOf` any one of its
@@ -447,8 +450,9 @@ form.
 
 **Principal kinds.** A `px_` key has its own principal kind. The kinds are `user` and `service`, plus
 `link`, `app`, `job`, `webhook` and `public`, each added with the feature that needs it. The caller `human`
-admits a session or a `user` key; `machine` a `service` key; `link` a `link` key; `app:<id>` the
-connector key of application `<id>`, and only on export paths. Job, webhook and public keys are accepted by no
+admits a session or a `user` key, and on a row with `session: 'live'`
+([ADR-0104](0104-an-endpoint-may-need-a-live-browser-session.md)) the session alone; `machine` a `service` key; `link` a
+`link` key; `app:<id>` the connector key of application `<id>`, and only on export paths. Job, webhook and public keys are accepted by no
 mount. The proxy refuses an unknown kind, on cached paths too. An OAuth resource token is no `px_` key:
 `callerOf` maps it to the caller `oauth`, which only an installation entry's row may admit, so no
 application endpoint admits it as its credential. On an application row that lists the caller `agent`, the proxy
@@ -653,7 +657,7 @@ For a contract application, the hop carries more facts, and the application chec
   (rule 1).
 - **The endpoint.** The allow response carries `X-Fabrika-Endpoint: <id>@<digest>`. The digest covers
   the endpoint's kind, method, path, callers, requirement, admission, delegation, cross-origin form, file-response
-  profile and cache. The application serves the
+  profile, cache and the live session it needs. The application serves the
   endpoint the id names, and only when its own `planEndpoint` selects the same endpoint and the digest
   equals its own; a missing header or any disagreement is a 503. A request is therefore never served by
   code that expects different rules than the proxy applied. A health endpoint alone may arrive without

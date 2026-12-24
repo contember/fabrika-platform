@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test'
-import type { EndpointRequirement } from '../contract'
+import { type EndpointRequirement, mayRequireLiveSession } from '../contract'
 import { callerAdmittedAt, callerOf, liveSession, satisfies } from '../requirement'
 import type { AccessTokenClaims } from '../token'
 import type { PermissionEntry, Scope } from '../types'
@@ -139,5 +139,19 @@ describe('liveSession', () => {
 		['an OAuth client', { ...signedIn, oauth: { app: 'notes', clientId: 'https://client.test', scopes: [], grantId: 'g', tokenId: 't' } }],
 	])('is null for %s', (_name, claims) => {
 		expect(liveSession(claims)).toBeNull()
+	})
+})
+
+describe('mayRequireLiveSession', () => {
+	const row = { kind: 'mutation', callers: ['human'] }
+
+	test("only on a query or a mutation whose one caller is 'human', from its own origin", () => {
+		expect(mayRequireLiveSession(row)).toBe(true)
+		expect(mayRequireLiveSession({ ...row, kind: 'query' })).toBe(true)
+		for (const kind of ['spa', 'upload', 'download', 'public', 'relay', 'webhook']) expect(mayRequireLiveSession({ ...row, kind })).toBe(false)
+		for (const callers of [[], ['machine'], ['agent'], ['link'], ['app:shop'], ['human', 'machine'], ['human', 'agent']]) {
+			expect(mayRequireLiveSession({ ...row, callers })).toBe(false)
+		}
+		expect(mayRequireLiveSession({ ...row, crossOrigin: 'environment' })).toBe(false)
 	})
 })

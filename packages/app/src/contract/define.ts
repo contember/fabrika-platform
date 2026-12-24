@@ -666,6 +666,8 @@ function procedure<T extends ProcedureType, I extends InputSchema | null, O exte
 		input: def.input ?? null,
 		output: def.output,
 		access: def.access,
+		// Carried so `buildArtifact` refuses it: a guard its author wrote down must not vanish without a word.
+		...('session' in def && def.session !== undefined ? { session: def.session } : {}),
 		unknownOptions: unknownOptions(def, 'procedure'),
 	}
 }

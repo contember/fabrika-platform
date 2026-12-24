@@ -520,6 +520,7 @@ interface EndpointOptions<Access> extends DeclaredDeclaration {
 	readonly admission?: object
 	readonly limits?: object
 	readonly http?: object
+	readonly session?: unknown
 	/** `false`: the procedure runs without `ctx.caller`. */
 	readonly caller?: unknown
 }
@@ -535,6 +536,7 @@ function endpoint<Access>(type: ProcedureType, def: EndpointOptions<Access>): Pe
 		...(def.admission === undefined ? {} : { admission: def.admission }),
 		...(def.limits === undefined ? {} : { limits: def.limits }),
 		...(def.http === undefined ? {} : { http: def.http }),
+		...(def.session === undefined ? {} : { session: def.session }),
 		declared: declaredOf(def),
 		unknownOptions: kitUnknownOptions(def, 'procedure'),
 	}

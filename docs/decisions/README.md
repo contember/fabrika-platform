@@ -125,3 +125,4 @@ a commit message suffices.
 | [0100](0100-an-application-relays-a-streamed-request-outside-its-transaction.md)                   | An application relays a streamed request outside its transaction: relay rows, a Worker-side handler, steps in the object |
 | [0101](0101-the-google-cloud-provider-runs-on-gke-autopilot-without-an-sdk.md)                     | The Google Cloud provider runs on GKE Autopilot and calls Google and Kubernetes without an SDK (proposed)                |
 | [0103](0103-an-action-may-be-held-through-a-relation-only.md)                                      | An action may be held through a relation only: no grant gives it, an administrator's included                            |
+| [0104](0104-an-endpoint-may-need-a-live-browser-session.md)                                        | An endpoint may need a live browser session: a person's own key is refused there                                         |

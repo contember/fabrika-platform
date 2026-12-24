@@ -18,6 +18,7 @@ import type {
 	NotifyOf,
 	PublicContext,
 	ServicesContext,
+	SessionContext,
 	SqlMode,
 	TokensContext,
 	WebhooksContext,
@@ -181,6 +182,16 @@ export type AdmissionOption<Acc> = [Acc] extends [PublicAccess] ? {
 		readonly rate?: { readonly perCaller?: Bucket; readonly perEndpoint?: Bucket }
 	}
 
+/**
+ * `session: 'live'` (ADR-0104): the procedure answers only a person signed in to a browser at IAM, never the person's own
+ * `px_` key, and its handler reads the session as `ctx.session`. Only a procedure of a group only people call takes it.
+ * Inferred from its optional field and then required, so an option that may be absent declares nothing `ctx.session` reads.
+ */
+export type SessionField<Caller extends RpcCaller, Acc, Se> = [Acc] extends [PublicAccess]
+	? { readonly session?: Unavailable<'anyone calls a public procedure without signing in: remove session'> }
+	: [Exclude<Caller, 'human'>] extends [never] ? { readonly session?: Se } & ([Se] extends [never] ? unknown : { readonly session: Se })
+	: { readonly session?: Unavailable<"a live session belongs to a group only people call: app.group({ callers: ['human'] }, …)"> }
+
 /** A procedure's bounds: its body in bytes (64 KiB by default, at most 1 MiB) and its handler's time (10 s, at most 60 s). */
 export interface LimitsOption {
 	readonly maxBytes?: number
@@ -211,9 +222,14 @@ export type ProcedureContext<
 	Sg = never,
 	Co = never,
 	Sv = never,
+	Se = never,
 > =
 	& ([Acc] extends [PublicAccess] ? PublicContext<K, Kind, Acts[number]>
-		: EndpointContext<K, Caller, Kind, CheckedAccess<Acc>, D> & WebhooksContext<Bs> & CallerContext<K['caller'], Caller, Co>)
+		:
+			& EndpointContext<K, Caller, Kind, CheckedAccess<Acc>, D>
+			& WebhooksContext<Bs>
+			& CallerContext<K['caller'], Caller, Co>
+			& SessionContext<Se>)
 	& ServicesContext<Sv>
 	& KickContext<Ks>
 	& TokensContext<K, Sg>
@@ -329,6 +345,7 @@ export interface GroupKit<K extends KitTypes, Caller extends RpcCaller> {
 		const Sg extends readonly string[] = never,
 		const Co extends false = never,
 		const Sv extends readonly string[] = never,
+		const Se extends 'live' = never,
 	>(
 		def:
 			& EndpointDef<I, O, Acc, S, U, Cn, Is, K['index']>
@@ -338,6 +355,7 @@ export interface GroupKit<K extends KitTypes, Caller extends RpcCaller> {
 			& SignsField<Sg, keyof K['tokens'] & string>
 			& EgressField
 			& ServicesField<Sv, Acc>
+			& SessionField<Caller, Acc, Se>
 			& CallerOptOutField<K['caller'], [Acc] extends [PublicAccess] ? true : false, Co>,
 	): EndpointBuilder<
 		'query',
@@ -345,7 +363,7 @@ export interface GroupKit<K extends KitTypes, Caller extends RpcCaller> {
 		O,
 		Acc,
 		Declared<S, U, Cn, Is>,
-		ProcedureContext<K, Caller, 'query', Acc, Acts, Declared<S, U, Cn, Is>, never, never, Sg, Co, Sv>,
+		ProcedureContext<K, Caller, 'query', Acc, Acts, Declared<S, U, Cn, Is>, never, never, Sg, Co, Sv, Se>,
 		QueryArgs<Q, K['tokens']>,
 		K['tokens']
 	>
@@ -364,6 +382,7 @@ export interface GroupKit<K extends KitTypes, Caller extends RpcCaller> {
 		const Sg extends readonly string[] = never,
 		const Co extends false = never,
 		const Sv extends readonly string[] = never,
+		const Se extends 'live' = never,
 	>(
 		def:
 			& EndpointDef<I, O, Acc, S, U, Cn, Is, K['index']>
@@ -374,6 +393,7 @@ export interface GroupKit<K extends KitTypes, Caller extends RpcCaller> {
 			& SignsField<Sg, keyof K['tokens'] & string>
 			& EgressField
 			& ServicesField<Sv, Acc>
+			& SessionField<Caller, Acc, Se>
 			& CallerOptOutField<K['caller'], [Acc] extends [PublicAccess] ? true : false, Co>,
 	): EndpointBuilder<
 		'mutation',
@@ -381,7 +401,7 @@ export interface GroupKit<K extends KitTypes, Caller extends RpcCaller> {
 		O,
 		Acc,
 		Declared<S, U, Cn, Is>,
-		ProcedureContext<K, Caller, 'mutation', Acc, Acts, Declared<S, U, Cn, Is>, Ks, Bs, Sg, Co, Sv>,
+		ProcedureContext<K, Caller, 'mutation', Acc, Acts, Declared<S, U, Cn, Is>, Ks, Bs, Sg, Co, Sv, Se>,
 		QueryArgs<Q, K['tokens']>,
 		K['tokens']
 	>

@@ -33,6 +33,8 @@ import {
 	isCanonicalPath,
 	planEndpoint,
 	SESSION_COOKIE,
+	SESSION_REQUIRED,
+	SESSION_REQUIRED_MESSAGE,
 	splitRequestTarget,
 } from '@fabrika/auth-core'
 import { uuidv7 } from '@fabrika/platform'
@@ -350,9 +352,10 @@ function handoffResponse(decision: Extract<Decision, { outcome: 'handoff' }>): R
 }
 
 /**
- * Emit the log line for a refusal and render its response. The reason is logged, never returned. `asPage` is a
- * navigation that is not a download (`./pages`), which reads the status's page in place of its text; a signed-in
- * person's refusal of a `GET` reads the page that offers another account, returning to `returnPath`.
+ * Emit the log line for a refusal and render its response. The reason is logged, never returned, but for
+ * `session_required` (`sessionRequired`). `asPage` is a navigation that is not a download (`./pages`), which reads the
+ * status's page in place of its text; a signed-in person's refusal of a `GET` reads the page that offers another account,
+ * returning to `returnPath`.
  */
 function denied(
 	logger: ProxyLogger,
@@ -377,6 +380,8 @@ function denied(
 		? callbackFailure(decision.status, brand)
 		: asPage && decision.signedIn !== undefined && returnPath !== null
 		? pageResponse(decision.status, accountRefusalPage(returnPath, decision.signedIn, brand))
+		: reason === SESSION_REQUIRED && !asPage
+		? sessionRequired(decision.status)
 		: errorAnswer(decision.status, DENY_TEXT[decision.status], asPage, brand)
 	if (decision.clearHandoffState !== undefined) {
 		response.headers.append('set-cookie', clearHandoffCookie(decision.clearHandoffState))
@@ -432,6 +437,18 @@ function loginRequired(loginUrl: string, handoff: HandoffAttempt): Response {
 	return new Response(JSON.stringify({ error: { type: 'auth', message: 'Authentication required', loginUrl } }), {
 		status: 401,
 		headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', 'set-cookie': handoffCookie(handoff) },
+	})
+}
+
+/**
+ * The one refusal that names its reason (ADR-0104), in the envelope and the words the application's own check answers:
+ * the caller is the right person with the wrong credential, and signing in again with the same one would not help, so the
+ * page or the script has to say what the operation needs. It tells nothing the contract's published client does not.
+ */
+function sessionRequired(status: number): Response {
+	return new Response(JSON.stringify({ error: { type: SESSION_REQUIRED, message: SESSION_REQUIRED_MESSAGE } }), {
+		status,
+		headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' },
 	})
 }
 

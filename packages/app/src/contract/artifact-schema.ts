@@ -29,6 +29,7 @@ import {
 	MAX_ANY_OF,
 	MAX_CACHE_AGE_SECONDS,
 	MAX_SERVICES,
+	mayRequireLiveSession,
 	type MessageKind,
 	type NumberShape,
 	type OutputShape,
@@ -258,7 +259,11 @@ function endpointRowOf(shape: z.ZodType<SchemaShape>): z.ZodType<EndpointRow> {
 			callers: z.tuple([caller], caller),
 			requirement,
 			crossOrigin: z.literal('environment').optional(),
-		}),
+			session: z.literal('live').optional(),
+		}).refine(
+			(row) => row.session === undefined || (row.source.kind === 'mount' && mayRequireLiveSession(row)),
+			"only a mount's query or mutation whose one caller is 'human', called from its own origin, requires a live session",
+		),
 		z.strictObject({
 			...rowBase,
 			kind: z.enum(['health', 'form', 'webhook', 'link-spa']),

@@ -42,6 +42,10 @@ with the authors. How to report a vulnerability, and which releases get fixes, i
 - **It does not check your business logic.** A handler that passes every check and then returns more than it should
   to an allowed caller, inside that caller's scope, is the application's bug. The platform bounds who may call and
   which rows the data layer reaches; it cannot know what a correct answer is.
+- **It does not prove that a person sits at the browser.** An endpoint that needs a live session
+  ([ADR-0104](../decisions/0104-an-endpoint-may-need-a-live-browser-session.md)) refuses the person's own key, a machine, an
+  agent's grant and a session asserted at a terminal. An agent that drives a signed-in browser passes it, and so does a
+  script with a stolen session cookie.
 - **It is not a sandbox against hostile code in an application.** The data-layer guard and the egress guard run in
   the application's own process, so code that takes that process over (a malicious dependency, a remote code
   execution) acts with everything the application holds

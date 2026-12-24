@@ -11,16 +11,20 @@ import {
 	ENDPOINT_HEADER,
 	type EndpointRow,
 	type LinkTokenClaims,
+	liveSession,
 	parseEndpointHeader,
 	type PermissionEntry,
 	PROXY_TOKEN_HEADER,
 	satisfies,
+	SESSION_REQUIRED,
+	SESSION_REQUIRED_MESSAGE,
 	withoutDirectRelationActions,
 } from '@fabrika/auth-core'
 import type { TokenVerifier } from '@fabrika/jwks'
 import { ForbiddenError, HttpError, UnauthorizedError } from '../errors'
 import { ServerFault } from './faults'
 import { type AgentGrant, presentedBy, type Principal } from './principal'
+import type { LiveSession } from './types'
 
 export interface Caller {
 	/** The caller kind the token presents, which the endpoint admits. */
@@ -36,6 +40,8 @@ export interface Caller {
 	readonly token: string
 	/** The mount and chain a share-link token is bound to. */
 	readonly link: LinkTokenClaims | null
+	/** The browser session a person called with (`liveSession`), or `null` for every other credential. */
+	readonly session: LiveSession | null
 }
 
 /** What verifies the token the proxy injected: IAM's keys, the audience every token must carry, and the actions it may name. */
@@ -162,6 +168,11 @@ export async function authorize(verification: CallerVerification, row: Credentia
 	if (presented.agent !== null && !agentScopeAdmits(presented.agent.scope.mode, row.kind)) {
 		throw new ForbiddenError(`An agent's ${presented.agent.scope.mode} grant cannot call the ${row.kind} '${row.id}'`)
 	}
+	// The proxy's session check, repeated as authorization (ADR-0104): a person's own key is the same caller, not a session.
+	const session = liveSession(verified.claims)
+	if (row.session === 'live' && session === null) {
+		throw new HttpError(403, SESSION_REQUIRED, SESSION_REQUIRED_MESSAGE)
+	}
 	const perms = heldEntries(verification, row, verified.claims.perms)
 	if (!satisfies(row.requirement, perms)) {
 		throw new ForbiddenError(`'${row.id}' needs ${describeRequirement(row)}, and the caller holds none`)
@@ -175,6 +186,7 @@ export async function authorize(verification: CallerVerification, row: Credentia
 		perms,
 		token,
 		link: verified.claims.link ?? null,
+		session: session === null ? null : Object.freeze({ id: session }),
 	}
 }
 
