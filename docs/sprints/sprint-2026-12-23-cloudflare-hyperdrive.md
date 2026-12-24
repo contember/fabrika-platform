@@ -1205,3 +1205,36 @@ A second independent review of the 333/327/328 delta. Each finding checked again
   and typecheck are green. New real-Postgres cases: a second rotation waits, then retires first and rotates once the
   record qualifies; an ordinary deploy retires before a failing migration; an idle session does not hold the retirement
   back; a `NOLOGIN` standby loses its password. The live suite has still not run against a real account.
+
+### Review round d3 (added work) (2026-12-24)
+
+- **P2: the retirement missed sessions opened before the move** (`fix(platform-node)`). The evidence counted only
+  sessions of the old slot whose `backend_start` followed the record, and only by `backend_start`/`state_change` in
+  the window. An edge on the old config serves through pooled connections opened before the move, and a query or open
+  transaction older than the window has an old `state_change`, so either let the deploy retire a slot still in use. Now
+  every session of the old slot counts, whenever it started, while `state <> 'idle'` or `greatest(backend_start,
+  state_change)` is within `RETIRE_ACTIVITY_WINDOW_MS`. A role that may not read the slot's sessions sees nulls there,
+  so for it the wait alone still decides. New real-Postgres case: a connection opened before the record that keeps
+  running queries holds the retirement back, a `pg_sleep` older than the window still does, and once idle past the
+  window the slot is retired (DB clock, injectable window). It fails on the previous query.
+- **P3-a: a leaked credential can hold the retirement off.** The waiting line, the `rotation pending` notice, the
+  `retirement-pending` refusal and `cloudflare-platform.md` now say that whoever holds the old credential can keep a
+  session busy and hold the automatic retirement off for as long as they like (and with it a further rotation), so
+  after a leak the slot is retired by hand: `ALTER ROLE … NOLOGIN PASSWORD NULL` and `pg_terminate_backend`.
+- **P3-b: a retirement inside the provisioning left no trace when a migration failed** (`fix(provider-cloudflare)`).
+  `provisionApplicationDatabase` takes `onRetired`, called the moment a slot is retired (ordinary deploy and second
+  rotation); `provision-database` logs from it instead of from the result. Tests: the real-Postgres failing-migration
+  case asserts the callback fired before the rejection, the second-rotation case asserts it once; the deploy test
+  asserts the log line when the provisioning then fails.
+- **P3-c: the leases were released before the registry delete** (`fix(control)`). `removeFromProvider` now runs the
+  delete under the run leases it took: with no claim the delete takes them over through a fence
+  (`deleteAppEnvReleasingClaims`/`deleteAppReleasingClaims` with no claims; `runLeaseFence`), and a claim release is
+  handed them (`releaseGoneResourceClaims`' `runLeases`) instead of taking its own. A lease lost before the delete is
+  409 naming what the provider removed. A provider without `removeEnvironment` takes no lease and deletes as before.
+  Tests: a run that tries to take a lease at the delete finds it held (environment and application delete), the delete
+  leaves no lock behind, a lease taken over before the delete is 409 and keeps the environment, and a provider with
+  resource claims releases them under the handed leases.
+- **Tests** (PostgreSQL 18 in a throwaway container): `bun test packages/provider-cloudflare packages/platform-node
+  packages/control packages/cli packages/provider-contract` 7517 pass, 35 skip, 0 fail (312 files);
+  `bun run test:pooler` 197 pass across 8 files. On PostgreSQL 15: `application-postgres-roles.test.ts` and
+  `provision-database.postgres.test.ts` 70 pass, 0 fail. Format, lint and typecheck are green.
