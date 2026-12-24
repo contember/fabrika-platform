@@ -208,6 +208,8 @@ the regenerated file was printed. A contract without a table has its migrations 
 then only print. The cluster has a random password and listens on a unix socket alone, in a private directory under the
 build's `TMPDIR` (or under `/tmp`, when that path is too long for a socket), and is stopped and removed at the end, after
 a failure or an abort too. It is empty, so a migration that only fails on the environment's rows still passes the build.
+It holds the extensions PostgreSQL itself installs and no other, and a migration may not create one, so an application
+whose migrations use an extension the operator created in the environment's database fails the check.
 The runner image holds the server binaries (`/usr/lib/postgresql/18/bin`, from apt.postgresql.org). A build outside that
 image looks for `initdb` and `pg_ctl` of PostgreSQL 18 where apt.postgresql.org, its RPM packages and Homebrew put them, then on
 `PATH`, and without them fails with what to install. `initdb` refuses to run as root.
@@ -420,23 +422,14 @@ names what stays: the schema `app_<id>` with its data and the roles `mig_<id>_<h
 SCHEMA app_<id> CASCADE; DROP OWNED BY mig_…; RESET ROLE; DROP ROLE dm2_…, dml_…, mig_…;`. A new environment of the
 same name in the same database finds the schema's marker its own and adopts the data; drop it first to start empty.
 
-**Changing the database.** Control refuses a commit that names another database once a run of the environment deployed,
-because the application would start on an empty one. A run counts when its provider deploy succeeded, also when a later
-step (the IAM schema) failed it: that version serves and may hold rows. Until then the environment takes the database of
-its next commit, in either direction, although an earlier commit is published. A first deploy can fail after it already
-created something, and the change moves and deletes none of it; the run's log says so. What stays depends on how far
-that deploy got:
-
-- **From SQLite to Postgres:** the Worker and its object, if `deploy-worker` ran before the failure. The next deploy
-  replaces the Worker's version, and the job object takes the same class (`FabrikaApplication`, `v0001`), so nothing
-  collides. The rows the first version wrote to the object's SQLite stay in the object, unread by the application on
-  Postgres. A failed deploy may have served for a while, so check whether they matter before the new deploy succeeds:
-  until then a commit without `database` still brings the SQLite back, and afterwards it is refused.
-- **From Postgres to SQLite:** the schema and roles in the operator's database, and the Hyperdrive config
-  `<prefix><env>-<app>-database` if `provision-database` ran. The config carries the runtime role's password, and
-  deleting the environment later does not remove it, because nothing is asked of Hyperdrive for an environment on
-  SQLite. Delete it with Cloudflare's own tools (`wrangler hyperdrive delete <id>`), and drop the schema and roles with
-  the statements above. A later environment of the same name that chooses Postgres adopts both.
+**Changing the database.** Control refuses a commit that names another database once a run of the environment may have
+served, because the application would start on an empty one. A run counts when its provider deploy succeeded, also when a
+later step (the IAM schema) failed it, and when it failed without reporting that it changed nothing: `deploy-worker` may
+have uploaded a version before the failure, and that version may hold rows. A run that failed in the build, the check or
+`provision-resources` reports `untouched` and does not count, so a first deploy on a platform that could not read the
+commit's `database` strands nothing: the environment takes the database of its next commit, in either direction. After
+any other failure, delete the environment and create it again, or deploy the change to a new one. A suspended environment
+keeps its database too, because each database is taken offline its own way: resume it first.
 
 **Taking it offline.** "Take offline" (`apps.environments.suspend`) cannot close the environment's object, which runs
 only the jobs, so Control switches the Worker instead (`packages/provider-cloudflare/src/suspension.ts`). Under the
@@ -504,6 +497,18 @@ A rotation needs the same: it cannot start while no slot logs in.
   transaction, so an attempt that shared connections with another could wait on it forever. Other due jobs stay due;
   the alarm arms at once and the next alarm, an invocation of its own, takes the next. 1 + 1 × 2 = 3
   (`JOB_*_CONNECTIONS`, `JOB_ATTEMPTS_PER_ALARM`, `packages/app/src/cloudflare/postgres-runtime.ts`).
+- **Hyperdrive's own pool may take more connections than a small server has.** A config the deploy creates has
+  Cloudflare's default `origin_connection_limit`, 60 on the account of the live run; its server had 25 slots, 3 of them
+  reserved. Two environments on that server filled it: the deploy then fails or warns with SQLSTATE 53300, and requests
+  that need another connection fail. Set the limit per config (`wrangler hyperdrive update <id>
+  --origin-connection-limit <n>`, at least 5), so that all environments of the server together stay below its
+  `max_connections` with some left for the deploy. A deploy never sends the limit, and its `PUT` left a limit of 5 as it
+  was (verified 2026-12-24). The limit is soft (Cloudflare's documentation). At 5, 50 callers at once for 40 s got no
+  error from the pool: the slowest answer took 7.3 s, and the rest were refused by the platform's own bound on anonymous
+  requests in flight.
+- **Hyperdrive keeps the sessions of a deleted config for a while.** In the live run 17 sessions stayed open for about
+  13 minutes after the config and its Worker were deleted, and held their slots until then. To free them at once, end
+  them with `pg_terminate_backend`; dropping the roles needs that too.
 - **wrangler 4.170.0 accepts `hyperdrive: [{ binding, id }]` and `placement: { mode: 'smart' }`** in a generated
   `wrangler.jsonc` and bundles the `cloudflare-postgres` entry with postgres.js under the `workerd` condition. The live
   run deployed such a Worker, and its `/healthz` answered 200.

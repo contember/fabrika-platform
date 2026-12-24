@@ -165,7 +165,7 @@ After the upgrade back run `fabrika control apps environments resume --app=<app>
 `resume` reads the switch on the Worker and clears it.
 
 An application that chooses Postgres on a platform that cannot read the choice yet publishes without a storage, and its
-build then fails. The upgrade repairs it: Control lets an environment's storage change until a run of it deployed
+build then fails. The upgrade repairs it: Control lets an environment's storage change until a run of it may have served
 ([Cloudflare platform](cloudflare-platform.md#hyperdrive)), so deploy the same commit again.
 
 An installation whose applications choose Postgres adds **Hyperdrive Edit** to its account token

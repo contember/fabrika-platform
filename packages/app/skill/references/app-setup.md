@@ -311,8 +311,9 @@ The deploy builds with `fabrika app build --provider=cloudflare --database=postg
 before the Worker goes live, and binds the Worker to a Hyperdrive config of its own; declare none of it. The migrations
 are Postgres (`table-and-migration.md`), and the tests and codegen run on Postgres as on Zerops: the build runs
 `fabrika db migrate` and `fabrika db codegen --verify` on a throwaway database, so a version whose generated schema does
-not match its migrations does not deploy. The storage is chosen once: a commit that adds or removes `database` on a
-published environment is refused.
+not match its migrations does not deploy. That database has only the extensions PostgreSQL installs itself, so a
+migration that needs another one (`vector`, `citext`) does not deploy. The storage is chosen once: a commit that adds or
+removes `database` on an environment that may have served is refused.
 
 The migrations run in the deploy's `provision-database` step, before the new Worker deploys. When a later step fails,
 `deploy-worker` included, the previous Worker keeps serving on the migrated schema, so every migration stays compatible
