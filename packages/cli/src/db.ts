@@ -12,10 +12,9 @@ import {
 	definePostgresApplicationMigrations,
 	isLoopbackHost,
 	type PostgresApplicationMigrations,
-	PostgresMigrationError,
+	postgresFailureText,
 	postgresMigrationResultMessage,
 } from '@fabrika/platform-node'
-import { SQL } from 'bun'
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { settleTarget } from './config-database.js'
@@ -124,25 +123,14 @@ const newMigration = async (argv: readonly string[], deps: DbCommandDependencies
 	deps.write(`${path}\n`)
 }
 
-/**
- * The runner's own messages name no credential, and neither does a server-reported error. Anything else from the
- * driver (a refused connection, a TLS failure) may quote the URL, so it is replaced.
- */
+/** The runner's own messages and a server's error, as a log may show them (`postgresFailureText`); any other driver error is replaced. */
 const reportable = (error: unknown): Error => {
-	if (error instanceof PostgresMigrationError) {
-		const server = serverError(error.cause)
-		return new Error(server === undefined ? error.message : `${error.message}: ${server}`)
-	}
 	if (error instanceof CodegenError || error instanceof ConnectionCapacityError) return error
-	const server = serverError(error)
-	if (server !== undefined) return new Error(server)
-	return new Error('the database connection failed; check FABRIKA_APP_DATABASE_URL (the driver error is withheld: it may contain the URL)')
+	return new Error(
+		postgresFailureText(error)
+			?? 'the database connection failed; check FABRIKA_APP_DATABASE_URL (the driver error is withheld: it may contain the URL)',
+	)
 }
-
-const serverError = (error: unknown): string | undefined =>
-	error instanceof SQL.PostgresError && error.code === 'ERR_POSTGRES_SERVER_ERROR'
-		? `${error.message} (SQLSTATE ${error.errno ?? 'unknown'})`
-		: undefined
 
 /** The framework's tables, then the application's `db/migrations`, as `migrate` applies them and `codegen` checks them. */
 const applicationMigrations = (appId: string, cwd: string): PostgresApplicationMigrations =>

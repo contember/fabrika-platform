@@ -166,6 +166,10 @@ const logIn = async (url: string, statement: string): Promise<unknown[]> => {
 	}
 }
 
+/** The message `run` fails with; the empty string when it does not fail. */
+const failureOf = (run: Promise<unknown>): Promise<string> =>
+	run.then(() => '', (error: unknown) => (error instanceof Error ? error.message : String(error)))
+
 /** The server's message when `url` cannot log in; the test fails when it can. */
 const loginFailure = async (url: string): Promise<string> => {
 	try {
@@ -474,6 +478,35 @@ describe.skipIf(provisioningUrl === null)('provision-database on a real Postgres
 		// And the deploy after it keeps the password again.
 		await provisionDatabase(input(url, appId, directory, account))
 		expect(account.hyperdriveWrites?.map(({ method }) => method)).toEqual(['POST', 'POST', 'PUT'])
+	})
+
+	test("a failed migration names its file, the server's message and the SQLSTATE, and no row value, URL or password", async () => {
+		const appId = `pd${randomBytes(4).toString('hex')}`
+		created.push({ appId, scope: 'stage' })
+		const account: FakeCloudflareAccount = { hyperdrive: [], hyperdriveWrites: [] }
+		const directory = await migrationsDir()
+		await writeFile(join(directory, '20260102000000_email.sql'), 'ALTER TABLE notes ADD COLUMN email TEXT;\n')
+		const names = ['20260101000000_notes.sql', '20260102000000_email.sql']
+		await provisionDatabase(input(url, appId, directory, account, 'stage', names))
+		await logIn(originUrl(account, 0), "INSERT INTO notes (id, body, email) VALUES ('a', 'x', 'row@value'), ('b', 'x', 'row@value'), ('c', 'x', NULL)")
+		const failing = '20260103000000_failing.sql'
+		const causes: ReadonlyArray<readonly [sql: string, server: string]> = [
+			['ALTER TABLE notes ALTER COLUMN email SET NOT NULL', 'column "email" of relation "notes" contains null values (SQLSTATE 23502)'],
+			// The server's DETAIL here is `Key (email)=(row@value) is duplicated.`
+			['CREATE UNIQUE INDEX notes_email ON notes (email)', 'could not create unique index "notes_email" (SQLSTATE 23505)'],
+			// Here the message itself quotes the row's value.
+			['ALTER TABLE notes ALTER COLUMN email TYPE INTEGER USING email::integer', 'invalid input syntax for type integer: "…" (SQLSTATE 22P02)'],
+		]
+		for (const [sql, server] of causes) {
+			await writeFile(join(directory, failing), `${sql};\n`)
+			const logs: string[] = []
+			const failure = await failureOf(
+				provisionDatabase({ ...input(url, appId, directory, account, 'stage', [...names, failing]), log: (line) => logs.push(line) }),
+			)
+			expect(failure).toBe(`provision-database: Postgres migration app/${failing} failed: ${server}`)
+			for (const secret of ['row@value', PROVISIONER_PASSWORD, new URL(url).host]) expect(`${failure}\n${logs.join('\n')}`).not.toContain(secret)
+		}
+		expect(account.hyperdriveWrites?.map(({ method }) => method)).toEqual(['POST'])
 	})
 
 	test('a provisioning password shorter than 20 characters is refused before the database or Cloudflare is reached', async () => {

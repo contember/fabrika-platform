@@ -37,10 +37,12 @@ export interface RetireStandbyInput {
 	readonly moved: boolean
 }
 
+const WITHHELD = '(the driver error is withheld: it may contain the URL)'
+
 /**
  * The platform's own provisioning, loaded when a Postgres environment deploys: `@fabrika/platform-node` runs Bun.SQL, so
- * nothing else of the deployer loads it. A failure that is not the platform's own `PostgresMigrationError` (whose
- * messages name no credential) is reported by its SQLSTATE alone: a driver's message may quote the URL.
+ * nothing else of the deployer loads it. A failure is reported as `postgresFailureText` words it: the platform's own
+ * message with the server's and its SQLSTATE, never the DETAIL. A driver's own error is withheld, since it may quote the URL.
  */
 export const platformDatabaseProvisioner: DatabaseProvisioner = {
 	provision: async (input) => {
@@ -48,9 +50,7 @@ export const platformDatabaseProvisioner: DatabaseProvisioner = {
 		try {
 			return await platform.provisionApplicationDatabase(input)
 		} catch (error) {
-			if (error instanceof platform.PostgresMigrationError) throw new Error(`provision-database: ${error.message}`)
-			const code: unknown = typeof error === 'object' && error !== null ? Reflect.get(error, 'errno') : undefined
-			throw new Error(`provision-database: the database could not be provisioned${typeof code === 'string' ? ` (SQLSTATE ${code})` : ''}`)
+			throw new Error(`provision-database: ${platform.postgresFailureText(error) ?? `the database could not be provisioned ${WITHHELD}`}`)
 		}
 	},
 	readMigrations: async (directory) => {
@@ -66,9 +66,7 @@ export const platformDatabaseProvisioner: DatabaseProvisioner = {
 		try {
 			return await platform.retireApplicationStandby(input)
 		} catch (error) {
-			if (error instanceof platform.PostgresMigrationError) throw new Error(`retire-database-role: ${error.message}`)
-			const code: unknown = typeof error === 'object' && error !== null ? Reflect.get(error, 'errno') : undefined
-			throw new Error(`retire-database-role: the standby runtime role could not be retired${typeof code === 'string' ? ` (SQLSTATE ${code})` : ''}`)
+			throw new Error(`retire-database-role: ${platform.postgresFailureText(error) ?? `the standby runtime role could not be retired ${WITHHELD}`}`)
 		}
 	},
 }

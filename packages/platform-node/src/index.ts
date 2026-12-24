@@ -108,6 +108,7 @@ export {
 } from './job-queue-postgres'
 export type { DatabaseObject, DatabaseObjectKind } from './migration-classify'
 export { rewritePlaceholders, type RewrittenSql } from './placeholders'
+export { postgresFailureText } from './postgres-failure'
 export {
 	applyPostgresMigrations,
 	definePostgresMigrationPlan,

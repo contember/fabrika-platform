@@ -223,6 +223,13 @@ previous Worker serving on the migrated schema until a deploy succeeds. So an ap
 with the release that is running, as on Zerops, whose init command migrates before the new containers serve: add before
 use, drop after the last release that reads it.
 
+**When a migration fails.** The run names the file, the server's message and its SQLSTATE (`Postgres migration
+app/<file> failed: column "email" of relation "notes" contains null values (SQLSTATE 23502)`), as `fabrika db migrate`
+does (`postgresFailureText`, `packages/platform-node`). It leaves out what quotes a row: the server's `DETAIL`
+(`Key (email)=(…) is duplicated.`) and the value inside a data exception's message (`invalid input syntax for type
+integer: "…"`). Look those up in the database. An error of the driver itself, such as a refused connection, is withheld,
+because it may contain the provisioning URL. The failed file is rolled back whole; the files before it stay applied.
+
 **Rotating the provisioning credential.** Change the secret `database.provisioningSecret` names (a new password for the
 provisioning role, or another role) and deploy, then deploy again at least 15 minutes later. Every role's password
 derives from the credential, and Hyperdrive holds the runtime role's, so the first deploy moves the config from one
