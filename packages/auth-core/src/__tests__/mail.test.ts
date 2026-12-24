@@ -95,6 +95,8 @@ describe("the addresses in an application's wording", () => {
 	test.each([
 		'Portal: {{appUrl}}.',
 		'({{appUrl}})',
+		'Portal:{{appUrl}}help.html Portal{{appUrl}} Portal{{appUrl}}orders',
+		'jan.novak@example.test, help@mail.example.test.',
 		'{{appUrl}}orders/new?from=mail#top',
 		'Thanks.\u200b Bye',
 		'{{appUrl}}help.html, {{appUrl}}docs/help-2.pdf.',
@@ -113,6 +115,9 @@ describe("the addresses in an application's wording", () => {
 		['HTTPS:other.example', 'HTTPS:other.example'],
 		['http://localhost', 'http://localhost'],
 		['www.other.example', 'www.other.example'],
+		['other.example@x', 'other.example@x'],
+		['Portal{{appUrl}}other.example/x', 'Portal…other.example/x'],
+		['{{displayName}}{{appUrl}}other.example', '……other.example'],
 		['other.example/path', 'other.example/path'],
 		['(other.example)', '(other.example)'],
 		['příklad.example', 'příklad.example'],

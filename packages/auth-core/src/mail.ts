@@ -208,8 +208,8 @@ const VALUE = '\ue000'
 const LINK = '\ue001'
 const NOTHING = '\ue002'
 const MARKERS = /[\ue000-\ue002]/g
-/** The application's address with the path after it. */
-const APP_ADDRESS = /\{\{appUrl\}\}[\w~%/.-]*/g
+/** The application's address with the path after it, unless a word or a value runs into it. */
+const APP_ADDRESS = /(?<![\p{L}\p{N}}])\{\{appUrl\}\}[\w~%/.-]*/gu
 
 /** The placeholders of the source as written, marked before anything in it is decoded or normalized. */
 function markedWords(source: string): string {
@@ -229,7 +229,7 @@ const INVISIBLE = /(?![\t\n\r])[\p{Cc}\p{Cf}\p{Default_Ignorable_Code_Point}]/gu
 /** Longer than any mailbox with the punctuation around it; it bounds what `MAILBOX` backtracks over. */
 const MAX_MAILBOX_WORD = 400
 /** A whole word that is a mailbox, spelled out: a marker may stand only around it. */
-const MAILBOX = /^[^\p{L}\p{N}]*(?:mailto:|e-?mail:)?[\p{L}\p{N}._%+-]+@[\p{L}\p{N}.-]+[^\p{L}\p{N}/\\]*$/iu
+const MAILBOX = /^[^\p{L}\p{N}]*(?:mailto:|e-?mail:)?[\p{L}\p{N}._%+-]+@(?:[\p{L}\p{N}-]+\.)+[\p{L}\p{N}-]+[^\p{L}\p{N}/\\]*$/iu
 /** What a mail client may turn into a link: a name with a top-level domain, with or without a scheme or a path, or an IPv4 address. */
 const HOST = /[^\s.]\.\p{L}[\p{L}\p{M}]|\d{1,3}(?:\.\d{1,3}){3}/u
 
