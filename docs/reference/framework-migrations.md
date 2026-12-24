@@ -247,6 +247,12 @@ pinned before `0.9.0-dev.14` ignores the entry. Review the scoped grants of each
 A table's `relationWhen` (a condition on what one relation reaches) needs `0.9.0-dev.14` or later: Control refuses to
 publish it for an application pinned to an earlier release, which would ignore it and reach more.
 
+An action declared `{ label, held: 'relation' }` ([ADR-0103](../decisions/0103-an-action-may-be-held-through-a-relation-only.md))
+needs `0.9.0-dev.113` or later, and an IAM and a Control of the same release or later: upgrade the platform, then raise the
+pin, then mark the action. The deploy that marks an action which was an ordinary one removes the stored grants of it and
+takes it out of the application's policies, and lists them, once its migrations succeeded; a role that grants it must name it under `via` first. An
+application that marks none sees no change.
+
 A webhook's `bind`, `unbind` and `setSecret` now refuse a `Ref` held through a relation, a member reveal or a secondary
 path (`conditional_binding`): bind with a `Ref` an IAM grant holds.
 

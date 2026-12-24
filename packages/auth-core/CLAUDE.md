@@ -214,6 +214,10 @@ bun test               # agent · app-environment · canonical-path · client-ad
   reads it from the left, the node verbatim). `permits` reads neither as a global grant nor as a scope value, so a
   consumer that knows no relations keeps them and grants nothing by them. The artifact's relation fields (`relations`, a role's `via`, a table's `confers`, `when`, `reveals`,
   `readThrough`, `memberReveals`) are absent unless declared, so an artifact without them keeps its digest.
+- **An action of `relationActions` counts only in an entry with a `~` scope** (ADR-0103). `directRelationActions(entries,
+  relationActions)` names the ones an entry list holds any other way, a pattern included, and
+  `withoutDirectRelationActions` gives the list without them, a pattern spelled out as the actions it still covers. IAM and
+  the framework both use them; `permits` itself knows no such rule, so never decide such an action with it alone.
 
 ## Notes
 

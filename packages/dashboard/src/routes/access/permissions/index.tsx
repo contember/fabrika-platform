@@ -164,7 +164,7 @@ export default createPage()
 								</p>
 								<Table
 									colSpan={2}
-									isEmpty={data.schema.actions.length === 0}
+									isEmpty={data.schema.actions.length === 0 && (data.schema.relationActions ?? []).length === 0}
 									empty={<EmptyState title="No actions declared" body="This app has not reconciled a vocabulary yet." />}
 									head={
 										<tr>
@@ -179,6 +179,19 @@ export default createPage()
 												<code>{action.action}</code>
 											</td>
 											<td>{action.description ?? <span className="muted">none</span>}</td>
+										</tr>
+									))}
+									{(data.schema.relationActions ?? []).map((action) => (
+										<tr key={action.action}>
+											<td>
+												<code>{action.action}</code>
+											</td>
+											<td>
+												{action.description ?? <span className="muted">none</span>}
+												<div className="muted small">
+													Held through a relation only: no grant, policy or key names it, and an administrator does not hold it.
+												</div>
+											</td>
 										</tr>
 									))}
 								</Table>

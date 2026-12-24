@@ -25,5 +25,11 @@ export const RELATION_WHEN_SINCE: Release = { text: '0.9.0-dev.14', major: 0, mi
  */
 export const DATA_IMPORT_SINCE: Release = { text: '0.9.0-dev.96', major: 0, minor: 9, patch: 0 }
 
+/**
+ * The first framework release that refuses a direct hold of an action held through a relation only (ADR-0103). An
+ * earlier one does not know the field: it would build the contract without it, and IAM would grant the action to anyone.
+ */
+export const RELATION_ACTIONS_SINCE: Release = { text: '0.9.0-dev.113', major: 0, minor: 9, patch: 0 }
+
 /** Every publish floor, in ascending order. */
-export const PUBLISH_FLOORS: readonly Release[] = [RELATION_GRANTS_SINCE, RELATION_WHEN_SINCE, DATA_IMPORT_SINCE]
+export const PUBLISH_FLOORS: readonly Release[] = [RELATION_GRANTS_SINCE, RELATION_WHEN_SINCE, DATA_IMPORT_SINCE, RELATION_ACTIONS_SINCE]

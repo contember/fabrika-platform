@@ -189,7 +189,8 @@ for each relation action, and never `~rel`.
   inside it; the build refuses any other.
 - **Assigning the role is held to a plain grant.** IAM gives a membership role with `via` only to an assigner that holds
   every action of the role at the node, its relation actions included, through a grant: `permits` reads no `~` entry,
-  so an action held through a relation does not count.
+  so an action held through a relation does not count. The assigner needs none of the role's actions held through a
+  relation only ([ADR-0103](0103-an-action-may-be-held-through-a-relation-only.md)): no grant gives them to anyone.
 - **An older reader fails closed.** An older auth-core keeps the entry, and the proxy's requirement counts it as it
   counts `~rel`. The scope type names no dimension, so no release reads it as a value or a global grant, and a
   framework before `0.9.0-dev.14` reads only `~rel`, so the entry holds nothing there.

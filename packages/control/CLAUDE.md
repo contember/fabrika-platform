@@ -1045,7 +1045,8 @@ other environment, before the provider prepares anything, and the write maps a r
 - **Relation fields publish only to a framework that enforces them** (ADR-0073 §5, `src/approval/enforcement.ts`, the
   floors in `src/approval/floors.ts`).
   `relationGrantsRefusal` refuses a snapshot that declares a relation, a role's `via`, a table's `confers` or `when`
-  for an application pinned before `RELATION_GRANTS_SINCE`, and a table's `relationWhen` before `RELATION_WHEN_SINCE`
+  for an application pinned before `RELATION_GRANTS_SINCE`, a table's `relationWhen` before `RELATION_WHEN_SINCE`, and
+  an action held through a relation only (`relationActions`, ADR-0103) before `RELATION_ACTIONS_SINCE`
   (`relationFloors`, one list of floors; the refusal names the highest one missed), compared by prerelease precedence
   (`comparePrecedence`), before anything publishes: a reader that ignores a narrowing field widens access. A floor is
   the first release whose source enforces its fields, so a field that lands between releases takes the next prerelease
@@ -1055,7 +1056,8 @@ other environment, before the provider prepares anything, and the write maps a r
   `table.relation-when`, `table.reveals`, `table.read-through`, `table.write-through`, `table.member-reveals`,
   `table.access`, a role's `via`): a new `via` action, source table, reveal, read-through or write-through action
   widens, a longer or self delegation widens, an added `when` or `relationWhen` narrows, a removed or changed one
-  widens. An added or changed access view widens with closer review, and a removed one narrows (ADR-0076); the
+  widens. A job that holds a relation-only action widens on a line of its own (`job.relation-action`), in a first version too; an
+  action that stops being relation-only widens and one that becomes it narrows (`action.held`). An added or changed access view widens with closer review, and a removed one narrows (ADR-0076); the
   database-code line of a view that some table names under `access` says which relations its SQL decides, and an entry
   that newly names an already-deployed view shows its SQL again. `access` counts at `RELATION_WHEN_SINCE`: an older
   release refuses the field at build and boot rather than ignoring it, and the floor turns that failure into a refusal
