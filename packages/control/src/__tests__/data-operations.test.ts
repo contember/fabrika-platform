@@ -518,9 +518,9 @@ for (const backend of backends) {
 				if (lease === null) throw new Error('lease missing')
 				const generation = await b.repositories.dataOperations.allocateGeneration(APP, ENV)
 				const backup = uuidv7()
-				// A backup that reopened the object and still verifies, between two maintenance passes: its lease is free.
+				// A backup that is about to reopen the object, between two maintenance passes: its lease is free.
 				await b.repositories.dataOperations.create(
-					{ id: backup, appId: APP, env: ENV, kind: 'backup', step: 'verify', targetMode: 'open', generation, actor: 'user:test' },
+					{ id: backup, appId: APP, env: ENV, kind: 'backup', step: 'open', targetMode: 'open', generation, actor: 'user:test' },
 					lease.fence(),
 				)
 				await lease.release()
@@ -540,6 +540,20 @@ for (const backend of backends) {
 					status: 'succeeded',
 				})
 				expect(lines.join('\n')).toMatch(new RegExp(`waited for the backup ${backup} to end; started \\d+ s after the run was created`))
+			})
+
+			test.each(['backup', 'verify'] as const)('a deploy does not wait for a backup whose object serves, at its step %s', async (step) => {
+				const { b } = await open()
+				const lease = await acquireLease(new SqlDeployLocks(b.db), KEY)
+				if (lease === null) throw new Error('lease missing')
+				const generation = await b.repositories.dataOperations.allocateGeneration(APP, ENV)
+				await b.repositories.dataOperations.create(
+					{ id: uuidv7(), appId: APP, env: ENV, kind: 'backup', step, targetMode: 'open', generation, actor: 'schedule' },
+					lease.fence(),
+				)
+				await lease.release()
+				const runId = await run(b)
+				expect(await executeDeploy(runDeps(b, []), { runId, dryRun: true })).toEqual({ runId, status: 'succeeded' })
 			})
 
 			test('a backup that fails while a deploy waits refuses it, and a waiting run that is cancelled settles', async () => {

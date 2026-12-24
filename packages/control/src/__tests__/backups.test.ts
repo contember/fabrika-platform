@@ -1,4 +1,5 @@
-// A backup a person starts and its rehearsal (ADR-0070 §7, §8) against a fake environment that keeps each object's
+// A backup that stops the environment's writes, which a provider without database exports takes when a person starts one,
+// and its rehearsal (ADR-0070 §7, §8) against a fake environment that keeps each object's
 // published state, produces a dump of a few parts and imports it into `rehearsal` the way the object does, with the
 // real SQL lease and records on SQLite always and on Postgres when FABRIKA_TEST_POSTGRES_URL is set.
 
@@ -145,7 +146,7 @@ for (const backend of backends) {
 				...(options.passSpent === undefined ? {} : { passSpent: options.passSpent }),
 			})
 			const schedule = (
-				options: { passSpent?: () => boolean; provider?: Pick<ControlProvider, 'dataOperations'> } = {},
+				options: { passSpent?: () => boolean; provider?: BackupScheduleDeps['provider'] } = {},
 			): BackupScheduleDeps => ({
 				...deps(options.passSpent === undefined ? {} : { passSpent: options.passSpent }),
 				repositories: b.repositories,
@@ -535,7 +536,7 @@ for (const backend of backends) {
 			expect((await b.repositories.backups.parts(backup?.id ?? '')).map((part) => part.part)).toEqual([1, 2, 3])
 		})
 
-		test('no schedule puts an open environment into read-only: a pass starts no backup, whatever the stored choice', async () => {
+		test('without database exports a pass starts no backup, whatever the stored choice: it would put the environment into read-only', async () => {
 			const { b, fake, schedule } = await open()
 			await environment(b, 'stage')
 			await b.repositories.backups.setSchedule(APP, 'stage', true, 'user:ops')
@@ -544,6 +545,7 @@ for (const backend of backends) {
 				expect(await runBackupSchedule(schedule())).toEqual({
 					resumed: 0,
 					continued: 0,
+					started: 0,
 					succeeded: 0,
 					failed: 0,
 					unfinished: 0,
@@ -560,9 +562,10 @@ for (const backend of backends) {
 
 		test('a provider that serves no ops channel backs nothing up', async () => {
 			const { b, fake, schedule } = await open()
-			expect(await runBackupSchedule(schedule({ provider: {} }))).toEqual({
+			expect(await runBackupSchedule(schedule({ provider: { id: TEST_PROVIDER_ID } }))).toEqual({
 				resumed: 0,
 				continued: 0,
+				started: 0,
 				succeeded: 0,
 				failed: 0,
 				unfinished: 0,
@@ -813,20 +816,19 @@ describe('data.backups RPC', () => {
 		})
 	})
 
-	test('the daily schedule reads off under data.read; data.manage opts out, and turning it on is refused', async () => {
+	test('the daily schedule is on by default under data.read, and data.manage sets it', async () => {
 		const f = fixture()
 		await f.seed()
 		const reader = authWithPermissions([appGrant('data.read')])
-		expect(await f.call(reader, 'data.backups.schedule', TARGET)).toEqual({ status: 200, body: { ...TARGET, daily: false, updatedAt: null } })
+		expect(await f.call(reader, 'data.backups.schedule', TARGET)).toEqual({ status: 200, body: { ...TARGET, daily: true, updatedAt: null } })
 		expect((await f.call(reader, 'data.backups.setSchedule', { ...TARGET, daily: false })).status).toBe(404)
 		const manager = authWithPermissions([appGrant('data.read'), appGrant('data.manage')])
 		const set = await f.call(manager, 'data.backups.setSchedule', { ...TARGET, daily: false })
 		expect(set).toMatchObject({ status: 200, body: { ...TARGET, daily: false } })
 		expect(await f.call(reader, 'data.backups.schedule', TARGET)).toMatchObject({ status: 200, body: { daily: false } })
 		const on = await f.call(manager, 'data.backups.setSchedule', { ...TARGET, daily: true })
-		expect(on).toMatchObject({ status: 409 })
-		expect(JSON.stringify(on.body)).toContain('a backup stops all writes while it runs')
-		expect((await f.repositories.backups.getSchedule(APP, ENV))?.daily).toBe(0)
+		expect(on).toMatchObject({ status: 200, body: { ...TARGET, daily: true } })
+		expect((await f.repositories.backups.getSchedule(APP, ENV))?.daily).toBe(1)
 	})
 
 	test('data.start records a backup for the maintenance pass under data.manage, and restricts nothing itself', async () => {

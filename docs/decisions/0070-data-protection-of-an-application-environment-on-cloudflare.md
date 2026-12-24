@@ -370,7 +370,7 @@ clear the marker `discard` requires. Control fences `rehearsal` in `inspect` at 
 object not fresh, after an earlier one died, discards it first. A backup whose rehearsal fails is recorded as failed.
 The read-only migration phase (ADR-0069 §3) verifies its backup with this rehearsal.
 
-**A backup a person starts relies on the last rehearsal instead, for at most 30 days.** A rehearsal re-imports every row, and a
+**A daily backup, or one a person starts, relies on the last rehearsal instead, for at most 30 days.** A rehearsal re-imports every row, and a
 Durable Object bills each row it writes, so each rehearsal writes the whole database again. Such a
 backup taken while the environment's newest passed rehearsal, with no failed or abandoned rehearsal after it, passed
 less than 30 days ago is recorded succeeded with no rehearsal of its own, naming that backup and when its rehearsal
@@ -383,18 +383,25 @@ passed and flags one older than 30 days.
 
 ### 8. Schedule
 
-- **No backup starts on a schedule.** A dump needs an object that writes nothing (§2), so a backup keeps the
-  application `read-only` for the whole export, and the export grows with the database: a 2.6 GB one was read-only for
-  28 minutes. A platform must not stop an application's writes by itself every day, so Control starts no daily backup
-  until one exists that leaves the application writable
-  ([backlog 334](../backlog/334-a-scheduled-backup-that-leaves-the-application-writable.md)). Until then the 30-day
-  point-in-time recovery Cloudflare keeps (§9) is what recovers old data, and nothing here depends on a daily dump: a
-  restore to a time takes its own backup. That history belongs to one object, so it starts again with the clone of each
-  restore or import; the frozen original keeps what came before. What is given up is a daily copy apart from the object's own history, and its
-  rehearsal. The schedule answers `daily: false`, refuses to be turned on, and keeps a stored opt-out for the day backups
-  run again.
-- **By a person.** `data.start` with kind `backup` (`data.manage`, the console's "Back up now…") records one. The
-  console says first that every write is refused meanwhile. Control's existing `*/5` cron drives it: the operation
+- **Every day, while the application writes.** Control's existing `*/5` cron starts a backup for each environment that
+  has a domain, a gated release, no opt-out, and no succeeded backup from the last day. It uses the second producer
+  (§2): the operation starts at its `backup` step with the object `open`, sends the object one request, a diagnostic
+  `begin` for the bookmark, and hands the job to the provider (`ProviderDatabaseExports`). Each pass asks how the job
+  stands and leaves; the one that finds it done checks the manifest, records the parts and rehearses (§7). One export
+  runs at a time in an installation, since Cloudflare serves two per account. A provider without such exports gets no
+  schedule: a platform must not stop an application's writes by itself every day.
+- **It gives way.** Control's record reads `open` during such a backup, so no deploy, suspension or person waits for it.
+  A migrating deploy, or any other data operation, ends it: the backup fails as `superseded`, its job is stopped, and
+  the schedule tries again an hour later. Its operation ends after twelve hours without an answer.
+- **A failed backup never falls back to `read-only`.** It is tried again an hour after it ended, at a new bookmark. From
+  twelve hours after the first failure since the last good backup, which is then at least 36 hours old, each further
+  attempt reports to the environment's own Operations as one issue (`BackupFailing`). Until a backup succeeds, the 30-day
+  point-in-time recovery Cloudflare keeps (§9) and the earlier backups cover the data. That history belongs to one
+  object, so it starts again with the clone of each restore or import; the frozen original keeps what came before.
+- **By a person.** `data.start` with kind `backup` (`data.manage`, the console's "Back up now") records the same
+  operation, and the cron drives it.
+- **Under `read-only`.** A backup of an object that must stop writing anyway, which a restore's and the read-only
+  migration phase's are, and any backup of a provider without exports, uses the object's own export: the operation
   publishes `read-only`, waits for the acknowledgement, takes the consistent backup, opens the object at a new
   generation, and then rehearses. The rehearsal reads the stored backup, so it runs after the object reopened. A pass is
   bounded in time and in the backups it continues, and a backup that does not finish continues in the next pass, with
@@ -725,11 +732,22 @@ above that size at the scan, before anything is frozen.
 
 ## Consequences
 
-- Recovering old data never rewinds the data that serves. A Cloudflare environment has no backup until a person starts
-  one, so data older than the 30-day recovery, or lost with the object itself, is in no copy the platform made.
-- Each backup puts the environment in `read-only` for as long as the export takes. Measured live (2026-11-20) on
-  a 909-byte dump of 13 tables: the whole backup, the rehearsal after `open` included, took 14 s. A 2.6 GB database was
-  `read-only` for 28 minutes (2026-12-23).
+- Recovering old data never rewinds the data that serves.
+- A daily backup refuses no write. Measured live (2026-12-24) on a synthetic object of 3.1 GB that kept writing: three
+  exports in a row, 32 to 78 s each, exact at the bookmark, no refused write, and a commit's 99th percentile at 14 to
+  17 ms. The object's own export kept a 2.6 GB database `read-only` for 28 minutes (2026-12-23); a restore still pays
+  that for its freeze backup.
+- **One large transaction can leave an environment without a new backup for a while.** Cloudflare marks an export
+  incomplete when it cannot read its history whole, seen after a single transaction of 90 MB, not of 85 MB
+  (2026-12-24). Waiting did not end it, and 5 MB of further writes did. Such a backup fails and is tried again; an older bookmark would
+  only give the state before that transaction, which the previous backup already holds. An import writes at most 16 MiB
+  a transaction (§6), so what reaches the size is an application's own statement or a migration that rewrites a large table.
+- The daily backup depends on an endpoint Cloudflare released in December 2026. If it stops working, the report above
+  says so, and the recovery of the last 30 days and the backups under `read-only` do not use it.
+- A backup is a copy apart from the object, in the same account. The export needs `Editor` on the application's Worker,
+  which Control's token holds because it deploys it.
+- The export container's disk must hold the database and its log one and a half times; a larger database is refused
+  before the download (`export_too_large`).
 - A migrating deploy at a release that records the bookmark is never read-only. The price: reading the rows from
   before a migration takes a side restore (6.5 min live, with its own read-only backup), or a backup taken before it. A bookmark is kept 30 days, as a dump is. It is gone with a deleted class or namespace, and nobody has
   checked whether it survives `deleteAll()`. Neither a bookmark nor a dump is a copy outside the account.
@@ -775,9 +793,11 @@ above that size at the scan, before anything is frozen.
     Control stage writes `FABRIKA_FILE_RETENTION_DAYS`, Control's value, 60 by default, 30 at least; an object that
     finds none reads 60, and one that cannot read it does not boot. An application pinned to a framework that does not
     read it ignores it and keeps 30 days.
-  - **Provider state.** An existing environment has no backup until a person starts one after that deploy, and its
+  - **Provider state.** An existing environment gets its first backup once that deploy ran, and its
     bucket gets the lifecycle rule on the same deploy. Control's schedule state arrives through its own migrations on
-    upgrade and starts empty. The relocation's record and the files pointer (§12) arrive the same way; the pointer is
+    upgrade and starts empty. `platform upgrade` deploys the runner Worker, its image and Control, which start the daily
+    backups again, the applications unchanged. An opt-out stored before holds, so an environment switched off takes none
+    until a person switches it on. A backup still running under `read-only` during the upgrade ends as it began. The relocation's record and the files pointer (§12) arrive the same way; the pointer is
     null for every existing environment, which keeps binding the bucket it was created with, and nothing moves until a
     person runs the operation. A CLI older than the operation reads only the kinds and steps it knows, so its
     `env operations` refuses an environment's list while a relocation is among its newest 100 operations; every other

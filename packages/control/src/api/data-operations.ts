@@ -4,7 +4,7 @@
 import type { AuthContext } from '@fabrika/auth'
 import { CONTROL_ACTIONS, type DataOperationDto, type RecoverDataOperationInput, type StartDataOperationInput } from '@fabrika/control-contract'
 import type { DeployLocks } from '@fabrika/platform'
-import type { ProviderDumpUploads, ProviderFilesRelocation } from '@fabrika/provider-contract'
+import type { ProviderDatabaseExports, ProviderDumpUploads, ProviderFilesRelocation } from '@fabrika/provider-contract'
 import { type ConsoleAdmission, requirePersonWhileSuspended } from '../approval/human'
 import {
 	type DataOperationDeps,
@@ -37,6 +37,8 @@ export interface DataUseCaseContext {
 	readonly files?: ProviderFilesRelocation
 	/** Where an import's dump was uploaded, read back (ADR-0099); absent, an import is refused. */
 	readonly dumpUploads?: ProviderDumpUploads
+	/** Backups taken while the environment writes (ADR-0070 §8); absent, a backup stops its writes. */
+	readonly databaseExports?: ProviderDatabaseExports
 	/** An approved request's execution: the operation is its operation, under the lease it holds. */
 	readonly held?: HeldOperation
 	/** The request a console call arrived on: a suspended protected environment's operations are a person's. */
@@ -144,9 +146,11 @@ async function requireSuspensionKept(c: DataUseCaseContext, appId: string, env: 
 	requirePersonWhileSuspended(c.auth, c.admission, row, keepsOffline)
 }
 
-function operationDeps(c: DataUseCaseContext): { repositories: ControlRepositories; lock: DeployLocks; ops: OpsTransport } {
+function operationDeps(
+	c: DataUseCaseContext,
+): { repositories: ControlRepositories; lock: DeployLocks; ops: OpsTransport; databaseExports?: ProviderDatabaseExports } {
 	if (c.lock === undefined || c.ops === undefined) fail(503, 'data operations unavailable')
-	return { repositories: c.repositories, lock: c.lock, ops: c.ops }
+	return { repositories: c.repositories, lock: c.lock, ops: c.ops, ...(c.databaseExports === undefined ? {} : { databaseExports: c.databaseExports }) }
 }
 
 async function deployingDeps(c: DataUseCaseContext): Promise<DataOperationDeps> {

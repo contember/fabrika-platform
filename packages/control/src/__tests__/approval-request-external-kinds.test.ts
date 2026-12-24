@@ -933,11 +933,11 @@ for (const backend of backends) {
 				expect(w.object.published?.mode).toBe('open')
 			})
 
-			test('a backup asked for says that it stops the writes, and its approval records it for the maintenance pass', async () => {
+			test('a backup asked for says that the application keeps writing, and its approval records it for the maintenance pass', async () => {
 				const w = await world('object')
 				const { id } = await ask(w, 'data.start', { appId: 'notes', env: 'prod', kind: 'backup' })
 				const { description } = await getApprovalRequestUseCase(context(w, BOB), id)
-				expect(description.summary[0]?.text).toBe('Take a backup of notes@prod, which stops its writes')
+				expect(description.summary[0]?.text).toBe('Take a backup of notes@prod')
 				const decided = await decide(w, id, 'approve')
 				expect(decided).toMatchObject({
 					state: 'executed',

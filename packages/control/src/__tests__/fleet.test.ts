@@ -51,7 +51,11 @@ const backends: { name: string; skip: boolean; open(): Promise<Backend> }[] = [
 	},
 ]
 
-const backingUp: ControlProvider = { ...fakeControlProvider, dataOperations: () => true }
+const backingUp: ControlProvider = {
+	...fakeControlProvider,
+	dataOperations: () => true,
+	databaseExports: { start: () => Promise.resolve(), status: () => Promise.resolve(null), stop: () => Promise.resolve(), partsKey: () => '' },
+}
 const REQUIRED = ['app.manage', 'deploy.read', 'namespace.manage']
 const reader = authWithActions([...REQUIRED, 'data.read'])
 
@@ -422,16 +426,24 @@ for (const backend of backends) {
 			expect((await w.fleet({ ...backingUp, id: 'other' })).items[0]?.backup).toBeNull()
 		})
 
-		test('says daily nowhere, whatever the stored choice: no schedule takes a backup', async () => {
+		test('says daily where the schedule covers the environment: a domain, a published run and no opt-out', async () => {
 			const w = await world()
 			await w.repositories.registry.createApp({ id: 'notes', repoUrl: 'github.com/acme/notes' })
-			for (const [env, daily] of [['a', null], ['b', 1], ['c', 0]] as const) {
+			const covered: [string, { domain: string | null; published: boolean; daily: number | null }, boolean][] = [
+				['a', { domain: 'a.example.test', published: true, daily: null }, true],
+				['b', { domain: 'b.example.test', published: true, daily: 1 }, true],
+				['c', { domain: 'c.example.test', published: true, daily: 0 }, false],
+				['d', { domain: 'd.example.test', published: false, daily: null }, false],
+				['e', { domain: null, published: true, daily: 1 }, false],
+				['f', { domain: '', published: true, daily: 1 }, false],
+			]
+			for (const [env, { domain, published, daily }] of covered) {
 				await w.repositories.registry.upsertAppEnv(providerEnvironment('notes', env))
-				await w.update('notes', env, { domain: `${env}.example.test` })
-				await w.update('notes', env, { published_run_id: await w.run('notes', env, { finishedAt: 100, deployedAt: 99 }) })
+				await w.update('notes', env, { domain })
+				if (published) await w.update('notes', env, { published_run_id: await w.run('notes', env, { finishedAt: 100, deployedAt: 99 }) })
 				if (daily !== null) await w.insert('app_env_backup_schedules', { app_id: 'notes', env, daily, actor: 'user:ada', updated_at: 1 })
 			}
-			expect((await w.fleet()).items.map((item) => [item.env, item.backup?.daily])).toEqual([['a', false], ['b', false], ['c', false]])
+			expect((await w.fleet()).items.map((item) => [item.env, item.backup?.daily])).toEqual(covered.map(([env, , daily]) => [env, daily]))
 		})
 
 		test('answers the backup only to a caller who reads data everywhere', async () => {
