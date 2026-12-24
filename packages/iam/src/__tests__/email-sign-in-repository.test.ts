@@ -176,21 +176,24 @@ for (const engine of engines) {
 
 		test('a use already under way when the attempt ends is refused, whatever time it read', async () => {
 			const { attempts, repositories, person, bound } = await fixture()
-			const revoked = await bound()
-			const before = Date.now()
-			try {
-				setSystemTime(before + 5_000)
-				await repositories.audit.writer.run([attempts.endForPrincipalChange(person.id, null)], undefined)
-				setSystemTime(before)
-				const replaced = await bound()
-				setSystemTime(before + 5_000)
-				await attempts.open(attempt({ browserHash: replaced.browserHash }))
-				// A clock read before the end, a write that arrives after it.
-				setSystemTime(before)
-				expect(await attempts.consume(revoked.id, 'link')).toBe(false)
-				expect(await attempts.consume(replaced.id, 'link')).toBe(false)
-			} finally {
-				setSystemTime()
+			// The end arrives while the attempt is open, and after its fifteen minutes passed.
+			for (const later of [5_000, 901_000]) {
+				const before = Date.now()
+				try {
+					const revoked = await bound()
+					setSystemTime(before + later)
+					await repositories.audit.writer.run([attempts.endForPrincipalChange(person.id, null)], undefined)
+					setSystemTime(before)
+					const replaced = await bound()
+					setSystemTime(before + later)
+					await attempts.open(attempt({ browserHash: replaced.browserHash }))
+					// A clock read before the end, a write that arrives after it.
+					setSystemTime(before)
+					expect(await attempts.consume(revoked.id, 'link')).toBe(false)
+					expect(await attempts.consume(replaced.id, 'link')).toBe(false)
+				} finally {
+					setSystemTime()
+				}
 			}
 		})
 

@@ -41,4 +41,6 @@ CREATE TABLE email_sign_in_attempts (
 );
 CREATE INDEX idx_email_sign_in_attempts_browser ON email_sign_in_attempts(browser_hash) WHERE consumed_at IS NULL;
 CREATE INDEX idx_email_sign_in_attempts_principal ON email_sign_in_attempts(principal_id) WHERE principal_id IS NOT NULL;
+-- An invitation's own deletion looks its attempts up.
+CREATE INDEX idx_email_sign_in_attempts_invitation ON email_sign_in_attempts(invitation_id) WHERE invitation_id IS NOT NULL;
 CREATE INDEX idx_email_sign_in_attempts_expires ON email_sign_in_attempts(expires_at);
