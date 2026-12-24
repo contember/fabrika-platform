@@ -241,7 +241,9 @@ in its Worker over Postgres through Hyperdrive, and its object only runs the job
       Durable Object code update, and reports the environment offline once Cloudflare serves that version alone at 100%
       with the binding. The Worker then answers everything but its static files 503 and the job object runs nothing,
       as the SQLite object does in `closed`; a deploy of the suspended environment writes the binding again, and
-      `resume` removes it. It touches no database role: cutting the data off too is the operator's `NOLOGIN` on the
+      `resume` removes it. Control writes only to a Worker under the application's own name, so a deploy refuses an
+      authored application Worker named otherwise than `<app>` or `<app>-…`; an environment under another name could
+      not be taken offline. It touches no database role: cutting the data off too is the operator's `NOLOGIN` on the
       slot the config holds, which a deploy then refuses until that slot logs in again. It is an availability state of the environment's own runtime, like the maintenance barrier,
       and decides nothing about who: the proxy's enforcement decision is untouched (ADR-0022). The Worker reads it from
       `POSTGRES_DATABASE_SINCE`, the release Postgres starts at, so every Postgres environment honours it.

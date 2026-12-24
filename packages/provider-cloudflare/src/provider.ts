@@ -100,7 +100,7 @@ import type { PrebuiltMigrations } from './isolated-deploy'
 import { localWorkloadKeyVariables } from './local-workload-keys'
 import { parseSecretNames, splitManagedEnvironment, staleManagedSecrets, withSecretsFile } from './managed-secrets'
 import { buildPlan, type CloudflareStep, findMigratableDatabases } from './plan'
-import { isNamePrefix, remoteEnvironment, STATE_NAMESPACE_SUFFIX } from './platform-names'
+import { isNamePrefix, isUnderPrefix, remoteEnvironment, STATE_NAMESPACE_SUFFIX } from './platform-names'
 import { APPLICATION_MIGRATIONS_DIR, readFrameworkPostgresMigrations } from './postgres-bundle'
 import { type DatabaseMigrations, platformDatabaseProvisioner, provisionDatabase, retireDatabaseStandby } from './provision-database'
 import {
@@ -781,6 +781,18 @@ const withObservability = (authored: Worker, traceRate: number | undefined): Wor
 	const observability = traceRate === undefined ? sampled : { ...sampled, traces: workerTraces(traceRate) }
 	if (observability === own) return authored
 	return replaceApplicationWorker(authored, new Worker({ ...application.options, observability }))
+}
+
+/**
+ * An environment on Postgres is taken offline by a switch on its application Worker, which Control finds through the
+ * proxy and writes only when its name is the application's own (`applicationScript`). Under another name `suspend` would
+ * fail in an incident, and `resume` could not clear the suspension it recorded.
+ */
+const assertSwitchableName = (appId: string, name: string): void => {
+	if (isUnderPrefix(name, appId)) return
+	throw new Error(
+		`cloudflare: the config names its application Worker \`${name}\`; an environment on Postgres is taken offline through its Worker, which Control finds only under the application's own name, so name it \`${appId}\` or \`${appId}-…\``,
+	)
 }
 
 /** The proxy Worker the platform builds for application `appId`, before oblaka's environment prefix. */
@@ -1704,6 +1716,7 @@ export const createCloudflareDeployer = (options: CloudflareDeployerOptions) => 
 	const schema = configSchema(loaded.config)
 	assertContractSchema(schema, contract, platformResources)
 	const authored = runnerWorkerGraph(loaded.config.resources({ env: run.env, domain: run.domain }))
+	if (database !== null) assertSwitchableName(run.appId, applicationWorker(authored).options.name)
 	// Only a release Control named pins the entry or serves ops; a local deploy names none and keeps its authored `main`.
 	const release = run.approved?.framework
 	// A Postgres environment has no ops channel (ADR-0065 §10); its migrations run in `provision-database`, before the Worker deploys.

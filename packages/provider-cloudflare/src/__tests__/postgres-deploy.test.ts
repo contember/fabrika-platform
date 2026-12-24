@@ -625,6 +625,16 @@ describe('what a Postgres deploy refuses before anything runs', () => {
 		expect(await refusal({ provisioningUrl: null })).toContain('the application secret `DATABASE_URL` (`database.provisioningSecret`) is not set')
 	})
 
+	test('an application Worker named outside the application, whose environment Control could not take offline', async () => {
+		for (const name of ['web', 'notesweb']) {
+			expect(await refusal({ config: appConfig({ worker: appWorker({ name }) }) })).toContain(`the config names its application Worker \`${name}\``)
+		}
+		expect(rec.order).toEqual([])
+		for (const name of ['notes', 'notes-web']) {
+			expect(await refusal({ config: appConfig({ worker: appWorker({ name }) }), dryRun: true })).toBe('')
+		}
+	})
+
 	test('an authored Hyperdrive binding or placement', async () => {
 		for (const raw of [{ hyperdrive: [{ binding: 'DB', id: 'c'.repeat(32) }] }, { placement: { mode: 'smart' } }]) {
 			expect(await refusal({ config: appConfig({ worker: appWorker(raw) }) })).toContain('which the platform writes for an environment on Postgres')

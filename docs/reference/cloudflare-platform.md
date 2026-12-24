@@ -399,7 +399,7 @@ under the environment's run lease and with no run of it still running, so no dep
 config it deletes, and it holds the lease until the registry delete has committed (the delete takes the lease over), so
 no deploy starts between the two and recreates Workers and a config for an environment Control no longer knows. The config goes only once neither the application Worker
 `<prefix><env>-<app>` nor its proxy `<prefix><env>-<app>-proxy` exists, nor any other Worker of the same env that binds
-the config: an application with its own `resources` names its Worker itself, and the delete finds it by its Durable
+the config: an application with its own `resources` names its Worker itself (`<app>` or `<app>-…`), and the delete finds it by its Durable
 Object namespace, as `environmentRemains` does, and by its binding of this config. While one exists, the delete is refused with 409,
 nothing is deleted, and the message names each Worker that exists with its `wrangler delete --name …`. Delete them, then
 delete the environment again. This is the order every environment's removal follows (the resources at the provider
@@ -433,6 +433,10 @@ have uploaded a version before the failure, and that version may hold rows. A ru
 commit's `database` strands nothing: the environment takes the database of its next commit, in either direction. After
 any other failure, delete the environment and create it again, or deploy the change to a new one. A suspended environment
 keeps its database too, because each database is taken offline its own way: resume it first.
+
+**Its Worker's name.** A config that writes its own `resources` names the application Worker `<app>` or `<app>-…`; a
+deploy refuses any other name on Postgres. Control finds the Worker to switch off through the proxy and writes only to a
+name of the application's own, so an environment under another name could not be taken offline, nor brought back.
 
 **Taking it offline.** "Take offline" (`apps.environments.suspend`) cannot close the environment's object, which runs
 only the jobs, so Control switches the Worker instead (`packages/provider-cloudflare/src/suspension.ts`). Under the
