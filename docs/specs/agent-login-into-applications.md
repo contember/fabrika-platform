@@ -390,9 +390,9 @@ follows the usual review round.
 
 ## Open questions
 
-- **`write` narrowed to fewer actions.** The page could let the person tick a subset of their actions for `write`, as a
-  ceiling IAM applies at each exchange (`narrowPermissions`). Default: not in v1; the group's callers already bound what
-  an agent reaches. The token answer's `scope` stays `write` either way, as in the shared profile.
+- **`write` narrowed to fewer actions.** Decided (2026-12-23) and built: the agent names the actions as `action:<action>`
+  scope tokens, for `read` and `write` alike, and the person may take some away
+  ([ADR-0090](../decisions/0090-a-device-grant-reaches-an-application-as-the-person.md) §2).
 - **`agent-write` default under strict.** Decided (2026-11-26): `off` with a passkey bound to the device attempt.
   The device page asks that passkey before it approves `write`; a `write` grant without it is refused there (fail
   closed).

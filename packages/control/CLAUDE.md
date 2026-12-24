@@ -581,25 +581,26 @@ other environment, before the provider prepares anything, and the write maps a r
   and every denial is the 404 of an absent environment; `data.view` refuses an answer that carries content.
   An object whose release does not serve `state` or `migrate` answers 501 `{refused:'not_implemented'}`; the operation
   fails `not_served` at once instead of staying running, `recordedMaintenance` skips it, and deploys stay open.
-- **A daily backup is a `backup` data operation the maintenance pass starts (`src/backups.ts`, ADR-0070 §7–§8).** Its
+- **A `backup` data operation starts only when a person or key asks (`data.start`, `data.manage`), and the maintenance
+  pass drives it (`src/backups.ts`, ADR-0070 §7–§8).** It stops every write for as long as the export takes, so no schedule
+  starts one: the schedule answers `daily: false` and `daily: true` is a 409 (`DAILY_BACKUPS_STOPPED`). `startBackup` only
+  records it. Its
   steps are `restrict` (`read-only`), `backup` (the export's steps), `open` at a new generation, then `verify`, the
   rehearsal into the object `rehearsal`. Every step and part is recorded fenced on the lease (`app_env_backups`,
   `app_env_backup_parts`), so a successor resumes where the record stops; a pass is bounded and leaves the rest to the
-  next. A daily backup taken while the environment's newest passed rehearsal, with no rehearsal after it that failed or
+  next. One taken while the environment's newest passed rehearsal, with no rehearsal after it that failed or
   began and did not pass, passed within `REHEARSAL_INTERVAL_S` (30 days) skips its own, whatever its dump holds: `rehearsal` stays `pending` (SQLite cannot widen its CHECK) and `rehearsal_basis` /
   `rehearsal_passed_at` name that rehearsal, which the DTO carries as `rehearsalBasis` and `rehearsalPassedAt`, beside
   `rehearsalStale` (ADR-0070 §7); the CLI and the console read a basis as skipped. Only a rehearsal that never began is skipped; a migration's and a restore's backups
-  always rehearse. Only an environment whose approved release the provider's `dataOperations` serves gets one, and a provider
+  always rehearse. A backup of a release the provider's `dataOperations` does not serve fails `not_served` with nothing restricted, and a provider
   without it (Zerops) drives no data operation. A resumed dump sends `begin` again with its recorded `dump_id`, which the exporter replays while the dump's
   stretch of modes that write nothing holds (ADR-0070 §2), then continues from the recorded parts. Only that `begin`'s
   `ledger_mismatch` starts the dump again under a new `dump_id`, its recorded parts dropped and its old upload
   abandoned. A backup's terminal outcome is written in one lease-fenced batch with its operation's next step or
   end (`BackupCheckpoint`), and a step that finds the outcome already written sends nothing. A failed export reopens the
   object; a failed rehearsal fails the backup with the object already open, and `recordedMaintenance` reads both as
-  `open`. A pass starts at most four backups, counting only the ones it created, and an environment waits an hour after
-  its last failed backup ended. An environment opts out in `app_env_backup_schedules` under
-  `data.manage`; `data.read` lists its backups, one older than 30 days as expired. `data.start` with kind `backup` still
-  answers 501.
+  `open`. `app_env_backup_schedules` keeps an environment's opt-out for the day a scheduled backup leaves the application
+  writable; `data.read` lists its backups, one older than 30 days as expired.
 - **`data.dump` hands out a provider-stored database backup for a copy outside the account (`src/api/data-dump.ts`).**
   The provider's optional `backups.download` (Zerops) answers a single-use link to the newest backup of one of the
   installation's databases (`kind: 'installation'`, by name) or of an environment's (`providerEnvironment`), or, with
@@ -751,8 +752,7 @@ other environment, before the provider prepares anything, and the write maps a r
   update; an `open` recovery reads it the same way; its bookmarks are recorded before any `arm`; then `migrate` on the
   clone answers only once it booted while not `inspect`), `rewind` (each `arm` counted before it is sent and sent once, then `verify`; at most three arms), `check` (the original's ledger within the
   clone's, then a backup of the rewound original, `app_env_backups.rewound = 1`, rehearsed; its `table_rows` are the
-  rows at the target time; migration `0059` lets a restore hold that second backup; the daily schedule's `history`
-  ignores it; while it runs, the restore still refuses every deploy). Only a pointer that did not move goes through `revert` (a deploy pointing back) to `open`, which fences the
+  rows at the target time; migration `0059` lets a restore hold that second backup; while it runs, the restore still refuses every deploy). Only a pointer that did not move goes through `revert` (a deploy pointing back) to `open`, which fences the
   clone `inspect` and opens the original; every such code reads as `open`. A clone that gives no boot answer leaves
   `serve` interrupted, never reverted: a boot failure lives in one instance's memory, so nothing proves the clone never
   served. `bookmark_unavailable`, `rewind_failed`, `unexpected_schema` and `export_failed` leave the clone serving and the original

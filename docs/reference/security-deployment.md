@@ -248,7 +248,8 @@ their reason. Beside them, an agent's grant and a key an agent asks for, which I
     outcome from the operation's own record: running waits, failed fails, absent means nothing reached the object.
     Behind a namespace proxy a suspension is the registry's record, which `follow` reads. A data operation binds the
     environment's serving object and object list, a recovery the state of the operation it recovers, and a change of
-    either closes the request `stale`. A backup answers 501 when it is asked for, as the procedure does.
+    either closes the request `stale`. A backup's request says that it stops
+    the application's writes.
 
 - **A direct write meets the gate (D8).** A bearer's `apps.secrets.put/delete`, `vault.set/rotate/delete`,
   `apps.environments.rotateTokenKey`, `apps.variables.put/delete`, `apps.environments.put` (every field),

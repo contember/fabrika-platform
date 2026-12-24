@@ -61,7 +61,7 @@ const environment = (appId: string, overrides: Partial<FleetEnvironmentDto> = {}
 	framework: { release: '1.2.0', standing: 'current' },
 	sandboxes: null,
 	workspaces: { open: 0, oldestCreatedAt: null },
-	backup: { lastSucceededAt: NOW - 3600, daily: true },
+	backup: { lastSucceededAt: NOW - 3600, daily: false },
 	...overrides,
 })
 
@@ -412,13 +412,13 @@ describe('a row', () => {
 		expect(cell(await row({ framework: { release: '0.9.0', standing: 'refused' } }), 'State and framework')).toContain('0.9.0 refused')
 	})
 
-	test("sends an environment Control does not back up to the provider's page, and tells it from no access, no backup yet and a schedule switched off", async () => {
+	test("sends an environment Control does not back up to the provider's page, and tells it from no access and no backup yet", async () => {
 		const elsewhere = await row({ backup: null })
 		expect(cell(elsewhere, 'Last backup')).toBe('Provider backups')
 		expect(elsewhere).toContain('href="/settings/backups"')
 		expect(cell(await row({ backup: undefined }), 'Last backup')).toBe('Not readable')
-		expect(cell(await row({ backup: { lastSucceededAt: null, daily: true } }), 'Last backup')).toBe('Never')
-		expect(cell(await row({ backup: { lastSucceededAt: NOW - 7200, daily: false } }), 'Last backup')).toBe('2h agodaily off')
+		expect(cell(await row({ backup: { lastSucceededAt: null, daily: false } }), 'Last backup')).toBe('Never')
+		expect(cell(await row({ backup: { lastSucceededAt: NOW - 7200, daily: false } }), 'Last backup')).toBe('2h ago')
 		// On its operator's Postgres the backups are the operator's: neither "Never" nor the provider's page.
 		const operator = await row({ backup: null, storage: 'postgres' })
 		expect(cell(operator, 'Last backup')).toBe('Operator&#x27;s backups')

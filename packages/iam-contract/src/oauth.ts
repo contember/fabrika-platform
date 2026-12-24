@@ -233,6 +233,8 @@ export interface OAuthAuthorizationServerMetadata {
 	/** RFC 9207: every authorization response carries `iss`. */
 	authorization_response_iss_parameter_supported: true
 	client_id_metadata_document_supported: true
+	/** An agent's grant may be cut to named actions (`action:<action>` scope tokens, ADR-0090 §2); absent in an older IAM. */
+	agent_action_scopes_supported: true
 }
 
 function isNonemptyText(value: unknown): value is string {

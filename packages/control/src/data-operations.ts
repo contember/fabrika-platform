@@ -302,7 +302,7 @@ export type DriveResult = 'succeeded' | 'failed' | 'interrupted' | 'paused' | 'l
 export const BACKUP_FAILED_CODE = 'backup_failed'
 export const REHEARSAL_FAILED_CODE = 'rehearsal_failed'
 
-/** A daily backup relies on a passed rehearsal at most this old instead of rehearsing itself. */
+/** A `backup` operation relies on a passed rehearsal at most this old instead of rehearsing itself. */
 export const REHEARSAL_INTERVAL_S = 30 * 24 * 60 * 60
 
 /** A dump is kept 30 days (ADR-0070 §5); an older one is expired and never offered for a restore. */
@@ -639,14 +639,17 @@ export async function startMaintenance(deps: DataOperationDeps, input: StartMain
 export interface StartBackupInput {
 	readonly appId: string
 	readonly env: string
-	/** An opaque principal id (`runActor`), or the schedule's. */
+	/** An opaque principal id (`runActor`): only a person or a key they let through starts one, never a schedule. */
 	readonly actor: string
+	readonly held?: HeldOperation
 }
 
 /**
- * Take a consistent backup of the environment's object and rehearse it (ADR-0070 §7, §8): `read-only` at a fresh
- * generation, the dump at that generation, `open` at a new one, then the import into `rehearsal`. A backup ends by
- * opening the object, so it starts only on an environment its record leaves open.
+ * Record a consistent backup of the environment's object and its rehearsal (ADR-0070 §7, §8), which stops the
+ * environment's writes: `read-only` at a fresh generation, the dump at that generation, `open` at a new one, then the
+ * import into `rehearsal`. The maintenance pass owns it, so no request's lifetime bounds it, and nothing is restricted
+ * before that pass drives it. A backup ends by opening the object, so it starts only on an environment its record
+ * leaves open.
  */
 export async function startBackup(deps: DataOperationDeps, input: StartBackupInput): Promise<DataOperationOutcome> {
 	return await underLease(deps, input, async (driver) => {
@@ -657,7 +660,7 @@ export async function startBackup(deps: DataOperationDeps, input: StartBackupInp
 		if (probe.kind !== 'ok') return { kind: 'refused', reason: probe.reason }
 		const generation = await deps.repositories.dataOperations.allocateGeneration(input.appId, input.env)
 		const created = await driver.create({
-			id: uuidv7(),
+			id: input.held?.id ?? uuidv7(),
 			appId: input.appId,
 			env: input.env,
 			kind: 'backup',
@@ -667,7 +670,7 @@ export async function startBackup(deps: DataOperationDeps, input: StartBackupInp
 			actor: input.actor,
 		})
 		await driver.backupOf(created)
-		return await driver.run(created.id, false)
+		return { kind: 'started', operation: created }
 	})
 }
 
@@ -1749,7 +1752,10 @@ class OperationDriver {
 			} else {
 				fenced = await this.publish(row, row.target_mode)
 			}
-			if (fenced.kind === 'refused') return (await this.failed(row, fenced.code)).result
+			if (fenced.kind === 'refused') {
+				const checkpoint = row.kind === 'backup' ? failedBackup(await this.backupOf(row), fenced.code) : undefined
+				return (await this.failed(row, fenced.code, checkpoint)).result
+			}
 			if (fenced.kind !== 'acked') return fenced.kind
 			row = fenced.row
 		}
@@ -3405,7 +3411,7 @@ class OperationDriver {
 	}
 
 	/**
-	 * The passed rehearsal a daily backup may rely on instead of rehearsing: the environment's newest, with no rehearsal
+	 * The passed rehearsal a `backup` operation may rely on instead of rehearsing: the environment's newest, with no rehearsal
 	 * after it that failed or began and did not pass, passed within `REHEARSAL_INTERVAL_S`, whatever changed in the dump
 	 * since. `null` once the rehearsal began.
 	 */

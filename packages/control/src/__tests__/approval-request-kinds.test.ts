@@ -702,10 +702,15 @@ for (const backend of backends) {
 				const { id } = await ask(w, 'data.backups.setSchedule', { appId: 'notes', env: 'prod', daily: false })
 				expect((await getApprovalRequestUseCase(context(w, BOB), id)).description.facts[0]).toEqual({
 					label: 'Now',
-					value: { text: 'daily backups on', agent: false },
+					value: { text: 'not opted out, though no daily backup runs at present', agent: false },
 				})
 				expect(await decide(w, id, 'approve')).toMatchObject({ state: 'executed', result: { daily: false } })
 				expect((await w.db.backups.getSchedule('notes', 'prod'))?.daily).toBe(0)
+				// Turning them on would promise a backup no schedule takes.
+				expect(await status(ask(w, 'data.backups.setSchedule', { appId: 'notes', env: 'prod', daily: true }))).toEqual({
+					status: 409,
+					message: expect.stringContaining('a backup stops all writes while it runs'),
+				})
 			})
 
 			test('a suspension is asked for and waits', async () => {
@@ -910,7 +915,7 @@ for (const backend of backends) {
 				const atEnv: Who = { ...AGENT, scope: envScope('prod') }
 				expect((await status(ask(w, 'apps.secrets.put', putSecret('prod'), atEnv))).status).toBe(404)
 				// The backup schedule takes `data.manage` at the environment, as its route does.
-				expect((await ask(w, 'data.backups.setSchedule', { appId: 'notes', env: 'prod', daily: true }, atEnv)).state).toBe('pending')
+				expect((await ask(w, 'data.backups.setSchedule', { appId: 'notes', env: 'prod', daily: false }, atEnv)).state).toBe('pending')
 				const atApp: Who = { ...AGENT, scope: appScope('notes') }
 				expect((await ask(w, 'apps.secrets.put', putSecret(null), atApp)).state).toBe('pending')
 				expect(await w.vault.sealedVersion('vault:00000000-0000-7000-8000-000000000000', requestSecretPurpose('x'))).toBeNull()

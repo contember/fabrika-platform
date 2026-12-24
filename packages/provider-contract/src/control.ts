@@ -1103,7 +1103,7 @@ export interface ControlProvider {
 	opsChannel?(access: ProviderApprovedAccess): boolean
 	/**
 	 * Whether the object at this approved access, served the ops channel, also holds the maintenance barrier (`state`,
-	 * `migrate`) and serves Control's data operations: the daily backups, a deploy's migration phase and the side restore
+	 * `migrate`) and serves Control's data operations: the backups, a deploy's migration phase and the side restore
 	 * (ADR-0069 §3, ADR-0070). A release can serve the channel without them. Absent means no environment of this
 	 * provider is.
 	 */

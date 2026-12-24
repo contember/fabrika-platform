@@ -48,7 +48,7 @@ RFC 7009) is the client's whole contract.
 
 ### 2. The scope is `read` or `write`, optionally narrowed to one value: `read:<dimension>=<value>`
 
-A grant holds exactly one scope token. It is one of the following, and the device page shows its meaning in words:
+A grant holds exactly one of the following scope tokens, and the device page shows its meaning in words. It may also be cut to named actions, below.
 
 | Scope token                 | Endpoint kinds it admits                  | Permissions at each exchange                            |
 | --------------------------- | ----------------------------------------- | ------------------------------------------------------- |
@@ -72,6 +72,24 @@ A narrowed scope has the following rules:
   the narrowing can be neither dropped nor changed.
 - The narrowing is part of the grant row (`oauth_grants.scopes`) that the person approved. IAM reads it from there at
   every exchange, never from the request or from the token the agent holds.
+
+**A grant may be cut to named actions.** Beside its scope token the client asks for `action:<action>` tokens
+(`write:project=p-1 action:deals.read action:deals.update`), and the grant then carries those actions and no other the
+person holds. Without them it carries every action, as the table says. The following rules hold:
+
+- Each action is one the environment's approved contract declares, by its exact name and never a pattern. IAM checks it
+  at the device start (`invalid_scope`). An action a later deploy removes opens no procedure of its own. While the
+  person still holds it, it counts as one of the actions they hold, below, and it works again if a deploy brings it back.
+- The device page lists each asked action with the contract's description and where the person holds it now, all
+  selected. The person may take actions away and add none. A request for actions keeps at least one, and a request that
+  names none cannot be approved as one that does.
+- **The list says which actions the agent gets, not which procedures it calls.** A procedure that asks only for
+  membership stays open to it while the person holds at least one of the actions, as it does to a person with any grant. The device page says so.
+- The tokens stand in `oauth_grants.scopes` beside the scope token, at most 32 actions and 2048 characters in all.
+
+**Invariant: one parser reads an agent's scope tokens, and it refuses what it does not know** (`parseAgentGrantScope`).
+A grant whose stored tokens it cannot read gives nothing. So a release that adds a token never has an older one read the
+grant as wider than the person approved.
 
 ### 3. The proxy exchanges the grant for the person's application token, narrowed
 
@@ -111,6 +129,10 @@ Three kinds of entry are dropped rather than moved to the value, and each fails 
   node that node's rows ([ADR-0076](0076-an-access-view-decides-the-rows-a-relation-reaches.md)), so moving it inside
   `D=v` would widen it.
 - **Everything at another value or dimension.**
+
+**The cut to actions** follows the narrowing to a value (`narrowToAgentGrant`): `narrowPermissions` under the granted
+actions, so a pattern the person holds becomes the granted actions it covers, each where it is held. The `act` claim does not
+name the actions: the token's entries are the cut.
 
 A person whose access to `v` comes only through one of these gets a token that reaches less, or nothing. The device page
 shows the narrowed actions before they approve.
@@ -188,8 +210,8 @@ The spec's two later steps, the `agent-write` category of protected environments
 follow this decision. IAM serves a `write` grant at an environment whose `agent-write` gate Control has mirrored as
 `open` (unprotected, or protected with mode `off` and no passkey), and at one mirrored as `passkey` when a passkey
 confirmed the grant's approval (ADR-0083 §1, §4). The strict default is `off` with `stepUp: webauthn`: approving
-`write` there asks the person's passkey on the device page, on IAM's host, bound to the attempt, the scope and the
-lifetime they chose. IAM records when it answered and which passkey answered on the attempt and on the grant
+`write` there asks the person's passkey on the device page, on IAM's host, bound to the attempt, the scope, the
+actions and the lifetime they chose. IAM records when it answered and which passkey answered on the attempt and on the grant
 (`passkey_confirmed_at`, `passkey_credential_id`), and the person's account page names that passkey; a `write` grant
 without a confirmation is refused there as under `refuse`. An administrator's passkey reset revokes the person's grants a
 reset passkey confirmed, so a lost authenticator does not leave them live until the login ends; a person removing one
@@ -223,14 +245,21 @@ exchange in step 3, the scope's kinds in step 5) and "Principal kinds" say so.
   `agent-write` gate and the grant, so a leaked token never reaches more than the person reaches at that moment.
 - An agent writes at an unprotected environment, at a protected one whose `agent-write` is `off` without a passkey,
   and under the strict default once its person confirmed the approval with a passkey.
-- A grant names one resource and one scope. An agent that works on two projects holds two grants. Its credential
-  helper keys its refresh tokens by origin and scope, an addition to the spec's custody step.
+- A grant names one resource and one scope with its actions. An agent that works on two projects holds two grants. Its
+  credential helper keys its refresh tokens by origin, scope and actions, an addition to the spec's custody step.
 - **Rollout.**
   - The narrowing adds no column: the scope token is stored in `oauth_grants.scopes` as every scope is. The spec's
     migrations (the grant's label, the audit actor columns, the mirror, `passkey_confirmed_at`, `passkey_credential_id`)
     are additive. A `write` grant approved before `passkey_confirmed_at` existed carries NULL, so it keeps being served
     only where the gate is `open`. One confirmed before `passkey_credential_id` existed names no passkey: the account
     page says only that a passkey confirmed it, and a passkey reset of its person revokes it.
+  - The cut to actions adds no column either. IAM announces it as `agent_action_scopes_supported` in its authorization
+    server metadata, and a client that asks for actions stops where that is missing. An IAM from before the actions refuses
+    such a request with `invalid_scope` in any case. An existing installation serves it once `fabrika platform upgrade` has
+    upgraded IAM; the proxy and applications need no change. **After a downgrade** a grant cut to actions is refused at every
+    refresh and exchange (`invalid_grant`), and a pending request for one shows as not available. The refused refresh does
+    not spend the refresh token, so the grant works again after the next upgrade if it has not ended. A grant that is not
+    cut is served as before.
   - No generated file or environment variable changes. An application that does not declare `agent` is served
     exactly as before.
   - A framework release that declares `agent` needs a platform release that knows it. Control reads the contract with
@@ -244,6 +273,12 @@ exchange in step 3, the scope's kinds in step 5) and "Principal kinds" say so.
   scope ceilings at deploy.** The resource token would reach the application as its credential, so the framework
   would verify a second token shape and the scope ceilings would be a second vocabulary beside the roles. The exchange
   gives the application the person's ordinary token, and the scope removes only endpoint kinds.
+- **A key of its own for an application's actions**, asked for through Control (`request-key`), approved by an administrator
+  and handed to the agent encrypted. It works without the person, and that is why it was rejected: a stolen key works
+  unnoticed until it expires, also after the person has left, and the application sees no person behind it. An agent stays
+  bound to the sign-in of its person.
+- **The granted actions in a column of their own.** An IAM from before the column would not read it and would serve the
+  grant with every action the person holds. A token that release cannot read makes it refuse the grant.
 - **A set of values (`read:project=A,B`).** It would be one grant for an agent that works on several projects, but each
   value multiplies token entries and the device page's explanation. One value covers the case that motivated this
   decision. A set can be added later as a scope form.

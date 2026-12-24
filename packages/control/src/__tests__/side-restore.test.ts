@@ -516,7 +516,7 @@ for (const backend of backends) {
 			expect(await f.restoreRow()).toMatchObject({ operation_id: id, at: AT, original: 'application', clone, arms: 0 })
 
 			const pass = await runBackupSchedule({ ...f.deps(), repositories: f.b.repositories, provider: f.provider })
-			expect(pass).toMatchObject({ resumed: 1, succeeded: 1, started: 0, errored: 0 })
+			expect(pass).toMatchObject({ resumed: 1, succeeded: 1, errored: 0 })
 			expect(f.timeline()).toEqual([
 				'inspect',
 				// The pass is a successor: it fences the original at its step's mode first.
@@ -594,8 +594,8 @@ for (const backend of backends) {
 			const id = await f.start()
 			const pass = () => runBackupSchedule({ ...f.deps(), repositories: f.b.repositories, provider: f.provider })
 			expect(await f.locks.acquire(runLeaseKey(APP, ENV), 'someone-else', 60_000)).toBe(true)
-			// Busy: the restore, and the daily backup the environment is due, are both left to the lease's holder.
-			expect(await pass()).toMatchObject({ resumed: 1, skipped: 2, succeeded: 0, started: 0 })
+			// Busy: the restore is left to the lease's holder.
+			expect(await pass()).toMatchObject({ resumed: 1, skipped: 1, succeeded: 0 })
 			expect(f.fake.requests()).toEqual(['inspect'])
 			expect(await f.operations()).toMatchObject([{ id, state: 'running', step: 'list' }])
 			await f.locks.release(runLeaseKey(APP, ENV), 'someone-else')
@@ -988,8 +988,6 @@ for (const backend of backends) {
 				expect(await recordedMaintenance(f.b, TARGET)).toBe('open')
 				const rewound = (await f.backups()).find((backup) => backup.rewound === 1)
 				expect(rewound).toMatchObject({ state: 'failed', ...backupFailure })
-				// The schedule reads the serving object's backups only: the failed one of the rewound original delays nothing.
-				expect(await f.b.repositories.backups.history(APP, ENV)).toMatchObject({ lastFailed: null })
 			})
 		}
 

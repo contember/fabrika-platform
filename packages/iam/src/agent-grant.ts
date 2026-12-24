@@ -1,7 +1,7 @@
 // The exchange of an agent's device grant for the approving person's application token (ADR-0090 §3). Only the proxy
 // calls it, on the mint surface, after it verified the agent's resource token for its own host.
 
-import { AGENT_CLIENT_ID, DEFAULT_TOKEN_TTL_SECONDS, type MintFromGrantInput, type MintFromGrantResult, narrowToValue } from '@fabrika/auth-core'
+import { AGENT_CLIENT_ID, DEFAULT_TOKEN_TTL_SECONDS, type MintFromGrantInput, type MintFromGrantResult, narrowToAgentGrant } from '@fabrika/auth-core'
 import { agentModeServed, agentWriteGate } from './agent-resource'
 import type { Env } from './env'
 import { grantAuthority, grantResources } from './oauth'
@@ -23,7 +23,7 @@ const INVALID_GRANT: MintFromGrantResult = { ok: false, reason: 'invalid_grant' 
 
 /**
  * Exchange the agent's resource token for the person's application token at `input.app`: the person's live permissions,
- * narrowed to the grant's scope value when it names one, with `act`. The token, its grant, the approving login and the
+ * narrowed to the grant's scope value and actions when it names any, with `act`. The token, its grant, the approving login and the
  * person are checked again here, so a revocation, a sign-out or a disabled person ends the agent at its next exchange.
  */
 export async function mintFromGrant(services: Services, env: MintEnv, input: MintFromGrantInput): Promise<MintFromGrantOutcome> {
@@ -42,13 +42,14 @@ export async function mintFromGrant(services: Services, env: MintEnv, input: Min
 	}
 	const now = unixNow()
 	const authority = await grantAuthority(services, grant, now, input.resource)
-	const scope = authority?.agent
-	if (authority === null || scope === undefined) return refused
+	const granted = authority?.agent
+	if (authority === null || granted === undefined) return refused
+	const { scope } = granted
 	if (!agentModeServed(scope.mode, await agentWriteGate(services, grant.app), grant.passkey_confirmed_at !== null)) {
 		return { result: { ok: false, reason: 'write_refused' }, principalId: claims.sub }
 	}
 	const live = await resolveAuthorityAt(services, authority.principal, grant.app)
-	const permissions = scope.within === null ? live.permissions : narrowToValue(live.permissions, scope.within)
+	const permissions = narrowToAgentGrant(live.permissions, granted)
 	// A revocation may have landed while authority was resolved; read the grant once more, as `mintForGrant` does.
 	const current = await services.repositories.oauth.grant(grant.id)
 	if (current === null || current.revoked_at !== null) return refused

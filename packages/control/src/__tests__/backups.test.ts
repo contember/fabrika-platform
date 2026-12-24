@@ -1,4 +1,4 @@
-// Control's daily backup and its rehearsal (ADR-0070 §7, §8) against a fake environment that keeps each object's
+// A backup a person starts and its rehearsal (ADR-0070 §7, §8) against a fake environment that keeps each object's
 // published state, produces a dump of a few parts and imports it into `rehearsal` the way the object does, with the
 // real SQL lease and records on SQLite always and on Postgres when FABRIKA_TEST_POSTGRES_URL is set.
 
@@ -8,7 +8,7 @@ import { type SqlDatabase, SqlDeployLocks, uuidv7 } from '@fabrika/platform'
 import type { ControlProvider, ProviderApprovedAccess } from '@fabrika/provider-contract'
 import { afterEach, describe, expect, test } from 'bun:test'
 import { notesArtifact } from '../../../auth-core/src/__tests__/fixtures/notes-artifact'
-import { BACKUP_INTERVAL_S, BACKUP_RETRY_S, type BackupScheduleDeps, listBackups, runBackupSchedule } from '../backups'
+import { type BackupScheduleDeps, listBackups, runBackupSchedule } from '../backups'
 import {
 	advanceDataOperation,
 	BACKUP_FAILED_CODE,
@@ -24,6 +24,7 @@ import {
 import { type ControlRepositories, createControlRepositories } from '../db'
 import { LEASE_TTL_MS, runLeaseKey } from '../lease'
 import type { ControlRpcDeps } from '../services'
+import { takeBackup } from './helpers/backup'
 import { createHarness } from './helpers/harness'
 import { authWithActions, authWithPermissions } from './helpers/iam'
 import { ManualClock } from './helpers/lease'
@@ -144,12 +145,11 @@ for (const backend of backends) {
 				...(options.passSpent === undefined ? {} : { passSpent: options.passSpent }),
 			})
 			const schedule = (
-				options: { passSpent?: () => boolean; provider?: Pick<ControlProvider, 'id' | 'opsChannel' | 'dataOperations'> } = {},
+				options: { passSpent?: () => boolean; provider?: Pick<ControlProvider, 'dataOperations'> } = {},
 			): BackupScheduleDeps => ({
 				...deps(options.passSpent === undefined ? {} : { passSpent: options.passSpent }),
 				repositories: b.repositories,
 				provider: options.provider ?? gatedProvider,
-				now: () => seconds,
 			})
 			return { b, fake, deps, schedule }
 		}
@@ -161,14 +161,14 @@ for (const backend of backends) {
 
 		test('a backup restricts, dumps at that generation, reopens at a new one and rehearses at a third', async () => {
 			const { b, fake, deps } = await open()
-			const outcome = await startBackup(deps(), { ...TARGET, actor: 'user:test' })
+			const outcome = await takeBackup(deps(), { ...TARGET, actor: 'user:test' })
 			expect(outcome).toMatchObject({
 				kind: 'driven',
 				result: 'succeeded',
 				operation: { kind: 'backup', state: 'succeeded', step: 'verify', target_mode: 'open' },
 			})
-			expect(fake.requests()).toEqual(wholeBackup(1))
-			expect(fake.published.get(key(TARGET, 'application'))).toEqual({ generation: 2, mode: 'open' })
+			expect(fake.requests()).toEqual(wholeBackup(2))
+			expect(fake.published.get(key(TARGET, 'application'))).toEqual({ generation: 3, mode: 'open' })
 			expect(fake.rehearsal).toEqual({ marker: null, tables: false })
 			const [backup] = await backupsOf(b)
 			expect(backup).toMatchObject({
@@ -196,8 +196,8 @@ for (const backend of backends) {
 				lost = true
 				return 'lose'
 			}
-			expect(await startBackup(deps(), { ...TARGET, actor: 'user:test' })).toMatchObject({ result: 'succeeded' })
-			expect(fake.requests().filter((request) => request === 'export part 2 @1')).toHaveLength(2)
+			expect(await takeBackup(deps(), { ...TARGET, actor: 'user:test' })).toMatchObject({ result: 'succeeded' })
+			expect(fake.requests().filter((request) => request === 'export part 2 @2')).toHaveLength(2)
 			const [backup] = await backupsOf(b)
 			expect((await b.repositories.backups.parts(backup?.id ?? '')).map((part) => part.part)).toEqual([1, 2, 3])
 		})
@@ -205,17 +205,17 @@ for (const backend of backends) {
 		test('a failed export reopens the object and fails the operation, and the environment stays deployable', async () => {
 			const { b, fake, deps } = await open()
 			fake.fault = (sent) => sent.op === 'export' && sent.part === 2 ? { refused: 'row_too_large', table: 't2' } : undefined
-			const outcome = await startBackup(deps(), { ...TARGET, actor: 'user:test' })
+			const outcome = await takeBackup(deps(), { ...TARGET, actor: 'user:test' })
 			expect(outcome).toMatchObject({ result: 'failed', operation: { state: 'failed', error_code: BACKUP_FAILED_CODE, step: 'open' } })
 			expect(fake.requests()).toEqual([
 				'inspect',
-				'state application read-only @1',
-				'export begin @1',
-				'export part 1 @1',
-				'export part 2 @1',
-				'state application open @2',
+				'state application read-only @2',
+				'export begin @2',
+				'export part 1 @2',
+				'export part 2 @2',
+				'state application open @3',
 			])
-			expect(fake.published.get(key(TARGET, 'application'))).toEqual({ generation: 2, mode: 'open' })
+			expect(fake.published.get(key(TARGET, 'application'))).toEqual({ generation: 3, mode: 'open' })
 			expect(await backupsOf(b)).toMatchObject([{ state: 'failed', error_code: 'row_too_large', parts: null, rehearsal: 'pending' }])
 			expect(await recordedMaintenance(b, TARGET)).toBe('open')
 		})
@@ -223,10 +223,10 @@ for (const backend of backends) {
 		test('a failed rehearsal records the backup failed; the object is already open', async () => {
 			const { b, fake, deps } = await open()
 			fake.fault = (sent) => sent.op === 'import' && sent.step === 'verify' ? { refused: 'verify_mismatch', table: 't1' } : undefined
-			const outcome = await startBackup(deps(), { ...TARGET, actor: 'user:test' })
+			const outcome = await takeBackup(deps(), { ...TARGET, actor: 'user:test' })
 			expect(outcome).toMatchObject({ result: 'failed', operation: { state: 'failed', error_code: REHEARSAL_FAILED_CODE, step: 'verify' } })
-			expect(fake.requests().at(-1)).toBe('import verify @3')
-			expect(fake.published.get(key(TARGET, 'application'))).toEqual({ generation: 2, mode: 'open' })
+			expect(fake.requests().at(-1)).toBe('import verify @4')
+			expect(fake.published.get(key(TARGET, 'application'))).toEqual({ generation: 3, mode: 'open' })
 			expect(await backupsOf(b)).toMatchObject([{
 				state: 'failed',
 				error_code: 'rehearsal_failed',
@@ -237,18 +237,18 @@ for (const backend of backends) {
 			expect(await recordedMaintenance(b, TARGET)).toBe('open')
 		})
 
-		describe('a daily backup within 30 days of a passed rehearsal', () => {
+		describe('a backup within 30 days of a passed rehearsal', () => {
 			const DAY = 24 * 60 * 60
 			/** The requests of the newest backup only, and whether it sent anything to `rehearsal`. */
 			function rehearsed(fake: FakeEnvironments): boolean {
 				return fake.requests().some((request) => request.startsWith('import') || request.startsWith('state rehearsal'))
 			}
 
-			/** One daily backup at `day` days after T0, its requests alone in `fake`, the driver's clock at the same time. */
+			/** One backup at `day` days after T0, its requests alone in `fake`, the driver's clock at the same time. */
 			async function backupOn(day: number, fake: FakeEnvironments, deps: (options?: { clock?: ManualClock }) => DataOperationDeps) {
 				seconds = T0 + day * DAY
 				fake.sent.length = 0
-				return await startBackup({ ...deps(), clock: () => seconds * 1000 }, { ...TARGET, actor: 'schedule' })
+				return await takeBackup({ ...deps(), clock: () => seconds * 1000 }, { ...TARGET, actor: 'user:test' })
 			}
 
 			test('relies on the last passed rehearsal and reads skipped, with the date it passed', async () => {
@@ -263,8 +263,8 @@ for (const backend of backends) {
 					operation: { state: 'succeeded', step: 'verify' },
 				})
 				expect(rehearsed(fake)).toBe(false)
-				expect(fake.requests().at(-1)).toBe('state application open @5')
-				expect(fake.published.get(key(TARGET, 'rehearsal'))).toEqual({ generation: 3, mode: 'inspect' })
+				expect(fake.requests().at(-1)).toBe('state application open @7')
+				expect(fake.published.get(key(TARGET, 'rehearsal'))).toEqual({ generation: 4, mode: 'inspect' })
 				const [second] = await backupsOf(b)
 				expect(second).toMatchObject({
 					state: 'succeeded',
@@ -352,9 +352,9 @@ for (const backend of backends) {
 				await b.db.prepare('UPDATE app_env_backups SET finished_at = ?').bind(T0 - 31 * DAY).run()
 				seconds = T0 + DAY
 				fake.sent.length = 0
-				const stopped = await startBackup(
+				const stopped = await takeBackup(
 					{ ...deps({ passSpent: () => fake.requests().some((request) => request.startsWith('import part 1')) }), clock: () => seconds * 1000 },
-					{ ...TARGET, actor: 'schedule' },
+					{ ...TARGET, actor: 'user:test' },
 				)
 				expect(stopped).toMatchObject({ result: 'paused' })
 				expect((await backupsOf(b))[0]).toMatchObject({ state: 'running', rehearsal_step: 'part' })
@@ -363,9 +363,9 @@ for (const backend of backends) {
 				const operation = stopped.kind === 'driven' ? stopped.operation.id : ''
 				expect(await advanceDataOperation({ ...deps(), clock: () => seconds * 1000 }, operation)).toMatchObject({ result: 'succeeded' })
 				expect(fake.requests().filter((request) => request.startsWith('import part'))).toEqual([
-					'import part 1 @6',
-					'import part 2 @7',
-					'import part 3 @7',
+					'import part 1 @8',
+					'import part 2 @9',
+					'import part 3 @9',
 				])
 				expect((await backupsOf(b))[0]).toMatchObject({ state: 'succeeded', rehearsal: 'passed', rehearsal_basis: null })
 			})
@@ -388,42 +388,45 @@ for (const backend of backends) {
 			const { b, fake, deps } = await open()
 			// An earlier rehearsal died after its begin.
 			fake.rehearsal = { marker: { dump: uuidv7(), loaded: new Set([1]) }, tables: true }
-			expect(await startBackup(deps(), { ...TARGET, actor: 'user:test' })).toMatchObject({ result: 'succeeded' })
+			expect(await takeBackup(deps(), { ...TARGET, actor: 'user:test' })).toMatchObject({ result: 'succeeded' })
 			const rehearsal = fake.requests().filter((request) => request.startsWith('import'))
-			expect(rehearsal.slice(0, 4)).toEqual(['import begin @3', 'import discard @3', 'import begin @3', 'import part 1 @3'])
+			expect(rehearsal.slice(0, 4)).toEqual(['import begin @4', 'import discard @4', 'import begin @4', 'import part 1 @4'])
 			expect(await backupsOf(b)).toMatchObject([{ state: 'succeeded', rehearsal: 'passed' }])
 		})
 
 		test('the 501 of an older release fails the operation not_served at once, and the environment stays open', async () => {
 			const { b, fake, deps } = await open()
 			fake.fault = (sent) => sent.op === 'state' ? 'not_served' : undefined
-			expect(await startBackup(deps(), { ...TARGET, actor: 'user:test' })).toMatchObject({
+			expect(await takeBackup(deps(), { ...TARGET, actor: 'user:test' })).toMatchObject({
 				result: 'failed',
 				operation: { state: 'failed', error_code: 'not_served' },
 			})
-			expect(fake.requests()).toEqual(['inspect', 'state application read-only @1'])
+			expect(fake.requests()).toEqual(['inspect', 'state application read-only @2'])
 			expect(await backupsOf(b)).toMatchObject([{ state: 'failed', error_code: 'not_served' }])
 			expect(await recordedMaintenance(b, TARGET)).toBe('open')
 
 			// A release that serves the transition but not the dump: the object reopens, and nothing is retried.
 			fake.fault = (sent) => sent.op === 'export' ? 'not_served' : undefined
 			fake.sent.length = 0
-			expect(await startBackup(deps(), { ...TARGET, actor: 'user:test' })).toMatchObject({
+			expect(await takeBackup(deps(), { ...TARGET, actor: 'user:test' })).toMatchObject({
 				result: 'failed',
 				operation: { state: 'failed', error_code: 'not_served' },
 			})
-			expect(fake.requests()).toEqual(['inspect', 'state application read-only @2', 'export begin @2', 'state application open @3'])
+			expect(fake.requests()).toEqual(['inspect', 'state application read-only @4', 'export begin @4', 'state application open @5'])
 			expect(await recordedMaintenance(b, TARGET)).toBe('open')
 		})
 
 		test('a pass out of time leaves the backup running; the next pass continues the dump at its own read-only generation', async () => {
-			const { b, fake, schedule } = await open()
+			const { b, fake, deps, schedule } = await open()
+			expect(await startBackup(deps(), { ...TARGET, actor: 'user:test' })).toMatchObject({ kind: 'started' })
+			// Recorded only: nothing is restricted before the pass drives it.
+			expect(fake.requests()).toEqual(['inspect'])
 			let budget = 4
 			const passSpent = () => budget-- <= 0
 			const first = await runBackupSchedule(schedule({ passSpent }))
-			expect(first).toMatchObject({ continued: 0, started: 1, unfinished: 1 })
+			expect(first).toMatchObject({ continued: 1, unfinished: 1 })
 			const [operation] = await b.repositories.dataOperations.listForEnvironment(APP, ENV, { limit: 1 })
-			expect(operation).toMatchObject({ kind: 'backup', state: 'running', step: 'backup', target_mode: 'read-only', generation: 1 })
+			expect(operation).toMatchObject({ kind: 'backup', state: 'running', step: 'backup', target_mode: 'read-only', generation: 2 })
 			expect(await recordedMaintenance(b, TARGET)).toBe('unsettled')
 			const [begun] = await backupsOf(b)
 			expect(begun).toMatchObject({ dump_id: begun?.id, upload_id: 'upload-1' })
@@ -433,30 +436,30 @@ for (const backend of backends) {
 			fake.sent.length = 0
 			budget = 7
 			const second = await runBackupSchedule(schedule({ passSpent }))
-			expect(second).toMatchObject({ continued: 1, started: 0, unfinished: 1 })
+			expect(second).toMatchObject({ continued: 1, unfinished: 1 })
 			expect(fake.requests()).toEqual([
-				'state application read-only @2',
-				'export begin @2',
-				'export part 3 @2',
-				'export complete @2',
-				'state application open @3',
-				'state rehearsal inspect @4',
-				'import begin @4',
-				'import part 1 @4',
-				'import part 2 @4',
+				'state application read-only @3',
+				'export begin @3',
+				'export part 3 @3',
+				'export complete @3',
+				'state application open @4',
+				'state rehearsal inspect @5',
+				'import begin @5',
+				'import part 1 @5',
+				'import part 2 @5',
 			])
 
 			fake.sent.length = 0
 			const third = await runBackupSchedule(schedule({ passSpent: () => false }))
-			expect(third).toMatchObject({ continued: 1, started: 0, succeeded: 1 })
+			expect(third).toMatchObject({ continued: 1, succeeded: 1 })
 			expect(fake.requests()).toEqual([
-				'state application open @5',
-				'state rehearsal inspect @5',
-				'import part 3 @5',
-				'import link 2 @5',
-				'import verify @5',
-				'import verify @5',
-				'import discard @5',
+				'state application open @6',
+				'state rehearsal inspect @6',
+				'import part 3 @6',
+				'import link 2 @6',
+				'import verify @6',
+				'import verify @6',
+				'import discard @6',
 			])
 			expect(fake.begins).toBe(1)
 			expect(await backupsOf(b)).toMatchObject([{ state: 'succeeded', parts: 3, rehearsal: 'passed', dump_id: begun?.id, upload_id: 'upload-1' }])
@@ -464,9 +467,10 @@ for (const backend of backends) {
 		})
 
 		test('a dump whose stretch an open ended starts again under a new dump id, its recorded parts dropped', async () => {
-			const { b, fake, schedule } = await open()
+			const { b, fake, deps, schedule } = await open()
+			await startBackup(deps(), { ...TARGET, actor: 'user:test' })
 			let budget = 4
-			expect(await runBackupSchedule(schedule({ passSpent: () => budget-- <= 0 }))).toMatchObject({ started: 1, unfinished: 1 })
+			expect(await runBackupSchedule(schedule({ passSpent: () => budget-- <= 0 }))).toMatchObject({ continued: 1, unfinished: 1 })
 			const [begun] = await backupsOf(b)
 			expect((await b.repositories.backups.parts(begun?.id ?? '')).map((part) => part.part)).toEqual([1, 2])
 			// Something else opened the object in between, at a generation it reserved.
@@ -476,14 +480,14 @@ for (const backend of backends) {
 			fake.sent.length = 0
 			expect(await runBackupSchedule(schedule({ passSpent: () => false }))).toMatchObject({ continued: 1, succeeded: 1 })
 			expect(fake.requests().slice(0, 8)).toEqual([
-				'state application read-only @3',
-				'export begin @3',
-				'export begin @3',
-				'export part 1 @3',
-				'export part 2 @3',
-				'export part 3 @3',
-				'export complete @3',
-				'state application open @4',
+				'state application read-only @4',
+				'export begin @4',
+				'export begin @4',
+				'export part 1 @4',
+				'export part 2 @4',
+				'export part 3 @4',
+				'export complete @4',
+				'state application open @5',
 			])
 			expect(fake.begins).toBe(2)
 			const [done] = await backupsOf(b)
@@ -497,10 +501,10 @@ for (const backend of backends) {
 			const clock = new ManualClock()
 			fake.fault = async (sent) => {
 				// The holder stalls in part 2 past its lease.
-				if (sent.op === 'export' && sent.part === 2 && sent.generation === 1) await clock.advance(LEASE_TTL_MS + 1)
+				if (sent.op === 'export' && sent.part === 2 && sent.generation === 2) await clock.advance(LEASE_TTL_MS + 1)
 				return undefined
 			}
-			const stalled = await startBackup(deps({ clock }), { ...TARGET, actor: 'user:test' })
+			const stalled = await takeBackup(deps({ clock }), { ...TARGET, actor: 'user:test' })
 			expect(stalled).toMatchObject({ result: 'lease_lost', operation: { state: 'running', step: 'backup' } })
 			const [backup] = await backupsOf(b)
 			expect((await b.repositories.backups.parts(backup?.id ?? '')).map((part) => part.part)).toEqual([1])
@@ -509,80 +513,56 @@ for (const backend of backends) {
 			const resumed = await advanceDataOperation(deps({ clock }), stalled.kind === 'driven' ? stalled.operation.id : '')
 			expect(resumed).toMatchObject({ result: 'succeeded', operation: { state: 'succeeded' } })
 			expect(fake.requests().slice(0, 5)).toEqual([
-				'state application read-only @2',
-				'export begin @2',
-				'export part 2 @2',
-				'export part 3 @2',
-				'export complete @2',
+				'state application read-only @3',
+				'export begin @3',
+				'export part 2 @3',
+				'export part 3 @3',
+				'export complete @3',
 			])
 			expect(fake.begins).toBe(1)
 			const late = await fake.export(TARGET, {
 				step: 'part',
 				object: 'application',
-				generation: 1,
+				generation: 2,
 				consistent: true,
 				dump: backup?.dump_id ?? '',
 				uploadId: 'upload-1',
 				part: 2,
 				cursor: cursorAt(2),
 			})
-			expect(late).toEqual({ kind: 'stale', published: { generation: 3, mode: 'open' } })
+			expect(late).toEqual({ kind: 'stale', published: { generation: 4, mode: 'open' } })
 			expect(await backupsOf(b)).toMatchObject([{ state: 'succeeded', dump_id: backup?.dump_id }])
 			expect((await b.repositories.backups.parts(backup?.id ?? '')).map((part) => part.part)).toEqual([1, 2, 3])
 		})
 
-		test('one backup a day per due environment; none opted out, none without the channel', async () => {
+		test('no schedule puts an open environment into read-only: a pass starts no backup, whatever the stored choice', async () => {
 			const { b, fake, schedule } = await open()
 			await environment(b, 'stage')
-			await environment(b, 'nodomain', { domain: null })
-			await environment(b, 'older', { checker: '0.8.0' })
-			await environment(b, 'unpublished', { checker: null })
-			await b.repositories.backups.setSchedule(APP, 'stage', false, 'user:ops')
-
-			expect(await runBackupSchedule(schedule())).toMatchObject({ started: 1, succeeded: 1 })
-			for (const env of ['stage', 'nodomain', 'older', 'unpublished']) {
-				expect(await backupsOf(b, env)).toEqual([])
-				expect(fake.requests(env)).toEqual([])
-			}
-			expect(await backupsOf(b)).toHaveLength(1)
-
-			seconds = T0 + BACKUP_INTERVAL_S - 1
-			expect(await runBackupSchedule(schedule())).toMatchObject({ started: 0 })
-			seconds = T0 + BACKUP_INTERVAL_S + 1
-			expect(await runBackupSchedule(schedule())).toMatchObject({ started: 1, succeeded: 1 })
-			expect(await backupsOf(b)).toHaveLength(2)
-
-			// Opting back in makes stage due at once.
 			await b.repositories.backups.setSchedule(APP, 'stage', true, 'user:ops')
-			expect(await runBackupSchedule(schedule())).toMatchObject({ started: 1, succeeded: 1 })
-			expect(await backupsOf(b, 'stage')).toHaveLength(1)
-		})
-
-		test('a failed backup is tried again only after the retry interval, and a busy environment is skipped', async () => {
-			const { b, fake, schedule } = await open()
-			fake.fault = (sent) => sent.op === 'export' && sent.step === 'begin' ? { refused: 'unsupported_schema', table: 't1' } : undefined
-			expect(await runBackupSchedule(schedule())).toMatchObject({ started: 1, failed: 1 })
-			seconds = T0 + BACKUP_RETRY_S - 1
-			expect(await runBackupSchedule(schedule())).toMatchObject({ started: 0 })
-			fake.fault = () => undefined
-			seconds = T0 + BACKUP_RETRY_S
-			expect(await runBackupSchedule(schedule())).toMatchObject({ started: 1, succeeded: 1 })
-
-			// A deploy holds stage's lease: the schedule sends it nothing, starts nothing, and tries again next pass.
-			const lease = await new SqlDeployLocks(b.db).acquire(runLeaseKey(APP, 'stage'), 'operator', LEASE_TTL_MS)
-			expect(lease).toBe(true)
-			await environment(b, 'stage')
-			fake.sent.length = 0
-			expect(await runBackupSchedule(schedule())).toMatchObject({ started: 0, skipped: 1 })
-			expect(fake.requests('stage')).toEqual([])
+			for (const days of [0, 1, 40]) {
+				seconds = T0 + days * 24 * 60 * 60
+				expect(await runBackupSchedule(schedule())).toEqual({
+					resumed: 0,
+					continued: 0,
+					succeeded: 0,
+					failed: 0,
+					unfinished: 0,
+					skipped: 0,
+					errored: 0,
+				})
+			}
+			expect(fake.sent).toEqual([])
+			for (const env of [ENV, 'stage']) {
+				expect(await backupsOf(b, env)).toEqual([])
+				expect(await recordedMaintenance(b, { appId: APP, env })).toBe('open')
+			}
 		})
 
 		test('a provider that serves no ops channel backs nothing up', async () => {
 			const { b, fake, schedule } = await open()
-			expect(await runBackupSchedule(schedule({ provider: { id: TEST_PROVIDER_ID } }))).toEqual({
+			expect(await runBackupSchedule(schedule({ provider: {} }))).toEqual({
 				resumed: 0,
 				continued: 0,
-				started: 0,
 				succeeded: 0,
 				failed: 0,
 				unfinished: 0,
@@ -602,13 +582,13 @@ for (const backend of backends) {
 			const created = await b.repositories.dataOperations.create({ ...fields, kind: 'maintenance' }, { holder: 'operator', nowMs: Date.now() })
 			expect(await b.repositories.dataOperations.finish(created?.id ?? '', { holder: 'operator', nowMs: Date.now() })).toBe(true)
 			await locks.release(runLeaseKey(APP, ENV), 'operator')
-			expect(await startBackup(deps(), { ...TARGET, actor: 'user:test' })).toEqual({ kind: 'refused', reason: 'not_open' })
+			expect(await takeBackup(deps(), { ...TARGET, actor: 'user:test' })).toEqual({ kind: 'refused', reason: 'not_open' })
 			expect(fake.sent).toEqual([])
 		})
 
 		test('backup writes hold the environment lease', async () => {
 			const { b, deps } = await open()
-			expect(await startBackup(deps(), { ...TARGET, actor: 'user:test' })).toMatchObject({ result: 'succeeded' })
+			expect(await takeBackup(deps(), { ...TARGET, actor: 'user:test' })).toMatchObject({ result: 'succeeded' })
 			const [backup] = await backupsOf(b)
 			if (backup === undefined) throw new Error('no backup')
 			const stranger = { holder: uuidv7(), nowMs: Date.now() }
@@ -636,7 +616,7 @@ for (const backend of backends) {
 		/** A backup paused after `requests` dump and import requests, its operation still running. */
 		async function paused(b: Backend, deps: (options: { passSpent?: () => boolean }) => DataOperationDeps, requests: number) {
 			let budget = requests
-			const outcome = await startBackup(deps({ passSpent: () => budget-- <= 0 }), { ...TARGET, actor: 'user:test' })
+			const outcome = await takeBackup(deps({ passSpent: () => budget-- <= 0 }), { ...TARGET, actor: 'user:test' })
 			if (outcome.kind !== 'driven') throw new Error('the backup did not start')
 			const [backup] = await backupsOf(b)
 			if (backup === undefined) throw new Error('no backup')
@@ -654,7 +634,7 @@ for (const backend of backends) {
 				result: 'failed',
 				operation: { state: 'failed', step: 'open', error_code: BACKUP_FAILED_CODE },
 			})
-			expect(fake.requests()).toEqual(['state application read-only @2', 'state application open @3'])
+			expect(fake.requests()).toEqual(['state application read-only @3', 'state application open @4'])
 			expect(await backupsOf(b)).toMatchObject([{ state: 'failed', error_code: 'invalid_answer' }])
 			expect(await recordedMaintenance(b, TARGET)).toBe('open')
 		})
@@ -693,42 +673,9 @@ for (const backend of backends) {
 			expect(await backupsOf(b)).toMatchObject([{ state: 'failed', error_code: 'invalid_answer' }])
 		})
 
-		test('environments that refuse a start do not spend the starts: an eligible fifth still starts', async () => {
-			const { b, fake, schedule } = await open()
-			const restricted = ['a1', 'a2', 'a3', 'a4']
-			for (const env of restricted) {
-				await environment(b, env)
-				const generation = await b.repositories.dataOperations.allocateGeneration(APP, env)
-				await asHolder(b, env, async (fence) => {
-					const fields = { id: uuidv7(), appId: APP, env, step: 'restrict', targetMode: 'closed', generation, actor: 'user:ops' } as const
-					const created = await b.repositories.dataOperations.create({ ...fields, kind: 'maintenance' }, fence)
-					expect(await b.repositories.dataOperations.finish(created?.id ?? '', fence)).toBe(true)
-				})
-			}
-			expect(await runBackupSchedule(schedule())).toMatchObject({ started: 1, skipped: 4, succeeded: 1 })
-			for (const env of restricted) expect(fake.requests(env)).toEqual([])
-			expect(await backupsOf(b)).toMatchObject([{ state: 'succeeded' }])
-		})
-
-		test('the retry interval runs from when a failed backup ended, however long it ran', async () => {
-			const { b, fake, schedule } = await open()
-			let budget = 2
-			expect(await runBackupSchedule(schedule({ passSpent: () => budget-- <= 0 }))).toMatchObject({ started: 1, unfinished: 1 })
-			const ended = T0 + 2 * 60 * 60
-			seconds = ended
-			fake.fault = (sent) => sent.op === 'export' ? { refused: 'unsupported_schema', table: 't1' } : undefined
-			expect(await runBackupSchedule(schedule())).toMatchObject({ continued: 1, failed: 1, started: 0 })
-			expect(await backupsOf(b)).toMatchObject([{ state: 'failed', created_at: T0, finished_at: ended }])
-			fake.fault = () => undefined
-			seconds = ended + BACKUP_RETRY_S - 1
-			expect(await runBackupSchedule(schedule())).toMatchObject({ started: 0 })
-			seconds = ended + BACKUP_RETRY_S
-			expect(await runBackupSchedule(schedule())).toMatchObject({ started: 1, succeeded: 1 })
-		})
-
 		test('deleting an environment deletes its backups and their parts', async () => {
 			const { b, deps } = await open()
-			expect(await startBackup(deps(), { ...TARGET, actor: 'user:test' })).toMatchObject({ result: 'succeeded' })
+			expect(await takeBackup(deps(), { ...TARGET, actor: 'user:test' })).toMatchObject({ result: 'succeeded' })
 			const [backup] = await backupsOf(b)
 			expect(await b.repositories.registry.deleteAppEnv(APP, ENV)).toBe(true)
 			expect(await backupsOf(b)).toEqual([])
@@ -828,7 +775,7 @@ describe('data.backups RPC', () => {
 		const f = fixture()
 		await f.seed()
 		const deps = { repositories: f.repositories, lock: f.lock, ops: f.fake }
-		for (let i = 0; i < 3; i++) expect(await startBackup(deps, { ...TARGET, actor: 'user:test' })).toMatchObject({ result: 'succeeded' })
+		for (let i = 0; i < 3; i++) expect(await takeBackup(deps, { ...TARGET, actor: 'user:test' })).toMatchObject({ result: 'succeeded' })
 		const [newest, middle, oldest] = await f.repositories.backups.listForEnvironment(APP, ENV, { limit: 10 })
 		const now = Math.floor(Date.now() / 1000)
 		f.harness.sqlite.query('UPDATE app_env_backups SET created_at = ? WHERE id = ?').run(now - BACKUP_RETENTION_S - 1, oldest?.id ?? '')
@@ -866,16 +813,34 @@ describe('data.backups RPC', () => {
 		})
 	})
 
-	test('the daily schedule reads under data.read and is set under data.manage', async () => {
+	test('the daily schedule reads off under data.read; data.manage opts out, and turning it on is refused', async () => {
 		const f = fixture()
 		await f.seed()
 		const reader = authWithPermissions([appGrant('data.read')])
-		expect(await f.call(reader, 'data.backups.schedule', TARGET)).toEqual({ status: 200, body: { ...TARGET, daily: true, updatedAt: null } })
+		expect(await f.call(reader, 'data.backups.schedule', TARGET)).toEqual({ status: 200, body: { ...TARGET, daily: false, updatedAt: null } })
 		expect((await f.call(reader, 'data.backups.setSchedule', { ...TARGET, daily: false })).status).toBe(404)
 		const manager = authWithPermissions([appGrant('data.read'), appGrant('data.manage')])
 		const set = await f.call(manager, 'data.backups.setSchedule', { ...TARGET, daily: false })
 		expect(set).toMatchObject({ status: 200, body: { ...TARGET, daily: false } })
 		expect(await f.call(reader, 'data.backups.schedule', TARGET)).toMatchObject({ status: 200, body: { daily: false } })
+		const on = await f.call(manager, 'data.backups.setSchedule', { ...TARGET, daily: true })
+		expect(on).toMatchObject({ status: 409 })
+		expect(JSON.stringify(on.body)).toContain('a backup stops all writes while it runs')
+		expect((await f.repositories.backups.getSchedule(APP, ENV))?.daily).toBe(0)
+	})
+
+	test('data.start records a backup for the maintenance pass under data.manage, and restricts nothing itself', async () => {
+		const f = fixture()
+		await f.seed()
+		const reader = authWithPermissions([appGrant('data.read')])
+		expect((await f.call(reader, 'data.start', { ...TARGET, kind: 'backup' })).status).toBe(404)
+		const manager = authWithPermissions([appGrant('data.read'), appGrant('data.manage')])
+		expect(await f.call(manager, 'data.start', { ...TARGET, kind: 'backup' })).toMatchObject({
+			status: 200,
+			body: { kind: 'backup', state: 'running', step: 'restrict' },
+		})
+		expect(f.fake.requests()).toEqual(['inspect'])
+		expect((await f.call(manager, 'data.start', { ...TARGET, kind: 'backup' })).status).toBe(409)
 	})
 
 	test('an environment the caller may not act on is the same 404 as one that does not exist', async () => {

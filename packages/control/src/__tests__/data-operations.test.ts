@@ -811,6 +811,7 @@ describe('data RPC', () => {
 			['data.content', TARGET],
 			['data.start', { ...TARGET, kind: 'maintenance', mode: 'read-only' }],
 			['data.start', { ...TARGET, kind: 'restore', at: '2026-01-01T00:00:00.000Z' }],
+			['data.start', { ...TARGET, kind: 'backup' }],
 			['data.start', { ...TARGET, kind: 'relocate' }],
 			['data.start', { ...TARGET, kind: 'import', dump: uuidv7(), digest: 'a'.repeat(64) }],
 			['data.imports.upload', TARGET],
@@ -822,8 +823,6 @@ describe('data RPC', () => {
 			expect(JSON.stringify(answer.body)).not.toContain('needs a domain')
 		}
 		expect(f.object.sent).toEqual([])
-		// A backup is not served on any environment of this release; it answers as before.
-		expect((await f.call(operator, 'data.start', { ...TARGET, kind: 'backup' })).status).toBe(501)
 	})
 
 	test('an app-scoped data.content.read grant never reads content; a global one does', async () => {
@@ -903,13 +902,10 @@ describe('data RPC', () => {
 		expect(JSON.stringify(view.body)).not.toContain('tenant 7')
 	})
 
-	test('data.start drives a maintenance operation and data.recover a recovery; a backup still answers 501', async () => {
+	test('data.start drives a maintenance operation and data.recover a recovery', async () => {
 		const f = fixture()
 		await f.seed()
 		const manager = authWithPermissions([appGrant('data.read'), appGrant('data.manage')])
-		expect((await f.call(manager, 'data.start', { ...TARGET, kind: 'backup' })).status).toBe(501)
-		expect(f.object.sent).toEqual([])
-
 		f.object.behaviour = () => 'down'
 		const stuck = await f.call(manager, 'data.start', { ...TARGET, kind: 'maintenance', mode: 'read-only' })
 		expect(stuck).toMatchObject({ status: 200, body: { kind: 'maintenance', state: 'running', step: 'restrict', generation: 1 } })

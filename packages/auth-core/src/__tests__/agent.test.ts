@@ -1,5 +1,19 @@
 import { describe, expect, test } from 'bun:test'
-import { AGENT_CALLER, AGENT_CLIENT_ID, agentScopeAdmits, agentScopeToken, liesWithinValue, narrowToValue, parseAgentScope } from '../agent'
+import {
+	AGENT_CALLER,
+	AGENT_CLIENT_ID,
+	agentGrantScopeTokens,
+	agentScopeAdmits,
+	agentScopeToken,
+	liesWithinValue,
+	MAX_AGENT_GRANT_ACTION_LENGTH,
+	MAX_AGENT_GRANT_ACTIONS,
+	MAX_AGENT_GRANT_SCOPE_LENGTH,
+	narrowToAgentGrant,
+	narrowToValue,
+	parseAgentGrantScope,
+	parseAgentScope,
+} from '../agent'
 import { permits } from '../permissions'
 import { callerOf } from '../requirement'
 import {
@@ -56,6 +70,87 @@ describe('the scope token of an agent grant (ADR-0090 §2)', () => {
 			'mutation',
 			'upload',
 		])
+	})
+})
+
+describe('the scope tokens of an agent grant (ADR-0090 §2)', () => {
+	test('reads one scope, alone or cut to actions, and writes the actions back in order', () => {
+		expect(parseAgentGrantScope(['read'])).toEqual({ scope: { mode: 'read', within: null }, actions: null })
+		const cut = parseAgentGrantScope(['write:project=a', 'action:task.write', 'action:task.read'])
+		expect(cut).toEqual({ scope: { mode: 'write', within: projectA }, actions: ['task.read', 'task.write'] })
+		expect(cut === null ? null : agentGrantScopeTokens(cut)).toEqual(['write:project=a', 'action:task.read', 'action:task.write'])
+	})
+
+	test('refuses everything it does not know, wherever it stands', () => {
+		for (
+			const tokens of [
+				[],
+				['action:task.read'],
+				['action:task.read', 'read'],
+				['read', 'write'],
+				['read', 'action:'],
+				['read', 'action:task'],
+				['read', 'action:task.*'],
+				['read', 'action:*'],
+				['read', 'action:task.read@project=a'],
+				['read', 'actions:task.read'],
+				['read', 'task.read'],
+				['read', 'action:task.read', 'until:friday'],
+				['read', 'action:task.read', 'action:task.read'],
+				['read', ' action:task.read'],
+			]
+		) {
+			expect(parseAgentGrantScope(tokens)).toBeNull()
+		}
+	})
+
+	test('holds a bounded number of actions and a bounded length', () => {
+		const actions = (count: number, length: number) => Array.from({ length: count }, (_, index) => `action:a${index}.`.padEnd(length, 'x'))
+		expect(parseAgentGrantScope(['read', ...actions(MAX_AGENT_GRANT_ACTIONS, 20)])?.actions).toHaveLength(MAX_AGENT_GRANT_ACTIONS)
+		expect(parseAgentGrantScope(['read', ...actions(MAX_AGENT_GRANT_ACTIONS + 1, 20)])).toBeNull()
+		const named = (length: number) => parseAgentGrantScope(['read', 'action:a.'.padEnd('action:'.length + length, 'x')])
+		expect(named(MAX_AGENT_GRANT_ACTION_LENGTH)).not.toBeNull()
+		expect(named(MAX_AGENT_GRANT_ACTION_LENGTH + 1)).toBeNull()
+		// `read`, then twelve actions, each with the space before it.
+		const token = Math.floor((MAX_AGENT_GRANT_SCOPE_LENGTH - 4) / 12) - 1
+		const rest = MAX_AGENT_GRANT_SCOPE_LENGTH - 4 - 11 * (token + 1)
+		const longest = ['read', ...actions(11, token), 'action:z.'.padEnd(rest - 1, 'x')]
+		expect(longest.join(' ')).toHaveLength(MAX_AGENT_GRANT_SCOPE_LENGTH)
+		expect(parseAgentGrantScope(longest)).not.toBeNull()
+		expect(parseAgentGrantScope(['write', ...longest.slice(1)])).toBeNull()
+	})
+})
+
+describe('narrowToAgentGrant (ADR-0090 §3)', () => {
+	const held: PermissionEntry[] = [
+		{ action: 'task.*', scope: null, source: 'grant' },
+		{ action: 'note.read', scope: projectA, source: 'grant' },
+		{ action: 'task.read', scope: { type: '~rel', value: 'owner' }, source: 'grant' },
+	]
+	const narrow = (...tokens: string[]) => {
+		const granted = parseAgentGrantScope(tokens)
+		if (granted === null) throw new Error('no grant')
+		return narrowToAgentGrant(held, granted)
+	}
+
+	test('a held pattern becomes the granted actions it covers, each where it is held', () => {
+		expect(narrow('write', 'action:task.read')).toEqual([
+			{ action: 'task.read', scope: null, source: 'grant' },
+			{ action: 'task.read', scope: { type: '~rel', value: 'owner' }, source: 'grant' },
+		])
+	})
+
+	test('the value and the actions both narrow, and an action the person does not hold adds nothing', () => {
+		expect(narrow('write:project=a', 'action:task.write', 'action:deal.read')).toEqual([{
+			action: 'task.write',
+			scope: projectA,
+			source: 'grant',
+		}])
+		expect(narrow('write', 'action:deal.read')).toEqual([])
+	})
+
+	test('a grant that is not cut carries what the person holds', () => {
+		expect(narrow('write')).toEqual(held)
 	})
 })
 

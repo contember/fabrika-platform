@@ -163,6 +163,7 @@ export const en: Catalog = {
 			client: (clientId) => `Client ${clientId}`,
 			reaches: 'Reaches',
 			mode: (mode) => (mode === 'read' ? 'Reads what you can read, and changes nothing' : 'Acts as you, including changes'),
+			onlyActions: 'Only with these permissions:',
 			scopes: 'Scopes',
 			allowed: 'Allowed',
 			ends: 'Ends',

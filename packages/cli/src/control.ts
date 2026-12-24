@@ -49,6 +49,7 @@ import type {
 } from '@fabrika/control-contract'
 import {
 	type ExternalAppDto,
+	IAM_ADMIN_GRANT_MAX_LIFETIME_SECONDS,
 	IAM_ADMIN_OAUTH_SCOPE,
 	type IamAdminRpcContract,
 	isHttpsDocumentUrl,
@@ -56,6 +57,7 @@ import {
 	isOAuthIdentityRoleKey,
 	MAX_EXTERNAL_APP_CLIENTS,
 	MAX_OAUTH_IDENTITY_ROLES,
+	OAUTH_CLI_GRANT_MAX_LIFETIME_SECONDS,
 	OAUTH_CLIENT_PROVIDERS,
 	type OAuthClientDto,
 	type PutExternalAppRequest,
@@ -494,7 +496,7 @@ export const withoutControlKey = (text: string, env: Readonly<Record<string, str
 }
 
 /** Whether a JSON body holds `key`, also behind JSON escapes, which a plain search of the text would miss. */
-const carriesKey = (text: string, key: string): boolean => {
+export const carriesKey = (text: string, key: string): boolean => {
 	if (text.includes(key)) return true
 	try {
 		return JSON.stringify(JSON.parse(text)).includes(JSON.stringify(key).slice(1, -1))
@@ -507,7 +509,7 @@ const carriesKey = (text: string, key: string): boolean => {
  * A JSON answer that carries the key is dropped whole, so no row, `--json` output or error can repeat it. Any other
  * body passes: the RPC client reports a non-JSON answer by its status alone.
  */
-const withoutEchoedKey = async (
+export const withoutEchoedKey = async (
 	response: Response,
 	key: string,
 	source: { readonly service: string; readonly label: string } = { service: 'Control', label: KEY_LABEL },
@@ -716,7 +718,9 @@ const runAuthDevice = async (flags: Flags, env: Readonly<Record<string, string |
 	}
 	// Read raw, not through `optional`: an empty `--lifetime=` (an unset shell variable) is refused, not dropped.
 	const rawLifetime = flags.values.get('lifetime')
-	const lifetime = rawLifetime === undefined ? undefined : parseDeviceLifetime(rawLifetime, admin)
+	const lifetime = rawLifetime === undefined
+		? undefined
+		: parseDeviceLifetime(rawLifetime, admin ? IAM_ADMIN_GRANT_MAX_LIFETIME_SECONDS : OAUTH_CLI_GRANT_MAX_LIFETIME_SECONDS)
 	const helper = env[CREDENTIAL_HELPER_VARIABLE]?.trim()
 	if (helper === undefined || helper === '') {
 		throw new Error(`${CREDENTIAL_HELPER_VARIABLE} is required: the refresh token is stored through it and never printed`)

@@ -1,11 +1,13 @@
 import {
 	AGENT_CLIENT_ID,
-	type AgentScope,
+	type AgentGrantScope,
+	agentGrantScopeTokens,
 	type AgentScopeMode,
 	agentScopeToken,
 	DEFAULT_LOCALE,
 	narrowPermissions,
-	narrowToValue,
+	narrowToAgentGrant,
+	parseAgentGrantScope,
 	parseAgentScope,
 	parseAppEnvironmentId,
 	type PermissionEntry,
@@ -22,7 +24,7 @@ import {
 	type OAuthDeviceGrantLifetime,
 	type OAuthResourceDto,
 } from '@fabrika/iam-contract'
-import { agentModeTakesPasskey, agentWriteGate, applicationResource, approvableAgentScopes, storedAgentScope } from './agent-resource'
+import { agentModeTakesPasskey, agentWriteGate, applicationResource, approvableAgentScopes } from './agent-resource'
 import { parsePresentation } from './app-presentation'
 import { sessionEndsAt } from './auth'
 import { ACCOUNT_PATH } from './auth/account'
@@ -125,19 +127,23 @@ export async function handleDevicePage(request: Request, services: Services, con
 	// The page offers nothing longer, and a posted form is the browser's word, so the bound is checked here too.
 	const { longest } = lifetimeBounds(services, entry.attempt.client_id, asked)
 	if (lifetime > longest) return page(services, 'Not allowed', `<p>This access lasts ${LIFETIME_LABELS[longest]} at most.</p>`, 400)
-	// An agent's grant is approved at the scope the page offered, never wider than the request (ADR-0090 §2).
+	// An agent's grant is approved at the scope and the actions the page offered, never more than the request (ADR-0090 §2).
 	let scopes: string | undefined
 	let passkey: PasskeyConfirmation | undefined
 	if (entry.attempt.client_id === AGENT_CLIENT_ID) {
 		const gate = await agentWriteGate(services, entry.attempt.app)
-		const chosen = approvedAgentScope(entry.attempt, form?.get('scope') ?? null, gate, await holdsPasskey(services, signedIn.principal.id))
+		const offered = { scope: form?.get('scope') ?? null, actions: form?.getAll('action') ?? [] }
+		const chosen = approvedAgentGrant(asked, offered, gate, await holdsPasskey(services, signedIn.principal.id))
+		if (chosen === 'no_action') {
+			return page(services, 'No action chosen', '<p>Allow at least one action, or deny the request. Open the link from your terminal again.</p>', 400)
+		}
 		if (chosen === null) return page(services, 'Not allowed', '<p>That scope cannot be approved for this request.</p>', 400)
-		scopes = JSON.stringify([agentScopeToken(chosen)])
-		if (agentModeTakesPasskey(chosen.mode, gate)) {
+		scopes = JSON.stringify(agentGrantScopeTokens(chosen))
+		if (agentModeTakesPasskey(chosen.scope.mode, gate)) {
 			const confirmed = await confirmWithPasskey(services, signedIn.principal.id, form, {
 				userCodeHash: hash,
 				userCode: entry.userCode,
-				scope: chosen,
+				granted: chosen,
 				lifetime,
 			})
 			if (confirmed instanceof Response) return confirmed
@@ -370,18 +376,26 @@ function decisionFields({ longest, requested }: LifetimeBounds, sessionEnd: numb
 		<button name="decision" value="deny">Deny</button></div>`
 }
 
-/** The scope an agent's approval writes, or null when `offered` is not a scope the request may be approved at. */
-function approvedAgentScope(
-	attempt: OAuthDeviceAuthorizationRow,
-	offered: string | null,
+/**
+ * What an agent's approval writes: the posted scope, and of the requested actions those the person left checked. Null when
+ * the request may not be approved at that; `no_action` when a request for named actions keeps none, which would
+ * otherwise read as a grant that is not cut at all.
+ */
+function approvedAgentGrant(
+	asked: AttemptRequest,
+	offered: { readonly scope: string | null; readonly actions: readonly string[] },
 	gate: AgentWriteGate,
 	holdsPasskey: boolean,
-): AgentScope | null {
-	const requested = storedAgentScope(attemptRequest(attempt)?.scopes ?? [])
-	const chosen = offered === null ? null : parseAgentScope(offered)
-	if (requested === null || chosen === null) return null
-	const approvable = approvableAgentScopes(requested, gate, holdsPasskey).some((scope) => agentScopeToken(scope) === agentScopeToken(chosen))
-	return approvable ? chosen : null
+): AgentGrantScope | 'no_action' | null {
+	const requested = parseAgentGrantScope(asked.scopes)
+	const scope = offered.scope === null ? null : parseAgentScope(offered.scope)
+	if (requested === null || scope === null) return null
+	const approvable = approvableAgentScopes(requested.scope, gate, holdsPasskey).some((entry) => agentScopeToken(entry) === agentScopeToken(scope))
+	if (!approvable) return null
+	if (requested.actions === null) return offered.actions.length === 0 ? { scope, actions: null } : null
+	const actions = requested.actions.filter((action) => offered.actions.includes(action))
+	if (actions.length !== new Set(offered.actions).size) return null
+	return actions.length === 0 ? 'no_action' : { scope, actions }
 }
 
 async function holdsPasskey(services: Services, principalId: string): Promise<boolean> {
@@ -389,11 +403,11 @@ async function holdsPasskey(services: Services, principalId: string): Promise<bo
 }
 
 /**
- * The binding of the passkey check that approving an agent's `write` grant takes: this attempt, the scope and the
- * lifetime the person chose, so an answer approves exactly that and nothing else.
+ * The binding of the passkey check that approving an agent's `write` grant takes: this attempt, the scope, the actions
+ * and the lifetime the person chose, so an answer approves exactly that and nothing else.
  */
-async function devicePasskeyBinding(userCodeHash: string, scope: AgentScope, lifetime: number): Promise<string> {
-	return `${IAM_BINDING_PREFIX}device:${await hashToken(JSON.stringify([userCodeHash, agentScopeToken(scope), lifetime]))}`
+async function devicePasskeyBinding(userCodeHash: string, granted: AgentGrantScope, lifetime: number): Promise<string> {
+	return `${IAM_BINDING_PREFIX}device:${await hashToken(JSON.stringify([userCodeHash, ...agentGrantScopeTokens(granted), lifetime]))}`
 }
 
 /**
@@ -405,10 +419,10 @@ async function confirmWithPasskey(
 	services: Services,
 	principalId: string,
 	form: URLSearchParams | null,
-	decision: { userCodeHash: string; userCode: string; scope: AgentScope; lifetime: number },
+	decision: { userCodeHash: string; userCode: string; granted: AgentGrantScope; lifetime: number },
 ): Promise<PasskeyConfirmation | Response> {
 	const rp = relyingParty(services.config)
-	const binding = await devicePasskeyBinding(decision.userCodeHash, decision.scope, decision.lifetime)
+	const binding = await devicePasskeyBinding(decision.userCodeHash, decision.granted, decision.lifetime)
 	const challengeId = form?.get('challengeId') ?? null
 	if (challengeId === null) {
 		const issued = await issueAssertionChallenge(services, rp, principalId, binding)
@@ -420,13 +434,14 @@ async function confirmWithPasskey(
 			ceremony: 'get',
 			options: issued.options,
 			action: OAUTH_DEVICE_PATH,
-			fields: {
-				user_code: formatUserCode(decision.userCode),
-				decision: 'approve',
-				scope: agentScopeToken(decision.scope),
-				lifetime: String(decision.lifetime),
-				challengeId: issued.challengeId,
-			},
+			fields: [
+				['user_code', formatUserCode(decision.userCode)],
+				['decision', 'approve'],
+				['scope', agentScopeToken(decision.granted.scope)],
+				...(decision.granted.actions ?? []).map((action): [string, string] => ['action', action]),
+				['lifetime', String(decision.lifetime)],
+				['challengeId', issued.challengeId],
+			],
 			back: false,
 		})
 	}
@@ -462,7 +477,8 @@ const AGENT_MODE_WORDS: Readonly<Record<AgentScopeMode, string>> = {
 /**
  * The application case (ADR-0090): an agent asks to call one application environment as the person. The page names the
  * environment, the scope in words, the narrowing and the agent's own label, and lists the actions the agent would get
- * now, the person's live set narrowed. It offers no more than was asked, and `read` where the environment serves no `write`.
+ * now, the person's live set narrowed. A request for named actions lists each with a checkbox, so the person may take one
+ * away. It offers no more than was asked, and `read` where the environment serves no `write`.
  */
 async function agentConsentPage(
 	services: Services,
@@ -474,9 +490,9 @@ async function agentConsentPage(
 	const request = attemptRequest(attempt)
 	const [uri] = request?.resources ?? []
 	const resource = uri === undefined ? null : await applicationResource(services, uri)
-	const requested = storedAgentScope(request?.scopes ?? [])
+	const requested = parseAgentGrantScope(request?.scopes ?? [])
 	const gate = await agentWriteGate(services, attempt.app)
-	const [offered] = requested === null ? [] : approvableAgentScopes(requested, gate, await holdsPasskey(services, principal.id))
+	const [offered] = requested === null ? [] : approvableAgentScopes(requested.scope, gate, await holdsPasskey(services, principal.id))
 	if (request === null || resource === null || resource.app !== attempt.app || requested === null || offered === undefined) {
 		return notAvailable(services)
 	}
@@ -484,11 +500,11 @@ async function agentConsentPage(
 	const declared = parsePresentation(await services.repositories.appSchema.getPresentation(attempt.app))
 	const name = declared.displayName ?? environment?.app ?? attempt.app
 	const authority = await resolveAuthorityAt(services, principal, attempt.app)
-	const permissions = offered.within === null ? authority.permissions : narrowToValue(authority.permissions, offered.within)
+	const permissions = narrowToAgentGrant(authority.permissions, { scope: offered, actions: requested.actions })
 	const label = attempt.agent_label === null
 		? '<p>The agent gave no name for itself.</p>'
 		: `<p>The agent calls itself <q>${escapeHtml(attempt.agent_label)}</q>. These are its own words; nothing checks them.</p>`
-	const downgrade = offered.mode === requested.mode
+	const downgrade = offered.mode === requested.scope.mode
 		? ''
 		: `<p role="alert">The agent asked to <strong>write</strong>. ${DOWNGRADE_REASONS[gate]} You can allow it to read.</p>`
 	const passkeyNote = agentModeTakesPasskey(offered.mode, gate)
@@ -509,19 +525,45 @@ async function agentConsentPage(
 		${downgrade}
 		<p>It ${AGENT_MODE_WORDS[offered.mode]}.</p>
 		${passkeyNote}
-		${await narrowingNotice(services, attempt.app, offered)}
-		<p>The actions it would get now, and only while you hold them yourself:</p>
-		${permissionList(permissions)}
+		${await narrowingNotice(services, attempt.app, { scope: offered, actions: requested.actions })}
+		${
+			requested.actions === null
+				? `<p>The actions it would get now, and only while you hold them yourself:</p>${permissionList(permissions)}`
+				: '<p>It asks for the actions below and gets no other, and only while you hold them yourself. While you hold at least one of them, it can also call what needs no action, only access to this application.</p>'
+		}
 		<form method="post" action="${OAUTH_DEVICE_PATH}">
+		${requested.actions === null ? '' : await actionChoices(services, attempt.app, requested.actions, permissions)}
 		<input type="hidden" name="user_code" value="${escapeHtml(formatUserCode(userCode))}">
 		<input type="hidden" name="scope" value="${escapeHtml(agentScopeToken(offered))}">
 		${decisionFields(lifetimeBounds(services, attempt.client_id, request), sessionEnd)}</form>`,
 	)
 }
 
+/** The requested actions, all checked: what the contract says each does, and where the person holds it now. */
+async function actionChoices(
+	services: Services,
+	app: string,
+	actions: readonly string[],
+	permissions: readonly PermissionEntry[],
+): Promise<string> {
+	const descriptions = new Map((await services.repositories.appSchema.listAppActions(app)).map((row) => [row.action, row.description]))
+	const choices = actions.map((action) => {
+		const held = permissions.filter((permission) => permission.action === action).map(scopeWords)
+		const description = descriptions.get(action) ?? null
+		return `<label class="choice"><input type="checkbox" name="action" value="${escapeHtml(action)}" checked> <span><code>${escapeHtml(action)}</code>${
+			description === null ? '' : ` ${escapeHtml(description)}`
+		} <small>(${held.length === 0 ? 'you do not hold it now, so the agent cannot use it' : escapeHtml(held.join(', '))})</small></span></label>`
+	})
+	return `<fieldset><legend>Allow these actions; clear any the agent should not have</legend>${choices.join('')}</fieldset>`
+}
+
 /** What a narrowed scope reaches, in words: the dimension and the value, with the value's label where the dimension lists one. */
-async function narrowingNotice(services: Services, app: string, scope: AgentScope): Promise<string> {
-	if (scope.within === null) return '<p>It is not limited to one scope value: it reaches everything you can reach here.</p>'
+async function narrowingNotice(services: Services, app: string, { scope, actions }: AgentGrantScope): Promise<string> {
+	if (scope.within === null) {
+		return `<p>It is not limited to one scope value: it ${
+			actions === null ? 'reaches everything you can reach here' : 'holds its actions everywhere you hold them'
+		}.</p>`
+	}
 	const { type, value } = scope.within
 	const dimension = await services.repositories.appSchema.getScope(app, type)
 	const listed = parseStoredValueList(dimension?.value_list ?? null)?.find((entry) => entry.value === value)
@@ -555,10 +597,13 @@ function isUnbounded(resource: OAuthResourceDto, token: string): boolean {
 function permissionList(permissions: readonly PermissionEntry[]): string {
 	if (permissions.length === 0) return '<p>None: you hold none of these permissions yourself.</p>'
 	const items = permissions.map((permission) => {
-		const scope = permission.scope == null ? 'everywhere' : `${permission.scope.type} ${permission.scope.value}`
-		return `<li><code>${escapeHtml(permission.action)}</code> <span>${escapeHtml(scope)}</span></li>`
+		return `<li><code>${escapeHtml(permission.action)}</code> <span>${escapeHtml(scopeWords(permission))}</span></li>`
 	})
 	return `<ul class="rows">${items.join('')}</ul>`
+}
+
+function scopeWords({ scope }: PermissionEntry): string {
+	return scope === null ? 'everywhere' : `${scope.type} ${scope.value}`
 }
 
 async function page(services: Services, title: string, content: string, status = 200): Promise<Response> {

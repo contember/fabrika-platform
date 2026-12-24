@@ -6,7 +6,7 @@ blocked-by: []
 
 # 323 — The console offers recovery on an operation the pass has not taken
 
-**Summary.** A restore, a relocation, an import, and a recovery that resumes one of them are only recorded by the
+**Summary.** A backup a person started, a restore, a relocation, an import, and a recovery that resumes one of them are only recorded by the
 request and wait for the next maintenance pass; the console shows each as stuck, with both recovery buttons, from the
 moment it starts. An operator who believes it can cancel the operation they asked for. P2, size S.
 

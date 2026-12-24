@@ -161,6 +161,7 @@ export const cs: Catalog = {
 			client: (clientId) => `Klient ${clientId}`,
 			reaches: 'Přístup k',
 			mode: (mode) => (mode === 'read' ? 'Čte, co můžete číst vy, a nic nemění' : 'Jedná za vás, včetně změn'),
+			onlyActions: 'Jen s těmito oprávněními:',
 			scopes: 'Rozsahy',
 			allowed: 'Povoleno',
 			ends: 'Končí',
