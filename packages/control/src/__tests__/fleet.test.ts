@@ -426,6 +426,41 @@ for (const backend of backends) {
 			expect((await w.fleet({ ...backingUp, id: 'other' })).items[0]?.backup).toBeNull()
 		})
 
+		test("says an environment on Postgres keeps its operator's backups, not the platform's, once a publication names it", async () => {
+			const w = await world()
+			await w.repositories.registry.createApp({ id: 'notes', repoUrl: 'github.com/acme/notes' })
+			const owned = fixtureRuns(w.repositories.runs, new SqlDeployLocks(w.db))
+			const publish = async (env: string, storage?: 'postgres') => {
+				const { id } = await w.repositories.runs.createRun({ id: uuidv7(), appId: 'notes', env, ref: 'main', trigger: 'manual', actor: 'user:ada' })
+				await owned.start(id, 'logs')
+				await owned.snapshot(id, '{}')
+				expect(await owned.publish(id, { generation: 0, protectionRevision: 0 }, '{}', PLATFORM_WINDOW.platform, storage)).toBe(true)
+				await owned.finish(id, 'succeeded', 0)
+			}
+			for (const env of ['stage', 'dev']) {
+				await w.repositories.registry.upsertAppEnv(providerEnvironment('notes', env))
+				await w.update('notes', env, { domain: `${env}.example.test` })
+			}
+			await publish('stage', 'postgres')
+			await publish('dev')
+			const storage = async () => (await w.fleet()).items.map((item) => [item.env, item.storage, item.backup])
+			expect(await storage()).toEqual([
+				['dev', undefined, { lastSucceededAt: null, daily: true }],
+				['stage', 'postgres', null],
+			])
+
+			// The release before this one publishes as below: its run and framework, never the storage. It refuses every new
+			// commit of the environment on Postgres, so it publishes only onto the other, whose storage it cannot change.
+			const older = await w.run('notes', 'dev', { finishedAt: 100, deployedAt: 99, snapshot: '{}' })
+			await w.db.prepare(`UPDATE app_envs SET published_run_id = ?, published_snapshot_json = '{}', published_framework = ?,
+					published_framework_run_id = ?, generation = generation + 1
+				WHERE app_id = 'notes' AND env = 'dev'`).bind(older, PLATFORM_WINDOW.platform, older).run()
+			expect(await storage()).toEqual([
+				['dev', undefined, { lastSucceededAt: null, daily: true }],
+				['stage', 'postgres', null],
+			])
+		})
+
 		test('says daily where the schedule covers the environment: a domain, a published run and no opt-out', async () => {
 			const w = await world()
 			await w.repositories.registry.createApp({ id: 'notes', repoUrl: 'github.com/acme/notes' })

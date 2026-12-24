@@ -113,6 +113,11 @@ describe('a runtime without a service transport', () => {
 		expect(() => bootApp(serve(contract, { database: null }))).toThrow('the contract declares a private service, which this runtime does not run')
 	})
 
+	test("refuses with the runtime's own reason where it gives one (a Cloudflare application on Postgres)", () => {
+		const refused = 'the contract declares a private service, which an application on Postgres does not run yet'
+		expect(() => bootApp(serve(contract, { database: null }), { servicesRefused: refused })).toThrow(refused)
+	})
+
 	test('the test kit without a stand-in answers unavailable', async () => {
 		expect(await solve(testKit(serve(contract, { database: null })))).toEqual({ result: { outcome: 'unavailable', status: 0, body: '' } })
 	})

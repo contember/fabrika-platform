@@ -1,6 +1,7 @@
 import {
 	CLOUDFLARE_APPLICATION_BINDING,
 	CLOUDFLARE_APPLICATION_CLASS,
+	CLOUDFLARE_DATABASE_BINDING,
 	CLOUDFLARE_FILES_BINDING,
 	CLOUDFLARE_SERVICE_BINDING,
 	CLOUDFLARE_VERSION_BINDING,
@@ -44,6 +45,7 @@ import {
 	runSteps,
 	type SchemaReconciler,
 } from '@fabrika/provider-contract'
+import { appBuildDatabaseArgument } from '@fabrika/provider-contract/app-cli'
 import { isPolicyOrigin } from '@fabrika/proxy-core/headers'
 import { contractProxyTable, FABRIKA_PROXY_MANIFEST_JSON } from '@fabrika/proxy-core/manifest'
 import { createHash } from 'node:crypto'
@@ -52,7 +54,7 @@ import { mkdir, mkdtemp, open, readdir, rename, rm, stat, writeFile } from 'node
 import { basename, dirname, isAbsolute, relative, resolve } from 'node:path'
 import { DurableObject, type GeneratedConfig, R2Bucket, ServiceReference, VersionMetadata, Worker } from 'oblaka-iac'
 import { assertLiteralAssets } from './assets'
-import type { CloudflareAppConfig } from './authoring'
+import { type CloudflareAppConfig, type CloudflarePostgresDatabase, configDatabase } from './authoring'
 import {
 	type ApplicationRuntime,
 	assertDeclaredBuckets,
@@ -61,6 +63,7 @@ import {
 	assertStateNamespace,
 	CTX_EXPORTS_FLAG,
 	ctxExportsByDate,
+	type DatabaseRuntime,
 	type DeploymentBounds,
 	frameworkValues,
 	type GeneratedResource,
@@ -84,17 +87,22 @@ import {
 	runsInObject,
 	servesAlarms,
 	servesOps,
+	servesPostgresDatabase,
 	servesRawSql,
 	servesServices,
 } from './contract-support'
 import { assertCustomDomainsOwned } from './custom-domains'
+import { assertProvisioningCredentialKept, hyperdriveConfigName, PENDING_HYPERDRIVE_ID, SMART_PLACEMENT } from './database'
 import { deployOrder } from './deploy-order'
 import { filesBucketName, filesBucketRemote } from './files-bucket'
 import { assertNoForeignReferences, type ForeignReferenceReads, foreignReferenceReads } from './foreign-references'
+import type { PrebuiltMigrations } from './isolated-deploy'
 import { localWorkloadKeyVariables } from './local-workload-keys'
 import { parseSecretNames, splitManagedEnvironment, staleManagedSecrets, withSecretsFile } from './managed-secrets'
 import { buildPlan, type CloudflareStep, findMigratableDatabases } from './plan'
 import { isNamePrefix, remoteEnvironment, STATE_NAMESPACE_SUFFIX } from './platform-names'
+import { APPLICATION_MIGRATIONS_DIR, readFrameworkPostgresMigrations } from './postgres-bundle'
+import { type DatabaseMigrations, platformDatabaseProvisioner, provisionDatabase, retireDatabaseStandby } from './provision-database'
 import {
 	CLOSED_ENVIRONMENT_FLAGS,
 	CLOUDFLARE_PROXY_WORKER_DIR,
@@ -110,20 +118,31 @@ import { defaultReconcileSchema } from './schema'
 import { serviceContainerName, ServiceObjectBinding, serviceRuntime } from './service-container'
 import { assertServiceClassKept, assertServiceContainerOwned, deleteOwnServiceContainer, type ServiceContainerTarget } from './service-ownership'
 import { type AssetMount, assetMounts, SPA_ASSETS, SPA_ASSETS_DIRECTORY, stageSpaAssets } from './spa-assets'
+import { postgresServerDirectories, THROWAWAY_POSTGRES_MAJOR, type ThrowawayPostgresOptions, withThrowawayPostgres } from './throwaway-postgres'
 import { assertWorkersOwned } from './worker-ownership'
 import { proxyScriptName } from './worker-secrets'
 
 const CANCELLED = 'deploy cancelled'
 
+/** The account token the platform deploys with. */
+const CLOUDFLARE_ACCOUNT_TOKEN = 'CLOUDFLARE_API_TOKEN'
+
 /** Every credential the platform hands the executor. The checkout's own build step must inherit none of them. */
-export const PLATFORM_CREDENTIAL_NAMES: readonly string[] = ['CLOUDFLARE_API_TOKEN', 'CLOUDFLARE_ACCOUNT_ID', 'FABRIKA_IAM_PROVISIONING_KEY']
+export const PLATFORM_CREDENTIAL_NAMES: readonly string[] = [CLOUDFLARE_ACCOUNT_TOKEN, 'CLOUDFLARE_ACCOUNT_ID', 'FABRIKA_IAM_PROVISIONING_KEY']
+
+/**
+ * The names `pipeline.build` never gets, inherited or handed: the platform's credentials, and on Postgres the secret that
+ * holds the environment's provisioning URL, which a local deploy reads from the operator's environment (ADR-0065 §10).
+ */
+export const withheldFromBuild = (database: Pick<CloudflarePostgresDatabase, 'provisioningSecret'> | null): readonly string[] =>
+	database === null ? PLATFORM_CREDENTIAL_NAMES : [...PLATFORM_CREDENTIAL_NAMES, database.provisioningSecret]
 
 /**
  * What the checkout's build step gets of the run's values, over what it inherits: the secrets and vars the checkout's
  * config declares and the managed environment, as the runner once handed them through the executor's environment. An
- * undeclared name a secret's author chose never reaches it, and no value replaces a platform credential name.
+ * undeclared name a secret's author chose never reaches it, and no value replaces a `withheld` name.
  */
-const buildEnvironment = (run: CloudflareDeployRun): Record<string, string> => {
+const buildEnvironment = (run: CloudflareDeployRun, withheld: readonly string[]): Record<string, string> => {
 	const env: Record<string, string> = {}
 	for (const [name, value] of Object.entries(run.secrets)) env[name] = value
 	for (const [name, value] of Object.entries(run.vars)) env[name] = value
@@ -131,7 +150,7 @@ const buildEnvironment = (run: CloudflareDeployRun): Record<string, string> => {
 		const value = managedValue(run.managedEnvironment, name)
 		if (value !== null) env[name] = value
 	}
-	for (const name of PLATFORM_CREDENTIAL_NAMES) delete env[name]
+	for (const name of withheld) delete env[name]
 	return env
 }
 
@@ -195,7 +214,22 @@ const PLATFORM_BINDINGS: ReadonlySet<string> = new Set([
 	CLOUDFLARE_FILES_BINDING,
 	CLOUDFLARE_SERVICE_BINDING,
 	CLOUDFLARE_VERSION_BINDING,
+	CLOUDFLARE_DATABASE_BINDING,
 ])
+
+/**
+ * A local deploy refuses the account token's name as an application's secret or variable: it reads declared values from
+ * the process environment, where that name finds the operator's token, and would upload it into the Worker. A deploy
+ * Control approved reads them from the run's own values, so an application that declares the name keeps deploying
+ * (ADR-0062: a platform upgrade asks no application to change).
+ */
+export const assertNoAccountToken = (declared: { readonly secrets: readonly string[]; readonly vars: readonly string[] }): void => {
+	if (declared.secrets.includes(CLOUDFLARE_ACCOUNT_TOKEN) || declared.vars.includes(CLOUDFLARE_ACCOUNT_TOKEN)) {
+		throw new Error(
+			`cloudflare: \`${CLOUDFLARE_ACCOUNT_TOKEN}\` is the name of the account token the platform deploys with; an application's secret or variable takes another name`,
+		)
+	}
+}
 
 /** An application never names a variable only the platform writes, whether or not this deploy writes it. */
 const assertNoFrameworkVariables = (config: CloudflareAppConfig, application: Worker, run: ApplicationTarget): void => {
@@ -316,12 +350,17 @@ export interface CheckTarget {
 	readonly regeneratesEntry: boolean
 	/** The contract declares a table, so the application commits its schema types (`SCHEMA_TYPES_CHECK`). */
 	readonly tables: boolean
+	/** The environment runs on Postgres through Hyperdrive: the application's CLI builds the entry for it (`--database=postgres`). */
+	readonly postgres?: boolean
 }
 
 /** The application's own CLI, where the checkout's `bun install` links it, as the Zerops build runs it. */
 const APPLICATION_CLI = ['node_modules', '.bin', 'fabrika']
 
 const ENTRY_BUILD_ARGS = ['app', 'build', '--provider=cloudflare']
+
+/** The application CLI's arguments that apply the framework's migrations and `db/migrations`. */
+const DATABASE_MIGRATE = ['db', 'migrate']
 
 /** The config the application CLI reads when it is named nothing else; an older `fabrika db` takes no `--config`. */
 const DEFAULT_CONFIG = 'fabrika.config.ts'
@@ -381,7 +420,7 @@ export const entryBuildEnvironment = (
 }
 
 /** What a failed check names: the check, as the step error says it. */
-type CheckSubject = 'tests' | 'tsc' | 'fabrika-check' | 'schema types are stale'
+type CheckSubject = 'tests' | 'tsc' | 'fabrika-check' | 'fabrika db migrate' | 'schema types are stale'
 
 /** The last 2,000 characters of a failed check's output: a test run or a type check reports its failures last. */
 const checkError = (subject: CheckSubject, result: { exitCode: number; stdout: string; stderr: string }): Error => {
@@ -395,20 +434,21 @@ export type CheckRun = Pick<CloudflareDeployRun, 'approved' | 'dryRun' | 'log' |
 	readonly output?: CommandOutput
 }
 
-/** One checkout command in `cwd`, with only what `entryBuildEnvironment` passes on. */
+/** One checkout command in `cwd`, with only what `entryBuildEnvironment` passes on, over `extra`. */
 const runCheckoutCommand = async (
 	cf: Pick<CloudflareCollaborators, 'runCommand'>,
 	run: CheckRun,
 	cwd: string,
 	command: string,
 	args: readonly string[],
+	extra: Readonly<Record<string, string>> = {},
 ): Promise<CommandResult> => {
 	assertRunning(run.signal)
 	return await cf.runCommand({
 		command,
 		args: [...args],
 		cwd,
-		...entryBuildEnvironment(),
+		...entryBuildEnvironment(extra),
 		signal: run.signal,
 		...(run.output === undefined ? {} : { onOutput: run.output }),
 	})
@@ -442,6 +482,7 @@ const printRegeneratedSchemaTypes = async (
 	target: CheckTarget,
 	cli: string,
 	config: readonly string[],
+	database: Readonly<Record<string, string>>,
 ): Promise<void> => {
 	const path = resolve(target.cwd, SCHEMA_TYPES_FILE)
 	const aside = await mkdtemp(resolve(target.cwd, '.fabrika-schema-'))
@@ -449,7 +490,7 @@ const printRegeneratedSchemaTypes = async (
 	// Moved aside, so a link the tests left in its place is neither written through nor read.
 	const moved = await rename(path, kept).then(() => true, () => false)
 	try {
-		const written = await runCheckoutCommand(cf, run, target.cwd, cli, [...SCHEMA_TYPES_WRITE, ...config])
+		const written = await runCheckoutCommand(cf, run, target.cwd, cli, [...SCHEMA_TYPES_WRITE, ...config], database)
 		const source = written.exitCode === 0 ? await readRegularFile(path, MAX_PRINTED_SCHEMA_BYTES) : null
 		for (const line of source === null ? [SCHEMA_TYPES_UNWRITTEN] : printedSchemaTypes(source)) run.log(line)
 	} finally {
@@ -482,22 +523,31 @@ const schemaCheckGap = (release: string | undefined, config: string): string | n
  * build`), the platform tsconfig, then `tsc`, the checker and the schema checks; an older release keeps its authored
  * `main`, and only the checker follows, which reads no entry. The checker is the release Control approved the access
  * with; without one the step fails rather than deploy unchecked code.
+ *
+ * On Postgres the CLI reads the schema types from a live database, so the schema checks run on a throwaway cluster of this
+ * build, migrated from scratch with `fabrika db migrate` (`withThrowawayPostgres`): the environment's own database URL
+ * never reaches the build (ADR-0086).
  */
-export const runChecks = async (target: CheckTarget, run: CheckRun, cf: Pick<CloudflareCollaborators, 'runCommand'>): Promise<void> => {
-	const checker = run.approved?.checker
-	if (checker === undefined) {
+export const runChecks = async (
+	target: CheckTarget,
+	run: CheckRun,
+	cf: Pick<CloudflareCollaborators, 'runCommand' | 'postgresServerDirectories'>,
+): Promise<void> => {
+	const { approved } = run
+	const checker = approved?.checker
+	if (approved === undefined || checker === undefined) {
 		throw new Error(
 			'check: Control named no `@fabrika/check` release for this run, so the application cannot be checked; upgrade Control to the release of its runner, then deploy again',
 		)
 	}
 	const { tsconfig, checks: [tests, tsc, check] } = contractChecks(target.cwd, checker)
-	const release = run.approved?.framework
+	const release = approved.framework
 	const gap = target.regeneratesEntry ? schemaCheckGap(release, target.config) : null
 	const schema = target.regeneratesEntry && gap === null
 	// An older `fabrika db` refuses any argument, so the default config is not named.
 	const config = target.config === DEFAULT_CONFIG ? [] : [`--config=${target.config}`]
 	const schemaTypes = schema && target.tables ? [...SCHEMA_TYPES_CHECK, ...config] : null
-	const entryArgs = [...ENTRY_BUILD_ARGS, `--config=${target.config}`]
+	const entryArgs = [...ENTRY_BUILD_ARGS, `--config=${target.config}`, ...(target.postgres === true ? [appBuildDatabaseArgument('postgres')] : [])]
 	if (run.dryRun) {
 		const steps = target.regeneratesEntry
 			? [
@@ -506,7 +556,11 @@ export const runChecks = async (target: CheckTarget, run: CheckRun, cf: Pick<Clo
 				`fabrika ${entryArgs.join(' ')}`,
 				tsc.name,
 				check.name,
-				...(schemaTypes === null ? [] : [`fabrika ${schemaTypes.join(' ')}`]),
+				...(schemaTypes === null
+					? []
+					: target.postgres === true
+					? [`fabrika ${DATABASE_MIGRATE.join(' ')} and fabrika ${schemaTypes.join(' ')} on a throwaway PostgreSQL ${THROWAWAY_POSTGRES_MAJOR}`]
+					: [`fabrika ${schemaTypes.join(' ')}`]),
 			]
 			: [tests.name, check.name]
 		run.log(`  [dry-run] would run the checks in ${target.cwd}: ${steps.join(', ')}`)
@@ -546,17 +600,29 @@ export const runChecks = async (target: CheckTarget, run: CheckRun, cf: Pick<Clo
 		run.log('  the contract declares no table, so there are no schema types to check')
 		// A migration lands before the policy of its table, which needs the table's schema types: print them, failing nothing.
 		if (!(await holdsMigrations(target.cwd))) return
-		const result = await runCheckoutCommand(cf, run, target.cwd, cli, [...SCHEMA_TYPES_CHECK, ...config])
+	}
+	const checkSchemaTypes = async (during: CheckRun, database: Readonly<Record<string, string>>): Promise<void> => {
+		const result = await runCheckoutCommand(cf, during, target.cwd, cli, [...SCHEMA_TYPES_CHECK, ...config], database)
 		if (result.exitCode === 0) return
-		await printRegeneratedSchemaTypes(cf, run, target, cli, config)
+		await printRegeneratedSchemaTypes(cf, during, target, cli, config, database)
+		if (schemaTypes !== null) throw checkError('schema types are stale', result)
 		run.log('  commit these schema types with the first table policy')
-		return
 	}
-	const result = await runCheckoutCommand(cf, run, target.cwd, cli, schemaTypes)
-	if (result.exitCode !== 0) {
-		await printRegeneratedSchemaTypes(cf, run, target, cli, config)
-		throw checkError('schema types are stale', result)
+	if (target.postgres !== true) return checkSchemaTypes(run, {})
+	run.log(`  check: fabrika ${DATABASE_MIGRATE.join(' ')} and the schema types on a throwaway PostgreSQL ${THROWAWAY_POSTGRES_MAJOR}`)
+	const server: ThrowawayPostgresOptions = {
+		directories: cf.postgresServerDirectories ?? postgresServerDirectories(),
+		command: (command, args) => cf.runCommand({ command, args: [...args], cwd: target.cwd, ...entryBuildEnvironment() }),
+		signal: run.signal,
 	}
+	await withThrowawayPostgres(server, async (url, signal) => {
+		const during: CheckRun = { ...run, signal }
+		const database = { FABRIKA_APP_ID: approved.contract.app, FABRIKA_APP_DATABASE_URL: url }
+		const migrated = await runCheckoutCommand(cf, during, target.cwd, cli, DATABASE_MIGRATE, database)
+		// Also for a contract without a table: a migration that fails here would fail on the environment's own database.
+		if (migrated.exitCode !== 0) throw checkError('fabrika db migrate', migrated)
+		await checkSchemaTypes(during, database)
+	})
 }
 
 /**
@@ -620,7 +686,10 @@ const objectVariables = (objects: ApplicationObjects): Readonly<Record<string, s
  * relocation's, else the installation's hint), the Worker asks for its objects there (`FABRIKA_APPLICATION_LOCATION_HINT`). The object is bound first, so
  * oblaka numbers its migration `v0001` whatever else the application binds, and the tag never moves. With `assets`,
  * the Worker also gets the Workers Assets the deploy stages the mounts' files into (`SPA_ASSETS`). A release that
- * records a migration bookmark gets its version metadata, which names the version in the record (ADR-0069 §3).
+ * records a migration bookmark gets its version metadata, which names the version in the record (ADR-0069 §3). A Postgres
+ * environment's Worker binds its Hyperdrive config as `FABRIKA_DATABASE` and runs with Smart Placement (ADR-0065 §10):
+ * both are the platform's, so an authored one is refused. The config's id is `PENDING_HYPERDRIVE_ID` until
+ * `provision-database` writes the real one into the generated config.
  */
 const withApplicationRuntime = (
 	authored: Worker,
@@ -631,6 +700,14 @@ const withApplicationRuntime = (
 ): Worker => {
 	const application = applicationWorker(authored)
 	const flags = application.options.compatibility_flags ?? []
+	const database = runtime.database ?? null
+	for (const key of ['hyperdrive', 'placement'] as const) {
+		if (database !== null && application.options[key] !== undefined) {
+			throw new Error(
+				`cloudflare: application Worker \`${application.options.name}\` sets \`${key}\`, which the platform writes for an environment on Postgres`,
+			)
+		}
+	}
 	// Where the files bucket lies, so a new object is created beside the bucket it reads at every cold start.
 	const objectLocation = run.filesLocation ?? run.locationHint
 	const vars = {
@@ -642,6 +719,9 @@ const withApplicationRuntime = (
 		...application.options,
 		...(Object.keys(vars).length === 0 ? {} : { vars: { ...application.options.vars, ...vars } }),
 		...(assets ? { assets: { ...SPA_ASSETS } } : {}),
+		...(database === null
+			? {}
+			: { hyperdrive: [{ binding: CLOUDFLARE_DATABASE_BINDING, id: PENDING_HYPERDRIVE_ID }], placement: { mode: SMART_PLACEMENT.mode } }),
 		...(runtime.service !== null && !flags.includes(CTX_EXPORTS_FLAG) && !ctxExportsByDate(application.options.compatibility_date)
 			? { compatibility_flags: [...flags, CTX_EXPORTS_FLAG] }
 			: {}),
@@ -892,7 +972,45 @@ interface StepEnv {
 	readonly references: readonly NameReference[]
 	/** The account reads the foreign-reference checks of the run share, each made once. */
 	readonly foreignReads: ForeignReferenceReads
+	/** A Postgres environment's database, which `provision-database` provisions and binds; null on the object's SQLite. */
+	readonly database: StepDatabase | null
+	/** What the run shows at its end, after its steps (`CloudflareDeployResult.notices`). */
+	readonly notices: string[]
 	generatedConfigs: readonly GeneratedConfig[]
+}
+
+/** What `provision-database` provisions: the declared secret, the Hyperdrive config the Worker binds, and the migrations. */
+interface StepDatabase {
+	readonly declared: CloudflarePostgresDatabase
+	/** The holder `bounds.application.database` reads: the config's id, once written. */
+	readonly runtime: DatabaseRuntime
+	/**
+	 * The runtime slot `provision-database` wrote the config with, which `retire-database-role` leaves logging in, and
+	 * whether this deploy moved the config there (created it, or a rotation), when the other slot is not retired yet.
+	 */
+	readonly written: { runtimeRole: string | null; moved: boolean }
+	readonly migrations: DatabaseMigrations
+	/** The schema marker's installation: the host of the installation's IAM issuer, absent outside an installation. */
+	readonly installation: string | undefined
+}
+
+/**
+ * The application Worker's generated config, written again with the Hyperdrive config's id in place of
+ * `PENDING_HYPERDRIVE_ID`, as oblaka writes a config: what `wrangler deploy` reads in `deploy-worker`, which the bounds
+ * check there against the id.
+ */
+const withHyperdriveId = async (env: StepEnv, id: string): Promise<void> => {
+	const application = `${runRemoteEnv(env.run)}-${applicationWorker(env.worker).options.name}`
+	env.generatedConfigs = await Promise.all(env.generatedConfigs.map(async (generated) => {
+		if (generated.config.name !== application) return generated
+		const config = {
+			...generated.config,
+			hyperdrive: (generated.config.hyperdrive ?? []).map((entry) => entry.binding === CLOUDFLARE_DATABASE_BINDING ? { ...entry, id } : entry),
+		}
+		const content = `/**\n * File is auto generated DO NOT EDIT\n */\n${JSON.stringify(config, null, '\t')}\n`
+		await writeFile(resolve(env.dir, generated.path), content)
+		return { ...generated, config, content }
+	}))
 }
 
 /**
@@ -1104,6 +1222,48 @@ export const undeclaredSecrets = (config: CloudflareAppConfig, run: Pick<Cloudfl
 	return Object.keys(run.secrets).filter((name) => !declared.has(name)).sort()
 }
 
+/**
+ * What `deploy-worker` checks of the generated configs and the bundle before its first upload, none of which depends on
+ * the database or on the Hyperdrive config's id: the configs oblaka wrote (not the generation checked before the run: a
+ * stateful binding can emit differently twice), the declared buckets, the references to Workers outside the
+ * application, a prebuilt bundle's configs, the Worker the secrets belong to and, unless `literalAssets` is false, the
+ * assets directories. `provision-database` runs it before its migration too; the application's SPA assets are staged
+ * only in `deploy-worker`, so there (`stagedAssetsPending`) their directory is left to that step's own check.
+ */
+const assertDeployable = async (
+	env: StepEnv,
+	options: { readonly stagedAssetsPending: boolean; readonly literalAssets?: boolean },
+): Promise<void> => {
+	const { run, worker, dir } = env
+	const configs = env.generatedConfigs
+	assertGeneratedConfigs(configs, env.bounds)
+	if (env.platformResources === 'refuse') assertDeclaredBuckets(configs, env.resources)
+	if (env.platformResources === 'refuse' && !run.dryRun) {
+		assertRunning(run.signal)
+		await assertNoForeignReferences(env.foreignReads, nameReferences(configs, env.bounds), ownScripts(env), env.bounds)
+	}
+	if (configs.length === 0) return
+	const application = `${runRemoteEnv(run)}-${applicationWorker(worker).options.name}`
+	// Every config before the first upload, so a refused one leaves nothing half deployed.
+	const prebuilt = env.prebuilt
+	if (prebuilt !== null) {
+		for (const generated of configs) {
+			assertPrebuiltConfig(generated, dirname(resolve(dir, generated.path)), generated.config.name === application, prebuilt.main)
+		}
+	}
+	// Only the config's own Worker gets the secrets and the delay: without it, both would be dropped without a word.
+	const carries = Object.keys(env.versionSecrets).length > 0 || env.codeUpdateDelay !== null
+	if (carries && !configs.some((generated) => generated.config.name === application)) {
+		throw new Error(`cloudflare: no generated config is the Worker \`${application}\` its secrets and code update delay belong to`)
+	}
+	if (options.literalAssets === false || env.platformResources !== 'refuse') return
+	for (const generated of configs) {
+		const staged = generated.config.name === application && env.spaAssets !== null && env.prebuilt === null
+		if (staged && options.stagedAssetsPending) continue
+		await assertLiteralAssets(generated, dirname(resolve(dir, generated.path)))
+	}
+}
+
 const runStep = async (spec: CloudflareStep, env: StepEnv): Promise<void> => {
 	const { config, run, credentials, worker, dir, cf } = env
 	const { signal, dryRun } = run
@@ -1115,12 +1275,13 @@ const runStep = async (spec: CloudflareStep, env: StepEnv): Promise<void> => {
 				run.log(`  [dry-run] would run build: \`${build}\` in ${dir}`)
 			} else if (build !== undefined) {
 				assertRunning(signal)
+				const withheld = withheldFromBuild(env.database?.declared ?? null)
 				const result = await cf.runCommand({
 					command: 'sh',
 					args: ['-c', build],
 					cwd: dir,
-					env: buildEnvironment(run),
-					omitEnv: PLATFORM_CREDENTIAL_NAMES,
+					env: buildEnvironment(run, withheld),
+					omitEnv: withheld,
 					signal,
 				})
 				if (result.exitCode !== 0) throw commandError(`build (\`${build}\`)`, result)
@@ -1181,35 +1342,65 @@ const runStep = async (spec: CloudflareStep, env: StepEnv): Promise<void> => {
 			if (result.exitCode !== 0) throw commandError(`wrangler d1 migrations apply ${commandBinding}`, result)
 			return
 		}
+		case 'provision-database': {
+			const database = env.database
+			if (database === null) throw new Error('provision-database: the environment runs on no Postgres database')
+			// A migration cannot be taken back: every check `deploy-worker` makes of the configs and the bundle alone runs here
+			// first, so a deploy that would be refused there migrates nothing and writes no Hyperdrive config.
+			await assertDeployable(env, { stagedAssetsPending: true })
+			const written = await provisionDatabase({
+				appId: run.appId,
+				env: run.env,
+				roleScope: runRemoteEnv(run),
+				...(database.installation === undefined ? {} : { installation: database.installation }),
+				name: database.runtime.name,
+				secret: database.declared.provisioningSecret,
+				provisioningUrl: run.databaseProvisioningUrl,
+				migrations: database.migrations,
+				api: { accountId: credentials.accountId, apiToken: credentials.apiToken, fetch: cf.cloudflareApi },
+				provisioner: cf.databaseProvisioner ?? platformDatabaseProvisioner,
+				dryRun,
+				signal,
+				log: run.log,
+			})
+			if (written === null) return
+			database.runtime.hyperdrive.id = written.id
+			database.written.runtimeRole = written.runtimeRole
+			database.written.moved = written.moved
+			await withHyperdriveId(env, written.id)
+			return
+		}
+		case 'retire-database-role': {
+			const database = env.database
+			if (database === null) throw new Error('retire-database-role: the environment runs on no Postgres database')
+			const notice = await retireDatabaseStandby({
+				appId: run.appId,
+				roleScope: runRemoteEnv(run),
+				secret: database.declared.provisioningSecret,
+				provisioningUrl: run.databaseProvisioningUrl,
+				written: database.written,
+				provisioner: cf.databaseProvisioner ?? platformDatabaseProvisioner,
+				dryRun,
+				signal,
+				log: run.log,
+			})
+			if (notice !== null) env.notices.push(notice)
+			return
+		}
 		case 'deploy-worker': {
+			if (!dryRun && env.database !== null && env.database.runtime.hyperdrive.id === null) {
+				throw new Error('deploy-worker: no Hyperdrive config was written for the database; `provision-database` runs first')
+			}
 			for (const name of undeclaredSecrets(config, run)) {
 				run.log(`  the secret ${name} is stored for this environment but not named in pipeline.secrets, so the Worker does not get it`)
 			}
 			const configs = env.generatedConfigs
-			// The configs oblaka wrote, not the generation checked before the run: a stateful binding can emit differently twice.
-			assertGeneratedConfigs(configs, env.bounds)
-			if (env.platformResources === 'refuse') assertDeclaredBuckets(configs, env.resources)
-			if (env.platformResources === 'refuse' && !dryRun) {
-				assertRunning(signal)
-				await assertNoForeignReferences(env.foreignReads, nameReferences(configs, env.bounds), ownScripts(env), env.bounds)
-			}
+			await assertDeployable(env, { stagedAssetsPending: false, literalAssets: false })
 			if (configs.length === 0) {
 				await wranglerDeploy(env, dir, env.versionSecrets, env.prebuilt !== null, env.codeUpdateDelay)
 				return
 			}
 			const application = `${runRemoteEnv(run)}-${applicationWorker(worker).options.name}`
-			// Every config before the first upload, so a refused one leaves nothing half deployed.
-			const prebuilt = env.prebuilt
-			if (prebuilt !== null) {
-				for (const generated of configs) {
-					assertPrebuiltConfig(generated, dirname(resolve(dir, generated.path)), generated.config.name === application, prebuilt.main)
-				}
-			}
-			// Only the config's own Worker gets the secrets and the delay: without it, both would be dropped without a word.
-			const carries = Object.keys(env.versionSecrets).length > 0 || env.codeUpdateDelay !== null
-			if (carries && !configs.some((generated) => generated.config.name === application)) {
-				throw new Error(`cloudflare: no generated config is the Worker \`${application}\` its secrets and code update delay belong to`)
-			}
 			let applicationDir: string | undefined
 			for (const generated of deployOrder(configs)) {
 				const generatedDir = dirname(resolve(dir, generated.path))
@@ -1297,8 +1488,9 @@ export interface CloudflareDeployerOptions {
 	 * The application was built in the build sandbox (ADR-0086), and the config is the one its manifest describes: the
 	 * Worker's `main` is the bundle at `main` (absolute), which the deploy uploads with `wrangler deploy --no-bundle`. There
 	 * is no build or check step, and the SPA files are already staged. Only an application deploy (`refuse`) takes it.
+	 * `postgres` is where the build copied a Postgres environment's migrations.
 	 */
-	readonly prebuilt?: { readonly main: string }
+	readonly prebuilt?: { readonly main: string; readonly postgres?: PrebuiltMigrations }
 	/**
 	 * How late, in seconds, a platform component's own Worker lets its Durable Objects take up a deploy's code (the runner:
 	 * `RUNNER_ROLLOUT_GRACE_S`). Absent, the deployment takes wrangler's default (deferred 300 s in 4.170). Only a platform deploy (`allow`) takes
@@ -1369,6 +1561,12 @@ export interface CloudflareDeployRun {
 	/** The serving object and the listed objects Control records (ADR-0070 §9); absent, `application` and `rehearsal`. */
 	readonly applicationObjects?: ApplicationObjects
 	/**
+	 * A Postgres environment's provisioning URL, read from the application secret its config names
+	 * (`database.provisioningSecret`) through the run's values, never declared for the Worker. A credential: only
+	 * `provision-database` connects with it, and nothing logs it.
+	 */
+	readonly databaseProvisioningUrl?: string
+	/**
 	 * Where a relocation moved the files bucket, as Control records it (ADR-0070 §12): the application Worker binds
 	 * `<env>-<app>-files-<location>`. Absent (a local deploy, an environment never relocated), the bucket it was created with.
 	 */
@@ -1383,6 +1581,12 @@ export interface CloudflareDeployResult {
 	readonly env: string
 	readonly status: 'succeeded' | 'failed'
 	readonly steps: readonly DeployStepResult[]
+	/**
+	 * What needs the operator although the run went on: a rotation of the database credential that a later deploy, or
+	 * a statement by hand, finishes, or the warning of a step that never fails the run. The executor prints them after
+	 * the steps on stderr, so the run's log in the console and `fabrika control runs log` end with them.
+	 */
+	readonly notices?: readonly string[]
 }
 
 const servedContract = async (
@@ -1395,6 +1599,64 @@ const servedContract = async (
 	return read === null ? null : { contract: read, digest: contractDigest(read) }
 }
 
+/**
+ * The database an application deploy runs on: the config's `database`, read once and validated (checkout code), which must
+ * agree with what Control approved from its static read in both directions. Postgres needs a contract application on the
+ * object runtime and, for a release Control names, `servesPostgresDatabase`; a local deploy runs as this release.
+ */
+const deploymentDatabase = (config: CloudflareAppConfig, run: CloudflareDeployRun, application: boolean): CloudflarePostgresDatabase | null => {
+	const database = configDatabase(config.database, config.pipeline)
+	if (run.approved !== undefined && (run.approved.storage === 'postgres') !== (database !== null)) {
+		throw new Error(
+			database === null
+				? 'cloudflare: Control approved Postgres for this environment, and the config this deploy loaded declares no `database`'
+				: "cloudflare: the config declares a Postgres `database`, and Control approved none: Control reads it statically from the `fabrika.config.ts` at the application's root",
+		)
+	}
+	if (database === null) return null
+	if (!application) throw new Error('cloudflare: only a contract application on its Durable Object runtime runs on Postgres through Hyperdrive')
+	const release = run.approved?.framework
+	if (run.approved !== undefined && (release === undefined || !servesPostgresDatabase(release))) {
+		throw new Error(
+			`cloudflare: the application runs on Postgres, which an application on framework ${
+				release ?? '(a release Control does not name)'
+			} cannot run on Cloudflare; upgrade its framework`,
+		)
+	}
+	return database
+}
+
+/** The schema marker's installation (`<installation>/<app>@<env>`): the host of the installation's IAM issuer. */
+const markerInstallation = (run: CloudflareDeployRun): string | undefined => {
+	const issuer = managedValue(run.managedEnvironment, FABRIKA_IAM_ISSUER)
+	if (issuer === null || issuer === undefined) return undefined
+	let host = ''
+	try {
+		host = new URL(issuer).hostname
+	} catch {
+		host = ''
+	}
+	// A DNS name is at most 253 characters; the marker's installation component takes as many (`environmentMarker`).
+	if (!/^[A-Za-z0-9][A-Za-z0-9.-]{0,252}$/.test(host)) {
+		throw new Error(`cloudflare: the IAM issuer's host cannot name this installation in the database's environment marker`)
+	}
+	return host
+}
+
+/** Where `provision-database` reads the migrations: the build's copy, or a local deploy's checkout at the application's release. */
+const databaseMigrations = async (
+	prebuilt: CloudflareDeployerOptions['prebuilt'],
+	appDir: string,
+	cf: CloudflareCollaborators,
+): Promise<DatabaseMigrations> => {
+	if (prebuilt !== undefined) {
+		if (prebuilt.postgres === undefined) throw new Error("cloudflare: the build's output carries no migrations for the Postgres database")
+		return { app: prebuilt.postgres.app, framework: prebuilt.postgres.framework }
+	}
+	const framework = await (cf.frameworkMigrations ?? readFrameworkPostgresMigrations)(appDir)
+	return { app: { directory: resolve(appDir, APPLICATION_MIGRATIONS_DIR) }, framework: { migrations: framework } }
+}
+
 export const createCloudflareDeployer = (options: CloudflareDeployerOptions) => async (run: CloudflareDeployRun): Promise<CloudflareDeployResult> => {
 	const cf = options.collaborators ?? defaultCloudflareCollaborators
 	const loaded = await cf.loadConfig(run.cwd, run.configPath)
@@ -1404,6 +1666,10 @@ export const createCloudflareDeployer = (options: CloudflareDeployerOptions) => 
 	const platformResources = options.platformResources ?? 'refuse'
 	// Every remote name derives from it, so a malformed one stops the deploy before any name is.
 	if (!isNamePrefix(namePrefixOf(run))) throw new Error(`cloudflare: \`${namePrefixOf(run)}\` is not a resource-name prefix`)
+	// Before the declared values are read: a local deploy finds the account token under its name in the environment.
+	if (platformResources === 'refuse' && run.approved === undefined) {
+		assertNoAccountToken({ secrets: loaded.config.pipeline?.secrets ?? [], vars: loaded.config.pipeline?.vars ?? [] })
+	}
 	assertDeclaredSecrets(loaded.config, run, platformResources)
 	const served = await servedContract(cf, loaded.cwd, run.approved)
 	const contract = served?.contract ?? null
@@ -1422,13 +1688,26 @@ export const createCloudflareDeployer = (options: CloudflareDeployerOptions) => 
 			servesServices: framework !== undefined && servesServices(framework),
 		}
 	if (platformResources === 'refuse' && contract !== null) assertCloudflareContract(contract, gates)
+	// An older release's entry exports no object, and a Control older than the runner names no release (ADR-0062).
+	const objectRuntime = run.approved === undefined || (run.approved.framework !== undefined && runsInObject(run.approved.framework))
+	const database = deploymentDatabase(loaded.config, run, platformResources === 'refuse' && contract !== null && objectRuntime)
+	// ADR-0098 rule 8: the platform migrates the Postgres it provisions, so no contract owns it.
+	if (database !== null && contract?.database === 'owned') {
+		throw new Error('cloudflare: the contract owns its database (`database: owned`), which an application on Postgres through Hyperdrive cannot run')
+	}
+	// A private service is not served beside Postgres (ADR-0065 §10).
+	const [service] = Object.keys(contract?.services ?? {})
+	if (database !== null && service !== undefined) {
+		throw new Error(`cloudflare: the contract declares the private service \`${service}\`, which an environment on Postgres does not run yet`)
+	}
 	// Read once, before `resources()` runs the checkout's code again: nothing below reads the config's schema.
 	const schema = configSchema(loaded.config)
 	assertContractSchema(schema, contract, platformResources)
 	const authored = runnerWorkerGraph(loaded.config.resources({ env: run.env, domain: run.domain }))
 	// Only a release Control named pins the entry or serves ops; a local deploy names none and keeps its authored `main`.
 	const release = run.approved?.framework
-	const opsRelease = release !== undefined && servesOps(release)
+	// A Postgres environment has no ops channel (ADR-0065 §10); its migrations run in `provision-database`, before the Worker deploys.
+	const opsRelease = release !== undefined && servesOps(release) && database === null
 	// Fabrika's own components compose their own proxies; every application gets the platform's. Without a domain no
 	// Custom Domain carries the ops channel, so the proxy gets no ops row (ADR-0069).
 	const proxied = platformResources === 'refuse' && served !== null
@@ -1436,8 +1715,6 @@ export const createCloudflareDeployer = (options: CloudflareDeployerOptions) => 
 		: authored
 	if (platformResources === 'refuse') assertNoFrameworkVariables(loaded.config, applicationWorker(proxied), run)
 	const connectors = platformResources === 'refuse' ? connectorBindings(contract) : {}
-	// An older release's entry exports no object, and a Control older than the runner names no release (ADR-0062).
-	const objectRuntime = run.approved === undefined || (run.approved.framework !== undefined && runsInObject(run.approved.framework))
 	if (options.prebuilt !== undefined && platformResources !== 'refuse') throw new Error('cloudflare: only an application deploy is prebuilt')
 	if (options.codeUpdateDelay !== undefined && platformResources === 'refuse') {
 		throw new Error("cloudflare: an application Worker deploys at the platform's code update delay")
@@ -1448,8 +1725,11 @@ export const createCloudflareDeployer = (options: CloudflareDeployerOptions) => 
 	const alarms = release !== undefined && servesAlarms(release)
 	const version = release !== undefined && recordsMigrationBookmark(release)
 	const services = release !== undefined && servesServices(release)
+	const databaseRuntime: DatabaseRuntime | null = database === null
+		? null
+		: { name: hyperdriveConfigName(namePrefixOf(run), { app: run.appId, env: run.env }), hyperdrive: { id: null } }
 	const runtime = platformResources === 'refuse' && contract !== null && objectRuntime
-		? applicationRuntime(run, contract, entry, alarms, version, services)
+		? { ...applicationRuntime(run, contract, entry, alarms, version, services), database: databaseRuntime }
 		: null
 	const managed = withManagedEnvironment(loaded.config, proxied, run, contractEnvironment(run.managedEnvironment, served))
 	const identified = platformResources === 'refuse'
@@ -1461,6 +1741,23 @@ export const createCloudflareDeployer = (options: CloudflareDeployerOptions) => 
 	const spaAssets = mounts.length > 0 && applicationWorker(connected).options.assets === undefined ? { mounts, root: loaded.cwd } : null
 	const composed = runtime === null ? connected : withApplicationRuntime(connected, run, runtime, opsRelease, spaAssets !== null)
 	const worker = platformResources === 'refuse' ? withObservability(withoutProcessEnvironment(composed), run.traceSampling) : composed
+	if (database !== null) {
+		// Refused before any step, as a declared secret without a value is (`assertDeclaredSecrets`).
+		if (!run.dryRun && (run.databaseProvisioningUrl === undefined || run.databaseProvisioningUrl === '')) {
+			throw new Error(
+				`cloudflare: the application secret \`${database.provisioningSecret}\` (\`database.provisioningSecret\`) is not set for environment \`${run.env}\`; set it in the console before deploying`,
+			)
+		}
+		const application = applicationWorker(worker)
+		assertProvisioningCredentialKept({
+			secret: database.provisioningSecret,
+			provisioningUrl: run.databaseProvisioningUrl,
+			secrets: run.secrets,
+			vars: run.vars,
+			workerVars: application.options.vars ?? {},
+			bindings: Object.keys(application.options.bindings ?? {}),
+		})
+	}
 	const dir = workerDir(loaded.config, loaded.cwd)
 	const bounds: DeploymentBounds = {
 		env: run.env,
@@ -1508,6 +1805,7 @@ export const createCloudflareDeployer = (options: CloudflareDeployerOptions) => 
 				root: resolve(run.cwd),
 				regeneratesEntry: runtime !== null && runtime.entry !== null,
 				tables: Object.keys(run.approved.contract.tables).length > 0,
+				postgres: database !== null,
 			}
 			: null,
 		spaAssets,
@@ -1520,10 +1818,20 @@ export const createCloudflareDeployer = (options: CloudflareDeployerOptions) => 
 			managedValue(run.managedEnvironment, FABRIKA_IAM_ISSUER) ?? '',
 			run.signal,
 		),
+		database: databaseRuntime === null || database === null
+			? null
+			: {
+				declared: database,
+				runtime: databaseRuntime,
+				written: { runtimeRole: null, moved: false },
+				migrations: await databaseMigrations(options.prebuilt, loaded.cwd, cf),
+				installation: markerInstallation(run),
+			},
+		notices: [],
 		generatedConfigs: [],
 	}
-	const result = await runSteps(buildPlan(loaded.config, worker, env.checks), run, (step) => runStep(step, env))
-	return { appId: run.appId, env: run.env, ...result }
+	const result = await runSteps(buildPlan(loaded.config, worker, env.checks, env.database !== null), run, (step) => runStep(step, env))
+	return { appId: run.appId, env: run.env, ...result, ...(env.notices.length === 0 ? {} : { notices: [...env.notices] }) }
 }
 
 /** The SPA files `stageLocalAssets` staged for a local run: the mounts it copied, in the order a deploy stages them. */

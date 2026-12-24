@@ -7,6 +7,7 @@ import { z } from 'zod'
 import { type AppAgentSkill, readAppAgentSkill, renderAgentsFile } from '../packages/app/src/agent-skill'
 import { PUBLISH_FLOORS } from '../packages/control/src/approval/floors'
 import { MIGRATION_BOOKMARK_SINCE } from '../packages/provider-cloudflare/src/migration-bookmark-gate'
+import { POSTGRES_DATABASE_SINCE, STORAGE_FIELD_SINCE } from '../packages/provider-cloudflare/src/postgres-gate'
 import { SERVICES_SINCE } from '../packages/provider-cloudflare/src/service-gate'
 import { checkConsumerDeclarations, declarationManifest, emitDeclarations, shipsDeclarations, tsconfigTypes } from './declarations'
 
@@ -321,6 +322,30 @@ export const SERVICE_CLASS_MARKERS: readonly { readonly path: string; readonly t
 	{ path: 'packages/app/src/build.ts', text: 'export const { FabrikaService, FabrikaServiceEgress } = serviceClasses(approvedContract)' },
 ]
 
+/**
+ * What the framework source holds when it ships the Postgres runtime on Cloudflare (ADR-0065 §10): the published
+ * `@fabrika/app/cloudflare-postgres` entry and the job object it exports. From the gate the deploy binds `FABRIKA_DATABASE` instead of running on the object's
+ * SQLite, so a release without these would deploy a Worker that ignores its database.
+ */
+export const POSTGRES_RUNTIME_MARKERS: readonly { readonly path: string; readonly text: string }[] = [
+	{ path: 'packages/app/package.json', text: '"./cloudflare-postgres"' },
+	{ path: 'packages/app/src/cloudflare-postgres.ts', text: 'export class FabrikaJobObject' },
+]
+
+/**
+ * What the platform source holds when it reads the storage field (ADR-0065 §10), the first release of the Postgres road:
+ * Control's access snapshot and the Cloudflare runner job parse `storage: 'postgres'` and the provisioning secret's name,
+ * and Control refuses a candidate whose storage differs from the publication. A platform rolled back from the Postgres
+ * gate needs all three to keep the snapshots the gate's release wrote and to deploy nothing onto SQLite.
+ */
+export const STORAGE_FIELD_MARKERS: readonly { readonly path: string; readonly text: string }[] = [
+	{ path: 'packages/control/src/approval/snapshot.ts', text: "storage: z.literal('postgres').optional()" },
+	{ path: 'packages/control/src/approval/snapshot.ts', text: 'provisioningSecret: z.string().regex(' },
+	{ path: 'packages/control/src/approval/publish.ts', text: 'assertStorageKept(candidate, published' },
+	{ path: 'packages/provider-cloudflare/src/runner-protocol.ts', text: "storage: z.literal('postgres').optional()" },
+	{ path: 'packages/provider-cloudflare/src/runner-protocol.ts', text: 'provisioningSecret: z.string().regex(' },
+]
+
 /** Reads a file of one source tree by its repository path; null when the tree has no such file. */
 export type SourceReader = (path: string) => Promise<string | null>
 
@@ -401,6 +426,59 @@ export const assertServicesGate = (input: GateInput): Promise<void> =>
 		{ name: 'services gate', constant: 'SERVICES_SINCE', what: "the private service's classes", markers: SERVICE_CLASS_MARKERS },
 		input,
 	)
+
+/**
+ * From `servesPostgresDatabase`' gate the deploy provisions a Postgres environment and binds its Hyperdrive config, and
+ * Control approves Postgres only for a release at or above it, so the release must ship the runtime that reads the
+ * binding (review blocker of the Hyperdrive work: a version check that let through a release without the code).
+ */
+export const assertPostgresGate = async (input: GateInput): Promise<void> => {
+	// As the storage field gate: a release above the gate is validated after the gate's release, so its tag missing means
+	// the version check would let through releases whose predecessor at the gate was never tagged with the runtime.
+	if (input.gateSource === null && compareVersions(input.version, input.gate, 'Postgres gate') > 0) {
+		throw new Error(
+			`${input.tag} is above the Postgres gate ${input.gate}, but no release is tagged at it.\nTag the Postgres runtime first, or move POSTGRES_DATABASE_SINCE up.`,
+		)
+	}
+	// A release below the gate that holds the runtime writes the storage field one release early: the release before it, a
+	// rollback's target, may not read the field yet.
+	if (compareVersions(input.version, input.gate, 'Postgres gate') < 0) {
+		const missing = await missingMarkers(POSTGRES_RUNTIME_MARKERS, input.source)
+		if (missing.length < POSTGRES_RUNTIME_MARKERS.length) {
+			throw new Error(
+				`${input.tag} is below the Postgres gate ${input.gate}, but its framework source already holds the Postgres runtime on Cloudflare.\nTag this source as v${input.gate}, or move POSTGRES_DATABASE_SINCE to the release that ships it.`,
+			)
+		}
+	}
+	await assertReleaseGate(
+		{ name: 'Postgres gate', constant: 'POSTGRES_DATABASE_SINCE', what: 'the Postgres runtime on Cloudflare', markers: POSTGRES_RUNTIME_MARKERS },
+		input,
+	)
+}
+
+/**
+ * The storage field ships one release before the Postgres gate, so a platform rolled back from the gate's release still
+ * parses what it wrote and refuses to move a Postgres environment onto SQLite. `postgresGate` must sort strictly above
+ * `input.gate`, and a release above the gate needs its tag (`gateSource` null there means untagged); the rest is a release
+ * gate like the others: a release at or above `STORAGE_FIELD_SINCE` reads the field, and so does the gate's tag. Together they hold for every release a rollback from the gate reaches.
+ */
+export const assertStorageFieldGate = async (input: GateInput & { readonly postgresGate: string }): Promise<void> => {
+	if (compareVersions(input.gate, input.postgresGate, 'storage field gate') >= 0) {
+		throw new Error(
+			`the storage field gate ${input.gate} is not below the Postgres gate ${input.postgresGate}: a platform rolled back from the Postgres release must already read the storage field.\nTag the storage field in an earlier release, and set STORAGE_FIELD_SINCE to it.`,
+		)
+	}
+	// A release above the gate is validated after the gate's release: its tag missing means the rollback target lacks the field.
+	if (input.gateSource === null && compareVersions(input.version, input.gate, 'storage field gate') > 0) {
+		throw new Error(
+			`${input.tag} is above the storage field gate ${input.gate}, but no release is tagged at it.\nTag the storage field first, or move STORAGE_FIELD_SINCE and POSTGRES_DATABASE_SINCE up.`,
+		)
+	}
+	await assertReleaseGate(
+		{ name: 'storage field gate', constant: 'STORAGE_FIELD_SINCE', what: 'the reading of the storage field', markers: STORAGE_FIELD_MARKERS },
+		input,
+	)
+}
 
 /** A file of this checkout, or null when it has none. */
 const checkoutSource: SourceReader = async (path) => {
@@ -1609,6 +1687,21 @@ const main = async (): Promise<void> => {
 			gate: SERVICES_SINCE,
 			source: checkoutSource,
 			gateSource: options.version === SERVICES_SINCE ? null : await gateTagSource(SERVICES_SINCE),
+		})
+		await assertStorageFieldGate({
+			tag: options.tag,
+			version: options.version,
+			gate: STORAGE_FIELD_SINCE,
+			postgresGate: POSTGRES_DATABASE_SINCE,
+			source: checkoutSource,
+			gateSource: options.version === STORAGE_FIELD_SINCE ? null : await gateTagSource(STORAGE_FIELD_SINCE),
+		})
+		await assertPostgresGate({
+			tag: options.tag,
+			version: options.version,
+			gate: POSTGRES_DATABASE_SINCE,
+			source: checkoutSource,
+			gateSource: options.version === POSTGRES_DATABASE_SINCE ? null : await gateTagSource(POSTGRES_DATABASE_SINCE),
 		})
 	}
 	if (options.command === 'validate' || options.command === 'pack') {

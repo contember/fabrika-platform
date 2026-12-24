@@ -2,6 +2,7 @@ import type { AuthContext } from '@fabrika/auth'
 import { CONTROL_ACTIONS, type DataBackupScheduleDto, type SetDataBackupScheduleInput } from '@fabrika/control-contract'
 import { toBackupScheduleDto } from '../backups'
 import type { ControlRepositories } from '../db'
+import { refuseOperatorDatabase } from './data-operation-result'
 import { fail } from './domain'
 import { canAtCoordinates, runActor } from './runs'
 
@@ -18,9 +19,13 @@ export async function requireDataEnvironment(c: DataEnvironmentContext, action: 
 	}
 }
 
-/** Opting out stops the daily backup only; a migration still records its restore point (ADR-0070 §8). */
+/**
+ * Opting out stops the daily backup only; a migration still records its restore point (ADR-0070 §8). Opting in is refused
+ * on an operator's Postgres: no schedule backs it up, so the answer would promise a backup nobody takes.
+ */
 export async function setBackupScheduleUseCase(c: DataEnvironmentContext, input: SetDataBackupScheduleInput): Promise<DataBackupScheduleDto> {
 	await requireDataEnvironment(c, CONTROL_ACTIONS.DATA_MANAGE, input.appId, input.env)
+	if (input.daily) await refuseOperatorDatabase(c.repositories, input.appId, input.env)
 	const schedule = await c.repositories.backups.setSchedule(input.appId, input.env, input.daily, runActor(c.auth))
 	await c.auth.audit({
 		action: 'data.backups.schedule',

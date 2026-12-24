@@ -159,12 +159,18 @@ proxy. A manifest with no proxy target needs no domain.
 \`apps environments suspend\` takes an environment offline in an incident, such as a compromised or leaked application.
 Behind a Zerops namespace proxy every request to it answers 503 once the republished proxy is live, which takes the
 minutes of a proxy build; \`namespaces get\` follows it. A namespace pinned to an older proxy source is refused with the
-re-pin to run first. On Cloudflare the environment's object goes into maintenance \`closed\`. \`resume\` restores the
-routing it had, or on Cloudflare the maintenance mode it was in. Neither stops the application's service, nor
-revokes a key. Repeating either is a retry.
+re-pin to run first. On Cloudflare the environment's object goes into maintenance \`closed\`; one on Postgres through
+Hyperdrive gets \`FABRIKA_SUSPENDED\` on its Worker instead, and the command returns once Cloudflare serves that version.
+\`resume\` restores the routing it had, or on Cloudflare the maintenance mode it was in, or removes the switch. Neither
+stops a Zerops service, nor revokes a key. Repeating either is a retry.
 
 \`apps environments delete\` deletes an environment's registration: its settings, the keys and credentials the
-platform handed it, its list of backups. It deletes nothing at the provider. On Zerops the environment reserves the
+platform handed it, its list of backups. Of what the provider holds it deletes only a credential the platform wrote
+there: on Cloudflare, an environment on Postgres loses its Hyperdrive config, which holds the runtime role's password,
+and only once its Workers are gone; while one still exists the delete is refused with the \`wrangler delete\` to run
+first. The delete prints a \`removed\` line per resource it deleted and a \`kept\` line per one it left (the database's
+schema and roles, which it never touches). It deletes no Worker and no service, and is refused while a deploy of the
+environment holds it or still runs. On Zerops the environment reserves the
 names of its services; the delete first asks the provider whether each one still exists, then releases the names and
 deletes in one step, and prints one \`released\` line per name, then \`deleted\`. While any still exists it is refused,
 naming it: delete it at the provider first. Only for an environment holding such names, a read-back that fails or a run
@@ -983,10 +989,16 @@ const runEnvironments = async (
 	throw new Error(`Unknown \`control apps environments\` verb: ${verb ?? '(missing)'}`)
 }
 
-/** One `released` line per resource name the delete freed (none from an older Control, which answers none), then `deleted`. */
+/**
+ * One `released` line per resource name the delete freed, one `removed` line per thing the provider deleted of the
+ * environment and one `kept` line per thing it left for the operator (each with how to remove it), then `deleted`. An
+ * older Control answers none of them.
+ */
 const deletedEnvironmentLines = (target: { readonly appId: string; readonly env: string }, result: DeleteAppEnvResponse): string =>
 	[
 		...(result.released ?? []).flatMap((entry) => entry.resourceKeys.map((key) => `released\t${entry.namespaceId}\t${key}`)),
+		...(result.removed ?? []).map((line) => `removed\t${line}`),
+		...(result.kept ?? []).map((line) => `kept\t${line}`),
 		`deleted\t${target.appId}\t${target.env}`,
 	].join('\n')
 

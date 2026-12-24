@@ -293,6 +293,33 @@ request path from that directory as it is (`/admin/app.js` is `admin/app.js` the
 only for a root mount, or for mounts whose directories nest like their prefixes; it needs `binding: 'ASSETS'` and
 `run_worker_first: true`.
 
+### On Postgres through Hyperdrive
+
+An application on Cloudflare keeps its data in its Durable Object's SQLite unless its config names a Postgres database,
+which its operator runs and Cloudflare Hyperdrive reaches: the config above with one more property,
+`defineApp({ id: 'tasks', database: { kind: 'postgres', provisioningSecret: 'TASKS_DATABASE_URL' } })`.
+
+Write `database` in the root `fabrika.config.ts` as this literal, directly or through a `const`: Control, the checker and
+the build read it without running the file, and refuse a form they cannot settle (a spread, a computed key,
+`process.env`, another key). `provisioningSecret` names the application secret that holds the provisioning URL, which the
+human sets in Control per environment as a secret, never a variable, and which no `pipeline.secrets` or `pipeline.vars`
+names. The URL connects directly (no pooler) as a role that may create roles, with `sslmode=require`, `verify-ca` or
+`verify-full`, and a password of at least 20 characters. Each environment has a database of its own. `package.json` pins
+`@fabrika/app` at `0.9.0-dev.113` or later.
+
+The deploy builds with `fabrika app build --provider=cloudflare --database=postgres`, migrates the environment's database
+before the Worker goes live, and binds the Worker to a Hyperdrive config of its own; declare none of it. The migrations
+are Postgres (`table-and-migration.md`), and the tests and codegen run on Postgres as on Zerops: the build runs
+`fabrika db migrate` and `fabrika db codegen --verify` on a throwaway database, so a version whose generated schema does
+not match its migrations does not deploy. That database has only the extensions PostgreSQL installs itself, so a
+migration that needs another one (`vector`, `citext`) does not deploy. The storage is chosen once: a commit that adds or
+removes `database` on an environment that may have served is refused.
+
+The migrations run in the deploy's `provision-database` step, before the new Worker deploys. When a later step fails,
+`deploy-worker` included, the previous Worker keeps serving on the migrated schema, so every migration stays compatible
+with the release that is running, as on Zerops: add a column before code reads it, and drop one only after a release
+that no longer reads it is live.
+
 ## The SPA (added when the application has one)
 
 The SPA is React, built from the screens and hooks of the framework: `@fabrika/app/react` runs the typed client's

@@ -8,11 +8,13 @@ import {
 	FABRIKA_OPS_KEY_DIGESTS,
 	FABRIKA_PROXY_SECRET,
 	FABRIKA_PUSH_KEYS,
+	FABRIKA_SUSPENDED,
 	FABRIKA_TOKEN_KEYS,
 	isFrameworkVariableName,
 	MANAGED_VARIABLE_NAMES,
 	type OpsMode,
 	parseManagedEnvironment,
+	SUSPENDED_VALUE,
 } from '@fabrika/auth-core'
 import type { RunLogLine } from '@fabrika/control-contract'
 import { OPERATIONS_MANAGED_ENVIRONMENT_KEYS, operationsManagedEnvironment } from '@fabrika/operations-contract/ingest'
@@ -590,6 +592,22 @@ const assertDeclaredSecretsSet = async (
 	)
 }
 
+/**
+ * An environment on Postgres keeps its provisioning URL in the application secret the approved config names
+ * (`ProviderApprovedAccess.provisioningSecret`). A variable of that name is refused before any provider step: variables
+ * reach the build and are no secrets, so the URL would leave the deploy. Control checks the candidate's access before it
+ * publishes, and the approved access again before the provider. The runner refuses such a job too. A missing secret is the provider's to refuse. Names only, never a value.
+ */
+const assertProvisioningSecretKept = (access: ProviderApprovedAccess | undefined, env: string, vars: Readonly<Record<string, string>>): void => {
+	const name = access?.provisioningSecret
+	if (name === undefined) return
+	if (Object.hasOwn(vars, name)) {
+		throw new Error(
+			`environment \`${env}\` has a variable \`${name}\`, the name its database's provisioning URL is read from (\`database.provisioningSecret\`): the URL is a credential, and variables reach the build; delete the variable and set \`${name}\` as a secret`,
+		)
+	}
+}
+
 /** The row reached a terminal state before this invocation's write: nothing is left for it to do. */
 class RunSettled extends Error {}
 
@@ -1109,6 +1127,9 @@ async function deployUnder(
 				...(sourceBinding === undefined ? {} : { sourceBinding }),
 				...(sandbox === null ? {} : { workspaceBaseline: sandbox.baseline }),
 				validateAccess: async (access, row) => {
+					// Before the candidate publishes: a published snapshot is what the proxy and IAM serve, so a run refused after
+					// publication would already have changed the environment's access.
+					assertProvisioningSecretKept(access, row.env, await resolveVars(deps.repositories.registry, app.id, row.env))
 					// Publishing is what routes a member, so it is refused like a registry write that would take a sibling's host.
 					await assertNamespaceHostsFree(deps, row.namespace_id, await publishedRouting(deps.repositories, row, access, sandbox))
 					if (deps.provider.validateAccess === undefined) return
@@ -1172,6 +1193,9 @@ async function deployUnder(
 		// Resolved here rather than at the provider call, so a reserved secret name fails before any effect.
 		const secrets = await resolveSecrets(deps, app.id, appEnv)
 		assertUnmanagedNames('secret', app.id, Object.keys(secrets))
+		// Checked again here: a deploy that publishes nothing (a dry run, a redeploy of the published snapshot) reached no
+		// publication, and a variable may have been set since.
+		assertProvisioningSecretKept(registration.environment.access, appEnv.env, vars)
 		const managedEnvironment: Record<string, string | null> = {
 			[FABRIKA_RELEASE]: null,
 			[FABRIKA_IAM_ISSUER]: null,
@@ -1279,6 +1303,11 @@ async function deployUnder(
 		// Only an environment with a domain, at a release the provider serves the ops channel at, gets the digests (ADR-0069);
 		// `null` removes them after a downgrade.
 		const approvedAccess = registration.environment.access
+		// A suspension the provider's switch keeps (`ProviderSuspension`) survives the deploy: it writes the switch again, read
+		// under this run's lease, which the suspension takes too. An executor older than the name refuses the job instead of
+		// deploying the environment back online. `null` removes it from every other environment.
+		const switched = approvedAccess !== undefined && deps.provider.suspension?.covers(approvedAccess) === true
+		managedEnvironment[FABRIKA_SUSPENDED] = switched && approvedRow.suspended_at !== null ? SUSPENDED_VALUE : null
 		const hasDomain = appEnv.domain !== null && appEnv.domain !== ''
 		const opsChannel = !dryRun && hasDomain && approvedAccess !== undefined && deps.provider.opsChannel?.(approvedAccess) === true
 		// Once a provider accepts this deploy, the keys it hands are bound to its domain, and Control presents them nowhere else.
@@ -1309,7 +1338,13 @@ async function deployUnder(
 					+ `Let the ${operation} finish, then deploy the change on its own`,
 			)
 		}
-		if (deletingFiles.length > 0 && deps.provider.dataOperations !== undefined && !barrierInstalled) {
+		// Postgres through Hyperdrive (ADR-0065 §10): the cluster is its operator's, who backs it up. Control takes no backup of it,
+		// through the migration phase or the provider, and the approval of the data change is the guard on a protected one.
+		const operatorBackups = approvedAccess?.storage === 'postgres'
+		if (deletingFiles.length > 0 && operatorBackups) {
+			runLogs.log(`${named} may change stored data; the environment's Postgres is its operator's, who keeps its backups: Control takes none before it`)
+		}
+		if (deletingFiles.length > 0 && !operatorBackups && deps.provider.dataOperations !== undefined && !barrierInstalled) {
 			// Under the run's lease, after any earlier run of the environment settled: no other deploy of it creates data now.
 			const occupied = await environmentOccupied(deps, registration.environment, invocation.work.signal)
 			if (occupied !== null) {
@@ -1331,7 +1366,9 @@ async function deployUnder(
 				`${named} may change stored data and runs without a restore point: no deploy of this environment succeeded before, and the provider confirms that it holds no Worker and no storage of it`,
 			)
 		}
-		const backupBeforeMigrations = deletingFiles.length === 0 || deps.provider.dataOperations !== undefined ? null : { migrations: deletingFiles }
+		const backupBeforeMigrations = deletingFiles.length === 0 || operatorBackups || deps.provider.dataOperations !== undefined
+			? null
+			: { migrations: deletingFiles }
 		const sandboxKey = sandbox === null || dryRun ? null : await sandboxHostKey(deps, sandbox.namespaceId)
 		// Parsed once, before any provider effect: a provider writes what it is handed and checks none of it again.
 		const handed = parseManagedEnvironment(managedEnvironment)

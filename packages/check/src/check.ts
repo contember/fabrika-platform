@@ -5,7 +5,7 @@ import { readdir, readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { type AstNode, type ParsedModule, parseModule, walk } from './ast'
 import { contractModules, ownsDatabase, readContractModule } from './contract'
-import { applicationDialect } from './dialect'
+import { applicationTarget } from './dialect'
 import { compareFindings, type Finding, reporter } from './finding'
 import { ModuleGraph } from './graph'
 import {
@@ -26,7 +26,7 @@ import { ReaderProblems } from './reader/problems'
 import { readTablesValue } from './reader/tables'
 import { type ModuleReference, moduleReferences } from './references'
 import { type ImportMappings, readImportMappings } from './resolution'
-import { checkCloudflareContract } from './rules/cloudflare'
+import { checkCloudflareContract, cloudflareDatabaseRefusal, cloudflareOwnedDatabaseRefusal } from './rules/cloudflare'
 import { checkContractCompiles } from './rules/compile'
 import { checkContractRead } from './rules/contract'
 import { checkFrameworkWrite, trustedBindings } from './rules/framework'
@@ -369,6 +369,10 @@ export const checkApplication = async (input: CheckInput): Promise<Finding[]> =>
 	findings.push(...contractRead)
 	for (const module of contract === undefined ? [] : contractModules(graph, contract)) findings.push(...checkClientIdentity(module, graph))
 	findings.push(...checkContractCompiles(tree.files, literal.length === 0 && trust.length === 0 && contractRead.length === 0))
+	// Where the application runs and on which database, as Control reads it from the same file to approve and deploy it.
+	const target = applicationTarget(tree.files)
+	if (target.unreadable !== undefined) findings.push(cloudflareDatabaseRefusal(target.unreadable))
+	if (owned && target.cloudflare && target.dialect === 'postgres') findings.push(cloudflareOwnedDatabaseRefusal())
 	if (owned) return findings.sort(compareFindings)
 
 	findings.push(...checkMigrationNames(checkedPaths))
@@ -378,12 +382,13 @@ export const checkApplication = async (input: CheckInput): Promise<Finding[]> =>
 	const declaredTables = tables !== undefined && literal.length === 0 ? readTablesValue(graph, tables, new ReaderProblems()) : null
 	const artifact = read?.ok === true ? compiledArtifact(read.contract, declaredTables) : null
 	findings.push(...contractDependentFindings(dependent, artifact === null ? null : compiledReach(artifact)))
-	const dialect = applicationDialect(tree.files)
+	const dialect = target.dialect
 	if (artifact !== null) {
 		findings.push(...checkMigrationClassification(tree.files, artifact.app, declaredTables === null ? [] : accessTables(declaredTables), dialect))
 	}
-	if (dialect === 'sqlite') {
-		if (artifact !== null) findings.push(...checkCloudflareContract(artifact))
+	if (target.cloudflare && artifact !== null) findings.push(...checkCloudflareContract(artifact, dialect))
+	// The Durable Object's SQLite only: Postgres through Hyperdrive takes the Postgres rules, and its backups are the cluster operator's.
+	if (target.cloudflare && dialect === 'sqlite') {
 		findings.push(...checkCurrentTimestampDefaults(tree.files))
 		findings.push(...checkSqliteFrameworkNames(tree.files))
 		findings.push(...checkSqliteViewTriggers(tree.files))

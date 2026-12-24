@@ -57,4 +57,7 @@ bun run docker:smoke    # the real build sandbox: the user switch, /proc, the ne
   Bounded, shape-checked, deleted after reading; a bad one fails the run and its contents never reach a log.
 - Reject a second run while one is active.
 - Keep `wrangler` available globally in the image.
+- Keep PostgreSQL 18's server binaries in the image, at `/usr/lib/postgresql/18/bin`: the build of an application on
+  Postgres checks its schema on a throwaway cluster the build user runs (`withThrowawayPostgres` of
+  `@fabrika/provider-cloudflare`), and fails without them. The major is `THROWAWAY_POSTGRES_MAJOR` there; change both together.
 - Copy every local workspace dependency into the slim Docker workspace.

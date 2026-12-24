@@ -75,12 +75,13 @@ export interface ProviderApprovedAccess {
 	readonly framework?: string
 	/**
 	 * The approved snapshot's storage: `postgres` when the application keeps its data in Postgres instead of its
-	 * provider's default. Absent otherwise. No provider acts on it yet.
+	 * provider's default. Absent otherwise.
 	 */
 	readonly storage?: 'postgres'
 	/**
 	 * With `postgres`: the name of the application secret that holds the provisioning URL (`database.provisioningSecret`),
-	 * read statically from the config Control approved. Absent otherwise. No provider acts on it yet.
+	 * read statically from the config Control approved. The deploy reads the URL from that secret only, so no variable of
+	 * that name may exist, and the build never receives one. Absent otherwise.
 	 */
 	readonly provisioningSecret?: string
 }
@@ -396,6 +397,38 @@ export interface ProviderManagedCredentialsInput {
  */
 export interface ProviderManagedCredentials {
 	write(input: ProviderManagedCredentialsInput): Promise<void>
+}
+
+/** The environment a suspension switch acts on, and the signal that bounds its calls. */
+export interface ProviderSuspensionInput {
+	readonly environment: ProviderEnvironment
+	readonly signal: AbortSignal
+}
+
+/** What the provider confirmed of a switch it set: the version that serves every request now, with the switch as set. */
+export interface ProviderSuspensionConfirmation {
+	readonly version: string
+}
+
+/**
+ * Takes an environment offline where neither a namespace proxy nor its object's maintenance can: a switch the
+ * environment's own runtime reads (on Cloudflare, `FABRIKA_SUSPENDED` on the Worker of an environment on Postgres through
+ * Hyperdrive, ADR-0065 §10). Control records the suspension, then sets the switch, and reports the environment offline
+ * only on the provider's confirmation; a deploy of a suspended environment writes the switch again
+ * (`FABRIKA_SUSPENDED` among the managed variables).
+ */
+export interface ProviderSuspension {
+	/** Whether an environment at this approved access is taken offline by this switch rather than its object's maintenance. */
+	covers(access: ProviderApprovedAccess): boolean
+	/** Why this switch cannot take an environment it covers offline (its application's release), or null when it can. */
+	refusal(access: ProviderApprovedAccess): string | null
+	/**
+	 * Sets the switch on the version the environment runs and confirms that a version holding it serves every new request
+	 * and runs every job; throws, naming what it could not confirm, otherwise. Repeating it is harmless.
+	 */
+	set(input: ProviderSuspensionInput & { readonly suspended: boolean }): Promise<ProviderSuspensionConfirmation>
+	/** Whether the version that serves the environment holds the switch: false when none exists; throws when the provider cannot tell. */
+	read(input: ProviderSuspensionInput): Promise<boolean>
 }
 
 /** One way a service of an environment is reachable past the environment's proxy, in words an operator acts on. */
@@ -1032,6 +1065,17 @@ export interface ProviderBackups {
 }
 
 /**
+ * `ControlProvider.removeEnvironment`'s answer, each item named for a person: `running`, what of the environment still
+ * runs and keeps the delete waiting; `none`, the provider wrote nothing of the kind for this environment (Cloudflare: one
+ * on SQLite), so its removal deletes nothing and waits for no run; otherwise what it deleted and what it left, with how
+ * the operator removes that.
+ */
+export type ProviderEnvironmentRemoval =
+	| { readonly state: 'running'; readonly running: string }
+	| { readonly state: 'none' }
+	| { readonly state: 'removed'; readonly removed: readonly string[]; readonly kept: readonly string[] }
+
+/**
  * The control-plane capability bundle selected statically by one composition root.
  *
  * Core owns no provider registry. The selected provider validates registration envelopes and owns
@@ -1066,6 +1110,8 @@ export interface ControlProvider {
 	readonly secrets?: ProviderManagedSecrets
 	/** Absent means a managed credential reaches an environment only with a deploy. */
 	readonly managedCredentials?: ProviderManagedCredentials
+	/** Absent means an environment this provider runs is taken offline only by its namespace proxy or its object, if at all. */
+	readonly suspension?: ProviderSuspension
 	/** Absent means exposure is read back only by a deploy, if at all. */
 	readonly exposure?: ProviderExposure
 	readonly namespaces?: ProviderNamespaceCapabilities
@@ -1110,6 +1156,24 @@ export interface ControlProvider {
 	 * deploy run. Absent means the provider cannot confirm it, and the deploy is refused.
 	 */
 	environmentRemains?(input: { readonly environment: ProviderEnvironment; readonly signal: AbortSignal }): Promise<string | null>
+	/**
+	 * Deletes what the provider wrote for the environment that holds no data and carries a credential the environment's
+	 * code reaches its operator's database with (Cloudflare: the Hyperdrive config of an environment on Postgres), and
+	 * names what stays the operator's. Control calls it when an environment is deleted, after the delete's admission
+	 * checks (protection, dev sandboxes, an exclusive namespace) and under the environments' run leases, and before the
+	 * registry delete, so a refusal or failure here leaves the environment registered and the delete can be retried. The
+	 * registry delete may still refuse after it (a resource claim it cannot release, the environment changed meanwhile);
+	 * that refusal names what this call removed, and a retry converges, since the call is idempotent: what is already
+	 * gone is not an error. `running` refuses the delete (409) while the environment's code still runs and binds what
+	 * would be deleted; a throw (it cannot tell, or the delete failed) refuses it with 502. With `check`, it deletes
+	 * nothing and answers only `running`, `none`, or `removed` with no lines: Control asks every environment of a delete
+	 * so first, so one that still runs refuses the delete before another's is removed, and one that answers `none` is
+	 * neither asked again nor held back by a run still marked running. Absent means the provider writes nothing of the
+	 * kind.
+	 */
+	removeEnvironment?(
+		input: { readonly environment: ProviderEnvironment; readonly signal: AbortSignal; readonly check?: boolean },
+	): Promise<ProviderEnvironmentRemoval>
 	/** Absent means the provider reports none of its own backups, and the console says so. */
 	readonly backups?: ProviderBackups
 	/** Absent means no environment of this provider has a files bucket Control can move (ADR-0070 §12). */

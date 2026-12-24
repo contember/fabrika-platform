@@ -671,6 +671,24 @@ The proxy's manifest is baked into its bundle: the generated config's wrangler
 holds at most 5,120 bytes ([Cloudflare platform](cloudflare-platform.md)). The
 checks refuse a proxy config whose `define` is anything but that one manifest.
 
+An application may instead keep its data in Postgres through Hyperdrive
+(`database: { kind: 'postgres', provisioningSecret: '<SECRET>' }` in `defineApp`,
+[ADR-0065](../decisions/0065-an-application-on-cloudflare-runs-in-one-durable-object-per-environment.md) §10;
+the operator's side is in [Cloudflare platform](cloudflare-platform.md#hyperdrive)). Control records
+`storage: 'postgres'` from the root `fabrika.config.ts` and the runner job carries it; the deploy refuses a loaded
+config whose `database` disagrees with it in either direction. The build asks the application's CLI for the
+`cloudflare-postgres` entry (`appBuildDatabaseArgument('postgres')`) and copies `db/migrations/*.sql` and the
+framework's migrations into the bundle as data. The step `provision-database`, after `provision-resources` and
+before `deploy-worker`, migrates the environment's schema from the runner's own code over the URL in the named
+secret and writes the Hyperdrive config `<prefix><env>-<app>-database` with caching disabled. The deployer then binds
+it to the application Worker as `FABRIKA_DATABASE` with `placement: { mode: 'smart' }`, writes no object variable and
+no ops row, and refuses an authored `hyperdrive` or `placement`, a private service, the secret's name in
+`pipeline.secrets`, `pipeline.vars`, a Worker variable or binding, and its value or password under any other name.
+
+A local deploy refuses `CLOUDFLARE_API_TOKEN` in `pipeline.secrets` or `pipeline.vars`: it reads declared values from
+its own environment, where that name holds the operator's account token. A deploy Control approved reads them from the
+run's own values and takes the name.
+
 A contract application runs in one Durable Object per environment
 ([ADR-0065](../decisions/0065-an-application-on-cloudflare-runs-in-one-durable-object-per-environment.md)).
 The deployer writes into its Worker, and the application may author none of:

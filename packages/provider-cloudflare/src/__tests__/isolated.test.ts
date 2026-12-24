@@ -20,7 +20,13 @@ import { deployCloudflareBundle } from '../command'
 import { buildCloudflareBundle, parseBuildValues } from '../isolated-build'
 import { openPrebuiltApplication, rebuildApplicationWorker, RecordedBinding } from '../isolated-deploy'
 import { createCloudflareDeployer } from '../provider'
-import { APPROVED_ACCESS_FILE_ENV, buildValuesOf, DEPLOY_VALUES_FILE_ENV, type RunnerApprovedAccess } from '../runner-protocol'
+import {
+	APPROVED_ACCESS_FILE_ENV,
+	buildValuesOf,
+	DEPLOY_VALUES_FILE_ENV,
+	provisioningSecretRefusal,
+	type RunnerApprovedAccess,
+} from '../runner-protocol'
 import { fakeCloudflareApi } from './helpers/cloudflare-api'
 
 // The two halves of an isolated deploy (ADR-0086): the build runs the checkout's config and bundles it; the deploy
@@ -688,5 +694,17 @@ describe('build values', () => {
 		expect(Object.hasOwn(parsed.vars, '__proto__')).toBe(true)
 		expect(parsed.managed).toEqual({ FABRIKA_IAM_ISSUER: 'https://iam' })
 		expect(() => parseBuildValues('{"vars":{"A":1},"managed":{}}')).toThrow('a value under `vars` that is not text')
+	})
+
+	test("never carry a var named like a Postgres job's provisioning secret, and such a job is refused", () => {
+		const approvedAccess = { storage: 'postgres' as const, provisioningSecret: 'NOTES_DB' }
+		const vars = { NOTES_DB: 'postgres://owner:pw@db/notes', PUBLIC_URL: 'u' }
+		expect(buildValuesOf({ vars, approvedAccess }).vars).toEqual({ PUBLIC_URL: 'u' })
+		expect(provisioningSecretRefusal({ vars, approvedAccess })).toContain('the environment has a variable `NOTES_DB`')
+		expect(provisioningSecretRefusal({ vars: { PUBLIC_URL: 'u' }, approvedAccess })).toBeNull()
+		// Fail closed on a Postgres job without the name, and on a name without Postgres.
+		expect(provisioningSecretRefusal({ approvedAccess: { storage: 'postgres' } })).toContain('names no provisioning secret')
+		expect(provisioningSecretRefusal({ approvedAccess: { provisioningSecret: 'NOTES_DB' } })).toContain('without a Postgres database')
+		expect(provisioningSecretRefusal({ vars })).toBeNull()
 	})
 })

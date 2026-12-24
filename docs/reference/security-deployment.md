@@ -246,7 +246,10 @@ their reason. Beside them, an agent's grant and a key an agent asks for, which I
     request's deployment lease, and an operation of the environment's object takes the request's operation id
     (`HeldOperation` in [`data-operations.ts`](../../packages/control/src/data-operations.ts)), so `follow` reads the
     outcome from the operation's own record: running waits, failed fails, absent means nothing reached the object.
-    Behind a namespace proxy a suspension is the registry's record, which `follow` reads. A data operation binds the
+    Behind a namespace proxy a suspension is the registry's record, which `follow` reads. One by the provider's switch
+    (Postgres through Hyperdrive) is what the provider reads of it beside the record, and `follow` sets the switch again
+    before it settles a suspension: an execution cut after writing the switch may have left the environment's jobs on
+    the earlier version. A data operation binds the
     environment's serving object and object list, a recovery the state of the operation it recovers, and a change of
     either closes the request `stale`.
 

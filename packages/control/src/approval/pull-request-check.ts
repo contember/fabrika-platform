@@ -17,7 +17,7 @@ import type { PullRequestAccessJobMessage } from '../run-lifecycle'
 import { appEnvPolicy } from './categories'
 import { type CheckRunEnvironment, type CheckRunResult, renderAccessCheck } from './check-run'
 import { classifyAccess } from './diff'
-import { runningSnapshot } from './publish'
+import { runningSnapshot, storageChangeRefusal } from './publish'
 import { AppliedMigrationsChanged, ContractMissing, readAccessSnapshot, snapshotReads, SnapshotRefused } from './read'
 import { FrameworkReleaseRefused } from './readers'
 import { type ActiveSnapshot, approvedSnapshot, snapshotDigest } from './snapshot'
@@ -428,6 +428,9 @@ async function classifyHead(
 			applied,
 			dialect: deps.provider.applicationDialect ?? 'postgres',
 		})
+		// The deploy refuses it before it classifies anything, so the check does not show it as a change to approve.
+		const storage = await storageChangeRefusal(candidate, active, appEnv, deps.repositories.runs)
+		if (storage !== null) return { kind: 'refused', reason: storage }
 		const classification = classifyAccess(active.snapshot, candidate)
 		const waits = appEnv.protected === 1 && gate({ lines: classification.changes }, appEnvPolicy(appEnv)).kind !== 'pass'
 		return { kind: 'classified', outcome: classification.outcome, changes: classification.changes, waits, candidateDigest: snapshotDigest(candidate) }

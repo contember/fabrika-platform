@@ -75,7 +75,8 @@ this one import.
   own value. Outside a runner they come from the environment. In a runner the checkout's `pipeline.build` runs in the
   build and gets the declared vars and the managed values that are not credentials (`buildValuesOf`), never a secret,
   never a managed credential, never an undeclared var. A local deploy's `pipeline.build` still gets the declared secrets
-  and vars and the managed values (`buildEnvironment`), never under a platform credential name.
+  and vars and the managed values (`buildEnvironment`), never under a platform credential name or the name of a Postgres
+  environment's provisioning secret, which it does not inherit either (`withheldFromBuild`).
 - **A contract application from framework 0.9 runs in its Durable Object; an older one keeps its stateless Worker**
   (ADR-0065, ADR-0062). The release gate is `runsInObject` (`src/contract-support.ts`), read from the release the
   application pins: `applicationRelease(ProviderEnvironment.access)` in `control.ts`, which also fills
@@ -147,6 +148,39 @@ this one import.
   `release:validate` refuses a release at or above that gate whose framework source lacks that boot.
   `servesServices` holds from `SERVICES_SINCE` (`0.9.0-dev.91`, in the import-free `src/service-gate.ts`), and
   `release:validate` likewise refuses a release at or above it whose framework source lacks the service classes.
+- **An application may keep its data in Postgres through Hyperdrive instead of its Durable Object's SQLite**
+  (`database: { kind: 'postgres', provisioningSecret }` in `defineApp`, `configDatabase` in `src/authoring.ts`; the
+  provisioning secret is the deploy's alone and is refused in `pipeline.secrets` or `pipeline.vars`). Control records
+  `storage: 'postgres'` in the access snapshot from the static read of the root `fabrika.config.ts`, and
+  `ProviderApprovedAccess.storage` carries it. `servesPostgresDatabase` holds from `POSTGRES_DATABASE_SINCE` (in the
+  import-free `src/postgres-gate.ts`). `validateAccess` (`validateStorage` in `src/control.ts`) refuses a Postgres access
+  below that gate, one whose environment deploys a config other than the root `fabrika.config.ts`, a storage other than
+  the published access's once a run deployed (Control's `storageChangeRefusal`), and a contract that owns its database on either
+  storage (ADR-0098 rule 8). On Postgres `opsChannel`, `dataOperations` and `migrationBookmark` answer false: the
+  environment has no ops channel, and its backups are its operator's.
+- **The deploy of a Postgres environment** (`src/provider.ts`, `src/database.ts`, `src/provision-database.ts`,
+  `src/postgres-bundle.ts`). `deploymentDatabase` reads the loaded config's `database` with `configDatabase` and refuses
+  one that disagrees with the approved `storage` in either direction, or below `servesPostgresDatabase`. The build copies
+  `db/migrations/*.sql` to `postgres/app/` and the framework's migrations at the application's release to
+  `postgres/framework/` and asks the CLI with `appBuildDatabaseArgument('postgres')`. `provision-database` (between
+  `provision-resources` and `deploy-worker`) runs `provisionApplicationDatabase` from the runner's own code over the
+  provisioning URL (`CloudflareDeployRun.databaseProvisioningUrl`, read by the secret's name from the run's values),
+  with the marker `<IAM issuer host>/<app>@<env>` and the roles named after `<prefix><env>` (`roleScope`), then POSTs
+  or PUTs `<prefix><env>-<app>-database` over the runtime slot it chose (`dml_…` or `dm2_…`) with caching disabled and
+  reads it back. It first reads the slot the config holds from the config's `origin.user` (`slotOfUser`, the one place
+  that maps a login user to a role) and hands it on as `pooledRole`; a config that names none falls back to the records
+  in the database, and the log says so. A rotated credential moves the config to the other slot; `retire-database-role`, right after
+  `provision-database`, ends the login of the slot the config left only in a later deploy, once the database records
+  that the config has held the new slot for 15 minutes and no session of the old one started since. It never fails the
+  run (a warning, retried by the next deploy). A password changed in the database, a disabled login or an unfinished or overtaken
+  rotation is refused before any migration or write (`slotRefusal`). The secret's name is the one Control approved
+  (`RunnerApprovedAccess.provisioningSecret`; `deploySource` refuses another): the runner refuses a job with a variable of
+  that name (`provisioningSecretRefusal`) and `buildValuesOf` never hands one to the build. `withApplicationRuntime` binds `FABRIKA_DATABASE` (`CLOUDFLARE_DATABASE_BINDING` of `@fabrika/app/build`) at
+  `PENDING_HYPERDRIVE_ID` and Smart Placement; the step writes the real id, and `deploy-worker` refuses a config still
+  pending. `assertProvisioningCredentialKept` refuses the URL or its password by value under another name; a private
+  service beside Postgres is refused (ADR-0065 §10). `assertNoAccountToken` refuses `CLOUDFLARE_API_TOKEN` in `pipeline.secrets` or
+  `pipeline.vars` on a local deploy only, which reads them from the operator's environment; an approved run keeps deploying (ADR-0062). `hyperdrive.live.test.ts` probes all of it on a real
+  account and cluster.
 - **From `servesOps` the platform composes Control's ops channel** (ADR-0069, `src/provider.ts`): `platformProxied`
   builds the proxy's table with `contractProxyTable(…, { ops: true })`, which adds the canonical ops row, and
   `withApplicationRuntime` writes `FABRIKA_APPLICATION_OBJECT` and `FABRIKA_APPLICATION_OBJECTS` as plain vars from the
@@ -357,20 +391,25 @@ this one import.
   fails with 11009 on the taken name; the lookup lags behind a queue oblaka just created. A queue bound only by its raw
   name is left to wrangler. The lookup reads one page: its `result_info` counts the whole account, not the answer.
 - **`check` refuses what the Zerops build refuses, in its order, before any resource is touched** (`runChecks`,
-  `src/provider.ts`). Every command gets only `PATH`, `HOME` and `TMPDIR`. The application's tests run first
-  (`contractChecks` of `@fabrika/app/build`). For a release that pins the generated entry, what they may have left
-  behind is then redone: every `node_modules` from where the runner installed down to the application directory (each
+  `src/provider.ts`). Every command gets only `PATH`, `HOME` and `TMPDIR`, the schema check on Postgres two variables
+  more (below). The application's tests run first (`contractChecks` of `@fabrika/app/build`). For a release that pins the
+  generated entry, what they may have left behind is then redone: every `node_modules` from where the runner installed down to the application directory (each
   one the CLI is looked for in) is emptied, `bun install --frozen-lockfile` runs where the runner installed, the entry is
   regenerated, the platform tsconfig is written afresh (never through a file or link the tests left), then `tsc` at the
   platform TypeScript, `fabrika-check` at the checker release, and the application CLI's `SCHEMA_TYPES_CHECK` (only when
-  the contract declares a table). An older release keeps its authored `main`, and runs only
-  the tests and the checker, which reads no generated entry.
+  the contract declares a table). On Postgres that check needs a live database: `withThrowawayPostgres`
+  (`src/throwaway-postgres.ts`) creates a PostgreSQL 18 cluster on a unix socket in a private temporary directory, the
+  CLI's `db migrate` migrates it from scratch, and it is stopped and removed whatever happens (ADR-0065 §10). Only those
+  `fabrika db …` commands get a database, as `FABRIKA_APP_ID` and `FABRIKA_APP_DATABASE_URL`, and it is the throwaway one:
+  never give a command of the build the environment's URL, and never skip the check where the server binaries are
+  missing. An older release keeps its authored `main`, and runs only the tests and the checker, which reads no generated
+  entry.
   This guards against accidental leftovers, not a hostile test: Bun hardlinks installed files to its cache, so a test
   that edits an installed dependency in place edits the cache, and the frozen reinstall brings the edit back. In a
   runner the step runs in the build sandbox (ADR-0086), so a hostile test can defeat a check but reaches no credential.
   The sandbox may have no network: `build --fetch-tools` fetches TypeScript and the checker at their pinned releases
   into the build user's `bun x` cache while it still has network.
-  The error names the check (`tests`, `tsc`, `fabrika-check`, `schema types are stale`) and keeps
+  The error names the check (`tests`, `tsc`, `fabrika-check`, `fabrika db migrate`, `schema types are stale`) and keeps
   the last 2,000 characters of its output. A stale schema first runs the CLI's `SCHEMA_TYPES_WRITE` and logs the file it
   wrote as `printedSchemaTypes` (`printRegeneratedSchemaTypes`: the file removed before, read without following a link,
   at most 1 MiB), so an MCP author commits it
@@ -497,6 +536,11 @@ this one import.
   namespaces and queues under `<prefix><env>-<app>`, less another registered deployment's (`foreignApplication`, the
   bounds' own rule), and every `FabrikaApplication` namespace of the env that no other registered deployment is named
   after, because the config may author the Worker's name and the deploy adopts any marked Worker of it. A new kind of resource that stores data and outlives its Worker is added there.
+- **`removeEnvironment` deletes one thing: a Postgres environment's Hyperdrive config** (`src/environment-removal.ts`), once
+  neither the Worker nor its proxy exists, nor another Worker that binds the config (a config's own `resources` name it;
+  found through `objectHolders`, which `environmentRemains` shares) (`running` otherwise, which Control answers 409), never for an environment on
+  SQLite, never under another registered deployment's prefix. A 404 is no error and a 403 is a `kept` line, not a
+  refusal. The database's schema and roles are only named, with the statements that drop them (ADR-0065 §10).
 - **Proxy invocation logs stay disabled.** The reserved handoff callback carries a one-time code in
   its query string, and Cloudflare's automatic invocation metadata is outside the proxy's redaction
   layer. Structured application logs remain enabled and redact request queries.

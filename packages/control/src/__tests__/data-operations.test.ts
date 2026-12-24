@@ -16,6 +16,8 @@ import {
 import { type SqlDatabase, SqlDeployLocks, uuidv7 } from '@fabrika/platform'
 import { ProviderInvocationAbort } from '@fabrika/provider-contract'
 import { afterEach, describe, expect, test } from 'bun:test'
+import { notesArtifact } from '../../../auth-core/src/__tests__/fixtures/notes-artifact'
+import { OPERATOR_DATABASE } from '../api/data-operation-result'
 import {
 	advanceDataOperation,
 	type DataOperationDeps,
@@ -802,10 +804,43 @@ describe('data RPC', () => {
 			await repositories.registry.createApp({ id: APP, repoUrl: 'github.com/acme/crm' })
 			await repositories.registry.upsertAppEnv(providerEnvironment(APP, ENV, { domain: 'crm.example.com' }))
 		}
-		return { object, call, seed, repositories, lock: new SqlDeployLocks(harness.d1) }
+		return { object, call, seed, repositories, lock: new SqlDeployLocks(harness.d1), d1: harness.d1 }
 	}
 
 	const appGrant = (action: string) => ({ action, scope: { type: 'app', value: APP } })
+
+	test('an environment on Postgres through Hyperdrive answers every data operation in its own words, before any ops request', async () => {
+		const f = fixture()
+		await f.seed()
+		const snapshot = JSON.stringify({ version: 1, contract: notesArtifact, migrations: [], storage: 'postgres', checker: '0.9.0' })
+		await f.d1.prepare('UPDATE app_envs SET published_run_id = ?, published_snapshot_json = ? WHERE app_id = ? AND env = ?').bind(
+			'01920000-0000-7000-8000-0000000000aa',
+			snapshot,
+			APP,
+			ENV,
+		).run()
+		const operator = authWithActions(['data.read', 'data.manage', 'data.content.read', 'data.content.write'])
+		const calls: readonly [string, unknown][] = [
+			['data.view', TARGET],
+			['data.content', TARGET],
+			['data.start', { ...TARGET, kind: 'maintenance', mode: 'read-only' }],
+			['data.start', { ...TARGET, kind: 'restore', at: '2026-01-01T00:00:00.000Z' }],
+			['data.start', { ...TARGET, kind: 'backup' }],
+			['data.start', { ...TARGET, kind: 'relocate' }],
+			['data.start', { ...TARGET, kind: 'import', dump: uuidv7(), digest: 'a'.repeat(64) }],
+			['data.imports.upload', TARGET],
+			['data.backups.schedule', TARGET],
+			['data.backups.setSchedule', { ...TARGET, daily: true }],
+		]
+		for (const [method, input] of calls) {
+			const answer = await f.call(operator, method, input)
+			expect({ method, status: answer.status }).toEqual({ method, status: 409 })
+			expect(JSON.stringify(answer.body)).toContain(OPERATOR_DATABASE)
+			expect(JSON.stringify(answer.body)).not.toContain('needs a domain')
+		}
+		expect(f.object.sent).toEqual([])
+		expect(await f.repositories.backups.getSchedule(APP, ENV)).toBeNull()
+	})
 
 	test('an app-scoped data.content.read grant never reads content; a global one does', async () => {
 		const f = fixture()

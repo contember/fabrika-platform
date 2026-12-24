@@ -28,6 +28,7 @@ import {
 	INSTALLATION_APPS_ENV,
 	LOCATION_HINT_ENV,
 	OPERATIONS_ORIGIN_ENV,
+	provisioningSecretRefusal,
 	readBuildManifest,
 	RUNNER_OUTCOME_FILE_ENV,
 	type RunnerIamReconcile,
@@ -36,7 +37,6 @@ import {
 	type RunnerStatus,
 	STATE_NAMESPACES_ENV,
 	TRACE_SAMPLING_ENV,
-	unservedJobStorage,
 } from '@fabrika/provider-cloudflare/runner'
 import { APPLICATION_CODE_UPDATE_DELAY_S } from '@fabrika/provider-contract'
 import { mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
@@ -648,9 +648,9 @@ export class Runner {
 		if (containedPath(dir, this.job.configPath) === null) {
 			return this.refuse('configPath must be a relative path inside the checkout')
 		}
-		// Before the clone: this release would deploy a Postgres environment onto an empty SQLite.
-		const storage = unservedJobStorage(this.job)
-		if (storage !== null) return this.refuse(storage)
+		// Before the clone: a variable reaches the build sandbox, so none may carry the provisioning URL's name.
+		const database = provisioningSecretRefusal(this.job)
+		if (database !== null) return this.refuse(database)
 
 		if (!COMMIT_SHA.test(this.job.ref) && this.job.dryRun !== true) return this.refuse('non-dry ref must be a complete lowercase 40-hex commit SHA')
 		const expected = this.job.ref.toLowerCase()

@@ -82,7 +82,7 @@ function publicationContract(database: () => SqlDatabase): void {
 			published: await repositories.runs.publishRunSnapshot(
 				run.id,
 				await expected(),
-				{ json: '{"published":true}', framework: null },
+				{ json: '{"published":true}', framework: null, storage: null },
 				run.fence,
 				entries,
 			),

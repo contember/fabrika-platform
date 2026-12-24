@@ -45,7 +45,7 @@ import {
 } from './api/builder-pairing'
 import { dataDumpUseCase } from './api/data-dump'
 import { dataImportUploadUseCase } from './api/data-import'
-import { failUnavailable } from './api/data-operation-result'
+import { failUnavailable, refuseOperatorDatabase } from './api/data-operation-result'
 import { type DataUseCaseContext, recoverDataOperationUseCase, startDataOperationUseCase } from './api/data-operations'
 import { fail } from './api/domain'
 import { listFleetUseCase } from './api/fleet'
@@ -496,7 +496,7 @@ export function createControlRpcRouter(
 						gated(
 							ctx,
 							{ kind: 'apps.environments.resume', category: 'data', coordinates: input, input },
-							() => resumeAppEnvUseCase(suspensionContext(ctx), input.appId, input.env),
+							() => resumeAppEnvUseCase(suspensionContext(ctx), input.appId, input.env, nowSeconds()),
 						)
 					)
 				),
@@ -1162,6 +1162,7 @@ async function listBackupsUseCase(c: DataUseCaseContext, input: DataOperationLis
 
 async function readBackupScheduleUseCase(c: DataUseCaseContext, input: { appId: string; env: string }): Promise<DataBackupScheduleDto> {
 	await requireDataEnvironment(c, CONTROL_ACTIONS.DATA_READ, input.appId, input.env)
+	await refuseOperatorDatabase(c.repositories, input.appId, input.env)
 	return toBackupScheduleDto(input, await c.repositories.backups.getSchedule(input.appId, input.env))
 }
 
@@ -1203,6 +1204,7 @@ async function readDataContentUseCase(c: DataUseCaseContext, input: { appId: str
 
 async function inspectData(c: DataUseCaseContext, target: { appId: string; env: string }, content: boolean): Promise<OpsInspection> {
 	if (c.ops === undefined) fail(503, 'data operations unavailable')
+	await refuseOperatorDatabase(c.repositories, target.appId, target.env)
 	const { object } = await recordedObjects(c, target)
 	const answer = await c.ops.inspect(target, { object, content }, AbortSignal.timeout(DATA_VIEW_TIMEOUT_MS))
 	if (answer.kind === 'unavailable') failUnavailable(answer.reason)

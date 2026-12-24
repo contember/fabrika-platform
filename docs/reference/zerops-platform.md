@@ -1475,7 +1475,10 @@ listener, `scram-sha-256` with a random password), migrates it from scratch with
 is one command because each build command runs in its own shell. The cluster is outside the source root, so nothing of
 it is deployed. The application's own database may be an older major: the check needs only a server that runs its
 migrations. Its init command runs only `fabrika db migrate`, which on every run also refuses database code in the live
-schema that no migration declares, and its start script only starts the server.
+schema that no migration declares, and its start script only starts the server. That command applies the framework's
+migrations (the bundle `fabrika`) from the `@fabrika/db` in the application's own `node_modules`, which Control's
+approval does not classify; a Cloudflare environment on Postgres takes them from the same place
+([Cloudflare platform](cloudflare-platform.md#hyperdrive), backlog 330).
 
 Only a build whose every base is known to be Alpine 3.23 or later runs it there (`zeropsSchemaChecks`,
 `packages/provider-zerops/src/execution.ts`): today `alpine/bun@1.3`, the default, verified below, also named bare as

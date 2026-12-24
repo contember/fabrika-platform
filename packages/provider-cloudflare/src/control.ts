@@ -6,6 +6,7 @@ import {
 	FABRIKA_PROXY_SECRET,
 	parseAppEnvironmentId,
 } from '@fabrika/auth-core'
+import { CONFIG_FILE } from '@fabrika/check/contract'
 import type {
 	ControlProvider,
 	JsonValue,
@@ -36,6 +37,7 @@ import {
 	runsInObject,
 	servesDataOperations,
 	servesOps,
+	servesPostgresDatabase,
 	servesRawSql,
 	servesServices,
 } from './contract-support'
@@ -45,8 +47,10 @@ import { updateObjectsNow } from './code-update'
 import { createCloudflareDatabaseExports, type DatabaseExportRunner } from './database-export-control'
 import { createCloudflareDumpUploads } from './dump-uploads'
 import { environmentRemains } from './environment-remains'
+import { removeEnvironment } from './environment-removal'
 import { createCloudflareFilesRelocation } from './files-relocation'
 import { isNamePrefix } from './platform-names'
+import { POSTGRES_DATABASE_SINCE } from './postgres-gate'
 import {
 	applicationObjectsSchema,
 	isFileRetentionDays,
@@ -58,6 +62,7 @@ import {
 	runnerApprovedAccessSchema,
 	type RunnerIamReconcile,
 } from './runner-protocol'
+import { createCloudflareSuspension } from './suspension'
 import { type CloudflareApiFetch, type WorkerSecretsOptions, writeApplicationSecrets } from './worker-secrets'
 import { cloudflareAuthoring } from './workspace-authoring'
 
@@ -294,7 +299,10 @@ export interface CloudflareControlOptions {
 	recoverRun?(runId: string): Promise<CloudflareRunRecovery>
 	/** Overridable for tests; the wait between two reads of Control's step boundary. */
 	readonly sleep?: (ms: number, signal: AbortSignal) => Promise<void>
-	/** Overridable for tests; the Cloudflare API calls Control makes itself (`managedCredentials`, a rollback's code update). */
+	/**
+	 * Overridable for tests; the Cloudflare API calls Control makes itself (`managedCredentials`, `suspension`, a rollback's
+	 * code update).
+	 */
 	readonly cloudflareFetch?: CloudflareApiFetch
 	/** Overridable for tests; how long a rollback's code update may take (`CODE_UPDATE_TIMEOUT_MS`). */
 	readonly codeUpdateTimeoutMs?: number
@@ -376,21 +384,9 @@ const runnerApprovedAccess = (environment: ProviderEnvironment, namePrefix: stri
 			...(environment.access.provisioningSecret === undefined ? {} : { provisioningSecret: environment.access.provisioningSecret }),
 		}
 
-/**
- * Why this release cannot deploy the access, or null. It reads `storage: 'postgres'` without serving it: its deploy builds
- * the Durable Object's SQLite entry, so a Control rolled back to it would move a Postgres environment onto an empty
- * SQLite. It refuses the publication and every deploy instead; the release after it serves Postgres.
- */
-export const unservedStorage = (access: ProviderApprovedAccess | undefined): string | null =>
-	access?.storage === 'postgres'
-		? 'cloudflare: this platform release does not serve applications on Postgres (the approved access names `storage: postgres`); upgrade the platform'
-		: null
-
 const buildJob = async (options: CloudflareControlOptions, input: ProviderDeployInput): Promise<CloudflareRunnerJob> => {
 	input.signal.throwIfAborted()
 	if (input.environment.kind === 'dev') throw new Error('Cloudflare runs no dev environment (ADR-0049); a dev environment runs on Zerops only')
-	const unserved = unservedStorage(input.environment.access)
-	if (unserved !== null) throw new Error(unserved)
 	assertRegistrationApp(input)
 	const filesLocation = input.filesLocation
 	// Only Control's own record supplies it, so anything but a hint is a fault there, not a bucket to bind.
@@ -537,6 +533,44 @@ const rollbackCodeUpdate = async (
 	}
 }
 
+/** The application's database as an approved access names it: Postgres through Hyperdrive, or its Durable Object's SQLite. */
+const accessStorage = (access: ProviderApprovedAccess): 'sqlite' | 'postgres' => access.storage ?? 'sqlite'
+
+/**
+ * Refuse a candidate whose database the environment cannot serve, before it publishes (`validateAccess`):
+ * - Postgres with a contract that owns its database: the platform migrates that Postgres itself (ADR-0098 rule 8);
+ * - Postgres from an application release whose entry cannot run on it (`servesPostgresDatabase`);
+ * - Postgres in an environment that deploys a config other than the root one, which Control read it from.
+ *
+ * A database other than the one the environment's publication names is refused by Control for every provider once a run
+ * deployed (`assertStorageKept`): Fabrika moves no data between the object's SQLite and Postgres.
+ */
+const validateStorage = (environment: ProviderEnvironment, access: ProviderApprovedAccess): void => {
+	const storage = accessStorage(access)
+	if (storage === 'postgres') {
+		if (access.contract.database === 'owned') {
+			throw new Error(
+				"cloudflare: the contract owns its database (database: 'owned'), and the platform migrates the Postgres of an application on Cloudflare itself (ADR-0098 rule 8); remove one of the two declarations, or deploy it to Zerops",
+			)
+		}
+		if (access.provisioningSecret === undefined) {
+			throw new Error(`cloudflare: Control read Postgres from ${CONFIG_FILE} without the name of its provisioning secret`)
+		}
+		const release = applicationRelease(access)
+		if (!servesPostgresDatabase(release)) {
+			throw new Error(
+				`cloudflare: @fabrika/app ${release} cannot run on Postgres through Hyperdrive; raise its pin to ${POSTGRES_DATABASE_SINCE} or later, or remove \`database\` from ${CONFIG_FILE}`,
+			)
+		}
+		const { configPath } = decodeEnvelope('artifact', 'cloudflare', environment.artifact, cloudflareArtifactCodec)
+		if (checkoutRelativeDirectory(configPath) !== CONFIG_FILE) {
+			throw new Error(
+				`cloudflare: environment \`${environment.env}\` deploys the config \`${configPath}\`, and Control reads the database from \`${CONFIG_FILE}\` at the application's root: an environment on Postgres deploys that config`,
+			)
+		}
+	}
+}
+
 /** Build the Cloudflare control capability over its runner and source-resolution ports. */
 /** Cloudflare's egress addresses share GitHub's 60 anonymous reads an hour with other tenants (ADR-0029). */
 export const CLOUDFLARE_SOURCE: ProviderSourceCapabilities = { binding: 'connection', anonymous: 'refused' }
@@ -546,18 +580,15 @@ export const createCloudflareControlProvider = (options: CloudflareControlOption
 	// The application's Worker forwards each request to its Durable Object with the environment's proxy secret.
 	applicationHopSecret: true,
 	// The environment's object serves Control's ops requests from the release that gets the composed row. An environment
-	// on Postgres (`unservedStorage`) has no ops channel: its object holds no data.
-	opsChannel: (access) => access.storage === undefined && servesOps(applicationRelease(access)),
+	// on Postgres has none (ADR-0065 §10): its object only schedules jobs, and its database is its operator's to back up.
+	opsChannel: (access) => accessStorage(access) === 'sqlite' && servesOps(applicationRelease(access)),
 	// From the release whose object holds the barrier; the 0.9.0 prereleases before it serve only `inspect`.
 	dataOperations: (access) =>
-		access.storage === undefined && servesOps(applicationRelease(access)) && servesDataOperations(applicationRelease(access)),
+		accessStorage(access) === 'sqlite' && servesOps(applicationRelease(access)) && servesDataOperations(applicationRelease(access)),
 	// From the release whose object records a bookmark and binds its version metadata; the deploy writes that binding.
 	migrationBookmark: (access) =>
-		access.storage === undefined && servesOps(applicationRelease(access)) && recordsMigrationBookmark(applicationRelease(access)),
-	validateAccess: ({ access }) => {
-		const unserved = unservedStorage(access)
-		if (unserved !== null) throw new Error(unserved)
-	},
+		accessStorage(access) === 'sqlite' && servesOps(applicationRelease(access)) && recordsMigrationBookmark(applicationRelease(access)),
+	validateAccess: ({ environment, access }) => validateStorage(environment, access),
 	// A contract's private service runs in a container the platform owns (ADR-0097); `buildJob` refuses it below the gate.
 	servesServices: true,
 	normalizeRegistration,
@@ -568,10 +599,21 @@ export const createCloudflareControlProvider = (options: CloudflareControlOption
 		const installation = await options.installationApps?.(signal) ?? []
 		return environmentRemains(cloudflareApi(options), { self, stateNamespace: target.stateNamespace, installation }, signal)
 	},
+	// A Postgres environment's Hyperdrive config, once its Workers are gone (ADR-0065 §10); nothing else is deleted.
+	removeEnvironment: async ({ environment, signal, check }) => {
+		const storage = environment.access === undefined ? 'sqlite' : accessStorage(environment.access)
+		if (storage === 'sqlite') return { state: 'none' }
+		const self = { app: environment.appId, env: environment.env }
+		const installation = await options.installationApps?.(signal) ?? []
+		return removeEnvironment(cloudflareApi(options), { self, storage, installation, ...(check === true ? { check } : {}) }, signal)
+	},
 	// A key Control re-issues reaches the application Worker as a secret of a new version, without a deploy.
 	managedCredentials: {
 		write: (input) => writeApplicationSecrets(cloudflareApi(options), input),
 	},
+	// An environment on Postgres is taken offline by `FABRIKA_SUSPENDED` on its Worker; one on SQLite by its object's
+	// maintenance `closed`, which Control drives over the ops channel.
+	suspension: createCloudflareSuspension(cloudflareApi(options)),
 	filesRelocation: createCloudflareFilesRelocation({ ...cloudflareApi(options), locationHint: options.locationHint }),
 	dumpUploads: createCloudflareDumpUploads(cloudflareApi(options)),
 	...(options.databaseExports === undefined
