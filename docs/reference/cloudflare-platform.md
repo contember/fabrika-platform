@@ -198,6 +198,18 @@ refuses the schema as another environment's:
   when the installation has no name prefix: with one, every resource of the environment, its roles included, gets a
   new name, so the environment starts over there; drop the local schema and roles first.
 
+**What the build checks.** The check step of the build migrates a throwaway PostgreSQL 18 from scratch with the
+application's `fabrika db migrate` (the framework's tables, then `db/migrations`), then runs `fabrika db codegen
+--verify` on it (`withThrowawayPostgres`, `packages/provider-cloudflare`). A migration that fails there fails the build
+as `check failed: fabrika db migrate`, naming the file and the server's error; stale schema types fail it as on SQLite, after
+the regenerated file was printed. A contract without a table has its migrations checked the same way, and stale types
+then only print. The cluster has a random password and listens on a unix socket alone, in a private directory under the
+build's `TMPDIR` (or under `/tmp`, when that path is too long for a socket), and is stopped and removed at the end, after
+a failure or an abort too. It is empty, so a migration that only fails on the environment's rows still passes the build.
+The runner image holds the server binaries (`/usr/lib/postgresql/18/bin`, from apt.postgresql.org). A build outside that
+image looks for `initdb` and `pg_ctl` of PostgreSQL 18 where apt.postgresql.org, its RPM packages and Homebrew put them, then on
+`PATH`, and without them fails with what to install. `initdb` refuses to run as root.
+
 **Where the framework's migrations come from.** The build copies the framework's migrations (`fabrika_*`, the bundle
 `fabrika`) from the `@fabrika/db` that the application's own `@fabrika/app` resolves in the checkout's `node_modules`,
 at the application's pinned release, as Zerops runs them from the application's `fabrika db migrate`. The deploy

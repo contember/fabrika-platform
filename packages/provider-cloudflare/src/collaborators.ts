@@ -72,6 +72,8 @@ export interface CloudflareCollaborators {
 	readonly databaseProvisioner?: DatabaseProvisioner
 	/** The framework's Postgres migrations at the application's release, for a local deploy; `readFrameworkPostgresMigrations` when absent. */
 	readonly frameworkMigrations?: (appDir: string) => Promise<readonly MigrationFile[]>
+	/** Where the check of a Postgres application's schema looks for PostgreSQL's server binaries; `postgresServerDirectories()` when absent. */
+	readonly postgresServerDirectories?: readonly string[]
 }
 
 export const loadCloudflareConfig = async (cwd: string, configPath: string): Promise<LoadedCloudflareConfig & { readonly absolutePath: string }> => {

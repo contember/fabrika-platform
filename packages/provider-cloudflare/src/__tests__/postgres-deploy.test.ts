@@ -27,6 +27,7 @@ import { buildPlan } from '../plan'
 import { POSTGRES_DATABASE_SINCE } from '../postgres-gate'
 import type { DatabaseProvisioner, RetireStandbyInput } from '../provision-database'
 import { type FakeCloudflareAccount, fakeCloudflareApi } from './helpers/cloudflare-api'
+import { answerPostgresServer, stubPostgresServer } from './helpers/postgres-server'
 
 const PROVISIONING = 'postgres://owner:pr%40vision-secret-0123456789@db.example.com:5432/notes_db'
 /** When a deploy may retire the slot a rotation left, by the database's clock. */
@@ -51,6 +52,7 @@ for (const mount of ['dist/app', 'dist/share']) {
 }
 await mkdir(join(APP_DIR, 'db', 'migrations'), { recursive: true })
 await writeFile(join(APP_DIR, 'db', 'migrations', '20260101000000_notes.sql'), 'CREATE TABLE notes (id TEXT PRIMARY KEY);\n')
+const SERVER = await stubPostgresServer(REPO)
 
 afterAll(async () => {
 	await rm(REPO, { recursive: true, force: true })
@@ -89,11 +91,8 @@ const appWorker = (raw: Record<string, unknown> = {}): Worker => {
 	return worker
 }
 
-const succeeded = (spec: CommandSpec): CommandResult => ({
-	exitCode: 0,
-	stdout: spec.args[0] === 'secret' && spec.args[1] === 'list' ? '[]' : '',
-	stderr: '',
-})
+const succeeded = (spec: CommandSpec): CommandResult =>
+	spec.args[0] === 'secret' && spec.args[1] === 'list' ? { exitCode: 0, stdout: '[]', stderr: '' } : answerPostgresServer(spec)
 
 interface FakeDatabase {
 	readonly refused?: RuntimeSlotRefusal
@@ -172,6 +171,7 @@ const collaborators = (config: CloudflareAppConfig, account: FakeCloudflareAccou
 	cloudflareApi: fakeCloudflareApi(account),
 	databaseProvisioner: provisioner(database),
 	frameworkMigrations: async () => FRAMEWORK,
+	postgresServerDirectories: [SERVER],
 })
 
 interface DeployOptions {
@@ -267,11 +267,14 @@ describe('a Postgres environment deploys', () => {
 		})
 	})
 
-	test("asks the application's CLI for the Postgres entry, and runs the platform's provisioning, never the checkout's `db migrate`", async () => {
+	test("asks the application's CLI for the Postgres entry, and runs its `db migrate` on the check's throwaway cluster only", async () => {
 		await deploy()
 		const lines = rec.commands.map((spec) => [spec.command.endsWith('fabrika') ? 'fabrika' : spec.command, ...spec.args].join(' '))
 		expect(lines).toContain('fabrika app build --provider=cloudflare --config=fabrika.config.ts --database=postgres')
-		expect(lines.some((line) => line.includes('db migrate'))).toBe(false)
+		// The environment's own database is migrated by the platform's provisioning, never by the checkout's CLI.
+		expect(rec.commands.filter((spec) => spec.args.join(' ') === 'db migrate').map((spec) => spec.env?.['FABRIKA_APP_DATABASE_URL'])).toEqual([
+			expect.stringMatching(/^postgresql:\/\/fabrika:[0-9a-f]{32}@localhost\/postgres\?path=/),
+		])
 		// No command of the deploy carries the provisioning URL, in its argv or its environment.
 		expect(JSON.stringify(rec.commands)).not.toContain('vision-secret')
 		expect(rec.logs.join('\n')).not.toContain('vision-secret')
@@ -543,6 +546,7 @@ describe('a Postgres environment deploys', () => {
 		expect(rec.provisioned).toEqual([])
 		expect(account.hyperdriveWrites).toEqual([])
 		expect(rec.logs.join('\n')).toContain('[dry-run] would write the Hyperdrive config stage-notes-database')
+		expect(rec.logs.join('\n')).toContain('fabrika db migrate and fabrika db codegen --verify on a throwaway PostgreSQL 18')
 	})
 
 	test('the application Worker carries everything the Postgres runtime reads, and no object variable', async () => {

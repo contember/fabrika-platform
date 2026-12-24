@@ -70,7 +70,7 @@ export interface CloudflareBuildOptions {
 	readonly log: (line: string) => void
 	/** The output of `pipeline.build` and the checks, passed on as it arrives, so a long step is not silent until it ends. */
 	readonly output?: CommandOutput
-	readonly collaborators?: Pick<CloudflareCollaborators, 'loadConfig' | 'readContract' | 'runCommand'>
+	readonly collaborators?: Pick<CloudflareCollaborators, 'loadConfig' | 'readContract' | 'runCommand' | 'postgresServerDirectories'>
 	/** Reads the framework's Postgres migrations at the application's own release; `readFrameworkPostgresMigrations` by default. */
 	readonly frameworkMigrations?: (appDir: string) => Promise<readonly MigrationFile[]>
 }

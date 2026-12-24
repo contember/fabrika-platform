@@ -118,6 +118,7 @@ import { defaultReconcileSchema } from './schema'
 import { serviceContainerName, ServiceObjectBinding, serviceRuntime } from './service-container'
 import { assertServiceClassKept, assertServiceContainerOwned, deleteOwnServiceContainer, type ServiceContainerTarget } from './service-ownership'
 import { type AssetMount, assetMounts, SPA_ASSETS, SPA_ASSETS_DIRECTORY, stageSpaAssets } from './spa-assets'
+import { postgresServerDirectories, THROWAWAY_POSTGRES_MAJOR, type ThrowawayPostgresOptions, withThrowawayPostgres } from './throwaway-postgres'
 import { assertWorkersOwned } from './worker-ownership'
 import { proxyScriptName } from './worker-secrets'
 
@@ -358,6 +359,9 @@ const APPLICATION_CLI = ['node_modules', '.bin', 'fabrika']
 
 const ENTRY_BUILD_ARGS = ['app', 'build', '--provider=cloudflare']
 
+/** The application CLI's arguments that apply the framework's migrations and `db/migrations`. */
+const DATABASE_MIGRATE = ['db', 'migrate']
+
 /** The config the application CLI reads when it is named nothing else; an older `fabrika db` takes no `--config`. */
 const DEFAULT_CONFIG = 'fabrika.config.ts'
 
@@ -416,7 +420,7 @@ export const entryBuildEnvironment = (
 }
 
 /** What a failed check names: the check, as the step error says it. */
-type CheckSubject = 'tests' | 'tsc' | 'fabrika-check' | 'schema types are stale'
+type CheckSubject = 'tests' | 'tsc' | 'fabrika-check' | 'fabrika db migrate' | 'schema types are stale'
 
 /** The last 2,000 characters of a failed check's output: a test run or a type check reports its failures last. */
 const checkError = (subject: CheckSubject, result: { exitCode: number; stdout: string; stderr: string }): Error => {
@@ -430,20 +434,21 @@ export type CheckRun = Pick<CloudflareDeployRun, 'approved' | 'dryRun' | 'log' |
 	readonly output?: CommandOutput
 }
 
-/** One checkout command in `cwd`, with only what `entryBuildEnvironment` passes on. */
+/** One checkout command in `cwd`, with only what `entryBuildEnvironment` passes on, over `extra`. */
 const runCheckoutCommand = async (
 	cf: Pick<CloudflareCollaborators, 'runCommand'>,
 	run: CheckRun,
 	cwd: string,
 	command: string,
 	args: readonly string[],
+	extra: Readonly<Record<string, string>> = {},
 ): Promise<CommandResult> => {
 	assertRunning(run.signal)
 	return await cf.runCommand({
 		command,
 		args: [...args],
 		cwd,
-		...entryBuildEnvironment(),
+		...entryBuildEnvironment(extra),
 		signal: run.signal,
 		...(run.output === undefined ? {} : { onOutput: run.output }),
 	})
@@ -477,6 +482,7 @@ const printRegeneratedSchemaTypes = async (
 	target: CheckTarget,
 	cli: string,
 	config: readonly string[],
+	database: Readonly<Record<string, string>>,
 ): Promise<void> => {
 	const path = resolve(target.cwd, SCHEMA_TYPES_FILE)
 	const aside = await mkdtemp(resolve(target.cwd, '.fabrika-schema-'))
@@ -484,7 +490,7 @@ const printRegeneratedSchemaTypes = async (
 	// Moved aside, so a link the tests left in its place is neither written through nor read.
 	const moved = await rename(path, kept).then(() => true, () => false)
 	try {
-		const written = await runCheckoutCommand(cf, run, target.cwd, cli, [...SCHEMA_TYPES_WRITE, ...config])
+		const written = await runCheckoutCommand(cf, run, target.cwd, cli, [...SCHEMA_TYPES_WRITE, ...config], database)
 		const source = written.exitCode === 0 ? await readRegularFile(path, MAX_PRINTED_SCHEMA_BYTES) : null
 		for (const line of source === null ? [SCHEMA_TYPES_UNWRITTEN] : printedSchemaTypes(source)) run.log(line)
 	} finally {
@@ -517,16 +523,25 @@ const schemaCheckGap = (release: string | undefined, config: string): string | n
  * build`), the platform tsconfig, then `tsc`, the checker and the schema checks; an older release keeps its authored
  * `main`, and only the checker follows, which reads no entry. The checker is the release Control approved the access
  * with; without one the step fails rather than deploy unchecked code.
+ *
+ * On Postgres the CLI reads the schema types from a live database, so the schema checks run on a throwaway cluster of this
+ * build, migrated from scratch with `fabrika db migrate` (`withThrowawayPostgres`): the environment's own database URL
+ * never reaches the build (ADR-0086).
  */
-export const runChecks = async (target: CheckTarget, run: CheckRun, cf: Pick<CloudflareCollaborators, 'runCommand'>): Promise<void> => {
-	const checker = run.approved?.checker
-	if (checker === undefined) {
+export const runChecks = async (
+	target: CheckTarget,
+	run: CheckRun,
+	cf: Pick<CloudflareCollaborators, 'runCommand' | 'postgresServerDirectories'>,
+): Promise<void> => {
+	const { approved } = run
+	const checker = approved?.checker
+	if (approved === undefined || checker === undefined) {
 		throw new Error(
 			'check: Control named no `@fabrika/check` release for this run, so the application cannot be checked; upgrade Control to the release of its runner, then deploy again',
 		)
 	}
 	const { tsconfig, checks: [tests, tsc, check] } = contractChecks(target.cwd, checker)
-	const release = run.approved?.framework
+	const release = approved.framework
 	const gap = target.regeneratesEntry ? schemaCheckGap(release, target.config) : null
 	const schema = target.regeneratesEntry && gap === null
 	// An older `fabrika db` refuses any argument, so the default config is not named.
@@ -541,7 +556,11 @@ export const runChecks = async (target: CheckTarget, run: CheckRun, cf: Pick<Clo
 				`fabrika ${entryArgs.join(' ')}`,
 				tsc.name,
 				check.name,
-				...(schemaTypes === null ? [] : [`fabrika ${schemaTypes.join(' ')}`]),
+				...(schemaTypes === null
+					? []
+					: target.postgres === true
+					? [`fabrika ${DATABASE_MIGRATE.join(' ')} and fabrika ${schemaTypes.join(' ')} on a throwaway PostgreSQL ${THROWAWAY_POSTGRES_MAJOR}`]
+					: [`fabrika ${schemaTypes.join(' ')}`]),
 			]
 			: [tests.name, check.name]
 		run.log(`  [dry-run] would run the checks in ${target.cwd}: ${steps.join(', ')}`)
@@ -581,17 +600,29 @@ export const runChecks = async (target: CheckTarget, run: CheckRun, cf: Pick<Clo
 		run.log('  the contract declares no table, so there are no schema types to check')
 		// A migration lands before the policy of its table, which needs the table's schema types: print them, failing nothing.
 		if (!(await holdsMigrations(target.cwd))) return
-		const result = await runCheckoutCommand(cf, run, target.cwd, cli, [...SCHEMA_TYPES_CHECK, ...config])
+	}
+	const checkSchemaTypes = async (during: CheckRun, database: Readonly<Record<string, string>>): Promise<void> => {
+		const result = await runCheckoutCommand(cf, during, target.cwd, cli, [...SCHEMA_TYPES_CHECK, ...config], database)
 		if (result.exitCode === 0) return
-		await printRegeneratedSchemaTypes(cf, run, target, cli, config)
+		await printRegeneratedSchemaTypes(cf, during, target, cli, config, database)
+		if (schemaTypes !== null) throw checkError('schema types are stale', result)
 		run.log('  commit these schema types with the first table policy')
-		return
 	}
-	const result = await runCheckoutCommand(cf, run, target.cwd, cli, schemaTypes)
-	if (result.exitCode !== 0) {
-		await printRegeneratedSchemaTypes(cf, run, target, cli, config)
-		throw checkError('schema types are stale', result)
+	if (target.postgres !== true) return checkSchemaTypes(run, {})
+	run.log(`  check: fabrika ${DATABASE_MIGRATE.join(' ')} and the schema types on a throwaway PostgreSQL ${THROWAWAY_POSTGRES_MAJOR}`)
+	const server: ThrowawayPostgresOptions = {
+		directories: cf.postgresServerDirectories ?? postgresServerDirectories(),
+		command: (command, args) => cf.runCommand({ command, args: [...args], cwd: target.cwd, ...entryBuildEnvironment() }),
+		signal: run.signal,
 	}
+	await withThrowawayPostgres(server, async (url, signal) => {
+		const during: CheckRun = { ...run, signal }
+		const database = { FABRIKA_APP_ID: approved.contract.app, FABRIKA_APP_DATABASE_URL: url }
+		const migrated = await runCheckoutCommand(cf, during, target.cwd, cli, DATABASE_MIGRATE, database)
+		// Also for a contract without a table: a migration that fails here would fail on the environment's own database.
+		if (migrated.exitCode !== 0) throw checkError('fabrika db migrate', migrated)
+		await checkSchemaTypes(during, database)
+	})
 }
 
 /**

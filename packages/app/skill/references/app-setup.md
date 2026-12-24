@@ -309,8 +309,10 @@ names. The URL connects directly (no pooler) as a role that may create roles, wi
 
 The deploy builds with `fabrika app build --provider=cloudflare --database=postgres`, migrates the environment's database
 before the Worker goes live, and binds the Worker to a Hyperdrive config of its own; declare none of it. The migrations
-are Postgres (`table-and-migration.md`), and the tests and codegen run on Postgres as on Zerops. The storage is chosen
-once: a commit that adds or removes `database` on a published environment is refused.
+are Postgres (`table-and-migration.md`), and the tests and codegen run on Postgres as on Zerops: the build runs
+`fabrika db migrate` and `fabrika db codegen --verify` on a throwaway database, so a version whose generated schema does
+not match its migrations does not deploy. The storage is chosen once: a commit that adds or removes `database` on a
+published environment is refused.
 
 The migrations run in the deploy's `provision-database` step, before the new Worker deploys. When a later step fails,
 `deploy-worker` included, the previous Worker keeps serving on the migrated schema, so every migration stays compatible

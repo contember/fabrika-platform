@@ -348,7 +348,9 @@ data between the two.
 - Migrations, tests and codegen are Postgres, as on Zerops: the commands at the top of this section, Postgres
   migrations (`references/table-and-migration.md`), `@fabrika/db/testing` with `FABRIKA_TEST_POSTGRES_URL`. The deploy
   migrates each environment's database itself, with roles and a schema marker of its own, so `fabrika db migrate`
-  takes only a loopback database: never point `FABRIKA_APP_DATABASE_URL` at an environment's database.
+  takes only a loopback database: never point `FABRIKA_APP_DATABASE_URL` at an environment's database. Before that, the
+  build migrates an empty throwaway PostgreSQL from scratch and checks the committed schema types on it: a migration that
+  does not apply there, or a stale `src/db/schema.generated.ts`, fails the deploy before anything is changed.
 - The migrations run before the new Worker deploys, so a deploy that fails after them leaves the previous Worker on
   the migrated schema: keep each migration compatible with the running release, as on Zerops.
 - What stays from Cloudflare: no `scan: true`, the 25 s handler and job segment limits, relays. A private service is

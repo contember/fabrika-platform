@@ -69,6 +69,10 @@ port: `docker run --rm -d -p 127.0.0.1:55433:5432 -e POSTGRES_PASSWORD=postgres 
 instead of Bun.SQL (`bun run test:postgres-js`), and `FABRIKA_TEST_POSTGRES_POOLER=host:port` sends the engine's
 connections through a pooler in transaction mode; `bun run test:pooler` starts PgBouncer with docker in front of
 `FABRIKA_TEST_POSTGRES_URL` and runs the engine's and the job lease suites through it (`scripts/test-pooler.ts`);
+`FABRIKA_TEST_POSTGRES_BIN` names the directory of PostgreSQL 18's `initdb` and `pg_ctl` (found without it where
+apt.postgresql.org and Homebrew put them) and runs the Cloudflare build's schema check with the application's real CLI on
+a throwaway cluster, as a user other than root
+(`packages/provider-cloudflare/src/__tests__/{postgres-isolated,throwaway-postgres}.test.ts`);
 `FABRIKA_TEST_AZURITE_URL` + `FABRIKA_TEST_AZURITE_CA` run the Azure Blob Storage store against the Azurite emulator
 (`packages/platform-node/src/__tests__/blob-azure.live.test.ts`, whose header says how to start it; no CI job does);
 `FABRIKA_LIVE_ZEROPS_TOKEN` + `FABRIKA_LIVE_ZEROPS_PROJECT_ID` run the platform-facts table against a

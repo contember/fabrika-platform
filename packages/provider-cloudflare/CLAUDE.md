@@ -389,20 +389,25 @@ this one import.
   fails with 11009 on the taken name; the lookup lags behind a queue oblaka just created. A queue bound only by its raw
   name is left to wrangler. The lookup reads one page: its `result_info` counts the whole account, not the answer.
 - **`check` refuses what the Zerops build refuses, in its order, before any resource is touched** (`runChecks`,
-  `src/provider.ts`). Every command gets only `PATH`, `HOME` and `TMPDIR`. The application's tests run first
-  (`contractChecks` of `@fabrika/app/build`). For a release that pins the generated entry, what they may have left
-  behind is then redone: every `node_modules` from where the runner installed down to the application directory (each
+  `src/provider.ts`). Every command gets only `PATH`, `HOME` and `TMPDIR`, the schema check on Postgres two variables
+  more (below). The application's tests run first (`contractChecks` of `@fabrika/app/build`). For a release that pins the
+  generated entry, what they may have left behind is then redone: every `node_modules` from where the runner installed down to the application directory (each
   one the CLI is looked for in) is emptied, `bun install --frozen-lockfile` runs where the runner installed, the entry is
   regenerated, the platform tsconfig is written afresh (never through a file or link the tests left), then `tsc` at the
   platform TypeScript, `fabrika-check` at the checker release, and the application CLI's `SCHEMA_TYPES_CHECK` (only when
-  the contract declares a table). An older release keeps its authored `main`, and runs only
-  the tests and the checker, which reads no generated entry.
+  the contract declares a table). On Postgres that check needs a live database: `withThrowawayPostgres`
+  (`src/throwaway-postgres.ts`) creates a PostgreSQL 18 cluster on a unix socket in a private temporary directory, the
+  CLI's `db migrate` migrates it from scratch, and it is stopped and removed whatever happens (ADR-0065 §10). Only those
+  `fabrika db …` commands get a database, as `FABRIKA_APP_ID` and `FABRIKA_APP_DATABASE_URL`, and it is the throwaway one:
+  never give a command of the build the environment's URL, and never skip the check where the server binaries are
+  missing. An older release keeps its authored `main`, and runs only the tests and the checker, which reads no generated
+  entry.
   This guards against accidental leftovers, not a hostile test: Bun hardlinks installed files to its cache, so a test
   that edits an installed dependency in place edits the cache, and the frozen reinstall brings the edit back. In a
   runner the step runs in the build sandbox (ADR-0086), so a hostile test can defeat a check but reaches no credential.
   The sandbox may have no network: `build --fetch-tools` fetches TypeScript and the checker at their pinned releases
   into the build user's `bun x` cache while it still has network.
-  The error names the check (`tests`, `tsc`, `fabrika-check`, `schema types are stale`) and keeps
+  The error names the check (`tests`, `tsc`, `fabrika-check`, `fabrika db migrate`, `schema types are stale`) and keeps
   the last 2,000 characters of its output. A stale schema first runs the CLI's `SCHEMA_TYPES_WRITE` and logs the file it
   wrote as `printedSchemaTypes` (`printRegeneratedSchemaTypes`: the file removed before, read without following a link,
   at most 1 MiB), so an MCP author commits it

@@ -201,6 +201,14 @@ in its Worker over Postgres through Hyperdrive, and its object only runs the job
       password write. The provisioning URL is read from a secret only and
       reaches no log, the sandbox, the checkout or the Worker; a variable of its name is refused by Control and the
       runner, and its value is refused under any other secret or variable.
+    - **The build checks the schema on a throwaway PostgreSQL 18.** `fabrika db codegen --verify` reads a live database,
+      and the environment's URL never enters the build. So the build's check step creates an empty cluster in a private
+      temporary directory, behind a random password and a unix socket alone, migrates it from scratch with the
+      application's `fabrika db migrate`, verifies the committed schema types on it, and stops and removes it, also after a
+      failure or an abort. It runs as the build user, without network (ADR-0086 holds), and matches what the Zerops build
+      does ([ADR-0043](0043-validate-and-render-one-zerops-descriptor-meaning.md)). A migration that does not apply to an empty
+      database fails the build under its own name, before the environment's database is touched. The runner image carries the
+      server binaries; a build on a machine without them fails and says what to install, and never skips the check.
     - **One environment per schema, roles per environment.** `COMMENT ON SCHEMA app_<id>` carries
       `<installation>/<app>@<env>`, written when the schema is created and compared on every deploy. A foreign marker,
       or an unmarked schema on a first deploy, fails closed, so two environments, or two installations, never share a
@@ -289,6 +297,9 @@ in its Worker over Postgres through Hyperdrive, and its object only runs the job
   Cloudflare and a network hop per statement for every installation. It is the opt-in of §10, not the default.
 - **The application's own `fabrika db migrate` in the runner, with the provisioning URL.** It would run checkout code
   beside a credential, which ADR-0086 forbids; the deployer runs the migrations as data instead.
+- **The schema check in the deploy, over the provisioning URL.** The migrated database is right there, but the check
+  runs the application's own CLI, so it would put checkout code beside the credential, as above, and a stale schema would
+  be found only after the environment's database was migrated.
 - **A schema per application, shared by its environments.** Cheaper for an operator with one cluster, but a stage
   migration would change production's data; the schema marker refuses it.
 - **The Worker handles the request and calls the object per domain operation.** Fewer round trips than per
