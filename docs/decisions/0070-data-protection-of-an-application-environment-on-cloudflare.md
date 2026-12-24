@@ -752,8 +752,9 @@ above that size at the scan, before anything is frozen.
   block the backup until gigabytes more are written. Such a backup fails, is never recorded as good, and is retried and
   reported (§8). The point-in-time recovery still covers the state after the transaction: an object was recovered to a
   moment after it, exact. An older bookmark would only give the state before the transaction, which the previous backup
-  already holds. An import writes at most 16 MiB a transaction (§6), and each migration file is one transaction, so what
-  reaches the size is an application's own statement or a migration that rewrites a large table.
+  already holds. An import writes at most 16 MiB a transaction (§6). A booting object applies every pending migration
+  in one transaction (ADR-0069 §3), so what reaches the size is an application's own transaction or a deploy whose
+  migrations rewrite a large table; splitting them into more files of one deploy changes nothing.
 - The daily backup depends on an endpoint Cloudflare released in December 2026. If it stops working, the report above
   says so, and the recovery of the last 30 days and the backups under `read-only` do not use it.
 - A backup is a copy apart from the object, in the same account. The export needs `Editor` on the application's Worker,
