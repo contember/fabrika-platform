@@ -175,7 +175,7 @@ in its Worker over Postgres through Hyperdrive, and its object only runs the job
     (not pooled) URL of a role that may create roles. SQLite stays the default, an environment's database never changes
     after its first publication, and nothing changes for an application that does not choose Postgres.
     - **Control reads the choice statically** from the root `fabrika.config.ts` and records `storage: 'postgres'` in the
-      access snapshot; the field is not the contract's `database: 'owned'`, which Cloudflare refuses on either storage
+      access snapshot; the field is not the contract's `database: 'owned'`, which is refused beside it
       ([ADR-0098](0098-an-application-on-a-foreign-runtime-owns-its-database.md) rule 8). The approval page says that the environment's
       backups are its operator's, and a data-changing migration on a protected environment waits for a person, as on
       Zerops.
@@ -271,8 +271,8 @@ in its Worker over Postgres through Hyperdrive, and its object only runs the job
 
 - An environment on Postgres through Hyperdrive (§10) runs in its Worker, near its database, at the throughput the
   operator's cluster gives. It pays a network round trip per statement, and its operator runs and backs up the
-  cluster. Every Cloudflare application deploy refuses `CLOUDFLARE_API_TOKEN` in `pipeline.secrets` or `pipeline.vars`,
-  because a local deploy reads declared values from its own environment, where that name holds the operator's token.
+  cluster. A local deploy refuses `CLOUDFLARE_API_TOKEN` in `pipeline.secrets` or `pipeline.vars`, because it reads
+  declared values from its own environment, where that name holds the operator's token.
 - The Postgres road rolls out in two releases: the first parses the snapshot's `storage` without writing it, so a
   Control rolled back from the second still reads what it wrote, and refuses to publish or deploy a Postgres
   environment, so the rollback never moves one onto an empty SQLite; the second ships the runtime and names itself in

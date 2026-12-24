@@ -532,7 +532,7 @@ const accessStorage = (access: ProviderApprovedAccess): 'sqlite' | 'postgres' =>
 
 /**
  * Refuse a candidate whose database the environment cannot serve, before it publishes (`validateAccess`):
- * - a contract that owns its database: Cloudflare runs no application's own database chain (ADR-0098 rule 8);
+ * - Postgres with a contract that owns its database: the platform migrates that Postgres itself (ADR-0098 rule 8);
  * - Postgres from an application release whose entry cannot run on it (`servesPostgresDatabase`);
  * - Postgres in an environment that deploys a config other than the root one, which Control read it from.
  *
@@ -540,13 +540,13 @@ const accessStorage = (access: ProviderApprovedAccess): 'sqlite' | 'postgres' =>
  * (`assertStorageKept`): Fabrika moves no data between the object's SQLite and Postgres.
  */
 const validateStorage = (environment: ProviderEnvironment, access: ProviderApprovedAccess): void => {
-	if (access.contract.database === 'owned') {
-		throw new Error(
-			"cloudflare: the contract owns its database (database: 'owned'), and Cloudflare runs no application's own database chain (ADR-0098 rule 8); deploy it to Zerops",
-		)
-	}
 	const storage = accessStorage(access)
 	if (storage === 'postgres') {
+		if (access.contract.database === 'owned') {
+			throw new Error(
+				"cloudflare: the contract owns its database (database: 'owned'), and the platform migrates the Postgres of an application on Cloudflare itself (ADR-0098 rule 8); remove one of the two declarations, or deploy it to Zerops",
+			)
+		}
 		if (access.provisioningSecret === undefined) {
 			throw new Error(`cloudflare: Control read Postgres from ${CONFIG_FILE} without the name of its provisioning secret`)
 		}

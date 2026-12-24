@@ -1,5 +1,5 @@
 import { CLOUDFLARE_MAX_JOB_SEGMENT_MS } from '@fabrika/app/contract'
-import { CLOUDFLARE_ACCOUNT_TOKEN, type ContractArtifact, type DeclaredEgress, PUBLIC_EGRESS } from '@fabrika/auth-core'
+import { type ContractArtifact, type DeclaredEgress, PUBLIC_EGRESS } from '@fabrika/auth-core'
 import type { ApplicationDialect } from '../dialect'
 import type { Finding } from '../finding'
 import { CONFIG_FILE, CONTRACT_FILE } from '../layout'
@@ -38,36 +38,19 @@ export const cloudflareDatabaseRefusal = (message: string): Finding => ({
 })
 
 /**
- * A contract that owns its database (ADR-0098) in an application on Cloudflare: Cloudflare runs no application's own
- * database chain (rule 8), on its Durable Object's SQLite or on Postgres through Hyperdrive.
+ * A contract that owns its database (ADR-0098) beside `database: { kind: 'postgres' }` in the config: the platform
+ * migrates the Postgres it binds through Hyperdrive, and runs no application's own database chain (rule 8).
  */
-export const cloudflareOwnedDatabaseRefusal = (dialect: ApplicationDialect): Finding => ({
+export const cloudflareOwnedDatabaseRefusal = (): Finding => ({
 	file: CONTRACT_FILE,
 	line: 1,
 	column: 1,
 	severity: 'refusal',
 	rule: 'cloudflare-database',
-	message: `the contract owns its database (database: 'owned'), and an application on Cloudflare runs on ${
-		dialect === 'postgres' ? 'the Postgres the platform migrates through Hyperdrive' : "its Durable Object's SQLite"
-	}: Cloudflare runs no application's own database chain (ADR-0098 rule 8)`,
-	allowed: "no database: 'owned' in the contract of an application on Cloudflare; an application that owns its database deploys to Zerops",
-})
-
-/**
- * `CLOUDFLARE_API_TOKEN` in `pipeline.secrets` or `pipeline.vars` of an application on Cloudflare: the name of the
- * account token the platform deploys with. A local deploy reads declared values from the process environment, where
- * that name finds the operator's token, and would upload it into the Worker; every deploy refuses it.
- */
-export const cloudflareAccountTokenRefusal = (lists: readonly ('secrets' | 'vars')[]): Finding => ({
-	file: CONFIG_FILE,
-	line: 1,
-	column: 1,
-	severity: 'refusal',
-	rule: 'cloudflare-account-token',
-	message: `${lists.map((list) => `pipeline.${list}`).join(' and ')} of fabrika.config.ts ${
-		lists.length === 1 ? 'names' : 'name'
-	} ${CLOUDFLARE_ACCOUNT_TOKEN}, the account token the platform deploys with: every Cloudflare deploy refuses it`,
-	allowed: `another name for the application's own secret or variable than ${CLOUDFLARE_ACCOUNT_TOKEN}`,
+	message:
+		"the contract owns its database (database: 'owned'), and the application runs on the Postgres the platform migrates through Hyperdrive: Cloudflare runs no application's own database chain (ADR-0098 rule 8)",
+	allowed:
+		"no database: 'owned' in the contract of an application on Postgres through Hyperdrive; an application that owns its database deploys to Zerops",
 })
 
 /**

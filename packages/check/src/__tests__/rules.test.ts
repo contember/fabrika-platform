@@ -706,18 +706,6 @@ const cases: readonly RuleCase[] = [
 		},
 	},
 	{
-		rule: 'cloudflare-account-token',
-		bad: {
-			...cloudflareApplication("c.files({ types: ['image/png'], maxBytes: 1024 })"),
-			'fabrika.config.ts': CLOUDFLARE_CONFIG.replace('resources: () => []', "resources: () => [], pipeline: { vars: ['CLOUDFLARE_API_TOKEN'] }"),
-		},
-		expected: ['fabrika.config.ts:1:1'],
-		good: {
-			...cloudflareApplication("c.files({ types: ['image/png'], maxBytes: 1024 })"),
-			'fabrika.config.ts': CLOUDFLARE_CONFIG.replace('resources: () => []', "resources: () => [], pipeline: { vars: ['NOTES_API_TOKEN'] }"),
-		},
-	},
-	{
 		rule: 'cloudflare-scan',
 		bad: cloudflareApplication("c.files({ types: ['image/png'], maxBytes: 1024, scan: true })"),
 		expected: ['fabrika.contract.ts:1:1'],

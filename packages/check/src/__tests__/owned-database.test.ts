@@ -125,16 +125,16 @@ describe('the checker of an owned application', () => {
 		])
 	})
 
-	test('is refused on Cloudflare, on its SQLite and on Postgres through Hyperdrive (ADR-0098 rule 8)', async () => {
+	test('is refused on Cloudflare beside Postgres through Hyperdrive, and passes there without it as before (ADR-0098 rule 8)', async () => {
 		const config = (database: string): string =>
 			`import { defineApp } from '@fabrika/provider-cloudflare'\n\nexport default defineApp({ id: 'catalog'${database} })\n`
-		for (
-			const [database, on] of [['', "its Durable Object's SQLite"], [", database: { kind: 'postgres', provisioningSecret: 'CATALOG_DB' }", 'Postgres']]
-		) {
-			const findings = await check({ ...application, 'fabrika.config.ts': config(database ?? '') })
-			expect(findings.map((finding) => `${finding.rule} ${finding.file}`)).toEqual(['cloudflare-database fabrika.contract.ts'])
-			expect(findings[0]?.message).toContain(on)
-		}
+		const postgres = await check({
+			...application,
+			'fabrika.config.ts': config(", database: { kind: 'postgres', provisioningSecret: 'CATALOG_DB' }"),
+		})
+		expect(postgres.map((finding) => `${finding.rule} ${finding.file}`)).toEqual(['cloudflare-database fabrika.contract.ts'])
+		// The checker runs at the platform's release, so a refusal here would stop an application its upgrade never touched.
+		expect(await check({ ...application, 'fabrika.config.ts': config('') })).toEqual([])
 		const zerops = {
 			...application,
 			'fabrika.config.ts': "import { defineApp } from '@fabrika/provider-zerops'\n\nexport default defineApp({ id: 'catalog' })\n",

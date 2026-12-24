@@ -160,19 +160,10 @@ An installation whose applications choose Postgres adds **Hyperdrive Edit** to i
 ([Cloudflare platform](cloudflare-platform.md#hyperdrive)); the upgrade changes no generated file or variable of
 an environment on SQLite.
 
-#### Breaking for existing applications on Cloudflare
-
-The second release refuses two things that deployed before it. An application that has either stops deploying after
-the upgrade, though its running Worker keeps serving. Check every Cloudflare application before upgrading:
-
-1. **`CLOUDFLARE_API_TOKEN` in `pipeline.secrets` or `pipeline.vars`.** Every Cloudflare application deploy, a local
-   one included, refuses it: a local deploy reads declared values from the process environment, where that name finds
-   the account token. The checker reports it (`cloudflare-account-token`) where it can read the name statically.
-   Search the applications' configs for it and rename the application's own secret or variable.
-2. **`database: 'owned'` in the contract**, on either storage: refused by the checker, by Control's `validateAccess`
-   before it publishes, and by every deploy. ADR-0098 rule 8 always said Cloudflare runs no application's own database
-   chain, but nothing enforced it. Search the Cloudflare applications' contracts for it: such an application moves to
-   Zerops, or drops the declaration and lets the platform run its migrations.
+The upgrade refuses nothing that deployed before it: an application on SQLite keeps its plan, its Worker and its
+declarations (ADR-0062). On Postgres a contract may not declare `database: 'owned'`, which the checker, Control and the
+deploy refuse there only. A local deploy, which runs the release the application itself pins, also refuses
+`CLOUDFLARE_API_TOKEN` in `pipeline.secrets` or `pipeline.vars`.
 
 ## Cutting a hotfix
 

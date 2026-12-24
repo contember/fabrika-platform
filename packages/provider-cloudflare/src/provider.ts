@@ -20,7 +20,6 @@ import {
 	appEnvironmentId,
 	type ApplicationObjects,
 	type AppSchema,
-	CLOUDFLARE_ACCOUNT_TOKEN,
 	connectVariables,
 	type ContractArtifact,
 	contractDigest,
@@ -124,6 +123,9 @@ import { proxyScriptName } from './worker-secrets'
 
 const CANCELLED = 'deploy cancelled'
 
+/** The account token the platform deploys with. */
+const CLOUDFLARE_ACCOUNT_TOKEN = 'CLOUDFLARE_API_TOKEN'
+
 /** Every credential the platform hands the executor. The checkout's own build step must inherit none of them. */
 export const PLATFORM_CREDENTIAL_NAMES: readonly string[] = [CLOUDFLARE_ACCOUNT_TOKEN, 'CLOUDFLARE_ACCOUNT_ID', 'FABRIKA_IAM_PROVISIONING_KEY']
 
@@ -208,8 +210,10 @@ const PLATFORM_BINDINGS: ReadonlySet<string> = new Set([
 ])
 
 /**
- * No application declares the account's token as its own secret or variable: a local deploy reads declared values from
- * the process environment, where that name finds the operator's token, and would upload it into the Worker.
+ * A local deploy refuses the account token's name as an application's secret or variable: it reads declared values from
+ * the process environment, where that name finds the operator's token, and would upload it into the Worker. A deploy
+ * Control approved reads them from the run's own values, so an application that declares the name keeps deploying
+ * (ADR-0062: a platform upgrade asks no application to change).
  */
 export const assertNoAccountToken = (declared: { readonly secrets: readonly string[]; readonly vars: readonly string[] }): void => {
 	if (declared.secrets.includes(CLOUDFLARE_ACCOUNT_TOKEN) || declared.vars.includes(CLOUDFLARE_ACCOUNT_TOKEN)) {
@@ -1624,7 +1628,7 @@ export const createCloudflareDeployer = (options: CloudflareDeployerOptions) => 
 	// Every remote name derives from it, so a malformed one stops the deploy before any name is.
 	if (!isNamePrefix(namePrefixOf(run))) throw new Error(`cloudflare: \`${namePrefixOf(run)}\` is not a resource-name prefix`)
 	// Before the declared values are read: a local deploy finds the account token under its name in the environment.
-	if (platformResources === 'refuse') {
+	if (platformResources === 'refuse' && run.approved === undefined) {
 		assertNoAccountToken({ secrets: loaded.config.pipeline?.secrets ?? [], vars: loaded.config.pipeline?.vars ?? [] })
 	}
 	assertDeclaredSecrets(loaded.config, run, platformResources)
@@ -1645,13 +1649,13 @@ export const createCloudflareDeployer = (options: CloudflareDeployerOptions) => 
 			servesServices: framework !== undefined && servesServices(framework),
 		}
 	if (platformResources === 'refuse' && contract !== null) assertCloudflareContract(contract, gates)
-	// ADR-0098 rule 8: an owned database needs a database the platform does not provide on Cloudflare.
-	if (platformResources === 'refuse' && contract?.database === 'owned') {
-		throw new Error('cloudflare: the contract owns its database (`database: owned`), which an application on Cloudflare cannot run')
-	}
 	// An older release's entry exports no object, and a Control older than the runner names no release (ADR-0062).
 	const objectRuntime = run.approved === undefined || (run.approved.framework !== undefined && runsInObject(run.approved.framework))
 	const database = deploymentDatabase(loaded.config, run, platformResources === 'refuse' && contract !== null && objectRuntime)
+	// ADR-0098 rule 8: the platform migrates the Postgres it provisions, so no contract owns it.
+	if (database !== null && contract?.database === 'owned') {
+		throw new Error('cloudflare: the contract owns its database (`database: owned`), which an application on Postgres through Hyperdrive cannot run')
+	}
 	// A private service is not served beside Postgres (ADR-0065 §10).
 	const [service] = Object.keys(contract?.services ?? {})
 	if (database !== null && service !== undefined) {

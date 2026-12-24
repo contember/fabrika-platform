@@ -1543,11 +1543,11 @@ describe('an environment on Postgres through Hyperdrive', () => {
 		)
 	})
 
-	test('refuses a contract that owns its database, on either storage (ADR-0098 rule 8)', () => {
-		for (const access of [APPROVED, POSTGRES]) {
-			expect(() => validate(environment('fabrika.config.ts'), { ...access, contract: { ...notesArtifact, database: 'owned' } })).toThrow(
-				"the contract owns its database (database: 'owned'), and Cloudflare runs no application's own database chain",
-			)
-		}
+	test('refuses Postgres with a contract that owns its database, and admits one without it as before (ADR-0098 rule 8)', () => {
+		const owned = { ...notesArtifact, database: 'owned' as const }
+		expect(() => validate(environment('fabrika.config.ts'), { ...POSTGRES, contract: owned })).toThrow(
+			"the contract owns its database (database: 'owned'), and the platform migrates the Postgres of an application on Cloudflare itself",
+		)
+		expect(() => validate(environment('fabrika.config.ts'), { ...APPROVED, contract: owned })).not.toThrow()
 	})
 })

@@ -685,9 +685,9 @@ it to the application Worker as `FABRIKA_DATABASE` with `placement: { mode: 'sma
 no ops row, and refuses an authored `hyperdrive` or `placement`, a private service, the secret's name in
 `pipeline.secrets`, `pipeline.vars`, a Worker variable or binding, and its value or password under any other name.
 
-Every Cloudflare application deploy, a local one included, refuses `CLOUDFLARE_API_TOKEN` in `pipeline.secrets` or
-`pipeline.vars`: a local deploy reads declared values from its own environment, where that name holds the operator's
-account token. An application that declared it renames its secret.
+A local deploy refuses `CLOUDFLARE_API_TOKEN` in `pipeline.secrets` or `pipeline.vars`: it reads declared values from
+its own environment, where that name holds the operator's account token. A deploy Control approved reads them from the
+run's own values and takes the name.
 
 A contract application runs in one Durable Object per environment
 ([ADR-0065](../decisions/0065-an-application-on-cloudflare-runs-in-one-durable-object-per-environment.md)).

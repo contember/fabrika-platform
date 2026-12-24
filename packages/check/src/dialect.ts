@@ -1,6 +1,6 @@
-import { CLOUDFLARE_ACCOUNT_TOKEN, isProvisioningSecretName } from '@fabrika/auth-core'
+import { isProvisioningSecretName } from '@fabrika/auth-core'
 import { type AstNode, child, children, identifierName, type ParsedModule, parseModule, staticKey, stringField } from './ast'
-import { type Located, ModuleGraph, objectEntries, unwrapValue } from './graph'
+import { type Located, ModuleGraph, unwrapValue } from './graph'
 import { CONFIG_FILE } from './layout'
 
 /** The database an application's data layer runs on: SQLite in its Durable Object on Cloudflare (ADR-0065), else Postgres. */
@@ -90,40 +90,6 @@ const cloudflareDefineApp = (files: ReadonlyMap<string, string>): { readonly gra
 	}
 	const argument = children(call.node, 'arguments')[0]
 	return argument === undefined || argument === null ? { graph } : { graph, argument: { module: call.module, node: argument } }
-}
-
-/**
- * The lists of `pipeline` in a Cloudflare `fabrika.config.ts` that name `CLOUDFLARE_API_TOKEN`: `secrets`, `vars` or
- * both. Read statically, through `const` bindings, spreads of object literals and spreads of array literals; what the
- * read cannot follow names nothing here, and the deploy, which loads the config, refuses it all the same.
- */
-export const declaredAccountToken = (files: ReadonlyMap<string, string>): readonly ('secrets' | 'vars')[] => {
-	const call = cloudflareDefineApp(files)
-	const config = call?.argument === undefined ? undefined : call.graph.resolveValue(call.argument)
-	if (call === undefined || config === undefined) return []
-	const pipelineValue = objectEntries(call.graph, config).get('pipeline')
-	const pipeline = pipelineValue === undefined ? undefined : call.graph.resolveValue(pipelineValue)
-	if (pipeline === undefined) return []
-	const lists = objectEntries(call.graph, pipeline)
-	return (['secrets', 'vars'] as const).filter((list) => {
-		const value = lists.get(list)
-		return value !== undefined && arrayStrings(call.graph, value, 0).includes(CLOUDFLARE_ACCOUNT_TOKEN)
-	})
-}
-
-/** The fixed strings an array value holds, through `const` bindings and spreads of array literals. */
-const arrayStrings = (graph: ModuleGraph, value: Located, depth: number): string[] => {
-	const array = graph.resolveValue(value)
-	if (array === undefined || array.node.type !== 'ArrayExpression' || depth > MAX_SPREAD_DEPTH) return []
-	return children(array.node, 'elements').flatMap((element): string[] => {
-		if (element === null) return []
-		if (element.type === 'SpreadElement') {
-			const spread = child(element, 'argument')
-			return spread === undefined ? [] : arrayStrings(graph, { module: array.module, node: spread }, depth + 1)
-		}
-		const text = graph.resolveString({ module: array.module, node: element })
-		return text === undefined ? [] : [text]
-	})
 }
 
 /** The database an application's data layer runs on, read statically from `fabrika.config.ts` (`applicationTarget`). */

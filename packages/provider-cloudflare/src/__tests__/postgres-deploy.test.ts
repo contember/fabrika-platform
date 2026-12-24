@@ -602,22 +602,29 @@ describe('what a Postgres deploy refuses before anything runs', () => {
 		}
 		expect(await refusal({ contract })).toContain('the private service `render`, which an environment on Postgres does not run yet')
 	})
+
+	test('a contract that owns its database (ADR-0098 rule 8)', async () => {
+		expect(await refusal({ contract: { ...notesArtifact, database: 'owned' } })).toContain('`database: owned`')
+	})
 })
 
-describe('what every Cloudflare application deploy refuses', () => {
-	test('the account token declared as its own secret or variable, a local deploy included', async () => {
+describe('what a platform upgrade keeps deploying on SQLite (ADR-0062)', () => {
+	test('an application that declares CLOUDFLARE_API_TOKEN, whose value comes from its own run; a local deploy refuses the name', async () => {
 		for (const pipeline of [{ secrets: ['CLOUDFLARE_API_TOKEN'] }, { vars: ['CLOUDFLARE_API_TOKEN'] }]) {
 			const config = appConfig({ database: undefined, pipeline })
-			expect(await refusal({ config, storage: null })).toContain('`CLOUDFLARE_API_TOKEN` is the name of the account token')
+			const values = { CLOUDFLARE_API_TOKEN: 'its-own' }
+			expect(await refusal({ config, storage: null, secrets: values, vars: values })).toBe('')
 			expect(await refusal({ config, approved: false })).toContain('`CLOUDFLARE_API_TOKEN` is the name of the account token')
 		}
 	})
 
-	test('a contract that owns its database (ADR-0098 rule 8)', async () => {
+	test('a contract that owns its database', async () => {
 		const contract: ContractArtifact = { ...notesArtifact, database: 'owned' }
-		expect(await refusal({ config: appConfig({ database: undefined }), storage: null, contract })).toContain('`database: owned`')
+		expect(await refusal({ config: appConfig({ database: undefined }), storage: null, contract })).toBe('')
 	})
+})
 
+describe('what a deploy on SQLite refuses', () => {
 	test('an authored Hyperdrive binding or placement on SQLite, which only the platform writes', async () => {
 		for (const raw of [{ hyperdrive: [{ binding: 'DB', id: 'c'.repeat(32) }] }, { placement: { mode: 'smart' } }]) {
 			const result = await refusal({ config: appConfig({ database: undefined, worker: appWorker(raw) }), storage: null })

@@ -290,12 +290,6 @@ export function isPlatformTransportVariable(name: string): boolean {
 }
 
 /**
- * The account token the Cloudflare platform deploys with. No application on Cloudflare declares it as its own secret or
- * variable: a local deploy reads declared values from the process environment, where this name finds the operator's token.
- */
-export const CLOUDFLARE_ACCOUNT_TOKEN = 'CLOUDFLARE_API_TOKEN'
-
-/**
  * The name of the application secret that holds a Postgres database's provisioning URL (`database.provisioningSecret` of
  * a Cloudflare `defineApp`), as a stored access snapshot and a runner job carry it: upper case, digits and `_`, at most
  * 128 characters. Both parse it with this pattern, so a name that fails it must never be written: see
