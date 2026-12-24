@@ -1291,9 +1291,9 @@ vocabulary (`packages/db/CLAUDE.md`).
   it are its credential at `kitMembership`'s link operations (`jobByCredential`), held to IAM's rules for a job: its
   declared actions app-wide, issuing for its declared `issues` mount only, revoking only links it issued; every other
   membership call of a workload answers `invalid_token`, as IAM's `resolveCaller` does.
-- **An agent's grant** (`kit.agentGrant(person, { scope, label })`, ADR-0090) is a resource token of `agent-cli` for
+- **An agent's grant** (`kit.agentGrant(person, { scope, actions, label })`, ADR-0090) is a resource token of `agent-cli` for
   the kit's origin. The kit's proxy exchanges it through the stand-in `mintFromGrant` (`grantExchange`), which signs the
-  person's live permissions narrowed with auth-core's `narrowToValue`, as IAM does, and refuses a `write` grant
+  person's live permissions narrowed with auth-core's `narrowToAgentGrant`, as IAM does, and refuses a `write` grant
   (`write_refused`) as IAM does where the environment's `agent-write` gate is not `open`, unless the kit's `agentWrite`
   is `off`. The endpoint
   access kit sets it `off` and asks a row whose only caller is `agent` with an unnarrowed grant, `read` for a read-only
