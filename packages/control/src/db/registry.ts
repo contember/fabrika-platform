@@ -1480,23 +1480,34 @@ export class ControlRegistryRepository {
 	/**
 	 * Record the environment's suspension, or clear it with null, under its coordinate lock, only while its `suspended_at`
 	 * is still `expectedAt`, so of two concurrent calls only one owns the record. It changes no `generation`: nothing a
-	 * publication or a protection change compares depends on it. Null when the environment does not exist or the
-	 * comparison lost.
+	 * publication or a protection change compares depends on it. A caller that works under the environment's run lease
+	 * hands its `fence`: a repeated suspension keeps its time, so the comparison alone would let a caller that lost the
+	 * lease clear the record its successor stands on. Null when the environment does not exist, the comparison lost, or
+	 * the lease is no longer the caller's.
 	 */
 	async setAppEnvSuspension(
 		appId: string,
 		env: string,
 		suspension: { readonly at: number; readonly fromMode: 'open' | 'read-only' | null } | null,
 		expectedAt: number | null,
+		fence?: LeaseFence,
 	): Promise<AppEnvRow | null> {
-		const lock = coordinateLockStatements(this.d1, appId, env)
+		const held = fence === undefined ? [] : [runLeaseKey(appId, env), fence.holder, fence.nowMs]
+		const leading = [
+			...(fence === undefined
+				? []
+				: [this.d1.prepare('UPDATE deploy_locks SET holder = holder WHERE lock_key = ? AND holder = ? AND expires_at > ?').bind(...held)]),
+			...coordinateLockStatements(this.d1, appId, env),
+		]
 		const results = await this.d1.batch<AppEnvRow>([
-			...lock,
+			...leading,
 			this.d1.prepare(
-				'UPDATE app_envs SET suspended_at = ?, suspended_from_mode = ? WHERE app_id = ? AND env = ? AND suspended_at IS NOT DISTINCT FROM ? RETURNING *',
-			).bind(suspension?.at ?? null, suspension?.fromMode ?? null, appId, env, expectedAt),
+				`UPDATE app_envs SET suspended_at = ?, suspended_from_mode = ? WHERE app_id = ? AND env = ? AND suspended_at IS NOT DISTINCT FROM ?
+					${fence === undefined ? '' : 'AND EXISTS (SELECT 1 FROM deploy_locks WHERE lock_key = ? AND holder = ? AND expires_at > ?)'}
+				RETURNING *`,
+			).bind(suspension?.at ?? null, suspension?.fromMode ?? null, appId, env, expectedAt, ...held),
 		])
-		return results[lock.length]?.results[0] ?? null
+		return results[leading.length]?.results[0] ?? null
 	}
 
 	/** The contract digest IAM accepted for the environment's schema; written under the environment's coordinate lock. */

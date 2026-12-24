@@ -430,6 +430,31 @@ function slowActor(deps: ControlRpcDeps, lock: DeployLocks) {
 	return { deps: { ...deps, lock: slow }, arrived: arrived.promise, enter: () => entered.resolve() }
 }
 
+/** The environment's lease runs out, as it does for a Control that stalls past its TTL. */
+async function expireLease(deps: ControlRpcDeps): Promise<void> {
+	await harnessDatabase(deps.repositories).prepare('UPDATE deploy_locks SET expires_at = 0 WHERE lock_key = ?').bind(runLeaseKey(APP, ENV)).run()
+}
+
+/** `deps` whose provider sets its switch and runs `meanwhile` before Control hears of it. */
+function stallingAfterSet(deps: ControlRpcDeps, meanwhile: () => Promise<void>): ControlRpcDeps {
+	const suspension = deps.provider.suspension
+	if (suspension === undefined) throw new Error('the provider has no switch')
+	return {
+		...deps,
+		provider: {
+			...deps.provider,
+			suspension: {
+				...suspension,
+				set: async (input) => {
+					const answer = await suspension.set(input)
+					await meanwhile()
+					return answer
+				},
+			},
+		},
+	}
+}
+
 describe('two people suspending and resuming at once', () => {
 	/** What Control records and what the Worker holds, which must agree once both actors are done. */
 	const state = async (deps: ControlRpcDeps, toggle: FakeSwitch) => ({
@@ -472,6 +497,44 @@ describe('two people suspending and resuming at once', () => {
 		const answer = await resumed
 		expect(answer.status).toBe(200)
 		expect(answer.body.suspendedAt).toBeUndefined()
+		expect(await state(deps, toggle)).toEqual({ recorded: false, holds: false })
+	})
+
+	test.each(['suspended before', 'without a record'])(
+		'a resume that loses its lease once the switch is cleared leaves the record of the suspension that took it over (%s)',
+		async (found) => {
+			const { deps, toggle } = await switchHarness()
+			if (found === 'suspended before') expect((await call(deps, 'suspend')).status).toBe(200)
+			else toggle.holds = true
+
+			// Control stalls with the provider's answer until the lease runs out, and another Control suspends meanwhile.
+			const stalled = stallingAfterSet(deps, async () => {
+				await expireLease(deps)
+				expect((await call(deps, 'suspend')).status).toBe(200)
+			})
+			expect((await call(stalled, 'resume')).status).not.toBe(200)
+
+			expect(await state(deps, toggle)).toEqual({ recorded: true, holds: true })
+			// What the operator sees is what they can undo.
+			expect((await call(deps, 'resume')).status).toBe(200)
+			expect(await state(deps, toggle)).toEqual({ recorded: false, holds: false })
+		},
+	)
+
+	test('a suspend that lost its lease before its record records nothing over the resume that took it over', async () => {
+		const { deps, lock, toggle } = await switchHarness()
+		// The lease is granted, and its row expires before the call goes on.
+		const late: DeployLocks = {
+			acquire: async (key, holder, ttlMs) => {
+				const granted = await lock.acquire(key, holder, ttlMs)
+				await expireLease(deps)
+				return granted
+			},
+			renew: (key, holder, ttlMs) => lock.renew(key, holder, ttlMs),
+			release: (key, holder) => lock.release(key, holder),
+		}
+		expect((await call({ ...deps, lock: late }, 'suspend')).status).not.toBe(200)
+		expect(toggle.sets).toEqual([])
 		expect(await state(deps, toggle)).toEqual({ recorded: false, holds: false })
 	})
 
