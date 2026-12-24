@@ -1,7 +1,8 @@
 // The page's error reporting: the DSN of the browser config becomes the envelope endpoint, every uncaught error and
 // unhandled rejection one Sentry error event with its frames, and a page without a DSN reports nothing.
 
-import { describe, expect, test } from 'bun:test'
+import { describe, expect, jest, test } from 'bun:test'
+import { withPageConfig } from '../client/browser-config'
 import {
 	envelopeUrlOf,
 	installErrorReporting,
@@ -9,7 +10,6 @@ import {
 	parseBrowserStack,
 	type ReportingPage,
 	reportingTargetOf,
-	startErrorReporting,
 } from '../client/error-reporting'
 
 const ORIGIN = 'https://notes.example'
@@ -163,19 +163,80 @@ describe('reporting the page', () => {
 	})
 })
 
-describe('starting from the browser config', () => {
-	test('a config with a DSN installs reporting', async () => {
-		const browser = page()
-		const { sent, fetch } = recorder()
-		expect(await startErrorReporting('/__fabrika-config.json', fetch, browser)).not.toBeNull()
-		browser.dispatch(new Thrown(new Error('boom'), ''))
-		await settle()
-		expect(sent).toHaveLength(1)
+describe('the browser config', () => {
+	const CONFIG = { dsn: DSN, release: TARGET.release, environment: 'prod' }
+
+	test('names the target, or none without a DSN or when it is no config', () => {
+		expect(reportingTargetOf(CONFIG)).toEqual(TARGET)
+		for (const none of [{ ...CONFIG, dsn: null }, { ...CONFIG, dsn: 'not a url' }, {}, null]) expect(reportingTargetOf(none)).toBeNull()
 	})
 
-	test('no DSN, a refused config or an unreachable one installs nothing', async () => {
-		expect(await startErrorReporting('/__fabrika-config.json', recorder({ dsn: null, release: null, environment: null }).fetch, page())).toBeNull()
-		expect(await startErrorReporting('/__fabrika-config.json', async () => new Response(null, { status: 401 }), page())).toBeNull()
-		expect(await startErrorReporting('/__fabrika-config.json', () => Promise.reject(new TypeError('offline')), page())).toBeNull()
+	test('is used once it is read, and what it started ends with the page', async () => {
+		const used: unknown[] = []
+		const stop = withPageConfig('/__fabrika-config.json', recorder(CONFIG).fetch, (config) => {
+			used.push(config)
+			return () => used.push('ended')
+		})
+		await settle()
+		expect(used).toEqual([CONFIG])
+		stop()
+		expect(used).toEqual([CONFIG, 'ended'])
+	})
+
+	test('a mount that serves none, or one that is no config, is asked once and uses nothing', async () => {
+		for (
+			const answer of [new Response(null, { status: 401 }), new Response(null, { status: 404 }), Response.json({ dsn: 1 }), new Response('<html>')]
+		) {
+			let asked = 0
+			const stop = withPageConfig('/__fabrika-config.json', async () => {
+				asked++
+				return answer
+			}, () => {
+				throw new Error('nothing to use')
+			})
+			await settle()
+			stop()
+			expect(asked).toBe(1)
+		}
+	})
+
+	test('an answer that comes after the page left is not used', async () => {
+		const answers: ((response: Response) => void)[] = []
+		const stop = withPageConfig('/__fabrika-config.json', () => new Promise((resolve) => answers.push(resolve)), () => {
+			throw new Error('the page left')
+		})
+		stop()
+		for (const answer of answers) answer(Response.json(CONFIG))
+		await settle()
+		expect(answers).toHaveLength(1)
+	})
+
+	test('a read that got no answer is tried again, and a way of learning of changes this page does not know counts as none', async () => {
+		jest.useFakeTimers()
+		try {
+			const turns = async (): Promise<void> => {
+				for (let turn = 0; turn < 10; turn++) await Promise.resolve()
+			}
+			const used: unknown[] = []
+			const answers = [
+				() => Promise.reject(new TypeError('offline')),
+				async () => new Response(null, { status: 503 }),
+				async () => Response.json({ ...CONFIG, live: 'pigeon' }),
+			]
+			const stop = withPageConfig('/__fabrika-config.json', () => answers.shift()?.() ?? Promise.reject(new Error('asked once too often')), (config) => {
+				used.push(config)
+				return () => {}
+			})
+			await turns()
+			jest.advanceTimersByTime(15_000)
+			await turns()
+			expect(used).toEqual([])
+			jest.advanceTimersByTime(30_000)
+			await turns()
+			expect(used).toEqual([{ ...CONFIG, live: undefined }])
+			stop()
+		} finally {
+			jest.useRealTimers()
+		}
 	})
 })

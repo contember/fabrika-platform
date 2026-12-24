@@ -1,0 +1,413 @@
+// The page's side of a live connection (ADR-0105) over a hub, a clock and a page of the test's own: when it connects,
+// what it answers, and what it does with what it shows when the proxy or the application ends its access.
+
+import { describe, expect, test } from 'bun:test'
+import { LiveClient, type LiveSocketEvents, type LiveStatus, POLL_MS } from '../client/live'
+import { LIVE_CLOSE, LIVE_LIMITS, LIVE_PING, LIVE_PONG, type ServerFrame } from '../live/protocol'
+
+class Clock {
+	time = 1_000_000
+	#timers = new Set<{ readonly at: number; readonly run: () => void }>()
+	now = (): number => this.time
+
+	after = (ms: number, run: () => void): () => void => {
+		const timer = { at: this.time + ms, run }
+		this.#timers.add(timer)
+		return () => this.#timers.delete(timer)
+	}
+
+	get waiting(): number {
+		return this.#timers.size
+	}
+
+	/** Lets `ms` pass, timer by timer, and the answers of the requests each started. */
+	async pass(ms: number): Promise<void> {
+		const end = this.time + ms
+		for (;;) {
+			await answered()
+			const next = [...this.#timers].filter(({ at }) => at <= end).sort((left, right) => left.at - right.at)[0]
+			if (next === undefined) break
+			this.#timers.delete(next)
+			this.time = Math.max(this.time, next.at)
+			next.run()
+		}
+		this.time = end
+	}
+}
+
+const answered = async (): Promise<void> => {
+	for (let turn = 0; turn < 10; turn++) await Promise.resolve()
+}
+
+/** One connection as the hub sees it. */
+class Side {
+	readonly heard: string[] = []
+	dropped = false
+	constructor(readonly path: string, readonly at: number, readonly events: LiveSocketEvents) {}
+
+	say(frame: ServerFrame): void {
+		this.events.message(JSON.stringify(frame))
+	}
+
+	hello(more: Partial<Extract<ServerFrame, { type: 'hello' }>> = {}): void {
+		this.events.open()
+		this.say({ type: 'hello', v: 1, epoch: 'e', connection: 'c1', version: 'v1', cursor: 'x', ...more })
+	}
+}
+
+function world(options: { readonly live?: 'socket' | 'poll'; readonly blocked?: boolean } = {}) {
+	const clock = new Clock()
+	const page = { online: true, visible: true, changed: (_restored: boolean): void => {} }
+	const sides: Side[] = []
+	const renewals: unknown[] = []
+	const seen = { reads: 0, again: 0, wipes: 0, whole: true, unanswered: false }
+	const state = { renewal: 200, blocked: options.blocked ?? false }
+	const statuses: LiveStatus[] = []
+	const client = new LiveClient({
+		async refresh(again) {
+			seen.reads++
+			if (again) seen.again++
+			if (seen.unanswered) await new Promise(() => undefined)
+			return seen.whole
+		},
+		wipe: () => void seen.wipes++,
+	})
+	client.subscribe(() => statuses.push(client.status))
+	const stop = client.start({ live: options.live ?? 'socket', release: 'v1' }, {
+		clock,
+		random: () => 0.5,
+		page: {
+			online: () => page.online,
+			visible: () => page.visible,
+			listen(changed) {
+				page.changed = changed
+				return () => {
+					page.changed = () => {}
+				}
+			},
+		},
+		connect(path, events) {
+			if (state.blocked) throw new Error('the page may not connect')
+			const side = new Side(path, clock.time, events)
+			sides.push(side)
+			return { send: (text) => side.heard.push(text), close: () => void (side.dropped = true) }
+		},
+		async fetch(input, init) {
+			renewals.push([String(input), init?.method, JSON.parse(String(init?.body))])
+			if (state.renewal === 0) throw new TypeError('no answer')
+			return new Response(null, { status: state.renewal })
+		},
+	})
+	const last = (): Side => {
+		const side = sides.at(-1)
+		if (side === undefined) throw new Error('nothing connected')
+		return side
+	}
+	return {
+		clock,
+		client,
+		sides,
+		last,
+		renewals,
+		seen,
+		state,
+		statuses,
+		stop,
+		/** The page becomes or stops being visible or online. */
+		turn(change: { readonly online?: boolean; readonly visible?: boolean }, restored = false) {
+			Object.assign(page, change)
+			page.changed(restored)
+		},
+	}
+}
+
+describe('the connection', () => {
+	test('opens, speaks at once, and is live from the hello', () => {
+		const { client, last, sides } = world()
+		expect(client.status).toEqual({ state: 'connecting', syncedAt: null, newVersion: false, connection: null })
+		expect(last().path).toBe('/__fabrika/live/socket?v=1')
+		last().hello()
+		expect(last().heard).toEqual([LIVE_PING])
+		expect(client.status).toMatchObject({ state: 'live', connection: 'c1', newVersion: false })
+		expect(sides).toHaveLength(1)
+	})
+
+	test('renews when it is asked, one request at a time, hidden or not', async () => {
+		const { last, renewals, clock, turn, client } = world()
+		last().hello()
+		turn({ visible: false })
+		last().say({ type: 'renew' })
+		last().say({ type: 'renew' })
+		await clock.pass(0)
+		last().say({ type: 'renew' })
+		await clock.pass(0)
+		expect(renewals).toEqual([
+			['/__fabrika/live/renew', 'POST', { connection: 'c1' }],
+			['/__fabrika/live/renew', 'POST', { connection: 'c1' }],
+		])
+		expect(client.status.state).toBe('live')
+	})
+
+	test('a proxy that does not answer, or is in trouble, costs nothing: the hub asks again', async () => {
+		const { last, clock, state, client, seen } = world()
+		last().hello()
+		for (const status of [0, 429, 502, 503]) {
+			state.renewal = status
+			last().say({ type: 'renew' })
+			await clock.pass(5_000)
+		}
+		expect([client.status.state, seen.wipes, last().dropped]).toEqual(['live', 0, false])
+	})
+
+	test('comes back at a random moment within 3 s after one that lasted, then after 5, 15 and 30 s, then each minute', async () => {
+		const { sides, last, clock, client, state } = world()
+		last().hello()
+		await clock.pass(31_000)
+		state.renewal = 404
+		const times: number[] = []
+		let at = clock.time
+		for (let round = 0; round < 6; round++) {
+			last().events.close(1006)
+			const count = sides.length
+			while (sides.length === count) await clock.pass(100)
+			times.push(last().at - at)
+			at = last().at
+		}
+		// The test's random is its middle, so the waits are what they are around.
+		expect(times).toEqual([1_500, 5_000, 15_000, 30_000, 60_000, 60_000])
+		expect(client.status.state).toBe('polling')
+		last().hello()
+		expect(client.status.state).toBe('live')
+	})
+
+	test('one that keeps ending right after its hello is not opened in a circle', async () => {
+		const { sides, last, clock } = world()
+		for (let round = 0; round < 4; round++) {
+			const count = sides.length
+			last().hello()
+			last().events.close(1012)
+			while (sides.length === count) await clock.pass(1_000)
+		}
+		expect(last().at - (sides[0]?.at ?? 0)).toBeGreaterThanOrEqual(5_000 + 15_000 + 30_000)
+	})
+
+	test('a blocked WebSocket: the page says that it polls, keeps trying, and is live once it is let through', async () => {
+		const { clock, client, state, last, sides } = world({ blocked: true })
+		state.renewal = 404
+		await clock.pass(25_000)
+		expect([client.status.state, sides.length]).toEqual(['polling', 0])
+		state.blocked = false
+		while (sides.length === 0) await clock.pass(1_000)
+		last().hello()
+		expect(client.status.state).toBe('live')
+	})
+
+	test('a hub that never says hello, and one that fell silent, are given up', async () => {
+		const { sides, last, clock, client } = world()
+		await clock.pass(10_000)
+		expect(sides[0]?.dropped).toBe(true)
+		await clock.pass(6_000)
+		last().hello()
+		const open = last()
+		await clock.pass(LIVE_LIMITS.admittedMs + 10_000 + POLL_MS)
+		expect(open.dropped).toBe(true)
+		expect(client.status.connection).toBeNull()
+	})
+
+	test('a page that comes back asks the hub for a word, and connects anew when none comes', async () => {
+		const { sides, last, clock, turn } = world()
+		last().hello()
+		turn({ visible: false })
+		await clock.pass(31_000)
+		turn({ visible: true })
+		expect(last().heard).toEqual([LIVE_PING, LIVE_PING])
+		last().events.message(LIVE_PONG)
+		await clock.pass(6_000)
+		expect(sides).toHaveLength(1)
+		turn({}, true)
+		await clock.pass(8_000)
+		expect([sides[0]?.dropped, sides.length]).toEqual([true, 2])
+	})
+
+	test('a page that was offline says so, reads nothing, and connects as soon as the network is back', async () => {
+		const { sides, last, clock, turn, client, seen } = world()
+		last().hello()
+		turn({ online: false })
+		last().events.close(1006)
+		expect(client.status.state).toBe('offline')
+		await clock.pass(120_000)
+		expect([sides.length, seen.reads]).toEqual([1, 0])
+		turn({ online: true })
+		expect([sides.length, seen.reads]).toEqual([2, 1])
+	})
+
+	test('a newer version is told by the next hello, and a protocol this page does not speak ends the trying', async () => {
+		const { last, sides, clock, client, turn } = world()
+		last().hello({ version: 'v2' })
+		expect(client.status.newVersion).toBe(true)
+		last().events.close(LIVE_CLOSE.version)
+		await clock.pass(300_000)
+		turn({ visible: false })
+		turn({ visible: true })
+		expect([sides.length, client.status.state, client.status.newVersion]).toEqual([1, 'polling', true])
+	})
+
+	test('the oldest page of a person with too many polls until they come back to it', async () => {
+		const { last, sides, clock, client, turn } = world()
+		last().hello()
+		last().events.close(LIVE_CLOSE.superseded)
+		await clock.pass(300_000)
+		expect([sides.length, client.status.state]).toEqual([1, 'polling'])
+		turn({ visible: false })
+		// The network coming back is not the person coming back.
+		turn({ online: false })
+		turn({ online: true })
+		expect(sides).toHaveLength(1)
+		turn({ visible: true })
+		expect(sides).toHaveLength(2)
+	})
+})
+
+describe('an access that ends', () => {
+	for (const status of [401, 403]) {
+		test(`a renewal the proxy refuses with ${status} takes away what the page shows, once, and the page tries again slowly`, async () => {
+			const { last, sides, clock, client, state, seen } = world()
+			last().hello()
+			state.renewal = status
+			last().say({ type: 'renew' })
+			await clock.pass(0)
+			expect([seen.wipes, last().dropped, client.status.state, client.status.connection]).toEqual([1, true, 'off', null])
+			await clock.pass(59_000)
+			expect(sides).toHaveLength(1)
+			await clock.pass(1_000)
+			last().events.close(1006)
+			await clock.pass(0)
+			expect([sides.length, seen.wipes, client.status.state]).toEqual([2, 1, 'off'])
+			// Signed in again, in another window.
+			state.renewal = 200
+			await clock.pass(60_000)
+			const reads = seen.again
+			last().hello()
+			expect([client.status.state, seen.again]).toEqual(['live', reads + 1])
+		})
+
+		test(`a handshake the proxy refused, which a browser only calls failed, is asked about: ${status}`, async () => {
+			const { last, clock, client, state, seen, renewals } = world()
+			state.renewal = status
+			last().events.close(1006)
+			await clock.pass(0)
+			expect(renewals).toEqual([['/__fabrika/live/renew', 'POST', { connection: 'none' }]])
+			expect([seen.wipes, client.status.state]).toEqual([1, 'off'])
+		})
+	}
+
+	test('the application ends the connection: everything goes, and the page asks the proxy again once the hub may take it', async () => {
+		const { last, sides, clock, seen, renewals } = world()
+		last().hello()
+		const at = clock.time
+		last().events.close(LIVE_CLOSE.removed)
+		expect(seen.wipes).toBe(1)
+		await clock.pass(LIVE_LIMITS.clocksMs)
+		expect(sides).toHaveLength(1)
+		await clock.pass(3_000)
+		expect([sides.length, last().at - at]).toEqual([2, LIVE_LIMITS.clocksMs + 1_500])
+		// Decided while the access was being taken away: what the page read since may be from before it, too.
+		last().events.open()
+		last().events.close(LIVE_CLOSE.removed)
+		expect([seen.wipes, renewals]).toEqual([2, []])
+		await clock.pass(LIVE_LIMITS.clocksMs + 3_000)
+		expect(sides).toHaveLength(3)
+	})
+
+	test('a page that has its connection back reads at once: nobody told it what changed meanwhile', async () => {
+		const { last, sides, clock, seen, client } = world()
+		last().hello()
+		expect(seen.reads).toBe(0)
+		last().events.close(LIVE_CLOSE.restart)
+		while (sides.length === 1) await clock.pass(100)
+		const { reads, again } = seen
+		last().hello()
+		await clock.pass(0)
+		expect([seen.reads, seen.again, seen.wipes]).toEqual([reads + 1, again, 0])
+		expect(client.status).toMatchObject({ state: 'live', syncedAt: clock.time })
+	})
+
+	test('a connection that is no longer this person’s goes with what the page shows', async () => {
+		const { last, sides, clock, seen, state } = world()
+		last().hello()
+		state.renewal = 404
+		last().say({ type: 'renew' })
+		await clock.pass(0)
+		expect([seen.wipes, sides[0]?.dropped]).toEqual([1, true])
+	})
+
+	test('`access` drops everything and keeps the connection; `reset` only reads again', async () => {
+		const { last, seen, clock, client } = world()
+		last().hello()
+		last().say({ type: 'access' })
+		expect(seen.wipes).toBe(1)
+		last().say({ type: 'reset', cursor: 'y' })
+		await clock.pass(0)
+		expect([seen.wipes, seen.reads, client.status.state]).toEqual([1, 1, 'live'])
+	})
+})
+
+describe('the visible queries', () => {
+	for (const live of ['socket', 'poll'] as const) {
+		test(`${live}: every 15 s while the page is visible, and when it comes back`, async () => {
+			const { seen, clock, client, turn, sides } = world({ live })
+			if (live === 'socket') sides[0]?.hello()
+			await clock.pass(45_000)
+			expect(seen.reads).toBe(3)
+			expect(client.status).toMatchObject({ state: live === 'socket' ? 'live' : 'polling', syncedAt: clock.time })
+			turn({ visible: false })
+			await clock.pass(30_000)
+			expect(seen.reads).toBe(3)
+			turn({ visible: true })
+			expect([seen.reads, seen.again]).toEqual([4, 1])
+		})
+	}
+
+	test('a round that was not all answered moves no time, and one that never ends does not stop the next', async () => {
+		const { seen, clock, client } = world({ live: 'poll' })
+		await clock.pass(15_000)
+		const synced = client.status.syncedAt
+		seen.whole = false
+		await clock.pass(15_000)
+		expect([seen.reads, client.status.syncedAt]).toEqual([2, synced])
+		seen.unanswered = true
+		await clock.pass(60_000)
+		expect(seen.reads).toBe(3)
+		seen.unanswered = false
+		seen.whole = true
+		await clock.pass(15_000)
+		expect([seen.reads, client.status.syncedAt]).toEqual([4, clock.time])
+	})
+})
+
+test('stopped, it leaves nothing behind: no timer, no socket, no answer to a late frame', async () => {
+	const { last, clock, stop, client, renewals, sides } = world()
+	last().hello()
+	stop()
+	expect([last().dropped, client.status.state, clock.waiting]).toEqual([true, 'off', 0])
+	last().say({ type: 'renew' })
+	last().events.close(1006)
+	await clock.pass(120_000)
+	expect([renewals.length, sides.length, clock.waiting]).toEqual([0, 1, 0])
+})
+
+test('a page whose mount says nothing of it starts nothing', () => {
+	const client = new LiveClient({ refresh: async () => true, wipe() {} })
+	const refuse = (): never => {
+		throw new Error('nothing to ask')
+	}
+	const stop = client.start({ live: undefined, release: 'v1' }, {
+		clock: { now: refuse, after: refuse },
+		random: refuse,
+		page: { online: refuse, visible: refuse, listen: refuse },
+		connect: refuse,
+		fetch: refuse,
+	})
+	expect(client.status.state).toBe('off')
+	stop()
+})
