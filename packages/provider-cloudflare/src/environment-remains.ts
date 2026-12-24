@@ -8,7 +8,14 @@ import type { AppEnvironment } from '@fabrika/auth-core'
 import { z } from 'zod'
 import { hyperdriveConfigName, permittedHyperdriveConfigs } from './database'
 import { accountUrl, kvNamespaces, recordedResources } from './oblaka-state'
-import { applicationPrefix, foreignApplication, isUnderPrefix, remoteEnvironment, STATE_NAMESPACE_SUFFIX } from './platform-names'
+import {
+	applicationPrefix,
+	type DeploymentNames,
+	foreignApplication,
+	isUnderPrefix,
+	remoteEnvironment,
+	STATE_NAMESPACE_SUFFIX,
+} from './platform-names'
 import { accountQueues } from './resource-ownership'
 import { cloudflareEnvelope, cloudflareList, cloudflareResult, proxyScriptName, scriptUrl, type WorkerSecretsOptions } from './worker-secrets'
 
@@ -50,7 +57,8 @@ export async function environmentRemains(options: WorkerSecretsOptions, input: E
 	const namePrefix = options.namePrefix ?? ''
 	const env = remoteEnvironment(namePrefix, self.env)
 	const prefix = applicationPrefix(namePrefix, self)
-	const isForeign = (name: string): boolean => foreignApplication(name, { self, installation, namePrefix }) !== null
+	const names: DeploymentNames = { self, installation, namePrefix }
+	const isForeign = (name: string): boolean => foreignApplication(name, names) !== null
 	const own = (names: readonly string[]): string | undefined => names.find((name) => isUnderPrefix(name, prefix) && !isForeign(name))
 
 	for (const script of [prefix, proxyScriptName(self.app, env)]) {
@@ -63,12 +71,13 @@ export async function environmentRemains(options: WorkerSecretsOptions, input: E
 		const [recorded] = (await recordedResources(options, { namespace, env }, signal)).keys()
 		if (recorded !== undefined) return `a record of \`${recorded}\` in the deploy state \`${namespace}\``
 	}
-	const objects = await objectNamespaces(options, signal)
-	const object = own(objects.map(({ holder }) => holder))
+	const {
+		own: [object],
+		reachable: [reachable],
+	} = await objectHolders(options, names, signal)
 	if (object !== undefined) return `a Durable Object namespace of the Worker \`${object}\``
-	const reachable = objects.find(({ holder, application }) => application && holder.startsWith(`${env}-`) && !isForeign(holder))
 	if (reachable !== undefined) {
-		return `the application database of the Worker \`${reachable.holder}\`, which another application may use: this deploy could run on it if its config names that Worker`
+		return `the application database of the Worker \`${reachable}\`, which another application may use: this deploy could run on it if its config names that Worker`
 	}
 	const bucket = own(await bucketNames(options, prefix, signal))
 	if (bucket !== undefined) return `the R2 bucket \`${bucket}\``
@@ -97,14 +106,39 @@ async function hyperdriveNames(options: WorkerSecretsOptions, signal: AbortSigna
 	return ((await permittedHyperdriveConfigs(options, signal)) ?? []).map(({ name }) => name)
 }
 
+/**
+ * The Workers that hold a Durable Object namespace and may be the environment's, though the config authored their names
+ * and Control knows none of them: `own`, any under the environment's prefix, and `reachable`, an application's Worker
+ * elsewhere in the same env. No Worker of another registered deployment is in either.
+ */
+export async function objectHolders(
+	options: WorkerSecretsOptions,
+	names: DeploymentNames,
+	signal: AbortSignal,
+): Promise<{ readonly own: readonly string[]; readonly reachable: readonly string[] }> {
+	const prefix = applicationPrefix(names.namePrefix, names.self)
+	const env = remoteEnvironment(names.namePrefix, names.self.env)
+	const objects = (await objectNamespaces(options, signal)).filter(({ holder }) => foreignApplication(holder, names) === null)
+	const own = objects.filter(({ holder }) => isUnderPrefix(holder, prefix))
+	const reachable = objects.filter(({ holder, application }) => application && holder.startsWith(`${env}-`) && !isUnderPrefix(holder, prefix))
+	const holders = (found: typeof objects): readonly string[] => [...new Set(found.map(({ holder }) => holder))]
+	return { own: holders(own), reachable: holders(reachable) }
+}
+
 /** Whether the account holds the Worker `script`; a failure or an answer that does not parse throws. */
 export async function workerExists(options: WorkerSecretsOptions, script: string, signal: AbortSignal): Promise<boolean> {
+	return (await workerBindings(options, script, signal)) !== null
+}
+
+/** The bindings of the Worker `script`, or null when the account holds none; a failure or an answer that does not parse throws. */
+export async function workerBindings(options: WorkerSecretsOptions, script: string, signal: AbortSignal): Promise<readonly unknown[] | null> {
 	const what = `reading the Worker ${script}`
 	const url = `${scriptUrl(options, script)}/settings`
 	const result = await cloudflareResult(options, what, url, { method: 'GET', nullOnCode: NO_SUCH_WORKER, signal })
-	if (result === null) return false
-	if (!settingsSchema.safeParse(result).success) throw new Error(`cloudflare: ${what}: unexpected response`)
-	return true
+	if (result === null) return null
+	const settings = settingsSchema.safeParse(result)
+	if (!settings.success) throw new Error(`cloudflare: ${what}: unexpected response`)
+	return settings.data.bindings
 }
 
 /** Each Durable Object namespace by the Worker that holds it, or by its own name when the account names no Worker. */

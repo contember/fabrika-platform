@@ -133,6 +133,51 @@ describe("removing an environment's Hyperdrive config", () => {
 		}
 	})
 
+	test('a Worker the config named itself holds the config back as long as it binds it, wherever its name falls in the env', async () => {
+		const binds = (id: string) => [{ type: 'hyperdrive', name: 'FABRIKA_DATABASE', id }]
+		const namespace = (script: string) => ({ id: `ns-${script}`, script, class: 'FabrikaApplication' })
+		for (const script of ['fab-prod-crm-api', 'fab-prod-api']) {
+			const deletes: string[] = []
+			const hyperdrive = [{ id: CONFIG, name: 'fab-prod-crm-database' }]
+			const account: FakeCloudflareAccount = {
+				hyperdrive,
+				hyperdriveDeletes: deletes,
+				workers: { [script]: ISSUER },
+				workerBindings: { [script]: binds(CONFIG) },
+				namespaces: [namespace(script)],
+			}
+			for (const check of [true, false]) {
+				const answer = await removal(account, 'postgres', check)
+				expect(answer.state).toBe('running')
+				if (answer.state === 'running') {
+					expect(answer.running).toContain(`the Worker \`${script}\` of the environment still exists`)
+					expect(answer.running).toContain(`\`wrangler delete --name ${script}\``)
+				}
+			}
+			expect(deletes).toEqual([])
+			// Beside the proxy the platform deployed, both are named at once.
+			const both = await removal({ ...account, workers: { [script]: ISSUER, 'fab-prod-crm-proxy': ISSUER } })
+			if (both.state !== 'running') throw new Error('running')
+			expect(both.running).toContain(`the Workers \`fab-prod-crm-proxy\` and \`${script}\` of the environment still exist`)
+			// The Worker is gone and Cloudflare still lists its namespace: nothing holds the config any more.
+			expect(await removal({ ...account, workers: {} })).toMatchObject({ state: 'removed', removed: ['the Hyperdrive config `fab-prod-crm-database`'] })
+			expect(deletes).toEqual([CONFIG])
+		}
+	})
+
+	test('a Worker that does not bind the config, one a removed application left behind, holds nothing back', async () => {
+		const answer = await removal({
+			hyperdrive: [{ id: CONFIG, name: 'fab-prod-crm-database' }],
+			workers: { 'fab-prod-old': ISSUER, 'fab-prod-crm-old': ISSUER },
+			workerBindings: { 'fab-prod-crm-old': [{ type: 'hyperdrive', name: 'FABRIKA_DATABASE', id: 'c'.repeat(32) }] },
+			namespaces: [
+				{ id: 'ns-1', script: 'fab-prod-old', class: 'FabrikaApplication' },
+				{ id: 'ns-2', script: 'fab-prod-crm-old', class: 'FabrikaApplication' },
+			],
+		})
+		expect(answer).toMatchObject({ state: 'removed', removed: ['the Hyperdrive config `fab-prod-crm-database`'] })
+	})
+
 	test('a token without Hyperdrive permission deletes nothing, blocks nothing, and names the config among what stays', async () => {
 		const refused = await removal({ hyperdriveRefused: true })
 		const deleteRefused = await removal({ hyperdrive: [{ id: CONFIG, name: 'fab-prod-crm-database' }], hyperdriveDeleteRefused: true })

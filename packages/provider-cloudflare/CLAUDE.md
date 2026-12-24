@@ -537,7 +537,8 @@ this one import.
   bounds' own rule), and every `FabrikaApplication` namespace of the env that no other registered deployment is named
   after, because the config may author the Worker's name and the deploy adopts any marked Worker of it. A new kind of resource that stores data and outlives its Worker is added there.
 - **`removeEnvironment` deletes one thing: a Postgres environment's Hyperdrive config** (`src/environment-removal.ts`), once
-  neither the Worker nor its proxy exists (`running` otherwise, which Control answers 409), never for an environment on
+  neither the Worker nor its proxy exists, nor another Worker that binds the config (a config's own `resources` name it;
+  found through `objectHolders`, which `environmentRemains` shares) (`running` otherwise, which Control answers 409), never for an environment on
   SQLite, never under another registered deployment's prefix. A 404 is no error and a 403 is a `kept` line, not a
   refusal. The database's schema and roles are only named, with the statements that drop them (ADR-0065 §10).
 - **Proxy invocation logs stay disabled.** The reserved handoff callback carries a one-time code in

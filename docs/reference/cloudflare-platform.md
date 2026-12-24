@@ -392,7 +392,9 @@ password and which a later environment of the same name would otherwise adopt. C
 under the environment's run lease and with no run of it still running, so no deploy starts during the call and binds the
 config it deletes, and it holds the lease until the registry delete has committed (the delete takes the lease over), so
 no deploy starts between the two and recreates Workers and a config for an environment Control no longer knows. The config goes only once neither the application Worker
-`<prefix><env>-<app>` nor its proxy `<prefix><env>-<app>-proxy` exists: while one does, the delete is refused with 409,
+`<prefix><env>-<app>` nor its proxy `<prefix><env>-<app>-proxy` exists, nor any other Worker of the same env that binds
+the config: an application with its own `resources` names its Worker itself, and the delete finds it by its Durable
+Object namespace, as `environmentRemains` does, and by its binding of this config. While one exists, the delete is refused with 409,
 nothing is deleted, and the message names each Worker that exists with its `wrangler delete --name …`. Delete them, then
 delete the environment again. This is the order every environment's removal follows (the resources at the provider
 first, then the environment: [deployment-namespaces.md](./deployment-namespaces.md#releasing-a-claim)); the platform
