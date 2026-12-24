@@ -1073,3 +1073,49 @@ different marker than the runner and is refused on that schema. No package CLAUD
   holds it, 403 on the list or on the delete, SQLite makes no call, a 500 names codes only; Control's use cases with a
   recording provider. The live check deletes a config of its own and records whether Cloudflare deletes a bound one.
 - **Open.** The console shows neither line yet: a dashboard delete succeeds or answers the 409/502 message only.
+
+### Integration of 333/327/328 (2026-12-24)
+
+- **Merge** (`7f6e54fb4`). The three conflicts kept both sides: the run log has the suspension, rotation and
+  config-deletion entries; `cloudflare-platform.md` drops the paragraph that called suspension, rotation and the config's
+  deletion unsupported and keeps rotation, removal and "Taking it offline"; the live suite suspends and resumes the
+  Worker first (as `dml_`), then rotates under it with the prober, then removes a config of its own, all in one throwaway
+  environment with the existing `finally` cleanup.
+- **Cutting a suspended environment off its data** (`cc204879c`). Suspension still touches no role. With two slots,
+  `ALTER ROLE dml_… NOLOGIN` was wrong after a rotation, and nothing said what the next deploy does. One path now, the
+  same in `cloudflare-platform.md`, ADR-0065, Control's `OPERATOR_DATABASE_SUSPENSION` and the `login-disabled`
+  refusal: `NOLOGIN` the slot the Hyperdrive config names as its user (both while a rotation's deploy has not finished);
+  a deploy is then refused before it writes anything; `LOGIN` that slot again (it kept its password, the retired one has
+  none) before `resume` or a deploy. A real-Postgres test walks it after a rotation, including the wrong slot enabled,
+  which the deploy refuses as a changed password.
+- **Suspension and rotation** (`b6d16c0b2`). They do not meet: the switch is a binding on the Worker, inherited by
+  `{ type, name }`; the rotation PUTs the config under the same id, which the binding names; suspend and resume take the
+  deploy lease with no run running, so neither runs inside a deploy. A deploy of a suspended environment with a rotation
+  is pinned: the PUT keeps the id, the Worker binds it and holds `FABRIKA_SUSPENDED`, the retirement runs after both
+  Workers with the moved slot.
+- **Removal held by its Workers** (`80911c8d5`). The 409 stays. SQLite on Cloudflare: the delete calls no Cloudflare
+  API, deletes no Worker and waits for none (ADR-0034, the platform deletes no Worker); the Workers keep serving until
+  the operator deletes them. The documented order of every removal is the provider's resources first, then the
+  environment (`deployment-namespaces.md`, as Zerops' claim release refuses 409 while a claimed service exists), and a
+  Postgres registration deleted first would leave a config with the runtime role's password that Control can no longer
+  find. The message now names each Worker that exists, the config, `wrangler delete --name …` for each, and to delete
+  the environment again; the docs say why the two storages differ.
+- **The fence's cancel across slots** (`89242b9c0`). Checked on Postgres 18: a role sees another role's `xact_start` as
+  null and may not cancel its backend (`permission denied to cancel query` when asked directly), so `SQL_CANCEL`
+  matches no row and raises nothing; with `GRANT a TO b WITH INHERIT TRUE, SET FALSE` it cancels. Not granted: the miss
+  is bounded by the attempt's deadline (the fence's `statement_timeout` and `idle_in_transaction_session_timeout`), the
+  client has abandoned the transaction so nothing commits, and a membership runs one way, would flip with every rotation
+  and widen what `verifyRoles` holds the family to. Documented in `cloudflare-platform.md` and beside `SQL_CANCEL`.
+- **Dashboard** (`121820d30`). The Environments section shows a delete's `removed`, `kept` and `warning` once the row
+  is gone; an app's Settings stays on the page to show them, with a link back to the list; the confirmation of a
+  Postgres environment on Cloudflare names its Hyperdrive config and that its Workers go first. A 409 still shows in the
+  dialog. The UX review loop (`packages/dashboard/ux/`) has not run on it.
+- **Tests** (PostgreSQL 18 at a throwaway container): `bun test packages/control` 5710 pass, 3 skip;
+  `packages/provider-cloudflare` 802 pass, 4 skip (the live suites; `provision-database.postgres.test.ts` 8 ran, new:
+  the cut-off after a rotation; `postgres-deploy.test.ts` 28, new: suspended with a rotation;
+  `environment-removal.test.ts` 6); `packages/platform-node` 478 pass, 28 skip (S3, Azurite, the TLS server half);
+  `packages/provider-contract` 124; `packages/control-contract` 71; `packages/cli` 386; `bun run test:lopata` 176
+  (the `cloudflare-postgres` adapter and runtime suites among them); the dashboard 677 + 17 DOM (new
+  `dom/environment-removal.test.tsx` 4, one more delete-confirmation case); `bun run test:pooler` 197 across 8 suites
+  through PgBouncer. 0 fail everywhere. Format, lint and typecheck are green. The live suite has still not run against a
+  real account.
