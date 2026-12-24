@@ -41,7 +41,7 @@ export const POSTGRES_SETUP_TIMEOUT_MS = 30_000
 
 /** Empty the registry, what hangs off it, and the locks and requests that name it, so one schema serves every case of a file. */
 export async function emptyRegistry(db: PostgresDatabase): Promise<void> {
-	await db.prepare('TRUNCATE apps, deployment_namespaces, app_env_protection, approval_requests, deploy_locks CASCADE').run()
+	await db.prepare('TRUNCATE apps, deployment_namespaces, app_env_protection, approval_requests, deploy_locks, app_env_data_generations CASCADE').run()
 }
 
 /**
