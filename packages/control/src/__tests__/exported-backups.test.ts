@@ -5,7 +5,7 @@
 
 import { type SqlDatabase, SqlDeployLocks, uuidv7 } from '@fabrika/platform'
 import type { ProviderDatabaseExportInput, ProviderDatabaseExportStatus } from '@fabrika/provider-contract'
-import { afterEach, describe, expect, test } from 'bun:test'
+import { afterAll, afterEach, beforeAll, describe, expect, test } from 'bun:test'
 import { notesArtifact } from '../../../auth-core/src/__tests__/fixtures/notes-artifact'
 import { suspendAppEnvUseCase } from '../api/registry/suspension'
 import { BACKUP_FAILING_REPORT_S, BACKUP_INTERVAL_S, BACKUP_RETRY_S, type BackupScheduleDeps, runBackupSchedule } from '../backups'
@@ -27,7 +27,7 @@ import { acquireLease, runLeaseKey } from '../lease'
 import { createHarness } from './helpers/harness'
 import { allowAllAuth } from './helpers/iam'
 import { type ExportedDump, FakeEnvironments, GATED, key } from './helpers/ops-environments'
-import { createPostgres, hasPostgres, skipReason } from './helpers/postgres'
+import { createPostgres, emptyRegistry, hasPostgres, POSTGRES_SETUP_TIMEOUT_MS, type PostgresFixture, skipReason } from './helpers/postgres'
 import { fakeControlProvider, providerEnvironment, TEST_PROVIDER_ID } from './helpers/provider'
 
 if (!hasPostgres) console.warn(`exported-backups.test.ts Postgres half ${skipReason}`)
@@ -37,7 +37,17 @@ const ENV = 'prod'
 const TARGET: OpsTarget = { appId: APP, env: ENV }
 const T0 = 1_800_000_000
 const PASS = 5 * 60
+const HOUR = 60 * 60
 const PUBLIC_KEY = 'a'.repeat(32)
+
+// One migrated schema serves the file: migrating one per test costs more than most of the tests.
+let postgres: PostgresFixture | null = null
+beforeAll(async () => {
+	if (hasPostgres) postgres = await createPostgres('exported_backups')
+}, POSTGRES_SETUP_TIMEOUT_MS)
+afterAll(async () => {
+	await postgres?.close()
+})
 
 interface Backend {
 	repositories: ControlRepositories
@@ -65,8 +75,9 @@ const backends: { name: string; skip: boolean; open(now: () => number): Promise<
 		name: 'postgres',
 		skip: !hasPostgres,
 		open: async (now) => {
-			const fixture = await createPostgres('exported_backups')
-			return { repositories: createControlRepositories(fixture.db, { now }), db: fixture.db, close: () => fixture.close() }
+			if (postgres === null) throw new Error('no Postgres fixture')
+			await emptyRegistry(postgres.db)
+			return { repositories: createControlRepositories(postgres.db, { now }), db: postgres.db, close: () => Promise.resolve() }
 		},
 	},
 ]
@@ -380,16 +391,17 @@ for (const backend of backends) {
 			await w.b.db.prepare('UPDATE app_envs SET created_at = ? WHERE app_id = ?').bind(T0, APP).run()
 			w.fake.fault = (sent) => sent.op === 'inspect' ? 'down' : undefined
 			const reported = T0 + BACKUP_INTERVAL_S + BACKUP_FAILING_REPORT_S
-			for (seconds = T0; seconds < reported; seconds += PASS) await w.pass()
+			// Only the first pass of an hour reports, so before the threshold those are enough; `T0` starts an hour.
+			for (seconds = T0; seconds < reported; seconds += HOUR) await w.pass()
 			expect(w.events).toEqual([])
-			for (; seconds < reported + 3 * 60 * 60; seconds += PASS) await w.pass()
+			for (; seconds < reported + 3 * HOUR; seconds += PASS) await w.pass()
 			expect(w.events).toHaveLength(3)
 			expect(w.events[0]).toContain('the backups of crm/prod cannot start; it has no good backup')
 			expect(await w.backups()).toEqual([])
 
 			w.fake.fault = () => undefined
 			await startMaintenance(w.deps, { ...TARGET, mode: 'closed', actor: 'user:test' })
-			for (const end = seconds + 2 * 60 * 60; seconds < end; seconds += PASS) await w.pass()
+			for (const end = seconds + 2 * HOUR; seconds < end; seconds += HOUR) await w.pass()
 			expect(w.events).toHaveLength(3)
 		})
 
@@ -444,8 +456,18 @@ for (const backend of backends) {
 			expect(await w.backups()).toMatchObject([{ state: 'succeeded' }])
 
 			w.exports.outcome = { state: 'failed', code: 'export_incomplete' }
+			// One attempt a turn: the pass that starts it, the one that finds it failed, and the next once the retry is due.
+			const attempts = async (end: number) => {
+				while (seconds < end) {
+					await w.pass()
+					seconds += PASS
+					await w.pass()
+					seconds += BACKUP_RETRY_S
+				}
+			}
 			const failing = T0 + BACKUP_INTERVAL_S
-			for (seconds = failing; seconds < failing + BACKUP_FAILING_REPORT_S; seconds += PASS) await w.pass()
+			seconds = failing
+			await attempts(failing + BACKUP_FAILING_REPORT_S)
 			expect(w.events).toEqual([])
 			let reported = 0
 			for (; seconds < failing + BACKUP_FAILING_REPORT_S + 3 * BACKUP_RETRY_S; seconds += PASS) {
@@ -467,11 +489,11 @@ for (const backend of backends) {
 			)
 
 			w.exports.outcome = { state: 'succeeded' }
-			for (const end = seconds + 2 * BACKUP_RETRY_S; seconds < end; seconds += PASS) await w.pass()
+			await attempts(seconds + 2 * BACKUP_RETRY_S)
 			expect((await w.backups())[0]).toMatchObject({ state: 'succeeded' })
 			w.events.length = 0
 			w.exports.outcome = { state: 'failed', code: 'export_cut' }
-			for (const end = seconds + BACKUP_INTERVAL_S + BACKUP_RETRY_S; seconds < end; seconds += PASS) await w.pass()
+			await attempts(seconds + BACKUP_INTERVAL_S + BACKUP_RETRY_S)
 			expect(w.events).toEqual([])
 		})
 	})
