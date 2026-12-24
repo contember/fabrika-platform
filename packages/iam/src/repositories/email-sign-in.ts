@@ -1,0 +1,150 @@
+import { type SqlDatabase } from '@fabrika/platform'
+import type { SqlChange } from './audit'
+import { unixNow } from './sql'
+
+/** What spent an attempt: the link's page, or the code typed into the browser that asked. */
+export type EmailSignInProof = 'link' | 'code'
+
+/** One request for a sign-in mail (`email_sign_in_attempts`, ADR-0102). It holds hashes; the token, the code and an unknown address are nowhere in it. */
+export interface EmailSignInAttemptRow {
+	id: string
+	/** SHA-256 of the normalized address, for an address nobody has too. */
+	email_hash: string
+	/** The person the attempt may sign in; NULL until the request's background work found one, and for good when it did not. */
+	principal_id: string | null
+	/** An invitation to accept once the attempt signed the person in. */
+	invitation_id: string | null
+	token_hash: string
+	browser_hash: string
+	app: string | null
+	return_url: string | null
+	locale: string | null
+	client_label: string | null
+	/** 1 for a sign-in on somebody else's computer. */
+	ephemeral: number
+	/** Codes tried against the attempt, the accepted one included. */
+	code_attempts: number
+	created_at: number
+	/** Moved to now when a newer request of the same browser, or a revocation, ends the attempt. */
+	expires_at: number
+	consumed_at: number | null
+	consumed_by: EmailSignInProof | null
+}
+
+/** An attempt to open. `id` is the caller's, because the code is derived from it. */
+export interface NewEmailSignInAttempt {
+	id: string
+	emailHash: string
+	tokenHash: string
+	browserHash: string
+	app: string | null
+	returnUrl: string | null
+	locale: string | null
+	clientLabel: string | null
+	ephemeral: boolean
+	invitationId?: string | null
+	expiresAt: number
+}
+
+/** The attempts to sign in by mail. Every change that decides a sign-in is one guarded statement, so a burst decides once. */
+export class EmailSignInRepository {
+	constructor(protected readonly db: SqlDatabase) {}
+
+	/**
+	 * Open an attempt and end the browser's earlier ones, in one batch: the newest mail is the one that works. Another
+	 * browser's attempts stay, so nobody ends a person's sign-in by typing their address. Two requests of one browser at
+	 * once may leave both links working, but a code is only ever compared with the newer attempt (`spendCodeAttempt`).
+	 */
+	async open(input: NewEmailSignInAttempt): Promise<void> {
+		const now = unixNow()
+		await this.db.batch([
+			this.db
+				.prepare('UPDATE email_sign_in_attempts SET expires_at = ? WHERE browser_hash = ? AND consumed_at IS NULL AND expires_at > ?')
+				.bind(now, input.browserHash, now),
+			this.db
+				.prepare(`INSERT INTO email_sign_in_attempts (id, email_hash, invitation_id, token_hash, browser_hash, app, return_url, locale,
+						client_label, ephemeral, created_at, expires_at)
+					VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+				.bind(
+					input.id,
+					input.emailHash,
+					input.invitationId ?? null,
+					input.tokenHash,
+					input.browserHash,
+					input.app,
+					input.returnUrl,
+					input.locale,
+					input.clientLabel,
+					input.ephemeral ? 1 : 0,
+					now,
+					input.expiresAt,
+				),
+		])
+	}
+
+	/** Name the person an open attempt may sign in. False when the attempt ended first, and then no mail may go out. */
+	async bindPrincipal(id: string, principalId: string): Promise<boolean> {
+		const result = await this.db
+			.prepare(`UPDATE email_sign_in_attempts SET principal_id = ?
+				WHERE id = ? AND principal_id IS NULL AND consumed_at IS NULL AND expires_at > ?`)
+			.bind(principalId, id, unixNow())
+			.run()
+		return result.meta.changes > 0
+	}
+
+	/** The attempt a link names, OPEN OR NOT: an ended one still says where a new link goes. Reading it spends nothing. */
+	async findByToken(tokenHash: string): Promise<EmailSignInAttemptRow | null> {
+		return this.db.prepare('SELECT * FROM email_sign_in_attempts WHERE token_hash = ?').bind(tokenHash).first<EmailSignInAttemptRow>()
+	}
+
+	/**
+	 * Count one code against the newest open attempt of a browser and return that attempt, or null when the browser has
+	 * none. The caller admits the code by the returned `code_attempts`, so a burst of guesses cannot pass the limit: each
+	 * one reads its own increment.
+	 */
+	async spendCodeAttempt(browserHash: string): Promise<EmailSignInAttemptRow | null> {
+		const now = unixNow()
+		return this.db
+			.prepare(`UPDATE email_sign_in_attempts SET code_attempts = code_attempts + 1
+				WHERE id = (
+					SELECT id FROM email_sign_in_attempts WHERE browser_hash = ? AND consumed_at IS NULL AND expires_at > ?
+					ORDER BY created_at DESC, id DESC LIMIT 1
+				) AND consumed_at IS NULL AND expires_at > ?
+				RETURNING *`)
+			.bind(browserHash, now, now)
+			.first<EmailSignInAttemptRow>()
+	}
+
+	/**
+	 * Spend an attempt, atomically and at most once, whichever proof comes first. The UPDATE is the guard: the link and the
+	 * code, or two clicks at once, race for one row and one of them gets true. An attempt that names nobody is never spent.
+	 */
+	async consume(id: string, proof: EmailSignInProof): Promise<boolean> {
+		const now = unixNow()
+		const row = await this.db
+			.prepare(`UPDATE email_sign_in_attempts SET consumed_at = ?, consumed_by = ?
+				WHERE id = ? AND principal_id IS NOT NULL AND consumed_at IS NULL AND expires_at > ?
+				RETURNING id`)
+			.bind(now, proof, id, now)
+			.first<{ id: string }>()
+		return row !== null
+	}
+
+	/**
+	 * The end of every open attempt of a person, as a change that whatever takes their sign-ins away groups with its own: a
+	 * mail sent a minute before must not sign them back in.
+	 */
+	endForPrincipalChange(principalId: string): SqlChange {
+		const now = unixNow()
+		return {
+			sql: 'UPDATE email_sign_in_attempts SET expires_at = ? WHERE principal_id = ? AND consumed_at IS NULL AND expires_at > ? RETURNING id',
+			binds: [now, principalId, now],
+		}
+	}
+
+	/** Prune attempts that ended before `olderThan` (cron). Returns the number removed. */
+	async prune(olderThan: number): Promise<number> {
+		const result = await this.db.prepare('DELETE FROM email_sign_in_attempts WHERE expires_at < ?').bind(olderThan).run()
+		return result.meta.changes
+	}
+}
