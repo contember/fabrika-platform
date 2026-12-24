@@ -264,6 +264,43 @@ describe('0059 on an existing SQLite installation', () => {
 	})
 })
 
+/** The two sets, migrated from nothing: the same columns and the same refusals. */
+async function comparesShapes({ db, schema }: PostgresFixture): Promise<void> {
+	const sqlite = new Database(':memory:')
+	sqlite.exec('PRAGMA foreign_keys = ON')
+	sqlite.exec(allMigrations())
+	const written = new Set(['sessions', 'email_sign_in_attempts'])
+	for (const table of [...written, 'principals', 'membership_invitations']) {
+		const { results } = await db.prepare(`SELECT column_name AS name, is_nullable FROM information_schema.columns
+			WHERE table_schema = ? AND table_name = ? ORDER BY column_name`).bind(schema, table).all<{ name: string; is_nullable: string }>()
+		const columns = sqlite.query<{ name: string; notnull: number; pk: number }, []>(`PRAGMA table_info(${table})`).all()
+			// SQLite admits a NULL primary key unless the column says otherwise; the tables from before this change do not.
+			.map((column) => ({ name: column.name, is_nullable: column.notnull === 1 || (column.pk === 1 && !written.has(table)) ? 'NO' : 'YES' }))
+		expect(results).toEqual(columns.sort((a, b) => (a.name < b.name ? -1 : 1)))
+	}
+
+	const attempt = { id: 'a', email_hash: 'e', token_hash: 't', browser_hash: 'b', created_at: T, expires_at: T + 900 }
+	const refused: Row[] = [
+		// SQLite admits a NULL primary key unless the column says otherwise.
+		{ ...attempt, id: null },
+		{ ...attempt, consumed_at: T },
+		{ ...attempt, consumed_by: 'link' },
+		{ ...attempt, consumed_at: T, consumed_by: 'guess' },
+		{ ...attempt, ephemeral: 2 },
+		{ ...attempt, principal_id: 'nobody' },
+	]
+	for (const engine of [db, new TestSqlDatabase(sqlite)]) {
+		const insert = async (row: Row) => {
+			await engine.prepare(`INSERT INTO email_sign_in_attempts (${Object.keys(row).join(', ')}) VALUES (${Object.keys(row).map(() => '?').join(', ')})`)
+				.bind(...Object.values(row)).run()
+		}
+		for (const row of refused) expect(await insert(row).then(() => row, () => 'refused')).toBe('refused')
+		await insert(attempt)
+		// One token names one attempt.
+		expect(await insert({ ...attempt, id: 'another' }).then(() => 'admitted', () => 'refused')).toBe('refused')
+	}
+}
+
 describe.skipIf(!hasPostgres)('0059 on an existing Postgres installation', () => {
 	let fixture: PostgresFixture | null = null
 	const database = () => {
@@ -290,38 +327,11 @@ describe.skipIf(!hasPostgres)('0059 on an existing Postgres installation', () =>
 	})
 
 	test('both sets leave the same columns, and the same guards on an attempt', async () => {
-		const db = database()
-		const schema = fixture?.schema ?? ''
-		const sqlite = new Database(':memory:')
-		sqlite.exec('PRAGMA foreign_keys = ON')
-		sqlite.exec(allMigrations())
-		for (const table of ['sessions', 'email_sign_in_attempts', 'principals', 'membership_invitations']) {
-			const { results } = await db.prepare(`SELECT column_name AS name, is_nullable FROM information_schema.columns
-				WHERE table_schema = ? AND table_name = ? ORDER BY column_name`).bind(schema, table).all<{ name: string; is_nullable: string }>()
-			const columns = sqlite.query<{ name: string; notnull: number; pk: number }, []>(`PRAGMA table_info(${table})`).all()
-				.map((column) => ({ name: column.name, is_nullable: column.notnull === 1 || column.pk === 1 ? 'NO' : 'YES' }))
-			expect(results).toEqual(columns.sort((a, b) => (a.name < b.name ? -1 : 1)))
-		}
-
-		const attempt = { id: 'a', email_hash: 'e', token_hash: 't', browser_hash: 'b', created_at: T, expires_at: T + 900 }
-		const refused: Row[] = [
-			// SQLite admits a NULL primary key unless the column says otherwise.
-			{ ...attempt, id: null },
-			{ ...attempt, consumed_at: T },
-			{ ...attempt, consumed_by: 'link' },
-			{ ...attempt, consumed_at: T, consumed_by: 'guess' },
-			{ ...attempt, ephemeral: 2 },
-			{ ...attempt, principal_id: 'nobody' },
-		]
-		for (const engine of [db, new TestSqlDatabase(sqlite)]) {
-			const insert = async (row: Row) => {
-				await engine.prepare(`INSERT INTO email_sign_in_attempts (${Object.keys(row).join(', ')}) VALUES (${Object.keys(row).map(() => '?').join(', ')})`)
-					.bind(...Object.values(row)).run()
-			}
-			for (const row of refused) expect(await insert(row).then(() => row, () => 'refused')).toBe('refused')
-			await insert(attempt)
-			// One token names one attempt.
-			expect(await insert({ ...attempt, id: 'another' }).then(() => 'admitted', () => 'refused')).toBe('refused')
+		const migrated = await createPostgres('iam_session_shapes')
+		try {
+			await comparesShapes(migrated)
+		} finally {
+			await migrated.close()
 		}
 	})
 })

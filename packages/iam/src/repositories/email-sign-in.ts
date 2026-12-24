@@ -25,7 +25,10 @@ export interface EmailSignInAttemptRow {
 	/** Codes tried against the attempt, the accepted one included. */
 	code_attempts: number
 	created_at: number
-	/** Moved to now when a newer request of the same browser, or a revocation, ends the attempt. */
+	/**
+	 * Moved back to `created_at` when a newer request of the same browser, or a revocation, ends the attempt, so a use that
+	 * read its clock before the end and writes after it is refused too.
+	 */
 	expires_at: number
 	consumed_at: number | null
 	consumed_by: EmailSignInProof | null
@@ -64,8 +67,8 @@ export class EmailSignInRepository {
 		await this.db.batch([
 			...lock,
 			this.db
-				.prepare('UPDATE email_sign_in_attempts SET expires_at = ? WHERE browser_hash = ? AND consumed_at IS NULL AND expires_at > ?')
-				.bind(now, input.browserHash, now),
+				.prepare('UPDATE email_sign_in_attempts SET expires_at = created_at WHERE browser_hash = ? AND consumed_at IS NULL AND expires_at > ?')
+				.bind(input.browserHash, now),
 			this.db
 				.prepare(`INSERT INTO email_sign_in_attempts (id, email_hash, invitation_id, token_hash, browser_hash, app, return_url, locale,
 						client_label, ephemeral, created_at, expires_at)
@@ -141,11 +144,10 @@ export class EmailSignInRepository {
 	 * its person yet ends too, and its mail is never sent; null for a person without one.
 	 */
 	endForPrincipalChange(principalId: string, emailHash: string | null): SqlChange {
-		const now = unixNow()
 		return {
-			sql: `UPDATE email_sign_in_attempts SET expires_at = ?
+			sql: `UPDATE email_sign_in_attempts SET expires_at = created_at
 				WHERE (principal_id = ? OR (principal_id IS NULL AND email_hash = ?)) AND consumed_at IS NULL AND expires_at > ? RETURNING id`,
-			binds: [now, principalId, emailHash, now],
+			binds: [principalId, emailHash, unixNow()],
 		}
 	}
 

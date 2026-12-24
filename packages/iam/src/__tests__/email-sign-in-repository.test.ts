@@ -6,7 +6,7 @@
 // Postgres runs when FABRIKA_TEST_POSTGRES_URL is set and skips cleanly otherwise.
 
 import { uuidv7 } from '@fabrika/platform'
-import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
+import { afterAll, beforeAll, describe, expect, setSystemTime, test } from 'bun:test'
 import { createPostgresIamRepositories, type IamRepositories } from '../db'
 import type { NewEmailSignInAttempt } from '../repositories/email-sign-in'
 import { unixNow } from '../repositories/sql'
@@ -172,6 +172,26 @@ for (const engine of engines) {
 			expect(await attempts.bindPrincipal(unnamed.id, person.id)).toBe(false)
 			expect(await attempts.bindPrincipal(stranger.id, other.id)).toBe(true)
 			expect(await attempts.consume(kept.id, 'link')).toBe(true)
+		})
+
+		test('a use already under way when the attempt ends is refused, whatever time it read', async () => {
+			const { attempts, repositories, person, bound } = await fixture()
+			const revoked = await bound()
+			const before = Date.now()
+			try {
+				setSystemTime(before + 5_000)
+				await repositories.audit.writer.run([attempts.endForPrincipalChange(person.id, null)], undefined)
+				setSystemTime(before)
+				const replaced = await bound()
+				setSystemTime(before + 5_000)
+				await attempts.open(attempt({ browserHash: replaced.browserHash }))
+				// A clock read before the end, a write that arrives after it.
+				setSystemTime(before)
+				expect(await attempts.consume(revoked.id, 'link')).toBe(false)
+				expect(await attempts.consume(replaced.id, 'link')).toBe(false)
+			} finally {
+				setSystemTime()
+			}
 		})
 
 		test('erasing a person takes their attempts along', async () => {
