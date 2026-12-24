@@ -4,7 +4,7 @@
 
 import { implementationAt } from '@fabrika/app/bun'
 import type { JobRunResult } from '@fabrika/app/implement'
-import type { DevCronJob } from '@fabrika/app/testing'
+import type { DevCronJob, KickedRuns } from '@fabrika/app/testing'
 import { testDatabase } from '@fabrika/db/testing'
 import { SQL } from 'bun'
 import { afterAll, afterEach, beforeAll, describe, expect, setDefaultTimeout, spyOn, test } from 'bun:test'
@@ -131,6 +131,8 @@ class HandJob implements DevCronJob {
 	}
 }
 
+const NO_KICKS: KickedRuns = { running: () => false, ended: () => Promise.resolve(), stop: () => {} }
+
 describe('the scheduler, on a clock the test moves', () => {
 	let going: { readonly cron: Cron; readonly clock: HandClock } | null = null
 	afterEach(async () => {
@@ -138,9 +140,9 @@ describe('the scheduler, on a clock the test moves', () => {
 		going = null
 	})
 
-	function scheduled(at: string, jobs: readonly HandJob[], clock = new HandClock(at)) {
+	function scheduled(at: string, jobs: readonly HandJob[], clock = new HandClock(at), kicked = NO_KICKS) {
 		const lines: string[] = []
-		const cron = startCron({ jobs, clock, print: (line) => lines.push(line) })
+		const cron = startCron({ jobs, kicked, clock, print: (line) => lines.push(line) })
 		going = { cron, clock }
 		return { clock, lines, cron }
 	}
@@ -285,6 +287,24 @@ describe('the scheduler, on a clock the test moves', () => {
 		expect([slow.started, stuck.started, waiting.started]).toEqual([1, 1, 0])
 	})
 
+	test('a stop waits for the kicked runs too, and cancels them with the others', async () => {
+		for (const inTime of [true, false]) {
+			const left = Promise.withResolvers<void>()
+			let told = false
+			const kicked: KickedRuns = { running: () => true, ended: () => left.promise, stop: () => (told = true) }
+			const { clock, lines, cron } = scheduled('', [new HandJob('every')], new HandClock('2026-12-24T10:00:00Z'), kicked)
+			let stopped = false
+			const stop = cron.stop().then(() => (stopped = true))
+			await clock.advance(4 * SECOND)
+			expect([told, stopped]).toEqual([false, false])
+			if (!inTime) await clock.advance(SECOND)
+			left.resolve()
+			await stop
+			expect([inTime, told]).toEqual([inTime, !inTime])
+			expect(lines).toEqual(['cron: waiting up to 5 s for a kicked run'])
+		}
+	})
+
 	test('a stop does not wait for a run that heeds nothing', async () => {
 		const deaf = new HandJob('deaf', () => true, null)
 		const { clock, cron } = scheduled('2026-12-24T10:00:00Z', [deaf])
@@ -399,6 +419,20 @@ for (const dialect of ['sqlite', 'postgres'] as const) {
 			expect(output()).not.toContain('cron ')
 		})
 
+		test('a run a scheduled job kicked, which that job waits for, is told to stop before the database closes', async () => {
+			const { clock } = await serve(['kicker'], '2026-12-24T06:59:00Z')
+			await clock.advance(MINUTE)
+			await until('the kicked job', () => output().includes('the waiting job waits'))
+			const stop = server?.stop()
+			server = null
+			await until('the wait', () => output().includes('cron: waiting up to 5 s for kicker'))
+			expect(output()).not.toContain('told to stop')
+			await clock.advance(5 * SECOND)
+			await until('the signal', () => output().includes('the waiting job was told to stop'))
+			await stop
+			expect(output()).not.toContain('driver_failed')
+		})
+
 		test('a cancelled run ends as stopped, so the database closes behind it', async () => {
 			const { clock } = await serve(['deaf'], '2026-12-24T10:00:00Z')
 			await clock.advance(MINUTE)
@@ -456,7 +490,7 @@ test('an unknown job is refused before anything starts, with the jobs there are'
 	const { default: app } = await implementationAt(join(FIXTURE, 'src', 'app.ts'))()
 	const options = { root: FIXTURE, port: 0, host: '127.0.0.1', env: {}, seed: null, cron: ['every', 'evry'] }
 	await expect(startAppDev(app, options)).rejects.toThrow(
-		'app dev: --cron=evry is no cron job of the contract (jobs: every, morning, broken, deaf, sleeper, dozer)',
+		'app dev: --cron=evry is no cron job of the contract (jobs: every, morning, broken, deaf, sleeper, dozer, kicker, waits)',
 	)
 })
 

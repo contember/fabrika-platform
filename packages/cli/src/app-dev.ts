@@ -665,6 +665,7 @@ async function serveDevKit(
 	// After the seed, and once the port is this server's: a start that fails leaves no job running.
 	const cron = startCron({
 		jobs: dev.cronJobs().filter((job) => scheduled.includes(job.name)),
+		kicked: dev.kicked,
 		clock: options.clock ?? systemClock,
 		print: (line) => console.error(line),
 	})

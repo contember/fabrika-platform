@@ -2371,7 +2371,7 @@ const api = createClient(contract, 'api', { fetch: kit.browser(editor) })
   `packages/cli/src/app-dev-cron.ts`), each run as `kit.runJob` runs it, but beside a kicked run instead of after it:
   one run of a job at a time, two jobs at once, a due job waiting for a place until its minute ends, and no catching up
   on minutes the machine slept through. `--cron=<job>`, repeatable, runs the named jobs only and `--no-cron` none. A stop
-  waits five seconds for the runs the schedules started and then aborts them (`JobRunOptions.signal`); the process ends
+  waits five seconds for running jobs, kicked ones too, and then aborts them (`JobRunOptions.signal`); the process ends
   within six seconds. The framework's own file jobs do not
   run.
   What the seed throws is printed with its stack, and so is what a request's 5xx or a job attempt threw

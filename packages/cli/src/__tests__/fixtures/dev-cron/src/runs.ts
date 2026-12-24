@@ -30,6 +30,16 @@ const sleeping = () =>
 export const sleeper = sleeping()
 export const dozer = sleeping()
 
+/** Kicks `waits`, which ends only once it is told to stop. */
+export const kicker = app.cron('0 7 * * *', { actions: ['runs.record'], retries: 0, kicks: ['waits'] }).handle(({ ctx }) => {
+	ctx.kick('waits')
+})
+export const waits = app.cron('0 8 * * *', { actions: ['runs.record'], retries: 0 }).handle(async ({ ctx }) => {
+	console.error('the waiting job waits')
+	await new Promise<void>((resolve) => ctx.signal.addEventListener('abort', () => resolve(), { once: true }))
+	console.error('the waiting job was told to stop')
+})
+
 export const deaf = app.cron('* * * * *', { actions: ['runs.record'], retries: 0 }).handle(async () => {
 	console.error('the deaf job sleeps')
 	await Bun.sleep(600_000)

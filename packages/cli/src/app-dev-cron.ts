@@ -1,8 +1,8 @@
-// The cron jobs under `fabrika app dev`: each runs in the UTC minute its schedule names, through the kit's `runJob`.
+// The cron jobs under `fabrika app dev`: each runs in the UTC minute its schedule names, through the kit.
 // A minute this machine slept through is gone: nobody waits for what it would have done here.
 
 import type { JobRunResult } from '@fabrika/app/implement'
-import type { DevCronJob } from '@fabrika/app/testing'
+import type { DevCronJob, KickedRuns } from '@fabrika/app/testing'
 
 /** The scheduler's time, which a test moves by hand. */
 export interface AppDevClock {
@@ -40,19 +40,21 @@ const CORRECTED_BACK_MINUTES = 60
 
 export interface CronOptions {
 	readonly jobs: readonly DevCronJob[]
+	/** The runs a kick started: a stop waits for them and cancels them, as those of `jobs`. */
+	readonly kicked: KickedRuns
 	readonly clock: AppDevClock
 	print(line: string): void
 }
 
 export interface Cron {
-	/** Starts no more runs, waits a few seconds for the running ones, then cancels them. Never rejects. */
+	/** Starts no more runs, waits a few seconds for the running ones, then cancels them; without jobs, does nothing. Never rejects. */
 	stop(): Promise<void>
 }
 
 const minuteAt = (time: number): number => Math.floor(time / MINUTE_MS)
 
 /** Runs `jobs` on their schedules from the next minute on, until `stop`. */
-export function startCron({ jobs, clock, print }: CronOptions): Cron {
+export function startCron({ jobs, kicked, clock, print }: CronOptions): Cron {
 	const stopping = new AbortController()
 	const cancelling = new AbortController()
 	const running = new Map<string, Promise<void>>()
@@ -144,10 +146,11 @@ export function startCron({ jobs, clock, print }: CronOptions): Cron {
 
 	/** Whether every run ended within `ms`. */
 	const endedWithin = async (ms: number): Promise<boolean> => {
+		const ended = Promise.all([...running.values(), kicked.ended()]).then(() => true)
 		const waited = new AbortController()
-		await Promise.race([Promise.all(running.values()), clock.wait(ms, waited.signal)])
+		const inTime = await Promise.race([ended, clock.wait(ms, waited.signal).then(() => false)])
 		waited.abort()
-		return running.size === 0
+		return inTime
 	}
 
 	if (jobs.length > 0) void loop()
@@ -155,10 +158,12 @@ export function startCron({ jobs, clock, print }: CronOptions): Cron {
 		async stop() {
 			stopping.abort()
 			queue = []
-			if (running.size === 0) return
-			print(`cron: waiting up to ${STOP_GRACE_MS / 1000} s for ${[...running.keys()].join(', ')}`)
+			if (jobs.length === 0) return
+			const going = [...running.keys(), ...(kicked.running() ? ['a kicked run'] : [])]
+			if (going.length > 0) print(`cron: waiting up to ${STOP_GRACE_MS / 1000} s for ${going.join(', ')}`)
 			if (await endedWithin(STOP_GRACE_MS)) return
 			cancelling.abort()
+			kicked.stop()
 			await endedWithin(CANCEL_GRACE_MS)
 		},
 	}
