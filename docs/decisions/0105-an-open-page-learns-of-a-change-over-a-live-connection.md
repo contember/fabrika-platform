@@ -233,8 +233,13 @@ look at the history, back to the oldest of them.
 
 A page that lost its connection comes back with the id of the last change it saw and the grants the lost connection had
 taken, and the hub sends what it missed: it keeps the last 10 000 changes with at most 100 000 topics, for at most 10
-minutes. When it cannot tell, it says so and the page loads its visible queries again. The id is random. A number would let any reader count how much happens elsewhere, and an external person
-gets none at all: a gap would tell them that something changed that is not theirs to know.
+minutes. When it cannot tell, it says so and the page loads its visible queries again.
+
+**What a page learns does not depend on changes it may not see.** Every frame with an id carries it encrypted anew, so a
+page cannot tell whether two of them name the same change, which would say that nobody did anything in between. Whether
+the hub still knows what a page missed is decided by how long it was away, never by what happened meanwhile. One thing
+remains: more than 10 000 changes or 100 000 topics within 10 minutes, whoever's they were, also end in reading again. An
+external person gets no id at all, and their page reads everything again when it comes back.
 
 ### When there is no connection
 

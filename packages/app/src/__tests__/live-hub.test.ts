@@ -82,9 +82,13 @@ describe.each(Object.keys(logs))('the hub over the %s log', (kind) => {
 				wake: (at) => {
 					wakeAt = Math.min(wakeAt, at)
 				},
-				grant: (text) => {
-					onRead()
-					return keys.read(text)
+				keys: {
+					read: (text) => {
+						onRead()
+						return keys.read(text)
+					},
+					hide: (text) => keys.hide(text),
+					reveal: (hidden) => keys.reveal(hidden),
 				},
 				now: () => now,
 				release: 'r1',
@@ -328,7 +332,7 @@ describe.each(Object.keys(logs))('the hub over the %s log', (kind) => {
 			const cursor = caught?.type === 'changed' ? caught.cursor : ''
 			s.pass(5_000)
 			s.send(again, { type: 'resume', epoch: hello.epoch, cursor, grants: [grant] })
-			expect(again.heard()).toEqual([{ type: 'cursor', cursor: cursor ?? '' }])
+			expect(again.heard()).toEqual([{ type: 'cursor', cursor: expect.any(String) }])
 			// A query read again meanwhile knows what changed before it; one the lost connection never took is told of all.
 			s.change(['tasks@1', 'tasks@4'])
 			s.pass(10_000)
@@ -347,16 +351,55 @@ describe.each(Object.keys(logs))('the hub over the %s log', (kind) => {
 			if (hello?.type !== 'hello') throw new Error('no hello')
 			const old = s.grant('eva', ['tasks@1'], { until: s.now() + 60 * MINUTE })
 			s.change(['tasks@1'])
-			s.pass(1)
-			const head = s.log().head()
 			s.stall(LIVE_LIMITS.changesMs)
 			const back = s.connect('eva')
 			back.heard()
 			s.send(back, { type: 'resume', epoch: hello.epoch, cursor: hello.cursor ?? '', grants: [old] })
-			expect(back.heard()).toMatchObject([{ type: 'stale', grants: [old] }, { type: 'reset' }])
-			// The page that saw the last change missed nothing since.
-			s.send(back, { type: 'resume', epoch: hello.epoch, cursor: head, grants: [] })
-			expect(back.heard()).toEqual([{ type: 'cursor', cursor: head }])
+			const [stale, reset, ...more] = back.heard()
+			expect([stale, reset?.type, more]).toEqual([{ type: 'stale', grants: [old] }, 'reset', []])
+			s.send(back, { type: 'resume', epoch: hello.epoch, cursor: reset?.type === 'reset' ? reset.cursor : '', grants: [] })
+			expect(back.heard()).toMatchObject([{ type: 'cursor' }])
+		})
+
+		test('cannot tell whether anything happened where it may not look', () => {
+			/** Every frame of a page that listens to one topic, comes and goes, while others may work on something else. */
+			const lived = (others: (s: ReturnType<typeof setup>) => void) => {
+				const s = setup()
+				const frames: ServerFrame[] = []
+				const cursors: string[] = []
+				const note = (page: Page) => {
+					for (const frame of page.heard()) {
+						frames.push({ ...frame, ...('cursor' in frame ? { cursor: 'a cursor' } : {}), ...('connection' in frame ? { connection: 'an id' } : {}) })
+						if ('cursor' in frame && frame.cursor !== undefined) cursors.push(frame.cursor)
+					}
+				}
+				const listening = () => {
+					const page = s.connect('petr')
+					note(page)
+					return page
+				}
+				let page = listening()
+				const topics = () => [s.grant('petr', ['tasks@1'])]
+				s.send(page, { type: 'sub', grants: topics() })
+				for (const away of [5_000, MINUTE, LIVE_LIMITS.changesMs - MINUTE, LIVE_LIMITS.changesMs, 3 * LIVE_LIMITS.changesMs]) {
+					others(s)
+					s.stall(20_000)
+					expect(s.hub().renew(page.id, s.caller('petr'))).toBe(true)
+					note(page)
+					page.close(1006)
+					others(s)
+					s.stall(away)
+					others(s)
+					page = listening()
+					s.send(page, { type: 'resume', epoch: s.log().epoch, cursor: cursors.at(-2) ?? '', grants: topics() })
+					note(page)
+				}
+				expect(new Set(cursors).size).toBe(cursors.length)
+				return frames.map((frame) => frame.type === 'hello' ? { ...frame, epoch: 'an epoch' } : frame)
+			}
+			const alone = lived(() => {})
+			expect(lived((s) => s.change(['mail@secret']))).toEqual(alone)
+			expect(alone.filter((frame) => frame.type === 'reset')).toHaveLength(2)
 		})
 
 		test('reads everything again when the hub cannot tell what it missed', () => {
@@ -365,7 +408,7 @@ describe.each(Object.keys(logs))('the hub over the %s log', (kind) => {
 			const [hello] = eva.heard()
 			if (hello?.type !== 'hello') throw new Error('no hello')
 			s.send(eva, { type: 'resume', epoch: 'another', cursor: hello.cursor ?? '', grants: [] })
-			expect(eva.heard()).toEqual([{ type: 'reset', cursor: hello.cursor ?? '' }])
+			expect(eva.heard()).toMatchObject([{ type: 'reset' }])
 			s.send(eva, { type: 'resume', epoch: hello.epoch, cursor: 'unknown', grants: [] })
 			expect(eva.heard()).toMatchObject([{ type: 'reset' }])
 
@@ -709,7 +752,7 @@ describe.each(Object.keys(logs))('the hub over the %s log', (kind) => {
 				s.stall(LIVE_LIMITS.admittedMs - 101)
 				eva.heard()
 				s.reads(() => meanwhile(s, eva))
-				s.send(eva, { type, epoch: s.log().epoch, cursor: s.log().head(), grants: [missing, stale] })
+				s.send(eva, { type, epoch: s.log().epoch, cursor: '', grants: [missing, stale] })
 				return { s, eva }
 			}
 			const { s, eva } = handled((s) => s.stall(5))
