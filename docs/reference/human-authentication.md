@@ -81,6 +81,25 @@ sign in.
 person out in the console. A sign-in that waits for its second factor is no session yet: when the required
 claims changed since it proved its first factor, it is refused as expired and the person starts again.
 
+**A person who signed in with another account before the claims were required is locked out, with the right account
+too.** IAM links a person to the provider's subject at the first sign-in, not to the address. When Alice signed in with a
+private account opened on `alice@example.com`, that account now gets the 403 of a missing claim. Her account in the
+organization has the same address and another subject, so IAM refuses it as well: a 403, and `oidc_unknown_principal` in
+`auth_log`. IAM does this on purpose, since a new subject on a known address may be another person, and no operation of
+the console moves a person to another subject
+([backlog 342](../backlog/342-an-administrator-cannot-link-a-person-to-another-account-of-the-provider.md)). What an
+installation administrator can do today:
+
+1. Look for `oidc_unknown_principal` in `auth_log`, and make sure that the person really holds the organization's account.
+2. Note the person's grants, disable the account in the console and erase it, which IAM allows six minutes later.
+3. Invite the same address again and give the grants back. The next sign-in links the organization's account.
+
+The person is then a new principal with a new id: sessions, keys and second factors are gone, keys they issued for
+others are revoked, invitations they sent are deleted, and what applications recorded under the old id stays under it. An address in `IAM_BOOTSTRAP_ADMINS`
+cannot be erased while it is listed there, and nobody erases their own account, so keep a second administrator who can
+sign in. Where password sign-in is on, the person can also go on with a password. To avoid all of this, require the claims
+before anybody signs in.
+
 Where it is set:
 
 - **Cloudflare:** `FABRIKA_IAM_OIDC_REQUIRED_CLAIMS` in the environment of `platform init`, which writes it as a variable
