@@ -707,4 +707,20 @@ describe('build values', () => {
 		expect(provisioningSecretRefusal({ approvedAccess: { provisioningSecret: 'NOTES_DB' } })).toContain('without a Postgres database')
 		expect(provisioningSecretRefusal({ vars })).toBeNull()
 	})
+
+	test('a Postgres job whose variable holds the provisioning URL or its password under another name is refused, naming no value', () => {
+		const approvedAccess = { storage: 'postgres' as const, provisioningSecret: 'NOTES_DB' }
+		const url = 'postgres://owner:p%40ssword-of-twenty-chars@db.example.com/notes'
+		const refusalOf = (value: string, secrets: Record<string, string> = { NOTES_DB: url }) =>
+			provisioningSecretRefusal({ vars: { PUBLIC_URL: 'u', REPORTS_DB: value }, secrets, approvedAccess })
+		for (const value of [url, `${url}?sslmode=require`, 'p%40ssword-of-twenty-chars', 'p@ssword-of-twenty-chars']) {
+			const refusal = refusalOf(value)
+			expect(refusal).toContain("the environment's variable `REPORTS_DB` holds")
+			expect(refusal).toContain('`NOTES_DB`')
+			expect(refusal).not.toContain('twenty-chars')
+		}
+		expect(refusalOf('postgres://reader:another@db.example.com/reports')).toBeNull()
+		// A dry run may come without the secret: there is nothing to compare, and nothing to leak.
+		expect(refusalOf(url, {})).toBeNull()
+	})
 })

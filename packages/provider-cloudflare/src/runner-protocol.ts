@@ -11,6 +11,7 @@ import {
 import { FRAMEWORK_RELEASE_PATTERN } from '@fabrika/provider-contract'
 import { z } from 'zod'
 import { isNamePrefix } from './platform-names'
+import { holdsProvisioningCredential } from './provisioning-credential'
 
 /** How the runner, and the check step after the tests, install a checkout: the dependencies its `bun.lock` pins. */
 export const CHECKOUT_INSTALL_ARGS: readonly string[] = ['install', '--frozen-lockfile']
@@ -275,10 +276,15 @@ export const buildValuesOf = (
 
 /**
  * Why a job cannot run for the database it names, or null: a Postgres job names the secret of its provisioning URL, and
- * no variable of the job carries that name, since variables reach the build sandbox and the URL is a credential.
+ * no variable of the job carries that name, or the URL or its password under another one, since variables reach the build
+ * sandbox and the URL is a credential. The refusal names the variable, never a value.
  */
 export const provisioningSecretRefusal = (
-	job: { readonly vars?: Readonly<Record<string, string>>; readonly approvedAccess?: Pick<RunnerApprovedAccess, 'storage' | 'provisioningSecret'> },
+	job: {
+		readonly vars?: Readonly<Record<string, string>>
+		readonly secrets?: Readonly<Record<string, string>>
+		readonly approvedAccess?: Pick<RunnerApprovedAccess, 'storage' | 'provisioningSecret'>
+	},
 ): string | null => {
 	const access = job.approvedAccess
 	if (access?.storage !== 'postgres') {
@@ -291,7 +297,14 @@ export const provisioningSecretRefusal = (
 	if (Object.hasOwn(job.vars ?? {}, name)) {
 		return `the environment has a variable \`${name}\`, the name of its database's provisioning secret: the provisioning URL is a secret, and variables reach the build; delete the variable and keep the URL as a secret`
 	}
-	return null
+	const url = new Map(Object.entries(job.secrets ?? {})).get(name)
+	if (url === undefined || url === '') return null
+	const copy = Object.entries(job.vars ?? {}).find(([, value]) => holdsProvisioningCredential(value, url))
+	return copy === undefined
+		? null
+		: `the environment's variable \`${
+			copy[0]
+		}\` holds the database's provisioning URL or its password (the secret \`${name}\`), and variables reach the build; delete the variable`
 }
 
 /** The terminal and in-progress status polled from the container, and persisted by the runner Worker once terminal. */

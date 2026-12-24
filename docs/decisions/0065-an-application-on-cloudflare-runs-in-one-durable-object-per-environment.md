@@ -205,7 +205,7 @@ in its Worker over Postgres through Hyperdrive, and its object only runs the job
       a rotation overtaken by another credential with no record of the earlier one is refused before any migration or
       password write. The provisioning URL is read from a secret only and
       reaches no log, the sandbox, the checkout or the Worker; a variable of its name is refused by Control and the
-      runner, and its value is refused under any other secret or variable.
+      runner, and its value is refused under any other secret or variable, a variable before the build gets it.
     - **The build checks the schema on a throwaway PostgreSQL 18.** `fabrika db codegen --verify` reads a live database,
       and the environment's URL never enters the build. So the build's check step creates an empty cluster in a private
       temporary directory, behind a random password and a unix socket alone, migrates it from scratch with the
