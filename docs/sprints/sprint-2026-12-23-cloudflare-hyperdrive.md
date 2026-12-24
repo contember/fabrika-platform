@@ -1119,3 +1119,40 @@ different marker than the runner and is refused on that schema. No package CLAUD
   `dom/environment-removal.test.tsx` 4, one more delete-confirmation case); `bun run test:pooler` 197 across 8 suites
   through PgBouncer. 0 fail everywhere. Format, lint and typecheck are green. The live suite has still not run against a
   real account.
+
+### Review round d1 (added work) (2026-12-24)
+
+An independent review of the 333/327/328 delta. Each finding checked against the code first.
+
+- **P2-1, P2-2, P3-2: the retirement of the old runtime slot** (`fix(provider-cloudflare)`). It ran after `deploy-worker`
+  and before `reconcile-schema`, so its failure (the app-wide migration lock held by another environment's migration, a
+  dropped connection) skipped the schema's reconcile and failed a run whose Worker had deployed; it retired the old slot
+  right after the PUT with no evidence that Hyperdrive's edges had left it; and a Worker deploy that kept failing kept
+  the old slot logging in. Now `retire-database-role` runs right after `provision-database`, never fails the run (a
+  warning, the next deploy retries) and does not depend on the Worker's deploy. It never retires in the deploy that
+  moved the config (`moved`: a rotation, or a created config): that deploy records the move on the new slot's role
+  comment (`fabrika-pooler-since:<ms>`, the database's clock), and so does the first later deploy that finds both slots
+  logging in without a record (a run that failed before the step). A later deploy retires the old slot only once the
+  record is `RETIRE_STANDBY_AFTER_MS` (15 min) old and no session of the old slot started after it (`pg_stat_activity`;
+  a provisioning role without the slot's privileges sees no other role's `backend_start`, so there the wait decides).
+  The retirement clears both records, and a slot given a new password loses its record, so a stale one never vouches
+  for a later move. The lock wait is 10 s. Every pre-write check and slot state is unchanged; a rotation now spans two
+  deploys, and a rotation back needs the first one retired. The live test retires on the production schedule (the
+  deploy that PUTs records, a deploy a minute apart until one retires), probing the Worker throughout; the suite's
+  timeout grows by the wait.
+- **P3-3: the ADMIN check on Postgres 15.** Verified on `postgres:15`: a CREATEROLE role that created the roles holds no
+  `ADMIN` membership there (15 grants the creator none and lets it alter any role that is not a superuser), so the check
+  refused every deploy of a CREATEROLE credential (6 of the role-family cases failed). The check now runs from
+  `server_version_num` 160000. The rest works on 15 (the whole role-family suite and the provisioning suite pass there),
+  except that the family's checks read `pg_parameter_acl`, which 15 added: an older server is refused before any write,
+  naming Postgres 15. Documented in `cloudflare-platform.md` and ADR-0017.
+- **P3-1: the removal under the lease** (`fix(control)`). `removeFromProvider` takes every environment's run lease
+  (`acquireEachLease`), refuses while a run of it is still `running` (a holder that went), passes the leases' signals to
+  the provider call, and releases them before the registry delete, which checks the leases again.
+- **P3-4: the CLI's help** said the delete "deletes nothing at the provider"; it now names the Hyperdrive config, the
+  `removed`/`kept` lines, and the refusal while a deploy holds the environment.
+- **Tests** (PostgreSQL 18 at a throwaway container): `bun test packages/provider-cloudflare` 804 pass, 4 skip (the live
+  suites); `packages/platform-node` 478 pass, 28 skip; `packages/control` 5712 pass, 3 skip (new: the removal holds the
+  lease, a running run refuses it); `packages/cli` 386; `packages/provider-contract` 124; `bun run test:pooler` 197
+  across 8 suites. On PostgreSQL 15: `application-postgres-roles.test.ts` 55 and `provision-database.postgres.test.ts` 9.
+  0 fail everywhere. Format, lint and typecheck are green. The live suite has still not run against a real account.
