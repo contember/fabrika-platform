@@ -84,7 +84,7 @@ export interface TestDatabaseOptions {
 	readonly connectionWaitMs?: number
 	/**
 	 * How many connections the application's data layer may hold at once: 2 by default, as a test does one thing at a
-	 * time. More is for a server that runs jobs beside requests; the pool opens them all at once.
+	 * time. More is for a server that runs jobs beside requests; Bun's pool opens them all at once.
 	 */
 	readonly runtimeConnections?: number
 }

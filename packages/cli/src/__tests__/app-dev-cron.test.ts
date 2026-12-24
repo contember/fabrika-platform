@@ -470,11 +470,12 @@ test.skipIf(url === '')('two jobs in a long query leave a connection for a page 
 	})
 	try {
 		const before = await asleep()
-		// The first minute writes the row the query sleeps on.
-		await clock.advance(MINUTE)
-		await until('the row', async () => (await runsOf(server)).length === 1)
-		await clock.advance(MINUTE)
-		await until('both queries', async () => (await asleep()) === before + 2)
+		// A query sleeps once `every` wrote a row; a run that came before it ends, and the job's next minute sleeps.
+		await until('both queries', async () => {
+			if ((await asleep()) === before + 2) return true
+			await clock.advance(MINUTE)
+			return false
+		})
 		expect((await runsOf(server)).length).toBeGreaterThan(0)
 		const started = performance.now()
 		await stopped(server, clock)
