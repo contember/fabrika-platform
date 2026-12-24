@@ -1,6 +1,7 @@
 import type { ProviderRemovalLines } from '@fabrika/control-contract'
-import type { AppEnvRow } from '../../db'
-import { acquireEachLease, runLeaseKey } from '../../lease'
+import { isLeaseLoss } from '@fabrika/provider-contract'
+import type { AppEnvRow, ClaimReleaseFence } from '../../db'
+import { acquireEachLease, type Lease, runLeaseKey } from '../../lease'
 import { providerEnvironment } from '../../run-lifecycle'
 import { fail } from '../domain'
 import type { RegistryUseCaseContext } from './context'
@@ -14,17 +15,24 @@ const REMOVAL_TIMEOUT_MS = 60_000
  * failure leaves the environment registered and the delete can be retried. The provider is asked under every
  * environment's run lease, taken here, and with no run of them still running (one whose holder went may still be
  * deploying): a run may be writing what the removal deletes, and one that started during the call would bind a config
- * the call deleted. The leases are released before the registry delete, which checks them again.
+ * the call deleted. The leases are held until the registry delete (`deleteUnder`) has committed, which takes them over
+ * (`runLeaseFence`), so no run starts between the removal and the delete and deploys an environment Control no longer
+ * knows. A provider that removes nothing (no `removeEnvironment`) takes no lease: `deleteUnder` gets null and the
+ * delete takes the leases itself, as before.
  *
  * A provider that answers `running` refuses the delete with 409, one that fails with 502, and a lease lost during the
- * call with 409; each names the environment and deletes nothing in Control. With more than one environment, each is
- * asked first whether it still runs (`check`), so a refusal comes before any removal; a refusal or failure after one
- * (a Worker deployed by hand in between) names what the provider already removed. The answer's lines go back to the
- * caller, for the person who deletes.
+ * call or before the delete with 409; each names the environment and deletes nothing in Control. With more than one
+ * environment, each is asked first whether it still runs (`check`), so a refusal comes before any removal; a refusal or
+ * failure after one (a Worker deployed by hand in between) names what the provider already removed. The answer's lines
+ * go back to the caller, for the person who deletes.
  */
-export async function removeFromProvider(c: RegistryUseCaseContext, rows: readonly AppEnvRow[]): Promise<ProviderRemovalLines> {
+export async function removeFromProvider<T>(
+	c: RegistryUseCaseContext,
+	rows: readonly AppEnvRow[],
+	deleteUnder: (leases: readonly Lease[] | null) => Promise<T>,
+): Promise<{ readonly lines: ProviderRemovalLines; readonly result: T }> {
 	const remove = c.provider.removeEnvironment?.bind(c.provider)
-	if (remove === undefined || rows.length === 0) return {}
+	if (remove === undefined || rows.length === 0) return { lines: {}, result: await deleteUnder(null) }
 	const leases = await acquireEachLease(c.repositories.registry.namespaceLocks(), rows.map((row) => runLeaseKey(row.app_id, row.env)))
 	if (leases === null) {
 		fail(
@@ -33,11 +41,34 @@ export async function removeFromProvider(c: RegistryUseCaseContext, rows: readon
 		)
 	}
 	try {
-		return await removeUnderLeases(c, remove, rows, leases.map((lease) => lease.signal))
+		const lines = await removeUnderLeases(c, remove, rows, leases.map((lease) => lease.signal))
+		try {
+			return { lines, result: await deleteUnder(leases) }
+		} catch (cause) {
+			if (!isLeaseLoss(cause)) throw cause
+			const removed = lines.removed ?? []
+			fail(
+				409,
+				`the lease on the environments was lost before the delete; nothing was deleted in Control${
+					removed.length === 0 ? '' : `, while the provider already removed ${removed.join('; ')}, which a retry does not need again`
+				}, retry`,
+			)
+		}
 	} finally {
 		await Promise.all(leases.map((lease) => lease.release()))
 	}
 }
+
+/**
+ * The fence that hands the caller's run leases to a registry delete with no claim to release
+ * (`deleteAppEnvReleasingClaims`, `deleteAppReleasingClaims`): it applies only while every lease is still held.
+ */
+export const runLeaseFence = (leases: readonly Lease[]): ClaimReleaseFence => ({
+	runLeases: leases.map((lease) => ({ key: lease.key, holder: lease.fence().holder })),
+	namespaceLeases: [],
+	nowMs: Date.now(),
+	claims: [],
+})
 
 /** The removal once every lease is held; `held` are their signals. Exported for its tests, which lose a lease mid-call. */
 export async function removeUnderLeases(

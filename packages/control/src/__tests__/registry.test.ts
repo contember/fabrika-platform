@@ -1606,24 +1606,97 @@ describe('the namespace proxy follows the registry', () => {
 		expect(asked).toEqual([])
 	})
 
-	test("a removal holds the environment's run lease for the provider call, and releases it before the registry delete", async () => {
+	test("a removal holds the environments' run leases from the provider call until the registry delete commits", async () => {
 		const held: boolean[] = []
 		const { deps, sqlite } = makeDeps({
-			provider: removingProvider([], () => {
+			provider: removingProvider([], (env) => {
 				// A deploy that starts during the call cannot take the environment: the removal holds its lease.
-				const row = sqlite.query('SELECT holder FROM deploy_locks WHERE lock_key = ? AND expires_at > ?').get('notes:prod', Date.now())
+				const row = sqlite.query('SELECT holder FROM deploy_locks WHERE lock_key = ? AND expires_at > ?').get(`notes:${env}`, Date.now())
 				held.push(row !== null)
 				return Promise.resolve({ state: 'removed', removed: ['the config `c`'], kept: [] })
 			}),
 		})
 		await seedNamespaces(deps)
-		await seedRoutedApp(deps, 'notes', ['prod'])
+		await seedRoutedApp(deps, 'notes', ['prod', 'stage'])
+		// A run that tries to take an environment between the removal and the delete finds it held, so it cannot deploy
+		// an environment whose registry row is about to go.
+		const registry = deps.repositories.registry
+		const locks = registry.namespaceLocks()
+		const raced: boolean[] = []
+		const race = async (envs: readonly string[]) => {
+			for (const env of envs) raced.push(await locks.acquire(`notes:${env}`, `run-${env}`, 60_000))
+		}
+		const deleteEnv = registry.deleteAppEnvReleasingClaims.bind(registry)
+		registry.deleteAppEnvReleasingClaims = async (...args) => {
+			await race([args[1]])
+			return deleteEnv(...args)
+		}
+		const deleteApp = registry.deleteAppReleasingClaims.bind(registry)
+		registry.deleteAppReleasingClaims = async (...args) => {
+			await race(['stage'])
+			return deleteApp(...args)
+		}
 		expect(await deleteAppEnvUseCase(context(deps, { synced: [] }), 'notes', 'prod')).toMatchObject({
 			ok: true,
 			removed: ['app env notes/prod: the config `c`'],
 		})
-		expect(held).toEqual([true])
-		expect(sqlite.query('SELECT holder FROM deploy_locks WHERE lock_key = ? AND expires_at > ?').get('notes:prod', Date.now())).toBeNull()
+		expect(await deleteAppUseCase(context(deps, { synced: [] }), 'notes')).toMatchObject({ ok: true })
+		expect({ held, raced }).toEqual({ held: [true, true], raced: [false, false] })
+		expect(await registry.listAppEnvs('notes')).toEqual([])
+		// The delete took the leases over and removed them: nothing is left held.
+		expect(sqlite.query('SELECT lock_key FROM deploy_locks WHERE lock_key LIKE ?').all('notes:%')).toEqual([])
+	})
+
+	test('a removal on a provider with resource claims hands its run leases to the claim release, which deletes under them', async () => {
+		const base = removingProvider([], () => Promise.resolve({ state: 'removed', removed: ['the config `c`'], kept: [] }))
+		const namespaces = base.namespaces
+		if (namespaces === undefined) throw new Error('no namespace capabilities')
+		const { deps, sqlite } = makeDeps({
+			provider: {
+				...base,
+				namespaces: {
+					...namespaces,
+					claimedResources: ({ resourceKeys }) => Promise.resolve(resourceKeys.map((resourceKey) => ({ resourceKey, exists: false }))),
+				},
+			},
+		})
+		await seedNamespaces(deps)
+		await seedClaimedApp(deps, 'notes', ['prod', 'stage'])
+		const registry = deps.repositories.registry
+		const raced: boolean[] = []
+		const deleteEnv = registry.deleteAppEnvReleasingClaims.bind(registry)
+		registry.deleteAppEnvReleasingClaims = async (...args) => {
+			raced.push(await registry.namespaceLocks().acquire('notes:prod', 'run-prod', 60_000))
+			return deleteEnv(...args)
+		}
+		expect(await deleteAppEnvUseCase(context(deps, { synced: [] }), 'notes', 'prod')).toMatchObject({
+			ok: true,
+			released: [{ namespaceId: 'apps-prod', resourceKeys: ['service:notes', 'service:notes-db'] }],
+			removed: ['app env notes/prod: the config `c`'],
+		})
+		expect(await deleteAppUseCase(context(deps, { synced: [] }), 'notes')).toMatchObject({ ok: true, removed: ['app env notes/stage: the config `c`'] })
+		expect(raced).toEqual([false])
+		expect(await registry.getApp('notes')).toBeNull()
+		expect(sqlite.query('SELECT lock_key FROM deploy_locks WHERE lock_key LIKE ?').all('notes:%')).toEqual([])
+	})
+
+	test('a lease lost after the removal and before the delete is 409, and names what the provider removed', async () => {
+		const { deps, sqlite } = makeDeps({
+			provider: removingProvider([], () => Promise.resolve({ state: 'removed', removed: ['the config `c`'], kept: [] })),
+		})
+		await seedNamespaces(deps)
+		await seedRoutedApp(deps, 'notes', ['prod'])
+		const registry = deps.repositories.registry
+		const deleteEnv = registry.deleteAppEnvReleasingClaims.bind(registry)
+		registry.deleteAppEnvReleasingClaims = async (...args) => {
+			// Another holder took the expired lease: the fence no longer matches, and the delete does not apply.
+			sqlite.query('UPDATE deploy_locks SET holder = ? WHERE lock_key = ?').run('run-late', 'notes:prod')
+			return deleteEnv(...args)
+		}
+		const refused = deleteAppEnvUseCase(context(deps, { synced: [] }), 'notes', 'prod')
+		await expect(refused).rejects.toMatchObject({ httpStatus: 409 })
+		await expect(refused).rejects.toThrow('app env notes/prod changed while the request ran; nothing was released or deleted, retry')
+		expect(await registry.getAppEnv('notes', 'prod')).not.toBeNull()
 	})
 
 	test('a removal is not asked while a run its holder left is still running', async () => {

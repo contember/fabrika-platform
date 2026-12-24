@@ -347,7 +347,8 @@ export or import for the environment, and runs no maintenance barrier; the clust
 `<prefix><env>-<app>-database` (`removeEnvironment`, `src/environment-removal.ts`), which carries the runtime slot's
 password and which a later environment of the same name would otherwise adopt. Control asks before the registry delete,
 under the environment's run lease and with no run of it still running, so no deploy starts during the call and binds the
-config it deletes; it releases the lease before the registry delete, which checks the leases again. The config goes only once neither the application Worker
+config it deletes, and it holds the lease until the registry delete has committed (the delete takes the lease over), so
+no deploy starts between the two and recreates Workers and a config for an environment Control no longer knows. The config goes only once neither the application Worker
 `<prefix><env>-<app>` nor its proxy `<prefix><env>-<app>-proxy` exists: while one does, the delete is refused with 409,
 nothing is deleted, and the message names each Worker that exists with its `wrangler delete --name …`. Delete them, then
 delete the environment again. This is the order every environment's removal follows (the resources at the provider
