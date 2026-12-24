@@ -196,7 +196,7 @@ in its Worker over Postgres through Hyperdrive, and its object only runs the job
       and until it is made every run ends with a notice that says when a deploy makes it and the statement that makes
       it by hand. Until then both slots log in, and the config never holds a password its role lacks. A credential
       changed again before that retires the old slot first once the record qualifies, and otherwise waits for it. The
-      provisioning needs Postgres 15 or later. A slot whose password was changed in the database, a disabled login, or
+      provisioning needs Postgres 15 or later. A slot whose password was changed in the database, a disabled login (both slots, or the one the config holds), or
       a rotation overtaken by another credential with no record of the earlier one is refused before any migration or
       password write. The provisioning URL is read from a secret only and
       reaches no log, the sandbox, the checkout or the Worker; a variable of its name is refused by Control and the

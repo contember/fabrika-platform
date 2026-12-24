@@ -332,7 +332,7 @@ describe('a Postgres environment deploys', () => {
 			['password-changed', "the role's password was changed in the database (a role may always change its own)"],
 			[
 				'login-disabled',
-				'may not log in (NOLOGIN), so the deploy would hand Hyperdrive a role that cannot connect. If the login was disabled on purpose (an environment taken offline and cut off its data), enable it again on the role the Hyperdrive config `stage-notes-database` names as its user',
+				'may not log in (NOLOGIN), and the deploy hands Hyperdrive neither that role nor the other one while the role the config holds cannot connect (to cut an environment off its data while a rotation is pending, disable both roles). If the login was disabled on purpose (an environment taken offline and cut off its data), enable it again on the role the Hyperdrive config `stage-notes-database` names as its user',
 			],
 			['rotation-interrupted', 'a rotation of that credential did not finish before it changed again, and no record of it says which role'],
 			[

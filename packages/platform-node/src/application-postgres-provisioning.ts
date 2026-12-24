@@ -82,7 +82,8 @@ export interface ProvisionApplicationDatabaseInput {
  *
  * - `password-changed`: the migration role still logs in with its derived password, so the credential is the one the
  *   last deploy used, and the live slot's password was changed in the database (a role may always change its own).
- * - `login-disabled`: the runtime slots exist and neither may log in: someone set them `NOLOGIN`.
+ * - `login-disabled`: the runtime slots exist and neither may log in, or the slot the pooler holds by the record of its
+ *   move may not (`roles` names it): someone set it `NOLOGIN`, as cutting an environment off its data does.
  * - `rotation-interrupted`: both slots may log in and neither with the current credential, and no record says which one
  *   the pooler holds: a rotation that did not finish was followed by another credential.
  * - `retirement-pending`: both slots may log in and neither with the current credential, the record of the earlier
@@ -316,6 +317,11 @@ async function chooseRuntimeSlot(
 		{ name: roles.runtime, state: found.runtime },
 		...(roles.standby === undefined ? [] : [{ name: roles.standby, state: found.standby }]),
 	]
+	// A slot that may not log in yet carries the record of the pooler's move is the slot the pooler holds, cut off by the
+	// operator (a retirement clears the records, and a deploy writes one only on a slot that logs in): handing the pooler
+	// either slot would bring the environment back to its data, so the deploy refuses as for both slots disabled.
+	const cutOff = slots.filter((slot) => slot.state !== null && slot.state.login !== true && carriesPoolerRecord(slot.state.note))
+	if (cutOff.length > 0) return { state: 'refused', reason: 'login-disabled', roles: cutOff.map((slot) => slot.name) }
 	const login = slots.filter((slot) => slot.state?.login === true)
 	for (const slot of login) {
 		if (await logsIn(connect(postgresRoleUrl(provisioningUrl, slot.name)), slot.name)) {

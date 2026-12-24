@@ -35,7 +35,7 @@ export async function refuseOperatorDatabase(repositories: Pick<ControlRepositor
  * operator's, in Cloudflare and in the cluster.
  */
 export const OPERATOR_DATABASE_SUSPENSION =
-	"the environment keeps its data in Postgres through Hyperdrive and has no ops channel, and this installation's provider cannot take it offline otherwise: to stop it serving, remove the application Worker's route or custom domain in Cloudflare and deploy nothing to the environment meanwhile, since a deploy routes it again; to stop its access to the data as well, disable in the cluster the login of the runtime role its Hyperdrive config names as its user (`ALTER ROLE dml_… NOLOGIN`, or `dm2_…`) and end that role's sessions, and enable it again before the environment serves or deploys: a deploy is refused while no runtime role may log in"
+	"the environment keeps its data in Postgres through Hyperdrive and has no ops channel, and this installation's provider cannot take it offline otherwise: to stop it serving, remove the application Worker's route or custom domain in Cloudflare and deploy nothing to the environment meanwhile, since a deploy routes it again; to stop its access to the data as well, disable in the cluster the login of the runtime role its Hyperdrive config names as its user (`ALTER ROLE dml_… NOLOGIN`, or `dm2_…`; both while a rotation is pending) and end that role's sessions, and enable it again before the environment serves or deploys: a deploy is refused while the runtime role the config names may not log in"
 
 type SuspensionRow = Pick<AppEnvRow, 'app_id' | 'env' | 'published_run_id' | 'published_snapshot_json' | 'generation'>
 

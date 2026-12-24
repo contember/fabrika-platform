@@ -401,6 +401,39 @@ describe.skipIf(provisioningUrl === null)('provision-database on a real Postgres
 		expect(originUrl(account, 3)).toBe(originUrl(account, 1))
 	})
 
+	test('the slot the config names cut off while a rotation is pending: a deploy is refused as a disabled login, with or without another credential', async () => {
+		const appId = `pd${randomBytes(4).toString('hex')}`
+		created.push({ appId, scope: 'stage' })
+		const account: FakeCloudflareAccount = { hyperdrive: [], hyperdriveWrites: [] }
+		const directory = await migrationsDir()
+		await provisionDatabase(input(url, appId, directory, account))
+		const rotated = await rotatedCredential()
+		const moved = await provisionDatabase(input(rotated, appId, directory, account))
+		// The deploy that moved the config records the move on the slot it holds; the old slot still logs in.
+		expect(await retire(rotated, appId, moved)).toContain('still logs in')
+		const live = moved?.runtimeRole ?? ''
+		const old = userOf(account, 0)
+		// The operator cuts off only the slot the config names, not both as "Taking it offline" says while a rotation is pending.
+		await logIn(rotated, `ALTER ROLE ${live} NOLOGIN`)
+		const refusal = (provisioning: string): Promise<string> =>
+			provisionDatabase(input(provisioning, appId, directory, account)).then(
+				() => '',
+				(error: unknown) => (error instanceof Error ? error.message : String(error)),
+			)
+		// The same credential: not a changed password but the disabled login, naming the slot the config holds.
+		const same = await refusal(rotated)
+		expect(same).toContain(`the runtime role ${live} of the environment may not log in (NOLOGIN)`)
+		// Another credential: the deploy does not take the cut-off slot back with the new password.
+		const again = await refusal(await rotatedCredential())
+		expect(again).toContain(`the runtime role ${live} of the environment may not log in (NOLOGIN)`)
+		expect(account.hyperdriveWrites?.map(({ method }) => method)).toEqual(['POST', 'PUT'])
+		expect(await loginFailure(originUrl(account, 1))).toContain('not permitted to log in')
+		expect(await logIn(originUrl(account, 0), 'SELECT current_user AS who')).toEqual([{ who: old }])
+		// LOGIN on the slot the config names brings the deploy back, over the same slot.
+		await logIn(rotated, `ALTER ROLE ${live} LOGIN`)
+		expect(await provisionDatabase(input(rotated, appId, directory, account))).toEqual({ id: moved?.id ?? '', runtimeRole: live, moved: false })
+	})
+
 	test('a runtime role that changed its own password is refused, and deleting the config recovers it as a first provisioning', async () => {
 		const appId = `pd${randomBytes(4).toString('hex')}`
 		created.push({ appId, scope: 'stage' }, { appId, scope: 'prod' })

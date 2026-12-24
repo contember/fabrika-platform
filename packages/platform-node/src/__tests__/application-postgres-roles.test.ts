@@ -677,9 +677,17 @@ describe.skipIf(!hasPostgres)('the application role family', () => {
 						.toEqual([{ rolcanlogin: false, none: true }])
 					expect(await retireApplicationStandby(later)).toEqual({ state: 'none' })
 					expect([...await as(moved, (sql) => sql.unsafe('SELECT count(*)::int AS n FROM more'))]).toEqual([{ n: 2 }])
-					// Rotating back to the first credential moves to the first slot again, with a password of its own; a record of
-					// an old move left on it (a retirement done by hand) is cleared, so it cannot vouch for this one.
+					// A record of the pooler's move on a slot that may not log in says the operator cut off the slot the pooler holds
+					// (no deploy writes one on a retired slot, and a retirement clears both): the deploy refuses, whatever the credential.
 					await as(superuserUrl, (sql) => sql.unsafe(`COMMENT ON ROLE ${roles.runtime} IS 'fabrika-pooler-since:1'`))
+					expect(await provisionApplicationDatabase({ ...keep, provisioningUrl: provisioner.url() })).toEqual({
+						state: 'refused',
+						reason: 'login-disabled',
+						roles: [roles.runtime],
+					})
+					expect(await note(roles.runtime)).toBe('fabrika-pooler-since:1')
+					await as(superuserUrl, (sql) => sql.unsafe(`COMMENT ON ROLE ${roles.runtime} IS NULL`))
+					// Rotating back to the first credential moves to the first slot again, with a password of its own.
 					const back = provisioned(await provisionApplicationDatabase({ ...keep, provisioningUrl: provisioner.url() }))
 					expect({ user: back.runtime.user, rotated: back.rotated }).toEqual({ user: roles.runtime, rotated: true })
 					expect(await note(roles.runtime)).toBeNull()
