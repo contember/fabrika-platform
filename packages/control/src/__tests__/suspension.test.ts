@@ -1,6 +1,7 @@
 // `apps.environments.suspend` and `resume`, through the RPC router against the real schema: behind a namespace proxy the
 // member reaches the provider's republish flagged, and is refused where the pinned proxy cannot read the flag; without
-// one the environment's object goes into maintenance `closed` and returns to the mode it was in.
+// one the environment's object goes into maintenance `closed` and returns to the mode it was in; on Postgres through
+// Hyperdrive the provider sets its switch and confirms it, and a deploy of the suspended environment writes it again.
 
 import type { AuthContext, DomainEvent } from '@fabrika/auth'
 import type { OpsMaintenance, OpsPublishedState, OpsStateAck, OpsStateRequest, OpsView } from '@fabrika/auth-core'
@@ -8,7 +9,6 @@ import { CONTROL_ACTIONS, STRICT_POLICY } from '@fabrika/control-contract'
 import { type ControlProvider, ProviderNamespaceError, type ProviderNamespaceMember } from '@fabrika/provider-contract'
 import { describe, expect, test } from 'bun:test'
 import { z } from 'zod'
-import { notesArtifact } from '../../../auth-core/src/__tests__/fixtures/notes-artifact'
 import { OPERATOR_DATABASE_SUSPENSION } from '../api/data-operation-result'
 import { republishNamespace } from '../api/namespaces'
 import { storedPolicy } from '../approval/categories'
@@ -20,6 +20,7 @@ import { authWithPermissions } from './helpers/iam'
 import { fixtureProtect, makeFakeLock } from './helpers/lock'
 import { fakeControlProvider, providerEnvironment, TEST_PROVIDER_ID } from './helpers/provider'
 import { rpcRequest, rpcResult } from './helpers/rpc'
+import { FakeSwitch, POSTGRES_RUN_ID, POSTGRES_SNAPSHOT } from './helpers/suspension-switch'
 
 const APP = 'notes'
 const ENV = 'prod'
@@ -360,13 +361,10 @@ describe("through the environment's object", () => {
 		expect(object.modes).toEqual([])
 	})
 
-	test('an environment on Postgres through Hyperdrive is refused in its own words, before anything is recorded or sent', async () => {
+	test('an environment on Postgres through Hyperdrive, where the provider has no switch, is refused in its own words, before anything is recorded or sent', async () => {
+		// A provider without a switch for it.
 		const { deps, audits, object } = await objectHarness()
-		const snapshot = JSON.stringify({ version: 1, contract: notesArtifact, migrations: [], storage: 'postgres', checker: '0.9.0' })
-		await harnessDatabase(deps.repositories).prepare(
-			'UPDATE app_envs SET published_run_id = ?, published_snapshot_json = ? WHERE app_id = ? AND env = ?',
-		)
-			.bind('01920000-0000-7000-8000-0000000000aa', snapshot, APP, ENV).run()
+		await publishPostgres(deps)
 
 		const refused = await call(deps, 'suspend')
 		expect(refused.status).toBe(409)
@@ -388,6 +386,133 @@ describe("through the environment's object", () => {
 		const { deps, object } = await objectHarness()
 		expect((await call(deps, 'resume')).status).toBe(409)
 		expect(object.modes).toEqual([])
+	})
+})
+
+/** Publishes the notes contract on Postgres through Hyperdrive, as a run that read the storage from the config does. */
+async function publishPostgres(deps: ControlRpcDeps): Promise<void> {
+	await harnessDatabase(deps.repositories).prepare(
+		'UPDATE app_envs SET published_run_id = ?, published_snapshot_json = ? WHERE app_id = ? AND env = ?',
+	)
+		.bind(POSTGRES_RUN_ID, POSTGRES_SNAPSHOT, APP, ENV).run()
+}
+
+/** An environment on Postgres through Hyperdrive whose provider has a switch for it, beside an object it never touches. */
+async function switchHarness() {
+	const harness = await objectHarness()
+	const toggle = new FakeSwitch()
+	const deps: ControlRpcDeps = { ...harness.deps, provider: { ...fakeControlProvider, suspension: toggle.suspension } }
+	await publishPostgres(deps)
+	return { ...harness, deps, toggle }
+}
+
+describe("with the provider's switch (Postgres through Hyperdrive)", () => {
+	test('suspend records it and sets the switch, resume clears both, each audited with the version the provider confirmed', async () => {
+		const { deps, audits, object, toggle } = await switchHarness()
+
+		const suspended = await call(deps, 'suspend')
+		expect(suspended.status).toBe(200)
+		expect(suspended.body).toMatchObject({ suspendedAt: expect.any(Number) })
+		expect(toggle.sets).toEqual([true])
+		expect(toggle.holds).toBe(true)
+		// No maintenance mode to return to: the object was never asked anything.
+		expect(await deps.repositories.registry.getAppEnv(APP, ENV)).toMatchObject({ suspended_at: expect.any(Number), suspended_from_mode: null })
+		expect(object.modes).toEqual([])
+
+		// A repeated suspend is a retry: it sets the switch again and keeps the time it was first suspended.
+		const first = (await deps.repositories.registry.getAppEnv(APP, ENV))?.suspended_at
+		expect((await call(deps, 'suspend')).status).toBe(200)
+		expect((await deps.repositories.registry.getAppEnv(APP, ENV))?.suspended_at).toBe(first)
+
+		const resumed = await call(deps, 'resume')
+		expect(resumed.status).toBe(200)
+		expect(resumed.body.suspendedAt).toBeUndefined()
+		expect(toggle.sets).toEqual([true, true, false])
+		expect(toggle.holds).toBe(false)
+		expect(object.modes).toEqual([])
+
+		expect(audits.map((event) => [event.action, event.metadata])).toEqual([
+			['app.env.suspend', { switch: 'FABRIKA_SUSPENDED', version: 'v1' }],
+			['app.env.suspend', { switch: 'FABRIKA_SUSPENDED', version: 'v2' }],
+			['app.env.resume', { switch: 'FABRIKA_SUSPENDED', version: 'v3' }],
+		])
+	})
+
+	test('a switch the provider does not confirm is a 502 with the suspension recorded; a retry confirms it', async () => {
+		const { deps, audits, toggle } = await switchHarness()
+		toggle.interrupt = 'before'
+
+		const unconfirmed = await call(deps, 'suspend')
+		expect(unconfirmed.status).toBe(502)
+		expect(unconfirmed.body.error).toContain('may still serve; suspend again, or resume')
+		expect(await deps.repositories.registry.getAppEnv(APP, ENV)).toMatchObject({ suspended_at: expect.any(Number) })
+		expect(audits.map((event) => [event.action, event.metadata])).toEqual([['app.env.suspend', { switch: 'FABRIKA_SUSPENDED', version: null }]])
+
+		expect((await call(deps, 'suspend')).status).toBe(200)
+		expect(toggle.holds).toBe(true)
+
+		// A resume whose clearing is not confirmed keeps the record, so a retry still knows to clear the switch.
+		toggle.interrupt = 'after'
+		const stillOffline = await call(deps, 'resume')
+		expect(stillOffline.status).toBe(502)
+		expect(stillOffline.body.error).toContain('resume again')
+		expect(await deps.repositories.registry.getAppEnv(APP, ENV)).toMatchObject({ suspended_at: expect.any(Number) })
+		expect((await call(deps, 'resume')).status).toBe(200)
+		expect(await deps.repositories.registry.getAppEnv(APP, ENV)).toMatchObject({ suspended_at: null })
+	})
+
+	test("the provider's refusal (the application's release) is a 409 before anything is recorded or set", async () => {
+		const { deps, audits, toggle } = await switchHarness()
+		toggle.refusal = "the environment's application pins @fabrika/app 0.9.0-dev.90, whose Worker reads no FABRIKA_SUSPENDED"
+
+		const refused = await call(deps, 'suspend')
+		expect(refused.status).toBe(409)
+		expect(refused.body.error).toBe(toggle.refusal)
+		expect(await deps.repositories.registry.getAppEnv(APP, ENV)).toMatchObject({ suspended_at: null })
+		expect(toggle.sets).toEqual([])
+		expect(audits).toEqual([])
+	})
+
+	test('a deploy holding the lease, or a run still running, refuses it before anything is recorded or set', async () => {
+		const { deps, toggle, lock } = await switchHarness()
+		expect(await lock.acquire(runLeaseKey(APP, ENV), 'a-running-deploy', 60_000)).toBe(true)
+		expect((await call(deps, 'suspend')).status).toBe(409)
+		await lock.release(runLeaseKey(APP, ENV), 'a-running-deploy')
+
+		// A run its holder left running (a Control restart) may still be writing the Worker.
+		await deps.repositories.runs.createRun({
+			id: '01920000-0000-7000-8000-0000000000bb',
+			appId: APP,
+			env: ENV,
+			ref: 'refs/heads/main',
+			trigger: 'manual',
+			actor: 'user:test',
+		})
+		const holder = 'a-run'
+		expect(await lock.acquire(runLeaseKey(APP, ENV), holder, 60_000)).toBe(true)
+		expect(await deps.repositories.runs.markRunStarted('01920000-0000-7000-8000-0000000000bb', 'logs/run', { holder, nowMs: Date.now() })).toBe(true)
+		await lock.release(runLeaseKey(APP, ENV), holder)
+		const running = await call(deps, 'suspend')
+		expect(running.status).toBe(409)
+		expect(running.body.error).toContain('still running')
+
+		expect(await deps.repositories.registry.getAppEnv(APP, ENV)).toMatchObject({ suspended_at: null })
+		expect(toggle.sets).toEqual([])
+	})
+
+	test('a key cannot resume a protected environment; a person resumes it and the switch is cleared', async () => {
+		const { deps, audits, toggle } = await switchHarness()
+		await dataOff(deps)
+		const key = keyOf(deps, audits)
+
+		expect((await call(key, 'suspend')).status).toBe(200)
+		const refused = await call(key, 'resume')
+		expect(refused.status).toBe(403)
+		expect(refused.body.error).toContain(RESUME_REFUSAL)
+		expect(toggle.holds).toBe(true)
+
+		expect((await call(deps, 'resume')).status).toBe(200)
+		expect(toggle.sets).toEqual([true, false])
 	})
 })
 

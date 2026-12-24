@@ -1,11 +1,13 @@
-import type { OpsMode } from '@fabrika/auth-core'
+import { FABRIKA_SUSPENDED, type OpsMode } from '@fabrika/auth-core'
 import type { AppEnvDto } from '@fabrika/control-contract'
 import type { DeployLocks } from '@fabrika/platform'
-import { ProviderNamespaceError } from '@fabrika/provider-contract'
+import { ProviderNamespaceError, type ProviderSuspension } from '@fabrika/provider-contract'
 import { requirePersonToResume } from '../../approval/human'
 import { type HeldOperation, type OpsTransport, recordedMaintenance, startMaintenance } from '../../data-operations'
 import type { AppEnvRow } from '../../db'
-import { dataOperationResult, refuseOperatorDatabaseSuspension } from '../data-operation-result'
+import { acquireLease, type Lease, runLeaseKey } from '../../lease'
+import { providerEnvironment } from '../../run-lifecycle'
+import { dataOperationResult, resumedSwitch, suspensionSwitch } from '../data-operation-result'
 import { fail } from '../domain'
 import { syncChangedNamespaceProxies, toProviderNamespace } from '../namespaces'
 import { runActor } from '../runs'
@@ -15,7 +17,8 @@ import { toAppEnvDto } from './registration'
 export interface SuspensionUseCaseContext extends RegistryUseCaseContext {
 	/**
 	 * The environment's object (ADR-0069), which a provider without a namespace proxy suspends through: its deploy lease
-	 * and its ops channel. Absent, such a provider cannot suspend.
+	 * and its ops channel. Absent, such a provider cannot suspend. A provider's switch (`ProviderSuspension`) is set under
+	 * the same lease.
 	 */
 	readonly maintenance?: { readonly lock: DeployLocks; readonly ops: OpsTransport }
 	/** An approved request's execution: the object's transition is its operation, under the lease it holds. */
@@ -24,21 +27,29 @@ export interface SuspensionUseCaseContext extends RegistryUseCaseContext {
 
 /**
  * Take an environment offline in an incident. Behind a namespace proxy the registry records it and the proxy is
- * republished with the environment's entry answering 503; elsewhere its object goes into maintenance `closed`, after
- * Control recorded the mode `resume` restores. A repeated call is a retry: it republishes, or closes again.
+ * republished with the environment's entry answering 503; where the provider has a switch for the environment (on
+ * Cloudflare, one on Postgres through Hyperdrive), Control records it and the provider sets and confirms the switch;
+ * elsewhere its object goes into maintenance `closed`, after Control recorded the mode `resume` restores. A repeated
+ * call is a retry: it republishes, sets the switch, or closes again.
  */
 export async function suspendAppEnvUseCase(c: SuspensionUseCaseContext, appId: string, env: string, now: number): Promise<AppEnvDto> {
 	const row = await requireAppEnv(c, appId, env)
-	// Before anything is recorded: the object's close goes through an ops channel such an environment does not have.
-	refuseOperatorDatabaseSuspension(row)
+	// Before anything is recorded: an environment on Postgres without a switch has no ops channel to close its object over.
+	const suspension = suspensionSwitch(c.provider, row)
+	if (suspension !== null) return toAppEnvDto(await suspendBySwitch(c, row, suspension, now))
 	if (c.provider.namespaces?.republish !== undefined) return toAppEnvDto(await suspendBehindProxy(c, row, now))
 	return toAppEnvDto(await suspendObject(c, row, now))
 }
 
-/** Undo `suspendAppEnvUseCase`: the proxy routes the environment again, or the object returns to the mode it was in. */
+/**
+ * Undo `suspendAppEnvUseCase`: the proxy routes the environment again, the provider clears its switch, or the object
+ * returns to the mode it was in.
+ */
 export async function resumeAppEnvUseCase(c: SuspensionUseCaseContext, appId: string, env: string): Promise<AppEnvDto> {
 	const row = await requireAppEnv(c, appId, env)
 	requirePersonToResume(c.auth, c.admission, row)
+	const suspension = resumedSwitch(c.provider, row)
+	if (suspension !== null) return toAppEnvDto(await resumeBySwitch(c, row, suspension))
 	if (c.provider.namespaces?.republish !== undefined) return toAppEnvDto(await resumeBehindProxy(c, row))
 	return toAppEnvDto(await resumeObject(c, row))
 }
@@ -87,6 +98,91 @@ async function suspendableNamespace(c: SuspensionUseCaseContext, row: AppEnvRow)
 		throw cause
 	}
 	return namespace.id
+}
+
+/**
+ * Under the environment's deploy lease, so no deploy writes the Worker meanwhile: the record first, so every deploy from
+ * here on writes the switch again, then the switch, which the provider confirms. A switch it could not confirm keeps the
+ * record and answers 502: a retry sets it again, and `resume` clears it.
+ */
+async function suspendBySwitch(c: SuspensionUseCaseContext, row: AppEnvRow, suspension: ProviderSuspension, now: number): Promise<AppEnvRow> {
+	return await underDeployLease(c, row, async (lease) => {
+		const recorded = row.suspended_at === null ? (await recordSuspension(c, row, { at: now, fromMode: null })).row : row
+		const version = await setSwitch(c, recorded, suspension, true, lease)
+		await c.auth.audit({
+			action: 'app.env.suspend',
+			resourceType: 'app_env',
+			resourceId: `${row.app_id}/${row.env}`,
+			metadata: { switch: FABRIKA_SUSPENDED, version },
+		})
+		if (version === null) fail(502, switchUnconfirmed(true))
+		return recorded
+	})
+}
+
+/** The record stays until the provider confirms the switch is cleared, so a retry still knows to clear it. */
+async function resumeBySwitch(c: SuspensionUseCaseContext, row: AppEnvRow, suspension: ProviderSuspension): Promise<AppEnvRow> {
+	if (row.suspended_at === null) fail(409, `app env ${row.app_id}/${row.env} is not suspended`)
+	return await underDeployLease(c, row, async (lease) => {
+		const version = await setSwitch(c, row, suspension, false, lease)
+		await c.auth.audit({
+			action: 'app.env.resume',
+			resourceType: 'app_env',
+			resourceId: `${row.app_id}/${row.env}`,
+			metadata: { switch: FABRIKA_SUSPENDED, version },
+		})
+		if (version === null) fail(502, switchUnconfirmed(false))
+		return clearSuspension(c, row)
+	})
+}
+
+/** The version the provider confirmed serves with the switch as asked, or null when it could not confirm one. */
+async function setSwitch(
+	c: SuspensionUseCaseContext,
+	row: AppEnvRow,
+	suspension: ProviderSuspension,
+	suspended: boolean,
+	lease: Lease,
+): Promise<string | null> {
+	const environment = await providerEnvironment(c.repositories, row)
+	lease.assertHeld()
+	try {
+		return (await suspension.set({ environment, suspended, signal: AbortSignal.any([c.signal, lease.signal]) })).version
+	} catch (error) {
+		lease.assertHeld()
+		// The message only: an error object may carry a request, and so the account token.
+		console.error(
+			`suspension: the provider did not confirm ${suspended ? 'setting' : 'clearing'} ${FABRIKA_SUSPENDED} of ${row.app_id}/${row.env}: `
+				+ (error instanceof Error ? error.message : 'unknown error'),
+		)
+		return null
+	}
+}
+
+function switchUnconfirmed(suspended: boolean): string {
+	return suspended
+		? `the provider did not confirm that the environment's Worker holds ${FABRIKA_SUSPENDED}: Control records the suspension, and the environment may still serve; suspend again, or resume`
+		: `the provider did not confirm that the environment's Worker no longer holds ${FABRIKA_SUSPENDED}: the environment may still be offline; resume again`
+}
+
+/**
+ * Runs `work` under the environment's deploy lease: an approved request's execution holds it already. Refused while
+ * another holder has it, or while a run whose holder went (a Control restart) may still be deploying the Worker.
+ */
+async function underDeployLease<T>(c: SuspensionUseCaseContext, row: AppEnvRow, work: (lease: Lease) => Promise<T>): Promise<T> {
+	const key = runLeaseKey(row.app_id, row.env)
+	const held = c.held?.lease
+	if (held !== undefined && held.key !== key) throw new Error("the held lease is not the environment's")
+	const lease = held ?? await acquireLease(maintenanceDeps(c).lock, key)
+	if (lease === null) fail(409, 'a deploy or another data operation holds this environment')
+	try {
+		if ((await c.repositories.runs.listRuns({ appId: row.app_id, env: row.env, statuses: ['running'], limit: 1 })).length > 0) {
+			fail(409, 'a deploy of this environment is still running: wait for it to settle, then try again')
+		}
+		return await work(lease)
+	} finally {
+		if (held === undefined) await lease.release()
+	}
 }
 
 /** The object's mode before the suspension is recorded first, so a `resume` after an interrupted close still restores it. */

@@ -8,11 +8,13 @@ import {
 	FABRIKA_OPS_KEY_DIGESTS,
 	FABRIKA_PROXY_SECRET,
 	FABRIKA_PUSH_KEYS,
+	FABRIKA_SUSPENDED,
 	FABRIKA_TOKEN_KEYS,
 	isFrameworkVariableName,
 	MANAGED_VARIABLE_NAMES,
 	type OpsMode,
 	parseManagedEnvironment,
+	SUSPENDED_VALUE,
 } from '@fabrika/auth-core'
 import type { RunLogLine } from '@fabrika/control-contract'
 import { OPERATIONS_MANAGED_ENVIRONMENT_KEYS, operationsManagedEnvironment } from '@fabrika/operations-contract/ingest'
@@ -1301,6 +1303,11 @@ async function deployUnder(
 		// Only an environment with a domain, at a release the provider serves the ops channel at, gets the digests (ADR-0069);
 		// `null` removes them after a downgrade.
 		const approvedAccess = registration.environment.access
+		// A suspension the provider's switch keeps (`ProviderSuspension`) survives the deploy: it writes the switch again, read
+		// under this run's lease, which the suspension takes too. An executor older than the name refuses the job instead of
+		// deploying the environment back online. `null` removes it from every other environment.
+		const switched = approvedAccess !== undefined && deps.provider.suspension?.covers(approvedAccess) === true
+		managedEnvironment[FABRIKA_SUSPENDED] = switched && approvedRow.suspended_at !== null ? SUSPENDED_VALUE : null
 		const hasDomain = appEnv.domain !== null && appEnv.domain !== ''
 		const opsChannel = !dryRun && hasDomain && approvedAccess !== undefined && deps.provider.opsChannel?.(approvedAccess) === true
 		// Once a provider accepts this deploy, the keys it hands are bound to its domain, and Control presents them nowhere else.

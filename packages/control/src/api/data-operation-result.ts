@@ -1,6 +1,7 @@
 import { type DataOperationDto, OPERATOR_DATABASE_REFUSAL } from '@fabrika/control-contract'
+import type { ControlProvider, ProviderApprovedAccess, ProviderSuspension } from '@fabrika/provider-contract'
 import { DATA_IMPORT_SINCE } from '../approval/floors'
-import { approvedSnapshot } from '../approval/snapshot'
+import { approvedProviderAccess, approvedSnapshot } from '../approval/snapshot'
 import { type DataOperationOutcome, type OpsUnavailable, toDataOperationDto } from '../data-operations'
 import type { AppEnvRow, ControlRepositories } from '../db'
 import { ControlApiError, fail } from './domain'
@@ -28,18 +29,44 @@ export async function refuseOperatorDatabase(repositories: Pick<ControlRepositor
 }
 
 /**
- * Why Control cannot take an environment on Postgres through Hyperdrive offline: suspension closes the environment's
- * object through its ops channel and waits for the object to acknowledge it (ADR-0069 §3), and such an environment has
- * neither. What stops it instead is the operator's, in Cloudflare and in the cluster.
+ * Why Control cannot take an environment on Postgres through Hyperdrive offline where its provider has no switch for it
+ * (`ControlProvider.suspension`): suspension otherwise closes the environment's object through its ops channel and waits
+ * for the object to acknowledge it (ADR-0069 §3), and such an environment has neither. What stops it then is the
+ * operator's, in Cloudflare and in the cluster.
  */
 export const OPERATOR_DATABASE_SUSPENSION =
-	"the environment keeps its data in Postgres through Hyperdrive and has no ops channel, so Control cannot take it offline: to stop it serving, remove the application Worker's route or custom domain in Cloudflare and deploy nothing to the environment meanwhile, since a deploy routes it again; to stop its access to the data as well, disable its runtime role's login in the cluster (`ALTER ROLE dml_… NOLOGIN`) and end that role's sessions"
+	"the environment keeps its data in Postgres through Hyperdrive and has no ops channel, and this installation's provider cannot take it offline otherwise: to stop it serving, remove the application Worker's route or custom domain in Cloudflare and deploy nothing to the environment meanwhile, since a deploy routes it again; to stop its access to the data as well, disable its runtime role's login in the cluster (`ALTER ROLE dml_… NOLOGIN`) and end that role's sessions"
 
-/** Refuse suspending an environment whose published access keeps its data in Postgres, before anything is recorded. */
-export function refuseOperatorDatabaseSuspension(
-	row: Pick<AppEnvRow, 'app_id' | 'env' | 'published_run_id' | 'published_snapshot_json' | 'generation'>,
-): void {
+type SuspensionRow = Pick<AppEnvRow, 'app_id' | 'env' | 'published_run_id' | 'published_snapshot_json' | 'generation'>
+
+/**
+ * The provider's switch that takes this environment offline (`ProviderSuspension`), or null when its object's maintenance
+ * or its namespace proxy does. An environment whose published access keeps its data in Postgres without a switch for it
+ * is refused in its own words; one the switch covers but cannot serve, in the provider's. Before anything is recorded.
+ */
+export function suspensionSwitch(provider: Pick<ControlProvider, 'suspension'> | undefined, row: SuspensionRow): ProviderSuspension | null {
+	const covering = coveringSwitch(provider, row)
+	if (covering !== null) {
+		const refusal = covering.suspension.refusal(covering.access)
+		if (refusal !== null) fail(409, refusal)
+		return covering.suspension
+	}
 	if (approvedSnapshot(row).snapshot.storage === 'postgres') throw operatorDatabase(OPERATOR_DATABASE_SUSPENSION)
+	return null
+}
+
+/** The switch that took this environment offline, whatever its application's release now: what `resume` clears. */
+export function resumedSwitch(provider: Pick<ControlProvider, 'suspension'> | undefined, row: SuspensionRow): ProviderSuspension | null {
+	return coveringSwitch(provider, row)?.suspension ?? null
+}
+
+function coveringSwitch(
+	provider: Pick<ControlProvider, 'suspension'> | undefined,
+	row: SuspensionRow,
+): { readonly suspension: ProviderSuspension; readonly access: ProviderApprovedAccess } | null {
+	const suspension = provider?.suspension
+	const { access } = approvedProviderAccess(row)
+	return suspension === undefined || access === undefined || !suspension.covers(access) ? null : { suspension, access }
 }
 
 /** A 409 whose type tells a client the environment is on its operator's Postgres, which the console renders as such. */
