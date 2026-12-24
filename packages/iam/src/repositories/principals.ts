@@ -389,9 +389,9 @@ export class PrincipalRepository {
 
 	/**
 	 * Make an external principal internal (ADR-0051), an installation administrator's operation, and in the same
-	 * transaction revoke every session it holds, spend every password action still pending and end every open sign-in by
-	 * mail: they were issued to an external person, and promotion can widen what they reach (a bootstrap mailbox becomes an
-	 * installation admin).
+	 * transaction revoke every session it holds, spend every password action still pending, end every open sign-in by mail
+	 * and take the permission to sign in by mail: they were given to an external person, and promotion can widen what they
+	 * reach (a bootstrap mailbox becomes an installation admin).
 	 * Returns whether this call promoted it; `audit` is written only then. There is no demotion.
 	 *
 	 * On Postgres the principal row is locked first (`principalLockStatements`), as a password action's completion does,
@@ -412,7 +412,10 @@ export class PrincipalRepository {
 				binds: [now, id, id],
 			},
 			endAttemptsChange({ sql: `principal_id = ? AND ${external}`, binds: [id, id] }),
-			{ sql: `UPDATE principals SET affiliation = 'internal' WHERE id = ? AND affiliation = 'external' RETURNING id`, binds: [id] },
+			{
+				sql: `UPDATE principals SET affiliation = 'internal', email_sign_in_at = NULL WHERE id = ? AND affiliation = 'external' RETURNING id`,
+				binds: [id],
+			},
 		], audit)
 		const results = await this.db.batch([...lock, ...promotion.statements])
 		return promotion.rows(results, lock.length).length > 0

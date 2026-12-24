@@ -45,8 +45,9 @@ the browser that asked. Both spend the same attempt, once.**
 - Both are read when the link or the code is used, not only when the mail was asked for: a person disabled, or a
   method switched off, in between signs nobody in. They are read again at every use of the session, so narrowing the
   method to external people ends the sessions of internal ones.
-- A confirmed second factor is asked for after the link and after the code, because every login opens its session
-  through `issueSession`. The mailbox is one factor.
+- A confirmed second factor is asked for after the link and after the code: the mailbox is one factor. Every login opens
+  its session through `issueSession`, which asks by default and names the two methods it does not ask (the local-dev
+  bypass and a terminal's assertion), so a method added later is asked too.
 
 ### The link
 
@@ -127,6 +128,9 @@ one client, for an address and for codes, do not exist.
 - **It ends with the mailbox that opened it.** When the identity provider names another mailbox for a person, over SCIM
   or at a sign-in, the permission, the sessions of this method and the open messages end: they were for whoever reads
   the old one.
+- **It ends with a promotion.** Making an external person internal ([ADR-0051](0051-external-principals.md)) ends the
+  same three, because an internal person may reach more. An administrator gives the permission anew where the method is
+  on for everyone.
 - "This is not my computer" makes a session of 8 hours that does not move, in a cookie that ends with the browser, and
   the browser is not remembered. The choice is made where the login opens: with the request in the browser that asked, on
   the link's page in any other.

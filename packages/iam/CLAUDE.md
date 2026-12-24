@@ -435,8 +435,9 @@ fails if that stops being true — it is the guard, not documentation of one.
   `computePermissions` drops such a grant, and gives an external no bootstrap `admin` and no cross-app grant. OIDC never claims or creates an external principal: `resolveUserPrincipal`
   refuses it (`oidc_external_principal`), `claimInvitedUser` matches only an internal row, and the allowlist's
   known-principal bypass admits only an internal one. Only `principals.promote` (installation admin, audited) makes one
-  internal, and it revokes the principal's sessions and spends its pending password actions in the same statement
-  group (`promoteToInternal`): promotion widens what it reaches, a bootstrap mailbox to installation admin. No demotion.
+  internal, and it revokes the principal's sessions, spends its pending password actions, ends its open sign-in
+  mails and clears `email_sign_in_at` in the same statement group (`promoteToInternal`): promotion widens what it
+  reaches, a bootstrap mailbox to installation admin. No demotion.
   `principals.erase` (installation admin, audited by id only) deletes a DISABLED user (`erasePrincipal`), never an
   enabled one, a service, the caller or a bootstrap mailbox, and only `ERASE_AFTER_DISABLED_SECONDS` (in
   `@fabrika/iam-contract`, so the console waits the same) after the disabling: the revocation feed names a subject only

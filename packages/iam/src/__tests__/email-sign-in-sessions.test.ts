@@ -14,6 +14,8 @@ import type { Env } from '../env'
 import { BUN_PASSWORD_HASHING } from '../node/password-hashing'
 import type { SqlChange } from '../repositories/audit'
 import { resolveUserPrincipal } from '../resolve'
+import { stateOf } from '../scim/resource'
+import { saveUser } from '../scim/users'
 import { hashToken } from '../secret'
 import { generateRecoveryCodes, generateTotpSecret, recoveryCodeHash, totpCode, totpStep } from '../totp'
 import { adminTokenFor, TEST_SIGNING_KEYS } from './helpers/harness'
@@ -644,6 +646,58 @@ for (const engine of mailEngines('email-sign-in-sessions.test.ts')) {
 			expect(setCookie(await other.open(waiting.token), SESSION_COOKIE)).toBeNull()
 			expect(await world.value('SELECT revoked_at FROM sessions WHERE id = ?', byProvider)).toBeNull()
 			expect(await world.rows("SELECT action FROM audit_events WHERE resource_id = ? AND action = 'iam.principal.refresh'", person.id)).toHaveLength(3)
+		})
+
+		test('a mailbox moved over SCIM and a promotion to internal end the permission, the session, the open mails and a sign-in under way', async () => {
+			const keyring = new DataKeyring([crypto.getRandomValues(new Uint8Array(new ArrayBuffer(32)))])
+			const world = await mailWorld(engine, { dataKey: keyring, mail: { audience: 'everyone' } })
+			const { principals, scim } = world.repositories
+			const moveTo = async (id: string, email: string) => {
+				const record = await scim.getRecord(id)
+				if (record === null) throw new Error('no record')
+				await saveUser(world.services, { tokenId: 'token', requestId: 'request' }, record, { ...stateOf(record), email })
+			}
+			const changes = [
+				{
+					kind: 'internal',
+					change: async (person: { id: string; email: string }) => {
+						await moveTo(person.id, `moved-${person.id}@example.test`)
+						expect(await world.value('SELECT email_sign_in_at FROM principals WHERE id = ?', person.id)).toBeNull()
+						// Back again, so the address of the open mails is the person's when they are tried.
+						await moveTo(person.id, person.email)
+					},
+				},
+				{ kind: 'allowed', change: async (person: { id: string }) => expect(await principals.promoteToInternal(person.id)).toBe(true) },
+			] as const
+			const permit = (id: string) => world.db.prepare('UPDATE principals SET email_sign_in_at = 1 WHERE id = ?').bind(id).run()
+			for (const { kind, change } of changes) {
+				const person = await world.person(kind)
+				await permit(person.id)
+				const mailTo = async (browser: Browser) => {
+					await browser.ask(person.email)
+					return readMail(world.outbox.to(person.email).at(-1))
+				}
+				const inside = world.browser()
+				await inside.open((await mailTo(inside)).token)
+				const { session } = await inside.enter()
+				expect(await visit(world.services, session)).toBe(true)
+				const secret = await enrolFactor(world, keyring, person.id)
+				const underWay = world.browser()
+				expect(setCookie(await underWay.open((await mailTo(underWay)).token), SECOND_FACTOR_COOKIE)).not.toBeNull()
+				const waiting = world.browser()
+				const mail = await mailTo(waiting)
+
+				await change(person)
+				expect([kind, await world.value('SELECT email_sign_in_at FROM principals WHERE id = ?', person.id)]).toEqual([kind, null])
+				// Permitted again, none of it comes back to life.
+				await permit(person.id)
+				expect([kind, await visit(world.services, session)]).toEqual([kind, false])
+				const finished = await underWay.send('/auth/second-factor', { code: await totpCode(secret, totpStep(Date.now() / 1000)) })
+				expect([kind, setCookie(finished, SESSION_COOKIE)]).toEqual([kind, null])
+				for (const answer of [await waiting.enterCode(person.email, mail.code), await waiting.open(mail.token)]) {
+					expect([kind, setCookie(answer, SESSION_COOKIE), setCookie(answer, SECOND_FACTOR_COOKIE)]).toEqual([kind, null, null])
+				}
+			}
 		})
 
 		test('the first sign-in by mail activates the person', async () => {

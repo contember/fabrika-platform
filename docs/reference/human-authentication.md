@@ -89,8 +89,10 @@ They are set where `FABRIKA_IAM_OIDC_SESSION_HOURS` is (above): on Zerops as var
 Cloudflare as deploy variables of IAM's Worker. IAM reads them at boot, and a value it does not know fails the boot.
 
 Turning the method on lets nobody in by itself. Each person needs a permission of their own
-(`principals.email_sign_in_at`), as with a password; no interface of IAM gives it yet. Turning it off, or narrowing it to external people, ends the
-sessions it opened at their next use; the permissions stay for when it is on again.
+(`principals.email_sign_in_at`), as with a password; no interface of IAM gives it yet. Turning it off, or narrowing it
+to external people, ends the sessions it opened at their next use; the permissions stay for when it is on again. A
+person loses the permission, with their sign-ins by mail and the messages still open, when the identity provider moves
+them to another mailbox and when they are promoted from external to internal.
 
 ### What the person sees
 
