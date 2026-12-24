@@ -344,9 +344,10 @@ the application's database only; roles are the cluster's. A schema that exists a
 the migration role's is refused, not adopted, like an older ledger. A
 provisioning credential that is neither a superuser nor holds `CREATEROLE` is
 refused: nothing ever runs as the provisioning credential instead. A
-`CREATEROLE` role that is not a superuser works (Postgres 16 or later): it
-grants itself the migration role, because creating a schema for a role needs
-`SET` on it.
+`CREATEROLE` role that is not a superuser works (Postgres 15 or later; from
+16 it administers only the roles it created, which an environment's deploy
+checks first): it grants itself the migration role, because creating a schema
+for a role needs `SET` on it. An older server is refused.
 
 Each role's password is the HMAC-SHA-256 of its name under the provisioning
 password, so whoever holds the provisioning credential derives it and nothing

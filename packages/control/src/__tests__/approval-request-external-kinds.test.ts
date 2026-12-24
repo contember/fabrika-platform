@@ -21,6 +21,7 @@ import { CONTROL_ACTIONS } from '@fabrika/control-contract'
 import { type DeployLocks, SqlDeployLocks, uuidv7 } from '@fabrika/platform'
 import type { ControlProvider, JsonValue, ProviderManagedSecrets } from '@fabrika/provider-contract'
 import { afterEach, describe, expect, spyOn, test } from 'bun:test'
+import { OPERATOR_DATABASE } from '../api/data-operation-result'
 import { ControlApiError } from '../api/domain'
 import {
 	type ApprovalRequestContext,
@@ -45,8 +46,10 @@ import { LEASE_TTL_MS, runLeaseKey } from '../lease'
 import { Vault } from '../vault'
 import { memoryCommits } from './helpers/commits'
 import { createHarness, harnessDatabase } from './helpers/harness'
+import { fixtureRuns } from './helpers/lock'
 import { createPostgres, hasPostgres, skipReason } from './helpers/postgres'
 import { fakeControlProvider, TEST_PROVIDER_ID } from './helpers/provider'
+import { FakeSwitch, POSTGRES_RUN_ID, POSTGRES_SNAPSHOT } from './helpers/suspension-switch'
 import { testVaultKey } from './helpers/vault'
 
 if (!hasPostgres) console.warn(`approval-request-external-kinds.test.ts Postgres half ${skipReason}`)
@@ -69,7 +72,17 @@ const NAMESPACE = 'apps-prod'
 interface Backend {
 	readonly name: string
 	readonly skip: boolean
-	open(now: () => number): Promise<{ repositories: ControlRepositories; locks: DeployLocks; vault: Vault; close(): Promise<void> }>
+	open(
+		now: () => number,
+	): Promise<
+		{
+			repositories: ControlRepositories
+			locks: DeployLocks
+			vault: Vault
+			run(sql: string, ...values: unknown[]): Promise<void>
+			close(): Promise<void>
+		}
+	>
 }
 
 const backends: readonly Backend[] = [
@@ -83,6 +96,7 @@ const backends: readonly Backend[] = [
 				repositories: harness.repositories,
 				locks: new SqlDeployLocks(db),
 				vault: await Vault.create(db, testVaultKey()),
+				run: async (sql, ...values) => void (await db.prepare(sql).bind(...values).run()),
 				close: () => {
 					harness.sqlite.close()
 					return Promise.resolve()
@@ -99,6 +113,7 @@ const backends: readonly Backend[] = [
 				repositories: createControlRepositories(fixture.db, { now }),
 				locks: new SqlDeployLocks(fixture.db),
 				vault: await Vault.create(fixture.db, testVaultKey()),
+				run: async (sql, ...values) => void (await fixture.db.prepare(sql).bind(...values).run()),
 				close: () => fixture.close(),
 			}
 		},
@@ -249,7 +264,8 @@ function keepingProvider(store: SecretStore, prepared: { count: number; interrup
 	}
 }
 
-type Shape = 'object' | 'keeping'
+/** Behind its own object, behind a namespace proxy, or on Postgres with the provider's switch. */
+type Shape = 'object' | 'keeping' | 'switch'
 
 for (const backend of backends) {
 	describe.skipIf(backend.skip)(`writes with an external effect as approval requests (${backend.name})`, () => {
@@ -273,6 +289,8 @@ for (const backend of backends) {
 			readonly republished: string[]
 			interruptRepublish: boolean
 			readonly provider: ControlProvider
+			/** The provider's suspension switch of the `switch` shape. */
+			readonly toggle: FakeSwitch
 			readonly deploys: OperationDeploys
 			now: number
 		}
@@ -283,6 +301,7 @@ for (const backend of backends) {
 			closing = opened.close
 			const store = secretStore()
 			const prepared = { count: 0, interrupt: false }
+			const toggle = new FakeSwitch()
 			const w: World = {
 				shape,
 				db: opened.repositories,
@@ -294,7 +313,12 @@ for (const backend of backends) {
 				prepared,
 				republished: [],
 				interruptRepublish: false,
-				provider: shape === 'object' ? fakeControlProvider : keepingProvider(store, prepared),
+				provider: shape === 'object'
+					? fakeControlProvider
+					: shape === 'switch'
+					? { ...fakeControlProvider, suspension: toggle.suspension }
+					: keepingProvider(store, prepared),
+				toggle,
 				deploys: {
 					servesDataOperations: () => Promise.resolve(true),
 					redeployedFramework: () => Promise.resolve(undefined),
@@ -328,6 +352,15 @@ for (const backend of backends) {
 				providerTargetJson: JSON.stringify(TARGET),
 				providerArtifactJson: JSON.stringify(ARTIFACT),
 			})
+			if (shape === 'switch') {
+				await opened.run(
+					'UPDATE app_envs SET published_run_id = ?, published_snapshot_json = ? WHERE app_id = ? AND env = ?',
+					POSTGRES_RUN_ID,
+					POSTGRES_SNAPSHOT,
+					'notes',
+					'prod',
+				)
+			}
 			return w
 		}
 
@@ -753,6 +786,88 @@ for (const backend of backends) {
 				expect(await row(w, resumed.id)).toMatchObject({ state: 'failed', error: expect.stringContaining('no operation') })
 				expect(w.object.published?.mode).toBe('closed')
 			})
+			test("on Postgres the request sets the provider's switch, and resume clears it", async () => {
+				const w = await world('switch')
+				const suspended = await ask(w, 'apps.environments.suspend', { appId: 'notes', env: 'prod' })
+				expect((await decide(w, suspended.id, 'approve')).state).toBe('executed')
+				expect(w.toggle.sets).toEqual([true])
+				expect((await appEnv(w)).suspended_at).toEqual(expect.any(Number))
+				expect(w.object.modes).toEqual([])
+
+				const resumed = await ask(w, 'apps.environments.resume', { appId: 'notes', env: 'prod' })
+				expect((await decide(w, resumed.id, 'approve')).state).toBe('executed')
+				expect(w.toggle.sets).toEqual([true, false])
+				expect((await appEnv(w)).suspended_at).toBeNull()
+			})
+
+			test('on Postgres a refusal of the switch is answered when the request is made, not after a person approved it', async () => {
+				const w = await world('switch')
+				w.toggle.refusal = 'raise its pin'
+				expect(await status(ask(w, 'apps.environments.suspend', { appId: 'notes', env: 'prod' }))).toEqual({ status: 409, message: 'raise its pin' })
+			})
+
+			test('on Postgres a daily backup is refused when the request is made: no schedule takes one', async () => {
+				const w = await world('switch')
+				expect(await status(ask(w, 'data.backups.setSchedule', { appId: 'notes', env: 'prod', daily: true }))).toEqual({
+					status: 409,
+					message: OPERATOR_DATABASE,
+				})
+			})
+
+			test('an interrupted suspend on Postgres is settled by what the provider reads of its switch beside the record', async () => {
+				const w = await world('switch')
+				const landed = await ask(w, 'apps.environments.suspend', { appId: 'notes', env: 'prod' })
+				w.toggle.interrupt = 'after'
+				// The switch is set but unconfirmed: the execution answers 502, and the record stays.
+				expect((await decide(w, landed.id, 'approve')).state).not.toBe('executed')
+				w.toggle.unreadable = true
+				// A read that fails tells nothing: the request waits.
+				expect((await sweep(w)).settled).toBe(0)
+				expect((await sweep(w)).settled).toBe(1)
+				expect((await row(w, landed.id)).state).toBe('executed')
+
+				const lost = await ask(w, 'apps.environments.resume', { appId: 'notes', env: 'prod' })
+				w.toggle.interrupt = 'before'
+				expect((await decide(w, lost.id, 'approve')).state).not.toBe('executed')
+				expect((await sweep(w)).settled).toBe(1)
+				expect(await row(w, lost.id)).toMatchObject({ state: 'failed', error: expect.stringContaining('resume again') })
+				expect(w.toggle.holds).toBe(true)
+			})
+
+			test("an interrupted suspend on Postgres settles only once the environment's jobs run on the version that holds the switch", async () => {
+				const w = await world('switch')
+				const cut = await ask(w, 'apps.environments.suspend', { appId: 'notes', env: 'prod' })
+				// The switch is written and Control dies before the jobs move: the read and the record both say suspended.
+				w.toggle.interrupt = 'after'
+				expect((await decide(w, cut.id, 'approve')).state).not.toBe('executed')
+				expect((await appEnv(w)).suspended_at).toEqual(expect.any(Number))
+				expect(w.toggle).toMatchObject({ holds: true, jobsUpdated: false, sets: [true] })
+
+				// A deploy whose holder went may still be writing the Worker, so the set waits for it.
+				const owned = fixtureRuns(w.db.runs, w.locks)
+				const run = await w.db.runs.createRun({
+					id: uuidv7(),
+					appId: 'notes',
+					env: 'prod',
+					ref: 'refs/heads/main',
+					trigger: 'manual',
+					actor: 'user:test',
+				})
+				await owned.start(run.id)
+				expect((await sweep(w)).settled).toBe(0)
+				expect(w.toggle.sets).toEqual([true])
+				await owned.finish(run.id, 'failed')
+
+				// The repeat is cut off too: nothing is settled.
+				w.toggle.interrupt = 'after'
+				expect((await sweep(w)).settled).toBe(0)
+				expect((await row(w, cut.id)).state).toBe('unknown')
+
+				expect((await sweep(w)).settled).toBe(1)
+				expect((await row(w, cut.id)).state).toBe('executed')
+				expect(w.toggle).toMatchObject({ holds: true, jobsUpdated: true, sets: [true, true, true] })
+			})
+
 			test('an interrupted suspend behind a namespace proxy is settled by the suspension the registry recorded', async () => {
 				const w = await world('keeping')
 				const landed = await ask(w, 'apps.environments.suspend', { appId: 'notes', env: 'prod' })
@@ -933,11 +1048,11 @@ for (const backend of backends) {
 				expect(w.object.published?.mode).toBe('open')
 			})
 
-			test('a backup asked for says that it stops the writes, and its approval records it for the maintenance pass', async () => {
+			test('a backup asked for says that the application keeps writing, and its approval records it for the maintenance pass', async () => {
 				const w = await world('object')
 				const { id } = await ask(w, 'data.start', { appId: 'notes', env: 'prod', kind: 'backup' })
 				const { description } = await getApprovalRequestUseCase(context(w, BOB), id)
-				expect(description.summary[0]?.text).toBe('Take a backup of notes@prod, which stops its writes')
+				expect(description.summary[0]?.text).toBe('Take a backup of notes@prod')
 				const decided = await decide(w, id, 'approve')
 				expect(decided).toMatchObject({
 					state: 'executed',

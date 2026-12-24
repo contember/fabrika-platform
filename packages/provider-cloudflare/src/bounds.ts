@@ -1,6 +1,7 @@
 import {
 	CLOUDFLARE_APPLICATION_BINDING,
 	CLOUDFLARE_APPLICATION_CLASS,
+	CLOUDFLARE_DATABASE_BINDING,
 	CLOUDFLARE_FILES_BINDING,
 	CLOUDFLARE_SERVICE_BINDING,
 	CLOUDFLARE_SERVICE_CLASS,
@@ -13,6 +14,7 @@ import { dirname, resolve } from 'node:path'
 import type { GeneratedConfig, Worker } from 'oblaka-iac'
 import { CloudflareClient } from 'oblaka-iac/src/client'
 import { ResourceProcessor } from 'oblaka-iac/src/commands/resource-processor'
+import { PENDING_HYPERDRIVE_ID, SMART_PLACEMENT } from './database'
 import { foreignApplication, isNamePrefix, PLATFORM_RESOURCE_NAMES, remoteEnvironment, STATE_NAMESPACE_SUFFIX } from './platform-names'
 import {
 	CLOSED_ENVIRONMENT_FLAGS,
@@ -97,6 +99,22 @@ export interface ApplicationRuntime {
 	readonly version: boolean
 	/** The private service's object and container (`servesServices`, ADR-0097), or null for a release that has none. */
 	readonly service: ServiceRuntime | null
+	/**
+	 * The environment's Postgres database through Hyperdrive (ADR-0065 §10): the Worker binds its Hyperdrive config as
+	 * `FABRIKA_DATABASE` and runs with Smart Placement. Absent or null on the object's SQLite, where it carries neither.
+	 */
+	readonly database?: DatabaseRuntime | null
+}
+
+/** The Hyperdrive config the application Worker of a Postgres environment binds. */
+export interface DatabaseRuntime {
+	/** The config's name, `<prefix><env>-<app>-database`. */
+	readonly name: string
+	/**
+	 * Its id, which `provision-database` fills in once it wrote the config; until then (the generation checked before the
+	 * run, a dry run) the generated config carries `PENDING_HYPERDRIVE_ID`.
+	 */
+	readonly hyperdrive: { id: string | null }
 }
 
 /**
@@ -158,6 +176,9 @@ const CONFIG_KEYS: ReadonlySet<string> = new Set([
 	'containers',
 	'workflows',
 	'version_metadata',
+	// Only as the platform writes them into a Postgres environment's application Worker (`assertDatabaseRuntime`).
+	'hyperdrive',
+	'placement',
 ])
 
 /** The platform proxy's config also carries the `define` that bakes its manifest into the bundle. */
@@ -752,6 +773,38 @@ const assertGeneratedEntry = (worker: string, generated: GeneratedConfig, cwd: s
 	}
 }
 
+/**
+ * `hyperdrive` and `placement` are the platform's: exactly the environment's Hyperdrive config as `FABRIKA_DATABASE` and
+ * Smart Placement on the application Worker of a Postgres environment, and neither anywhere else. An authored entry would
+ * bind another database, or one of another application, by its id.
+ */
+const assertDatabaseRuntime = (worker: string, config: WranglerConfig, database: DatabaseRuntime | null): void => {
+	const hyperdrive: unknown = config.hyperdrive
+	const placement: unknown = config.placement
+	if (database === null) {
+		if (hyperdrive !== undefined || placement !== undefined) {
+			throw new Error(
+				`cloudflare: Worker \`${worker}\` sets \`${
+					hyperdrive === undefined ? 'placement' : 'hyperdrive'
+				}\`, which only the platform writes, and only into the application Worker of an environment on Postgres`,
+			)
+		}
+		return
+	}
+	const id = database.hyperdrive.id ?? PENDING_HYPERDRIVE_ID
+	const [entry, ...others] = Array.isArray(hyperdrive) ? hyperdrive : []
+	const keys = typeof entry === 'object' && entry !== null ? Object.keys(entry).sort().join(',') : ''
+	if (others.length > 0 || keys !== 'binding,id' || field(entry, 'binding') !== CLOUDFLARE_DATABASE_BINDING || field(entry, 'id') !== id) {
+		throw new Error(
+			`cloudflare: application Worker \`${worker}\` must bind exactly its Hyperdrive config \`${database.name}\` as \`${CLOUDFLARE_DATABASE_BINDING}\`; the platform writes that binding`,
+		)
+	}
+	const placementKeys = typeof placement === 'object' && placement !== null ? Object.keys(placement) : []
+	if (placementKeys.length !== 1 || field(placement, 'mode') !== SMART_PLACEMENT.mode) {
+		throw new Error(`cloudflare: application Worker \`${worker}\` must run with Smart Placement exactly as the platform writes it`)
+	}
+}
+
 const isPlatformProxy = (generated: GeneratedConfig, bounds: DeploymentBounds): boolean =>
 	bounds.proxy !== null && generated.config.name === bounds.proxy && resolve(bounds.cwd, generated.path) === PROXY_CONFIG_PATH
 
@@ -791,6 +844,7 @@ export const assertGeneratedConfigs = (configs: readonly GeneratedConfig[], boun
 		assertBoundedAssets(worker, config.assets)
 		assertProcessEnvironmentClosed(worker, config.compatibility_flags)
 		if (isPlatformProxy(generated, bounds)) {
+			assertDatabaseRuntime(worker, config, null)
 			assertVersionMetadata(worker, config.version_metadata, false)
 			assertRoutedHere(worker, config, bounds)
 			assertFrameworkVariables(worker, config.vars, bounds.frameworkVariables.proxy ?? {})
@@ -803,6 +857,7 @@ export const assertGeneratedConfigs = (configs: readonly GeneratedConfig[], boun
 		assertUnexposed(worker, config)
 		assertFrameworkVariables(worker, config.vars, bounds.frameworkVariables.application)
 		assertVersionMetadata(worker, config.version_metadata, bounds.application?.version ?? false)
+		assertDatabaseRuntime(worker, config, bounds.application?.database ?? null)
 		if (bounds.application === null) continue
 		assertApplicationRuntime(worker, config, bounds.application)
 		if (bounds.application.entry !== null) {

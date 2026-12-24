@@ -12,9 +12,11 @@ import {
 	type OpsDumpManifest,
 	type OpsDumpSource,
 	type OpsDumpTable,
+	type OpsExportPartAck,
 	opsImportDigest,
 	type OpsMigration,
 	type OpsSeededTable,
+	parseOpsExportPartAck,
 	readOpsDumpManifest,
 	sha256Hex,
 } from '@fabrika/auth-core'
@@ -168,6 +170,33 @@ export async function readBackupManifest(
 	if (typeof read === 'string') return read
 	const { manifest } = read
 	return manifest.object === backup.object && manifest.dump === backup.dump && manifest.consistent ? read : 'invalid'
+}
+
+/**
+ * What a succeeded database export left in `bucket`: the manifest of the dump and each part's answer, in order; `null`
+ * when either is missing or does not parse. A storage error is thrown.
+ */
+export async function readExportedDump(
+	uploads: ProviderDumpUploads,
+	bucket: string,
+	partsKey: string,
+	dump: OpsDumpSource,
+	signal: AbortSignal,
+): Promise<{ readonly manifest: OpsDumpManifest; readonly parts: readonly OpsExportPartAck[] } | null> {
+	const read = await readBackupManifest(uploads, bucket, dump, signal)
+	if (typeof read === 'string') return null
+	const bytes = await uploads.read(bucket, partsKey, OPS_DUMP_MANIFEST_MAX_BYTES, signal)
+	if (bytes === null || bytes === 'too_large') return null
+	let listed: unknown
+	try {
+		listed = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes))
+	} catch {
+		return null
+	}
+	if (!Array.isArray(listed)) return null
+	const parts = listed.map((ack: unknown) => parseOpsExportPartAck(ack))
+	const parsed = parts.flatMap((ack) => ack === null ? [] : [ack])
+	return parsed.length === parts.length ? { manifest: read.manifest, parts: parsed } : null
 }
 
 /** A manifest as read, and the SHA-256 of its text, which a reader elsewhere holds its own copy to. */

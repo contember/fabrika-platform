@@ -156,15 +156,25 @@ export interface OkResponse {
  * A deleted environment, and the resource names it released first: per namespace, each confirmed gone at the provider.
  * Empty when it held none; absent from an older Control.
  */
-export interface DeleteAppEnvResponse extends OkResponse {
+export interface DeleteAppEnvResponse extends OkResponse, ProviderRemovalLines {
 	readonly released?: readonly { readonly namespaceId: string; readonly resourceKeys: readonly string[] }[]
 	/** Present when the delete committed but Control could not record some of its audit entries; it names log references. */
 	readonly warning?: string
 }
 
-export interface DeleteAppResponse extends OkResponse {
+export interface DeleteAppResponse extends OkResponse, ProviderRemovalLines {
 	/** Present when the delete committed but Control could not record some of its audit entries; it names log references. */
 	readonly warning?: string
+}
+
+/**
+ * What the provider deleted of a deleted environment before the delete, and what it left as the operator's, each named
+ * for a person with how to remove it (Cloudflare: a Postgres environment's Hyperdrive config, and its database's schema
+ * and roles). Absent when there is nothing to name, and from an older Control.
+ */
+export interface ProviderRemovalLines {
+	readonly removed?: readonly string[]
+	readonly kept?: readonly string[]
 }
 
 export interface NamespaceIdInput {
@@ -748,7 +758,7 @@ export interface DataBackupDto {
 	readonly object: string
 	/** The dump's key in the bucket; a resumed backup whose dump started again carries the new one. */
 	readonly dumpId: string
-	/** Taken by a deploy's migration phase, not started by a person or a restore. */
+	/** Taken by a deploy's migration phase, not by the daily schedule, a person or a restore. */
 	readonly preMigration: boolean
 	/**
 	 * Taken by a side restore of its original once rewound (ADR-0070 §9 step 7): the rows as they were at the restore's
@@ -776,7 +786,7 @@ export interface DataBackupDto {
 	/** The code the rehearsal failed with. */
 	readonly rehearsalCode: string | null
 	/**
-	 * The backup whose passed rehearsal this one relies on instead of its own: one a person started
+	 * The backup whose passed rehearsal this one relies on instead of its own: a daily one, or one a person started,
 	 * within 30 days of that rehearsal. Its own `rehearsal` stays `pending`, which an older
 	 * client reads; a newer one shows it as skipped. Absent from a Control before it.
 	 */
@@ -796,8 +806,8 @@ export interface DataBackupTableRows {
 }
 
 /**
- * Whether the environment takes daily backups. Control starts none while a backup stops the application's writes, so
- * `daily` is false everywhere and setting it to true is refused; an older Control answers its opt-out.
+ * Whether the environment takes daily backups: on unless it opted out. Opting out leaves a migration's restore point. A
+ * Control of `0.9.0-dev.112` started none: it answers false everywhere and refuses true.
  */
 export interface DataBackupScheduleDto {
 	readonly appId: string

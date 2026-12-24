@@ -18,6 +18,12 @@ export interface FleetEnvironmentRow {
 	suspended_at: number | null
 	/** NULL too when an older Control published since, which leaves the column behind. */
 	published_framework: string | null
+	/**
+	 * The published snapshot's `storage`; NULL for the provider's default. Read without the framework's condition: an older
+	 * Control publishes nothing onto an environment on Postgres and changes no environment's storage (0069), so the column
+	 * stays right through its publications.
+	 */
+	published_storage: string | null
 	published_id: string | null
 	published_commit_sha: string | null
 	published_actor: string | null
@@ -26,6 +32,8 @@ export interface FleetEnvironmentRow {
 	released_commit_sha: string | null
 	released_actor: string | null
 	released_finished_at: number | null
+	/** The daily schedule as stored; NULL while the environment keeps the default. */
+	backup_daily: number | null
 	backup_finished_at: number | null
 }
 
@@ -65,10 +73,12 @@ export class FleetRepository {
 			.prepare(`SELECT e.app_id, e.env, e.kind, e.domain, e.public_origin, e.protected, e.authoring, a.owner_id, e.namespace_id, e.provider,
 					e.created_at, e.suspended_at,
 					CASE WHEN e.published_framework_run_id = e.published_run_id THEN e.published_framework END AS published_framework,
+					e.published_storage,
 					published.id AS published_id, published.commit_sha AS published_commit_sha, published.actor AS published_actor,
 					published.finished_at AS published_finished_at,
 					released.id AS released_id, released.commit_sha AS released_commit_sha, released.actor AS released_actor,
 					released.finished_at AS released_finished_at,
+					s.daily AS backup_daily,
 					(SELECT b.finished_at FROM app_env_backups b
 						WHERE b.app_id = e.app_id AND b.env = e.env AND b.state = 'succeeded' AND b.rewound = 0
 						ORDER BY b.id DESC LIMIT 1) AS backup_finished_at
@@ -78,6 +88,7 @@ export class FleetRepository {
 				LEFT JOIN runs released ON released.id = (SELECT r.id FROM runs r
 					WHERE r.app_id = e.app_id AND r.env = e.env AND r.created_at >= e.created_at AND ${DEPLOYED_RUN_SQL}
 					ORDER BY r.id DESC LIMIT 1)
+				LEFT JOIN app_env_backup_schedules s ON s.app_id = e.app_id AND s.env = e.env
 				ORDER BY e.app_id, e.env`)
 			.all<FleetEnvironmentRow>()
 		return results

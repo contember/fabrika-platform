@@ -10,6 +10,7 @@ import {
 	type OpsDumpCursor,
 	type OpsDumpManifest,
 	type OpsDumpTable,
+	type OpsExportPartAck,
 	type OpsExportRequest,
 	opsImportDigest,
 	type OpsImportRequest,
@@ -77,6 +78,12 @@ export type Sent =
 
 /** What the fake does with one request: answer it, apply it and lose the answer, never receive it, or refuse it. */
 export type Fault = 'down' | 'lose' | 'not_served' | { readonly refused: OpsDataRefusalReason; readonly table?: string }
+
+/** A dump as the provider's export job leaves it in the bucket. */
+export interface ExportedDump {
+	readonly manifest: OpsDumpManifest
+	readonly parts: readonly OpsExportPartAck[]
+}
 
 /** An import target's KV marker: the backup it loads and the parts it holds. */
 interface Marker {
@@ -296,6 +303,8 @@ export class FakeEnvironments implements OpsTransport {
 		if (fault === 'down') return { kind: 'unavailable', reason: 'unreachable' }
 		if (fault === 'not_served') return { kind: 'unavailable', reason: 'not_served' }
 		if (typeof fault === 'object') return { kind: 'refused', refusal: { refused: fault.refused, table: fault.table ?? null } }
+		// A diagnostic step runs in any mode (ADR-0070 §2); Control sends only its `begin`, for the bookmark.
+		if (!request.consistent && request.step === 'begin') return this.exportAnswer(request, 0)
 		const published = this.published.get(key(target, request.object)) ?? null
 		if (published === null || published.generation !== request.generation) return { kind: 'stale', published }
 		if (published.mode === 'open') return { kind: 'refused', refusal: { refused: 'wrong_mode', table: null } }
@@ -310,6 +319,22 @@ export class FakeEnvironments implements OpsTransport {
 			? { kind: 'ok', value: { step: 'begin', uploadId: begun.uploadId, bookmark: 'bookmark-0001' } }
 			: this.exportAnswer(request, since)
 		return fault === 'lose' ? { kind: 'unavailable', reason: 'unreachable' } : answer
+	}
+
+	/** What the provider's export job leaves of the object at `bookmark`: the dump the object's own export would write. */
+	exportedDump(source: { readonly object: string; readonly dump: string; readonly bookmark: string }): ExportedDump {
+		const { object, dump, bookmark } = source
+		const scope = { object, dump, generation: 0, consistent: true, uploadId: 'job' }
+		const parts = Array.from({ length: this.parts }, (_, index) => {
+			const part = index + 1
+			const answer = this.exportAnswer({ ...scope, step: 'part', part, cursor: part === 1 ? null : cursorAt(part) }, 0)
+			if (answer.kind !== 'ok' || answer.value.step !== 'part') throw new Error('the fake dumped no part')
+			return answer.value
+		})
+		const uploaded = parts.map((part) => part.uploaded)
+		const answer = this.exportAnswer({ ...scope, step: 'complete', bookmark, parts: uploaded, tables: parts.flatMap((part) => part.tables) }, 0)
+		if (answer.kind !== 'ok' || answer.value.step !== 'complete') throw new Error('the fake completed no dump')
+		return { manifest: answer.value.manifest, parts }
 	}
 
 	/** Part `part`'s table as the export answers it: with its stable hash when the release states one. */

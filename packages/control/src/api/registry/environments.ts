@@ -18,12 +18,14 @@ import {
 	type AppRow,
 	NamespaceResourceClaimConflictError,
 } from '../../db'
+import type { Lease } from '../../lease'
 import { auditCommitted, committedAuditWarning } from '../committed-audit'
 import { fail } from '../domain'
 import { assertNamespaceHostsFree, type CommittedClaimRelease, namespaceMemberRouting, syncChangedNamespaceProxies } from '../namespaces'
 import { assertNoDevSandboxes, releaseClaimsAndDelete, requireApp } from './apps'
 import { notifyCatalogChanged, type RegistryUseCaseContext } from './context'
 import { assertDomainAvailable } from './domain-ownership'
+import { removeFromProvider, runLeaseFence } from './provider-removal'
 import {
 	normalizeRegistration,
 	preparationFailure,
@@ -285,16 +287,29 @@ export async function deleteAppEnvUseCase(c: RegistryUseCaseContext, appId: stri
 	requireHumanForProtectedDelete(c.auth, c.admission, existing === null ? [] : [existing])
 	if (existing === null) fail(404, 'app env not found')
 	const routed = existing.namespace_id
-	let committed: CommittedClaimRelease = { released: [], auditFailures: [] }
-	if ((await registry.listNamespaceResourceClaimsForApp(appId, env)).length === 0) {
-		try {
+	const changed = async (): Promise<never> => {
+		const now = await registry.getAppEnv(appId, env)
+		if (now === null) fail(404, 'app env not found')
+		await assertNoDevSandboxes(c, [now])
+		fail(409, `app env ${appId}/${env} changed while the request ran; nothing was released or deleted, retry`)
+	}
+	// The provider removes first, so a refusal or failure leaves the environment registered for a retry, and the delete
+	// runs under the run lease the removal took, so no run deploys the environment between the two.
+	const deleteUnder = async (leases: readonly Lease[] | null): Promise<CommittedClaimRelease> => {
+		if ((await registry.listNamespaceResourceClaimsForApp(appId, env)).length === 0) {
 			// At the generation whose protection was checked: a protection change in between refuses the delete.
-			if (!(await registry.deleteAppEnv(appId, env, existing.generation))) fail(404, 'app env not found')
-		} catch (cause) {
-			if (cause instanceof AppEnvChangedError) fail(409, `${cause.message}; retry`)
-			throw cause
+			if (leases !== null) {
+				if ((await registry.deleteAppEnvReleasingClaims(appId, env, existing.generation, runLeaseFence(leases))) === null) await changed()
+				return { released: [], auditFailures: [] }
+			}
+			try {
+				if (!(await registry.deleteAppEnv(appId, env, existing.generation))) fail(404, 'app env not found')
+			} catch (cause) {
+				if (cause instanceof AppEnvChangedError) fail(409, `${cause.message}; retry`)
+				throw cause
+			}
+			return { released: [], auditFailures: [] }
 		}
-	} else {
 		// One transaction releases the claims and deletes, at the generation whose protection was checked.
 		const done = await releaseClaimsAndDelete(
 			c,
@@ -302,15 +317,11 @@ export async function deleteAppEnvUseCase(c: RegistryUseCaseContext, appId: stri
 			[{ appId, env }],
 			'app.env.delete',
 			(fence) => registry.deleteAppEnvReleasingClaims(appId, env, existing.generation, fence),
+			leases,
 		)
-		if (done === null) {
-			const now = await registry.getAppEnv(appId, env)
-			if (now === null) fail(404, 'app env not found')
-			await assertNoDevSandboxes(c, [now])
-			fail(409, `app env ${appId}/${env} changed while the request ran; nothing was released or deleted, retry`)
-		}
-		committed = done
+		return done ?? changed()
 	}
+	const { lines: provider, result: committed } = await removeFromProvider(c, [existing], deleteUnder)
 	// Committed: every audit entry and hook runs whatever the others do; only a republish failure answers an error.
 	const deleteAuditFailure = await auditCommitted(
 		'app.env.delete',
@@ -321,6 +332,7 @@ export async function deleteAppEnvUseCase(c: RegistryUseCaseContext, appId: stri
 	return {
 		ok: true,
 		released: committed.released.map((entry) => ({ namespaceId: entry.namespaceId, resourceKeys: entry.released })),
+		...provider,
 		...committedAuditWarning('The delete', [...committed.auditFailures, deleteAuditFailure]),
 	}
 }

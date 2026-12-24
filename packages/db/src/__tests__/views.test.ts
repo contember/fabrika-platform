@@ -7,7 +7,7 @@
 //
 // The URL is a credential: it is never logged.
 
-import { openPostgres } from '@fabrika/db/postgres'
+import { openTestPostgres } from '@fabrika/db/testing'
 import { SQL } from 'bun'
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
@@ -406,7 +406,7 @@ describe.skipIf(!hasPostgres)('a view on Postgres', () => {
 	})
 
 	viewCases(() => {
-		postgres = openPostgres({ url, schema, max: 2 })
+		postgres = openTestPostgres({ url, schema, max: 2 })
 		return postgres
 	})
 })

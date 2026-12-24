@@ -16,6 +16,8 @@ import {
 import { type SqlDatabase, SqlDeployLocks, uuidv7 } from '@fabrika/platform'
 import { ProviderInvocationAbort } from '@fabrika/provider-contract'
 import { afterEach, describe, expect, test } from 'bun:test'
+import { notesArtifact } from '../../../auth-core/src/__tests__/fixtures/notes-artifact'
+import { OPERATOR_DATABASE } from '../api/data-operation-result'
 import {
 	advanceDataOperation,
 	type DataOperationDeps,
@@ -518,9 +520,9 @@ for (const backend of backends) {
 				if (lease === null) throw new Error('lease missing')
 				const generation = await b.repositories.dataOperations.allocateGeneration(APP, ENV)
 				const backup = uuidv7()
-				// A backup that reopened the object and still verifies, between two maintenance passes: its lease is free.
+				// A backup that is about to reopen the object, between two maintenance passes: its lease is free.
 				await b.repositories.dataOperations.create(
-					{ id: backup, appId: APP, env: ENV, kind: 'backup', step: 'verify', targetMode: 'open', generation, actor: 'user:test' },
+					{ id: backup, appId: APP, env: ENV, kind: 'backup', step: 'open', targetMode: 'open', generation, actor: 'user:test' },
 					lease.fence(),
 				)
 				await lease.release()
@@ -540,6 +542,20 @@ for (const backend of backends) {
 					status: 'succeeded',
 				})
 				expect(lines.join('\n')).toMatch(new RegExp(`waited for the backup ${backup} to end; started \\d+ s after the run was created`))
+			})
+
+			test.each(['backup', 'verify'] as const)('a deploy does not wait for a backup whose object serves, at its step %s', async (step) => {
+				const { b } = await open()
+				const lease = await acquireLease(new SqlDeployLocks(b.db), KEY)
+				if (lease === null) throw new Error('lease missing')
+				const generation = await b.repositories.dataOperations.allocateGeneration(APP, ENV)
+				await b.repositories.dataOperations.create(
+					{ id: uuidv7(), appId: APP, env: ENV, kind: 'backup', step, targetMode: 'open', generation, actor: 'schedule' },
+					lease.fence(),
+				)
+				await lease.release()
+				const runId = await run(b)
+				expect(await executeDeploy(runDeps(b, []), { runId, dryRun: true })).toEqual({ runId, status: 'succeeded' })
 			})
 
 			test('a backup that fails while a deploy waits refuses it, and a waiting run that is cancelled settles', async () => {
@@ -788,10 +804,43 @@ describe('data RPC', () => {
 			await repositories.registry.createApp({ id: APP, repoUrl: 'github.com/acme/crm' })
 			await repositories.registry.upsertAppEnv(providerEnvironment(APP, ENV, { domain: 'crm.example.com' }))
 		}
-		return { object, call, seed, repositories, lock: new SqlDeployLocks(harness.d1) }
+		return { object, call, seed, repositories, lock: new SqlDeployLocks(harness.d1), d1: harness.d1 }
 	}
 
 	const appGrant = (action: string) => ({ action, scope: { type: 'app', value: APP } })
+
+	test('an environment on Postgres through Hyperdrive answers every data operation in its own words, before any ops request', async () => {
+		const f = fixture()
+		await f.seed()
+		const snapshot = JSON.stringify({ version: 1, contract: notesArtifact, migrations: [], storage: 'postgres', checker: '0.9.0' })
+		await f.d1.prepare('UPDATE app_envs SET published_run_id = ?, published_snapshot_json = ? WHERE app_id = ? AND env = ?').bind(
+			'01920000-0000-7000-8000-0000000000aa',
+			snapshot,
+			APP,
+			ENV,
+		).run()
+		const operator = authWithActions(['data.read', 'data.manage', 'data.content.read', 'data.content.write'])
+		const calls: readonly [string, unknown][] = [
+			['data.view', TARGET],
+			['data.content', TARGET],
+			['data.start', { ...TARGET, kind: 'maintenance', mode: 'read-only' }],
+			['data.start', { ...TARGET, kind: 'restore', at: '2026-01-01T00:00:00.000Z' }],
+			['data.start', { ...TARGET, kind: 'backup' }],
+			['data.start', { ...TARGET, kind: 'relocate' }],
+			['data.start', { ...TARGET, kind: 'import', dump: uuidv7(), digest: 'a'.repeat(64) }],
+			['data.imports.upload', TARGET],
+			['data.backups.schedule', TARGET],
+			['data.backups.setSchedule', { ...TARGET, daily: true }],
+		]
+		for (const [method, input] of calls) {
+			const answer = await f.call(operator, method, input)
+			expect({ method, status: answer.status }).toEqual({ method, status: 409 })
+			expect(JSON.stringify(answer.body)).toContain(OPERATOR_DATABASE)
+			expect(JSON.stringify(answer.body)).not.toContain('needs a domain')
+		}
+		expect(f.object.sent).toEqual([])
+		expect(await f.repositories.backups.getSchedule(APP, ENV)).toBeNull()
+	})
 
 	test('an app-scoped data.content.read grant never reads content; a global one does', async () => {
 		const f = fixture()

@@ -4,6 +4,7 @@
 // table by name with every runtime check of a store.
 
 import {
+	applicationDatabaseRoles,
 	applicationRuntimeUrl,
 	ConnectionCapacityError,
 	DEFAULT_CONNECTION_WAIT_MS,
@@ -19,8 +20,9 @@ import { z } from 'zod/v4'
 import { type CatalogColumn, introspectSchema } from './codegen'
 import { applicationSchema, Database, openFirstConnection } from './database'
 import type { Primitive } from './description'
+import { HYPERDRIVE_CLIENT_OPTIONS, type HyperdriveClient, openHyperdrive } from './hyperdrive'
 import { FILES_TABLE, FRAMEWORK_MIGRATION_BUNDLE, FRAMEWORK_MIGRATIONS } from './migrations'
-import { openPostgres } from './postgres'
+import { openPostgres, type PostgresOptions } from './postgres'
 import { refuseInProduction } from './production'
 import type { TableProbe } from './store'
 import {
@@ -79,6 +81,116 @@ export interface TestDatabaseOptions {
 	 * default. Once one file of a process gave up, every later one fails at once.
 	 */
 	readonly connectionWaitMs?: number
+}
+
+/**
+ * The driver the runtime role's connections use: Bun.SQL through `openPostgres` by default (`bun`), or `postgres-js`:
+ * postgres.js through `openHyperdrive`, unprepared, as a Cloudflare Worker reaches Postgres through Hyperdrive. The
+ * framework's own suites run once with each (`test:postgres-js`), so the two engines answer alike.
+ */
+export const TEST_POSTGRES_DRIVER = 'FABRIKA_TEST_POSTGRES_DRIVER'
+
+/**
+ * `host:port` of a pooler in transaction mode (PgBouncer, as Hyperdrive pools) in front of the server
+ * `FABRIKA_TEST_POSTGRES_URL` names, which authenticates the same roles. When set, the engine's connections go through
+ * it (`openTestPostgres`, a test database's runtime role, `hyperdrive.test.ts`'s clients); the provisioning connection,
+ * the migrations and the seeder still reach the server directly, as a deploy does. `test:pooler` starts one.
+ */
+export const TEST_POSTGRES_POOLER = 'FABRIKA_TEST_POSTGRES_POOLER'
+
+/** Whether `FABRIKA_TEST_POSTGRES_DRIVER` selects postgres.js; any value but the two names is refused. */
+export function testUsesPostgresJs(): boolean {
+	const driver = process.env[TEST_POSTGRES_DRIVER] ?? ''
+	if (driver === '' || driver === 'bun') return false
+	if (driver === 'postgres-js') return true
+	throw new Error(`${TEST_POSTGRES_DRIVER} must be bun or postgres-js`)
+}
+
+/** `url` with its host and port replaced by `FABRIKA_TEST_POSTGRES_POOLER`'s, when that is set; `url` otherwise. */
+export function pooledTestUrl(url: string): string {
+	const pooler = process.env[TEST_POSTGRES_POOLER] ?? ''
+	if (pooler === '') return url
+	const match = /^([^:/\s]+):(\d+)$/.exec(pooler)
+	if (match === null) throw new Error(`${TEST_POSTGRES_POOLER} must be host:port`)
+	const pooled = new URL(url)
+	pooled.hostname = match[1] ?? ''
+	pooled.port = match[2] ?? ''
+	return pooled.toString()
+}
+
+/** The part of a postgres.js client the test kit uses. */
+interface PostgresJsClient extends HyperdriveClient {
+	end(options?: { readonly timeout?: number }): Promise<void>
+}
+
+function isPostgresJsClient(value: unknown): value is PostgresJsClient {
+	if (typeof value !== 'function' || typeof Reflect.get(value, 'reserve') !== 'function' || typeof Reflect.get(value, 'end') !== 'function') {
+		return false
+	}
+	const options: unknown = Reflect.get(value, 'options')
+	return typeof options === 'object' && options !== null && typeof Reflect.get(options, 'parsers') === 'object'
+}
+
+/**
+ * A postgres.js client opened on its first reservation, so the opener stays synchronous. The module is named by a
+ * variable: an application's tests never load postgres.js, and its type checker never resolves it.
+ */
+function lazyPostgresJs(url: string, options: { readonly max: number; readonly searchPath?: string }): PostgresJsClient {
+	let opened: Promise<PostgresJsClient> | undefined
+	// The engine's hooks, set before the client is open, reach it from here; its parsers, read after a reservation, too.
+	const hooks: { -readonly [Name in keyof HyperdriveClient['options']]: HyperdriveClient['options'][Name] } = { parsers: {} }
+	const open = async (): Promise<PostgresJsClient> => {
+		const specifier = 'postgres'
+		const loaded: unknown = await import(specifier)
+		const factory: unknown = typeof loaded === 'object' && loaded !== null ? Reflect.get(loaded, 'default') : undefined
+		if (typeof factory !== 'function') throw new Error('postgres.js has no default export')
+		const connection = options.searchPath === undefined ? undefined : { search_path: options.searchPath }
+		const client: unknown = factory(url, {
+			...HYPERDRIVE_CLIENT_OPTIONS,
+			max: options.max,
+			onnotice: () => undefined,
+			connection,
+			debug: hooks.debug,
+			onclose: hooks.onclose,
+		})
+		if (!isPostgresJsClient(client)) throw new Error('postgres.js returned no client')
+		hooks.parsers = client.options.parsers
+		return client
+	}
+	return {
+		reserve: async (reserveOptions) => {
+			opened ??= open()
+			return (await opened).reserve(reserveOptions)
+		},
+		options: hooks,
+		end: async (endOptions) => {
+			if (opened !== undefined) await (await opened).end(endOptions)
+		},
+	}
+}
+
+/**
+ * The framework's own suites' connection to a schema they created: `openPostgres`, or with
+ * `FABRIKA_TEST_POSTGRES_DRIVER=postgres-js` the Hyperdrive engine over postgres.js, through
+ * `FABRIKA_TEST_POSTGRES_POOLER` when that is set. Such a suite connects as a role without a default search_path (the
+ * superuser of its own schema), so postgres.js gets `schema` as a startup parameter, which a pooler must pass on
+ * (PgBouncer's `track_extra_parameters`). Hyperdrive documents no startup parameters, so the runtime never sends one:
+ * `testDatabase`'s runtime role, whose default `search_path` is its schema, needs none. `Database#close()` ends the
+ * client either way.
+ */
+export function openTestPostgres(options: PostgresOptions): Database {
+	const url = pooledTestUrl(options.url)
+	if (!testUsesPostgresJs()) return openPostgres({ ...options, url })
+	const client = lazyPostgresJs(url, { max: options.max ?? 10, searchPath: options.schema })
+	return openHyperdrive({ schema: options.schema, client: () => client, end: () => client.end() })
+}
+
+/** The runtime role's database of a test database, through the driver `FABRIKA_TEST_POSTGRES_DRIVER` selects. */
+function openRuntimeDatabase(runtimeUrl: string, schema: string): Database {
+	const url = pooledTestUrl(runtimeUrl)
+	if (!testUsesPostgresJs()) return openPostgres({ url, schema, max: RUNTIME_CONNECTIONS })
+	const client = lazyPostgresJs(url, { max: RUNTIME_CONNECTIONS })
+	return openHyperdrive({ schema, client: () => client, end: () => client.end() })
 }
 
 /** Set once a test database of this process gave up waiting for a connection slot. */
@@ -596,7 +708,7 @@ async function openTestDatabase(url: string, directory: string): Promise<OpenedT
 	// The seeder's writes fire the application's triggers, which name its tables without the schema: it connects with the
 	// schema as its search_path, as the data layer and the migration runner do, so a trigger resolves names as at runtime.
 	const seeder = new SQL({ url: runtimeUrl, adapter: 'postgres', max: 1, prepare: false, connection: { search_path: schema } })
-	const database = openPostgres({ url: runtimeUrl, schema, max: RUNTIME_CONNECTIONS })
+	const database = openRuntimeDatabase(runtimeUrl, schema)
 	let lock: ReservedSQL | undefined
 	try {
 		lock = await admin.reserve()
@@ -604,6 +716,10 @@ async function openTestDatabase(url: string, directory: string): Promise<OpenedT
 		// Held for the schema's whole life, before the schema and its roles exist: a schema whose lock is free is abandoned.
 		await lock.unsafe('SELECT pg_advisory_lock($1::bigint)', [schemaLockKey(schema)])
 		await migrations.migrate(url)
+		if (testUsesPostgresJs()) {
+			// The Hyperdrive engine sends no startup search_path: its names resolve through the runtime role's own default.
+			await lock.unsafe(`ALTER ROLE ${quoted(applicationDatabaseRoles(appId).runtime)} SET search_path TO ${quoted(schema)}`)
+		}
 		const catalog = await introspectSchema(url, schema, migrations.objects())
 		await seeder.unsafe('SELECT 1')
 		await openFirstConnection(database)

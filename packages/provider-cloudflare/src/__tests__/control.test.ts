@@ -4,6 +4,7 @@ import type {
 	ProviderApprovedAccess,
 	ProviderDeployInput,
 	ProviderEnvelope,
+	ProviderEnvironment,
 	ProviderRegistration,
 	ProviderRegistrationInput,
 } from '@fabrika/provider-contract'
@@ -22,7 +23,8 @@ import {
 } from '..'
 import { checkoutRelativeDirectory, cloudflareRunnerJobSchema, type CloudflareRunOutcome, type CloudflareRunRecovery } from '../control'
 import { splitManagedEnvironment } from '../managed-secrets'
-import { type LocationHint, runnerApprovedAccessSchema, type RunnerIamReconcile, unservedJobStorage } from '../runner-protocol'
+import { POSTGRES_DATABASE_SINCE } from '../postgres-gate'
+import { type LocationHint, runnerApprovedAccessSchema, type RunnerIamReconcile } from '../runner-protocol'
 import { SERVICES_SINCE } from '../service-gate'
 import { PUBLISHED_PRERELEASES } from './published-prereleases'
 
@@ -1235,7 +1237,7 @@ describe('Cloudflare control provider', () => {
 		expect(olderRunner.safeParse(jobs[0]?.approvedAccess).success).toBe(false)
 	})
 
-	test('this release refuses an approved access on Postgres: no publication, no job, no ops channel', async () => {
+	test('the job carries the approved storage only when the snapshot names one, and a runner older than it refuses the job', async () => {
 		const jobs: CloudflareRunnerJob[] = []
 		const provider = createCloudflareControlProvider({
 			accountId: 'account-1',
@@ -1249,37 +1251,26 @@ describe('Cloudflare control provider', () => {
 			},
 			cancelRun: async () => {},
 		})
-		const postgres: ProviderApprovedAccess = { ...APPROVED, storage: 'postgres', provisioningSecret: 'NOTES_DB' }
 		const { environment: { access: _approved, ...environment }, ...input } = deployInput()
-		const refusal =
-			'cloudflare: this platform release does not serve applications on Postgres (the approved access names `storage: postgres`); upgrade the platform'
-		expect(() => provider.validateAccess?.({ environment: { ...environment, access: APPROVED }, access: postgres })).toThrow(refusal)
-		expect(() => provider.validateAccess?.({ environment: { ...environment, access: APPROVED }, access: APPROVED })).not.toThrow()
-		for (const dryRun of [false, true]) {
-			await expect(provider.deploy({ ...input, dryRun, environment: { ...environment, access: postgres } })).rejects.toThrow(refusal)
-		}
-		expect(jobs).toEqual([])
-		expect(provider.opsChannel?.(APPROVED)).toBe(true)
-		expect([provider.opsChannel?.(postgres), provider.dataOperations?.(postgres), provider.migrationBookmark?.(postgres)]).toEqual([
-			false,
-			false,
-			false,
-		])
-
+		await provider.deploy({
+			...input,
+			dryRun: false,
+			environment: { ...environment, access: { ...APPROVED, storage: 'postgres', provisioningSecret: 'DATABASE_URL' } },
+		})
 		await provider.deploy({ ...input, dryRun: false, environment: { ...environment, access: APPROVED } })
-		const sqlite = jobs[0]?.approvedAccess
+
+		const [postgres, sqlite] = jobs.map((job) => job.approvedAccess)
+		expect(postgres?.storage).toBe('postgres')
+		// The name the runner keeps out of the build's variables travels with the storage.
+		expect(postgres?.provisioningSecret).toBe('DATABASE_URL')
 		expect(sqlite === undefined || !('storage' in sqlite)).toBe(true)
-		expect(runnerApprovedAccessSchema.safeParse({ ...sqlite, storage: 'sqlite' }).success).toBe(false)
+		const parsed = cloudflareRunnerJobSchema.safeParse(jobs[0])
+		expect(parsed.success && parsed.data.approvedAccess?.storage).toBe('postgres')
+		expect(runnerApprovedAccessSchema.safeParse({ ...postgres, storage: 'sqlite' }).success).toBe(false)
 		// A runner older than the field cannot deploy a Postgres application onto SQLite: the access is strict.
 		const olderRunner = runnerApprovedAccessSchema.innerType().omit({ storage: true }).strict()
-		expect(olderRunner.safeParse({ ...sqlite, storage: 'postgres' }).success).toBe(false)
+		expect(olderRunner.safeParse(postgres).success).toBe(false)
 		expect(olderRunner.safeParse(sqlite).success).toBe(true)
-		// This release's runner parses such a job and refuses it before the clone (`unservedJobStorage`).
-		const parsed = cloudflareRunnerJobSchema.safeParse({ ...jobs[0], approvedAccess: { ...sqlite, storage: 'postgres' } })
-		expect(parsed.success && unservedJobStorage(parsed.data)).toBe(
-			'this runner does not serve applications on Postgres (the approved access names `storage: postgres`); upgrade the platform',
-		)
-		expect(jobs[0] === undefined ? undefined : unservedJobStorage(jobs[0])).toBeNull()
 	})
 
 	test('the runner boundary refuses a non-dry job without approved access, without a contract, or without a digest', () => {
@@ -1498,4 +1489,65 @@ describeControlProviderConformance('the Cloudflare control provider', {
 		const { dryRun: _dryRun, signal: _signal, events: _events, ...input } = deployInput()
 		return { provider, input, credentials: ['token-1', 'test-runner-key'], mutations: () => mutations, stops: () => stops }
 	},
+})
+
+describe('an environment on Postgres through Hyperdrive', () => {
+	const provider = createCloudflareControlProvider({
+		accountId: 'account',
+		apiToken: 'token',
+		runnerKey: 'key',
+		...sourceOptions,
+		prepareClone: async (source) => ({ repoUrl: source.repoUrl }),
+		startRun: async () => ({ state: 'succeeded' }),
+		cancelRun: async () => {},
+	})
+	const POSTGRES = { ...APPROVED, framework: POSTGRES_DATABASE_SINCE, storage: 'postgres' as const, provisioningSecret: 'DATABASE_URL' }
+	const environment = (configPath: string, access?: ProviderApprovedAccess): ProviderEnvironment => {
+		const { access: _published, ...base } = deployInput().environment
+		return { ...base, artifact: envelope(cloudflareArtifactCodec, cloudflareArtifact(configPath)), ...(access === undefined ? {} : { access }) }
+	}
+	const validate = (env: ProviderEnvironment, access: ProviderApprovedAccess): void => {
+		if (provider.validateAccess === undefined) throw new Error('the Cloudflare provider validates access')
+		provider.validateAccess({ environment: env, access })
+	}
+
+	test('has no ops channel, no data operations and no migration bookmark, at any release', () => {
+		for (const framework of ['0.9.0', POSTGRES_DATABASE_SINCE, '0.9.1']) {
+			const access = { ...POSTGRES, framework }
+			expect([provider.opsChannel?.(access), provider.dataOperations?.(access), provider.migrationBookmark?.(access)]).toEqual([false, false, false])
+		}
+		expect([provider.opsChannel?.(APPROVED), provider.dataOperations?.(APPROVED), provider.migrationBookmark?.(APPROVED)]).toEqual([true, true, true])
+	})
+
+	test('publishes from the gate on, from the root config, on a first publication or one on Postgres already', () => {
+		validate(environment('fabrika.config.ts'), POSTGRES)
+		validate(environment('./fabrika.config.ts', POSTGRES), POSTGRES)
+		// Nothing changes for an environment on its SQLite.
+		validate(environment('deploy.config.ts', APPROVED), APPROVED)
+	})
+
+	test('refuses Postgres without the name of its provisioning secret', () => {
+		const { provisioningSecret: _name, ...unnamed } = POSTGRES
+		expect(() => validate(environment('fabrika.config.ts'), unnamed)).toThrow('without the name of its provisioning secret')
+	})
+
+	test('refuses a release below the gate, naming it', () => {
+		expect(() => validate(environment('fabrika.config.ts'), { ...POSTGRES, framework: '0.9.0-dev.110' })).toThrow(
+			`@fabrika/app 0.9.0-dev.110 cannot run on Postgres through Hyperdrive; raise its pin to ${POSTGRES_DATABASE_SINCE} or later`,
+		)
+	})
+
+	test('refuses an environment that deploys another config than the root one', () => {
+		expect(() => validate(environment('deploy.config.ts'), POSTGRES)).toThrow(
+			'deploys the config `deploy.config.ts`, and Control reads the database from `fabrika.config.ts`',
+		)
+	})
+
+	test('refuses Postgres with a contract that owns its database, and admits one without it as before (ADR-0098 rule 8)', () => {
+		const owned = { ...notesArtifact, database: 'owned' as const }
+		expect(() => validate(environment('fabrika.config.ts'), { ...POSTGRES, contract: owned })).toThrow(
+			"the contract owns its database (database: 'owned'), and the platform migrates the Postgres of an application on Cloudflare itself",
+		)
+		expect(() => validate(environment('fabrika.config.ts'), { ...APPROVED, contract: owned })).not.toThrow()
+	})
 })

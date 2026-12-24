@@ -22,6 +22,10 @@ import {
 	type CloudflareRunOutcome,
 	type CloudflareRunRecovery,
 	createCloudflareControlProvider,
+	type DatabaseExportJob,
+	type DatabaseExportRunner,
+	type DatabaseExportStatus,
+	databaseExportStatusSchema,
 	type InstallationDeployment,
 	parseFileRetention,
 	parseLocationHint,
@@ -211,6 +215,8 @@ export interface CloudflareRunnerService {
 	startRun(job: CloudflareRunnerJob): Promise<RelayResult>
 	cancelRun(runId: string, runnerKey: string): Promise<unknown>
 	recoverRun(runId: string, runnerKey: string): Promise<RunnerStatus | null>
+	startExport(job: DatabaseExportJob): Promise<unknown>
+	exportStatus(dump: string, runnerKey: string): Promise<DatabaseExportStatus | null>
 }
 
 const runner = (bindings: WorkerBindings): CloudflareRunnerService => {
@@ -283,6 +289,19 @@ export const cancelRunOnRunner = async (
 ): Promise<void> => {
 	await svc.cancelRun(runId, required(runnerKey, 'FABRIKA_RUNNER_KEY'))
 }
+
+/** Database exports in the runner Worker's containers. A stop is a run's cancel: it destroys the container of that id. */
+export const databaseExportsOnRunner = (svc: () => CloudflareRunnerService, runnerKey: string | undefined): DatabaseExportRunner => ({
+	start: async (job) => {
+		await svc().startExport({ ...job, runnerKey: required(runnerKey, 'FABRIKA_RUNNER_KEY') })
+	},
+	status: async (dump) => {
+		const parsed = databaseExportStatusSchema.nullable().safeParse(await svc().exportStatus(dump, required(runnerKey, 'FABRIKA_RUNNER_KEY')))
+		if (!parsed.success) throw new Error('Cloudflare runner returned a malformed export status')
+		return parsed.data
+	},
+	stop: (dump) => cancelRunOnRunner(svc(), dump, runnerKey),
+})
 
 /** Transport seams only tests inject; the GitHub origins stay fixed (ADR-0029). */
 export interface CloudflareSourceSeams {
@@ -411,5 +430,6 @@ export function cloudflareControlProvider(bindings: WorkerBindings, env: Env, se
 		startRun: (job) => startRunOnRunner(requireRunner(bindings, env), job),
 		cancelRun: (runId) => cancelRunOnRunner(runner(bindings), runId, env.FABRIKA_RUNNER_KEY),
 		recoverRun: (runId) => recoverRunOnRunner(runner(bindings), runId, env.FABRIKA_RUNNER_KEY),
+		databaseExports: databaseExportsOnRunner(() => runner(bindings), env.FABRIKA_RUNNER_KEY),
 	})
 }

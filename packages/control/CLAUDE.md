@@ -581,14 +581,18 @@ other environment, before the provider prepares anything, and the write maps a r
   and every denial is the 404 of an absent environment; `data.view` refuses an answer that carries content.
   An object whose release does not serve `state` or `migrate` answers 501 `{refused:'not_implemented'}`; the operation
   fails `not_served` at once instead of staying running, `recordedMaintenance` skips it, and deploys stay open.
-- **A `backup` data operation starts only when a person or key asks (`data.start`, `data.manage`), and the maintenance
-  pass drives it (`src/backups.ts`, ADR-0070 §7–§8).** It stops every write for as long as the export takes, so no schedule
-  starts one: the schedule answers `daily: false` and `daily: true` is a 409 (`DAILY_BACKUPS_STOPPED`). `startBackup` only
-  records it. Its
-  steps are `restrict` (`read-only`), `backup` (the export's steps), `open` at a new generation, then `verify`, the
+- **A daily backup is a `backup` data operation the maintenance pass starts and drives (`src/backups.ts`, ADR-0070
+  §7–§8), and `data.start` records the same one for a person.** With the provider's `databaseExports` (Cloudflare) it
+  starts at step `backup` with `target_mode` `open`: the object answers its bookmark and nothing else, the provider's job
+  makes the dump apart from Control (`OperationDriver.exportedDump`), and each pass asks how it stands. Such a backup
+  (`servesMeanwhile`) holds nothing up: `recordedMaintenance` reads `open`, `runningBackup` is null, and any other start
+  ends it as `superseded` (`yielded`). A pass starts one only while no other export runs. A failed one waits an hour, and
+  an environment failing for 12 hours is reported to its own Operations (`reportFailing`). Without `databaseExports` a
+  backup stops every write for as long as the export takes, so the pass starts none, and one a person starts has the
+  steps `restrict` (`read-only`), `backup` (the export's steps), `open` at a new generation, then `verify`, the
   rehearsal into the object `rehearsal`. Every step and part is recorded fenced on the lease (`app_env_backups`,
   `app_env_backup_parts`), so a successor resumes where the record stops; a pass is bounded and leaves the rest to the
-  next. One taken while the environment's newest passed rehearsal, with no rehearsal after it that failed or
+  next. Either kind, taken while the environment's newest passed rehearsal, with no rehearsal after it that failed or
   began and did not pass, passed within `REHEARSAL_INTERVAL_S` (30 days) skips its own, whatever its dump holds: `rehearsal` stays `pending` (SQLite cannot widen its CHECK) and `rehearsal_basis` /
   `rehearsal_passed_at` name that rehearsal, which the DTO carries as `rehearsalBasis` and `rehearsalPassedAt`, beside
   `rehearsalStale` (ADR-0070 §7); the CLI and the console read a basis as skipped. Only a rehearsal that never began is skipped; a migration's and a restore's backups
@@ -599,8 +603,7 @@ other environment, before the provider prepares anything, and the write maps a r
   abandoned. A backup's terminal outcome is written in one lease-fenced batch with its operation's next step or
   end (`BackupCheckpoint`), and a step that finds the outcome already written sends nothing. A failed export reopens the
   object; a failed rehearsal fails the backup with the object already open, and `recordedMaintenance` reads both as
-  `open`. `app_env_backup_schedules` keeps an environment's opt-out for the day a scheduled backup leaves the application
-  writable; `data.read` lists its backups, one older than 30 days as expired.
+  `open`. An environment opts out of the daily one in `app_env_backup_schedules` under `data.manage`; `data.read` lists its backups, one older than 30 days as expired.
 - **`data.dump` hands out a provider-stored database backup for a copy outside the account (`src/api/data-dump.ts`).**
   The provider's optional `backups.download` (Zerops) answers a single-use link to the newest backup of one of the
   installation's databases (`kind: 'installation'`, by name) or of an environment's (`providerEnvironment`), or, with
@@ -730,7 +733,9 @@ other environment, before the provider prepares anything, and the write maps a r
   never the publication). A stored snapshot without `dataLoss` is classified again at its commit (`rereadDataLoss`), and
   when that fails every unheld file counts: absent never means "changes nothing". A provider with `dataOperations` deploys
   them only through the migration phase: without an installed barrier the run is refused before any provider effect,
-  naming the cause. Any other provider is handed `backupBeforeMigrations` and backs up itself. A restore's deploy that
+  naming the cause. Any other provider is handed `backupBeforeMigrations` and backs up itself. An environment whose
+  approved access has `storage: 'postgres'` (a Cloudflare application on Postgres through Hyperdrive) is neither: its
+  Postgres is its operator's, who keeps its backups, so the run logs that and Control takes none (`approval-database.test.ts`). A restore's deploy that
   would bring one is refused; which run is a restore's comes from its record (`RestoreRepository.namesRun`). A dry run and a dev bootstrap are handed nothing.
 - **A side restore is a `restore` data operation (`startRestore`, `data.start` kind `restore` with a past `at`, or
   with `backup` instead; ADR-0070 §9).** `data.start` only records it, the operation and its `app_env_restores` row in one lease-fenced batch,
@@ -750,7 +755,7 @@ other environment, before the provider prepares anything, and the write maps a r
   update; an `open` recovery reads it the same way; its bookmarks are recorded before any `arm`; then `migrate` on the
   clone answers only once it booted while not `inspect`), `rewind` (each `arm` counted before it is sent and sent once, then `verify`; at most three arms), `check` (the original's ledger within the
   clone's, then a backup of the rewound original, `app_env_backups.rewound = 1`, rehearsed; its `table_rows` are the
-  rows at the target time; migration `0059` lets a restore hold that second backup; while it runs, the restore still refuses every deploy). Only a pointer that did not move goes through `revert` (a deploy pointing back) to `open`, which fences the
+  rows at the target time; migration `0059` lets a restore hold that second backup; the daily schedule's `history` ignores it; while it runs, the restore still refuses every deploy). Only a pointer that did not move goes through `revert` (a deploy pointing back) to `open`, which fences the
   clone `inspect` and opens the original; every such code reads as `open`. A clone that gives no boot answer leaves
   `serve` interrupted, never reverted: a boot failure lives in one instance's memory, so nothing proves the clone never
   served. `bookmark_unavailable`, `rewind_failed`, `unexpected_schema` and `export_failed` leave the clone serving and the original
@@ -1017,6 +1022,21 @@ other environment, before the provider prepares anything, and the write maps a r
   `snapshot_json` or `classification_json` only through `runs.document`, never parse the column. Every deploy reads
   the last succeeded run's object, and a missing one fails it: never expire or delete `access/` in `RUN_LOGS`. Snapshot log lines are codes and counts only. A new write path must take it the same way; reading access
   from the provider artifact is a bug. An approval names both digests and holds only for them.
+- **A Cloudflare application on Postgres through Hyperdrive is read from its root `fabrika.config.ts` (`read.ts`, `readStorage`).**
+  On a provider whose default dialect is SQLite, `readAccessSnapshot` reads that file statically with `@fabrika/check`'s
+  `applicationTarget` and, when its `database` chooses Postgres, records `storage: 'postgres'` and classifies the
+  migrations in Postgres; a `database` it cannot read refuses the read (`config-unreadable`). Without
+  it nothing changes, the snapshot and its digest included. An environment's storage never changes once a run of it may have served: the
+  deploy, the pull request check and a plan refuse a candidate with another one in the same words
+  (`storageChangeRefusal`, `publish.ts`). The runs decide (`RunRepository.mayHaveServed`: deployed, or failed without
+  reporting `untouched`), never the publication, which precedes the provider: an environment whose every deploy stopped
+  before it changed anything may change it, unless it is suspended, and the run's log says that what a failed deploy
+  created for the earlier storage stays at the provider. The first publication on Postgres gets a neutral
+  `application.database` line (`diff.ts`), and a data change's line names the operator's backups. Data views, maintenance,
+  restore, import and files relocation answer 409 with `OPERATOR_DATABASE` (`api/data-operation-result.ts`) before any ops
+  request; daily backups skip the environment because `dataOperations` is false. Suspension goes through the provider's
+  switch (`ControlProvider.suspension`, below); without one it answers 409 with `OPERATOR_DATABASE_SUSPENSION`, before
+  anything is recorded and when a request for it is made.
 - **An application is read by the reader of the framework release it pins (ADR-0062, `readers.ts`, `formats.ts`).**
   `readAccessSnapshot` reads the `@fabrika/app` release from `<root>/bun.lock` and picks this release's reader for its
   own minor, or the bundled npm alias of an older one (`@fabrika/check-0.4`, `@fabrika/check-0.5`,
@@ -1064,7 +1084,11 @@ other environment, before the provider prepares anything, and the write maps a r
   row records the maintenance mode it was in (`suspended_from_mode`, `open` or `read-only`) BEFORE the `closed`
   operation starts, so a `resume` after an interrupted close still restores it; a refused start clears the record. Every
   record write is a compare-and-set on `suspended_at` (`setAppEnvSuspension`), so only the call that wrote a record
-  clears it. The suspension changes no `generation`. Both verbs are retries: a repeated suspend republishes (or closes)
+  clears it. An environment the provider's switch covers (`suspensionSwitch`: on Cloudflare one on Postgres through
+  Hyperdrive) is recorded and switched under its run lease, by the row read again under that lease
+  (`underDeployLease`): never decide on the row from before it, since another `suspend`, `resume` or deploy may have
+  finished in between. Without a record `resume` reads the switch and clears one that is set, which a rolled-back Control
+  leaves. The suspension changes no `generation`. Both verbs are retries: a repeated suspend republishes (or closes)
   again. A suspended environment cannot change namespace (`apps.environments.put`), whose pin may not read the flag.
   A protected environment is resumed only by a person in the console (`requirePersonToResume`, `src/approval/human.ts`),
   whatever its `data` mode; an approved resume request executes as its approver, who is one. While it is suspended,

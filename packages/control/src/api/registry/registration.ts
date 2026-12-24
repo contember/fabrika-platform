@@ -283,6 +283,7 @@ export function toAppEnvDto(row: AppEnvRow): AppEnvDto {
 		surface: snapshotSurface(snapshot),
 		accessMap: snapshotAccessMap(snapshot),
 		...(row.suspended_at === null ? {} : { suspendedAt: row.suspended_at }),
+		...(snapshot.storage === undefined ? {} : { storage: snapshot.storage }),
 		...(snapshot.framework === undefined ? {} : { framework: snapshot.framework }),
 		namespaceId: row.namespace_id,
 		provider: row.provider,

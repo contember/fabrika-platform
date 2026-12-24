@@ -142,7 +142,11 @@ open its object again, are refused the same way, except maintenance `closed`.
   mode it was in, `open` or `read-only`. `fabrika env maintenance <app> <env> closed` does the same without recording
   the mode to return to. An object already `closed` or in `inspect`, or one whose operation is still running, is
   refused. A maintenance transition or a recovery that opens the object ends the suspension in fact, while Control
-  still shows it suspended until `resume`.
+  still shows it suspended until `resume`. An environment on Postgres through Hyperdrive, whose Worker serves its
+  requests, is switched on the Worker instead: Control writes `FABRIKA_SUSPENDED` to a new version of it, resets its
+  job object onto that version, and returns once Cloudflare serves that version alone; the Worker then answers 503
+  to everything but its static files and runs no job, and every deploy writes the switch again until `resume`
+  removes it ([Cloudflare platform](cloudflare-platform.md#hyperdrive)).
 
 A suspended environment cannot move to another deployment namespace until it is resumed. A Control rolled back below
 the release that added suspension ignores the record and republishes the environment as serving.
@@ -158,8 +162,9 @@ route but deletes no cloud resource and leaves its keys valid for up to 30 days
 ### Backups and recovery
 
 - **Applications.** On Cloudflare a side restore brings back any time of the last 30 days, from the history Cloudflare
-  keeps of the database, which starts again at each restore or import. A person can also start a backup into the environment's own bucket, verified by a test import;
-  it stops the application's writes while it runs, so none runs on a schedule
+  keeps of the database, which starts again at each restore or import. Each environment also gets a daily backup into its
+  own bucket, verified by a test import, while the application keeps serving and writing. An environment whose backups
+  have failed for 12 hours is reported to its own Operations
   ([ADR-0070](../decisions/0070-data-protection-of-an-application-environment-on-cloudflare.md)). On Zerops a backup
   is taken before a migration that may lose data, and otherwise Zerops' own daily database backups apply; a restore
   is manual in the Zerops GUI ([`zerops-platform.md`](zerops-platform.md)).

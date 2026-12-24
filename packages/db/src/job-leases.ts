@@ -241,6 +241,8 @@ const SQL_FENCE: DialectTexts = {
 const SQL_TIMEOUTS = `select set_config('statement_timeout', $1, true), set_config('idle_in_transaction_session_timeout', $1, true)`
 
 // Postgres only. Only the backend still in the transaction the fence opened: a pid the pool reused is left alone.
+// A backend of another role (the other runtime slot, while a credential rotation has both log in) shows a null
+// `xact_start`, so it is left alone too, and the fence's timeouts end it at the attempt's deadline instead.
 const SQL_CANCEL = `select pg_cancel_backend(pid) from pg_stat_activity where pid = $1 and xact_start = $2::timestamptz`
 
 const SQL_STATE: DialectTexts = {
