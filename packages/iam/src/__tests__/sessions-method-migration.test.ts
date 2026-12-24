@@ -305,6 +305,8 @@ describe.skipIf(!hasPostgres)('0059 on an existing Postgres installation', () =>
 
 		const attempt = { id: 'a', email_hash: 'e', token_hash: 't', browser_hash: 'b', created_at: T, expires_at: T + 900 }
 		const refused: Row[] = [
+			// SQLite admits a NULL primary key unless the column says otherwise.
+			{ ...attempt, id: null },
 			{ ...attempt, consumed_at: T },
 			{ ...attempt, consumed_by: 'link' },
 			{ ...attempt, consumed_at: T, consumed_by: 'guess' },

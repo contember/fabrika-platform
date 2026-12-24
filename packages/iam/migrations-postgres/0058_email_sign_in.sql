@@ -18,7 +18,7 @@ ALTER TABLE membership_invitations ADD COLUMN recipient_name TEXT;
 -- address nobody may sign in with, whose row keeps only the address' hash. A request that a newer one of the same
 -- browser replaced ends by its `expires_at`.
 CREATE TABLE email_sign_in_attempts (
-	id            TEXT PRIMARY KEY,
+	id            TEXT NOT NULL PRIMARY KEY,
 	email_hash    TEXT NOT NULL,
 	principal_id  TEXT REFERENCES principals(id) ON DELETE CASCADE,
 	-- An invitation to accept once this attempt signed the person in.

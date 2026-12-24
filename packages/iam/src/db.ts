@@ -172,7 +172,7 @@ export function createIamRepositories(
 		passwordPolicy: replacements.passwordPolicy ?? new PasswordPolicyRepository(db, writer),
 		secondFactors: replacements.secondFactors ?? new SecondFactorRepository(db, writer),
 		passkeys: replacements.passkeys ?? new PasskeyRepository(db, writer),
-		emailSignIn: replacements.emailSignIn ?? new EmailSignInRepository(db),
+		emailSignIn: replacements.emailSignIn ?? new EmailSignInRepository(db, dialect),
 		githubAccounts: replacements.githubAccounts ?? new GitHubAccountRepository(db, writer),
 		scim: replacements.scim ?? new ScimRepository(db, writer),
 		revocations: replacements.revocations ?? new RevocationRepository(db),

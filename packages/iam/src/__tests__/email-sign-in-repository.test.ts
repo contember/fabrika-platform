@@ -94,8 +94,8 @@ for (const engine of engines) {
 			expect(await attempts.consume(unknown.id, 'link')).toBe(false)
 			expect(await attempts.consume(unknown.id, 'code')).toBe(false)
 
-			const late = await bound({ expiresAt: unixNow() + 1 })
-			await Bun.sleep(1_100)
+			const late = await bound({ expiresAt: unixNow() + 2 })
+			await Bun.sleep(2_100)
 			expect(await attempts.consume(late.id, 'link')).toBe(false)
 			// Reading it still says whose it was, so the page can offer a new link.
 			expect((await attempts.findByToken(late.tokenHash))?.principal_id).not.toBeNull()
@@ -128,6 +128,17 @@ for (const engine of engines) {
 			expect(await attempts.consume(elsewhere.id, 'link')).toBe(true)
 		})
 
+		test('requests of one browser at once leave one attempt open', async () => {
+			const { attempts, person } = await fixture()
+			for (let round = 0; round < 5; round += 1) {
+				const browserHash = `one browser ${uuidv7()}`
+				const requests = Array.from({ length: 8 }, () => attempt({ browserHash }))
+				await Promise.all(requests.map((request) => attempts.open(request)))
+				const open = await Promise.all(requests.map((request) => attempts.bindPrincipal(request.id, person.id)))
+				expect(open.filter((bound) => bound)).toHaveLength(1)
+			}
+		})
+
 		test('a person is named once, and never on an attempt that already ended', async () => {
 			const { attempts, repositories, person, bound } = await fixture()
 			const other = await repositories.principals.createUser(`mail-other-${seq}`, `mail-other-${seq}@example.test`)
@@ -147,12 +158,19 @@ for (const engine of engines) {
 			const spent = await bound()
 			expect(await attempts.consume(spent.id, 'link')).toBe(true)
 			const other = await repositories.principals.createUser(`mail-kept-${seq}`, `mail-kept-${seq}@example.test`)
-			const kept = attempt()
+			const kept = attempt({ emailHash: 'their address' })
 			await attempts.open(kept)
 			await attempts.bindPrincipal(kept.id, other.id)
+			// Asked for before the change and not named yet: naming it afterwards must fail, so its mail is never sent.
+			const unnamed = attempt({ emailHash: 'their address' })
+			await attempts.open(unnamed)
+			const stranger = attempt()
+			await attempts.open(stranger)
 
-			expect((await repositories.audit.writer.run([attempts.endForPrincipalChange(person.id)], undefined)).length).toBe(1)
+			expect((await repositories.audit.writer.run([attempts.endForPrincipalChange(person.id, 'their address')], undefined)).length).toBe(2)
 			expect(await attempts.consume(open.id, 'link')).toBe(false)
+			expect(await attempts.bindPrincipal(unnamed.id, person.id)).toBe(false)
+			expect(await attempts.bindPrincipal(stranger.id, other.id)).toBe(true)
 			expect(await attempts.consume(kept.id, 'link')).toBe(true)
 		})
 
