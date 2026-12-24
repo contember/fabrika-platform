@@ -684,7 +684,7 @@ describe.skipIf(live === null)('an application on Postgres through Hyperdrive, a
 				}
 			}
 			// The retirement as the deploys run it, on the production schedule: the deploy that PUTs records the move, and a
-			// later one retires the old slot once the move is `RETIRE_STANDBY_AFTER_MS` old and no session of it started since.
+			// later one retires the old slot once the move is `RETIRE_STANDBY_AFTER_MS` old and no session of it is busy or was active within the window.
 			const retirement = (moved: boolean) =>
 				retireApplicationStandby({
 					provisioningUrl: rotated.toString(),
@@ -708,8 +708,8 @@ describe.skipIf(live === null)('an application on Postgres through Hyperdrive, a
 				expect(await retirement(false)).toMatchObject({ state: 'waiting', reason: 'recent' })
 				await Bun.sleep(20_000)
 				console.info(`hyperdrive.live: 20 s after the PUT the old slot still holds ${await sessions(roles.runtime)} session(s)`)
-				// Deploys a minute apart until one retires it: the wait passes, and then no session of the old slot may have
-				// started after the move. Each answer is printed: how long a stale edge kept connecting as the old slot.
+				// Deploys a minute apart until one retires it: the wait passes, and then no session of the old slot may be busy
+				// or have been active within the window. Each answer is printed: how long a stale edge kept connecting as the old slot.
 				const startedWaiting = performance.now()
 				const retired = await eventually(
 					async () => {
