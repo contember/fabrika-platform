@@ -220,6 +220,14 @@ and IAM renders the body from its tokens, never from its source, with every valu
 application's first registered return origin, built when IAM sends the message; a template that names it while no
 origin is registered is sent in IAM's own wording.
 
+An application's e-mail text places the action link on its own and names no address but `{{appUrl}}` and an e-mail
+address (`mailTemplateProblems`), in the text, the subject and the words of the HTML body: a mail client makes links of
+plain words too, so the words follow the rule of the links. The build and the checker refuse a template that breaks it.
+A reader of a published contract, Control and IAM's reconcile, checks only the template's form
+(`mailTemplateFormProblems`), because a platform upgrade never forces an application to change
+([ADR-0062](0062-a-platform-release-serves-older-framework-releases.md)). IAM checks the whole rule when it sends and
+uses its own wording for a template that breaks it, so an existing installation converges without a migration.
+
 ### 8. Control relays installation mail
 
 Control owns the relay. It already holds the installation's transport, the console, and the deploy that hands an

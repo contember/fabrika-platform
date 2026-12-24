@@ -187,4 +187,3 @@ rest of custom domains, a client address on a dedicated IPv4, a release and reco
 - [324](324-two-environments-can-name-one-files-bucket.md): A files bucket is `<env>-<app>-files`, so environments of two applications whose names join alike share one bucket.
 - [325](325-switching-histories-sweeps-files-a-kept-state-names.md): Serving another history again after `env restore --backup` sweeps stored files the kept state's rows still name, after the file retention.
 - [326](326-the-azure-provider-to-a-first-real-installation.md): What the Azure provider lacks compared with AWS, in the order an operator meets it: infrastructure, a Blob Storage store, the platform's services, the install commands, the namespace proxy, a contract's data, the suites.
-- [334](334-a-scheduled-backup-that-leaves-the-application-writable.md): No backup runs on a schedule on Cloudflare, because taking one stops every write; bring the daily one back once it does not.

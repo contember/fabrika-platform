@@ -523,6 +523,16 @@ describe('buildArtifact refuses a declaration the types would refuse', () => {
 		expect(buildArtifact({ ...base, mail: signIn(whole) }, noteTables).mail).toEqual(signIn(whole))
 	})
 
+	test('an e-mail template that joins the action link to something or names an address of its own', () => {
+		expect(build({
+			...base,
+			mail: { reset: { en: { subject: 'Reset', text: 'Open {{actionUrl}}.\nHelp: www.other.example' } } },
+		})).toEqual([
+			'mail.reset.en: the text joins {{actionUrl}} to other characters: leave only a space or a line break on each side of it, no bracket and no full stop',
+			'mail.reset.en: the text names an address of its own, www.other.example: write {{appUrl}} or an e-mail address, and a space after each full stop',
+		])
+	})
+
 	test('an HTML body of an e-mail outside the closed subset, and one inside it carried to the artifact', () => {
 		const reset = (html: string) => ({ reset: { en: { subject: 'Reset', text: '{{actionUrl}}', html } } })
 		expect(build({ ...base, mail: reset('<a href="{{actionUrl}}">Reset</a><iframe src="https://evil.test"></iframe>') })).toEqual([

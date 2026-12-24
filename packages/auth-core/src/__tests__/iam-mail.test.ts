@@ -66,6 +66,23 @@ describe('iamMessageTemplate', () => {
 		expect(iamMessageTemplate('invitation', { ...rendering, locale: 'en', template: appUrl })(INVITATION).subject).toBe('You are invited to Portal')
 	})
 
+	test('a template that joins the action link to something, or names an address of its own, is the catalog’s for every message', () => {
+		const refused = [
+			{ subject: 'Hello', text: 'Open ({{actionUrl}})' },
+			{ subject: 'Hello', text: 'See other.example\n{{actionUrl}}' },
+			{ subject: 'Hello', text: '{{actionUrl}}', html: '<p><a href="{{actionUrl}}">Open</a> ({{actionUrl}})</p>' },
+			{ subject: 'Hello', text: '{{actionUrl}}', html: '<p><a href="{{actionUrl}}">Open</a> other.example</p>' },
+		]
+		const password = { appName: 'Portal', recipient: INVITATION.recipient, actionUrl: INVITATION.actionUrl, expiresAt: INVITATION.expiresAt }
+		const { messages } = iamMailCatalog('en')
+		for (const template of refused) {
+			const own = { ...rendering, locale: 'en', template } as const
+			expect(iamMessageTemplate('invitation', own)(INVITATION)).toEqual(messages.invitation(INVITATION))
+			expect(iamMessageTemplate('enrollment', own)(password)).toEqual(messages.enrollment(password))
+			expect(iamMessageTemplate('reset', own)(password)).toEqual(messages.reset(password))
+		}
+	})
+
 	test('a filled subject gives way at its end to the sender’s limit', () => {
 		const template = { subject: '{{displayName}} invites you', text: '{{actionUrl}}' }
 		const message = iamMessageTemplate('invitation', { ...rendering, maxSubjectLength: 10, locale: 'en', template })(INVITATION)

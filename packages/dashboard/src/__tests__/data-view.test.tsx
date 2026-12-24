@@ -9,6 +9,7 @@ import {
 	createControlClient,
 	type CursorList,
 	type DataBackupDto,
+	type DataBackupScheduleDto,
 	type DataOperationDto,
 	type DataRecoveryDto,
 } from '../lib/api'
@@ -19,7 +20,6 @@ import { fmtDate, fmtStamp } from '../lib/format'
 import { workspaceGate } from '../routes/_layout'
 import {
 	ActionOutcome,
-	BackupEffect,
 	BackupsSection,
 	BootFailureMessage,
 	BootFailureText,
@@ -46,6 +46,7 @@ import {
 	RestoreOccurrences,
 	RestoreSituation,
 	scheduleOperationPoll,
+	setBackupSchedule,
 	shortId,
 	startBackup,
 	startMaintenance,
@@ -146,6 +147,8 @@ const backupPage = (items: DataBackupDto[], nextCursor: string | null = null): D
 	value: { items, nextCursor },
 })
 
+const schedule = (daily = true): DataRead<DataBackupScheduleDto> => ({ kind: 'ok', value: { appId: 'notes', env: 'prod', daily, updatedAt: null } })
+
 const holding = (global: string[], scope?: { type: 'app' | 'environment'; value: string; actions: string[] }): ConsoleAccessDto => ({
 	principal: null,
 	global,
@@ -157,6 +160,7 @@ const markup = (
 	read: DataRead<DataViewDto> = { kind: 'ok', value: view() },
 	operations: DataRead<CursorList<DataOperationDto>> = page([operation('op-2')]),
 	backups: DataRead<CursorList<DataBackupDto>> = backupPage([backup('bk-1')]),
+	daily: DataRead<DataBackupScheduleDto> = schedule(),
 	recovery: DataRead<DataRecoveryDto> = newestStuck(operations),
 ): string =>
 	routed(
@@ -168,6 +172,7 @@ const markup = (
 				operations={operations}
 				recovery={recovery}
 				backups={backups}
+				schedule={daily}
 				onChanged={() => undefined}
 			/>
 		</ConsoleAccessContext.Provider>,
@@ -203,7 +208,7 @@ function fakeControl(calls: Call[], answers: Record<string, () => Response>): Co
 const refusal = (status: number, message = 'refused') => () => Response.json({ error: { type: 'error', message } }, { status })
 const result = (value: unknown) => () => Response.json({ result: value })
 
-const MANAGE_ONLY_TEXT = ['What the application admits', 'Recover and', 'Back up now…', 'Restore…']
+const MANAGE_ONLY_TEXT = ['What the application admits', 'Recover and', 'Turn off daily backups', 'Back up now', 'Restore…']
 
 describe('the data view shows what the environment reports', () => {
 	test('mode, generation, size, table counts, jobs, files, webhooks and the boot failure time', () => {
@@ -292,7 +297,7 @@ describe('a refusal is a plain not-allowed state, never an error', () => {
 		expect(html).toContain('<code>op-2</code>')
 	})
 
-	test('the loader reads the view, the operations, the recovery target and the backups, and maps 404 and 403 to not-allowed, 409 to no channel', async () => {
+	test('the loader reads the view, the operations, the recovery target, the backups and their schedule, and maps 404 and 403 to not-allowed, 409 to no channel', async () => {
 		const calls: Call[] = []
 		const ok = await loadDataView(
 			createControlClient(
@@ -301,6 +306,7 @@ describe('a refusal is a plain not-allowed state, never an error', () => {
 					'data.operations.list': result({ items: [], nextCursor: null }),
 					'data.operations.recovery': result({ operation: null, resolutions: [], stoppedBy: null }),
 					'data.backups.list': result({ items: [backup('bk-1')], nextCursor: null }),
+					'data.backups.schedule': result({ appId: 'notes', env: 'prod', daily: true, updatedAt: null }),
 				}),
 			),
 			'notes',
@@ -310,11 +316,13 @@ describe('a refusal is a plain not-allowed state, never an error', () => {
 		expect(ok.operations).toEqual({ kind: 'ok', value: { items: [], nextCursor: null } })
 		expect(ok.recovery).toEqual({ kind: 'ok', value: { operation: null, resolutions: [], stoppedBy: null } })
 		expect(ok.backups).toEqual(backupPage([backup('bk-1')]))
+		expect(ok.schedule).toEqual(schedule())
 		expect(calls).toEqual([
 			{ method: 'data.view', input: { appId: 'notes', env: 'prod' } },
 			{ method: 'data.operations.list', input: { appId: 'notes', env: 'prod', limit: 25 } },
 			{ method: 'data.operations.recovery', input: { appId: 'notes', env: 'prod' } },
 			{ method: 'data.backups.list', input: { appId: 'notes', env: 'prod', limit: 25 } },
+			{ method: 'data.backups.schedule', input: { appId: 'notes', env: 'prod' } },
 		])
 
 		const hidden = await loadDataView(
@@ -324,6 +332,7 @@ describe('a refusal is a plain not-allowed state, never an error', () => {
 					'data.operations.list': refusal(403),
 					'data.operations.recovery': refusal(403),
 					'data.backups.list': refusal(404),
+					'data.backups.schedule': refusal(404),
 				}),
 			),
 			'notes',
@@ -334,6 +343,7 @@ describe('a refusal is a plain not-allowed state, never an error', () => {
 			operations: { kind: 'not-allowed' },
 			recovery: { kind: 'not-allowed' },
 			backups: { kind: 'not-allowed' },
+			schedule: { kind: 'not-allowed' },
 		})
 
 		const unreached = await loadDataView(
@@ -343,6 +353,7 @@ describe('a refusal is a plain not-allowed state, never an error', () => {
 					'data.operations.list': refusal(502),
 					'data.operations.recovery': refusal(502),
 					'data.backups.list': refusal(503),
+					'data.backups.schedule': refusal(503),
 				}),
 			),
 			'notes',
@@ -353,6 +364,7 @@ describe('a refusal is a plain not-allowed state, never an error', () => {
 			operations: { kind: 'unavailable' },
 			recovery: { kind: 'unavailable' },
 			backups: { kind: 'unavailable' },
+			schedule: { kind: 'unavailable' },
 		})
 	})
 })
@@ -449,7 +461,7 @@ describe('recovery', () => {
 		})
 		// Control resolves the migration, which the page need not hold: here only the newest refused open is on it.
 		const target: DataRead<DataRecoveryDto> = { kind: 'ok', value: { operation: migration, resolutions: ['rollback', 'open'], stoppedBy: refusedOpen } }
-		const html = markup(holding(['data.manage']), undefined, page([refusedOpen]), undefined, target)
+		const html = markup(holding(['data.manage']), undefined, page([refusedOpen]), undefined, undefined, target)
 		expect(html).toContain('Migration failed</h2>')
 		expect(html).toContain('<code>rewind</code>')
 		// The new version's own code is the one fact under "Where it stands" that the step and outcome facts do not carry.
@@ -464,7 +476,7 @@ describe('recovery', () => {
 	})
 
 	test('a recovery target Control did not answer is said, with a way to read it again; a reader without it sees nothing', () => {
-		const failed = markup(holding(['data.manage']), undefined, page([operation('op-2')]), undefined, { kind: 'unavailable' })
+		const failed = markup(holding(['data.manage']), undefined, page([operation('op-2')]), undefined, undefined, { kind: 'unavailable' })
 		expect(failed).toContain('could not say whether an operation is stuck here')
 		expect(failed).toContain('>Read again</button>')
 		expect(failed).not.toContain('Recover and')
@@ -474,7 +486,7 @@ describe('recovery', () => {
 		if (typeof onClick !== 'function') throw new Error('no retry button')
 		onClick()
 		expect(retried).toBe(1)
-		const hidden = markup(holding(['data.read']), undefined, page([operation('op-2')]), undefined, { kind: 'not-allowed' })
+		const hidden = markup(holding(['data.read']), undefined, page([operation('op-2')]), undefined, undefined, { kind: 'not-allowed' })
 		expect(hidden).not.toContain('could not say whether an operation is stuck here')
 	})
 
@@ -643,6 +655,7 @@ describe('a data reader reaches the page', () => {
 							operations: { kind: 'not-allowed' },
 							recovery: { kind: 'not-allowed' },
 							backups: { kind: 'not-allowed' },
+							schedule: { kind: 'not-allowed' },
 						}}
 						onChanged={() => undefined}
 					/>
@@ -659,6 +672,7 @@ describe('state stays with its environment, failure and operation', () => {
 		operations: page([operation('op-2')]),
 		recovery: newestStuck(page([operation('op-2')])),
 		backups: backupPage([]),
+		schedule: schedule(),
 	}
 
 	test('navigating to another environment mounts a fresh view: no fetched content, mode selection or 501 carries over', () => {
@@ -688,6 +702,7 @@ describe('state stays with its environment, failure and operation', () => {
 					operations: page([operation(id)]),
 					recovery: newestStuck(page([operation(id)])),
 					backups: data.backups,
+					schedule: data.schedule,
 					onChanged: () => undefined,
 					manages: true,
 					readsContent: false,
@@ -721,6 +736,7 @@ describe('capped counts, outages and content text', () => {
 					'data.operations.list': refusal(503),
 					'data.operations.recovery': refusal(503),
 					'data.backups.list': refusal(503),
+					'data.backups.schedule': refusal(503),
 				}),
 			),
 			'notes',
@@ -731,6 +747,7 @@ describe('capped counts, outages and content text', () => {
 			operations: { kind: 'unavailable' },
 			recovery: { kind: 'unavailable' },
 			backups: { kind: 'unavailable' },
+			schedule: { kind: 'unavailable' },
 		})
 		expect(await readBootFailure(createControlClient(fakeControl([], { 'data.content': refusal(503) })), 'notes', 'prod')).toEqual({
 			kind: 'unavailable',
@@ -750,13 +767,15 @@ describe('capped counts, outages and content text', () => {
 })
 
 describe('backups', () => {
-	test('the facts name the newest backup that passed', () => {
-		const state = (backups: DataRead<CursorList<DataBackupDto>>) =>
-			renderToStaticMarkup(<StateSection appId="notes" env="prod" view={view()} backups={backups} readsContent={false} />)
+	test('the facts name the newest backup that passed, and whether a daily one follows', () => {
+		const state = (backups: DataRead<CursorList<DataBackupDto>>, daily = schedule()) =>
+			renderToStaticMarkup(<StateSection appId="notes" env="prod" view={view()} backups={backups} schedule={daily} readsContent={false} />)
 		const html = state(backupPage([backup('bk-3', { state: 'failed', createdAt: 1_790_000_900 }), backup('bk-2', { createdAt: 1_790_000_000 })]))
 		expect(html).toContain('<h4>Last backup</h4>')
 		expect(html).toContain(`title="${fmtStamp(1_790_000_000)}"`)
-		expect(state(backupPage([]))).toContain('none yet')
+		expect(html).toContain('daily on')
+		expect(state(backupPage([]), schedule(false))).toContain('none yet')
+		expect(state(backupPage([]), schedule(false))).toContain('daily off')
 		expect(state({ kind: 'not-allowed' })).toContain('not readable')
 	})
 
@@ -813,6 +832,7 @@ describe('backups', () => {
 				appId="notes"
 				env="prod"
 				backups={{ kind: 'not-allowed' }}
+				schedule={{ kind: 'not-allowed' }}
 				manages={false}
 				reachable
 				onChanged={() => undefined}
@@ -821,35 +841,55 @@ describe('backups', () => {
 		expect(refused).toContain('not allowed')
 	})
 
-	test('without a data channel no backup can be taken, and none is offered', () => {
+	test('without a data channel no backup runs, so none is promised and the schedule is not offered', () => {
 		const html = markup(holding(['data.manage']), { kind: 'no-channel' }, undefined, backupPage([]))
-		expect(html).toContain('no backup can be taken here')
+		expect(html).toContain('Daily backups do not run here.')
+		expect(html).not.toContain('Turn off daily backups')
+		expect(html).not.toContain('Daily backups <')
+		expect(html).not.toContain('the next daily backup')
 		expect(html).not.toContain('Back up now')
-		expect(html).not.toContain('One is taken when a person starts it')
 	})
 
-	test('the section says no daily backup runs and why, and offers a backup only to a data.manage holder at the environment', () => {
+	test('the schedule reads to data.read; its toggle shows only to a data.manage holder at the environment', () => {
 		const reader = markup(holding(['data.read']))
-		expect(reader).toContain('Daily backups are off in every environment, because taking a backup stops all writes.')
-		expect(reader).toContain('Cloudflare keeps that history itself')
-		expect(reader).not.toContain('Back up now…')
-		expect(markup(holding([], { type: 'environment', value: 'stage', actions: ['data.manage'] }))).not.toContain('Back up now…')
-		const manager = markup(holding([], { type: 'app', value: 'notes', actions: ['data.manage'] }))
-		expect(manager).toContain('Back up now…')
-		expect(manager).toContain('Stops all writes while it runs.')
+		expect(reader).toContain('Daily backups')
+		expect(reader).not.toContain('Turn off daily backups')
+		expect(markup(holding([], { type: 'environment', value: 'stage', actions: ['data.manage'] }))).not.toContain('Turn off daily backups')
+
+		expect(markup(holding(['data.manage']))).toContain('Turn off daily backups')
+		const off = markup(holding([], { type: 'app', value: 'notes', actions: ['data.manage'] }), undefined, undefined, undefined, schedule(false))
+		expect(off).toContain('Turn on daily backups')
+		expect(off).toContain('a migration still keeps its own restore point')
 	})
 
-	test('starting a backup says that writes stop and how long it can take, then calls data.start', async () => {
-		const effect = renderToStaticMarkup(<BackupEffect />)
-		expect(effect).toContain('every write is refused with a 503')
-		expect(effect).toContain('Restore reaches any time of the last 30 days since the last restore or import')
+	test('a backup is offered only to a data.manage holder, says that the application keeps writing, and calls data.start', async () => {
+		expect(markup(holding(['data.read']))).not.toContain('Back up now')
+		const manager = markup(holding([], { type: 'app', value: 'notes', actions: ['data.manage'] }))
+		expect(manager).toContain('Back up now')
+		expect(manager).toContain('the application keeps writing')
 		const calls: Call[] = []
-		const started = operation('op-3', { kind: 'backup', step: 'restrict' })
+		const started = operation('op-3', { kind: 'backup', step: 'backup' })
 		expect(await startBackup(createControlClient(fakeControl(calls, { 'data.start': result(started) })), 'notes', 'prod')).toEqual({
 			kind: 'done',
 			operation: started,
 		})
 		expect(calls).toEqual([{ method: 'data.start', input: { appId: 'notes', env: 'prod', kind: 'backup' } }])
+	})
+
+	test('the toggle calls data.backups.setSchedule; 404 and 403 read as not allowed, another refusal as Control says', async () => {
+		const calls: Call[] = []
+		const answer = { appId: 'notes', env: 'prod', daily: false, updatedAt: 1_790_000_000 }
+		expect(await setBackupSchedule(createControlClient(fakeControl(calls, { 'data.backups.setSchedule': result(answer) })), 'notes', 'prod', false))
+			.toEqual({ kind: 'done', schedule: answer })
+		expect(calls).toEqual([{ method: 'data.backups.setSchedule', input: { appId: 'notes', env: 'prod', daily: false } }])
+		for (const status of [403, 404]) {
+			expect(
+				await setBackupSchedule(createControlClient(fakeControl([], { 'data.backups.setSchedule': refusal(status) })), 'notes', 'prod', true),
+			).toEqual({ kind: 'not-allowed' })
+		}
+		expect(
+			await setBackupSchedule(createControlClient(fakeControl([], { 'data.backups.setSchedule': refusal(503, 'unavailable') })), 'notes', 'prod', true),
+		).toEqual({ kind: 'refused', message: 'unavailable' })
 	})
 })
 
@@ -1169,7 +1209,7 @@ describe('following a running operation', () => {
 		const atMode = (mode: 'closed' | 'inspect') => ({ kind: 'ok' as const, value: view({ maintenance: { mode, generation: 9, published: true } }) })
 		const own: DataRead<DataRecoveryDto> = { kind: 'ok', value: { operation: closed, resolutions: ['rollback', 'open'], stoppedBy: null } }
 		// The migration's own account names the mode the environment is in: said once.
-		const plain = markup(holding(['data.manage']), atMode('closed'), page([closed]), undefined, own)
+		const plain = markup(holding(['data.manage']), atMode('closed'), page([closed]), undefined, undefined, own)
 		expect(plain).toContain('The environment is closed, so nothing writes over the data')
 		expect(plain).not.toContain('The environment is now')
 		// "Roll back and open" failed at revert, fenced in inspect: the account still says closed, so the live mode is said.
@@ -1183,7 +1223,7 @@ describe('following a running operation', () => {
 			resolution: 'rollback',
 		})
 		const stopped: DataRead<DataRecoveryDto> = { kind: 'ok', value: { operation: closed, resolutions: ['rollback', 'open'], stoppedBy: rollback } }
-		const html = markup(holding(['data.manage']), atMode('inspect'), page([rollback]), undefined, stopped)
+		const html = markup(holding(['data.manage']), atMode('inspect'), page([rollback]), undefined, undefined, stopped)
 		expect(html).toContain('The environment is now inspect')
 	})
 

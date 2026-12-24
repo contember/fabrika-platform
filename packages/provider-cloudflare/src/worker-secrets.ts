@@ -109,7 +109,7 @@ export const scriptUrl = (options: WorkerSecretsOptions, script: string): string
 
 const settingsUrl = (options: WorkerSecretsOptions, script: string): string => `${scriptUrl(options, script)}/settings`
 
-async function readSettings(options: WorkerSecretsOptions, script: string, signal: AbortSignal): Promise<z.infer<typeof settingsSchema>> {
+export async function readSettings(options: WorkerSecretsOptions, script: string, signal: AbortSignal): Promise<z.infer<typeof settingsSchema>> {
 	const result = await cloudflareResult(options, `reading the settings of ${script}`, settingsUrl(options, script), { method: 'GET', signal })
 	const settings = settingsSchema.safeParse(result)
 	if (!settings.success) throw new Error(`cloudflare: reading the settings of ${script}: unexpected response`)

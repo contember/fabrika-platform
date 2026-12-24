@@ -22,6 +22,8 @@ behaviour.
 - [`returning-rows-from-a-past-time.md`](returning-rows-from-a-past-time.md) — get back rows an application
   environment on Cloudflare lost while it keeps serving: a side restore, the rewound backup as a SQLite file, the
   query, and the application's own write.
+- [`large-transactions-on-cloudflare.md`](large-transactions-on-cloudflare.md) — a transaction above 64 MiB can leave
+  an environment without a new backup: the rule for authors, how it shows, and how a person ends it by hand.
 - [`restoring-on-aws.md`](restoring-on-aws.md) — bring an AWS installation's platform database back to a past time:
   `fabrika platform restore --provider=aws`, its steps, the check, the clean-up and the same steps by hand.
 - [`restoring-on-azure.md`](restoring-on-azure.md): bring back one application's data on Azure, a namespace's lost

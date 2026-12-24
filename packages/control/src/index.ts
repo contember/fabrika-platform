@@ -160,6 +160,8 @@ export class Vozka extends WorkerEntrypoint<WorkerBindings> {
 						deploys: operationDeploys(await buildRunDeps(env, provider)),
 						...(provider.filesRelocation === undefined ? {} : { files: provider.filesRelocation }),
 						...(provider.dumpUploads === undefined ? {} : { dumpUploads: provider.dumpUploads }),
+						...(provider.databaseExports === undefined ? {} : { databaseExports: provider.databaseExports }),
+						...(operations === undefined ? {} : { ingest: (request: Request) => operations.fetch(request) }),
 					})
 				},
 			}),
