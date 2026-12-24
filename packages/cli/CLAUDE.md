@@ -285,6 +285,10 @@ arguments and reports.
     failure such as a refused `ctx.sql`), after the log line that names its code and reason (`revealHandlerErrors`); a
     wrong answer names the entry's position, never what the seed wrote. Nothing else of the application's errors is
     printed.
+  - The cron schedules (`src/app-dev-cron.ts`, `app-dev-cron.test.ts`): `startCron` wakes at the start of each UTC minute
+    and runs the due jobs of `devKit`'s `cronJobs()` through the kit; it decides only when, never how a job runs. Its
+    `AppDevClock` is a test's to move (`AppDevOptions.clock`), so no test waits for a minute. A test that serves an
+    application passes `--no-cron` unless the schedules are what it tests: a job due meanwhile changes what it reads.
   - The outside (`src/app-dev-outside.ts`): `dev/dev.env` (`NAME=value`, no `FABRIKA_*`) sets the application's
     variables over the environment's; the dev outbox replaces the process's `fetch` for `DEV_OUTBOX_ORIGIN`
     (`https://outbox.invalid`) only, keeps each request's method, path, content type and body (never a header), and
