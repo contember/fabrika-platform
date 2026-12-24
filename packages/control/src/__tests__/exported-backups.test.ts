@@ -428,7 +428,18 @@ for (const backend of backends) {
 			const failing = T0 + BACKUP_INTERVAL_S
 			for (seconds = failing; seconds < failing + BACKUP_FAILING_REPORT_S; seconds += PASS) await w.pass()
 			expect(w.events).toEqual([])
-			for (; seconds < failing + BACKUP_FAILING_REPORT_S + 3 * BACKUP_RETRY_S; seconds += PASS) await w.pass()
+			let reported = 0
+			for (; seconds < failing + BACKUP_FAILING_REPORT_S + 3 * BACKUP_RETRY_S; seconds += PASS) {
+				await w.pass()
+				if (reported === 0 && w.events.length > 0) reported = seconds
+			}
+			// The last good backup is 36 hours old by then, and stays the newest one: no failed attempt left a dump.
+			expect(reported - T0).toBeGreaterThanOrEqual(36 * 60 * 60)
+			expect(reported - T0).toBeLessThan(38 * 60 * 60)
+			const taken = await w.backups()
+			expect(taken.filter((backup) => backup.state === 'succeeded').map((backup) => backup.created_at)).toEqual([T0])
+			expect(taken.filter((backup) => backup.state === 'failed' && (backup.error_code !== 'export_incomplete' || backup.parts !== null))).toEqual([])
+			expect(taken.length).toBeGreaterThan(12)
 			expect(w.events.length).toBeGreaterThanOrEqual(2)
 			expect(w.events.length).toBeLessThanOrEqual(3)
 			expect(w.events[0]).toContain('BackupFailing')
