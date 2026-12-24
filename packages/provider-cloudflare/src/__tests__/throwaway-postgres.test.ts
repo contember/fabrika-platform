@@ -4,7 +4,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import type { CommandResult } from '../collaborators'
-import { clusterParent, findPostgresServer, postgresServerDirectories } from '../throwaway-postgres'
+import { clusterParent, findPostgresServer, postgresServerDirectories, withThrowawayPostgres } from '../throwaway-postgres'
 import { isRunning, realPostgresServer } from './helpers/postgres-server'
 
 const roots: string[] = []
@@ -77,6 +77,20 @@ describe('clusterParent', () => {
 		// A path `pg_ctl`'s shell would split.
 		expect(clusterParent('/tmp/a b')).toBe('/tmp')
 	})
+})
+
+test('a signal that comes while the server is being stopped still ends the run, once the cluster is gone', async () => {
+	const root = await temporary()
+	const postgres = await programs(root, 'postgres', ['initdb', 'pg_ctl'])
+	const commands: string[] = []
+	const command = async (_: string, args: readonly string[]): Promise<CommandResult> => {
+		commands.push(args.at(-1) ?? '')
+		if (args.at(-1) === 'stop') process.emit('SIGTERM')
+		return { exitCode: 0, stdout: 'initdb (PostgreSQL) 18.1\n', stderr: '' }
+	}
+	const run = withThrowawayPostgres({ directories: [postgres], command, signal: new AbortController().signal }, async () => 'checked')
+	await expect(run).rejects.toThrow('aborted')
+	expect(commands.slice(-2)).toEqual(['start', 'stop'])
 })
 
 const server = await realPostgresServer('throwaway-postgres.test.ts')

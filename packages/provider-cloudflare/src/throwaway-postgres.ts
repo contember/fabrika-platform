@@ -96,6 +96,7 @@ export const withThrowawayPostgres = async <T>(
 	process.once('SIGTERM', interrupt)
 	const data = join(directory, 'data')
 	const pgCtl = join(server, 'pg_ctl')
+	let used: Awaited<ReturnType<typeof use>>
 	try {
 		const password = randomBytes(16).toString('hex')
 		const passwordFile = join(directory, 'password')
@@ -125,7 +126,7 @@ export const withThrowawayPostgres = async <T>(
 		])
 		if (started.exitCode !== 0) throw failed('did not start', started, await readFile(log, 'utf8').catch(() => started.stderr))
 		// `path` is the socket's directory; the host only names a loopback one, all `fabrika db migrate` takes here.
-		return await use(
+		used = await use(
 			`postgresql://fabrika:${password}@localhost/postgres?path=${encodeURIComponent(directory)}`,
 			AbortSignal.any([options.signal, interrupted.signal]),
 		)
@@ -135,4 +136,7 @@ export const withThrowawayPostgres = async <T>(
 		process.off('SIGINT', interrupt)
 		process.off('SIGTERM', interrupt)
 	}
+	// Taken here, the signal no longer ends the process: one that came during the cleanup still ends the build.
+	interrupted.signal.throwIfAborted()
+	return used
 }
