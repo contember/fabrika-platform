@@ -6,14 +6,14 @@ write a DOM element builder, a router, a cache or a component set of your own: w
 from the kit's components and the theme's tokens in the application's own stylesheet. `app-setup.md` shows the
 dependencies, `tsconfig.json` (`"jsx": "react-jsx"`) and `build-web.ts`.
 
-| Module                       | Holds                                                                                                                                                                     |
-| ---------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `@fabrika/app/client`        | `createClient(contract, 'api')`: one function per procedure, its answer parsed by the output schema                                                                       |
-| `@fabrika/app/client`        | `createGroupClient(groupMount<typeof contract>()('api', { app, prefix }), { tasks })`: some groups; not for the hooks                                                     |
-| `@fabrika/app/react`         | `FabrikaProvider`, `useQuery`, `useInfiniteQuery`, `useMutation`, `useAction`, `useDownload`, `useFetchFile`, `useInvalidate`, `skip`, `useCaller`, `Can`, `FabrikaError` |
-| `@fabrika/app/react/testing` | `installDom`, `type`, `controlByLabel`, `waitForText`: a screen test's DOM and typing                                                                                     |
-| `@fabrika/ui`                | the components below, `createRouter`, and `@fabrika/ui/styles.css`                                                                                                        |
-| `@fabrika/ui/challenge`      | `Challenge`: the ALTCHA widget of a public procedure's challenge, at `challengeUrl(api.<procedure>)`; needs the `altcha` package (`public-intake.md`)                     |
+| Module                       | Holds                                                                                                                                                                                      |
+| ---------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `@fabrika/app/client`        | `createClient(contract, 'api')`: one function per procedure, its answer parsed by the output schema                                                                                        |
+| `@fabrika/app/client`        | `createGroupClient(groupMount<typeof contract>()('api', { app, prefix }), { tasks })`: some groups; not for the hooks                                                                      |
+| `@fabrika/app/react`         | `FabrikaProvider`, `useQuery`, `useInfiniteQuery`, `useMutation`, `useAction`, `useDownload`, `useFetchFile`, `useInvalidate`, `skip`, `useCaller`, `Can`, `useLiveStatus`, `FabrikaError` |
+| `@fabrika/app/react/testing` | `installDom`, `type`, `controlByLabel`, `waitForText`: a screen test's DOM and typing                                                                                                      |
+| `@fabrika/ui`                | the components below, `createRouter`, and `@fabrika/ui/styles.css`                                                                                                                         |
+| `@fabrika/ui/challenge`      | `Challenge`: the ALTCHA widget of a public procedure's challenge, at `challengeUrl(api.<procedure>)`; needs the `altcha` package (`public-intake.md`)                                      |
 
 ## The provider and the routes
 
@@ -486,6 +486,28 @@ export function ProjectTasks(
   refused (`forbidden`).
 - A filter goes into the query's input (the server filters, the cache keys by it) when the procedure takes it, as
   `status` and `title` above; filter loaded rows in the page only for what the procedure does not take.
+
+## What other people change: `realtime`
+
+A page shows what it read until something reads it again. With `realtime: true` in `defineVocabulary({ … })`, beside
+`roles`, the pages of a signed-in SPA keep up on their own; the screens do not change. The contract needs an SPA of
+signed-in people (`access: { member: true }`) and tables. It is a change the approver sees.
+
+- The queries a page shows are read again every 15 s while the person looks at it, and at once when they come back to it
+  or to the network. A view renders again only when the answer differs. Never write a `setInterval` over `refetch`.
+- The page also holds one connection, which carries no data. When the person's access ends, because they signed out
+  elsewhere or were disabled, it closes within 70 s, and the page drops everything it shows and asks again.
+- When the application itself takes access away (a row that names a member is deleted), end the person's connections in
+  the same handler: `ctx.live.close(input.person)`, the principal's id. It takes effect after the commit, in a mutation,
+  a webhook and a job's `ctx.transaction`; a query has no `ctx.live`. Their pages drop everything and ask again at once, and
+  have a connection again after about 5 s. A test reads `kit.live.closed`.
+- `useLiveStatus()` answers `{ state, syncedAt, newVersion, connection }` for a status bar. `state` is `live`;
+  `connecting`; `polling` (no connection, the page reads by the clock); `offline`; or `off` (no `realtime`, or nobody is
+  signed in). `syncedAt` is when the page last read all it shows (ms), `null` before that. `newVersion` turns true when
+  the application was deployed since the page loaded: offer a reload, never force it on somebody who types.
+- A form keeps what the person typed: `useForm` starts over only when its initial values change. Do not key a form by
+  something every refresh makes anew.
+- `FabrikaProvider` does it by itself. `live={false}` turns it off for a page, as for a kiosk that asks on demand.
 
 ## A detail screen
 
