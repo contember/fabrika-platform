@@ -1,5 +1,6 @@
 import { ReconcileSchemaError } from '@fabrika/auth'
 import {
+	type AppSchema,
 	FABRIKA_IAM_APP_ID,
 	FABRIKA_IAM_ISSUER,
 	FABRIKA_OPS_KEY_DIGESTS,
@@ -34,10 +35,18 @@ import type { ControlRepositories, RunRow } from '../db'
 import { OperationsReleaseRepository } from '../db'
 import type { Env } from '../env'
 import { SourceDescriptorMismatch } from '../github/source/failure'
-import type { IamSchemaPort } from '../iam-schema'
+import { type IamSchemaPort, REMOVALS_RECORDED, writeIamSchema } from '../iam-schema'
 import { opsKeyPurpose, VaultOpsKeys } from '../ops-key'
 import { reconcileProviderRuns } from '../provider-reconcile'
-import { cancelDeploy, type DeployJobMessage, executeDeploy, parseProviderEnvelope, type RunDeps, type RunOutcome } from '../run-lifecycle'
+import {
+	cancelDeploy,
+	type DeployJobMessage,
+	executeDeploy,
+	logSettlement,
+	parseProviderEnvelope,
+	type RunDeps,
+	type RunOutcome,
+} from '../run-lifecycle'
 import { appSecretPurpose, type SecretResolver, VaultSecretResolver } from '../secret-resolver'
 import { buildControlRpcDeps, buildRunDeps } from '../services'
 import { zeropsControlProvider, zeropsGitHubSources } from '../zerops/provider'
@@ -1641,6 +1650,66 @@ describe('provider-neutral run lifecycle', () => {
 			const response = await getRunLogUseCase({ repositories: db, logs: stored.logs, auth: allowAllAuth() }, runId)
 			expect(response.lines.map((line) => line.text)).toContain(`reconcile-schema failed: ${failure.message}`)
 		}
+	})
+
+	test('a write that may take actions says before it where IAM records them, so a lost answer or lease leaves that', async () => {
+		const ordinary: AppSchema = { scopes: [], actions: [{ action: 'notes.read' }], roles: {} }
+		const lease = new AbortController()
+		const input = { app: 'notes@prod', schema: { ...ordinary, relationActions: [{ action: 'mail.read' }] }, signal: lease.signal }
+		const lines = async (apply: IamSchemaPort['apply'], write: Partial<Parameters<typeof writeIamSchema>[1]> = {}) => {
+			const log: string[] = []
+			const written = writeIamSchema(
+				{ apply: (request) => (log.push('write'), apply(request)) },
+				{ ...input, ...write },
+				(added) => void log.push(...added),
+			)
+			await written.catch(() => {})
+			return log
+		}
+		const failed = (error: Error) => () => Promise.reject(error)
+		// No answer, an answer that cannot be read, and a lease lost once IAM had stored the schema.
+		expect(await lines(failed(new Error('connect ECONNREFUSED')))).toEqual([REMOVALS_RECORDED, 'write'])
+		expect(await lines(async ({ onReconciled }) => await onReconciled?.({ relationOnlyRemovals: null }))).toEqual([REMOVALS_RECORDED, 'write'])
+		expect(await lines(() => (lease.abort(), Promise.reject(lease.signal.reason)))).toEqual([REMOVALS_RECORDED, 'write'])
+		// The list arrives in one piece, also when registering the origins fails after it; one that took nothing adds nothing.
+		expect(
+			await lines(async ({ onReconciled }) => {
+				await onReconciled?.({
+					relationOnlyRemovals: [
+						{ kind: 'grant', id: 'grant-1', actions: ['mail.read'], left: [] },
+						{ kind: 'grant', id: 'grant-2', actions: ['mail.read', 'mail.write'], left: ['notes.read'] },
+						{ kind: 'policy', id: 'readers', actions: ['mail.read'], left: [] },
+					],
+				})
+				throw new ReconcileSchemaError('origins refused', 400)
+			}),
+		).toEqual([
+			REMOVALS_RECORDED,
+			'write',
+			'access: IAM revoked the grant grant-1 of `mail.read`, now held through a relation only',
+			'access: IAM took from the grant grant-2 `mail.read`, `mail.write`, now held through a relation only',
+			'access: IAM took from the policy `readers` `mail.read`, now held through a relation only',
+		])
+		expect(await lines(async ({ onReconciled }) => await onReconciled?.({ relationOnlyRemovals: [] }))).toEqual([REMOVALS_RECORDED, 'write'])
+		// A schema that takes nothing, or that is to take nothing yet.
+		expect(await lines(failed(new Error('connect ECONNREFUSED')), { keepDirectHolds: true })).toEqual(['write'])
+		expect(await lines(failed(new Error('connect ECONNREFUSED')), { schema: ordinary })).toEqual(['write'])
+	})
+
+	test('a settlement appends the lines of one step in one write, so none of them is lost alone', async () => {
+		const { logs: runLogs, objects, puts } = memoryLogs()
+		const run = { id: 'run-1', log_key: 'runs/run-1/log.ndjson' }
+		await logSettlement({ runLogs }, run, ['one', 'two', 'three'])
+		await logSettlement({ runLogs }, run, 'four')
+		expect(puts).toHaveLength(2)
+		const text = [...objects.values()].join('')
+		expect([...text.matchAll(/"text":"(\w+)"/g)].map((match) => match[1])).toEqual(['one', 'two', 'three', 'four'])
+	})
+
+	test('a settlement writes its lines again when the first write fails', async () => {
+		const { logs: runLogs, objects } = memoryLogs({}, (put) => (put === 1 ? Promise.reject(new Error('storage')) : Promise.resolve()))
+		await logSettlement({ runLogs }, { id: 'run-1', log_key: 'runs/run-1/log.ndjson' }, ['one', 'two'])
+		expect([...objects.values()].join('').match(/one|two/g)).toEqual(['one', 'two'])
 	})
 
 	test('a dry run writes no schema and says what it would write', async () => {

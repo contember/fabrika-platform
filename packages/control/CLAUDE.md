@@ -297,6 +297,8 @@ other environment, before the provider prepares anything, and the write maps a r
   the run; on a reconcile or a cancellation an IAM that does not answer (no response, 5xx, 408, 429) leaves the run
   unsettled for the next pass, and a refusal fails it, with the reason appended to the run log. The port exists only
   when `FABRIKA_IAM_ISSUER` is set (`iamSchemaDeps`, `src/services.ts`); every composition that settles runs spreads it.
+  A schema with relation-only actions (ADR-0103) goes through `writeIamSchema`, which logs before the write where IAM records
+  what it takes from grants and policies and after it what it took: a repeated write finds nothing left to take.
   A provider never calls IAM's admin surface for an application, and nothing else here does per deploy, with one
   exception: before the namespace republish and `provider.deploy`, `applyNarrowing` writes what the approved schema
   takes away from the roles and actions of the schema of the environment's last succeeded run, and nothing it adds
@@ -727,7 +729,11 @@ other environment, before the provider prepares anything, and the write maps a r
   is no baseline. The operation ends it through `OperationDeploys.finishRun`: `succeeded` only when the new version
   answered, `failed` at `revert` (first, since an environment runs one run at a time) and at every failure. The
   reconciler ends a `deployed` run whose operation ended without it (a recovery's `open`) as the operation did; a run
-  not known deployed first settles its provider's work, which may still activate, and then fails.
+  not known deployed first settles its provider's work, which may still activate, and then fails. Until the migration
+  succeeded, the schema write asks IAM to keep the stored grants of an action it now holds through a relation only
+  (`keepDirectHolds`, ADR-0103), which a rollback needs back; `takeDirectHolds` writes the schema once more after it did,
+  on both paths that end the run, and a failure there only logs, because such a grant gives nothing. `applyNarrowing`
+  writes the running schema first when the new version no longer holds one of its actions so, which takes what is left.
 - **A migration that may change stored data runs only behind a backup (ADR-0050, `deployUnder`).** The files are the candidate's
   `dataLoss` of any kind that the environment's last succeeded run did not deploy as they are now (`unheldDataChanges`,
   never the publication). A stored snapshot without `dataLoss` is classified again at its commit (`rereadDataLoss`), and
