@@ -127,7 +127,8 @@ database cannot tell both: the proxy has no access to it, and on Cloudflare the 
 application's. A margin is simpler than a clock of our own, and it errs to one side only. A connection ended without need
 opens again and the proxy decides it anew; one left open would be of a person without access. Its price is that somebody
 who is let in again, and every page of a process that just started, gets a connection only after those 5 s, and after
-the difference of the clocks. The same margin says which changes a query may have missed.
+the difference of the clocks. The same margin says which changes a query may have missed, and it covers the clock of a
+Worker, which stands still while the Worker computes.
 
 **Two bounds hold whatever the clocks say:**
 
@@ -152,14 +153,22 @@ in 30 days:
 | What                                                                      | How much                                     | At the price, before what the plan includes |
 | ------------------------------------------------------------------------- | -------------------------------------------- | ------------------------------------------- |
 | Renewals: one Worker request each                                         | 1.44 million (160 an hour per connection)    | $0.43                                       |
-| Requests to objects: the hub, the application's own (on SQLite), an alarm | up to 4.3 million                            | $0.65                                       |
-| Rows written by `setAlarm`                                                | up to 1.5 million                            | $1.50, all of it included (50 million)      |
+| Requests to objects: the hub, the application's own (on SQLite), an alarm | 3.5 million                                  | $0.53                                       |
+| Rows written by `setAlarm`                                                | 0.6 million                                  | $0.60, all of it included (50 million)      |
 | Duration of the hub                                                       | a few milliseconds a call, under 10 000 GB-s | $0.13, all of it included (400 000 GB-s)    |
 
-Beyond the plan that is about half a dollar a month. An object with hibernating sockets that waits for its next alarm is
-not billed for duration, whether it has left memory yet or not, so the short period keeps nothing awake that costs
-anything. Even if it did, 10 hours a day at 128 MB are 138 000 GB-s, still within the plan. Nobody connected means no
-alarm. IAM writes nothing for a connection, and answers one mint per session every 4.5 minutes, as for any page that is
+Thirty connections share most of their alarms: 68 an hour for each of them, counted by a test, where one connection
+alone needs 320. Beyond the plan that is about half a dollar a month. An object with hibernating sockets that waits for
+its next alarm is not billed for duration, whether it has left memory yet or not, so the short period keeps nothing awake
+that costs anything. Even if it did, 10 hours a day at 128 MB are 138 000 GB-s, still within the plan. Nobody connected
+means no alarm.
+
+What the hub remembers is rows in its object: a change writes 8 of them and reads 11, however many pages listen. A query
+that is subscribed reads the changes since it was read, about 30 rows for ten of them, and one subscription frame reads
+them once for all its grants. The most it can read is the whole log, 20 000 rows for 100 grants over 10 000 changes, in
+15 ms on local workerd. The plan includes 50 million rows written a month and 25 billion read.
+
+IAM writes nothing for a connection, and answers one mint per session every 4.5 minutes, as for any page that is
 being used. An application with a rule for its people reads their row with each renewal.
 
 ### Who is external
@@ -180,10 +189,12 @@ The connections of an environment end in one place, the hub: one module that kno
 and a clock by an adapter.
 
 - **On Cloudflare** it is a Durable Object of its own, one per environment, with hibernating sockets, so an open
-  connection costs nothing while nothing happens. Pings are answered without waking it. Its class and binding are created
-  for every application, as the private service's are (ADR-0097), because a conditional migration would renumber the ones
-  after it. The object of a SQLite application is not involved: it admits the handshake and its Worker opens the socket
-  at the hub, so a connection never keeps the object with the data awake.
+  connection costs nothing while nothing happens. Pings are answered without waking it. Its class (`FabrikaLiveObject`)
+  and binding are created for every application from the gate release on (`LIVE_SINCE`, a `releaseFrom` gate), as the
+  private service's are (ADR-0097), because a conditional migration would renumber the ones after it. An object nobody
+  calls is never created. The object of a SQLite application is not involved: it admits the handshake and its Worker
+  opens the socket at the hub, so a connection never keeps the object with the data awake. The hub answers only a call
+  with the environment's hop secret, which its own Worker holds.
 - **On Bun** it runs in the serving process. Containers of one application tell each other of a change, a renewal and a
   removed person with `pg_notify`; an application on SQLite has one process and tells nobody. Any role that may connect
   to the database can listen and send there, so every message is sealed with the environment's key. The line takes two of
@@ -262,6 +273,11 @@ the connection, only slower.
    refuses every form it does not know.
 
 No variable, no generated installation file and no provider state changes with the first two.
+
+**On Cloudflare the gate release is a one-way door for every application that deploys it**, with `realtime` or without,
+as the services' one was: `v0003` creates `FabrikaLiveObject`, which an older generated entry does not export, and
+Cloudflare refuses a script that drops a class. The deployer refuses such a pin before any upload and names the release
+it needs. Rolling back within the releases that have the class is not affected.
 
 ## Alternatives considered
 
