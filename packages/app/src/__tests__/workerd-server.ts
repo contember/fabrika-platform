@@ -69,7 +69,8 @@ export function openSocket(url: string, headers: Readonly<Record<string, string>
 	return socket
 }
 
-function freePort(): Promise<number> {
+/** A port nothing listens on at 127.0.0.1; one that a server on every address is given may be taken there. */
+export function freePort(): Promise<number> {
 	return new Promise((resolve, reject) => {
 		const server = createServer()
 		server.once('error', reject)
