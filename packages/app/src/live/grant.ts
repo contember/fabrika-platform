@@ -151,7 +151,7 @@ const sealKey = (key: Buffer, purpose: Purpose): Buffer => createHmac('sha256', 
 function encrypted(key: Buffer, purpose: Purpose, text: string): string {
 	const nonce = randomBytes(NONCE_BYTES)
 	const cipher = createCipheriv('aes-256-gcm', sealKey(key, purpose), nonce)
-	return Buffer.concat([nonce, cipher.update(text), cipher.final(), cipher.getAuthTag()]).toString('base64url')
+	return Buffer.concat([nonce, cipher.update(text, 'utf8'), cipher.final(), cipher.getAuthTag()]).toString('base64url')
 }
 
 function signature(key: Buffer, body: string): Buffer {
