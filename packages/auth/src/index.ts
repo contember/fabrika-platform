@@ -31,7 +31,7 @@ export {
 export type { IamMembershipMethod, IamTerminalMethod } from './rpc-http'
 // The membership operations an application requests on its caller's behalf (scopes, members, share links).
 export { createIamMembership, IamMembership } from './membership'
-export type { IamMembershipEnv, MembershipRequestCaller } from './membership'
+export type { IamMembershipBinding, IamMembershipEnv, MembershipRequestCaller } from './membership'
 export type { FetchLike, HttpIamRpcOptions } from './rpc-http'
 // Local verification of the proxy-injected access token. `createIam` wires it for you; it is exported
 // for an app that resolves a token outside the `Iam` surface.
@@ -59,6 +59,7 @@ export type {
 	DomainEvent,
 	IamMembershipRpc,
 	IamRpc,
+	IamSignOutRpc,
 	LinkTokenClaims,
 	MembershipFailure,
 	OAuthTokenClaims,

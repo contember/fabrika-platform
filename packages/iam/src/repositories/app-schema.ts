@@ -94,6 +94,8 @@ export interface AppMembersRow {
 	manage: string
 	list: string
 	directory: 'labels' | null
+	/** The action whose global holder signs another person out of the installation (ADR-0104 §6), or null. */
+	sign_out: string | null
 }
 
 /** An action-catalog row (the `app_actions` table). */
@@ -150,13 +152,13 @@ export interface AppSchemaReconcile {
 	contract?: boolean
 	links?: { mount: string; dimension: string; grants: string[]; issuedBy: string; maxDays: number }[]
 	delegations?: { endpoint: string; action: string; dimension: string; purpose: 'members' | 'creates' }[]
-	workloads?: { kind: WorkloadKind; name: string; actions: string[]; issues?: string }[]
+	workloads?: { kind: WorkloadKind; name: string; actions: string[]; issues?: string; finishesSignOuts?: boolean }[]
 	/** How IAM names the app; a field left out is "not declared", and both left out remove the row. */
 	presentation?: { locale: string | null; displayName: string | null }
 	/** The app's e-mail templates; every row of the app is replaced, and none left out removes them all. */
 	mail?: { kind: string; locale: string; subject: string; text: string; html?: string }[]
 	/** The actions that manage and list the app's own people; absent or null removes the row. */
-	members?: { manage: string; list: string; directory: 'labels' | null } | null
+	members?: { manage: string; list: string; directory: 'labels' | null; signOut: string | null } | null
 	/** The app's identification page at a terminal; absent or null removes the row. */
 	terminal?: { identify: string } | null
 	/** The schema admits the caller `agent` (ADR-0090); absent or false removes the row. */
@@ -591,8 +593,8 @@ export class AppSchemaRepository {
 		if (input.members != null) {
 			statements.push(
 				this.db
-					.prepare('INSERT INTO app_members (app, manage, list, directory) VALUES (?, ?, ?, ?)')
-					.bind(app, input.members.manage, input.members.list, input.members.directory),
+					.prepare('INSERT INTO app_members (app, manage, list, directory, sign_out) VALUES (?, ?, ?, ?, ?)')
+					.bind(app, input.members.manage, input.members.list, input.members.directory, input.members.signOut),
 			)
 		}
 		for (const template of input.mail ?? []) {
@@ -746,8 +748,8 @@ export class AppSchemaRepository {
 		for (const workload of input.workloads ?? []) {
 			statements.push(
 				this.db
-					.prepare('INSERT INTO app_workloads (app, kind, name, actions, issues) VALUES (?, ?, ?, ?, ?)')
-					.bind(app, workload.kind, workload.name, JSON.stringify(workload.actions), workload.issues ?? null),
+					.prepare('INSERT INTO app_workloads (app, kind, name, actions, issues, finishes_sign_outs) VALUES (?, ?, ?, ?, ?, ?)')
+					.bind(app, workload.kind, workload.name, JSON.stringify(workload.actions), workload.issues ?? null, workload.finishesSignOuts === true ? 1 : 0),
 			)
 		}
 		// A workload no longer declared keeps no key: its keys are revoked in the same transaction.
@@ -769,8 +771,8 @@ export class AppSchemaRepository {
 						WHERE m.app = credentials.app AND m.mount = credentials.link_mount AND m.dimension = credentials.link_dimension)`)
 				.bind(unixNow(), app),
 		)
-		// An app left with no delegated endpoint, no link mount, no dimension that lists its members, no people of its own and
-		// no terminal calls no membership or identification operation, so it keeps no transport key.
+		// An app left with no delegated endpoint, no link mount, no dimension that lists its members, no people of its own, no
+		// terminal and no job that finishes sign-outs calls no operation of the transport, so it keeps no key for it.
 		statements.push(
 			this.db
 				.prepare(`DELETE FROM membership_transport_keys
@@ -778,8 +780,9 @@ export class AppSchemaRepository {
 						AND NOT EXISTS (SELECT 1 FROM app_link_mounts m WHERE m.app = ?)
 						AND NOT EXISTS (SELECT 1 FROM app_scopes s WHERE s.app = ? AND s.members_list IS NOT NULL)
 						AND NOT EXISTS (SELECT 1 FROM app_members p WHERE p.app = ?)
-						AND NOT EXISTS (SELECT 1 FROM app_terminals t WHERE t.app = ?)`)
-				.bind(app, app, app, app, app, app),
+						AND NOT EXISTS (SELECT 1 FROM app_terminals t WHERE t.app = ?)
+						AND NOT EXISTS (SELECT 1 FROM app_workloads w WHERE w.app = ? AND w.finishes_sign_outs = 1)`)
+				.bind(app, app, app, app, app, app, app),
 		)
 		return statements
 	}

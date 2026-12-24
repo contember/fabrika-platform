@@ -243,6 +243,35 @@ describe('PUT/GET /admin/apps/:app/schema', () => {
 		expect(await h.repositories.membershipTransport.appOfKey('h1', now)).toBeNull()
 	})
 
+	test('an app whose job finishes sign-outs keeps its transport key, and IAM records the job and the action', async () => {
+		const h = createHarness()
+		const token = await asAdmin(h)
+		const now = Math.floor(Date.now() / 1000)
+		const workloads = [{ kind: 'job', name: 'finisher', actions: [], finishesSignOuts: true }, { kind: 'job', name: 'nightly', actions: [] }]
+		const base = { ...SCHEMA, contract: true, roles: {}, workloads }
+		const action = SCHEMA.actions[0]?.action ?? ''
+		const members = { manage: action, list: action, signOut: action }
+		await h.repositories.membershipTransport.issue({ app: 'opice', keyHash: 'h1', expiresAt: now + 3600, keep: null, now })
+		const put = await run(h, req('/admin/apps/opice/schema', 'PUT', token, base))
+		expect(put.status).toBe(200)
+		expect(await h.repositories.membershipTransport.appOfKey('h1', now)).toBe('opice')
+		expect(await h.repositories.workloads.finishesSignOuts('opice')).toBe(true)
+
+		const named = await run(h, req('/admin/apps/opice/schema', 'PUT', token, { ...base, members }))
+		expect(await named.json()).toMatchObject({ members })
+		expect((await h.repositories.appSchema.getAppMembers('opice'))?.sign_out).toBe(action)
+
+		// Without the job, nothing would finish a request IAM missed, so the action goes with it.
+		const unfinished = await run(h, req('/admin/apps/opice/schema', 'PUT', token, { ...base, workloads: [], members }))
+		expect(unfinished.status).toBe(400)
+		expect(await unfinished.text()).toContain('declares no job that finishes a sign-out')
+
+		const dropped = await run(h, req('/admin/apps/opice/schema', 'PUT', token, { ...base, workloads: [] }))
+		expect(dropped.status).toBe(200)
+		expect(await h.repositories.workloads.finishesSignOuts('opice')).toBe(false)
+		expect(await h.repositories.membershipTransport.appOfKey('h1', now)).toBeNull()
+	})
+
 	test("the app list carries each app display name, null for an app that declares none, and whether it is the installation's own", async () => {
 		const h = createHarness()
 		const token = await asAdmin(h)

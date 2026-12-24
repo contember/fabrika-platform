@@ -93,7 +93,7 @@ describe('POST /admin/rpc authentication', () => {
 		expect(prop(me, 'id')).toBe('provisioning-admin')
 		expect(prop(me, 'type')).toBe('service')
 		// Control asks with this key before it publishes a version that rests on one of them.
-		expect(prop(me, 'features')).toEqual(['session-id'])
+		expect(prop(me, 'features')).toEqual(['session-id', 'sign-outs'])
 	})
 
 	test('accepts a configured bootstrap admin without a stored admin grant', async () => {

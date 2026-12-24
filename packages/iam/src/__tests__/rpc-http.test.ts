@@ -16,6 +16,7 @@ import type {
 	IamRevocationRpc,
 	IamRpc,
 	IamSignInSignalsRpc,
+	IamSignOutRpc,
 	IssueKeyInput,
 	IssueKeyResult,
 	Jwks,
@@ -103,7 +104,7 @@ describe('RPC input normalization', () => {
 })
 
 /** Records the last input each method received, and answers with a canned result. */
-interface Recorder extends IamRpc, IamHandoffRpc, IamGrantRpc, IamRevocationRpc, IamMembershipRpc, IamSignInSignalsRpc {
+interface Recorder extends IamRpc, IamHandoffRpc, IamGrantRpc, IamRevocationRpc, IamMembershipRpc, IamSignOutRpc, IamSignInSignalsRpc {
 	calls: { method: string; input: unknown }[]
 }
 
@@ -205,6 +206,10 @@ function recorder(canned: Canned = {}): Recorder {
 			note('revokeLink', input)
 			return Promise.resolve({ ok: false, reason: 'not_found' })
 		},
+		signOut(input) {
+			note('signOut', input)
+			return Promise.resolve({ ok: true, state: 'confirmed', confirmedAt: 9 })
+		},
 	}
 }
 
@@ -233,6 +238,11 @@ describe('the membership methods over /rpc/*', () => {
 			result: { ok: true, key: 'px_link', id: 'cred-link', expiresAt: 9 },
 		},
 		{ method: 'revokeLink', body: { ...caller, id: 'cred-link' }, result: { ok: false, reason: 'not_found' } },
+		{
+			method: 'signOut',
+			body: { ...caller, id: 'request-1', principalId: 'p1', requestedBy: 'p2', requestedAt: 5 },
+			result: { ok: true, state: 'confirmed', confirmedAt: 9 },
+		},
 	])('$method decodes its input and answers its result as a 200', async ({ method, body, result }) => {
 		const { rpc, response } = call(method, body)
 		const answered = await response

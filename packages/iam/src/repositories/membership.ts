@@ -277,6 +277,19 @@ export class MembershipRepository {
 		return results.map((row) => row.principal_id)
 	}
 
+	/** Whether `principalId` holds a role of `app` (`APP_MEMBER_GRANT`), globally or in a value. */
+	async holdsRole(app: string, principalId: string): Promise<boolean> {
+		return (await this.db
+			.prepare(`SELECT g.principal_id
+				FROM grants g
+				JOIN principals p ON p.id = g.principal_id
+				JOIN roles r ON r.app = g.app AND r.role_key = g.role_key
+				WHERE ${APP_MEMBER_GRANT} AND g.principal_id = ?
+				LIMIT 1`)
+			.bind(app, unixNow(), principalId)
+			.first<{ principal_id: string }>()) !== null
+	}
+
 	/** Per role of `app`, the principals not disabled that hold it (`APP_MEMBER_GRANT`); a role nobody holds is absent. */
 	async countAppRoleHolders(app: string): Promise<{ role: string; holders: number }[]> {
 		const { results } = await this.db

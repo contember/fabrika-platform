@@ -35,7 +35,7 @@
 //
 // ── TWO SURFACES, TWO KEYS ────────────────────────────────────────────────────────────────────────
 //
-// `/rpc/*`        — the MANAGEMENT surface (`IamRpc` and `IamMembershipRpc`), gated by `rpcKey`.
+// `/rpc/*`        — the MANAGEMENT surface (`IamRpc`, `IamMembershipRpc` and `IamSignOutRpc`), gated by `rpcKey`.
 // `/auth/mint/*`  — the PROXY surface, gated by `proxyKey`: `mintToken`, `mintFromKey`,
 //                   `exchangeAuthCode`, which redeems a cross-host handoff code for an app-bound
 //                   session, `requestDelegation`, a grant spent by the caller's token, and
@@ -60,7 +60,7 @@
 // Each key is independent, and each unset key 404s only its own surface: a deployment with a proxy
 // and no control plane sets `proxyKey` alone, and vice versa.
 
-import type { IamGrantRpc, IamHandoffRpc, IamMembershipRpc, IamRevocationRpc, IamRpc, IamSignInSignalsRpc } from '@fabrika/auth-core'
+import type { IamGrantRpc, IamHandoffRpc, IamMembershipRpc, IamRevocationRpc, IamRpc, IamSignInSignalsRpc, IamSignOutRpc } from '@fabrika/auth-core'
 import { parseApproveDeviceAuthorizationInput, parseInspectDeviceAuthorizationInput, parseListOwnDeviceAuthorizationsInput } from '@fabrika/auth-core'
 import {
 	assignMemberSchema,
@@ -83,6 +83,7 @@ import {
 	revokeMemberSchema,
 	RpcInputError,
 	signInSignalsSchema,
+	signOutSchema,
 } from './rpc-inputs'
 import { hashToken, timingSafeEqualHex } from './secret'
 
@@ -103,7 +104,11 @@ export function isRpcPath(pathname: string): boolean {
  * distinguish "denied" from "unreachable". Only transport faults use status codes — 401 (bad key),
  * 404 (no such method / surface disabled), 400 (undecodable body), 405 (not a POST).
  */
-export async function handleRpcHttp(request: Request, rpc: IamRpc & IamMembershipRpc & IamSignInSignalsRpc, rpcKey: string): Promise<Response> {
+export async function handleRpcHttp(
+	request: Request,
+	rpc: IamRpc & IamMembershipRpc & IamSignOutRpc & IamSignInSignalsRpc,
+	rpcKey: string,
+): Promise<Response> {
 	if (rpcKey.trim() === '') {
 		return problem(404, 'not found')
 	}
@@ -169,6 +174,8 @@ export async function handleRpcHttp(request: Request, rpc: IamRpc & IamMembershi
 				return json(await rpc.issueLink(issueLinkSchema.parse(body)))
 			case 'revokeLink':
 				return json(await rpc.revokeLink(revokeLinkSchema.parse(body)))
+			case 'signOut':
+				return json(await rpc.signOut(signOutSchema.parse(body)))
 			case 'signInSignals':
 				return json(await rpc.signInSignals(signInSignalsSchema.parse(body)))
 			default:

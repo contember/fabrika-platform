@@ -3,6 +3,7 @@ import {
 	type AgentActClaims,
 	API_KEY_PREFIX,
 	isWorkloadKind,
+	liveSession,
 	type PermissionEntry,
 	type PrincipalType,
 	type TokenPrincipalType,
@@ -91,6 +92,8 @@ export interface ResolvedCaller<T extends TokenPrincipalType = PrincipalType> {
 	person?: true
 	/** The agent a person's token acts for (ADR-0090): its `act` claim, so an operation can hold the agent to its scope. */
 	act?: AgentActClaims
+	/** The id of the browser session a person's token was minted from (`liveSession`); whether it still lives is IAM's to read. */
+	session?: string
 }
 
 type CallerRefusal = { ok: false; reason: 'missing_token' | 'invalid_token' | 'unknown_principal' | 'disabled' }
@@ -106,7 +109,7 @@ const INVALID_TOKEN: CallerRefusal = { ok: false, reason: 'invalid_token' }
 
 /**
  * The caller of a management or membership operation. A workload key or token calls none: it only mints for its own
- * application (a job's link operations resolve through `resolveLinkCaller`).
+ * application (a job's link operations and its sign-outs resolve through `resolveJobOrMemberCaller`).
  */
 export async function resolveCaller(services: Services, env: CallerEnv, input: CallerInput): Promise<CallerResolution> {
 	const resolution = await resolveAnyCaller(services, env, input)
@@ -121,10 +124,14 @@ export async function resolveCaller(services: Services, env: CallerEnv, input: C
 }
 
 /**
- * The caller of `issueLink` or `revokeLink`: a member caller, or a job (`type: 'job'`), which IAM then holds to the link
- * mount its current declaration names. A webhook, a public procedure or a connector key calls neither.
+ * The caller of `issueLink`, `revokeLink` or `signOut`: a member caller, or a job (`type: 'job'`), which IAM then holds to
+ * what its current declaration says it issues or finishes. A webhook, a public procedure or a connector key calls none.
  */
-export async function resolveLinkCaller(services: Services, env: CallerEnv, input: CallerInput): Promise<CallerResolution<PrincipalType | 'job'>> {
+export async function resolveJobOrMemberCaller(
+	services: Services,
+	env: CallerEnv,
+	input: CallerInput,
+): Promise<CallerResolution<PrincipalType | 'job'>> {
 	const resolution = await resolveAnyCaller(services, env, input)
 	if (!resolution.ok) {
 		return resolution
@@ -185,6 +192,7 @@ async function resolveAnyCaller(services: Services, env: CallerEnv, input: Calle
 	if (!claims) {
 		return INVALID_TOKEN
 	}
+	const session = liveSession(claims)
 	return {
 		ok: true,
 		caller: {
@@ -195,6 +203,7 @@ async function resolveAnyCaller(services: Services, env: CallerEnv, input: Calle
 			...(claims.terminal === undefined ? {} : { terminal: claims.terminal.id }),
 			...(isConsolePerson(services, claims) ? { person: true } : {}),
 			...(claims.act === undefined ? {} : { act: claims.act }),
+			...(session === null ? {} : { session }),
 		},
 		verifiedApp: claims.aud,
 	}

@@ -73,6 +73,7 @@ const workloadSchema = z.discriminatedUnion('kind', [
 		name: z.string().regex(WORKLOAD_NAME),
 		actions: z.array(z.string().min(1)),
 		issues: z.string().min(1).optional(),
+		finishesSignOuts: z.literal(true).optional(),
 	}),
 	z.object({ kind: z.literal('webhook'), name: z.string().regex(WORKLOAD_NAME), actions: z.array(z.string().min(1)) }),
 	z.object({
@@ -138,6 +139,12 @@ function membershipIssues(schema: z.infer<typeof appSchemaShape>): Issue[] {
 	if (schema.members !== undefined) {
 		exactAction(['members', 'manage'], schema.members.manage)
 		exactAction(['members', 'list'], schema.members.list)
+		if (schema.members.signOut !== undefined) {
+			exactAction(['members', 'signOut'], schema.members.signOut)
+			if (!(schema.workloads ?? []).some((workload) => workload.kind === 'job' && workload.finishesSignOuts === true)) {
+				issues.push({ path: ['members', 'signOut'], message: 'the application signs its members out and declares no job that finishes a sign-out' })
+			}
+		}
 	}
 	if (schema.directory !== undefined && schema.members === undefined) {
 		issues.push({ path: ['directory'], message: 'the application declares a directory without members' })
@@ -258,7 +265,7 @@ const appSchemaShape = z.object({
 	}).optional(),
 	mail: z.object({ invitation: mailLocales('invitation'), enrollment: mailLocales('enrollment'), reset: mailLocales('reset') }).strict().partial()
 		.optional(),
-	members: z.object({ manage: z.string().min(1), list: z.string().min(1) }).optional(),
+	members: z.object({ manage: z.string().min(1), list: z.string().min(1), signOut: z.string().min(1).optional() }).optional(),
 	directory: z.literal('labels').optional(),
 	terminal: z.object({
 		identify: z.string().superRefine((value, ctx) => {

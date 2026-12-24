@@ -101,7 +101,7 @@ function appSchemaError(issues: readonly z.ZodIssue[]): string {
 			: 'workloads must be an array'
 	}
 	if (field === 'members' || field === 'directory') {
-		return issue?.code === 'custom' ? issue.message : "members must be { manage, list } of exact actions, and directory 'labels'"
+		return issue?.code === 'custom' ? issue.message : "members must be { manage, list, signOut? } of exact actions, and directory 'labels'"
 	}
 	if (field === 'locale') return `locale must be one of ${LOCALES.map((locale) => `'${locale}'`).join(', ')}`
 	if (field === 'displayName') return issue?.code === 'custom' ? issue.message : 'displayName must be a string'
@@ -200,6 +200,9 @@ export async function putAppSchema(c: AdminContext, app: string): Promise<Respon
 		holds: () => c.services.repositories.appSchema.listDirectHolds(app, relationActions.map((action) => action.action)),
 		event: (hold) => relationOnlyEvent(c, app, hold),
 	}
+	const signOutJobs = (schema.workloads ?? []).filter((workload) => workload.kind === 'job' && workload.finishesSignOuts === true).map((job) =>
+		job.name
+	)
 	const taken = await c.services.repositories.appSchema.reconcileAppSchema(
 		{
 			app,
@@ -234,7 +237,12 @@ export async function putAppSchema(c: AdminContext, app: string): Promise<Respon
 			mail: Object.entries(schema.mail ?? {}).flatMap(([kind, byLocale]) =>
 				Object.entries(byLocale ?? {}).flatMap(([locale, template]) => (template === undefined ? [] : [{ kind, locale, ...template }]))
 			),
-			members: schema.members === undefined ? null : { ...schema.members, directory: schema.directory ?? null },
+			members: schema.members === undefined ? null : {
+				manage: schema.members.manage,
+				list: schema.members.list,
+				directory: schema.directory ?? null,
+				signOut: schema.members.signOut ?? null,
+			},
 			terminal: schema.terminal ?? null,
 			agentCallers: schema.agentCallers === true,
 		},
@@ -255,6 +263,7 @@ export async function putAppSchema(c: AdminContext, app: string): Promise<Respon
 				displayName: schema.displayName ?? null,
 				mail: Object.entries(schema.mail ?? {}).flatMap(([kind, byLocale]) => Object.keys(byLocale ?? {}).map((locale) => `${kind}.${locale}`)),
 				members: schema.members ?? null,
+				...(signOutJobs.length === 0 ? {} : { signOutJobs }),
 				terminal: schema.terminal ?? null,
 				agentCallers: schema.agentCallers === true,
 			},
@@ -332,7 +341,9 @@ async function readAppSchemaDto(c: AdminContext, app: string): Promise<AppSchema
 		...(Object.keys(delegations).length > 0 ? { delegations } : {}),
 		...(presentation.locale === null ? {} : { locale: presentation.locale }),
 		...(presentation.displayName === null ? {} : { displayName: presentation.displayName }),
-		...(members === null ? {} : { members: { manage: members.manage, list: members.list } }),
+		...(members === null ? {} : {
+			members: { manage: members.manage, list: members.list, ...(members.sign_out === null ? {} : { signOut: members.sign_out }) },
+		}),
 		...(members?.directory === 'labels' ? { directory: 'labels' } : {}),
 		...(identify === null ? {} : { terminal: { identify } }),
 	}

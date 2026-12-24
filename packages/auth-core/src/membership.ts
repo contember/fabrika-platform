@@ -384,6 +384,57 @@ export interface RevokeLinkInput extends MembershipCaller {
 
 export type RevokeLinkResult = { ok: true } | MembershipFailure
 
+/**
+ * What a site may do about ending a person's sessions (`signsOut`, ADR-0104): a procedure starts it for its caller
+ * (`self`) or for one of the application's people (`members`), a job finishes what IAM did not answer (`finish`).
+ */
+export const SIGN_OUT_REACHES = ['self', 'members', 'finish'] as const
+
+export type SignOutReach = typeof SIGN_OUT_REACHES[number]
+
+/** A request older than this ends nothing: whoever asked a week ago has long found another way. */
+export const SIGN_OUT_REQUEST_TTL_SECONDS = 7 * 24 * 60 * 60
+
+/** How long both sides keep a settled request: longer than one lives, so a late repeat never ends a session again. */
+export const SIGN_OUT_RECORD_SECONDS = 30 * 24 * 60 * 60
+
+/** How often within an hour the people of one application may sign the same other person out: a bound on a faulty loop. */
+export const MAX_SIGN_OUTS_BY_OTHERS_PER_HOUR = 10
+
+/**
+ * End every session and agent grant a person holds in the installation, on the request of an application. The caller is
+ * the person who asks, on a live browser session, or the application's job that finishes the request later; then IAM
+ * checks `requestedBy` as it stands now. Repeating an `id` answers what the first call did and ends nothing again.
+ */
+export interface SignOutInput extends MembershipCaller {
+	/** The application's own id of the request. */
+	id: string
+	/** Whose sessions end. */
+	principalId: string
+	/** The person who asked: `principalId` itself, or a holder of the application's `members.signOut`. */
+	requestedBy: string
+	/** When they asked, unix seconds by the application's clock; a time ahead of IAM's counts as now. */
+	requestedAt: number
+}
+
+/**
+ * Why a request is over: whoever asked may not (any more), the person holds no role of the application, or the request is
+ * older than `SIGN_OUT_REQUEST_TTL_SECONDS`.
+ */
+export const SIGN_OUT_REFUSALS = ['not_allowed', 'not_a_member', 'expired'] as const
+
+export type SignOutRefusal = typeof SIGN_OUT_REFUSALS[number]
+
+/**
+ * `confirmed`: every session opened before `confirmedAt`, IAM's unix seconds, is over. `pending`: IAM did not do it now,
+ * and the same request asked again may. A `MembershipFailure` is about the caller, never about the request.
+ */
+export type SignOutResult =
+	| { ok: true; state: 'confirmed'; confirmedAt: number }
+	| { ok: true; state: 'pending' }
+	| { ok: true; state: 'refused'; reason: SignOutRefusal }
+	| MembershipFailure
+
 export interface IamMembershipRpc {
 	requestDelegation(input: RequestDelegationInput): Promise<RequestDelegationResult>
 	createScope(input: CreateScopeInput): Promise<CreateScopeResult>
@@ -394,4 +445,12 @@ export interface IamMembershipRpc {
 	findMember(input: FindMemberInput): Promise<FindMemberResult>
 	issueLink(input: IssueLinkInput): Promise<IssueLinkResult>
 	revokeLink(input: RevokeLinkInput): Promise<RevokeLinkResult>
+}
+
+/**
+ * The sign-outs IAM serves on the same transports (ADR-0104 §6). A SEPARATE interface from `IamMembershipRpc`, so a
+ * transport that predates it, and an application's own test double, still satisfies that one.
+ */
+export interface IamSignOutRpc {
+	signOut(input: SignOutInput): Promise<SignOutResult>
 }

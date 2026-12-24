@@ -21,6 +21,7 @@ import type {
 	IamRevocationRpc,
 	IamRpc,
 	IamSignInSignalsRpc,
+	IamSignOutRpc,
 	IamTerminalRpc,
 	InspectDeviceAuthorizationInput,
 	InspectDeviceAuthorizationResult,
@@ -58,6 +59,8 @@ import type {
 	RevokeMemberResult,
 	SignInSignalsInput,
 	SignInSignalsResult,
+	SignOutInput,
+	SignOutResult,
 	TerminalFailure,
 } from '@fabrika/auth-core'
 import { EmailDeliveryError, type EmailSender, pickEmailEnvironment } from '@fabrika/email'
@@ -181,7 +184,7 @@ const REVOCATIONS_NOT_ALLOWED: RevocationsResult = { ok: false, reason: 'not_all
 function iamRpc(
 	bindings: WorkerBindings,
 	ctx: ExecutionContext,
-): IamRpc & IamHandoffRpc & IamGrantRpc & IamRevocationRpc & IamMembershipRpc & IamTerminalRpc & IamSignInSignalsRpc {
+): IamRpc & IamHandoffRpc & IamGrantRpc & IamRevocationRpc & IamMembershipRpc & IamSignOutRpc & IamTerminalRpc & IamSignInSignalsRpc {
 	return createIamRpc(iamEnv(bindings), ctx)
 }
 
@@ -196,6 +199,7 @@ export type IamApplicationRpc =
 	& IamGrantRpc
 	& IamRevocationRpc
 	& IamMembershipRpc
+	& IamSignOutRpc
 	& IamTerminalRpc
 
 /**
@@ -274,6 +278,10 @@ export class PropustkaApplication extends WorkerEntrypoint<WorkerBindings> imple
 
 	revokeLink(input: RevokeLinkInput): Promise<RevokeLinkResult> {
 		return iamRpc(this.env, this.ctx).revokeLink(input)
+	}
+
+	signOut(input: SignOutInput): Promise<SignOutResult> {
+		return iamRpc(this.env, this.ctx).signOut(input)
 	}
 
 	// The identification operations are pinned to the application whose deployment holds the binding, as the membership
