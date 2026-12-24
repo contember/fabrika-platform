@@ -232,8 +232,10 @@ use, drop after the last release that reads it.
 **When a migration fails.** The run names the file, the server's message and its SQLSTATE (`Postgres migration
 app/<file> failed: column "email" of relation "notes" contains null values (SQLSTATE 23502)`), as `fabrika db migrate`
 does (`postgresFailureText`, `packages/platform-node`). It leaves out what quotes a row: the server's `DETAIL`
-(`Key (email)=(…) is duplicated.`) and the value inside a data exception's message (`invalid input syntax for type
-integer: "…"`). Look those up in the database. An error of the driver itself, such as a refused connection, is withheld,
+(`Key (email)=(…) is duplicated.`), and what the message itself puts in quotes (`invalid input syntax for type
+integer: "…"`, or `relation "…" does not exist` where a migration casts a value to `regclass`). A quoted name stays when
+the migration's own text holds it, or when the server reports it as the constraint, column or table of the error. Look the rest up in the database. What a
+migration raises itself (`RAISE`) is reported in its own words, less what it quotes: put no value into them. An error of the driver itself, such as a refused connection, is withheld,
 because it may contain the provisioning URL. The failed file is rolled back whole; the files before it stay applied.
 
 **When a run is cancelled during the migrations.** The file that is running finishes and is recorded, no further one
