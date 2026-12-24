@@ -144,6 +144,15 @@ src/
   foreign/            @fabrika/app/foreign — the host of a foreign runtime that owns its database (ADR-0098 rule 7):
                       foreignHost checks the digest and variables at start, admit runs the hop checks of
                       implement/hop.ts and request-checks.ts. PLATFORM PROTOCOL: change it only additively
+  live/               the hub of the live connections (ADR-0105)
+    protocol.ts       the frames, close codes and limits, read by the page and the hub; imports neither
+    grant.ts          LiveKeys: what a page may hear about, signed for one answer; the topics as HMACs; the line's seal
+    hub.ts            LiveHub: who is connected, until when and to what; knows no provider, sends no content
+    clocks.ts         ClockWatch: says in the log that a clock is far from this one's
+    log.ts            what a page that comes back missed: ChangeLog, and MemoryChangeLog
+    line.ts           LiveLine: what the processes of one environment tell each other, sealed, and whether it carries
+    bun.ts            BunLive: the hub over the Bun server's own sockets
+    port.ts           LivePort: what `boot` needs of a hub
   dump-file.ts        @fabrika/app/dump — dumpSqliteFile: a SQLite file's consistent dump under the object `import`,
                       the export's own steps in one read transaction, its parts in memory (ADR-0099); Bun only.
                       dumpSqliteFileWithStoredFiles adds its stored files' keys from the same transaction
@@ -421,8 +430,8 @@ src/
   `GET <prefix>/*`, and below the root also `GET <prefix>` (row `<mount>.prefix`, `spaPrefixRowId`) under the same
   access, which answers 308 to `<prefix>/` so the bare prefix never falls through to the root SPA; both are anonymous
   (kind `public-spa`, no token) with `access: { public: true }`,
-  which takes no other key, and answers `<prefix>/__fabrika-config.json` itself with `{ dsn, release, environment, public }` (the
-  browser-safe `FABRIKA_OPERATIONS_DSN`, `FABRIKA_RELEASE` and `FABRIKA_ENVIRONMENT`, `null` when unset; `public`, present only when non-empty, the values of
+  which takes no other key, and answers `<prefix>/__fabrika-config.json` itself with `{ dsn, release, environment, live, public }` (the
+  browser-safe `FABRIKA_OPERATIONS_DSN`, `FABRIKA_RELEASE` and `FABRIKA_ENVIRONMENT`, `null` when unset; `live`, `'socket'` or `'poll'`, only on a credentialed mount of a contract with `realtime`; `public`, present only when non-empty, the values of
   every public procedure's challenge `siteKey` and of the mount's own `browserConfig` list, `browserConfigs` in `browser-config.ts`, each one
   required at boot) and nothing else of the environment, and
   `<prefix>/__fabrika-me.json` (`PAGE_CALLER_FILE`) with the caller document (`pageCallerOf` in `principal.ts`) under
@@ -459,6 +468,30 @@ src/
   deleted and answered `mine: false`, as is one the table does not hold. A notifying contract does not boot without a
   `scoped(tables)` layer. The artifact parser admits exactly those three rows field for field, and only beside
   `notifications: true` and the reserved prefix. No authored path may lie under `/__fabrika`.
+- **`realtime: true` adds the rows of the live connection and nothing else** (ADR-0105, `LIVE_ROWS`): the handshake
+  `GET /__fabrika/live/socket` (kind `live`) and `POST /__fabrika/live/renew`, both `human` with requirement `member`.
+  It needs an SPA of signed-in people and tables. `boot` hands an admitted handshake to `BootOptions.live`; without one
+  both rows are the 503 `live_unavailable` and pages refresh by the clock. **The hub sends that a topic changed, never
+  what**: nothing a row holds may reach `HubSocket.send`. A connection ends `LIVE_LIMITS.admittedMs` after the proxy last
+  admitted it (`LiveCaller.askedAt`, from `X-Fabrika-Decided-At`, so a late or replayed renewal extends nothing), and with
+  its token at the latest; the hub asks the page to `renew` before that (`tick`), and asks the end first before every
+  frame it sends (`#tell`), since a wake-up may be late. **One call of the hub reads the clock once** and hands that `now`
+  on, and one frame reads the history once (`#take`): never ask either again in between. An answer of the row never says whether
+  another person's connection exists. `serveContract` opens a hub only with `FABRIKA_LIVE_KEYS`, and the same keys
+  decide `live` in the browser config. On Postgres its line (`live/line.ts`) takes 2 of the process's database
+  connections and the pool keeps at least 2 (`processShare`); a process with fewer than 4 runs none. It is one client for
+  the life of the process, which `Bun.SQL` brings back by itself; only one that fell silent is replaced, and never before
+  its `close` settled, so one that does not close leaves the process without a line. Every wait of the line has an end,
+  because `up` promises that changes of other processes are heard here. A 503 `live_unavailable` is no
+  failure report. A grant's `from` says since when the page was told: a topic it already hears is not told again when its
+  query is read anew.
+- **`ctx.live.close(person, { connection }?)` ends connections at once** (`implement/live-site.ts`), in every site that has
+  `ctx.notify`, a job's transaction included. It records; `send` tells the hub after the commit, in the background of a
+  request and beside a job, whose run ends after it and whose attempt does not count it, and never fails the site. A job in
+  a process of its own reaches the hubs over the line, which it only sends on. **The end carries the time after the
+  commit**, and the hub compares it with when the proxy decided the handshake (`isBefore`): what is not later by
+  `LIVE_LIMITS.clocksMs` ends or does not open, so neither the order nor a repetition of messages matters. Without
+  `realtime` a site has no `ctx.live` at all. A test reads `kit.live.closed`.
 - **The proxy reads the contract's endpoint table**, `contractProxyTable(artifact)` from
   `@fabrika/proxy-core/manifest`; nothing else describes an application to the proxy, and
   the strict manifest parser refuses any other form (ADR-0022 rule 3).

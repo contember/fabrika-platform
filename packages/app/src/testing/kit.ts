@@ -20,6 +20,7 @@ import {
 	FABRIKA_CONTRACT_DIGEST,
 	FABRIKA_IAM_APP_ID,
 	FABRIKA_IAM_ISSUER,
+	FABRIKA_LIVE_KEYS,
 	FABRIKA_TOKEN_KEYS,
 	type IamGrantRpc,
 	type IamMembershipRpc,
@@ -93,6 +94,7 @@ import {
 	type TestTerminal,
 } from './caller'
 import { solveChallengeAt } from './challenge'
+import { RecordingLive, type TestLiveEnd } from './live'
 import {
 	credentialCallers,
 	type JobCredential,
@@ -297,6 +299,11 @@ export interface TestKit<C extends AnyContract> {
 	 * `transportMailKey(kit.mailKeyScope, key)`. Under `mail: 'none'` nothing reaches it.
 	 */
 	readonly mail: MemoryEmailSender
+	/**
+	 * What the application ended through `ctx.live.close`, each after its site committed, the oldest first. The hub is told
+	 * in the background, so `await kit.drain()` comes before the look.
+	 */
+	readonly live: { readonly closed: readonly TestLiveEnd[] }
 	/** Whose keys this kit's prefix separates: `mailKeyPrefix(kit.mailKeyScope)` is what a job's key gets in front. */
 	readonly mailKeyScope: MailKeyScope
 	/**
@@ -465,12 +472,15 @@ export interface BootedTestKit<C extends AnyContract> {
 }
 
 /** What only `fabrika app dev`'s kit boots with, never a test's. */
-export type DevBootOptions = Pick<BootOptions, 'repeatableChallengeToken'>
+export interface DevBootOptions extends Pick<BootOptions, 'repeatableChallengeToken' | 'live'> {
+	/** `FABRIKA_LIVE_KEYS` of the hub in `live`, as a deploy hands them where a hub runs. */
+	readonly liveKeys?: string
+}
 
 export function bootTestKit<C extends AnyContract>(
 	app: ContractImplementation<C>,
 	options: TestKitOptions,
-	dev: DevBootOptions = {},
+	{ liveKeys = Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString('base64url'), ...dev }: DevBootOptions = {},
 ): BootedTestKit<C> {
 	refuseInProduction('@fabrika/app/testing')
 	const name = app.contract.vocabulary.app
@@ -585,6 +595,7 @@ export function bootTestKit<C extends AnyContract>(
 	if (layer !== null) {
 		heldLayers.get(layer)?.retire()
 	}
+	const recordedLive = new RecordingLive()
 	const application: ContractApp = boot(app, {
 		compiledContract,
 		environment: {
@@ -598,6 +609,7 @@ export function bootTestKit<C extends AnyContract>(
 				...connectVariablesOf,
 				...workloadVariables,
 				...tokenVariables,
+				...(artifact.realtime === true ? { [FABRIKA_LIVE_KEYS]: liveKeys } : {}),
 			},
 			application: options.env ?? {},
 		},
@@ -612,6 +624,7 @@ export function bootTestKit<C extends AnyContract>(
 		// The kit runs on Bun, whose fetch presents a declared client certificate; `env` holds its variables.
 		presentsClientCertificates: true,
 		...(options.pushKey === null ? {} : { pushKey: options.pushKey ?? TEST_PUSH_KEY }),
+		...(artifact.realtime === true ? { live: recordedLive } : {}),
 		...dev,
 		...(options.revealHandlerErrors === undefined ? {} : { revealHandlerErrors: options.revealHandlerErrors }),
 		membership,
@@ -797,6 +810,7 @@ export function bootTestKit<C extends AnyContract>(
 			...(caller.link === null ? {} : { link: { mount: caller.link.mount, chain: [...caller.link.chain] } }),
 			label: caller.label,
 			...(caller.email === null ? {} : { email: caller.email }),
+			...(caller.kind === 'human' ? { affiliation: caller.affiliation } : {}),
 			...(terminal === null ? {} : { session: true, terminal: { id: terminal.id, label: terminal.label } }),
 			permissions,
 			issuedAt: now,
@@ -1162,6 +1176,7 @@ export function bootTestKit<C extends AnyContract>(
 			openIdentification,
 			identification: (id: string) => identifications?.stateOf(id),
 			mail,
+			live: Object.freeze({ closed: recordedLive.closed }),
 			mailKeyScope,
 			signToken,
 			solveChallenge: (procedure: object) => solveChallengeAt(kitFetch, new URL(challengeUrl(procedure), origin).href),

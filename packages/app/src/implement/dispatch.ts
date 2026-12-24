@@ -11,6 +11,7 @@ import {
 	type CapabilitiesRequirement,
 	type CompiledEndpointTable,
 	type CredentialedEndpoint,
+	DECIDED_AT_HEADER,
 	DELEGATION_HEADER,
 	type EndpointPlan,
 	type EndpointRow,
@@ -18,6 +19,7 @@ import {
 	FORM_URLENCODED_TYPE,
 	type IamTerminalRpc,
 	isAttachmentShape,
+	isExternalPerson,
 	isFileShape,
 	isRedirectShape,
 	matchAction,
@@ -71,6 +73,10 @@ import {
 import type { RequestExecutionContext } from '../fetch'
 import { FileWork, type StoredFileKinds, storedFilesHandle } from '../files/kinds'
 import { FileDownload, fileResponse, withFileTreatment } from '../files/treatment'
+import { ClockWatch } from '../live/clocks'
+import type { LiveCaller } from '../live/hub'
+import type { LivePort } from '../live/port'
+import { LIVE_CONNECTION, LIVE_PROTOCOL_PARAM } from '../live/protocol'
 import { zodSchemaOf } from '../schema/data-schema'
 import { abortedBody, readBodyInTime } from './anonymous'
 import { approvedInput, approvedOutput, approvedStepSchema } from './approved'
@@ -107,6 +113,8 @@ import {
 	type SiteDeclaration,
 	undeclaredSql,
 } from './invocation'
+import { renewedConnection } from './live'
+import { endLive, type LiveReach, liveSite } from './live-site'
 import {
 	applicationDirectory,
 	createScope,
@@ -299,6 +307,11 @@ export type ServedEndpoint =
 	| { readonly kind: 'push-subscription'; readonly row: CredentialedEndpoint; readonly admission: ProcedureAdmission; readonly key: string | null }
 	/** The Web Push inbox row (ADR-0088 §4–§6): the caller's unseen notifications for a subscription, checked as read. */
 	| { readonly kind: 'push-inbox'; readonly row: CredentialedEndpoint; readonly admission: ProcedureAdmission }
+	/**
+	 * The live connection's rows (ADR-0105): its handshake, and its renewal. `caller` is the application's own rule for its
+	 * people, which holds for a connection as for a procedure.
+	 */
+	| { readonly kind: 'live-socket' | 'live-renew'; readonly row: CredentialedEndpoint; readonly caller?: CallerDeclaration }
 	| { readonly kind: 'health'; readonly row: EndpointRow }
 	| {
 		/** A procedure anyone calls: its handler runs as the endpoint's own workload, holding `actions` only. */
@@ -434,6 +447,8 @@ export interface RuntimeParts {
 	readonly certificates: CertificateVariables
 	/** How `ctx.services` reaches the contract's private services; `null` where the contract declares none. */
 	readonly services: ServiceTransport | null
+	/** The hub of the live connections (ADR-0105); `null` where the runtime has none. */
+	readonly live: LiveReach
 	/** The contract's relays by mount name: their steps run here wherever their handlers run (ADR-0100). */
 	readonly relays: ReadonlyMap<string, ServedRelay>
 	/** Whether this runtime answers a relay row itself; on Cloudflare the application's Worker does, never the object. */
@@ -476,6 +491,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 export class ContractRuntime {
 	readonly #parts: RuntimeParts
+	readonly #clocks = new ClockWatch()
 
 	constructor(parts: RuntimeParts) {
 		this.#parts = parts
@@ -526,7 +542,8 @@ export class ContractRuntime {
 				return maintenanceRefusal()
 			}
 			const response = errorResponse(error, where)
-			if (response.status >= 500) {
+			// No failure of the application either: the page asks again, and what keeps this process from its hub is logged there.
+			if (response.status >= 500 && !(error instanceof ServerFault && error.reason === 'live_unavailable')) {
 				const failure = { endpoint: where, selected, requestId: request.headers.get(REQUEST_ID_HEADER), status: response.status, error }
 				const delivery = this.#parts.failures.record(failure)
 				exec?.waitUntil(delivery)
@@ -556,6 +573,18 @@ export class ContractRuntime {
 				return await this.#pushSubscription(served, request, exec)
 			case 'push-inbox':
 				return await this.#pushInbox(served, request, exec)
+			case 'live-socket': {
+				const { live, caller } = await this.#liveCaller(served, request, exec)
+				return await live.open(request, caller, new URL(request.url).searchParams.get(LIVE_PROTOCOL_PARAM))
+			}
+			case 'live-renew': {
+				const { live, caller } = await this.#liveCaller(served, request, exec)
+				const connection = renewedConnection(await readBodyInTime(request, maxBytesOf(served.row)))
+				// The same answer for another person's connection and for one that never was: its id is no secret to test here.
+				// Under a name that is no id, a page whose handshake failed learns whether its person is still admitted.
+				if (!LIVE_CONNECTION.test(connection) || !(await live.renew(connection, caller))) throw new NotFoundError('No such connection of yours')
+				return jsonResponse({ ok: true }, 200)
+			}
 			case 'procedure':
 				return await this.#procedure(served, request, exec)
 			case 'public':
@@ -766,6 +795,7 @@ export class ContractRuntime {
 		const site = served.site
 		const invocation = site === undefined ? null : new Invocation(frame, this.#data(), site.kind === 'query' || served.readOnly === true)
 		const kicks = kickRecorder(`'${served.row.id}'`, site?.declaration.kicks ?? [])
+		const live = liveSite(this.#parts.live, `'${served.row.id}'`, boundTo(frame, () => false, 'ctx.live'))
 		let outcome: 'open' | 'committing' = 'open'
 		let budget: Deadline | null = null
 		try {
@@ -827,7 +857,7 @@ export class ContractRuntime {
 							kick: kicks.kick,
 							...(site === undefined || invocation === null || site.kind === 'query' || served.readOnly === true
 								? {}
-								: { notify: this.#notify(`'${served.row.id}'`, invocation) }),
+								: { notify: this.#notify(`'${served.row.id}'`, invocation), ...live.context }),
 							...callerRow,
 						})
 						const args = { input: access.input, ctx, ...(query === undefined ? {} : { query }) }
@@ -861,6 +891,7 @@ export class ContractRuntime {
 				return answer
 			})
 			this.#kickAll(kicks.kicked(), exec)
+			this.#inBackground(live.send(), exec)
 			return answer
 		} catch (error) {
 			// A commit refused before its COMMIT is a known rollback, so what the request staged goes now.
@@ -1613,6 +1644,68 @@ export class ContractRuntime {
 	}
 
 	/**
+	 * Who asks for a live connection or renews one (ADR-0105): the token's person, whom the application's own rule for its
+	 * people (`ctx.caller`) admits. Somebody that rule refuses loses every connection they hold, not only this request.
+	 */
+	async #liveCaller(
+		served: Extract<ServedEndpoint, { kind: 'live-socket' | 'live-renew' }>,
+		request: Request,
+		exec: RequestExecutionContext | undefined,
+	): Promise<{ readonly live: LivePort; readonly caller: LiveCaller }> {
+		// Before the application's rule is read: an end it asks for from here on is about this request too.
+		const askedAt = this.#decidedAt(request)
+		const { hub: live } = this.#parts.live
+		if (live === null) {
+			throw new ServerFault('live_unavailable', 'this runtime serves no live connection; its pages refresh by the clock', 503)
+		}
+		const caller = await this.#authorize(served.row, request)
+		if (served.caller !== undefined) {
+			try {
+				await this.#checkCallerRow(served.row, served.caller, caller, request, exec)
+			} catch (error) {
+				// A hub that was not told ends them all the same: no renewal of theirs gets past this rule.
+				if (error instanceof ForbiddenError) await endLive(live, `'${served.row.id}'`, [{ principal: caller.subject }])
+				throw error
+			}
+		}
+		return { live, caller: { principal: caller.subject, external: isExternalPerson(caller.claims), askedAt, validUntil: caller.claims.exp * 1000 } }
+	}
+
+	/** When the proxy decided a request to a live row, and never later than now; now, for one that does not say. */
+	#decidedAt(request: Request): number {
+		const now = Date.now()
+		const at = Number(request.headers.get(DECIDED_AT_HEADER) ?? now)
+		if (!Number.isSafeInteger(at)) return now
+		this.#clocks.compare('the proxy', at, now)
+		return Math.min(now, at)
+	}
+
+	/** The caller's row, read in a transaction of its own; no row, or one the declaration refuses, is its 403. */
+	async #checkCallerRow(
+		row: CredentialedEndpoint,
+		declaration: CallerDeclaration,
+		caller: Caller,
+		request: Request,
+		exec: RequestExecutionContext | undefined,
+	): Promise<void> {
+		const frame = new RequestFrame(crypto.randomUUID(), { readOnly: true, endpoint: row.id })
+		const invocation = new Invocation(frame, this.#data(), true)
+		const budget = handlerSignal(request, PROCEDURE_LIMITS.timeoutMs)
+		try {
+			await enclosed(invocation, this.#hold(row.id, exec), async () => {
+				const handles = this.#callerHandles(row, invocation, caller.subject, undefined)
+				await runInRequest(frame, () => resolveCaller(declaration, handles, caller.principal))
+				frame.end()
+				await invocation.commit(budget.signal, budget.at)
+			})
+		} finally {
+			frame.end()
+			budget.clear()
+			await invocation.rollback()
+		}
+	}
+
+	/**
 	 * The Web Push inbox (ADR-0088 §4–§7): the worker names its subscription, and gets the caller's notifications written
 	 * after its cursor, at most `PUSH_INBOX_LIMITS.rows`, of which only those the caller may read now. A row about an
 	 * object takes the `on` check of an endpoint of its action on it (`#onRef`: grants on the object and its containers,
@@ -1719,9 +1812,16 @@ export class ContractRuntime {
 	 * Without an execution context a kick runs detached.
 	 */
 	#kickAll(jobs: readonly string[], exec: RequestExecutionContext | undefined): void {
-		for (const job of new Set(jobs)) {
-			const kicked = this.#parts.kick(job)
-			exec?.waitUntil(kicked)
+		for (const job of new Set(jobs)) this.#inBackground(this.#parts.kick(job), exec)
+	}
+
+	/** Work after a commit, which the answer neither waits for nor depends on; it never rejects. */
+	#inBackground(work: Promise<void> | null, exec: RequestExecutionContext | undefined): void {
+		if (work === null) return
+		try {
+			exec?.waitUntil(work)
+		} catch {
+			// The work goes on for as long as the runtime does, and what the site committed stands.
 		}
 	}
 
@@ -1762,6 +1862,7 @@ export class ContractRuntime {
 		const { perms } = authority
 		const kicks = kickRecorder(`'${served.row.id}'`, served.site.declaration.kicks)
 		const frame = new RequestFrame(crypto.randomUUID(), { readOnly: served.site.kind === 'query', endpoint: served.row.id })
+		const live = liveSite(this.#parts.live, `'${served.row.id}'`, boundTo(frame, () => false, 'ctx.live'))
 		const work = new FileWork(frame, frame.id)
 		const invocation = new Invocation(frame, this.#data(), served.site.kind === 'query')
 		const subject = publicSubject(served.row.id)
@@ -1816,7 +1917,7 @@ export class ContractRuntime {
 							}),
 							...this.#terminals(authority.token, request.headers.get(REQUEST_ID_HEADER) ?? frame.id),
 							kick: kicks.kick,
-							...(served.site.kind === 'query' ? {} : { notify: this.#notify(where, invocation) }),
+							...(served.site.kind === 'query' ? {} : { notify: this.#notify(where, invocation), ...live.context }),
 						})
 						const args = { input, ctx, ...(query === undefined ? {} : { query }) }
 						return await runAsSite(
@@ -1838,6 +1939,7 @@ export class ContractRuntime {
 				return answer
 			})
 			this.#kickAll(kicks.kicked(), exec)
+			this.#inBackground(live.send(), exec)
 			return answer
 		} catch (error) {
 			// A commit refused before its COMMIT is a known rollback, so what the request staged goes now.
@@ -1933,6 +2035,7 @@ export class ContractRuntime {
 		// The claim stays outside the delivery's transaction, and its completion commits inside it, with the work.
 		const invocation = site === undefined ? null : new Invocation(frame, this.#data(), false)
 		const kicks = kickRecorder(`webhook '${served.webhook}'`, site?.kicks ?? [])
+		const live = liveSite(this.#parts.live, `webhook '${served.webhook}'`, boundTo(frame, () => false, 'ctx.live'))
 		const budget = handlerSignal(request, budgetMs)
 		const { signal } = budget
 		let committing = false
@@ -1974,7 +2077,7 @@ export class ContractRuntime {
 								...(site === undefined || site.services.length === 0 || this.#parts.services === null
 									? {}
 									: { services: servicesContext(site.services, this.#parts.services, frame, signal) }),
-								...(invocation === null ? {} : { notify: this.#notify(`webhook '${served.webhook}'`, invocation) }),
+								...(invocation === null ? {} : { notify: this.#notify(`webhook '${served.webhook}'`, invocation), ...live.context }),
 								...data,
 							}),
 						}
@@ -1996,6 +2099,7 @@ export class ContractRuntime {
 				await invocation?.commit(signal)
 			})
 			this.#kickAll(kicks.kicked(), exec)
+			this.#inBackground(live.send(), exec)
 		} catch (error) {
 			await invocation?.rollback()
 			// Only a known rollback deletes what the delivery staged; after a commit that may have happened, the sweep decides.
