@@ -1131,6 +1131,12 @@ export interface ControlProvider {
 	/** Absent means the provider runs no `dev` environment, and Control refuses one. */
 	readonly devSandboxes?: ProviderDevSandboxes
 	/**
+	 * Whether an environment at this approved access runs a hub of live connections (ADR-0105), so its deploy gets
+	 * `FABRIKA_LIVE_KEYS`. The release gate is the provider's. Absent means no environment of this provider does: a
+	 * contract that declares `realtime` deploys all the same, and its pages refresh by the clock.
+	 */
+	liveHub?(access: ProviderApprovedAccess): boolean
+	/**
 	 * Whether an environment at this approved access is served the ops channel through which Control reaches its object
 	 * (ADR-0069), so its deploy gets `FABRIKA_OPS_KEY_DIGESTS`. The release gate is the provider's, so core keeps no
 	 * release logic. Absent means no environment of this provider is.

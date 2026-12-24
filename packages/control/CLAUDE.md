@@ -449,6 +449,10 @@ other environment, before the provider prepares anything, and the write maps a r
   `app_env_push_keys`; the current key first, then each retired one for 30 days (nothing retires one yet). The value is
   redacted from the run's log, pair and private key alike. A contract that stops notifying gets `null` and keeps its
   key. Without a vault a notifying contract does not deploy.
+- **The keys of live connections are kept the same way (migration `0070_live_keys`, ADR-0105, `live-keys.ts`).** A deploy
+  of a contract that declares `realtime: true` hands `FABRIKA_LIVE_KEYS`, 32 random bytes per environment sealed under
+  `platform:live-key:<app>@<env>:<key id>`, only when the provider's `liveHub(access)` says that the environment runs a
+  hub (the release gate is the provider's); `null` elsewhere, and the application then refreshes by the clock.
 - **The installation's hosts go to a job with public egress (`src/egress-hosts.ts`, ADR-0075).** A deploy whose approved
   contract has a cron job with `egress: 'public'` hands `FABRIKA_EGRESS_REFUSED_HOSTS`: the hosts of Control's origin,
   IAM's issuer, the environment's Operations ingest and every environment of the provider (domain and public origin),
