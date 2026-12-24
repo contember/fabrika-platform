@@ -247,6 +247,9 @@ family to.
 `CREATEROLE` role alter only the roles it holds `ADMIN` on, which it gets for the roles it creates. The deploy checks it
 before it writes anything and names the grant; run it with the old credential or as a superuser before the rotation:
 `GRANT mig_<id>_<hash>, dml_<id>_<hash>, dm2_<id>_<hash> TO <new role> WITH ADMIN OPTION`. A superuser needs nothing.
+Postgres 15 lets a `CREATEROLE` role alter every role that is not a superuser and grants it `ADMIN` on none it creates,
+so there the check does not run and no grant is needed. The provisioning needs Postgres 15 or later (its checks read
+`pg_parameter_acl`) and refuses an older server before it writes anything; it is tested on 15 and 18.
 
 **When no runtime slot logs in with its derived password.** A later deploy reads, before it writes anything, which slot
 may log in and whether it does so with the password the current credential derives. Three cases are not a rotation, and

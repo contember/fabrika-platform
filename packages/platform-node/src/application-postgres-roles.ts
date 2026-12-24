@@ -165,6 +165,7 @@ export async function inspectSchemaAndRoles(
 ): Promise<SchemaAndRoles> {
 	validateRoles(roles)
 	const marker = environment === undefined ? undefined : validateEnvironmentMarker(environment.marker)
+	await verifyServerVersion(admin)
 	const schema = await admin.prepare(
 		"SELECT pg_get_userbyid(nspowner) AS owner, obj_description(oid, 'pg_namespace') AS marker FROM pg_namespace WHERE nspname = ?",
 	).bind(roles.schema).first<SchemaRow>()
@@ -185,15 +186,34 @@ export async function inspectSchemaAndRoles(
 	return { schema, migration: state(roles.migration), runtime: state(roles.runtime), standby: state(roles.standby) }
 }
 
+/** The oldest Postgres the provisioning supports: the family's checks read `pg_parameter_acl`, which 15 added. */
+export const MIN_POSTGRES_VERSION_NUM = 150000
+
+/** Refuses a server older than `MIN_POSTGRES_VERSION_NUM`, before anything is written, naming the version it needs. */
+async function verifyServerVersion(admin: SqlDatabase): Promise<void> {
+	const row = await admin.prepare("SELECT current_setting('server_version_num')::int4 AS version, current_setting('server_version') AS name").first<
+		{ version: number; name: string }
+	>()
+	if (row !== null && row.version >= MIN_POSTGRES_VERSION_NUM) return
+	throw new PostgresMigrationError(
+		`the database server runs Postgres ${
+			row?.name ?? 'of an unknown version'
+		}; the application's database roles need Postgres 15 or later. Nothing was changed`,
+	)
+}
+
 /**
  * Postgres 16 lets a CREATEROLE role alter only the roles it holds ADMIN on, which it gets for the roles it creates.
  * A provisioning credential of another role than the one that created the environment's roles (a rotation to a new
- * user) is refused here, before anything is written, naming the grant that lets it take them over.
+ * user) is refused here, before anything is written, naming the grant that lets it take them over. Before 16 a
+ * CREATEROLE role alters every role that is not a superuser and is granted ADMIN on none it creates, so there the check
+ * would refuse the environment's own roles: it runs from 16 on only.
  */
 async function verifyAdministered(admin: SqlDatabase, roles: ApplicationDatabaseRoles): Promise<void> {
 	const { results } = await admin.prepare(`
 		SELECT rolname FROM pg_roles
-			WHERE rolname IN (?, ?, ?) AND NOT pg_has_role(current_user, oid, 'MEMBER WITH ADMIN OPTION')
+			WHERE current_setting('server_version_num')::int4 >= 160000
+				AND rolname IN (?, ?, ?) AND NOT pg_has_role(current_user, oid, 'MEMBER WITH ADMIN OPTION')
 			ORDER BY 1`).bind(...familyOf3(roles)).all<{ rolname: string }>()
 	if (results.length === 0) return
 	const names = results.map((role) => role.rolname).join(', ')

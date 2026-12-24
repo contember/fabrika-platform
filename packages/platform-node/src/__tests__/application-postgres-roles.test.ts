@@ -63,6 +63,14 @@ async function as<T>(url: string, work: (sql: SQL) => Promise<T>): Promise<T> {
 	}
 }
 
+/** The server's `server_version_num`. */
+async function serverVersion(): Promise<number> {
+	const [row] = await as(superuserUrl, (sql) => sql.unsafe("SELECT current_setting('server_version_num')::int AS v"))
+	const version: unknown = typeof row === 'object' && row !== null ? Reflect.get(row, 'v') : undefined
+	if (typeof version !== 'number') throw new Error('the server answers no version')
+	return version
+}
+
 /** The server's message when `statement` fails as `url`; the test fails when it succeeds. */
 async function refusal(url: string, statement: string): Promise<string> {
 	try {
@@ -284,7 +292,9 @@ describe.skipIf(!hasPostgres)('the application role family', () => {
 						expect(await refusal(url, `SELECT lo_unlink(${object})`)).toContain('must be owner of large object')
 						expect(await refusal(url, "CREATE FUNCTION public.f() RETURNS int LANGUAGE sql AS 'SELECT 1'")).toContain('permission denied for schema public')
 						expect(await refusal(url, 'CREATE SCHEMA elsewhere')).toContain('permission denied for database')
-						expect(await refusal(url, "COPY (SELECT 1) TO PROGRAM 'true'")).toContain('permission denied to COPY to or from an external program')
+						expect(await refusal(url, "COPY (SELECT 1) TO PROGRAM 'true'")).toMatch(
+							/permission denied to COPY to or from an external program|must be superuser or have privileges of the pg_execute_server_program role/,
+						)
 						expect(await refusal(url, "SELECT pg_read_file('/etc/hostname')")).toContain('permission denied for function pg_read_file')
 						expect(await refusal(url, `SELECT * FROM ${other.migrations.schema}.notes`)).toContain(
 							`permission denied for schema ${other.migrations.schema}`,
@@ -574,8 +584,9 @@ describe.skipIf(!hasPostgres)('the application role family', () => {
 							'20261012120000_more.sql': 'CREATE TABLE more (id TEXT PRIMARY KEY)',
 						}),
 					}
-					if (provisioner !== superuser) {
-						// A CREATEROLE role administers only the roles it created: another one is refused before any write.
+					if (provisioner !== superuser && await serverVersion() >= 160000) {
+						// From Postgres 16 a CREATEROLE role administers only the roles it created: another one is refused before
+						// any write. Before 16 it administers every role that is not a superuser, so nothing is refused there.
 						await expect(provisionApplicationDatabase(keep)).rejects.toThrow(
 							`holds no ADMIN option on the environment's database roles ${[roles.runtime, roles.standby, roles.migration].sort().join(', ')}`,
 						)
