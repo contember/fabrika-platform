@@ -1125,9 +1125,13 @@ export interface ControlProvider {
 	 * delete and before the delete itself, so a failure leaves the environment registered and the delete can be retried.
 	 * Idempotent: what is already gone is not an error. `running` refuses the delete (409) while the environment's code
 	 * still runs and binds what would be deleted; a throw (it cannot tell, or the delete failed) refuses it with 502.
-	 * Absent means the provider writes nothing of the kind.
+	 * With `check`, it deletes nothing and answers only `running`, or `removed` with no lines: Control asks every
+	 * environment of an application's delete so first, so one that still runs refuses the delete before another's is
+	 * removed. Absent means the provider writes nothing of the kind.
 	 */
-	removeEnvironment?(input: { readonly environment: ProviderEnvironment; readonly signal: AbortSignal }): Promise<ProviderEnvironmentRemoval>
+	removeEnvironment?(
+		input: { readonly environment: ProviderEnvironment; readonly signal: AbortSignal; readonly check?: boolean },
+	): Promise<ProviderEnvironmentRemoval>
 	/** Absent means the provider reports none of its own backups, and the console says so. */
 	readonly backups?: ProviderBackups
 	/** Absent means no environment of this provider has a files bucket Control can move (ADR-0070 §12). */

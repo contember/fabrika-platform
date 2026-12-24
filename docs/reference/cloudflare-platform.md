@@ -351,8 +351,11 @@ registration is not deleted first, because the config would then outlive the onl
 and deletes it, still carrying the runtime role's password, and a later environment of the same name would adopt it.
 A config already gone is no error, so a retried delete converges. A token without
 Hyperdrive Edit deletes nothing and blocks nothing: the answer names the config among what stays, for Cloudflare's own
-tools. A failure of any other kind is 502, and the environment stays registered for a retry. An environment on SQLite is
-asked nothing of Hyperdrive.
+tools. A failure of any other kind is 502, and the environment stays registered for a retry; a lease lost during the
+call (its renewal failed) is 409, retry. Deleting an application asks each of its environments first whether a Worker
+still holds the config, deleting nothing, so one that does refuses the delete before any config is deleted; should one
+still refuse after another's config went (a Worker deployed in between), the message names what was already removed.
+An environment on SQLite is asked nothing of Hyperdrive.
 
 The operator's database is never touched. The answer (`kept`, printed by `fabrika control apps environments delete`)
 names what stays: the schema `app_<id>` with its data and the roles `mig_<id>_<hash>`, `dml_<id>_<hash>` and

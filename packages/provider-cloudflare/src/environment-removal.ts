@@ -18,6 +18,8 @@ export interface EnvironmentRemovalInput {
 	readonly storage: 'sqlite' | 'postgres'
 	/** Every Cloudflare deployment in Control's registry: a name another one holds is never deleted. */
 	readonly installation: readonly AppEnvironment[]
+	/** Only whether a Worker still holds the config: nothing is deleted, and `removed` has no lines. */
+	readonly check?: boolean
 }
 
 /**
@@ -62,6 +64,7 @@ export async function removeEnvironment(
 				+ `in Cloudflare first (${commands}, or the dashboard), then delete the environment again`,
 		}
 	}
+	if (input.check === true) return { state: 'removed', removed: [], kept: [] }
 	const kept = [await databaseLeft(self.app, env)]
 	// A deployment sharing this environment's prefix makes the name another's, as in `environmentRemains`.
 	if (foreignApplication(prefix, { self, installation, namePrefix }) !== null) return { state: 'removed', removed: [], kept }

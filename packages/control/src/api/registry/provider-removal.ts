@@ -16,8 +16,11 @@ const REMOVAL_TIMEOUT_MS = 60_000
  * deploying): a run may be writing what the removal deletes, and one that started during the call would bind a config
  * the call deleted. The leases are released before the registry delete, which checks them again.
  *
- * A provider that answers `running` refuses the delete with 409, one that fails with 502; both name the environment and
- * delete nothing in Control. The answer's lines go back to the caller, for the person who deletes.
+ * A provider that answers `running` refuses the delete with 409, one that fails with 502, and a lease lost during the
+ * call with 409; each names the environment and deletes nothing in Control. With more than one environment, each is
+ * asked first whether it still runs (`check`), so a refusal comes before any removal; a refusal or failure after one
+ * (a Worker deployed by hand in between) names what the provider already removed. The answer's lines go back to the
+ * caller, for the person who deletes.
  */
 export async function removeFromProvider(c: RegistryUseCaseContext, rows: readonly AppEnvRow[]): Promise<ProviderRemovalLines> {
 	const remove = c.provider.removeEnvironment?.bind(c.provider)
@@ -36,7 +39,8 @@ export async function removeFromProvider(c: RegistryUseCaseContext, rows: readon
 	}
 }
 
-async function removeUnderLeases(
+/** The removal once every lease is held; `held` are their signals. Exported for its tests, which lose a lease mid-call. */
+export async function removeUnderLeases(
 	c: RegistryUseCaseContext,
 	remove: NonNullable<RegistryUseCaseContext['provider']['removeEnvironment']>,
 	rows: readonly AppEnvRow[],
@@ -49,7 +53,12 @@ async function removeUnderLeases(
 	}
 	const removed: string[] = []
 	const kept: string[] = []
-	for (const row of rows) {
+	/** What an error says was deleted already: an earlier environment's removal is not undone, and a retry converges. */
+	const deleted = (): string =>
+		removed.length === 0
+			? 'nothing was deleted'
+			: `nothing was deleted in Control, while the provider already removed ${removed.join('; ')}, which a retry does not need again`
+	const ask = async (row: AppEnvRow, check: boolean) => {
 		const label = `app env ${row.app_id}/${row.env}`
 		// The stored coordinates, without the ready-namespace guard: a degraded namespace still names the environment.
 		const environment = await providerEnvironment(c.repositories, row)
@@ -57,18 +66,27 @@ async function removeUnderLeases(
 		const signal = AbortSignal.any([c.signal, AbortSignal.timeout(REMOVAL_TIMEOUT_MS), ...held])
 		let answer
 		try {
-			answer = await remove({ environment, signal })
+			answer = await remove({ environment, signal, ...(check ? { check } : {}) })
 		} catch (error) {
 			c.signal.throwIfAborted()
+			if (held.some((lease) => lease.aborted)) {
+				fail(409, `the lease on the environments was lost while the provider removed what it holds of ${label}; ${deleted()}, retry`)
+			}
 			// The provider's messages name a resource and a status, never a credential (the Cloudflare client keeps codes only).
 			fail(
 				502,
-				`the provider could not remove what it holds of ${label} (${
-					error instanceof Error ? error.message : 'no reason given'
-				}); nothing was deleted, retry`,
+				`the provider could not remove what it holds of ${label} (${error instanceof Error ? error.message : 'no reason given'}); ${deleted()}, retry`,
 			)
 		}
-		if (answer.state === 'running') fail(409, `${label}: ${answer.running}; nothing was deleted`)
+		if (answer.state === 'running') fail(409, `${label}: ${answer.running}; ${deleted()}`)
+		return { label, answer }
+	}
+	// Every environment is asked first whether it still runs, so one that does refuses the delete before any is removed.
+	if (rows.length > 1) {
+		for (const row of rows) await ask(row, true)
+	}
+	for (const row of rows) {
+		const { label, answer } = await ask(row, false)
 		removed.push(...answer.removed.map((line) => `${label}: ${line}`))
 		kept.push(...answer.kept.map((line) => `${label}: ${line}`))
 	}

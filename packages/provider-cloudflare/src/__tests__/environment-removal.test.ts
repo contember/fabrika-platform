@@ -29,10 +29,14 @@ const environment = (storage: 'sqlite' | 'postgres' | null): ProviderEnvironment
 })
 
 /** What the control provider removes of `crm` in `prod` (the prefix `fab-` unless asked otherwise). */
-async function removal(account: FakeCloudflareAccount, storage: 'sqlite' | 'postgres' | null = 'postgres'): Promise<ProviderEnvironmentRemoval> {
+async function removal(
+	account: FakeCloudflareAccount,
+	storage: 'sqlite' | 'postgres' | null = 'postgres',
+	check = false,
+): Promise<ProviderEnvironmentRemoval> {
 	const provider = cloudflare(account)
 	if (provider.removeEnvironment === undefined) throw new Error('the Cloudflare provider removes what it deletes of an environment')
-	return provider.removeEnvironment({ environment: environment(storage), signal: new AbortController().signal })
+	return provider.removeEnvironment({ environment: environment(storage), signal: new AbortController().signal, ...(check ? { check } : {}) })
 }
 
 const cloudflare = (account: FakeCloudflareAccount) =>
@@ -53,6 +57,18 @@ const roles = environmentDatabaseRoles('crm', 'fab-prod')
 const databaseLine = (kept: readonly string[]): string | undefined => kept.find((line) => line.includes(roles.schema))
 
 describe("removing an environment's Hyperdrive config", () => {
+	test('a check deletes nothing: it answers whether a Worker still holds the config', async () => {
+		const deletes: string[] = []
+		const hyperdrive = [{ id: CONFIG, name: 'fab-prod-crm-database' }]
+		expect(await removal({ hyperdrive, hyperdriveDeletes: deletes }, 'postgres', true)).toEqual({ state: 'removed', removed: [], kept: [] })
+		expect(deletes).toEqual([])
+		expect(hyperdrive).toHaveLength(1)
+		expect(await removal({ hyperdrive, hyperdriveDeletes: deletes, workers: { 'fab-prod-crm': ISSUER } }, 'postgres', true)).toMatchObject({
+			state: 'running',
+		})
+		expect(deletes).toEqual([])
+	})
+
 	test('deletes the config of the removed Postgres environment once its Workers are gone, and names what stays', async () => {
 		const deletes: string[] = []
 		const hyperdrive = [{ id: CONFIG, name: 'fab-prod-crm-database' }, { id: 'b'.repeat(32), name: 'fab-stage-crm-database' }]

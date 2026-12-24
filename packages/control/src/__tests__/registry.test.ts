@@ -10,6 +10,7 @@ import { describe, expect, test } from 'bun:test'
 import { createAppUseCase, deleteAppUseCase, updateAppUseCase } from '../api/registry/apps'
 import { type RegistryUseCaseContext } from '../api/registry/context'
 import { deleteAppEnvUseCase, putAppEnvUseCase } from '../api/registry/environments'
+import { removeUnderLeases } from '../api/registry/provider-removal'
 import { registerAppUseCase } from '../api/registry/registration'
 import { normalizeRegistration } from '../api/registry/registration'
 import { inspectOnboardingRepositoryUseCase, listOnboardingRepositoriesUseCase } from '../api/registry/repositories'
@@ -1467,9 +1468,9 @@ describe('the namespace proxy follows the registry', () => {
 	function removingProvider(asked: string[], answer: (env: string) => Promise<ProviderEnvironmentRemoval>): ControlProvider {
 		return {
 			...namespacedProvider,
-			removeEnvironment: ({ environment }) => {
-				asked.push(`${environment.appId}/${environment.env}`)
-				return answer(environment.env)
+			removeEnvironment: ({ environment, check }) => {
+				asked.push(`${check === true ? 'check:' : ''}${environment.appId}/${environment.env}`)
+				return answer(check === true ? `check:${environment.env}` : environment.env)
 			},
 		}
 	}
@@ -1527,6 +1528,68 @@ describe('the namespace proxy follows the registry', () => {
 		await expect(failed).rejects.toThrow('cloudflare: deleting answered 500 (codes 1000)')
 		expect(await failing.repositories.registry.getAppEnv('notes', 'prod')).not.toBeNull()
 		expect(audited).toEqual([])
+	})
+
+	test("an application's delete asks every environment whether it still runs before it removes any", async () => {
+		const asked: string[] = []
+		const { deps } = makeDeps({
+			provider: removingProvider(asked, (env) =>
+				Promise.resolve(
+					env.endsWith('stage')
+						? { state: 'running', running: 'the Worker `notes-stage` still runs' }
+						: { state: 'removed', removed: env.startsWith('check:') ? [] : ['the config `c`'], kept: [] },
+				)),
+		})
+		await seedNamespaces(deps)
+		await seedRoutedApp(deps, 'notes', ['prod', 'stage'])
+		const refused = deleteAppUseCase(context(deps, { synced: [] }), 'notes')
+		await expect(refused).rejects.toMatchObject({ httpStatus: 409 })
+		await expect(refused).rejects.toThrow('app env notes/stage: the Worker `notes-stage` still runs; nothing was deleted')
+		// prod was only checked: nothing of it was removed before stage refused.
+		expect(asked.filter((ask) => !ask.startsWith('check:'))).toEqual([])
+		expect(await deps.repositories.registry.listAppEnvs('notes')).toHaveLength(2)
+	})
+
+	test('a refusal after another environment was removed (a Worker deployed in between) names what was removed', async () => {
+		const asked: string[] = []
+		const { deps } = makeDeps({
+			provider: removingProvider(asked, (env) =>
+				Promise.resolve(
+					env === 'stage'
+						? { state: 'running', running: 'the Worker `notes-stage` still runs' }
+						: { state: 'removed', removed: env.startsWith('check:') ? [] : ['the config `c`'], kept: [] },
+				)),
+		})
+		await seedNamespaces(deps)
+		await seedRoutedApp(deps, 'notes', ['prod', 'stage'])
+		const refused = deleteAppUseCase(context(deps, { synced: [] }), 'notes')
+		await expect(refused).rejects.toMatchObject({ httpStatus: 409 })
+		await expect(refused).rejects.toThrow(
+			'app env notes/stage: the Worker `notes-stage` still runs; nothing was deleted in Control, while the provider already removed app env notes/prod: the config `c`, which a retry does not need again',
+		)
+		expect(asked).toEqual(['check:notes/prod', 'check:notes/stage', 'notes/prod', 'notes/stage'])
+		expect(await deps.repositories.registry.listAppEnvs('notes')).toHaveLength(2)
+	})
+
+	test('a lease lost during the provider call is 409, not a failure of the provider', async () => {
+		const lease = new AbortController()
+		const { deps } = makeDeps({
+			provider: removingProvider([], () => {
+				lease.abort()
+				return Promise.reject(new Error('This operation was aborted'))
+			}),
+		})
+		await seedNamespaces(deps)
+		await seedRoutedApp(deps, 'notes', ['prod'])
+		const c = context(deps, { synced: [] })
+		const remove = c.provider.removeEnvironment?.bind(c.provider)
+		const row = await deps.repositories.registry.getAppEnv('notes', 'prod')
+		if (remove === undefined || row === null) throw new Error('no provider removal')
+		const lost = removeUnderLeases(c, remove, [row], [lease.signal])
+		await expect(lost).rejects.toMatchObject({ httpStatus: 409 })
+		await expect(lost).rejects.toThrow(
+			'the lease on the environments was lost while the provider removed what it holds of app env notes/prod; nothing was deleted, retry',
+		)
 	})
 
 	test('a removal is not asked while a run holds the environment', async () => {
