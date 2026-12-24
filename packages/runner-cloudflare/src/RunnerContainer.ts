@@ -118,6 +118,12 @@ export class RunnerContainer extends Container<Env> {
 			return (await this.containerFetch('http://container/measure', { method: 'POST', body: JSON.stringify(job) })).json()
 		}
 		const state: unknown = await (await this.containerFetch('http://container/measure')).json()
+		if (typeof state === 'object' && state !== null && 'error' in state) {
+			// The container still runs the image of the previous deploy.
+			await this.ctx.storage.delete('measuring')
+			await this.destroy()
+			return state
+		}
 		if (typeof state === 'object' && state !== null && 'phase' in state && (state.phase === 'done' || state.phase === 'idle')) {
 			await this.ctx.storage.put('measured', state)
 			await this.destroy()
