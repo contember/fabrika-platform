@@ -102,6 +102,12 @@ reads none of that. A fragment it refused for its place (under an `OR`, in paren
 the approver's to review: keep each fragment a top-level conjunct of its WHERE or JOIN … ON. A write of a reference
 table is no longer refused by the tag; write none. `ctx.sql` now runs on Cloudflare too (step 3 below).
 
+From the release after `0.9.0-dev.112`, `ctx.sql.scope` on a `sql: 'read'` site answers the rows `ctx.db` lists for the
+same capability also where it was refused before: a capability held through a relation, a reveal or `readThrough`, a
+view, and an action with a `when`. A call that failed for some callers succeeds for them. A `Within` whose node a
+`memberReveals` row also reveals used to answer fewer rows than `ctx.db`, without an error; it now answers them all.
+Nothing in the application needs to change.
+
 A dimension, child or application table with a `version` column is versioned, and one with a `created_by` column has
 its writer stamped there, without `version: 'version'` or `createdBy: 'created_by'` in its policy. Those lines may go:
 the contract and its digest do not change. A table that has such a column without stating it changes at the pin raise:

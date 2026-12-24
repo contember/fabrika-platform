@@ -831,10 +831,14 @@ type WithinWrites<E extends IndexedTable, M extends 'read' | 'write'> = M extend
 	? E['actions']['update'] | E['actions']['delete'] | (keyof E['writes'] & string)
 	: never
 
-/** The tables a fragment of a `Within` of `D` and `A` reaches: those it lists by their read action, or writes on `M`. */
+/**
+ * The tables a fragment of a `Within` of `D` and `A` reaches: those it lists by their read action, or writes on `M`. One
+ * it reads through a foreign key (`readThrough`) only on a `'read'` site, as the runtime renders it.
+ */
 type WithinFragment<Ix extends AnyDbIndex, D extends string, A extends string, M extends 'read' | 'write'> = {
 	[T in TableName<Ix>]: Ix['tables'][T]['mode'] extends 'app' ? (A extends Ix['tables'][T]['actions']['read'] ? T : never)
 		: D extends Ix['tables'][T]['reach'] ? (A extends Ix['tables'][T]['actions']['read'] | WithinWrites<Ix['tables'][T], M> ? T : never)
+		: [M, T] extends ['read', WithinIn<Ix, D>] ? (A extends Ix['tables'][T]['actions']['read'] ? T : never)
 		: never
 }[TableName<Ix>]
 

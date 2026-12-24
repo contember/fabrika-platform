@@ -514,7 +514,10 @@ export const workloadRows = (
 `DbHandle<typeof app, 'over', …>` is `ctx.db.within`. `SqlHandle<typeof app, 'read'>` is `ctx.sql` (a `'write'` site's
 `ctx.sql` is one too; `SqlHandle<typeof app, 'write'>` for a helper that writes), and the capability is the endpoint's
 `ctx.target` (`Ref<'<dimension>', '<action>'>`) or `ctx.within` (`Within<…>`), both types of `@fabrika/app/implement`.
-`sql.scope(capability, '<table>')` is checked against the app's tables as it is in the handler.
+`sql.scope(capability, '<table>')` is checked against the app's tables as it is in the handler. The types do not see how
+the caller holds the capability: a `'read'` helper called from a `'write'` site compiles, and is refused at run time
+(`unenforceable`) when the read goes through a relation, a reveal, `readThrough`, a view's parent row or a `when`. Call
+such a helper from a site that declares `sql: 'read'`.
 
 ## Raw SQL: `sql: 'read'`
 
@@ -589,8 +592,10 @@ export const reports = app.group({ callers: ['human'] }, (r) => ({
 - **Scope every scoped table the statement reads with `${ctx.sql.scope(capability, '<table>', { alias: '<alias>' })}`.**
   `ctx.sql` has no scope predicate of its own. The fragment is the capability's whole predicate on that table: for a
   `Ref` the object's column and every link of its chain, so a project moved to another org is out; for a `Within` its
-  values, each container grant on its own column, every row for a global grant and none for an empty one. The
-  capability is the access form's: `ctx.target` for `on` and `in`, `ctx.within` for `over`; a job passes the `Ref` or
+  values, each container grant on its own column, every row for a global grant and none for an empty one. On a
+  `sql: 'read'` site it also renders access held through a relation, a reveal, `readThrough`, a view's parent row or
+  under a `when`, over the rows `ctx.db` lists; a `sql: 'write'` site is refused such a read, so read those rows through
+  `ctx.db` there. The capability is the access form's: `ctx.target` for `on` and `in`, `ctx.within` for `over`; a job passes the `Ref` or
   `Within` it minted to `tx.sql.scope`. A table the capability does not reach is a type error at the table name. A
   reference table is shared by every scope and needs no fragment, and no statement writes it. An application table
   needs none either (the intake job of `references/public-intake.md`).

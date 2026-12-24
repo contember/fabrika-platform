@@ -12,7 +12,7 @@ import { z } from 'zod/v4'
 import { Database, type InvocationTransaction, runApplicationStatement, type Session } from '../database'
 import { CapabilityError, DatabaseError, QueryRefusedError, SqlRowError } from '../errors'
 import { bindScopedDatabase, type DataAccess, dataAccessOf, type DataSite } from '../framework'
-import { classifySql, type ScopeTerms, type SqlDatabase, type SqlMode, type SqlTag, sqlTag } from '../sql'
+import { classifySql, type ScopeRows, type ScopeTerms, type SqlDatabase, type SqlMode, type SqlTag, sqlTag } from '../sql'
 import { scoped } from '../store'
 import { type TestDatabase, testDatabase } from '../testing'
 import { TestAuthority } from './fixtures/authority'
@@ -374,7 +374,7 @@ describe("the static text on SQLite: SQLite's lexical rules, the hard rules, and
 })
 
 /** A tag whose scopes answer `terms` for every capability and table, over a session that is never reached. */
-function scopedTag(terms: ScopeTerms): { sql: SqlTag; sent: () => number } {
+function scopedTag(terms: ScopeTerms | ScopeRows): { sql: SqlTag; sent: () => number } {
 	let sent = 0
 	const mode: SqlMode = 'read'
 	const site = {
@@ -433,6 +433,27 @@ describe('ctx.sql.scope, before anything is sent', () => {
 			for (const statement of refused) await expect(statement()).rejects.toThrow('is not bound; interpolate a whole value')
 			expect(sent()).toBe(0)
 		}
+	})
+
+	test('a scope read as rows is built anew for each statement, and every fragment of one statement by one clock', async () => {
+		const built: { readonly alias: string; readonly now: Date }[] = []
+		const { sql } = scopedTag({
+			rows: (alias, now) => {
+				built.push({ alias, now })
+				return { parts: ['(true)'], values: [] }
+			},
+		})
+		const scopes = [sql.scope({}, 'notes', { alias: 'n' }), sql.scope({}, 'notes', { alias: 'm' })] as const
+		// `scope()` renders each once and drops it, so what cannot be said is refused there; no statement carries that text.
+		expect(built.map((one) => one.alias)).toEqual(['n', 'm'])
+		built.length = 0
+		const statement = () => sql(Row)`select n.id as v from notes n join notes m on m.id = n.id where ${scopes[0]} and ${scopes[1]}`
+		await expect(statement()).rejects.toThrow(REACHED)
+		await expect(statement()).rejects.toThrow(REACHED)
+		expect(built.map((one) => one.alias)).toEqual(['n', 'm', 'n', 'm'])
+		expect(built[1]?.now).toBe(built[0]?.now)
+		expect(built[3]?.now).toBe(built[2]?.now)
+		expect(built[2]?.now).not.toBe(built[0]?.now)
 	})
 
 	test("where a fragment stands in the statement is its author's and its approver's: no placement is policed", async () => {

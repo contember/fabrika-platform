@@ -319,7 +319,7 @@ by type.
   parent row (`TableContext.through`, `viewScope`): `V.<column> in (select P.<key> from P where <P's predicate>)`, P's
   predicate built over P's context without P's `when` (none for a `Within` of `all`, so a row whose parent column
   names no parent row is still read by no capability), so a column the view's SQL fills never places a row; the guard
-  admits that subquery only with `GuardContext.through`, and `ctx.sql.scope` refuses a `Ref` or `Within` of one. A
+  admits that subquery only with `GuardContext.through`, and `ctx.sql.scope` renders it on a `'read'` site only. A
   child view's `when` narrows after the subquery; its paths start at the parent column as a foreign key no column list
   declares (`conditionRoot`). A view confers no relation and takes no `reveals`, `readThrough` or `memberReveals`. Every write is refused
   three times: the types (`Unavailable` handles, `ReadOnlyUnscoped`), the handle (`unscopedRows`), and the store's
@@ -541,7 +541,12 @@ by type.
   renders `scopeTerms` (`store.ts`) for the use its author states (`ScopeUse`: `'read'` by default, `'update'`,
   `'delete'`), checked when the fragment is built: a `Ref`'s object column and every link of its chain (`linkValues`), a
   `Within`'s values and container grants as `ctx.db.within` matches them, `(true)` for `all`, `(false)` when empty, and
-  `(true)` for an `app` capability and for a scoped read of an application table. A write use needs the operation's own
+  `(true)` for an `app` capability and for a scoped read of an application table. A read held through more than those
+  columns, or under a `when`, on a `'read'` site is `scopeRows`: the predicate `ctx.db` lists by (`refRows`, `readRows`,
+  one builder for both), which `scopeText` (`scope-text.ts`) guards like a handle's statement, places on the author's
+  alias and compiles with the engine's own compiler, each table inside it named with its schema. It is built for each
+  statement with that statement's one clock. A `'write'` site is refused it: its statement names no table that hands out
+  access. A write use needs the operation's own
   action, or for `'update'` a column's own write action (`checkWriteTarget`), on a `'write'` site only, and an `app`
   capability writes application tables only, a `Ref` or `Within` never one. A read takes an action the handles read
   the table with: any action it names for a `Ref`, its read action for a `Within`, what `ctx.db.app` lists it for with
@@ -812,7 +817,7 @@ node the object's column stores (the statement compared it, so a `uuid` spelled 
   locked `FOR SHARE` does (`holdingRowLocked`); otherwise 409. No standing (a job, a webhook) is refused. A `Ref` held
   through a path never moves a row, from or to; a containment `Ref` may move one, since a move leaves the path column
   alone. A table with a path writer is never written unscoped or by `ctx.sql` (`TableContext.writers`), and
-  `ctx.sql.scope` refuses a path `Ref`. `holdsThrough` is the binding `on` and `in` mint through.
+  `ctx.sql.scope` renders a path `Ref` on a `'read'` site only. `holdsThrough` is the binding `on` and `in` mint through.
 - **`reveals`** makes a row a relation reaches reveal its ancestor node in `to` for the listed actions (those its
   roles name in `via`), while the reveal's `when` admits the row. A reveal matched through `readThrough` on a table with
   an insert needs `assign` (`self` to let the writer name a node where it holds the relation), because the writer picks
