@@ -322,3 +322,38 @@ describe("a run's container is addressed by a keyed name", () => {
 		expect(keyed).not.toContain(RUN_ID)
 	})
 })
+
+describe('VozkaRunner database exports', () => {
+	const exportJob = {
+		dump: RUN_ID,
+		accountId: 'acc',
+		namespaceId: 'a'.repeat(32),
+		object: 'application',
+		bookmark: 'bookmark',
+		databaseBytes: 1,
+		contractDigest: `sha256:${'b'.repeat(64)}`,
+		bucket: 'files',
+		apiToken: 'secret-token',
+	}
+
+	test('a caller without the key starts nothing and reads nothing', async () => {
+		const { worker, touched } = harness(RUNNER_KEY)
+		await expect(worker.startExport({ ...exportJob, runnerKey: 'another' })).rejects.toThrow('runner: unauthorized')
+		await expect(worker.startExport(exportJob)).rejects.toThrow('runner: unauthorized')
+		await expect(worker.exportStatus(RUN_ID, 'another')).rejects.toThrow('runner: unauthorized')
+		expect(touched).toEqual([])
+	})
+
+	test('a malformed job is refused without quoting it', async () => {
+		const { worker, touched } = harness(RUNNER_KEY)
+		await expect(worker.startExport({ ...exportJob, runnerKey: RUNNER_KEY, bucket: '../secret-token' })).rejects.toThrow(/^runner: invalid export job$/)
+		await expect(worker.exportStatus('../x', RUNNER_KEY)).rejects.toThrow('runner: invalid dump id')
+		expect(touched).toEqual([])
+	})
+
+	test('the job goes to the container keyed to its dump', async () => {
+		const { worker, touched } = harness(RUNNER_KEY)
+		await expect(worker.startExport({ ...exportJob, runnerKey: RUNNER_KEY })).rejects.toThrow(REACHED_CONTAINER)
+		expect(touched).toEqual([`idFromName:${await runnerInstanceName(RUNNER_KEY, RUN_ID)}`])
+	})
+})

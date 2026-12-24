@@ -4,6 +4,11 @@ The plain-Bun deploy container. One process accepts one provider-owned job, clon
 build sandbox (`bun install`, `fabrika-cloudflare-executor build`), copies the output into a tree of its own, and runs
 `fabrika-cloudflare-executor deploy --bundle` on that copy (ADR-0086).
 
+A container takes a database export job (`POST /export`, `src/export-*.ts`) instead of a run: it downloads Cloudflare's
+export of one object and writes it as a consistent dump into the environment's bucket (ADR-0070 §2). The job runs in a
+process of its own, because SQLite blocks its thread for minutes while the server has to answer the status; the job,
+which carries the account token, goes to it on stdin.
+
 The Worker↔container transport types and paths come from `@fabrika/provider-cloudflare/runner`.
 `CloudflareRunnerJob` remains owned and validated by `@fabrika/provider-cloudflare`.
 

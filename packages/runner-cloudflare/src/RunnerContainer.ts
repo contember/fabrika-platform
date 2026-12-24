@@ -9,9 +9,21 @@
 // running that very deploy — the self-reset that previously orphaned fabrika's own runs.
 
 import { Container } from '@cloudflare/containers'
-import { RUNNER_LOGS_PATH, RUNNER_PORT, RUNNER_RUN_PATH, RUNNER_STATUS_PATH, type RunnerStatus } from '@fabrika/provider-cloudflare/runner'
+import {
+	DATABASE_EXPORT_PATH,
+	type DatabaseExportJob,
+	type DatabaseExportStatus,
+	databaseExportStatusSchema,
+	RUNNER_LOGS_PATH,
+	RUNNER_PORT,
+	RUNNER_RUN_PATH,
+	RUNNER_STATUS_PATH,
+	type RunnerStatus,
+} from '@fabrika/provider-cloudflare/runner'
 import { z } from 'zod'
 import { readLinesFor, withTimeout } from './bounded'
+import { RUN_REQUEST_TIMEOUT_MS, START_TIMEOUT_MS } from './dispatch'
+import { EXPORT_DEADLINE_MS, EXPORT_POLL_S, type ExportPorts, settleExport } from './export-run'
 import { backstopPayloadSchema, parseRunLogLine, parseRunnerStatus } from './protocol'
 import { logsKey } from './relay'
 import { RunContainerGate } from './run-container-gate'
@@ -29,12 +41,13 @@ import type { Env } from './worker-env'
 
 const DISPATCHED_AT = 'dispatchedAt'
 const DRY_RUN = 'dryRun'
+const EXPORT_STATUS = 'exportStatus'
 // Each container read of a settlement (a tick makes up to three); a wedged container must not hold a tick short of the deadline's stop.
 const SETTLEMENT_READ_MS = 10_000
 
 export class RunnerContainer extends Container<Env> {
 	private readonly runGate = new RunContainerGate({
-		read: async () => (await this.ctx.storage.get<boolean>('runCancelled')) === true,
+		read: () => this.cancelled(),
 		write: () => this.ctx.storage.put('runCancelled', true),
 	})
 
@@ -71,6 +84,10 @@ export class RunnerContainer extends Container<Env> {
 		return recoverDispatched(await this.settlementPorts(runId), gate === 'running' ? await this.dispatchedAt() : null)
 	}
 
+	private async cancelled(): Promise<boolean> {
+		return (await this.ctx.storage.get<boolean>('runCancelled')) === true
+	}
+
 	private async dispatchedAt(): Promise<number | null> {
 		const parsed = z.number().finite().safeParse(await this.ctx.storage.get(DISPATCHED_AT))
 		return parsed.success ? parsed.data : null
@@ -104,6 +121,68 @@ export class RunnerContainer extends Container<Env> {
 				}
 			},
 			// Fenced, because `containerFetch` boots a stopped container and the relay may still poll it.
+			stop: () => this.runGate.fence(() => this.destroy()),
+		}
+	}
+
+	/** Start a database export job in this container, once: a repeated start changes nothing. */
+	async startExport(job: DatabaseExportJob): Promise<void> {
+		await this.ownRun(job.dump)
+		// Outside the gate, which a job that ended has closed.
+		if ((await this.dispatchedAt()) !== null) return
+		await this.runGate.run(async () => {
+			if ((await this.dispatchedAt()) !== null) return
+			// Bounded here: the gate is held, so a container that never answers would hold every later start and a cancel.
+			await withTimeout(this.startAndWaitForPorts(), START_TIMEOUT_MS)
+			const request = { method: 'POST', body: JSON.stringify(job), signal: AbortSignal.timeout(RUN_REQUEST_TIMEOUT_MS) }
+			const response = await withTimeout(this.containerFetch(`http://container${DATABASE_EXPORT_PATH}`, request), RUN_REQUEST_TIMEOUT_MS)
+			await response.body?.cancel()
+			// 409: an earlier start reached the container, and its answer was lost.
+			if (response.status !== 202 && response.status !== 409) throw new Error(`runner: the container refused the export (${response.status})`)
+			await this.ctx.storage.put(DISPATCHED_AT, Date.now())
+			await this.schedule(EXPORT_POLL_S, 'exportCheck', { dump: job.dump })
+		})
+	}
+
+	/** The job's status, or null when none was started here. */
+	async exportStatus(dump: string): Promise<DatabaseExportStatus | null> {
+		await this.ownRun(dump)
+		const started = await this.dispatchedAt()
+		return started === null ? null : await settleExport(this.exportPorts(), started + EXPORT_DEADLINE_MS)
+	}
+
+	/** Scheduled look at the job. `@cloudflare/containers` drops a callback that throws, so a failure looks again. */
+	async exportCheck(payload: { dump: string }): Promise<void> {
+		const { dump } = z.object({ dump: z.string() }).parse(payload)
+		// Outside the retry: an instance that is not this job's would look for ever and keep its container alive.
+		await this.ownRun(dump)
+		let running = true
+		try {
+			running = (await this.exportStatus(dump))?.state === 'running'
+		} catch {
+			console.error('runner: a look at the export failed, looking again')
+		}
+		if (!running) return
+		this.renewActivityTimeout()
+		await this.schedule(EXPORT_POLL_S, 'exportCheck', payload)
+	}
+
+	private exportPorts(): ExportPorts {
+		return {
+			now: () => Date.now(),
+			ended: async () => databaseExportStatusSchema.safeParse(await this.ctx.storage.get(EXPORT_STATUS)).data ?? null,
+			end: (status) => this.ctx.storage.put(EXPORT_STATUS, status),
+			cancelled: () => this.cancelled(),
+			observe: async () => {
+				try {
+					const signal = AbortSignal.timeout(SETTLEMENT_READ_MS)
+					const response = await withTimeout(this.deployFetch(`http://container${DATABASE_EXPORT_PATH}`, { signal }), SETTLEMENT_READ_MS)
+					if (response.status === 404) return 'lost'
+					return databaseExportStatusSchema.parse(await response.json())
+				} catch {
+					return null
+				}
+			},
 			stop: () => this.runGate.fence(() => this.destroy()),
 		}
 	}

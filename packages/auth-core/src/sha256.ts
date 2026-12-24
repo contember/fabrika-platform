@@ -138,7 +138,15 @@ export class Sha256 {
 			const sigma1 = rotateRight(late, 17) ^ rotateRight(late, 19) ^ (late >>> 10)
 			schedule[index] = (schedule[index - 16] ?? 0) + sigma0 + (schedule[index - 7] ?? 0) + sigma1
 		}
-		let [a = 0, b = 0, c = 0, d = 0, e = 0, f = 0, g = 0, h = 0] = hash
+		// By index, not by iterator: the iterator took most of a dump's time, which hashes every row.
+		let a = hash[0] ?? 0
+		let b = hash[1] ?? 0
+		let c = hash[2] ?? 0
+		let d = hash[3] ?? 0
+		let e = hash[4] ?? 0
+		let f = hash[5] ?? 0
+		let g = hash[6] ?? 0
+		let h = hash[7] ?? 0
 		for (let index = 0; index < 64; index++) {
 			const sum1 = rotateRight(e, 6) ^ rotateRight(e, 11) ^ rotateRight(e, 25)
 			const choice = (e & f) ^ (~e & g)
@@ -155,9 +163,13 @@ export class Sha256 {
 			b = a
 			a = (first + second) >>> 0
 		}
-		const round = [a, b, c, d, e, f, g, h]
-		for (const [index, value] of round.entries()) {
-			hash[index] = (hash[index] ?? 0) + value
-		}
+		hash[0] = (hash[0] ?? 0) + a
+		hash[1] = (hash[1] ?? 0) + b
+		hash[2] = (hash[2] ?? 0) + c
+		hash[3] = (hash[3] ?? 0) + d
+		hash[4] = (hash[4] ?? 0) + e
+		hash[5] = (hash[5] ?? 0) + f
+		hash[6] = (hash[6] ?? 0) + g
+		hash[7] = (hash[7] ?? 0) + h
 	}
 }

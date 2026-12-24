@@ -5,7 +5,7 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { RunnerEnv, SpawnHandlers, SpawnResult, SpawnSpec } from '../runner'
-import { createServer } from '../server'
+import { createServer as serverOf } from '../server'
 import { createSpawner } from '../spawn'
 import { passthroughSandbox } from './helpers/sandbox'
 
@@ -15,6 +15,9 @@ import { passthroughSandbox } from './helpers/sandbox'
 // A real directory: the runner writes the executor's values file into it, beside the checkout.
 const WORKSPACE = mkdtempSync(join(tmpdir(), 'fabrika-runner-server-'))
 afterAll(() => rmSync(WORKSPACE, { recursive: true, force: true }))
+
+/** These tests drive runs only. */
+const createServer = (env: RunnerEnv) => serverOf(env, () => Promise.reject(new Error('no export here')))
 
 const job: CloudflareRunnerJob = {
 	runId: '0198c4a2-7b31-7e44-9a55-0b1c2d3e4f50',

@@ -52,6 +52,7 @@ that of a migration that committed and never booted.**
 | Kind              | Taken                                                                                                                        | Restorable                  |
 | ----------------- | ---------------------------------------------------------------------------------------------------------------------------- | --------------------------- |
 | Consistent backup | under `read-only` after the acknowledged drain, or from an `inspect` object; `closed` qualifies too, since it writes nothing | yes                         |
+| Consistent backup | from Cloudflare's export of the object at one bookmark, while the object serves and writes (§2, the second producer)         | yes                         |
 | Diagnostic export | while the object is `open`; each step reads what is committed then, so the dump mixes states. It is labelled fuzzy           | no: the importer refuses it |
 
 A consistent step carries the operation's generation. The object refuses it with ADR-0069's stale refusal when that is
@@ -59,7 +60,7 @@ not the published generation, and as `wrong_mode` while the object is `open`. A 
 The manifest records which kind a dump is (`consistent`). A diagnostic export is for an operator to read, never to
 restore.
 
-### 2. The producer
+### 2. The producers
 
 `POST /__fabrika/ops/export` runs one step per request, before boot:
 
@@ -182,6 +183,32 @@ read-only migration phase alike.
 
 An acyclic graph is always accepted, and so is a cycle of one table or several whose deferred columns are nullable,
 named by no `CHECK` and unreferenced.
+
+**The second producer: Cloudflare's export of an object at a bookmark.** The object is not asked and keeps writing.
+Cloudflare rebuilds its database from its own history of the object, as it was at a bookmark, and a container of the
+runner Worker turns the file into the dump of this section (`startExport` of the runner Worker,
+`packages/runner-container/src/export-job.ts`). It holds no checkout and runs no application code. Four steps, each of
+which fails the job:
+
+1. **Download** (`GET …/durable_objects/namespaces/<id>/export`) straight to the disk. 409 means the bookmark is not in
+   Cloudflare's storage yet, 429 and 503 that the account exports too much: they are asked again for 15 minutes.
+   **An export can end short behind a 200 and a clean end of the body**, so only the archive's own directory, sizes and
+   checksums prove it whole; a cut one is downloaded again, three times in all. A whole one still counts only with
+   `BOOKMARK.txt` naming the bookmark asked for and no `INCOMPLETE.txt`.
+2. **Check**: SQLite's `integrity_check` and `foreign_key_check`.
+3. **Dump**: `dumpSqliteFileTo` (`@fabrika/app/dump`) runs the exporter's own steps over the file inside one read
+   transaction, which stands for the barrier an object needs, and uploads each part before it reads the next. The
+   manifest names the object and the bookmark, and nothing downstream tells the two producers apart.
+4. **Parts**: each part's answer goes to `parts.json` beside the manifest, for Control's record.
+
+The database and its log are read together and never merged: merging would take the database's size on the disk once
+more. The container refuses a database its free disk does not hold one and a half times. The job has its own limit of two hours,
+not a deploy's 18 minutes, and its Durable Object ends it when the container hangs or is replaced.
+
+Measured on a synthetic object of 3.1 GB that kept writing (2026-12-24): three exports in a row were whole and exact at
+their bookmarks, downloaded into the runner's container in 32 to 78 seconds as 3.6 GB of database and log; a read over
+a slow line of 1 to 2 MB/s was cut both times. A fresh bookmark answered 409 for up to 82 seconds. No write was refused,
+and the longest pause between two commits was the same with and without an export.
 
 ### 3. Lossless values
 
