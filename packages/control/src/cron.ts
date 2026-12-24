@@ -67,7 +67,7 @@ export interface MaintenanceSummary {
 	githubLinkStates: number
 	/** `dev` workspace sandboxes parked after their idle period, sandboxes removed, and what failed. */
 	dev: DevMaintenanceSummary
-	/** Restores and orphaned migrations taken over, running backups carried on (ADR-0070 §8–§9). */
+	/** Restores and orphaned migrations taken over, daily backups carried on and started (ADR-0070 §8–§9). */
 	backups: BackupScheduleSummary
 	/** Workload keys renewed before expiry and handed to the running version without a deploy. */
 	workloadKeys: WorkloadKeyRotationSummary
@@ -237,11 +237,11 @@ export async function runMaintenance(env: Env, options: MaintenanceOptions = {})
 	}
 	// Last: a pass spends at most `BACKUP_PASS_MS` on dump requests, and what it leaves running the next pass continues.
 	const backups = options.backups === undefined
-		? { resumed: 0, continued: 0, succeeded: 0, failed: 0, unfinished: 0, skipped: 0, errored: 0 }
+		? { resumed: 0, continued: 0, started: 0, succeeded: 0, failed: 0, unfinished: 0, skipped: 0, errored: 0 }
 		: await options.backups()
-	if (backups.resumed > 0 || backups.continued > 0 || backups.errored > 0) {
+	if (backups.resumed > 0 || backups.continued > 0 || backups.started > 0 || backups.errored > 0) {
 		console.info(
-			`data operations: resumed=${backups.resumed} continued=${backups.continued} `
+			`data operations: resumed=${backups.resumed} continued=${backups.continued} started=${backups.started} `
 				+ `succeeded=${backups.succeeded} failed=${backups.failed} unfinished=${backups.unfinished} skipped=${backups.skipped} `
 				+ `errored=${backups.errored}`,
 		)

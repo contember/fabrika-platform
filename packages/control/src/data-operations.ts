@@ -78,6 +78,7 @@ import {
 	APPLICATION_CODE_UPDATE_DELAY_S,
 	isLeaseLoss,
 	isRefusalForGood,
+	type ProviderDatabaseExports,
 	type ProviderDumpUploads,
 	type ProviderFilesObject,
 	type ProviderFilesObjectHead,
@@ -86,13 +87,14 @@ import {
 	ProviderInvocationAbort,
 } from '@fabrika/provider-contract'
 import { z } from 'zod'
-import { isBundledMigration, type MigrationEntry, parseSnapshot } from './approval/snapshot'
+import { approvedProviderAccess, isBundledMigration, type MigrationEntry, parseSnapshot } from './approval/snapshot'
 import {
 	type ImportMismatch,
 	importsDumps,
 	importUploadEnds,
 	readBackupManifest,
 	readBackupTables,
+	readExportedDump,
 	readImportFilesKeys,
 	rowsBeyondMigrations,
 	sameLedger,
@@ -217,7 +219,7 @@ export interface OperationDeploys {
 }
 
 export interface DataOperationDeps {
-	repositories: Pick<ControlRepositories, 'dataOperations' | 'backups' | 'runs' | 'applicationObjects' | 'restores' | 'relocations'>
+	repositories: Pick<ControlRepositories, 'dataOperations' | 'backups' | 'registry' | 'runs' | 'applicationObjects' | 'restores' | 'relocations'>
 	lock: DeployLocks
 	leaseClock?: LeaseClock
 	ops: OpsTransport
@@ -233,6 +235,11 @@ export interface DataOperationDeps {
 	files?: ProviderFilesRelocation
 	/** Where an import's dump was uploaded, read back (ADR-0099); without it an import is refused, and one resumed stays interrupted. */
 	dumpUploads?: ProviderDumpUploads
+	/**
+	 * The provider's exports of an object that keeps writing (ADR-0070 §2); with them a `backup` operation restricts
+	 * nothing. They need `files` and `dumpUploads` too.
+	 */
+	databaseExports?: ProviderDatabaseExports
 	/** The wait between a restore's `arm` and its `verify`, and before it inspects the clone; real time by default. */
 	wait?: (ms: number, signal: AbortSignal) => Promise<void>
 	/**
@@ -301,6 +308,16 @@ export type DriveResult = 'succeeded' | 'failed' | 'interrupted' | 'paused' | 'l
  */
 export const BACKUP_FAILED_CODE = 'backup_failed'
 export const REHEARSAL_FAILED_CODE = 'rehearsal_failed'
+
+/** The code of a backup another operation of its environment took the place of; the schedule takes it again (ADR-0070 §8). */
+export const BACKUP_SUPERSEDED_CODE = 'superseded'
+/** The code of a backup beside serving traffic that came to no end Control could read in `EXPORTED_BACKUP_LIMIT_S`. */
+export const BACKUP_OVERDUE_CODE = 'overdue'
+/** Longer than an export job's own limit and the import of a large dump: past it, a backup nothing answers for has failed. */
+export const EXPORTED_BACKUP_LIMIT_S = 12 * 60 * 60
+/** The code of an exported backup whose job could not be started in `EXPORT_START_LIMIT_S`: it holds the only turn. */
+export const EXPORT_NOT_STARTED_CODE = 'export_not_started'
+export const EXPORT_START_LIMIT_S = 15 * 60
 
 /** A `backup` operation relies on a passed rehearsal at most this old instead of rehearsing itself. */
 export const REHEARSAL_INTERVAL_S = 30 * 24 * 60 * 60
@@ -639,17 +656,17 @@ export async function startMaintenance(deps: DataOperationDeps, input: StartMain
 export interface StartBackupInput {
 	readonly appId: string
 	readonly env: string
-	/** An opaque principal id (`runActor`): only a person or a key they let through starts one, never a schedule. */
+	/** An opaque principal id (`runActor`), or the schedule's. */
 	readonly actor: string
 	readonly held?: HeldOperation
 }
 
 /**
- * Record a consistent backup of the environment's object and its rehearsal (ADR-0070 §7, §8), which stops the
- * environment's writes: `read-only` at a fresh generation, the dump at that generation, `open` at a new one, then the
- * import into `rehearsal`. The maintenance pass owns it, so no request's lifetime bounds it, and nothing is restricted
- * before that pass drives it. A backup ends by opening the object, so it starts only on an environment its record
- * leaves open.
+ * Record a consistent backup of the environment's object and its rehearsal (ADR-0070 §7, §8). With the provider's
+ * exports the object stays open and keeps writing. Without them the backup stops its writes: `read-only` at a fresh
+ * generation, the dump at that generation, `open` at a new one. The import into `rehearsal` follows either way. The
+ * maintenance pass owns the operation, so no request's lifetime bounds it, and nothing happens before that pass drives
+ * it. It leaves the object open, so it starts only on an environment its record leaves open.
  */
 export async function startBackup(deps: DataOperationDeps, input: StartBackupInput): Promise<DataOperationOutcome> {
 	return await underLease(deps, input, async (driver) => {
@@ -664,8 +681,7 @@ export async function startBackup(deps: DataOperationDeps, input: StartBackupInp
 			appId: input.appId,
 			env: input.env,
 			kind: 'backup',
-			step: 'restrict',
-			targetMode: 'read-only',
+			...(deps.databaseExports === undefined ? { step: 'restrict', targetMode: 'read-only' } : { step: 'backup', targetMode: 'open' }),
 			generation,
 			actor: input.actor,
 		})
@@ -704,7 +720,7 @@ export async function startMigration(deps: DataOperationDeps, lease: Lease, inpu
 	// The rollback deploy is the operation's own recovery: without one, a failed migration could not recover.
 	if (input.recordsBookmark && deps.deploys === undefined) return { kind: 'refused', reason: 'no_deploys' }
 	const driver = new OperationDriver(deps, lease, input, input.deploy)
-	const latest = await latestOperation(deps, input)
+	const latest = await yielded(deps, driver, input)
 	if (latest?.state === 'running') return { kind: 'refused', reason: 'operation_running' }
 	if ((await recordedMaintenance(deps, input)) !== 'open') return { kind: 'refused', reason: 'not_open' }
 	lease.assertHeld()
@@ -760,7 +776,7 @@ export async function startRestore(deps: DataOperationDeps, input: StartRestoreI
 	return await underLease(deps, input, async (driver) => {
 		const chosen = 'backup' in input ? await driver.restorableBackup(input.backup, now) : null
 		if (typeof chosen === 'string') return { kind: 'refused', reason: chosen }
-		const latest = await latestOperation(deps, input)
+		const latest = await yielded(deps, driver, input)
 		if (latest?.state === 'running') return { kind: 'refused', reason: 'operation_running' }
 		if ((await recordedMaintenance(deps, input)) !== 'open') return { kind: 'refused', reason: 'not_open' }
 		if ((await redeployable(deps, input)) === null) return { kind: 'refused', reason: 'nothing_deployed' }
@@ -834,7 +850,7 @@ export async function startImport(deps: DataOperationDeps, input: StartImportInp
 	if (files === undefined || uploads === undefined) return { kind: 'refused', reason: 'no_uploads' }
 	return await underLease(deps, input, async (driver) => {
 		if (await input.isProtected()) return { kind: 'refused', reason: 'protected' }
-		const latest = await latestOperation(deps, input)
+		const latest = await yielded(deps, driver, input)
 		if (latest?.state === 'running') return { kind: 'refused', reason: 'operation_running' }
 		if ((await recordedMaintenance(deps, input)) !== 'open') return { kind: 'refused', reason: 'not_open' }
 		if ((await redeployable(deps, input)) === null) return { kind: 'refused', reason: 'nothing_deployed' }
@@ -894,7 +910,7 @@ export async function startRelocation(deps: DataOperationDeps, input: StartReloc
 	const hint = files.locationHint
 	if (hint === null) return { kind: 'refused', reason: 'no_location_hint' }
 	return await underLease(deps, input, async (driver) => {
-		const latest = await latestOperation(deps, input)
+		const latest = await yielded(deps, driver, input)
 		if (latest?.state === 'running') return { kind: 'refused', reason: 'operation_running' }
 		if ((await recordedMaintenance(deps, input)) !== 'open') return { kind: 'refused', reason: 'not_open' }
 		if ((await redeployable(deps, input)) === null) return { kind: 'refused', reason: 'nothing_deployed' }
@@ -994,7 +1010,8 @@ export interface StartRecoveryInput {
 /**
  * Recover an environment whose operation is stuck: under a fresh lease, read the object's published state, fence it at a
  * fresh generation, then resume the interrupted operation from its recorded step, open the object, or roll back and
- * open. Only a running operation resumes; a failed one can be opened past. A roll back and open recovers the bookmark
+ * open. Only a running operation resumes; a failed one can be opened past. A backup that runs while the environment
+ * serves is not stuck (`recoveryTarget`), and a recovery would close the object. A roll back and open recovers the bookmark
  * migration under the chain of recoveries that stopped on it, the environment's newest, once `rollbackOf` allows it.
  * A recovery that resumes a restore or a relocation is only recorded here, and the maintenance pass drives it; every
  * other one is driven in this call, and the pass carries on one this call left running.
@@ -1007,9 +1024,12 @@ export async function startRecovery(deps: DataOperationDeps, input: StartRecover
 		const recoverable = input.resolution === 'rollback'
 			? rollbackOf(interrupted) !== 'ineligible'
 				&& (await deps.repositories.dataOperations.latestBookmarkMigration(input.appId, input.env))?.id === interrupted.id
-			: interrupted.state === 'running' || (interrupted.state === 'failed' && input.resolution === 'open')
+			: (interrupted.state === 'running' && !servesMeanwhile(interrupted)) || (interrupted.state === 'failed' && input.resolution === 'open')
 		if (!recoverable) return { kind: 'refused', reason: 'not_recoverable' }
-		const latest = await latestOperation(deps, input)
+		// Nor is a recovery of such a backup resumed again: the first one goes on by itself.
+		if (input.resolution === 'resume' && servesMeanwhile(await driver.recovered(interrupted.id))) return { kind: 'refused', reason: 'not_recoverable' }
+		const newest = await latestOperation(deps, input)
+		const latest = newest?.id === interrupted.id ? newest : await yielded(deps, driver, input)
 		if (latest !== null && latest.id !== interrupted.id && latest.state === 'running') return { kind: 'refused', reason: 'operation_running' }
 		const generation = await deps.repositories.dataOperations.allocateGeneration(input.appId, input.env)
 		const created = await driver.create({
@@ -1052,21 +1072,41 @@ export async function advanceDataOperation(deps: DataOperationDeps, operationId:
 }
 
 /**
- * The mode Control's record leaves the environment in: `open` with no operation, the newest operation's target once it
- * succeeded, and `unsettled` while it runs or after it failed, when the object may hold any mode it was sent. A backup
- * that failed only after the object acknowledged `open` left it open, and so did a bookmark migration that failed
- * before it restricted anything. An operation the object's release did not serve changed nothing, so the one before it
- * decides.
+ * The mode Control's record leaves the environment in: `open` with no operation and during a backup that restricts
+ * nothing, the newest operation's target once it succeeded, and `unsettled` while any other runs or after it failed, when
+ * the object may hold any mode it was sent. A backup that failed only after the object acknowledged `open` left it open,
+ * and so did a bookmark migration that failed before it restricted anything. An operation the object's release did not
+ * serve changed nothing, so the one before it decides.
  */
 export async function recordedMaintenance(
 	deps: { repositories: Pick<ControlRepositories, 'dataOperations'> },
 	target: OpsTarget,
 ): Promise<OpsMode | 'unsettled'> {
 	const deciding = await decidingOperation(deps, target)
-	if (deciding === null) return 'open'
+	if (deciding === null || servesMeanwhile(deciding)) return 'open'
 	if (deciding.state === 'succeeded') return deciding.target_mode
 	if (deciding.state === 'failed' && failedOpen(deciding)) return 'open'
 	return 'unsettled'
+}
+
+/**
+ * Whether `operation` is a backup running while its environment serves: an exported one, or any once its object is open
+ * again and only the rehearsal is left. Nothing waits for one, and another operation takes its place (`yielded`).
+ */
+export function servesMeanwhile(operation: DataOperationRow): boolean {
+	return operation.kind === 'backup' && operation.state === 'running' && operation.target_mode === 'open'
+		&& (operation.step === 'backup' || operation.step === 'verify')
+}
+
+/**
+ * The environment's newest operation, once a backup that runs while the environment serves made way for the one about to
+ * start: a day's backup can be taken an hour later, and a deploy or a person must not wait for it.
+ */
+async function yielded(deps: DataOperationDeps, driver: OperationDriver, target: OpsTarget): Promise<DataOperationRow | null> {
+	const latest = await latestOperation(deps, target)
+	if (latest === null || !servesMeanwhile(latest)) return latest
+	await driver.yieldBackup(latest)
+	return await latestOperation(deps, target)
 }
 
 /**
@@ -1079,7 +1119,7 @@ export async function runningBackup(
 	target: OpsTarget,
 ): Promise<DataOperationRow | null> {
 	const deciding = await decidingOperation(deps, target)
-	return deciding?.state === 'running' && deciding.kind === 'backup' ? deciding : null
+	return deciding?.state === 'running' && deciding.kind === 'backup' && !servesMeanwhile(deciding) ? deciding : null
 }
 
 /** The newest operation that changed something, `null` when there is none. */
@@ -1183,7 +1223,7 @@ export async function recoveryTarget(
 ): Promise<RecoveryTarget | null> {
 	const records = deps.repositories.dataOperations
 	const newest = await latestOperation(deps, target)
-	if (newest === null || newest.state === 'succeeded') return null
+	if (newest === null || newest.state === 'succeeded' || servesMeanwhile(newest)) return null
 	let operation = newest
 	// A refusal by the rewind gate anywhere in the chain names the migration under it, whatever the chain recovers.
 	let gated = gateRefused(operation)
@@ -1222,7 +1262,7 @@ async function latestOperation(
 
 /** A stuck operation is recovered, never overtaken; and an object Control cannot reach gets no record. */
 async function refuseStart(deps: DataOperationDeps, driver: OperationDriver, target: OpsTarget): Promise<DataOperationOutcome | null> {
-	const latest = await latestOperation(deps, target)
+	const latest = await yielded(deps, driver, target)
 	if (latest?.state === 'running') return { kind: 'refused', reason: 'operation_running' }
 	const probe = await driver.inspect()
 	return probe.kind === 'ok' ? null : { kind: 'refused', reason: probe.reason }
@@ -1724,7 +1764,8 @@ class OperationDriver {
 		let row = await this.require(id)
 		if (row.state !== 'running') return row.state
 		// A successor first fences out every request its predecessor sent; a recovery that has not reconciled sent none.
-		if (successor && row.step !== 'reconcile') {
+		// An exported backup sent the object nothing a successor would have to fence out.
+		if (successor && row.step !== 'reconcile' && !(row.step === 'backup' && servesMeanwhile(row))) {
 			// A fence at `open` publishes `open`, so the binding is checked before it as the step itself does (ADR-0070 §12).
 			if (row.step === 'open' && (await this.checksBinding(row))) {
 				const files = this.deps.files
@@ -1748,6 +1789,9 @@ class OperationDriver {
 				// At `resume` that is the resumed operation's own successor fence, in the modes its step holds; the mode the
 				// recovery copied when it entered `resume` may be one that operation left since (`open` before a restore froze
 				// the original), and publishing it would open what that step keeps frozen.
+				fenced = { kind: 'acked', row }
+			} else if (servesMeanwhile(row)) {
+				// Only the rehearsal is left, which fences its own object; a fence here would refuse writes the application has begun.
 				fenced = { kind: 'acked', row }
 			} else {
 				fenced = await this.publish(row, row.target_mode)
@@ -1867,10 +1911,12 @@ class OperationDriver {
 	}
 
 	/**
-	 * A backup: `restrict` publishes `read-only`; `backup` takes the dump at that generation; `open` publishes a new one,
-	 * and fails the operation when the dump failed; `verify` rehearses the dump in `rehearsal`. The backup record holds
-	 * each step's progress, so a successor carries on from it, and only one backup is ever recorded. Each terminal
-	 * outcome of the backup is written with the operation's step, and a step that finds it already written sends nothing.
+	 * A backup of an object that keeps writing starts at `backup` with the object `open`, and `verify` follows it
+	 * (`exportedDump`). Any other: `restrict` publishes `read-only`; `backup` takes the dump at that generation; `open`
+	 * publishes a new one, and fails the operation when the dump failed; `verify` rehearses the dump in `rehearsal`. The
+	 * backup record holds each step's progress, so a successor carries on from it, and only one backup is ever recorded.
+	 * Each terminal outcome of the backup is written with the operation's step, and a step that finds it already written
+	 * sends nothing.
 	 */
 	private async backupStep(row: DataOperationRow): Promise<Step> {
 		const backup = await this.backupOf(row)
@@ -1886,6 +1932,16 @@ class OperationDriver {
 				return { kind: 'next', row: await this.advance(published.row, { step: 'backup' }) }
 			}
 			case 'backup': {
+				if (servesMeanwhile(row)) {
+					const exported = await this.exportedDump(backup)
+					if (exported.kind === 'paused' || exported.kind === 'interrupted') return { kind: 'done', result: exported.kind }
+					if (exported.kind === 'failed') {
+						// A release that does not serve the bookmark changed nothing: the operation before decides.
+						const code = exported.code === NOT_SERVED_CODE ? NOT_SERVED_CODE : BACKUP_FAILED_CODE
+						return await this.failed(row, code, failedBackup(backup, exported.code))
+					}
+					return { kind: 'next', row: await this.advance(row, { step: 'verify', generation: await this.allocate() }) }
+				}
 				// A failed dump still reopens the object before the operation fails.
 				if (backup.state !== 'running') return await reopen()
 				const dumped = await this.dump(row, backup)
@@ -1911,6 +1967,9 @@ class OperationDriver {
 						return { kind: 'done', result: 'succeeded' }
 					}
 					const rehearsed = await this.rehearse(row, backup)
+					if (rehearsed.kind === 'interrupted' && servesMeanwhile(row) && this.overdue(backup)) {
+						return await this.failed(row, REHEARSAL_FAILED_CODE, { backupId: backup.id, outcome: 'rehearsal_failed', code: BACKUP_OVERDUE_CODE })
+					}
 					if (rehearsed.kind === 'paused' || rehearsed.kind === 'interrupted') return { kind: 'done', result: rehearsed.kind }
 					if (rehearsed.kind === 'failed') {
 						return await this.failed(row, REHEARSAL_FAILED_CODE, { backupId: backup.id, outcome: 'rehearsal_failed', code: rehearsed.code })
@@ -3408,6 +3467,106 @@ class OperationDriver {
 			await this.backups.completed(backup.id, { sizeBytes, parts: uploaded.length, tables }, this.lease.fence()),
 		)
 		return { kind: 'ok', value: null }
+	}
+
+	/**
+	 * The consistent dump of an object that keeps writing (ADR-0070 §2): the object answers its bookmark, by a diagnostic
+	 * `begin` whose upload stays unused, and the provider's job makes the dump of it. A pass starts the job or asks how it
+	 * stands and leaves; the pass that finds it done records the parts, once the manifest describes them.
+	 */
+	private async exportedDump(start: BackupRow): Promise<DataResult<null>> {
+		let backup = start
+		if (backup.state !== 'running') return { kind: 'failed', code: backup.error_code ?? BACKUP_OVERDUE_CODE }
+		if (backup.parts !== null) return { kind: 'ok', value: null }
+		const { databaseExports: exports, files, dumpUploads: uploads } = this.deps
+		if (exports === undefined || files === undefined || uploads === undefined) return { kind: 'interrupted' }
+		const unanswered: DataStop = this.overdue(backup) ? { kind: 'failed', code: BACKUP_OVERDUE_CODE } : { kind: 'interrupted' }
+		const unstarted: DataStop = this.olderThan(backup, EXPORT_START_LIMIT_S)
+			? { kind: 'failed', code: EXPORT_NOT_STARTED_CODE }
+			: { kind: 'interrupted' }
+		if (backup.bookmark === null) {
+			const { object, dump_id: dump } = backup
+			const begun = await this.exportStep({ object, generation: null, consistent: false, dump, step: 'begin' })
+			if (begun.kind === 'interrupted') return unstarted
+			if (begun.kind !== 'ok') return begun
+			if (begun.value.step !== 'begin') return invalidAnswer()
+			this.lease.assertWritten(await this.backups.begun(backup.id, begun.value, this.lease.fence()))
+			backup = await this.requireBackup(backup.id)
+		}
+		const { bookmark, object, dump_id: dump } = backup
+		if (bookmark === null) throw new Error('a begun backup lost its bookmark')
+		const bucket = files.bucketName(this.target, await recordedFilesLocation(this.deps, this.target))
+		if (bucket === null) return { kind: 'failed', code: 'no_files_bucket' }
+		const status = await this.outside(() => exports.status(dump))
+		if (status.kind !== 'ok') return unanswered
+		if (status.value === null) {
+			const started = await this.startExport(exports, { object, dump, bookmark, bucket })
+			return started ? { kind: 'paused' } : unstarted
+		}
+		if (status.value.state === 'failed') return { kind: 'failed', code: status.value.code }
+		if (status.value.state === 'running') return this.overdue(backup) ? unanswered : { kind: 'paused' }
+		const read = await this.outside(() => readExportedDump(uploads, bucket, exports.partsKey({ object, dump }), { object, dump }, this.lease.signal))
+		if (read.kind !== 'ok') return unanswered
+		if (read.value === null) return invalidAnswer()
+		const { manifest, parts } = read.value
+		const uploaded = parts.map((ack) => ack.uploaded)
+		const tables = parts.flatMap((ack) => ack.tables)
+		if (!describes(manifest, backup, bookmark, uploaded, tables)) return invalidAnswer()
+		// A pass that died here recorded a prefix of the same answers.
+		const recorded = (await this.backups.parts(backup.id)).length
+		for (const ack of parts.slice(recorded)) {
+			this.lease.assertWritten(await this.backups.addPart(backup.id, ack.uploaded.part, JSON.stringify(ack), this.lease.fence()))
+		}
+		const sizeBytes = uploaded.reduce((sum, part) => sum + part.size, 0)
+		this.lease.assertWritten(await this.backups.completed(backup.id, { sizeBytes, parts: uploaded.length, tables }, this.lease.fence()))
+		return { kind: 'ok', value: null }
+	}
+
+	private overdue(backup: BackupRow): boolean {
+		return this.olderThan(backup, EXPORTED_BACKUP_LIMIT_S)
+	}
+
+	private olderThan(backup: BackupRow, seconds: number): boolean {
+		return backup.created_at <= Math.floor(this.now() / 1000) - seconds
+	}
+
+	private async startExport(
+		exports: ProviderDatabaseExports,
+		source: { readonly object: string; readonly dump: string; readonly bookmark: string; readonly bucket: string },
+	): Promise<boolean> {
+		const probe = await this.inspect(source.object)
+		const row = await this.deps.repositories.registry.getAppEnv(this.target.appId, this.target.env)
+		const access = row === null ? undefined : approvedProviderAccess(row).access
+		if (probe.kind !== 'ok' || access === undefined) return false
+		const input = { ...source, target: this.target, databaseBytes: probe.value.view.database.sizeBytes, contractDigest: access.contractDigest }
+		return (await this.outside(() => exports.start(input, this.lease.signal))).kind === 'ok'
+	}
+
+	/** A call of the provider about a job that runs apart: any failure leaves the step to a later pass. */
+	private async outside<T>(call: () => Promise<T>): Promise<{ readonly kind: 'ok'; readonly value: T } | { readonly kind: 'interrupted' }> {
+		this.lease.assertHeld()
+		try {
+			const value = await call()
+			this.lease.assertHeld()
+			return { kind: 'ok', value }
+		} catch (error) {
+			this.lease.assertHeld()
+			// The name only: the message may quote a request.
+			console.warn(
+				`data operations: ${this.target.appId}/${this.target.env}: the export's provider failed (${
+					error instanceof Error ? error.name : 'unknown error'
+				})`,
+			)
+			return { kind: 'interrupted' }
+		}
+	}
+
+	/** End a backup that runs while the environment serves, for another operation; its job is stopped, best effort. */
+	async yieldBackup(row: DataOperationRow): Promise<void> {
+		const backup = await this.backupOf(row)
+		await this.failed(row, BACKUP_FAILED_CODE, failedBackup(backup, BACKUP_SUPERSEDED_CODE))
+		const exports = this.deps.databaseExports
+		if (exports !== undefined && backup.bookmark !== null && backup.parts === null) await this.outside(() => exports.stop(backup.dump_id))
 	}
 
 	/**

@@ -797,7 +797,9 @@ fails if that stops being true — it is the guard, not documentation of one.
   `mailTemplateProblems` refuses another one, a text without `{{actionUrl}}`, a subject that names `{{actionUrl}}` (the
   token never goes into a header), is not one line or has no words besides placeholders, and an `html` that
   `mailHtmlTokens` refuses or that has no `<a href="{{actionUrl}}">`, at the build, in the checker and at IAM's
-  reconcile, and `messageTemplateFor` checks a stored row again and falls back to the catalog for one it refuses, and
+  reconcile. The build and the checker also refuse words that join `{{actionUrl}}` to other characters or name an address
+  other than `{{appUrl}}` or a mailbox; the reconcile admits those (`mailTemplateFormProblems`, ADR-0062).
+  `messageTemplateFor` checks a stored row against the whole rule and falls back to the catalog for one it refuses, and
   for one that names `{{appUrl}}` while the app has no registered return origin (`landingUrl`). IAM builds the action
   URL; the text carries every value as is, the subject with control characters collapsed and cut to the sender's
   `MAX_EMAIL_SUBJECT_LENGTH`. Without `html` the HTML part is IAM's: the escaped text as paragraphs and the catalog's

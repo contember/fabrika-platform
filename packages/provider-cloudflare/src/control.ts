@@ -42,6 +42,7 @@ import {
 // `./runner` is this module: keep every import here clear of `oblaka-iac`, which the runner packages
 // cannot typecheck (they do not relax the two strict flags the raw TS needs).
 import { updateObjectsNow } from './code-update'
+import { createCloudflareDatabaseExports, type DatabaseExportRunner } from './database-export-control'
 import { createCloudflareDumpUploads } from './dump-uploads'
 import { environmentRemains } from './environment-remains'
 import { createCloudflareFilesRelocation } from './files-relocation'
@@ -62,6 +63,7 @@ import { cloudflareAuthoring } from './workspace-authoring'
 
 export * from './build-manifest'
 export * from './database-export'
+export type { DatabaseExportRunner } from './database-export-control'
 export { createR2DumpBucket } from './dump-bucket'
 export { NAME_PREFIX_ENV, parseNamePrefix } from './platform-names'
 export * from './runner-protocol'
@@ -265,6 +267,8 @@ export interface InstallationDeployment extends AppEnvironment {
 }
 
 export interface CloudflareControlOptions {
+	/** The runner Worker's database exports; absent, no environment takes a backup while it writes. */
+	readonly databaseExports?: DatabaseExportRunner
 	readonly accountId: string
 	readonly apiToken: string
 	readonly runnerKey: string
@@ -570,6 +574,9 @@ export const createCloudflareControlProvider = (options: CloudflareControlOption
 	},
 	filesRelocation: createCloudflareFilesRelocation({ ...cloudflareApi(options), locationHint: options.locationHint }),
 	dumpUploads: createCloudflareDumpUploads(cloudflareApi(options)),
+	...(options.databaseExports === undefined
+		? {}
+		: { databaseExports: createCloudflareDatabaseExports(cloudflareApi(options), options.databaseExports) }),
 	applicationRoot: (source) => checkoutRelativeDirectory(source.workerDir),
 	applicationDialect: 'sqlite',
 	source: CLOUDFLARE_SOURCE,

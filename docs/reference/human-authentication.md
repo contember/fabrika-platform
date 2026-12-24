@@ -549,6 +549,23 @@ escaped. `{{appUrl}}` is built at send time from the application's first
 registered return origin; a template that names it while no origin is registered
 is sent in IAM's wording ([ADR-0019](../decisions/0019-portable-outbound-email.md)).
 
+The words follow one rule (`mailTemplateProblems`), in the text and in the HTML
+body, with its character references read and inline elements ignored:
+
+- `{{actionUrl}}` stands on its own: a space, a line break or the end of the
+  text on each side, no bracket, quote or full stop.
+- No other address is named: no `//`, no `host.tld` with or without a scheme or
+  a path, no IPv4 address. `{{appUrl}}`, also with a path after it, and an
+  e-mail address of letters, digits and `._%+-` are allowed. A character that is
+  not seen, or a named character reference the rule does not know, may stand
+  around an e-mail address, not inside it. A full stop without a space after it reads as an
+  address. The subject follows this point too.
+
+The build and the checker refuse a template that breaks the rule and say what to
+change. IAM's reconcile and Control still read a contract published with one, so
+an unchanged application keeps deploying and rolling back, and IAM sends that
+message in its own wording.
+
 ## Membership invitations
 
 An application invites an address to a membership role through IAM's
