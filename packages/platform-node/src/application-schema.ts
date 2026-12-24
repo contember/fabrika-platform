@@ -20,6 +20,16 @@ export function applicationDatabaseSchema(appId: string): string {
 	return `app_${appId.replaceAll('-', '_')}`
 }
 
+/**
+ * A session of the standby slot holds its retirement back while it is not idle (a query running, or a transaction
+ * open, however long ago it began), or when it started or went idle within this window, whenever it started relative
+ * to the move: an edge that still holds the old config serves through pooled connections it may have opened before
+ * the move, and each query it runs moves `state_change` into the window. A session idle for longer carries no traffic,
+ * and Postgres would keep it working after the retirement anyway (`NOLOGIN` ends no session).
+ * Runtime-neutral, so the deployer names it in its messages without loading the driver.
+ */
+export const RETIRE_ACTIVITY_WINDOW_MS = 15 * 60_000
+
 /** The prefixes of one environment's roles: the migration role, the runtime role's two slots (ADR-0065 §10). */
 export const ENVIRONMENT_ROLE_PREFIXES = { migration: 'mig_', runtime: 'dml_', standby: 'dm2_' } as const
 /** The longest application-id part of an environment's role name: a prefix + it + `_` + the scope hash stay within 63 bytes. */

@@ -14,7 +14,7 @@ import type {
 	RuntimeSlotRefusal,
 	StandbyRetirement,
 } from '@fabrika/platform-node'
-import { environmentDatabaseRoleNames } from '@fabrika/platform-node/sql'
+import { environmentDatabaseRoleNames, RETIRE_ACTIVITY_WINDOW_MS } from '@fabrika/platform-node/sql'
 import { findHyperdriveConfig, passwordForms, writeHyperdriveConfig } from './database'
 import type { WorkerSecretsOptions } from './worker-secrets'
 
@@ -260,8 +260,6 @@ const retireStatement = (role: string): string => `ALTER ROLE ${role} NOLOGIN PA
 const terminateSessions = (role: string): string => `SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE usename = '${role}';`
 /** A time of the database's clock, as the run shows it. */
 const atDatabaseTime = (ms: number): string => `${new Date(ms).toISOString()} (the database's clock)`
-/** How long a session of the old slot counts as active (`RETIRE_ACTIVITY_WINDOW_MS` of `@fabrika/platform-node`, which this module loads lazily). */
-const RETIRE_ACTIVITY_WINDOW_MS = 15 * 60_000
 
 /**
  * The `retire-database-role` step, right after `provision-database`: the runtime slot the Hyperdrive config left in an

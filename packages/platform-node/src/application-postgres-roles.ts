@@ -1,6 +1,7 @@
 import type { SqlDatabase } from '@fabrika/platform'
 import { createHmac } from 'node:crypto'
 import { acquireMigrationLock } from './application-postgres-grants'
+import { RETIRE_ACTIVITY_WINDOW_MS } from './application-schema'
 import { PostgresMigrationError } from './postgres-migration-error'
 import { scramVerifier } from './scram'
 
@@ -377,14 +378,7 @@ export type StandbyRetirement =
 	| { readonly state: 'waiting'; readonly role: string; readonly reason: 'recent'; readonly remainingMs: number; readonly retireAt: number }
 	| { readonly state: 'waiting'; readonly role: string; readonly reason: 'sessions'; readonly sessions: number }
 
-/**
- * A session of the standby slot holds its retirement back while it is not idle (a query running, or a transaction
- * open, however long ago it began), or when it started or went idle within this window, whenever it started relative
- * to the move: an edge that still holds the old config serves through pooled connections it may have opened before
- * the move, and each query it runs moves `state_change` into the window. A session idle for longer carries no traffic,
- * and Postgres would keep it working after the retirement anyway (`NOLOGIN` ends no session).
- */
-export const RETIRE_ACTIVITY_WINDOW_MS = 15 * 60_000
+export { RETIRE_ACTIVITY_WINDOW_MS }
 
 /**
  * Ends the standby slot's login once the pooler has served `roles.runtime` long enough: `NOLOGIN` and no password, so a

@@ -1350,8 +1350,7 @@ export class ControlRegistryRepository {
 	}
 
 	/** Whether a live lease holds the environment, or with `env` omitted any environment of the app. */
-	/** Whether a run or another operation holds the lease of the environment, or of any environment of the application. */
-	async anyLeaseHeld(appId: string, env?: string): Promise<boolean> {
+	private async anyLeaseHeld(appId: string, env?: string): Promise<boolean> {
 		const keys = env === undefined ? (await this.listAppEnvs(appId)).map((row) => runLeaseKey(row.app_id, row.env)) : [runLeaseKey(appId, env)]
 		for (const key of keys) {
 			const row = await this.d1.prepare('SELECT 1 AS held FROM deploy_locks WHERE lock_key = ? AND expires_at > ?').bind(key, Date.now()).first()
