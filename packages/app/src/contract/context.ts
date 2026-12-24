@@ -25,6 +25,7 @@ import type { StoredFilesHandle, StoredFilesReadHandle } from '../files/handle'
 import type { AppCapability, Ref, Within } from '../implement/capability'
 import type { ApplicationDirectory, LinkIssuing, MemberDirectory, MemberLookup, MemberManagement } from '../implement/membership'
 import type { AppPrincipal, PrincipalOf, PublicPrincipal, ServicePrincipal } from '../implement/principal'
+import type { MemberSignOut, SelfSignOut, SignOutFinishing } from '../implement/sign-outs'
 import type { TerminalIdentification } from '../implement/terminals'
 import type { AgentContext, CapabilityOf, ConnectCall, LiveSession, RequestContext } from '../implement/types'
 import type { WebhookDelivery, WebhookPrincipal } from '../implement/webhook'
@@ -56,7 +57,7 @@ export interface KitTypes {
 	/** The dimension definitions as written, for `ctx.members`. */
 	readonly dimensions: unknown
 	/** The actions of the application's own people, as written; `never` when the vocabulary declares none. */
-	readonly members: { readonly manage: string; readonly list: string }
+	readonly members: { readonly manage: string; readonly list: string; readonly signOut?: string }
 	/** Whether the vocabulary declares `terminal: { identify }`, which gives `ctx.terminals`. */
 	readonly terminal: boolean
 	/** Whether the vocabulary declares `notifications: true`, which gives a writing site `ctx.notify`. */
@@ -620,6 +621,18 @@ export type WebhooksContext<Bs> = [Bs] extends [never]
 export type SessionContext<Se> = [Se] extends [never]
 	? { readonly session: Unavailable<"declare session: 'live' on this procedure to read the caller's session"> }
 	: { readonly session: LiveSession }
+
+/**
+ * `ctx.signOuts` of a site that declares `signsOut` (ADR-0104 §6): a procedure starts the sign-out of its caller
+ * (`'self'`) or of one of the application's people (`'members'`), a job finishes what IAM did not answer (`'finish'`).
+ */
+export type SignOutsContext<So> = [So] extends [never] ? {
+		readonly signOuts: Unavailable<"declare signsOut on this site to end a person's sessions: 'self' or 'members' on a mutation, 'finish' on a job">
+	}
+	: [So] extends ['self'] ? { readonly signOuts: SelfSignOut }
+	: [So] extends ['members'] ? { readonly signOuts: MemberSignOut }
+	: [So] extends ['finish'] ? { readonly signOuts: SignOutFinishing }
+	: { readonly signOuts: Unavailable<'signsOut is one reach, as a literal'> }
 
 /** A link procedure acts on the one object its key is bound to. */
 export type LinkContext<

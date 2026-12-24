@@ -28,8 +28,8 @@ export interface ContractDeclaration<S> {
 	readonly displayName?: string
 	/** Message kind → locale → template; `buildArtifact` refuses an unknown kind or locale and a bad template. */
 	readonly mail?: Readonly<Record<string, Readonly<Record<string, MailTemplate>>>>
-	/** The actions that manage and list the application's own people. */
-	readonly members?: { readonly manage: string; readonly list: string }
+	/** The actions that manage and list the application's own people, and the one that signs one of them out everywhere. */
+	readonly members?: { readonly manage: string; readonly list: string; readonly signOut?: string }
 	/** `'labels'` only; `buildArtifact` refuses another value, and refuses it without `members`. */
 	readonly directory?: string
 	/** The identification page of a terminal; `buildArtifact` refuses a path a public SPA mount does not serve. */
@@ -96,6 +96,7 @@ export const DECLARED_FIELDS = [
 	'egress',
 	'clientCertificates',
 	'services',
+	'signsOut',
 ] as const
 
 /**
@@ -113,7 +114,7 @@ export function kitUnknownOptions(options: object, builder: Builder): string[] {
 
 /**
  * The reach a site of the staged kit declares, as written (`sql`, `unscoped`, `connect`, `issues`, `mailer`, `kicks`, `binds`, `signs`, `egress`,
- * `clientCertificates`, `services`): only the fields
+ * `clientCertificates`, `services`, `signsOut`): only the fields
  * its options carry. Unchecked here: the static reader copies what the source holds, and `buildArtifact` parses it.
  */
 export interface DeclaredDeclaration {
@@ -128,6 +129,7 @@ export interface DeclaredDeclaration {
 	readonly egress?: unknown
 	readonly clientCertificates?: unknown
 	readonly services?: unknown
+	readonly signsOut?: unknown
 }
 
 /** The declared fields of a kit site's options, each one only when the options carry it. */
@@ -144,6 +146,7 @@ export function declaredOf(options: DeclaredDeclaration): DeclaredDeclaration {
 		...(options.egress === undefined ? {} : { egress: options.egress }),
 		...(options.clientCertificates === undefined ? {} : { clientCertificates: options.clientCertificates }),
 		...(options.services === undefined ? {} : { services: options.services }),
+		...(options.signsOut === undefined ? {} : { signsOut: options.signsOut }),
 	}
 }
 

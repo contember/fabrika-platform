@@ -93,6 +93,7 @@ function refusePeople(
 	if (artifact.members !== undefined) {
 		refuse('members.manage', [artifact.members.manage], asked)
 		refuse('members.list', [artifact.members.list], asked)
+		if (artifact.members.signOut !== undefined) refuse('members.signOut', [artifact.members.signOut], asked)
 	}
 	for (const [name, dimension] of Object.entries(artifact.dimensions)) {
 		if (dimension.members !== null) {

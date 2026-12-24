@@ -159,6 +159,7 @@ import {
 import { pushSubscriptions } from './push-subscriptions'
 import { frameworkSideOf, type ProvisionalBinding, register } from './registry'
 import { requestReceipts } from './request-receipts'
+import { signOutRequests } from './sign-out-requests'
 import type { ScopeTerms, ScopeTest, ScopeUse } from './sql'
 import { storedFiles, storedFilesMetadata } from './stored-files'
 import { type TablePolicies, tablePolicies } from './tables'
@@ -3525,6 +3526,7 @@ export function scoped<DB, P>(tables: Tables<DB, P>): ScopedDatabase<DB, P> {
 			receipts: requestReceipts(),
 			push: pushSubscriptions(),
 			notifications: notifications(),
+			signOuts: signOutRequests(),
 		}),
 		data: dataAccess({
 			models,

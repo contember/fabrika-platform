@@ -23,6 +23,7 @@ import {
 	NOTIFICATIONS_TABLE,
 	PUSH_SUBSCRIPTIONS_TABLE,
 	REQUEST_RECEIPTS_TABLE,
+	SIGN_OUTS_TABLE,
 	WEBHOOK_BINDINGS_TABLE,
 	WEBHOOK_DELIVERIES_TABLE,
 } from './migrations'
@@ -251,6 +252,21 @@ CREATE TABLE ${NOTIFICATIONS_TABLE} (
 ) STRICT;
 CREATE INDEX ${NOTIFICATIONS_TABLE}_principal ON ${NOTIFICATIONS_TABLE} (principal, id);
 CREATE INDEX ${NOTIFICATIONS_TABLE}_created_at ON ${NOTIFICATIONS_TABLE} (created_at);
+`,
+	}),
+	Object.freeze({
+		name: '0011_sign_outs.sql',
+		sql: `-- A person's request to end the sessions of one of the application's people (ADR-0104 §6); see the Postgres bundle's 0017.
+CREATE TABLE ${SIGN_OUTS_TABLE} (
+	id TEXT PRIMARY KEY,
+	principal_id TEXT NOT NULL,
+	requested_by TEXT NOT NULL,
+	requested_at INTEGER NOT NULL,
+	confirmed_at INTEGER,
+	refused TEXT,
+	CONSTRAINT ${SIGN_OUTS_TABLE}_outcome CHECK (confirmed_at IS NULL OR refused IS NULL)
+) STRICT;
+CREATE INDEX ${SIGN_OUTS_TABLE}_requested_at ON ${SIGN_OUTS_TABLE} (requested_at);
 `,
 	}),
 ])

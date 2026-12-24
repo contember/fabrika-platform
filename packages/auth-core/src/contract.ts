@@ -3,6 +3,7 @@
 
 import type { Locale } from './locale'
 import type { MailTemplates } from './mail'
+import type { SignOutReach } from './membership'
 import type { DeclaredEgress } from './public-egress'
 import type { DimensionValue } from './scope-values'
 import type { TerminalArtifact } from './terminal'
@@ -74,10 +75,11 @@ export interface ContractArtifact extends EndpointTable {
 	readonly mail?: MailTemplates
 	/**
 	 * The application's own people, every holder of one of its roles: `manage` held globally administers its global roles in
-	 * IAM's console, `list` held globally reads its member directory (`ctx.members` of an `app` endpoint of that action).
+	 * IAM's console, `list` held globally reads its member directory (`ctx.members` of an `app` endpoint of that action),
+	 * and `signOut` held globally, only where declared, ends another person's sessions (`signsOut: 'members'`, ADR-0104 §6).
 	 * Absent unless declared, so the digest stays.
 	 */
-	readonly members?: { readonly manage: string; readonly list: string }
+	readonly members?: { readonly manage: string; readonly list: string; readonly signOut?: string }
 	/** `labels`: the application's directory shows labels to `members.list` holders. Absent unless declared, so digests stay. */
 	readonly directory?: 'labels'
 	/**
@@ -1004,6 +1006,11 @@ export interface DeclaredReach {
 	 * declared, so the digest stays.
 	 */
 	readonly clientCertificates?: Readonly<Record<string, ClientCertificateVariables>>
+	/**
+	 * What this site may do about ending a person's sessions in the whole installation (`ctx.signOuts`, ADR-0104 §6).
+	 * Absent unless declared, so the digest stays.
+	 */
+	readonly signsOut?: SignOutReach
 	/**
 	 * A public procedure's workload actions, sorted: all its handler holds, through the key Control issues for the
 	 * endpoint (`contractWorkloads`). Present only on a public procedure's entry, so every other digest stays.

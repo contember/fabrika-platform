@@ -35,6 +35,8 @@ import { contract as scopedContract } from '../../../app/src/__tests__/fixtures/
 import { tables as scopedTables } from '../../../app/src/__tests__/fixtures/scoped-notes/src/db/tables'
 import { contract as organizationsContract } from '../../../app/src/__tests__/fixtures/scoped-organizations/fabrika.contract'
 import { tables as organizationsTables } from '../../../app/src/__tests__/fixtures/scoped-organizations/src/db/tables'
+import { contract as signOutsContract } from '../../../app/src/__tests__/fixtures/sign-outs/fabrika.contract'
+import { tables as signOutsTables } from '../../../app/src/__tests__/fixtures/sign-outs/src/db/tables'
 import { contract as visitorIntakeContract } from '../../../app/src/__tests__/fixtures/visitor-intake/fabrika.contract'
 import { tables as visitorIntakeTables } from '../../../app/src/__tests__/fixtures/visitor-intake/src/db/tables'
 import { contract as kitContract } from '../../../app/src/__tests__/kit-fixture/fabrika.contract'
@@ -151,6 +153,11 @@ const fixtures: readonly Fixture[] = [
 		name: '@fabrika/app live-session (procedures only a live session reaches, read from source)',
 		root: join(APP_TESTS, 'fixtures', 'live-session'),
 		evaluated: () => compileContract(liveSessionContract, {}),
+	},
+	{
+		name: "@fabrika/app sign-outs (procedures that end a person's sessions and the job that finishes them, read from source)",
+		root: join(APP_TESTS, 'fixtures', 'sign-outs'),
+		evaluated: () => compileContract(signOutsContract, signOutsTables),
 	},
 	{
 		name: '@fabrika/app scoped-notes (src/db/tables.ts read from source)',

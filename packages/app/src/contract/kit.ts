@@ -17,6 +17,7 @@ import type {
 	RelayContext,
 	RelayStepContext,
 	ServicesContext,
+	SignOutsContext,
 	SqlMode,
 	TokensContext,
 	WebhookKitContext,
@@ -119,7 +120,19 @@ export type KitOf<V, Ix, Imp extends KitImports, Tk extends TokenPurposes = Reco
 	}
 	: never
 
-export type CronOptions<Acts, S, U, Is, Ix extends AnyDbIndex, M = never, Ks = never, Sg = never, Purposes extends string = never, Sv = never> =
+export type CronOptions<
+	Acts,
+	S,
+	U,
+	Is,
+	Ix extends AnyDbIndex,
+	M = never,
+	Ks = never,
+	Sg = never,
+	Purposes extends string = never,
+	Sv = never,
+	So = never,
+> =
 	& Owned<'kind' | 'schedule'>
 	& { readonly actions: Acts; readonly limits?: JobLimitsOption; readonly retries?: number }
 	& DeclaredFields<S, U, never, Is, Ix>
@@ -128,6 +141,12 @@ export type CronOptions<Acts, S, U, Is, Ix extends AnyDbIndex, M = never, Ks = n
 	& SignsField<Sg, Purposes>
 	& JobEgressField
 	& ServicesField<Sv>
+	& FinishesField<So>
+
+/** `signsOut: 'finish'`: the job asks IAM again for a sign-out it did not answer, inferred and then required (ADR-0104 §6). */
+type FinishesField<So> =
+	& { readonly signsOut?: So }
+	& ([So] extends [never] ? unknown : { readonly signsOut: So })
 
 /** The mail transport a job reaches, inferred from its optional field and then required, like a declared field. */
 type MailerField<M> =
@@ -150,10 +169,13 @@ export interface CronBuilder<
 	Ks = never,
 	Sg = never,
 	Sv = never,
+	So = never,
 > {
 	handle(
 		handler: (
-			args: { readonly ctx: JobKitContext<K, Acts, D> & KickContext<Ks> & TokensContext<K, Sg> & ServicesContext<Sv> },
+			args: {
+				readonly ctx: JobKitContext<K, Acts, D> & KickContext<Ks> & TokensContext<K, Sg> & ServicesContext<Sv> & SignOutsContext<So>
+			},
 		) => void | Promise<void>,
 	): KitCronJob<Acts, D>
 }
@@ -344,10 +366,11 @@ export interface App<K extends KitTypes> {
 		const Ks extends readonly string[] = never,
 		const Sg extends readonly string[] = never,
 		const Sv extends readonly string[] = never,
+		const So extends 'finish' = never,
 	>(
 		schedule: string,
-		options: CronOptions<Acts, S, U, Is, K['index'], M, Ks, Sg, keyof K['tokens'] & string, Sv>,
-	): CronBuilder<K, Acts[number], Declared<S, U, never, Is, M>, Ks, Sg, Sv>
+		options: CronOptions<Acts, S, U, Is, K['index'], M, Ks, Sg, keyof K['tokens'] & string, Sv, So>,
+	): CronBuilder<K, Acts[number], Declared<S, U, never, Is, M>, Ks, Sg, Sv, So>
 	/**
 	 * A webhook whose deliveries `scheme` verifies, bound per value of `boundTo` or once for the application (`'app'`);
 	 * the contract mounts it by name.
