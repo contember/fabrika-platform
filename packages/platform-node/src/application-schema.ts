@@ -19,3 +19,46 @@ export function applicationDatabaseSchema(appId: string): string {
 	validateApplicationId(appId)
 	return `app_${appId.replaceAll('-', '_')}`
 }
+
+/** The prefixes of one environment's roles: the migration role, the runtime role's two slots (ADR-0065 §10). */
+export const ENVIRONMENT_ROLE_PREFIXES = { migration: 'mig_', runtime: 'dml_', standby: 'dm2_' } as const
+/** The longest application-id part of an environment's role name: a prefix + it + `_` + the scope hash stay within 63 bytes. */
+const ENVIRONMENT_ROLE_SLUG_LENGTH = 48
+/** The scope hash's hex characters: its first 40 bits. */
+export const ENVIRONMENT_ROLE_HASH_LENGTH = 10
+
+/** One environment's schema and role names. */
+export interface EnvironmentDatabaseRoleNames {
+	readonly schema: string
+	readonly migration: string
+	/** The first runtime slot, `dml_…`: every environment's runtime role until a credential rotation moves it. */
+	readonly runtime: string
+	/** The second runtime slot, `dm2_…`, which a rotation of the provisioning credential moves the Hyperdrive config to. */
+	readonly standby: string
+}
+
+/** What the environment's role hash is taken over: the application id and the scope. */
+export const environmentRoleHashInput = (appId: string, scope: string): string => `fabrika-db-environment:${appId}\n${scope}`
+
+/** The environment's names from the hex SHA-256 of `environmentRoleHashInput`, cut to `ENVIRONMENT_ROLE_HASH_LENGTH`. */
+export function environmentRoleNames(appId: string, hash: string): EnvironmentDatabaseRoleNames {
+	const schema = applicationDatabaseSchema(appId)
+	const slug = schema.slice('app_'.length, 'app_'.length + ENVIRONMENT_ROLE_SLUG_LENGTH)
+	const tail = `${slug}_${hash.slice(0, ENVIRONMENT_ROLE_HASH_LENGTH)}`
+	return {
+		schema,
+		migration: `${ENVIRONMENT_ROLE_PREFIXES.migration}${tail}`,
+		runtime: `${ENVIRONMENT_ROLE_PREFIXES.runtime}${tail}`,
+		standby: `${ENVIRONMENT_ROLE_PREFIXES.standby}${tail}`,
+	}
+}
+
+/**
+ * `environmentDatabaseRoles` of `@fabrika/platform-node` over Web Crypto, for a runtime without `node:crypto` (Control's
+ * Worker naming what an environment's removal leaves in the operator's database).
+ */
+export async function environmentDatabaseRoleNames(appId: string, scope: string): Promise<EnvironmentDatabaseRoleNames> {
+	if (scope === '' || scope.length > 255) throw new PostgresMigrationError('Invalid environment role scope: 1 to 255 characters')
+	const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(environmentRoleHashInput(appId, scope))))
+	return environmentRoleNames(appId, Array.from(digest, (byte) => byte.toString(16).padStart(2, '0')).join(''))
+}

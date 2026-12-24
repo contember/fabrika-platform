@@ -10,6 +10,7 @@ import type {
 	PostgresMigration,
 	ProvisionApplicationDatabaseInput,
 	ProvisionedApplicationDatabase,
+	RuntimeSlotRefusal,
 } from '@fabrika/platform-node'
 import { findHyperdriveConfig, passwordForms, writeHyperdriveConfig } from './database'
 import type { WorkerSecretsOptions } from './worker-secrets'
@@ -19,6 +20,17 @@ export interface DatabaseProvisioner {
 	provision(input: ProvisionApplicationDatabaseInput): Promise<ProvisionedApplicationDatabase>
 	/** The `*.sql` files of a bundle directory, as data, never through a link (`readApplicationMigrationFiles`). */
 	readMigrations(directory: string): Promise<readonly PostgresMigration[]>
+	/** Ends the login of the runtime slot other than the one the config holds (`retireApplicationStandby`); answers it, or null. */
+	retire(input: RetireStandbyInput): Promise<string | null>
+}
+
+/** What `retire` needs: the provisioning credential and the slot the Hyperdrive config was written with. */
+export interface RetireStandbyInput {
+	readonly provisioningUrl: string
+	readonly provisioningSecret: string
+	readonly appId: string
+	readonly roleScope: string
+	readonly runtimeRole: string
 }
 
 /**
@@ -43,6 +55,16 @@ export const platformDatabaseProvisioner: DatabaseProvisioner = {
 			return platform.readApplicationMigrationFiles(directory)
 		} catch (error) {
 			throw new Error(`provision-database: ${error instanceof platform.PostgresMigrationError ? error.message : 'the bundle migrations cannot be read'}`)
+		}
+	},
+	retire: async (input) => {
+		const platform = await import('@fabrika/platform-node')
+		try {
+			return await platform.retireApplicationStandby(input)
+		} catch (error) {
+			if (error instanceof platform.PostgresMigrationError) throw new Error(`retire-database-role: ${error.message}`)
+			const code: unknown = typeof error === 'object' && error !== null ? Reflect.get(error, 'errno') : undefined
+			throw new Error(`retire-database-role: the standby runtime role could not be retired${typeof code === 'string' ? ` (SQLSTATE ${code})` : ''}`)
 		}
 	},
 }
@@ -112,24 +134,30 @@ const recorded = async (
 	return migrations
 }
 
+/** What `provision-database` wrote: the Hyperdrive config's id and the runtime slot it logs in as. */
+export interface ProvisionedDatabase {
+	readonly id: string
+	readonly runtimeRole: string
+}
+
 /**
- * Provision the environment's database and write its Hyperdrive config; answers the config's id, or null on a dry run.
+ * Provision the environment's database and write its Hyperdrive config; answers the config's id and the runtime slot it
+ * was written with, or null on a dry run.
  *
- * The password order is chosen so that Hyperdrive never holds a password the runtime role does not have:
+ * The order is chosen so that Hyperdrive never holds a password its role does not have:
  *
- * - No config of that name yet: nothing reaches the database through Hyperdrive, so the runtime role's password is reset
- *   to the derived one (`reset`) and the config is created with it. This is also the environment's first provisioning:
- *   an existing schema without its marker is refused, not adopted.
- * - A config exists: the role keeps its password (`keep`). The derived password changes only when the provisioning
- *   credential's does, so on every ordinary deploy it is current, and the PUT carries the password the role already has.
- *   When it is not current (the provisioning credential was rotated), neither order is safe: setting the role's
- *   password first leaves the running config dead until the PUT lands, and a PUT first leaves it dead until the role
- *   is set (or fails outright, if Hyperdrive checks the origin). The deploy is refused instead, before it writes
- *   anything: `provisionApplicationDatabase` checks the runtime role's login (after the marker and the roles' use in
- *   another database) before any migration or password change, so the database, the role and the config stay as they
- *   were. Rotating the provisioning credential is not supported yet.
+ * - No config of that name yet: nothing reaches the database through Hyperdrive, so the first runtime slot's password is
+ *   reset to the derived one (`reset`) and the config is created with it. This is also the environment's first
+ *   provisioning: an existing schema without its marker is refused, not adopted.
+ * - A config exists (`keep`): the runtime role has two slots, `dml_…` and `dm2_…`, and no slot that may log in has its
+ *   password changed. On an ordinary deploy the slot the config holds logs in with the derived password, and the PUT
+ *   carries what it already has. When the provisioning credential was rotated, no slot does: the other slot gets the new
+ *   derived password and the same grants, and the PUT moves the config to it, so the running Worker goes from one working
+ *   password to another. The slot it left keeps logging in until `retire-database-role`, after `deploy-worker`, ends it.
+ *   Every case `provisionApplicationDatabase` cannot tell from a rotation (a password changed in the database, a slot
+ *   set `NOLOGIN`, a rotation interrupted by another credential) is refused before anything is written.
  */
-export const provisionDatabase = async (input: ProvisionDatabaseInput): Promise<string | null> => {
+export const provisionDatabase = async (input: ProvisionDatabaseInput): Promise<ProvisionedDatabase | null> => {
 	const { name, secret, log, signal } = input
 	if (input.dryRun) {
 		log(`  [dry-run] would migrate the Postgres database over the provisioning URL in \`${secret}\` (the bundle's migrations)`)
@@ -161,20 +189,75 @@ export const provisionDatabase = async (input: ProvisionDatabaseInput): Promise<
 		framework: { bundle: FRAMEWORK_MIGRATION_BUNDLE, migrations: framework },
 		runtimePassword: existing === null ? 'reset' : 'keep',
 	})
-	if (!provisioned.runtimePasswordCurrent) {
-		throw new Error(
-			`provision-database: the runtime role no longer logs in with the password derived from the provisioning credential in \`${secret}\`: either that credential changed since the Hyperdrive config \`${name}\` was written, or the role's password was changed in the database (a role may always change its own); nothing was migrated or changed. If the credential changed, put the previous one back in \`${secret}\`. Otherwise, or to move to the new credential, delete the Hyperdrive config \`${name}\` and deploy again: the deploy provisions it as the first time and resets both roles' passwords (the application cannot reach the database in between); docs/reference/cloudflare-platform.md has both recoveries`,
-		)
-	}
+	if (provisioned.state === 'refused') throw new Error(slotRefusal(provisioned.reason, provisioned.roles, secret, name))
 	log(
 		provisioned.applied.length === 0
 			? `  the Postgres database ${provisioned.schema} is up to date`
 			: `  applied to ${provisioned.schema}: ${provisioned.applied.join(', ')}`,
 	)
+	if (provisioned.rotated) {
+		log(
+			`  the provisioning credential in \`${secret}\` changed: the runtime role ${provisioned.runtime.user} now holds the password it derives, and the Hyperdrive config moves to it; the role it leaves logs in until the Worker is deployed`,
+		)
+	}
 	signal.throwIfAborted()
 	const id = await writeHyperdriveConfig(input.api, { name, existing, origin: originOf(provisioned.runtime) }, signal)
-	log(`  ${existing === null ? 'created' : 'updated'} the Hyperdrive config ${name} (${id}), caching disabled`)
-	return id
+	log(`  ${existing === null ? 'created' : 'updated'} the Hyperdrive config ${name} (${id}) over ${provisioned.runtime.user}, caching disabled`)
+	return { id, runtimeRole: provisioned.runtime.user }
+}
+
+/** Why a deploy stopped before it wrote anything, and how the operator goes on. Names roles, the secret and the config, never a value. */
+const slotRefusal = (reason: RuntimeSlotRefusal, roles: readonly string[], secret: string, name: string): string => {
+	const listed = roles.join(' and ')
+	const tail = 'nothing was migrated or changed; docs/reference/cloudflare-platform.md has the recoveries'
+	switch (reason) {
+		case 'password-changed':
+			return `provision-database: the runtime role ${listed} no longer logs in with the password derived from the provisioning credential in \`${secret}\`, while the migration role still does: the credential is the one the last deploy used, and the role's password was changed in the database (a role may always change its own). The Worker cannot reach the database either. Set the role's password back to the derived one, or delete the Hyperdrive config \`${name}\` and deploy again, which provisions it as the first time and resets the passwords; ${tail}`
+		case 'login-disabled':
+			return `provision-database: the runtime role ${listed} of the environment may not log in (NOLOGIN), so the deploy would hand Hyperdrive a role that cannot connect. If the login was disabled on purpose, deploy once it is enabled again (\`ALTER ROLE … LOGIN\` with the provisioning credential); ${tail}`
+		case 'rotation-interrupted':
+			return `provision-database: both runtime roles ${listed} log in and neither with the password the provisioning credential in \`${secret}\` derives: a rotation of that credential did not finish before it changed again, so which role the Hyperdrive config \`${name}\` holds cannot be told. Put the credential of the unfinished rotation back in \`${secret}\` and deploy, then change it; ${tail}`
+	}
+}
+
+/**
+ * The `retire-database-role` step: after `deploy-worker`, the runtime slot the Hyperdrive config no longer holds stops
+ * logging in (`NOLOGIN`, no password), so a rotated provisioning credential's old derived password opens nothing. Runs
+ * on every deploy of a Postgres environment and changes nothing when that slot cannot log in already; a failed deploy
+ * leaves it to the next one that succeeds.
+ */
+export const retireDatabaseStandby = async (input: {
+	readonly appId: string
+	readonly roleScope: string
+	readonly secret: string
+	readonly provisioningUrl: string | undefined
+	readonly runtimeRole: string | null
+	readonly provisioner: DatabaseProvisioner
+	readonly dryRun: boolean
+	readonly signal: AbortSignal
+	readonly log: (line: string) => void
+}): Promise<void> => {
+	if (input.dryRun) {
+		input.log('  [dry-run] would end the login of the runtime role the Hyperdrive config does not hold')
+		return
+	}
+	const url = input.provisioningUrl
+	if (url === undefined || url === '' || input.runtimeRole === null) {
+		throw new Error('retire-database-role: no Hyperdrive config was written for the database; `provision-database` runs first')
+	}
+	input.signal.throwIfAborted()
+	const retired = await input.provisioner.retire({
+		provisioningUrl: url,
+		provisioningSecret: input.secret,
+		appId: input.appId,
+		roleScope: input.roleScope,
+		runtimeRole: input.runtimeRole,
+	})
+	input.log(
+		retired === null
+			? `  only ${input.runtimeRole} logs in`
+			: `  ${retired} no longer logs in; ${input.runtimeRole}, which the Hyperdrive config holds, does`,
+	)
 }
 
 const originOf = (runtime: ApplicationRuntimeCredential) => ({

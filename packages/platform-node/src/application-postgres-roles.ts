@@ -12,13 +12,37 @@ export interface ApplicationDatabaseRoles {
 	readonly migration: string
 	/** `run_<id>`: DML on the schema's tables except the migration ledger, and nothing else. */
 	readonly runtime: string
+	/**
+	 * An environment's second runtime slot (`environmentDatabaseRoles`), granted as `runtime` is and logging in only while
+	 * a rotation of the provisioning credential moves the pooler from one slot to the other. Absent for an application's
+	 * family (Zerops), which has one runtime role.
+	 */
+	readonly standby?: string
 }
 
-/** `app_`/`run_`: an application's family (Zerops); `mig_`/`dml_`: one environment's (`environmentDatabaseRoles`). */
-const ROLE_NAME = /^(?:app|run|mig|dml)_[a-z0-9_]{1,59}$/
+/** The roles with `runtime` and `standby` swapped when `active` names the standby slot: the slot a provisioning writes for. */
+export function withActiveRuntime(roles: ApplicationDatabaseRoles, active: string): ApplicationDatabaseRoles {
+	if (active === roles.runtime) return roles
+	if (roles.standby === undefined || active !== roles.standby) throw new PostgresMigrationError(`${active} is no runtime slot of ${roles.schema}`)
+	return { ...roles, runtime: roles.standby, standby: roles.runtime }
+}
+
+/** The family as three names for an `IN (?, ?, ?)`: the runtime role stands in for an absent standby slot. */
+const familyOf3 = (roles: ApplicationDatabaseRoles): readonly [string, string, string] => [
+	roles.migration,
+	roles.runtime,
+	roles.standby ?? roles.runtime,
+]
+
+/** Every role of the family: the migration role, the runtime role and, for an environment, the standby slot. */
+const familyOf = (roles: ApplicationDatabaseRoles): readonly string[] =>
+	roles.standby === undefined ? [roles.migration, roles.runtime] : [roles.migration, roles.runtime, roles.standby]
+
+/** `app_`/`run_`: an application's family (Zerops); `mig_`/`dml_`/`dm2_`: one environment's (`environmentDatabaseRoles`). */
+const ROLE_NAME = /^(?:app|run|mig|dml|dm2)_[a-z0-9_]{1,59}$/
 
 function validateRoles(roles: ApplicationDatabaseRoles): void {
-	for (const name of [roles.schema, roles.migration, roles.runtime]) {
+	for (const name of [roles.schema, ...familyOf(roles)]) {
 		if (!ROLE_NAME.test(name)) throw new PostgresMigrationError(`Invalid application database role or schema: ${name}`)
 	}
 }
@@ -63,8 +87,9 @@ export interface PostgresRoleProvisioningOptions {
 	readonly environment?: { readonly marker: string; readonly first: boolean }
 	/**
 	 * `reset` (the default) sets both roles' passwords to their derived values. `keep` leaves an existing runtime role's
-	 * password as it is, so a caller that hands the password to a connection pooler (Hyperdrive) changes it only when it
-	 * chooses (`setPostgresRuntimePassword`). A runtime role created here gets its derived password either way.
+	 * password as it is, for a caller that hands the password to a connection pooler (Hyperdrive) and has checked that the
+	 * role logs in with it. A runtime role created here gets its derived password either way. The standby slot's password
+	 * and login are never changed here: it may be the slot the pooler still uses (`retirePostgresStandby`).
 	 */
 	readonly runtimePassword?: 'reset' | 'keep'
 }
@@ -112,17 +137,32 @@ interface SchemaRow {
 	readonly marker: string | null
 }
 
+/** Whether a role of the family exists, and whether it may log in. */
+export interface FamilyRoleState {
+	readonly login: boolean
+}
+
+/** What `inspectSchemaAndRoles` read: the schema, and each role of the family that exists. */
+export interface SchemaAndRoles {
+	readonly schema: SchemaRow | null
+	readonly migration: FamilyRoleState | null
+	readonly runtime: FamilyRoleState | null
+	/** Null also for a family without a standby slot. */
+	readonly standby: FamilyRoleState | null
+}
+
 /**
  * What a provisioning reads before it writes anything, over the provisioning credential's session (its `search_path`
  * already `pg_catalog`): the schema with its owner and marker, the marker checked against the environment's, and, for an
- * environment's own roles, that neither role is used in another database of the cluster. Answers whether the runtime
- * role exists. Writes nothing, so a caller may run it before it decides to write.
+ * environment's own roles, that no role is used in another database of the cluster and that the provisioning role may
+ * administer every one that exists. Answers which roles exist and which may log in. Writes nothing, so a caller may run
+ * it before it decides to write.
  */
 export async function inspectSchemaAndRoles(
 	admin: SqlDatabase,
 	roles: ApplicationDatabaseRoles,
 	environment: PostgresRoleProvisioningOptions['environment'],
-): Promise<{ readonly schema: SchemaRow | null; readonly runtimeExists: boolean }> {
+): Promise<SchemaAndRoles> {
 	validateRoles(roles)
 	const marker = environment === undefined ? undefined : validateEnvironmentMarker(environment.marker)
 	const schema = await admin.prepare(
@@ -131,9 +171,35 @@ export async function inspectSchemaAndRoles(
 	if (schema !== null && marker !== undefined && environment !== undefined) {
 		checkEnvironmentMarker(roles.schema, schema.marker, marker, environment.first)
 	}
-	if (environment !== undefined) await verifyOneDatabase(admin, roles)
-	const runtime = await admin.prepare('SELECT true AS present FROM pg_roles WHERE rolname = ?').bind(roles.runtime).first()
-	return { schema, runtimeExists: runtime !== null }
+	if (environment !== undefined) {
+		await verifyOneDatabase(admin, roles)
+		await verifyAdministered(admin, roles)
+	}
+	const { results } = await admin.prepare('SELECT rolname, rolcanlogin FROM pg_roles WHERE rolname IN (?, ?, ?)').bind(...familyOf3(roles)).all<
+		{ rolname: string; rolcanlogin: boolean }
+	>()
+	const state = (name: string | undefined): FamilyRoleState | null => {
+		const row = results.find((role) => role.rolname === name)
+		return row === undefined ? null : { login: row.rolcanlogin }
+	}
+	return { schema, migration: state(roles.migration), runtime: state(roles.runtime), standby: state(roles.standby) }
+}
+
+/**
+ * Postgres 16 lets a CREATEROLE role alter only the roles it holds ADMIN on, which it gets for the roles it creates.
+ * A provisioning credential of another role than the one that created the environment's roles (a rotation to a new
+ * user) is refused here, before anything is written, naming the grant that lets it take them over.
+ */
+async function verifyAdministered(admin: SqlDatabase, roles: ApplicationDatabaseRoles): Promise<void> {
+	const { results } = await admin.prepare(`
+		SELECT rolname FROM pg_roles
+			WHERE rolname IN (?, ?, ?) AND NOT pg_has_role(current_user, oid, 'MEMBER WITH ADMIN OPTION')
+			ORDER BY 1`).bind(...familyOf3(roles)).all<{ rolname: string }>()
+	if (results.length === 0) return
+	const names = results.map((role) => role.rolname).join(', ')
+	throw new PostgresMigrationError(
+		`the provisioning credential's role holds no ADMIN option on the environment's database roles ${names}, so it cannot change them: another role created them. Nothing was changed. Grant them to it first, as the role that created them or a superuser: GRANT ${names} TO <provisioning role> WITH ADMIN OPTION`,
+	)
 }
 
 /**
@@ -150,8 +216,8 @@ async function verifyOneDatabase(admin: SqlDatabase, roles: ApplicationDatabaseR
 			FROM pg_shdepend s
 			JOIN pg_roles r ON r.oid = s.refobjid
 			JOIN pg_database d ON d.oid = CASE WHEN s.dbid = 0 AND s.classid = 'pg_database'::regclass THEN s.objid ELSE s.dbid END
-			WHERE s.refclassid = 'pg_authid'::regclass AND r.rolname IN (?, ?) AND d.datname <> current_database()
-			ORDER BY 1, 2`).bind(roles.migration, roles.runtime).all<{ role: string; database: string }>()
+			WHERE s.refclassid = 'pg_authid'::regclass AND r.rolname IN (?, ?, ?) AND d.datname <> current_database()
+			ORDER BY 1, 2`).bind(...familyOf3(roles)).all<{ role: string; database: string }>()
 	if (results.length === 0) return
 	const held = results.map((row) => `${row.role} in database ${row.database}`).join(', ')
 	throw new PostgresMigrationError(
@@ -204,10 +270,16 @@ export async function provisionPostgresRoles(
 		const { schema } = await inspectSchemaAndRoles(admin, roles, options.environment)
 		const database = await admin.prepare('SELECT quote_ident(current_database()) AS name').first<{ name: string }>()
 		if (database === null) throw new PostgresMigrationError('the provisioning session names no current database')
-		for (const role of [roles.migration, roles.runtime]) {
+		// The runtime slot first and the migration role last: a provisioning interrupted after it set a rotated runtime
+		// slot's password leaves that slot logging in with the new credential, which the retried deploy then finds current.
+		const order = roles.standby === undefined ? [roles.runtime, roles.migration] : [roles.runtime, roles.standby, roles.migration]
+		for (const role of order) {
 			const exists = await admin.prepare('SELECT true AS present FROM pg_roles WHERE rolname = ?').bind(role).first()
 			// Defaults are NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS; `verifyRoles` holds an existing role to them.
-			if (exists === null) {
+			if (role === roles.standby) {
+				// Created without a password and unable to log in, so it is granted as the runtime role is from the start.
+				if (exists === null) await admin.prepare(`CREATE ROLE ${role} NOLOGIN NOINHERIT`).run()
+			} else if (exists === null) {
 				const verifier = scramVerifier(derivedPassword(password, role))
 				await admin.prepare(`CREATE ROLE ${role} LOGIN NOINHERIT PASSWORD '${verifier}'`).run()
 			} else if (role === roles.runtime && options.runtimePassword === 'keep') {
@@ -217,11 +289,11 @@ export async function provisionPostgresRoles(
 				await admin.prepare(`ALTER ROLE ${role} WITH LOGIN PASSWORD '${verifier}'`).run()
 			}
 			// A role may set its own session defaults, for every database (`ALTER ROLE CURRENT_USER SET …`) or for this one
-			// (`… IN DATABASE`), which overrides the first; each deploy starts it clean of both. The runtime role's one default
+			// (`… IN DATABASE`), which overrides the first; each deploy starts it clean of both. A runtime slot's one default
 			// is its schema: through Hyperdrive, which documents no startup parameters, the role's default is the only
 			// search_path the data layer gets. Resets and set run in one transaction, so no session starts in between without it.
 			const reset = [admin.prepare(`ALTER ROLE ${role} RESET ALL`), admin.prepare(`ALTER ROLE ${role} IN DATABASE ${database.name} RESET ALL`)]
-			await admin.batch(role === roles.runtime ? [...reset, admin.prepare(`ALTER ROLE ${role} SET search_path TO ${roles.schema}`)] : reset)
+			await admin.batch(role === roles.migration ? reset : [...reset, admin.prepare(`ALTER ROLE ${role} SET search_path TO ${roles.schema}`)])
 		}
 		// A CREATEROLE role holds only ADMIN on a role it created; creating a schema for it needs SET (Postgres 16).
 		if (!self.rolsuper) await admin.prepare(`GRANT ${roles.migration} TO CURRENT_USER`).run()
@@ -248,25 +320,25 @@ export async function provisionPostgresRoles(
 }
 
 /**
- * Sets the runtime role's password to its derived value, under the application's migration lock: the second half of
- * `provisionPostgresRoles(…, { runtimePassword: 'keep' })`, for a caller that orders it against handing the password on.
+ * Ends the standby slot's login once the pooler moved to `roles.runtime` (a successful deploy wrote it there): `NOLOGIN`
+ * and no password, so a later `LOGIN` alone does not revive the credential it had. Sessions it already holds run on;
+ * Postgres ends none. Answers whether it changed the slot: false when it could not log in already, or does not exist.
  */
-export async function setPostgresRuntimePassword(
+export async function retirePostgresStandby(
 	admin: SqlDatabase,
-	provisioningUrl: string,
 	roles: ApplicationDatabaseRoles,
 	lock: { readonly key: number; readonly timeoutMs: number },
-): Promise<void> {
+): Promise<boolean> {
 	validateRoles(roles)
-	const { password } = provisioningCredential(provisioningUrl)
+	const standby = roles.standby
+	if (standby === undefined) return false
 	await admin.prepare('SET search_path TO pg_catalog, pg_temp').run()
 	await acquireMigrationLock(admin, lock.key, lock.timeoutMs, roles.schema)
 	try {
-		const exists = await admin.prepare('SELECT true AS present FROM pg_roles WHERE rolname = ?').bind(roles.runtime).first()
-		if (exists === null) {
-			throw new PostgresMigrationError(`the database role ${roles.runtime} does not exist; provision the application's database first`)
-		}
-		await admin.prepare(`ALTER ROLE ${roles.runtime} WITH PASSWORD '${scramVerifier(derivedPassword(password, roles.runtime))}'`).run()
+		const row = await admin.prepare('SELECT rolcanlogin FROM pg_roles WHERE rolname = ?').bind(standby).first<{ rolcanlogin: boolean }>()
+		if (row === null || !row.rolcanlogin) return false
+		await admin.prepare(`ALTER ROLE ${standby} WITH NOLOGIN PASSWORD NULL`).run()
+		return true
 	} finally {
 		await admin.prepare(`SELECT pg_advisory_unlock(${lock.key})`).run()
 	}
@@ -282,7 +354,7 @@ async function verifyRoles(admin: SqlDatabase, roles: ApplicationDatabaseRoles):
 			(SELECT string_agg(pg_get_userbyid(m.roleid), ', ' ORDER BY pg_get_userbyid(m.roleid)) FROM pg_auth_members m WHERE m.member = r.oid) AS memberships,
 			has_database_privilege(r.oid, current_database(), 'CREATE') AS creates_schemas,
 			(SELECT string_agg(n.nspname, ', ' ORDER BY n.nspname) FROM pg_namespace n WHERE has_schema_privilege(r.oid, n.oid, 'CREATE')) AS creates_in
-		FROM pg_roles r WHERE r.rolname IN (?, ?)`).bind(roles.migration, roles.runtime).all<RoleReach>()
+		FROM pg_roles r WHERE r.rolname IN (?, ?, ?)`).bind(...familyOf3(roles)).all<RoleReach>()
 	const problems: string[] = []
 	for (const role of results) {
 		const subject = `the database role ${role.rolname}`
@@ -294,7 +366,8 @@ async function verifyRoles(admin: SqlDatabase, roles: ApplicationDatabaseRoles):
 			problems.push(`${subject} may create objects in ${role.creates_in ?? 'no schema'} (allowed: ${allowed ?? 'none'})`)
 		}
 	}
-	if (results.length !== 2) problems.push(`the database roles ${roles.migration} and ${roles.runtime} do not both exist`)
+	const family = familyOf(roles)
+	if (results.length !== family.length) problems.push(`the database roles ${family.join(', ')} do not all exist`)
 	if (problems.length > 0) {
 		throw new PostgresMigrationError(
 			`${problems.join('; ')}; the deploy stops until it is undone, because these roles bound what the application's SQL may do (ADR-0017)`,
@@ -316,7 +389,7 @@ interface ForeignGrant {
  */
 async function verifyForeignReach(admin: SqlDatabase, roles: ApplicationDatabaseRoles): Promise<void> {
 	const { results } = await admin.prepare(`
-		WITH family AS (SELECT oid, rolname FROM pg_roles WHERE rolname IN (?, ?)),
+		WITH family AS (SELECT oid, rolname FROM pg_roles WHERE rolname IN (?, ?, ?)),
 			own AS (SELECT oid FROM pg_namespace WHERE nspname = ?),
 			objects (rank, object, owner, acl) AS (
 				SELECT 1, 'schema ' || quote_ident(nspname), nspowner, nspacl FROM pg_namespace WHERE oid NOT IN (SELECT oid FROM own)
@@ -337,19 +410,19 @@ async function verifyForeignReach(admin: SqlDatabase, roles: ApplicationDatabase
 			GROUP BY f.rolname, o.rank, o.object
 		UNION ALL
 		SELECT f.rolname, o.object, 'OWNER' FROM objects o JOIN family f ON f.oid = o.owner WHERE o.rank NOT IN (6, 7)
-		ORDER BY 1, 2`).bind(roles.migration, roles.runtime, roles.schema).all<ForeignGrant>()
+		ORDER BY 1, 2`).bind(...familyOf3(roles), roles.schema).all<ForeignGrant>()
 	const problems: string[] = []
-	for (const role of [roles.migration, roles.runtime]) {
+	for (const role of familyOf(roles)) {
 		const held = results.filter((grant) => grant.role === role).map((grant) => `${grant.object} (${grant.privileges})`)
 		if (held.length > 0) problems.push(`the database role ${role} holds privileges outside its schema: ${held.join(', ')}`)
 	}
 	const { results: definers } = await admin.prepare(`
 		SELECT p.oid::regprocedure::text AS routine, pg_get_userbyid(p.proowner) AS owner FROM pg_proc p
 			WHERE p.prosecdef AND p.pronamespace NOT IN ('pg_catalog'::regnamespace, 'information_schema'::regnamespace)
-				AND p.proowner NOT IN (SELECT oid FROM pg_roles WHERE rolname IN (?, ?))
-				AND EXISTS (SELECT 1 FROM pg_roles r WHERE r.rolname IN (?, ?)
+				AND p.proowner NOT IN (SELECT oid FROM pg_roles WHERE rolname IN (?, ?, ?))
+				AND EXISTS (SELECT 1 FROM pg_roles r WHERE r.rolname IN (?, ?, ?)
 					AND has_schema_privilege(r.oid, p.pronamespace, 'USAGE') AND has_function_privilege(r.oid, p.oid, 'EXECUTE'))
-			ORDER BY 1`).bind(roles.migration, roles.runtime, roles.migration, roles.runtime).all<{ routine: string; owner: string }>()
+			ORDER BY 1`).bind(...familyOf3(roles), ...familyOf3(roles)).all<{ routine: string; owner: string }>()
 	for (const definer of definers) {
 		problems.push(
 			`the SECURITY DEFINER function ${definer.routine} runs as ${definer.owner} and the application's roles may call it; revoke EXECUTE on it from PUBLIC or drop it`,
@@ -363,7 +436,7 @@ async function verifyForeignReach(admin: SqlDatabase, roles: ApplicationDatabase
 export const quotedIdentifier = (name: string): string => `"${name.replaceAll('"', '""')}"`
 
 /**
- * Drops the schema and both roles: for throwaway test databases only. The schema is dropped as its owner, which a
+ * Drops the schema and every role of the family: for throwaway test databases only. The schema is dropped as its owner, which a
  * CREATEROLE provisioning credential may become (`provisionPostgresRoles` granted it the migration role).
  */
 export async function dropPostgresRoles(admin: SqlDatabase, roles: ApplicationDatabaseRoles): Promise<void> {
@@ -379,5 +452,5 @@ export async function dropPostgresRoles(admin: SqlDatabase, roles: ApplicationDa
 	if (migration !== null) {
 		await admin.batch([admin.prepare(`SET LOCAL ROLE ${roles.migration}`), admin.prepare(`DROP OWNED BY ${roles.migration}`)])
 	}
-	await admin.prepare(`DROP ROLE IF EXISTS ${roles.runtime}, ${roles.migration}`).run()
+	await admin.prepare(`DROP ROLE IF EXISTS ${[...familyOf(roles)].reverse().join(', ')}`).run()
 }

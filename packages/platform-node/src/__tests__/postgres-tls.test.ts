@@ -13,13 +13,8 @@ import { describe, expect, test } from 'bun:test'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { applicationRuntimeUrl, dropApplicationDatabase, environmentRuntimeUrl } from '../application-postgres-migrations'
-import {
-	provisionApplicationDatabase,
-	provisioningConnector,
-	provisioningTls,
-	setApplicationRuntimePassword,
-} from '../application-postgres-provisioning'
+import { applicationRuntimeUrl, dropApplicationDatabase, environmentDatabaseRoles, environmentRuntimeUrl } from '../application-postgres-migrations'
+import { provisionApplicationDatabase, provisioningConnector, provisioningTls, retireApplicationStandby } from '../application-postgres-provisioning'
 import { postgresRoleUrl, scramVerifier } from '../application-postgres-roles'
 import { PostgresDatabase } from '../sql-postgres'
 
@@ -92,7 +87,7 @@ describe('a provisioning URL asks for TLS unless its host is loopback (the Cloud
 		for (const host of ['128.0.0.1', 'localhost.example.com', '10.0.0.1', '[::2]']) expect(refusal(remote('', host))).toContain('names no `sslmode`')
 	})
 
-	test('every provisioning entry point refuses before it connects: the provisioning, the runtime password, the connector', async () => {
+	test('every provisioning entry point refuses before it connects: the provisioning, the retirement, the connector', async () => {
 		const migrations = await mkdtemp(join(tmpdir(), 'fabrika-tls-migrations-'))
 		try {
 			await writeFile(join(migrations, '20260101000000_notes.sql'), 'CREATE TABLE notes (id TEXT PRIMARY KEY);\n')
@@ -110,8 +105,15 @@ describe('a provisioning URL asks for TLS unless its host is loopback (the Cloud
 					'the provisioning URL in `DATABASE_URL` has `sslmode=prefer`',
 				)
 			}
-			await expect(setApplicationRuntimePassword({ provisioningUrl: url, provisioningSecret: 'DATABASE_URL', appId: 'notes', roleScope: 'stage' }))
-				.rejects.toThrow('the provisioning URL in `DATABASE_URL` has `sslmode=prefer`')
+			await expect(
+				retireApplicationStandby({
+					provisioningUrl: url,
+					provisioningSecret: 'DATABASE_URL',
+					appId: 'notes',
+					roleScope: 'stage',
+					runtimeRole: environmentDatabaseRoles('notes', 'stage').runtime,
+				}),
+			).rejects.toThrow('the provisioning URL in `DATABASE_URL` has `sslmode=prefer`')
 			expect(() => provisioningConnector(url, 'DATABASE_URL')).toThrow('has `sslmode=prefer`')
 		} finally {
 			await rm(migrations, { recursive: true, force: true })
@@ -250,9 +252,10 @@ describe.skipIf(!hasServer)('sslmode=verify-full against a server signed by a pr
 			expect(await provisionApplicationDatabase({ ...input, firstProvisioning: true, runtimePassword: 'reset' })).toMatchObject({
 				applied: ['app/20260101000000_notes.sql'],
 			})
-			// `keep` also checks the runtime role's login, on a connection of its own.
+			// `keep` also checks the runtime slots' logins, each on a connection of its own.
 			expect(await provisionApplicationDatabase({ ...input, firstProvisioning: false, runtimePassword: 'keep' })).toMatchObject({
-				runtimePasswordCurrent: true,
+				state: 'provisioned',
+				rotated: false,
 			})
 			expect(await session(environmentRuntimeUrl(provisioning, appId, 'stage'))).toEqual({ ssl: true })
 		} finally {

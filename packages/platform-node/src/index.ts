@@ -48,7 +48,8 @@ export {
 	type ProvisioningSslMode,
 	provisioningTls,
 	readApplicationMigrationFiles,
-	setApplicationRuntimePassword,
+	retireApplicationStandby,
+	type RuntimeSlotRefusal,
 } from './application-postgres-provisioning'
 export { type ApplicationDatabaseRoles, environmentMarker, type PostgresRoleProvisioningOptions } from './application-postgres-roles'
 

@@ -12,7 +12,8 @@
 // that the list answers 403 to it.
 //
 // WHAT IT DOES TO THE ACCOUNT AND THE CLUSTER. Under one fresh run id it creates, and deletes again however the run ends:
-// the application's schema and two roles (`app_<id>`, `run_<id>`) in the cluster; two Hyperdrive configs
+// the application's schema and the environment's roles (`mig_…`, `dml_…`, `dm2_…`) in the cluster, and a second CREATEROLE
+// role it rotates the provisioning credential to; two Hyperdrive configs
 // (`fabrika-live-hd-<run>-…`); an R2 bucket; and a Worker built from `@fabrika/app`'s `cloudflare-postgres-fixture` by
 // `fabrika app build --database=postgres`, bound as a deploy binds it (Hyperdrive, Smart Placement, the job object), on
 // workers.dev. It touches nothing it did not create.
@@ -27,7 +28,10 @@
 // alarm runs to its end (a stand-in IAM in the Worker mints its token); and a job attempt held on a lock the test holds
 // past its 5 s limit, which the runner's cancel stops on the backend Hyperdrive gave its transaction while the lock still
 // holds. It prints the per-request client latency it measured, and separately the cost of the type query postgres.js
-// sends on every new connection (`fetch_types`, kept on for porsager/postgres#1219).
+// sends on every new connection (`fetch_types`, kept on for porsager/postgres#1219). Last, it rotates the provisioning
+// credential under the running Worker as a deploy does (the other runtime slot, a PUT, the retirement), probing the
+// Worker throughout and expecting no failed probe, and prints how soon Hyperdrive connects as the new slot and how long
+// the old slot keeps sessions.
 //
 // The token and both URLs are read here and passed to the clients only. They are never logged, never asserted on, and
 // never in a message: a failed command prints its exit code and stderr, which wrangler writes without them.
@@ -45,7 +49,14 @@ import {
 	workloadKeyVariable,
 } from '@fabrika/auth-core'
 import { FRAMEWORK_MIGRATION_BUNDLE, FRAMEWORK_MIGRATIONS } from '@fabrika/db/migrations'
-import { type ApplicationRuntimeCredential, dropApplicationDatabase, provisionApplicationDatabase } from '@fabrika/platform-node'
+import {
+	type ApplicationRuntimeCredential,
+	dropApplicationDatabase,
+	environmentDatabaseRoles,
+	provisionApplicationDatabase,
+	type ProvisionApplicationDatabaseInput,
+	retireApplicationStandby,
+} from '@fabrika/platform-node'
 import { SQL } from 'bun'
 import { describe, expect, test } from 'bun:test'
 import { cpSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
@@ -322,6 +333,7 @@ describe.skipIf(live === null)('an application on Postgres through Hyperdrive, a
 		let bucket: string | null = null
 		let worker: string | null = null
 		let provisioned = false
+		let rotatedRole: string | null = null
 		const root = mkdtempSync(join(import.meta.dir, '.tmp-hyperdrive-live-'))
 		try {
 			// ─── The cluster: TLS, CREATEROLE ─────────────────────────────────────
@@ -341,7 +353,7 @@ describe.skipIf(live === null)('an application on Postgres through Hyperdrive, a
 
 			// ─── Provisioning, as `provision-database` runs it ────────────────────
 			provisioned = true
-			const database = await provisionApplicationDatabase({
+			const provisioning: ProvisionApplicationDatabaseInput = {
 				provisioningUrl,
 				provisioningSecret: URL_VAR,
 				appId: APP,
@@ -352,9 +364,11 @@ describe.skipIf(live === null)('an application on Postgres through Hyperdrive, a
 				migrationsDirectory: join(FIXTURE, 'db', 'migrations'),
 				framework: { bundle: FRAMEWORK_MIGRATION_BUNDLE, migrations: FRAMEWORK_MIGRATIONS },
 				runtimePassword: 'reset',
-			})
+			}
+			const database = await provisionApplicationDatabase(provisioning)
+			if (database.state !== 'provisioned') throw new Error(`hyperdrive.live: the provisioning was refused (${database.reason})`)
 			expect(database.schema).toBe(SCHEMA)
-			expect(database.runtimePasswordCurrent).toBe(true)
+			expect(database.rotated).toBe(false)
 			const origin = database.runtime
 
 			// ─── The Hyperdrive REST shapes ───────────────────────────────────────
@@ -390,6 +404,8 @@ describe.skipIf(live === null)('an application on Postgres through Hyperdrive, a
 			const read = await cloudflareResult(api, 'reading the config', `${configsUrl}/${id}`, { method: 'GET', codesOnly: true, signal: signal() })
 			console.info(`hyperdrive.live: the read-back carries ${JSON.stringify(Object.keys(field(read, 'origin') ?? {}).sort())} of its origin`)
 			expect(field(field(read, 'origin'), 'password')).toBeUndefined()
+			// The deploy does not read it, but an operator reads which runtime slot the config holds from the read-back's user.
+			console.info(`hyperdrive.live: the read-back names the origin's user: ${String(field(field(read, 'origin'), 'user') === origin.user)}`)
 			// The leg from Hyperdrive to the origin: the deploy sends no TLS setting, so this is Cloudflare's default. `mtls`
 			// holds certificate ids and a mode, no secret; anything but a TLS mode would send the runtime role's password in
 			// plain text.
@@ -558,6 +574,78 @@ describe.skipIf(live === null)('an application on Postgres through Hyperdrive, a
 
 			// ─── The application in workerd: a request, an alarm's job, a fence cancel ──
 			await applicationOnHyperdrive(workerOrigin, artifact, database.runtime)
+
+			// ─── Rotating the provisioning credential under the running Worker (ADR-0065 §10) ──
+			// Another CREATEROLE role, granted ADMIN on the environment's roles as an operator grants it: the new credential.
+			const roles = environmentDatabaseRoles(APP, ENVIRONMENT)
+			const rotated = new URL(provisioningUrl)
+			rotated.username = `hdliverot${RUN}`
+			rotated.password = Array.from(crypto.getRandomValues(new Uint8Array(24)), (byte) => byte.toString(16).padStart(2, '0')).join('')
+			const grant = admin()
+			try {
+				await grant.unsafe(`create role ${rotated.username} login createrole password '${rotated.password}'`)
+				rotatedRole = rotated.username
+				await grant.unsafe(`grant ${roles.migration}, ${roles.runtime}, ${roles.standby} to ${rotated.username} with admin option`)
+			} finally {
+				await grant.close()
+			}
+			const moved = await provisionApplicationDatabase({
+				...provisioning,
+				provisioningUrl: rotated.toString(),
+				firstProvisioning: false,
+				runtimePassword: 'keep',
+			})
+			if (moved.state !== 'provisioned') throw new Error(`hyperdrive.live: the rotation was refused (${moved.reason})`)
+			expect({ user: moved.runtime.user, rotated: moved.rotated }).toEqual({ user: roles.standby, rotated: true })
+			// The Worker is probed without a pause across the PUT and the retirement: a rotation without downtime fails none.
+			const failures: string[] = []
+			const probing = { done: false, probes: 0, failures }
+			const prober = (async () => {
+				while (!probing.done) {
+					probing.probes++
+					await probe().catch((error: unknown) => probing.failures.push(error instanceof Error ? error.message : String(error)))
+				}
+			})()
+			const sessions = async (role: string): Promise<number> => {
+				const sql = admin()
+				try {
+					const [row] = await sql.unsafe('select count(*)::int as n from pg_stat_activity where usename = $1', [role])
+					return Number(field(row, 'n'))
+				} finally {
+					await sql.close()
+				}
+			}
+			try {
+				expect(await writeHyperdriveConfig(api, { name, existing: id, origin: moved.runtime }, signal())).toBe(id)
+				const startedOnNew = performance.now()
+				const onNew = await eventually(() => sessions(roles.standby), (count) => count > 0, 120_000)
+				console.info(
+					`hyperdrive.live: after the PUT, Hyperdrive connects as the new slot within ${
+						Math.round(performance.now() - startedOnNew)
+					} ms (${onNew} session(s))`,
+				)
+				await Bun.sleep(20_000)
+				console.info(`hyperdrive.live: 20 s after the PUT the old slot still holds ${await sessions(roles.runtime)} session(s)`)
+				const retired = await retireApplicationStandby({
+					provisioningUrl: rotated.toString(),
+					provisioningSecret: URL_VAR,
+					appId: APP,
+					roleScope: ENVIRONMENT,
+					runtimeRole: roles.standby,
+				})
+				expect(retired).toBe(roles.runtime)
+				await Bun.sleep(30_000)
+				console.info(`hyperdrive.live: 30 s after the retirement the old slot holds ${await sessions(roles.runtime)} session(s)`)
+			} finally {
+				probing.done = true
+				await prober
+			}
+			console.info(
+				`hyperdrive.live: ${probing.probes} probe(s) across the rotation's PUT and retirement, ${probing.failures.length} failed${
+					probing.failures.length === 0 ? '' : ` (${[...new Set(probing.failures)].join('; ')})`
+				}`,
+			)
+			expect(probing.failures).toEqual([])
 		} finally {
 			const left: string[] = []
 			if (worker !== null) {
@@ -577,6 +665,18 @@ describe.skipIf(live === null)('an application on Postgres through Hyperdrive, a
 			if (provisioned) {
 				const dropped = await outcome(() => dropApplicationDatabase(provisioningUrl, APP, ENVIRONMENT))
 				if (dropped !== 'accepted') left.push(`the schema ${SCHEMA} and its roles`)
+			}
+			if (rotatedRole !== null) {
+				const role = rotatedRole
+				const dropped = await outcome(async () => {
+					const sql = admin()
+					try {
+						await sql.unsafe(`drop role ${role}`)
+					} finally {
+						await sql.close()
+					}
+				})
+				if (dropped !== 'accepted') left.push(`the role ${role}`)
 			}
 			rmSync(root, { recursive: true, force: true })
 			if (left.length > 0) console.error(`hyperdrive.live: could not remove ${left.join(', ')}; delete them by hand`)

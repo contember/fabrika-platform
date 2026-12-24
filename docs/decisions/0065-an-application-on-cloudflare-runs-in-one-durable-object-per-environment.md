@@ -187,15 +187,19 @@ in its Worker over Postgres through Hyperdrive, and its object only runs the job
       `app_<id>` and the environment's own migration and runtime roles, sets the runtime role's default `search_path` to
       the schema, and writes the Hyperdrive config `<prefix><env>-<app>-database` over the runtime role with caching
       disabled, read back before any Worker binds it. The runtime role's password derives from the provisioning
-      credential, so an ordinary deploy rewrites the config with the password the role already has; a changed
-      credential is refused before any migration or password write. The provisioning URL is read from a secret only and
+      credential, so an ordinary deploy rewrites the config with the password the role already has. The runtime role
+      has two slots granted alike, so a changed credential is a rotation: the deploy sets the slot the config does not
+      hold to the new derived password, moves the config to it, and once the Worker deployed ends the old slot's login
+      (`retire-database-role`); the config never holds a password its role lacks. A slot whose password was changed in
+      the database, a disabled login, or a rotation overtaken by another credential is refused before any migration or
+      password write. The provisioning URL is read from a secret only and
       reaches no log, the sandbox, the checkout or the Worker; a variable of its name is refused by Control and the
       runner, and its value is refused under any other secret or variable.
     - **One environment per schema, roles per environment.** `COMMENT ON SCHEMA app_<id>` carries
       `<installation>/<app>@<env>`, written when the schema is created and compared on every deploy. A foreign marker,
       or an unmarked schema on a first deploy, fails closed, so two environments, or two installations, never share a
       schema: each environment needs a database of its own. Roles belong to the cluster, so they are the environment's:
-      `mig_<id>_<hash>` and `dml_<id>_<hash>`, the hash over the application and the remote environment
+      `mig_<id>_<hash>` and the runtime slots `dml_<id>_<hash>` and `dm2_<id>_<hash>`, the hash over the application and the remote environment
       `<prefix><env>`. Environments in separate databases of one cluster share no role and no password; a role of the
       environment that is used in another database (the same remote environment elsewhere) is refused before it
       changes. The marker names the installation by its IAM issuer's host; the operator rewrites it after that domain
@@ -260,8 +264,9 @@ in its Worker over Postgres through Hyperdrive, and its object only runs the job
   Control rolled back from the second still reads what it wrote, and refuses to publish or deploy a Postgres
   environment, so the rollback never moves one onto an empty SQLite; the second ships the runtime and names itself in
   the gate. A platform upgrade alone changes nothing for an environment on SQLite; a removed Postgres environment's
-  Hyperdrive config is left on the account, and deleting it, rotating the provisioning credential and platform backups
-  for such an environment are backlog items.
+  Hyperdrive config is left on the account, and deleting it and platform backups for such an environment are backlog
+  items. Rotating the provisioning credential is a deploy, with no downtime; an environment provisioned before the second
+  runtime slot existed gets it, unable to log in, on its next deploy.
 
 ## Alternatives considered
 

@@ -342,7 +342,8 @@ data between the two.
 - The human sets that secret in Control for each environment, as a secret and never a variable: the direct connection
   URL (no pooler) of a role that may create roles, with `sslmode=require`, `verify-ca` or `verify-full` and a password
   of at least 20 characters. Each environment needs a database of its own; environments of one application may share a
-  cluster and the credential, never a database.
+  cluster and the credential, never a database. Changing that credential later is a rotation the next deploy carries
+  out with no downtime; nothing in the application changes.
 - `@fabrika/app` is pinned at `0.9.0-dev.112` (`POSTGRES_DATABASE_SINCE`) or later; the deploy refuses an older pin.
 - Migrations, tests and codegen are Postgres, as on Zerops: the commands at the top of this section, Postgres
   migrations (`references/table-and-migration.md`), `@fabrika/db/testing` with `FABRIKA_TEST_POSTGRES_URL`. The deploy

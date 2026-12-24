@@ -1,5 +1,5 @@
 import { type ContractArtifact, contractDigest, FABRIKA_APPLICATION_OBJECT, parseManagedEnvironment } from '@fabrika/auth-core'
-import type { ProvisionApplicationDatabaseInput, ProvisionedApplicationDatabase } from '@fabrika/platform-node'
+import type { ProvisionApplicationDatabaseInput, ProvisionedApplicationDatabase, RuntimeSlotRefusal } from '@fabrika/platform-node'
 import { afterAll, beforeEach, describe, expect, test } from 'bun:test'
 import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -11,7 +11,7 @@ import { createCloudflareDeployer, defineApp, generateWranglerConfigs } from '..
 import { PENDING_HYPERDRIVE_ID } from '../database'
 import { buildPlan } from '../plan'
 import { POSTGRES_DATABASE_SINCE } from '../postgres-gate'
-import type { DatabaseProvisioner } from '../provision-database'
+import type { DatabaseProvisioner, RetireStandbyInput } from '../provision-database'
 import { type FakeCloudflareAccount, fakeCloudflareApi } from './helpers/cloudflare-api'
 
 const PROVISIONING = 'postgres://owner:pr%40vision-secret-0123456789@db.example.com:5432/notes_db'
@@ -43,6 +43,7 @@ afterAll(async () => {
 interface Recorded {
 	commands: CommandSpec[]
 	provisioned: ProvisionApplicationDatabaseInput[]
+	retired: RetireStandbyInput[]
 	logs: string[]
 	/** The application Worker's generated config as `wrangler deploy` read it from disk. */
 	deployed: unknown[]
@@ -51,7 +52,7 @@ interface Recorded {
 
 let rec: Recorded
 beforeEach(() => {
-	rec = { commands: [], provisioned: [], logs: [], deployed: [], order: [] }
+	rec = { commands: [], provisioned: [], retired: [], logs: [], deployed: [], order: [] }
 })
 
 const DATABASE = { kind: 'postgres', provisioningSecret: 'DATABASE_URL' } as const
@@ -79,8 +80,12 @@ const succeeded = (spec: CommandSpec): CommandResult => ({
 })
 
 interface FakeDatabase {
-	readonly current?: boolean
+	readonly refused?: RuntimeSlotRefusal
+	readonly rotated?: boolean
 	readonly fails?: Error
+	readonly retireFails?: Error
+	/** The application Worker's `wrangler deploy` fails, after the config was written. */
+	readonly workerFails?: boolean
 }
 
 const provisioner = (database: FakeDatabase): DatabaseProvisioner => ({
@@ -88,9 +93,16 @@ const provisioner = (database: FakeDatabase): DatabaseProvisioner => ({
 		rec.order.push('provision-database')
 		rec.provisioned.push(input)
 		if (database.fails !== undefined) throw database.fails
-		return { schema: 'app_notes', applied: ['fabrika/0001_webhooks.sql'], runtime: RUNTIME, runtimePasswordCurrent: database.current ?? true }
+		if (database.refused !== undefined) return { state: 'refused', reason: database.refused, roles: [RUNTIME.user] }
+		return { state: 'provisioned', schema: 'app_notes', applied: ['fabrika/0001_webhooks.sql'], runtime: RUNTIME, rotated: database.rotated ?? false }
 	},
 	readMigrations: async () => [],
+	retire: async (input) => {
+		rec.order.push('retire-database-role')
+		rec.retired.push(input)
+		if (database.retireFails !== undefined) throw database.retireFails
+		return database.rotated === true ? 'dml_previous' : null
+	},
 })
 
 const collaborators = (config: CloudflareAppConfig, account: FakeCloudflareAccount, database: FakeDatabase): CloudflareCollaborators => ({
@@ -101,6 +113,7 @@ const collaborators = (config: CloudflareAppConfig, account: FakeCloudflareAccou
 		if (spec.command === 'bun' && spec.args.join(' ') === 'install --frozen-lockfile') await linkCli()
 		if (spec.command === 'wrangler' && spec.args[0] === 'deploy') {
 			rec.order.push(`wrangler deploy ${spec.cwd === APP_DIR ? 'application' : 'proxy'}`)
+			if (database.workerFails === true && spec.cwd === APP_DIR) return { exitCode: 1, stdout: '', stderr: 'upload failed' }
 			if (spec.cwd === APP_DIR) {
 				rec.deployed.push(JSON.parse((await readFile(join(spec.cwd, 'wrangler.jsonc'), 'utf8')).replace(/^\/\*\*[\s\S]*?\*\/\n/, '')))
 			}
@@ -183,8 +196,22 @@ describe('a Postgres environment deploys', () => {
 		const account: FakeCloudflareAccount = { hyperdrive: [], hyperdriveWrites: [] }
 		const result = await deploy({ account })
 		expect(failure(result)).toBe('')
-		expect(result.steps.map((step) => step.id)).toEqual(['check', 'provision-resources', 'provision-database', 'deploy-worker'])
-		expect(rec.order).toEqual(['provision-resources', 'provision-database', 'wrangler deploy application', 'wrangler deploy proxy'])
+		expect(result.steps.map((step) => step.id)).toEqual(['check', 'provision-resources', 'provision-database', 'deploy-worker', 'retire-database-role'])
+		expect(rec.order).toEqual([
+			'provision-resources',
+			'provision-database',
+			'wrangler deploy application',
+			'wrangler deploy proxy',
+			'retire-database-role',
+		])
+		// The slot the config was written with is the one the retirement leaves logging in.
+		expect(rec.retired).toEqual([{
+			provisioningUrl: PROVISIONING,
+			provisioningSecret: 'DATABASE_URL',
+			appId: 'notes',
+			roleScope: 'stage',
+			runtimeRole: RUNTIME.user,
+		}])
 		const created = account.hyperdrive?.[0]
 		expect(created?.name).toBe('stage-notes-database')
 		expect(account.hyperdriveWrites?.[0]?.body).toEqual({
@@ -260,16 +287,57 @@ describe('a Postgres environment deploys', () => {
 		expect(account.hyperdrive?.find((config) => config.id === EXISTING)?.name).toBe('stage-notes-database-database')
 	})
 
-	test('a runtime password that no longer derives from the credential leaves the running config alone and fails before the Worker', async () => {
+	test('a runtime slot the deploy cannot hand Hyperdrive leaves the running config alone and fails before the Worker, naming the cause', async () => {
+		const causes: ReadonlyArray<readonly [RuntimeSlotRefusal, string]> = [
+			['password-changed', "the role's password was changed in the database (a role may always change its own)"],
+			['login-disabled', 'may not log in (NOLOGIN)'],
+			['rotation-interrupted', 'a rotation of that credential did not finish before it changed again'],
+		]
+		for (const [refused, words] of causes) {
+			rec.provisioned.length = 0
+			const account: FakeCloudflareAccount = {
+				hyperdrive: [{ id: EXISTING, name: 'stage-notes-database', caching: { disabled: true } }],
+				hyperdriveWrites: [],
+			}
+			const result = await deploy({ account, database: { refused } })
+			expect(failure(result)).toContain(words)
+			expect(failure(result)).toContain('nothing was migrated or changed')
+			expect(failure(result)).not.toContain('vision-secret')
+			expect(account.hyperdriveWrites).toEqual([])
+			expect(rec.order).not.toContain('wrangler deploy application')
+			expect(rec.order).not.toContain('retire-database-role')
+		}
+	})
+
+	test('a rotated credential moves the config to the other slot, and the slot it left is retired only after the Worker deployed', async () => {
 		const account: FakeCloudflareAccount = {
 			hyperdrive: [{ id: EXISTING, name: 'stage-notes-database', caching: { disabled: true } }],
 			hyperdriveWrites: [],
 		}
-		const result = await deploy({ account, database: { current: false } })
-		expect(failure(result)).toContain('either that credential changed since the Hyperdrive config `stage-notes-database` was written')
-		expect(failure(result)).toContain("or the role's password was changed in the database")
-		expect(account.hyperdriveWrites).toEqual([])
-		expect(rec.order).not.toContain('wrangler deploy application')
+		const result = await deploy({ account, database: { rotated: true } })
+		expect(failure(result)).toBe('')
+		expect(rec.order.slice(-3)).toEqual(['wrangler deploy application', 'wrangler deploy proxy', 'retire-database-role'])
+		expect(account.hyperdriveWrites?.map(({ method }) => method)).toEqual(['PUT'])
+		const logs = rec.logs.join('\n')
+		expect(logs).toContain('the provisioning credential in `DATABASE_URL` changed')
+		expect(logs).toContain('dml_previous no longer logs in')
+	})
+
+	test('a Worker deploy that fails after the config moved retires nothing, and a retirement that fails fails the run after the Worker', async () => {
+		const account: FakeCloudflareAccount = {
+			hyperdrive: [{ id: EXISTING, name: 'stage-notes-database', caching: { disabled: true } }],
+			hyperdriveWrites: [],
+		}
+		const failed = await deploy({ account, database: { rotated: true, workerFails: true } })
+		expect(failed.steps.find((step) => step.error !== undefined)?.id).toBe('deploy-worker')
+		expect(account.hyperdriveWrites?.map(({ method }) => method)).toEqual(['PUT'])
+		expect(rec.order).not.toContain('retire-database-role')
+		expect(rec.retired).toEqual([])
+		rec.order.length = 0
+		const retiring = await deploy({ account, database: { rotated: true, retireFails: new Error('retire-database-role: the lock was not free') } })
+		expect(failure(retiring)).toContain('retire-database-role: the lock was not free')
+		expect(retiring.steps.find((step) => step.error !== undefined)?.id).toBe('retire-database-role')
+		expect(rec.order).toContain('wrangler deploy application')
 	})
 
 	test('a check of the configs or the bundle that deploy-worker would fail runs before the migration', async () => {
@@ -426,7 +494,12 @@ describe('the plan', () => {
 
 	test("a Postgres environment's step comes right after provisioning", () => {
 		const config = defineApp({ id: 'notes', resources: () => worker })
-		expect(buildPlan(config, worker, null, true).map((step) => step.kind)).toEqual(['provision-resources', 'provision-database', 'deploy-worker'])
+		expect(buildPlan(config, worker, null, true).map((step) => step.kind)).toEqual([
+			'provision-resources',
+			'provision-database',
+			'deploy-worker',
+			'retire-database-role',
+		])
 	})
 
 	test('the pending id is no Hyperdrive id a config is ever created with', () => {

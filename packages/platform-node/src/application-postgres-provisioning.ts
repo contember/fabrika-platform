@@ -9,9 +9,15 @@ import {
 	DEFAULT_MIGRATION_ADVISORY_LOCK_TIMEOUT_MS,
 	definePostgresApplicationMigrations,
 	environmentDatabaseRoles,
-	environmentRuntimeUrl,
 } from './application-postgres-migrations'
-import { environmentMarker, inspectSchemaAndRoles, setPostgresRuntimePassword } from './application-postgres-roles'
+import {
+	type ApplicationDatabaseRoles,
+	environmentMarker,
+	inspectSchemaAndRoles,
+	postgresRoleUrl,
+	retirePostgresStandby,
+	withActiveRuntime,
+} from './application-postgres-roles'
 import { PostgresMigrationError } from './postgres-migration-error'
 import type { PostgresMigration } from './postgres-migrations'
 import { PostgresDatabase } from './sql-postgres'
@@ -58,26 +64,47 @@ export interface ProvisionApplicationDatabaseInput {
 	/** The framework's own tables (`fabrika_*`), applied as their own bundle first, as `fabrika db migrate` does. */
 	readonly framework?: { readonly bundle: string; readonly migrations: readonly PostgresMigration[] }
 	/**
-	 * `keep` leaves an existing runtime role's password as it is; the caller hands the derived one to the pooler and then
-	 * calls `setApplicationRuntimePassword`, or not at all when `runtimePasswordCurrent` says it already holds.
+	 * `reset`: nothing reaches the database through the pooler yet (no Hyperdrive config), so the first runtime slot gets
+	 * its derived password. `keep`: a pooler holds one slot's password, which is changed on no slot that may log in; the
+	 * provisioning chooses the slot to hand the pooler (`ProvisionedApplicationDatabase`).
 	 */
 	readonly runtimePassword: 'reset' | 'keep'
 	readonly advisoryLockTimeoutMs?: number
 }
 
-export interface ProvisionedApplicationDatabase {
-	/** `app_<id>`, which the runtime role's `search_path` names. */
-	readonly schema: string
-	/** `bundle/name` of every migration this run applied, in order. */
-	readonly applied: readonly string[]
-	/** The runtime role's derived credential: the one to hand the pooler. */
-	readonly runtime: ApplicationRuntimeCredential
-	/**
-	 * Whether the runtime role logs in with `runtime.password` now. Always true after `reset` or a newly created role.
-	 * False only in `keep` mode, and then nothing was written: no migration applied, no password changed.
-	 */
-	readonly runtimePasswordCurrent: boolean
-}
+/**
+ * Why a `keep` provisioning wrote nothing: no runtime slot that may log in does so with the password the current
+ * provisioning credential derives, and the provisioning cannot move the pooler to the other slot without risk.
+ *
+ * - `password-changed`: the migration role still logs in with its derived password, so the credential is the one the
+ *   last deploy used, and the live slot's password was changed in the database (a role may always change its own).
+ * - `login-disabled`: the runtime slots exist and neither may log in: someone set them `NOLOGIN`.
+ * - `rotation-interrupted`: both slots may log in and neither with the current credential: a rotation that did not
+ *   finish was followed by another credential, so which slot the pooler holds cannot be told from the database.
+ */
+export type RuntimeSlotRefusal = 'password-changed' | 'login-disabled' | 'rotation-interrupted'
+
+export type ProvisionedApplicationDatabase =
+	| {
+		readonly state: 'provisioned'
+		/** `app_<id>`, which the runtime role's `search_path` names. */
+		readonly schema: string
+		/** `bundle/name` of every migration this run applied, in order. */
+		readonly applied: readonly string[]
+		/** The chosen runtime slot's derived credential: the one to hand the pooler. It logs in now. */
+		readonly runtime: ApplicationRuntimeCredential
+		/**
+		 * The provisioning credential changed since the pooler's slot was written: `runtime` is the other slot, set to the
+		 * new credential's derived password, while the slot the pooler holds keeps logging in until `retireApplicationStandby`.
+		 */
+		readonly rotated: boolean
+	}
+	| {
+		readonly state: 'refused'
+		readonly reason: RuntimeSlotRefusal
+		/** The runtime slots the refusal is about. Nothing was applied or changed. */
+		readonly roles: readonly string[]
+	}
 
 /** Largest migration file read from a bundle. The bundle comes from an untrusted build; a migration is far smaller. */
 const MAX_MIGRATION_BYTES = 4 * 1024 * 1024
@@ -135,10 +162,19 @@ export function provisioningConnector(provisioningUrl: string, secret: string): 
  * Provisions one environment's roles and the application's schema and applies the bundle's migrations as the migration
  * role, through `definePostgresApplicationMigrations(…).migrate`. The schema carries the environment's marker.
  *
- * In `keep` mode everything that may refuse the deploy is read first, before anything is written: the marker, the roles'
- * use in another database, and whether the existing runtime role still logs in with its derived password. When it does
- * not (the provisioning credential changed), the answer is `runtimePasswordCurrent: false` and nothing was applied or
- * changed, so the running pooler and the database stay as they were.
+ * The runtime role has two slots (`environmentDatabaseRoles`), so a pooler that holds one slot's password is never left
+ * holding a password its role lacks. In `keep` mode everything that may refuse the deploy is read first, before anything
+ * is written: the marker, the roles' use in another database, the provisioning role's ADMIN on them, and which slot logs
+ * in with the password the current credential derives (`chooseRuntimeSlot`):
+ *
+ * - a slot that may log in does: it is the one to hand the pooler, and its password is left as it is;
+ * - none does, the migration role does not either, and one slot may log in: the provisioning credential was rotated. The
+ *   other slot gets the new derived password, its login and the same grants, and is the one to hand the pooler; the slot
+ *   the pooler holds keeps logging in, untouched, until the caller retires it (`retireApplicationStandby`);
+ * - otherwise the answer is `refused` and nothing was applied or changed.
+ *
+ * A migration and a runtime slot's password are written only after that choice, and the rotated slot before the
+ * migration role, so a retry after a failure at any point chooses the same slot again.
  */
 export async function provisionApplicationDatabase(input: ProvisionApplicationDatabaseInput): Promise<ProvisionedApplicationDatabase> {
 	const migrations = definePostgresApplicationMigrations({
@@ -153,47 +189,104 @@ export async function provisionApplicationDatabase(input: ProvisionApplicationDa
 	migrations.plan(files)
 	const connect = provisioningConnector(input.provisioningUrl, input.provisioningSecret)
 	const environment = { marker: environmentMarker(input.environment), first: input.firstProvisioning }
-	const runtime = applicationRuntimeCredential(input.provisioningUrl, input.appId, input.roleScope)
-	if (input.runtimePassword === 'keep') {
-		const admin = connect(input.provisioningUrl)
-		let runtimeExists: boolean
-		try {
-			await admin.prepare('SET search_path TO pg_catalog, pg_temp').run()
-			runtimeExists = (await inspectSchemaAndRoles(admin, migrations.roles, environment)).runtimeExists
-		} finally {
-			await admin.close()
-		}
-		// A runtime role created by this provisioning gets its derived password, so only an existing one is checked.
-		if (runtimeExists && !(await runtimeLogsIn(connect(environmentRuntimeUrl(input.provisioningUrl, input.appId, input.roleScope))))) {
-			return { schema: migrations.schema, applied: [], runtime, runtimePasswordCurrent: false }
-		}
+	const slot: SlotChoice = input.runtimePassword === 'keep'
+		? await chooseRuntimeSlot(connect, input.provisioningUrl, migrations.roles, environment)
+		: { state: 'chosen', active: migrations.roles.runtime, password: 'reset', rotated: false }
+	if (slot.state === 'refused') return slot
+	const applied = await migrations.migrate(input.provisioningUrl, files, {
+		environment,
+		runtimePassword: slot.password,
+		connect,
+		runtimeRole: slot.active,
+	})
+	return {
+		state: 'provisioned',
+		schema: migrations.schema,
+		applied,
+		runtime: runtimeCredential(input.provisioningUrl, slot.active),
+		rotated: slot.rotated,
 	}
-	const applied = await migrations.migrate(input.provisioningUrl, files, { environment, runtimePassword: input.runtimePassword, connect })
-	return { schema: migrations.schema, applied, runtime, runtimePasswordCurrent: true }
 }
 
-/** Sets the runtime role's password to the derived one in `applicationRuntimeCredential`, under the migration lock. */
-export async function setApplicationRuntimePassword(input: {
+type SlotChoice =
+	| { readonly state: 'chosen'; readonly active: string; readonly password: 'reset' | 'keep'; readonly rotated: boolean }
+	| { readonly state: 'refused'; readonly reason: RuntimeSlotRefusal; readonly roles: readonly string[] }
+
+/** The runtime slot a `keep` provisioning hands the pooler, read before anything is written (`provisionApplicationDatabase`). */
+async function chooseRuntimeSlot(
+	connect: (url: string) => PostgresDatabase,
+	provisioningUrl: string,
+	roles: ApplicationDatabaseRoles,
+	environment: { readonly marker: string; readonly first: boolean },
+): Promise<SlotChoice> {
+	const admin = connect(provisioningUrl)
+	let found: Awaited<ReturnType<typeof inspectSchemaAndRoles>>
+	try {
+		await admin.prepare('SET search_path TO pg_catalog, pg_temp').run()
+		found = await inspectSchemaAndRoles(admin, roles, environment)
+	} finally {
+		await admin.close()
+	}
+	const slots = [
+		{ name: roles.runtime, state: found.runtime },
+		...(roles.standby === undefined ? [] : [{ name: roles.standby, state: found.standby }]),
+	]
+	const login = slots.filter((slot) => slot.state?.login === true)
+	for (const slot of login) {
+		if (await logsIn(connect(postgresRoleUrl(provisioningUrl, slot.name)), slot.name)) {
+			return { state: 'chosen', active: slot.name, password: 'keep', rotated: false }
+		}
+	}
+	if (login.length === 0) {
+		const existing = slots.filter((slot) => slot.state !== null).map((slot) => slot.name)
+		// No runtime role at all (dropped, or another database): it is created with its derived password, as the first time.
+		if (existing.length === 0) return { state: 'chosen', active: roles.runtime, password: 'reset', rotated: false }
+		return { state: 'refused', reason: 'login-disabled', roles: existing }
+	}
+	const names = login.map((slot) => slot.name)
+	if (found.migration?.login === true && (await logsIn(connect(postgresRoleUrl(provisioningUrl, roles.migration)), roles.migration))) {
+		return { state: 'refused', reason: 'password-changed', roles: names }
+	}
+	const next = slots.find((slot) => slot.state?.login !== true)
+	if (next === undefined) return { state: 'refused', reason: 'rotation-interrupted', roles: names }
+	return { state: 'chosen', active: next.name, password: 'reset', rotated: true }
+}
+
+/**
+ * Ends the login of the runtime slot other than `runtimeRole` (`NOLOGIN`, no password), under the migration lock: the
+ * step after the pooler was handed `runtimeRole` and the Worker that binds it deployed. Answers the slot it retired, or
+ * null when it could not log in already. Idempotent.
+ */
+export async function retireApplicationStandby(input: {
 	readonly provisioningUrl: string
 	readonly provisioningSecret: string
 	readonly appId: string
 	readonly roleScope: string
+	readonly runtimeRole: string
 	readonly advisoryLockTimeoutMs?: number
-}): Promise<void> {
-	const admin = provisioningConnector(input.provisioningUrl, input.provisioningSecret)(input.provisioningUrl)
+}): Promise<string | null> {
+	const connect = provisioningConnector(input.provisioningUrl, input.provisioningSecret)
+	const roles = withActiveRuntime(environmentDatabaseRoles(input.appId, input.roleScope), input.runtimeRole)
+	const admin = connect(input.provisioningUrl)
 	try {
-		await setPostgresRuntimePassword(admin, input.provisioningUrl, environmentDatabaseRoles(input.appId, input.roleScope), {
+		const retired = await retirePostgresStandby(admin, roles, {
 			key: applicationMigrationLockKey(input.appId),
 			timeoutMs: input.advisoryLockTimeoutMs ?? DEFAULT_MIGRATION_ADVISORY_LOCK_TIMEOUT_MS,
 		})
+		return retired ? (roles.standby ?? null) : null
 	} finally {
 		await admin.close()
 	}
 }
 
-/** An environment's runtime role's derived credential, split for a pooler's origin: `environmentRuntimeUrl`'s parts. */
+/** An environment's first runtime slot's derived credential, split for a pooler's origin: `environmentRuntimeUrl`'s parts. */
 export function applicationRuntimeCredential(provisioningUrl: string, appId: string, roleScope: string): ApplicationRuntimeCredential {
-	const url = new URL(environmentRuntimeUrl(provisioningUrl, appId, roleScope))
+	return runtimeCredential(provisioningUrl, environmentDatabaseRoles(appId, roleScope).runtime)
+}
+
+/** `role`'s derived credential, split for a pooler's origin. */
+function runtimeCredential(provisioningUrl: string, role: string): ApplicationRuntimeCredential {
+	const url = new URL(postgresRoleUrl(provisioningUrl, role))
 	const database = decodeURIComponent(url.pathname.replace(/^\//, ''))
 	if (database === '') throw new PostgresMigrationError('the provisioning credential names no database')
 	return {
@@ -205,17 +298,17 @@ export function applicationRuntimeCredential(provisioningUrl: string, appId: str
 	}
 }
 
-/** One login as the runtime role with its derived password. A wrong password is `false`; any other failure throws. */
-async function runtimeLogsIn(runtime: PostgresDatabase): Promise<boolean> {
+/** One login as `role` with its derived password. A wrong password is `false`; any other failure throws. */
+async function logsIn(connection: PostgresDatabase, role: string): Promise<boolean> {
 	try {
-		await runtime.prepare('SELECT 1 AS one').first()
+		await connection.prepare('SELECT 1 AS one').first()
 		return true
 	} catch (error) {
 		if (typeof error === 'object' && error !== null && Reflect.get(error, 'errno') === INVALID_PASSWORD) return false
 		// The driver's error may quote the URL: only its absence of a password is reported.
-		throw new PostgresMigrationError("the runtime role's login could not be checked: the connection failed")
+		throw new PostgresMigrationError(`the login of the database role ${role} could not be checked: the connection failed`)
 	} finally {
-		await runtime.close()
+		await connection.close()
 	}
 }
 

@@ -62,6 +62,10 @@ export interface FakeCloudflareAccount {
 	readonly hyperdriveWrites?: Array<{ readonly method: string; readonly id: string | null; readonly body: unknown }>
 	/** The token holds no Hyperdrive permission: every Hyperdrive call answers 403 with code 10000. */
 	readonly hyperdriveRefused?: boolean
+	/** How many of the next Hyperdrive writes (POST, PUT) fail with a 500 before any is applied. */
+	readonly hyperdriveWriteFailures?: { remaining: number }
+	/** The id of every Hyperdrive config deleted, in order. */
+	readonly hyperdriveDeletes?: string[]
 	/** Every URL asked for, in order. */
 	readonly seen?: string[]
 	/** Every request's `authorization` header and redirect mode, in order. */
@@ -281,6 +285,17 @@ const hyperdriveAnswer = (account: FakeCloudflareAccount, path: string, init: Re
 		return found === undefined
 			? Response.json({ success: false, errors: [{ code: 2008, message: 'not found' }], result: null }, { status: 404 })
 			: answer(shown(found))
+	}
+	if (method === 'DELETE') {
+		if (found === undefined) return Response.json({ success: false, errors: [{ code: 2008, message: 'not found' }], result: null }, { status: 404 })
+		configs.splice(configs.indexOf(found), 1)
+		account.hyperdriveDeletes?.push(found.id)
+		return answer(null)
+	}
+	const failures = account.hyperdriveWriteFailures
+	if (failures !== undefined && failures.remaining > 0) {
+		failures.remaining -= 1
+		return Response.json({ success: false, errors: [{ code: 2001, message: 'internal error' }], result: null }, { status: 500 })
 	}
 	const body: unknown = JSON.parse(typeof init.body === 'string' ? init.body : 'null')
 	account.hyperdriveWrites?.push({ method, id, body })

@@ -21,10 +21,12 @@ import {
 import {
 	applicationRuntimeCredential,
 	provisionApplicationDatabase,
+	type ProvisionedApplicationDatabase,
 	readApplicationMigrationFiles,
-	setApplicationRuntimePassword,
+	retireApplicationStandby,
 } from '../application-postgres-provisioning.js'
 import { environmentMarker, postgresRoleUrl, quotedIdentifier } from '../application-postgres-roles.js'
+import { environmentDatabaseRoleNames } from '../application-schema.js'
 import type { PostgresMigration } from '../postgres-migrations.js'
 import { PostgresDatabase } from '../sql-postgres.js'
 import { hasPostgres, postgresUrl, skipReason } from './helpers/postgres.js'
@@ -43,6 +45,12 @@ const withCredential = (url: string, user: string, password: string): string => 
 	parsed.username = user
 	parsed.password = password
 	return parsed.toString()
+}
+
+/** The answer of a provisioning that was not refused. */
+function provisioned(answer: ProvisionedApplicationDatabase): Extract<ProvisionedApplicationDatabase, { state: 'provisioned' }> {
+	if (answer.state !== 'provisioned') throw new Error(`the provisioning was refused: ${answer.reason}`)
+	return answer
 }
 
 /** Runs `work` on one connection of `url`, then closes it. */
@@ -400,10 +408,35 @@ describe.skipIf(!hasPostgres)('the application role family', () => {
 			describe("the deployer's entry point", () => {
 				const bundles: string[] = []
 				const scoped: { readonly appId: string; readonly scope: string }[] = []
+				const rotations: string[] = []
 				afterAll(async () => {
 					for (const directory of bundles) rmSync(directory, { recursive: true, force: true })
 					for (const { appId, scope } of scoped) await dropApplicationDatabase(provisioner.url(), appId, scope)
+					for (const name of rotations) {
+						if (provisioner !== superuser) await changeCreate('revoke', name)
+						await as(superuserUrl, (sql) => sql.unsafe(`DROP ROLE ${name}`))
+					}
 				})
+				/**
+				 * A new provisioning credential of the same kind, another role with its own password: what an operator rotates
+				 * to. A CREATEROLE role is granted ADMIN on `roles` when given, as the operator grants it.
+				 */
+				const rotatedProvisioner = async (roles?: ReturnType<typeof environmentDatabaseRoles>): Promise<string> => {
+					const name = `fabrika_rotated_${hex()}`
+					const password = `pw${hex()}${hex()}`
+					rotations.push(name)
+					await as(
+						superuserUrl,
+						(sql) => sql.unsafe(`CREATE ROLE ${name} LOGIN ${provisioner === superuser ? 'SUPERUSER' : 'CREATEROLE'} PASSWORD '${password}'`),
+					)
+					if (provisioner !== superuser) {
+						await changeCreate('grant', name)
+						if (roles !== undefined) {
+							await as(superuserUrl, (sql) => sql.unsafe(`GRANT ${roles.migration}, ${roles.runtime}, ${roles.standby} TO ${name} WITH ADMIN OPTION`))
+						}
+					}
+					return withCredential(superuserUrl, name, password)
+				}
 				const bundle = (files: Record<string, string>): string => {
 					const directory = mkdtempSync(join(tmpdir(), 'fabrika-bundle-'))
 					bundles.push(directory)
@@ -431,12 +464,12 @@ describe.skipIf(!hasPostgres)('the application role family', () => {
 						migrationsDirectory: directory,
 						runtimePassword: 'reset' as const,
 					}
-					const first = await provisionApplicationDatabase(input)
+					const first = provisioned(await provisionApplicationDatabase(input))
 					const roles = environmentDatabaseRoles(appId, SCOPE)
-					expect({ schema: first.schema, applied: first.applied, current: first.runtimePasswordCurrent }).toEqual({
+					expect({ schema: first.schema, applied: first.applied, rotated: first.rotated }).toEqual({
 						schema: roles.schema,
 						applied: ['app/20261011120000_init.sql'],
-						current: true,
+						rotated: false,
 					})
 					expect(first.runtime).toEqual(applicationRuntimeCredential(provisioner.url(), appId, SCOPE))
 					expect(first.runtime.user).toBe(roles.runtime)
@@ -446,7 +479,10 @@ describe.skipIf(!hasPostgres)('the application role family', () => {
 						...await as(superuserUrl, (sql) => sql.unsafe('SELECT rolname FROM pg_roles WHERE rolname IN ($1, $2)', [family.runtime, family.schema])),
 					])
 						.toEqual([])
-					expect((await provisionApplicationDatabase(input)).applied).toEqual([])
+					expect(provisioned(await provisionApplicationDatabase(input)).applied).toEqual([])
+					// The second runtime slot exists from the start, granted as the first, and may not log in.
+					const standby = [...await as(superuserUrl, (sql) => sql.unsafe('SELECT rolcanlogin FROM pg_roles WHERE rolname = $1', [roles.standby]))]
+					expect(standby).toEqual([{ rolcanlogin: false }])
 					// Only host, port, database, user and password, as a pooler's origin holds them: no startup parameter.
 					const { host, port, database, user, password } = first.runtime
 					const sql = new SQL({ hostname: host, port, database, username: user, password, adapter: 'postgres', max: 1, prepare: false })
@@ -461,7 +497,7 @@ describe.skipIf(!hasPostgres)('the application role family', () => {
 					}
 				})
 
-				test("`keep` leaves the runtime role's password until the caller sets it, and says whether it is current", async () => {
+				test('`keep` hands back the slot that logs in, and refuses a password changed in the database or a disabled login before any write', async () => {
 					const appId = scopedApp()
 					const absent = {
 						provisioningUrl: provisioner.url(),
@@ -477,22 +513,42 @@ describe.skipIf(!hasPostgres)('the application role family', () => {
 					await expect(provisionApplicationDatabase(absent)).rejects.toThrow('Postgres migration bundle app is empty')
 					const directory = bundle({ '20261011120000_init.sql': NOTES[0]?.sql ?? '' })
 					const input = { ...absent, migrationsDirectory: directory }
-					// A role created here gets its derived password either way.
-					expect(await provisionApplicationDatabase(input)).toMatchObject({ applied: ['app/20261011120000_init.sql'], runtimePasswordCurrent: true })
-					const { runtime } = environmentDatabaseRoles(appId, SCOPE)
-					const previous = withCredential(superuserUrl, runtime, `old${hex()}`)
-					await as(superuserUrl, (sql) => sql.unsafe(`ALTER ROLE ${runtime} PASSWORD '${new URL(previous).password}'`))
-					expect(await provisionApplicationDatabase({ ...input, firstProvisioning: false })).toMatchObject({ runtimePasswordCurrent: false })
-					// The pooler still holds the previous password, and it still logs in.
-					expect([...await as(previous, (sql) => sql.unsafe('SELECT current_user AS who'))]).toEqual([{ who: runtime }])
-					await setApplicationRuntimePassword({ provisioningUrl: provisioner.url(), provisioningSecret: 'DATABASE_URL', appId, roleScope: SCOPE })
-					expect(await refusal(previous, 'SELECT 1')).toContain('password authentication failed')
-					expect(await provisionApplicationDatabase({ ...input, firstProvisioning: false })).toMatchObject({ runtimePasswordCurrent: true })
+					const roles = environmentDatabaseRoles(appId, SCOPE)
+					// No runtime role yet: it is created with its derived password, as the first time.
+					expect(await provisionApplicationDatabase(input)).toMatchObject({
+						state: 'provisioned',
+						applied: ['app/20261011120000_init.sql'],
+						rotated: false,
+						runtime: { user: roles.runtime },
+					})
+					expect(await provisionApplicationDatabase({ ...input, firstProvisioning: false })).toMatchObject({
+						state: 'provisioned',
+						applied: [],
+						rotated: false,
+						runtime: { user: roles.runtime },
+					})
+					// The role changes its own password in the database: the migration role still logs in with its derived one,
+					// so the credential did not change, and nothing tells the pooler's password apart from an attacker's.
+					const previous = withCredential(superuserUrl, roles.runtime, `old${hex()}`)
+					await as(superuserUrl, (sql) => sql.unsafe(`ALTER ROLE ${roles.runtime} PASSWORD '${new URL(previous).password}'`))
+					const pending = bundle({ '20261011120000_init.sql': NOTES[0]?.sql ?? '', '20261012120000_more.sql': 'CREATE TABLE more (id TEXT PRIMARY KEY)' })
+					const later = { ...input, migrationsDirectory: pending, firstProvisioning: false }
+					expect(await provisionApplicationDatabase(later)).toEqual({ state: 'refused', reason: 'password-changed', roles: [roles.runtime] })
+					expect([...await as(superuserUrl, (sql) => sql.unsafe('SELECT to_regclass($1) AS more', [`${roles.schema}.more`]))]).toEqual([{ more: null }])
+					expect([...await as(previous, (sql) => sql.unsafe('SELECT current_user AS who'))]).toEqual([{ who: roles.runtime }])
+					// Both slots unable to log in: someone took the environment offline in the database.
+					await as(superuserUrl, (sql) => sql.unsafe(`ALTER ROLE ${roles.runtime} NOLOGIN`))
+					expect(await provisionApplicationDatabase(later)).toEqual({
+						state: 'refused',
+						reason: 'login-disabled',
+						roles: [roles.runtime, roles.standby],
+					})
+					expect([...await as(superuserUrl, (sql) => sql.unsafe('SELECT to_regclass($1) AS more', [`${roles.schema}.more`]))]).toEqual([{ more: null }])
 				})
 
-				test('a rotated credential in `keep` mode is refused before anything is written: no migration applied, no password changed', async () => {
+				test('a rotated credential moves to the other slot with the same grants, leaves the pooled slot logging in until it is retired, and converges on retry', async () => {
 					const appId = scopedApp()
-					const first = bundle({ '20261011120000_init.sql': NOTES[0]?.sql ?? '' })
+					const roles = environmentDatabaseRoles(appId, SCOPE)
 					const input = {
 						provisioningUrl: provisioner.url(),
 						provisioningSecret: 'DATABASE_URL',
@@ -500,27 +556,140 @@ describe.skipIf(!hasPostgres)('the application role family', () => {
 						environment,
 						roleScope: SCOPE,
 						firstProvisioning: true,
-						migrationsDirectory: first,
+						migrationsDirectory: bundle({ '20261011120000_init.sql': NOTES[0]?.sql ?? '' }),
 						runtimePassword: 'reset' as const,
 					}
-					await provisionApplicationDatabase(input)
-					const roles = environmentDatabaseRoles(appId, SCOPE)
-					// What the running pooler holds: the runtime role's password, which no longer derives from the credential.
-					const previous = withCredential(superuserUrl, roles.runtime, `old${hex()}`)
-					await as(superuserUrl, (sql) => sql.unsafe(`ALTER ROLE ${roles.runtime} PASSWORD '${new URL(previous).password}'`))
-					const migrationLogin = postgresRoleUrl(provisioner.url(), roles.migration)
-					const pending = bundle({
-						'20261011120000_init.sql': NOTES[0]?.sql ?? '',
-						'20261012120000_more.sql': 'CREATE TABLE more (id TEXT PRIMARY KEY)',
+					const first = provisioned(await provisionApplicationDatabase(input))
+					// What the running pooler holds.
+					const pooled = withCredential(superuserUrl, first.runtime.user, first.runtime.password)
+					await as(pooled, (sql) => sql.unsafe("INSERT INTO notes (id, title) VALUES ('kept', 'Before the rotation')"))
+					const rotatedUrl = await rotatedProvisioner()
+					const keep = {
+						...input,
+						provisioningUrl: rotatedUrl,
+						firstProvisioning: false,
+						runtimePassword: 'keep' as const,
+						migrationsDirectory: bundle({
+							'20261011120000_init.sql': NOTES[0]?.sql ?? '',
+							'20261012120000_more.sql': 'CREATE TABLE more (id TEXT PRIMARY KEY)',
+						}),
+					}
+					if (provisioner !== superuser) {
+						// A CREATEROLE role administers only the roles it created: another one is refused before any write.
+						await expect(provisionApplicationDatabase(keep)).rejects.toThrow(
+							`holds no ADMIN option on the environment's database roles ${[roles.runtime, roles.standby, roles.migration].sort().join(', ')}`,
+						)
+						expect([...await as(superuserUrl, (sql) => sql.unsafe('SELECT to_regclass($1) AS more', [`${roles.schema}.more`]))]).toEqual([{ more: null }])
+						await as(
+							superuserUrl,
+							(sql) => sql.unsafe(`GRANT ${roles.migration}, ${roles.runtime}, ${roles.standby} TO ${new URL(rotatedUrl).username} WITH ADMIN OPTION`),
+						)
+					}
+					const rotated = provisioned(await provisionApplicationDatabase(keep))
+					expect({ user: rotated.runtime.user, rotated: rotated.rotated, applied: rotated.applied }).toEqual({
+						user: roles.standby,
+						rotated: true,
+						applied: ['app/20261012120000_more.sql'],
 					})
-					const answer = await provisionApplicationDatabase({ ...input, migrationsDirectory: pending, firstProvisioning: false, runtimePassword: 'keep' })
-					expect({ applied: answer.applied, current: answer.runtimePasswordCurrent }).toEqual({ applied: [], current: false })
-					const ledger = await as(superuserUrl, (sql) => sql.unsafe(`SELECT name FROM ${roles.schema}.fabrika_migrations ORDER BY name`))
-					expect([...ledger].map((row: { name: string }) => row.name)).toEqual(['20261011120000_init.sql'])
-					expect([...await as(superuserUrl, (sql) => sql.unsafe('SELECT to_regclass($1) AS more', [`${roles.schema}.more`]))]).toEqual([{ more: null }])
-					// Neither role's password changed: the pooler's and the migration role's derived one both still log in.
-					expect([...await as(previous, (sql) => sql.unsafe('SELECT current_user AS who'))]).toEqual([{ who: roles.runtime }])
-					expect([...await as(migrationLogin, (sql) => sql.unsafe('SELECT current_user AS who'))]).toEqual([{ who: roles.migration }])
+					expect(rotated.runtime.password).not.toBe(first.runtime.password)
+					// Both slots reach the data now, the pooled one untouched and the new one with the same grants.
+					const moved = withCredential(superuserUrl, rotated.runtime.user, rotated.runtime.password)
+					for (const [url, id] of [[pooled, 'a'], [moved, 'b']] as const) {
+						expect([...await as(url, (sql) => sql.unsafe("SELECT title FROM notes WHERE id = 'kept'"))]).toEqual([{ title: 'Before the rotation' }])
+						await as(url, (sql) => sql.unsafe(`INSERT INTO more (id) VALUES ('${id}')`))
+						expect(await refusal(url, 'CREATE TABLE elsewhere (id TEXT)')).toContain('permission denied')
+					}
+					// A retry (the Hyperdrive write or the Worker failed) finds the moved slot current and changes nothing.
+					expect(provisioned(await provisionApplicationDatabase(keep))).toMatchObject({ runtime: { user: roles.standby }, rotated: false, applied: [] })
+					expect([...await as(pooled, (sql) => sql.unsafe('SELECT 1 AS one'))]).toEqual([{ one: 1 }])
+					// The confirming step, after the Worker deployed: the slot the pooler left stops logging in, once.
+					const retire = { provisioningUrl: rotatedUrl, provisioningSecret: 'DATABASE_URL', appId, roleScope: SCOPE, runtimeRole: roles.standby }
+					expect(await retireApplicationStandby(retire)).toBe(roles.runtime)
+					// No password and no login: the old derived password opens nothing, and `LOGIN` alone would not revive it.
+					expect(await refusal(pooled, 'SELECT 1')).toContain('password authentication failed')
+					expect([
+						...await as(
+							superuserUrl,
+							(sql) => sql.unsafe('SELECT rolcanlogin, rolpassword IS NULL AS none FROM pg_authid WHERE rolname = $1', [roles.runtime]),
+						),
+					])
+						.toEqual([{ rolcanlogin: false, none: true }])
+					expect(await retireApplicationStandby(retire)).toBeNull()
+					expect([...await as(moved, (sql) => sql.unsafe('SELECT count(*)::int AS n FROM more'))]).toEqual([{ n: 2 }])
+					// Rotating back to the first credential moves to the first slot again, with a password of its own.
+					const back = provisioned(await provisionApplicationDatabase({ ...keep, provisioningUrl: provisioner.url() }))
+					expect({ user: back.runtime.user, rotated: back.rotated }).toEqual({ user: roles.runtime, rotated: true })
+					expect([
+						...await as(
+							withCredential(superuserUrl, back.runtime.user, back.runtime.password),
+							(sql) => sql.unsafe('SELECT count(*)::int AS n FROM notes'),
+						),
+					])
+						.toEqual([{ n: 1 }])
+				})
+
+				test('a rotation interrupted at any point converges when retried, and one overtaken by another credential is refused', async () => {
+					const appId = scopedApp()
+					const roles = environmentDatabaseRoles(appId, SCOPE)
+					const input = {
+						provisioningUrl: provisioner.url(),
+						provisioningSecret: 'DATABASE_URL',
+						appId,
+						environment,
+						roleScope: SCOPE,
+						firstProvisioning: true,
+						migrationsDirectory: bundle({ '20261011120000_init.sql': NOTES[0]?.sql ?? '' }),
+						runtimePassword: 'reset' as const,
+					}
+					const first = provisioned(await provisionApplicationDatabase(input))
+					const pooled = withCredential(superuserUrl, first.runtime.user, first.runtime.password)
+					const rotatedUrl = await rotatedProvisioner(roles)
+					// The rotation stops in its migration, after it prepared the new slot and before the migration role's reset.
+					const broken = {
+						...input,
+						provisioningUrl: rotatedUrl,
+						firstProvisioning: false,
+						runtimePassword: 'keep' as const,
+						migrationsDirectory: bundle({
+							'20261011120000_init.sql': NOTES[0]?.sql ?? '',
+							'20261012120000_more.sql': 'CREATE TABLE more (id INTEGER PRIMARY KEY); INSERT INTO more (id) VALUES (1), (1)',
+						}),
+					}
+					await expect(provisionApplicationDatabase(broken)).rejects.toThrow('Postgres migration app/20261012120000_more.sql failed')
+					expect([...await as(pooled, (sql) => sql.unsafe('SELECT 1 AS one'))]).toEqual([{ one: 1 }])
+					// Retried with the migration fixed: the prepared slot logs in with the new credential, so it is chosen again.
+					const fixed = {
+						...broken,
+						migrationsDirectory: bundle({
+							'20261011120000_init.sql': NOTES[0]?.sql ?? '',
+							'20261012120000_more.sql': 'CREATE TABLE more (id TEXT PRIMARY KEY)',
+						}),
+					}
+					expect(provisioned(await provisionApplicationDatabase(fixed))).toMatchObject({
+						runtime: { user: roles.standby },
+						rotated: false,
+						applied: ['app/20261012120000_more.sql'],
+					})
+					// A third credential before the rotation was confirmed: both slots log in, neither with it.
+					const third = await rotatedProvisioner(roles)
+					expect(await provisionApplicationDatabase({ ...fixed, provisioningUrl: third })).toEqual({
+						state: 'refused',
+						reason: 'rotation-interrupted',
+						roles: [roles.runtime, roles.standby],
+					})
+					expect([...await as(pooled, (sql) => sql.unsafe('SELECT 1 AS one'))]).toEqual([{ one: 1 }])
+					// Back to the rotation's credential, which finishes it.
+					expect(provisioned(await provisionApplicationDatabase(fixed)).runtime.user).toBe(roles.standby)
+					expect(
+						await retireApplicationStandby({
+							provisioningUrl: rotatedUrl,
+							provisioningSecret: 'DATABASE_URL',
+							appId,
+							roleScope: SCOPE,
+							runtimeRole: roles.standby,
+						}),
+					)
+						.toBe(roles.runtime)
 				})
 			})
 
@@ -718,16 +887,18 @@ describe.skipIf(!hasPostgres)('environments in two databases of one cluster', ()
 	}
 	const provision = async (url: string, appId: string, scope: string, environment: string, first = true) => {
 		scoped.push({ url, appId, scope })
-		return await provisionApplicationDatabase({
-			provisioningUrl: url,
-			provisioningSecret: 'DATABASE_URL',
-			appId,
-			environment: { installation: 'acme', app: appId, environment },
-			roleScope: scope,
-			firstProvisioning: first,
-			migrationsDirectory: bundle(),
-			runtimePassword: first ? 'reset' : 'keep',
-		})
+		return provisioned(
+			await provisionApplicationDatabase({
+				provisioningUrl: url,
+				provisioningSecret: 'DATABASE_URL',
+				appId,
+				environment: { installation: 'acme', app: appId, environment },
+				roleScope: scope,
+				firstProvisioning: first,
+				migrationsDirectory: bundle(),
+				runtimePassword: first ? 'reset' : 'keep',
+			}),
+		)
 	}
 
 	afterAll(async () => {
@@ -760,7 +931,7 @@ describe.skipIf(!hasPostgres)('environments in two databases of one cluster', ()
 		expect([...await login(production.runtime)]).toEqual([{ who: production.runtime.user, schema: production.schema }])
 		// Staging's next deploys (`reset` and `keep`) change nothing of production's.
 		await provision(stagingUrl, appId, 'staging', 'staging')
-		expect(await provision(stagingUrl, appId, 'staging', 'staging', false)).toMatchObject({ runtimePasswordCurrent: true, applied: [] })
+		expect(await provision(stagingUrl, appId, 'staging', 'staging', false)).toMatchObject({ rotated: false, applied: [] })
 		expect([...await login(production.runtime)]).toEqual([{ who: production.runtime.user, schema: production.schema }])
 		expect([...await login(staging.runtime)]).toEqual([{ who: staging.runtime.user, schema: staging.schema }])
 	})
@@ -859,6 +1030,7 @@ describe('the role family names', () => {
 		expect(production.schema).toBe('app_my_app')
 		expect(production.migration).toMatch(/^mig_my_app_[0-9a-f]{10}$/)
 		expect(production.runtime).toBe(`dml_${production.migration.slice('mig_'.length)}`)
+		expect(production.standby).toBe(`dm2_${production.migration.slice('mig_'.length)}`)
 		expect(environmentDatabaseRoles('my-app', 'production')).toEqual(production)
 		const staging = environmentDatabaseRoles('my-app', 'staging')
 		expect(staging.schema).toBe(production.schema)
@@ -872,6 +1044,13 @@ describe('the role family names', () => {
 		expect(() => environmentDatabaseRoles('my-app', '')).toThrow('Invalid environment role scope')
 		const password = (scope: string) => new URL(environmentRuntimeUrl('postgresql://db:s3cret@db:6432/db', 'notes', scope)).password
 		expect(password('production')).not.toBe(password('staging'))
+	})
+
+	test("Web Crypto names an environment's roles as the runner does, for a Worker that names what a removal leaves", async () => {
+		for (const [appId, scope] of [['my-app', 'production'], ['a'.repeat(59), 'acme-stage'], ['notes', 'x'.repeat(255)]] as const) {
+			expect(await environmentDatabaseRoleNames(appId, scope)).toEqual(environmentDatabaseRoles(appId, scope))
+		}
+		await expect(environmentDatabaseRoleNames('notes', '')).rejects.toThrow('Invalid environment role scope')
 	})
 
 	test('a role URL keeps the host, the database and the options, with the role and its derived password', () => {

@@ -147,13 +147,15 @@ Read this before moving a service onto this driver.
   and so is an unmarked existing schema when `first` is set. A caller without one (Zerops today) neither checks nor
   writes it. `provisionApplicationDatabase` (`application-postgres-provisioning.ts`) is the deployer's entry point: it
   reads the bundle's `*.sql` as data (no link followed, regular files only), always passes the marker, and with
-  `runtimePassword: 'keep'` leaves an existing runtime role's password for the caller to change
-  (`setApplicationRuntimePassword`) once the pooler holds the new one; `runtimePasswordCurrent` says whether it has to.
-  In `keep` mode it reads everything that may refuse first (marker, roles used elsewhere, the runtime login) and, when
-  the password is no longer current, answers `false` having applied and changed nothing.
+  `runtimePassword: 'keep'` never changes the password of a runtime slot that may log in. In `keep` mode it reads
+  everything that may refuse first (marker, roles used elsewhere, the provisioning role's ADMIN on them, which slot logs
+  in with the derived password) and answers the slot to hand the pooler: the current one, or on a rotated credential
+  the other slot, set to the new derived password before the migration role is reset; a password changed in the
+  database, a disabled login or an overtaken rotation is `refused`, having applied and changed nothing.
+  `retireApplicationStandby` ends the other slot's login (`NOLOGIN`, no password) once the pooler moved.
 - **An environment's roles** (`environmentDatabaseRoles(appId, roleScope)`, `PostgresApplicationMigrationsConfig.roleScope`):
   roles belong to the cluster, so the deployer's entry point names them after the environment, `mig_<id>_<hash>` and
-  `dml_<id>_<hash>` (hash over the application id and the scope, the Cloudflare `<prefix><env>`), never the
+  two runtime slots `dml_<id>_<hash>`/`dm2_<id>_<hash>` (`ApplicationDatabaseRoles.standby`, granted alike; hash over the application id and the scope, the Cloudflare `<prefix><env>`), never the
   application's `app_`/`run_` family; the schema stays `app_<id>`. With a marker, `inspectSchemaAndRoles` refuses a role
   that owns objects or holds privileges in another database (`pg_shdepend`) before either role changes. Zerops passes no
   scope and keeps its family.
