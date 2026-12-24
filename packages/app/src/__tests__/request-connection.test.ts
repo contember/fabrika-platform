@@ -13,8 +13,7 @@ import { serve } from '@fabrika/app/implement'
 import { TEST_PUSH_KEY, testKit } from '@fabrika/app/testing'
 import { type Database, scoped } from '@fabrika/db'
 import { frameworkTablesOf } from '@fabrika/db/framework'
-import { openPostgres } from '@fabrika/db/postgres'
-import { testDatabase as postgresDatabase } from '@fabrika/db/testing'
+import { openTestPostgres, testDatabase as postgresDatabase } from '@fabrika/db/testing'
 import { testDatabase } from '@fabrika/db/testing-sqlite'
 import { uuidv7 } from '@fabrika/platform'
 import { MemoryFileObjects } from '@fabrika/platform/testing'
@@ -486,7 +485,7 @@ describe.skipIf(postgres === null)('the connections of an application, on Postgr
 	})
 
 	test('a grant that ends while the access check waits for a lock no longer admits', async () => {
-		const database = openPostgres({ url, schema: postgres.schema, max: 2 })
+		const database = openTestPostgres({ url, schema: postgres.schema, max: 2 })
 		const other = new SQL({ url, adapter: 'postgres', prepare: false, max: 2, connection: { search_path: postgres.schema } })
 		try {
 			const world = start(database)
@@ -580,7 +579,7 @@ describe.skipIf(postgres === null)('the connections of an application, on Postgr
 
 	test("a view that writes holds a mutation's row, and the write lasts as long as the mutation's; a refused person leaves none", async () => {
 		const other = new SQL({ url, adapter: 'postgres', prepare: false, max: 1, connection: { search_path: postgres.schema } })
-		const database = openPostgres({ url, schema: postgres.schema, max: 1 })
+		const database = openTestPostgres({ url, schema: postgres.schema, max: 1 })
 		const { rpc } = start(database)
 		const written = async () => (await other`select 1 from seen`).length
 		await other`alter table people rename to cards`
@@ -608,7 +607,7 @@ describe.skipIf(postgres === null)('the connections of an application, on Postgr
 
 	test('a failure of the access check is reported although the row refuses the person first; a refusal is not', async () => {
 		const other = new SQL({ url, adapter: 'postgres', prepare: false, max: 1, connection: { search_path: postgres.schema } })
-		const database = openPostgres({ url, schema: postgres.schema, max: 1 })
+		const database = openTestPostgres({ url, schema: postgres.schema, max: 1 })
 		const failures: string[] = []
 		const { rpc } = start(database, (where, error) => failures.push(`${where}: ${error instanceof Error ? error.message : ''}`))
 		try {
@@ -648,7 +647,7 @@ describe.skipIf(postgres === null)('the connections of an application, on Postgr
 	})
 
 	test('the push inbox does not show the text of an object whose pass ended while it waited for the subscription', async () => {
-		const database = openPostgres({ url, schema: postgres.schema, max: 2 })
+		const database = openTestPostgres({ url, schema: postgres.schema, max: 2 })
 		const other = new SQL({ url, adapter: 'postgres', prepare: false, max: 2, connection: { search_path: postgres.schema } })
 		try {
 			const world = start(database)
@@ -687,7 +686,7 @@ describe.skipIf(postgres === null)('the connections of an application, on Postgr
 	})
 
 	test('a page of twenty previews, each a file answered or opened, finishes on two connections', async () => {
-		const database = openPostgres({ url, schema: postgres.schema, max: 2 })
+		const database = openTestPostgres({ url, schema: postgres.schema, max: 2 })
 		try {
 			const { call, rpc, upload } = start(database)
 			const { id } = Saved.parse(await upload('upload')).body.result
@@ -704,7 +703,7 @@ describe.skipIf(postgres === null)('the connections of an application, on Postgr
 	})
 
 	test('twenty requests at once finish on two connections', async () => {
-		const database = openPostgres({ url, schema: postgres.schema, max: 2 })
+		const database = openTestPostgres({ url, schema: postgres.schema, max: 2 })
 		try {
 			const { rpc } = start(database)
 			const requests = Array.from({ length: 20 }, (_, index) =>
