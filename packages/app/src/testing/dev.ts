@@ -96,6 +96,8 @@ export interface DevKit<C extends AnyContract> {
 	readonly kit: TestKit<C>
 	/** The person `value` is when this kit made it; `undefined` for any other value. */
 	personOf(value: unknown): PersonTestCaller | undefined
+	/** `caller` signs in again: after `ctx.signOuts` ended their session, the caller made for them would stay signed out for good. */
+	signIn(caller: TestCaller): void
 	/** The roles a caller of this kit holds now: its grants, with what the application assigned and revoked through IAM. */
 	membershipsOf(caller: TestCaller): readonly TestMembership[]
 	/** The invitation e-mails the stand-in IAM sent, in the order it first sent them. */
@@ -118,7 +120,7 @@ const isPerson = (caller: TestCaller): caller is PersonTestCaller => caller.kind
  * (`TURNSTILE_TEST_TOKEN`) at every call; any other token is single use, as deployed.
  */
 export function devKit<C extends AnyContract>(app: ContractImplementation<C>, options: Omit<TestKitOptions, 'membership'> = {}): DevKit<C> {
-	const { kit, standIn, callerOf } = bootTestKit(app, { challengeFetch: passingChallenge, ...options }, {
+	const { kit, standIn, callerOf, signIn } = bootTestKit(app, { challengeFetch: passingChallenge, ...options }, {
 		repeatableChallengeToken: TURNSTILE_TEST_TOKEN,
 	})
 	if (standIn === null) {
@@ -130,6 +132,7 @@ export function devKit<C extends AnyContract>(app: ContractImplementation<C>, op
 			const caller = callerOf(value)
 			return caller !== undefined && isPerson(caller) ? caller : undefined
 		},
+		signIn,
 		membershipsOf: (caller: TestCaller) => standIn.membershipsOf(caller),
 		invitations: () => standIn.invitations(),
 		invitationMail: (invitationId: string, actionUrl: string, appUrl?: string | null) => standIn.invitationMail(invitationId, actionUrl, appUrl),

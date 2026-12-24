@@ -445,7 +445,10 @@ async function serveDevKit(
 		pickerHref: `${PICKER_PATH}?${new URLSearchParams({ next }).toString()}`,
 	})
 
+	/** The browser is `choice` from now on. Choosing a person signs them in, also after they signed out everywhere. */
 	const choosing = (choice: Choice | null, next: string): Response => {
+		const caller = choice === null ? null : callerOf(choice)
+		if (caller !== null) dev.signIn(caller)
 		const cookie = choice === null
 			? `${CHOICE_COOKIE}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0`
 			: `${CHOICE_COOKIE}=${encodeURIComponent(JSON.stringify(choice))}; Path=/; HttpOnly; SameSite=Lax`

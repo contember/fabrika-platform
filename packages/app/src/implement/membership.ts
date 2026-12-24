@@ -192,7 +192,7 @@ export interface MembershipRequest {
 }
 
 /** IAM's decided refusal, as the answer the caller gets. A refusal IAM could not decide never arrives here. */
-function refusal(failure: MembershipFailure): Error {
+export function membershipRefusal(failure: MembershipFailure): Error {
 	switch (failure.reason) {
 		case 'missing_token':
 		case 'invalid_token':
@@ -231,7 +231,7 @@ async function ask<T extends { readonly ok: true }>(work: () => Promise<T | Memb
 		throw new ServerFault('iam_unavailable', `IAM could not be asked to ${operation}`, 503)
 	}
 	if (!result.ok) {
-		throw refusal(result)
+		throw membershipRefusal(result)
 	}
 	return result
 }

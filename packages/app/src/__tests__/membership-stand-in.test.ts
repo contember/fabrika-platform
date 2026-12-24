@@ -256,8 +256,8 @@ describe('the stand-in issues a share link for a holder of issuedBy and every gr
 
 describe("a job's link operations, under its own workload key or token", () => {
 	const at = Math.floor(Date.now() / 1000)
-	const sharing = { id: 'job-share', actions: ['notes.read', 'notes.share'], issues: 'shared' }
-	const silent = { id: 'job-silent', actions: ['notes.read', 'notes.share'], issues: null }
+	const sharing = { id: 'job-share', actions: ['notes.read', 'notes.share'], issues: 'shared', finishesSignOuts: false }
+	const silent = { id: 'job-silent', actions: ['notes.read', 'notes.share'], issues: null, finishesSignOuts: false }
 	const jobs = new Map<string, JobCredential>([
 		['px_job_share', { job: sharing, expiresAt: null }],
 		['token-share', { job: sharing, expiresAt: at + 60 }],
