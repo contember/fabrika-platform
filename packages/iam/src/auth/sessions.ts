@@ -3,6 +3,8 @@ import { iamAdministrationScope } from '@fabrika/iam-contract'
 import { IAM_APP } from '../admin/router'
 import { type AppPresentation, installationLanding, installationPresentation } from '../app-presentation'
 import { sessionAllowed, sessionUsable } from '../auth'
+import { readClientCountry } from '../client-address'
+import { clientLabel } from '../client-label'
 import { type AuthenticationMethod, type AuthLogInput, type PrincipalRow, principalStatus, type SessionRow } from '../db'
 import { EMAIL_SESSION_CAP_SECONDS, EPHEMERAL_SESSION_SECONDS } from '../email-sign-in-config'
 import { type RequestContext } from '../env'
@@ -161,6 +163,8 @@ export async function issueSession(
 			authenticationMethod: input.authenticationMethod,
 			expiresAt,
 			ephemeral: input.ephemeral === true,
+			clientLabel: clientLabel(request.headers.get('User-Agent')),
+			clientCountry: readClientCountry(request),
 		}
 		const log: AuthLogInput = {
 			requestId: input.requestId,

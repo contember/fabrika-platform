@@ -79,9 +79,10 @@ function parseAudience(raw: string | undefined, name: string): EmailSignInAudien
 }
 
 /**
- * How stale a session's last recorded use is before a visit moves its end: a day, so a person working all day writes
- * once, and half the lifetime where that is shorter, so a one-day session of a daily visitor still moves in time.
+ * How stale a session's last recorded visit is before the next one is written: a day, so a person working all day writes
+ * once. A visit also moves the end of a mail sign-in, which lasts `slidingSeconds` from it: there it is half of that where
+ * that is shorter, so a one-day session of a daily visitor still moves in time. Null for a session whose end stays.
  */
-export function emailSessionSlideSeconds(config: EmailSignInConfig): number {
-	return Math.min(DAY_SECONDS, Math.floor(config.sessionSeconds / 2))
+export function visitStaleSeconds(slidingSeconds: number | null): number {
+	return slidingSeconds === null ? DAY_SECONDS : Math.min(DAY_SECONDS, Math.floor(slidingSeconds / 2))
 }

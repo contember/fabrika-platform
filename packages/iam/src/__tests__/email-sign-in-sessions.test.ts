@@ -17,10 +17,11 @@ import { resolveUserPrincipal } from '../resolve'
 import { stateOf } from '../scim/resource'
 import { saveUser } from '../scim/users'
 import { hashToken } from '../secret'
-import { generateRecoveryCodes, generateTotpSecret, recoveryCodeHash, totpCode, totpStep } from '../totp'
+import { generateRecoveryCodes, recoveryCodeHash, totpCode, totpStep } from '../totp'
 import { adminTokenFor, TEST_SIGNING_KEYS } from './helpers/harness'
 import {
 	type Browser,
+	confirmSecondFactor,
 	DEVICE_COOKIE,
 	ISSUER,
 	mailEngines,
@@ -28,6 +29,7 @@ import {
 	mailWorld,
 	readMail,
 	RETURN_URL,
+	secondFactorCode,
 	setCookie,
 	visit,
 } from './helpers/mail-sign-in'
@@ -44,18 +46,6 @@ async function after<T>(seconds: number, work: () => Promise<T>): Promise<T> {
 	} finally {
 		setSystemTime()
 	}
-}
-
-/** Give a person a confirmed authenticator and return its secret. */
-async function enrolFactor(world: MailWorld, keyring: DataKeyring, principalId: string): Promise<Uint8Array<ArrayBuffer>> {
-	const secret = generateTotpSecret()
-	const sealed = await keyring.seal(principalId, secret)
-	await world.repositories.secondFactors.begin(principalId, sealed)
-	await world.repositories.secondFactors.confirm(
-		{ principalId, ciphertext: sealed.ciphertext, step: totpStep(Date.now() / 1000) - 2, recoveryCodeHashes: [] },
-		{ requestId: 'seed', principalId, principalLabel: principalId, app: 'propustka', action: 'iam.second_factor.enrol', resourceType: 'principal' },
-	)
-	return secret
 }
 
 const maxAge = (header: string | null): number | null => {
@@ -224,7 +214,7 @@ for (const engine of mailEngines('email-sign-in-sessions.test.ts')) {
 			const world = await mailWorld(engine)
 			const { browser } = await signedIn(world)
 			const { session } = await browser.enter()
-			const slides = spyOn(world.repositories.sessions, 'slideSessions')
+			const slides = spyOn(world.repositories.sessions, 'recordVisit')
 			try {
 				for (let i = 0; i < 10; i += 1) expect(await after(i * 360, () => visit(world.services, session))).toBe(true)
 				expect(slides).toHaveBeenCalledTimes(0)
@@ -247,7 +237,7 @@ for (const engine of mailEngines('email-sign-in-sessions.test.ts')) {
 			const world = await mailWorld(engine)
 			const { browser } = await signedIn(world)
 			const { session } = await browser.enter()
-			const broken = spyOn(world.repositories.sessions, 'slideSessions').mockRejectedValueOnce(new Error('injected fault'))
+			const broken = spyOn(world.repositories.sessions, 'recordVisit').mockRejectedValueOnce(new Error('injected fault'))
 			try {
 				await expect(after(2 * DAY, () => visit(world.services, session))).rejects.toThrow('injected fault')
 				await after(2 * DAY + 60, () => visit(world.services, session))
@@ -264,7 +254,7 @@ for (const engine of mailEngines('email-sign-in-sessions.test.ts')) {
 			const now = Math.floor(Date.now() / 1000)
 			const ids = (await world.rows('SELECT id FROM sessions WHERE principal_id = ?', person.id)).map((row) => String(row['id']))
 			await world.repositories.sessions.revokeSessionsForPrincipal(person.id)
-			await world.repositories.sessions.slideSessions({ ids, expiresAt: now + YEAR, usedBefore: now + DAY, endsBefore: now + YEAR, now })
+			await world.repositories.sessions.recordVisit({ ids, expiresAt: now + YEAR, usedBefore: now + DAY, endsBefore: now + YEAR, now })
 			expect(await visit(world.services, session)).toBe(false)
 			expect(Number((await ends(world, session))?.['child'])).toBeLessThan(now + 91 * DAY)
 		})
@@ -290,7 +280,7 @@ for (const engine of mailEngines('email-sign-in-sessions.test.ts')) {
 			expect(ephemeral).toBe(true)
 			expect(expiresAt - Math.floor(Date.now() / 1000)).toBeLessThanOrEqual(8 * HOUR)
 			const start = await ends(world, session)
-			const slides = spyOn(world.repositories.sessions, 'slideSessions')
+			const slides = spyOn(world.repositories.sessions, 'recordVisit')
 			try {
 				expect(await after(7 * HOUR, () => visit(world.services, session))).toBe(true)
 				expect(slides).not.toHaveBeenCalled()
@@ -300,11 +290,11 @@ for (const engine of mailEngines('email-sign-in-sessions.test.ts')) {
 			expect(await ends(world, session)).toEqual(start)
 			expect(await after(8 * HOUR + 60, () => visit(world.services, session))).toBe(false)
 
-			// It ends before a visit would ask to move it; the statement that moves refuses it whoever asks.
+			// It ends before a visit would ask to be recorded; the statement that records one keeps its end whoever asks.
 			const now = Math.floor(Date.now() / 1000)
 			const ids = (await world.rows('SELECT id FROM sessions')).map((row) => String(row['id']))
-			await world.repositories.sessions.slideSessions({ ids, expiresAt: now + YEAR, usedBefore: now + DAY, endsBefore: now + YEAR, now })
-			expect(await ends(world, session)).toEqual(start)
+			await world.repositories.sessions.recordVisit({ ids, expiresAt: now + YEAR, usedBefore: now + DAY, endsBefore: now + YEAR, now })
+			expect(await ends(world, session)).toEqual({ ...start, used: now })
 		})
 
 		test("on somebody else's computer a login that does not come back is reported for two minutes, as anywhere", async () => {
@@ -362,7 +352,7 @@ for (const engine of mailEngines('email-sign-in-sessions.test.ts')) {
 			const world = await mailWorld(engine, { dataKey: keyring })
 			for (const proof of ['link', 'code'] as const) {
 				const person = await world.person()
-				const secret = await enrolFactor(world, keyring, person.id)
+				const secret = await confirmSecondFactor(world, keyring, person)
 				await world.db.prepare("UPDATE principals SET locale = 'uk' WHERE id = ?").bind(person.id).run()
 				const browser = world.browser()
 				await browser.ask(person.email, { ephemeral: '1' })
@@ -377,7 +367,7 @@ for (const engine of mailEngines('email-sign-in-sessions.test.ts')) {
 				expect(setCookie(first, SESSION_COOKIE)).toBeNull()
 				expect(setCookie(first, SECOND_FACTOR_COOKIE)).not.toBeNull()
 				expect(await world.logins(person.id)).toBe(0)
-				const second = await browser.send('/auth/second-factor', { code: await totpCode(secret, totpStep(Date.now() / 1000)) })
+				const second = await browser.send('/auth/second-factor', { code: await secondFactorCode(secret) })
 				expect(second.headers.get('Location')).toBe(RETURN_URL)
 				expect(setCookie(second, SESSION_COOKIE)).not.toBeNull()
 				expect(maxAge(setCookie(second, SESSION_COOKIE))).toBeNull()
@@ -434,13 +424,13 @@ for (const engine of mailEngines('email-sign-in-sessions.test.ts')) {
 			const keyring = new DataKeyring([crypto.getRandomValues(new Uint8Array(new ArrayBuffer(32)))])
 			const world = await mailWorld(engine, { dataKey: keyring })
 			const person = await world.person()
-			const secret = await enrolFactor(world, keyring, person.id)
+			const secret = await confirmSecondFactor(world, keyring, person)
 			const browser = world.browser()
 			await browser.ask(person.email)
 			await browser.open(readMail(world.outbox.to(person.email).at(-1)).token)
 			const off = world.browser({ services: world.configure({ dataKey: keyring, mail: { enabled: false } }) })
 			for (const [name, value] of browser.cookies) off.cookies.set(name, value)
-			const response = await off.send('/auth/second-factor', { code: await totpCode(secret, totpStep(Date.now() / 1000)) })
+			const response = await off.send('/auth/second-factor', { code: await secondFactorCode(secret) })
 			expect(setCookie(response, SESSION_COOKIE)).toBeNull()
 			expect(await world.logins(person.id)).toBe(0)
 		})
@@ -533,7 +523,7 @@ for (const engine of mailEngines('email-sign-in-sessions.test.ts')) {
 			const keyring = new DataKeyring([crypto.getRandomValues(new Uint8Array(new ArrayBuffer(32)))])
 			const world = await mailWorld(engine, { dataKey: keyring })
 			const person = await world.person()
-			const secret = await enrolFactor(world, keyring, person.id)
+			const secret = await confirmSecondFactor(world, keyring, person)
 			const waiting = async () => {
 				const browser = world.browser()
 				await browser.ask(person.email)
