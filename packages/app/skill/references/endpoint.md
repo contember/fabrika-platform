@@ -694,6 +694,25 @@ beside `input` and `access`. A key then gets 403 `session_required`, and so does
 - **Test it** with the kit's default caller, who is signed in, and with `testCaller(grants, { via: 'key' })`, who is
   refused. The leak sweep (`references/tests.md`) asks every such procedure with a key by itself.
 
+## Sign a person out on every device: `signsOut`
+
+For "sign out everywhere" after a lost phone, and for the person who leaves. IAM ends every session the person has, in every
+application, and the agents working for them. Their own API keys stay.
+
+Declare it on a mutation, `r.mutation({ session: 'live', signsOut: 'self', output, access })`. The handler calls
+`const started = await ctx.signOuts.start()`, stores `started.requestId` with `started.state`, and answers.
+
+- **`'self'`** ends the caller's sessions, this one included. **`'members'`** ends another person's:
+  `ctx.signOuts.start({ principalId })`, under the action the vocabulary names in
+  `members: { manage, list, signOut: 'people.manage' }`, with `app: true`. A person without a role of the application is 404.
+  Never offer `'members'` for another purpose than taking a device or access away; the approver sees it for closer review.
+- **IAM may not answer.** `start` waits two seconds and answers `pending`; that is no error, and the mutation commits. Store
+  the `requestId` and tell the person it is under way. A cron job with `signsOut: 'finish'` finishes it
+  (`references/jobs.md`); the contract does not build without one.
+- **Return, do not throw, after `start`.** A handler that fails later rolls its rows back, not the sign-out.
+- After a `'self'` sign-out the page's next call is 401: show a goodbye, not an error.
+- To take access away, revoke the role too (`ctx.members`, or IAM's console). A person who is only signed out signs in again.
+
 ## The HTTP shape: `http`
 
 A procedure is `POST <prefix>/<group>.<procedure>` with a JSON body by default. `http: { method?, query?, body?,

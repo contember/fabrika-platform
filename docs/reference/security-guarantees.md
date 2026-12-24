@@ -46,6 +46,9 @@ with the authors. How to report a vulnerability, and which releases get fixes, i
   ([ADR-0104](../decisions/0104-an-endpoint-may-need-a-live-browser-session.md)) refuses the person's own key, a machine, an
   agent's grant and a session asserted at a terminal. An agent that drives a signed-in browser passes it, and so does a
   script with a stolen session cookie.
+- **It does not confine a sign-out to the application that asked for it.** An application whose vocabulary names
+  `members.signOut` may sign any person holding one of its roles out of every application of the installation (ADR-0104 §6).
+  It takes no access and gives none, an approver sees it for closer review, and IAM audits it under the person who asked.
 - **It is not a sandbox against hostile code in an application.** The data-layer guard and the egress guard run in
   the application's own process, so code that takes that process over (a malicious dependency, a remote code
   execution) acts with everything the application holds
