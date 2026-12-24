@@ -46,10 +46,12 @@ describe('cron schedules', () => {
 	})
 
 	test('every minute, however it is written, and nothing less', () => {
-		for (const expression of ['* * * * *', '*/1 * * * *', '0-59 0-23 1-31 1-12 0-6', '* * * * 1-7']) {
+		for (const expression of ['* * * * *', '*/1 * * * *', '0-59 0-23 1-31 1-12 0-6', '* * * * 1-7', '* * 1-31 * 1', '* * 1 * 0-6']) {
 			expect([expression, isEveryMinute(schedule(expression))]).toEqual([expression, true])
 		}
-		for (const expression of ['*/2 * * * *', '1-59 * * * *', '* 1-23 * * *', '* * 1-30 * *', '* * * 2-12 *', '* * * * 1-5']) {
+		for (
+			const expression of ['*/2 * * * *', '1-59 * * * *', '* 1-23 * * *', '* * 1-30 * *', '* * * 2-12 *', '* * * * 1-5', '* * 1-30 * 1', '* * */1 * 1']
+		) {
 			expect([expression, isEveryMinute(schedule(expression))]).toEqual([expression, false])
 		}
 	})

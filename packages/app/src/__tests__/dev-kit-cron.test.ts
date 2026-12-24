@@ -61,6 +61,8 @@ test('each job knows its minutes, and runs beside a kicked run that is still goi
 		const signal = new AbortController().signal
 		expect(await jobs.get('nightly')?.run(signal)).toEqual({ status: 'succeeded', attempts: 1 })
 		expect(await jobs.get('deliver')?.run(signal)).toEqual({ status: 'skipped' })
+		// The scheduler says it, once for many minutes; a line of the runner's own would come with each.
+		expect(log.mock.calls).toEqual([])
 		expect(ran).toEqual(['nightly'])
 		opened.resolve()
 		await kit.drain()

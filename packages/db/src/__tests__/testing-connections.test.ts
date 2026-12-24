@@ -86,6 +86,21 @@ describe.skipIf(!hasPostgres)("a test database's connections", () => {
 		expect(await connectionsOf(opened.schema)).toBe(0)
 	})
 
+	test("are the seeder's and as many of the runtime role as `runtimeConnections` allows", async () => {
+		const opened = await testDatabase({ migrations, label: 'connections.test.ts', runtimeConnections: 5 })
+		if (opened === null) throw new Error('a test database was expected')
+		try {
+			let open = await connectionsOf(opened.schema)
+			for (let waited = 0; waited < 10_000 && open < 6; waited += 20) {
+				await Bun.sleep(20)
+				open = await connectionsOf(opened.schema)
+			}
+			expect(open).toBe(6)
+		} finally {
+			await opened.close()
+		}
+	})
+
 	test('wait for a slot while the database is at its limit, and open once one is free', async () => {
 		// The runtime role's three connections fit, but not while three other connections hold every slot.
 		const limited = await limitedDatabase(3)
