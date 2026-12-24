@@ -130,7 +130,7 @@ function mintReadsSuite(backend: () => { db: SqlDatabase; dialect: SqlDialect })
 		const fromKey = (value: string, app = APP) => counted(() => mintFromKey(f.services, TEST_SIGNING_ENV, { app, key: value, requestId: uuidv7() }))
 		const fromSession = (value: string, app = APP) =>
 			counted(() => mintToken(f.services, TEST_SIGNING_ENV, { app, session: value, requestId: uuidv7() }))
-		return { f, db, repositories, user, key, session, fromKey, fromSession, expectReads }
+		return { f, db, repositories, user, key, session, counted, fromKey, fromSession, expectReads }
 	}
 
 	function claimsOf(result: { ok: true; token: string } | { ok: false; reason: string }) {
@@ -274,6 +274,41 @@ function mintReadsSuite(backend: () => { db: SqlDatabase; dialect: SqlDialect })
 		const unknown = await w.fromSession(randomToken())
 		expect(unknown.value).toEqual({ result: { ok: false, reason: 'invalid_session' }, principalId: null, terminal: null })
 		w.expectReads(unknown)
+	})
+
+	test('a sign-in by mail mints in one D1 call, and moves its end after the answer', async () => {
+		const w = await world()
+		const services = {
+			...w.f.services,
+			config: {
+				...w.f.services.config,
+				authentication: { ...w.f.services.config.authentication, email: { enabled: true, audience: 'everyone', sessionSeconds: 90 * 86_400 } },
+			},
+		} as const
+		const person = await w.user('staff')
+		await w.db.prepare('UPDATE principals SET email_sign_in_at = 1 WHERE id = ?').bind(person).run()
+		const value = randomToken()
+		await w.repositories.sessions.createSession({
+			tokenHash: await hashToken(value),
+			principalId: person,
+			authenticationMethod: 'email',
+			expiresAt: now() + 90 * 86_400,
+		})
+		const mint = () => w.counted(() => mintToken(services, TEST_SIGNING_ENV, { app: APP, session: value, requestId: uuidv7() }))
+		const fresh = await mint()
+		expect(claimsOf(fresh.value.result)).toMatchObject({ sub: person, session: true })
+		expect(fresh.value.visit).toBeUndefined()
+		w.expectReads(fresh)
+
+		await w.db.prepare('UPDATE sessions SET created_at = created_at - 172800 WHERE principal_id = ?').bind(person).run()
+		const stale = await mint()
+		w.expectReads(stale)
+		const lastUse = async () =>
+			(await w.db.prepare('SELECT last_used_at FROM sessions WHERE principal_id = ?').bind(person).first<{ last_used_at: number | null }>())
+				?.last_used_at
+		expect(await lastUse()).toBeNull()
+		await stale.value.visit?.()
+		expect(await lastUse()).toBeGreaterThan(now() - 60)
 	})
 
 	test('a session of a disabled person is refused in one D1 call', async () => {

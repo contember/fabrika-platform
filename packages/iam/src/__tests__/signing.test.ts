@@ -31,6 +31,22 @@ function principalClaims() {
 	})
 }
 
+describe('the six digits of a sign-in by mail', () => {
+	test('follow from the attempt and the active key alone, spread over the whole range', async () => {
+		const [old, next] = [await privateJwk('old'), await privateJwk('next')]
+		const signer = await Signer.fromPrivateJwks([old])
+		const code = await signer.emailCode('attempt-1')
+		expect(code).toMatch(/^[0-9]{6}$/)
+		expect(await (await Signer.fromPrivateJwks([old, next])).emailCode('attempt-1')).toBe(code)
+		// A rotation ends the codes already sent, though the old key still verifies tokens.
+		expect(await (await Signer.fromPrivateJwks([next, old])).emailCode('attempt-1')).not.toBe(code)
+
+		const codes = await Promise.all(Array.from({ length: 2_000 }, (_, i) => signer.emailCode(`attempt-${i}`)))
+		expect(new Set(codes).size).toBeGreaterThan(1_980)
+		for (const digit of '0123456789') expect(codes.filter((value) => value.startsWith(digit)).length).toBeGreaterThan(130)
+	})
+})
+
 describe('Signer.fromPrivateJwks', () => {
 	test('signs a token the published JWKS verifies, round-tripping the claims', async () => {
 		const jwk = await privateJwk('key-1')

@@ -8,7 +8,7 @@
 import { uuidv7 } from '@fabrika/platform'
 import { afterAll, beforeAll, describe, expect, setSystemTime, test } from 'bun:test'
 import { createPostgresIamRepositories, type IamRepositories } from '../db'
-import type { NewEmailSignInAttempt } from '../repositories/email-sign-in'
+import { isOpenAttempt, type NewEmailSignInAttempt } from '../repositories/email-sign-in'
 import { unixNow } from '../repositories/sql'
 import { createHarness } from './helpers/harness'
 import { createPostgres, hasPostgres, type PostgresFixture, skipReason } from './helpers/postgres'
@@ -211,6 +211,10 @@ for (const engine of engines) {
 				expect(await attempts.consume(replaced.id, 'link')).toBe(false)
 				expect(await attempts.bindPrincipal(unnamed.id, person.id)).toBe(false)
 				expect(await attempts.spendCodeAttempt(replaced.browserHash)).toBeNull()
+				for (const { tokenHash } of [revoked, replaced, unnamed]) {
+					const row = await attempts.findByToken(tokenHash)
+					expect(row !== null && isOpenAttempt(row, unixNow())).toBe(false)
+				}
 			} finally {
 				setSystemTime()
 			}

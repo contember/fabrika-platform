@@ -24,6 +24,8 @@ export interface PrincipalRow {
 	 * none: their application's then. Parsed at read; a value IAM no longer speaks counts as none.
 	 */
 	locale: string | null
+	/** When the person was allowed to sign in by mail (ADR-0102); NULL is not allowed. `maySignInByEmail` reads it beside the installation's switch. */
+	email_sign_in_at: number | null
 }
 
 /** Derived principal status — invited (not activated) → active → disabled. */
@@ -299,6 +301,14 @@ export class PrincipalRepository {
 		return results
 	}
 
+	/** Mark a person's first sign-in when no other write does it (ADR-0102): an e-mail login has no credential to store. */
+	activateUser(id: string, audit?: AuditEventInput): Promise<boolean> {
+		return this.guardedUpdate({
+			sql: `UPDATE principals SET activated_at = ? WHERE id = ? AND type = 'user' AND activated_at IS NULL AND disabled_at IS NULL RETURNING id`,
+			binds: [unixNow(), id],
+		}, audit)
+	}
+
 	/** Disable a principal. Returns whether this call disabled it; `audit` is written only then. */
 	disablePrincipal(id: string, audit?: AuditEventInput): Promise<boolean> {
 		return this.guardedUpdate(this.disablePrincipalChange(id), audit)
@@ -351,14 +361,16 @@ export class PrincipalRepository {
 
 	/**
 	 * Move a user to another mailbox (`email` in any spelling), as a change, and its reservation: the statement after the
-	 * change, so the reservation moves only with a mailbox the unique index admitted.
+	 * change, so the reservation moves only with a mailbox the unique index admitted. Another mailbox loses the permission
+	 * to sign in by mail: it was given to whoever reads the old one (ADR-0102).
 	 */
 	changeMailbox(id: string, email: string): { change: SqlChange; claim: SqlStatement } {
 		const mailbox = normalizeEmailIdentity(email)
 		return {
 			change: {
-				sql: 'UPDATE principals SET email = ?, label = ? WHERE id = ? AND (email IS DISTINCT FROM ? OR label IS DISTINCT FROM ?) RETURNING id',
-				binds: [mailbox, email, id, mailbox, email],
+				sql: `UPDATE principals SET email = ?, label = ?, email_sign_in_at = CASE WHEN email IS DISTINCT FROM ? THEN NULL ELSE email_sign_in_at END
+					WHERE id = ? AND (email IS DISTINCT FROM ? OR label IS DISTINCT FROM ?) RETURNING id`,
+				binds: [mailbox, email, mailbox, id, mailbox, email],
 			},
 			claim: this.claimMailboxStatement(mailbox, id),
 		}
@@ -366,12 +378,13 @@ export class PrincipalRepository {
 
 	/**
 	 * Make an external principal internal (ADR-0051), an installation administrator's operation, and in the same
-	 * transaction revoke every session it holds and spend every password action still pending: they were issued to an
-	 * external person, and promotion can widen what they reach (a bootstrap mailbox becomes an installation admin).
+	 * transaction revoke every session it holds, spend every password action still pending and end every open sign-in by
+	 * mail: they were issued to an external person, and promotion can widen what they reach (a bootstrap mailbox becomes an
+	 * installation admin).
 	 * Returns whether this call promoted it; `audit` is written only then. There is no demotion.
 	 *
 	 * On Postgres the principal row is locked first (`principalLockStatements`), as a password action's completion does,
-	 * because the three changes are one statement whose parts lock rows in no order of their own. The revocations test
+	 * because the changes are one statement whose parts lock rows in no order of their own. The revocations test
 	 * the affiliation themselves, so on SQLite, where they run in order, they come before the promotion.
 	 */
 	async promoteToInternal(id: string, audit?: AuditEventInput): Promise<boolean> {
@@ -386,6 +399,11 @@ export class PrincipalRepository {
 			{
 				sql: `UPDATE password_action_tokens SET consumed_at = ? WHERE principal_id = ? AND consumed_at IS NULL AND ${external} RETURNING id`,
 				binds: [now, id, id],
+			},
+			{
+				sql: `UPDATE email_sign_in_attempts SET expires_at = created_at WHERE principal_id = ? AND consumed_at IS NULL AND expires_at > ?
+					AND ${external} RETURNING id`,
+				binds: [id, now, id],
 			},
 			{ sql: `UPDATE principals SET affiliation = 'internal' WHERE id = ? AND affiliation = 'external' RETURNING id`, binds: [id] },
 		], audit)

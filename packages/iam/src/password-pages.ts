@@ -5,17 +5,29 @@ import { type AppPresentation, appQuery, landingUrl, localeQuery } from './app-p
 import type { AuthFailure } from './auth/failure'
 import type { Handoff } from './auth/handoff'
 import { catalogFor, type PageText } from './catalog'
+import { emailRequestForm, OTHER_ADDRESS_PARAM, requestFields } from './email-sign-in-form'
 import { escapeHtml } from './html'
 import { SELECT_ACCOUNT_PROMPT } from './oidc'
 import { PASSWORD_MAX_CODE_POINTS, type PasswordProblem } from './password-policy'
 import { MAX_TERMINAL_LABEL_LENGTH } from './terminals'
 
+/** What the sign-in page offers of signing in by mail. */
+export interface LoginPageEmail {
+	/** The masked address of the person this browser signed in before; null asks for one. */
+	readonly known: string | null
+	/** The address the person typed is none. */
+	readonly invalidAddress?: boolean
+}
+
 export function loginPage(input: {
 	readonly presentation: AppPresentation
 	/** An address on IAM's own origin, or a handoff's destination; null lands on the installation's landing. */
 	readonly redirect: string | null
+	readonly passwordEnabled: boolean
 	readonly oidcEnabled: boolean
 	readonly forgotEnabled: boolean
+	/** Signing in by mail, while it is on (ADR-0102): offered first. */
+	readonly email?: LoginPageEmail | null
 	/** After a sign-out: the single sign-on link asks the IdP which account (`selectsAccount`). */
 	readonly selectAccount?: boolean
 	/** The app this login is a handoff for (ADR-0022); absent for a plain IAM login. */
@@ -50,12 +62,7 @@ export function loginPage(input: {
 	}`
 	const action = `/auth/login${locale}${prompt === '' ? '' : `${locale === '' ? '?' : '&'}${prompt}`}`
 	const title = text.signIn.title(input.presentation.displayName)
-	return htmlPage({
-		locale: input.presentation.locale,
-		brand: input.presentation.brand,
-		title,
-		content: `<h1>${escapeHtml(title)}</h1>${message(input.invalidCredentials === true ? text.signIn.invalidCredentials : undefined)}
-		<form method="post" action="${escapeHtml(action)}">
+	const password = `<form method="post" action="${escapeHtml(action)}">
 			<input type="hidden" name="redirect" value="${escapeHtml(input.redirect ?? '')}">
 			${input.app === undefined ? '' : `<input type="hidden" name="app" value="${escapeHtml(input.app)}">`}
 			${input.handoffState === undefined ? '' : `<input type="hidden" name="state" value="${escapeHtml(input.handoffState)}">`}
@@ -65,14 +72,59 @@ export function loginPage(input: {
 			<button type="submit">${escapeHtml(text.signIn.submit)}</button>
 		</form>
 		${
-			input.forgotEnabled
-				? `<p><a href="${escapeHtml(`/auth/forgot-password${appQuery(input.presentation)}`)}">${escapeHtml(text.signIn.forgot)}</a></p>`
-				: ''
-		}
-		${input.oidcEnabled ? `<hr><p><a class="button" href="${escapeHtml(oidcUrl)}">${escapeHtml(text.signIn.singleSignOn)}</a></p>` : ''}`,
-		status: input.invalidCredentials === true ? 401 : 200,
+		input.forgotEnabled
+			? `<p><a href="${escapeHtml(`/auth/forgot-password${appQuery(input.presentation)}`)}">${escapeHtml(text.signIn.forgot)}</a></p>`
+			: ''
+	}
+		`
+	const page = `/auth/login?redirect=${encodeURIComponent(input.redirect ?? '')}${appQueryPart}${prompt === '' ? '' : `&${prompt}`}`
+	const email = input.email == null ? '' : emailSection(input, input.email, page)
+	const problem = input.invalidCredentials === true
+		? text.signIn.invalidCredentials
+		: input.email?.invalidAddress === true
+		? text.emailSignIn.invalidAddress
+		: undefined
+	return htmlPage({
+		locale: input.presentation.locale,
+		brand: input.presentation.brand,
+		title,
+		content: `<h1>${escapeHtml(title)}</h1>${message(problem)}
+		${email}${email !== '' && input.passwordEnabled ? '<hr>' : ''}${input.passwordEnabled ? password : ''}${
+			input.oidcEnabled ? `<hr><p><a class="button" href="${escapeHtml(oidcUrl)}">${escapeHtml(text.signIn.singleSignOn)}</a></p>` : ''
+		}`,
+		status: input.invalidCredentials === true ? 401 : input.email?.invalidAddress === true ? 400 : 200,
 		formActionOrigin: input.redirectOrigin,
 	})
+}
+
+/** The sign-in page's first form: the address this browser knows, with the way to another one, or a field for it. */
+function emailSection(
+	input: { readonly presentation: AppPresentation; readonly redirect: string | null; readonly app?: string },
+	email: LoginPageEmail,
+	page: string,
+): string {
+	const pages = catalogFor(input.presentation.locale).pages
+	const text = pages.emailSignIn
+	const destination = { app: input.app ?? null, returnUrl: input.redirect }
+	if (email.known === null) {
+		return emailRequestForm({
+			text,
+			presentation: input.presentation,
+			fields: requestFields(destination, null, false),
+			label: text.submit,
+			emailLabel: pages.email,
+		})
+	}
+	const other = `${page}&${OTHER_ADDRESS_PARAM}=1${localeQuery(input.presentation).replace('?', '&')}`
+	return `${
+		emailRequestForm({
+			text,
+			presentation: input.presentation,
+			fields: requestFields(destination, { kind: 'known' }, false),
+			label: text.submit,
+			masked: email.known,
+		})
+	}<p><a href="${escapeHtml(other)}">${escapeHtml(text.otherAddress)}</a></p>`
 }
 
 /** Where the account question posts its answer, with the handoff's fields and a `decision`. */

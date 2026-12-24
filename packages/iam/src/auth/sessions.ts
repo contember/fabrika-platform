@@ -2,8 +2,9 @@ import { SESSION_COOKIE } from '@fabrika/auth-core'
 import { iamAdministrationScope } from '@fabrika/iam-contract'
 import { IAM_APP } from '../admin/router'
 import { type AppPresentation, installationLanding, installationPresentation } from '../app-presentation'
-import { sessionUsable } from '../auth'
+import { sessionAllowed, sessionUsable } from '../auth'
 import { type AuthenticationMethod, type PrincipalRow, principalStatus, type SessionRow } from '../db'
+import { EMAIL_SESSION_CAP_SECONDS, EPHEMERAL_SESSION_SECONDS } from '../email-sign-in-config'
 import { type RequestContext } from '../env'
 import { installationBrand } from '../installation-brand'
 import { logError } from '../log'
@@ -19,13 +20,13 @@ import { type Handoff, handoffLocation } from './handoff'
 import { authFailurePage, signedOutPage } from '../password-pages'
 import { redirectHeaders, safeRedirect, sameOrigin } from './http'
 
-import { knownDeviceCookie } from './known-device'
+import { EMAIL_KNOWN_DEVICE_TTL_SECONDS, knownDeviceCookie } from './known-device'
 import { endingLoginArrivalCookie, loginArrivalCookie } from './login-arrival'
 import { type AuthEnv, endingFlightCookies } from './oidc-flight'
 import { challengeSecondFactor, endingChallengeCookie } from './second-factor-challenge'
 import { TERMINAL_COOKIE } from './terminals'
 
-/** SSO session lifetime — the long-lived credential a browser carries (30 days). */
+/** SSO session lifetime — the long-lived credential a browser carries (30 days). A mail sign-in has its own (`loginLifetime`). */
 const SESSION_TTL_SECONDS = 30 * 24 * 60 * 60
 
 /** The caller's IAM session, if the browser already holds a valid one on this host. */
@@ -43,7 +44,11 @@ export async function currentSession(request: Request, services: Services) {
 		return null
 	}
 	// And a session whose method is no longer enabled must not silently father a handoff.
-	return sessionUsable(session, services.config, Math.floor(Date.now() / 1000)) ? session : null
+	if (!sessionUsable(session, services.config, Math.floor(Date.now() / 1000))) return null
+	// Nor one whose person the method no longer serves. Only a mail sign-in asks, so no other login reads the principal here.
+	if (session.authentication_method !== 'email') return session
+	const principal = await services.repositories.principals.getPrincipalById(session.principal_id)
+	return principal !== null && sessionAllowed(session, principal, services.config) ? session : null
 }
 
 /** A login a handoff may continue: the browser's IAM session and its principal, an active user. */
@@ -77,8 +82,12 @@ export interface LoginInput {
 	clearOidc?: boolean
 	/** When set, land on the app's callback with a code instead of on `redirect` (ADR-0022). */
 	handoff?: Handoff | null
-	/** Set the known-device cookie once the login is recorded: a password login's (`auth/known-device.ts`). */
+	/** Set the known-device cookie once the login is recorded: a password or an e-mail login's (`auth/known-device.ts`). */
 	rememberDevice?: boolean
+	/** An e-mail login on somebody else's computer (ADR-0102): a short session, in cookies that end with the browser. */
+	ephemeral?: boolean
+	/** The application a second factor's form speaks for, when the login carries no handoff. */
+	app?: string | null
 	/** Set only by the second-factor form, after the principal's code or recovery code was accepted. */
 	secondFactor?: 'verified'
 }
@@ -89,8 +98,8 @@ export interface LoginInput {
  * an application (ADR-0058), is logged `privileged`.
  *
  * A principal with a confirmed second factor gets no session here until its code is verified: the answer is the code
- * form and a challenge cookie holding this login (`second-factor-challenge.ts`). Every password, OIDC, password-action
- * and invitation login passes through here, so none skips the factor; only the local-dev bypass does, which no
+ * form and a challenge cookie holding this login (`second-factor-challenge.ts`). Every password, OIDC, e-mail,
+ * password-action and invitation login passes through here, so none skips the factor; only the local-dev bypass does, which no
  * installation outside `ENVIRONMENT=local` serves. A terminal's assertion (`identification.ts`) opens no session here
  * and asks no factor: it reaches only the asserting application, never IAM's administration.
  */
@@ -102,7 +111,7 @@ export async function issueSession(
 	input: LoginInput,
 ): Promise<Response> {
 	const method = input.authenticationMethod ?? 'oidc'
-	if (input.secondFactor !== 'verified' && (method === 'oidc' || method === 'password')) {
+	if (input.secondFactor !== 'verified' && method !== 'local_dev' && method !== 'terminal_assertion') {
 		let required: boolean
 		try {
 			required = await services.repositories.secondFactors.isConfirmed(input.principalId)
@@ -120,15 +129,14 @@ export async function issueSession(
 				reason: input.reason,
 				handoff: input.handoff ?? null,
 				rememberDevice: input.rememberDevice === true,
+				ephemeral: input.ephemeral === true,
+				app: input.app ?? null,
 			})
 		}
 	}
 	const sessionToken = randomToken(32)
-	// An OIDC login stores the installation's cap as its expiry, so its app sessions, OAuth grants and cookie end with it.
-	const lifetime = (input.authenticationMethod ?? 'oidc') === 'oidc'
-		? Math.min(SESSION_TTL_SECONDS, services.config.authentication.oidc.sessionCapSeconds)
-		: SESSION_TTL_SECONDS
-	const expiresAt = Math.floor(Date.now() / 1000) + lifetime
+	const { sessionSeconds, cookieSeconds } = loginLifetime(method, input.ephemeral === true, services.config)
+	const expiresAt = Math.floor(Date.now() / 1000) + sessionSeconds
 	let sessionId: string
 	try {
 		sessionId = await services.repositories.sessions.createSession({
@@ -138,6 +146,7 @@ export async function issueSession(
 			email: input.email,
 			authenticationMethod: input.authenticationMethod,
 			expiresAt,
+			ephemeral: input.ephemeral === true,
 		}, {
 			requestId: input.requestId,
 			client: input.client,
@@ -159,13 +168,14 @@ export async function issueSession(
 		? input.redirect ?? await installationLanding(services)
 		: await handoffLocation(services, input.handoff, sessionId)
 	const headers = redirectHeaders(location)
-	headers.append('Set-Cookie', sessionCookie(sessionToken, lifetime))
+	headers.append('Set-Cookie', sessionCookie(sessionToken, cookieSeconds))
 	// So a sign-in page this browser is sent back to can tell a login that never arrived from no login (`login-arrival.ts`).
 	headers.append('Set-Cookie', loginArrivalCookie())
 	// A person with a language of their own keeps it on this browser's next sign-in page here (`LOCALE_COOKIE`); one
 	// without clears the language a previous person left on a shared browser.
-	// The session has committed and the cookie picks words only: a failed read leaves the remembered language as it is.
-	const locale = await services.repositories.principals.getPrincipalById(input.principalId).then(
+	// The session has committed and the cookie picks words only: a failed read leaves the remembered language as it is, and
+	// so does a sign-in on somebody else's computer.
+	const locale = input.ephemeral === true ? null : await services.repositories.principals.getPrincipalById(input.principalId).then(
 		(principal) => signInLocaleCookie(request, parseLocale(principal?.locale)),
 		(err: unknown) => {
 			logError(`the language of login for request '${input.requestId}' could not be read`, err)
@@ -184,9 +194,24 @@ export async function issueSession(
 		headers.append('Set-Cookie', endingChallengeCookie())
 	}
 	if (input.rememberDevice === true) {
-		headers.append('Set-Cookie', await knownDeviceCookie(env, input.principalId))
+		headers.append('Set-Cookie', await knownDeviceCookie(env, input.principalId, method === 'email' ? EMAIL_KNOWN_DEVICE_TTL_SECONDS : undefined))
 	}
 	return new Response(null, { status: 302, headers })
+}
+
+/** How long a new login lasts, and how long the browser keeps its cookie: undefined ends it with the browser. */
+function loginLifetime(
+	method: AuthenticationMethod,
+	ephemeral: boolean,
+	config: Config,
+): { sessionSeconds: number; cookieSeconds: number | undefined } {
+	if (ephemeral) return { sessionSeconds: EPHEMERAL_SESSION_SECONDS, cookieSeconds: undefined }
+	// The session moves while the person works and its cookie cannot be written then, so the cookie lasts as long as the
+	// session ever may. The row decides, not the cookie.
+	if (method === 'email') return { sessionSeconds: config.authentication.email.sessionSeconds, cookieSeconds: EMAIL_SESSION_CAP_SECONDS }
+	// An OIDC login stores the installation's cap as its expiry, so its app sessions, OAuth grants and cookie end with it.
+	const seconds = method === 'oidc' ? Math.min(SESSION_TTL_SECONDS, config.authentication.oidc.sessionCapSeconds) : SESSION_TTL_SECONDS
+	return { sessionSeconds: seconds, cookieSeconds: seconds }
 }
 
 /**
@@ -211,6 +236,12 @@ export type LoginRefusal =
 	| 'second_factor_invalid'
 	| 'second_factor_throttled'
 	| 'second_factor_expired'
+	| 'email_code_invalid'
+	| 'email_code_throttled'
+	| 'email_link_invalid'
+	/** Written after the answer, which is the same page either way (ADR-0102): over a limit, or the mail did not go out. */
+	| 'email_start_throttled'
+	| 'email_send_failed'
 
 export async function refuseLogin(
 	services: Services,
@@ -293,13 +324,13 @@ export async function signedOutAnswer(
 
 /**
  * Whether `handleLogin` answers this sign-in with a redirect, for a browser with no login: a terminal's identification
- * for a handoff (a terminal cookie is enough here), the local bypass, or OIDC when the installation has no password form.
+ * for a handoff (a terminal cookie is enough here), the local bypass, or OIDC when the installation has no form of its own.
  */
 function signInLeavesIam(request: Request, signIn: URL, config: Config): boolean {
 	// As `readHandoff` reads it: an empty `app` names no application, and that sign-in is an ordinary one.
 	const handoff = (signIn.searchParams.get('app') ?? '') !== ''
 	if (handoff && readCookie(request.headers.get('Cookie'), TERMINAL_COOKIE) !== null) return true
-	return config.localDevLogin || !config.authentication.password.enabled
+	return config.localDevLogin || (!config.authentication.password.enabled && !config.authentication.email.enabled)
 }
 
 /**
@@ -344,9 +375,9 @@ function endLoginCookies(headers: Headers): void {
  * TLS-TERMINATING BALANCER (the socket is plain HTTP, the browser spoke HTTPS) and over plain HTTP on
  * `localhost` / `*.localhost`, which browsers treat as potentially trustworthy. An installation
  * served over cleartext HTTP on a public hostname can hold no session at all — which is the correct
- * outcome for a credential that lasts up to 30 days, not a regression to work around.
+ * outcome for a credential that lasts weeks, not a regression to work around.
  */
-function sessionCookie(value: string, maxAge: number): string {
+function sessionCookie(value: string, maxAge: number | undefined): string {
 	return serializeCookie(SESSION_COOKIE, value, {
 		httpOnly: true,
 		secure: true,

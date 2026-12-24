@@ -7,6 +7,7 @@
 
 import { uuidv7 } from '@fabrika/platform'
 import { IAM_APP } from '../admin/router'
+import { openMailSignIns } from '../auth'
 import { credentialsRefusal, issuedKeysReach } from '../credentials-gate'
 import { normalizeEmailIdentity } from '../email-identity'
 import type { AuditEventInput, SqlChange } from '../repositories/audit'
@@ -123,14 +124,15 @@ export async function saveUser(services: Services, actor: ScimActor, record: Sci
 	}
 	const now = unixNow()
 	const moved = principals.changeMailbox(record.id, next.email)
+	const mailSignIns = await openMailSignIns(services, record)
 	const statements = [
 		...principals.lockStatements(record.id),
 		...audit.writer.changed(
-			[moved.change, scim.linkChange(record.id, attributesOf(next), now), ...(moving ? mailboxMoveChanges(services, record.id, now) : [])],
+			[moved.change, scim.linkChange(record.id, attributesOf(next), now), ...(moving ? mailboxMoveChanges(services, record.id, now, mailSignIns) : [])],
 			scimEvent(actor, record.id, 'iam.scim.user.update', { linked: record.linked_at === null || record.deleted_at !== null, mailboxMoved: moving }),
 		).statements,
 		moved.claim,
-		...activityStatements(services, actor, record.id, current.active, next.active, now),
+		...activityStatements(services, actor, record.id, current.active, next.active, now, mailSignIns),
 	]
 	try {
 		await audit.commit(statements)
@@ -149,6 +151,7 @@ export async function saveUser(services: Services, actor: ScimActor, record: Sci
 export async function deleteUser(services: Services, actor: ScimActor, record: ScimUserRecord): Promise<void> {
 	const { principals, scim, audit } = services.repositories
 	const now = unixNow()
+	const mailSignIns = await openMailSignIns(services, record)
 	const linked = record.linked_at === null
 		// A principal the provider found by its mailbox and never wrote is linked as it is deleted.
 		? [scim.linkStatement(record.id, attributesOf(stateOf(record)), now)]
@@ -156,7 +159,7 @@ export async function deleteUser(services: Services, actor: ScimActor, record: S
 	await audit.commit([
 		...principals.lockStatements(record.id),
 		...linked,
-		...audit.writer.changed(deprovisionChanges(services, record.id, now), scimEvent(actor, record.id, 'iam.principal.disable')).statements,
+		...audit.writer.changed(deprovisionChanges(services, record.id, now, mailSignIns), scimEvent(actor, record.id, 'iam.principal.disable')).statements,
 		...audit.writer.changed([scim.deleteChange(record.id, now)], scimEvent(actor, record.id, 'iam.scim.user.delete')).statements,
 	])
 }
@@ -166,44 +169,56 @@ export async function deleteUser(services: Services, actor: ScimActor, record: S
  * a person deactivated, nor disables one enabled, after it read them. An enabling also ends whatever a login racing
  * the deprovisioning left behind: a disabled person holds nothing, so re-enabling restores nothing.
  */
-function activityStatements(services: Services, actor: ScimActor, principalId: string, was: boolean, next: boolean, now: number) {
+function activityStatements(
+	services: Services,
+	actor: ScimActor,
+	principalId: string,
+	was: boolean,
+	next: boolean,
+	now: number,
+	mailSignIns: SqlChange,
+) {
 	const { principals, audit } = services.repositories
 	if (was === next) return []
 	if (!next) {
-		return audit.writer.changed(deprovisionChanges(services, principalId, now), scimEvent(actor, principalId, 'iam.principal.disable')).statements
+		return audit.writer.changed(deprovisionChanges(services, principalId, now, mailSignIns), scimEvent(actor, principalId, 'iam.principal.disable'))
+			.statements
 	}
 	return audit.writer.changed(
-		[principals.enablePrincipalChange(principalId), ...accessChanges(services, principalId, now)],
+		[principals.enablePrincipalChange(principalId), ...accessChanges(services, principalId, now, mailSignIns)],
 		scimEvent(actor, principalId, 'iam.principal.enable'),
 	).statements
 }
 
 /** Everything that lets the person in, ended, and the principal disabled. Independent changes: one Postgres snapshot. */
-function deprovisionChanges(services: Services, principalId: string, now: number): SqlChange[] {
-	return [...accessChanges(services, principalId, now), services.repositories.principals.disablePrincipalChange(principalId)]
+function deprovisionChanges(services: Services, principalId: string, now: number, mailSignIns: SqlChange): SqlChange[] {
+	return [...accessChanges(services, principalId, now, mailSignIns), services.repositories.principals.disablePrincipalChange(principalId)]
 }
 
-/** Every session, own `px_` key and OAuth grant of the person ended, and every pending password action spent. */
-function accessChanges(services: Services, principalId: string, now: number): SqlChange[] {
+/** Every session, open sign-in by mail, own `px_` key and OAuth grant of the person ended, and every pending password action spent. */
+function accessChanges(services: Services, principalId: string, now: number, mailSignIns: SqlChange): SqlChange[] {
 	const { sessions, credentials, oauth, principals } = services.repositories
 	return [
 		sessions.revokeSessionsForPrincipalChange(principalId),
 		credentials.revokeCredentialsForPrincipalChange(principalId),
 		oauth.revokeGrantsForPrincipalChange(principalId, now),
 		principals.consumePasswordActionsChange(principalId),
+		mailSignIns,
 	]
 }
 
 /**
  * A moved mailbox ends the person's sessions, spends their password actions and switches password login off: the
  * provider vouches for the new address, not for whoever reads it, so a password reset sent there must not open the
- * account. Single sign-on, which matches the person by subject first, is unaffected.
+ * account. Signing in by mail goes with the old address (`changeMailbox`). Single sign-on, which matches the person by
+ * subject first, is unaffected.
  */
-function mailboxMoveChanges(services: Services, principalId: string, now: number): SqlChange[] {
+function mailboxMoveChanges(services: Services, principalId: string, now: number, mailSignIns: SqlChange): SqlChange[] {
 	const { sessions, principals, passwords } = services.repositories
 	return [
 		sessions.revokeSessionsForPrincipalChange(principalId),
 		principals.consumePasswordActionsChange(principalId),
+		mailSignIns,
 		...passwords.disableLoginChanges(principalId, now),
 	]
 }

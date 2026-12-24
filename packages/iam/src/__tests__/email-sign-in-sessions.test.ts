@@ -1,0 +1,365 @@
+// The session a sign-in by mail opens (ADR-0102), on both engines: a confirmed second factor is still asked for, the end
+// moves with the visits and never past a year, a sign-in on somebody else's computer does not move and leaves nothing on
+// it, and whatever takes a person's access away takes the open mails with it.
+
+import { SESSION_COOKIE } from '@fabrika/auth-core'
+import { unusedDatabase } from '@fabrika/platform/testing'
+import { describe, expect, setSystemTime, spyOn, test } from 'bun:test'
+import { createIamApp } from '../app'
+import { LOGIN_ARRIVAL_COOKIE } from '../auth/login-arrival'
+import { SECOND_FACTOR_COOKIE } from '../auth/second-factor-challenge'
+import { DataKeyring } from '../data-key'
+import type { Env } from '../env'
+import { BUN_PASSWORD_HASHING } from '../node/password-hashing'
+import { hashToken } from '../secret'
+import { generateTotpSecret, totpCode, totpStep } from '../totp'
+import { adminTokenFor, TEST_SIGNING_KEYS } from './helpers/harness'
+import {
+	ATTEMPT_COOKIE,
+	DEVICE_COOKIE,
+	ISSUER,
+	mailEngines,
+	type MailWorld,
+	mailWorld,
+	readMail,
+	RETURN_URL,
+	setCookie,
+	visit,
+} from './helpers/mail-sign-in'
+
+const HOUR = 3_600
+const DAY = 24 * HOUR
+const YEAR = 365 * DAY
+
+/** Run `work` so many seconds from now. */
+async function after<T>(seconds: number, work: () => Promise<T>): Promise<T> {
+	setSystemTime(new Date(Date.now() + seconds * 1000))
+	try {
+		return await work()
+	} finally {
+		setSystemTime()
+	}
+}
+
+const maxAge = (header: string | null): number | null => {
+	const value = /; Max-Age=(\d+)/.exec(header ?? '')?.[1]
+	return value === undefined ? null : Number(value)
+}
+
+for (const engine of mailEngines('email-sign-in-sessions.test.ts')) {
+	describe.skipIf(engine.skip)(`sessions of a sign-in by mail (${engine.name})`, () => {
+		async function signedIn(world: MailWorld, fields: Record<string, string> = {}) {
+			const person = await world.person()
+			const browser = world.browser()
+			await browser.ask(person.email, fields)
+			const response = await browser.open(readMail(world.outbox.to(person.email).at(-1)).token)
+			expect(response.status).toBe(302)
+			return { person, browser, response }
+		}
+
+		const ends = async (world: MailWorld, session: string) => {
+			const [row] = await world.rows(
+				'SELECT c.expires_at AS child, p.expires_at AS parent, c.last_used_at AS used FROM sessions c JOIN sessions p ON p.id = c.parent_session_id WHERE c.token_hash = ?',
+				await hashToken(session),
+			)
+			return row
+		}
+
+		test('visits on day 0, 29 and 95 keep the person signed in', async () => {
+			const world = await mailWorld(engine)
+			const { browser } = await signedIn(world)
+			const { session, expiresAt } = await browser.enter()
+			// The application's cookie outlives every move of the row that decides.
+			expect(expiresAt - Math.floor(Date.now() / 1000)).toBeGreaterThan(YEAR - 60)
+			expect(await visit(world.services, session)).toBe(true)
+			expect(await after(29 * DAY, () => visit(world.services, session))).toBe(true)
+			expect(await after(95 * DAY, () => visit(world.services, session))).toBe(true)
+			expect(await after(95 * DAY, async () => (await browser.enter()).session)).not.toBe('')
+		})
+
+		test('without a visit the session ends after ninety days, in the application and at IAM', async () => {
+			const world = await mailWorld(engine)
+			const { browser } = await signedIn(world)
+			const { session } = await browser.enter()
+			expect(await after(91 * DAY, () => visit(world.services, session))).toBe(false)
+			await expect(after(91 * DAY, () => browser.enter())).rejects.toThrow('the sign-in page asked')
+		})
+
+		test('a year after the sign-in the session ends whatever the visits', async () => {
+			const world = await mailWorld(engine)
+			const { browser } = await signedIn(world)
+			const { session } = await browser.enter()
+			for (let day = 60; day < 365; day += 60) expect(await after(day * DAY, () => visit(world.services, session))).toBe(true)
+			expect(await after(YEAR - HOUR, () => visit(world.services, session))).toBe(true)
+			expect(await after(YEAR + 60, () => visit(world.services, session))).toBe(false)
+			await expect(after(YEAR + 60, () => browser.enter())).rejects.toThrow('the sign-in page asked')
+		})
+
+		test('a shorter setting ends the sessions it finds, and a longer one does not bring them back', async () => {
+			const world = await mailWorld(engine)
+			const { browser } = await signedIn(world)
+			const { session } = await browser.enter()
+			const week = world.configure({ mail: { sessionSeconds: 7 * DAY } })
+			expect(await after(6 * DAY, () => visit(week, session))).toBe(true)
+			expect(await after(12 * DAY, () => visit(week, session))).toBe(true)
+			expect(await after(20 * DAY, () => visit(week, session))).toBe(false)
+			expect(await after(20 * DAY, () => visit(world.services, session))).toBe(false)
+		})
+
+		test('ten tokens within an hour move the end at most once, and so do ten at once', async () => {
+			const world = await mailWorld(engine)
+			const { browser } = await signedIn(world)
+			const { session } = await browser.enter()
+			const slides = spyOn(world.repositories.sessions, 'slideSessions')
+			try {
+				for (let i = 0; i < 10; i += 1) expect(await after(i * 360, () => visit(world.services, session))).toBe(true)
+				expect(slides).toHaveBeenCalledTimes(0)
+				for (let i = 0; i < 10; i += 1) await after(2 * DAY + i * 360, () => visit(world.services, session))
+				expect(slides).toHaveBeenCalledTimes(1)
+				const start = await ends(world, session)
+				await after(4 * DAY, () => Promise.all(Array.from({ length: 10 }, () => visit(world.services, session))))
+				const moved = await ends(world, session)
+				expect(moved?.['parent']).toBe(moved?.['child'])
+				expect(Number(moved?.['child']) - Number(start?.['child'])).toBeGreaterThan(DAY)
+			} finally {
+				slides.mockRestore()
+			}
+		})
+
+		test('a visit whose write fails changes nothing, and the next one tries again', async () => {
+			const world = await mailWorld(engine)
+			const { browser } = await signedIn(world)
+			const { session } = await browser.enter()
+			const broken = spyOn(world.repositories.sessions, 'slideSessions').mockRejectedValueOnce(new Error('injected fault'))
+			try {
+				await expect(after(2 * DAY, () => visit(world.services, session))).rejects.toThrow('injected fault')
+				await after(2 * DAY + 60, () => visit(world.services, session))
+				expect((await ends(world, session))?.['used']).not.toBeNull()
+			} finally {
+				broken.mockRestore()
+			}
+		})
+
+		test('an ended session is not moved back to life', async () => {
+			const world = await mailWorld(engine)
+			const { person, browser } = await signedIn(world)
+			const { session } = await browser.enter()
+			const now = Math.floor(Date.now() / 1000)
+			const ids = (await world.rows('SELECT id FROM sessions WHERE principal_id = ?', person.id)).map((row) => String(row['id']))
+			await world.repositories.sessions.revokeSessionsForPrincipal(person.id)
+			await world.repositories.sessions.slideSessions({ ids, expiresAt: now + YEAR, usedBefore: now + DAY, now })
+			expect(await visit(world.services, session)).toBe(false)
+			expect(Number((await ends(world, session))?.['child'])).toBeLessThan(now + 91 * DAY)
+		})
+
+		test('IAM keeps the login for the longest it may last and the device past it', async () => {
+			const world = await mailWorld(engine)
+			const { response } = await signedIn(world)
+			expect(maxAge(setCookie(response, SESSION_COOKIE))).toBe(YEAR)
+			expect(maxAge(setCookie(response, DEVICE_COOKIE))).toBe(395 * DAY)
+		})
+
+		test("on somebody else's computer: eight hours, no move, cookies that end with the browser, and nothing remembered", async () => {
+			const world = await mailWorld(engine)
+			const { browser, response } = await signedIn(world, { ephemeral: '1' })
+			const cookie = setCookie(response, SESSION_COOKIE)
+			expect(cookie).not.toBeNull()
+			expect(cookie).not.toContain('Max-Age')
+			expect(cookie).not.toContain('Expires')
+			expect(setCookie(response, DEVICE_COOKIE)).toBeNull()
+			const { session, ephemeral, expiresAt } = await browser.enter()
+			expect(ephemeral).toBe(true)
+			expect(expiresAt - Math.floor(Date.now() / 1000)).toBeLessThanOrEqual(8 * HOUR)
+			const start = await ends(world, session)
+			expect(await after(7 * HOUR, () => visit(world.services, session))).toBe(true)
+			expect(await ends(world, session)).toEqual(start)
+			expect(await after(8 * HOUR + 60, () => visit(world.services, session))).toBe(false)
+
+			// It ends before a visit would ask to move it; the statement that moves refuses it whoever asks.
+			const now = Math.floor(Date.now() / 1000)
+			const ids = (await world.rows('SELECT id FROM sessions')).map((row) => String(row['id']))
+			await world.repositories.sessions.slideSessions({ ids, expiresAt: now + YEAR, usedBefore: now + DAY, now })
+			expect(await ends(world, session)).toEqual(start)
+		})
+
+		test("the choice is made where the login opens: by the request in its own browser, by the link's page elsewhere", async () => {
+			const world = await mailWorld(engine)
+			const person = await world.person()
+			const asked = async (fields: Record<string, string>) => {
+				const browser = world.browser()
+				await browser.ask(person.email, fields)
+				return { browser, mail: readMail(world.outbox.to(person.email).at(-1)) }
+			}
+			const ends = (response: Response) => maxAge(setCookie(response, SESSION_COOKIE)) === null
+
+			const code = await asked({ ephemeral: '1' })
+			expect(ends(await code.browser.enterCode(person.email, code.mail.code))).toBe(true)
+			// A phone of the person's own, opened for a request made on a strange computer.
+			const phone = await asked({ ephemeral: '1' })
+			expect(ends(await world.browser().open(phone.mail.token))).toBe(false)
+			const strange = await asked({})
+			const page = await (await world.browser().inspect(strange.mail.token)).text()
+			expect(page).toContain('name="ephemeral"')
+			expect(ends(await world.browser().open(strange.mail.token, { ephemeral: '1' }))).toBe(true)
+		})
+
+		test('a confirmed second factor is asked for after the link and after the code, and the login keeps what was chosen', async () => {
+			const keyring = new DataKeyring([crypto.getRandomValues(new Uint8Array(new ArrayBuffer(32)))])
+			const world = await mailWorld(engine, { dataKey: keyring })
+			for (const proof of ['link', 'code'] as const) {
+				const person = await world.person()
+				const secret = generateTotpSecret()
+				const sealed = await keyring.seal(person.id, secret)
+				await world.repositories.secondFactors.begin(person.id, sealed)
+				await world.repositories.secondFactors.confirm({
+					principalId: person.id,
+					ciphertext: sealed.ciphertext,
+					step: totpStep(Date.now() / 1000) - 2,
+					recoveryCodeHashes: [],
+				}, {
+					requestId: 'seed',
+					principalId: person.id,
+					principalLabel: person.id,
+					app: 'propustka',
+					action: 'iam.second_factor.enrol',
+					resourceType: 'principal',
+				})
+				const browser = world.browser()
+				await browser.ask(person.email, { ephemeral: '1' })
+				const mail = readMail(world.outbox.to(person.email).at(-1))
+				const first = proof === 'link' ? await browser.open(mail.token) : await browser.enterCode(person.email, mail.code)
+				expect(setCookie(first, SESSION_COOKIE)).toBeNull()
+				expect(setCookie(first, SECOND_FACTOR_COOKIE)).not.toBeNull()
+				expect(await world.logins(person.id)).toBe(0)
+				const second = await browser.send('/auth/second-factor', { code: await totpCode(secret, totpStep(Date.now() / 1000)) })
+				expect(second.headers.get('Location')).toBe(RETURN_URL)
+				expect(setCookie(second, SESSION_COOKIE)).not.toBeNull()
+				expect(maxAge(setCookie(second, SESSION_COOKIE))).toBeNull()
+				expect(setCookie(second, DEVICE_COOKIE)).toBeNull()
+				expect((await world.rows('SELECT authentication_method, ephemeral FROM sessions WHERE principal_id = ?', person.id))[0]).toEqual({
+					authentication_method: 'email',
+					ephemeral: 1,
+				})
+			}
+		})
+
+		test('a method switched off between the mail and the second factor opens no session', async () => {
+			const keyring = new DataKeyring([crypto.getRandomValues(new Uint8Array(new ArrayBuffer(32)))])
+			const world = await mailWorld(engine, { dataKey: keyring })
+			const person = await world.person()
+			const secret = generateTotpSecret()
+			const sealed = await keyring.seal(person.id, secret)
+			await world.repositories.secondFactors.begin(person.id, sealed)
+			await world.repositories.secondFactors.confirm(
+				{ principalId: person.id, ciphertext: sealed.ciphertext, step: totpStep(Date.now() / 1000) - 2, recoveryCodeHashes: [] },
+				{
+					requestId: 'seed',
+					principalId: person.id,
+					principalLabel: person.id,
+					app: 'propustka',
+					action: 'iam.second_factor.enrol',
+					resourceType: 'principal',
+				},
+			)
+			const browser = world.browser()
+			await browser.ask(person.email)
+			await browser.open(readMail(world.outbox.to(person.email).at(-1)).token)
+			const off = world.browser({ services: world.configure({ dataKey: keyring, mail: { enabled: false } }) })
+			for (const [name, value] of browser.cookies) off.cookies.set(name, value)
+			const response = await off.send('/auth/second-factor', { code: await totpCode(secret, totpStep(Date.now() / 1000)) })
+			expect(setCookie(response, SESSION_COOKIE)).toBeNull()
+			expect(await world.logins(person.id)).toBe(0)
+		})
+
+		test('disabling a person and signing them out everywhere end the open mails, named or not', async () => {
+			const world = await mailWorld(engine)
+			const admin = await world.person('internal')
+			await world.repositories.grants.createGrant({ principalId: admin.id, roleKey: 'admin' })
+			const bearer = await adminTokenFor(world.repositories, admin.id, { issuer: ISSUER })
+			const env: Env = {
+				DB: unusedDatabase,
+				REPOSITORIES: world.repositories,
+				PASSWORD_HASHING: BUN_PASSWORD_HASHING,
+				HUMAN_EMAIL_DOMAINS: '[]',
+				HUMAN_EMAILS: '[]',
+				IAM_BOOTSTRAP_ADMINS: '[]',
+				ENVIRONMENT: 'stage',
+				ISSUER,
+				FABRIKA_IAM_SIGNING_KEYS: TEST_SIGNING_KEYS,
+				FABRIKA_IAM_PROVISIONING_KEY: '',
+				OIDC_ISSUER: 'https://idp.test',
+				OIDC_CLIENT_ID: 'client',
+				OIDC_CLIENT_SECRET: 'secret',
+				OIDC_SCOPES: '',
+				OIDC_REQUIRE_VERIFIED_EMAIL: 'true',
+			}
+			const call = async (method: string, input: unknown) => {
+				const response = await createIamApp().fetch(
+					new Request(`${ISSUER}/admin/rpc`, {
+						method: 'POST',
+						headers: { 'content-type': 'application/json', authorization: `Bearer ${bearer}` },
+						body: JSON.stringify({ method, input }),
+					}),
+					env,
+					{ waitUntil() {} },
+				)
+				expect({ method, status: response.status }).toEqual({ method, status: 200 })
+				expect(await response.json()).toHaveProperty('result')
+			}
+			const calls: Record<string, (id: string) => Promise<void>> = {
+				'sign out everywhere': (id) => call('sessions.revokeAll', { principalId: id }),
+				disable: (id) => call('principals.update', { principalId: id, disabled: true }),
+			}
+			for (const [name, end] of Object.entries(calls)) {
+				const person = await world.person()
+				const browser = world.browser()
+				await browser.ask(person.email)
+				const mail = readMail(world.outbox.to(person.email).at(-1))
+				// Another request, whose person the work after its answer has not found yet.
+				const waiting = world.browser()
+				const gate = Promise.withResolvers<void>()
+				const { passwords } = world.repositories
+				const lookup = passwords.lookupActionUser.bind(passwords)
+				const held = spyOn(passwords, 'lookupActionUser').mockImplementation(async (email) => {
+					await gate.promise
+					return lookup(email)
+				})
+				try {
+					await waiting.answer('/auth/email/start', { email: person.email })
+					await end(person.id)
+				} finally {
+					gate.resolve()
+					await waiting.work.settle()
+					held.mockRestore()
+				}
+				if (name === 'disable') await world.db.prepare('UPDATE principals SET disabled_at = NULL WHERE id = ?').bind(person.id).run()
+				expect(world.outbox.to(person.email)).toHaveLength(1)
+				expect({ name, code: setCookie(await browser.enterCode(person.email, mail.code), SESSION_COOKIE) }).toEqual({ name, code: null })
+				expect({ name, link: setCookie(await browser.open(mail.token), SESSION_COOKIE) }).toEqual({ name, link: null })
+				expect(await world.logins(person.id)).toBe(0)
+			}
+		})
+
+		test('the first sign-in by mail activates the person', async () => {
+			const world = await mailWorld(engine)
+			const person = await world.person()
+			await world.db.prepare('UPDATE principals SET activated_at = NULL WHERE id = ?').bind(person.id).run()
+			const browser = world.browser()
+			await browser.ask(person.email)
+			await browser.open(readMail(world.outbox.to(person.email).at(-1)).token)
+			expect(await world.value('SELECT activated_at FROM principals WHERE id = ?', person.id)).not.toBeNull()
+			expect(await world.rows("SELECT action FROM audit_events WHERE resource_id = ? AND action = 'iam.principal.activate'", person.id)).toHaveLength(1)
+		})
+
+		test('a sign-out ends the login, and the browser is offered its address again', async () => {
+			const world = await mailWorld(engine)
+			const { browser } = await signedIn(world)
+			const { session } = await browser.enter()
+			await browser.send('/auth/logout', {})
+			expect(await visit(world.services, session)).toBe(false)
+			expect(browser.cookies.has(ATTEMPT_COOKIE)).toBe(false)
+			browser.cookies.delete(LOGIN_ARRIVAL_COOKIE)
+			expect(await (await browser.send('/auth/login')).text()).toContain('name="known"')
+		})
+	})
+}

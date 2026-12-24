@@ -1,0 +1,135 @@
+import { type AppPresentation, appQuery, localeQuery } from './app-presentation'
+import { catalogFor, type PageText } from './catalog'
+import { emailRequestForm, type EmailSignInDestination, type RequestedAddress, requestFields } from './email-sign-in-form'
+import { escapeHtml } from './html'
+import { htmlPage } from './password-pages'
+
+/** Where the code a person typed is posted, and the two steps of a link: what it is, then using it (ADR-0102). */
+export const EMAIL_CODE_PATH = '/auth/email/code'
+export const EMAIL_OPEN_PATH = '/auth/email/open'
+export const EMAIL_INSPECT_PATH = '/auth/email/inspect'
+
+/** How long the button that asks for another mail waits: most mails arrive sooner. */
+const RESEND_AFTER_SECONDS = 30
+
+export type CodeProblem = 'invalid' | 'throttled'
+
+/**
+ * The answer to every request for a sign-in mail, and the form for its code. It is built from what the browser sent and
+ * nothing IAM knows, so it says nothing about the address.
+ */
+export function emailSentPage(input: {
+	readonly presentation: AppPresentation
+	readonly destination: EmailSignInDestination
+	readonly address: RequestedAddress
+	readonly notMyComputer: boolean
+	readonly problem?: CodeProblem
+}): Response {
+	const { presentation, problem } = input
+	const text = catalogFor(presentation.locale).pages.emailSignIn
+	const fields = requestFields(input.destination, input.address, input.notMyComputer)
+	const refused = problem === undefined ? '' : alert(problem === 'invalid' ? text.invalidCode : text.tooManyCodes)
+	return htmlPage({
+		locale: presentation.locale,
+		brand: presentation.brand,
+		title: text.sentTitle,
+		content: `<h1>${escapeHtml(text.sentTitle)}</h1>${refused}<p>${escapeHtml(text.sentText)}</p>
+		<form method="post" action="${escapeHtml(`${EMAIL_CODE_PATH}${localeQuery(presentation)}`)}">
+			${fields}
+			<label>${
+			escapeHtml(text.codeLabel)
+		}<input name="code" type="text" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9 ]*" maxlength="12" spellcheck="false" required autofocus></label>
+			<button type="submit">${escapeHtml(text.codeSubmit)}</button>
+		</form>
+		<hr>${emailRequestForm({ text, presentation, fields, label: text.resend, id: 'resend' })}`,
+		status: problem === undefined ? 200 : 401,
+		formActionOrigin: input.destination.origin ?? undefined,
+		script:
+			`var resend=document.querySelector('#resend button');if(resend){resend.disabled=true;setTimeout(function(){resend.disabled=false;},${RESEND_AFTER_SECONDS}000);}`,
+	})
+}
+
+/**
+ * The page a mailed link opens. It holds nothing yet: the token is behind the `#`, so the shared script copies it into the
+ * form and this page's own posts it to be read, which spends nothing.
+ */
+export function emailOpenPage(presentation: AppPresentation): Response {
+	const pages = catalogFor(presentation.locale).pages
+	const text = pages.emailSignIn
+	const title = pages.signIn.title(presentation.displayName)
+	return htmlPage({
+		locale: presentation.locale,
+		brand: presentation.brand,
+		title,
+		content: `<h1>${escapeHtml(title)}</h1><p>${escapeHtml(text.openText)}</p><noscript><p>${escapeHtml(text.openNoScript)}</p></noscript>
+		<form method="post" action="${escapeHtml(`${EMAIL_INSPECT_PATH}${appQuery(presentation)}`)}">
+			<input id="action-token" type="hidden" name="token" value="">
+			<button type="submit">${escapeHtml(text.openSubmit)}</button>
+		</form>`,
+		script: `if(actionToken&&actionToken.value)actionToken.form.submit();`,
+	})
+}
+
+/** What a link would do, before it does: whom it signs in and, away from the browser that asked, who asked and the code. */
+export function emailConfirmPage(input: {
+	readonly presentation: AppPresentation
+	readonly destination: EmailSignInDestination
+	readonly token: string
+	readonly address: string
+	/** Null in the browser that asked. */
+	readonly elsewhere: { readonly from: string | null; readonly minutesAgo: number; readonly code: string } | null
+}): Response {
+	const { presentation, elsewhere } = input
+	const pages = catalogFor(presentation.locale).pages
+	const text = pages.emailSignIn
+	const title = pages.signIn.title(presentation.displayName)
+	const asked = elsewhere === null ? '' : `<p>${escapeHtml(text.requested(elsewhere.from, elsewhere.minutesAgo))}</p>`
+	const other = elsewhere === null ? '' : `<hr><p>${escapeHtml(text.otherBrowser)}</p><p><strong>${escapeHtml(elsewhere.code)}</strong></p>`
+	return htmlPage({
+		locale: presentation.locale,
+		brand: presentation.brand,
+		title,
+		content: `<h1>${escapeHtml(title)}</h1><p>${escapeHtml(text.confirmAs)} <strong>${escapeHtml(input.address)}</strong>.</p>${asked}
+		<form method="post" action="${escapeHtml(`${EMAIL_OPEN_PATH}${appQuery(presentation)}`)}">
+			<input type="hidden" name="token" value="${escapeHtml(input.token)}">
+			${elsewhere === null ? '' : notMyComputerBox(text)}
+			<button type="submit">${escapeHtml(text.confirmSubmit)}</button>
+		</form>${other}`,
+		formActionOrigin: input.destination.origin ?? undefined,
+	})
+}
+
+/** A link that signs nobody in any more, with the way to a new one: `address` is null where the page must ask for it. */
+export function emailInvalidLinkPage(input: {
+	readonly presentation: AppPresentation
+	readonly destination: EmailSignInDestination
+	readonly address: RequestedAddress | null
+}): Response {
+	const { presentation } = input
+	const pages = catalogFor(presentation.locale).pages
+	const text = pages.emailSignIn
+	return htmlPage({
+		locale: presentation.locale,
+		brand: presentation.brand,
+		title: text.invalidTitle,
+		content: `<h1>${escapeHtml(text.invalidTitle)}</h1><p>${escapeHtml(text.invalidText)}</p>
+		${
+			emailRequestForm({
+				text,
+				presentation,
+				fields: requestFields(input.destination, input.address, false),
+				label: text.requestNew,
+				...(input.address === null ? { emailLabel: pages.email } : {}),
+			})
+		}`,
+		status: 400,
+	})
+}
+
+function alert(value: string): string {
+	return `<p role="alert" class="error">${escapeHtml(value)}</p>`
+}
+
+function notMyComputerBox(text: PageText['emailSignIn']): string {
+	return `<label class="choice"><input type="checkbox" name="ephemeral" value="1">${escapeHtml(text.notMyComputer)}</label>`
+}

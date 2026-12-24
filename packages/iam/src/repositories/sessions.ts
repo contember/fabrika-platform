@@ -13,7 +13,7 @@ export type LogoutLogInput = Pick<AuthLogInput, 'requestId' | 'app' | 'reason' |
  * `terminal_assertion` is an application's word about who stands at an enrolled terminal (ADR-0067). The column's CHECK
  * names no list, so a new method needs a value here and an answer in `sessionUsable`, and no migration.
  */
-export type AuthenticationMethod = 'oidc' | 'password' | 'local_dev' | 'terminal_assertion'
+export type AuthenticationMethod = 'oidc' | 'password' | 'email' | 'local_dev' | 'terminal_assertion'
 
 /** A browser session row (the `sessions` table). Only the cookie's hash is stored, never plaintext. */
 export interface SessionRow {
@@ -92,10 +92,12 @@ export interface NewSession {
 	terminal?: SessionTerminal | null
 	/** The terminal's generation the login was asserted in, which a child copies; required with `terminal`. */
 	terminalGeneration?: number | null
+	/** A sign-in on somebody else's computer (ADR-0102), which a child copies: it never moves its end. */
+	ephemeral?: boolean
 }
 
 /** Methods with no upstream subject: the row CHECK pairs every other method with an `idp_sub`. */
-const SUBJECTLESS_METHODS: readonly AuthenticationMethod[] = ['password', 'terminal_assertion']
+const SUBJECTLESS_METHODS: readonly AuthenticationMethod[] = ['password', 'email', 'terminal_assertion']
 
 /**
  * The validity clause over `t`, the terminal of the session or of its parent: a session on no terminal passes, and one
@@ -155,8 +157,8 @@ export class SessionRepository {
 		const now = unixNow()
 		const session = guardedInsert(
 			`sessions (id, token_hash, principal_id, idp_sub, email, authentication_method, expires_at, created_at, app, parent_session_id,
-				terminal_id, asserted_by, terminal_generation)`,
-			'?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?',
+				terminal_id, asserted_by, terminal_generation, ephemeral)`,
+			'?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?',
 			[
 				id,
 				input.tokenHash,
@@ -171,6 +173,7 @@ export class SessionRepository {
 				terminal?.terminalId ?? null,
 				terminal?.assertedBy ?? null,
 				terminalGeneration,
+				input.ephemeral === true ? 1 : 0,
 			],
 			guard,
 		)
@@ -233,6 +236,20 @@ export class SessionRepository {
 			.bind(parentSessionId, app, unixNow())
 			.first<{ id: string }>()
 		return row !== null
+	}
+
+	/**
+	 * Record a visit on the sessions `ids` and move their end to `expiresAt` (ADR-0102): an app session and the login it
+	 * came from. Each row's own `last_used_at` (its creation, before the first visit) decides, in the statement that writes,
+	 * so visits at once move it once, a row that ended stays ended, and a sign-in on somebody else's computer never moves.
+	 */
+	async slideSessions(input: { ids: readonly string[]; expiresAt: number; usedBefore: number; now: number }): Promise<void> {
+		await this.db
+			.prepare(`UPDATE sessions SET last_used_at = ?, expires_at = ?
+				WHERE id IN (${input.ids.map(() => '?').join(', ')}) AND authentication_method = 'email' AND ephemeral = 0
+					AND revoked_at IS NULL AND expires_at > ? AND COALESCE(last_used_at, created_at) <= ?`)
+			.bind(input.now, input.expiresAt, ...input.ids, input.now, input.usedBefore)
+			.run()
 	}
 
 	/**
@@ -364,11 +381,11 @@ export class SessionRepository {
 	}
 
 	/**
-	 * Revoke every live session a principal holds. Returns how many rows this call revoked; `audit` is written only when
-	 * that is at least one.
+	 * Revoke every live session a principal holds, together with `ending`: what else would sign them in again. Returns how
+	 * many sessions this call revoked; `audit` is written only when it changed anything.
 	 */
-	async revokeSessionsForPrincipal(principalId: string, audit?: AuditEventInput): Promise<number> {
-		return (await this.writer.run([this.revokeSessionsForPrincipalChange(principalId)], audit)).length
+	async revokeSessionsForPrincipal(principalId: string, audit?: AuditEventInput, ending: readonly SqlChange[] = []): Promise<number> {
+		return (await this.writer.run([...ending, this.revokeSessionsForPrincipalChange(principalId)], audit)).length
 	}
 
 	/** The revocation of every live session of a principal, as a change an audited deprovisioning groups with others. */

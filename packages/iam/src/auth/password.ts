@@ -2,7 +2,7 @@ import { AUTH_HANDOFF_CHALLENGE_PARAM, AUTH_HANDOFF_STATE_PARAM } from '@fabrika
 import { z } from 'zod'
 import { actionLandingOrigin, type AppPresentation, installationPresentation, landingUrl, presentationFor } from '../app-presentation'
 import { type AuditEventInput } from '../db'
-import { normalizeEmailIdentity } from '../email-identity'
+import { emailFieldSchema, normalizeEmailIdentity } from '../email-identity'
 import type { RequestClient } from '../repositories/audit'
 
 import { type RequestContext } from '../env'
@@ -13,12 +13,14 @@ import { PASSWORD_MAX_CODE_POINTS, validatePassword } from '../password-policy'
 import { deliverPasswordAction, issuePasswordAction } from '../password-service'
 import { hashToken } from '../secret'
 import { type Config, type Services } from '../services'
+import { loginPageEmail } from './email-sign-in'
 import type { AuthFailure } from './failure'
 import { handoffOf, handoffRedirectOr, loginDestinationFields, readHandoff } from './handoff'
 import { methodNotAllowed, readForm, sameOrigin, stringValue } from './http'
 import { readKnownDevice } from './known-device'
 import type { AuthEnv } from './oidc-flight'
 import { issueSession, type LoginRefusal, refuseLogin, selectsAccount } from './sessions'
+import { attemptBlocked } from './throttle'
 
 const LOGIN_WINDOW_SECONDS = 15 * 60
 
@@ -45,8 +47,7 @@ const LOGIN_CLIENT_MAX_ATTEMPTS = 100
 
 const RECOVERY_CLIENT_MAX_ATTEMPTS = 30
 
-const emailSchema = z.string().transform(normalizeEmailIdentity).pipe(z.string().min(1).max(254).includes('@'))
-const loginFormSchema = z.object({ email: emailSchema, password: z.string().transform((value) => value.normalize('NFC')) })
+const loginFormSchema = z.object({ email: emailFieldSchema, password: z.string().transform((value) => value.normalize('NFC')) })
 const passwordActionFormSchema = z.object({ token: z.string().max(512).regex(/^[A-Za-z0-9_-]{32,}$/), password: z.string() })
 
 /**
@@ -74,21 +75,7 @@ async function clientBlocked(
 ): Promise<boolean> {
 	if (clientAddress === null) return false
 	// Hashed like every other key here: the throttle table must never hold a client address in the clear.
-	return attemptBlocked(services, await hashToken(`${purpose}:client:${clientAddress}`), maxAttempts)
-}
-
-/**
- * Record one attempt and decide admission from the row that statement returns, so a concurrent burst cannot pass the
- * limit (see `clientBlocked`). The attempt that reaches `maxAttempts` is the first one refused.
- */
-async function attemptBlocked(services: Services, loginKeyHash: string, maxAttempts: number): Promise<boolean> {
-	const row = await services.repositories.passwords.recordLoginFailure({
-		loginKeyHash,
-		windowSeconds: LOGIN_WINDOW_SECONDS,
-		maxAttempts,
-		blockSeconds: LOGIN_BLOCK_SECONDS,
-	})
-	return (row.blocked_until ?? 0) > Math.floor(Date.now() / 1000)
+	return attemptBlocked(services, await hashToken(`${purpose}:client:${clientAddress}`), { maxAttempts, windowSeconds: LOGIN_WINDOW_SECONDS })
 }
 
 export async function handlePasswordLogin(
@@ -138,8 +125,10 @@ export async function handlePasswordLogin(
 	const retry = {
 		presentation: await presentationFor(services, handoff?.app ?? null, { request }),
 		redirect,
+		passwordEnabled: true,
 		oidcEnabled: services.config.authentication.oidc.enabled,
 		forgotEnabled: services.email !== null,
+		email: await loginPageEmail(request, services, env),
 		selectAccount: selectsAccount(new URL(request.url)),
 		...await loginDestinationFields(services, handoff, redirect),
 	}
@@ -168,7 +157,8 @@ export async function handlePasswordLogin(
 		? await hashToken(`password-login:device:${device.deviceId}`)
 		: null
 	// Taken atomically, like the client bucket: a burst with one cookie gets exactly `DEVICE_MAX_ATTEMPTS` admitted.
-	const knownDevice = deviceKey !== null && !await attemptBlocked(services, deviceKey, DEVICE_MAX_ATTEMPTS + 1)
+	const knownDevice = deviceKey !== null
+		&& !await attemptBlocked(services, deviceKey, { maxAttempts: DEVICE_MAX_ATTEMPTS + 1, windowSeconds: LOGIN_WINDOW_SECONDS })
 	// A known device spends its own bucket instead of all three, so a client that fills them cannot lock it out.
 	const blocked = !knownDevice && (
 		await clientBlocked(services, 'password-login', clientAddress, LOGIN_CLIENT_MAX_ATTEMPTS)
@@ -274,7 +264,7 @@ export async function handleForgotPassword(
 	const form = await readForm(request)
 	if (form === null) return authFailurePage(presentation, { kind: 'malformed_form' }, 400)
 	const sent = forgotPasswordPage({ presentation, sent: true })
-	const parsedEmail = emailSchema.safeParse(form.get('email'))
+	const parsedEmail = emailFieldSchema.safeParse(form.get('email'))
 	if (services.email === null || !parsedEmail.success) return sent
 	const email = parsedEmail.data
 	const accountKey = await hashToken(`password-recovery:account:${email}`)

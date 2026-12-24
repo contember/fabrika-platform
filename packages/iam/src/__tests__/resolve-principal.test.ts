@@ -54,6 +54,7 @@ class FakeStore implements UserPrincipalStore {
 			affiliation: 'internal',
 			grant_revision: 0,
 			locale: null,
+			email_sign_in_at: null,
 		}
 		this.rows.push(row)
 		return Promise.resolve(row)
@@ -72,6 +73,7 @@ const invited = (email: string): PrincipalRow => ({
 	affiliation: 'internal',
 	grant_revision: 0,
 	locale: null,
+	email_sign_in_at: null,
 })
 
 describe('resolveUserPrincipal (3-step claim-then-lazy)', () => {
@@ -89,6 +91,7 @@ describe('resolveUserPrincipal (3-step claim-then-lazy)', () => {
 			affiliation: 'internal',
 			grant_revision: 0,
 			locale: null,
+			email_sign_in_at: null,
 		})
 		const res = await resolveUserPrincipal(db, 'sub-1', 'a@x.com', 'req-resolve', NO_CLIENT)
 		expect(res.ok).toBe(true)
@@ -111,6 +114,7 @@ describe('resolveUserPrincipal (3-step claim-then-lazy)', () => {
 			affiliation: 'internal',
 			grant_revision: 0,
 			locale: null,
+			email_sign_in_at: null,
 		})
 		const res = await resolveUserPrincipal(db, 'sub-1', 'new@x.com', 'req-resolve', NO_CLIENT)
 		expect(res.ok).toBe(true)
@@ -136,6 +140,7 @@ describe('resolveUserPrincipal (3-step claim-then-lazy)', () => {
 			affiliation: 'internal',
 			grant_revision: 0,
 			locale: null,
+			email_sign_in_at: null,
 		})
 		const res = await resolveUserPrincipal(db, 'sub-1', 'a@x.com', 'req-resolve', NO_CLIENT)
 		expect(res).toEqual({ ok: false, reason: 'disabled' })
@@ -177,6 +182,7 @@ describe('resolveUserPrincipal (3-step claim-then-lazy)', () => {
 			affiliation: 'internal',
 			grant_revision: 0,
 			locale: null,
+			email_sign_in_at: null,
 		})
 		const res = await resolveUserPrincipal(db, 'sub-other', 'shared@x.com', 'req-resolve', NO_CLIENT)
 		expect(res).toEqual({ ok: false, reason: 'unknown_principal' })

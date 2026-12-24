@@ -6,7 +6,7 @@ import {
 	type SessionIdInput,
 	type SessionList,
 } from '@fabrika/iam-contract'
-import { sessionEndsAt, sessionUsable } from '../auth'
+import { openMailSignIns, sessionEndsAt, sessionUsable } from '../auth'
 import type { ListedSessionRow } from '../repositories/sessions'
 
 import { type AdminContext, adminEvent, fail } from './context'
@@ -98,7 +98,7 @@ export async function revokeSessionUseCase(c: AdminContext, input: SessionIdInpu
 	return { revoked: revoked ? 1 : 0 }
 }
 
-/** Revoke every live session a principal holds — the "sign them out everywhere" answer. */
+/** Revoke every live session a principal holds — the "sign them out everywhere" answer. A sign-in mail already sent ends with them (ADR-0102). */
 export async function revokeSessionsForPrincipalUseCase(c: AdminContext, input: PrincipalIdInput): Promise<RevokedSessionsResponse> {
 	const principal = await c.services.repositories.principals.getPrincipalById(input.principalId)
 	if (!principal) {
@@ -110,6 +110,7 @@ export async function revokeSessionsForPrincipalUseCase(c: AdminContext, input: 
 	const revoked = await c.services.repositories.sessions.revokeSessionsForPrincipal(
 		input.principalId,
 		adminEvent(c, { action: 'iam.session.revoke_all', resourceType: 'principal', resourceId: input.principalId, metadata: { revoked: unrevoked } }),
+		[await openMailSignIns(c.services, principal)],
 	)
 	return { revoked }
 }

@@ -27,12 +27,16 @@ export interface PendingLogin {
 	readonly principalId: string
 	readonly idpSub: string | null
 	readonly email: string | null
-	readonly authenticationMethod: 'oidc' | 'password'
+	readonly authenticationMethod: 'oidc' | 'password' | 'email'
 	readonly redirect: string | null
 	readonly reason: string
 	readonly handoff: Handoff | null
-	/** A password login earns the known-device cookie once it is recorded. */
+	/** A password or an e-mail login earns the known-device cookie once it is recorded. */
 	readonly rememberDevice: boolean
+	/** An e-mail login on somebody else's computer (`LoginInput.ephemeral`). */
+	readonly ephemeral: boolean
+	/** The application the form speaks for when there is no handoff. */
+	readonly app: string | null
 }
 
 const handoffSchema = z.object({ app: z.string(), returnUrl: z.string(), state: z.string(), challenge: z.string() })
@@ -40,11 +44,14 @@ const pendingSchema = z.object({
 	sub: z.string().min(1),
 	idp: z.string().nullable(),
 	em: z.string().nullable(),
-	am: z.enum(['oidc', 'password']),
+	am: z.enum(['oidc', 'password', 'email']),
 	rd: z.string().nullable(),
 	rs: z.string(),
 	ho: handoffSchema.nullable(),
 	dv: z.boolean(),
+	// Absent from a cookie a release before e-mail sign-in signed.
+	ep: z.boolean().optional(),
+	ap: z.string().nullable().optional(),
 })
 
 /** The pending login the request's challenge cookie proves, or null when it is absent, forged, expired or malformed. */
@@ -53,8 +60,19 @@ export async function readPendingLogin(env: AuthEnv, request: Request): Promise<
 	if (raw === null || raw === '') return null
 	const parsed = pendingSchema.safeParse(await verifyInternal(await getSigner(env), raw, SECOND_FACTOR_AUDIENCE))
 	if (!parsed.success) return null
-	const { sub, idp, em, am, rd, rs, ho, dv } = parsed.data
-	return { principalId: sub, idpSub: idp, email: em, authenticationMethod: am, redirect: rd, reason: rs, handoff: ho, rememberDevice: dv }
+	const { sub, idp, em, am, rd, rs, ho, dv, ep = false, ap = null } = parsed.data
+	return {
+		principalId: sub,
+		idpSub: idp,
+		email: em,
+		authenticationMethod: am,
+		redirect: rd,
+		reason: rs,
+		handoff: ho,
+		rememberDevice: dv,
+		ephemeral: ep,
+		app: ap,
+	}
 }
 
 /**
@@ -72,6 +90,8 @@ export async function challengeSecondFactor(services: Services, env: AuthEnv, re
 			rs: pending.reason,
 			ho: pending.handoff,
 			dv: pending.rememberDevice,
+			ep: pending.ephemeral,
+			ap: pending.app,
 		},
 		SECOND_FACTOR_AUDIENCE,
 		SECOND_FACTOR_CHALLENGE_TTL_SECONDS,
@@ -98,7 +118,7 @@ export async function challengeSecondFactor(services: Services, env: AuthEnv, re
  * on: the handoff's registered origin, the IAM-chosen landing, or the console for a login with no destination.
  */
 export async function challengePage(services: Services, request: Request, pending: PendingLogin, problem?: ChallengeProblem): Promise<Response> {
-	const presentation = await presentationFor(services, pending.handoff?.app ?? null, { request })
+	const presentation = await presentationFor(services, pending.handoff?.app ?? pending.app, { request })
 	const destination = pending.handoff?.returnUrl ?? pending.redirect ?? await installationConsole(services)
 	const origin = destination === null ? null : normalizeOrigin(destination)
 	return secondFactorChallengePage({

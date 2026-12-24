@@ -56,6 +56,11 @@ export interface NewEmailSignInAttempt {
  */
 const OPEN = 'consumed_at IS NULL AND expires_at > created_at AND expires_at > ?'
 
+/** The same answer for a row already read. The statement that spends it asks again. */
+export function isOpenAttempt(attempt: EmailSignInAttemptRow, now: number): boolean {
+	return attempt.consumed_at === null && attempt.expires_at > attempt.created_at && attempt.expires_at > now
+}
+
 /** The attempts to sign in by mail. Every change that decides a sign-in is one guarded statement, so a burst decides once. */
 export class EmailSignInRepository {
 	constructor(protected readonly db: SqlDatabase, protected readonly dialect: SqlDialect = 'sqlite') {}
@@ -97,12 +102,15 @@ export class EmailSignInRepository {
 		])
 	}
 
-	/** Name the person an open attempt may sign in. False when the attempt ended first, and then no mail may go out. */
-	async bindPrincipal(id: string, principalId: string): Promise<boolean> {
+	/**
+	 * Name the person an open attempt may sign in, and the `locale` their mail speaks, when they have one of their own.
+	 * False when the attempt ended first, and then no mail may go out.
+	 */
+	async bindPrincipal(id: string, principalId: string, locale: string | null = null): Promise<boolean> {
 		const result = await this.db
-			.prepare(`UPDATE email_sign_in_attempts SET principal_id = ?
+			.prepare(`UPDATE email_sign_in_attempts SET principal_id = ?, locale = COALESCE(?, locale)
 				WHERE id = ? AND principal_id IS NULL AND ${OPEN}`)
-			.bind(principalId, id, unixNow())
+			.bind(principalId, locale, id, unixNow())
 			.run()
 		return result.meta.changes > 0
 	}
