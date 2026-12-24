@@ -7,7 +7,6 @@
 		"oblaka": "bunx oblaka oblaka.ts",
 		"dev": "bun run oblaka && wrangler dev --local",
 		"provision:prod": "oblaka oblaka.ts --env prod --remote --state-namespace agent-state-kv --config wrangler.prod.jsonc",
-		"deploy:prod": "wrangler deploy --config wrangler.prod.jsonc",
 		"typecheck": "tsrs --build tsconfig.build.json",
 		"test": "bun test"
 	},

@@ -1,4 +1,4 @@
-# `bun run check:ci` (scripts/check-ci.ts) runs these steps locally; scripts/__tests__/check-ci.test.ts keeps the two equal.
+# `bun run check:local` (scripts/check-local.ts) runs the quality and build jobs and the pack locally; everything else runs only here.
 name: CI
 
 on:

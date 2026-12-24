@@ -10,7 +10,7 @@
 // - The image is then started with no secrets (placeholders for what the auth service refuses to boot without). Caddy's
 //   health listener must answer, and so must the auth service on its loopback port: `start.sh`, both processes and the
 //   unprivileged user work together. The container and the image are removed afterwards, also when SIGINT or SIGTERM
-//   interrupts the check (a Ctrl-C in `check:ci` reaches every process of its group, this one included).
+//   interrupts the check (a Ctrl-C reaches every process of its group, this one included).
 
 import { contractDigest } from '@fabrika/auth-core'
 import type { Subprocess } from 'bun'

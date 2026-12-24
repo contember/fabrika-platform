@@ -35,29 +35,30 @@ facts settled against a real account, several of which contradict Zerops' publis
 ```bash
 bun install
 bun run typecheck          # one incremental tsrs --build: every package, example and scripts/
-bun run test               # all tests; isolates DOM-heavy agent-interface suites and the Lopata ones (they replace globals)
+bun run test               # all tests, which CI runs in shards; isolates DOM-heavy agent-interface suites and the Lopata ones (they replace globals)
 bun test packages/provider-contract/src/__tests__/steps.test.ts   # a single file
 bun run lint               # oxlint
 bun run format             # dprint fmt  (format:check to verify only)
-bun run check:ci           # every step of CI's verify workflow, its jobs at once, with throwaway Postgres + SeaweedFS; run before pushing to main
+bun run check:local        # format, lint, types, generated artifacts, release pack, builds; run before a push, CI runs the rest
 
 bun run local:up           # the Docker stack: both Postgres, SeaweedFS, a Zerops emulator, all planes
 bun run local:status       # …:smoke (disruptive end-to-end), :compat (older releases, ADR-0062), :reset (wipes volumes), :down
 bun run test:browser       # opice suites in tests/browser/ (browser:up/reset/down manage the stack)
 
 bun run release:bump --tag=v1.2.3   # set the next release's version in the source, before tagging
+bun run release:tag --tag=v1.2.3    # tag the release commit and push the tag; refuses until CI of that commit is green
 bun run release:validate   # publishability + dependency direction + tag = source version; also :pack :smoke :publish
 bun run release:pack --local --artifacts=<dir>   # unreleased tarballs for an app outside the repo (app-setup.md)
 ```
 
-On a machine with `cpu-lease`, CPU-heavy runs (full typecheck, full test suite, docker builds, `check:ci`) go through
+On a machine with `cpu-lease`, CPU-heavy runs (full typecheck, docker builds, `check:local`) go through
 `cpu-lease run -n 4 -- …`; without it, run them directly. No script depends on it.
 
-Run `bun run check:ci` before a push to `main`: `release.yml` verifies a tag with the same workflow, so a red `main`
-blocks a release. It runs CI's jobs at once, one test job per CPU, and takes about 7 minutes on a 4-vCPU lease. It starts
-each backend it needs with docker unless `FABRIKA_TEST_POSTGRES_URL` or `FABRIKA_TEST_S3_ENDPOINT` already names one,
-and its summary lists everything it could not run. A test that fails without a code change is made deterministic or
-deleted the same day; CI never retries it.
+Run `bun run check:local` before a push: formatting, lint, types, generated artifacts, the release pack and the builds.
+Locally run only the test files your change touches. The full suites, the images, the release smoke and the OpenTofu
+checks run in GitHub CI, which is the gate: merge a pull request, and tag a release commit (`release:tag`), only once its
+CI is green. A red `main` blocks a release. A test that fails without a code change is made
+deterministic or deleted the same day; CI never retries it.
 
 Suites that need a real backend **skip cleanly** when it is absent and say what to set to run them:
 `FABRIKA_TEST_POSTGRES_URL` (the Postgres driver and the IAM/control/Operations schemas) and
