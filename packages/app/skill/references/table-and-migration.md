@@ -190,8 +190,10 @@ An application on Cloudflare (its `fabrika.config.ts` imports `defineApp` from `
 its migrations in SQLite, unless its config chooses Postgres (`database: { kind: 'postgres', … }`, `app-setup.md`): then
 they are Postgres, everything above holds, and the deploy migrates each environment's database, so `fabrika db migrate`
 runs only against a loopback database. Before a migration that changes data there, tell the human that the platform takes
-no backup: the operator's own backups are all that stand behind it. Its Durable Object applies them when it boots, each file once in name order, in a transaction
-of its own, so there is no `fabrika db migrate`; `fabrika db codegen` applies them to an in-memory database and needs
+no backup: the operator's own backups are all that stand behind it.
+
+On SQLite the application's Durable Object applies them when it boots, each file once in name order, every file still
+pending in one transaction, so there is no `fabrika db migrate`; `fabrika db codegen` applies them to an in-memory database and needs
 no URL. The rules above for keys, chains, composite foreign keys, `version` and `created_by` hold unchanged, and the
 database enforces foreign keys.
 
@@ -206,6 +208,16 @@ database enforces foreign keys.
   `INTEGER PRIMARY KEY` (the rowid), so codegen refuses `id TEXT PRIMARY KEY` and `INTEGER PRIMARY KEY DESC` without
   either.
 - SQLite has no `ENUM`: a column with a fixed set of values is `TEXT` with `CHECK (<column> IN ('a', 'b'))`.
+- Keep every transaction, a migration's too, below about 20 MB of rows written. Above 64 MiB of log, indexes included,
+  Cloudflare cannot export the database, and the environment may get no new backup for weeks. More migration files do
+  not help: all that one deploy brings run in one transaction. To rebuild a large table, create the new one in the
+  first deploy and repeat every insert, update and delete in it, and copy the old rows with a cron job
+  (`references/jobs.md`) that writes each batch with one `INSERT … SELECT` in its own `ctx.transaction`, keeps its last copied key in a row
+  of its own and skips rows the new table already has. Once no old row is missing, and while the application still
+  writes both, rebuild every table that references the old one the same way, onto the new one. One deploy then switches
+  to all the new tables, and a later one drops the old ones, the referencing ones first.
+- Never drop a table that another one still references: the drop deletes its rows first, and `ON DELETE CASCADE` deletes
+  the other table's.
 - No transaction control (`BEGIN`, `COMMIT`, `SAVEPOINT`) and no Postgres syntax (`timestamptz`, `::` casts,
   `GENERATED ALWAYS AS IDENTITY`, `CREATE TYPE`).
 - SQLite has no `gen_random_uuid()`. A backfill that inserts rows gives each one a key with this expression, a UUID v4

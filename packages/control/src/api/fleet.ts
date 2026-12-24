@@ -6,7 +6,7 @@ import type { ControlRepositories, FleetEnvironmentRow, FleetSandboxesRow, Fleet
 
 export interface FleetUseCaseContext {
 	readonly repositories: Pick<ControlRepositories, 'fleet'>
-	readonly provider: Pick<ControlProvider, 'id' | 'dataOperations'>
+	readonly provider: Pick<ControlProvider, 'id' | 'dataOperations' | 'databaseExports'>
 	readonly auth: Pick<AuthContext, 'can'>
 }
 
@@ -77,11 +77,14 @@ function toFleetEnvironmentDto(
 	}
 }
 
-/** `daily` is false everywhere: no schedule starts a backup, which would stop the environment's writes (ADR-0070 §8). */
+/** `daily` is the schedule's `due` (`backups.ts`) without what the published contract decides, whose snapshot this list does not read. */
 function toFleetBackupDto(provider: FleetUseCaseContext['provider'], row: FleetEnvironmentRow): FleetEnvironmentDto['backup'] {
 	// On Postgres through Hyperdrive the cluster is its operator's, who backs it up; Control takes none (`storage` says so).
 	if (provider.dataOperations === undefined || row.provider !== provider.id || row.published_storage === 'postgres') return null
-	return { lastSucceededAt: row.backup_finished_at, daily: false }
+	return {
+		lastSucceededAt: row.backup_finished_at,
+		daily: provider.databaseExports !== undefined && row.backup_daily !== 0 && row.domain !== null && row.domain !== '' && row.published_id !== null,
+	}
 }
 
 function toFleetRunDto(runId: string | null, commitSha: string | null, actor: string | null, finishedAt: number | null): FleetRunDto | null {

@@ -251,8 +251,7 @@ their reason. Beside them, an agent's grant and a key an agent asks for, which I
     before it settles a suspension: an execution cut after writing the switch may have left the environment's jobs on
     the earlier version. A data operation binds the
     environment's serving object and object list, a recovery the state of the operation it recovers, and a change of
-    either closes the request `stale`. A backup's request says that it stops
-    the application's writes.
+    either closes the request `stale`.
 
 - **A direct write meets the gate (D8).** A bearer's `apps.secrets.put/delete`, `vault.set/rotate/delete`,
   `apps.environments.rotateTokenKey`, `apps.variables.put/delete`, `apps.environments.put` (every field),

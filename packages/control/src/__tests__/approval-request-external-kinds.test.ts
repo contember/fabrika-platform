@@ -21,6 +21,7 @@ import { CONTROL_ACTIONS } from '@fabrika/control-contract'
 import { type DeployLocks, SqlDeployLocks, uuidv7 } from '@fabrika/platform'
 import type { ControlProvider, JsonValue, ProviderManagedSecrets } from '@fabrika/provider-contract'
 import { afterEach, describe, expect, spyOn, test } from 'bun:test'
+import { OPERATOR_DATABASE } from '../api/data-operation-result'
 import { ControlApiError } from '../api/domain'
 import {
 	type ApprovalRequestContext,
@@ -805,6 +806,14 @@ for (const backend of backends) {
 				expect(await status(ask(w, 'apps.environments.suspend', { appId: 'notes', env: 'prod' }))).toEqual({ status: 409, message: 'raise its pin' })
 			})
 
+			test('on Postgres a daily backup is refused when the request is made: no schedule takes one', async () => {
+				const w = await world('switch')
+				expect(await status(ask(w, 'data.backups.setSchedule', { appId: 'notes', env: 'prod', daily: true }))).toEqual({
+					status: 409,
+					message: OPERATOR_DATABASE,
+				})
+			})
+
 			test('an interrupted suspend on Postgres is settled by what the provider reads of its switch beside the record', async () => {
 				const w = await world('switch')
 				const landed = await ask(w, 'apps.environments.suspend', { appId: 'notes', env: 'prod' })
@@ -1039,11 +1048,11 @@ for (const backend of backends) {
 				expect(w.object.published?.mode).toBe('open')
 			})
 
-			test('a backup asked for says that it stops the writes, and its approval records it for the maintenance pass', async () => {
+			test('a backup asked for says that the application keeps writing, and its approval records it for the maintenance pass', async () => {
 				const w = await world('object')
 				const { id } = await ask(w, 'data.start', { appId: 'notes', env: 'prod', kind: 'backup' })
 				const { description } = await getApprovalRequestUseCase(context(w, BOB), id)
-				expect(description.summary[0]?.text).toBe('Take a backup of notes@prod, which stops its writes')
+				expect(description.summary[0]?.text).toBe('Take a backup of notes@prod')
 				const decided = await decide(w, id, 'approve')
 				expect(decided).toMatchObject({
 					state: 'executed',

@@ -52,6 +52,7 @@ async function main(createRuntime: () => Runtime): Promise<void> {
 						deploys: operationDeploys(await buildRunDeps(runtime.env, runtime.provider)),
 						...(runtime.provider.filesRelocation === undefined ? {} : { files: runtime.provider.filesRelocation }),
 						...(runtime.provider.dumpUploads === undefined ? {} : { dumpUploads: runtime.provider.dumpUploads }),
+						...(runtime.provider.databaseExports === undefined ? {} : { databaseExports: runtime.provider.databaseExports }),
 					}),
 			}),
 			reconcile: () =>

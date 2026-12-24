@@ -1533,6 +1533,8 @@ async function deployUnder(
 				repositories: deps.repositories,
 				lock: deps.lock,
 				ops: guarded.ops,
+				// A backup this migration takes the place of has its job stopped.
+				...(deps.provider.databaseExports === undefined ? {} : { databaseExports: deps.provider.databaseExports }),
 				deploys: operationDeploys(deps),
 				...(deps.leaseClock === undefined ? {} : { leaseClock: deps.leaseClock }),
 				...(opsClock === undefined ? {} : { clock: () => opsClock.now(), wait: (ms: number, signal: AbortSignal) => opsClock.wait(ms, signal) }),

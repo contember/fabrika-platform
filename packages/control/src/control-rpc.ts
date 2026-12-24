@@ -820,6 +820,7 @@ export function createControlRpcRouter(
 			...(runDeps === undefined ? {} : { deploys: async () => operationDeploys(await runDeps()) }),
 			...(ctx.provider.filesRelocation === undefined ? {} : { files: ctx.provider.filesRelocation }),
 			...(ctx.provider.dumpUploads === undefined ? {} : { dumpUploads: ctx.provider.dumpUploads }),
+			...(ctx.provider.databaseExports === undefined ? {} : { databaseExports: ctx.provider.databaseExports }),
 			admission: { request: ctx.request },
 		}
 	}
@@ -1161,6 +1162,7 @@ async function listBackupsUseCase(c: DataUseCaseContext, input: DataOperationLis
 
 async function readBackupScheduleUseCase(c: DataUseCaseContext, input: { appId: string; env: string }): Promise<DataBackupScheduleDto> {
 	await requireDataEnvironment(c, CONTROL_ACTIONS.DATA_READ, input.appId, input.env)
+	await refuseOperatorDatabase(c.repositories, input.appId, input.env)
 	return toBackupScheduleDto(input, await c.repositories.backups.getSchedule(input.appId, input.env))
 }
 

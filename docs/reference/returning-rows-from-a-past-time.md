@@ -98,7 +98,7 @@ SELECT * FROM now.deals;
 
 `EXCEPT` needs the same columns on both sides: when a migration changed the table between the time and the freeze,
 list the columns both have instead of `*`. A deletion or change after the freeze is not reflected in
-`at-freeze.sqlite`; compare with a newer backup (one started from the console's Data page, which stops writes while it runs) when the gap
+`at-freeze.sqlite`; compare with a newer backup (`fabrika env backups` lists the clone's daily ones) when the gap
 matters. Write the chosen rows out as JSON:
 
 ```bash
@@ -204,7 +204,7 @@ What leaves the serving data is everything written after `--at`, up to the secon
 object that served until then, now `inspect`, and in the second restore's freeze backup, which
 `fabrika control dump --backup` downloads ([3](#3-download-them-as-sqlite-files)); bringing any of it back is the
 application's, as in [5](#5-write-them-back-through-the-application). Any other backup that `fabrika env backups` lists
-as `succeeded` and not `expired` is served the same way.
+as `succeeded` and not `expired` is served the same way, a daily one included.
 
 The backup must hold the migrations the serving object applied, no more and no fewer; otherwise the start is refused
 (`ledger_mismatch`). That is the mismatch the start can see. When the deployed code is older than the database, its
