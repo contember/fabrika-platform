@@ -179,9 +179,10 @@ function provider(w: World): ControlProvider {
 		opsChannel: (access) => access.storage !== 'postgres',
 		dataOperations: (access) => access.storage !== 'postgres',
 		environmentRemains: () => Promise.resolve('the Worker'),
-		deploy: (input) => {
+		deploy: async (input) => {
 			w.deploys.push(input)
-			return Promise.resolve(w.outcomes.shift() ?? { state: 'succeeded' })
+			await input.events.externalId(`harbor-${w.deploys.length}`)
+			return w.outcomes.shift() ?? { state: 'succeeded' }
 		},
 	}
 }
@@ -332,10 +333,10 @@ describe('a data-changing migration on a protected environment on Postgres', () 
 		)
 	})
 
-	test('an environment whose every deploy failed takes the storage of its next commit, until a run of it deploys', async () => {
+	test('an environment whose every deploy stopped before it changed anything takes the storage of its next commit, until a run of it deploys', async () => {
 		// A platform that cannot read `database` publishes the first commit without a storage, and its build then fails.
 		const w = await world(commitOf(SQLITE_CONFIG))
-		w.outcomes.push({ state: 'failed' })
+		w.outcomes.push({ state: 'failed', untouched: true })
 		expect(await approvedDeploy(w)).toBe('failed')
 		expect(await publishedStorage(w)).toBeUndefined()
 
@@ -346,16 +347,16 @@ describe('a data-changing migration on a protected environment on Postgres', () 
 		if (app === null || appEnv === null) throw new Error('the world has no prod')
 		const read = planCommitReader({ repositories: w.db, provider: provider(w), commits: deps(w).commits ?? memoryCommits() })
 		expect((await read(app, appEnv, COMMIT)).storage).toBe('postgres')
-		w.outcomes.push({ state: 'failed' })
+		w.outcomes.push({ state: 'failed', untouched: true })
 		expect(await approvedDeploy(w)).toBe('failed')
 		expect(await publishedStorage(w)).toBe('postgres')
 		expect([...w.logs.values()].join('\n')).toContain(
-			"environment `prod` changes from its provider's default storage to `postgres` storage, which it may because no run of it deployed; what a failed deploy already created for the earlier storage stays at the provider, neither moved nor deleted",
+			"environment `prod` changes from its provider's default storage to `postgres` storage, which it may because every deploy of it stopped before it changed anything; what a failed deploy already created for the earlier storage stays at the provider, neither moved nor deleted",
 		)
 
 		// Back to the default, as nothing deployed yet, and forward again: this one deploys, and from here on it stays.
 		w.files = commitOf(SQLITE_CONFIG)
-		w.outcomes.push({ state: 'failed' })
+		w.outcomes.push({ state: 'failed', untouched: true })
 		expect(await approvedDeploy(w)).toBe('failed')
 		expect(await publishedStorage(w)).toBeUndefined()
 		w.files = commitOf(POSTGRES_CONFIG)
@@ -366,6 +367,29 @@ describe('a data-changing migration on a protected environment on Postgres', () 
 		expect(await publishedStorage(w)).toBe('postgres')
 		// Refused before the provider was asked: the fifth commit is the only one it never saw.
 		expect(w.deploys).toHaveLength(4)
+	})
+
+	test('a failed deploy that did not report that it changed nothing keeps the storage: its version may serve', async () => {
+		const w = await world(commitOf(SQLITE_CONFIG))
+		w.outcomes.push({ state: 'failed' })
+		expect(await approvedDeploy(w)).toBe('failed')
+		w.files = commitOf(POSTGRES_CONFIG)
+		expect(await approvedDeploy(w)).toBe('failed')
+		expect(await publishedStorage(w)).toBeUndefined()
+		expect(w.deploys).toHaveLength(1)
+		expect([...w.logs.values()].join('\n')).toContain('or failed without reporting that it changed nothing')
+	})
+
+	test('a suspended environment keeps its storage, though nothing of it deployed', async () => {
+		const w = await world(commitOf(POSTGRES_CONFIG))
+		w.outcomes.push({ state: 'failed', untouched: true })
+		expect(await approvedDeploy(w)).toBe('failed')
+		expect(await w.db.registry.setAppEnvSuspension('notes', 'prod', { at: 1, fromMode: null }, null)).not.toBeNull()
+		w.files = commitOf(SQLITE_CONFIG)
+		expect(await approvedDeploy(w)).toBe('failed')
+		expect(await publishedStorage(w)).toBe('postgres')
+		expect(w.deploys).toHaveLength(1)
+		expect([...w.logs.values()].join('\n')).toContain('a suspended environment keeps its storage; resume it first')
 	})
 
 	test('a run whose provider deploy succeeded keeps the storage, though a later step failed the run', async () => {
@@ -385,9 +409,9 @@ describe('a data-changing migration on a protected environment on Postgres', () 
 		await publish(w)
 		const row = await w.db.registry.getAppEnv('notes', 'prod')
 		if (row === null) throw new Error('the world has no prod')
-		expect(await w.db.runs.hasDeployedRun(row)).toBe(true)
-		expect(await w.db.runs.hasDeployedRun({ ...row, created_at: row.created_at + 3600 })).toBe(false)
-		expect(await w.db.runs.hasDeployedRun({ ...row, env: 'stage' })).toBe(false)
+		expect(await w.db.runs.mayHaveServed(row)).toBe(true)
+		expect(await w.db.runs.mayHaveServed({ ...row, created_at: row.created_at + 3600 })).toBe(false)
+		expect(await w.db.runs.mayHaveServed({ ...row, env: 'stage' })).toBe(false)
 	})
 
 	test('a plan of a commit that changes the storage is refused in the words the deploy refuses it with', async () => {
@@ -404,7 +428,7 @@ describe('a data-changing migration on a protected environment on Postgres', () 
 		expect(refused).toBeInstanceOf(ControlApiError)
 		expect(refused instanceof ControlApiError ? [refused.httpStatus, refused.message] : null).toEqual([
 			409,
-			"the commit cannot be planned: environment `prod` keeps its data in its provider's default storage, and this commit's snapshot names `postgres` storage: an environment's storage never changes once a run of it deployed (a platform release that cannot read the commit's storage reads the provider's default; upgrade the platform), so deploy a change of storage to a new environment",
+			"the commit cannot be planned: environment `prod` keeps its data in its provider's default storage, and this commit's snapshot names `postgres` storage: an environment's storage never changes once a run of it deployed, or failed without reporting that it changed nothing (a platform release that cannot read the commit's storage reads the provider's default; upgrade the platform), so deploy a change of storage to a new environment",
 		])
 	})
 

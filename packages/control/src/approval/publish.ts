@@ -516,29 +516,37 @@ const storageName = (
 ): string => (storage === undefined ? "its provider's default storage" : `\`${storage}\` storage`)
 
 /**
- * An environment keeps the storage a run of it deployed with (`AccessSnapshot.storage`): no deploy moves its data
+ * An environment keeps the storage a run of it may have served from (`AccessSnapshot.storage`): no deploy moves its data
  * between two stores, so a candidate that names another would start the application on an empty one. A Control older than
  * the release that reads a storage reads none from every commit, so this also stops a rolled-back Control from moving a
  * deployed environment back to its provider's default.
  *
- * Control's record of runs decides (`hasDeployedRun`), not the publication: a publication precedes the provider, so an
- * environment whose every deploy failed has published a storage it never served from, and refusing the change would leave
- * it no commit to deploy (a first deploy on a platform that could not read the commit's storage). A run whose provider
- * deploy succeeded counts even when a later step failed it: that version serves and may hold rows.
+ * Control's record of runs decides (`mayHaveServed`), not the publication: a publication precedes the provider, so an
+ * environment whose every deploy stopped before it changed anything has published a storage it never served from, and
+ * refusing the change would leave it no commit to deploy (a first deploy on a platform that could not read the commit's
+ * storage). A run whose provider deploy succeeded counts even when a later step failed it, and so does a failed one that
+ * did not report that it changed nothing: its version may serve and hold rows.
  *
- * Null when the candidate keeps the storage, or nothing of the environment deployed yet. The pull request check and a
+ * A suspended environment keeps its storage too: each storage is taken offline its own way, so a deploy onto the other
+ * one would serve while Control shows the environment offline.
+ *
+ * Null when the candidate keeps the storage, or nothing of the environment can have served yet. The pull request check and a
  * plan refuse with the same words (`pull-request-check.ts`, `plans/read.ts`).
  */
 export async function storageChangeRefusal(
 	candidate: Pick<AccessSnapshot, 'storage'>,
 	published: ActiveSnapshot,
-	appEnv: Pick<AppEnvRow, 'app_id' | 'env' | 'created_at'>,
-	runs: Pick<ControlRepositories['runs'], 'hasDeployedRun'>,
+	appEnv: Pick<AppEnvRow, 'app_id' | 'env' | 'created_at' | 'suspended_at'>,
+	runs: Pick<ControlRepositories['runs'], 'mayHaveServed'>,
 ): Promise<string | null> {
-	if (!changesStorage(candidate, published) || !(await runs.hasDeployedRun(appEnv))) return null
-	return `environment \`${appEnv.env}\` keeps its data in ${storageName(published.snapshot.storage)}, and this commit's snapshot names ${
+	if (!changesStorage(candidate, published)) return null
+	const change = `environment \`${appEnv.env}\` keeps its data in ${storageName(published.snapshot.storage)}, and this commit's snapshot names ${
 		storageName(candidate.storage)
-	}: an environment's storage never changes once a run of it deployed (a platform release that cannot read the commit's storage reads the provider's default; upgrade the platform), so deploy a change of storage to a new environment`
+	}`
+	if (!(await runs.mayHaveServed(appEnv))) {
+		return appEnv.suspended_at === null ? null : `${change}: a suspended environment keeps its storage; resume it first`
+	}
+	return `${change}: an environment's storage never changes once a run of it deployed, or failed without reporting that it changed nothing (a platform release that cannot read the commit's storage reads the provider's default; upgrade the platform), so deploy a change of storage to a new environment`
 }
 
 const changesStorage = (candidate: Pick<AccessSnapshot, 'storage'>, published: ActiveSnapshot): boolean =>
@@ -564,7 +572,7 @@ async function assertStorageKept(
 	log(
 		`access: environment \`${appEnv.env}\` changes from ${storageName(published.snapshot.storage)} to ${
 			storageName(candidate.storage)
-		}, which it may because no run of it deployed; what a failed deploy already created for the earlier storage stays at the provider, neither moved nor deleted`,
+		}, which it may because every deploy of it stopped before it changed anything; what a failed deploy already created for the earlier storage stays at the provider, neither moved nor deleted`,
 	)
 }
 

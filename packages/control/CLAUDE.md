@@ -1023,11 +1023,12 @@ other environment, before the provider prepares anything, and the write maps a r
   On a provider whose default dialect is SQLite, `readAccessSnapshot` reads that file statically with `@fabrika/check`'s
   `applicationTarget` and, when its `database` chooses Postgres, records `storage: 'postgres'` and classifies the
   migrations in Postgres; a `database` it cannot read refuses the read (`config-unreadable`). Without
-  it nothing changes, the snapshot and its digest included. An environment's storage never changes once a run of it deployed: the
+  it nothing changes, the snapshot and its digest included. An environment's storage never changes once a run of it may have served: the
   deploy, the pull request check and a plan refuse a candidate with another one in the same words
-  (`storageChangeRefusal`, `publish.ts`). The runs decide (`RunRepository.hasDeployedRun`), never the publication, which
-  precedes the provider: an environment whose every deploy failed may change it, and the run's log says that what a failed
-  deploy created for the earlier storage stays at the provider. The first publication on Postgres gets a neutral
+  (`storageChangeRefusal`, `publish.ts`). The runs decide (`RunRepository.mayHaveServed`: deployed, or failed without
+  reporting `untouched`), never the publication, which precedes the provider: an environment whose every deploy stopped
+  before it changed anything may change it, unless it is suspended, and the run's log says that what a failed deploy
+  created for the earlier storage stays at the provider. The first publication on Postgres gets a neutral
   `application.database` line (`diff.ts`), and a data change's line names the operator's backups. Data views, maintenance,
   restore, import and files relocation answer 409 with `OPERATOR_DATABASE` (`api/data-operation-result.ts`) before any ops
   request; daily backups skip the environment because `dataOperations` is false. Suspension goes through the provider's

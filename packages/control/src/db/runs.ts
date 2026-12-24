@@ -314,13 +314,17 @@ export class RunRepository {
 	}
 
 	/**
-	 * Whether any run of the environment deployed (`DEPLOYED_RUN_SQL`), even one a later step failed. Runs outlive their
-	 * environment, so those from before it was created belong to a deleted one of the same name (as the fleet list reads
-	 * them) and do not count.
+	 * Whether any run of the environment may have served: one that deployed (`DEPLOYED_RUN_SQL`), or one that reached its
+	 * provider, failed and did not report that it changed nothing (`untouched`). Runs outlive their environment, so
+	 * those from before it was created belong to a deleted one of the same name (as the fleet list reads them) and do not
+	 * count.
 	 */
-	async hasDeployedRun(appEnv: { readonly app_id: string; readonly env: string; readonly created_at: number }): Promise<boolean> {
+	async mayHaveServed(appEnv: { readonly app_id: string; readonly env: string; readonly created_at: number }): Promise<boolean> {
 		const row = await this.d1
-			.prepare(`SELECT 1 AS found FROM runs WHERE app_id = ? AND env = ? AND created_at >= ? AND ${DEPLOYED_RUN_SQL} LIMIT 1`)
+			.prepare(`SELECT 1 AS found FROM runs WHERE app_id = ? AND env = ? AND created_at >= ?
+				AND (${DEPLOYED_RUN_SQL}
+					OR (status = 'failed' AND external_run_id IS NOT NULL AND COALESCE(failure_cause, '') <> 'untouched'))
+				LIMIT 1`)
 			.bind(appEnv.app_id, appEnv.env, appEnv.created_at)
 			.first<{ found: number }>()
 		return row !== null
