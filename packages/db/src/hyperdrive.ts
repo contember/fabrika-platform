@@ -8,6 +8,7 @@ import { PostgresJSDialect } from 'kysely-postgres-js'
 import { Buffer } from 'node:buffer'
 import { Database } from './database'
 import { DatabaseError, QueryRefusedError } from './errors'
+import { type ConnectionHooks, connectionsOf, type Reservation } from './hyperdrive-connections'
 import { isPlainIdentifier } from './identifier'
 
 /** A reserved postgres.js connection, with the `typed` that declares a parameter's type (`sql.typed(value, oid)`). */
@@ -16,12 +17,13 @@ export interface HyperdriveConnection extends PostgresJSReservedSql {
 }
 
 /**
- * The part of a postgres.js client the engine reads: one reserved connection per transaction or statement, and the
- * client's value parsers by type oid, whose user-defined array types the engine keeps as text (`keepArraysText`).
+ * The part of a postgres.js client the engine uses: one reserved connection per transaction or statement, and the
+ * client's own options: its value parsers by type oid, whose user-defined array types the engine keeps as text
+ * (`keepArraysText`), and the hooks it sets to hear of a closed connection (`hyperdrive-connections.ts`).
  */
 export interface HyperdriveClient {
 	reserve(options?: Parameters<PostgresJSSql['reserve']>[0]): Promise<HyperdriveConnection>
-	readonly options: { readonly parsers: Record<number, unknown> }
+	readonly options: ConnectionHooks & { readonly parsers: Record<number, unknown> }
 }
 
 export interface HyperdriveOptions {
@@ -234,7 +236,7 @@ export function openHyperdrive(options: HyperdriveOptions): Database {
 	// events at isolate start pay one round trip each.
 	let checked = false
 	let refused: SearchPathError | undefined
-	const verify = async (connection: HyperdriveConnection): Promise<void> => {
+	const verify = async (connection: PostgresJSReservedSql): Promise<void> => {
 		const rows: unknown = await connection.unsafe('select current_schema() as schema', [], { prepare: false })
 		const current = firstSchema(rows)
 		if (current !== schema) throw new SearchPathError(schema, current)
@@ -253,7 +255,7 @@ export function openHyperdrive(options: HyperdriveOptions): Database {
 				// The runtime's error may say anything; the layer passes on only its own text.
 				throw new NoClientError()
 			}
-			const connection = await current.reserve()
+			const connection = unprepared(await connectionsOf(current.options).reserve(current))
 			// The connection fetched the array types before `reserve` resolved; none of its statements ran yet.
 			keepArraysText(current.options.parsers)
 			if (!checked) {
@@ -267,7 +269,7 @@ export function openHyperdrive(options: HyperdriveOptions): Database {
 					throw error
 				}
 			}
-			return unprepared(connection)
+			return connection
 		},
 	}
 	return Database.fromDialect(new PostgresJSDialect({ postgres: () => shim }), { schema })
@@ -318,14 +320,15 @@ function typedParameters(connection: HyperdriveConnection, parameters: readonly 
 
 /**
  * The reserved connection with every statement unprepared, its numbers typed and its array columns decoded as Bun.SQL
- * does.
+ * does. Once the connection closed, every statement is refused and the release does nothing (`Reservation`).
  */
-function unprepared(connection: HyperdriveConnection): PostgresJSReservedSql {
+function unprepared(reservation: Reservation<HyperdriveConnection>): PostgresJSReservedSql {
+	const { connection } = reservation
 	return {
-		release: () => connection.release(),
+		release: () => reservation.release(),
 		unsafe: (query, parameters, queryOptions) => {
 			const pending = connection.unsafe(query, typedParameters(connection, parameters), { ...queryOptions, prepare: false })
-			const decoded = pending.then((result) => {
+			const decoded = reservation.run(pending).then((result) => {
 				decodeArrays(result)
 				return result
 			})

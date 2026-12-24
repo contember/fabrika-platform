@@ -115,7 +115,7 @@ const SQLSTATE = /^[0-9A-Z]{5}$/
  */
 export class DatabaseError extends Error {
 	override name = 'DatabaseError'
-	/** The five-character SQLSTATE, or `null` when the statement never reached the database (a lost connection). */
+	/** The five-character SQLSTATE, or `null` when none was reported (a connection that could not be opened). */
 	readonly sqlState: string | null
 
 	constructor(sqlState: string | null) {

@@ -137,28 +137,32 @@ function isPostgresJsClient(value: unknown): value is PostgresJsClient {
  */
 function lazyPostgresJs(url: string, options: { readonly max: number; readonly searchPath?: string }): PostgresJsClient {
 	let opened: Promise<PostgresJsClient> | undefined
+	// The engine's hooks, set before the client is open, reach it from here; its parsers, read after a reservation, too.
+	const hooks: { -readonly [Name in keyof HyperdriveClient['options']]: HyperdriveClient['options'][Name] } = { parsers: {} }
 	const open = async (): Promise<PostgresJsClient> => {
 		const specifier = 'postgres'
 		const loaded: unknown = await import(specifier)
 		const factory: unknown = typeof loaded === 'object' && loaded !== null ? Reflect.get(loaded, 'default') : undefined
 		if (typeof factory !== 'function') throw new Error('postgres.js has no default export')
 		const connection = options.searchPath === undefined ? undefined : { search_path: options.searchPath }
-		const client: unknown = factory(url, { ...HYPERDRIVE_CLIENT_OPTIONS, max: options.max, onnotice: () => undefined, connection })
+		const client: unknown = factory(url, {
+			...HYPERDRIVE_CLIENT_OPTIONS,
+			max: options.max,
+			onnotice: () => undefined,
+			connection,
+			debug: hooks.debug,
+			onclose: hooks.onclose,
+		})
 		if (!isPostgresJsClient(client)) throw new Error('postgres.js returned no client')
+		hooks.parsers = client.options.parsers
 		return client
 	}
-	// Its parsers once it is open; the engine reads them only after a reservation resolved.
-	let parsers: Record<number, unknown> = {}
 	return {
 		reserve: async (reserveOptions) => {
 			opened ??= open()
-			const client = await opened
-			parsers = client.options.parsers
-			return client.reserve(reserveOptions)
+			return (await opened).reserve(reserveOptions)
 		},
-		get options() {
-			return { parsers }
-		},
+		options: hooks,
 		end: async (endOptions) => {
 			if (opened !== undefined) await (await opened).end(endOptions)
 		},

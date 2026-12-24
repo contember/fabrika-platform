@@ -9,10 +9,21 @@ import { SQL } from 'bun'
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
 import { AsyncLocalStorage } from 'node:async_hooks'
 import postgres from 'postgres'
-import { applicationSchema, type Database, InvocationTransaction, runApplicationStatement, sessionOf, type SqlParameter } from '../database'
+import {
+	applicationSchema,
+	type Database,
+	InvocationTransaction,
+	runApplicationStatement,
+	runFixedStatement,
+	type Session,
+	sessionOf,
+	type SqlParameter,
+} from '../database'
 import { DatabaseError, LeaseLostError } from '../errors'
 import { frameworkTablesOf, type JobLeases } from '../framework'
 import { HYPERDRIVE_CLIENT_OPTIONS, type HyperdriveClient, openHyperdrive } from '../hyperdrive'
+import { type ConnectionHooks, connectionsOf } from '../hyperdrive-connections'
+import { fencedTransaction } from '../job-leases'
 import { FRAMEWORK_MIGRATION_BUNDLE, FRAMEWORK_MIGRATIONS } from '../migrations'
 import { pooledTestUrl } from '../testing'
 import { TestAuthority } from './fixtures/authority'
@@ -107,6 +118,11 @@ async function refusal(work: Promise<unknown>): Promise<unknown> {
 	return await work.then(() => {
 		throw new Error('it did not refuse')
 	}, (error: unknown) => error)
+}
+
+/** `work`, or `'unsettled'` after a second: what a lost connection leaves hanging fails its test instead. */
+function promptly<T>(work: Promise<T>): Promise<T | 'unsettled'> {
+	return Promise.race([work, Bun.sleep(1_000).then((): 'unsettled' => 'unsettled')])
 }
 
 beforeAll(async () => {
@@ -332,6 +348,187 @@ describe.skipIf(!hasPostgres)('session state stays in its transaction', () => {
 				)),
 		)
 		for (const rows of settings) expect(rows).toEqual([{ statement: '0', idle: '0' }])
+	})
+})
+
+describe.skipIf(!hasPostgres)('a client that lost a connection', () => {
+	const LOST = { name: 'DatabaseError', sqlState: '08006' }
+	const lost = async (work: Promise<unknown>) => expect(await promptly(refusal(work))).toMatchObject(LOST)
+	const engineOver = (event: () => HyperdriveClient) => openHyperdrive({ schema, client: event })
+	const one = (engine: Database) => runApplicationStatement(sessionOf({ database: engine }), 'select 1 as one', [], 'read')
+
+	const backendOf = async (session: Session): Promise<number> => {
+		const [row] = await runFixedStatement(session, 'select pg_backend_pid() as pid', [])
+		return typeof row === 'object' && row !== null ? Number(Reflect.get(row, 'pid')) : 0
+	}
+	/** Ends the backend and gives the socket's close, a few milliseconds behind it, time to arrive. */
+	const terminate = async (pid: number): Promise<void> => {
+		await superuser((sql) => sql.unsafe('select pg_terminate_backend($1::int)', [pid]))
+		await Bun.sleep(100)
+	}
+	const sleeping = async (session: Session): Promise<unknown> => {
+		const pid = await backendOf(session)
+		const statement = runFixedStatement(session, 'select pg_sleep($1::int)', [10])
+		void Bun.sleep(100).then(() => terminate(pid))
+		return await statement
+	}
+
+	/** What nothing awaited: in a Worker it would reach every request of the isolate. */
+	const stray: unknown[] = []
+	const record = (error: unknown): void => void stray.push(error)
+	let opened = 0
+	beforeAll(() => {
+		opened = clients.length
+		process.on('uncaughtException', record).on('unhandledRejection', record)
+	})
+	afterAll(async () => {
+		// At once: a client whose connection closed under a statement waits its whole timeout for that statement.
+		await Promise.all(clients.slice(opened).map((event) => event.end({ timeout: 0 })))
+		process.off('uncaughtException', record).off('unhandledRejection', record)
+		expect(stray).toEqual([])
+	})
+
+	const DROPS: Readonly<Record<string, (session: Session) => Promise<unknown>>> = {
+		'its backend was terminated between two statements': async (session) => {
+			await terminate(await backendOf(session))
+			await lost(runFixedStatement(session, 'select 1 as one', []))
+			return await runFixedStatement(session, 'select 2 as two', [])
+		},
+		'its backend was terminated under a statement': sleeping,
+		'the server ended the idle transaction': async (session) => {
+			await runFixedStatement(session, "select set_config('idle_in_transaction_session_timeout', '50', true)", [])
+			await Bun.sleep(250)
+			return await runFixedStatement(session, 'select 1 as one', [])
+		},
+	}
+	for (const [label, drop] of Object.entries(DROPS)) {
+		test(`${label}: the statement, the ROLLBACK and every later statement of the event reject, the next event runs`, async () => {
+			let event = runtimeClient(2)
+			const engine = engineOver(() => event)
+			await lost(sessionOf({ database: engine }).transaction(drop))
+			await lost(one(engine))
+			event = runtimeClient(2)
+			const invocation = new InvocationTransaction(engine, false)
+			await lost(drop(await invocation.session()))
+			expect(await promptly(invocation.rollback())).toBeUndefined()
+			expect(invocation.released).toBe(true)
+			event = runtimeClient(2)
+			expect(await promptly(one(engine))).toEqual([{ one: 1 }])
+		})
+	}
+
+	test('a ROLLBACK queued behind the statement an abort left running rejects with it', async () => {
+		const event = runtimeClient(1)
+		const engine = engineOver(() => event)
+		const abort = new AbortController()
+		const work = sessionOf({ database: engine }).transaction((session) => {
+			void Bun.sleep(50).then(() => abort.abort(new Error('aborted')))
+			return sleeping(session)
+		}, abort.signal)
+		await lost(work)
+	})
+
+	test("a job attempt's fenced transaction rejects, and the job's own client finishes the lease", async () => {
+		const attempts = new AsyncLocalStorage<HyperdriveClient>()
+		const control = runtimeClient(1)
+		const engine = engineOver(() => attempts.getStore() ?? control)
+		const jobs = frameworkTablesOf(connected(tables, { database: engine, capabilities: authority }).database).jobs
+		for (const [label, drop] of Object.entries(DROPS)) {
+			const fence = await jobs.acquire(`lost ${label}`, 'holder', HOUR, HOUR)
+			if (fence === null) throw new Error('no lease')
+			await attempts.run(runtimeClient(2), () => lost(fencedTransaction(sessionOf({ database: engine }), fence, drop)))
+			expect(await promptly(jobs.finish(fence, 'failed'))).toBe(true)
+		}
+	})
+
+	test('what waits for a connection rejects with it, and nothing asks the pool again', async () => {
+		const real = runtimeClient(1)
+		let asked = 0
+		const event: HyperdriveClient = {
+			options: real.options,
+			reserve: () => {
+				asked++
+				return real.reserve()
+			},
+		}
+		const engine = engineOver(() => event)
+		const holder = refusal(sessionOf({ database: engine }).transaction(sleeping))
+		await Bun.sleep(50)
+		await Promise.all([lost(one(engine)), lost(one(engine)), promptly(holder)])
+		expect(asked).toBe(3)
+		await lost(one(engine))
+		expect(asked).toBe(3)
+	})
+
+	test('a transaction on another of its connections commits, and so does one of another event', async () => {
+		const event = runtimeClient(2)
+		const engine = engineOver(() => event)
+		const insert = (session: Session, id: string) =>
+			runApplicationStatement(session, 'insert into organizations (id, name) values ($1, $1)', [id], 'write')
+		const dropped = Promise.withResolvers<void>()
+		const healthy = [engine, database].map((over, index) =>
+			sessionOf({ database: over }).transaction(async (session) => {
+				await insert(session, `o-lost-${index}-before`)
+				await dropped.promise
+				await insert(session, `o-lost-${index}-after`)
+			})
+		)
+		await Bun.sleep(50)
+		await lost(sessionOf({ database: engine }).transaction(sleeping))
+		dropped.resolve()
+		await promptly(Promise.all(healthy))
+		const stored = await superuser((sql) => sql.unsafe(`select id from ${schema}.organizations where id like 'o-lost-%' order by id`))
+		expect([...stored].map((row) => row.id)).toEqual(['o-lost-0-after', 'o-lost-0-before', 'o-lost-1-after', 'o-lost-1-before'])
+		await lost(one(engine))
+	})
+
+	test('a close of an idle connection loses nothing: the next statement opens another', async () => {
+		// Directly: a pooler keeps the client's connection when it loses the server's.
+		const event = runtimeClient(1, 'direct')
+		const engine = engineOver(() => event)
+		for (let round = 0; round < 2; round++) {
+			await terminate(await sessionOf({ database: engine }).transaction(backendOf))
+			expect(await promptly(one(engine))).toEqual([{ one: 1 }])
+		}
+	})
+
+	test('postgres.js names a connection, as it sends a statement and as it closes, through options set on an open client', async () => {
+		const event = runtimeClient(1, 'direct')
+		await event.unsafe('select 1')
+		const sent: number[] = []
+		const closed: number[] = []
+		event.options.debug = (connection) => void sent.push(connection)
+		event.options.onclose = (connection) => void closed.push(connection)
+		const engine = engineOver(() => event)
+		await terminate(await sessionOf({ database: engine }).transaction(backendOf))
+		expect(sent.length).toBeGreaterThan(1)
+		expect(closed).toEqual([...new Set(sent)])
+	})
+})
+
+describe('a connection of the Hyperdrive engine, without a server', () => {
+	test('one that closes as it is opened rejects the reservation that waits for it', async () => {
+		const client: HyperdriveClient = { options: { parsers: {} }, reserve: () => new Promise(() => undefined) }
+		const waiting = refusal(runApplicationStatement(sessionOf({ database: openHyperdrive({ schema, client: () => client }) }), 'select 1', [], 'read'))
+		await Bun.sleep(0)
+		client.options.onclose?.(1)
+		expect(await promptly(waiting)).toMatchObject({ sqlState: '08006' })
+	})
+
+	test("the socket's own error, before its close, is the lost connection, which is not given back", async () => {
+		let released = 0
+		const options: ConnectionHooks = {}
+		const reservation = await connectionsOf(options).reserve({ reserve: async () => ({ release: () => void released++ }) })
+		const statement: PromiseLike<never> = {
+			then: (resolve, reject) => {
+				if (typeof options.debug === 'function') options.debug(1, 'select 1', [], [])
+				setTimeout(() => options.onclose?.(1), 0)
+				return Promise.reject(new Error('read ECONNRESET')).then(resolve, reject)
+			},
+		}
+		expect(await refusal(reservation.run(statement))).toMatchObject({ sqlState: '08006' })
+		reservation.release()
+		expect(released).toBe(0)
 	})
 })
 

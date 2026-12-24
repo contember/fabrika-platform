@@ -226,7 +226,10 @@ in its Worker over Postgres through Hyperdrive, and its object only runs the job
     - **The Worker serves, the object schedules.** The platform binds `FABRIKA_DATABASE` (the Hyperdrive config) and
       Smart Placement; an authored `hyperdrive` or `placement` is refused. Each request gets a postgres.js client of its
       own (at most 3 connections, unprepared), which ends after its `waitUntil` work; the schema is the runtime role's
-      default `search_path`, checked on the isolate's first connection. The object (`FabrikaJobObject`, bound as
+      default `search_path`, checked on the isolate's first connection. A client that lost a connection in use is not
+      used again: its later statements fail at once with SQLSTATE `08006`, and the next event opens its own client, the
+      alarm that retries a failed job attempt (§5) included; in-process retries of a job run share the run's client, so
+      after a loss they fail at once and the job's next run takes the work. The object (`FabrikaJobObject`, bound as
       `FabrikaApplication` under the same `v0001` class) stores nothing: its alarm is lowered by a wake notice from the
       Worker and re-armed at most 60 s ahead while the contract has a job, and it takes leases and runs due jobs over
       Postgres, as Bun's timer does (§5). Relays run in the Worker; a private service is refused on Postgres.
