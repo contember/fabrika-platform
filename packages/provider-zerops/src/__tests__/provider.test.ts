@@ -1440,6 +1440,24 @@ describe("the application's database connections", () => {
 		expect(sentConnections()).toBe('2')
 	})
 
+	test('live connections need two more for each process: an own database is raised for them, a shared one leaves them out', async () => {
+		const access = approvedContract({ ...notesArtifact, realtime: true })
+		// 20 − 8 = 12 over 2 × 1 container and 2 jobs is 3 each, which is enough without them.
+		expect((await deploy({ databaseMinRam: 0.25, maxContainers: 1 }, { ...deployRun(recorded), access })).status).toBe('succeeded')
+		expect(recorded.databaseAutoscaling).toEqual([autoscalingWith(0.5, null, null)])
+		expect(sentConnections()).toBe('4')
+
+		recorded = fresh()
+		const shared: ZeropsAppConfig = { ...app([API]), target: { ...app([API]).target, namespaceResources: [useSharedPostgres()] } }
+		const run = { ...deployRun(recorded), access, artifact: compileFabrikaManifest(shared, 'prod', SOURCE_DESCRIPTOR) }
+		expect((await deploy({ databaseMinRam: 0.25, maxContainers: 1 }, run)).status).toBe('succeeded')
+		expect(recorded.databaseAutoscaling).toEqual([])
+		expect(recorded.logs).toContain(
+			'  [warn] postgres at 0.25 GB has no connections for live lines, so pages refresh by the clock; the namespace shares it, so raise its profile',
+		)
+		expect(sentConnections()).toBe('3')
+	})
+
 	test('a database whose maximum RAM is below the step it needs stops the deploy before a version is reserved', async () => {
 		const result = await deploy({ databaseMinRam: 0.25, databaseMaxRam: 0.5, maxContainers: 4 })
 		expect(stepError(result, 'size-database')).toBe(

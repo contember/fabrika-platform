@@ -149,10 +149,11 @@ service and the deploy service's maximum container count (10, Zerops' maximum, w
 `codegen --verify` open one at a time; the serving process holds only its own pool, measured 2026-11-27), and shares the rest between twice the maximum container count (old and new
 containers overlap while a deploy replaces them) and one process per crontab job. Each process gets its
 share, at most 10. When the share is below 2 (a job's fenced write and its cancellation need one
-connection each), the step raises the minimum RAM of the application's own database to the smallest
-step at which it is 2, the way `raise-start-memory` raises the deploy service, and reads it back. A
+connection each) or, for a contract with `realtime`, below 4 (its live line holds two beside them,
+[ADR-0105](0105-an-open-page-learns-of-a-change-over-a-live-connection.md)), the step raises the minimum RAM of the application's own database to the smallest
+step at which it is not, the way `raise-start-memory` raises the deploy service, and reads it back. A
 `cheap` namespace's shared `postgres` is the namespace's to size: it is never raised, each process gets
-2, and the run log says that the namespace's profile is too small. The share reaches the application as
+at least 2 and no live line, and the run log says that the namespace's profile is too small. The share reaches the application as
 `FABRIKA_APP_DATABASE_CONNECTIONS`, a literal of the generated run section, and `@fabrika/app/bun`
 opens its pool with it (10 without one). An application with a database is never built without it.
 
