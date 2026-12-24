@@ -319,11 +319,6 @@ export function cacheControlOf(cache: EndpointCache): string {
 	return cache === 'immutable' ? 'public, max-age=31536000, immutable' : `public, max-age=${cache.maxAgeSeconds}`
 }
 
-/** The answer that accepts a WebSocket in workerd: the socket travels beside the status, not in the body. */
-interface WebSocketResponseInit extends ResponseInit {
-	readonly webSocket: unknown
-}
-
 /**
  * A copy of `response` whose headers `apply` rewrote; status and body are unchanged. A Worker's `101` keeps its socket:
  * a copy without it is no valid response, so the handshake would end as an error (ADR-0105).
@@ -333,7 +328,9 @@ export function withResponseHeaders(response: Response, apply: (headers: Headers
 	apply(headers)
 	const webSocket: unknown = 'webSocket' in response ? response.webSocket : null
 	if (webSocket !== null && webSocket !== undefined) {
-		const init: WebSocketResponseInit = { status: 101, headers, webSocket }
+		const init: ResponseInit = { status: 101, headers }
+		// In workerd the socket travels beside the status. Whether `ResponseInit` knows of it depends on the types of whoever compiles this.
+		Reflect.set(init, 'webSocket', webSocket)
 		return new Response(null, init)
 	}
 	return new Response(response.body, { status: response.status, statusText: response.statusText, headers })
