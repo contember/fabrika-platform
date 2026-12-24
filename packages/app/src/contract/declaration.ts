@@ -8,6 +8,8 @@ export interface ContractDeclaration<S> {
 	readonly app: string
 	readonly dimensions: Readonly<Record<string, DimensionDeclaration>>
 	readonly actions: Readonly<Record<string, string>>
+	/** The names of the actions held through a relation only; absent without any. */
+	readonly relationActions?: readonly string[]
 	readonly roles: Readonly<Record<string, RoleDeclaration>>
 	/** The vocabulary's relations, by name; absent without any. */
 	readonly relations?: Readonly<Record<string, { readonly dimension: string }>>

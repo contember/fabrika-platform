@@ -51,6 +51,10 @@ async function deployedRoot(): Promise<Worker | undefined> {
 }
 
 describe('the example application', () => {
+	test('declares no action held through a relation only, so its artifact carries no key for one', () => {
+		expect(Object.keys(artifact)).not.toContain('relationActions')
+	})
+
 	test('deploys behind the proxy Worker the platform builds from the endpoint table it read in the checkout', async () => {
 		const root = await deployedRoot()
 		expect(root?.options).toMatchObject({ name: 'example-app-proxy', dir: CLOUDFLARE_PROXY_WORKER_DIR })
