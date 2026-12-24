@@ -201,12 +201,12 @@ export function mailHtmlTokens(html: string): { readonly ok: true; readonly toke
 }
 
 /**
- * What stands in a template's words for the parts it does not spell out, from the private use area: a filled value, a
- * character that is not seen or not known; the action link; and the tag of an element that does not break the line.
+ * What stands in a template's words for the parts it does not spell out, from the private use area: a filled value or a
+ * character reference not known; the action link; and what shows nothing, an inline element's tag or an unseen character.
  */
 const VALUE = '\ue000'
 const LINK = '\ue001'
-const TAG = '\ue002'
+const NOTHING = '\ue002'
 const MARKERS = /[\ue000-\ue002]/g
 /** The application's address with the path after it. */
 const APP_ADDRESS = /\{\{appUrl\}\}[\w~%/.-]*/g
@@ -220,7 +220,7 @@ function markedWords(source: string): string {
 const STANDALONE_LINK = /(?<![^ \t\n])\ue001(?=[ \t\n]|\r\n|$)/g
 
 function actionLinkProblems(part: string, words: string): string[] {
-	return words.replaceAll(TAG, '').replaceAll(STANDALONE_LINK, '').includes(LINK)
+	return words.replaceAll(NOTHING, '').replaceAll(STANDALONE_LINK, '').includes(LINK)
 		? [`${part} joins {{actionUrl}} to other characters: leave only a space or a line break on each side of it, no bracket and no full stop`]
 		: []
 }
@@ -234,17 +234,17 @@ const MAILBOX = /^[^\p{L}\p{N}]*(?:mailto:|e-?mail:)?[\p{L}\p{N}._%+-]+@[\p{L}\p
 const HOST = /[^\s.]\.\p{L}[\p{L}\p{M}]|\d{1,3}(?:\.\d{1,3}){3}/u
 
 function foreignAddressProblems(part: string, words: string): string[] {
-	const word = words.replaceAll(INVISIBLE, VALUE).normalize('NFKC').replaceAll('。', '.').split(/[\s,;]+/).find(namesAddress)
+	const word = words.replaceAll(INVISIBLE, NOTHING).normalize('NFKC').replaceAll('。', '.').split(/[\s,;]+/).find(namesAddress)
 	if (word === undefined) return []
-	const shown = word.replaceAll(TAG, '').replaceAll(MARKERS, '…').slice(0, 40)
+	const shown = word.replaceAll(NOTHING, '').replaceAll(MARKERS, '…').slice(0, 40)
 	return [`${part} names an address of its own, ${shown}: write {{appUrl}} or an e-mail address, and a space after each full stop`]
 }
 
-/** Whether one word is an address, with what its markers stand for empty or a few letters. */
+/** Whether one word is an address, with its values empty or a few letters. */
 function namesAddress(word: string): boolean {
 	const mailbox = word.length <= MAX_MAILBOX_WORD && MAILBOX.test(word)
 	return ['', 'xx'].some((value) => {
-		const filled = word.replaceAll(MARKERS, value)
+		const filled = word.replaceAll(NOTHING, '').replaceAll(MARKERS, value)
 		return /[/\\]{2}/.test(filled) || (!mailbox && HOST.test(filled))
 	})
 }
@@ -255,7 +255,7 @@ const INLINE_ELEMENTS: readonly string[] = ['a', 'b', 'em', 'i', 'span', 'strong
 /** The marked words of an HTML body, a line break where an element breaks the line. */
 function htmlWords(tokens: readonly MailHtmlToken[]): string {
 	return tokens.map((token) => {
-		if (token.kind !== 'text') return INLINE_ELEMENTS.includes(token.name) ? TAG : '\n'
+		if (token.kind !== 'text') return INLINE_ELEMENTS.includes(token.name) ? NOTHING : '\n'
 		return markedWords(token.text).replaceAll(/&(#?)([A-Za-z0-9]+);/g, (_, numeric: string, name: string) => referenced(numeric, name))
 	}).join('')
 }
@@ -263,14 +263,25 @@ function htmlWords(tokens: readonly MailHtmlToken[]): string {
 const NAMED_REFERENCES: ReadonlyMap<string, string> = new Map([
 	['amp', '&'],
 	['apos', "'"],
+	['bdquo', '„'],
 	['bsol', '\\'],
 	['colon', ':'],
 	['commat', '@'],
 	['gt', '>'],
+	['hellip', '…'],
+	['laquo', '«'],
+	['ldquo', '“'],
+	['lsquo', '‘'],
 	['lt', '<'],
+	['mdash', '—'],
 	['nbsp', '\u00a0'],
+	['ndash', '–'],
 	['period', '.'],
 	['quot', '"'],
+	['raquo', '»'],
+	['rdquo', '”'],
+	['rsquo', '’'],
+	['sbquo', '‚'],
 	['sol', '/'],
 ])
 
