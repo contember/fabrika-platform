@@ -12,9 +12,11 @@ import {
 	ENDPOINT_HEADER,
 	FABRIKA_APPLICATION_OBJECT,
 	FABRIKA_APPLICATION_OBJECTS,
+	FABRIKA_SUSPENDED,
 	OPS_PREFIX,
 	PROXY_SECRET_HEADER,
 	RELAY_STEP_HEADER,
+	SUSPENDED_VALUE,
 } from '@fabrika/auth-core'
 import { FRAMEWORK_MIGRATION_BUNDLE, FRAMEWORK_MIGRATIONS } from '@fabrika/db/migrations'
 import { dropApplicationDatabase, environmentRuntimeUrl, provisionApplicationDatabase } from '@fabrika/platform-node'
@@ -983,6 +985,56 @@ describe.skipIf(!hasPostgres)('the job object', () => {
 			expect(target.state.alarm ?? Number.POSITIVE_INFINITY).toBeLessThanOrEqual(Date.now() + POSTGRES_ALARM_REFRESH_MS)
 			// A malformed tick time is refused.
 			expect((await target.object.fetch(fromWorker('/', { [TICK_HEADER]: 'noon' }))).status).toBe(400)
+		}),
+	)
+})
+
+describe.skipIf(!hasPostgres)('a suspended environment (FABRIKA_SUSPENDED)', () => {
+	test(
+		'the Worker answers 503 without booting or connecting; the job object runs nothing and arms nothing; resumed, both serve',
+		inProcess(async () => {
+			// Served before the suspension: the request's kick left a wake for the job.
+			const before = deploy()
+			expect((await call(before, 'create', { workspaceId: 'w1', title: 'first' })).status).toBe(200)
+			await before.settled()
+
+			// The version Control wrote with the variable: every invocation of the application is refused.
+			const suspended = deploy({ vars: { [FABRIKA_SUSPENDED]: SUSPENDED_VALUE } })
+			const refused = await call(suspended, 'create', { workspaceId: 'w1', title: 'refused' })
+			expect(refused.status).toBe(503)
+			expect(refused.headers.get('Retry-After')).not.toBeNull()
+			await suspended.worker.scheduled({ scheduledTime: Date.now(), cron: '* * * * *', noRetry: () => {} }, suspended.env, suspended.exec)
+			await suspended.settled()
+			expect(suspended.sent).toEqual([])
+			// A due wake, a fired alarm, a wake notice and a repair tick reach the object: none boots or connects, none arms.
+			await dueNow(['tally'])
+			await suspended.object.alarm()
+			expect((await suspended.object.fetch(fromWorker(WAKE_PATH, { [WAKE_DELAY_HEADER]: '0' }))).status).toBe(204)
+			expect((await suspended.object.fetch(fromWorker('/', { [TICK_HEADER]: String(Date.now()) }))).status).toBe(204)
+			// Still only the proxy's Worker reaches it, and its ops prefix stays refused.
+			expect((await suspended.object.fetch(new Request(`https://application.invalid${WAKE_PATH}`, { method: 'POST' }))).status).toBe(404)
+			await suspended.settled()
+			expect(suspended.state.alarm).toBeNull()
+			expect(suspended.loads).toBe(0)
+			expect(suspended.clients).toEqual([])
+			expect(suspended.world.runs).toEqual([])
+			expect(await rows(`select title from ${SCHEMA}.notes`)).toEqual([{ title: 'first' }])
+			expect(await rows(`select job from ${SCHEMA}.fabrika_job_leases where last_status is not null`)).toEqual([])
+
+			// Any value but an empty one keeps it offline: a value this release does not know never serves.
+			const unknown = deploy({ vars: { [FABRIKA_SUSPENDED]: 'yes' } })
+			expect((await call(unknown, 'titles', { workspaceId: 'w1' })).status).toBe(503)
+			expect(unknown.loads).toBe(0)
+
+			// The version Control wrote without it: the Worker serves, and the alarm runs the wake left before.
+			const resumed = deploy({ vars: { [FABRIKA_SUSPENDED]: '' } })
+			expect(await (await call(resumed, 'titles', { workspaceId: 'w1' })).json()).toEqual({ result: { titles: ['first'] } })
+			await resumed.settled()
+			resumed.state.alarm = null
+			await resumed.object.alarm()
+			await resumed.settled()
+			expect(resumed.world.runs).toEqual([{ job: 'tally', notes: 1 }])
+			expect(resumed.state.alarm ?? 0).toBeGreaterThan(Date.now())
 		}),
 	)
 })

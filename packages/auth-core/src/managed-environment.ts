@@ -6,6 +6,7 @@ import {
 	FABRIKA_EGRESS_REFUSED_HOSTS,
 	FABRIKA_OPS_KEY_DIGESTS,
 	FABRIKA_PUSH_KEYS,
+	FABRIKA_SUSPENDED,
 	FABRIKA_TOKEN_KEYS,
 	FRAMEWORK_VARIABLE_PREFIXES,
 	type FrameworkVariableName,
@@ -39,6 +40,7 @@ export const MANAGED_VARIABLE_NAMES = [
 	FABRIKA_PUSH_KEYS,
 	FABRIKA_OPS_KEY_DIGESTS,
 	FABRIKA_EGRESS_REFUSED_HOSTS,
+	FABRIKA_SUSPENDED,
 ] as const satisfies readonly FrameworkVariableName[]
 
 export type ManagedVariableName = (typeof MANAGED_VARIABLE_NAMES)[number]
@@ -59,6 +61,8 @@ const PUBLIC_VARIABLES: ReadonlySet<string> = new Set<FrameworkVariableName>([
 	FABRIKA_OPS_KEY_DIGESTS,
 	// Host names anyone can look up in DNS.
 	FABRIKA_EGRESS_REFUSED_HOSTS,
+	// A switch: whether the environment is offline.
+	FABRIKA_SUSPENDED,
 	// The storage's region, a public name like `eu-central-1`, and two mode words.
 	'FABRIKA_APP_STORAGE_REGION',
 	'FABRIKA_APP_STORAGE_ADDRESSING',
