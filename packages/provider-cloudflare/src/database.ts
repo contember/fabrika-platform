@@ -58,7 +58,7 @@ export async function hyperdriveConfigs(
 	signal: AbortSignal,
 ): Promise<ReadonlyArray<{ readonly id: string; readonly name: string }>> {
 	const what = 'listing the Hyperdrive configs'
-	const listed = listedSchema.safeParse(await cloudflareList(options, what, configsUrl(options), signal))
+	const listed = listedSchema.safeParse(await cloudflareList(options, what, configsUrl(options), signal, { codesOnly: true }))
 	if (!listed.success) throw new Error(`cloudflare: ${what}: unexpected response`)
 	return listed.data.map(({ id, name }) => ({ id, name }))
 }
@@ -77,6 +77,7 @@ export async function permittedHyperdriveConfigs(
 	const permitted = await cloudflareEnvelope(options, 'reading the Hyperdrive configs', `${configsUrl(options)}?per_page=1`, {
 		method: 'GET',
 		nullOn: NOT_PERMITTED,
+		codesOnly: true,
 		signal,
 	})
 	return permitted === null ? null : await hyperdriveConfigs(options, signal)

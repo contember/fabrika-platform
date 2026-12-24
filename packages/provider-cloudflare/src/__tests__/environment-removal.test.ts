@@ -39,7 +39,7 @@ async function removal(
 	return provider.removeEnvironment({ environment: environment(storage), signal: new AbortController().signal, ...(check ? { check } : {}) })
 }
 
-const cloudflare = (account: FakeCloudflareAccount) =>
+const cloudflare = (account: FakeCloudflareAccount, cloudflareFetch = fakeCloudflareApi(account)) =>
 	createCloudflareControlProvider({
 		accountId: 'account',
 		apiToken: 'token',
@@ -50,7 +50,7 @@ const cloudflare = (account: FakeCloudflareAccount) =>
 		prepareClone: () => Promise.reject(new Error('not asked')),
 		startRun: () => Promise.reject(new Error('not asked')),
 		cancelRun: () => Promise.resolve(),
-		cloudflareFetch: fakeCloudflareApi(account),
+		cloudflareFetch,
 	})
 
 const roles = environmentDatabaseRoles('crm', 'fab-prod')
@@ -221,5 +221,29 @@ describe("removing an environment's Hyperdrive config", () => {
 		const failed = provider.removeEnvironment?.({ environment: environment('postgres'), signal: new AbortController().signal })
 		await expect(failed).rejects.toThrow('deleting the Hyperdrive config `fab-prod-crm-database` failed (HTTP 500, Cloudflare error 2001)')
 		await expect(failed).rejects.not.toThrow('hunter2')
+	})
+
+	test('a read that fails before it answers with the status and codes only too, whichever read it is', async () => {
+		const seen: string[] = []
+		const account: FakeCloudflareAccount = {
+			hyperdrive: [{ id: CONFIG, name: 'fab-prod-crm-database' }],
+			workers: { 'fab-prod-crm-api': ISSUER },
+			namespaces: [{ id: 'ns-1', script: 'fab-prod-crm-api', class: 'FabrikaApplication' }],
+		}
+		expect(await removal({ ...account, seen })).toMatchObject({ state: 'removed' })
+		// The two named Workers, the permission and the config list, the namespaces and the Worker that holds one.
+		const reads = seen.length - 1
+		expect(reads).toBe(6)
+		for (let failing = 0; failing < reads; failing++) {
+			const api = fakeCloudflareApi({ ...account, hyperdrive: [{ id: CONFIG, name: 'fab-prod-crm-database' }] })
+			let asked = 0
+			const provider = cloudflare(account, (url, init) =>
+				asked++ === failing
+					? Promise.resolve(Response.json({ success: false, errors: [{ code: 10013, message: 'echoed hunter2' }], result: null }, { status: 500 }))
+					: api(url, init))
+			const failed = await provider.removeEnvironment?.({ environment: environment('postgres'), signal: new AbortController().signal })
+				.then(() => '', (error: unknown) => error instanceof Error ? error.message : String(error))
+			expect(failed).toMatch(/^cloudflare: .* failed \(HTTP 500, Cloudflare error 10013\)$/)
+		}
 	})
 })

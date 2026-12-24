@@ -50,6 +50,7 @@ export async function setWorkerSuspension(options: WorkerSecretsOptions, script:
 		await cloudflareResult(options, `${suspended ? 'setting' : 'clearing'} ${FABRIKA_SUSPENDED} of ${script}`, settingsUrl(options, script), {
 			method: 'PATCH',
 			body,
+			codesOnly: true,
 			signal,
 		})
 	}

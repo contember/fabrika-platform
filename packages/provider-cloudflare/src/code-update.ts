@@ -51,6 +51,7 @@ export async function deployServingNow(options: WorkerSecretsOptions, script: st
 			annotations: { 'workers/message': IMMEDIATE_UPDATE_MESSAGE },
 			code_update_strategy: { mode: 'immediate' },
 		},
+		codesOnly: true,
 		signal,
 	})
 	return serving
@@ -61,7 +62,9 @@ const deploymentsUrl = (options: WorkerSecretsOptions, script: string): string =
 /** The one version that serves `script` at 100%, from its deployments; refuses a split, which the platform never deploys. */
 export async function servingVersion(options: WorkerSecretsOptions, script: string, signal: AbortSignal): Promise<string> {
 	const url = deploymentsUrl(options, script)
-	const listed = deploymentsSchema.safeParse(await cloudflareResult(options, `reading the deployments of ${script}`, url, { method: 'GET', signal }))
+	const listed = deploymentsSchema.safeParse(
+		await cloudflareResult(options, `reading the deployments of ${script}`, url, { method: 'GET', codesOnly: true, signal }),
+	)
 	if (!listed.success) throw new Error(`cloudflare: reading the deployments of ${script}: unexpected response`)
 	// The first deployment is the one serving traffic.
 	const versions = listed.data.deployments[0]?.versions ?? []

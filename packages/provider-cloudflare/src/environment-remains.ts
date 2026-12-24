@@ -134,7 +134,7 @@ export async function workerExists(options: WorkerSecretsOptions, script: string
 export async function workerBindings(options: WorkerSecretsOptions, script: string, signal: AbortSignal): Promise<readonly unknown[] | null> {
 	const what = `reading the Worker ${script}`
 	const url = `${scriptUrl(options, script)}/settings`
-	const result = await cloudflareResult(options, what, url, { method: 'GET', nullOnCode: NO_SUCH_WORKER, signal })
+	const result = await cloudflareResult(options, what, url, { method: 'GET', nullOnCode: NO_SUCH_WORKER, codesOnly: true, signal })
 	if (result === null) return null
 	const settings = settingsSchema.safeParse(result)
 	if (!settings.success) throw new Error(`cloudflare: ${what}: unexpected response`)
@@ -148,7 +148,7 @@ async function objectNamespaces(
 ): Promise<ReadonlyArray<{ readonly holder: string; readonly application: boolean }>> {
 	const what = 'listing the Durable Object namespaces'
 	const namespaces = objectNamespacesSchema.safeParse(
-		await cloudflareList(options, what, `${accountUrl(options)}/workers/durable_objects/namespaces`, signal),
+		await cloudflareList(options, what, `${accountUrl(options)}/workers/durable_objects/namespaces`, signal, { codesOnly: true }),
 	)
 	if (!namespaces.success) throw new Error(`cloudflare: ${what}: unexpected response`)
 	// A namespace of an unknown class may be an application's.

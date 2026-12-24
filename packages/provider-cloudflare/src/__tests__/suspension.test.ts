@@ -18,6 +18,7 @@ const TOKEN = 'cf-account-token-of-the-suite'
 const API = 'https://api.cloudflare.com/client/v4/accounts/account-1/workers/scripts'
 const APP_SETTINGS = `${API}/prod-notes/settings`
 const DEPLOYMENTS = `${API}/prod-notes/deployments`
+const ECHOED = 'the message of the provider echoes'
 
 const access = (overrides: Partial<ProviderApprovedAccess> = {}): ProviderApprovedAccess => ({
 	contract: notesArtifact,
@@ -58,9 +59,9 @@ const settingsSchema = z.object({ bindings: z.array(z.object({ type: z.string(),
  * Cloudflare's API over the proxy and its application Worker. A settings PATCH writes a new version of the Worker and
  * deploys it at 100%, as Cloudflare does; a deployment POST records the code update. `listsText` decides whether the
  * settings list a plain-text binding's text; `ignorePatch` answers a PATCH without changing anything; `split` serves two
- * versions.
+ * versions; `refuse` answers that request, counted from 0, with a 400 whose message echoes what it was sent.
  */
-function cloudflare(options: { listsText?: boolean; ignorePatch?: boolean; split?: boolean; holds?: boolean } = {}) {
+function cloudflare(options: { listsText?: boolean; ignorePatch?: boolean; split?: boolean; holds?: boolean; refuse?: number } = {}) {
 	const sent: Sent[] = []
 	let bindings: Binding[] = [
 		{ type: 'secret_text', name: 'FABRIKA_PROXY_SECRET' },
@@ -79,6 +80,9 @@ function cloudflare(options: { listsText?: boolean; ignorePatch?: boolean; split
 		const form = init.body instanceof FormData ? init.body.get('settings') : null
 		const body: unknown = typeof form === 'string' ? JSON.parse(form) : typeof init.body === 'string' ? JSON.parse(init.body) : null
 		sent.push({ method, url, authorization: new Headers(init.headers).get('authorization'), redirect: init.redirect, body })
+		if (sent.length - 1 === options.refuse) {
+			return Response.json({ success: false, result: null, errors: [{ code: 10021, message: `${ECHOED} ${TOKEN}` }] }, { status: 400 })
+		}
 		const ok = (result: unknown) => Response.json({ success: true, result, errors: [] })
 		if (url === `${API}/prod-notes-proxy/settings`) return ok({ bindings: [{ type: 'service', name: 'APP', service: 'prod-notes' }] })
 		if (url === APP_SETTINGS && method === 'GET') return ok({ bindings: bindings.map(listed) })
@@ -116,6 +120,7 @@ function cloudflare(options: { listsText?: boolean; ignorePatch?: boolean; split
 }
 
 const signal = new AbortController().signal
+const messageOf = (error: unknown): string => error instanceof Error ? error.message : String(error)
 
 describe('the switch of an environment on Postgres', () => {
 	test('covers an environment on Postgres only, and refuses an application release below the Postgres gate', () => {
@@ -180,6 +185,20 @@ describe('the switch of an environment on Postgres', () => {
 		expect(await suspension.read({ environment, signal })).toBe(true)
 		expect(await suspension.set({ environment, suspended: false, signal })).toEqual({ version: 'v2' })
 		expect(await suspension.read({ environment, signal })).toBe(false)
+	})
+
+	test("a refusal of any of its calls names the status and Cloudflare's code, never the message, which Control would log", async () => {
+		// The proxy's settings, the Worker's, the PATCH, the serving version, the code update, and the two confirming reads.
+		for (let refuse = 0; refuse < 7; refuse++) {
+			const { sent, suspension } = cloudflare({ refuse })
+			const refused = await suspension.set({ environment, suspended: true, signal }).then(() => '', messageOf)
+			expect(sent).toHaveLength(refuse + 1)
+			expect(refused).toMatch(/^cloudflare: .* failed \(HTTP 400, Cloudflare error 10021\)$/)
+		}
+		for (let refuse = 0; refuse < 3; refuse++) {
+			const refused = await cloudflare({ refuse }).suspension.read({ environment, signal }).then(() => '', messageOf)
+			expect(refused).toMatch(/^cloudflare: .* failed \(HTTP 400, Cloudflare error 10021\)$/)
+		}
 	})
 
 	test('a version that does not hold the switch after the write, or a split deployment, is no confirmation', async () => {

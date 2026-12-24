@@ -111,7 +111,11 @@ export const settingsUrl = (options: WorkerSecretsOptions, script: string): stri
 
 /** The bindings of the version `script` runs, each by its type and name, its other fields as Cloudflare answers them. */
 export async function readSettings(options: WorkerSecretsOptions, script: string, signal: AbortSignal): Promise<z.infer<typeof settingsSchema>> {
-	const result = await cloudflareResult(options, `reading the settings of ${script}`, settingsUrl(options, script), { method: 'GET', signal })
+	const result = await cloudflareResult(options, `reading the settings of ${script}`, settingsUrl(options, script), {
+		method: 'GET',
+		codesOnly: true,
+		signal,
+	})
 	const settings = settingsSchema.safeParse(result)
 	if (!settings.success) throw new Error(`cloudflare: reading the settings of ${script}: unexpected response`)
 	return settings.data
@@ -147,15 +151,22 @@ export async function cloudflareResult(
 /**
  * Every item of a paged list. With `result_info`, its pages are followed as it describes them, since the API may answer
  * fewer per page than asked. Without it, a page shorter than the size asked for is the last; a full one cannot tell
- * whether another follows, so it fails: a check that missed a later page would read its items as absent.
+ * whether another follows, so it fails: a check that missed a later page would read its items as absent. `codesOnly` is
+ * `cloudflareEnvelope`'s.
  */
-export async function cloudflareList(options: WorkerSecretsOptions, what: string, url: string, signal: AbortSignal): Promise<unknown[]> {
+export async function cloudflareList(
+	options: WorkerSecretsOptions,
+	what: string,
+	url: string,
+	signal: AbortSignal,
+	refusal: { readonly codesOnly?: true } = {},
+): Promise<unknown[]> {
 	const items: unknown[] = []
 	for (let page = 1;; page++) {
 		const paged = new URL(url)
 		paged.searchParams.set('page', String(page))
 		paged.searchParams.set('per_page', String(LIST_PAGE_SIZE))
-		const envelope = await cloudflareEnvelope(options, what, paged.toString(), { method: 'GET', signal })
+		const envelope = await cloudflareEnvelope(options, what, paged.toString(), { method: 'GET', ...refusal, signal })
 		if (envelope === null || !Array.isArray(envelope.result)) throw new Error(`cloudflare: ${what}: unexpected response (page ${page} of the list)`)
 		items.push(...envelope.result)
 		if (envelope.result_info === undefined || envelope.result_info === null) {
@@ -190,7 +201,8 @@ export async function cloudflareEnvelope(
 		readonly nullOnCode?: number
 		/**
 		 * A refusal names the HTTP status and Cloudflare's error codes only, never a message: an answer to a request whose
-		 * body carries a credential (a Hyperdrive origin's password) may echo it.
+		 * body carries a credential (a Hyperdrive origin's password) may echo it, and a refusal Control answers or logs (a
+		 * suspension, an environment's removal) carries no text of the provider's.
 		 */
 		readonly codesOnly?: true
 		readonly signal: AbortSignal
