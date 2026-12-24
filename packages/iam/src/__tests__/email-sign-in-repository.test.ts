@@ -197,6 +197,25 @@ for (const engine of engines) {
 			}
 		})
 
+		test('an ended attempt stays ended for a server whose clock runs behind the one that opened it', async () => {
+			const { attempts, repositories, person, bound } = await fixture()
+			const revoked = await bound()
+			await repositories.audit.writer.run([attempts.endForPrincipalChange(person.id, null)], undefined)
+			const replaced = await bound()
+			const unnamed = attempt({ browserHash: replaced.browserHash })
+			await attempts.open(unnamed)
+			await repositories.audit.writer.run([attempts.endForPrincipalChange(person.id, unnamed.emailHash)], undefined)
+			try {
+				setSystemTime(Date.now() - 5_000)
+				expect(await attempts.consume(revoked.id, 'link')).toBe(false)
+				expect(await attempts.consume(replaced.id, 'link')).toBe(false)
+				expect(await attempts.bindPrincipal(unnamed.id, person.id)).toBe(false)
+				expect(await attempts.spendCodeAttempt(replaced.browserHash)).toBeNull()
+			} finally {
+				setSystemTime()
+			}
+		})
+
 		test('erasing a person takes their attempts along', async () => {
 			const { attempts, repositories, person, bound } = await fixture()
 			const { tokenHash } = await bound()
@@ -206,3 +225,11 @@ for (const engine of engines) {
 		})
 	})
 }
+
+test('ending a person’s attempts reads their rows, not every open attempt (SQLite)', () => {
+	const { repositories, sqlite } = createHarness()
+	const { sql, binds } = repositories.emailSignIn.endForPrincipalChange('person', 'address')
+	const plan = sqlite.query<{ detail: string }, (string | null)[]>(`EXPLAIN QUERY PLAN ${sql}`).all(...binds.map(String)).map((step) => step.detail)
+	expect(plan.filter((step) => step.startsWith('SCAN'))).toEqual([])
+	expect(plan.join('\n')).toContain('idx_email_sign_in_attempts_unnamed')
+})

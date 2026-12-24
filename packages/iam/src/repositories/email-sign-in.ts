@@ -27,7 +27,8 @@ export interface EmailSignInAttemptRow {
 	created_at: number
 	/**
 	 * Moved back to `created_at` when a newer request of the same browser, or a revocation, ends the attempt, whether or not
-	 * its time has passed: a use that read its clock before either and writes after the end is refused too.
+	 * its time has passed. Every use asks for an `expires_at` after `created_at`, so one that read its clock earlier, or on
+	 * a server whose clock runs behind, is refused too.
 	 */
 	expires_at: number
 	consumed_at: number | null
@@ -48,6 +49,12 @@ export interface NewEmailSignInAttempt {
 	invitationId?: string | null
 	expiresAt: number
 }
+
+/**
+ * An attempt that may still be used at the bound time. An ended one is told by `expires_at` equal to `created_at`, not by
+ * the clock alone: a server whose clock runs behind the one that wrote the row would find it still ahead.
+ */
+const OPEN = 'consumed_at IS NULL AND expires_at > created_at AND expires_at > ?'
 
 /** The attempts to sign in by mail. Every change that decides a sign-in is one guarded statement, so a burst decides once. */
 export class EmailSignInRepository {
@@ -94,7 +101,7 @@ export class EmailSignInRepository {
 	async bindPrincipal(id: string, principalId: string): Promise<boolean> {
 		const result = await this.db
 			.prepare(`UPDATE email_sign_in_attempts SET principal_id = ?
-				WHERE id = ? AND principal_id IS NULL AND consumed_at IS NULL AND expires_at > ?`)
+				WHERE id = ? AND principal_id IS NULL AND ${OPEN}`)
 			.bind(principalId, id, unixNow())
 			.run()
 		return result.meta.changes > 0
@@ -115,9 +122,9 @@ export class EmailSignInRepository {
 		return this.db
 			.prepare(`UPDATE email_sign_in_attempts SET code_attempts = code_attempts + 1
 				WHERE id = (
-					SELECT id FROM email_sign_in_attempts WHERE browser_hash = ? AND consumed_at IS NULL AND expires_at > ?
+					SELECT id FROM email_sign_in_attempts WHERE browser_hash = ? AND ${OPEN}
 					ORDER BY created_at DESC, id DESC LIMIT 1
-				) AND consumed_at IS NULL AND expires_at > ?
+				) AND ${OPEN}
 				RETURNING *`)
 			.bind(browserHash, now, now)
 			.first<EmailSignInAttemptRow>()
@@ -131,7 +138,7 @@ export class EmailSignInRepository {
 		const now = unixNow()
 		const row = await this.db
 			.prepare(`UPDATE email_sign_in_attempts SET consumed_at = ?, consumed_by = ?
-				WHERE id = ? AND principal_id IS NOT NULL AND consumed_at IS NULL AND expires_at > ?
+				WHERE id = ? AND principal_id IS NOT NULL AND ${OPEN}
 				RETURNING id`)
 			.bind(now, proof, id, now)
 			.first<{ id: string }>()
