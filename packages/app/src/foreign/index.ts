@@ -30,7 +30,7 @@ import {
 	readProxySecret,
 	selectedEndpoint,
 } from '../implement/hop'
-import { admitContentType, authorize, type Caller, checkEndpointDecision } from '../implement/request-checks'
+import { actionCatalogOf, admitContentType, authorize, type Caller, checkEndpointDecision } from '../implement/request-checks'
 
 /** Who called an admitted credentialed endpoint, from the token IAM minted and the proxy injected. */
 export interface ForeignPrincipal {
@@ -93,7 +93,11 @@ export function foreignHost(contract: AnyContract, env: Readonly<Record<string, 
 	const table = compileEndpointTable(artifact)
 	const digests = new Map(artifact.endpoints.map((row) => [row.id, endpointDigest(artifact, row)]))
 	const iam = issuerJwks(variables.issuer)
-	const verification = { verifier: new TokenVerifier({ getJwks: () => iam.getJwks(), issuer: variables.issuer }), audience: variables.iamAppId }
+	const verification = {
+		verifier: new TokenVerifier({ getJwks: () => iam.getJwks(), issuer: variables.issuer }),
+		audience: variables.iamAppId,
+		...actionCatalogOf(artifact),
+	}
 	return {
 		async admit(request) {
 			const plan = planEndpoint(table, request.method, rawRequestTarget(request.url).pathname)

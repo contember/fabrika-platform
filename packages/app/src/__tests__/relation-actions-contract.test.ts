@@ -4,6 +4,7 @@
 import { appSchemaSchema } from '@fabrika/auth'
 import { canonicalArtifactJson, type ContractArtifact, contractDigest, type CredentialedEndpoint } from '@fabrika/auth-core'
 import { describe, expect, test } from 'bun:test'
+import { createHash } from 'node:crypto'
 import { z } from 'zod/v4'
 import { notesArtifact } from '../../../auth-core/src/__tests__/fixtures/notes-artifact'
 import {
@@ -174,6 +175,25 @@ describe('the contract refuses it where it would be held directly or asked for d
 			refused:
 				"endpoint 'export:mail.messages': its consumer application holds 'mail.read', which is held through a relation only, and no row names an application",
 		},
+		'an application table': {
+			edited: {
+				...artifact,
+				tables: {
+					...artifact.tables,
+					templates: {
+						scope: { mode: 'app', reason: 'Templates every mailbox shares', key: 'id' },
+						actions: { read: 'mail.read', insert: null, update: null, delete: null },
+						insert: [],
+						update: [],
+						version: null,
+						createdBy: null,
+						columns: {},
+					},
+				},
+			},
+			refused:
+				"table 'templates': an application table names 'mail.read', which is held through a relation only, and its rows lie in no node a relation reaches",
+		},
 		'an endpoint that asks for a global grant': {
 			edited: asking('api.mail.boxes', 'api.app', { kind: 'action', action: 'mail.read', access: { form: 'app' } }),
 			refused: "endpoint 'api.app': asks for 'mail.read' as a global grant, which nobody holds: it is held through a relation only",
@@ -237,15 +257,28 @@ describe('the schema IAM reconciles', () => {
 })
 
 describe('an application that declares none', () => {
-	const unchanged: Readonly<Record<string, ContractArtifact>> = {
-		'the scoped notes': compileContract(scopedNotes, scopedNoteTables),
-		'the organizations': compileContract(organizations, organizationTables),
-		'the notes artifact': notesArtifact,
+	/** The digests of the contract and of its IAM schema, taken from the release before this rule. */
+	const unchanged: Readonly<Record<string, readonly [artifact: ContractArtifact, contract: string, schema: string]>> = {
+		'the scoped notes': [
+			compileContract(scopedNotes, scopedNoteTables),
+			'sha256:1c7dd4a9784d8e7fe0bf9401317c95a512df78949eb117cc792da7c433dfc921',
+			'2548ba96979302d3672aa0867b7f9349f55a184eb5ec0482d36fa9ceade16399',
+		],
+		'the organizations': [
+			compileContract(organizations, organizationTables),
+			'sha256:1947c667e66e1a766e158bde894d84ac266b1532635aed81dee08f71d4d43299',
+			'1a5f7973302c0b4f0340c95ea3c67101e21650048a80fe8f6b58c83b598fea41',
+		],
+		'the notes artifact': [
+			notesArtifact,
+			'sha256:a42e54f5fe0388ba60aabbbebc1ad9f8be595e81b65c914d6aea8b28f90e0bfa',
+			'4c4bcd632588958db34fd674bdf53247c59e80f66b3a849dc906a0b4109b577c',
+		],
 	}
-	for (const [name, compiled] of Object.entries(unchanged)) {
-		test(`${name}: the artifact, its canonical form and its IAM schema carry no new key`, () => {
-			expect(canonicalArtifactJson(compiled)).not.toContain('relationActions')
-			expect(schemaFromContract(compiled)).not.toHaveProperty('relationActions')
+	for (const [name, [compiled, contractSha, schemaSha]] of Object.entries(unchanged)) {
+		test(`${name}: the contract keeps its digest and its IAM schema every byte`, () => {
+			expect(contractDigest(compiled)).toBe(contractSha)
+			expect(createHash('sha256').update(JSON.stringify(schemaFromContract(compiled))).digest('hex')).toBe(schemaSha)
 			expect(relationActionProblems(compiled)).toEqual([])
 		})
 	}

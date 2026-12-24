@@ -1,7 +1,7 @@
 // Actions held through a relation only (ADR-0103): every place of a contract that would hold one directly, or ask for one
 // where only a direct grant answers, and a declaration nothing gives. One list of places, so a new one is added here.
 
-import type { ContractArtifact, EndpointRow } from '@fabrika/auth-core'
+import { type ContractArtifact, type EndpointRow, tableActions, type TablePolicyArtifact } from '@fabrika/auth-core'
 
 /** One place of the contract and why it cannot name the action. */
 export interface RelationActionProblem {
@@ -42,6 +42,15 @@ export function relationActionProblems(artifact: ContractArtifact): RelationActi
 			(action) => `an anonymous call holds '${action}', which is held through a relation only, and no row names its caller`,
 		)
 	}
+	// A scoped site reads every row of an application table with its own action, so a relation held to one row would open them all.
+	for (const [name, table] of Object.entries(artifact.tables)) {
+		if (table.scope.mode !== 'app') continue
+		refuse(
+			`table '${name}'`,
+			policyActions(table),
+			(action) => `an application table names '${action}', which is held through a relation only, and its rows lie in no node a relation reaches`,
+		)
+	}
 	for (const row of artifact.endpoints) {
 		const where = `endpoint '${row.id}'`
 		if (row.source.kind === 'export' && row.requirement?.kind === 'action') {
@@ -66,6 +75,13 @@ export function relationActionProblems(artifact: ContractArtifact): RelationActi
 		}
 	}
 	return problems
+}
+
+/** The actions a table's operations and columns name, each once. */
+function policyActions(table: TablePolicyArtifact): readonly string[] {
+	const { read, insert, update, delete: remove, appRead = [], appCount = [] } = table.actions
+	const columns = Object.values(table.columns).flatMap((column) => [column.read ?? null, column.write ?? null])
+	return [...new Set([read, insert, update, remove, ...columns].flatMap(tableActions).concat(appRead, appCount))]
 }
 
 /** IAM checks who manages and lists people, and who reads a dimension's values, by the action itself. */
