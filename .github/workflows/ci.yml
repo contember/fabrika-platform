@@ -3,7 +3,8 @@ name: CI
 
 on:
   push:
-    branches: [main, 'channel/**']
+    # A release commit is tagged only once its push run is green (`bun run release:tag`), a hotfix's too.
+    branches: [main, 'channel/**', 'hotfix/**']
   pull_request:
     branches: [main, 'channel/**']
   workflow_call:
@@ -15,8 +16,9 @@ permissions:
   contents: read
 
 concurrency:
-  # The event keeps a push to main from cancelling the nightly run of main, and the other way round.
-  group: ci-${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
+  # The event keeps a push to main from cancelling the nightly run of main, and the other way round. A pushed commit has a
+  # group of its own, so the next push does not cancel the run a release tag of that commit waits for.
+  group: ci-${{ github.workflow }}-${{ github.event_name }}-${{ github.event_name == 'push' && github.sha || github.ref }}
   cancel-in-progress: true
 
 jobs:
