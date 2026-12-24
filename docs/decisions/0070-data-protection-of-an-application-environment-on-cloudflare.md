@@ -742,11 +742,18 @@ above that size at the scan, before anything is frozen.
   exports in a row, 32 to 78 s each, exact at the bookmark, no refused write, and a commit's 99th percentile at 14 to
   17 ms. The object's own export kept a 2.6 GB database `read-only` for 28 minutes (2026-12-23); a restore still pays
   that for its freeze backup.
-- **One large transaction can leave an environment without a new backup for a while.** Cloudflare marks an export
-  incomplete when it cannot read its history whole, seen after a single transaction of 90 MB, not of 85 MB
-  (2026-12-24). Waiting did not end it, and 5 MB of further writes did. Such a backup fails and is tried again; an older bookmark would
-  only give the state before that transaction, which the previous backup already holds. An import writes at most 16 MiB
-  a transaction (§6), so what reaches the size is an application's own statement or a migration that rewrites a large table.
+- **One large transaction can leave an environment without a new backup, for as long as it writes little.** Cloudflare
+  documents that a transaction with more than 64 MiB of log stops the export's replay and marks it incomplete. Measured
+  (2026-12-24) on objects that held 2 MB: 68 MB in one transaction exported whole, 75 to 90 MB did not, and 90 MB split
+  into two transactions did. Time alone does not end it. In every case measured, on databases of 90 to 190 MB, it
+  ended once the writes since Cloudflare's last base copy, the large transaction included, came to about the size of the
+  database, which is when a new base seems to be taken. That is an observation, not a documented rule. A migration that
+  rewrites most of the database therefore exports at once, and one of 100 MB in a database of several gigabytes may
+  block the backup until gigabytes more are written. Such a backup fails, is never recorded as good, and is retried and
+  reported (§8). The point-in-time recovery still covers the state after the transaction: an object was recovered to a
+  moment after it, exact. An older bookmark would only give the state before the transaction, which the previous backup
+  already holds. An import writes at most 16 MiB a transaction (§6), and each migration file is one transaction, so what
+  reaches the size is an application's own statement or a migration that rewrites a large table.
 - The daily backup depends on an endpoint Cloudflare released in December 2026. If it stops working, the report above
   says so, and the recovery of the last 30 days and the backups under `read-only` do not use it.
 - A backup is a copy apart from the object, in the same account. The export needs `Editor` on the application's Worker,
