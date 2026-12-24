@@ -25,7 +25,7 @@ import {
 	JOB_MAILERS,
 	JOB_SITE_PREFIX,
 	LOCALES,
-	mailTemplateProblems,
+	mailTemplateFormProblems,
 	MAX_ANY_OF,
 	MAX_CACHE_AGE_SECONDS,
 	MAX_SERVICES,
@@ -912,7 +912,7 @@ export const contractArtifactSchema: z.ZodType<ContractArtifact> = artifactSchem
 
 function mailLocales(kind: MessageKind) {
 	const template = z.strictObject({ subject: z.string(), text: z.string(), html: z.string().optional() }).superRefine((value, context) => {
-		for (const message of mailTemplateProblems(kind, value)) context.addIssue({ code: 'custom', message })
+		for (const message of mailTemplateFormProblems(kind, value)) context.addIssue({ code: 'custom', message })
 	})
 	return z.partialRecord(z.enum(LOCALES), template)
 }
