@@ -821,9 +821,11 @@ containing it, that declares `members`: a task endpoint reads its org's. A dimen
   with `next`. Name the author of a stored change from it, never from a copied label. A holder of `people.manage`
   grants the roles in IAM's console; build no role management of your own (`references/public-intake.md`).
 - A partner company's people: a role with `external: true` whose `assignableBy` names an app-wide staff role.
-  `assign(ref, { email }, 'partner', { label: company.name, message })` mails the invitation with the company's name
-  (≤ 200 characters, one line) and a note (≤ 1000 characters); a new address chooses its password from the mail and
-  lands in the application. `{ locale: 'uk' }` (a `Locale` of `@fabrika/app/implement`: `'en'`, `'cs'` or `'uk'`) is the
+  `assign(ref, { email }, 'partner', { recipientName: contact.name, label: company.name, message })` mails the invitation
+  with the company's name (≤ 200 characters, one line) and a note (≤ 1000 characters); `recipientName` (≤ 100 characters,
+  one line) is whom the page behind the link greets, and is kept with the invitation only. A new address enters with one
+  button where the installation signs external people in by mail, else it chooses its password there, and lands in the
+  application either way. `{ locale: 'uk' }` (a `Locale` of `@fabrika/app/implement`: `'en'`, `'cs'` or `'uk'`) is the
   invited person's own language when the application knows it, for example from the inviter's form or the person's
   record: IAM writes the invitation and the pages its link opens in it and keeps it as the person's, so their later
   password mail and pages speak it too, and a browser they signed in with keeps it on IAM's sign-in page. Without it the

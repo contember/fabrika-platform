@@ -89,10 +89,11 @@ They are set where `FABRIKA_IAM_OIDC_SESSION_HOURS` is (above): on Zerops as var
 Cloudflare as deploy variables of IAM's Worker. IAM reads them at boot, and a value it does not know fails the boot.
 
 Turning the method on lets nobody in by itself. Each person needs a permission of their own
-(`principals.email_sign_in_at`), as with a password; no interface of IAM gives it yet. Turning it off, or narrowing it
-to external people, ends the sessions it opened at their next use; the permissions stay for when it is on again. A
-person loses the permission, with their sign-ins by mail and the messages still open, when the identity provider moves
-them to another mailbox and when they are promoted from external to internal.
+(`principals.email_sign_in_at`), as with a password. A person an [invitation](#an-invitation-that-creates-its-principal)
+creates while the method is on has it. Turning the method off, or narrowing it to external people, ends the sessions it
+opened at their next use; the permissions stay for when it is on again. A person loses the permission, with their
+sign-ins by mail and the messages still open, when the identity provider moves them to another mailbox and when they are
+promoted from external to internal.
 
 ### What the person sees
 
@@ -110,7 +111,7 @@ Opening the link, and the page reading what it is, change nothing, so a mail sca
 JavaScript to read the link; without it the person types the code.
 
 "This is not my computer" makes a sign-in of 8 hours in cookies that end with the browser, and the browser is not
-remembered.
+remembered. Every page that asks for a message or opens a sign-in offers it, except where the browser is already known.
 
 ### Who gets what message
 
@@ -118,7 +119,11 @@ remembered.
 | ---------------------------------------------------------------------------- | ------------------------------------------- |
 | a person the method is on for                                                | the link and the code                       |
 | a person who signs in another way (internal under `external`, not permitted) | which way they sign in, no link and no code |
-| nobody, or a disabled person                                                 | none                                        |
+| nobody, with an open invitation that would create them                       | the invitation again, with a new link       |
+| nobody else, or a disabled person                                            | none                                        |
+
+The invitation sent again is the one of the application the person came from, else the newest. Its earlier link stops
+working, and it lasts as long as it had left. The mail counts to the address' limits like a sign-in mail.
 
 The page never says which it was, and neither does the time it takes. Who the address belongs to is looked up after
 the answer. An administrator sees a message that could not be sent as `email_send_failed` in the sign-in log.
@@ -149,12 +154,32 @@ Which clients IAM sees is the installation's `CLIENT_ADDRESS_HEADER`. Without it
 
 A session ends `FABRIKA_IAM_EMAIL_SESSION_DAYS` after the person last used an application, and 365 days after the
 sign-in whatever happens. IAM moves the end at most once a day (twice with a setting of one day), when an application's
-proxy renews its token. A lower value counts for the sessions that exist too, at their next use. A confirmed second
-factor is asked for after the link and after the code.
+proxy renews its token; the same write records the day of the last use, for every method. A lower value counts for the
+sessions that exist too, at their next use. A confirmed second factor is asked for after the link and after the code.
 
 "Sign out everywhere", disabling the person and moving their mailbox also end the messages already sent, and a sign-in
 that still waits for its second factor. An identity provider moves the mailbox over SCIM, or at a sign-in that names
 another address; the permission then goes with the old one.
+
+## Where a person is signed in
+
+IAM's account page (`/auth/account`, the section `#sign-ins`) lists the person's own logins that still work, whatever the
+method, the one the page is open in first:
+
+- the browser and its system, as IAM read them from the `User-Agent` at sign-in ("Safari, iPhone"); a sign-in from before
+  IAM recorded them says "Unknown device";
+- the country, from Cloudflare's word about the request. Elsewhere IAM has no source for it and shows none. The address
+  is never shown;
+- when the person signed in and the day they last used an application under it. The day is written at most once in 24 hours,
+  so a sign-in from before that was recorded says so.
+
+The person signs out one, all the others, or all of them. Each ends its application sessions and the command-line and agent
+connections approved under it. "All the others" and "everywhere" also end the sign-in mails already sent. The page names
+nobody else's sign-ins, and a post with another person's id answers 404. The page shows at most 50; "all the others" ends
+the ones it does not show too.
+
+An application links the page with its own id (`/auth/account?app=<app>`): the page then speaks the person's language, else
+the application's, and offers a way back to it.
 
 ## Two-step sign-in for administrators
 
@@ -664,7 +689,9 @@ An application invites an address to a membership role through IAM's
 2. Without an email sender there are no invitations (`invitations_disabled`).
    Assigning an existing principal by id still works.
 3. A `GET` renders the form without consuming anything; the page copies the
-   fragment into the same-origin `POST` form.
+   fragment into the same-origin `POST` form. Where people sign in by e-mail, the page
+   first asks IAM what the link is (`POST /auth/invitations/inspect`, which only
+   reads) and names who invites where.
 4. The `POST` needs an IAM session on IAM's host. Without one the page asks the
    person to sign in and open the link again, unless no principal holds the
    invited mailbox and nothing would create one (the invitation does not create
@@ -680,15 +707,19 @@ An application invites an address to a membership role through IAM's
 An invitation may name the invited person's company (`label`, at most 200
 characters on one line) and a personal message (at most 1000 characters of plain
 text). Both reach the e-mail, IAM's wording and an application's
-`{{companyLabel}}`/`{{message}}` alike, and are escaped in its HTML part. A
+`{{companyLabel}}`/`{{message}}` alike, and are escaped in its HTML part. It may
+name the person (`recipientName`, at most 100 characters on one line), whom the
+page of an invitation without a password greets; the account keeps its address as
+its label. An IAM older than this option refuses an invitation that carries it. A
 resend (`invitation.resend`) gives the open invitation a new link and a new
 7 days and mails it again; the earlier link stops working.
 
 IAM's e-mail says how the invited person accepts, as IAM can tell when it sends
-(`invitationAcceptance`): choose a password when the invitation creates its
-principal, sign in when a principal holds the mailbox or single sign-on would
-admit it, and otherwise that the address has no account here yet. Only the first
-promises a password. An application's own template is sent as written.
+(`invitationAcceptance`): press a button when the invitation creates a principal
+who signs in by e-mail, choose a password when it creates one with a password,
+sign in when a principal holds the mailbox or single sign-on would admit it, and
+otherwise that the address has no account here yet. Only the second promises a
+password. An application's own template is sent as written.
 
 An application that invites people who have no account yet declares their role
 `external` (below). Inviting a new mailbox to a role not declared external reaches
@@ -706,6 +737,20 @@ enabled password (same policy and verifier as enrollment), its grant, consumes
 the invitation and writes the records, in one transaction, then signs the
 browser in to IAM and lands it on the application, whose proxy completes the
 handoff. This enrollment lives as long as the invitation, 7 days (ADR-0020).
+
+**Where people sign in by e-mail** ([above](#signing-in-by-e-mail)) there is no password form, also when passwords
+are enabled beside it. The page greets the person, says who has access ready for them and where, and its button "Enter"
+does all of the above with the permission to sign in by e-mail in place of the password.
+
+- The link opens the door once. A second press, or the link of an invitation that expired, was cancelled or replaced,
+  offers a sign-in mail to the invited address instead, and signs nobody in.
+- An invitation to an address with an account signs nobody in either. The page offers the sign-in mail, and IAM accepts
+  the invitation when the person signs in from it, by the link or the code, after a second factor where they have one.
+  When it cannot be accepted any more, they are signed in and the page says why they have no new role.
+- In a browser signed in as somebody else the page offers to sign out and go on.
+- Accepting with an account that exists does not give it the permission to sign in by e-mail.
+
+For every invitation that creates its principal:
 
 - A mailbox some principal holds keeps the sign-in-and-accept steps above. An
   invitation never sets, replaces or re-enables an existing principal's

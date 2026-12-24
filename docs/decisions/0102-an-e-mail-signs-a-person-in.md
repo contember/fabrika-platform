@@ -41,7 +41,9 @@ the browser that asked. Both spend the same attempt, once.**
 - **It is never the only method.** IAM refuses to boot with neither OIDC nor passwords beside it: each person's
   permission is given by somebody already signed in, so an installation's first administrator has no way in by mail.
 - **Each person needs their own permission**, `principals.email_sign_in_at`. Switching the method on sets it for nobody.
-  Accepting an invitation sets it, and an administrator may, for one person or for every external one.
+  An invitation that creates its person sets it, and an administrator may, for one person or for every external one.
+  Accepting an invitation with an account that exists changes nothing about how that person signs in, as it never sets
+  their password ([ADR-0020](0020-compose-human-authentication-methods.md)).
 - Both are read when the link or the code is used, not only when the mail was asked for: a person disabled, or a
   method switched off, in between signs nobody in. They are read again at every use of the session, so narrowing the
   method to external people ends the sessions of internal ones.
@@ -93,6 +95,30 @@ a failed sign-in at an identity provider. Disabling a person, signing them out e
 mailbox and taking the method away end their attempts in the same transaction: the open ones, and one spent moments ago,
 whose sign-in is still asked for a second factor or on its way to its session.
 
+### An invitation creates its person with one button
+
+Where the method is on, an invitation that may create its person ([ADR-0051](0051-external-principals.md)) asks for no
+password. Its page names who invites where, and "Enter" creates the person with this method's permission, accepts the
+invitation and signs the browser in, in the transaction that creates a person with a password today. It wins over the
+password form where both methods are on: a person who can come back by mail has nothing to choose.
+
+- **The page reads the invitation before the button and changes nothing**, by the same rule as the sign-in link.
+- **An invitation never signs in an account that exists.** It is a link that lives 7 days, and forwarded or found it would
+  be a week-long key. The page offers a sign-in mail to the invited address, and the invitation goes with that attempt
+  (`email_sign_in_attempts.invitation_id`): once the person is signed in, second factor included, IAM accepts it, with the
+  inviter's authority as it is then. A refusal leaves them signed in and says why.
+- **An invitation that no longer works offers the same mail**, and asks for the address only where IAM no longer knows
+  the link. Whoever holds the token reads whether it was used; they hold the invited mailbox's mail.
+- **Asking to sign in with an invited address sends the invitation again**, with a new link in place of the old one and
+  the validity it had left, so asking forever keeps no invitation alive.
+
+### A person sees where they are signed in, and ends it
+
+IAM's account page lists the person's own logins that still work, with the browser and system each came from, the
+country where the runtime knows it, and the day it was last used, and ends one, all the others or all of them. IAM keeps
+for it the label and the country, never the address or the whole `User-Agent`. The day of the last use is recorded for
+every method, at most once a day; only this method's end moves with it.
+
 ### The answer says nothing
 
 - The answer to a request is the same page, status, headers and cookies for a known address, an unknown one, a disabled
@@ -132,8 +158,8 @@ one client, for an address and for codes, do not exist.
   same three, because an internal person may reach more. An administrator gives the permission anew where the method is
   on for everyone.
 - "This is not my computer" makes a session of 8 hours that does not move, in a cookie that ends with the browser, and
-  the browser is not remembered. The choice is made where the login opens: with the request in the browser that asked, on
-  the link's page in any other.
+  the browser is not remembered. The choice is made where the login opens: with the request in the browser that asked,
+  on the link's page in any other, and on the page of an invitation that creates its person.
 - The other methods keep their lengths.
 - **It replaces the login its browser holds.** A link opens in the browser the person's mail client picks, which may be
   signed in already, as another person or as the same one for 90 days on a computer that is not theirs, and the
@@ -169,8 +195,11 @@ method this release does not know opens nothing.
 - Mail becomes a condition of signing in: an outage of the transport keeps new sign-ins of this method out, and running
   sessions in.
 
-**Existing installations.** The method is off, and the sign-in page and session lengths stay as they are. The release
-brings two migrations, which run before its code does. `0058` only adds. `0059` changes `sessions`:
+**Existing installations.** The method is off, and the sign-in page, the invitation pages and session lengths stay as they
+are. The account page gains the list of sign-ins, where one from before this release says neither its browser nor its last
+use. An application may name the invited person (`recipientName`) only once its installation's IAM runs this release: an
+older one refuses the option. The release brings three migrations, which run before its code does. `0058` only adds,
+`0062` adds an index. `0059` changes `sessions`:
 
 - On Postgres it replaces two constraints and adds four columns.
 - On D1 it rebuilds the table. Dropping it would delete, by cascade, the rows of the five tables that hang on it
@@ -194,6 +223,16 @@ again on Cloudflare, or which are set on the `iam` service elsewhere.
 ### A link alone
 
 Rejected. It cannot sign in an installed web app, or the computer beside the phone that holds the mail.
+
+### An invitation that signs in whoever holds it
+
+Rejected. It is the shorter way for a person with an account, and makes every invitation in every mailbox a login for a
+week. Creating a person gives away only what the invitation itself gives.
+
+### Send an invited person a sign-in mail too
+
+Rejected. There is nobody to sign in before the invitation is accepted, and a mail that says so would tell a stranger's
+mailbox what the page may not.
 
 ### A code alone
 
