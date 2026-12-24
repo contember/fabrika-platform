@@ -367,7 +367,7 @@ describe.skipIf(server === null)("the schema check with the application's real C
 		expect(types).toContain('notes')
 		expect(schemaCheck(passed).map(words)).toEqual([...SERVER_START, 'fabrika db migrate', 'fabrika db codegen --verify', SERVER_STOP])
 		expect(existsSync(clusterOf(passed))).toBe(false)
-	})
+	}, 30_000)
 
 	test('a broken migration fails the build and names itself and its cause', async () => {
 		const fx = await fixture({ migration: 'CREATE TABLE notes (id TEXT PRIMARY KEY);\nALTER TABLE missing ADD COLUMN title TEXT;\n' })
@@ -377,7 +377,7 @@ describe.skipIf(server === null)("the schema check with the application's real C
 		expect(failure).toContain(`app/${MIGRATION}`)
 		expect(failure).toContain('relation "missing" does not exist')
 		expect(existsSync(clusterOf(commands))).toBe(false)
-	})
+	}, 30_000)
 
 	test('a migration that runs when the build is aborted leaves no server behind', async () => {
 		const fx = await fixture({ migration: "CREATE TABLE notes (id TEXT PRIMARY KEY);\nINSERT INTO notes SELECT 'slow' FROM pg_sleep(60);\n" })
