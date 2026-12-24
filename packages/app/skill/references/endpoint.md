@@ -437,6 +437,25 @@ Mount every group in `fabrika.contract.ts`:
 - `RowOf<typeof tables, '<table>'>` (`@fabrika/db/tables`) is the row a table's read action reads, for a function that
   takes one: `const toTask = (row: RowOf<typeof tables, 'tasks'>) => fromRow(Task, row)`.
 
+## Changing an output while pages are open
+
+A page stays open across a deploy and reads the new release's answers with the contract it was built with.
+
+- **One release:** a new output field. The typed client leaves out a field its contract does not declare, at any depth.
+  The client is the page's own code: a page built with a framework version that does not do this yet refuses the field
+  until it reloads, so release the framework upgrade before the first field you add this way. A mount with
+  `compatibility: 'backward'` takes no change of an output, a new field included.
+- **Two releases:** a new enum value, a new branch of a union, another type, a field that goes away. The open page
+  refuses such an answer (`RpcError`, type `invalid-response`). First release the contract and the page that admit the
+  new form (the value in the enum, the field `.optional()`), then the handler that answers it.
+- An object that becomes a union is not refused where a branch keeps all its fields: the open page reads that branch as
+  the old object and shows it as one. Say the new state in a new field, or answer it from a new procedure. If the output
+  itself has to be a union, declare it in one release and answer the new branch in the second.
+- Write a union of objects as `z.discriminatedUnion`. In a plain `z.union` a new field looks the same as a new branch, so
+  the open page refuses the answer.
+- The input stays strict on the server: a new input field is `.optional()` or has a `.default()`, and an open page
+  still sends a field you remove, which is a 400.
+
 ## A repeated submission: `requestKey`
 
 A dialog whose answer may get lost (a dropped connection, a retry) sends one key per submission:
