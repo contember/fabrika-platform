@@ -156,7 +156,11 @@ export function postgresMigrationFilenames(identities: readonly string[], bundle
 export async function applyPostgresMigrations(
 	db: SqlDatabase,
 	input: PostgresMigrationPlan,
-	options: { now?: () => number } = {},
+	options: {
+		now?: () => number
+		/** Read before each file that is not applied yet. A file that has started finishes and is recorded. */
+		signal?: AbortSignal
+	} = {},
 ): Promise<string[]> {
 	const plan = definePostgresMigrationPlan(input)
 	await acquireMigrationLock(db, plan.lockKey, plan.application?.advisoryLockTimeoutMs, plan.application?.schema ?? plan.ledgerTable)
@@ -176,6 +180,7 @@ export async function applyPostgresMigrations(
 			for (const migration of bundle.migrations) {
 				const identity = postgresMigrationIdentity(bundle.name, migration.name)
 				if (applied.has(identity)) continue
+				options.signal?.throwIfAborted()
 				try {
 					await db.batch([
 						...applicationSettings(db, plan.application),

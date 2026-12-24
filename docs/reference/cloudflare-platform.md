@@ -230,6 +230,11 @@ does (`postgresFailureText`, `packages/platform-node`). It leaves out what quote
 integer: "…"`). Look those up in the database. An error of the driver itself, such as a refused connection, is withheld,
 because it may contain the provisioning URL. The failed file is rolled back whole; the files before it stay applied.
 
+**When a run is cancelled during the migrations.** The file that is running finishes and is recorded, no further one
+starts, and the Hyperdrive config is not written. The next deploy goes on with the rest. As after a failed file, the
+runtime role gets its grants on what the finished files created from that deploy. Under Control a cancel stops the runner's
+container, so there the running file is rolled back instead.
+
 **Rotating the provisioning credential.** Change the secret `database.provisioningSecret` names (a new password for the
 provisioning role, or another role) and deploy, then deploy again at least 15 minutes later. Every role's password
 derives from the credential, and Hyperdrive holds the runtime role's, so the first deploy moves the config from one

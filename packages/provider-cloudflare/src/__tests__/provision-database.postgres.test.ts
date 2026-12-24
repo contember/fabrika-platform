@@ -3,6 +3,7 @@
 // ever printed.
 
 import { applicationMigrationLockKey, dropApplicationDatabase, PostgresDatabase } from '@fabrika/platform-node'
+import { SQL } from 'bun'
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
 import { randomBytes } from 'node:crypto'
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
@@ -507,6 +508,46 @@ describe.skipIf(provisioningUrl === null)('provision-database on a real Postgres
 			for (const secret of ['row@value', PROVISIONER_PASSWORD, new URL(url).host]) expect(`${failure}\n${logs.join('\n')}`).not.toContain(secret)
 		}
 		expect(account.hyperdriveWrites?.map(({ method }) => method)).toEqual(['POST'])
+	})
+
+	test('a run cancelled during a migration finishes and records that file, starts no other and writes no config; a later deploy goes on', async () => {
+		const appId = `pd${randomBytes(4).toString('hex')}`
+		created.push({ appId, scope: 'stage' })
+		const account: FakeCloudflareAccount = { hyperdrive: [], hyperdriveWrites: [] }
+		const directory = await migrationsDir()
+		await provisionDatabase(input(url, appId, directory, account))
+		await writeFile(join(directory, '20260102000000_started.sql'), 'ALTER TABLE notes ADD COLUMN extra TEXT;\n')
+		await writeFile(join(directory, '20260103000000_next.sql'), 'CREATE TABLE next (id TEXT PRIMARY KEY);\n')
+		const names = ['20260101000000_notes.sql', '20260102000000_started.sql', '20260103000000_next.sql']
+		const applied = async (): Promise<unknown[]> =>
+			(await logIn(url, `SELECT name FROM app_${appId}.fabrika_migrations WHERE bundle = 'app' ORDER BY name`)).map((row) =>
+				Reflect.get(Object(row), 'name')
+			)
+		const controller = new AbortController()
+		// Another session reads the table, so the first file has started and waits for it when the run is cancelled.
+		const reader = new SQL({ url, adapter: 'postgres', max: 1, prepare: false })
+		try {
+			const cancelled = await reader.begin(async (reading) => {
+				await reading.unsafe(`LOCK TABLE app_${appId}.notes IN ACCESS SHARE MODE`)
+				const run = failureOf(provisionDatabase({ ...input(url, appId, directory, account, 'stage', names), signal: controller.signal }))
+				const waiting = `SELECT 1 FROM pg_locks WHERE NOT granted AND relation = 'app_${appId}.notes'::regclass`
+				for (let tries = 0; (await logIn(url, waiting)).length === 0; tries++) {
+					if (tries === 100) throw new Error('the migration never waited for the table')
+					await Bun.sleep(20)
+				}
+				controller.abort(new Error('the run was cancelled'))
+				return { run }
+			})
+			expect(await cancelled.run).toBe('the run was cancelled')
+		} finally {
+			await reader.close()
+		}
+		expect(await applied()).toEqual(names.slice(0, 2))
+		expect(account.hyperdriveWrites?.map(({ method }) => method)).toEqual(['POST'])
+		expect(await logIn(originUrl(account, 0), 'SELECT count(extra)::int AS n FROM notes')).toEqual([{ n: 0 }])
+		await provisionDatabase(input(url, appId, directory, account, 'stage', names))
+		expect(await applied()).toEqual(names)
+		expect(account.hyperdriveWrites?.map(({ method }) => method)).toEqual(['POST', 'PUT'])
 	})
 
 	test('a provisioning password shorter than 20 characters is refused before the database or Cloudflare is reached', async () => {

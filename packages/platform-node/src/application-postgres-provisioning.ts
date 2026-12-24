@@ -74,6 +74,8 @@ export interface ProvisionApplicationDatabaseInput {
 	 * log keeps the retirement even when a migration then fails and no result comes back.
 	 */
 	readonly onRetired?: (role: string) => void
+	/** Aborted, the provisioning throws its reason before it changes a role and before each migration file (`PostgresMigrateOptions.signal`). */
+	readonly signal?: AbortSignal
 }
 
 /**
@@ -232,6 +234,7 @@ export async function provisionApplicationDatabase(input: ProvisionApplicationDa
 		? await chooseRuntimeSlot(connect, input.provisioningUrl, migrations.roles, environment, retire)
 		: { state: 'chosen', active: migrations.roles.runtime, password: 'reset', rotated: false, retired: null, standbyLogsIn: false }
 	if (slot.state === 'refused') return slot
+	input.signal?.throwIfAborted()
 	let retired = slot.retired
 	if (retired === null && slot.password === 'keep' && slot.standbyLogsIn) {
 		// Best effort: the `retire-database-role` step after the pooler's write tries again and reports what stops it.
@@ -243,6 +246,7 @@ export async function provisionApplicationDatabase(input: ProvisionApplicationDa
 		runtimePassword: slot.password,
 		connect,
 		runtimeRole: slot.active,
+		...(input.signal === undefined ? {} : { signal: input.signal }),
 	})
 	return {
 		state: 'provisioned',

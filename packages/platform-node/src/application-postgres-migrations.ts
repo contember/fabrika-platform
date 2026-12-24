@@ -87,6 +87,8 @@ export interface PostgresMigrateOptions extends PostgresRoleProvisioningOptions 
 	 * `roles.standby`. The other slot is granted the same, and its password and login are left as they are.
 	 */
 	readonly runtimeRole?: string
+	/** Aborted, no further migration file starts and `migrate` throws the signal's reason; a file that has started finishes. */
+	readonly signal?: AbortSignal
 }
 
 /** The first 48 bits of SHA-256(`fabrika-db:<appId>`), plus one: applications sharing a database do not serialize each other. */
@@ -191,7 +193,7 @@ export function definePostgresApplicationMigrations(config: PostgresApplicationM
 		migrations: readonly PostgresMigration[] = read(),
 		options: PostgresMigrateOptions = {},
 	): Promise<string[]> => {
-		const { connect = (url: string) => PostgresDatabase.connect(url, { max: 1 }), runtimeRole, ...provisioning } = options
+		const { connect = (url: string) => PostgresDatabase.connect(url, { max: 1 }), runtimeRole, signal, ...provisioning } = options
 		const active = runtimeRole === undefined ? roles : withActiveRuntime(roles, runtimeRole)
 		const planned = planWith(migrations, active)
 		const migrationUrl = postgresRoleUrl(provisioningUrl, roles.migration)
@@ -204,7 +206,7 @@ export function definePostgresApplicationMigrations(config: PostgresApplicationM
 		}
 		const owner = connect(migrationUrl)
 		try {
-			return await applyPostgresMigrations(owner, planned)
+			return await applyPostgresMigrations(owner, planned, signal === undefined ? {} : { signal })
 		} finally {
 			await owner.close()
 		}

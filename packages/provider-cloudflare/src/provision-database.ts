@@ -50,6 +50,7 @@ export const platformDatabaseProvisioner: DatabaseProvisioner = {
 		try {
 			return await platform.provisionApplicationDatabase(input)
 		} catch (error) {
+			if (input.signal?.aborted === true && error === input.signal.reason) throw error
 			throw new Error(`provision-database: ${platform.postgresFailureText(error) ?? `the database could not be provisioned ${WITHHELD}`}`)
 		}
 	},
@@ -192,6 +193,7 @@ export const provisionDatabase = async (input: ProvisionDatabaseInput): Promise<
 		migrationsDirectory: input.migrations.app.directory,
 		framework: { bundle: FRAMEWORK_MIGRATION_BUNDLE, migrations: framework },
 		runtimePassword: existing === null ? 'reset' : 'keep',
+		signal,
 		// Logged when it happens, so a migration that fails afterwards leaves the retirement in the run's log.
 		onRetired: (role) =>
 			log(
