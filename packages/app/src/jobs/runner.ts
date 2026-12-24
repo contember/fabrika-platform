@@ -143,6 +143,11 @@ export interface JobRunOptions {
 	readonly clock?: JobClock
 	/** Where failures and missed runs go; by default the one `boot` built from `FABRIKA_OPERATIONS_DSN`. */
 	readonly reporter?: OperationsReporter
+	/**
+	 * Stops the run when it aborts, as the process's own stop does: the result is `failed` with the code `stopped`, or
+	 * `skipped` when the run had not taken its lease yet.
+	 */
+	readonly signal?: AbortSignal
 }
 
 /**
@@ -479,7 +484,8 @@ export function bindJobs(input: JobBindingInput, problems: string[]): BoundJobs 
 				return admitted(
 					'framework-job',
 					name,
-					(control) => runFrameworkJob(own, contextFor(framework, options.reporter), options.clock ?? systemClock, control, null),
+					(control) =>
+						runFrameworkJob(own, contextFor(framework, options.reporter), options.clock ?? systemClock, stoppedToo(control, options.signal), null),
 				)
 			}
 			const job = bound.get(name)
@@ -489,10 +495,11 @@ export function bindJobs(input: JobBindingInput, problems: string[]): BoundJobs 
 			return admitted(
 				'job',
 				name,
-				(control) => runJob(job, contextFor(framework, options.reporter), options.clock ?? systemClock, 'wait', control, 'inline'),
+				(control) =>
+					runJob(job, contextFor(framework, options.reporter), options.clock ?? systemClock, 'wait', stoppedToo(control, options.signal), 'inline'),
 			)
 				.then((result) => {
-					if (result.status === 'skipped') {
+					if (result.status === 'skipped' && options.signal?.aborted !== true) {
 						console.error(`fabrika: a previous run of job '${name}' still holds its lease; this run does not start`)
 					}
 					return result
@@ -555,13 +562,13 @@ export function bindJobs(input: JobBindingInput, problems: string[]): BoundJobs 
 				const context = contextFor(framework, options.reporter)
 				const own = frameworkJobs.get(name)
 				if (own !== undefined) {
-					return admitted('framework-job', name, (control) => runFrameworkJob(own, context, clock, control, fence))
+					return admitted('framework-job', name, (control) => runFrameworkJob(own, context, clock, stoppedToo(control, options.signal), fence))
 				}
 				const job = bound.get(name)
 				if (job === undefined) {
 					throw new JobError(`no job '${name}' in the contract (jobs: ${names.length === 0 ? 'none' : names.join(', ')})`)
 				}
-				return admitted('job', name, (control) => runJob(job, context, clock, { fence }, control, 'durable'))
+				return admitted('job', name, (control) => runJob(job, context, clock, { fence }, stoppedToo(control, options.signal), 'durable'))
 			},
 		}),
 	})
@@ -589,15 +596,14 @@ export function bindJobs(input: JobBindingInput, problems: string[]): BoundJobs 
 	/** A run of `name` under the lease `takeDue` took, with durable retries, stopped with the process's kicks. */
 	const runTaken = (tables: FrameworkTables, name: string, fence: LeaseFence): Promise<void> => {
 		const context = contextFor(tables, undefined)
-		// The admission's signal is the object's on Cloudflare; on Bun only the process's stop ends the run early.
-		const stoppable = (control: RunControl): RunControl => ({ signal: AbortSignal.any([control.signal, stopping.signal]), track: control.track })
 		const own = frameworkJobs.get(name)
 		const job = bound.get(name)
+		// The admission's signal is the object's on Cloudflare; on Bun only the process's stop ends the run early.
 		const ran: Promise<unknown> = own !== undefined
-			? admitted('framework-job', name, (control) => runFrameworkJob(own, context, systemClock, stoppable(control), fence))
+			? admitted('framework-job', name, (control) => runFrameworkJob(own, context, systemClock, stoppedToo(control, stopping.signal), fence))
 			: job === undefined
 			? tables.jobs.finish(fence, 'failed')
-			: admitted('job', name, (control) => runJob(job, context, systemClock, { fence }, stoppable(control), 'durable'))
+			: admitted('job', name, (control) => runJob(job, context, systemClock, { fence }, stoppedToo(control, stopping.signal), 'durable'))
 		return ran.then(
 			() => undefined,
 			() => {
@@ -668,6 +674,10 @@ async function takeDue(tables: FrameworkTables, job: Scheduled & { readonly time
  * object's barrier, which a drain aborts, and for a kick also the process's stop.
  */
 type RunControl = Pick<InvocationAdmission, 'signal' | 'track'>
+
+/** `control`, which `signal` stops as well. */
+const stoppedToo = (control: RunControl, signal: AbortSignal | undefined): RunControl =>
+	signal === undefined ? control : { signal: AbortSignal.any([control.signal, signal]), track: control.track }
 
 /** A run admitted at the current event's gate, released once it ended; a refused one is `stopped` and starts nothing. */
 async function admitted(kind: 'job' | 'framework-job', name: string, run: (control: RunControl) => Promise<JobRunResult>): Promise<JobRunResult> {

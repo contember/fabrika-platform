@@ -309,6 +309,24 @@ describe.skipIf(!hasPostgres)('the job runner on Postgres', () => {
 		expect(await first).toEqual({ status: 'succeeded', attempts: 1 })
 	})
 
+	test('a run its signal stops ends as stopped, frees its lease and reports nothing', async () => {
+		await seedNote('expired')
+		const held = gate()
+		const { reports, reporter } = recorder()
+		const stop = new AbortController()
+		const run = quietly(() => boot({ ...passing, beforeDelete: () => held.wait() }).jobs.run('sweep', { reporter, signal: stop.signal }))
+		await held.reached
+		stop.abort()
+		expect(await run).toEqual({ status: 'failed', attempts: 1, code: 'stopped' })
+		held.open()
+		const { result, lines } = await logged(() => boot(passing).jobs.run('sweep', { reporter, signal: stop.signal }))
+		expect(result).toEqual({ status: 'skipped' })
+		// Nobody holds the lease: the line that says so would be wrong.
+		expect(lines).toEqual([])
+		expect(await boot(passing).jobs.run('sweep', { reporter })).toEqual({ status: 'succeeded', attempts: 1 })
+		expect(reports).toEqual([])
+	})
+
 	test('a runner whose clock is minutes ahead still waits for the lease to expire by the database clock', async () => {
 		await seedNote('expired')
 		const held = gate()
