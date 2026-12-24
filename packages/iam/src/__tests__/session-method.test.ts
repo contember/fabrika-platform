@@ -114,6 +114,22 @@ describe('a session whose method the installation has since disabled — SQLite'
 		const dead = await oidcSessionAfter(false)
 		expect(await handoffStatus(dead.services, dead.session)).toBe(200)
 	})
+
+	test('and so is one whose method this release does not know, which a later release left before a rollback', async () => {
+		const harness = createHarness()
+		const services = harness.makeServices({ issuer: ISSUER, environment: 'stage', authentication: { oidc: true, password: true } })
+		await services.repositories.handoff.setReturnOrigins('notes', [APP_ORIGIN])
+		const principalId = seedUser(harness.sqlite, { email: 'human@contember.com', sub: 'sub-1' })
+		const session = await harness.signSession(principalId, { idpSub: null, authenticationMethod: 'password' })
+		expect(await handoffStatus(services, session)).toBe(302)
+
+		harness.sqlite.run("UPDATE sessions SET authentication_method = 'later_method'")
+		expect((await mintToken(services, AUTH_ENV, { app: 'notes', session, requestId: 'r1' })).result).toEqual({
+			ok: false,
+			reason: 'invalid_session',
+		})
+		expect(await handoffStatus(services, session)).toBe(200)
+	})
 })
 
 describe.skipIf(!hasPostgres)('a session whose method the installation has since disabled — Postgres', () => {
@@ -175,6 +191,19 @@ describe.skipIf(!hasPostgres)('a session whose method the installation has since
 
 		const dead = await scenario('oidc', { oidc: false })
 		expect(await handoffStatus(dead.services, dead.session)).toBe(200)
+	})
+
+	test('and so is one whose method this release does not know, which a later release left before a rollback', async () => {
+		const later = await scenario('password', { oidc: true })
+		expect(await handoffStatus(later.services, later.session)).toBe(302)
+
+		if (fixture === null) throw new Error('postgres')
+		await fixture.db.prepare("UPDATE sessions SET authentication_method = 'later_method' WHERE principal_id = ?").bind(later.principalId).run()
+		expect((await mintToken(later.services, AUTH_ENV, { app: 'notes', session: later.session, requestId: 'r1' })).result).toEqual({
+			ok: false,
+			reason: 'invalid_session',
+		})
+		expect(await handoffStatus(later.services, later.session)).toBe(200)
 	})
 
 	test('the local-dev bypass survives OIDC being off — the reason it has a method of its own', async () => {
