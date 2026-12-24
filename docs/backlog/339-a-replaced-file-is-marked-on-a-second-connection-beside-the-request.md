@@ -8,7 +8,8 @@ blocked-by: []
 
 **Summary.** A request that opens a scanned file whose stored object was replaced sends it back to the scan on a
 connection of its own, while its transaction holds one. On Postgres enough such requests at once wait for each other,
-and one that wrote a reference to the file waits for itself. A replaced object is rare. Effort: M.
+and one that wrote a reference to the file waits for itself. A replaced object is rare, except after a kind that has
+files starts to scan: every file stored before then takes this path at its first read. Effort: M.
 
 ## Problem
 
@@ -20,6 +21,9 @@ usually rolls the request's transaction back.
 - **The request's own lock.** A transaction that wrote a reference to the file holds a share lock on the file's row, and
   the mark waits for that lock, which only the waiting request can release. Measured on PostgreSQL 18: 30 seconds, then
   a 500.
+- **A kind that starts to scan.** Its live files have no scanned version, so each is refused and marked like a replaced
+  one the first time somebody opens it. Measured: ten concurrent downloads of such files were answered 409 only after 30
+  seconds, and an unrelated request got no answer meanwhile.
 
 ## Approach / acceptance
 
@@ -38,7 +42,15 @@ connection. An insert there waits for no lock on the file's row and survives the
 file with such a record as quarantined. It still takes a second connection, but only for a replaced object, and it needs
 a framework migration.
 
+For a kind that starts to scan, move its old files into quarantine in bulk, so that no request has to: at the start of
+its pass the scan job marks the live files of every scanning kind that have no scanned version, some hundreds in a
+statement, and skips rows another transaction holds. A request that comes before the job still takes today's path. The
+files are unserved until their scan, as they are now from their first read on, and a pass scans at most 20 of them, so
+decide whether they may be served until their turn, and say in the reference how long a large kind takes.
+
 - A request that wrote a reference to a replaced file is refused at once.
+- Old files of a kind that starts to scan are quarantined by the job; once it has run, downloading them takes no second
+  connection.
 - Each case of the list above has a test.
 - No replaced object is ever served, as now.
 
