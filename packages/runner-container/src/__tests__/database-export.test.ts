@@ -84,6 +84,19 @@ describe('downloadDatabaseExport', () => {
 		expect(await readdir(directory)).toEqual([])
 	})
 
+	test('data that holds a descriptor with its own offset as the size does not end the entry', async () => {
+		const forged = Buffer.alloc(24)
+		forged.writeUInt32LE(0x08074b50, 0)
+		forged.writeBigUInt64LE(9000n, 8)
+		forged.writeBigUInt64LE(9000n, 16)
+		const data = Buffer.concat([Buffer.alloc(9000, 'database '), forged, Buffer.alloc(500, 'more ')])
+		const zip = exportZip({ 'main.sqlite': data, 'main.sqlite-wal': wal, 'BOOKMARK.txt': BOOKMARK })
+		for (const size of [7, 4096, 1 << 20]) {
+			await downloadDatabaseExport(request, directory, answering(() => new Response(body(zip, size))).deps)
+			expect(await readFile(join(directory, 'main.sqlite'))).toEqual(data)
+		}
+	})
+
 	test('a damaged byte of the database is a cut export', async () => {
 		const damaged = Buffer.from(whole)
 		damaged[2000] = (damaged[2000] ?? 0) ^ 1

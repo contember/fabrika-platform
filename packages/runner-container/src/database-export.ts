@@ -65,8 +65,8 @@ export async function downloadDatabaseExport(
 		if (name === BOOKMARK || name === INCOMPLETE) return textSink((text) => texts.set(name, text))
 		throw new ExportArchiveError('the export holds a file Cloudflare does not document')
 	})
+	const reader = body.getReader()
 	try {
-		const reader = body.getReader()
 		for (;;) {
 			const { done, value } = await reader.read()
 			if (done) break
@@ -75,14 +75,19 @@ export async function downloadDatabaseExport(
 		const entries = await archive.finish()
 		const size = (name: string) => entries.find((entry) => entry.name === name)?.size
 		const databaseBytes = size(DATABASE)
+		const walBytes = size(WAL)
 		if (texts.has(INCOMPLETE)) {
 			throw new DatabaseExportError('export_incomplete', 'Cloudflare could not read the whole history of the object')
 		}
 		if (databaseBytes === undefined || texts.get(BOOKMARK)?.trim() !== request.bookmark) {
 			throw new DatabaseExportError('export_incomplete', 'the export does not state the bookmark it was asked for')
 		}
-		return { path: join(directory, DATABASE), databaseBytes, walBytes: size(WAL) ?? 0 }
+		// Without its log the file opens as an older database, and nothing in it says so.
+		if (walBytes === undefined) throw new DatabaseExportError('export_incomplete', 'the export holds no log')
+		return { path: join(directory, DATABASE), databaseBytes, walBytes }
 	} catch (error) {
+		// A body left open keeps one of the account's two export slots until Cloudflare's own cut.
+		await reader.cancel().catch(() => {})
 		await archive.abort()
 		await Promise.all([DATABASE, WAL].map((name) => rm(join(directory, name), { force: true })))
 		if (error instanceof DatabaseExportError) throw error

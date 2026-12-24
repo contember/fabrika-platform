@@ -120,6 +120,7 @@ describe('RunnerContainer refuses a run that is not its own', () => {
 			await expect(container.backstopCheck({ runId: RUN_ID, deadline: 0 })).rejects.toThrow(FOREIGN)
 			await expect(container.startExport(exportJob)).rejects.toThrow(FOREIGN)
 			await expect(container.exportStatus(RUN_ID)).rejects.toThrow(FOREIGN)
+			await expect(container.exportCheck({ dump: RUN_ID })).rejects.toThrow(FOREIGN)
 			expect({ selfName, touched }).toEqual({ selfName, touched: [] })
 		}
 	})
@@ -292,6 +293,22 @@ describe('RunnerContainer runs a database export', () => {
 		expect(await container.exportStatus(RUN_ID)).toEqual(failed)
 		expect(await container.exportStatus(RUN_ID)).toEqual(failed)
 		expect(events).toEqual(['fetch /export', 'storage.put exportStatus', 'storage.put runCancelled', 'container.destroy'])
+	})
+
+	test('a repeated start after the job ended changes nothing', async () => {
+		const events: string[] = []
+		const { container } = await inFlightRun(events, Date.now(), () => Response.json({ state: 'succeeded' }))
+		await container.exportStatus(RUN_ID)
+		const before = [...events]
+		await container.startExport(exportJob)
+		expect(events).toEqual(before)
+		expect(await container.exportStatus(RUN_ID)).toEqual({ state: 'succeeded' })
+	})
+
+	test('a cancelled job has failed at once', async () => {
+		const { container } = await inFlightRun([], Date.now())
+		await container.cancelDeploy()
+		expect(await container.exportStatus(RUN_ID)).toEqual({ state: 'failed', code: 'export_lost' })
 	})
 
 	test('a container that was replaced holds no job: the export is lost', async () => {

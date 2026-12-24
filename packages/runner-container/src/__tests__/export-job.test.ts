@@ -141,10 +141,29 @@ describe('a database export job', () => {
 			database.run('PRAGMA foreign_keys = OFF')
 			database.run("INSERT INTO people VALUES (3, 'Nobody', 99)")
 		})
-		for (const files of [orphan, { 'main.sqlite': new Uint8Array(8192).fill(7) }]) {
+		for (const files of [orphan, { 'main.sqlite': new Uint8Array(8192).fill(7), 'main.sqlite-wal': new Uint8Array(0) }]) {
 			const { deps } = cloudflare(exportZip({ ...files, 'BOOKMARK.txt': BOOKMARK }))
 			expect(await runDatabaseExport(job, deps)).toEqual({ state: 'failed', code: 'export_corrupt' })
 		}
+	})
+
+	test('a log SQLite would skip, a part of it or a missing one never passes for a whole database', async () => {
+		const files = await databaseFiles((database) => database.run("INSERT INTO people VALUES (2, 'Grace', 1)"))
+		const database = files['main.sqlite'] ?? new Uint8Array(0)
+		const log = files['main.sqlite-wal'] ?? new Uint8Array(0)
+		const flipped = Uint8Array.from(log)
+		flipped[100] = (flipped[100] ?? 0) ^ 1
+		const run = (damaged: Record<string, Uint8Array>) => runDatabaseExport(job, cloudflare(exportZip({ ...damaged, 'BOOKMARK.txt': BOOKMARK })).deps)
+		for (
+			const damaged of [
+				{ 'main.sqlite': database, 'main.sqlite-wal': flipped },
+				{ 'main.sqlite': database, 'main.sqlite-wal': log.subarray(0, log.length - 10) },
+				{ 'main.sqlite': new Uint8Array(0), 'main.sqlite-wal': log },
+			]
+		) {
+			expect(await run(damaged)).toEqual({ state: 'failed', code: 'export_corrupt' })
+		}
+		expect(await run({ 'main.sqlite': database })).toEqual({ state: 'failed', code: 'export_incomplete' })
 	})
 
 	test('a database the disk cannot take is refused before anything is downloaded', async () => {

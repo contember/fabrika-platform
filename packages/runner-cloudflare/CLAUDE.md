@@ -29,7 +29,8 @@ bun run bootstrap
   an HMAC in `src/runner-key.ts`. Never call `RUNNER.idFromName` with anything else: any Worker on the
   account can bind the class through a cross-script `durable_objects` binding and address an instance by
   name, so a name it can compute is a real run's container. Every `RunnerContainer` method that names a run
-  (`startDeploy`, `recoverDeploy`, `armBackstop`, `backstopCheck`, `startExport`, `exportStatus`) first checks that this instance IS that
+  (`startDeploy`, `recoverDeploy`, `armBackstop`, `backstopCheck`, `startExport`, `exportStatus`,
+  `exportCheck`) first checks that this instance IS that
   run's keyed instance (`assertRunnerInstance`), so an instance someone else started cannot persist a real
   run's status or IAM reconcile. Rotate `FABRIKA_RUNNER_KEY` only with no run in flight: an in-flight run's
   container is no longer addressed, and its recovery reads it as never dispatched.

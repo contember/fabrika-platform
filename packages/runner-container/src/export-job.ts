@@ -4,6 +4,7 @@
 import { dumpSqliteFileTo } from '@fabrika/app/dump'
 import { OPS_DUMP_KEY } from '@fabrika/auth-core'
 import { createR2DumpBucket, type DatabaseExportJob, databaseExportPartsKey, type DatabaseExportStatus } from '@fabrika/provider-cloudflare/runner'
+import { ProviderFilesRefusedError } from '@fabrika/provider-contract'
 import { Database } from 'bun:sqlite'
 import { mkdtemp, rm, statfs } from 'node:fs/promises'
 import { join } from 'node:path'
@@ -34,17 +35,22 @@ export async function runDatabaseExport(job: DatabaseExportJob, deps: ExportJobD
 		}
 		const exported = await timed(deps, 'downloaded', () => download(job, directory, deps))
 		deps.log(`database ${exported.databaseBytes} bytes, log ${exported.walBytes} bytes`)
-		await timed(deps, 'checked', () => Promise.resolve(checkDatabase(exported.path)))
+		await timed(deps, 'checked', () => Promise.resolve(checkDatabase(exported)))
 		await timed(deps, 'dumped', () => writeDump(job, exported.path, deps))
 		return { state: 'succeeded' }
 	} catch (error) {
-		// Any other error may quote a request of the dump's bucket, or a value of the database.
-		const known = error instanceof DatabaseExportError ? error : new DatabaseExportError('dump_failed', 'the dump could not be written')
+		const known = error instanceof DatabaseExportError ? error : new DatabaseExportError('dump_failed', dumpFailure(error))
 		deps.log(`failed (${known.code}): ${known.message}`)
 		return { state: 'failed', code: known.code }
 	} finally {
 		await rm(directory, { recursive: true, force: true })
 	}
+}
+
+/** What of a failed dump is safe to log: its message may quote a request of the bucket, or a value of the database. */
+function dumpFailure(error: unknown): string {
+	if (error instanceof ProviderFilesRefusedError) return `the bucket refused the dump (${error.status} ${error.code ?? 'no code'})`
+	return `the dump could not be written (${error instanceof Error ? error.name : 'unknown error'})`
 }
 
 async function download(job: DatabaseExportJob, directory: string, deps: ExportJobDeps): Promise<ExportedDatabase> {
@@ -65,17 +71,27 @@ async function download(job: DatabaseExportJob, directory: string, deps: ExportJ
 	}
 }
 
+const WAL_HEADER_BYTES = 32
+const WAL_FRAME_HEADER_BYTES = 24
+
 /**
- * SQLite's own proof of the file. Opened read-only, the log is never merged into the database, which would take the
- * database's size on the disk once more.
+ * SQLite's own proof of the files. It skips the log from the first frame it cannot read and still calls the rest sound,
+ * so every frame of the log must count. Opened read-only, the log is never merged into the database, which would take
+ * the database's size on the disk once more.
  */
-export function checkDatabase(path: string): void {
+export function checkDatabase({ path, walBytes }: ExportedDatabase): void {
 	let faults: number
 	try {
 		const database = new Database(path, { readonly: true, strict: true })
 		try {
 			const integrity = database.query('PRAGMA integrity_check(1)').values()
+			const pageSize = Number(database.query('PRAGMA page_size').values()[0]?.[0])
+			const frames = walBytes === 0 ? 0 : (walBytes - WAL_HEADER_BYTES) / (pageSize + WAL_FRAME_HEADER_BYTES)
 			const sound = integrity.length === 1 && integrity[0]?.[0] === 'ok'
+				// Busy, frames in the log, frames merged; `NOOP` merges none.
+				&& database.query('PRAGMA wal_checkpoint(NOOP)').values()[0]?.[1] === frames
+				// An application's object always holds its ledger.
+				&& database.query('SELECT 1 FROM sqlite_schema LIMIT 1').values().length === 1
 			faults = sound ? database.query('SELECT 1 FROM pragma_foreign_key_check LIMIT 1').values().length : 1
 		} finally {
 			database.close()

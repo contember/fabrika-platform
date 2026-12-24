@@ -19,13 +19,16 @@ export interface ExportPorts {
 	end(status: DatabaseExportStatus): Promise<void>
 	/** The container's answer, `lost` when it holds no job (it was replaced), or null when it does not answer. */
 	observe(): Promise<DatabaseExportStatus | 'lost' | null>
+	/** Whether the container was stopped for good, by a cancel or by an earlier look. */
+	cancelled(): Promise<boolean>
 	/** Stops the container for good. Idempotent; throws when the stop fails. */
 	stop(): Promise<void>
 }
 
 /**
  * The job's status now. An outcome the container answered is stored before the container is stopped, so a failed stop
- * cannot lose it; past the limit the container is stopped first, so a hung job never outlives its stored failure.
+ * cannot lose it; past the limit or after a cancel the container is stopped first, so a hung job never outlives its
+ * stored failure.
  */
 export const settleExport = async (ports: ExportPorts, deadline: number): Promise<DatabaseExportStatus> => {
 	const stored = await ports.ended()
@@ -37,8 +40,9 @@ export const settleExport = async (ports: ExportPorts, deadline: number): Promis
 		await ports.stop()
 		return status
 	}
-	if (ports.now() <= deadline) return { state: 'running' }
-	const status: DatabaseExportStatus = { state: 'failed', code: 'export_timed_out' }
+	const late = ports.now() > deadline
+	if (!late && !(await ports.cancelled())) return { state: 'running' }
+	const status: DatabaseExportStatus = { state: 'failed', code: late ? 'export_timed_out' : 'export_lost' }
 	await ports.stop()
 	await ports.end(status)
 	return status

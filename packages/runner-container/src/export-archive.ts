@@ -102,7 +102,7 @@ export class ExportArchive {
 	}
 
 	private async data(entry: { name: string; sink: EntrySink; size: number; crc: number }): Promise<boolean> {
-		// The data may hold the descriptor's signature too: it ends only where the checksum and both sizes after it fit.
+		// The data may hold anything a descriptor holds, its own offset as the size included: it ends only where the checksum fits too.
 		let from = 0
 		for (;;) {
 			const at = this.pending.indexOf(DESCRIPTOR, from)
@@ -118,13 +118,14 @@ export class ExportArchive {
 			const size = BigInt(entry.size + at)
 			if (this.pending.readBigUInt64LE(at + 8) === size && this.pending.readBigUInt64LE(at + 16) === size) {
 				const crc = this.pending.readUInt32LE(at + 4)
-				await this.take(entry, at)
-				if (entry.crc !== crc) throw new ExportArchiveError(`the checksum of ${entry.name} does not match its data`)
-				this.pending = this.pending.subarray(DESCRIPTOR_BYTES)
-				this.open = null
-				await entry.sink.close()
-				this.read.push({ name: entry.name, size: entry.size, crc32: entry.crc })
-				return true
+				if (Bun.hash.crc32(this.pending.subarray(0, at), entry.crc) === crc) {
+					await this.take(entry, at)
+					this.pending = this.pending.subarray(DESCRIPTOR_BYTES)
+					this.open = null
+					await entry.sink.close()
+					this.read.push({ name: entry.name, size: entry.size, crc32: entry.crc })
+					return true
+				}
 			}
 			from = at + 1
 		}

@@ -22,6 +22,7 @@ import {
 } from '@fabrika/provider-cloudflare/runner'
 import { z } from 'zod'
 import { readLinesFor, withTimeout } from './bounded'
+import { RUN_REQUEST_TIMEOUT_MS, START_TIMEOUT_MS } from './dispatch'
 import { EXPORT_DEADLINE_MS, EXPORT_POLL_S, type ExportPorts, settleExport } from './export-run'
 import { backstopPayloadSchema, parseRunLogLine, parseRunnerStatus } from './protocol'
 import { logsKey } from './relay'
@@ -46,7 +47,7 @@ const SETTLEMENT_READ_MS = 10_000
 
 export class RunnerContainer extends Container<Env> {
 	private readonly runGate = new RunContainerGate({
-		read: async () => (await this.ctx.storage.get<boolean>('runCancelled')) === true,
+		read: () => this.cancelled(),
 		write: () => this.ctx.storage.put('runCancelled', true),
 	})
 
@@ -81,6 +82,10 @@ export class RunnerContainer extends Container<Env> {
 		await this.ownRun(runId)
 		const gate = await this.runGate.recover(async () => (await this.dispatchedAt()) !== null, () => this.destroy())
 		return recoverDispatched(await this.settlementPorts(runId), gate === 'running' ? await this.dispatchedAt() : null)
+	}
+
+	private async cancelled(): Promise<boolean> {
+		return (await this.ctx.storage.get<boolean>('runCancelled')) === true
 	}
 
 	private async dispatchedAt(): Promise<number | null> {
@@ -123,10 +128,14 @@ export class RunnerContainer extends Container<Env> {
 	/** Start a database export job in this container, once: a repeated start changes nothing. */
 	async startExport(job: DatabaseExportJob): Promise<void> {
 		await this.ownRun(job.dump)
+		// Outside the gate, which a job that ended has closed.
+		if ((await this.dispatchedAt()) !== null) return
 		await this.runGate.run(async () => {
 			if ((await this.dispatchedAt()) !== null) return
-			await this.startAndWaitForPorts()
-			const response = await this.containerFetch(`http://container${DATABASE_EXPORT_PATH}`, { method: 'POST', body: JSON.stringify(job) })
+			// Bounded here: the gate is held, so a container that never answers would hold every later start and a cancel.
+			await withTimeout(this.startAndWaitForPorts(), START_TIMEOUT_MS)
+			const request = { method: 'POST', body: JSON.stringify(job), signal: AbortSignal.timeout(RUN_REQUEST_TIMEOUT_MS) }
+			const response = await withTimeout(this.containerFetch(`http://container${DATABASE_EXPORT_PATH}`, request), RUN_REQUEST_TIMEOUT_MS)
 			await response.body?.cancel()
 			// 409: an earlier start reached the container, and its answer was lost.
 			if (response.status !== 202 && response.status !== 409) throw new Error(`runner: the container refused the export (${response.status})`)
@@ -144,9 +153,12 @@ export class RunnerContainer extends Container<Env> {
 
 	/** Scheduled look at the job. `@cloudflare/containers` drops a callback that throws, so a failure looks again. */
 	async exportCheck(payload: { dump: string }): Promise<void> {
+		const { dump } = z.object({ dump: z.string() }).parse(payload)
+		// Outside the retry: an instance that is not this job's would look for ever and keep its container alive.
+		await this.ownRun(dump)
 		let running = true
 		try {
-			running = (await this.exportStatus(z.object({ dump: z.string() }).parse(payload).dump))?.state === 'running'
+			running = (await this.exportStatus(dump))?.state === 'running'
 		} catch {
 			console.error('runner: a look at the export failed, looking again')
 		}
@@ -160,6 +172,7 @@ export class RunnerContainer extends Container<Env> {
 			now: () => Date.now(),
 			ended: async () => databaseExportStatusSchema.safeParse(await this.ctx.storage.get(EXPORT_STATUS)).data ?? null,
 			end: (status) => this.ctx.storage.put(EXPORT_STATUS, status),
+			cancelled: () => this.cancelled(),
 			observe: async () => {
 				try {
 					const signal = AbortSignal.timeout(SETTLEMENT_READ_MS)
