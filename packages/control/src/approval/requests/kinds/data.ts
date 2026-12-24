@@ -13,16 +13,17 @@ import {
 	IMPORT_DUMP_PATTERN,
 	IMPORT_FILES_MAX_KEYS,
 } from '@fabrika/control-contract'
-import type { JsonValue } from '@fabrika/provider-contract'
+import type { JsonValue, ProviderSuspension } from '@fabrika/provider-contract'
 import { z } from 'zod'
 import { setBackupScheduleUseCase } from '../../../api/backup-schedule'
-import { BACKUP_NOT_SUCCEEDED, NO_DEPLOYS } from '../../../api/data-operation-result'
+import { BACKUP_NOT_SUCCEEDED, NO_DEPLOYS, refuseOperatorDatabase, resumedSwitch, suspensionSwitch } from '../../../api/data-operation-result'
 import { type DataUseCaseContext, recoverDataOperationUseCase, requireFilesSource, startDataOperationUseCase } from '../../../api/data-operations'
 import { fail } from '../../../api/domain'
 import { resumeAppEnvUseCase, suspendAppEnvUseCase, type SuspensionUseCaseContext } from '../../../api/registry/suspension'
-import { DAILY_BACKUPS_STOPPED, dailyBackups } from '../../../backups'
+import { dailyBackups } from '../../../backups'
 import { recordedMaintenance, recordedObjects, toDataOperationDto } from '../../../data-operations'
-import type { BackupRow, DataOperationRow } from '../../../db'
+import type { AppEnvRow, BackupRow, DataOperationRow } from '../../../db'
+import { providerEnvironment } from '../../../run-lifecycle'
 import {
 	type RequestActionContext,
 	type RequestExecution,
@@ -56,8 +57,8 @@ export const setBackupScheduleKind = requestKind<ScheduleInput, ScheduleBefore>(
 	before: scheduleBefore,
 	coordinates: (input) => ({ appId: input.appId, env: input.env }),
 	requesterAction: CONTROL_ACTIONS.DATA_MANAGE,
-	admit: async (_c, input) => {
-		if (input.daily) fail(409, DAILY_BACKUPS_STOPPED)
+	admit: async (c, input) => {
+		if (input.daily) await refuseOperatorDatabase(c.repositories, input.appId, input.env)
 	},
 	captureBefore: async (c, input) => ({
 		generation: await generationOf(c, input.appId, input.env),
@@ -72,9 +73,7 @@ export const setBackupScheduleKind = requestKind<ScheduleInput, ScheduleBefore>(
 	describe: (input, before) => ({
 		summary: [ownText(`${input.daily ? 'Take' : 'Stop taking'} daily backups of ${input.appId}@${input.env}`)],
 		facts: [
-			...(before === null
-				? []
-				: [{ label: 'Now', value: ownText(before.daily ? 'not opted out, though no daily backup runs at present' : 'opted out') }]),
+			...(before === null ? [] : [{ label: 'Now', value: ownText(before.daily ? 'daily backups on' : 'daily backups off') }]),
 			...(input.daily ? [] : [{ label: 'Kept', value: ownText('the restore point of each migration') }]),
 		],
 	}),
@@ -110,10 +109,15 @@ function suspensionContext(c: RequestExecutionContext, execution: RequestExecuti
 	}
 }
 
+/** How long the follow of a suspension waits for the provider's read of its switch, and for the repeated set after it. */
+const SWITCH_READ_TIMEOUT_MS = 30_000
+const SWITCH_SET_TIMEOUT_MS = 60_000
+
 /**
  * Settle an interrupted suspension or resumption: by its operation of the environment's object where one was recorded,
  * which the maintenance pass carries on while it runs; behind a namespace proxy by the registry's record, which the
- * republish follows. Without the provider the sweep cannot tell the two apart.
+ * republish follows; with the provider's switch by what the provider reads of it beside the record, a suspension
+ * once a repeated set confirmed it. Without the provider the sweep cannot tell them apart.
  */
 async function followSuspension(
 	c: RequestKindContext,
@@ -140,6 +144,8 @@ async function followSuspension(
 		return { state: 'executed', result }
 	}
 	if (c.provider === undefined) return { state: 'unknown' }
+	const suspension = resumedSwitch(c.provider, appEnv)
+	if (suspension !== null) return await followSwitch(c, appEnv, suspension, execution, suspend, result)
 	if (c.provider.namespaces?.republish !== undefined) return observed(recorded === suspend, result)
 	if (!suspend && !recorded) return { state: 'executed', result }
 	return {
@@ -147,6 +153,54 @@ async function followSuspension(
 		error: suspend
 			? `${NO_OPERATION}: the object still serves, though Control may have recorded the suspension; suspend again, or resume`
 			: `${NO_OPERATION}: the object is still offline; resume again`,
+	}
+}
+
+/**
+ * Executed only when the provider reads the switch as asked and the record agrees; a call that fails tells nothing.
+ *
+ * A suspension settles only once a repeated set confirmed it: the read answers for the version that serves requests, and
+ * an execution cut between writing the switch and moving the environment's jobs onto that version left the earlier one
+ * still running them. A run still marked running may be deploying the Worker, which the set would undo, so the request
+ * waits for it to settle. A resumption clears its record only after its set was confirmed, so the record says it.
+ */
+async function followSwitch(
+	c: RequestKindContext,
+	appEnv: AppEnvRow,
+	suspension: ProviderSuspension,
+	execution: RequestExecution,
+	suspend: boolean,
+	result: JsonValue,
+): Promise<RequestOutcome | { readonly state: 'unknown' }> {
+	const within = (ms: number): AbortSignal => AbortSignal.any([execution.signal, AbortSignal.timeout(ms)])
+	const recorded = appEnv.suspended_at !== null
+	let holds: boolean
+	try {
+		const environment = await providerEnvironment(c.repositories, appEnv)
+		holds = await suspension.read({ environment, signal: within(SWITCH_READ_TIMEOUT_MS) })
+		if (suspend && holds && recorded) {
+			const running = await c.repositories.runs.listRuns({ appId: appEnv.app_id, env: appEnv.env, statuses: ['running'], limit: 1 })
+			if (running.length > 0) return { state: 'unknown' }
+			execution.lease.assertHeld()
+			await suspension.set({ environment, suspended: true, signal: within(SWITCH_SET_TIMEOUT_MS) })
+		}
+	} catch {
+		return { state: 'unknown' }
+	}
+	if (holds === suspend && recorded === suspend) return { state: 'executed', result }
+	if (suspend) {
+		return {
+			state: 'failed',
+			error: holds
+				? 'the Worker holds the switch, but Control records no suspension; suspend again, or resume'
+				: "the environment's Worker does not hold the switch, so it may still serve; suspend again, or resume",
+		}
+	}
+	return {
+		state: 'failed',
+		error: holds
+			? "the environment's Worker still holds the switch, so it is offline; resume again"
+			: 'the Worker serves again, but Control still records the suspension; resume again to clear it',
 	}
 }
 
@@ -162,6 +216,8 @@ function suspensionKind(kind: 'apps.environments.suspend' | 'apps.environments.r
 		requesterAt: 'app',
 		captureBefore: async (c, input) => {
 			const appEnv = (await c.repositories.registry.getAppEnv(input.appId, input.env)) ?? fail(404, 'app env not found')
+			// Refused when it is asked for, not after a person approved what can never run.
+			if (suspend) suspensionSwitch(c.provider, appEnv)
 			return {
 				generation: appEnv.generation,
 				suspendedAt: appEnv.suspended_at,
@@ -175,7 +231,7 @@ function suspensionKind(kind: 'apps.environments.suspend' | 'apps.environments.r
 				const now = Math.floor(Date.now() / 1000)
 				const row = suspend
 					? await suspendAppEnvUseCase(context, input.appId, input.env, now)
-					: await resumeAppEnvUseCase(context, input.appId, input.env)
+					: await resumeAppEnvUseCase(context, input.appId, input.env, now)
 				return { appId: row.appId, env: row.env, suspended: row.suspendedAt !== undefined }
 			}),
 		follow: (c, input, execution) => followSuspension(c, input, execution, suspend),
@@ -293,7 +349,7 @@ async function backupBeforeOf(
 function backupOrigin(backup: Pick<BackupRow, 'pre_migration' | 'rewound'>, taking: DataOperationRow['kind'] | undefined): BackupBefore['origin'] {
 	if (backup.pre_migration === 1) return 'pre-migration'
 	if (backup.rewound === 1) return 'rewound'
-	// A `backup` operation, which a schedule once started; a restore's other backup is the one it takes before it freezes.
+	// A `backup` operation, the schedule's or a person's; a restore's other backup is the one it takes before it freezes.
 	return taking === 'restore' ? 'freeze' : 'daily'
 }
 
@@ -328,6 +384,7 @@ function dataContext(c: RequestExecutionContext, execution: RequestExecution): D
 		...(c.deploys === undefined ? {} : { deploys: c.deploys }),
 		...(c.provider.filesRelocation === undefined ? {} : { files: c.provider.filesRelocation }),
 		...(c.provider.dumpUploads === undefined ? {} : { dumpUploads: c.provider.dumpUploads }),
+		...(c.provider.databaseExports === undefined ? {} : { databaseExports: c.provider.databaseExports }),
 		held: heldOperation(execution),
 		admission: c.admission,
 	}
@@ -366,6 +423,7 @@ export const startDataOperationKind = requestKind<StartInput, OperationBefore>({
 	requesterAction: CONTROL_ACTIONS.DATA_MANAGE,
 	admit: async (c, input, requester) => {
 		requireOperations(c)
+		await refuseOperatorDatabase(c.repositories, input.appId, input.env)
 		if (input.kind === 'restore' || input.kind === 'relocate' || input.kind === 'import') {
 			if (c.deploys === undefined) fail(503, NO_DEPLOYS)
 		}
@@ -475,13 +533,11 @@ export const startDataOperationKind = requestKind<StartInput, OperationBefore>({
 		}
 		if (input.kind === 'backup') {
 			return {
-				summary: [ownText(`Take a backup of ${input.appId}@${input.env}, which stops its writes`)],
+				summary: [ownText(`Take a backup of ${input.appId}@${input.env}`)],
 				facts: [
 					{
-						label: 'Read-only',
-						value: ownText(
-							'every write is refused with a 503 and no job runs until the backup is written; the time grows with the data, and a deploy waits at most 20 minutes for it',
-						),
+						label: 'Meanwhile',
+						value: ownText('the application keeps serving and writing; a deploy with a migration, or another data operation, ends the backup'),
 					},
 					...objectFacts(before),
 				],

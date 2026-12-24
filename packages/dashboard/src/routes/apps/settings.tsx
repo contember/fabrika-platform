@@ -3,6 +3,7 @@ import { useState } from 'react'
 import { BuildConfigSection } from '../../components/app-detail/BuildConfigSection'
 import { EnvironmentsSection } from '../../components/app-detail/EnvironmentsSection'
 import { OwnerSection } from '../../components/app-detail/OwnerSection'
+import { hasRemovalReport, type RemovalOutcome, RemovalReport } from '../../components/app-detail/RemovalReport'
 import { AppFrame, loadAppFrame, useEnvironmentStates } from '../../components/app/AppFrame'
 import { ConfirmDialog } from '../../components/ConfirmDialog'
 import { Icon } from '../../components/Icon'
@@ -32,11 +33,22 @@ export default createPage()
 		const { app, envs, deployed, namespaces, providerId, viewer, readsPeople } = data
 		const states = useEnvironmentStates(envs)
 		const [confirming, setConfirming] = useState(false)
+		const [deleted, setDeleted] = useState<RemovalOutcome | null>(null)
 		const navigate = useNavigate()
 
 		async function deleteApp() {
-			await api.apps.delete({ appId: app.id })
-			navigate('apps')
+			const outcome = await api.apps.delete({ appId: app.id })
+			// What the provider deleted and left is said here, where the person deleted it; otherwise on to the list.
+			if (hasRemovalReport(outcome)) setDeleted(outcome)
+			else navigate('apps')
+		}
+
+		if (deleted !== null) {
+			return (
+				<AppFrame app={app} envs={envs} tab="settings" states={states}>
+					<AppDeleted appId={app.id} outcome={deleted} />
+				</AppFrame>
+			)
 		}
 
 		return (
@@ -80,6 +92,24 @@ export default createPage()
 			</AppFrame>
 		)
 	})
+
+/** A deleted application's page, once Control answered what the provider deleted and left for it. */
+export function AppDeleted({ appId, outcome }: { appId: string; outcome: RemovalOutcome }) {
+	return (
+		<RemovalReport
+			subject={
+				<>
+					app <strong>{appId}</strong>
+				</>
+			}
+			outcome={outcome}
+		>
+			<p>
+				<Link to="apps">Back to applications</Link>
+			</p>
+		</RemovalReport>
+	)
+}
 
 /** Whether an environment has a succeeded deploy, which fixes its placement; null when its runs cannot be read. */
 function deployedOnce(appId: string, env: string): Promise<boolean | null> {

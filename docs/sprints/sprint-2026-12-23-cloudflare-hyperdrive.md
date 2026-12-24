@@ -143,6 +143,9 @@ application that does not choose Postgres.
   - The snapshot schema accepts `storage: z.literal('postgres').optional()` and nothing writes it.
   - The digest includes it when present.
   - `RunnerApprovedAccess` accepts `storage?: 'postgres'`.
+  - _Superseded: the release also carries `provisioningSecret` (outside the digest),
+    refuses to deploy a Postgres environment, and Control refuses a candidate whose storage differs from the published
+    one (`assertStorageKept`)._
 - **Acceptance.**
   - Snapshot parse/digest round-trip tests with and without the field.
   - A test that today's stored snapshots keep the same digest.
@@ -179,6 +182,8 @@ application that does not choose Postgres.
   code over a URL (no checkout code).
 - **Scope.**
   - On every migrate, the role default `SET search_path TO app_<id>` (from #85).
+  - _Superseded: on Cloudflare the roles are per environment, `mig_<id>_<hash>` and
+    `dml_<id>_<hash>` (`environmentDatabaseRoles`); the schema stays `app_<id>`._
   - **The environment marker.** `COMMENT ON SCHEMA app_<id>` carries `<installation>/<app>@<env>`. It is written when
     the schema is created and compared otherwise. A different marker, or an existing schema without one on a
     Cloudflare first deploy, fails closed with `PostgresMigrationError`. This also covers the first-deploy "the
@@ -228,6 +233,9 @@ application that does not choose Postgres.
        and read back.
   - The order follows review P3: the PUT first with a new password, then rotate it in the role. Alternatively, a
     failed PUT keeps the old password unchanged. Either way, the order never leaves Hyperdrive with a dead password.
+  - _Superseded: the config is `<prefix><env>-<app>-database`; with a config in
+    place the role keeps its password (`keep`), and a rotated provisioning credential is refused before any migration
+    or password write. Rotation is unsupported (backlog 328)._ _Superseded again: a changed credential is a rotation between two runtime slots._
   - Platform-owned additions after `rebuildApplicationWorker`: the `FABRIKA_DATABASE` binding and Smart Placement.
     bounds admits them only in exactly that form.
   - **The gate** `postgres-gate.ts` with `POSTGRES_DATABASE_SINCE` set to the release that ships WU2–WU6. It is
@@ -254,6 +262,7 @@ application that does not choose Postgres.
     - for a Postgres environment, sets `opsChannel`/`dataOperations`/`migrationBookmark` false. Data views,
       maintenance, backups, restore and import answer `not_served` with their own wording. Relocation of the R2
       bucket stays allowed;
+    - _Superseded: they answer 409 `operator_database`, and files relocation is refused too._
     - the approval page carries the `application.database` line and the backup line per D5.
   - Checker:
     - `applicationTarget` with `unreadable`/`unsettled` (from #85);
@@ -311,10 +320,8 @@ application that does not choose Postgres.
 - Postgres backups, export, import, restore, Data Studio and the maintenance barrier. The cluster is the operator's
   (D5).
 - Several environments on one schema. The marker refuses it.
-- Deleting the Hyperdrive config when an environment is removed (→ backlog).
 - Hyperdrive caching, read replicas, Tunnel/VPC.
 - Platform services over Hyperdrive (ADR-0065 §8 stays).
-- Rotating the provisioning credential.
 - Dev sandboxes with a schema per workspace (backlog 271).
 
 ## Decisions
@@ -327,9 +334,9 @@ application that does not choose Postgres.
   sandbox. The trusted guard is the platform-owned binding together with the gate.
 - **D3 — a Postgres environment has no ops channel.** Control and the deployer skip it per environment, not per
   provider. Migrations run in `provision-database` before `deploy-worker`, as on Zerops.
-- **D4 — relays and private services** _(to confirm after WU4's verify-first)_. Relays are supported if they do not
+- **D4 — relays and private services** _(accepted 2026-12-23; WU4 verifies the relay half)_. Relays are supported if they do not
   touch the object's SQLite. Private services are refused on Postgres in the first version.
-- **D5 — backups before a destructive migration** _(to confirm)_. Proposed:
+- **D5 — backups before a destructive migration** _(accepted 2026-12-23)_:
   - The approval page of a Postgres environment says that backups are the cluster operator's.
   - A data-changing migration on a protected environment needs the same explicit approval as on Zerops.
 - **D6 — the snapshot field is `storage`, not `database`,** so it does not collide with the artifact's
@@ -353,9 +360,10 @@ application that does not choose Postgres.
 
 ## Run log
 
-- **WU1 (2026-12-23).** Landed as planned: the snapshot schema, `ProviderApprovedAccess` and the strict
-  `RunnerApprovedAccess` accept an optional `storage: 'postgres'`, and nothing writes it. The digest appends
-  `storage:postgres` only when present, after the existing optional parts; a test pins a literal digest checked against
-  the code before the change. `serializePublished` keeps the field, because the publication is the baseline later plans
-  digest. Beyond the plan, Control's `approvedAccess` and the Cloudflare `runnerApprovedAccess` pass it through, so a
-  runner older than the field refuses a Postgres job instead of deploying it onto SQLite.
+The entries of each work unit and review round are in the comments of PR #882. What they decided is in ADR-0065 §10,
+[the Cloudflare reference](../reference/cloudflare-platform.md#hyperdrive) and backlog 329 to 332.
+
+- **Added after the plan (2026-12-24):** taking a Postgres environment offline, deleting its Hyperdrive config with the
+  environment, and rotating the provisioning credential without downtime.
+- **WU8 (2026-12-24):** the live suite ran on an account, and an application with tables was deployed there through
+  `fabrika app deploy`. The results are in the reference.

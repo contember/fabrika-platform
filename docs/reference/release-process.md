@@ -17,7 +17,7 @@ The workflow is also callable by `.github/workflows/release.yml`. A tag cannot r
 
 `bun run check:ci` (`scripts/check-ci.ts`) runs every `run` step of `ci.yml`: the frozen install once, then CI's jobs at once, as CI's runners run them, each job's steps in `ci.yml`'s order, each job stopping at its first failing step. Several suites write scratch files into the source tree, which the quality steps and the release pack walk (dprint and oxlint read dot-directories too), so those two run first, beside the three image jobs, which build from `git archive HEAD`. When both have ended, the test matrix, the builds (the typecheck and the dashboard's build both rewrite the dashboard's generated routes) and the rest of the release-artifact job, which reads the tarballs and committed manifests and tsconfigs but no scratch files, start. Every job runs to its end, so one run prints the output of each failed step and names them all; a step's output is printed only when it fails. The jobs beside the test matrix run at a lower CPU priority (`nice -n 10`): the suites have 5 s timeouts, and the other jobs take only the CPU the tests leave.
 
-- **Test matrix.** CI's test job runs once per PostgreSQL major of the gate (18) and shard: `bun run test:unit --shard=<n>/4 --timings=test-timings.json`, and in each shard one part of `bun run test:isolated` (builder in 1, Lopata in 2, agent interfaces and DOM in 3, examples in 4). `bun run test` runs both parts unsharded.
+- **Test matrix.** CI's test job runs once per PostgreSQL major of the gate (18) and shard: `bun run test:unit --shard=<n>/4 --timings=test-timings.json`, and in each shard one part of `bun run test:isolated` (builder in 1, Lopata in 2, agent interfaces and DOM in 3, examples and the postgres.js run in 4); shard 3 also runs `bun run test:pooler`, the lease and Hyperdrive suites through PgBouncer in transaction mode, which is not part of `bun run test` because it needs docker. `bun run test` runs both parts unsharded.
 - **Shard balance.** `--timings` makes bun split the main suite's files by their measured duration instead of their count. `test-timings.json` is committed and nothing regenerates it on its own: `bun run test:timings` runs the main suite in the four shards, as many at once as `check:ci` runs them, each against throwaway PostgreSQL and SeaweedFS containers, and rewrites it from what each shard measured (about 5 minutes on 4 vCPU). Run it when a shard runs much longer than the others, and commit the result. A file it does not list still runs; bun places it without a measured time. The isolated suites are placed by hand in `ci.yml` and `scripts/check-ci.ts`, the longest in a shard of its own; `scripts/__tests__/check-ci.test.ts` fails when a part of `test:isolated` runs in no shard of the matrix, in every shard or in two steps.
 - **PostgreSQL.** When `FABRIKA_TEST_POSTGRES_URL` is unset and docker answers, each job of the matrix gets a throwaway `postgres:<major>-alpine` container on a random loopback port, removed after its run, and the jobs run concurrently, one per CPU the process may use (`availableParallelism`, which honours its CPU affinity: four on a 4-vCPU lease, two on a 2-vCPU one), with their output captured. A job waits on its PostgreSQL, which runs outside the lease, for much of its time. A set `FABRIKA_TEST_POSTGRES_URL` replaces the majors, and the shards then run against it one at a time.
 - **S3.** When `FABRIKA_TEST_S3_ENDPOINT` is unset and docker answers, each job gets the same SeaweedFS `mini` instance as CI on a random loopback port, with every `FABRIKA_TEST_S3_*` value set. Otherwise the environment's own values are used as they are, by one job at a time.
@@ -45,7 +45,7 @@ The source tree carries the version of its next release. An installation does no
 
 When the development of a minor that breaks the framework starts, the source version moves to that minor first (`release:bump --tag=v0.7.0`, before the first breaking change). Otherwise the source still carries the previous minor's newest release, and bun links the bundled reader of that minor to the working tree instead of installing it from npm ([The framework window](#the-framework-window)).
 
-`release:validate` therefore refuses a tag whose version differs from the source version, and the release workflow stops before anything is packed. It also refuses a tag that sorts below a publish floor of its source (`PUBLISH_FLOORS`, `packages/control/src/approval/floors.ts`): a floor names the first release that enforces its fields, and a release ships every enforcement its source carries. It refuses a release at or above the migration bookmark gate (`MIGRATION_BOOKMARK_SINCE`, `packages/provider-cloudflare/src/migration-bookmark-gate.ts`) whose framework source lacks the migrating boot (`MIGRATING_BOOT_MARKERS`), and a gate that names a release already tagged without it: Control migrates a candidate at or above the gate without a read-only window, trusting its object to record a bookmark first ([ADR-0069](../decisions/0069-control-reaches-an-application-environments-object.md) Rollout). To read that tag it asks `origin` and fetches the tag when the checkout lacks it. Set the version before tagging:
+`release:validate` therefore refuses a tag whose version differs from the source version, and the release workflow stops before anything is packed. It also refuses a tag that sorts below a publish floor of its source (`PUBLISH_FLOORS`, `packages/control/src/approval/floors.ts`): a floor names the first release that enforces its fields, and a release ships every enforcement its source carries. It refuses a release at or above the migration bookmark gate (`MIGRATION_BOOKMARK_SINCE`, `packages/provider-cloudflare/src/migration-bookmark-gate.ts`) whose framework source lacks the migrating boot (`MIGRATING_BOOT_MARKERS`), and a gate that names a release already tagged without it: Control migrates a candidate at or above the gate without a read-only window, trusting its object to record a bookmark first ([ADR-0069](../decisions/0069-control-reaches-an-application-environments-object.md) Rollout). It refuses, in the same way, a release at or above the Postgres gate (`POSTGRES_DATABASE_SINCE`, `packages/provider-cloudflare/src/postgres-gate.ts`) whose framework source lacks the `@fabrika/app/cloudflare-postgres` runtime, a release below that gate whose source already holds it, and a gate that names a release already tagged without it: Control and the deploy let an application at or above the gate run on Postgres through Hyperdrive, trusting its entry to read `FABRIKA_DATABASE` ([ADR-0065](../decisions/0065-an-application-on-cloudflare-runs-in-one-durable-object-per-environment.md) §10). To read that tag it asks `origin` and fetches the tag when the checkout lacks it. Set the version before tagging:
 
 ```bash
 bun run release:bump --tag=v1.2.3
@@ -129,6 +129,53 @@ The steps and checks below are those of a Cloudflare installation. A Zerops inst
    - An unauthenticated request to the environment's domain answers a redirect to staging's IAM login.
    - No Worker outside staging's prefix changed since the snapshot of step 1. Another deployer in a shared account changes its own Workers meanwhile, so match each change against the times of staging's runs.
 5. **Upgrade production** as in step 2.
+
+### Postgres through Hyperdrive
+
+The road ships in two releases. The first only teaches Control and the runner to read the access snapshot's
+`storage: 'postgres'` and `provisioningSecret` without writing them; roll it out to every installation first, so a Control rolled back from the
+second still parses the snapshots the second wrote. The second ships the runtime, the deploy and Control's writing of
+the field, and `POSTGRES_DATABASE_SINCE` names it: set the gate to that release's version before tagging it, and
+`release:validate` refuses the tag otherwise.
+
+`STORAGE_FIELD_SINCE` (beside it in `packages/provider-cloudflare/src/postgres-gate.ts`) names the first release, and
+`release:validate` holds the order like the other gates. It refuses `STORAGE_FIELD_SINCE` unless it sorts strictly below
+`POSTGRES_DATABASE_SINCE`, a release at or above it whose source lacks the reading (`STORAGE_FIELD_MARKERS`: both
+parsers of the field and Control's `assertStorageKept`), the gate naming a release already tagged without it, and a
+release above the gate while no release is tagged at it. So a
+platform rolled back from the Postgres release lands on a release that reads the field. Tag the first release before
+the second; if its tag lacks the field, move both gates up. Releases
+tagged between the two before this check existed came from `main` with the field merged; the check covers every
+release from the second on.
+
+A platform rolled back to the first release keeps a Postgres environment as it runs and deploys nothing new to it: it
+does not serve Postgres, and moving the environment onto its object's SQLite would start it on an empty database. Its
+Control refuses every new commit of such an environment before publishing, because it cannot read the commit's
+storage and that release never changes the storage of a published environment; its Cloudflare provider refuses approved access on
+Postgres in `validateAccess` and in every deploy, dry runs included; its runner refuses such a job before the clone. It
+sends the environment no ops request and takes no backup of it. Its proxy table and IAM reconcile still read the
+published snapshot, so the running Worker keeps serving. Upgrading again resumes deploys.
+
+**Resume every suspended Postgres environment before you roll back.** The first release does not know the switch that
+takes such an environment offline (`FABRIKA_SUSPENDED` on its Worker). There `resume` answers success and clears
+Control's record, but the Worker keeps the binding and answers 503, and no deploy removes it, since that release
+deploys nothing to a Postgres environment. It fails closed: the environment stays offline while Control shows it
+online. During the rollback the variable is removed only by hand, in the Worker's settings in the Cloudflare dashboard.
+After the upgrade back run `fabrika control apps environments resume --app=<app> --env=<env>`: without a record,
+`resume` reads the switch on the Worker and clears it.
+
+An application that chooses Postgres on a platform that cannot read the choice yet publishes without a storage, and its
+build then fails. The upgrade repairs it: Control lets an environment's storage change until a run of it may have served
+([Cloudflare platform](cloudflare-platform.md#hyperdrive)), so deploy the same commit again.
+
+An installation whose applications choose Postgres adds **Hyperdrive Edit** to its account token
+([Cloudflare platform](cloudflare-platform.md#hyperdrive)); the upgrade changes no generated file or variable of
+an environment on SQLite.
+
+The upgrade refuses nothing that deployed before it: an application on SQLite keeps its plan, its Worker and its
+declarations (ADR-0062). On Postgres a contract may not declare `database: 'owned'`, which the checker, Control and the
+deploy refuse there only. A local deploy, which runs the release the application itself pins, also refuses
+`CLOUDFLARE_API_TOKEN` in `pipeline.secrets` or `pipeline.vars`.
 
 ## Cutting a hotfix
 

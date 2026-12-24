@@ -53,6 +53,23 @@ export interface FakeCloudflareAccount {
 	readonly deletedContainers?: string[]
 	/** The DNS records of the account's zones. */
 	readonly dnsRecords?: ReadonlyArray<{ readonly name: string; readonly type: string }>
+	/**
+	 * The account's Hyperdrive configs, written to by a create (POST) and a replace (PUT) as Cloudflare answers them: the
+	 * origin without its password, `user` its user. Absent, none.
+	 */
+	readonly hyperdrive?: Array<{ id: string; name: string; caching?: { disabled?: boolean }; user?: string }>
+	/** The answers leave out the origin's user, which Cloudflare's do not. */
+	readonly hyperdriveHidesUser?: boolean
+	/** Every Hyperdrive write: its method, the config's id (null for a create) and the JSON body sent. */
+	readonly hyperdriveWrites?: Array<{ readonly method: string; readonly id: string | null; readonly body: unknown }>
+	/** The token holds no Hyperdrive permission: every Hyperdrive call answers 403 with code 10000. */
+	readonly hyperdriveRefused?: boolean
+	/** How many of the next Hyperdrive writes (POST, PUT) fail with a 500 before any is applied. */
+	readonly hyperdriveWriteFailures?: { remaining: number }
+	/** The id of every Hyperdrive config deleted, in order. */
+	readonly hyperdriveDeletes?: string[]
+	/** The token may read Hyperdrive configs but not delete them: a DELETE answers 403 with code 10000. */
+	readonly hyperdriveDeleteRefused?: boolean
 	/** Every URL asked for, in order. */
 	readonly seen?: string[]
 	/** Every request's `authorization` header and redirect mode, in order. */
@@ -227,6 +244,7 @@ export function fakeCloudflareApi(account: FakeCloudflareAccount = {}): Cloudfla
 					: answer({ id: decodeURIComponent(service[1] ?? ''), default_environment: { environment: 'production', script: { migration_tag: tag } } }),
 			)
 		}
+		if (/^\/accounts\/[^/]+\/hyperdrive\/configs(\/[^/]+)?$/.test(path)) return Promise.resolve(hyperdriveAnswer(account, path, init))
 		if (path === '/zones') {
 			const name = parsed.searchParams.get('name') ?? ''
 			const held = account.zones === undefined || account.zones.includes(name)
@@ -238,4 +256,83 @@ export function fakeCloudflareApi(account: FakeCloudflareAccount = {}): Cloudfla
 		}
 		return Promise.resolve(Response.json({ success: false, errors: [{ code: 7003, message: 'no route' }], result: null }, { status: 404 }))
 	}
+}
+
+const hyperdriveConfigSchema = z.object({
+	name: z.string(),
+	origin: z.object({ user: z.string() }).passthrough(),
+	caching: z.object({ disabled: z.boolean().optional() }).optional(),
+}).passthrough()
+
+/** Hyperdrive's configs as the fake account holds them: list (paged), read, create and replace. */
+const hyperdriveAnswer = (account: FakeCloudflareAccount, path: string, init: RequestInit): Response => {
+	if (account.hyperdriveRefused === true) {
+		return Response.json({ success: false, errors: [{ code: 10000, message: 'Authentication error' }], result: null }, { status: 403 })
+	}
+	const configs = account.hyperdrive ?? []
+	const id = /\/hyperdrive\/configs\/([^/]+)$/.exec(path)?.[1] ?? null
+	const shown = (config: { id: string; name: string; caching?: { disabled?: boolean }; user?: string }) => ({
+		id: config.id,
+		name: config.name,
+		origin: {
+			scheme: 'postgres',
+			host: 'db.example.com',
+			port: 5432,
+			database: 'app',
+			...(account.hyperdriveHidesUser === true ? {} : { user: config.user ?? 'run_x' }),
+		},
+		caching: config.caching ?? { disabled: false },
+	})
+	const method = init.method ?? 'GET'
+	if (method === 'GET' && id === null) {
+		const result = configs.map(shown)
+		return Response.json({
+			success: true,
+			errors: [],
+			messages: [],
+			result,
+			result_info: { page: 1, per_page: 100, count: result.length, total_count: result.length },
+		})
+	}
+	const found = configs.find((config) => config.id === id)
+	if (method === 'GET') {
+		return found === undefined
+			? Response.json({ success: false, errors: [{ code: 2008, message: 'not found' }], result: null }, { status: 404 })
+			: answer(shown(found))
+	}
+	if (method === 'DELETE') {
+		if (account.hyperdriveDeleteRefused === true) {
+			return Response.json({ success: false, errors: [{ code: 10000, message: 'Authentication error' }], result: null }, { status: 403 })
+		}
+		if (found === undefined) return Response.json({ success: false, errors: [{ code: 2008, message: 'not found' }], result: null }, { status: 404 })
+		configs.splice(configs.indexOf(found), 1)
+		account.hyperdriveDeletes?.push(found.id)
+		return answer(null)
+	}
+	const failures = account.hyperdriveWriteFailures
+	if (failures !== undefined && failures.remaining > 0) {
+		failures.remaining -= 1
+		return Response.json({ success: false, errors: [{ code: 2001, message: 'internal error' }], result: null }, { status: 500 })
+	}
+	const body: unknown = JSON.parse(typeof init.body === 'string' ? init.body : 'null')
+	account.hyperdriveWrites?.push({ method, id, body })
+	const written = hyperdriveConfigSchema.parse(body)
+	if (method === 'POST' && id === null) {
+		const created = {
+			id: `${configs.length + 1}`.padStart(32, 'a'),
+			name: written.name,
+			user: written.origin.user,
+			...(written.caching === undefined ? {} : { caching: written.caching }),
+		}
+		configs.push(created)
+		return answer(shown(created))
+	}
+	if (method === 'PUT' && found !== undefined) {
+		found.name = written.name
+		found.user = written.origin.user
+		if (written.caching === undefined) delete found.caching
+		else found.caching = written.caching
+		return answer(shown(found))
+	}
+	return Response.json({ success: false, errors: [{ code: 7003, message: 'no route' }], result: null }, { status: 404 })
 }

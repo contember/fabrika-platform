@@ -3,7 +3,7 @@
 // receipts past the retention, never one inside it nor the key it writes. SQLite always runs (a bun:sqlite stand-in for
 // a Durable Object's storage); Postgres skips cleanly when FABRIKA_TEST_POSTGRES_URL is unset.
 
-import { openPostgres } from '@fabrika/db/postgres'
+import { openTestPostgres } from '@fabrika/db/testing'
 import { applicationRuntimeUrl, definePostgresApplicationMigrations, dropApplicationDatabase } from '@fabrika/platform-node'
 import { SQL } from 'bun'
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'bun:test'
@@ -121,7 +121,7 @@ describe('Postgres', () => {
 		if (!hasPostgres) return
 		const framework = FRAMEWORK_MIGRATIONS.map((file) => file.sql).join('\n')
 		await admin((sql) => sql.unsafe(`create schema ${schema}; set search_path to ${schema}; ${framework}`))
-		postgres = openPostgres({ url, schema, max: 4 })
+		postgres = openTestPostgres({ url, schema, max: 4 })
 	})
 	beforeEach(async () => {
 		if (!hasPostgres) return
@@ -209,7 +209,7 @@ describe('Postgres', () => {
 			expect(await migrationsOf(earlier).migrate(url, app)).toEqual([...earlier.map((file) => `fabrika/${file.name}`), `app/${app[0]?.name}`])
 			const after = migrationsOf(FRAMEWORK_MIGRATIONS.filter((file) => file.name <= '0011_request_receipts.sql'))
 			expect(await after.migrate(url, app)).toEqual(['fabrika/0011_request_receipts.sql'])
-			const runtime = openPostgres({ url: applicationRuntimeUrl(url, appId), schema: after.schema, max: 1 })
+			const runtime = openTestPostgres({ url: applicationRuntimeUrl(url, appId), schema: after.schema, max: 1 })
 			try {
 				const session = sessionOf({ database: runtime })
 				expect(await receipts.record(session, 'user:alice', 'k1', receipt(), NOW, RETAINED_SINCE)).toBe(true)

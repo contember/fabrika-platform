@@ -30,10 +30,38 @@ export {
 	DEFAULT_MIGRATION_STATEMENT_TIMEOUT_MS,
 	definePostgresApplicationMigrations,
 	dropApplicationDatabase,
+	environmentDatabaseRoles,
+	environmentRuntimeUrl,
 	type PostgresApplicationMigrations,
 	type PostgresApplicationMigrationsConfig,
+	type PostgresMigrateOptions,
 } from './application-postgres-migrations'
-export type { ApplicationDatabaseRoles } from './application-postgres-roles'
+export {
+	type ApplicationDatabaseEnvironment,
+	type ApplicationRuntimeCredential,
+	applicationRuntimeCredential,
+	isLoopbackHost,
+	type PendingRetirement,
+	provisionApplicationDatabase,
+	type ProvisionApplicationDatabaseInput,
+	type ProvisionedApplicationDatabase,
+	provisioningConnector,
+	type ProvisioningSslMode,
+	provisioningTls,
+	readApplicationMigrationFiles,
+	RETIRE_STANDBY_AFTER_MS,
+	retireApplicationStandby,
+	type RuntimeSlotRefusal,
+	type UnfinishedRotation,
+} from './application-postgres-provisioning'
+export {
+	type ApplicationDatabaseRoles,
+	environmentMarker,
+	type PostgresRoleProvisioningOptions,
+	RETIRE_ACTIVITY_WINDOW_MS,
+	type StandbyRetirement,
+} from './application-postgres-roles'
+
 export { applicationDatabaseSchema } from './application-schema'
 export { FileSystemAssetServer, type FileSystemAssetServerOptions } from './asset-server-fs'
 export {
@@ -81,6 +109,7 @@ export {
 } from './job-queue-postgres'
 export type { DatabaseObject, DatabaseObjectKind } from './migration-classify'
 export { rewritePlaceholders, type RewrittenSql } from './placeholders'
+export { postgresFailureText } from './postgres-failure'
 export {
 	applyPostgresMigrations,
 	definePostgresMigrationPlan,

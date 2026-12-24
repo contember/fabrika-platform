@@ -107,7 +107,10 @@ brief): its personas and tasks are approved by a person, and a screen is judged 
 - **An application's page is one tab per task** (`components/app/AppFrame.tsx`, `routes/apps/*`): Overview, Deploys,
   Data, Secrets and variables, Access, Approvals, Settings. The frame reads the application and its environments
   (`app.manage` at the app, so `workspaceGate` opens `/apps/:id/*` to a manager of that one application), and each
-  environment's state on its own after the page (`lib/environment-state.ts`): a lamp never blocks a row. The Data tab is
+  environment's state on its own after the page (`lib/environment-state.ts`): a lamp never blocks a row. An environment
+  whose `storage` is `postgres` keeps its data in its operator's Postgres: its state is not asked of a view (`source:
+  'operator'`), and the Data tab reads Control's `operator_database` refusal (`OPERATOR_DATABASE_REFUSAL`) as its own
+  state, which says where the data is and what the platform does not do there, never the no-channel advice. The Data tab is
   `/apps/:id/data/:env`; a data reader without `app.manage` gets it without the frame, and the old
   `/apps/:id/environments/:env/data` redirects to it. The Access tab is `/apps/:id/access/:env`, and `/apps/:id/access`
   opens prod, else the first environment. Its roles show how many hold each one (`lib/role-holders.ts`) to an IAM
@@ -125,7 +128,8 @@ brief): its personas and tasks are approved by a person, and a screen is judged 
   open, so its filter shows a lower bound or "not readable" and never claims 0. IAM audits every read, so the page has no
   timed refresh, only the Overview's button (`components/Snapshot.tsx`), and a filter, which only changes the address, is
   answered by the last read, also one still running (`lib/fleet-loads.ts`). The active flag says under the filters what it
-  means. `backup` null says only that Control backs nothing up there, so the cell links to Provider backups. The State column
+  means. `backup` null says only that Control backs nothing up there, so the cell links to Provider backups, unless the
+  environment's `storage` is `postgres` (its operator's Postgres through Hyperdrive), which reads "Operator's backups". The State column
   has Control's facts only and so no green lamp. Seven columns are what fits 1440px: a new fact joins a cell.
 - **A pull request's access check opens at `/access-checks/:id/:env/:sha`** (`routes/access-checks/detail.tsx`), outside
   `/apps/:id`, so a caller with only `deploy.read` there reaches it. It renders the stored classification with the

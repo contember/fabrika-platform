@@ -124,6 +124,11 @@ export function isActiveRequest(frame: RequestFrame): boolean {
 	return currentRequest.getStore() === frame
 }
 
+/** Whether a job attempt runs now: the frame holds a lease (`fence`). The Cloudflare job object routes its statements by it. */
+export function runsJobAttempt(): boolean {
+	return (currentRequest.getStore()?.fence ?? null) !== null
+}
+
 /** Whether the request running now may only read; `@fabrika/db` asks it before every statement. */
 export function requestIsReadOnly(): boolean {
 	return currentRequest.getStore()?.readOnly === true

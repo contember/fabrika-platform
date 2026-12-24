@@ -13,10 +13,12 @@ import {
 import { anonymousSourceRefusal, ownerConnectionBinding } from '../../github/connections/owner-source'
 import { SourceFailure } from '../../github/source/failure'
 import { normalizeRepoUrl, parseGitHubRepo } from '../../github/triggers/push-event'
+import type { Lease } from '../../lease'
 import { auditCommitted, committedAuditWarning } from '../committed-audit'
 import { fail } from '../domain'
 import { type CommittedClaimRelease, releaseGoneResourceClaims, type ResourceClaimOwner, syncChangedNamespaceProxies } from '../namespaces'
 import { notifyCatalogChanged, type RegistryUseCaseContext } from './context'
+import { removeFromProvider, runLeaseFence } from './provider-removal'
 import { assertAppEnvironmentPart } from './validation'
 
 export async function listAppsUseCase(c: RegistryUseCaseContext): Promise<ListResponse<AppDto>> {
@@ -127,17 +129,31 @@ export async function deleteAppUseCase(c: RegistryUseCaseContext, id: string): P
 	const namespaceIds = routedNamespaceIds(envs)
 	// Only the environments whose protection was checked, at those generations.
 	const expected = envs.map((row) => ({ env: row.env, generation: row.generation }))
-	const claims = await registry.listNamespaceResourceClaimsForApp(id)
-	let releaseAuditFailures: readonly string[] = []
-	if (claims.length === 0) {
-		try {
-			if (!(await registry.deleteApp(id, expected))) fail(404, 'app not found')
-		} catch (cause) {
-			if (cause instanceof AppEnvLeaseHeldError) fail(409, `${cause.message}; retry`)
-			if (cause instanceof AppEnvChangedError) fail(409, `app ${id} changed while the request ran; retry`)
-			throw cause
+	const changed = async (): Promise<never> => {
+		const now = await registry.listAppEnvs(id)
+		if ((await registry.getApp(id)) === null) fail(404, 'app not found')
+		await assertNoDevSandboxes(c, now)
+		await assertNoExclusiveNamespace(c, id)
+		fail(409, `app ${id} changed while the request ran; nothing was released or deleted, retry`)
+	}
+	// The provider removes first, so a refusal or failure leaves the application registered for a retry, and the delete
+	// runs under the run leases the removal took, so no run deploys an environment between the two.
+	const deleteUnder = async (leases: readonly Lease[] | null): Promise<readonly string[]> => {
+		const claims = await registry.listNamespaceResourceClaimsForApp(id)
+		if (claims.length === 0) {
+			if (leases !== null) {
+				if ((await registry.deleteAppReleasingClaims(id, expected, runLeaseFence(leases))) === null) await changed()
+				return []
+			}
+			try {
+				if (!(await registry.deleteApp(id, expected))) fail(404, 'app not found')
+			} catch (cause) {
+				if (cause instanceof AppEnvLeaseHeldError) fail(409, `${cause.message}; retry`)
+				if (cause instanceof AppEnvChangedError) fail(409, `app ${id} changed while the request ran; retry`)
+				throw cause
+			}
+			return []
 		}
-	} else {
 		// Every environment's run lease, not only the claimed ones': the delete takes them all.
 		const leased = envs.map((row) => ({ appId: row.app_id, env: row.env }))
 		const released = await releaseClaimsAndDelete(
@@ -146,21 +162,17 @@ export async function deleteAppUseCase(c: RegistryUseCaseContext, id: string): P
 			leased,
 			'app.delete',
 			(fence) => registry.deleteAppReleasingClaims(id, expected, fence),
+			leases,
 		)
-		if (released === null) {
-			const now = await registry.listAppEnvs(id)
-			if ((await registry.getApp(id)) === null) fail(404, 'app not found')
-			await assertNoDevSandboxes(c, now)
-			await assertNoExclusiveNamespace(c, id)
-			fail(409, `app ${id} changed while the request ran; nothing was released or deleted, retry`)
-		}
-		releaseAuditFailures = released.auditFailures
+		if (released === null) return changed()
+		return released.auditFailures
 	}
+	const { lines: provider, result: releaseAuditFailures } = await removeFromProvider(c, envs, deleteUnder)
 	// Committed: every audit entry and hook runs whatever the others do; only a republish failure answers an error.
 	const deleteAuditFailure = await auditCommitted('app.delete', () => c.auth.audit({ action: 'app.delete', resourceType: 'app', resourceId: id }))
 	notifyCatalogChanged(c)
 	await syncChangedNamespaceProxies(c.namespaceProxyChanged, namespaceIds)
-	return { ok: true, ...committedAuditWarning('The delete', [...releaseAuditFailures, deleteAuditFailure]) }
+	return { ok: true, ...provider, ...committedAuditWarning('The delete', [...releaseAuditFailures, deleteAuditFailure]) }
 }
 
 /** The deployment namespaces whose proxy manifest lists one of these environments. */
@@ -357,6 +369,8 @@ export async function releaseClaimsAndDelete(
 	leased: readonly ResourceClaimOwner[],
 	via: 'app.env.delete' | 'app.delete',
 	write: (fence: ClaimReleaseFence) => Promise<readonly NamespaceResourceClaimRow[] | null>,
+	/** The run leases of `leased` the caller already holds (`releaseGoneResourceClaims`' `runLeases`); null takes them. */
+	runLeases: readonly Lease[] | null = null,
 ): Promise<CommittedClaimRelease | null> {
 	if (c.provider.namespaces?.claimedResources === undefined) {
 		const claims = (await Promise.all(leased.map((owner) => c.repositories.registry.listNamespaceResourceClaimsForApp(owner.appId, owner.env)))).flat()
@@ -372,7 +386,7 @@ export async function releaseClaimsAndDelete(
 			`${subject} still holds deployment namespace resource claims: ${held}; provider ${c.provider.id} cannot confirm that a claimed resource is gone, so it releases no claim`,
 		)
 	}
-	return releaseGoneResourceClaims(c, subject, leased, { via, write })
+	return releaseGoneResourceClaims(c, subject, leased, { via, write, ...(runLeases === null ? {} : { runLeases }) })
 }
 
 /** A namespace exclusive to the app names it (`ON DELETE RESTRICT`), so the app outlives the namespace's removal. */

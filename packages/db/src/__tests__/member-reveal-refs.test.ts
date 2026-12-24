@@ -9,7 +9,7 @@
 // The URL is a credential: it is never logged.
 
 import type { TypedColumnList } from '@fabrika/db'
-import { openPostgres } from '@fabrika/db/postgres'
+import { openTestPostgres } from '@fabrika/db/testing'
 import { SQL } from 'bun'
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'bun:test'
 import type { ColumnType } from 'kysely'
@@ -329,7 +329,7 @@ suite('postgres', async () => {
 		await sql.unsafe(`create schema ${schema}`)
 		await sql.unsafe(`set search_path to ${schema}; ${migration}`)
 	})
-	const database = openPostgres({ url: url ?? '', schema, max: 2 })
+	const database = openTestPostgres({ url: url ?? '', schema, max: 2 })
 	postgres = database
 	return {
 		database,

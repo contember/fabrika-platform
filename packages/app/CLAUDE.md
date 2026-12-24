@@ -108,7 +108,14 @@ src/
     r2-files.ts       r2FileObjectStore: the FileObjectStore port over the FABRIKA_FILES bucket (conditional puts,
                       multipart above R2_PART_BYTES, the etag as the version)
     names.ts          the class and binding names the provider shares: FabrikaApplication, FABRIKA_APPLICATION,
-                      FABRIKA_FILES, ASSETS, FABRIKA_VERSION, FabrikaService, FABRIKA_SERVICE, FabrikaServiceEgress
+                      FABRIKA_FILES, ASSETS, FABRIKA_VERSION, FabrikaService, FABRIKA_SERVICE, FabrikaServiceEgress,
+                      FABRIKA_DATABASE (the Hyperdrive binding of an application on Postgres)
+    worker.ts         what both Cloudflare Workers share: the proxy secret, the object's name and location hint, the
+                      bundled artifact's statics
+    postgres-runtime.ts  the Postgres Worker's and job object's shared half: the isolate's boot, one postgres.js
+                      client per event (connectHyperdrive), the wake notice
+  cloudflare-postgres.ts  @fabrika/app/cloudflare-postgres: createPostgresContractWorker (the Worker serves every
+                      request over Postgres through Hyperdrive) and FabrikaJobObject (the alarm that runs the jobs)
                       (re-exported by @fabrika/app/build)
     service.ts        the private service (ADR-0097): serviceClasses (FabrikaService, its container started without
                       internet or environment, the hop secret first; FabrikaServiceEgress, the gate to declared origins)
@@ -1262,9 +1269,9 @@ vocabulary (`packages/db/CLAUDE.md`).
   it are its credential at `kitMembership`'s link operations (`jobByCredential`), held to IAM's rules for a job: its
   declared actions app-wide, issuing for its declared `issues` mount only, revoking only links it issued; every other
   membership call of a workload answers `invalid_token`, as IAM's `resolveCaller` does.
-- **An agent's grant** (`kit.agentGrant(person, { scope, label })`, ADR-0090) is a resource token of `agent-cli` for
+- **An agent's grant** (`kit.agentGrant(person, { scope, actions, label })`, ADR-0090) is a resource token of `agent-cli` for
   the kit's origin. The kit's proxy exchanges it through the stand-in `mintFromGrant` (`grantExchange`), which signs the
-  person's live permissions narrowed with auth-core's `narrowToValue`, as IAM does, and refuses a `write` grant
+  person's live permissions narrowed with auth-core's `narrowToAgentGrant`, as IAM does, and refuses a `write` grant
   (`write_refused`) as IAM does where the environment's `agent-write` gate is not `open`, unless the kit's `agentWrite`
   is `off`. The endpoint
   access kit sets it `off` and asks a row whose only caller is `agent` with an unnarrowed grant, `read` for a read-only
@@ -1507,6 +1514,31 @@ object directly over `bunSqliteStorage` (the IAM binding, the assets, the crash 
   re-arm. A kick runs in the object after its commit. A scanning file kind does not boot there (`sqliteProblems`).
 - **Every handler holds the object's transaction.** workerd resets an object whose transaction runs about 30 s, so the
   provider refuses a procedure's or a webhook's `timeoutMs` above 25 s (`CLOUDFLARE_MAX_HANDLER_MS`).
+
+### On Postgres through Hyperdrive
+
+A config with `database: { kind: 'postgres', … }` gets the `cloudflare-postgres` entry (`generatedEntry`,
+`writeGeneratedEntry(root, 'cloudflare-postgres')`; `fabrika app build --database=postgres`), which writes the contract module and no
+migrations module: the deployer migrates Postgres
+([ADR-0065](../../docs/decisions/0065-an-application-on-cloudflare-runs-in-one-durable-object-per-environment.md) §10).
+
+- **The Worker serves every request.** Statics and relays as on SQLite, ops refused (`opsRefusal`), the application
+  booted once per isolate. Each request runs on a postgres.js client of its own (`connectHyperdrive`, at most
+  `HYPERDRIVE_CLIENT_MAX`), ended after its `waitUntil` work; the request is rebuilt from its parts with the proxy
+  secret set and `X-Fabrika-Tick`/`X-Fabrika-Relay-Step` dropped. The schema is `app_<app>` of `FABRIKA_IAM_APP_ID`.
+- **`FabrikaJobObject` only schedules** (`kickRuns: 'scheduler'`): a wake notice lowers its alarm, each alarm takes
+  leases and runs due jobs, and it re-arms at most `POSTGRES_ALARM_REFRESH_MS` ahead while the contract has a job. It
+  stores nothing, never throws, and answers only the proxy secret. An alarm starts at most `JOB_ATTEMPTS_PER_ALARM` (1)
+  run and leaves the other due jobs to the next alarm, which its arm sets to now. Every statement outside an attempt
+  keeps the event's `JOB_CONTROL_CONNECTIONS` client, so the cancel of a timed-out attempt always has a connection; the
+  run's attempts (a frame with a fence, `runsJobAttempt`) get a client of `JOB_ATTEMPT_CONNECTIONS` (2) of their own
+  (`PostgresEvent.runAttempt`), because a job's `ctx.db` read inside its `ctx.transaction` needs a second connection.
+  The three add up to `HYPERDRIVE_CLIENT_MAX`. Never route a lease statement through an attempt's client, and never let
+  two attempts share one.
+- **A private service is refused at boot** (`BootOptions.servicesRefused`); a relay runs in the Worker.
+- The fixture is `src/__tests__/cloudflare-postgres-fixture/`; `cloudflare-postgres-adapter.test.ts` and
+  `cloudflare-postgres-runtime.test.ts` (Lopata) need `FABRIKA_TEST_POSTGRES_URL`, and `cloudflare-bundle.test.ts`
+  loads the entry in workerd. The SQLite entries are pinned byte for byte (`generated-entry.test.ts`).
 
 ## Jobs
 

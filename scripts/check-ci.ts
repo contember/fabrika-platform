@@ -56,7 +56,10 @@ export const TEST_STEPS: readonly TestStep[] = [
 	{ job: 'test', name: 'Run the builder suite', run: 'bun run test:builder', onlyInShard: 1 },
 	{ job: 'test', name: 'Run the Lopata suites', run: 'bun run test:lopata', onlyInShard: 2 },
 	{ job: 'test', name: 'Run the agent-interface and DOM suites', run: 'bun run test:agent-interfaces && bun run test:dom', onlyInShard: 3 },
+	// Starts PgBouncer with docker on the host network in front of the shard's PostgreSQL (scripts/test-pooler.ts).
+	{ job: 'test', name: 'Run the lease and Hyperdrive suites through PgBouncer in transaction mode', run: 'bun run test:pooler', onlyInShard: 3 },
 	{ job: 'test', name: 'Run the example suites', run: 'bun run test:examples', onlyInShard: 4 },
+	{ job: 'test', name: 'Run the data layer suites over postgres.js', run: 'bun run test:postgres-js', onlyInShard: 4 },
 ]
 export const S3_START_STEP_NAME = 'Start SeaweedFS'
 export const POSTGRES_SETTINGS_STEP_NAME = 'Run the test Postgres without durability'

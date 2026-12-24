@@ -68,8 +68,9 @@ flowchart LR
   `FABRIKA_IAM_ISSUER`, and with a resource-name prefix every name it binds carries that prefix
   ([`provider-bundles.md`](provider-bundles.md#installation-commands)). The credential is not: only a Cloudflare
   account of its own narrows it. Give an installation an account-owned token, not a person's, with only the permission
-  groups the deploy uses (Workers Scripts, KV, D1, R2, Queues, Containers, Workers Routes, Zone and DNS read) and an
-  expiry, and never share it with another tool.
+  groups the deploy uses (Workers Scripts, KV, D1, R2, Queues, Containers, Workers Routes, Zone and DNS read, and
+  Hyperdrive Edit only for applications on Postgres, [`cloudflare-platform.md`](cloudflare-platform.md#hyperdrive)) and
+  an expiry, and never share it with another tool.
 
 ## 2. The endpoint contract, checked at the proxy
 

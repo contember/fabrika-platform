@@ -71,6 +71,8 @@ function fakeRunner(options: { callerLost: boolean }): { service: CloudflareRunn
 		},
 		cancelRun: async () => {},
 		recoverRun: async (runId) => persisted.get(runId) ?? null,
+		startExport: async () => {},
+		exportStatus: async () => null,
 	}
 	return { service, persisted }
 }
@@ -263,6 +265,8 @@ describe('Cloudflare run outcome through Control', () => {
 			},
 			cancelRun: async () => {},
 			recoverRun: async (id) => persisted.get(id) ?? null,
+			startExport: async () => {},
+			exportStatus: async () => null,
 		})
 		const iamCalls: string[] = []
 

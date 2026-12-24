@@ -40,7 +40,7 @@ import { SCHEMA_CHECK_CONFIG_SINCE } from '../contract-support'
 import { deployOrder } from '../deploy-order'
 import { MIGRATION_BOOKMARK_SINCE } from '../migration-bookmark-gate'
 import { changedNothing } from '../plan'
-import { DEFAULT_LOG_SAMPLING, type PlatformIamTarget } from '../provider'
+import { assertNoAccountToken, DEFAULT_LOG_SAMPLING, type PlatformIamTarget } from '../provider'
 import {
 	CLOUDFLARE_PROXY_WORKER_DIR,
 	IMPORTABLE_ENV_FLAG,
@@ -4561,5 +4561,15 @@ describe('a private service on Cloudflare (ADR-0097)', () => {
 		expect(info).toEqual([
 			"composeLocalApplication: the private service `solver` does not start locally: Lopata's container cannot run it without network, so its calls answer unavailable (ADR-0097)",
 		])
+	})
+})
+
+describe('assertNoAccountToken', () => {
+	test("the account token's name is no application's secret or variable", () => {
+		expect(() => assertNoAccountToken({ secrets: ['CLOUDFLARE_API_TOKEN'], vars: [] })).toThrow(
+			'`CLOUDFLARE_API_TOKEN` is the name of the account token',
+		)
+		expect(() => assertNoAccountToken({ secrets: [], vars: ['CLOUDFLARE_API_TOKEN'] })).toThrow('`CLOUDFLARE_API_TOKEN`')
+		expect(() => assertNoAccountToken({ secrets: ['MY_CLOUDFLARE_API_TOKEN'], vars: [] })).not.toThrow()
 	})
 })

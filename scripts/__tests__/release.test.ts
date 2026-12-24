@@ -4,13 +4,16 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { z } from 'zod'
 import { readAppAgentSkill, renderAgentsFile } from '../../packages/app/src/agent-skill'
+import { POSTGRES_DATABASE_SINCE, STORAGE_FIELD_SINCE } from '../../packages/provider-cloudflare/src/postgres-gate'
 import { SERVICES_SINCE } from '../../packages/provider-cloudflare/src/service-gate'
 import {
 	assertBumpForward,
 	assertMigrationBookmarkGate,
 	assertPackedImports,
+	assertPostgresGate,
 	assertServicesGate,
 	assertStandaloneCheckout,
+	assertStorageFieldGate,
 	assertTagMatchesSource,
 	assertTagReachesFloors,
 	awaitRegistryTag,
@@ -29,6 +32,7 @@ import {
 	packedFiles,
 	parseOptions,
 	parseReleaseManifest,
+	POSTGRES_RUNTIME_MARKERS,
 	publishCommand,
 	readPackages,
 	REGISTRY_BACKOFF_MS,
@@ -40,6 +44,7 @@ import {
 	SERVICE_CLASS_MARKERS,
 	type SourceReader,
 	stagedAppSkill,
+	STORAGE_FIELD_MARKERS,
 	unifiedDiff,
 } from '../release'
 
@@ -295,6 +300,132 @@ describe('the services gate (ADR-0097)', () => {
 			`the services gate ${gate} names a release already tagged without the private service's classes`,
 		)
 		await expect(assert('0.9.0-dev.90', withClasses, withClasses)).resolves.toBeUndefined()
+	})
+})
+
+describe('the Postgres gate (ADR-0065 §10)', () => {
+	const tree = (files: Readonly<Record<string, string>>): SourceReader => async (path) => files[path] ?? null
+	const withRuntime = tree(Object.fromEntries(POSTGRES_RUNTIME_MARKERS.map((marker) => [marker.path, `// …\n${marker.text}\n`])))
+	const withoutRuntime = tree({ 'packages/app/package.json': '{ "name": "@fabrika/app" }\n' })
+	const gate = POSTGRES_DATABASE_SINCE
+	const assert = (version: string, source: SourceReader, gateSource: SourceReader | null = null) =>
+		assertPostgresGate({ tag: `v${version}`, version, gate, source, gateSource })
+
+	test('passes the validation of the release this checkout ships next: the gate, until the source version is past it', async () => {
+		const root = join(import.meta.dir, '..', '..')
+		const checkout: SourceReader = async (path) => {
+			const file = Bun.file(join(root, path))
+			return (await file.exists()) ? await file.text() : null
+		}
+		const version = z.object({ version: z.string() }).parse(JSON.parse(await readFile(join(root, 'packages', 'app', 'package.json'), 'utf8'))).version
+		// Until the bump the source carries the version of the last release, which this source is not (`release:bump` moves it).
+		await expect(Bun.semver.order(version, gate) < 0 ? assert(gate, checkout) : assert(version, checkout, checkout)).resolves.toBeUndefined()
+	})
+
+	test('a release at or above the gate without the runtime is refused; one below needs none', async () => {
+		for (const version of [gate, '0.9.0', '1.0.0']) {
+			const gateSource = version === gate ? null : withRuntime
+			await expect(assert(version, withoutRuntime, gateSource)).rejects.toThrow(
+				`v${version} is at or above the Postgres gate ${gate}, but its framework source lacks the Postgres runtime on Cloudflare`,
+			)
+			await expect(assert(version, withRuntime, gateSource)).resolves.toBeUndefined()
+		}
+		await expect(assert('0.9.0-dev.111', withoutRuntime)).resolves.toBeUndefined()
+	})
+
+	test('a source that drops one marker lacks the runtime', async () => {
+		for (const dropped of POSTGRES_RUNTIME_MARKERS) {
+			const partial = tree(
+				Object.fromEntries(POSTGRES_RUNTIME_MARKERS.filter((marker) => marker !== dropped).map((marker) => [marker.path, marker.text])),
+			)
+			await expect(assert(gate, partial)).rejects.toThrow(`${dropped.path}: ${dropped.text}`)
+		}
+	})
+
+	test('a gate that names a release already tagged without the runtime is refused, so a version check cannot let it through', async () => {
+		await expect(assert('0.9.0-dev.111', withoutRuntime, withoutRuntime)).rejects.toThrow(
+			`the Postgres gate ${gate} names a release already tagged without the Postgres runtime on Cloudflare`,
+		)
+		await expect(assert('0.9.0-dev.111', withoutRuntime, withRuntime)).resolves.toBeUndefined()
+	})
+
+	test('a release below the gate that already holds the runtime, or a part of it, is refused', async () => {
+		for (const version of ['0.9.0-dev.111', '0.9.0-dev.112']) {
+			for (const markers of [POSTGRES_RUNTIME_MARKERS, POSTGRES_RUNTIME_MARKERS.slice(0, 1)]) {
+				const early = tree(Object.fromEntries(markers.map((marker) => [marker.path, marker.text])))
+				await expect(assert(version, early)).rejects.toThrow(
+					`v${version} is below the Postgres gate ${gate}, but its framework source already holds the Postgres runtime on Cloudflare`,
+				)
+			}
+		}
+	})
+
+	test('a release above the gate refuses an untagged gate, as the storage field gate does', async () => {
+		for (const version of ['0.9.0', '1.0.0']) {
+			await expect(assert(version, withRuntime, null)).rejects.toThrow(`v${version} is above the Postgres gate ${gate}, but no release is tagged at it`)
+		}
+		await expect(assert(gate, withRuntime, null)).resolves.toBeUndefined()
+	})
+})
+
+describe('the storage field gate, one release below the Postgres gate (ADR-0065 §10)', () => {
+	type Marker = (typeof STORAGE_FIELD_MARKERS)[number]
+	// A source tree that holds exactly `markers`; two markers share a text in different files.
+	const tree = (markers: readonly Marker[]): SourceReader => async (path) => {
+		const lines = markers.filter((marker) => marker.path === path).map((marker) => marker.text)
+		return lines.length === 0 ? null : `// …\n${lines.join('\n')}\n`
+	}
+	const withField = tree(STORAGE_FIELD_MARKERS)
+	const withoutField = tree([])
+	const assert = (
+		version: string,
+		source: SourceReader,
+		gateSource: SourceReader | null = null,
+		gate = STORAGE_FIELD_SINCE,
+		postgresGate = POSTGRES_DATABASE_SINCE,
+	) => assertStorageFieldGate({ tag: `v${version}`, version, gate, postgresGate, source, gateSource })
+
+	test('the constants put the storage field strictly below the Postgres gate', () => {
+		expect(Bun.semver.order(STORAGE_FIELD_SINCE, POSTGRES_DATABASE_SINCE)).toBe(-1)
+	})
+
+	test("this checkout's source reads the storage field", async () => {
+		const root = join(import.meta.dir, '..', '..')
+		const checkout: SourceReader = async (path) => {
+			const file = Bun.file(join(root, path))
+			return (await file.exists()) ? await file.text() : null
+		}
+		await expect(assert(STORAGE_FIELD_SINCE, checkout)).resolves.toBeUndefined()
+	})
+
+	test("the Postgres release whose predecessor, the storage field gate's tag, lacks the field is refused", async () => {
+		await expect(assert(POSTGRES_DATABASE_SINCE, withField, withoutField)).rejects.toThrow(
+			`the storage field gate ${STORAGE_FIELD_SINCE} names a release already tagged without the reading of the storage field`,
+		)
+		await expect(assert(POSTGRES_DATABASE_SINCE, withField, withField)).resolves.toBeUndefined()
+	})
+
+	test('a release above the gate refuses an untagged gate, whose rollback target would be an older release', async () => {
+		await expect(assert(POSTGRES_DATABASE_SINCE, withField, null)).rejects.toThrow(
+			`v${POSTGRES_DATABASE_SINCE} is above the storage field gate ${STORAGE_FIELD_SINCE}, but no release is tagged at it`,
+		)
+		await expect(assert(STORAGE_FIELD_SINCE, withField, null)).resolves.toBeUndefined()
+	})
+
+	test('a gate at or above the Postgres gate is refused, whatever the sources hold', async () => {
+		for (const gate of [POSTGRES_DATABASE_SINCE, '0.9.0', '1.0.0']) {
+			await expect(assert(POSTGRES_DATABASE_SINCE, withField, withField, gate)).rejects.toThrow(
+				`the storage field gate ${gate} is not below the Postgres gate ${POSTGRES_DATABASE_SINCE}`,
+			)
+		}
+	})
+
+	test('a release at or above the gate without one marker is refused; one below needs none', async () => {
+		for (const dropped of STORAGE_FIELD_MARKERS) {
+			const partial = tree(STORAGE_FIELD_MARKERS.filter((marker) => marker !== dropped))
+			await expect(assert(STORAGE_FIELD_SINCE, partial)).rejects.toThrow(`${dropped.path}: ${dropped.text}`)
+		}
+		await expect(assert('0.9.0-dev.110', withoutField)).resolves.toBeUndefined()
 	})
 })
 

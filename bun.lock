@@ -150,6 +150,7 @@
         "@fabrika/proxy-core": "workspace:*",
         "altcha-lib": "2.6.0",
         "jose": "^5.9.0",
+        "postgres": "3.4.11",
       },
       "devDependencies": {
         "@fabrika/check": "workspace:*",
@@ -442,6 +443,7 @@
       "devDependencies": {
         "@fabrika/check": "workspace:*",
         "@types/bun": "^1.4.3",
+        "postgres": "3.4.11",
         "typescript-platform": "npm:typescript@5.9.3",
       },
     },
@@ -689,9 +691,11 @@
         "@fabrika/auth-core": "workspace:*",
         "@fabrika/aws-signing": "workspace:*",
         "@fabrika/check": "workspace:*",
+        "@fabrika/db": "workspace:*",
         "@fabrika/email": "workspace:*",
         "@fabrika/iam-contract": "workspace:*",
         "@fabrika/installation-init": "workspace:*",
+        "@fabrika/platform-node": "workspace:*",
         "@fabrika/provider-contract": "workspace:*",
         "@fabrika/proxy-core": "workspace:*",
         "ignore": "^5.3.2",
@@ -1679,6 +1683,8 @@
     "playwright-core": ["playwright-core@1.62.1", "", { "bin": { "playwright-core": "cli.js" } }, "sha512-wPYSwEBJY9GHraISXqyqtx0na0LpO3XEX7jNDhntbex7tzUS7kLnZsOlFruFJB4Hi/rhDMjXGqHewDZ68nYZVw=="],
 
     "postcss": ["postcss@8.5.24", "", { "dependencies": { "nanoid": "^3.3.16", "picocolors": "^1.1.1", "source-map-js": "^1.2.1" } }, "sha512-8RyVklq0owXUTa4xlpzu4l9AaVKIdQvAcOHZWaMh98HgySsUtxRVf/chRe3dsSLqb6i40BzGRzEUddRaI+9TSw=="],
+
+    "postgres": ["postgres@3.4.11", "", {}, "sha512-Nq+91BoO4YpEuINyPO+Vq61gyZSqLnhYxxlmTM4yFnJNljC8awbwLlIfUyWlLFLb05Vkx3pPfv6FSvCu/CA2CA=="],
 
     "preact": ["preact@10.29.8", "", { "peerDependencies": { "preact-render-to-string": ">=5" }, "optionalPeers": ["preact-render-to-string"] }, "sha512-ej2aVZ+vZ8WO7tvlQWRM9N63A0KzF9q4mWJfDUHgYaIofWY9hu74QdnQrjoPMmZi2/nZ5gN0bJCQF49xQqx09Q=="],
 

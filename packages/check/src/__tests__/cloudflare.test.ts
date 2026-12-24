@@ -158,3 +158,59 @@ describe('cloudflare-job-segment', () => {
 		expect(refusals[0]?.allowed).toContain('backlog 230')
 	})
 })
+
+describe('an application on Cloudflare that runs on Postgres through Hyperdrive', () => {
+	const POSTGRES_CONFIG = CLOUDFLARE_CONFIG.replace(
+		'resources: () => []',
+		"resources: () => [], database: { kind: 'postgres', provisioningSecret: 'APP_DATABASE_URL' }",
+	)
+	const onPostgres = (edit?: (text: string) => string): Map<string, string> => {
+		const files = application(true, edit)
+		files.set('fabrika.config.ts', POSTGRES_CONFIG)
+		return files
+	}
+
+	test('takes the Postgres migration rules and drops the SQLite ones and the backup plan', async () => {
+		const strict = onPostgres()
+		strict.set(MIGRATION, 'CREATE TABLE audit (\n\tid TEXT PRIMARY KEY,\n\tat TEXT NOT NULL\n) STRICT, WITHOUT ROWID;\n')
+		expect(await findingsOf('migration-refused', strict)).toEqual([
+			`${MIGRATION}:1 refusal CREATE TABLE … STRICT is not allowed: Control refuses the deploy that brings this migration`,
+		])
+		const timestamp = onPostgres()
+		timestamp.set(MIGRATION, 'create table audit (id uuid primary key, at timestamptz not null default current_timestamp);\n')
+		expect(await findingsOf('cloudflare-current-timestamp', timestamp)).toEqual([])
+		// Alone, so the set applies to SQLite: a set that does not apply finds no backup refusal either way.
+		const cycle = onPostgres()
+		cycle.delete('db/migrations/20261011120000_crm.sql')
+		cycle.set(
+			MIGRATION,
+			"CREATE TABLE invoices (\n\tid TEXT PRIMARY KEY,\n\tkind TEXT NOT NULL,\n\tproforma_id TEXT REFERENCES invoices (id),\n\tCHECK (proforma_id IS NULL OR kind = 'invoice')\n);\n",
+		)
+		expect(await findingsOf('backup-schema', cycle)).toEqual([])
+		const sqliteCycle = application(true)
+		sqliteCycle.delete('db/migrations/20261011120000_crm.sql')
+		sqliteCycle.set(MIGRATION, cycle.get(MIGRATION) ?? '')
+		expect(await findingsOf('backup-schema', sqliteCycle)).toHaveLength(1)
+	})
+
+	test('keeps cloudflare-scan and cloudflare-job-segment, and gives no held-call hint', async () => {
+		const egress = onPostgres((text) => text.replace(CREATE_ACCESS, CREATE_ACCESS.replace(' })', ", egress: ['https://api.example.com'] })")))
+		expect(await findingsOf('cloudflare-held-call', egress)).toEqual([])
+		const artifact = readContractSource(onPostgres())
+		if (artifact === null) throw new Error('the fixture compiles no contract')
+		const job = { schedule: '0 3 * * *', actions: [], scope: { kind: 'app' as const }, timeoutMs: 14 * 60_000 + 1, retries: 0 }
+		const fileKinds = { scans: { types: ['image/png'], maxBytes: 1024, scan: true as const } }
+		const rules = checkCloudflareContract({ ...artifact, jobs: { nightly: job }, fileKinds }, 'postgres').map((finding) => finding.rule)
+		expect(rules.sort()).toEqual(['cloudflare-job-segment', 'cloudflare-scan'])
+	})
+
+	test('cloudflare-database refuses a database the static read cannot settle, at the config', async () => {
+		const files = application(true)
+		files.set('fabrika.config.ts', CLOUDFLARE_CONFIG.replace('resources: () => []', "resources: () => [], database: { kind: 'mysql' }"))
+		const found = await findingsOf('cloudflare-database', files)
+		expect(found).toEqual([expect.stringContaining("fabrika.config.ts:1 refusal `database` states a `kind` other than the literal 'postgres'")])
+		// A config that names no database, or names it readably, is not refused.
+		expect(await findingsOf('cloudflare-database', application(true))).toEqual([])
+		expect(await findingsOf('cloudflare-database', onPostgres())).toEqual([])
+	})
+})

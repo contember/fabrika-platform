@@ -358,6 +358,13 @@ export const APP_ENV_KINDS = ['standard', 'dev'] as const
 
 export type AppEnvKind = (typeof APP_ENV_KINDS)[number]
 
+/**
+ * The error type of a data operation, a data read or a suspension Control refuses because the environment keeps its data
+ * in Postgres through Hyperdrive (`AppEnvDto.storage`): no ops channel reaches it, and its cluster is its operator's.
+ * Answered with 409; the message says what to do instead, so a client that does not know this type still shows it.
+ */
+export const OPERATOR_DATABASE_REFUSAL = 'operator_database'
+
 export interface AppEnvDto {
 	appId: string
 	env: string
@@ -404,6 +411,13 @@ export interface AppEnvDto {
 	 * and from a Control released before it.
 	 */
 	suspendedAt?: number
+	/**
+	 * Where the published snapshot keeps the environment's data, when not in its provider's default storage: `postgres`
+	 * for an application on Postgres through Hyperdrive on Cloudflare. Its data lives in the operator's cluster, so
+	 * Control serves no data view, maintenance, backup, restore, import, files relocation or suspension of it. Absent
+	 * otherwise, while nothing is published, and from a Control released before this field.
+	 */
+	storage?: 'postgres'
 	namespaceId: string | null
 	provider: string
 	target: ProviderEnvelopeDto
@@ -458,14 +472,21 @@ export interface FleetEnvironmentDto {
 	 * one that a Control from before this field published.
 	 */
 	framework: { release: string; standing: FrameworkStanding } | null
+	/**
+	 * Where the published snapshot keeps the environment's data, when not in its provider's default storage: `postgres`
+	 * for an application on Postgres through Hyperdrive on Cloudflare, whose backups are its cluster operator's. Absent
+	 * otherwise, while nothing is published, and from a Control released before this field.
+	 */
+	storage?: 'postgres'
 	/** The environment's sandboxes; null for one that is not `dev`. */
 	sandboxes: FleetSandboxesDto | null
 	/** The workspaces not abandoned that author the environment, and when the oldest was created. */
 	workspaces: { open: number; oldestCreatedAt: number | null }
 	/**
 	 * The platform's own backups: absent for a caller without a global `data.read`, null where the provider's data is not
-	 * Control's to back up. `daily`: false, since Control starts no scheduled backup; an older Control answers whether its daily
-	 * schedule covers the environment.
+	 * Control's to back up, and for an environment on `storage: 'postgres'`, whose cluster operator backs it up. `daily`: the
+	 * daily schedule covers the environment, which has a domain, a published run and no opt-out. It stays true for a published
+	 * contract with no data to back up, which this list does not read.
 	 */
 	backup?: { lastSucceededAt: number | null; daily: boolean } | null
 }
@@ -1251,6 +1272,7 @@ export type {
 	GitHubSourceConnectionRpcContract,
 	NamespaceIdInput,
 	OkResponse,
+	ProviderRemovalLines,
 	PullRequestAccessInput,
 	PutAppEnvironmentInput,
 	PutAppSecretInput,

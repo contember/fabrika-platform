@@ -51,7 +51,11 @@ const backends: { name: string; skip: boolean; open(): Promise<Backend> }[] = [
 	},
 ]
 
-const backingUp: ControlProvider = { ...fakeControlProvider, dataOperations: () => true }
+const backingUp: ControlProvider = {
+	...fakeControlProvider,
+	dataOperations: () => true,
+	databaseExports: { start: () => Promise.resolve(), status: () => Promise.resolve(null), stop: () => Promise.resolve(), partsKey: () => '' },
+}
 const REQUIRED = ['app.manage', 'deploy.read', 'namespace.manage']
 const reader = authWithActions([...REQUIRED, 'data.read'])
 
@@ -422,16 +426,59 @@ for (const backend of backends) {
 			expect((await w.fleet({ ...backingUp, id: 'other' })).items[0]?.backup).toBeNull()
 		})
 
-		test('says daily nowhere, whatever the stored choice: no schedule takes a backup', async () => {
+		test("says an environment on Postgres keeps its operator's backups, not the platform's, once a publication names it", async () => {
 			const w = await world()
 			await w.repositories.registry.createApp({ id: 'notes', repoUrl: 'github.com/acme/notes' })
-			for (const [env, daily] of [['a', null], ['b', 1], ['c', 0]] as const) {
+			const owned = fixtureRuns(w.repositories.runs, new SqlDeployLocks(w.db))
+			const publish = async (env: string, storage?: 'postgres') => {
+				const { id } = await w.repositories.runs.createRun({ id: uuidv7(), appId: 'notes', env, ref: 'main', trigger: 'manual', actor: 'user:ada' })
+				await owned.start(id, 'logs')
+				await owned.snapshot(id, '{}')
+				expect(await owned.publish(id, { generation: 0, protectionRevision: 0 }, '{}', PLATFORM_WINDOW.platform, storage)).toBe(true)
+				await owned.finish(id, 'succeeded', 0)
+			}
+			for (const env of ['stage', 'dev']) {
 				await w.repositories.registry.upsertAppEnv(providerEnvironment('notes', env))
 				await w.update('notes', env, { domain: `${env}.example.test` })
-				await w.update('notes', env, { published_run_id: await w.run('notes', env, { finishedAt: 100, deployedAt: 99 }) })
+			}
+			await publish('stage', 'postgres')
+			await publish('dev')
+			const storage = async () => (await w.fleet()).items.map((item) => [item.env, item.storage, item.backup])
+			expect(await storage()).toEqual([
+				['dev', undefined, { lastSucceededAt: null, daily: true }],
+				['stage', 'postgres', null],
+			])
+
+			// The release before this one publishes as below: its run and framework, never the storage. It refuses every new
+			// commit of the environment on Postgres, so it publishes only onto the other, whose storage it cannot change.
+			const older = await w.run('notes', 'dev', { finishedAt: 100, deployedAt: 99, snapshot: '{}' })
+			await w.db.prepare(`UPDATE app_envs SET published_run_id = ?, published_snapshot_json = '{}', published_framework = ?,
+					published_framework_run_id = ?, generation = generation + 1
+				WHERE app_id = 'notes' AND env = 'dev'`).bind(older, PLATFORM_WINDOW.platform, older).run()
+			expect(await storage()).toEqual([
+				['dev', undefined, { lastSucceededAt: null, daily: true }],
+				['stage', 'postgres', null],
+			])
+		})
+
+		test('says daily where the schedule covers the environment: a domain, a published run and no opt-out', async () => {
+			const w = await world()
+			await w.repositories.registry.createApp({ id: 'notes', repoUrl: 'github.com/acme/notes' })
+			const covered: [string, { domain: string | null; published: boolean; daily: number | null }, boolean][] = [
+				['a', { domain: 'a.example.test', published: true, daily: null }, true],
+				['b', { domain: 'b.example.test', published: true, daily: 1 }, true],
+				['c', { domain: 'c.example.test', published: true, daily: 0 }, false],
+				['d', { domain: 'd.example.test', published: false, daily: null }, false],
+				['e', { domain: null, published: true, daily: 1 }, false],
+				['f', { domain: '', published: true, daily: 1 }, false],
+			]
+			for (const [env, { domain, published, daily }] of covered) {
+				await w.repositories.registry.upsertAppEnv(providerEnvironment('notes', env))
+				await w.update('notes', env, { domain })
+				if (published) await w.update('notes', env, { published_run_id: await w.run('notes', env, { finishedAt: 100, deployedAt: 99 }) })
 				if (daily !== null) await w.insert('app_env_backup_schedules', { app_id: 'notes', env, daily, actor: 'user:ada', updated_at: 1 })
 			}
-			expect((await w.fleet()).items.map((item) => [item.env, item.backup?.daily])).toEqual([['a', false], ['b', false], ['c', false]])
+			expect((await w.fleet()).items.map((item) => [item.env, item.backup?.daily])).toEqual(covered.map(([env, , daily]) => [env, daily]))
 		})
 
 		test('answers the backup only to a caller who reads data everywhere', async () => {

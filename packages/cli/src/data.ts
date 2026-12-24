@@ -63,19 +63,19 @@ opens it. It needs \`data.manage\`.
 \`backups\` lists the environment's consistent backups, newest first, one row each:
 <id> <object> <state> <created at> <size bytes> <parts> <tables> <rehearsal> <rehearsal code> <error code> <expired>
 <origin> <rehearsal passed at> <stale>.
-A backup counts as \`succeeded\` only once its rehearsal, an import into a scratch object, passed. One a person started
+A backup counts as \`succeeded\` only once its rehearsal, an import into a scratch object, passed. One taken
 within 30 days of the last passed rehearsal, with no failed rehearsal after it, is \`skipped\` and relies on that one;
 \`rehearsal passed at\` names when the rehearsal its dump relies on passed, and \`stale\` marks one older than 30
 days. One older than 30 days is \`expired\` and never offered for a restore. \`origin\` is \`pre-migration\` for the
 backup a migration takes before its deploy, \`rewound\` for the backup a restore takes of its original once rewound,
-which holds the rows as they were at the restore's time, and \`-\` for any other, such as one a person started or the one a
+which holds the rows as they were at the restore's time, and \`-\` for any other, such as a daily backup or the one a
 restore takes before it freezes. \`--json\` also lists each table's exact row count (\`tableRows\`). It needs \`data.read\`.
 \`fabrika control dump --app=<app> --env=<env> --backup=<id> --out=<file.sqlite>\` downloads one of them as a SQLite
 file, which needs the global \`data.dump\`.
 
 \`backups schedule\` prints whether the environment takes a daily backup; \`on\` or \`off\` sets it, which needs
-\`data.manage\`. A Control that starts no daily backup, because a backup stops the application's writes, answers \`off\`
-and refuses \`on\`. A migration's restore point is kept either way.
+\`data.manage\`. The application keeps serving and writing while a backup is taken. Turning it off stops the daily backup
+only: a migration still keeps its own restore point.
 
 \`restore\` brings back the environment's data as it was at \`--at\`, an ISO 8601 time with an offset in the past. It
 is a side restore: the serving object is frozen read-only and backed up, the backup is imported into a new clone
