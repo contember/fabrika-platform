@@ -6,6 +6,7 @@ import ts from 'typescript-platform'
 import { z } from 'zod'
 import { type AppAgentSkill, readAppAgentSkill, renderAgentsFile } from '../packages/app/src/agent-skill'
 import { PUBLISH_FLOORS } from '../packages/control/src/approval/floors'
+import { LIVE_SINCE } from '../packages/provider-cloudflare/src/live-gate'
 import { MIGRATION_BOOKMARK_SINCE } from '../packages/provider-cloudflare/src/migration-bookmark-gate'
 import { POSTGRES_DATABASE_SINCE, STORAGE_FIELD_SINCE } from '../packages/provider-cloudflare/src/postgres-gate'
 import { SERVICES_SINCE } from '../packages/provider-cloudflare/src/service-gate'
@@ -322,6 +323,14 @@ export const SERVICE_CLASS_MARKERS: readonly { readonly path: string; readonly t
 	{ path: 'packages/app/src/build.ts', text: 'export const { FabrikaService, FabrikaServiceEgress } = serviceClasses(approvedContract)' },
 ]
 
+/** What the framework source holds when it ships the hub of the live connections on Cloudflare (ADR-0105), in both entries. */
+export const LIVE_CLASS_MARKERS: readonly { readonly path: string; readonly text: string }[] = [
+	{ path: 'packages/app/src/cloudflare/names.ts', text: "CLOUDFLARE_LIVE_CLASS = 'FabrikaLiveObject'" },
+	{ path: 'packages/app/src/cloudflare/live.ts', text: 'export class FabrikaLiveObject' },
+	{ path: 'packages/app/src/build.ts', text: "export { FabrikaLiveObject } from '@fabrika/app/cloudflare'" },
+	{ path: 'packages/app/src/build.ts', text: "export { FabrikaLiveObject } from '@fabrika/app/cloudflare-postgres'" },
+]
+
 /**
  * What the framework source holds when it ships the Postgres runtime on Cloudflare (ADR-0065 §10): the published
  * `@fabrika/app/cloudflare-postgres` entry and the job object it exports. From the gate the deploy binds `FABRIKA_DATABASE` instead of running on the object's
@@ -424,6 +433,16 @@ export const assertMigrationBookmarkGate = (input: GateInput): Promise<void> =>
 export const assertServicesGate = (input: GateInput): Promise<void> =>
 	assertReleaseGate(
 		{ name: 'services gate', constant: 'SERVICES_SINCE', what: "the private service's classes", markers: SERVICE_CLASS_MARKERS },
+		input,
+	)
+
+/**
+ * From `servesLive`' gate the deploy writes the `v0003` that creates `FabrikaLiveObject` into every application Worker,
+ * so the release must export the class, or its Worker fails to deploy (ADR-0105).
+ */
+export const assertLiveGate = (input: GateInput): Promise<void> =>
+	assertReleaseGate(
+		{ name: 'live gate', constant: 'LIVE_SINCE', what: "the live connections' class", markers: LIVE_CLASS_MARKERS },
 		input,
 	)
 
@@ -1687,6 +1706,13 @@ const main = async (): Promise<void> => {
 			gate: SERVICES_SINCE,
 			source: checkoutSource,
 			gateSource: options.version === SERVICES_SINCE ? null : await gateTagSource(SERVICES_SINCE),
+		})
+		await assertLiveGate({
+			tag: options.tag,
+			version: options.version,
+			gate: LIVE_SINCE,
+			source: checkoutSource,
+			gateSource: options.version === LIVE_SINCE ? null : await gateTagSource(LIVE_SINCE),
 		})
 		await assertStorageFieldGate({
 			tag: options.tag,
