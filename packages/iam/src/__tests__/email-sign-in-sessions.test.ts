@@ -77,6 +77,26 @@ for (const engine of mailEngines('email-sign-in-sessions.test.ts')) {
 			expect(await after(95 * DAY, async () => (await browser.enter()).session)).not.toBe('')
 		})
 
+		test("an application's session opened in the login's last hours moves the end it took over at its first visit", async () => {
+			const world = await mailWorld(engine)
+			const { browser } = await signedIn(world)
+			await browser.enter()
+			const { session } = await after(89 * DAY + 12 * HOUR, () => browser.enter())
+			expect(await after(89 * DAY + 12 * HOUR, () => visit(world.services, session))).toBe(true)
+			const moved = await ends(world, session)
+			expect(moved?.['parent']).toBe(moved?.['child'])
+			expect(await after(120 * DAY, () => visit(world.services, session))).toBe(true)
+
+			// A day's setting records a visit after half of it, so the same holds within hours.
+			const day = world.configure({ mail: { sessionSeconds: DAY } })
+			const other = await signedIn(world)
+			const enter = () => other.browser.enter(undefined, day)
+			await enter()
+			const second = await after(11 * HOUR, enter)
+			expect(await after(22 * HOUR, () => visit(day, second.session))).toBe(true)
+			expect(await after(33 * HOUR, () => visit(day, second.session))).toBe(true)
+		})
+
 		test('without a visit the session ends after ninety days, in the application and at IAM', async () => {
 			const world = await mailWorld(engine)
 			const { browser } = await signedIn(world)
@@ -118,6 +138,9 @@ for (const engine of mailEngines('email-sign-in-sessions.test.ts')) {
 				expect(slides).toHaveBeenCalledTimes(1)
 				const start = await ends(world, session)
 				await after(4 * DAY, () => Promise.all(Array.from({ length: 10 }, () => visit(world.services, session))))
+				// Several may ask at once; the statement moves the application's row and the login's once.
+				const moves = await Promise.all(slides.mock.results.slice(1).map(({ value }) => value))
+				expect(moves.reduce((sum: number, rows) => sum + Number(rows), 0)).toBe(2)
 				const moved = await ends(world, session)
 				expect(moved?.['parent']).toBe(moved?.['child'])
 				expect(Number(moved?.['child']) - Number(start?.['child'])).toBeGreaterThan(DAY)
@@ -147,7 +170,7 @@ for (const engine of mailEngines('email-sign-in-sessions.test.ts')) {
 			const now = Math.floor(Date.now() / 1000)
 			const ids = (await world.rows('SELECT id FROM sessions WHERE principal_id = ?', person.id)).map((row) => String(row['id']))
 			await world.repositories.sessions.revokeSessionsForPrincipal(person.id)
-			await world.repositories.sessions.slideSessions({ ids, expiresAt: now + YEAR, usedBefore: now + DAY, now })
+			await world.repositories.sessions.slideSessions({ ids, expiresAt: now + YEAR, usedBefore: now + DAY, endsBefore: now + YEAR, now })
 			expect(await visit(world.services, session)).toBe(false)
 			expect(Number((await ends(world, session))?.['child'])).toBeLessThan(now + 91 * DAY)
 		})
@@ -167,19 +190,56 @@ for (const engine of mailEngines('email-sign-in-sessions.test.ts')) {
 			expect(cookie).not.toContain('Max-Age')
 			expect(cookie).not.toContain('Expires')
 			expect(setCookie(response, DEVICE_COOKIE)).toBeNull()
+			// Nothing of the sign-in outlives the browser, or the next person to open it would be told of a lost login.
+			for (const header of response.headers.getSetCookie()) expect(maxAge(header) ?? 0).toBe(0)
 			const { session, ephemeral, expiresAt } = await browser.enter()
 			expect(ephemeral).toBe(true)
 			expect(expiresAt - Math.floor(Date.now() / 1000)).toBeLessThanOrEqual(8 * HOUR)
 			const start = await ends(world, session)
-			expect(await after(7 * HOUR, () => visit(world.services, session))).toBe(true)
+			const slides = spyOn(world.repositories.sessions, 'slideSessions')
+			try {
+				expect(await after(7 * HOUR, () => visit(world.services, session))).toBe(true)
+				expect(slides).not.toHaveBeenCalled()
+			} finally {
+				slides.mockRestore()
+			}
 			expect(await ends(world, session)).toEqual(start)
 			expect(await after(8 * HOUR + 60, () => visit(world.services, session))).toBe(false)
 
 			// It ends before a visit would ask to move it; the statement that moves refuses it whoever asks.
 			const now = Math.floor(Date.now() / 1000)
 			const ids = (await world.rows('SELECT id FROM sessions')).map((row) => String(row['id']))
-			await world.repositories.sessions.slideSessions({ ids, expiresAt: now + YEAR, usedBefore: now + DAY, now })
+			await world.repositories.sessions.slideSessions({ ids, expiresAt: now + YEAR, usedBefore: now + DAY, endsBefore: now + YEAR, now })
 			expect(await ends(world, session)).toEqual(start)
+		})
+
+		test("on somebody else's computer a login that does not come back is reported for two minutes, as anywhere", async () => {
+			const world = await mailWorld(engine)
+			const { browser } = await signedIn(world, { ephemeral: '1' })
+			const marker = browser.cookies.get(LOGIN_ARRIVAL_COOKIE) ?? ''
+			browser.cookies.delete(SESSION_COOKIE)
+			expect((await browser.send('/auth/login')).status).toBe(500)
+			expect((await browser.send('/auth/login')).status).toBe(200)
+			browser.cookies.set(LOGIN_ARRIVAL_COOKIE, marker)
+			expect((await after(3 * 60, () => browser.send('/auth/login'))).status).toBe(200)
+		})
+
+		test('a new mail asked for in place of an old one keeps what the person said of the computer', async () => {
+			const world = await mailWorld(engine)
+			const CHECKED = 'name="ephemeral" value="1" checked'
+			for (const ephemeral of [true, false]) {
+				const person = await world.person()
+				const browser = world.browser()
+				await browser.ask(person.email, ephemeral ? { ephemeral: '1' } : {})
+				const { token } = readMail(world.outbox.to(person.email).at(-1))
+				// Its cookie ended with the link, so the page goes by the attempt.
+				browser.cookies.clear()
+				const old = await after(16 * 60, async () => (await browser.inspect(token)).text())
+				expect(old).toContain('name="ephemeral" value="1"')
+				expect(old.includes(CHECKED)).toBe(ephemeral)
+				// What is no address asks again, and the box stays as it was.
+				expect((await (await browser.ask('nobody', ephemeral ? { ephemeral: '1' } : {})).text()).includes(CHECKED)).toBe(ephemeral)
+			}
 		})
 
 		test("the choice is made where the login opens: by the request in its own browser, by the link's page elsewhere", async () => {

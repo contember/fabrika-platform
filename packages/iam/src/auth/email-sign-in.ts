@@ -46,7 +46,7 @@ import { methodNotAllowed, readForm, safeRedirect, sameOrigin } from './http'
 import { type KnownDevice, readKnownDevice } from './known-device'
 import type { AuthEnv } from './oidc-flight'
 import { issueSession, type LoginRefusal, refuseLogin } from './sessions'
-import { attemptBlocked, type AttemptLimit, isBlocked } from './throttle'
+import { attemptBlocked, type AttemptLimit, isSpent } from './throttle'
 
 /** Names the browser that asked, which alone may use the code. Host-only, outside the proxy's stripped `__Host-px_` prefix on purpose. */
 export const EMAIL_ATTEMPT_COOKIE = '__Host-fabrika_email_attempt'
@@ -138,7 +138,7 @@ async function handleStart(context: Context): Promise<Response> {
 			passwordEnabled: false,
 			oidcEnabled: false,
 			forgotEnabled: false,
-			email: { known: null, invalidAddress: asked === null },
+			email: { known: null, invalidAddress: asked === null, notMyComputer },
 			...(destination.app === null ? {} : { app: destination.app }),
 		})
 	}
@@ -195,7 +195,7 @@ async function requestRefused(
 		return true
 	}
 	// Read here and charged by a mail that goes out (`deliver`): made-up addresses must not spend it.
-	if (await isBlocked(services, await hashToken(INSTALLATION_KEY))) return true
+	if (await isSpent(services, await hashToken(INSTALLATION_KEY), INSTALLATION_MAILS)) return true
 	return await attemptBlocked(services, `${input.emailHash}:mails`, MAILS_BURST)
 		|| await attemptBlocked(services, `${input.emailHash}:mails:day`, MAILS_DAY)
 }
@@ -217,7 +217,10 @@ async function deliver(
 	const presentation = withPersonLocale(input.presentation, parseLocale(principal.locale))
 	const allowed = maySignInByEmail(principal, services.config)
 	if (allowed && !await emailSignIn.bindPrincipal(input.id, principal.id, presentation.personLocale)) return
-	if (await attemptBlocked(services, await hashToken(INSTALLATION_KEY), INSTALLATION_MAILS) && !input.exempt) return
+	// Only requests at the same moment get here together over the limit; the ones after them were refused before the attempt.
+	if (await attemptBlocked(services, await hashToken(INSTALLATION_KEY), INSTALLATION_MAILS) && !input.exempt) {
+		return record(context, principal.id, 'email_start_throttled')
+	}
 	const idempotencyKey = `iam-email-sign-in-${input.id}`
 	try {
 		if (services.email === null) throw new Error('no transport')
@@ -273,7 +276,8 @@ async function handleCode(context: Context): Promise<Response> {
 	if (form === null) return malformedForm(context)
 	const asked = readAddress(form)
 	if (asked === null) return malformedForm(context)
-	// The page's own destination, checked like any other: its `form-action` admits that origin and no other.
+	// The page's own destination, checked like any other, and not the attempt's: a person with two tabs open lands where the
+	// one they typed the code into was going, and its `form-action` admits that origin and no other.
 	const { presentation, destination } = await readDestination(services, request, form.get('app'), form.get('redirect'))
 	const again = (problem: CodeProblem) =>
 		emailSentPage({ presentation, destination, address: asked, notMyComputer: form.get('ephemeral') === '1', problem })
@@ -379,8 +383,14 @@ async function readLink({ request, services }: Context): Promise<ReadLink | null
 
 function invalidLink(link: ReadLink): Response {
 	const { presentation, destination } = link
-	// The address is on the attempt's person; the page neither shows it nor needs it typed again.
-	return emailInvalidLinkPage({ presentation, destination, address: link.attempt?.principal_id == null ? null : { kind: 'link', token: link.token } })
+	// The address is on the attempt's person; the page neither shows it nor needs it typed again. What they said of the
+	// computer comes back as a box they see: the browser that asked cannot be told any more, its cookie ended with the link.
+	return emailInvalidLinkPage({
+		presentation,
+		destination,
+		address: link.attempt?.principal_id == null ? null : { kind: 'link', token: link.token },
+		notMyComputer: link.notMyComputer || link.attempt?.ephemeral === 1,
+	})
 }
 
 // ── Both ──────────────────────────────────────────────────────────────────────

@@ -65,7 +65,8 @@ the browser that asked. Both spend the same attempt, once.**
   nowhere**: a hash of six digits is a hash of a million candidates. Rotating the signing key ends the codes already
   sent, and no link.
 - **It works only with the attempt's cookie**, which the requesting browser holds. Whoever reads a code over someone's
-  shoulder, or out of a mail, has no browser to type it into.
+  shoulder, or out of a mail, has no browser to type it into. It lands where the page it was typed into was going, so in
+  a browser with two tabs it is the tab that decides.
 - Every try is counted before it is compared, in one statement whose answer decides: 5 on an attempt, 20 in 24 hours on
   an address, the right ones included. Out of tries, the code is refused even when right, and the link still works:
   otherwise anybody who knows an address could lock its owner out.
@@ -75,8 +76,9 @@ the browser that asked. Both spend the same attempt, once.**
 The link and the code are two proofs of one row (`email_sign_in_attempts`). It is spent by one guarded `UPDATE` that a
 single request can win. It lives 15 minutes. A new request ends the earlier attempts of its own browser, and never
 another browser's, or typing someone's address would cancel their sign-in. A refused request ends nothing, so the
-message already sent keeps working. Disabling a person, signing them out everywhere and taking the method away end
-their open attempts in the same transaction.
+message already sent keeps working. The exception is requests at the very moment the installation reaches its own limit:
+that one is charged by a message going out, after the attempt is open. Disabling a person, signing them out everywhere
+and taking the method away end their open attempts in the same transaction.
 
 ### The answer says nothing
 

@@ -208,13 +208,14 @@ fails if that stops being true — it is the guard, not documentation of one.
   refused; never measure it from the child's own row. Measuring at use ends logins issued before the cap was lowered; a
   new OIDC login also stores the cap as its `expires_at` and cookie `Max-Age`, a mint and an OAuth refresh clamp
   their token to `sessionEndsAt`, and `sessions.list` reports a capped login `expired`. Password logins are not capped.
-- **AN E-MAIL SESSION MOVES ITS END IN `mintToken`, AFTER THE ANSWER** (ADR-0102, `recordVisit`, `slideSessions`). A mint
-  whose session was last used more than a day ago returns `visit`, which the caller runs in `waitUntil`: it writes
-  `last_used_at` and the new end of the child and its login, in one `UPDATE` that decides by each row's own
-  `last_used_at`. The end is the installation's days from now, at most `EMAIL_SESSION_CAP_SECONDS` after the sign-in, and
-  `sessionEndsAt` measures the days again at use, so a lowered setting ends older sessions. The cookies last until that cap
-  (`cookieEnd`), because nothing can write them later; the row decides. An `ephemeral` session never moves, its
-  cookies have no `Max-Age` on IAM's host and, through `ExchangeAuthCodeResult.ephemeral`, on the application's.
+- **AN E-MAIL SESSION MOVES ITS END IN `mintToken`, AFTER THE ANSWER** (ADR-0102, `recordVisit`, `slideSessions`). A
+  mint whose session was last used more than a day ago, or whose end is more than a day behind the one the visit gives
+  (a new child takes over its login's), returns `visit`, which the caller runs in `waitUntil`: it writes `last_used_at`
+  and the new end of the child and its login, in one `UPDATE` that decides by each row's own values. The end is the
+  installation's days from now, at most `EMAIL_SESSION_CAP_SECONDS` after the sign-in, and `sessionEndsAt` measures the
+  days again at use, so a lowered setting ends older sessions. The cookies last until that cap (`cookieEnd`), because
+  nothing can write them later; the row decides. An `ephemeral` session never moves, its cookies have no `Max-Age` on
+  IAM's host and, through `ExchangeAuthCodeResult.ephemeral`, on the application's.
 - **A SESSION ASSERTED AT A TERMINAL MINTS `(person ∩ ceiling) ∪ terminal`, ONLY FOR ITS ASSERTER** (ADR-0067 §4,
   `mintToken`). Each person entry is narrowed by the asserter's ceiling patterns it overlaps (`narrowPermissions`, as an
   OAuth scope narrows: a `*` under `a.read` keeps `a.read` with the entry's scope), then the terminal principal's own

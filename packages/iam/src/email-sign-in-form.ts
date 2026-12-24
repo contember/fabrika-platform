@@ -47,8 +47,10 @@ export function emailRequestForm(input: {
 	readonly presentation: AppPresentation
 	readonly fields: string
 	readonly label: string
-	/** Asks for the address under this label, and whether the computer is the person's own. */
+	/** Asks for the address under this label. */
 	readonly emailLabel?: string
+	/** Asks whether the computer is the person's own, checked or not; left out where `fields` or the browser's memory answers. */
+	readonly notMyComputer?: boolean
 	/** The address this browser signed in before, masked. */
 	readonly masked?: string
 	readonly id?: string
@@ -58,15 +60,21 @@ export function emailRequestForm(input: {
 		? ''
 		: `<label>${
 			escapeHtml(input.emailLabel)
-		}<input name="email" type="email" autocomplete="username" inputmode="email" maxlength="254" required></label>
-			<label class="choice"><input type="checkbox" name="ephemeral" value="1">${escapeHtml(text.notMyComputer)}</label>`
+		}<input name="email" type="email" autocomplete="username" inputmode="email" maxlength="254" required></label>`
 	const known = input.masked === undefined ? '' : `<p><strong>${escapeHtml(input.masked)}</strong></p>`
 	return `<form${input.id === undefined ? '' : ` id="${input.id}"`} method="post" action="${
 		escapeHtml(`${EMAIL_START_PATH}${localeQuery(input.presentation)}`)
 	}">
-			${input.fields}${known}${address}
+			${input.fields}${known}${address}${input.notMyComputer === undefined ? '' : notMyComputerBox(text, input.notMyComputer)}
 			<button type="submit">${escapeHtml(input.label)}</button>
 		</form>`
+}
+
+/** "This is not my computer", as a form's own field. */
+export function notMyComputerBox(text: PageText['emailSignIn'], checked = false): string {
+	return `<label class="choice"><input type="checkbox" name="ephemeral" value="1"${checked ? ' checked' : ''}>${
+		escapeHtml(text.notMyComputer)
+	}</label>`
 }
 
 /** `p•••@example.com`: enough for the person to know their own address, on a screen others may see. */

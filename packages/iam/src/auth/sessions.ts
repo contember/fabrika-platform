@@ -170,7 +170,7 @@ export async function issueSession(
 	const headers = redirectHeaders(location)
 	headers.append('Set-Cookie', sessionCookie(sessionToken, cookieSeconds))
 	// So a sign-in page this browser is sent back to can tell a login that never arrived from no login (`login-arrival.ts`).
-	headers.append('Set-Cookie', loginArrivalCookie())
+	headers.append('Set-Cookie', loginArrivalCookie(cookieSeconds === undefined))
 	// A person with a language of their own keeps it on this browser's next sign-in page here (`LOCALE_COOKIE`); one
 	// without clears the language a previous person left on a shared browser.
 	// The session has committed and the cookie picks words only: a failed read leaves the remembered language as it is, and

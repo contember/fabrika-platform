@@ -240,16 +240,20 @@ export class SessionRepository {
 
 	/**
 	 * Record a visit on the sessions `ids` and move their end to `expiresAt` (ADR-0102): an app session and the login it
-	 * came from. Each row's own `last_used_at` (its creation, before the first visit) decides, in the statement that writes,
-	 * so visits at once move it once, a row that ended stays ended, and a sign-in on somebody else's computer never moves.
+	 * came from. Each row decides for itself in the statement that writes: its last visit (its creation, before the first
+	 * one) is not after `usedBefore`, or its end not after `endsBefore`. So visits at once move it once, a row that ended
+	 * stays ended, and a sign-in on somebody else's computer never moves. Returns how many rows moved.
 	 */
-	async slideSessions(input: { ids: readonly string[]; expiresAt: number; usedBefore: number; now: number }): Promise<void> {
-		await this.db
+	async slideSessions(
+		input: { ids: readonly string[]; expiresAt: number; usedBefore: number; endsBefore: number; now: number },
+	): Promise<number> {
+		const result = await this.db
 			.prepare(`UPDATE sessions SET last_used_at = ?, expires_at = ?
 				WHERE id IN (${input.ids.map(() => '?').join(', ')}) AND authentication_method = 'email' AND ephemeral = 0
-					AND revoked_at IS NULL AND expires_at > ? AND COALESCE(last_used_at, created_at) <= ?`)
-			.bind(input.now, input.expiresAt, ...input.ids, input.now, input.usedBefore)
+					AND revoked_at IS NULL AND expires_at > ? AND (COALESCE(last_used_at, created_at) <= ? OR expires_at <= ?)`)
+			.bind(input.now, input.expiresAt, ...input.ids, input.now, input.usedBefore, input.endsBefore)
 			.run()
+		return result.meta.changes
 	}
 
 	/**

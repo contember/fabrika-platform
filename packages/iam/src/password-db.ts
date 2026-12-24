@@ -401,7 +401,10 @@ export class PasswordRepository {
 			.first<PasswordLoginThrottleRow>()
 	}
 
-	/** Atomically record one failed login and establish a fixed-window block at the threshold. */
+	/**
+	 * Atomically record one failed login and establish a fixed-window block at the threshold. An attempt during the block
+	 * changes nothing: were it to start a window, the full count would come along and block again when this block ends.
+	 */
 	async recordLoginFailure(input: {
 		loginKeyHash: string
 		windowSeconds: number
@@ -425,6 +428,7 @@ export class PasswordRepository {
 				VALUES (?, ?, 1, CASE WHEN ? <= 1 THEN ? ELSE NULL END, ?)
 				ON CONFLICT (login_key_hash) DO UPDATE SET
 					window_started_at = CASE
+						WHEN password_login_throttles.blocked_until > ? THEN password_login_throttles.window_started_at
 						WHEN password_login_throttles.window_started_at <= ? THEN excluded.window_started_at
 						ELSE password_login_throttles.window_started_at END,
 					attempt_count = CASE
@@ -443,6 +447,7 @@ export class PasswordRepository {
 					now,
 					input.maxAttempts,
 					now + input.blockSeconds,
+					now,
 					now,
 					windowCutoff,
 					now,

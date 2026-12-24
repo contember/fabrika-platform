@@ -25,7 +25,11 @@ export async function attemptBlocked(services: Services, key: string, limit: Att
 	return (row.blocked_until ?? 0) > unixNow()
 }
 
-/** Whether `key` is blocked now, spending nothing. */
-export async function isBlocked(services: Services, key: string): Promise<boolean> {
-	return ((await services.repositories.passwords.getLoginThrottle(key))?.blocked_until ?? 0) > unixNow()
+/** Whether `attemptBlocked` would refuse `key` now, spending nothing. */
+export async function isSpent(services: Services, key: string, limit: AttemptLimit): Promise<boolean> {
+	const row = await services.repositories.passwords.getLoginThrottle(key)
+	if (row === null) return false
+	const now = unixNow()
+	if ((row.blocked_until ?? 0) > now) return true
+	return row.window_started_at > now - limit.windowSeconds && row.attempt_count + 1 >= limit.maxAttempts
 }

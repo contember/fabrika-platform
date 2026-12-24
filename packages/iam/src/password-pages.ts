@@ -17,6 +17,8 @@ export interface LoginPageEmail {
 	readonly known: string | null
 	/** The address the person typed is none. */
 	readonly invalidAddress?: boolean
+	/** What they said of this computer with it. */
+	readonly notMyComputer?: boolean
 }
 
 export function loginPage(input: {
@@ -113,6 +115,7 @@ function emailSection(
 			fields: requestFields(destination, null, false),
 			label: text.submit,
 			emailLabel: pages.email,
+			notMyComputer: email.notMyComputer === true,
 		})
 	}
 	const other = `${page}&${OTHER_ADDRESS_PARAM}=1${localeQuery(input.presentation).replace('?', '&')}`

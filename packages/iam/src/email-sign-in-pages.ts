@@ -1,6 +1,6 @@
 import { type AppPresentation, appQuery, localeQuery } from './app-presentation'
-import { catalogFor, type PageText } from './catalog'
-import { emailRequestForm, type EmailSignInDestination, type RequestedAddress, requestFields } from './email-sign-in-form'
+import { catalogFor } from './catalog'
+import { emailRequestForm, type EmailSignInDestination, notMyComputerBox, type RequestedAddress, requestFields } from './email-sign-in-form'
 import { escapeHtml } from './html'
 import { htmlPage } from './password-pages'
 
@@ -104,6 +104,8 @@ export function emailInvalidLinkPage(input: {
 	readonly presentation: AppPresentation
 	readonly destination: EmailSignInDestination
 	readonly address: RequestedAddress | null
+	/** What the person said of this computer already: the box is theirs to change. */
+	readonly notMyComputer: boolean
 }): Response {
 	const { presentation } = input
 	const pages = catalogFor(presentation.locale).pages
@@ -119,6 +121,7 @@ export function emailInvalidLinkPage(input: {
 				presentation,
 				fields: requestFields(input.destination, input.address, false),
 				label: text.requestNew,
+				notMyComputer: input.notMyComputer,
 				...(input.address === null ? { emailLabel: pages.email } : {}),
 			})
 		}`,
@@ -128,8 +131,4 @@ export function emailInvalidLinkPage(input: {
 
 function alert(value: string): string {
 	return `<p role="alert" class="error">${escapeHtml(value)}</p>`
-}
-
-function notMyComputerBox(text: PageText['emailSignIn']): string {
-	return `<label class="choice"><input type="checkbox" name="ephemeral" value="1">${escapeHtml(text.notMyComputer)}</label>`
 }

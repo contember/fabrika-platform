@@ -132,9 +132,11 @@ An application words the message as `signIn` in its `mail` ([below](#language-an
 | messages of the installation     | 1000 in 15 minutes                                |
 | codes tried                      | 5 for one message, 20 in 24 hours for one address |
 
-Over a limit the page is the same and no message goes out; the last one sent still works. A browser the person signed in
-with before has limits of its own, so strangers who use up an address' limits do not lock its owner out of it. Used-up
-codes never close the link. Refused codes count towards the unusual sign-in activity an administrator sees.
+Over a limit the page is the same and no message goes out; the last one sent still works. The refusal lasts 15 minutes
+from the first refused request, however often the person asks meanwhile, and a day's limit then refuses until its day is
+over. A browser the person signed in with before has limits of its own, so strangers who use up an address' limits do
+not lock its owner out of it. Used-up codes never close the link. Refused codes count towards the unusual sign-in
+activity an administrator sees.
 
 ### How long it lasts
 

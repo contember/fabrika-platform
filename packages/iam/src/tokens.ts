@@ -155,17 +155,24 @@ export async function mintToken(services: Services, env: MintEnv, input: MintTok
 }
 
 /**
- * The write a visit asks for, or null when it asks for none: only a mail sign-in's session moves its end, and only when its
- * last recorded visit is stale (`emailSessionSlideSeconds`), so a day of work writes once. The end never passes
- * `EMAIL_SESSION_CAP_SECONDS` after the sign-in. Losing the write loses nothing: the next token tries again.
+ * The write a visit asks for, or null when it asks for none. Only a mail sign-in on the person's own computer moves its
+ * end, and only when its last recorded visit is stale (`emailSessionSlideSeconds`), so a day of work writes once. An
+ * application's new session also moves an end it took over from a login not visited for longer than that: it may have
+ * hours left. The end never passes `EMAIL_SESSION_CAP_SECONDS` after the sign-in. Losing the write loses nothing: the next
+ * token tries again.
  */
 function recordVisit(services: Services, session: SignedInSessionRow, now: number): (() => Promise<void>) | null {
 	const { email } = services.config.authentication
-	const usedBefore = now - emailSessionSlideSeconds(email)
-	if (session.authentication_method !== 'email' || (session.last_used_at ?? session.created_at) > usedBefore) return null
+	if (session.authentication_method !== 'email' || session.ephemeral === 1) return null
+	const stale = emailSessionSlideSeconds(email)
 	const expiresAt = Math.min(now + email.sessionSeconds, session.signed_in_at + EMAIL_SESSION_CAP_SECONDS)
+	const usedBefore = now - stale
+	const endsBefore = expiresAt - stale
+	if ((session.last_used_at ?? session.created_at) > usedBefore && session.expires_at > endsBefore) return null
 	const ids = session.parent_session_id === null ? [session.id] : [session.id, session.parent_session_id]
-	return () => services.repositories.sessions.slideSessions({ ids, expiresAt, usedBefore, now })
+	return async () => {
+		await services.repositories.sessions.slideSessions({ ids, expiresAt, usedBefore, endsBefore, now })
+	}
 }
 
 /** What a terminal brings to a session on it at one application: its ceiling and its own grants there. */

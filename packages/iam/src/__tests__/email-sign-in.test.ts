@@ -232,6 +232,11 @@ for (const engine of mailEngines('email-sign-in.test.ts')) {
 					const byCode = await browser.send('/auth/email/code', { app: APP, redirect, email: person.email, code: mail.code })
 					expect(byCode.headers.get('Location')).toBe(`${APP_ORIGIN}/`)
 				}
+				// Two tabs: a code lands where the tab it was typed into was going, which is the only origin that page may go to.
+				const { person, browser } = await mailed(world)
+				await browser.ask(person.email, { redirect: `${APP_ORIGIN}/second` })
+				const { code } = readMail(world.outbox.to(person.email).at(-1))
+				expect((await browser.enterCode(person.email, code)).headers.get('Location')).toBe(RETURN_URL)
 				// An origin the application no longer registers by the time the link is used.
 				const { mail } = await mailed(world)
 				await world.repositories.handoff.setReturnOrigins(APP, ['https://moved.example.test'])
@@ -392,6 +397,16 @@ for (const engine of mailEngines('email-sign-in.test.ts')) {
 				expect(world.outbox.to(burst.email)).toHaveLength(5)
 			})
 
+			test('asking while refused does not make the refusal longer', async () => {
+				const world = await mailWorld(engine)
+				const person = await world.person()
+				for (const minute of [0, 1, 2, 3, 4, 10, 16]) await later(minute * MINUTE, () => world.browser().ask(person.email))
+				expect(world.outbox.to(person.email)).toHaveLength(5)
+				// The sixth request closed the address until the twenty-fifth minute, and nothing asked since moves that.
+				await later(26 * MINUTE, () => world.browser().ask(person.email))
+				expect(world.outbox.to(person.email)).toHaveLength(6)
+			})
+
 			test('an address gets twenty mails in a day', async () => {
 				const world = await mailWorld(engine)
 				const person = await world.person()
@@ -428,9 +443,14 @@ for (const engine of mailEngines('email-sign-in.test.ts')) {
 				try {
 					await world.browser().ask(person.email)
 					expect(world.outbox.to(person.email)).toHaveLength(2)
-					// The thousandth went out. The next one is the first the installation does not send.
-					await world.browser().ask(person.email)
-					expect(world.outbox.to(person.email)).toHaveLength(2)
+					// The thousandth went out. The next one is the first the installation does not send, and it ends no earlier mail.
+					const other = await world.person()
+					const waiting = world.browser()
+					await world.db.prepare('UPDATE password_login_throttles SET attempt_count = 999 WHERE login_key_hash = ?').bind(key).run()
+					await waiting.ask(other.email)
+					await waiting.ask(other.email)
+					expect(world.outbox.to(other.email)).toHaveLength(1)
+					expect(signedIn(await waiting.open(readMail(world.outbox.to(other.email).at(-1)).token))).toBe(true)
 					await browser.ask(person.email)
 					expect(world.outbox.to(person.email)).toHaveLength(3)
 				} finally {
