@@ -85,8 +85,11 @@ password, and it is off by default.
 | `FABRIKA_IAM_EMAIL_SIGN_IN_FOR`     | `external` | `everyone` includes people of the organization.                                                            |
 | `FABRIKA_IAM_EMAIL_SESSION_DAYS`    | `90`       | How long a session lasts after the person's last visit, 1 to 365 whole days.                               |
 
-They are set where `FABRIKA_IAM_OIDC_SESSION_HOURS` is (above): on Zerops as variables of the `iam` service, on
-Cloudflare as deploy variables of IAM's Worker. IAM reads them at boot, and a value it does not know fails the boot.
+A new installation gets it from `--auth-methods`: `password,email`, `oidc,email` or `oidc,password,email`. `email` alone is
+refused, and so is `email` without a mail provider. The other two variables have no flag. On an installation that runs, they
+are set where `FABRIKA_IAM_OIDC_SESSION_HOURS` is (above): on Zerops as variables of the `iam` service, on Cloudflare in the
+installation's GitHub Environment, by running `platform init` again or by hand, once its workflow is of this release. IAM
+reads them at boot, and a value it does not know fails the boot.
 
 Turning the method on lets nobody in by itself. Each person needs a permission of their own
 (`principals.email_sign_in_at`), as with a password. A person an [invitation](#an-invitation-that-creates-its-principal)
@@ -94,6 +97,23 @@ creates while the method is on has it. Turning the method off, or narrowing it t
 opened at their next use; the permissions stay for when it is on again. A person loses the permission, with their
 sign-ins by mail and the messages still open, when the identity provider moves them to another mailbox and when they are
 promoted from external to internal.
+
+### What an administrator does
+
+- **Settings → Sign-in by e-mail** says whether the method is on, for whom and for how long, how many people may use it,
+  and lets every external person use it at once. The administrator confirms how many there are; if the number changed
+  meanwhile, nobody gets it and the page asks again. It is an installation administrator's.
+- **A person's Sign-in tab** allows the method and withdraws it. Withdrawing ends the person's sign-ins of this method,
+  their application sessions, the messages still open and a sign-in that waits for its second factor, and nothing else.
+  Allowing it again revives none of them. It works with the method off too. Inviting a person can allow it from the
+  start.
+- **"Send sign-in link"** mails a person a link nobody asked for, 5 in 15 minutes to one person. It works like the one they
+  ask for, without a code, because no browser waits for one. It lands in an application the person has access to, or in the
+  console. A newer one ends the one before; opened too late, it offers a new message.
+
+An administrator of one application's people does this for the people they administer. The administration API has the same as
+`emailSignIn.get`, `enable`, `disable`, `send` and `enableExternals`; each change and each mail is in the audit log
+(`iam.email_sign_in.*`).
 
 ### What the person sees
 
