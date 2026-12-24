@@ -251,6 +251,11 @@ describe('the scheduler, on a clock the test moves', () => {
 		expect(await printed(2, 'every')).toEqual(['cron every failed 0.0 s: handler_failed', 'cron every failed 0.0 s: handler_failed'])
 		every.result = OK
 		expect(await printed(1, 'every')).toEqual(['cron every ok 0.0 s'])
+		expect(await printed(3, 'every')).toEqual(['cron every ok 0.0 s', 'cron every ok 0.0 s (further successful runs are not printed)'])
+		every.result = { status: 'skipped' }
+		expect(await printed(2, 'every')).toEqual(['cron every skipped: another run holds its lease'])
+		every.result = OK
+		expect(await printed(1, 'every')).toEqual(['cron every ok 0.0 s'])
 		expect(await printed(10, 'hourly')).toHaveLength(5)
 	})
 
@@ -510,17 +515,17 @@ test('SIGINT while a job runs ends the process within six seconds, though the jo
 	expect(dev.output()).toContain('cron deaf cancelled')
 	expect(code).toBe(0)
 	expect(took).toBeGreaterThan(4_500)
-	expect(took).toBeLessThan(6_500)
+	expect(took).toBeLessThan(6_000)
 })
 
-test('what else still runs at SIGINT, such as a kicked job, gets its time with the schedules and without them', async () => {
+test('a process with work of its own left at SIGINT is not cut short, with the schedules and without them', async () => {
 	const root = onSqlite()
-	const atStop = "setTimeout(() => console.error('the kicked run ended'), 1_500)"
+	const atStop = "setTimeout(() => console.error('the work ended'), 1_500)"
 	for (const [arg, ready] of [['--cron=every', 'cron every ok'], ['--no-cron', 'stop with Ctrl-C']] as const) {
 		using dev = command(root, [arg], { atStop })
 		await until('the server', () => dev.output().includes(ready))
 		const { code, took } = await dev.interrupt()
-		expect([arg, code, dev.output().includes('the kicked run ended')]).toEqual([arg, 0, true])
+		expect([arg, code, dev.output().includes('the work ended')]).toEqual([arg, 0, true])
 		expect(took).toBeLessThan(5_000)
 	}
 })
@@ -541,7 +546,7 @@ test.skipIf(url === '')('SIGINT ends the process in time though the drop of its 
 			const { code, took } = await dev.interrupt()
 			expect(code).toBe(0)
 			expect(took).toBeGreaterThan(5_000)
-			expect(took).toBeLessThan(6_500)
+			expect(took).toBeLessThan(6_000)
 		})
 		const next = await testDatabase({ migrations: join(FIXTURE, 'db', 'migrations'), label: 'app-dev-cron.test.ts' })
 		await next?.close()

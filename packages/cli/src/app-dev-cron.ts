@@ -63,6 +63,7 @@ export function startCron({ jobs, clock, print }: CronOptions): Cron {
 	const successes = new Map<string, number>()
 
 	const skipped = (job: DevCronJob, why: string): void => {
+		successes.set(job.name, 0)
 		if (skipPrinted.has(job.name)) return
 		skipPrinted.add(job.name)
 		print(`cron ${job.name} skipped: ${why}`)

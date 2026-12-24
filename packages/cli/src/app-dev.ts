@@ -86,7 +86,7 @@ const TOOLBAR_PATH = '/__fabrika/dev/toolbar.js'
 const CHOICE_COOKIE = 'fabrika-dev-as'
 const MAX_SCOPE_VALUE = 200
 /** With schedules on, the process ends this long after its stop signal: longer than `startCron` waits for its jobs. */
-const STOP_LIMIT_MS = 5_900
+const STOP_LIMIT_MS = 5_700
 /** With schedules on, the application's connections: two for its pages, as without, and for each of two jobs its own and its cancellation's. */
 const CRON_CONNECTIONS = 6
 
