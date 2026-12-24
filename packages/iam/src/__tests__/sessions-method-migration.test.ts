@@ -8,7 +8,7 @@
 import type { SqlDatabase } from '@fabrika/platform'
 import { Database } from 'bun:sqlite'
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
-import { applyMigrations } from '../node/migrate'
+import { applyMigrations, postgresMigrations } from '../node/migrate'
 import { TestSqlDatabase } from './helpers/harness'
 import { allMigrations, migrationsBefore, migrationStatements } from './helpers/migrations'
 import { createPostgres, hasPostgres, type PostgresFixture, skipReason } from './helpers/postgres'
@@ -345,7 +345,8 @@ describe.skipIf(!hasPostgres)('0059 on an existing Postgres installation', () =>
 		const db = database()
 		await seed(db)
 		const before = await rowsOf(db)
-		expect(await applyMigrations(db)).toEqual([FIRST, REBUILD])
+		// Up to this one: what a later migration does to these tables is that migration's to test.
+		expect(await applyMigrations(db, postgresMigrations().filter(({ name }) => name <= REBUILD))).toEqual([FIRST, REBUILD])
 		expect(await rowsOf(db)).toEqual(upgraded(before))
 		await acceptsAnOlderRelease(db)
 		await checksShapes(db)
