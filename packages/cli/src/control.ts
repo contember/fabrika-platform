@@ -163,7 +163,12 @@ Hyperdrive gets \`FABRIKA_SUSPENDED\` on its Worker instead, and the command ret
 stops a Zerops service, nor revokes a key. Repeating either is a retry.
 
 \`apps environments delete\` deletes an environment's registration: its settings, the keys and credentials the
-platform handed it, its list of backups. It deletes nothing at the provider. On Zerops the environment reserves the
+platform handed it, its list of backups. Of what the provider holds it deletes only a credential the platform wrote
+there: on Cloudflare, an environment on Postgres loses its Hyperdrive config, which holds the runtime role's password,
+and only once its Workers are gone; while one still exists the delete is refused with the \`wrangler delete\` to run
+first. The delete prints a \`removed\` line per resource it deleted and a \`kept\` line per one it left (the database's
+schema and roles, which it never touches). It deletes no Worker and no service, and is refused while a deploy of the
+environment holds it or still runs. On Zerops the environment reserves the
 names of its services; the delete first asks the provider whether each one still exists, then releases the names and
 deletes in one step, and prints one \`released\` line per name, then \`deleted\`. While any still exists it is refused,
 naming it: delete it at the provider first. Only for an environment holding such names, a read-back that fails or a run
