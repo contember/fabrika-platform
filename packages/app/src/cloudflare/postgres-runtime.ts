@@ -116,6 +116,9 @@ export function connectHyperdrive(connectionString: string, max: number = HYPERD
  * - One attempt per alarm. The alarm takes the lease of one due job and leaves every other due job's wake as it is; the
  *   arm then finds that wake due and sets the alarm to now, so the next alarm, an invocation with its own connections,
  *   takes the next job. A long job holds back no other: each runs in the alarm that took it.
+ *
+ * Hyperdrive's origin connection limit has to hold the three at once: below 15 a run can wait for a slot it holds itself
+ * (`docs/reference/cloudflare-platform.md`, "Hyperdrive").
  */
 export const JOB_CONTROL_CONNECTIONS = 1
 export const JOB_ATTEMPT_CONNECTIONS = 2

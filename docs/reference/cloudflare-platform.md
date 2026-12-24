@@ -167,6 +167,8 @@ PostgreSQL 18 cluster with 25 connection slots.
     guessed offline from any one derived password; below 16 characters the check that keeps it out of the Worker's
     variables (`holdsProvisioningCredential`) would not catch it inside a longer value either. Give the provisioning
     role a long random password. Zerops generates its own and checks none.
+- **Connection slots** on the server: at least 15 for Hyperdrive per environment, and some for the deploy. Set the
+  config's limit after the first deploy (Hyperdrive's origin connection limit, under "Hyperdrive" below).
 - **The account token** the installation deploys with needs the permission **Hyperdrive Edit** beside its Workers and
   R2 permissions. A token without it answers 403 on the configs' list.
 
@@ -497,18 +499,26 @@ A rotation needs the same: it cannot start while no slot logs in.
   transaction, so an attempt that shared connections with another could wait on it forever. Other due jobs stay due;
   the alarm arms at once and the next alarm, an invocation of its own, takes the next. 1 + 1 × 2 = 3
   (`JOB_*_CONNECTIONS`, `JOB_ATTEMPTS_PER_ALARM`, `packages/app/src/cloudflare/postgres-runtime.ts`).
-- **Hyperdrive's own pool may take more connections than a small server has.** A config the deploy creates has
-  Cloudflare's default `origin_connection_limit`, 60 on the account of the live run; its server had 25 slots, 3 of them
-  reserved. Two environments on that server filled it: the deploy then fails or warns with SQLSTATE 53300, and requests
-  that need another connection fail. Set the limit per config (`wrangler hyperdrive update <id>
-  --origin-connection-limit <n>`, at least 5), so that all environments of the server together stay below its
-  `max_connections` with some left for the deploy. A deploy never sends the limit, and its `PUT` left a limit of 5 as it
-  was (verified 2026-12-24). The limit is soft (Cloudflare's documentation). At 5, 50 callers at once for 40 s got no
-  error from the pool: the slowest answer took 7.3 s, and the rest were refused by the platform's own bound on anonymous
-  requests in flight.
-- **Hyperdrive keeps the sessions of a deleted config for a while.** In the live run 17 sessions stayed open for about
-  13 minutes after the config and its Worker were deleted, and held their slots until then. To free them at once, end
-  them with `pg_terminate_backend`; dropping the roles needs that too.
+- **Hyperdrive's origin connection limit: at least 15 per environment, and all of them together below the server's
+  slots.** A config the deploy creates has Cloudflare's default `origin_connection_limit`, 60 on the account of the live
+  run. A deploy never sends the limit, and its `PUT` left a lowered one as it was (verified 2026-12-24).
+  - _Too high for the server._ One with 25 slots, 6 of them reserved or the service's own, ran out under two environments
+    and the sessions of a deleted config: the deploy fails or warns with SQLSTATE 53300, and so do requests that need
+    another connection.
+  - _Too low for a job._ An event that holds a transaction and asks for a second connection can wait on itself: after 15 s
+    Hyperdrive refuses it with SQLSTATE 58000, "Timed out while waiting for an open slot in the pool". Measured with
+    postgres.js alone, one caller at a time, a transaction and one statement beside it: at a limit of 5 to 8, 24
+    of 169 calls stalled; at 10 to 20, none of 907. At 10, 8 of 91 stalled with eight callers at once. `prepare: true` and
+    `prepare: false` stalled alike. It behaves as if the limit were split into five pools and a connection waited in its
+    own (an inference; Cloudflare documents a soft limit and no split). A job run uses up to three connections at once
+    (above), hence 15. A run that stalls loses nothing: its lease expires and the job runs again.
+  - _Requests_ hold one connection each and only queue: at 5, 50 callers at once for 40 s got no error from the pool, and
+    the slowest answer took 7.3 s.
+
+  Set it once per config: `wrangler hyperdrive update <id> --origin-connection-limit <n>`. Backlog 335 has the deploy do it.
+- **Hyperdrive keeps the sessions of a deleted config for a while.** In the live runs they stayed open for up to 20
+  minutes after the config and its Worker were deleted, and held their slots until then. End them with
+  `pg_terminate_backend` before the runtime role is dropped: afterwards `pg_stat_activity` names no user for them.
 - **wrangler 4.170.0 accepts `hyperdrive: [{ binding, id }]` and `placement: { mode: 'smart' }`** in a generated
   `wrangler.jsonc` and bundles the `cloudflare-postgres` entry with postgres.js under the `workerd` condition. The live
   run deployed such a Worker, and its `/healthz` answered 200.

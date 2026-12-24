@@ -384,8 +384,8 @@ async function suspensionOnHyperdrive(
 	}
 }
 
-/** The least `origin_connection_limit` Cloudflare takes. */
-const LOWEST_CONNECTION_LIMIT = 5
+/** The least `origin_connection_limit` that holds a job run's three connections (`cloudflare-platform.md`, "Hyperdrive"). */
+const CONNECTION_LIMIT = 15
 
 describe.skipIf(live === null)('an application on Postgres through Hyperdrive, against a real account and cluster', () => {
 	const { accountId, apiToken, provisioningUrl, narrowToken } = live ?? { accountId: '', apiToken: '', provisioningUrl: '', narrowToken: '' }
@@ -472,7 +472,7 @@ describe.skipIf(live === null)('an application on Postgres through Hyperdrive, a
 			console.info(`hyperdrive.live: a new config's origin_connection_limit: ${String(limits(created))}`)
 			await cloudflareResult(api, "lowering the config's connection limit", `${configsUrl}/${id}`, {
 				method: 'PATCH',
-				json: { origin_connection_limit: LOWEST_CONNECTION_LIMIT },
+				json: { origin_connection_limit: CONNECTION_LIMIT },
 				codesOnly: true,
 				signal: signal(),
 			})
@@ -481,7 +481,7 @@ describe.skipIf(live === null)('an application on Postgres through Hyperdrive, a
 			const read = await cloudflareResult(api, 'reading the config', `${configsUrl}/${id}`, { method: 'GET', codesOnly: true, signal: signal() })
 			console.info(`hyperdrive.live: the read-back carries ${JSON.stringify(Object.keys(field(read, 'origin') ?? {}).sort())} of its origin`)
 			expect(field(field(read, 'origin'), 'password')).toBeUndefined()
-			expect(limits(read)).toBe(LOWEST_CONNECTION_LIMIT)
+			expect(limits(read)).toBe(CONNECTION_LIMIT)
 			// The deploy reads which runtime slot the config holds from the read-back's user.
 			expect(await hyperdriveConfigUser(api, { id, name }, signal())).toBe(origin.user)
 			// The leg from Hyperdrive to the origin: the deploy sends no TLS setting, so this is Cloudflare's default. `mtls`
