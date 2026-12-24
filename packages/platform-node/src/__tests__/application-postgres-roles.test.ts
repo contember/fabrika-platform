@@ -566,6 +566,47 @@ describe.skipIf(!hasPostgres)('the application role family', () => {
 					expect([...await as(superuserUrl, (sql) => sql.unsafe('SELECT to_regclass($1) AS more', [`${roles.schema}.more`]))]).toEqual([{ more: null }])
 				})
 
+				test('a login disabled while the provisioning waits for the migration lock is not turned on again', async () => {
+					const appId = scopedApp()
+					const roles = environmentDatabaseRoles(appId, SCOPE)
+					const key = applicationMigrationLockKey(appId)
+					const input = {
+						provisioningUrl: provisioner.url(),
+						provisioningSecret: 'DATABASE_URL',
+						appId,
+						environment,
+						roleScope: SCOPE,
+						firstProvisioning: true,
+						migrationsDirectory: bundle({ '20261011120000_init.sql': NOTES[0]?.sql ?? '' }),
+						runtimePassword: 'keep' as const,
+					}
+					await provisionApplicationDatabase(input)
+					const rotation = { ...input, provisioningUrl: await rotatedProvisioner(roles), firstProvisioning: false, pooledRole: roles.runtime }
+					const holder = new SQL(superuserUrl, { max: 1 })
+					try {
+						await holder.unsafe(`SELECT pg_advisory_lock(${key})`)
+						const deploy = provisionApplicationDatabase(rotation).then(() => 'provisioned', (error: unknown) => String(error))
+						// It chooses the slot before it asks for the lock, so once it waits, the choice is made.
+						const waiting = async () =>
+							(await as(
+								superuserUrl,
+								(sql) => sql.unsafe("SELECT 1 FROM pg_locks WHERE locktype = 'advisory' AND NOT granted AND objid = $1::bigint::oid", [key % 2 ** 32]),
+							))
+								.length > 0
+						for (let tries = 0; tries < 200 && !(await waiting()); tries++) await Bun.sleep(20)
+						await as(superuserUrl, (sql) => sql.unsafe(`ALTER ROLE ${roles.runtime} NOLOGIN`))
+						await holder.unsafe(`SELECT pg_advisory_unlock(${key})`)
+						expect(await deploy).toContain(`${roles.runtime} could log in when this provisioning started and may not any more`)
+					} finally {
+						await holder.close()
+					}
+					const logins = await as(
+						superuserUrl,
+						(sql) => sql.unsafe('SELECT rolname FROM pg_roles WHERE rolcanlogin AND rolname IN ($1, $2)', [roles.runtime, roles.standby]),
+					)
+					expect([...logins]).toEqual([])
+				})
+
 				test('a rotated credential moves to the other slot with the same grants, leaves the pooled slot logging in until it is retired, and converges on retry', async () => {
 					const appId = scopedApp()
 					const roles = environmentDatabaseRoles(appId, SCOPE)

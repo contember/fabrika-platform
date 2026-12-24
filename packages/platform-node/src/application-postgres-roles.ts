@@ -98,6 +98,12 @@ export interface PostgresRoleProvisioningOptions {
 	 * prepared (`isPreparedSlot`) in the transaction that lets it log in. Only a family with a standby slot has the mark.
 	 */
 	readonly prepared?: boolean
+	/**
+	 * The runtime slots the caller saw log in when it chose `roles.runtime`, before the migration lock. One that may not
+	 * log in any more under the lock was cut off meanwhile: refused before any role is touched, because the pooler written
+	 * over either slot would bring the environment back to its data.
+	 */
+	readonly sawLogin?: readonly string[]
 }
 
 /** A marker component: letters, digits, `.`, `_` and `-`, so the comment needs no quoting and reads unambiguously. */
@@ -294,7 +300,19 @@ export async function provisionPostgresRoles(
 			)
 		}
 		// Before any role is touched: a foreign schema or a role another database uses is refused, and nothing changes.
-		const { schema } = await inspectSchemaAndRoles(admin, roles, options.environment)
+		const { schema, runtime, standby } = await inspectSchemaAndRoles(admin, roles, options.environment)
+		const loggingIn = [
+			...(runtime?.login === true ? [roles.runtime] : []),
+			...(standby?.login === true && roles.standby !== undefined ? [roles.standby] : []),
+		]
+		const cutOff = (options.sawLogin ?? []).filter((slot) => !loggingIn.includes(slot))
+		if (cutOff.length > 0) {
+			throw new PostgresMigrationError(
+				`${
+					cutOff.join(' and ')
+				} could log in when this provisioning started and may not any more: the login was disabled meanwhile, so nothing was changed`,
+			)
+		}
 		const database = await admin.prepare('SELECT quote_ident(current_database()) AS name').first<{ name: string }>()
 		if (database === null) throw new PostgresMigrationError('the provisioning session names no current database')
 		// The runtime slot first and the migration role last: a provisioning interrupted after it set a rotated runtime
@@ -312,14 +330,14 @@ export async function provisionPostgresRoles(
 				// says where the pooler is (`retirePostgresStandby`), so it goes before the write that could make it wrong.
 				else await admin.prepare(`COMMENT ON ROLE ${role} IS NULL`).run()
 			} else if (!keeps || options.prepared === true) {
-				const login = keeps ? 'LOGIN' : `LOGIN PASSWORD '${scramVerifier(derivedPassword(password, role))}'`
-				const written = admin.prepare(exists === null ? `CREATE ROLE ${role} NOINHERIT ${login}` : `ALTER ROLE ${role} WITH ${login}`)
+				const login = `LOGIN PASSWORD '${scramVerifier(derivedPassword(password, role))}'`
+				const written = keeps ? [] : [admin.prepare(exists === null ? `CREATE ROLE ${role} NOINHERIT ${login}` : `ALTER ROLE ${role} WITH ${login}`)]
 				// The runtime slot the pooler moves to: no record of an earlier move vouches for it (`retirePostgresStandby`), and the
 				// mark says the pooler is not on it yet. In one transaction with the password: a retry finds the slot logging in and
 				// keeps it, so a crash between the two would lose the mark.
 				const note = options.prepared === true ? `'${PREPARED_SLOT}'` : 'NULL'
 				await admin.batch(
-					role === roles.runtime && roles.standby !== undefined ? [written, admin.prepare(`COMMENT ON ROLE ${role} IS ${note}`)] : [written],
+					role === roles.runtime && roles.standby !== undefined ? [...written, admin.prepare(`COMMENT ON ROLE ${role} IS ${note}`)] : written,
 				)
 			}
 			// A role may set its own session defaults, for every database (`ALTER ROLE CURRENT_USER SET …`) or for this one

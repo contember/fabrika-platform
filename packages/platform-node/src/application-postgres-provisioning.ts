@@ -256,7 +256,16 @@ export async function provisionApplicationDatabase(input: ProvisionApplicationDa
 	}
 	const slot: SlotChoice = input.runtimePassword === 'keep'
 		? await chooseRuntimeSlot(connect, input.provisioningUrl, migrations.roles, environment, retire, input.pooledRole)
-		: { state: 'chosen', active: migrations.roles.runtime, password: 'reset', rotated: false, moves: false, retired: null, standbyLogsIn: false }
+		: {
+			state: 'chosen',
+			active: migrations.roles.runtime,
+			password: 'reset',
+			rotated: false,
+			moves: false,
+			retired: null,
+			standbyLogsIn: false,
+			sawLogin: [],
+		}
 	if (slot.state === 'refused') return slot
 	input.signal?.throwIfAborted()
 	let retired = slot.retired
@@ -270,6 +279,7 @@ export async function provisionApplicationDatabase(input: ProvisionApplicationDa
 		environment,
 		runtimePassword: slot.password,
 		prepared: slot.moves,
+		sawLogin: slot.sawLogin.filter((name) => name !== retired),
 		connect,
 		runtimeRole: slot.active,
 		...(input.signal === undefined ? {} : { signal: input.signal }),
@@ -297,6 +307,8 @@ type SlotChoice =
 		readonly retired: string | null
 		/** The slot not chosen may still log in. */
 		readonly standbyLogsIn: boolean
+		/** The slots that could log in at the choice, which the provisioning checks again under the lock. */
+		readonly sawLogin: readonly string[]
 	}
 	| Extract<ProvisionedApplicationDatabase, { state: 'refused' }>
 
@@ -366,22 +378,40 @@ async function chooseRuntimeSlot(
 	const cutOff = slots.filter((slot) => slot.state?.login === false && holds(slot))
 	if (cutOff.length > 0) return { state: 'refused', reason: 'login-disabled', roles: cutOff.map((slot) => slot.name) }
 	const login = slots.filter((slot) => slot.state?.login === true)
+	const names = login.map((slot) => slot.name)
 	// The pooler's own slot first: an ordinary deploy leaves it there, even if the other slot has this credential's password too.
 	for (const slot of [...login.filter((candidate) => candidate.name === pooled), ...login.filter((candidate) => candidate.name !== pooled)]) {
 		if (await logsIn(connect(postgresRoleUrl(provisioningUrl, slot.name)), slot.name)) {
 			const moves = pooled !== undefined && slot.name !== pooled
-			return { state: 'chosen', active: slot.name, password: 'keep', rotated: false, moves, retired: null, standbyLogsIn: login.length > 1 }
+			return {
+				state: 'chosen',
+				active: slot.name,
+				password: 'keep',
+				rotated: false,
+				moves,
+				retired: null,
+				standbyLogsIn: login.length > 1,
+				sawLogin: names,
+			}
 		}
 	}
 	if (login.length === 0) {
 		const existing = slots.filter((slot) => slot.state !== null).map((slot) => slot.name)
 		// No runtime role at all (dropped, or another database): it is created with its derived password, as the first time.
 		if (existing.length === 0) {
-			return { state: 'chosen', active: roles.runtime, password: 'reset', rotated: false, moves: false, retired: null, standbyLogsIn: false }
+			return {
+				state: 'chosen',
+				active: roles.runtime,
+				password: 'reset',
+				rotated: false,
+				moves: false,
+				retired: null,
+				standbyLogsIn: false,
+				sawLogin: [],
+			}
 		}
 		return { state: 'refused', reason: 'login-disabled', roles: existing }
 	}
-	const names = login.map((slot) => slot.name)
 	if (found.migration?.login === true && (await logsIn(connect(postgresRoleUrl(provisioningUrl, roles.migration)), roles.migration))) {
 		// The last deploy used this credential. If it prepared a slot the pooler is not on, the pooler's own slot still has the
 		// credential before it, so its login says nothing. Without the pooler's word only a disabled slot tells: one that may
@@ -397,7 +427,7 @@ async function chooseRuntimeSlot(
 	}
 	const next = slots.find((slot) => slot.state?.login !== true)
 	if (next !== undefined) {
-		return { state: 'chosen', active: next.name, password: 'reset', rotated: true, moves: true, retired: null, standbyLogsIn: true }
+		return { state: 'chosen', active: next.name, password: 'reset', rotated: true, moves: true, retired: null, standbyLogsIn: true, sawLogin: names }
 	}
 	// Both slots log in, neither with the current credential: a rotation before this one has not been retired. The deploy
 	// that moved the pooler, after its write, recorded the move on the slot it moved to; a rotation and every write of
@@ -425,6 +455,7 @@ async function chooseRuntimeSlot(
 		moves: true,
 		retired: retirement.state === 'retired' ? retirement.role : null,
 		standbyLogsIn: true,
+		sawLogin: [holder.name],
 	}
 }
 
