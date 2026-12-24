@@ -11,8 +11,15 @@ export {
 } from './admin'
 export {
 	AUTH_METHODS_FLAG,
+	AUTH_METHODS_SYNTAX,
 	type AuthMethods,
 	checkedOidcIssuer,
+	EMAIL_SESSION_DAYS_VARIABLE,
+	EMAIL_SIGN_IN_ENABLED_VARIABLE,
+	EMAIL_SIGN_IN_FOR_VARIABLE,
+	EMAIL_SIGN_IN_HELP,
+	type EmailSignInSettings,
+	emailSignInVariables,
 	OIDC_CLIENT_ID_FLAG,
 	OIDC_CLIENT_ID_INPUT,
 	OIDC_CLIENT_SECRET_INPUT,
@@ -22,6 +29,7 @@ export {
 	readAuthMethods,
 	readInstallationAuthentication,
 	refuseFlags,
+	requireMailForEmailSignIn,
 } from './auth-methods'
 export { CHECKOUT_FLAG, sidecarCheckoutDir } from './checkout'
 export { type Confirmations, confirmations, UNATTENDED_FLAG } from './confirmations'

@@ -28,7 +28,11 @@ const choices: GcpInstallationChoices = {
 	environment: 'prod',
 	hosts: { iam: 'id.example.com', control: 'fabrika.example.com', operations: 'ops.example.com' },
 	mcp: false,
-	authentication: { passwordEnabled: true, oidc: { issuer: 'https://sso.example.com', clientId: 'fabrika', clientSecret: 'oidc-secret' } },
+	authentication: {
+		passwordEnabled: true,
+		oidc: { issuer: 'https://sso.example.com', clientId: 'fabrika', clientSecret: 'oidc-secret' },
+		emailSignIn: { audience: 'everyone', sessionDays: 30 },
+	},
 	email,
 }
 

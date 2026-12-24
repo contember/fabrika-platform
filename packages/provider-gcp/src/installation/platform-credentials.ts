@@ -83,10 +83,11 @@ export interface GcpPlatformCredentials {
 
 const TEXT = z.string().min(1)
 const oidcSchema = z.strictObject({ issuer: TEXT, clientId: TEXT, clientSecret: TEXT })
+const emailSignIn = z.strictObject({ audience: z.enum(['external', 'everyone']).optional(), sessionDays: z.number().int().optional() }).optional()
 const authenticationSchema = z.union([
-	z.strictObject({ passwordEnabled: z.literal(false), oidc: oidcSchema }),
-	z.strictObject({ passwordEnabled: z.literal(true), oidc: oidcSchema }),
-	z.strictObject({ passwordEnabled: z.literal(true) }),
+	z.strictObject({ passwordEnabled: z.literal(false), oidc: oidcSchema, emailSignIn }),
+	z.strictObject({ passwordEnabled: z.literal(true), oidc: oidcSchema, emailSignIn }),
+	z.strictObject({ passwordEnabled: z.literal(true), emailSignIn }),
 ])
 const emailSchema = z.union([
 	z.strictObject({ kind: z.literal('none') }),

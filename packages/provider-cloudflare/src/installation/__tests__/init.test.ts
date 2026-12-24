@@ -95,7 +95,7 @@ describe('Cloudflare init arguments', () => {
 		const withoutEmail = REQUIRED.filter((arg) => !arg.startsWith('--email-provider'))
 		expect(() => parse(withoutEmail)).toThrow('--email-provider=<value> or FABRIKA_EMAIL_PROVIDER is required')
 		const withoutAuth = REQUIRED.filter((arg) => !arg.startsWith('--auth-methods'))
-		expect(() => parse(withoutAuth)).toThrow('--auth-methods=<oidc|password|oidc,password> or FABRIKA_IAM_OIDC_ENABLED')
+		expect(() => parse(withoutAuth)).toThrow('--auth-methods=<oidc|password|oidc,password[,email]> or FABRIKA_IAM_OIDC_ENABLED')
 	})
 
 	test('credentials come from the environment only', () => {
@@ -130,6 +130,15 @@ describe('Cloudflare init arguments', () => {
 		expect(() => parse(withoutAuth, { ...CREDENTIALS, FABRIKA_IAM_OIDC_ENABLED: 'true' })).toThrow('must be configured together')
 		expect(() => parse(withoutAuth, { ...CREDENTIALS, FABRIKA_IAM_OIDC_ENABLED: 'false', FABRIKA_IAM_PASSWORD_ENABLED: 'false' }))
 			.toThrow('At least one IAM authentication method must be enabled')
+	})
+
+	test('signing in by e-mail stands beside another method, with a provider for its mail, and the repeated command keeps it', () => {
+		expect(() => parse(required('--auth-methods=password,email'))).toThrow('needs an email provider')
+		expect(() => parse(required('--auth-methods=email'))).toThrow('does not stand alone')
+		const withMail = [...required('--auth-methods=password,email', '--email-provider=resend'), '--email-from=auth@example.com']
+		const input = parse(withMail, { ...CREDENTIALS, FABRIKA_EMAIL_RESEND_API_KEY: 're_key' })
+		expect(input.emailSignIn).toEqual({})
+		expect(rerunCommand(input, 'cf-account')).toContain('--auth-methods=password,email ')
 	})
 
 	test('OIDC defaults to the placeholder client, and a real client needs its secret from the environment', () => {
@@ -349,6 +358,7 @@ describe('Cloudflare init flow', () => {
 			FABRIKA_IAM_HOSTNAME: 'iam.example.com',
 			FABRIKA_IAM_OIDC_ENABLED: 'false',
 			FABRIKA_IAM_PASSWORD_ENABLED: 'true',
+			FABRIKA_IAM_EMAIL_SIGN_IN_ENABLED: 'false',
 			FABRIKA_EMAIL_PROVIDER: 'none',
 			FABRIKA_IAM_BOOTSTRAP_ADMINS: '["ops@example.com"]',
 			FABRIKA_CLOUDFLARE_NAMES: 'fabrika',
@@ -398,7 +408,7 @@ describe('Cloudflare init flow', () => {
 	test('OIDC, password and Resend together write every variable and secret they need', async () => {
 		const input = parse(
 			required(
-				'--auth-methods=oidc,password',
+				'--auth-methods=oidc,password,email',
 				'--email-provider=resend',
 				'--oidc-issuer=https://sso.example.com',
 				'--oidc-client-id=client-1',
@@ -406,10 +416,16 @@ describe('Cloudflare init flow', () => {
 				'--email-from=Fabrika <auth@example.com>',
 				'--admins=ops@example.com',
 			),
-			{ ...CREDENTIALS, FABRIKA_IAM_OIDC_CLIENT_SECRET: 'oidc-secret', FABRIKA_EMAIL_RESEND_API_KEY: 're_key' },
+			{
+				...CREDENTIALS,
+				FABRIKA_IAM_OIDC_CLIENT_SECRET: 'oidc-secret',
+				FABRIKA_EMAIL_RESEND_API_KEY: 're_key',
+				FABRIKA_IAM_EMAIL_SIGN_IN_FOR: 'everyone',
+			},
 		)
 		const { recorded, collaborators } = recorder({})
-		const { output } = await withEnvFile(() => runInit(input, collaborators))
+		const { output, persisted } = await withEnvFile(() => runInit(input, collaborators))
+		expect(persisted).toMatchObject({ FABRIKA_IAM_EMAIL_SIGN_IN_ENABLED: 'true', FABRIKA_IAM_EMAIL_SIGN_IN_FOR: 'everyone' })
 
 		const environment = recorded.environments[0]
 		expect(environment?.vars).toEqual({
@@ -420,6 +436,8 @@ describe('Cloudflare init flow', () => {
 			FABRIKA_IAM_HOSTNAME: 'iam.example.com',
 			FABRIKA_IAM_OIDC_ENABLED: 'true',
 			FABRIKA_IAM_PASSWORD_ENABLED: 'true',
+			FABRIKA_IAM_EMAIL_SIGN_IN_ENABLED: 'true',
+			FABRIKA_IAM_EMAIL_SIGN_IN_FOR: 'everyone',
 			FABRIKA_EMAIL_PROVIDER: 'resend',
 			FABRIKA_IAM_OIDC_ISSUER: 'https://sso.example.com',
 			FABRIKA_IAM_OIDC_CLIENT_ID: 'client-1',

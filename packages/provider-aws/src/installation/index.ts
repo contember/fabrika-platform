@@ -2,9 +2,11 @@
 // `@fabrika/provider-aws/installation` through the open installation contract.
 
 import {
+	AUTH_METHODS_SYNTAX,
 	configureEnvironment,
 	confirmations,
 	describeArgument,
+	EMAIL_SIGN_IN_HELP,
 	ghRepoExists,
 	githubRepositoryIds,
 	registerPlatformApp,
@@ -106,9 +108,10 @@ The installation's choices (an install names each but the certificates; an upgra
                                     the migration from own to shared (ADR-0095)
                                     An earlier install keeps the trail it has
 
-Install only: --auth-methods=<oidc|password|oidc,password> (password unless named), --oidc-issuer and
+Install only: --auth-methods=<${AUTH_METHODS_SYNTAX}> (password unless named), --oidc-issuer and
 --oidc-client-id with FABRIKA_IAM_OIDC_CLIENT_SECRET in the environment, and --email-provider,
 --email-from, --email-from-name with the provider's own variables.
+${EMAIL_SIGN_IN_HELP}
 
 \`admin\` comes last, once the hosts point at the platform's balancer: it registers the console and IAM's vocabulary
 with IAM and admits the first administrator (FABRIKA_PLATFORM_ADMIN_EMAIL for --email). IAM's provisioning key is read

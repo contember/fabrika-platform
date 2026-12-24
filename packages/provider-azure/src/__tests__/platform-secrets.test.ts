@@ -35,6 +35,7 @@ const ADMIN_PASSWORD = `Admin${'0'.repeat(40)}`
 const AUTHENTICATION: InstallationAuthentication = {
 	passwordEnabled: false,
 	oidc: { issuer: 'https://login.example.com', clientId: 'fabrika', clientSecret: 'the-oidc-secret' },
+	emailSignIn: { sessionDays: 30 },
 }
 const EMAIL: InstallationEmail = {
 	kind: 'provider',
@@ -152,6 +153,8 @@ describe('an install', () => {
 		expect(record.bringUp.iam.values).toEqual({
 			FABRIKA_IAM_OIDC_ENABLED: 'true',
 			FABRIKA_IAM_PASSWORD_ENABLED: 'false',
+			FABRIKA_IAM_EMAIL_SIGN_IN_ENABLED: 'true',
+			FABRIKA_IAM_EMAIL_SESSION_DAYS: '30',
 			OIDC_ISSUER: 'https://login.example.com',
 			OIDC_CLIENT_ID: 'fabrika',
 		})

@@ -101,7 +101,9 @@ and it can never be downgraded again.
 
 **5. Sign-in method** (`platform install --auth-methods`, step 1). Free either way. `password` (the default)
 needs nothing else: each person sets a password from an enrollment link. `oidc,password` adds single sign-on through
-the organization's OpenID Connect identity provider beside it, and `oidc` alone removes passwords. Single sign-on
+the organization's OpenID Connect identity provider beside it, and `oidc` alone removes passwords. `email` beside
+either (`password,email`) lets people sign in with a link or a code sent by e-mail; it needs a mail provider, and an
+administrator allows it in the console, for one person or for every external one. Single sign-on
 needs the provider's client (see Before you start). Who it admits is step 4 of "Turn on single sign-on" below,
 which also turns it on or off later by hand.
 
@@ -612,6 +614,22 @@ below and remove none, so what you set survives every later deploy and upgrade. 
 
 To turn single sign-on off again, set `FABRIKA_IAM_OIDC_ENABLED=false` with `FABRIKA_IAM_PASSWORD_ENABLED=true` and
 restart `iam`; it refuses to start with both off.
+
+## Turn on signing in by e-mail
+
+People then sign in with a link or an eight-digit code sent to their mailbox, without a password. The installation needs
+mail (`FABRIKA_EMAIL_*` on `iam` and `control`), and single sign-on or passwords stay on beside it for the
+administrators. On an existing installation, set these on the `iam` service and restart it:
+
+| Variable                            | Value                                                                       |
+| ----------------------------------- | --------------------------------------------------------------------------- |
+| `FABRIKA_IAM_EMAIL_SIGN_IN_ENABLED` | `true`                                                                      |
+| `FABRIKA_IAM_EMAIL_SIGN_IN_FOR`     | optional: `external` (the default) or `everyone`                            |
+| `FABRIKA_IAM_EMAIL_SESSION_DAYS`    | optional: 1 to 365, how long a sign-in lasts after the last visit; 90 unset |
+
+`iam` refuses to start on another value, without mail, or with neither single sign-on nor passwords. The variable lets
+nobody in by itself: allow it in the console, for one person on their Sign-in tab or for every external person at
+Settings → Sign-in by e-mail. Setting it back to `false` ends the sign-ins made by e-mail.
 
 ## When something fails
 

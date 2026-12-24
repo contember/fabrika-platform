@@ -106,6 +106,15 @@ describe("the AWS installation's options", () => {
 		)
 	})
 
+	test('signing in by e-mail is chosen beside another method, and needs mail', () => {
+		expect(() => parseAwsInstallArgs([...ARGV, '--auth-methods=password,email'], {})).toThrow('needs an email provider')
+		const { bringUp } = parseAwsInstallArgs([...ARGV, '--auth-methods=password,email', '--email-provider=resend', '--email-from=auth@example.com'], {
+			FABRIKA_EMAIL_RESEND_API_KEY: 're_key',
+			FABRIKA_IAM_EMAIL_SIGN_IN_FOR: 'everyone',
+		})
+		expect(bringUp.authentication).toEqual({ passwordEnabled: true, emailSignIn: { audience: 'everyone' } })
+	})
+
 	test('a value of another form is refused by its flag, never quoting it', () => {
 		const refused = (argv: readonly string[]) => {
 			try {

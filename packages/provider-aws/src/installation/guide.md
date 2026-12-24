@@ -63,7 +63,8 @@ is finished by running the same command again, with the same choices. One that s
 created is finished by `platform upgrade` instead (below), which the install's refusal says.
 
 People sign in with a password unless you name `--auth-methods`. OIDC takes `--oidc-issuer`, `--oidc-client-id` and
-`FABRIKA_IAM_OIDC_CLIENT_SECRET` in the environment. Mail takes `--email-provider` and its variables; to keep it in
+`FABRIKA_IAM_OIDC_CLIENT_SECRET` in the environment. `email` beside either lets people sign in with a link or a code sent
+by e-mail, once an administrator allows it in the console (Settings → Sign-in by e-mail); it needs a mail provider. Mail takes `--email-provider` and its variables; to keep it in
 the account, send it through SES (next section).
 
 ## Send mail through Amazon SES

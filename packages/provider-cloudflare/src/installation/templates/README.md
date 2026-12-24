@@ -45,7 +45,7 @@ leaves the account. Such a token usually cannot list its own account: pass `--ac
 ```sh
 fabrika platform init --provider=cloudflare {{ACCOUNT}} \
   --console-host=<host> --operations-host=<host> --iam-host=<host> \
-  --auth-methods=<oidc|password|oidc,password> --email-provider=<none|{{EMAIL_PROVIDER_NAMES}}>
+  --auth-methods=<oidc|password|oidc,password[,email]> --email-provider=<none|{{EMAIL_PROVIDER_NAMES}}>
 ```
 
 `fabrika platform init --provider=cloudflare --help` lists the optional flags. It creates this repo,
@@ -69,7 +69,10 @@ grant, set the `{{ACCOUNT}}` Environment variables `FABRIKA_CONTROL_BOOTSTRAP_AD
 
 IAM authentication methods are independent Environment switches: `FABRIKA_IAM_OIDC_ENABLED` and
 `FABRIKA_IAM_PASSWORD_ENABLED`. At least one must be `true`. Password enrollment is managed through
-IAM provisioning and its admin surface. Email delivery is optional; `FABRIKA_EMAIL_PROVIDER=none`
+IAM provisioning and its admin surface. `FABRIKA_IAM_EMAIL_SIGN_IN_ENABLED=true` adds signing in with a link or a
+code sent by e-mail, beside either of them and with an e-mail provider: for external people, or for everybody with
+`FABRIKA_IAM_EMAIL_SIGN_IN_FOR=everyone`, and for `FABRIKA_IAM_EMAIL_SESSION_DAYS` days (90) after a person's last
+visit. It lets nobody in by itself: in the console, Settings → Sign-in by e-mail allows it. Email delivery is optional; `FABRIKA_EMAIL_PROVIDER=none`
 keeps password enrollment and reset admin-driven. A provider also needs the sender variable
 `FABRIKA_EMAIL_FROM` (optionally `FABRIKA_EMAIL_FROM_NAME`) and its own Environment secrets and variables:
 

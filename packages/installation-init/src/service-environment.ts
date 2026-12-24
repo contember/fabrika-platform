@@ -10,7 +10,7 @@
 
 import { FABRIKA_SERVICE_TABLE_DIGEST, IAM_PROXY_SECRET_VARIABLE } from '@fabrika/auth-core'
 import { createHmac } from 'node:crypto'
-import type { OidcClient } from './auth-methods'
+import { type EmailSignInSettings, emailSignInVariables, type OidcClient } from './auth-methods'
 import type { InstallationEmail } from './email'
 import type { IamOAuthConfig } from './mcp'
 import { type PlatformHosts, platformOrigin } from './proxy-manifest'
@@ -31,12 +31,15 @@ export const OPERATIONS_OAUTH_RESOURCE_VARIABLE = 'FABRIKA_OPERATIONS_OAUTH_RESO
 export const IAM_OIDC_CLIENT_SECRET_VARIABLE = 'OIDC_CLIENT_SECRET'
 
 /**
- * How people sign in to IAM; `oidc` absent means OIDC is off. Neither method is not a value, as IAM refuses to boot
- * with neither.
+ * How people sign in to IAM; `oidc` absent means OIDC is off, and `emailSignIn` absent means signing in by e-mail is.
+ * Neither OIDC nor passwords is not a value, as IAM refuses to boot with neither.
  */
 export type InstallationAuthentication =
-	| { readonly passwordEnabled: true; readonly oidc?: OidcClient }
-	| { readonly passwordEnabled: false; readonly oidc: OidcClient }
+	& (
+		| { readonly passwordEnabled: true; readonly oidc?: OidcClient }
+		| { readonly passwordEnabled: false; readonly oidc: OidcClient }
+	)
+	& { readonly emailSignIn?: EmailSignInSettings }
 
 /** An object store's coordinates, in the provider's own spelling (values or references to them). */
 export interface PlatformStorage {
@@ -77,15 +80,17 @@ export interface InstallationServiceInput extends PlatformPlacementInput {
 
 /**
  * IAM's sign-in switches and, with OIDC on, its client. Both switches are STATED because IAM's own defaults are OIDC on
- * and password off, and it refuses to boot with neither.
+ * and password off, and it refuses to boot with neither. Signing in by e-mail is off in IAM too, so its variables are
+ * written only for an installation that asks for it.
  *
  * Only the bring-up writes these. A deploy writes none of them and removes none, so a sign-in method an operator set
  * by hand on an existing installation survives every later `platform deploy` and `platform upgrade`.
  */
-const iamAuthentication = ({ passwordEnabled, oidc }: InstallationAuthentication): Array<[string, string]> => {
+const iamAuthentication = ({ passwordEnabled, oidc, emailSignIn }: InstallationAuthentication): Array<[string, string]> => {
 	const switches: Array<[string, string]> = [
 		['FABRIKA_IAM_OIDC_ENABLED', String(oidc !== undefined)],
 		['FABRIKA_IAM_PASSWORD_ENABLED', String(passwordEnabled)],
+		...Object.entries(emailSignInVariables(emailSignIn)),
 	]
 	if (oidc === undefined) return switches
 	return [...switches, ['OIDC_ISSUER', oidc.issuer], ['OIDC_CLIENT_ID', oidc.clientId], [IAM_OIDC_CLIENT_SECRET_VARIABLE, oidc.clientSecret]]

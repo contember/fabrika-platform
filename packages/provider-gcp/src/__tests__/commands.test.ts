@@ -68,6 +68,16 @@ describe('the arguments', () => {
 		})
 	})
 
+	test('signing in by e-mail is one of the choices an install keeps, and needs mail', () => {
+		const email = [...INSTALL, '--auth-methods=password,email']
+		expect(() => parseGcpPlatformArgs('install', email, {})).toThrow('needs an email provider')
+		const { operation } = parseGcpPlatformArgs('install', [...email, '--email-provider=resend', '--email-from=auth@example.com'], {
+			FABRIKA_EMAIL_RESEND_API_KEY: 're_key',
+			FABRIKA_IAM_EMAIL_SESSION_DAYS: '30',
+		})
+		expect(operation).toMatchObject({ choices: { authentication: { passwordEnabled: true, emailSignIn: { sessionDays: 30 } } } })
+	})
+
 	test('an upgrade names MCP authoring or nothing, and refuses what it would not change', () => {
 		expect(parseGcpPlatformArgs('upgrade', BOTH, {}).operation).toEqual({ kind: 'upgrade' })
 		expect(parseGcpPlatformArgs('upgrade', [...BOTH, '--mcp-authoring=off'], {}).operation).toEqual({ kind: 'upgrade', mcp: false })

@@ -20,6 +20,9 @@ import {
 	type Confirmations,
 	confirmations,
 	detail,
+	EMAIL_SIGN_IN_ENABLED_VARIABLE,
+	type EmailSignInSettings,
+	emailSignInVariables,
 	type EnvironmentConfig,
 	environmentVariables,
 	generateSigningKeys,
@@ -56,6 +59,8 @@ export interface Collected {
 	iamHostname: string
 	oidcEnabled: boolean
 	passwordEnabled: boolean
+	/** Signing in by e-mail; absent when it is off. */
+	emailSignIn?: EmailSignInSettings
 	/** OIDC provider issuer IAM federates human login to (discovery URL base). */
 	oidcIssuer: string
 	/** OIDC client id (public). The placeholder constant when the operator deferred real SSO. */
@@ -254,6 +259,9 @@ export function environmentPayload(
 			FABRIKA_IAM_HOSTNAME: collected.iamHostname,
 			FABRIKA_IAM_OIDC_ENABLED: String(collected.oidcEnabled),
 			FABRIKA_IAM_PASSWORD_ENABLED: String(collected.passwordEnabled),
+			// Stated when off too: a re-run without it turns the method off.
+			[EMAIL_SIGN_IN_ENABLED_VARIABLE]: 'false',
+			...emailSignInVariables(collected.emailSignIn),
 			...email.vars,
 			...(collected.oidcEnabled
 				? {
@@ -336,6 +344,8 @@ async function collect(input: InitInput, cfAccount: CfAccount, effects: InitEffe
 	const oidc = input.oidc
 	await persistEnv('FABRIKA_IAM_OIDC_ENABLED', String(oidc !== undefined))
 	await persistEnv('FABRIKA_IAM_PASSWORD_ENABLED', String(input.passwordEnabled))
+	await persistEnv(EMAIL_SIGN_IN_ENABLED_VARIABLE, String(input.emailSignIn !== undefined))
+	for (const [name, value] of Object.entries(emailSignInVariables(input.emailSignIn))) await persistEnv(name, value)
 	if (oidc !== undefined) {
 		await persistEnv('FABRIKA_IAM_OIDC_ISSUER', oidc.issuer)
 		if (oidc.clientId === PLACEHOLDER_OIDC_CLIENT_ID) {
@@ -361,6 +371,7 @@ async function collect(input: InitInput, cfAccount: CfAccount, effects: InitEffe
 		iamHostname: input.hosts.iam,
 		oidcEnabled: oidc !== undefined,
 		passwordEnabled: input.passwordEnabled,
+		...(input.emailSignIn === undefined ? {} : { emailSignIn: input.emailSignIn }),
 		oidcIssuer: oidc?.issuer ?? '',
 		oidcClientId: oidc?.clientId ?? '',
 		humanEmailDomains: oidc === undefined ? [] : [...oidc.humanEmailDomains],

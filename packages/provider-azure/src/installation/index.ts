@@ -5,9 +5,11 @@
 // sidecar repository whose workflow upgrades from then on (`init.ts`).
 
 import {
+	AUTH_METHODS_SYNTAX,
 	checkedOutRelease,
 	configureEnvironment,
 	confirmations,
+	EMAIL_SIGN_IN_HELP,
 	ghRepoExists,
 	githubRepositoryIds,
 	scaffoldSidecarRepository,
@@ -56,10 +58,11 @@ they change anything; --yes answers yes for a run nobody watches.
   --iam-host, --control-host, --operations-host
                              FABRIKA_PLATFORM_IAM_HOST, _CONTROL_HOST, _OPERATIONS_HOST
   --mcp-authoring            FABRIKA_PLATFORM_MCP_AUTHORING          an install's off unless named; an upgrade keeps it
-An install alone also takes --auth-methods=<oidc|password|oidc,password> (password unless named), --oidc-issuer and
+An install alone also takes --auth-methods=<${AUTH_METHODS_SYNTAX}> (password unless named), --oidc-issuer and
 --oidc-client-id with FABRIKA_IAM_OIDC_CLIENT_SECRET in the environment, --email-provider, --email-from and
 --email-from-name with the provider's own variables, and the password the foundation was deployed with in
 FABRIKA_AZURE_DATABASE_ADMIN_PASSWORD. An upgrade keeps all of these, the hosts and the environment's name.
+${EMAIL_SIGN_IN_HELP}
 
 \`admin\` registers the console and IAM's own vocabulary with the installation's IAM, as \`install\` and \`upgrade\` do too,
 and admits the first administrator. It asks nothing, and a second run admits nobody twice.

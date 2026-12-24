@@ -98,6 +98,7 @@ function readOperation(kind: AzurePlatformOperation['kind'], argv: readonly stri
 	const environment = required(argv, env, ENVIRONMENT)
 	if (!ENVIRONMENT_NAME.test(environment)) throw new Error(`${ENVIRONMENT[0]} is not an environment name (a-z, 0-9, -)`)
 	const host = (pair: readonly [string, string]): string => required(argv, env, pair).toLowerCase()
+	const email = readEmail(argv, env)
 	const databaseAdminPassword = readEnv(env, AZURE_DATABASE_SETUP_VARIABLES.adminPassword)
 	return {
 		kind,
@@ -106,7 +107,7 @@ function readOperation(kind: AzurePlatformOperation['kind'], argv: readonly stri
 			hosts: { iam: host(HOSTS.iam), control: host(HOSTS.control), operations: host(HOSTS.operations) },
 			mcp: mcp ?? false,
 		},
-		bringUp: { authentication: readInstallationAuthentication(argv, env), email: readEmail(argv, env) },
+		bringUp: { authentication: readInstallationAuthentication(argv, env, email), email },
 		...(databaseAdminPassword === undefined ? {} : { databaseAdminPassword }),
 	}
 }

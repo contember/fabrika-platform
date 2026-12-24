@@ -35,7 +35,7 @@ const EMAIL: InstallationEmail = {
 	secretNames: new Set(['FABRIKA_EMAIL_SMTP_PASSWORD']),
 }
 
-/** The bring-up's input with every condition on or off: OIDC, mail, OAuth. */
+/** The bring-up's input with every condition on or off: OIDC, signing in by e-mail, mail, OAuth. */
 const installation = (on: boolean): InstallationServiceInput => ({
 	environment: 'stage',
 	scheme: 'https',
@@ -45,7 +45,11 @@ const installation = (on: boolean): InstallationServiceInput => ({
 	data: { iamDatabase: 'a', controlDatabase: 'b', operationsDatabase: 'c', runLogs: storage('runs'), operationsBlobs: storage('blobs') },
 	email: on ? EMAIL : { kind: 'none' },
 	authentication: on
-		? { passwordEnabled: true, oidc: { issuer: 'https://idp.example.com', clientId: 'id', clientSecret: 'secret' } }
+		? {
+			passwordEnabled: true,
+			oidc: { issuer: 'https://idp.example.com', clientId: 'id', clientSecret: 'secret' },
+			emailSignIn: { audience: 'everyone', sessionDays: 30 },
+		}
 		: { passwordEnabled: true },
 })
 const deployed = (input: InstallationServiceInput, on: boolean) =>

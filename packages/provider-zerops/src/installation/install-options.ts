@@ -172,6 +172,8 @@ export const parsePlatformInstallArgs = (
 	const sourceDir = readInstallationSourceDir(argv, env)
 	assertKnownArguments(argv)
 	const apiBaseUrl = readEnv(env, 'FABRIKA_ZEROPS_API_URL')
+	// Optional, so an existing unattended install keeps working and installs without mail.
+	const email = readInstallationEmail(argv, env, { registry: builtinEmailProviders, required: false })
 	return {
 		project: readProjectSource(argv, env),
 		// Named even when the project id is known: `POST /client/{id}/integration-token` is addressed by
@@ -186,9 +188,8 @@ export const parsePlatformInstallArgs = (
 			sourceDir,
 		),
 		tier: readTier(setting(argv, env, '--tier', 'FABRIKA_PLATFORM_TIER')),
-		// Optional, so an existing unattended install keeps working and installs without mail.
-		email: readInstallationEmail(argv, env, { registry: builtinEmailProviders, required: false }),
-		authentication: readInstallationAuthentication(argv, env),
+		email,
+		authentication: readInstallationAuthentication(argv, env, email),
 		unattended: argv.includes(UNATTENDED_FLAG),
 		...(apiBaseUrl === undefined ? {} : { apiBaseUrl }),
 	}

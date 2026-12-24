@@ -1009,6 +1009,13 @@ describe('the argument surface', () => {
 			oidc: { issuer: 'https://idp.example.com', clientId: 'from-env', clientSecret: 'client-secret' },
 		})
 
+		// Signing in by e-mail beside them, which needs the installation's mail.
+		const mail = ['--email-provider=resend', '--email-from=auth@example.com']
+		expect(
+			parsePlatformInstallArgs([...base, '--auth-methods=password,email', ...mail], { ...env, FABRIKA_EMAIL_RESEND_API_KEY: 're_key' }).authentication,
+		).toEqual({ passwordEnabled: true, emailSignIn: {} })
+		expect(() => parsePlatformInstallArgs([...base, '--auth-methods=password,email'], env)).toThrow('needs an email provider')
+
 		expect(() => parsePlatformInstallArgs(oidc, env)).toThrow('FABRIKA_IAM_OIDC_CLIENT_SECRET is required')
 		expect(() => parsePlatformInstallArgs([...base, '--auth-methods=oidc', '--oidc-client-id=c'], secret)).toThrow(
 			'--oidc-issuer=<value> or FABRIKA_IAM_OIDC_ISSUER is required',
