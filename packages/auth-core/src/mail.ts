@@ -1,8 +1,9 @@
 // An application's wording of IAM's e-mails: per message and language, a subject, a plain-text body and optionally an
 // HTML body, with `{{name}}` placeholders from a closed set. IAM fills them, escapes every value and puts in the action
 // link; without an HTML body it builds the HTML part itself. The HTML body is a closed subset (`mailHtmlTokens`): text
-// structure only, and a link only to `{{actionUrl}}`, `{{appUrl}}` or a `mailto:` address. The contract build, the
-// static reader, IAM's schema parser and IAM's renderer all apply `mailTemplateProblems`.
+// structure only, and a link only to `{{actionUrl}}`, `{{appUrl}}` or a `mailto:` address. The words hold to the same
+// addresses, and the action link stands on its own in them. The contract build, the static reader and IAM's renderer apply
+// `mailTemplateProblems`; what reads a published contract, IAM's schema parser included, `mailTemplateFormProblems`.
 
 import type { Locale } from './locale'
 
@@ -44,8 +45,26 @@ export function isMessageKind(value: string): value is MessageKind {
 	return MESSAGE_KINDS.some((kind) => kind === value)
 }
 
-/** Why `template` cannot be the `kind` message, one line each; empty when it can. */
+/**
+ * Why IAM does not send `template` as the `kind` message, one line each; empty when it does: its form, and the
+ * addresses its words name. IAM's renderer falls back to IAM's own wording for one that has a problem.
+ */
 export function mailTemplateProblems(kind: MessageKind, template: MailTemplate): string[] {
+	const parsed = template.html === undefined ? null : mailHtmlTokens(template.html)
+	return [
+		...mailTemplateFormProblems(kind, template),
+		...foreignAddressProblems('the subject', template.subject),
+		...actionLinkProblems('the text', template.text),
+		...foreignAddressProblems('the text', template.text),
+		...(parsed !== null && parsed.ok ? htmlWordsProblems(htmlWords(parsed.tokens)) : []),
+	]
+}
+
+/**
+ * The part of the rule that every release has held a template to. A published contract is read by it alone: a wording
+ * that IAM no longer sends must not make the contract unreadable, nor refuse an unchanged application's next deploy.
+ */
+export function mailTemplateFormProblems(kind: MessageKind, template: MailTemplate): string[] {
 	const problems: string[] = []
 	const { subject, text } = template
 	if (subject.replaceAll(PLACEHOLDER, '').trim() === '') problems.push('the subject has no words of its own: a value may be empty')
@@ -176,6 +195,74 @@ export function mailHtmlTokens(html: string): { readonly ok: true; readonly toke
 	}
 	if (open.length > 0) return refuse(`the HTML leaves <${open.at(-1)}> open`)
 	return { ok: true, tokens }
+}
+
+/** `{{actionUrl}}` with a space, a tab, a line break or the end of the text on each side. */
+const STANDALONE_ACTION_URL = /(?<![^ \t\n])\{\{actionUrl\}\}(?=[ \t\n]|\r\n|$)/g
+
+function actionLinkProblems(part: string, words: string): string[] {
+	return words.replaceAll(STANDALONE_ACTION_URL, '').includes(ACTION_URL)
+		? [`${part} joins {{actionUrl}} to other characters: leave only a space or a line break on each side of it, no bracket and no full stop`]
+		: []
+}
+
+/** Characters a reader does not see and a mail client may drop, so they separate nothing. */
+const INVISIBLE = /(?![\t\n\r])[\p{Cc}\p{Cf}\p{Default_Ignorable_Code_Point}]/gu
+/** Longer than any mailbox with the punctuation around it; it bounds what `MAILBOX` backtracks over. */
+const MAX_MAILBOX_WORD = 400
+const MAILBOX = /^[^\p{L}\p{N}]*(?:mailto:)?[\p{L}\p{N}._%+-]+@[\p{L}\p{N}.-]+[^\p{L}\p{N}/\\]*$/iu
+/** What a mail client may turn into a link: a name with a top-level domain, with or without a scheme or a path, or an IPv4 address. */
+const HOST = /[^\s.。][.。]\p{L}{2}|\d{1,3}(?:\.\d{1,3}){3}/u
+
+function foreignAddressProblems(part: string, words: string): string[] {
+	const word = words.replaceAll(INVISIBLE, '').normalize('NFKC').split(/\s+/).find(namesAddress)
+	return word === undefined
+		? []
+		: [`${part} names an address of its own, ${word.slice(0, 40)}: write {{appUrl}} or an e-mail address, and a space after each full stop`]
+}
+
+/** Whether one word of a template is an address, with its placeholders empty (a value may be) or filled in. */
+function namesAddress(word: string): boolean {
+	return ['', 'xx'].some((value) => {
+		const filled = word.replaceAll(PLACEHOLDER, value)
+		return /[/\\]{2}/.test(filled) || (HOST.test(filled) && !(filled.length <= MAX_MAILBOX_WORD && MAILBOX.test(filled)))
+	})
+}
+
+function htmlWordsProblems(words: string): string[] {
+	return [...actionLinkProblems('the HTML', words), ...foreignAddressProblems('the HTML', words)]
+}
+
+/** The elements that do not break a line: the words on both sides of their tags read as one. */
+const INLINE_ELEMENTS: readonly string[] = ['a', 'b', 'em', 'i', 'span', 'strong', 'u']
+
+/** The words of an HTML body as a reader sees them, a line break where an element breaks the line. */
+function htmlWords(tokens: readonly MailHtmlToken[]): string {
+	return tokens.map((token) => {
+		if (token.kind === 'text') return token.text.replaceAll(/&(#?)([A-Za-z0-9]+);/g, (_, numeric: string, name: string) => referenced(numeric, name))
+		return INLINE_ELEMENTS.includes(token.name) ? '' : '\n'
+	}).join('')
+}
+
+const NAMED_REFERENCES: ReadonlyMap<string, string> = new Map([
+	['amp', '&'],
+	['apos', "'"],
+	['bsol', '\\'],
+	['colon', ':'],
+	['commat', '@'],
+	['gt', '>'],
+	['lt', '<'],
+	['nbsp', '\u00a0'],
+	['period', '.'],
+	['quot', '"'],
+	['sol', '/'],
+])
+
+/** The character a reference stands for. A name not listed reads as a letter, so it separates nothing. */
+function referenced(numeric: string, name: string): string {
+	if (numeric === '') return NAMED_REFERENCES.get(name) ?? 'x'
+	const code = /^x/i.test(name) ? Number.parseInt(name.slice(1), 16) : Number.parseInt(name, 10)
+	return code > 0x10ffff ? 'x' : String.fromCodePoint(code)
 }
 
 function placeholderProblems(kind: MessageKind, part: string, value: string): string[] {
