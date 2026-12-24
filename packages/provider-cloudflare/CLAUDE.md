@@ -165,8 +165,10 @@ this one import.
   `provision-resources` and `deploy-worker`) runs `provisionApplicationDatabase` from the runner's own code over the
   provisioning URL (`CloudflareDeployRun.databaseProvisioningUrl`, read by the secret's name from the run's values),
   with the marker `<IAM issuer host>/<app>@<env>` and the roles named after `<prefix><env>` (`roleScope`), then POSTs
-  or PUTs `<prefix><env>-<app>-database` with caching disabled and reads it back; a runtime password that no longer
-  derives from the credential is refused before any migration or write. The secret's name is the one Control approved
+  or PUTs `<prefix><env>-<app>-database` over the runtime slot it chose (`dml_…` or `dm2_…`) with caching disabled and
+  reads it back. A rotated credential moves the config to the other slot; `retire-database-role`, after `deploy-worker`,
+  ends the login of the slot the config left. A password changed in the database, a disabled login or an overtaken
+  rotation is refused before any migration or write (`slotRefusal`). The secret's name is the one Control approved
   (`RunnerApprovedAccess.provisioningSecret`; `deploySource` refuses another): the runner refuses a job with a variable of
   that name (`provisioningSecretRefusal`) and `buildValuesOf` never hands one to the build. `withApplicationRuntime` binds `FABRIKA_DATABASE` (`CLOUDFLARE_DATABASE_BINDING` of `@fabrika/app/build`) at
   `PENDING_HYPERDRIVE_ID` and Smart Placement; the step writes the real id, and `deploy-worker` refuses a config still
@@ -524,6 +526,10 @@ this one import.
   namespaces and queues under `<prefix><env>-<app>`, less another registered deployment's (`foreignApplication`, the
   bounds' own rule), and every `FabrikaApplication` namespace of the env that no other registered deployment is named
   after, because the config may author the Worker's name and the deploy adopts any marked Worker of it. A new kind of resource that stores data and outlives its Worker is added there.
+- **`removeEnvironment` deletes one thing: a Postgres environment's Hyperdrive config** (`src/environment-removal.ts`), once
+  neither the Worker nor its proxy exists (`running` otherwise, which Control answers 409), never for an environment on
+  SQLite, never under another registered deployment's prefix. A 404 is no error and a 403 is a `kept` line, not a
+  refusal. The database's schema and roles are only named, with the statements that drop them (ADR-0065 §10).
 - **Proxy invocation logs stay disabled.** The reserved handoff callback carries a one-time code in
   its query string, and Cloudflare's automatic invocation metadata is outside the proxy's redaction
   layer. Structured application logs remain enabled and redact request queries.

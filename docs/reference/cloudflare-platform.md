@@ -169,9 +169,11 @@ probes each of them on an account and prints what it found.
   R2 permissions. A token without it answers 403 on the configs' list.
 
 **What environments may share.** Postgres roles belong to the cluster, a schema to one database, so the roles are each
-environment's own: `mig_<id>_<hash>` owns the schema and runs the migrations, `dml_<id>_<hash>` is the runtime role,
-where the hash is over the application id and the remote environment `<prefix><env>`, the name every other resource of
-the environment carries (`environmentDatabaseRoles`, `packages/platform-node`). So:
+environment's own: `mig_<id>_<hash>` owns the schema and runs the migrations, and the runtime role has two slots,
+`dml_<id>_<hash>` and `dm2_<id>_<hash>`, granted alike, of which the one the Hyperdrive config holds may log in (the
+second exists for credential rotation, below). The hash is over the application id and the remote environment
+`<prefix><env>`, the name every other resource of the environment carries (`environmentDatabaseRoles`,
+`packages/platform-node`). So:
 
 - **Environments of one application in separate databases of one cluster** have separate roles and passwords; a deploy
   of one changes nothing of the other. They may use the same provisioning credential.
@@ -209,35 +211,82 @@ previous Worker serving on the migrated schema until a deploy succeeds. So an ap
 with the release that is running, as on Zerops, whose init command migrates before the new containers serve: add before
 use, drop after the last release that reads it.
 
-**When the runtime role no longer logs in with its derived password.** A later deploy keeps the runtime role's
-password and first checks that `dml_<id>_<hash>` still logs in with the one derived from the provisioning credential.
-When it does not, the deploy is refused before any migration or password change, and the running config keeps working
-with whatever password it holds. Two causes look the same to it:
+**Rotating the provisioning credential.** Change the secret `database.provisioningSecret` names (a new password for the
+provisioning role, or another role) and deploy. Every role's password derives from the credential, and Hyperdrive holds
+the runtime role's, so the deploy moves the config from one runtime slot to the other and the running Worker never holds
+a password its role lacks:
 
-- **The provisioning credential changed** (a new password, another role). Putting the previous credential back in the
-  secret resumes deploys. Moving to the new one is the second recovery below.
-- **The role's password was changed in the database**, by an operator or by application code: in Postgres a role may
-  always change its own password (`ALTER ROLE CURRENT_USER PASSWORD …`), and nothing the platform grants or revokes
-  prevents it. The running Worker then fails to connect as well, since Hyperdrive still holds the derived one.
+1. `provision-database` finds that no slot that may log in does so with the password the new credential derives, while
+   the migration role does not either (it still has the old credential's). That is a rotation. It sets the other slot
+   to the new derived password, `LOGIN` and the environment's `search_path`, before it resets the migration role and
+   applies the migrations; the migrations' grants reach both slots alike.
+2. It `PUT`s the config over the new slot. From here the running Worker connects as the new slot; the old slot,
+   untouched, still logs in for any connection Hyperdrive opened before.
+3. `deploy-worker` deploys the Worker.
+4. `retire-database-role` sets the slot the config left `NOLOGIN` with no password, so the old credential's derived
+   password opens nothing and a later `LOGIN` alone would not revive it. Sessions it already holds run on until
+   Hyperdrive closes them; after a leak, end them with `pg_terminate_backend` on that role's `pg_stat_activity` rows.
 
-Either recovery works for both:
+The deploy writes the moved slot before the migration role, so a run that fails at any step is retried by deploying
+again: the moved slot already logs in with the new credential, so the retry chooses it and goes on. A run whose Worker
+deploy fails leaves the config on the new slot (which works) and the old slot logging in; the next deploy that succeeds
+retires it. Every deploy runs `retire-database-role`, which changes nothing when only one slot may log in. Rotating back
+moves to the first slot again the same way.
 
-- **Set the role's password back to the derived one.** With the provisioning credential, `ALTER ROLE dml_<id>_<hash>
-  PASSWORD '<derived>'`, where `<derived>` is the base64url (unpadded) HMAC-SHA-256 under the provisioning password of
-  `fabrika-db-role:dml_<id>_<hash>`, for example `P=… R=dml_… bun -e 'console.log(require("node:crypto").createHmac("sha256",
-  process.env.P).update("fabrika-db-role:" + process.env.R).digest("base64url"))'` with `P` read without echo. The next
-  deploy passes the check. This keeps the running config and needs the credential the config was written with.
+**Rotating to another role** needs that role to administer the environment's roles. Postgres 16 and later let a
+`CREATEROLE` role alter only the roles it holds `ADMIN` on, which it gets for the roles it creates. The deploy checks it
+before it writes anything and names the grant; run it with the old credential or as a superuser before the rotation:
+`GRANT mig_<id>_<hash>, dml_<id>_<hash>, dm2_<id>_<hash> TO <new role> WITH ADMIN OPTION`. A superuser needs nothing.
+
+**When no runtime slot logs in with its derived password.** A later deploy reads, before it writes anything, which slot
+may log in and whether it does so with the password the current credential derives. Three cases are not a rotation, and
+each is refused before any migration or password change, while the running config keeps working with whatever password
+it holds:
+
+- **The live slot's password was changed in the database**, by an operator or by application code: in Postgres a role
+  may always change its own password (`ALTER ROLE CURRENT_USER PASSWORD …`), and nothing the platform grants or revokes
+  prevents it. The deploy tells it from a rotation because the migration role still logs in with the current
+  credential's derived password, which no deploy changed. The running Worker fails to connect as well, since Hyperdrive
+  still holds the derived one.
+- **Both slots are `NOLOGIN`**: someone disabled the environment's login in the database. Deploy once the slot the config
+  holds may log in again.
+- **A rotation was overtaken by another credential**: both slots may log in and neither with the current credential, so
+  which one the config holds cannot be told from the database. Put the credential of the unfinished rotation back,
+  deploy, then change it.
+
+For a changed password, either recovery works:
+
+- **Set the role's password back to the derived one.** With the provisioning credential, `ALTER ROLE <slot>
+  PASSWORD '<derived>'`, where `<slot>` is the slot the config holds (the one that may log in) and `<derived>` is the
+  base64url (unpadded) HMAC-SHA-256 under the provisioning password of `fabrika-db-role:<slot>`, for example `P=… R=dml_…
+  bun -e 'console.log(require("node:crypto").createHmac("sha256", process.env.P).update("fabrika-db-role:" +
+  process.env.R).digest("base64url"))'` with `P` read without echo. The next deploy passes the check. This keeps the
+  running config and needs the credential the config was written with.
 - **Delete the Hyperdrive config `<prefix><env>-<app>-database`** with Cloudflare's own tools, then deploy. With no
   config of that name the deploy is the environment's first provisioning: the schema's marker is this environment's,
-  so it is kept, both roles' passwords are reset to the values the current credential derives, and a new config is
-  created and bound. The application cannot reach the database from the deletion until that deploy's Worker is live.
-  This is also how to move to a new provisioning credential until rotation exists (backlog 328).
+  so it is kept, the first slot's and the migration role's passwords are reset to the values the current credential
+  derives, a new config is created over the first slot, and `retire-database-role` ends the other slot's login. The
+  application cannot reach the database from the deletion until that deploy's Worker is live.
 
 **What the platform does not do:** it takes no backups of the database and restores none, offers no Data Studio,
-export or import for the environment, and runs no maintenance barrier; the cluster's own tools do that. Rotating the
-provisioning credential without downtime is not supported (above, and backlog 328). Removing an environment leaves its
-Hyperdrive config `<prefix><env>-<app>-database` on the account (`environment-remains` lists it); delete it with
-Cloudflare's own tools.
+export or import for the environment, and runs no maintenance barrier; the cluster's own tools do that.
+
+**Removing a Postgres environment** (deleting it, or its application) deletes its Hyperdrive config
+`<prefix><env>-<app>-database` (`removeEnvironment`, `src/environment-removal.ts`), which carries the runtime slot's
+password and which a later environment of the same name would otherwise adopt. Control asks before the registry delete
+and not while a run holds the environment's lease. The config goes only once neither the application Worker
+`<prefix><env>-<app>` nor its proxy `<prefix><env>-<app>-proxy` exists: while one does, the delete is refused with 409
+and nothing is deleted, so delete the Workers in Cloudflare first, as for every other resource of a removed environment
+(the platform deletes no Worker). A config already gone is no error, so a retried delete converges. A token without
+Hyperdrive Edit deletes nothing and blocks nothing: the answer names the config among what stays, for Cloudflare's own
+tools. A failure of any other kind is 502, and the environment stays registered for a retry. An environment on SQLite is
+asked nothing of Hyperdrive.
+
+The operator's database is never touched. The answer (`kept`, printed by `fabrika control apps environments delete`)
+names what stays: the schema `app_<id>` with its data and the roles `mig_<id>_<hash>`, `dml_<id>_<hash>` and
+`dm2_<id>_<hash>`, with the statements that drop them, run with the provisioning credential: `SET ROLE mig_…; DROP
+SCHEMA app_<id> CASCADE; DROP OWNED BY mig_…; RESET ROLE; DROP ROLE dm2_…, dml_…, mig_…;`. A new environment of the
+same name in the same database finds the schema's marker its own and adopts the data; drop it first to start empty.
 
 **Taking it offline.** "Take offline" (`apps.environments.suspend`) cannot close the environment's object, which runs
 only the jobs, so Control switches the Worker instead (`packages/provider-cloudflare/src/suspension.ts`). Under the

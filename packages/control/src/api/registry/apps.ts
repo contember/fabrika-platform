@@ -17,6 +17,7 @@ import { auditCommitted, committedAuditWarning } from '../committed-audit'
 import { fail } from '../domain'
 import { type CommittedClaimRelease, releaseGoneResourceClaims, type ResourceClaimOwner, syncChangedNamespaceProxies } from '../namespaces'
 import { notifyCatalogChanged, type RegistryUseCaseContext } from './context'
+import { removeFromProvider } from './provider-removal'
 import { assertAppEnvironmentPart } from './validation'
 
 export async function listAppsUseCase(c: RegistryUseCaseContext): Promise<ListResponse<AppDto>> {
@@ -123,6 +124,8 @@ export async function deleteAppUseCase(c: RegistryUseCaseContext, id: string): P
 	await assertNoDevSandboxes(c, envs)
 	requireHumanForProtectedDelete(c.auth, c.admission, envs)
 	await assertNoExclusiveNamespace(c, id)
+	// Before the delete, so a refusal or failure leaves the application registered for a retry.
+	const provider = await removeFromProvider(c, envs)
 	// Read the routed namespaces BEFORE the delete: afterwards the rows that name them are gone.
 	const namespaceIds = routedNamespaceIds(envs)
 	// Only the environments whose protection was checked, at those generations.
@@ -160,7 +163,7 @@ export async function deleteAppUseCase(c: RegistryUseCaseContext, id: string): P
 	const deleteAuditFailure = await auditCommitted('app.delete', () => c.auth.audit({ action: 'app.delete', resourceType: 'app', resourceId: id }))
 	notifyCatalogChanged(c)
 	await syncChangedNamespaceProxies(c.namespaceProxyChanged, namespaceIds)
-	return { ok: true, ...committedAuditWarning('The delete', [...releaseAuditFailures, deleteAuditFailure]) }
+	return { ok: true, ...provider, ...committedAuditWarning('The delete', [...releaseAuditFailures, deleteAuditFailure]) }
 }
 
 /** The deployment namespaces whose proxy manifest lists one of these environments. */

@@ -24,6 +24,7 @@ import { assertNamespaceHostsFree, type CommittedClaimRelease, namespaceMemberRo
 import { assertNoDevSandboxes, releaseClaimsAndDelete, requireApp } from './apps'
 import { notifyCatalogChanged, type RegistryUseCaseContext } from './context'
 import { assertDomainAvailable } from './domain-ownership'
+import { removeFromProvider } from './provider-removal'
 import {
 	normalizeRegistration,
 	preparationFailure,
@@ -284,6 +285,8 @@ export async function deleteAppEnvUseCase(c: RegistryUseCaseContext, appId: stri
 	if (existing !== null) await assertNoDevSandboxes(c, [existing])
 	requireHumanForProtectedDelete(c.auth, c.admission, existing === null ? [] : [existing])
 	if (existing === null) fail(404, 'app env not found')
+	// Before the delete, so a refusal or failure leaves the environment registered for a retry.
+	const provider = await removeFromProvider(c, [existing])
 	const routed = existing.namespace_id
 	let committed: CommittedClaimRelease = { released: [], auditFailures: [] }
 	if ((await registry.listNamespaceResourceClaimsForApp(appId, env)).length === 0) {
@@ -321,6 +324,7 @@ export async function deleteAppEnvUseCase(c: RegistryUseCaseContext, appId: stri
 	return {
 		ok: true,
 		released: committed.released.map((entry) => ({ namespaceId: entry.namespaceId, resourceKeys: entry.released })),
+		...provider,
 		...committedAuditWarning('The delete', [...committed.auditFailures, deleteAuditFailure]),
 	}
 }

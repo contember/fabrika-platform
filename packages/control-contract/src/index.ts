@@ -1271,6 +1271,7 @@ export type {
 	GitHubSourceConnectionRpcContract,
 	NamespaceIdInput,
 	OkResponse,
+	ProviderRemovalLines,
 	PullRequestAccessInput,
 	PutAppEnvironmentInput,
 	PutAppSecretInput,

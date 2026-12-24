@@ -50,6 +50,8 @@ export interface PostgresApplicationMigrationSettings {
 	 * on every table but the ledger and verified, in one transaction under the migration lock; it never gets DDL.
 	 */
 	runtimeRole?: string
+	/** An environment's second runtime slot, granted and verified exactly as `runtimeRole`, after it (ADR-0065 §10). */
+	standbyRole?: string
 	/** How long the runner waits for the migration lock; any session may take an advisory lock, so the wait is bounded. */
 	advisoryLockTimeoutMs?: number
 }
@@ -205,6 +207,9 @@ export async function applyPostgresMigrations(
 		if (plan.application !== undefined) await checkDatabaseCode(db, plan, manifests)
 		if (plan.application?.runtimeRole !== undefined) {
 			await grantRuntimeRole(db, plan.application.schema, plan.ledgerTable, plan.application.runtimeRole)
+			if (plan.application.standbyRole !== undefined) {
+				await grantRuntimeRole(db, plan.application.schema, plan.ledgerTable, plan.application.standbyRole)
+			}
 		}
 	} catch (error) {
 		migrationFailed = true
@@ -289,6 +294,10 @@ function validateLedgerTable(plan: PostgresMigrationPlan): void {
 	if (!plan.ledgerTable.startsWith(prefix)) throw new Error(`Invalid migration ledger table: ${plan.ledgerTable} is not in ${application.schema}`)
 	validateIdentifier(plan.ledgerTable.slice(prefix.length), 'migration ledger table')
 	if (application.runtimeRole !== undefined) validateIdentifier(application.runtimeRole, 'runtime role')
+	if (application.standbyRole !== undefined) {
+		if (application.runtimeRole === undefined) throw new Error('Invalid standby role: no runtime role beside it')
+		validateIdentifier(application.standbyRole, 'standby role')
+	}
 	if (application.advisoryLockTimeoutMs !== undefined) validateTimeout(application.advisoryLockTimeoutMs, 'advisory lock timeout')
 	validateTimeout(application.lockTimeoutMs, 'lock timeout')
 	validateTimeout(application.statementTimeoutMs, 'statement timeout')

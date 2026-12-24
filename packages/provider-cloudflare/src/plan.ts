@@ -1,7 +1,15 @@
 import { Worker } from 'oblaka-iac'
 import type { CloudflareAppConfig } from './authoring'
 
-export type CloudflareStepKind = 'build' | 'check' | 'provision-resources' | 'provision-database' | 'migrate' | 'deploy-worker' | 'reconcile-schema'
+export type CloudflareStepKind =
+	| 'build'
+	| 'check'
+	| 'provision-resources'
+	| 'provision-database'
+	| 'migrate'
+	| 'deploy-worker'
+	| 'retire-database-role'
+	| 'reconcile-schema'
 
 /** The steps that change neither data nor any Worker: the build and the checks run locally, and provisioning only adds resources. */
 const UNTOUCHING_STEPS: ReadonlySet<string> = new Set(['build', 'check', 'provision-resources'])
@@ -59,7 +67,8 @@ const ENTRY_BUILD = '`fabrika app build --provider=cloudflare`'
  * `checks`: an application deploy Control approved, which the check step checks before any resource is touched; null for
  * a local or a platform deploy. With `regeneratesEntry` the release pins the generated entry, which that step regenerates
  * after the tests. `provisionsDatabase`: the environment runs on Postgres through Hyperdrive, so `provision-database`
- * migrates it and writes its Hyperdrive config after the resources are provisioned and before any Worker deploys.
+ * migrates it and writes its Hyperdrive config after the resources are provisioned and before any Worker deploys, and
+ * `retire-database-role` ends the login of the runtime slot the config no longer holds once the Worker deployed.
  */
 export const buildPlan = (
 	config: CloudflareAppConfig,
@@ -104,6 +113,14 @@ export const buildPlan = (
 
 	// `pipeline.secrets` ride in this upload: a `wrangler secret put` after it would deploy without its code update delay.
 	steps.push({ id: 'deploy-worker', kind: 'deploy-worker', description: 'Deploy the Worker (`wrangler deploy`)' })
+
+	if (provisionsDatabase) {
+		steps.push({
+			id: 'retire-database-role',
+			kind: 'retire-database-role',
+			description: 'End the login of the runtime role the Hyperdrive config no longer holds',
+		})
+	}
 
 	if (config.schema !== undefined) {
 		steps.push({ id: 'reconcile-schema', kind: 'reconcile-schema', description: 'Report the authz schema for the control plane to reconcile into IAM' })

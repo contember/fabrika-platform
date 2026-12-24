@@ -980,10 +980,16 @@ const runEnvironments = async (
 	throw new Error(`Unknown \`control apps environments\` verb: ${verb ?? '(missing)'}`)
 }
 
-/** One `released` line per resource name the delete freed (none from an older Control, which answers none), then `deleted`. */
+/**
+ * One `released` line per resource name the delete freed, one `removed` line per thing the provider deleted of the
+ * environment and one `kept` line per thing it left for the operator (each with how to remove it), then `deleted`. An
+ * older Control answers none of them.
+ */
 const deletedEnvironmentLines = (target: { readonly appId: string; readonly env: string }, result: DeleteAppEnvResponse): string =>
 	[
 		...(result.released ?? []).flatMap((entry) => entry.resourceKeys.map((key) => `released\t${entry.namespaceId}\t${key}`)),
+		...(result.removed ?? []).map((line) => `removed\t${line}`),
+		...(result.kept ?? []).map((line) => `kept\t${line}`),
 		`deleted\t${target.appId}\t${target.env}`,
 	].join('\n')
 

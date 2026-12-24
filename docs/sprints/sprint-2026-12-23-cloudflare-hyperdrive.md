@@ -235,7 +235,8 @@ application that does not choose Postgres.
     failed PUT keeps the old password unchanged. Either way, the order never leaves Hyperdrive with a dead password.
   - _Superseded — see Run log (WU5, round 1, round 3): the config is `<prefix><env>-<app>-database`; with a config in
     place the role keeps its password (`keep`), and a rotated provisioning credential is refused before any migration
-    or password write. Rotation is unsupported (backlog 328)._
+    or password write. Rotation is unsupported (backlog 328)._ _Superseded again — see Run log (Credential rotation
+    (328)): a changed credential is a rotation between two runtime slots._
   - Platform-owned additions after `rebuildApplicationWorker`: the `FABRIKA_DATABASE` binding and Smart Placement.
     bounds admits them only in exactly that form.
   - **The gate** `postgres-gate.ts` with `POSTGRES_DATABASE_SINCE` set to the release that ships WU2–WU6. It is
@@ -1033,3 +1034,42 @@ different marker than the runner and is refused on that schema. No package CLAUD
   `packages/provider-zerops` 1283 pass, 53 skip, `packages/runner-container` 110, `packages/check` 527,
   `packages/cli/src` 358; 0 fail everywhere. Format, lint and typecheck are green. The live suite's suspension half has
   not run (no account here).
+
+### Credential rotation (328) (2026-12-24)
+
+- **Two runtime slots** (`feat(provider-cloudflare)`). Each environment has `mig_<id>_<hash>` and two runtime roles
+  granted alike, `dml_<id>_<hash>` and `dm2_<id>_<hash>`; the config holds the one that may log in. `provisionApplicationDatabase`
+  in `keep` mode reads which slot logs in with the current credential's derived password. A slot that does is kept
+  untouched. None that does while the migration role does not either is a rotation: the other slot gets the new derived
+  password, `LOGIN` and the `search_path` before the migration role is reset and the migrations run, the config is PUT
+  over it, and `retire-database-role` after `deploy-worker` sets the old slot `NOLOGIN` with no password. A password
+  changed in the database (the migration role still logs in), both slots `NOLOGIN`, or both slots logging in with
+  neither current (a rotation overtaken by another credential) is refused before any write, each with its own message
+  and recovery in `cloudflare-platform.md`. Every pre-write check stays: the marker, `pg_shdepend`, TLS, the 20-character
+  minimum; new is the provisioning role's `ADMIN` on the roles (Postgres 16), with the grant to run.
+- **Convergence.** The moved slot is written first, so a run that fails at the migrations, the PUT, the Worker deploy
+  or the retirement is retried by deploying again; a failed Worker deploy leaves the config on the new slot and the old
+  one logging in until a later deploy succeeds. An environment provisioned before this gets `dm2_…` `NOLOGIN` on its next
+  deploy and keeps its config on `dml_…`, with no operator step.
+- **Tests.** Real Postgres 18: rotate, deploy, the new config logs in, the old slot cannot after the retirement, the data
+  stays; a CREATEROLE role without ADMIN is refused naming the grant; a rotation back; an interrupted rotation converges
+  and an overtaken one is refused; a failed PUT and a failed Worker deploy recover on the next run; a password changed
+  in the database is told from a rotation. `hyperdrive.live.test.ts` rotates under the running Worker and probes it
+  throughout; that run against a real account is pending.
+
+### Config deletion (327) (2026-12-24)
+
+- **`ControlProvider.removeEnvironment`** (`feat(control)`). Control asks it before the registry delete of an
+  environment or an application, not while a run holds a lease; `running` is 409 and a failure 502, both leaving the
+  environment registered. The answer's `removed` and `kept` lines go back in `apps.environments.delete` and
+  `apps.delete`, and the CLI prints them.
+- **Cloudflare** (`src/environment-removal.ts`). Only for an environment approved on Postgres: while the application
+  Worker or its proxy exists the answer is `running`; otherwise the config `<prefix><env>-<app>-database` is deleted by
+  id (`redirect: 'manual'`, status and codes only), a missing one is no error, and a token without Hyperdrive Edit
+  deletes nothing and names the config among what stays rather than blocking the delete. An environment on SQLite makes
+  no Hyperdrive call, so a token without the permission never blocks it. The database is never touched; `kept` names
+  the schema and the three roles with the statements that drop them.
+- **Tests.** The fake Cloudflare API: deleted once the Workers are gone, a second removal converges, a Worker or proxy
+  holds it, 403 on the list or on the delete, SQLite makes no call, a 500 names codes only; Control's use cases with a
+  recording provider. The live check deletes a config of its own and records whether Cloudflare deletes a bound one.
+- **Open.** The console shows neither line yet: a dashboard delete succeeds or answers the 409/502 message only.

@@ -103,7 +103,7 @@ import { parseSecretNames, splitManagedEnvironment, staleManagedSecrets, withSec
 import { buildPlan, type CloudflareStep, findMigratableDatabases } from './plan'
 import { isNamePrefix, remoteEnvironment, STATE_NAMESPACE_SUFFIX } from './platform-names'
 import { APPLICATION_MIGRATIONS_DIR, readFrameworkPostgresMigrations } from './postgres-bundle'
-import { type DatabaseMigrations, platformDatabaseProvisioner, provisionDatabase } from './provision-database'
+import { type DatabaseMigrations, platformDatabaseProvisioner, provisionDatabase, retireDatabaseStandby } from './provision-database'
 import {
 	CLOSED_ENVIRONMENT_FLAGS,
 	CLOUDFLARE_PROXY_WORKER_DIR,
@@ -940,6 +940,8 @@ interface StepDatabase {
 	readonly declared: CloudflarePostgresDatabase
 	/** The holder `bounds.application.database` reads: the config's id, once written. */
 	readonly runtime: DatabaseRuntime
+	/** The runtime slot `provision-database` wrote the config with, which `retire-database-role` leaves logging in. */
+	readonly written: { runtimeRole: string | null }
 	readonly migrations: DatabaseMigrations
 	/** The schema marker's installation: the host of the installation's IAM issuer, absent outside an installation. */
 	readonly installation: string | undefined
@@ -1298,7 +1300,7 @@ const runStep = async (spec: CloudflareStep, env: StepEnv): Promise<void> => {
 			// A migration cannot be taken back: every check `deploy-worker` makes of the configs and the bundle alone runs here
 			// first, so a deploy that would be refused there migrates nothing and writes no Hyperdrive config.
 			await assertDeployable(env, { stagedAssetsPending: true })
-			const id = await provisionDatabase({
+			const written = await provisionDatabase({
 				appId: run.appId,
 				env: run.env,
 				roleScope: runRemoteEnv(run),
@@ -1313,9 +1315,26 @@ const runStep = async (spec: CloudflareStep, env: StepEnv): Promise<void> => {
 				signal,
 				log: run.log,
 			})
-			if (id === null) return
-			database.runtime.hyperdrive.id = id
-			await withHyperdriveId(env, id)
+			if (written === null) return
+			database.runtime.hyperdrive.id = written.id
+			database.written.runtimeRole = written.runtimeRole
+			await withHyperdriveId(env, written.id)
+			return
+		}
+		case 'retire-database-role': {
+			const database = env.database
+			if (database === null) throw new Error('retire-database-role: the environment runs on no Postgres database')
+			await retireDatabaseStandby({
+				appId: run.appId,
+				roleScope: runRemoteEnv(run),
+				secret: database.declared.provisioningSecret,
+				provisioningUrl: run.databaseProvisioningUrl,
+				runtimeRole: database.written.runtimeRole,
+				provisioner: cf.databaseProvisioner ?? platformDatabaseProvisioner,
+				dryRun,
+				signal,
+				log: run.log,
+			})
 			return
 		}
 		case 'deploy-worker': {
@@ -1748,6 +1767,7 @@ export const createCloudflareDeployer = (options: CloudflareDeployerOptions) => 
 			: {
 				declared: database,
 				runtime: databaseRuntime,
+				written: { runtimeRole: null },
 				migrations: await databaseMigrations(options.prebuilt, loaded.cwd, cf),
 				installation: markerInstallation(run),
 			},

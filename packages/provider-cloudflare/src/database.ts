@@ -6,7 +6,7 @@
 
 import { z } from 'zod'
 import { applicationPrefix } from './platform-names'
-import { CF_API, cloudflareList, cloudflareResult, type WorkerSecretsOptions } from './worker-secrets'
+import { CF_API, cloudflareEnvelope, cloudflareList, cloudflareResult, type WorkerSecretsOptions } from './worker-secrets'
 
 /** The placement the platform gives that Worker: Smart Placement runs it near the database it reaches on every request. */
 export const SMART_PLACEMENT: { readonly mode: 'smart' } = Object.freeze({ mode: 'smart' })
@@ -60,15 +60,73 @@ export async function hyperdriveConfigs(
 	return listed.data.map(({ id, name }) => ({ id, name }))
 }
 
-/** The id of the account's Hyperdrive config named `name`, or null; two of that name are refused, not guessed between. */
-export async function findHyperdriveConfig(options: WorkerSecretsOptions, name: string, signal: AbortSignal): Promise<string | null> {
-	const found = (await hyperdriveConfigs(options, signal)).filter((config) => config.name === name)
+/** Cloudflare's answer to a token without the permission an endpoint needs. */
+const NOT_PERMITTED = 403
+
+/**
+ * The account's Hyperdrive configs, or null when the token holds no Hyperdrive permission (403): a token that cannot
+ * read Hyperdrive could not have written a config through a deploy either. Every other failure throws.
+ */
+export async function permittedHyperdriveConfigs(
+	options: WorkerSecretsOptions,
+	signal: AbortSignal,
+): Promise<ReadonlyArray<{ readonly id: string; readonly name: string }> | null> {
+	const permitted = await cloudflareEnvelope(options, 'reading the Hyperdrive configs', `${configsUrl(options)}?per_page=1`, {
+		method: 'GET',
+		nullOn: NOT_PERMITTED,
+		signal,
+	})
+	return permitted === null ? null : await hyperdriveConfigs(options, signal)
+}
+
+/** The id of the config named `name` among `configs`, or null; two of that name are refused, not guessed between. */
+export function configNamed(configs: ReadonlyArray<{ readonly id: string; readonly name: string }>, name: string): string | null {
+	const found = configs.filter((config) => config.name === name)
 	if (found.length > 1) throw new Error(`cloudflare: the account holds ${found.length} Hyperdrive configs named \`${name}\`; delete all but one`)
 	const [config] = found
 	if (config === undefined) return null
 	if (!HYPERDRIVE_ID.test(config.id)) throw new Error(`cloudflare: the Hyperdrive config \`${name}\` has an unreadable id`)
 	return config.id
 }
+
+/** The id of the account's Hyperdrive config named `name`, or null; two of that name are refused, not guessed between. */
+export async function findHyperdriveConfig(options: WorkerSecretsOptions, name: string, signal: AbortSignal): Promise<string | null> {
+	return configNamed(await hyperdriveConfigs(options, signal), name)
+}
+
+/**
+ * Delete the Hyperdrive config `id` (named `name`, for the messages): `deleted`, or `gone` when it no longer exists (404,
+ * a removal that ran twice), or `forbidden` when the token holds no permission to (403). Every other answer throws with
+ * the status and Cloudflare's error codes only, as every Hyperdrive call does; no redirect is followed.
+ */
+export async function deleteHyperdriveConfig(
+	options: WorkerSecretsOptions,
+	input: { readonly id: string; readonly name: string },
+	signal: AbortSignal,
+): Promise<'deleted' | 'gone' | 'forbidden'> {
+	if (!HYPERDRIVE_ID.test(input.id)) throw new Error(`cloudflare: the Hyperdrive config \`${input.name}\` has an unreadable id`)
+	const response = await options.fetch(`${configsUrl(options)}/${input.id}`, {
+		method: 'DELETE',
+		headers: { authorization: `Bearer ${options.apiToken}` },
+		redirect: 'manual',
+		signal,
+	})
+	if (response.status === NOT_PERMITTED || response.status === NOT_FOUND) {
+		await response.body?.cancel()
+		return response.status === NOT_FOUND ? 'gone' : 'forbidden'
+	}
+	const parsed = deleteAnswerSchema.safeParse(await response.json().catch(() => null))
+	if (response.ok && parsed.success && parsed.data.success) return 'deleted'
+	const codes = parsed.success ? (parsed.data.errors ?? []).flatMap((error) => error.code === undefined ? [] : [error.code]) : []
+	throw new Error(
+		`cloudflare: deleting the Hyperdrive config \`${input.name}\` failed (HTTP ${response.status}${
+			codes.length === 0 ? '' : `, Cloudflare error ${codes.join(', ')}`
+		})`,
+	)
+}
+
+const NOT_FOUND = 404
+const deleteAnswerSchema = z.object({ success: z.boolean(), errors: z.array(z.object({ code: z.number().optional() })).optional() })
 
 /**
  * Create (POST) or replace (PUT) the Hyperdrive config `name` over `origin`, with caching disabled, then read it back.

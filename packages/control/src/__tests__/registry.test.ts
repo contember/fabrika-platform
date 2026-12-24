@@ -5,7 +5,7 @@ import { CONTROL_ACTIONS, type UpdateAppRequest } from '@fabrika/control-contrac
 import { OPERATIONS_MANAGED_ENVIRONMENT_KEYS } from '@fabrika/operations-contract/ingest'
 import { FABRIKA_RELEASE } from '@fabrika/operations-contract/releases'
 import { uuidv7 } from '@fabrika/platform'
-import type { ControlProvider, JsonValue, ProviderEnvelope, ProviderRegistrationInput } from '@fabrika/provider-contract'
+import type { ControlProvider, JsonValue, ProviderEnvelope, ProviderEnvironmentRemoval, ProviderRegistrationInput } from '@fabrika/provider-contract'
 import { describe, expect, test } from 'bun:test'
 import { createAppUseCase, deleteAppUseCase, updateAppUseCase } from '../api/registry/apps'
 import { type RegistryUseCaseContext } from '../api/registry/context'
@@ -1461,6 +1461,86 @@ describe('the namespace proxy follows the registry', () => {
 
 		expect(await deleteAppEnvUseCase(context(deps, recording), 'notes', 'prod')).toEqual({ ok: true, released: [] })
 		expect(recording.synced).toEqual(['apps-prod'])
+	})
+
+	/** A provider that deletes something of each environment it is asked about, and records the asks. */
+	function removingProvider(asked: string[], answer: (env: string) => Promise<ProviderEnvironmentRemoval>): ControlProvider {
+		return {
+			...namespacedProvider,
+			removeEnvironment: ({ environment }) => {
+				asked.push(`${environment.appId}/${environment.env}`)
+				return answer(environment.env)
+			},
+		}
+	}
+
+	test('deleting an environment removes what the provider deletes of it first, and names what it deleted and what it left', async () => {
+		const asked: string[] = []
+		const { deps } = makeDeps({
+			provider: removingProvider(asked, () => Promise.resolve({ state: 'removed', removed: ['the config `c`'], kept: ['the schema `s`'] })),
+		})
+		await seedNamespaces(deps)
+		await seedRoutedApp(deps, 'notes', ['prod', 'stage'])
+		const recording: ProxyRecording = { synced: [] }
+
+		expect(await deleteAppEnvUseCase(context(deps, recording), 'notes', 'prod')).toEqual({
+			ok: true,
+			released: [],
+			removed: ['app env notes/prod: the config `c`'],
+			kept: ['app env notes/prod: the schema `s`'],
+		})
+		expect(asked).toEqual(['notes/prod'])
+		expect(await deleteAppUseCase(context(deps, recording), 'notes')).toEqual({
+			ok: true,
+			removed: ['app env notes/stage: the config `c`'],
+			kept: ['app env notes/stage: the schema `s`'],
+		})
+		expect(asked).toEqual(['notes/prod', 'notes/stage'])
+	})
+
+	test('a provider that removed nothing adds no lines', async () => {
+		const { deps } = makeDeps({ provider: removingProvider([], () => Promise.resolve({ state: 'removed', removed: [], kept: [] })) })
+		await seedNamespaces(deps)
+		await seedRoutedApp(deps, 'notes', ['prod'])
+		expect(await deleteAppEnvUseCase(context(deps, { synced: [] }), 'notes', 'prod')).toEqual({ ok: true, released: [] })
+	})
+
+	test('an environment the provider still runs, or a removal that fails, is refused and stays registered for a retry', async () => {
+		const audited: string[] = []
+		const running = makeDeps({
+			provider: removingProvider([], (env) => Promise.resolve({ state: 'running', running: `the Worker \`notes-${env}\` still runs` })),
+		}).deps
+		await seedNamespaces(running)
+		await seedRoutedApp(running, 'notes', ['prod', 'stage'])
+		const refusedEnv = deleteAppEnvUseCase(auditing(context(running, { synced: [] }), audited), 'notes', 'prod')
+		await expect(refusedEnv).rejects.toMatchObject({ httpStatus: 409 })
+		await expect(refusedEnv).rejects.toThrow('the Worker `notes-prod` still runs; nothing was deleted')
+		await expect(deleteAppUseCase(auditing(context(running, { synced: [] }), audited), 'notes')).rejects.toMatchObject({ httpStatus: 409 })
+		expect(await running.repositories.registry.listAppEnvs('notes')).toHaveLength(2)
+
+		const failing = makeDeps({ provider: removingProvider([], () => Promise.reject(new Error('cloudflare: deleting answered 500 (codes 1000)'))) })
+			.deps
+		await seedNamespaces(failing)
+		await seedRoutedApp(failing, 'notes', ['prod'])
+		const failed = deleteAppEnvUseCase(auditing(context(failing, { synced: [] }), audited), 'notes', 'prod')
+		await expect(failed).rejects.toMatchObject({ httpStatus: 502 })
+		await expect(failed).rejects.toThrow('cloudflare: deleting answered 500 (codes 1000)')
+		expect(await failing.repositories.registry.getAppEnv('notes', 'prod')).not.toBeNull()
+		expect(audited).toEqual([])
+	})
+
+	test('a removal is not asked while a run holds the environment', async () => {
+		const asked: string[] = []
+		const { deps, sqlite } = makeDeps({
+			provider: removingProvider(asked, () => Promise.resolve({ state: 'removed', removed: ['the config `c`'], kept: [] })),
+		})
+		await seedNamespaces(deps)
+		await seedRoutedApp(deps, 'notes', ['prod'])
+		sqlite.query('INSERT INTO deploy_locks (lock_key, holder, expires_at) VALUES (?, ?, ?)').run('notes:prod', 'run-1', Date.now() + 60_000)
+
+		await expect(deleteAppEnvUseCase(context(deps, { synced: [] }), 'notes', 'prod')).rejects.toMatchObject({ httpStatus: 409 })
+		await expect(deleteAppUseCase(context(deps, { synced: [] }), 'notes')).rejects.toMatchObject({ httpStatus: 409 })
+		expect(asked).toEqual([])
 	})
 
 	test('a failed republish is reported, and the registry change stands', async () => {

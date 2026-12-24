@@ -1030,6 +1030,14 @@ export interface ProviderBackups {
 }
 
 /**
+ * `ControlProvider.removeEnvironment`'s answer, each item named for a person: `running`, what of the environment still
+ * runs and keeps the delete waiting; otherwise what it deleted and what it left, with how the operator removes that.
+ */
+export type ProviderEnvironmentRemoval =
+	| { readonly state: 'running'; readonly running: string }
+	| { readonly state: 'removed'; readonly removed: readonly string[]; readonly kept: readonly string[] }
+
+/**
  * The control-plane capability bundle selected statically by one composition root.
  *
  * Core owns no provider registry. The selected provider validates registration envelopes and owns
@@ -1110,6 +1118,16 @@ export interface ControlProvider {
 	 * deploy run. Absent means the provider cannot confirm it, and the deploy is refused.
 	 */
 	environmentRemains?(input: { readonly environment: ProviderEnvironment; readonly signal: AbortSignal }): Promise<string | null>
+	/**
+	 * Deletes what the provider wrote for the environment that holds no data and carries a credential the environment's
+	 * code reaches its operator's database with (Cloudflare: the Hyperdrive config of an environment on Postgres), and
+	 * names what stays the operator's. Control calls it when an environment is deleted, after every other refusal of the
+	 * delete and before the delete itself, so a failure leaves the environment registered and the delete can be retried.
+	 * Idempotent: what is already gone is not an error. `running` refuses the delete (409) while the environment's code
+	 * still runs and binds what would be deleted; a throw (it cannot tell, or the delete failed) refuses it with 502.
+	 * Absent means the provider writes nothing of the kind.
+	 */
+	removeEnvironment?(input: { readonly environment: ProviderEnvironment; readonly signal: AbortSignal }): Promise<ProviderEnvironmentRemoval>
 	/** Absent means the provider reports none of its own backups, and the console says so. */
 	readonly backups?: ProviderBackups
 	/** Absent means no environment of this provider has a files bucket Control can move (ADR-0070 §12). */
