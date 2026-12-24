@@ -223,9 +223,9 @@ for (const engine of mailEngines('email-sign-in.test.ts')) {
 				// So does an earlier link of its own that is answered after the newer request.
 				const { person, browser, mail } = await mailed(world)
 				const { sessions } = world.repositories
-				const create = sessions.createSession.bind(sessions)
+				const create = sessions.createMailSession.bind(sessions)
 				const asked = Promise.withResolvers<void>()
-				const held = spyOn(sessions, 'createSession').mockImplementation(async (...input) => {
+				const held = spyOn(sessions, 'createMailSession').mockImplementation(async (...input) => {
 					await asked.promise
 					return create(...input)
 				})

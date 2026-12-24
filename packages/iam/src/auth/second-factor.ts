@@ -88,6 +88,15 @@ export async function handleSecondFactor(
 			() => authFailurePage(readerFailure(), { kind: 'second_factor_expired' }, 400),
 		)
 	}
+	// `issueSession` asks again as it writes the session. Asked here too, a sign-in that was ended costs no recovery code.
+	if (pending.attemptId !== null && !await services.repositories.emailSignIn.stands(pending.attemptId)) {
+		return refuseLogin(
+			services,
+			request,
+			{ requestId, client, principalId: pending.principalId, reason: 'email_sign_in_ended' },
+			() => authFailurePage(readerFailure(), { kind: 'email_sign_in_ended' }, 400),
+		)
+	}
 	const form = await readForm(request)
 	const submitted = stringValue(form?.get('code') ?? null) ?? ''
 	const refuse = (reason: 'second_factor_invalid' | 'second_factor_throttled', problem: 'invalid' | 'throttled' | 'app_codes_unavailable') =>
@@ -121,6 +130,7 @@ export async function handleSecondFactor(
 		handoff: pending.handoff,
 		rememberDevice: pending.rememberDevice,
 		ephemeral: pending.ephemeral,
+		attemptId: pending.attemptId,
 		secondFactor: 'verified',
 	})
 }

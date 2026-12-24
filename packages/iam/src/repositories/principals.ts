@@ -2,6 +2,7 @@ import type { PrincipalAffiliation } from '@fabrika/auth-core'
 import { type SqlDatabase, type SqlStatement, uuidv7 } from '@fabrika/platform'
 import { normalizeEmailIdentity } from '../email-identity'
 import { type AuditEventInput, auditEventStatement, AuditWriter, type SqlChange, type SqlDialect } from './audit'
+import { endAttemptsChange } from './email-sign-in'
 import { firstRow, unixNow } from './sql'
 
 export interface PrincipalRow {
@@ -56,8 +57,9 @@ export function principalStatus(row: PrincipalRow): PrincipalStatus {
  * On Postgres, the first statement of every transaction that writes more than one of a principal's rows among
  * `principals`, `password_accounts`, `password_credentials`, `password_action_tokens` and `sessions`: it takes the
  * principal row `FOR NO KEY UPDATE`, so every such writer waits at the same row before it locks anything else, and two
- * of them never hold each other's rows. The writers: `promoteToInternal`, and `PasswordRepository`'s `upsertCredential`,
- * `disableCredential`, `completeAction` and action-token issuance. A new one must start here too. `FOR NO KEY UPDATE`
+ * of them never hold each other's rows. The writers: `promoteToInternal`, `refreshUserLabel`, `SessionRepository`'s
+ * `createMailSession` and `revokeSessionsForPrincipal`, and `PasswordRepository`'s `upsertCredential`, `disableCredential`,
+ * `completeAction` and action-token issuance. A new one must start here too. `FOR NO KEY UPDATE`
  * leaves a foreign-key check (an inserted session, token or grant) unblocked. `principalId` is SQL that yields the id,
  * with its binds. SQLite and D1 run one writer at a time and need none.
  */
@@ -117,15 +119,24 @@ export class PrincipalRepository {
 	 * DISTINCT FROM/DOCUMENT/JSON); `IS DISTINCT FROM` is standard and valid in both (SQLite ≥ 3.39).
 	 *
 	 * The reservation moves WITH the mailbox: leaving a stale claim behind would let the next invite
-	 * of the new address create a second principal for the same human.
+	 * of the new address create a second principal for the same human. Another mailbox ends what the old one opened: the
+	 * permission to sign in by mail (`changeMailbox`), its sessions and its open mails. The ends test the mailbox
+	 * themselves, so on SQLite, where they run in order, they come before the move.
 	 */
 	async refreshUserLabel(id: string, email: string, audit?: AuditEventInput): Promise<void> {
 		const mailbox = normalizeEmailIdentity(email)
-		const refresh: SqlChange = {
-			sql: 'UPDATE principals SET email = ?, label = ? WHERE id = ? AND (email IS DISTINCT FROM ? OR label IS DISTINCT FROM ?) RETURNING id',
-			binds: [mailbox, email, id, mailbox, email],
-		}
-		await this.db.batch([...this.writer.changed([refresh], audit).statements, this.claimMailboxStatement(mailbox, id)])
+		const { change, claim } = this.changeMailbox(id, email)
+		const moves = 'EXISTS (SELECT 1 FROM principals WHERE id = ? AND email IS DISTINCT FROM ?)'
+		const refresh = this.writer.changed([
+			endAttemptsChange({ sql: `principal_id = ? AND ${moves}`, binds: [id, id, mailbox] }),
+			{
+				sql: `UPDATE sessions SET revoked_at = ? WHERE principal_id = ? AND authentication_method = 'email' AND revoked_at IS NULL AND ${moves}
+					RETURNING id`,
+				binds: [unixNow(), id, id, mailbox],
+			},
+			change,
+		], audit)
+		await this.db.batch([...this.lockStatements(id), ...refresh.statements, claim])
 	}
 
 	/**
@@ -400,11 +411,7 @@ export class PrincipalRepository {
 				sql: `UPDATE password_action_tokens SET consumed_at = ? WHERE principal_id = ? AND consumed_at IS NULL AND ${external} RETURNING id`,
 				binds: [now, id, id],
 			},
-			{
-				sql: `UPDATE email_sign_in_attempts SET expires_at = created_at WHERE principal_id = ? AND consumed_at IS NULL AND expires_at > ?
-					AND ${external} RETURNING id`,
-				binds: [id, now, id],
-			},
+			endAttemptsChange({ sql: `principal_id = ? AND ${external}`, binds: [id, id] }),
 			{ sql: `UPDATE principals SET affiliation = 'internal' WHERE id = ? AND affiliation = 'external' RETURNING id`, binds: [id] },
 		], audit)
 		const results = await this.db.batch([...lock, ...promotion.statements])

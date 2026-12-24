@@ -36,6 +36,8 @@ export interface PendingLogin {
 	readonly rememberDevice: boolean
 	/** An e-mail login on somebody else's computer (`LoginInput.ephemeral`). */
 	readonly ephemeral: boolean
+	/** The attempt an e-mail login spent (`LoginInput.attemptId`). */
+	readonly attemptId: string | null
 	/** The application the form speaks for when there is no handoff. */
 	readonly app: string | null
 }
@@ -52,6 +54,7 @@ const pendingSchema = z.object({
 	dv: z.boolean(),
 	// Absent from a cookie a release before e-mail sign-in signed.
 	ep: z.boolean().optional(),
+	at: z.string().nullable().optional(),
 	ap: z.string().nullable().optional(),
 })
 
@@ -61,7 +64,7 @@ export async function readPendingLogin(env: AuthEnv, request: Request): Promise<
 	if (raw === null || raw === '') return null
 	const parsed = pendingSchema.safeParse(await verifyInternal(await getSigner(env), raw, SECOND_FACTOR_AUDIENCE))
 	if (!parsed.success) return null
-	const { sub, idp, em, am, rd, rs, ho, dv, ep = false, ap = null } = parsed.data
+	const { sub, idp, em, am, rd, rs, ho, dv, ep = false, at = null, ap = null } = parsed.data
 	return {
 		principalId: sub,
 		idpSub: idp,
@@ -72,6 +75,7 @@ export async function readPendingLogin(env: AuthEnv, request: Request): Promise<
 		handoff: ho,
 		rememberDevice: dv,
 		ephemeral: ep,
+		attemptId: at,
 		app: ap,
 	}
 }
@@ -98,6 +102,7 @@ export async function challengeSecondFactor(
 			ho: pending.handoff,
 			dv: pending.rememberDevice,
 			ep: pending.ephemeral,
+			at: pending.attemptId,
 			ap: pending.app,
 		},
 		SECOND_FACTOR_AUDIENCE,

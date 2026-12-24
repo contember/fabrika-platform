@@ -270,6 +270,9 @@ export async function resolveUserPrincipal(
 			try {
 				await db.refreshUserLabel(bySub.id, email, loginEvent(requestId, client, bySub.id, 'iam.principal.refresh'))
 			} catch (err) {
+				// Nobody holds the new mailbox, so the move itself failed. It also ends what the old mailbox opened by e-mail
+				// (ADR-0102), so this login must not go on without it.
+				if (await db.getUserByEmail(mailbox) === null) throw err
 				// Non-fatal: the new token email may collide with another principal's
 				// unique-email row. This user is already a known principal by sub, so a
 				// cosmetic label refresh must never lock them out — keep serving the

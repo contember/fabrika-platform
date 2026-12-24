@@ -25,6 +25,8 @@ export type AuthFailure =
 	| { readonly kind: 'terminal_completion_refused' }
 	/** The challenge cookie of a sign-in waiting for its second factor is missing, forged or older than its five minutes. */
 	| { readonly kind: 'second_factor_expired' }
+	/** The person was signed out everywhere, or lost the method, while a sign-in by mail was on its way (ADR-0102). */
+	| { readonly kind: 'email_sign_in_ended' }
 	/** The browser holds no login of a principal that may enrol an authenticator. */
 	| { readonly kind: 'second_factor_not_allowed' }
 	| { readonly kind: 'second_factor_unavailable' }

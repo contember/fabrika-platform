@@ -26,6 +26,7 @@ const FAILURES: readonly AuthFailure[] = [
 	{ kind: 'terminal_enrolment_not_allowed' },
 	{ kind: 'terminal_enrolment_unavailable' },
 	{ kind: 'terminal_completion_refused' },
+	{ kind: 'email_sign_in_ended' },
 	{ kind: 'login_refused', reason: 'principal_disabled' },
 ]
 const PROBLEMS: readonly PasswordProblem[] = ['too_short', 'too_long', 'guessable']

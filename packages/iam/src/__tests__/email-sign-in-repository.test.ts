@@ -152,11 +152,19 @@ for (const engine of engines) {
 			expect(await attempts.bindPrincipal(replaced.id, person.id)).toBe(false)
 		})
 
-		test('ending a person’s attempts ends the open ones and nobody else’s', async () => {
+		test('ending a person’s attempts ends the open ones, the one just spent, and nobody else’s', async () => {
 			const { attempts, repositories, person, bound } = await fixture()
 			const open = await bound()
 			const spent = await bound()
 			expect(await attempts.consume(spent.id, 'link')).toBe(true)
+			// Its login has been open or refused for long, so there is nothing to end.
+			const past = await bound()
+			setSystemTime(Date.now() - 16 * 60_000)
+			try {
+				expect(await attempts.consume(past.id, 'link')).toBe(true)
+			} finally {
+				setSystemTime()
+			}
 			const other = await repositories.principals.createUser(`mail-kept-${seq}`, `mail-kept-${seq}@example.test`)
 			const kept = attempt({ emailHash: 'their address' })
 			await attempts.open(kept)
@@ -167,8 +175,13 @@ for (const engine of engines) {
 			const stranger = attempt()
 			await attempts.open(stranger)
 
-			expect((await repositories.audit.writer.run([attempts.endForPrincipalChange(person.id, 'their address')], undefined)).length).toBe(2)
+			expect((await repositories.audit.writer.run([attempts.endForPrincipalChange(person.id, 'their address')], undefined)).length).toBe(3)
 			expect(await attempts.consume(open.id, 'link')).toBe(false)
+			const stands = async (id: string) => {
+				const row = await attempts.findByToken(id)
+				return row !== null && row.expires_at > row.created_at
+			}
+			expect([await stands(spent.tokenHash), await stands(past.tokenHash)]).toEqual([false, true])
 			expect(await attempts.bindPrincipal(unnamed.id, person.id)).toBe(false)
 			expect(await attempts.bindPrincipal(stranger.id, other.id)).toBe(true)
 			expect(await attempts.consume(kept.id, 'link')).toBe(true)

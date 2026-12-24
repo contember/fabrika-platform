@@ -2,6 +2,8 @@ import { REVOCATION_FEED_WINDOW_SECONDS } from '@fabrika/auth-core'
 import { type SqlDatabase, type SqlStatement, uuidv7 } from '@fabrika/platform'
 
 import { type AuditEventInput, AuditWriter, type AuthLogInput, authLogStatement, guardedInsert, type SqlChange, type SqlGuard } from './audit'
+import { standingAttempt } from './email-sign-in'
+import { principalLockStatements } from './principals'
 import { queryStatement, type SqlQuery, unixNow } from './sql'
 
 /** The logout row of a session: its principal comes from the session itself. */
@@ -128,11 +130,12 @@ export function activeSessionQuery(tokenHash: string, now: number): SqlQuery {
 	}
 }
 
-/** The end of the session with this cookie, unless it has ended. */
-function revocation(tokenHash: string, now: number): SqlChange {
+/** The end of the session with this cookie, unless it has ended; with `guard`, only when the guard finds its row. */
+function revocation(tokenHash: string, now: number, guard?: SqlGuard): SqlChange {
 	return {
-		sql: 'UPDATE sessions SET revoked_at = ? WHERE token_hash = ? AND revoked_at IS NULL RETURNING id, principal_id, terminal_id, asserted_by',
-		binds: [now, tokenHash],
+		sql: `UPDATE sessions SET revoked_at = ? WHERE token_hash = ? AND revoked_at IS NULL${guard === undefined ? '' : ` AND EXISTS (${guard.sql})`}
+			RETURNING id, principal_id, terminal_id, asserted_by`,
+		binds: [now, tokenHash, ...guard?.binds ?? []],
 	}
 }
 
@@ -155,6 +158,24 @@ export class SessionRepository {
 			...this.createSessionStatements(id, input, log),
 		])
 		return id
+	}
+
+	/**
+	 * `createSession` for the login a sign-in mail's attempt opens, while nothing has ended the attempt since it was spent:
+	 * the person signed out everywhere, or lost the method, meanwhile. Null then, and nothing is written. On Postgres both
+	 * sides start with the principal's lock, so the revocation comes either before this and ends the attempt, or after it and
+	 * ends the session; SQLite and D1 run one writer at a time.
+	 */
+	async createMailSession(attemptId: string, input: NewSession, log: AuthLogInput, replaced?: ReplacedLogin): Promise<string | null> {
+		const id = uuidv7()
+		const standing = standingAttempt(attemptId)
+		const lock = principalLockStatements(this.db, this.writer.dialect, { sql: '?', binds: [input.principalId] })
+		const results = await this.db.batch([
+			...lock,
+			...this.createSessionStatements(id, input, log, standing),
+			...(replaced === undefined ? [] : this.loggedLogout(replaced.tokenHash, replaced.log, standing)),
+		])
+		return (results[lock.length]?.results.length ?? 0) > 0 ? id : null
 	}
 
 	/**
@@ -205,7 +226,7 @@ export class SessionRepository {
 			throw new Error('A guarded session is a login, not a sign-in to an app')
 		}
 		return [
-			this.db.prepare(session.sql).bind(...session.binds),
+			this.db.prepare(`${session.sql} RETURNING id`).bind(...session.binds),
 			...signIn,
 			...(log === undefined ? [] : [authLogStatement(this.db, log, guard)]),
 		]
@@ -288,9 +309,9 @@ export class SessionRepository {
 	}
 
 	/** The statements of a logout with its row, for one batch. The first answers with the session they ended, if any. */
-	private loggedLogout(tokenHash: string, log: LogoutLogInput): SqlStatement[] {
+	private loggedLogout(tokenHash: string, log: LogoutLogInput, guard?: SqlGuard): SqlStatement[] {
 		const now = unixNow()
-		const revoke = revocation(tokenHash, now)
+		const revoke = revocation(tokenHash, now, guard)
 		const values = [log.requestId, log.app, log.reason ?? null, now, log.client?.ip ?? null, log.client?.userAgent ?? null]
 		const columns =
 			'(request_id, app, kind, principal_id, credential_id, decision, reason, privileged, created_at, client_ip, user_agent, terminal_id, asserted_by)'
@@ -406,10 +427,13 @@ export class SessionRepository {
 
 	/**
 	 * Revoke every live session a principal holds, together with `ending`: what else would sign them in again. Returns how
-	 * many sessions this call revoked; `audit` is written only when it changed anything.
+	 * many sessions this call revoked; `audit` is written only when it changed anything. On Postgres the principal row is
+	 * locked first, so a login by mail that is being opened is either seen here or refused (`createMailSession`).
 	 */
 	async revokeSessionsForPrincipal(principalId: string, audit?: AuditEventInput, ending: readonly SqlChange[] = []): Promise<number> {
-		return (await this.writer.run([...ending, this.revokeSessionsForPrincipalChange(principalId)], audit)).length
+		const lock = principalLockStatements(this.db, this.writer.dialect, { sql: '?', binds: [principalId] })
+		const revoked = this.writer.changed([...ending, this.revokeSessionsForPrincipalChange(principalId)], audit)
+		return revoked.rows(await this.db.batch([...lock, ...revoked.statements]), lock.length).length
 	}
 
 	/** The revocation of every live session of a principal, as a change an audited deprovisioning groups with others. */

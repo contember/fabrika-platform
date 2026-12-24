@@ -121,6 +121,8 @@ export const en: Catalog = {
 						return 'This sign-in has expired or was already used. Identify again.'
 					case 'second_factor_expired':
 						return 'Your sign-in expired before the code was entered. Sign in again.'
+					case 'email_sign_in_ended':
+						return 'This sign-in was ended before it finished. Sign in again.'
 					case 'second_factor_not_allowed':
 						return 'Sign in with an administrator account to set up two-step sign-in.'
 					case 'second_factor_unavailable':

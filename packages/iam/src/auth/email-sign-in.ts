@@ -499,6 +499,7 @@ async function signIn(
 		client,
 		rememberDevice: !input.ephemeral,
 		ephemeral: input.ephemeral,
+		attemptId: attempt.id,
 		app: input.destination.app,
 		brand: input.presentation.brand,
 	})

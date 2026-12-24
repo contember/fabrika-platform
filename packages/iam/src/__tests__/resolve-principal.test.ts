@@ -126,6 +126,20 @@ describe('resolveUserPrincipal (3-step claim-then-lazy)', () => {
 		expect(db.rows).toHaveLength(1)
 	})
 
+	test('1. a mailbox that cannot move keeps the old one where another principal holds the new one, and fails the login where nobody does', async () => {
+		const db = new FakeStore()
+		await db.createUser('sub-1', 'old@x.com')
+		await db.createUser('sub-2', 'taken@x.com')
+		const failure = new Error('the write failed')
+		db.refreshUserLabel = () => Promise.reject(failure)
+		const collision = await resolveUserPrincipal(db, 'sub-1', 'taken@x.com', 'req-resolve', NO_CLIENT)
+		expect(collision.ok && [collision.principal.id, collision.principal.email]).toEqual(['u-sub-1', 'old@x.com'])
+		await expect(resolveUserPrincipal(db, 'sub-1', 'new@x.com', 'req-resolve', NO_CLIENT)).rejects.toBe(failure)
+		// Another spelling of the same mailbox moves nothing.
+		const spelled = await resolveUserPrincipal(db, 'sub-1', 'Old@x.com', 'req-resolve', NO_CLIENT)
+		expect(spelled.ok && spelled.principal.label).toBe('old@x.com')
+	})
+
 	test('disabled returning user → disabled', async () => {
 		const db = new FakeStore()
 		db.rows.push({

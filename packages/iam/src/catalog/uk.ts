@@ -122,6 +122,8 @@ export const uk: Catalog = {
 						return 'Цей вхід застарів або вже використаний. Ідентифікуйтеся ще раз.'
 					case 'second_factor_expired':
 						return 'Вхід завершився раніше, ніж ви ввели код. Увійдіть ще раз.'
+					case 'email_sign_in_ended':
+						return 'Цей вхід тим часом скасовано. Увійдіть ще раз.'
 					case 'second_factor_not_allowed':
 						return 'Щоб налаштувати двоетапний вхід, увійдіть з обліковим записом адміністратора.'
 					case 'second_factor_unavailable':

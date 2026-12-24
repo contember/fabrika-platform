@@ -3,7 +3,7 @@ import { iamAdministrationScope } from '@fabrika/iam-contract'
 import { IAM_APP } from '../admin/router'
 import { type AppPresentation, installationLanding, installationPresentation } from '../app-presentation'
 import { sessionAllowed, sessionUsable } from '../auth'
-import { type AuthenticationMethod, type PrincipalRow, principalStatus, type SessionRow } from '../db'
+import { type AuthenticationMethod, type AuthLogInput, type PrincipalRow, principalStatus, type SessionRow } from '../db'
 import { EMAIL_SESSION_CAP_SECONDS, EPHEMERAL_SESSION_SECONDS } from '../email-sign-in-config'
 import { type RequestContext } from '../env'
 import { installationBrand } from '../installation-brand'
@@ -11,6 +11,7 @@ import { logError } from '../log'
 import { randomToken, SELECT_ACCOUNT_PROMPT } from '../oidc'
 import { parseLocale, readerLocale, signInLocaleCookie } from '../person-locale'
 import type { RequestClient } from '../repositories/audit'
+import type { NewSession, ReplacedLogin } from '../repositories/sessions'
 import { resolvePermissionsAt } from '../resolve'
 import { hashToken } from '../secret'
 import { type Config, type Services } from '../services'
@@ -86,6 +87,8 @@ export interface LoginInput {
 	rememberDevice?: boolean
 	/** An e-mail login on somebody else's computer (ADR-0102): a short session, in cookies that end with the browser. */
 	ephemeral?: boolean
+	/** The spent attempt an e-mail login opens from: ended meanwhile, it opens nothing. */
+	attemptId?: string | null
 	/** The application a second factor's form speaks for, when the login carries no handoff. */
 	app?: string | null
 	/** The installation's logo, where the request already read it, for the same form. */
@@ -132,6 +135,7 @@ export async function issueSession(
 				handoff: input.handoff ?? null,
 				rememberDevice: input.rememberDevice === true,
 				ephemeral: input.ephemeral === true,
+				attemptId: input.attemptId ?? null,
 				app: input.app ?? null,
 			}, input.brand)
 		}
@@ -142,36 +146,51 @@ export async function issueSession(
 	// A mail's link opens in whatever browser the person's mail client does, and that one may be signed in already, as somebody
 	// else or on the person's own computer for 90 days. The applications would go on with the sessions of that login.
 	const held = method === 'email' ? readCookie(request.headers.get('Cookie'), SESSION_COOKIE) : null
-	let sessionId: string
+	let sessionId: string | null
 	try {
-		sessionId = await services.repositories.sessions.createSession(
-			{
-				tokenHash: await hashToken(sessionToken),
-				principalId: input.principalId,
-				idpSub: input.idpSub,
-				email: input.email,
-				authenticationMethod: input.authenticationMethod,
-				expiresAt,
-				ephemeral: input.ephemeral === true,
-			},
-			{
-				requestId: input.requestId,
-				client: input.client,
-				app: IAM_APP,
-				kind: 'authenticate',
-				principalId: input.principalId,
-				decision: 'allow',
-				reason: input.reason,
-				privileged: await administersIam(services, input.principalId),
-			},
-			held === null ? undefined : {
-				tokenHash: await hashToken(held),
-				log: { requestId: input.requestId, client: input.client, app: IAM_APP, reason: 'replaced_by_email_login' },
-			},
-		)
+		const { sessions } = services.repositories
+		const session: NewSession = {
+			tokenHash: await hashToken(sessionToken),
+			principalId: input.principalId,
+			idpSub: input.idpSub,
+			email: input.email,
+			authenticationMethod: input.authenticationMethod,
+			expiresAt,
+			ephemeral: input.ephemeral === true,
+		}
+		const log: AuthLogInput = {
+			requestId: input.requestId,
+			client: input.client,
+			app: IAM_APP,
+			kind: 'authenticate',
+			principalId: input.principalId,
+			decision: 'allow',
+			reason: input.reason,
+			privileged: await administersIam(services, input.principalId),
+		}
+		const replaced: ReplacedLogin | undefined = held === null ? undefined : {
+			tokenHash: await hashToken(held),
+			log: { requestId: input.requestId, client: input.client, app: IAM_APP, reason: 'replaced_by_email_login' },
+		}
+		sessionId = input.attemptId == null
+			? await sessions.createSession(session, log, replaced)
+			: await sessions.createMailSession(input.attemptId, session, log, replaced)
 	} catch (err) {
 		logError(`login could not be recorded for request '${input.requestId}'`, err)
 		return authFailurePage(await installationPresentation(services, { request }), { kind: 'login_unavailable' }, 503)
+	}
+	if (sessionId === null) {
+		return refuseLogin(
+			services,
+			request,
+			{ requestId: input.requestId, client: input.client, principalId: input.principalId, reason: 'email_sign_in_ended' },
+			async () =>
+				authFailurePage(
+					await installationPresentation(services, { request, ...(input.brand === undefined ? {} : { brand: input.brand }) }),
+					{ kind: 'email_sign_in_ended' },
+					400,
+				),
+		)
 	}
 
 	// The IAM cookie is set either way: it is what spares the NEXT handoff, to this or any other app, a
@@ -251,6 +270,8 @@ export type LoginRefusal =
 	| 'email_code_invalid'
 	| 'email_code_throttled'
 	| 'email_link_invalid'
+	/** The person was signed out everywhere, or lost the method, between their link or code and the login it opens. */
+	| 'email_sign_in_ended'
 	/** Written after the answer, which is the same page either way (ADR-0102): over a limit, or the mail did not go out. */
 	| 'email_start_throttled'
 	| 'email_send_failed'

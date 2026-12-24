@@ -121,6 +121,8 @@ export const cs: Catalog = {
 						return 'Toto přihlášení vypršelo nebo už bylo použito. Identifikujte se znovu.'
 					case 'second_factor_expired':
 						return 'Přihlášení vypršelo dřív, než jste zadali kód. Přihlaste se znovu.'
+					case 'email_sign_in_ended':
+						return 'Tohle přihlášení bylo mezitím ukončeno. Přihlaste se znovu.'
 					case 'second_factor_not_allowed':
 						return 'Dvoufázové přihlášení si nastavíte po přihlášení účtem administrátora.'
 					case 'second_factor_unavailable':
