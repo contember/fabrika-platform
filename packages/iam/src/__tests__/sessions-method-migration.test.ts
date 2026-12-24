@@ -216,6 +216,20 @@ const schemaObjects = (db: Database) =>
 		"SELECT type, name, tbl_name, sql FROM sqlite_master WHERE type <> 'table' AND sql IS NOT NULL ORDER BY name",
 	).all().filter((object) => DEPENDENT_TABLES.includes(object.tbl_name))
 
+/** What a table enforces by an index, whichever wrote it: a UNIQUE or a PRIMARY KEY of the table has no `sql` of its own. */
+const indexedColumns = (db: Database, table: string) =>
+	db.query<{ name: string; unique: number; origin: string; partial: number }, []>(`PRAGMA index_list(${table})`).all()
+		.map(({ name, unique, origin, partial }) => {
+			const columns = db.query<{ name: string | null }, []>(`PRAGMA index_info(${name})`).all().map((column) => column.name)
+			return `${origin} ${unique === 1 ? 'unique ' : ''}${partial === 1 ? 'partial ' : ''}(${columns.join(', ')})`
+		}).sort()
+
+/** The columns of a table. SQLite admits a NULL primary key unless the column says otherwise, which the rebuilt tables say. */
+const columnsOf = (db: Database, table: string) =>
+	db.query<{ name: string; type: string; required: number; dflt_value: string | null; pk: number }, []>(
+		`SELECT name, type, max("notnull", pk) AS required, dflt_value, pk FROM pragma_table_info('${table}')`,
+	).all()
+
 describe('0059 on an existing SQLite installation', () => {
 	async function existing(): Promise<{ sqlite: Database; db: SqlDatabase }> {
 		const sqlite = new Database(':memory:')
@@ -244,12 +258,23 @@ describe('0059 on an existing SQLite installation', () => {
 		for (const table of DEPENDENT_TABLES) expect(before[table]?.length ?? 0).toBeGreaterThan(5)
 		const indexes = schemaObjects(sqlite)
 		const references = DEPENDENT_TABLES.map((table) => foreignKeys(sqlite, table))
+		const enforced = DEPENDENT_TABLES.map((table) => indexedColumns(sqlite, table))
+		expect(enforced[0]).toContain('u unique (token_hash)')
+		const columns = DEPENDENT_TABLES.map((table) => columnsOf(sqlite, table))
 
 		apply(sqlite, FIRST)
 		apply(sqlite, REBUILD)
 
 		expect(await rowsOf(db)).toEqual(upgraded(before))
 		expect(schemaObjects(sqlite)).toEqual(indexes)
+		expect(DEPENDENT_TABLES.map((table) => indexedColumns(sqlite, table))).toEqual(enforced)
+		// The rebuilt table only adds to its columns; a dependent one is the same.
+		for (const [index, table] of DEPENDENT_TABLES.entries()) {
+			const known = new Set(columns[index]?.map((column) => column.name))
+			const kept = columnsOf(sqlite, table)
+			expect(kept.filter((column) => known.has(column.name))).toEqual(columns[index] ?? [])
+			if (table !== 'sessions') expect(kept).toHaveLength(known.size)
+		}
 		expect(DEPENDENT_TABLES.map((table) => foreignKeys(sqlite, table))).toEqual(references)
 		expect(sqlite.query('PRAGMA foreign_key_check').all()).toEqual([])
 		expect(sqlite.query("SELECT name FROM sqlite_master WHERE name LIKE '%_kept' OR name LIKE '%_rebuilt'").all()).toEqual([])

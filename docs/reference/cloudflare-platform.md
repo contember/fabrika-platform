@@ -49,10 +49,18 @@ installation with data worth keeping, run the file on a copy of the real one bef
    hashes must be those of step 3.
 5. Run it again with the file as released. The rows must match in every column the table had before, every index of step 3
    must be there with the same `sql` (the release's files may add others), and `PRAGMA foreign_key_check` must be empty.
-6. Before the real run, note the bookmark from `wrangler d1 time-travel info <iam database>`. Upgrade outside working
-   hours and compare the counts. If they differ, `wrangler d1 time-travel restore <iam database> --bookmark=<bookmark>`,
-   which also takes back everything written since. A sign-in opened while the file ran may be lost: the person signs in
-   again.
+6. Before the real run, note the bookmark from `wrangler d1 time-travel info <iam database>` and the time. Upgrade outside
+   working hours. Then `PRAGMA foreign_key_check` must be empty, every index of step 3 there, and no table whose name ends in
+   `_kept` or `_rebuilt` left. A browser that was signed in before must still be, and a new sign-in with each method the
+   installation enables must work. The totals move with every sign-in, so compare only the rows from before the run
+   (`created_at` before the noted time). A sign-in opened while the file ran may be lost.
+7. **Missing rows are no reason to restore the database.** These tables hold sign-ins: whoever lost one signs in again, and
+   approves their command line or agent again. `wrangler d1 time-travel restore <iam database> --bookmark=<bookmark>` takes
+   back everything written since the bookmark, revocations included: a session that signed out works again, a person
+   disabled since is enabled, a withdrawn permission and a revoked key are back. It is for a database IAM cannot run on.
+   Before it, export `audit_events`, because the restore takes the record back too. Right after it, end every sign-in
+   (`UPDATE sessions SET revoked_at = unixepoch() WHERE revoked_at IS NULL`, and the same for `oauth_grants`) and repeat
+   every change of access that export shows since the bookmark.
 
 ## A Durable Object's SQLite
 
