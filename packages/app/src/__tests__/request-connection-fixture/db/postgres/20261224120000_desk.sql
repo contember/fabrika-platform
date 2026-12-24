@@ -20,6 +20,12 @@ CREATE TABLE projects (
 	name TEXT NOT NULL,
 	version INTEGER NOT NULL
 );
+CREATE TABLE attachments (
+	id TEXT PRIMARY KEY,
+	project_id TEXT NOT NULL REFERENCES projects (id),
+	file uuid NOT NULL REFERENCES fabrika_files (id)
+);
+CREATE INDEX attachments_file ON attachments (file);
 CREATE TABLE passes (
 	id TEXT PRIMARY KEY,
 	project_id TEXT NOT NULL REFERENCES projects (id),

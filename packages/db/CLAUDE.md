@@ -555,7 +555,8 @@ pass a recording one); `Database.fromEngine` takes another engine (`openSqlite`)
   conditions and `expectVersion`, so it answers the row's current `{ id, version }`, 404 or 409 and writes nothing.
 - **An invocation's transaction ends once, and never commits after a refused statement.** `InvocationTransaction`
   opens on its first statement (setting `idle_in_transaction_session_timeout`), or on SQLite, when it may write, before
-  its work, inside `enclose`; a statement the database refused
+  its work, inside `enclose`; a read of the framework beside a running handler goes through `read`: in the transaction while
+  it is open, else on a connection of its own, which the transaction waits for before it takes one; a statement the database refused
   marks it failed: Postgres answers a COMMIT of an aborted transaction with a silent ROLLBACK, so `commit()` rolls back
   and throws instead. Ended (no statement runs in it, a kept `Session` included) and released (its connection is back
   in the pool) are two states: its body is a Kysely `transaction().execute` that waits for the framework's decision,

@@ -375,6 +375,8 @@ export class InvocationTransaction {
 	readonly #now: () => number
 	readonly #decision = Promise.withResolvers<'commit' | 'rollback'>()
 	#opened: Promise<Session> | undefined
+	/** The framework's reads that run on a connection of their own; the transaction opens after them. */
+	readonly #outside = new Set<Promise<void>>()
 	#run: Promise<void> | undefined
 	#released: Promise<void> = Promise.resolve()
 	#isReleased = true
@@ -399,6 +401,24 @@ export class InvocationTransaction {
 	/** Whether the transaction was opened: an invocation that reached no data commits nothing. */
 	get opened(): boolean {
 		return this.#opened !== undefined
+	}
+
+	/**
+	 * Runs a read of the framework's own: in the transaction while it is open, else with no session, on a connection of
+	 * its own. A transaction opened meanwhile takes its connection only once that read is done, so an invocation never
+	 * holds one connection and waits for another, however its handler orders the two.
+	 */
+	async read<T>(work: (using: Session | undefined) => Promise<T>): Promise<T> {
+		const session = this.#ended ? undefined : this.#opened
+		if (session !== undefined) return work(await session)
+		const answer = work(undefined)
+		const done = answer.then(() => undefined, () => undefined)
+		this.#outside.add(done)
+		try {
+			return await answer
+		} finally {
+			this.#outside.delete(done)
+		}
 	}
 
 	/** Marks it failed, so it commits nothing: a statement refused before it was sent, even when the handler caught it. */
@@ -489,18 +509,20 @@ export class InvocationTransaction {
 		this.#isReleased = false
 		const engine = engineOf(this.#database)
 		const options: TransactionOptions = { readOnly: this.#readOnly, idleTimeoutMs: INVOCATION_IDLE_TIMEOUT_MS }
-		const run = engine.transaction(options, async (executor) => {
-			const session = new Session(executor, engine, true, this.#readOnly, {
-				failed: () => {
-					this.#failed = true
-				},
-				open: () => !this.#ended,
+		const begin = () =>
+			engine.transaction(options, async (executor) => {
+				const session = new Session(executor, engine, true, this.#readOnly, {
+					failed: () => {
+						this.#failed = true
+					},
+					open: () => !this.#ended,
+				})
+				ready.resolve(session)
+				if ((await this.#decision.promise) === 'rollback') {
+					throw new RolledBack()
+				}
 			})
-			ready.resolve(session)
-			if ((await this.#decision.promise) === 'rollback') {
-				throw new RolledBack()
-			}
-		})
+		const run = this.#outside.size === 0 ? begin() : Promise.all(this.#outside).then(begin)
 		this.#run = run
 		this.#released = run.then(() => undefined, () => undefined).finally(() => {
 			this.#isReleased = true

@@ -120,6 +120,25 @@ const notes = app.group({ callers: ['human'] }, (r) => ({
 		if (row === undefined) throw new NotFoundError('no such upload')
 		return row.file
 	}),
+	/** Opens, in the same transaction, the upload it just wrote into a column. */
+	uploadAndOpen: r.mutation({
+		input: z.strictObject({ noteId: z.uuid(), file: file('uploads') }),
+		output: z.strictObject({ size: z.int() }),
+		access: { action: 'notes.write', on: 'note', from: 'noteId' },
+	}).handle(async ({ input, ctx }) => {
+		await ctx.db.target.note_uploads.insert({ file: input.file })
+		return { size: (await ctx.files.open(input.file)).size }
+	}),
+	/** Opens every upload of the note, in the transaction that read its row. */
+	openAll: r.query({
+		input: InNote,
+		output: z.strictObject({ sizes: z.array(z.int()) }),
+		access: { action: 'notes.read', on: 'note', from: 'noteId' },
+	}).handle(async ({ ctx }) => {
+		const sizes: number[] = []
+		for (const row of (await ctx.db.target.note_uploads.list()).items) sizes.push((await ctx.files.open(row.file)).size)
+		return { sizes }
+	}),
 	uploads: r.query({
 		input: InNote,
 		output: z.strictObject({ items: z.array(z.strictObject({ id: z.uuid(), status: z.string(), type: z.string(), size: z.int() })) }),
@@ -201,12 +220,12 @@ async function upload(
 	type: string,
 	callerToken: string,
 	kind: KindName = 'uploads',
+	path = kind === 'uploads' ? '/api/notes.upload' : '/api/notes.photo',
 ): Promise<Sent> {
 	const form = new FormData()
 	form.append('input', JSON.stringify({ noteId: note }))
 	form.append('file', new File([bytes], `upload.${EXTENSIONS[type] ?? 'bin'}`, { type }))
 	const headers = new Headers({ 'Sec-Fetch-Site': 'same-origin', [PROXY_TOKEN_HEADER]: callerToken })
-	const path = kind === 'uploads' ? '/api/notes.upload' : '/api/notes.photo'
 	const response = await app.fetch(new Request(`${ORIGIN}${path}`, { method: 'POST', headers, body: form }))
 	return { status: response.status, headers: response.headers, body: await response.json() }
 }
@@ -501,6 +520,28 @@ for (const [storeLabel, makeStore] of stores) {
 				expect(await statusOf(id)).toBe('quarantined')
 				expect(await attemptsOf(id)).toBe(1)
 				expect((await download(app, id)).status).toBe(409)
+			}, 120 * SECOND)
+
+			test('a request opens no upload it just wrote, which still waits for its scan, and no object replaced since its verdict', async () => {
+				const note = await seedNote()
+				const fresh = await upload(app, note, CLEAN_PDF, 'application/pdf', await editorOf(W1), 'uploads', '/api/notes.uploadAndOpen')
+				expect(fresh).toMatchObject({ status: 409, body: { error: { type: 'file_not_ready' } } })
+				const id = await uploaded(app, note, CLEAN_PDF, 'application/pdf')
+				await scanPass(app)
+				const openAll = async () => {
+					const response = await app.fetch(
+						new Request(`${ORIGIN}/api/notes.openAll`, {
+							method: 'POST',
+							headers: { 'Sec-Fetch-Site': 'same-origin', 'Content-Type': 'application/json', [PROXY_TOKEN_HEADER]: await editorOf(W1) },
+							body: JSON.stringify({ noteId: note }),
+						}),
+					)
+					return { status: response.status, body: await response.json() }
+				}
+				expect(await openAll()).toEqual({ status: 200, body: { result: { sizes: [CLEAN_PDF.length] } } })
+				await replaceObject(store, `uploads/${id}`, EICAR)
+				expect(await openAll()).toMatchObject({ status: 409, body: { error: { type: 'file_not_ready' } } })
+				expect(await statusOf(id)).toBe('quarantined')
 			}, 120 * SECOND)
 
 			test('a ZIP after a prefix, inside a text or a PDF, and an end record hidden in a comment are rejected and never served', async () => {

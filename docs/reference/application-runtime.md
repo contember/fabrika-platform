@@ -868,7 +868,9 @@ deal_attachments: {
   order mark and white space, so a feed in another encoding is refused. The name is cut at 255
   code points and loses its control characters. A `scan: true` kind refuses an empty file (400 `empty`). `put` exists
   in a mutation, a job, a public mutation and a webhook, never in a query; it works inside a transaction too, and its
-  connection counts against the pool. A job puts a large file before its transaction, so the upload holds no row lock.
+  connection counts against the pool: a handler that puts after its first statement, or under a declared `caller`, whose
+  row opened the transaction, holds two connections while the file's rows are written. A job puts a large file before
+  its transaction, so the upload holds no row lock.
   After a known rollback the request deletes what it staged and nothing claimed; after an uncertain outcome (a lost
   commit answer, a crash) it deletes nothing, and the sweep decides.
 - **Writing a column.** A file column takes exactly four values: an incoming file of this request's input, a file a
@@ -892,7 +894,11 @@ deal_attachments: {
   returns the reference, never a `Response`, and a file of another kind is a 500. Every byte consumer (a file answer,
   `open`, a mail attachment) reads only a reference the request holds and may read, and only a `live` file, by its
   scanned object version: a `pending` or `quarantined` file is 409 `file_not_ready`, a `rejected` one 409
-  `file_rejected`, and one the sweep deleted since the read 404. Downloads always go through the application: there
+  `file_rejected`, and one the sweep deleted since the read 404. The state is read in the transaction the request holds,
+  or in a job's `ctx.transaction` through `tx.files`, so a file it just wrote into a column is `live` to it already,
+  unless its kind scans. A job's `ctx.files` and the attachments of its `ctx.mail` read on a connection of their own,
+  like its `ctx.db`: inside `ctx.transaction` that is a second one.
+  Downloads always go through the application: there
   are no presigned URLs.
 - **The file treatment** is on every answer of a row with the file-response profile (`response: 'file'` or
   `'inline-file'`), its denials

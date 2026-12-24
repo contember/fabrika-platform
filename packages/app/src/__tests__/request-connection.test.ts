@@ -2,12 +2,13 @@
 // containers, a relation, a reveal, a path) is a statement of its own, before anything opens the request's transaction;
 // with a `caller` declared, the caller's row is then read in that transaction, and its refusal still answers first. A
 // request that kept one connection and waited for a second would wait for ever once as many of them as the pool has
-// connections ran at once.
+// connections ran at once. Nor does a stored file: its state is read in the transaction the request holds.
 //
 // The answers are checked on SQLite too, a Durable Object's storage; the connections on Postgres, when
 // FABRIKA_TEST_POSTGRES_URL is set. The URL is a credential: it is never logged.
 
-import { defineApp } from '@fabrika/app/contract'
+import { HttpError } from '@fabrika/app'
+import { defineApp, file } from '@fabrika/app/contract'
 import { serve } from '@fabrika/app/implement'
 import { TEST_PUSH_KEY, testKit } from '@fabrika/app/testing'
 import { type Database, scoped } from '@fabrika/db'
@@ -16,6 +17,7 @@ import { openPostgres } from '@fabrika/db/postgres'
 import { testDatabase as postgresDatabase } from '@fabrika/db/testing'
 import { testDatabase } from '@fabrika/db/testing-sqlite'
 import { uuidv7 } from '@fabrika/platform'
+import { MemoryFileObjects } from '@fabrika/platform/testing'
 import { SQL } from 'bun'
 import { afterAll, afterEach, beforeEach, describe, expect, spyOn, test } from 'bun:test'
 import type { CompiledQuery } from 'kysely'
@@ -90,10 +92,71 @@ const desk = app.group({ callers: ['human'] }, (r) => ({
 		.handle(async ({ ctx }) => ({ name: (await ctx.db.target.get()).name })),
 }))
 
-const contract = app.contract((c) => ({
-	api: c.rpc('/api', { desk }),
-	web: c.spa('/', { dir: 'dist/web', access: { member: true } }),
+const attached = z.strictObject({ project: z.string().min(1), id: z.string().min(1) })
+const files = app.group({ callers: ['human'] }, (r) => ({
+	upload: r.mutation({
+		input: z.strictObject({ project: z.string().min(1), file: file('documents') }),
+		output: ById,
+		access: { action: 'projects.rename', on: 'project', from: 'project' },
+	})
+		.handle(async ({ input, ctx }) => ({ id: (await ctx.db.target.attachments.insert({ file: input.file })).id })),
+	/** Reads back, in the same request, the file it just wrote into a column. */
+	uploadAndRead: r.mutation({
+		input: z.strictObject({ project: z.string().min(1), file: file('documents') }),
+		output: z.strictObject({ size: z.int() }),
+		access: { action: 'projects.rename', on: 'project', from: 'project' },
+	})
+		.handle(async ({ input, ctx }) => {
+			await ctx.db.target.attachments.insert({ file: input.file })
+			return { size: (await ctx.files.open(input.file)).size }
+		}),
+	/** The same in a request that reads no caller's row: its write opened the transaction. */
+	plainUploadAndRead: r.mutation({
+		input: z.strictObject({ project: z.string().min(1), file: file('documents') }),
+		output: z.strictObject({ size: z.int() }),
+		access: { action: 'projects.rename', on: 'project', from: 'project' },
+		caller: false,
+	})
+		.handle(async ({ input, ctx }) => {
+			await ctx.db.target.attachments.insert({ file: input.file })
+			return { size: (await ctx.files.open(input.file)).size }
+		}),
+	/** Starts a file's read and the first statement at once: neither waits for a connection the other holds. */
+	openBeside: r.mutation({
+		input: z.strictObject({ project: z.string().min(1), file: file('documents') }),
+		output: z.strictObject({ name: z.string(), refused: z.string() }),
+		access: { action: 'projects.read', on: 'project', from: 'project' },
+		caller: false,
+	})
+		.handle(async ({ input, ctx }) => {
+			const refused = ctx.files.open(input.file).then(() => '', (error: unknown) => error instanceof HttpError ? error.type : 'another error')
+			const [name, type] = await Promise.all([ctx.db.target.get().then((row) => row.name), refused])
+			return { name, refused: type }
+		}),
+	open: r.query({ input: attached, output: z.strictObject({ size: z.int() }), access: { action: 'projects.read', on: 'project', from: 'project' } })
+		.handle(async ({ input, ctx }) => ({ size: (await ctx.files.open((await ctx.db.target.attachments.get(input.id)).file)).size })),
+	download: r.query({ input: attached, output: file('documents'), access: { action: 'projects.read', on: 'project', from: 'project' } })
+		.handle(async ({ input, ctx }) => (await ctx.db.target.attachments.get(input.id)).file),
 }))
+
+/** What the job read of each attachment, inside its transaction. */
+const sizes: number[] = []
+const measure = app.cron('0 3 1 1 *', { actions: ['projects.read'] }).handle(async ({ ctx }) => {
+	await ctx.transaction(async (tx) => {
+		for (const row of (await tx.db.over(ctx.within('projects.read', 'project')).attachments.list()).items) {
+			sizes.push((await tx.files.open(row.file)).size)
+		}
+	})
+})
+
+const contract = app.contract((c) => ({
+	api: c.rpc('/api', { desk, files }),
+	web: c.spa('/', { dir: 'dist/web', access: { member: true } }),
+	files: { documents: c.files({ types: ['application/pdf'], maxBytes: 65536 }) },
+	jobs: { measure },
+}))
+
+const PDF = new TextEncoder().encode('%PDF-1.7\n%%EOF\n')
 
 /** How many connections the application holds now, how many times it took one, and what it sent. */
 class Watch {
@@ -154,9 +217,12 @@ const drivers: readonly { readonly name: string; readonly open: (() => Promise<F
 	{ name: 'one Postgres connection', open: postgres === null ? null : async () => watched(postgres.schema) },
 ]
 
+/** One bucket for every application of the file, as they share the Postgres schema whose rows name its objects. */
+const objects = new MemoryFileObjects()
+
 function start(database: Database, revealHandlerErrors: (where: string, error: unknown) => void = () => {}) {
 	const layer = scoped(tables)
-	const kit = testKit(serve(contract, { database: layer }), { database, revealHandlerErrors })
+	const kit = testKit(serve(contract, { database: layer }), { database, files: objects, revealHandlerErrors })
 	const at = (type: 'team' | 'project', value: string) => ({ type, value })
 	const lead = kit.testCaller([{ role: 'lead', scope: at('project', 'p1') }], { id: 'member', label: 'Ann' })
 	/** The people the cases act as: everyone has a card but the stranger. */
@@ -190,7 +256,13 @@ function start(database: Database, revealHandlerErrors: (where: string, error: u
 		return { status: response.status, headers: [...response.headers], text: await response.text() }
 	}
 	const inbox = (as: Person, body: unknown, path: 'subscription' | 'inbox') => call(as, `/__fabrika/push/${path}`, json(body))
-	return { kit, layer, rpc, whole, inbox }
+	const upload = (procedure: string) => {
+		const form = new FormData()
+		form.append('input', JSON.stringify({ project: 'p1' }))
+		form.append('file', new File([PDF], 'brief.pdf', { type: 'application/pdf' }))
+		return call('lead', `/api/files.${procedure}`, { method: 'POST', body: form })
+	}
+	return { kit, layer, call, rpc, whole, inbox, upload }
 }
 
 interface Answer {
@@ -202,6 +274,7 @@ const ok = (result: unknown): Answer => ({ status: 200, body: { result } })
 const ARCHIVED = { status: 403, body: { error: { type: 'forbidden', message: 'The card of this account is archived.' } } }
 const NO_CARD = { status: 403, body: { error: { type: 'forbidden', message: 'No card belongs to this account.' } } }
 const NOT_HELD = { status: 403, body: { error: { type: 'forbidden', message: "The caller does not hold 'tasks.write' in this project" } } }
+const Saved = z.object({ body: z.object({ result: ById }) })
 const NOT_FOUND = { status: 404, body: { error: { type: 'not_found', message: 'Not found' } } }
 
 /** Archives the leaver's card, or gives it back. */
@@ -294,6 +367,25 @@ for (const driver of drivers) {
 				await setState(fresh.database, 'active')
 			}
 			expect(await add()).toEqual(first)
+		})
+
+		test('files: an upload, a read of the file the same request wrote, a file opened and a file answered', async () => {
+			const saved = Saved.parse(await world.upload('upload'))
+			const attachment = { project: 'p1', id: saved.body.result.id }
+			expect(await once(() => world.rpc('lead', 'files.open', attachment))).toEqual(ok({ size: PDF.byteLength }))
+			const query = new URLSearchParams(attachment)
+			expect(await once(() => world.call('lead', `/api/files.download?${query}`))).toEqual({ status: 200, body: null })
+			expect(await world.upload('uploadAndRead')).toEqual(ok({ size: PDF.byteLength }))
+			expect(await world.upload('plainUploadAndRead')).toEqual(ok({ size: PDF.byteLength }))
+			// The file is still pending: no column references it yet.
+			expect(await world.upload('openBeside')).toEqual(ok({ name: 'one', refused: 'file_not_ready' }))
+		})
+
+		test("a job's transaction opens the files it reads", async () => {
+			await world.upload('upload')
+			sizes.length = 0
+			expect(await world.kit.runJob('measure')).toMatchObject({ status: 'succeeded' })
+			expect(new Set(sizes)).toEqual(new Set([PDF.byteLength]))
 		})
 
 		test('an object the caller may not act on and a missing one are the same 404', async () => {
@@ -590,6 +682,23 @@ describe.skipIf(postgres === null)('the connections of an application, on Postgr
 		} finally {
 			await other`delete from passes`
 			await other.close()
+			await database.close()
+		}
+	})
+
+	test('a page of twenty previews, each a file answered or opened, finishes on two connections', async () => {
+		const database = openPostgres({ url, schema: postgres.schema, max: 2 })
+		try {
+			const { call, rpc, upload } = start(database)
+			const { id } = Saved.parse(await upload('upload')).body.result
+			const attachment = { project: 'p1', id }
+			const requests = Array.from({ length: 20 }, (_, index) =>
+				index % 2 === 0
+					? call('lead', `/api/files.download?${new URLSearchParams(attachment)}`)
+					: rpc('lead', 'files.open', attachment))
+			const answers = await Promise.race([Promise.all(requests), Bun.sleep(4_000)])
+			expect(answers?.map((answer) => answer.status)).toEqual(requests.map(() => 200))
+		} finally {
 			await database.close()
 		}
 	})
