@@ -9,12 +9,21 @@
 // The control plane calls authenticated RPC methods over the `RUNNER_SVC` service binding:
 // `startRun(job)` boots a fresh container, relays its logs and terminal status → R2, and returns the
 // status; `recoverRun(runId, runnerKey)` reads that persisted status back after a control-plane restart;
-// `cancelRun(runId, runnerKey)` destroys an in-flight run's container. The control plane is the only
+// `cancelRun(runId, runnerKey)` destroys an in-flight run's container; `startExport(job)` and `exportStatus(dump,
+// runnerKey)` do the same for a database export, which has no run. The control plane is the only
 // writer of the run's database row. There is no HTTP surface; the runner Worker has no public route and is
 // reachable ONLY via the binding — but the binding is not a credential, so every method verifies
 // `FABRIKA_RUNNER_KEY` first (see runner-key.ts).
 
-import { type CloudflareRunnerJob, cloudflareRunnerJobSchema, runnerJobRefusal, type RunnerStatus } from '@fabrika/provider-cloudflare/runner'
+import {
+	type CloudflareRunnerJob,
+	cloudflareRunnerJobSchema,
+	type DatabaseExportJob,
+	databaseExportJobSchema,
+	type DatabaseExportStatus,
+	runnerJobRefusal,
+	type RunnerStatus,
+} from '@fabrika/provider-cloudflare/runner'
 import { WorkerEntrypoint } from 'cloudflare:workers'
 import { dispatchingContainer, type RunContainerStub } from './dispatch'
 import { type RelayResult, relayRun } from './relay'
@@ -94,6 +103,27 @@ export class VozkaRunner extends WorkerEntrypoint<Env> {
 		const persisted = await readTerminalStatus(this.env.RUN_LOGS, runId, Date.now())
 		if (persisted !== null) return persisted
 		return (await runContainer(this.env, runId)).recoverDeploy(runId)
+	}
+
+	/**
+	 * Start a database export job (ADR-0070 §2) in a container keyed to its dump, and answer once the container took it.
+	 * Idempotent. The job then runs by itself: `exportStatus` tells how it stands, and `cancelRun` with the dump's id stops it.
+	 */
+	async startExport(input: DatabaseExportJob): Promise<void> {
+		const parsed = databaseExportJobSchema.safeParse(input)
+		// Never the parser's error: it may quote the job.
+		if (!parsed.success) throw new Error('runner: invalid export job')
+		const { runnerKey, ...job } = parsed.data
+		if (runnerKey === undefined) throw new Error('runner: unauthorized')
+		await assertRunnerKey(this.env.FABRIKA_RUNNER_KEY, runnerKey)
+		await (await runContainer(this.env, job.dump)).startExport(job)
+	}
+
+	/** How the job of `dump` stands, or null when it was never started. */
+	async exportStatus(dump: string, runnerKey: string): Promise<DatabaseExportStatus | null> {
+		await assertRunnerKey(this.env.FABRIKA_RUNNER_KEY, runnerKey)
+		if (typeof dump !== 'string' || !UUID.test(dump)) throw new Error('runner: invalid dump id')
+		return (await runContainer(this.env, dump)).exportStatus(dump)
 	}
 
 	// The runner Worker is RPC-only (invoked via the RUNNER_SVC service binding). It has no public route;

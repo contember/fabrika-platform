@@ -29,7 +29,7 @@ bun run bootstrap
   an HMAC in `src/runner-key.ts`. Never call `RUNNER.idFromName` with anything else: any Worker on the
   account can bind the class through a cross-script `durable_objects` binding and address an instance by
   name, so a name it can compute is a real run's container. Every `RunnerContainer` method that names a run
-  (`startDeploy`, `recoverDeploy`, `armBackstop`, `backstopCheck`) first checks that this instance IS that
+  (`startDeploy`, `recoverDeploy`, `armBackstop`, `backstopCheck`, `startExport`, `exportStatus`) first checks that this instance IS that
   run's keyed instance (`assertRunnerInstance`), so an instance someone else started cannot persist a real
   run's status or IAM reconcile. Rotate `FABRIKA_RUNNER_KEY` only with no run in flight: an in-flight run's
   container is no longer addressed, and its recovery reads it as never dispatched.
@@ -51,6 +51,9 @@ bun run bootstrap
   backstop, whose thrown callbacks `@cloudflare/containers` drops (`backstopTick` reschedules instead).
   A malformed `status.json` reads as failed. The dry-run flag on a persisted status comes from the job
   (relay) or DO storage, never from the container.
+- **A database export job has no run** (`startExport`, `exportStatus`, `src/export-run.ts`): its container is keyed to the
+  dump's id, its outcome lives in the Durable Object's storage, and Control asks for it. It has its own limit,
+  `EXPORT_DEADLINE_MS`, and `exportCheck` ends a job whose container hung or was replaced.
 - **Until the container answers `/run`, a start that gets no answer is retried once on a fresh stub** (`src/dispatch.ts`):
   a Durable Object call Cloudflare leaves unsettled would otherwise get `startRun` cancelled as hung and the run
   recovered as never dispatched. Each call before that answer is bounded by a timer. After the answer nothing is

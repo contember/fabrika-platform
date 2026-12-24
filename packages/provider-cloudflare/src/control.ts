@@ -61,6 +61,8 @@ import { type CloudflareApiFetch, type WorkerSecretsOptions, writeApplicationSec
 import { cloudflareAuthoring } from './workspace-authoring'
 
 export * from './build-manifest'
+export * from './database-export'
+export { createR2DumpBucket } from './dump-bucket'
 export { NAME_PREFIX_ENV, parseNamePrefix } from './platform-names'
 export * from './runner-protocol'
 export { CLOUDFLARE_ISOLATED_BUILD, CLOUDFLARE_PROTECTED_FILES, CLOUDFLARE_STAGE_DEPLOY_REFUSAL, cloudflareAuthoring } from './workspace-authoring'

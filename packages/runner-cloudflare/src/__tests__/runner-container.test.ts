@@ -18,9 +18,21 @@ mock.module('cloudflare:workers', () => ({
 const { RunnerContainer } = await import('../RunnerContainer')
 const { runnerInstanceName } = await import('../runner-key')
 const { DEADLINE_PASSED, RUN_DEADLINE_MS } = await import('../run-outcome')
+const { EXPORT_DEADLINE_MS } = await import('../export-run')
 
 const RUNNER_KEY = 'test-runner-key'
 const RUN_ID = '0198c0de-0000-7000-8000-000000000001'
+const exportJob = {
+	dump: RUN_ID,
+	accountId: 'acc',
+	namespaceId: 'a'.repeat(32),
+	object: 'application',
+	bookmark: 'bookmark',
+	databaseBytes: 1,
+	contractDigest: `sha256:${'b'.repeat(64)}`,
+	bucket: 'files',
+	apiToken: 'tok',
+}
 const FOREIGN = 'runner: this instance does not belong to that run'
 
 const id = (name: string): DurableObjectId => ({ name, toString: () => name, equals: (other) => other.name === name })
@@ -106,6 +118,8 @@ describe('RunnerContainer refuses a run that is not its own', () => {
 			await expect(container.recoverDeploy(RUN_ID)).rejects.toThrow(FOREIGN)
 			await expect(container.armBackstop(RUN_ID)).rejects.toThrow(FOREIGN)
 			await expect(container.backstopCheck({ runId: RUN_ID, deadline: 0 })).rejects.toThrow(FOREIGN)
+			await expect(container.startExport(exportJob)).rejects.toThrow(FOREIGN)
+			await expect(container.exportStatus(RUN_ID)).rejects.toThrow(FOREIGN)
 			expect({ selfName, touched }).toEqual({ selfName, touched: [] })
 		}
 	})
@@ -126,7 +140,7 @@ describe('RunnerContainer refuses a run that is not its own', () => {
 })
 
 /** The run's own instance over a running, healthy container whose run is still in flight; records what it does. */
-async function inFlightRun(events: string[], dispatchedAt?: number) {
+async function inFlightRun(events: string[], dispatchedAt?: number, exported: () => Response = () => Response.json({ state: 'running' })) {
 	const stored = new Map<string, unknown>([['__CF_CONTAINER_STATE', { status: 'healthy', lastChange: Date.now() }]])
 	if (dispatchedAt !== undefined) stored.set('dispatchedAt', dispatchedAt)
 	const objects = new Map<string, string>()
@@ -143,6 +157,7 @@ async function inFlightRun(events: string[], dispatchedAt?: number) {
 				fetch: async (url: string) => {
 					const path = new URL(url).pathname
 					events.push(`fetch ${path}`)
+					if (path === '/export') return exported()
 					if (path === '/status') return Response.json({ runId: RUN_ID, state: 'installing', startedAt: 1 })
 					return new Response(`${JSON.stringify({ ts: 1, stream: 'stdout', text: 'bun install' })}\n`)
 				},
@@ -250,5 +265,47 @@ describe('RunnerContainer past the deadline', () => {
 		const { container } = await inFlightRun(events)
 		await container.backstopCheck({ runId: RUN_ID, deadline: Date.now() + 60_000 })
 		expect(events).toEqual(['fetch /status'])
+	})
+})
+
+describe('RunnerContainer runs a database export', () => {
+	test('a started job reaches the container once', async () => {
+		const events: string[] = []
+		const { container } = await inFlightRun(events, undefined, () => Response.json({ accepted: true }, { status: 202 }))
+		expect(await container.exportStatus(RUN_ID)).toBeNull()
+		await container.startExport(exportJob)
+		await container.startExport(exportJob)
+		expect(events).toEqual(['fetch /', 'fetch /export', 'storage.put dispatchedAt'])
+	})
+
+	test('a refused start is not recorded, so a later one sends the job again', async () => {
+		const events: string[] = []
+		const { container } = await inFlightRun(events, undefined, () => Response.json({ error: 'no' }, { status: 400 }))
+		await expect(container.startExport(exportJob)).rejects.toThrow('refused the export (400)')
+		expect(await container.exportStatus(RUN_ID)).toBeNull()
+	})
+
+	test('an outcome is stored, then the container is stopped, and later answers come from storage', async () => {
+		const events: string[] = []
+		const failed = { state: 'failed', code: 'export_incomplete' } as const
+		const { container } = await inFlightRun(events, Date.now(), () => Response.json(failed))
+		expect(await container.exportStatus(RUN_ID)).toEqual(failed)
+		expect(await container.exportStatus(RUN_ID)).toEqual(failed)
+		expect(events).toEqual(['fetch /export', 'storage.put exportStatus', 'storage.put runCancelled', 'container.destroy'])
+	})
+
+	test('a container that was replaced holds no job: the export is lost', async () => {
+		const { container } = await inFlightRun([], Date.now(), () => Response.json({ error: 'no export started' }, { status: 404 }))
+		expect(await container.exportStatus(RUN_ID)).toEqual({ state: 'failed', code: 'export_lost' })
+	})
+
+	test("past its own limit, not a deploy's, a job still running is stopped and has failed", async () => {
+		const running = await inFlightRun([], Date.now() - RUN_DEADLINE_MS - 1)
+		expect(await running.container.exportStatus(RUN_ID)).toEqual({ state: 'running' })
+
+		const events: string[] = []
+		const late = await inFlightRun(events, Date.now() - EXPORT_DEADLINE_MS - 1)
+		expect(await late.container.exportStatus(RUN_ID)).toEqual({ state: 'failed', code: 'export_timed_out' })
+		expect(events).toEqual(['fetch /export', 'storage.put runCancelled', 'container.destroy', 'storage.put exportStatus'])
 	})
 })

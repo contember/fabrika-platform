@@ -4,6 +4,7 @@
 // Cloudflare cuts an export that is not read for 60 seconds, and buffers between it and the reader count as read. So the
 // body goes to disk as fast as it comes and nothing else happens meanwhile; the file is checked and converted afterwards.
 
+import type { DatabaseExportFailure } from '@fabrika/provider-cloudflare/runner'
 import { open, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import { type EntrySink, ExportArchive, ExportArchiveError } from './export-archive'
@@ -29,16 +30,6 @@ export interface ExportedDatabase {
 	readonly databaseBytes: number
 	readonly walBytes: number
 }
-
-export type DatabaseExportFailure =
-	/** No answer but "not yet" or "busy" until the time to wait was up. */
-	| 'export_not_ready'
-	/** Cloudflare refused the export, or answered something no retry changes. */
-	| 'export_refused'
-	/** The archive is cut short or damaged; another attempt may bring it whole. */
-	| 'export_cut'
-	/** Cloudflare could not read the object's whole history: the file is older than the bookmark. */
-	| 'export_incomplete'
 
 export class DatabaseExportError extends Error {
 	override readonly name = 'DatabaseExportError'
@@ -95,6 +86,9 @@ export async function downloadDatabaseExport(
 		await archive.abort()
 		await Promise.all([DATABASE, WAL].map((name) => rm(join(directory, name), { force: true })))
 		if (error instanceof DatabaseExportError) throw error
+		if (error instanceof Error && 'code' in error && error.code === 'ENOSPC') {
+			throw new DatabaseExportError('export_too_large', 'the disk is full')
+		}
 		// Never the transport's own error: it may quote the request.
 		throw new DatabaseExportError('export_cut', error instanceof ExportArchiveError ? error.message : 'the download of the export broke off')
 	}

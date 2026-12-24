@@ -3,6 +3,7 @@
 // real Bun spawner and a workspace dir for clones. This is what the Dockerfile's ENTRYPOINT runs.
 
 import { RUNNER_PORT } from '@fabrika/provider-cloudflare/runner'
+import { exportProcess } from './export-server'
 import { linuxBuildSandbox } from './sandbox'
 import { createServer } from './server'
 import { bunSpawner } from './spawn'
@@ -22,7 +23,7 @@ console.info(
 		: `build sandbox unavailable, every run is refused: ${sandbox.unavailable}`,
 )
 
-const server = createServer({ spawn: bunSpawner, workspace, sandbox })
+const server = createServer({ spawn: bunSpawner, workspace, sandbox }, exportProcess(workspace))
 
 Bun.serve({
 	port,

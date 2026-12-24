@@ -4,6 +4,7 @@
 //   GET  /logs     — replay the log buffer then stream new lines live (newline-delimited JSON),
 //                    closing once the run is terminal.
 //   GET  /status   — the current `RunnerStatus` (`{ state, exitCode, ... }`).
+//   POST /export   — accept a database export job instead of a run; GET /export answers its status.
 //   GET  /health   — readiness probe (what the DO's `startAndWaitForPorts()` polls).
 //
 // Secrets/credentials arrive in the POST body and are forwarded to the provider CLI via env only;
@@ -12,6 +13,7 @@
 import type { RunLogLine } from '@fabrika/control-contract'
 import {
 	cloudflareRunnerJobSchema,
+	DATABASE_EXPORT_PATH,
 	RUNNER_HEALTH_PATH,
 	RUNNER_LOGS_PATH,
 	RUNNER_PORT,
@@ -19,6 +21,7 @@ import {
 	RUNNER_STATUS_PATH,
 	runnerJobRefusal,
 } from '@fabrika/provider-cloudflare/runner'
+import { createExportHandler, type ExportRunner } from './export-server'
 import { Runner, type RunnerEnv } from './runner'
 
 const json = (body: unknown, status = 200): Response =>
@@ -38,8 +41,9 @@ export interface RunnerServer {
  * Build the request handler over an injected `RunnerEnv` (spawner + workspace). The process holds at
  * most one run; a second `POST /run` while one is active is rejected with 409.
  */
-export const createServer = (env: RunnerEnv): RunnerServer => {
+export const createServer = (env: RunnerEnv, runExport: ExportRunner): RunnerServer => {
 	let runner: Runner | undefined
+	const handleExport = createExportHandler(runExport)
 
 	const handleRun = async (request: Request): Promise<Response> => {
 		if (runner !== undefined && !runner.isDone()) {
@@ -106,6 +110,9 @@ export const createServer = (env: RunnerEnv): RunnerServer => {
 		const url = new URL(request.url)
 		if (request.method === 'POST' && url.pathname === RUNNER_RUN_PATH) {
 			return handleRun(request)
+		}
+		if (url.pathname === DATABASE_EXPORT_PATH) {
+			return handleExport(request)
 		}
 		if (request.method === 'GET' && url.pathname === RUNNER_LOGS_PATH) {
 			return handleLogs()

@@ -12,6 +12,8 @@
 		"**/*.test.tsx"
 	],
 	"references": [
+		{ "path": "../app/tsconfig.lib.json" },
+		{ "path": "../auth-core/tsconfig.lib.json" },
 		{ "path": "../check/tsconfig.lib.json" },
 		{ "path": "../control-contract/tsconfig.lib.json" },
 		{ "path": "../provider-cloudflare/tsconfig.lib.json" },
