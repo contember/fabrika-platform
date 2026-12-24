@@ -248,8 +248,9 @@ it holds:
   prevents it. The deploy tells it from a rotation because the migration role still logs in with the current
   credential's derived password, which no deploy changed. The running Worker fails to connect as well, since Hyperdrive
   still holds the derived one.
-- **Both slots are `NOLOGIN`**: someone disabled the environment's login in the database. Deploy once the slot the config
-  holds may log in again.
+- **Both slots are `NOLOGIN`**: someone disabled the environment's login in the database, for example to cut a
+  suspended environment off its data (see "Taking it offline"). `ALTER ROLE <slot> LOGIN` on the slot the config names
+  as its user, which kept its password, then deploy.
 - **A rotation was overtaken by another credential**: both slots may log in and neither with the current credential, so
   which one the config holds cannot be told from the database. Put the credential of the unfinished rotation back,
   deploy, then change it.
@@ -302,8 +303,16 @@ flight at the switch finishes on the version that admitted it, and the code upda
 the scheduler reaps as crashed after `resume`. A deploy of the suspended environment writes the binding again (Control
 hands it as a managed variable), so it stays offline; a runner older than the name refuses that job. `resume` removes
 the binding the same way and clears the record once Cloudflare confirms it; the first request of the new version starts
-the scheduler again. The suspension stops the application; the runtime role can still log in, so to cut the data off
-as well, disable its login in the cluster (`ALTER ROLE dml_<id>_<hash> NOLOGIN`) and end its sessions.
+the scheduler again.
+
+The suspension stops the application and touches no role: the runtime slot the Hyperdrive config holds can still log
+in. To cut the data off as well, disable in the cluster the login of the slot the config `<prefix><env>-<app>-database`
+names as its user (`ALTER ROLE dml_<id>_<hash> NOLOGIN`, or `dm2_…`; while a rotation's deploy has not finished, both
+slots log in, so disable both) and end its sessions (`pg_terminate_backend` over that role's `pg_stat_activity` rows).
+While no slot may log in, a deploy of the environment is refused before it writes anything (`login-disabled`, below), so
+the environment stays as it is. To bring it back, first `ALTER ROLE <the slot the config names> LOGIN` with the
+provisioning credential (it kept its password; the other slot has none since its retirement), then `resume` or deploy.
+A rotation needs the same: it cannot start while no slot logs in.
 
 **The facts the deploy and the runtime rely on:**
 

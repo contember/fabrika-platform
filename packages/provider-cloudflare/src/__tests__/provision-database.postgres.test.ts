@@ -254,6 +254,45 @@ describe.skipIf(provisioningUrl === null)('provision-database on a real Postgres
 		expect(await logIn(originUrl(account, 2), 'SELECT count(*)::int AS n FROM notes')).toEqual([{ n: 0 }])
 	})
 
+	test('a suspended environment cut off its data after a rotation: the deploy is refused until the slot the config names logs in again', async () => {
+		const appId = `pd${randomBytes(4).toString('hex')}`
+		created.push({ appId, scope: 'stage' })
+		const account: FakeCloudflareAccount = { hyperdrive: [], hyperdriveWrites: [] }
+		const directory = await migrationsDir()
+		await provisionDatabase(input(url, appId, directory, account))
+		const rotated = await rotatedCredential()
+		const moved = await provisionDatabase(input(rotated, appId, directory, account))
+		await retire(rotated, appId, moved?.runtimeRole ?? null)
+		const live = moved?.runtimeRole ?? ''
+		const retired = decodeURIComponent(new URL(originUrl(account, 0)).username)
+		expect({ live: live.slice(0, 4), retired: retired.slice(0, 4) }).toEqual({ live: 'dm2_', retired: 'dml_' })
+		const operator = async (statement: string): Promise<void> => {
+			await logIn(rotated, statement)
+		}
+		// The operator's cut-off (cloudflare-platform.md, "Taking it offline"): NOLOGIN on the slot the config names.
+		await operator(`ALTER ROLE ${live} NOLOGIN`)
+		expect(await loginFailure(originUrl(account, 1))).toContain('not permitted to log in')
+		const refusal = (): Promise<string> =>
+			provisionDatabase(input(rotated, appId, directory, account)).then(
+				() => '',
+				(error: unknown) => (error instanceof Error ? error.message : String(error)),
+			)
+		const refused = await refusal()
+		expect(refused).toContain('may not log in (NOLOGIN)')
+		expect(refused).toContain(`the Hyperdrive config \`stage-${appId}-database\` names as its user`)
+		expect(account.hyperdriveWrites?.map(({ method }) => method)).toEqual(['POST', 'PUT'])
+		// LOGIN on the slot the config does not name revives nothing: it has no password since its retirement, so the
+		// deploy tells it from a rotation and refuses again, writing nothing.
+		await operator(`ALTER ROLE ${retired} LOGIN`)
+		expect(await refusal()).toContain("the role's password was changed in the database")
+		await operator(`ALTER ROLE ${retired} NOLOGIN`)
+		// LOGIN on the slot the config names: it kept its password, the config connects, and the deploy goes on over it.
+		await operator(`ALTER ROLE ${live} LOGIN`)
+		expect(await logIn(originUrl(account, 1), 'SELECT count(*)::int AS n FROM notes')).toEqual([{ n: 0 }])
+		expect(await provisionDatabase(input(rotated, appId, directory, account))).toEqual(moved)
+		expect(originUrl(account, 2)).toBe(originUrl(account, 1))
+	})
+
 	test('a runtime role that changed its own password is refused, and deleting the config recovers it as a first provisioning', async () => {
 		const appId = `pd${randomBytes(4).toString('hex')}`
 		created.push({ appId, scope: 'stage' }, { appId, scope: 'prod' })

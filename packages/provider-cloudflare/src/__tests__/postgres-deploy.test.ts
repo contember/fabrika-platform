@@ -290,7 +290,7 @@ describe('a Postgres environment deploys', () => {
 	test('a runtime slot the deploy cannot hand Hyperdrive leaves the running config alone and fails before the Worker, naming the cause', async () => {
 		const causes: ReadonlyArray<readonly [RuntimeSlotRefusal, string]> = [
 			['password-changed', "the role's password was changed in the database (a role may always change its own)"],
-			['login-disabled', 'may not log in (NOLOGIN)'],
+			['login-disabled', 'may not log in (NOLOGIN), so the deploy would hand Hyperdrive a role that cannot connect. If the login was disabled on purpose (an environment taken offline and cut off its data), enable it again on the role the Hyperdrive config `stage-notes-database` names as its user'],
 			['rotation-interrupted', 'a rotation of that credential did not finish before it changed again'],
 		]
 		for (const [refused, words] of causes) {
