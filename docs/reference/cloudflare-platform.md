@@ -47,8 +47,8 @@ installation with data worth keeping, run the file on a copy of the real one bef
 4. In a configuration of its own that names `iam-rehearsal` and the release's `packages/iam/migrations`, break the copied
    file with a failing statement in its middle and run `wrangler d1 migrations apply iam-rehearsal --remote`. The counts and
    hashes must be those of step 3.
-5. Run it again with the file as released. The rows must match in every column the table had before, the indexes must be
-   the same, and `PRAGMA foreign_key_check` must be empty.
+5. Run it again with the file as released. The rows must match in every column the table had before, every index of step 3
+   must be there with the same `sql` (the release's files may add others), and `PRAGMA foreign_key_check` must be empty.
 6. Before the real run, note the bookmark from `wrangler d1 time-travel info <iam database>`. Upgrade outside working
    hours and compare the counts. If they differ, `wrangler d1 time-travel restore <iam database> --bookmark=<bookmark>`,
    which also takes back everything written since. A sign-in opened while the file ran may be lost: the person signs in
