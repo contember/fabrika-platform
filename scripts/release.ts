@@ -262,7 +262,7 @@ export const packageGraph = (
 export const assertTagMatchesSource = (tag: string, version: string, sourceVersion: string): void => {
 	if (version === sourceVersion) return
 	throw new Error(
-		`${tag} does not match the source version ${sourceVersion}. Run \`bun run release:bump --tag=${tag}\`, commit the result, and tag that commit.`,
+		`${tag} does not match the source version ${sourceVersion}. Run \`bun run release:bump --tag=${tag}\`, commit and push the result, and tag that commit with \`bun run release:tag\`.`,
 	)
 }
 
@@ -1541,13 +1541,15 @@ const bump = async (options: Options, packages: readonly PackageInfo[], sourceVe
 	const lockAfter = rewriteLockfileExamplePins(lockBefore, options.version)
 	if (lockAfter !== lockBefore) await writeFile(lockfile, lockAfter)
 	await run(['bun', 'install'])
-	console.info(`the source is now ${options.version}; review the diff, commit it, and tag that commit ${options.tag}`)
+	console.info(
+		`the source is now ${options.version}; review the diff, commit and push it, and run release:tag --tag=${options.tag} once CI of that commit is green`,
+	)
 }
 
 // ── a hotfix release ────────────────────────────────────────────────────────────
 
 export interface HotfixRequest {
-	/** The repository that receives the branch and the tag. Its checkout is never touched. */
+	/** The repository that receives the branch. Its checkout is never touched. */
 	readonly repository: string
 	readonly from: string
 	readonly tag: string
@@ -1585,7 +1587,7 @@ export const parseHotfixRequest = (argv: readonly string[], repository: string):
 
 export const hotfixBranch = (tag: string): string => `hotfix/${tag}`
 
-export const hotfixPushCommand = (tag: string): readonly string[] => ['git', 'push', 'origin', hotfixBranch(tag), tag]
+export const hotfixPushCommand = (tag: string): readonly string[] => ['git', 'push', '--no-follow-tags', 'origin', hotfixBranch(tag)]
 
 const refExists = async (repository: string, ref: string): Promise<boolean> => {
 	const child = Bun.spawn(['git', 'rev-parse', '--verify', '--quiet', ref], { cwd: repository, stdout: 'ignore', stderr: 'ignore' })
@@ -1604,9 +1606,9 @@ export const worktreeHotfixSteps: HotfixSteps = {
 }
 
 /**
- * Cut `tag` from the release `from` plus the given commits, in a temporary worktree: branch `hotfix/<tag>`,
- * cherry-pick, bump, commit `chore: release <tag>`, validate, tag. Any failure removes the branch again,
- * so a re-run starts clean. Pushes only when asked.
+ * Cut the release commit of `tag` from the release `from` plus the given commits, in a temporary worktree: branch
+ * `hotfix/<tag>`, cherry-pick, bump, commit `chore: release <tag>`, validate. Any failure removes the branch again,
+ * so a re-run starts clean. Pushes only when asked. `tagRelease` tags the commit once its CI is green.
  */
 export const hotfix = async (request: HotfixRequest, steps: HotfixSteps): Promise<void> => {
 	const { repository, from, tag } = request
@@ -1639,7 +1641,6 @@ export const hotfix = async (request: HotfixRequest, steps: HotfixSteps): Promis
 		await git(['commit', '--all', '--message', `chore: release ${tag}`], worktree)
 		console.info(`validating ${tag}`)
 		await steps.validate(worktree, tag)
-		await git(['tag', '--annotate', tag, '--message', tag], worktree)
 	} catch (error) {
 		await removeWorktree()
 		await git(['branch', '--delete', '--force', branch])
@@ -1648,19 +1649,113 @@ export const hotfix = async (request: HotfixRequest, steps: HotfixSteps): Promis
 	await removeWorktree()
 
 	const push = hotfixPushCommand(tag)
-	console.info(`${branch} is ${from} plus ${commits.length} commit(s) and the release commit, tagged ${tag}`)
-	if (!request.push) {
-		console.info(`publish it: ${push.join(' ')}`)
-		return
+	console.info(`${branch} is ${from} plus ${commits.length} commit(s) and the release commit of ${tag}`)
+	if (request.push) await run(push, { cwd: repository })
+	else console.info(`push it: ${push.join(' ')}`)
+	console.info(`once CI of the pushed ${branch} is green, publish it: bun run release:tag --tag=${tag} ${branch}`)
+}
+
+// ── a release tag ───────────────────────────────────────────────────────────────
+
+export interface TagRequest {
+	readonly repository: string
+	readonly tag: string
+	/** The release commit: any name git resolves. */
+	readonly commit: string
+}
+
+const TAG_USAGE = 'Usage: bun run release:tag --tag=v1.2.3 [<commit>]'
+
+export const parseTagRequest = (argv: readonly string[], repository: string): TagRequest => {
+	let tag: string | undefined
+	const commits: string[] = []
+	for (const argument of argv) {
+		if (argument.startsWith('--tag=')) tag = argument.slice('--tag='.length)
+		else if (!argument.startsWith('-')) commits.push(argument)
+		else throw new Error(`Unknown option: ${argument}`)
 	}
-	await run(push, { cwd: repository })
-	console.info(`pushed ${branch} and ${tag}; .github/workflows/release.yml verifies and publishes it`)
+	if (tag === undefined || commits.length > 1) throw new Error(TAG_USAGE)
+	return { repository, tag: parseReleaseTag(tag).tag, commit: commits[0] ?? 'HEAD' }
+}
+
+const ciRunsSchema = z.object({
+	workflow_runs: z.array(z.object({
+		id: z.number(),
+		event: z.string(),
+		head_sha: z.string(),
+		status: z.string(),
+		conclusion: z.string().nullable(),
+		html_url: z.string(),
+	})),
+})
+
+/** `<owner>/<name>` of a GitHub remote's URL, over HTTPS or SSH. */
+export const githubRepository = (url: string): string => {
+	const name = /^(?:https:\/\/(?:[^@/]+@)?github\.com\/|(?:ssh:\/\/)?git@github\.com[:/])([\w.-]+\/[\w.-]+?)(?:\.git)?\/?$/.exec(url)?.[1]
+	if (name === undefined) throw new Error('origin is not a GitHub repository, so its CI cannot be read')
+	return name
+}
+
+/**
+ * GitHub's answer for the push runs of `ci.yml` on a commit, in the repository the tag is pushed to: `gh` would pick its
+ * own (`GH_REPO`, a fork's parent). A pull request's run tests a merge, not the commit.
+ */
+export const readCiRuns = async (repository: string, commit: string): Promise<string> => {
+	const origin = githubRepository((await run(['git', 'remote', 'get-url', '--push', 'origin'], { cwd: repository })).stdout.trim())
+	return (await run([
+		'gh',
+		'api',
+		'--hostname',
+		'github.com',
+		`repos/${origin}/actions/workflows/ci.yml/runs?event=push&head_sha=${commit}&per_page=100`,
+	])).stdout
+}
+
+/** Refuses a commit whose newest push run of CI did not succeed. A re-run keeps its run's id, so the highest id is the newest. */
+export const assertCiPassed = (text: string, commit: string): void => {
+	const runs = ciRunsSchema.parse(parseJson(text, 'the CI runs')).workflow_runs.filter((item) => item.event === 'push' && item.head_sha === commit)
+	const [newest] = runs.toSorted((left, right) => right.id - left.id)
+	if (newest === undefined) {
+		throw new Error(
+			`CI has no push run of ${commit}. Tag the newest commit of a push to main, a channel/ or a hotfix/ branch: after a pull request, its merge commit.`,
+		)
+	}
+	if (newest.status !== 'completed') throw new Error(`CI of ${commit} has not finished: ${newest.html_url}`)
+	if (newest.conclusion !== 'success') {
+		throw new Error(`CI of ${commit} ended ${newest.conclusion ?? 'without a conclusion'}: ${newest.html_url}. Tag it only once a re-run is green.`)
+	}
+}
+
+/**
+ * Tags the release commit and pushes the tag, which starts `release.yml`. Refuses a commit whose source has another
+ * version or whose CI is not green. A failed push removes the tag again, so a re-run starts clean.
+ */
+export const tagRelease = async (request: TagRequest, ciRuns: typeof readCiRuns): Promise<void> => {
+	const { repository, tag } = request
+	const git = (args: readonly string[]) => run(['git', ...args], { cwd: repository })
+	const commit = (await git(['rev-parse', '--verify', '--end-of-options', `${request.commit}^{commit}`])).stdout.trim()
+	const manifest = `${commit}:packages/app/package.json`
+	const source = packageIdentitySchema.parse(parseJson((await git(['show', manifest])).stdout, manifest)).version
+	assertTagMatchesSource(tag, parseReleaseTag(tag).version, source)
+	assertCiPassed(await ciRuns(repository, commit), commit)
+	await git(['tag', '--annotate', tag, '--message', tag, commit])
+	try {
+		await git(['push', '--no-follow-tags', 'origin', `refs/tags/${tag}`])
+	} catch (error) {
+		await git(['tag', '--delete', tag])
+		throw error
+	}
+	console.info(`pushed ${tag} at ${commit}; .github/workflows/release.yml verifies and publishes it`)
 }
 
 const main = async (): Promise<void> => {
 	const argv = Bun.argv.slice(2)
 	if (argv[0] === 'hotfix') {
 		await hotfix(parseHotfixRequest(argv.slice(1), ROOT), worktreeHotfixSteps)
+		return
+	}
+	if (argv[0] === 'tag') {
+		await tagRelease(parseTagRequest(argv.slice(1), ROOT), readCiRuns)
 		return
 	}
 	const options = await parseOptions(argv)
