@@ -394,9 +394,9 @@ describe('a Postgres environment deploys', () => {
 		expect(recent.notices?.[0]).toContain('Deploy again at or after 2026-12-24T12:15:00.000Z')
 		rec.logs.length = 0
 		const sessions = await deploy({ account, database: { retirement: { state: 'waiting', role: 'dml_previous', reason: 'sessions', sessions: 3 } } })
-		expect(rec.logs.join('\n')).toContain('3 session(s) of it started after the Hyperdrive config moved')
+		expect(rec.logs.join('\n')).toContain('3 session(s) of it are busy or were active in the last 15 min while the Hyperdrive config holds')
 		expect(sessions.notices?.[0]).toStartWith(
-			"rotation pending: 3 session(s) of dml_previous started after the Hyperdrive config moved and were active in the last 15 min, so it is not retired. If nothing of yours connects as dml_previous, end them (`SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE usename = 'dml_previous';`) and deploy again, or retire it by hand now",
+			"rotation pending: 3 session(s) of dml_previous are busy or were active in the last 15 min, so it is not retired. Whoever holds the old credential can keep a session busy and hold the retirement off for as long as they like, and a further rotation is refused until dml_previous is retired. If nothing of yours connects as dml_previous, end them (`SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE usename = 'dml_previous';`) and deploy again, or retire it by hand now",
 		)
 		// A slot an earlier rotation left, retired by the provisioning before the migrations, is named in the log.
 		rec.logs.length = 0

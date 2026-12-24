@@ -239,9 +239,11 @@ const slotRefusal = (
 			}
 			const { active, standby, wait } = pending
 			const finish = wait.reason === 'sessions'
-				? `${wait.sessions} session(s) of ${standby} started after the move and were active in the last ${
+				? `${wait.sessions} session(s) of ${standby} are busy or were active in the last ${
 					minutes(RETIRE_ACTIVITY_WINDOW_MS)
-				}; if nothing of yours uses it, end them (${terminateSessions(standby)}) and deploy again`
+				}; if nothing of yours uses it, end them (${
+					terminateSessions(standby)
+				}) and deploy again. Whoever holds the old credential can keep a session busy and hold this off for as long as they like, so after a leak retire it by hand as below and end its sessions`
 				: wait.reason === 'unrecorded'
 				? 'deploy again'
 				: `deploy again at or after ${atDatabaseTime(wait.retireAt)}`
@@ -265,7 +267,7 @@ const RETIRE_ACTIVITY_WINDOW_MS = 15 * 60_000
  * The `retire-database-role` step, right after `provision-database`: the runtime slot the Hyperdrive config left in an
  * earlier deploy stops logging in (`NOLOGIN`, no password), so a rotated provisioning credential's old derived password
  * opens nothing. Never in the deploy that moved the config, and only once the database records that the config has held
- * the new slot for 15 minutes (`RETIRE_STANDBY_AFTER_MS`) with no session of the old one started since (`retireApplicationStandby`).
+ * the new slot for 15 minutes (`RETIRE_STANDBY_AFTER_MS`) with no session of the old one busy or recently active (`retireApplicationStandby`).
  * It never fails the deploy and does not wait on the Worker's: what it cannot do now is a warning, and the next deploy
  * of the environment tries again. Answers what the run must show at its end (`CloudflareDeployResult.notices`): a
  * rotation that is not finished, with when a deploy finishes it and the statement that finishes it by hand, or the
@@ -334,9 +336,11 @@ const retirementNotice = (retirement: StandbyRetirement): string | null => {
 				atDatabaseTime(retirement.retireAt)
 			} to retire it, ${byHand}`
 		case 'sessions':
-			return `rotation pending: ${retirement.sessions} session(s) of ${role} started after the Hyperdrive config moved and were active in the last ${
+			return `rotation pending: ${retirement.sessions} session(s) of ${role} are busy or were active in the last ${
 				minutes(RETIRE_ACTIVITY_WINDOW_MS)
-			}, so it is not retired. If nothing of yours connects as ${role}, end them (\`${terminateSessions(role)}\`) and deploy again, ${byHand}`
+			}, so it is not retired. Whoever holds the old credential can keep a session busy and hold the retirement off for as long as they like, and a further rotation is refused until ${role} is retired. If nothing of yours connects as ${role}, end them (\`${
+				terminateSessions(role)
+			}\`) and deploy again, ${byHand}`
 		case 'unrecorded':
 			return `rotation pending: ${role} still logs in and no record of the move says it may be retired; deploy again, ${byHand}`
 	}
@@ -361,9 +365,9 @@ const retirementLine = (retirement: StandbyRetirement, active: string): string =
 						minutes(retirement.remainingMs)
 					} or later retires it`
 				case 'sessions':
-					return `  ${retirement.role} still logs in: ${retirement.sessions} session(s) of it started after the Hyperdrive config moved to ${active} and were active in the last ${
+					return `  ${retirement.role} still logs in: ${retirement.sessions} session(s) of it are busy or were active in the last ${
 						minutes(RETIRE_ACTIVITY_WINDOW_MS)
-					}, so something still connects with the old credential; a later deploy retires it once none does (end them with \`${
+					} while the Hyperdrive config holds ${active}, so something still uses the old credential; a later deploy retires it once none does (end them with \`${
 						terminateSessions(retirement.role)
 					}\`)`
 				case 'unrecorded':

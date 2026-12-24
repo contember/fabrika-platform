@@ -226,8 +226,8 @@ slot's login once the database shows the move has taken:
 3. `retire-database-role`, the next step, retires nothing in the deploy that moved the config: it records the move on
    the new slot (its role comment, `fabrika-pooler-since:<ms>`, by the database's clock). `deploy-worker` follows.
 4. A later deploy finds the config still on the new slot and the record of the move. Once the record is 15 minutes
-   old (`RETIRE_STANDBY_AFTER_MS`), and no session of the old slot that started after it was active in the last 15
-   minutes (`RETIRE_ACTIVITY_WINDOW_MS`), it sets the old slot `NOLOGIN` with no password and clears both records, so
+   old (`RETIRE_STANDBY_AFTER_MS`), and no session of the old slot is busy or was active in the last 15 minutes
+   (`RETIRE_ACTIVITY_WINDOW_MS`), it sets the old slot `NOLOGIN` with no password and clears both records, so
    the old credential's derived password opens nothing and a later `LOGIN` alone would not revive it. It does so in
    `provision-database`, before the migrations, so a migration that fails does not hold it back; `retire-database-role`
    does it otherwise. Before that it logs why it waits and retires nothing. Sessions the old slot already holds run on
@@ -255,11 +255,18 @@ the new one. The next deploy finds the old slot retired and goes on as after an 
 A session's start (`backend_start`) of another role is visible only to a superuser, a member with that role's
 privileges, or `pg_read_all_stats`. A provisioning role that is none of these sees no start, so for it the 15 minutes
 alone decide; Cloudflare documents no bound on how long an edge keeps a config, and `hyperdrive.live.test.ts` prints
-what it observed. A session counts only while it was active within the last 15 minutes (its `backend_start` or
-`state_change`): a pooled connection an edge opened after the move and left idle carries no traffic, and would keep
-working after the retirement anyway, so it does not hold the retirement back for good. One that keeps running queries
-does; the run names it with the statement that ends it (`SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE
-usename = '<old slot>'`), after which the next deploy retires.
+what it observed. Every session of the old slot counts, whenever it started, as long as it is not idle (a query runs
+or a transaction is open, however long ago it began) or it started or went idle within the last 15 minutes (its
+`backend_start` or `state_change`): an edge that still holds the old config serves through pooled connections it may
+have opened before the move, and each query it runs moves `state_change` into the window. A connection left idle for
+longer carries no traffic, and would keep working after the retirement anyway, so it does not hold the retirement back
+for good. One that keeps running queries does; the run names it with the statement that ends it (`SELECT
+pg_terminate_backend(pid) FROM pg_stat_activity WHERE usename = '<old slot>'`), after which the next deploy retires.
+
+So whoever holds the old credential can hold the automatic retirement off for as long as they keep one session busy,
+and while they do, a further rotation is refused `retirement-pending`. That is why a leak is never left to the
+automatic retirement: retire the old slot by hand with the two statements above (`ALTER ROLE … NOLOGIN PASSWORD NULL`,
+then `pg_terminate_backend` for its sessions).
 
 `retire-database-role` never fails the deploy and does not wait on the Worker's: what it cannot do now (the migration
 lock held for more than 10 s by another environment's migration, a dropped connection) is a warning in the run's log,

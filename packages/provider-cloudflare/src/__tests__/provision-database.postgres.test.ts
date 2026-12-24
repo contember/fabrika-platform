@@ -272,12 +272,14 @@ describe.skipIf(provisioningUrl === null)('provision-database on a real Postgres
 		expect(originUrl(account, 2)).toBe(originUrl(account, 1))
 		expect(await retire(rotated, appId, second)).toContain('the Hyperdrive config has held')
 		expect(await logIn(originUrl(account, 0), 'SELECT 1 AS one')).toEqual([{ one: 1 }])
-		// Once the wait has passed, a session the old config opens after the move still holds the retirement back.
+		// Once the wait has passed, a session of the old config that ran a query recently still holds the retirement back.
 		await elapse(moved?.runtimeRole ?? '', userOf(account, 0))
 		const late = PostgresDatabase.connect(originUrl(account, 0), { max: 1 })
 		try {
 			await late.prepare('SELECT 1').run()
-			expect(await retire(rotated, appId, second)).toContain(`1 session(s) of it started after the Hyperdrive config moved to ${moved?.runtimeRole}`)
+			expect(await retire(rotated, appId, second)).toContain(
+				`1 session(s) of it are busy or were active in the last 15 min while the Hyperdrive config holds ${moved?.runtimeRole}`,
+			)
 		} finally {
 			await late.close()
 		}

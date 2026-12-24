@@ -368,8 +368,9 @@ export type StandbyRetirement =
 	 *   and a deploy at `retireAt` (the database's clock, ms since the epoch) or later may retire it.
 	 * - `unrecorded`: no record says where the pooler is, and the caller asked to retire only on one (`record: false`).
 	 * - `recent`: the pooler has held `roles.runtime` for less than the wait, `remainingMs` more to go, until `retireAt`.
-	 * - `sessions`: `sessions` sessions of the standby slot started after the pooler moved and were active within the
-	 *   last `RETIRE_ACTIVITY_WINDOW_MS`, so something still connects with the old credential.
+	 * - `sessions`: `sessions` sessions of the standby slot are not idle, or started or changed state within the last
+	 *   `RETIRE_ACTIVITY_WINDOW_MS`, so something still uses the old credential. Whoever holds that credential can keep
+	 *   one busy and hold the retirement off for as long as they like: after a leak, retire the slot by hand.
 	 */
 	| { readonly state: 'waiting'; readonly role: string; readonly reason: 'recorded'; readonly afterMs: number; readonly retireAt: number }
 	| { readonly state: 'waiting'; readonly role: string; readonly reason: 'unrecorded' }
@@ -377,10 +378,11 @@ export type StandbyRetirement =
 	| { readonly state: 'waiting'; readonly role: string; readonly reason: 'sessions'; readonly sessions: number }
 
 /**
- * A session of the standby slot holds its retirement back only when it did something within this window: a pooled
- * connection an edge opened after the move and left idle carries no traffic, and Postgres would keep it working after
- * the retirement anyway (`NOLOGIN` ends no session). An edge that still holds the old config opens connections or runs
- * queries on those it has, either of which moves `backend_start` or `state_change` into the window.
+ * A session of the standby slot holds its retirement back while it is not idle (a query running, or a transaction
+ * open, however long ago it began), or when it started or went idle within this window, whenever it started relative
+ * to the move: an edge that still holds the old config serves through pooled connections it may have opened before
+ * the move, and each query it runs moves `state_change` into the window. A session idle for longer carries no traffic,
+ * and Postgres would keep it working after the retirement anyway (`NOLOGIN` ends no session).
  */
 export const RETIRE_ACTIVITY_WINDOW_MS = 15 * 60_000
 
@@ -391,7 +393,7 @@ export const RETIRE_ACTIVITY_WINDOW_MS = 15 * 60_000
  * Never in the deploy that moved the pooler (`moved`): that deploy, or the first later one that finds the standby still
  * logging in without a record, writes `fabrika-pooler-since` on `roles.runtime` (and clears any on the standby). A
  * later deploy retires the standby only when that record is at least `retireAfterMs` old by the database's clock, and
- * when no session of the standby that started after it was active within `RETIRE_ACTIVITY_WINDOW_MS`
+ * when no session of the standby is busy or was active within `RETIRE_ACTIVITY_WINDOW_MS`, whenever it started
  * (`pg_stat_activity`; a provisioning role that is not a superuser and holds no `pg_read_all_stats` sees no other
  * role's `backend_start`, so there the wait alone decides). The retirement clears both slots' records, so a record
  * never outlives the move it was written for. With `record: false` it only retires on a record that qualifies and
@@ -443,11 +445,13 @@ export async function retirePostgresStandby(
 		const retireAt = recordedAt + options.retireAfterMs
 		const remainingMs = retireAt - active.now
 		if (remainingMs > 0) return { state: 'waiting', role: standby, reason: 'recent', remainingMs, retireAt }
+		// Every session of the standby counts, whenever it started: an edge on the old config serves through connections it
+		// opened before the move. `state` and `backend_start` are null where the provisioning role may not read them.
 		const late = await admin.prepare(`
 			SELECT count(*)::int AS sessions FROM pg_stat_activity
-				WHERE usename = ? AND backend_start >= to_timestamp(?::float8 / 1000)
-					AND greatest(backend_start, state_change) >= clock_timestamp() - make_interval(secs => ?::float8 / 1000)`)
-			.bind(standby, recordedAt, options.activityWindowMs ?? RETIRE_ACTIVITY_WINDOW_MS).first<{ sessions: number }>()
+				WHERE usename = ?
+					AND (state <> 'idle' OR greatest(backend_start, state_change) >= clock_timestamp() - make_interval(secs => ?::float8 / 1000))`)
+			.bind(standby, options.activityWindowMs ?? RETIRE_ACTIVITY_WINDOW_MS).first<{ sessions: number }>()
 		const sessions = late?.sessions ?? 0
 		if (sessions > 0) return { state: 'waiting', role: standby, reason: 'sessions', sessions }
 		await admin.batch([

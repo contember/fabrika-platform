@@ -849,6 +849,68 @@ describe.skipIf(!hasPostgres)('the application role family', () => {
 					expect([await note(roles.runtime), await note(roles.standby)]).toEqual([null, null])
 				})
 
+				test('a session of the old slot opened before the move holds its retirement back while it is busy, whenever it started', async () => {
+					const appId = scopedApp()
+					const roles = environmentDatabaseRoles(appId, SCOPE)
+					const input = {
+						provisioningUrl: provisioner.url(),
+						provisioningSecret: 'DATABASE_URL',
+						appId,
+						environment,
+						roleScope: SCOPE,
+						firstProvisioning: true,
+						migrationsDirectory: bundle({ '20261011120000_init.sql': NOTES[0]?.sql ?? '' }),
+						runtimePassword: 'reset' as const,
+					}
+					const first = provisioned(await provisionApplicationDatabase(input))
+					// An edge's pooled connection, opened with the old config before the pooler moves.
+					const early = new SQL({
+						url: withCredential(superuserUrl, first.runtime.user, first.runtime.password),
+						adapter: 'postgres',
+						max: 1,
+						prepare: false,
+					})
+					try {
+						await early.unsafe('SELECT 1')
+						const second = await rotatedProvisioner(roles)
+						provisioned(await provisionApplicationDatabase({ ...input, provisioningUrl: second, firstProvisioning: false, runtimePassword: 'keep' }))
+						const retire = { provisioningUrl: second, provisioningSecret: 'DATABASE_URL', appId, roleScope: SCOPE, runtimeRole: roles.standby }
+						expect(await retireApplicationStandby({ ...retire, moved: true })).toMatchObject({ state: 'waiting', reason: 'recorded' })
+						const later = { ...retire, moved: false, retireAfterMs: 0 }
+						// The provisioning role reads the slot's sessions: a superuser, or a member with the slot's privileges, as the
+						// ADMIN grant makes it here (on 15 that grant is a membership too).
+						const [visible] = await as(
+							second,
+							(sql) => sql.unsafe('SELECT count(state)::int AS n FROM pg_stat_activity WHERE usename = $1', [roles.runtime]),
+						)
+						expect(visible).toEqual({ n: 1 })
+						// The connection opened before the record keeps serving queries: it holds the retirement back.
+						await early.unsafe('SELECT 1')
+						expect(await retireApplicationStandby({ ...later, activityWindowMs: 60_000 })).toMatchObject({
+							state: 'waiting',
+							reason: 'sessions',
+							sessions: 1,
+						})
+						// A query that has run for longer than the window still counts: the session is not idle.
+						const running = early.unsafe('SELECT pg_sleep(30)').then(() => 'finished', () => 'cancelled')
+						const state = async () => {
+							const [row] = await as(superuserUrl, (sql) => sql.unsafe('SELECT state FROM pg_stat_activity WHERE usename = $1', [roles.runtime]))
+							return typeof row === 'object' && row !== null ? Reflect.get(row, 'state') : null
+						}
+						for (let tries = 0; tries < 50 && await state() !== 'active'; tries++) await Bun.sleep(20)
+						expect(await state()).toBe('active')
+						await Bun.sleep(200)
+						expect(await retireApplicationStandby({ ...later, activityWindowMs: 100 })).toMatchObject({ state: 'waiting', reason: 'sessions', sessions: 1 })
+						await as(superuserUrl, (sql) => sql.unsafe('SELECT pg_cancel_backend(pid) FROM pg_stat_activity WHERE usename = $1', [roles.runtime]))
+						expect(await running).toBe('cancelled')
+						// Idle for longer than the window, it carries no traffic: the slot is retired.
+						await Bun.sleep(200)
+						expect(await retireApplicationStandby({ ...later, activityWindowMs: 100 })).toEqual({ state: 'retired', role: roles.runtime })
+					} finally {
+						await early.close()
+					}
+				})
+
 				test('an idle session of the old slot does not hold its retirement back, and a standby set NOLOGIN by hand loses its password', async () => {
 					const appId = scopedApp()
 					const roles = environmentDatabaseRoles(appId, SCOPE)
