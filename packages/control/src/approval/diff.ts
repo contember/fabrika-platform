@@ -282,6 +282,7 @@ function compareContracts(changes: Changes, before: ContractArtifact | null, aft
 	changes.add(application, ...peopleChanges(baseline, candidate))
 	changes.add(application, ...terminalChanges(baseline, candidate))
 	changes.add(application, ...notificationsChanges(baseline, candidate))
+	changes.add(application, ...realtimeChanges(baseline, candidate))
 	changes.add(application, ...databaseChanges(baseline, candidate))
 	const mountsShown = compareEndpoints(changes, baseline, candidate)
 	changes.add(
@@ -2728,6 +2729,23 @@ function notificationsChanges(baseline: ContractArtifact, candidate: ContractArt
 				"The application notifies people through Web Push: it gains the push rows under `/__fabrika/push`, and announces notifications through the browsers' push services",
 			)
 			: narrowing('The application no longer notifies people through Web Push'),
+	])
+}
+
+/**
+ * A live connection (ADR-0105): the declaration gives the application the framework's rows under `/__fabrika/live`. Its
+ * open pages hear that something they show changed, and read it again under the same access.
+ */
+function realtimeChanges(baseline: ContractArtifact, candidate: ContractArtifact): RuledLine[] {
+	const before = baseline.realtime === true
+	const after = candidate.realtime === true
+	if (before === after) return []
+	return ruled('application.realtime', [
+		after
+			? widening(
+				"A signed-in person's open page holds a live connection (`/__fabrika/live`) and hears when something it shows changed, never what",
+			)
+			: narrowing("People's open pages no longer hold a live connection"),
 	])
 }
 
