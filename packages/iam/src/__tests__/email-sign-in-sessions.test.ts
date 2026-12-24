@@ -347,7 +347,10 @@ for (const engine of mailEngines('email-sign-in-sessions.test.ts')) {
 				const browser = world.browser()
 				await browser.ask(person.email, { ephemeral: '1' })
 				const mail = readMail(world.outbox.to(person.email).at(-1))
+				world.recording.statements.length = 0
 				const first = proof === 'link' ? await browser.open(mail.token) : await browser.enterCode(person.email, mail.code)
+				// The page takes the logo the request already read.
+				expect(world.recording.statements.filter((sql) => sql.includes('installation_brand'))).toHaveLength(1)
 				// In the language of the mail, on the first page and on the one after a wrong code.
 				expect(await first.clone().text()).toContain('<html lang="uk">')
 				expect(await (await browser.send('/auth/second-factor', { code: '000000' })).text()).toContain('<html lang="uk">')
@@ -363,6 +366,47 @@ for (const engine of mailEngines('email-sign-in-sessions.test.ts')) {
 					authentication_method: 'email',
 					ephemeral: 1,
 				})
+			}
+		})
+
+		test('once the mail is spent, neither the landing nor a language that cannot be read stops the sign-in', async () => {
+			const world = await mailWorld(engine)
+			const { emailSignIn, handoff, principals, secondFactors } = world.repositories
+			const { browser } = await signedIn(world)
+			const person = await world.person()
+			const consume = emailSignIn.consume.bind(emailSignIn)
+			const quiet = spyOn(console, 'error').mockImplementation(() => {})
+			/** Open a mail that names no application, so it lands on the console, with `fail` in force once it is spent. */
+			const openWhile = async (fail: () => { mockRestore(): void }) => {
+				await browser.ask(person.email, { app: '', redirect: '' })
+				const failing: { mockRestore(): void }[] = []
+				const spending = spyOn(emailSignIn, 'consume').mockImplementation(async (...input) => {
+					const spent = await consume(...input)
+					failing.push(fail())
+					return spent
+				})
+				try {
+					return await browser.open(readMail(world.outbox.to(person.email).at(-1)).token)
+				} finally {
+					expect(failing).toHaveLength(1)
+					spending.mockRestore()
+					for (const work of failing) work.mockRestore()
+				}
+			}
+			try {
+				const landed = await openWhile(() => spyOn(handoff, 'listReturnOrigins').mockRejectedValue(new Error('unavailable')))
+				expect(landed.status).toBe(302)
+				expect(setCookie(landed, SESSION_COOKIE)).not.toBeNull()
+
+				const confirmed = spyOn(secondFactors, 'isConfirmed').mockResolvedValue(true)
+				try {
+					const asked = await openWhile(() => spyOn(principals, 'getPrincipalById').mockRejectedValue(new Error('unavailable')))
+					expect(setCookie(asked, SECOND_FACTOR_COOKIE)).not.toBeNull()
+				} finally {
+					confirmed.mockRestore()
+				}
+			} finally {
+				quiet.mockRestore()
 			}
 		})
 

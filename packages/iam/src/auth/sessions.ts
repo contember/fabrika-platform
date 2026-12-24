@@ -88,6 +88,8 @@ export interface LoginInput {
 	ephemeral?: boolean
 	/** The application a second factor's form speaks for, when the login carries no handoff. */
 	app?: string | null
+	/** The installation's logo, where the request already read it, for the same form. */
+	brand?: AppPresentation['brand']
 	/** Set only by the second-factor form, after the principal's code or recovery code was accepted. */
 	secondFactor?: 'verified'
 }
@@ -131,7 +133,7 @@ export async function issueSession(
 				rememberDevice: input.rememberDevice === true,
 				ephemeral: input.ephemeral === true,
 				app: input.app ?? null,
-			})
+			}, input.brand)
 		}
 	}
 	const sessionToken = randomToken(32)

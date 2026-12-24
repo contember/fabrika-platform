@@ -67,7 +67,8 @@ the browser that asked. Both spend the same attempt, once.**
 - **It works only with the attempt's cookie**, which the requesting browser holds. Whoever reads a code over someone's
   shoulder, or out of a mail, has no browser to type it into. It lands where its message was asked for, like the link.
   Typed into the page of another application, it lands where that page was going, because the browser lets a form
-  redirect to its own application alone (`form-action`).
+  redirect to its own application alone (`form-action`). So the page of an application whose registered origin changes
+  while it is open signs the person in without taking them there, like every other form of IAM.
 - Every try is counted before it is compared, in one statement whose answer decides: 5 on an attempt, 20 in 24 hours on
   an address, where a code that signed in is taken back. Out of tries, the code is refused even when right, and the link
   still works: otherwise anybody who knows an address could lock its owner out. The count comes before the comparison,
@@ -90,10 +91,11 @@ their open attempts in the same transaction.
 
 - The answer to a request is the same page, status, headers and cookies for a known address, an unknown one, a disabled
   person, a person who signs in another way and a refused request.
-- **It does not depend on time either.** Before the answer IAM checks the origin, the shape and the limits, and writes an
-  attempt that names nobody, whatever the address: the database gets the same statements. Finding the person, naming
+- **It does not depend on time either.** Before the answer IAM checks the origin, the shape and the limits, and writes
+  an attempt that names nobody, whatever the address: the database gets the same statements. Finding the person, naming
   them on the attempt and sending the mail happen after the answer. A code for an attempt that names nobody is computed,
-  compared and refused like a wrong one.
+  compared and refused like a wrong one. A browser that already signed somebody in has IAM read that person first,
+  whatever address is typed, so its answers say at most that the address is the one its sign-in page already offers.
 - The message says what the page does not: a person who may use the method gets the link and the code; an invited one
   their invitation again; a known one who signs in another way is told which way, with no link; an unknown address and a
   disabled person get nothing.

@@ -343,9 +343,8 @@ for (const engine of mailEngines('email-sign-in.test.ts')) {
 			test('before the answer, the database does the same for an address IAM knows and one it does not', async () => {
 				const world = await mailWorld(engine)
 				const { known, nobody, internal, disabled } = await addresses(world)
-				const before = async (email: string | undefined) => {
+				const before = async (email: string | undefined, browser = world.browser()) => {
 					world.recording.statements.length = 0
-					const browser = world.browser()
 					await browser.answer('/auth/email/start', { app: APP, redirect: RETURN_URL, email: email ?? '' })
 					const statements = [...world.recording.statements]
 					await browser.work.settle()
@@ -355,6 +354,14 @@ for (const engine of mailEngines('email-sign-in.test.ts')) {
 				expect(statements.join('\n')).toContain('email_sign_in_attempts')
 				expect(statements.join('\n')).not.toMatch(/\b(principals|password_accounts)\b/)
 				for (const email of [known, internal, disabled]) expect(await before(email)).toEqual(statements)
+
+				// A browser that signed somebody in before reads that person, whatever address is typed.
+				const { browser, person, mail } = await mailed(world)
+				await browser.open(mail.token)
+				const fromKnown = await before(nobody, browser)
+				expect(fromKnown.join('\n')).toContain('email_sign_in_attempts')
+				for (const email of [known, internal, disabled]) expect(await before(email, browser)).toEqual(fromKnown)
+				expect(await before(person.email, browser)).not.toEqual(fromKnown)
 			})
 
 			test('the answer comes before the person is looked up and before the mail goes out', async () => {

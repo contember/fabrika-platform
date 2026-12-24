@@ -3,8 +3,9 @@
 // code form carries nothing of it, so a posted form names no principal and no destination.
 
 import { z } from 'zod'
-import { installationConsole, presentationFor } from '../app-presentation'
+import { type AppPresentation, installationConsole, presentationFor } from '../app-presentation'
 import { normalizeOrigin } from '../handoff'
+import { logError } from '../log'
 import { type ChallengeProblem, secondFactorChallengePage } from '../second-factor-pages'
 import type { Services } from '../services'
 import { getSigner, verifyInternal } from '../signing'
@@ -79,7 +80,13 @@ export async function readPendingLogin(env: AuthEnv, request: Request): Promise<
  * Answer a first factor with the code form and the cookie that holds the pending login. An OIDC flight is spent here,
  * as on every other end of its callback.
  */
-export async function challengeSecondFactor(services: Services, env: AuthEnv, request: Request, pending: PendingLogin): Promise<Response> {
+export async function challengeSecondFactor(
+	services: Services,
+	env: AuthEnv,
+	request: Request,
+	pending: PendingLogin,
+	brand?: AppPresentation['brand'],
+): Promise<Response> {
 	const token = await (await getSigner(env)).signInternal(
 		{
 			sub: pending.principalId,
@@ -96,7 +103,7 @@ export async function challengeSecondFactor(services: Services, env: AuthEnv, re
 		SECOND_FACTOR_AUDIENCE,
 		SECOND_FACTOR_CHALLENGE_TTL_SECONDS,
 	)
-	const response = await challengePage(services, request, pending)
+	const response = await challengePage(services, request, pending, { brand })
 	response.headers.append(
 		'Set-Cookie',
 		serializeCookie(SECOND_FACTOR_COOKIE, token, {
@@ -116,13 +123,20 @@ export async function challengeSecondFactor(services: Services, env: AuthEnv, re
 /**
  * The code form for `pending`, again with `problem`. Its `form-action` admits the one origin the verified login lands
  * on: the handoff's registered origin, the IAM-chosen landing, or the console for a login with no destination. A mail
- * sign-in has spoken the person's own language by now, and goes on in it.
+ * sign-in has spoken the person's own language by now, and goes on in it; a language that cannot be read ends no login.
  */
-export async function challengePage(services: Services, request: Request, pending: PendingLogin, problem?: ChallengeProblem): Promise<Response> {
-	const locale = pending.authenticationMethod === 'email'
-		? (await services.repositories.principals.getPrincipalById(pending.principalId))?.locale ?? null
-		: null
-	const presentation = await presentationFor(services, pending.handoff?.app ?? pending.app, { request, locale })
+export async function challengePage(
+	services: Services,
+	request: Request,
+	pending: PendingLogin,
+	{ problem, brand }: { readonly problem?: ChallengeProblem; readonly brand?: AppPresentation['brand'] | undefined } = {},
+): Promise<Response> {
+	const locale = pending.authenticationMethod === 'email' ? await personLocale(services, pending.principalId) : null
+	const presentation = await presentationFor(services, pending.handoff?.app ?? pending.app, {
+		request,
+		locale,
+		...(brand === undefined ? {} : { brand }),
+	})
 	const destination = pending.handoff?.returnUrl ?? pending.redirect ?? await installationConsole(services)
 	const origin = destination === null ? null : normalizeOrigin(destination)
 	return secondFactorChallengePage({
@@ -130,6 +144,15 @@ export async function challengePage(services: Services, request: Request, pendin
 		...(origin === null ? {} : { redirectOrigin: origin }),
 		...(problem === undefined ? {} : { problem }),
 	})
+}
+
+async function personLocale(services: Services, principalId: string): Promise<string | null> {
+	try {
+		return (await services.repositories.principals.getPrincipalById(principalId))?.locale ?? null
+	} catch (err) {
+		logError("the language of a second factor's page could not be read", err)
+		return null
+	}
 }
 
 /** The `Set-Cookie` that spends the challenge. */

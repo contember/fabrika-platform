@@ -95,7 +95,7 @@ export async function handleSecondFactor(
 			services,
 			request,
 			{ requestId, client, principalId: pending.principalId, reason },
-			() => challengePage(services, request, pending, problem),
+			() => challengePage(services, request, pending, { problem }),
 		)
 
 	// A recovery code is 80 bits, so guessing one is hopeless either way, and the block would let anyone who knows the

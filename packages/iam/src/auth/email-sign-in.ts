@@ -7,10 +7,11 @@ import { IAM_APP } from '../admin/router'
 import {
 	type AppPresentation,
 	appQuery,
-	installationConsole,
+	installationLanding,
 	installationPresentation,
 	landingUrl,
 	presentationFor,
+	type Reader,
 	withPersonLocale,
 } from '../app-presentation'
 import { maySignInByEmail } from '../auth'
@@ -120,7 +121,7 @@ async function handleStart(context: Context): Promise<Response> {
 	if (!sameOrigin(request, services.config)) return crossOrigin(context)
 	const form = await readForm(request)
 	if (form === null) return malformedForm(context)
-	const { presentation, destination } = await readDestination(services, request, form.get('app'), form.get('redirect'))
+	const { presentation, destination } = await readDestination(services, form.get('app'), form.get('redirect'), { request })
 	const notMyComputer = form.get('ephemeral') === '1'
 	const device = await readKnownDevice(env, request)
 	const person = await knownPerson(services, device)
@@ -289,7 +290,7 @@ async function handleCode(context: Context): Promise<Response> {
 	if (form === null) return malformedForm(context)
 	const asked = readAddress(form)
 	if (asked === null) return malformedForm(context)
-	const { presentation, destination } = await readDestination(services, request, form.get('app'), form.get('redirect'))
+	const { presentation, destination } = await readDestination(services, form.get('app'), form.get('redirect'), { request })
 	const again = (problem: CodeProblem) =>
 		emailSentPage({ presentation, destination, address: asked, notMyComputer: form.get('ephemeral') === '1', problem })
 	const refuse = (attempt: EmailSignInAttemptRow | null, reason: LoginRefusal, problem: CodeProblem) =>
@@ -337,7 +338,7 @@ async function codeLanding(
 	attempt: EmailSignInAttemptRow,
 	page: { readonly presentation: AppPresentation; readonly destination: EmailSignInDestination },
 ): Promise<{ readonly presentation: AppPresentation; readonly destination: EmailSignInDestination }> {
-	const asked = await readDestination(services, request, attempt.app, attempt.return_url, attempt.locale)
+	const asked = await readDestination(services, attempt.app, attempt.return_url, { request, locale: attempt.locale, brand: page.presentation.brand })
 	return asked.destination.origin === page.destination.origin ? asked : page
 }
 
@@ -408,7 +409,7 @@ async function readLink({ request, services }: Context): Promise<ReadLink | null
 	const token = form.get('token') ?? ''
 	const attempt = TOKEN.test(token) ? await services.repositories.emailSignIn.findByToken(await hashToken(token)) : null
 	const app = attempt === null ? new URL(request.url).searchParams.get('app') : attempt.app
-	const words = await readDestination(services, request, app, attempt?.return_url ?? null, attempt?.locale)
+	const words = await readDestination(services, app, attempt?.return_url ?? null, { request, locale: attempt?.locale ?? null })
 	const principal = attempt === null ? null : await attemptPerson(services, attempt)
 	const open = attempt !== null && principal !== null && isOpenAttempt(attempt, unixNow()) ? { attempt, email: principal.email } : null
 	return { token, attempt, open, notMyComputer: form.get('ephemeral') === '1', ...words }
@@ -462,14 +463,16 @@ async function signIn(
 		email: person.email,
 		authenticationMethod: 'email',
 		// The application's proxy then starts its own handoff, which a login moments old completes without a question. The
-		// one that was under way when the person asked may be older than its ten minutes, or in another browser.
-		redirect: input.destination.returnUrl ?? landingUrl(input.presentation),
+		// one that was under way when the person asked may be older than its ten minutes, or in another browser. Read before
+		// the attempt was spent, so nothing is left to fail between the session and the answer that carries its cookie.
+		redirect: input.destination.landing,
 		reason: proof === 'link' ? 'email_link_login' : 'email_code_login',
 		requestId,
 		client,
 		rememberDevice: !input.ephemeral,
 		ephemeral: input.ephemeral,
 		app: input.destination.app,
+		brand: input.presentation.brand,
 	})
 }
 
@@ -480,20 +483,19 @@ async function signIn(
  */
 async function readDestination(
 	services: Services,
-	request: Request,
 	app: string | null,
 	redirect: string | null,
-	locale: string | null = null,
+	reader: Reader,
 ): Promise<{ presentation: AppPresentation; destination: EmailSignInDestination }> {
-	const presentation = await presentationFor(services, app, { request, locale })
+	const presentation = await presentationFor(services, app, reader)
 	const known = presentation.app
 	const returnUrl = redirect === null || redirect === ''
 		? null
 		: known === null
 		? safeRedirect(redirect, services.config)
 		: await resolveReturnUrl(services, known, redirect)
-	const landing = returnUrl ?? landingUrl(presentation) ?? await installationConsole(services)
-	return { presentation, destination: { app: known, returnUrl, origin: landing === null ? null : normalizeOrigin(landing) } }
+	const landing = returnUrl ?? landingUrl(presentation) ?? await installationLanding(services)
+	return { presentation, destination: { app: known, returnUrl, landing, origin: normalizeOrigin(landing) } }
 }
 
 /** Which mailbox a form names, or null when it names none. */

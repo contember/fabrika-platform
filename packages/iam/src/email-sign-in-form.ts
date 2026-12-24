@@ -13,6 +13,8 @@ export const OTHER_ADDRESS_PARAM = 'another_address'
  * registry again, so a form is never a permission.
  */
 export interface EmailSignInDestination {
+	/** The URL the sign-in lands on. */
+	readonly landing: string
 	readonly app: string | null
 	/** An address the application registered the origin of, one on IAM's own origin, or null for the landing. */
 	readonly returnUrl: string | null
