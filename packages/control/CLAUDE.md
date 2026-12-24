@@ -1030,8 +1030,9 @@ other environment, before the provider prepares anything, and the write maps a r
   deploy created for the earlier storage stays at the provider. The first publication on Postgres gets a neutral
   `application.database` line (`diff.ts`), and a data change's line names the operator's backups. Data views, maintenance,
   restore, import and files relocation answer 409 with `OPERATOR_DATABASE` (`api/data-operation-result.ts`) before any ops
-  request; daily backups skip the environment because `dataOperations` is false. Suspension answers 409 with
-  `OPERATOR_DATABASE_SUSPENSION`, before anything is recorded and when a request for it is made (backlog 333).
+  request; daily backups skip the environment because `dataOperations` is false. Suspension goes through the provider's
+  switch (`ControlProvider.suspension`, below); without one it answers 409 with `OPERATOR_DATABASE_SUSPENSION`, before
+  anything is recorded and when a request for it is made.
 - **An application is read by the reader of the framework release it pins (ADR-0062, `readers.ts`, `formats.ts`).**
   `readAccessSnapshot` reads the `@fabrika/app` release from `<root>/bun.lock` and picks this release's reader for its
   own minor, or the bundled npm alias of an older one (`@fabrika/check-0.4`, `@fabrika/check-0.5`,
@@ -1079,7 +1080,10 @@ other environment, before the provider prepares anything, and the write maps a r
   row records the maintenance mode it was in (`suspended_from_mode`, `open` or `read-only`) BEFORE the `closed`
   operation starts, so a `resume` after an interrupted close still restores it; a refused start clears the record. Every
   record write is a compare-and-set on `suspended_at` (`setAppEnvSuspension`), so only the call that wrote a record
-  clears it. The suspension changes no `generation`. Both verbs are retries: a repeated suspend republishes (or closes)
+  clears it. An environment the provider's switch covers (`suspensionSwitch`: on Cloudflare one on Postgres through
+  Hyperdrive) is recorded and switched under its run lease, by the row read again under that lease
+  (`underDeployLease`): never decide on the row from before it, since another `suspend`, `resume` or deploy may have
+  finished in between. The suspension changes no `generation`. Both verbs are retries: a repeated suspend republishes (or closes)
   again. A suspended environment cannot change namespace (`apps.environments.put`), whose pin may not read the flag.
   A protected environment is resumed only by a person in the console (`requirePersonToResume`, `src/approval/human.ts`),
   whatever its `data` mode; an approved resume request executes as its approver, who is one. While it is suspended,

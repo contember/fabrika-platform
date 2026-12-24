@@ -6,6 +6,7 @@
 import type { AuthContext, DomainEvent } from '@fabrika/auth'
 import type { OpsMaintenance, OpsPublishedState, OpsStateAck, OpsStateRequest, OpsView } from '@fabrika/auth-core'
 import { CONTROL_ACTIONS, STRICT_POLICY } from '@fabrika/control-contract'
+import type { DeployLocks } from '@fabrika/platform'
 import { type ControlProvider, ProviderNamespaceError, type ProviderNamespaceMember } from '@fabrika/provider-contract'
 import { describe, expect, test } from 'bun:test'
 import { z } from 'zod'
@@ -203,6 +204,9 @@ async function dataOff(deps: ControlRpcDeps): Promise<void> {
 const RESUME_REFUSAL = 'environment `prod` is protected: only a person in the console resumes it'
 
 const parsedJson = (text: string): unknown => JSON.parse(text)
+
+/** A stored snapshot as plain fields. */
+const snapshotSchema = z.object({ storage: z.string().optional(), provisioningSecret: z.string().optional() }).passthrough()
 
 const suspendedOf = (members: readonly ProviderNamespaceMember[] | undefined) =>
 	members?.map((member) => [`${member.appId}@${member.env}`, member.suspended])
@@ -405,6 +409,106 @@ async function switchHarness() {
 	await publishPostgres(deps)
 	return { ...harness, deps, toggle }
 }
+
+/**
+ * A second actor on the same database, whose request stops on its way to the environment's lease: it has read the
+ * environment and holds nothing yet, as a request does whose lease query is slow. `arrived` settles once it is there,
+ * and `enter` lets it go on to the real lease, with whatever the other actor did meanwhile already committed.
+ */
+function slowActor(deps: ControlRpcDeps, lock: DeployLocks) {
+	const arrived = Promise.withResolvers<void>()
+	const entered = Promise.withResolvers<void>()
+	const slow: DeployLocks = {
+		acquire: async (key, holder, ttlMs) => {
+			arrived.resolve()
+			await entered.promise
+			return lock.acquire(key, holder, ttlMs)
+		},
+		renew: (key, holder, ttlMs) => lock.renew(key, holder, ttlMs),
+		release: (key, holder) => lock.release(key, holder),
+	}
+	return { deps: { ...deps, lock: slow }, arrived: arrived.promise, enter: () => entered.resolve() }
+}
+
+describe('two people suspending and resuming at once', () => {
+	/** What Control records and what the Worker holds, which must agree once both actors are done. */
+	const state = async (deps: ControlRpcDeps, toggle: FakeSwitch) => ({
+		recorded: (await deps.repositories.registry.getAppEnv(APP, ENV))?.suspended_at !== null,
+		holds: toggle.holds,
+	})
+
+	test('a repeated suspend overtaken by a resume suspends again with a record, and the environment can be resumed', async () => {
+		const { deps, lock, toggle } = await switchHarness()
+		expect((await call(deps, 'suspend')).status).toBe(200)
+
+		const second = slowActor(deps, lock)
+		const repeated = call(second.deps, 'suspend')
+		await second.arrived
+		expect((await call(deps, 'resume')).status).toBe(200)
+		second.enter()
+
+		const answer = await repeated
+		expect(answer.status).toBe(200)
+		expect(answer.body.suspendedAt).toEqual(expect.any(Number))
+		expect(toggle.sets).toEqual([true, false, true])
+		expect(await state(deps, toggle)).toEqual({ recorded: true, holds: true })
+		expect((await call(deps, 'resume')).status).toBe(200)
+		expect(await state(deps, toggle)).toEqual({ recorded: false, holds: false })
+	})
+
+	test('a resume overtaken by a resume and a new suspension clears the record it finds, never the switch alone', async () => {
+		const { deps, lock, toggle } = await switchHarness()
+		// Suspended long ago, so the new suspension below has a time of its own.
+		await deps.repositories.registry.setAppEnvSuspension(APP, ENV, { at: 100, fromMode: null }, null)
+		toggle.holds = true
+
+		const second = slowActor(deps, lock)
+		const resumed = call(second.deps, 'resume')
+		await second.arrived
+		expect((await call(deps, 'resume')).status).toBe(200)
+		expect((await call(deps, 'suspend')).status).toBe(200)
+		second.enter()
+
+		const answer = await resumed
+		expect(answer.status).toBe(200)
+		expect(answer.body.suspendedAt).toBeUndefined()
+		expect(await state(deps, toggle)).toEqual({ recorded: false, holds: false })
+	})
+
+	test('a key whose resume waited while the environment became protected is refused, and nothing changes', async () => {
+		const { deps, audits, lock, toggle } = await switchHarness()
+		await fixtureProtect(deps.repositories.registry, lock, TARGET, false)
+		expect((await call(deps, 'suspend')).status).toBe(200)
+		const second = slowActor(keyOf(deps, audits), lock)
+		const resumed = call(second.deps, 'resume')
+		await second.arrived
+		await dataOff(deps)
+		second.enter()
+
+		const refused = await resumed
+		expect(refused.status).toBe(403)
+		expect(refused.body.error).toContain(RESUME_REFUSAL)
+		expect(await state(deps, toggle)).toEqual({ recorded: true, holds: true })
+	})
+
+	test('a suspend overtaken by a deploy that moved the environment off Postgres sets no switch and records nothing', async () => {
+		const { deps, lock, toggle } = await switchHarness()
+		const second = slowActor(deps, lock)
+		const suspended = call(second.deps, 'suspend')
+		await second.arrived
+		// The publication of a commit without `database`, which an environment no run deployed may still take.
+		const { storage: _storage, provisioningSecret: _secret, ...sqlite } = snapshotSchema.parse(JSON.parse(POSTGRES_SNAPSHOT))
+		await harnessDatabase(deps.repositories).prepare('UPDATE app_envs SET published_snapshot_json = ? WHERE app_id = ? AND env = ?')
+			.bind(JSON.stringify(sqlite), APP, ENV).run()
+		second.enter()
+
+		const refused = await suspended
+		expect(refused.status).toBe(409)
+		expect(refused.body.error).toContain('changed since this was asked')
+		expect(toggle.sets).toEqual([])
+		expect(await state(deps, toggle)).toEqual({ recorded: false, holds: false })
+	})
+})
 
 describe("with the provider's switch (Postgres through Hyperdrive)", () => {
 	test('suspend records it and sets the switch, resume clears both, each audited with the version the provider confirmed', async () => {

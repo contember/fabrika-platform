@@ -36,7 +36,7 @@ export async function suspendAppEnvUseCase(c: SuspensionUseCaseContext, appId: s
 	const row = await requireAppEnv(c, appId, env)
 	// Before anything is recorded: an environment on Postgres without a switch has no ops channel to close its object over.
 	const suspension = suspensionSwitch(c.provider, row)
-	if (suspension !== null) return toAppEnvDto(await suspendBySwitch(c, row, suspension, now))
+	if (suspension !== null) return toAppEnvDto(await suspendBySwitch(c, row, now))
 	if (c.provider.namespaces?.republish !== undefined) return toAppEnvDto(await suspendBehindProxy(c, row, now))
 	return toAppEnvDto(await suspendObject(c, row, now))
 }
@@ -48,8 +48,7 @@ export async function suspendAppEnvUseCase(c: SuspensionUseCaseContext, appId: s
 export async function resumeAppEnvUseCase(c: SuspensionUseCaseContext, appId: string, env: string): Promise<AppEnvDto> {
 	const row = await requireAppEnv(c, appId, env)
 	requirePersonToResume(c.auth, c.admission, row)
-	const suspension = resumedSwitch(c.provider, row)
-	if (suspension !== null) return toAppEnvDto(await resumeBySwitch(c, row, suspension))
+	if (resumedSwitch(c.provider, row) !== null) return toAppEnvDto(await resumeBySwitch(c, row))
 	if (c.provider.namespaces?.republish !== undefined) return toAppEnvDto(await resumeBehindProxy(c, row))
 	return toAppEnvDto(await resumeObject(c, row))
 }
@@ -104,9 +103,14 @@ async function suspendableNamespace(c: SuspensionUseCaseContext, row: AppEnvRow)
  * Under the environment's deploy lease, so no deploy writes the Worker meanwhile: the record first, so every deploy from
  * here on writes the switch again, then the switch, which the provider confirms. A switch it could not confirm keeps the
  * record and answers 502: a retry sets it again, and `resume` clears it.
+ *
+ * Whether a record exists, and whether the switch still covers the environment, is read under the lease: a `resume` may
+ * have finished between the caller's read and the lease, and a switch set beside the record it cleared would leave the
+ * environment offline with Control showing it online.
  */
-async function suspendBySwitch(c: SuspensionUseCaseContext, row: AppEnvRow, suspension: ProviderSuspension, now: number): Promise<AppEnvRow> {
-	return await underDeployLease(c, row, async (lease) => {
+async function suspendBySwitch(c: SuspensionUseCaseContext, asked: AppEnvRow, now: number): Promise<AppEnvRow> {
+	return await underDeployLease(c, asked, async (lease, row) => {
+		const suspension = suspensionSwitch(c.provider, row) ?? switchGone(row)
 		const recorded = row.suspended_at === null ? (await recordSuspension(c, row, { at: now, fromMode: null })).row : row
 		const version = await setSwitch(c, recorded, suspension, true, lease)
 		await c.auth.audit({
@@ -120,10 +124,16 @@ async function suspendBySwitch(c: SuspensionUseCaseContext, row: AppEnvRow, susp
 	})
 }
 
-/** The record stays until the provider confirms the switch is cleared, so a retry still knows to clear it. */
-async function resumeBySwitch(c: SuspensionUseCaseContext, row: AppEnvRow, suspension: ProviderSuspension): Promise<AppEnvRow> {
-	if (row.suspended_at === null) fail(409, `app env ${row.app_id}/${row.env} is not suspended`)
-	return await underDeployLease(c, row, async (lease) => {
+/**
+ * The record stays until the provider confirms the switch is cleared, so a retry still knows to clear it. The record is
+ * read under the lease, as `suspendBySwitch` reads it: clearing the switch beside a suspension recorded since the
+ * caller's read would leave the environment serving with Control showing it offline.
+ */
+async function resumeBySwitch(c: SuspensionUseCaseContext, asked: AppEnvRow): Promise<AppEnvRow> {
+	return await underDeployLease(c, asked, async (lease, row) => {
+		requirePersonToResume(c.auth, c.admission, row)
+		const suspension = resumedSwitch(c.provider, row) ?? switchGone(row)
+		if (row.suspended_at === null) fail(409, `app env ${row.app_id}/${row.env} is not suspended`)
 		const version = await setSwitch(c, row, suspension, false, lease)
 		await c.auth.audit({
 			action: 'app.env.resume',
@@ -159,6 +169,11 @@ async function setSwitch(
 	}
 }
 
+/** A deploy moved the environment off the storage the switch covers between the caller's read and the lease. */
+function switchGone(row: AppEnvRow): never {
+	fail(409, `app env ${row.app_id}/${row.env} changed since this was asked, and nothing was done: try again`)
+}
+
 function switchUnconfirmed(suspended: boolean): string {
 	return suspended
 		? `the provider did not confirm that the environment's Worker holds ${FABRIKA_SUSPENDED}: Control records the suspension, and the environment may still serve; suspend again, or resume`
@@ -167,19 +182,25 @@ function switchUnconfirmed(suspended: boolean): string {
 
 /**
  * Runs `work` under the environment's deploy lease: an approved request's execution holds it already. Refused while
- * another holder has it, or while a run whose holder went (a Control restart) may still be deploying the Worker.
+ * another holder has it, or while a run whose holder went (a Control restart) may still be deploying the Worker. `work`
+ * gets the environment read again under the lease: `asked` is from before it, and whoever held it may have changed it.
  */
-async function underDeployLease<T>(c: SuspensionUseCaseContext, row: AppEnvRow, work: (lease: Lease) => Promise<T>): Promise<T> {
-	const key = runLeaseKey(row.app_id, row.env)
+async function underDeployLease<T>(
+	c: SuspensionUseCaseContext,
+	asked: AppEnvRow,
+	work: (lease: Lease, row: AppEnvRow) => Promise<T>,
+): Promise<T> {
+	const { app_id: appId, env } = asked
+	const key = runLeaseKey(appId, env)
 	const held = c.held?.lease
 	if (held !== undefined && held.key !== key) throw new Error("the held lease is not the environment's")
 	const lease = held ?? await acquireLease(maintenanceDeps(c).lock, key)
 	if (lease === null) fail(409, 'a deploy or another data operation holds this environment')
 	try {
-		if ((await c.repositories.runs.listRuns({ appId: row.app_id, env: row.env, statuses: ['running'], limit: 1 })).length > 0) {
+		if ((await c.repositories.runs.listRuns({ appId, env, statuses: ['running'], limit: 1 })).length > 0) {
 			fail(409, 'a deploy of this environment is still running: wait for it to settle, then try again')
 		}
-		return await work(lease)
+		return await work(lease, await requireAppEnv(c, appId, env))
 	} finally {
 		if (held === undefined) await lease.release()
 	}
