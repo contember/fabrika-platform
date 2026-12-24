@@ -85,6 +85,11 @@ export interface ContractArtifact extends EndpointTable {
 	 */
 	readonly notifications?: true
 	/**
+	 * An open page of the application learns that something it shows changed (ADR-0105), so the table holds the framework's
+	 * live-connection rows under `LIVE_PREFIX`. Absent unless declared, so the digest stays.
+	 */
+	readonly realtime?: true
+	/**
 	 * What each procedure of the staged kit admits and how long it runs, by endpoint id, with every default applied: the
 	 * rules the application applies itself, beside the row the proxy applies. Absent for a contract with no such
 	 * procedure (a `defineContract` one, an older release's), so its digest stays.
@@ -195,8 +200,26 @@ export function isRelayPath(path: string): boolean {
 	return RELAY_PREFIX.test(prefix) && prefix !== PLATFORM_PATH_PREFIX && !prefix.startsWith(`${PLATFORM_PATH_PREFIX}/`)
 }
 
-/** Kinds that verify a credential, check the caller kind and the requirement. */
-export type CredentialedEndpointKind = 'query' | 'mutation' | 'spa' | 'upload' | 'download'
+/**
+ * Kinds that verify a credential, check the caller kind and the requirement. `live` is the framework's own WebSocket
+ * endpoint (ADR-0105): the one kind whose request upgrades the connection, for a signed-in person on the application's
+ * own origin.
+ */
+export type CredentialedEndpointKind = 'query' | 'mutation' | 'spa' | 'upload' | 'download' | 'live'
+
+/** The reserved prefix of the framework's live-connection rows (ADR-0105); a row of kind `live` lies nowhere else. */
+export const LIVE_PREFIX = '/__fabrika/live'
+
+/** Where a page opens its live connection: the row of kind `live`. */
+export const LIVE_SOCKET_PATH = `${LIVE_PREFIX}/socket`
+
+/** Where a page extends its live connection, so the proxy decides again: a mutation of the framework's. */
+export const LIVE_RENEW_PATH = `${LIVE_PREFIX}/renew`
+
+/** Whether a row is one of the live connection's: only a page's script asks there, with a browser session. */
+export function isLivePath(path: string): boolean {
+	return path.startsWith(`${LIVE_PREFIX}/`)
+}
 
 /**
  * Fixed anonymous kinds: no caller, no requirement, no token. `link-spa` is the shell of a link mount's SPA;
@@ -212,10 +235,11 @@ export type EndpointKind = CredentialedEndpointKind | AnonymousEndpointKind
 /**
  * The contract entry that declared an endpoint. A `challenge` row is the framework's own: the endpoint that issues the
  * ALTCHA challenge of the public procedure `name`. A `push` row is the framework's own too: one of the rows a contract
- * that declares `notifications` gets under `/__fabrika/push` (ADR-0088), named by its part (`worker`).
+ * that declares `notifications` gets under `/__fabrika/push` (ADR-0088), named by its part (`worker`). A `live` row is one
+ * of those a contract that declares `realtime` gets under `/__fabrika/live` (ADR-0105), named the same way (`socket`).
  */
 export interface EndpointSource {
-	readonly kind: 'mount' | 'export' | 'files' | 'challenge' | 'push'
+	readonly kind: 'mount' | 'export' | 'files' | 'challenge' | 'push' | 'live'
 	readonly name: string
 }
 

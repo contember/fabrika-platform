@@ -43,6 +43,7 @@ import {
 	OAUTH_METADATA_VERIFY_PATH,
 	PAGE_CONTENT_TYPE,
 	PREFLIGHT_HEADER,
+	PROXY_ASSERTED_HEADERS,
 	PROXY_TOKEN_HEADER,
 	REQUEST_ID_HEADER,
 	UNTRUSTED_FORWARD_HEADERS,
@@ -569,6 +570,26 @@ const DISPOSITION_TYPE = '^[^;]*'
 const INFORMATIONAL_WITHOUT_HEADERS: CaddyHeadersHandler = { handler: 'headers', response: { require: { status_code: [1] }, delete: ['*'] } }
 
 /**
+ * The live connection's row (ADR-0105), recognised as a download is. Its answer is a `101`, a 1xx whose headers are the
+ * handshake, so it is the one informational answer that keeps them; `reverse_proxy` hands the connection over before
+ * its own response operations (v2.10.2), so a deferred handler gives it the policy. On every other row a `101` loses its
+ * headers with the rest, and no client takes it for a connection.
+ */
+function liveRoute(app: ContractProxyApp, policy: HeaderPolicy, upstream: (response: CaddyHeaderOps) => CaddyReverseProxyHandler): CaddyRoute[] {
+	const rows = app.endpoints.filter((row) => row.kind === 'live').map((row) => `${row.id}@*`)
+	const answer: CaddyHeaderOps = { set: headerValues(policy), delete: removedHeaders(app) }
+	return rows.length === 0 ? [] : [{
+		match: [{ header: { [ENDPOINT_HEADER]: rows } }],
+		terminal: true,
+		handle: [
+			{ handler: 'headers', response: { require: { status_code: [100, 102, 103] }, delete: ['*'] } },
+			{ handler: 'headers', response: { require: { status_code: [101] }, ...answer } },
+			upstream(answer),
+		],
+	}]
+}
+
+/**
  * Step 3 of a contract app. A download endpoint is recognised by the `X-Fabrika-Endpoint` the decision asserted
  * (step 1 deleted the client's), so no path is matched here. Its answer gets the file treatment: the upstream's
  * disposition type becomes `attachment` with its parameters kept, an absent one is added, and only an inert image
@@ -619,7 +640,7 @@ function contractUpstream(
 			upstream({ set: headerValues(policy), delete: removedHeaders(app) }),
 		],
 	}
-	return [...cacheRoutes(app), ...[...byInline].map(download), answer]
+	return [...liveRoute(app, policy, upstream), ...cacheRoutes(app), ...[...byInline].map(download), answer]
 }
 
 /**
@@ -790,12 +811,6 @@ function connectionNominationPattern(): string {
 	const names = [...FABRIKA_HOP_HEADERS, REQUEST_ID_HEADER].map(escapeRe2).join('|')
 	return `(?i)(?:^|,)[ \\t]*(?:${names})[ \\t]*(?:,|$)`
 }
-
-/**
- * The headers the auth service asserts to the app, copied back from a 2xx auth response after step 1 deleted the
- * client's own. A gate app never gets the endpoint or the delegation header.
- */
-const PROXY_ASSERTED_HEADERS = [PROXY_TOKEN_HEADER, REQUEST_ID_HEADER, ENDPOINT_HEADER, DELEGATION_HEADER]
 
 /**
  * A contract app's anonymous endpoint mints no token, and the proxy forwards no `px_` key it read nothing from

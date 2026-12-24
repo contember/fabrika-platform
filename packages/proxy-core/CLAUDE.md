@@ -140,6 +140,15 @@ bun test   # deny-matrix (fail-closed), endpoint-matrix (application tables) and
   an installation row's included. `admitBody` admits any media type on a row of kind `relay` (never by its admission),
   an absent `Content-Type` included; the body limit is the application's to enforce. An entry whose `reservedPrefixes`
   lacks a relay row's prefix is refused, so a method the relay does not declare is `no_endpoint`, never a root SPA's.
+- **An `Upgrade` is admitted on the row of kind `live` alone** (ADR-0105, `admitUpgrade`), and only to `websocket`: any
+  on another row, an installation's, a preflight, and every address the proxy answers itself (sign-in, OAuth metadata) included, is 400 `upgrade_not_allowed`;
+  the live row without one is 426 `upgrade_required`; and `Origin` must equal the entry's own (`cross_site`), because a
+  browser sends a handshake from any page with this host's cookies. All three come before a credential is read. **The
+  decision itself knows nothing of a connection**: the socket and its renewal (`isLivePath`) go through the token cache
+  and the revocation feed like any request, and the hub ends a connection that no renewal reached. Never add a rule of
+  how long a connection may live here; an allow of either row only says when it was decided (`X-Fabrika-Decided-At`). Only the refusal differs on those two paths: 401 and never a bounce to sign in,
+  and any `Authorization` header is one, before IAM is asked. The parser admits the row in one form only
+  (`proxyEndpointRowSchema`). `withResponseHeaders` must keep `webSocket` of a 101 when it copies an answer.
 - **A suspended entry serves nothing** (`ContractProxyApp.suspended`, only ever `true`). `createVerifyService` answers
   every request that selects it 503 (`suspended`), the callback and the sign-out included, before any credential is
   read or IAM is called. Older proxies' strict parsers refuse the key; a producer sends it only to a proxy that declares
