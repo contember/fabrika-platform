@@ -352,8 +352,8 @@ data between the two.
   the migrated schema: keep each migration compatible with the running release, as on Zerops.
 - What stays from Cloudflare: no `scan: true`, the 25 s handler and job segment limits, relays. A private service is
   refused. The Worker serves each request, so the held-call hint does not apply.
-- What the platform does not do there: no platform backups, Data Studio, maintenance, restore, import, files bucket
-  move, and Control cannot take the environment offline. A migration that changes data still waits for a person on a
+- What the platform does not do there: no platform backups, Data Studio, maintenance, restore, import or files bucket
+  move. "Take offline" works: the Worker then answers 503 to everything but its static files and runs no job. A migration that changes data still waits for a person on a
   protected environment, but only the operator's own backups stand behind it: say so to the human before such a
   migration.
 

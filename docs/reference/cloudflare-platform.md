@@ -234,16 +234,27 @@ Either recovery works for both:
   This is also how to move to a new provisioning credential until rotation exists (backlog 328).
 
 **What the platform does not do:** it takes no backups of the database and restores none, offers no Data Studio,
-export or import for the environment, and runs no maintenance barrier; the cluster's own tools do that. Control cannot
-take the environment offline either: suspension closes the environment's object through its ops channel, which a
-Postgres environment does not have, so "Take offline" is refused before anything is recorded. To stop it serving,
-remove the application Worker's route or custom domain in Cloudflare and deploy nothing to the environment meanwhile,
-since a deploy routes it again; to stop its access to the data as well, disable the runtime role's login in the
-cluster (`ALTER ROLE dml_<id>_<hash> NOLOGIN`) and end that role's sessions. Backlog 333 brings suspension to these
-environments. Rotating the
+export or import for the environment, and runs no maintenance barrier; the cluster's own tools do that. Rotating the
 provisioning credential without downtime is not supported (above, and backlog 328). Removing an environment leaves its
 Hyperdrive config `<prefix><env>-<app>-database` on the account (`environment-remains` lists it); delete it with
 Cloudflare's own tools.
+
+**Taking it offline.** "Take offline" (`apps.environments.suspend`) cannot close the environment's object, which runs
+only the jobs, so Control switches the Worker instead (`packages/provider-cloudflare/src/suspension.ts`). Under the
+environment's deploy lease, with no run still running, it records the suspension, then writes `FABRIKA_SUSPENDED=1` as a
+plain-text binding of a new version of the application Worker the proxy binds as `APP` (the settings PATCH that writes
+workload keys, every other binding inherited by its type and name), deploys that version again with an immediate
+Durable Object code update, and reports the environment offline only once the deployments list serves that version
+alone at 100% and its settings hold the binding. A switch it cannot confirm answers 502 with the suspension recorded;
+repeating `suspend` or `resume` is the retry. While the Worker holds the binding it serves its static files and answers
+every other request 503 with `Retry-After` (as the SQLite object does in maintenance `closed`), opens no connection and
+forwards no repair tick; the job object's alarm, wake notice and repair tick run nothing and arm nothing. A request in
+flight at the switch finishes on the version that admitted it, and the code update cuts off a job run in flight, which
+the scheduler reaps as crashed after `resume`. A deploy of the suspended environment writes the binding again (Control
+hands it as a managed variable), so it stays offline; a runner older than the name refuses that job. `resume` removes
+the binding the same way and clears the record once Cloudflare confirms it; the first request of the new version starts
+the scheduler again. The suspension stops the application; the runtime role can still log in, so to cut the data off
+as well, disable its login in the cluster (`ALTER ROLE dml_<id>_<hash> NOLOGIN`) and end its sessions.
 
 **The facts the deploy and the runtime rely on:**
 
@@ -298,6 +309,13 @@ Cloudflare's own tools.
   past its 5 s limit, whose cancel stops the backend Hyperdrive gave its transaction while the lock still holds, so the
   lease finishes `failed`. The same steps passed locally under `wrangler dev` with local Hyperdrive over PostgreSQL 18
   (2026-12-23).
+- **The suspension switch (not verified live).** What "Take offline" assumes of Cloudflare's API, which the live suite
+  checks and no run has passed yet: the settings GET lists a `plain_text` binding by its type and name; a settings
+  PATCH that names an existing binding by `{ type, name }` alone keeps it as it was (the workload key write relies on
+  the same, for the other binding types); the version that PATCH creates is the first deployment's single version at
+  100%; and a request after the immediate code update reaches the new version. The suite then checks that the Worker
+  answers 503, that a wake due while it is offline is not taken for 75 s, and that it runs after `resume`. The
+  runtime's half is covered locally (`cloudflare-postgres-adapter.test.ts`, "a suspended environment").
 
 ## R2
 

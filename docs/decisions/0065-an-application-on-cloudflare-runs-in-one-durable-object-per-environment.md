@@ -209,9 +209,15 @@ in its Worker over Postgres through Hyperdrive, and its object only runs the job
       Postgres, as Bun's timer does (§5). Relays run in the Worker; a private service is refused on Postgres.
     - **No ops channel.** The environment has no ops row, no maintenance barrier, no Data Studio, export, import,
       backup or restore by the platform: the cluster is the operator's, and Control answers those operations a 409 of
-      type `operator_database`. "Take offline" (suspension) is refused the same way, with the operator's own steps,
-      because it closes the object over the ops channel
-      ([backlog 333](../backlog/333-suspend-a-postgres-environment-on-cloudflare.md)).
+      type `operator_database`.
+    - **Suspension is a switch on the Worker.** Closing the object would stop only the jobs, so "Take offline" writes
+      `FABRIKA_SUSPENDED` as a binding of a new version of the application Worker, deploys it again with an immediate
+      Durable Object code update, and reports the environment offline once Cloudflare serves that version alone at 100%
+      with the binding. The Worker then answers everything but its static files 503 and the job object runs nothing,
+      as the SQLite object does in `closed`; a deploy of the suspended environment writes the binding again, and
+      `resume` removes it. It is an availability state of the environment's own runtime, like the maintenance barrier,
+      and decides nothing about who: the proxy's enforcement decision is untouched (ADR-0022). The Worker reads it from
+      `POSTGRES_DATABASE_SINCE`, the release Postgres starts at, so every Postgres environment honours it.
     - **The release gate.** The deploy and Control refuse a Postgres environment whose application pins a release below
       `POSTGRES_DATABASE_SINCE` (`packages/provider-cloudflare/src/postgres-gate.ts`), whose entry would run on the
       object's SQLite beside an empty database; `release:validate` refuses a gate that names a release tagged without
