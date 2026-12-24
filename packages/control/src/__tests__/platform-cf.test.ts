@@ -4,6 +4,7 @@ import type { SendEmailBuilder } from '@fabrika/email/cloudflare-binding'
 import { hashPlatformKey, installationMailKey } from '@fabrika/email/platform'
 import { uuidv7 } from '@fabrika/platform'
 import { cloudflareArtifact, cloudflareArtifactCodec, type CloudflareRunnerJob, cloudflareStoredTargetCodec } from '@fabrika/provider-cloudflare'
+import type { DatabaseExportJob } from '@fabrika/provider-cloudflare/runner'
 import { type ProviderDeployInput, type ProviderEnvelope, ProviderInvocationAbort } from '@fabrika/provider-contract'
 import type { RelayResult, RunnerStatus } from '@fabrika/runner-cloudflare'
 import { describe, expect, test } from 'bun:test'
@@ -17,6 +18,7 @@ import {
 	cloudflareGitHubSource,
 	type CloudflareRunnerService,
 	controlEnv,
+	databaseExportsOnRunner,
 	installationDeploySettings,
 	recoverRunOnRunner,
 	startRunOnRunner,
@@ -448,7 +450,7 @@ describe('the Cloudflare source composition', () => {
 // container, is what applies it with the IAM admin key.
 
 interface RunnerCall {
-	readonly method: 'startRun' | 'cancelRun' | 'recoverRun'
+	readonly method: 'startRun' | 'cancelRun' | 'recoverRun' | 'startExport' | 'exportStatus'
 	readonly runId: string
 	readonly runnerKey: string | undefined
 }
@@ -466,7 +468,26 @@ function fakeRunner(calls: RunnerCall[], result: RelayResult, persisted: RunnerS
 			calls.push({ method: 'recoverRun', runId, runnerKey })
 			return persisted
 		},
+		startExport: async (job) => {
+			calls.push({ method: 'startExport', runId: job.dump, runnerKey: job.runnerKey })
+		},
+		exportStatus: async (dump, runnerKey) => {
+			calls.push({ method: 'exportStatus', runId: dump, runnerKey })
+			return { state: 'running' }
+		},
 	}
+}
+
+const exportJob: DatabaseExportJob = {
+	dump: '0198c0de-0000-7000-8000-000000000001',
+	accountId: 'account-1',
+	namespaceId: 'a'.repeat(32),
+	object: 'application',
+	bookmark: 'bookmark-1',
+	databaseBytes: 1,
+	contractDigest: `sha256:${'b'.repeat(64)}`,
+	bucket: 'prod-api-files',
+	apiToken: 'token-1',
 }
 
 const job = (): CloudflareRunnerJob => ({
@@ -575,6 +596,8 @@ describe('the Cloudflare runner port', () => {
 			startRun: async () => started,
 			cancelRun: async () => {},
 			recoverRun: async () => recovered,
+			startExport: async () => {},
+			exportStatus: async () => wire('{"state":"done"}'),
 		})
 		const terminal: RelayResult = { lineCount: 0, status: { runId: 'run-1', state: 'succeeded', startedAt: 1 } }
 
@@ -590,6 +613,23 @@ describe('the Cloudflare runner port', () => {
 		await expect(startRunOnRunner(runner(null, wire('{"status":"succeeded"}')), job())).rejects.toThrow('malformed run result')
 		await expect(startRunOnRunner(runner(null, { lineCount: 0, status: { runId: 'run-1', state: 'deploying', startedAt: 1 } }), job())).rejects
 			.toThrow('non-terminal run result')
+		await expect(databaseExportsOnRunner(() => runner(null, terminal), 'test-runner-key').status('dump-1')).rejects.toThrow('malformed export status')
+	})
+
+	test('a database export presents the runner key on every call, and none goes out without it', async () => {
+		const calls: RunnerCall[] = []
+		const service = fakeRunner(calls, { lineCount: 0, status: { runId: 'run-1', state: 'failed', startedAt: 1 } })
+		const exports = databaseExportsOnRunner(() => service, 'test-runner-key')
+		await exports.start(exportJob)
+		expect(await exports.status(exportJob.dump)).toEqual({ state: 'running' })
+		await exports.stop(exportJob.dump)
+		expect(calls).toEqual([
+			{ method: 'startExport', runId: exportJob.dump, runnerKey: 'test-runner-key' },
+			{ method: 'exportStatus', runId: exportJob.dump, runnerKey: 'test-runner-key' },
+			{ method: 'cancelRun', runId: exportJob.dump, runnerKey: 'test-runner-key' },
+		])
+		await expect(databaseExportsOnRunner(() => service, undefined).start(exportJob)).rejects.toThrow('FABRIKA_RUNNER_KEY')
+		expect(calls).toHaveLength(3)
 	})
 
 	test('recovery reports a run with no persisted status as still running, and needs the key', async () => {
