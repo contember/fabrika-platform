@@ -1,4 +1,11 @@
-import { type ContractArtifact, contractDigest, FABRIKA_APPLICATION_OBJECT, parseManagedEnvironment } from '@fabrika/auth-core'
+import {
+	type ContractArtifact,
+	contractDigest,
+	FABRIKA_APPLICATION_OBJECT,
+	FABRIKA_SUSPENDED,
+	parseManagedEnvironment,
+	SUSPENDED_VALUE,
+} from '@fabrika/auth-core'
 import type { ProvisionApplicationDatabaseInput, ProvisionedApplicationDatabase, RuntimeSlotRefusal } from '@fabrika/platform-node'
 import { afterAll, beforeEach, describe, expect, test } from 'bun:test'
 import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises'
@@ -149,6 +156,8 @@ interface DeployOptions {
 	readonly secrets?: Readonly<Record<string, string>>
 	readonly vars?: Readonly<Record<string, string>>
 	readonly issuer?: string
+	/** Managed variables beside the issuer, as Control hands them. */
+	readonly managed?: Readonly<Record<string, string>>
 	readonly installationApps?: readonly { readonly app: string; readonly env: string }[]
 }
 
@@ -165,7 +174,7 @@ const deploy = (options: DeployOptions = {}) => {
 		secrets: options.secrets ?? {},
 		vars: options.vars ?? {},
 		...(options.provisioningUrl === null ? {} : { databaseProvisioningUrl: options.provisioningUrl ?? PROVISIONING }),
-		managedEnvironment: parseManagedEnvironment({ FABRIKA_IAM_ISSUER: options.issuer ?? 'https://iam.example.com' }),
+		managedEnvironment: parseManagedEnvironment({ ...options.managed, FABRIKA_IAM_ISSUER: options.issuer ?? 'https://iam.example.com' }),
 		...(options.installationApps === undefined ? {} : { installationApps: options.installationApps }),
 		...(options.approved === false ? {} : {
 			approved: {
@@ -321,6 +330,29 @@ describe('a Postgres environment deploys', () => {
 		const logs = rec.logs.join('\n')
 		expect(logs).toContain('the provisioning credential in `DATABASE_URL` changed')
 		expect(logs).toContain('dml_previous no longer logs in')
+	})
+
+	test('a suspended environment whose credential rotated deploys offline over the moved config, and retires the slot it left', async () => {
+		const account: FakeCloudflareAccount = {
+			hyperdrive: [{ id: EXISTING, name: 'stage-notes-database', caching: { disabled: true } }],
+			hyperdriveWrites: [],
+		}
+		// Control hands the switch on a deploy of a suspended environment; the rotation moves the config under the same id.
+		const result = await deploy({ account, database: { rotated: true }, managed: { [FABRIKA_SUSPENDED]: SUSPENDED_VALUE } })
+		expect(failure(result)).toBe('')
+		expect(account.hyperdriveWrites).toEqual([{
+			method: 'PUT',
+			id: EXISTING,
+			body: { name: 'stage-notes-database', origin: { scheme: 'postgres', ...RUNTIME }, caching: { disabled: true } },
+		}])
+		// The Worker binds the config by id, which the rotation kept, and holds the switch: it stays offline.
+		expect(rec.deployed).toHaveLength(1)
+		expect(rec.deployed[0]).toMatchObject({
+			hyperdrive: [{ binding: 'FABRIKA_DATABASE', id: EXISTING }],
+			vars: { [FABRIKA_SUSPENDED]: SUSPENDED_VALUE },
+		})
+		expect(rec.order.slice(-3)).toEqual(['wrangler deploy application', 'wrangler deploy proxy', 'retire-database-role'])
+		expect(rec.retired.map((input) => input.runtimeRole)).toEqual([RUNTIME.user])
 	})
 
 	test('a Worker deploy that fails after the config moved retires nothing, and a retirement that fails fails the run after the Worker', async () => {
