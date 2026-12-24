@@ -276,9 +276,15 @@ export or import for the environment, and runs no maintenance barrier; the clust
 `<prefix><env>-<app>-database` (`removeEnvironment`, `src/environment-removal.ts`), which carries the runtime slot's
 password and which a later environment of the same name would otherwise adopt. Control asks before the registry delete
 and not while a run holds the environment's lease. The config goes only once neither the application Worker
-`<prefix><env>-<app>` nor its proxy `<prefix><env>-<app>-proxy` exists: while one does, the delete is refused with 409
-and nothing is deleted, so delete the Workers in Cloudflare first, as for every other resource of a removed environment
-(the platform deletes no Worker). A config already gone is no error, so a retried delete converges. A token without
+`<prefix><env>-<app>` nor its proxy `<prefix><env>-<app>-proxy` exists: while one does, the delete is refused with 409,
+nothing is deleted, and the message names each Worker that exists with its `wrangler delete --name …`. Delete them, then
+delete the environment again. This is the order every environment's removal follows (the resources at the provider
+first, then the environment: [deployment-namespaces.md](./deployment-namespaces.md#releasing-a-claim)); the platform
+deletes no Worker. An environment on SQLite is not held to it, because nothing of it carries a credential: its delete
+goes through while its Workers run, and they keep serving until the operator deletes them. A Postgres environment's
+registration is not deleted first, because the config would then outlive the only record through which Control finds
+and deletes it, still carrying the runtime role's password, and a later environment of the same name would adopt it.
+A config already gone is no error, so a retried delete converges. A token without
 Hyperdrive Edit deletes nothing and blocks nothing: the answer names the config among what stays, for Cloudflare's own
 tools. A failure of any other kind is 502, and the environment stays registered for a retry. An environment on SQLite is
 asked nothing of Hyperdrive.

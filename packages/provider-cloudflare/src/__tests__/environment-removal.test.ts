@@ -97,8 +97,23 @@ describe("removing an environment's Hyperdrive config", () => {
 				workers: { [script]: ISSUER },
 			})
 			expect(answer.state).toBe('running')
-			if (answer.state === 'running') expect(answer.running).toContain(`\`${script}\``)
+			if (answer.state === 'running') {
+				expect(answer.running).toContain(`the Worker \`${script}\` of the environment still exists`)
+				expect(answer.running).toContain('Hyperdrive config `fab-prod-crm-database`')
+				expect(answer.running).toContain(
+					`Delete that Worker in Cloudflare first (\`wrangler delete --name ${script}\`, or the dashboard), then delete the environment again`,
+				)
+			}
 			expect(deletes).toEqual([])
+		}
+		const both = await removal({
+			hyperdrive: [{ id: CONFIG, name: 'fab-prod-crm-database' }],
+			workers: { 'fab-prod-crm': ISSUER, 'fab-prod-crm-proxy': ISSUER },
+		})
+		expect(both).toMatchObject({ state: 'running' })
+		if (both.state === 'running') {
+			expect(both.running).toContain('the Workers `fab-prod-crm` and `fab-prod-crm-proxy` of the environment still exist')
+			expect(both.running).toContain('`wrangler delete --name fab-prod-crm`, `wrangler delete --name fab-prod-crm-proxy`')
 		}
 	})
 

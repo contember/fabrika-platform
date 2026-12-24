@@ -27,9 +27,12 @@ export interface EnvironmentRemovalInput {
  * - Only an environment whose approved access is Postgres is asked about Hyperdrive, so an environment on SQLite, whose
  *   token may lack Hyperdrive permission, is deleted as before without a Hyperdrive call. Control refuses a change of
  *   storage, so an environment on SQLite never had a config.
- * - While a Worker of the environment exists, the answer is `running`: the Worker binds the config, and deleting it
- *   would take the database from a Worker that still serves. The operator deletes the Workers first, as for every other
- *   resource of a removed environment.
+ * - While a Worker of the environment exists, the answer is `running`, naming each and how to delete it: the Worker
+ *   binds the config, and deleting it would take the database from a Worker that still serves. The operator deletes the
+ *   Workers first, in the order every environment's removal documents (resources at the provider, then the environment,
+ *   `deployment-namespaces.md`), and deletes the environment again. Deleting the registration first instead would
+ *   leave a config that carries the runtime role's password with no environment through which Control finds it again.
+ *   An environment on SQLite holds nothing of the kind, so its delete is asked nothing and waits for nothing.
  * - A config already gone is no error. A token without Hyperdrive permission (403) deletes nothing and blocks nothing:
  *   the config is named among what stays, for the operator to delete with Cloudflare's own tools.
  */
@@ -43,12 +46,20 @@ export async function removeEnvironment(
 	const namePrefix = options.namePrefix ?? ''
 	const env = remoteEnvironment(namePrefix, self.env)
 	const prefix = applicationPrefix(namePrefix, self)
+	const running: string[] = []
 	for (const script of [prefix, proxyScriptName(self.app, env)]) {
-		if (await workerExists(options, script, signal)) {
-			return {
-				state: 'running',
-				running: `the Worker \`${script}\` still runs, and the environment's Worker binds its Hyperdrive config; delete its Workers in Cloudflare first`,
-			}
+		if (await workerExists(options, script, signal)) running.push(script)
+	}
+	if (running.length > 0) {
+		const one = running.length === 1
+		const named = running.map((script) => `\`${script}\``).join(' and ')
+		const commands = running.map((script) => `\`wrangler delete --name ${script}\``).join(', ')
+		const config = hyperdriveConfigName(namePrefix, self)
+		return {
+			state: 'running',
+			running: `${one ? 'the Worker' : 'the Workers'} ${named} of the environment still ${one ? 'exists' : 'exist'}, and the application Worker `
+				+ `binds the environment's Hyperdrive config \`${config}\`, which this delete removes. Delete ${one ? 'that Worker' : 'those Workers'} `
+				+ `in Cloudflare first (${commands}, or the dashboard), then delete the environment again`,
 		}
 	}
 	const kept = [await databaseLeft(self.app, env)]
