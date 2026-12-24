@@ -1156,3 +1156,52 @@ An independent review of the 333/327/328 delta. Each finding checked against the
   lease, a running run refuses it); `packages/cli` 386; `packages/provider-contract` 124; `bun run test:pooler` 197
   across 8 suites. On PostgreSQL 15: `application-postgres-roles.test.ts` 55 and `provision-database.postgres.test.ts` 9.
   0 fail everywhere. Format, lint and typecheck are green. The live suite has still not run against a real account.
+
+### Review round d2 (added work) (2026-12-24)
+
+A second independent review of the 333/327/328 delta. Each finding checked against the code first.
+
+- **P2-1: a second rotation before the first is retired** (`fix(platform-node)`). It was refused as
+  `rotation-interrupted` with a recovery that looped, although the record the first rotation's deploy wrote names the
+  slot the config holds. Now, when both slots log in, neither with the current credential, and exactly one carries the
+  record: if the record already qualifies (15 min, no active session of the other slot since), the provisioning retires
+  the slot the first rotation left and rotates onto it, all before its migrations and with every pre-write check as
+  before; otherwise `retirement-pending`, whose message names the slot the config holds, the slot to retire, when a
+  deploy retires it (the database's clock) or the sessions that hold it with the statement that ends them, and
+  `ALTER ROLE <old> NOLOGIN PASSWORD NULL;`. To keep one record naming the config's slot, every provisioning clears the
+  record of the slot it does not hand the pooler (before its write), and the recording step clears the other slot's. No
+  record (or two) stays `rotation-interrupted`.
+- **P2-2: a pending rotation is shown where people look** (`feat(provider-cloudflare)`). Control keeps no step results
+  and no run notices; the run's log (`stdout`/`stderr`/`meta`, which the console marks by stream and
+  `fabrika control runs log` prints) is the existing channel, so no protocol field was added. `retire-database-role`
+  answers a notice, the deploy result carries `notices`, and the executor prints them after the step list on stderr as
+  "Needs attention": `rotation pending: …` with the time a deploy retires the old slot and the statement that retires
+  it by hand (plus ending its sessions after a leak), or the step's `warning:` naming the slot and the statement.
+  `cloudflare-platform.md` now says to retire the old slot by hand at once after a leak, with the SQL.
+- **P3-3: a lingering session** (`fix(platform-node)`). A session of the old slot holds the retirement back only if it
+  started after the move and was active (`backend_start` or `state_change`) in the last 15 min
+  (`RETIRE_ACTIVITY_WINDOW_MS`): an idle pooled connection carries no traffic and runs on after `NOLOGIN` anyway, while
+  an edge that still holds the old config opens connections or runs queries. The waiting line and notice name
+  `SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE usename = '<old slot>';`.
+- **P3-4: a failing migration held the retirement back.** The provisioning retires on a qualifying record before its
+  migrations (`record: false`: it only retires, never records, since the pooler is not written yet); the step after
+  the write still records a move and retires otherwise. A failure of the early retirement is left to that step.
+- **P3-5: a standby set `NOLOGIN` by hand kept its password.** The retirement's `none` branch now also runs
+  `ALTER ROLE <standby> PASSWORD NULL`; the "Taking it offline" doc says when the other slot loses its password.
+- **P3-6: an application's delete across environments** (`fix(control)`). With more than one environment Control
+  first asks each with `removeEnvironment({ check: true })` (new optional input; Cloudflare answers only whether a
+  Worker holds the config, deleting nothing), so a running one refuses before any config is deleted; a refusal or
+  failure after a removal (a Worker deployed in between) names what was already removed instead of "nothing was
+  deleted".
+- **P3-7: a lease lost during the provider call** is 409 "lease … lost …, retry", not 502.
+- **P3-8: the session assertion and Postgres 15.** The roles test now asserts that the start is seen exactly for a
+  superuser or from Postgres 16 (where the ADMIN grant inherits). No CI job runs 15: adding one means a matrix entry in
+  `ci.yml` mirrored in `check-ci.ts` and its parity test, so the docs say instead what is covered (CI 18, nightly 17;
+  the two provisioning suites by hand on 15).
+- **Tests** (PostgreSQL 18 at a throwaway container): `bun test packages/provider-cloudflare` 806 pass, 4 skip (the
+  live suites); `packages/platform-node` 482 pass, 28 skip; `packages/control` 5715 pass, 3 skip (new: an application's delete checks every environment first, a refusal after a removal names it, a lost lease is 409); `packages/cli` 386;
+  `packages/provider-contract` 124; `bun run test:pooler` 197 across 8 suites. On PostgreSQL 15:
+  `application-postgres-roles.test.ts` 59 and `provision-database.postgres.test.ts` 9. 0 fail everywhere. Format, lint
+  and typecheck are green. New real-Postgres cases: a second rotation waits, then retires first and rotates once the
+  record qualifies; an ordinary deploy retires before a failing migration; an idle session does not hold the retirement
+  back; a `NOLOGIN` standby loses its password. The live suite has still not run against a real account.
