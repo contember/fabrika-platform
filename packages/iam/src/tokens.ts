@@ -169,7 +169,10 @@ function recordVisit(services: Services, session: SignedInSessionRow, now: numbe
 	const usedBefore = now - stale
 	// Measured before the cap: near it, an end hours short of the cap is as stale as any, and still moves the rest of the way.
 	const endsBefore = Math.min(uncapped - stale, expiresAt - 1)
-	if (Math.min(session.last_used_at ?? session.created_at, session.visited_at) > usedBefore) return null
+	const recorded = Math.min(session.last_used_at ?? session.created_at, session.visited_at) > usedBefore
+	// Another application's token may have moved the login already, and this session took its end over before that.
+	const endsSoon = session.authentication_method === 'email' && session.ephemeral === 0 && session.expires_at <= endsBefore
+	if (recorded && !endsSoon) return null
 	const ids = session.parent_session_id === null ? [session.id] : [session.id, session.parent_session_id]
 	return async () => {
 		await services.repositories.sessions.recordVisit({ ids, expiresAt, usedBefore, endsBefore, now })

@@ -103,14 +103,16 @@ invitation and signs the browser in, in the transaction that creates a person wi
 password form where both methods are on: a person who can come back by mail has nothing to choose.
 
 - **The page reads the invitation before the button and changes nothing**, by the same rule as the sign-in link.
-- **An invitation never signs in an account that exists.** It is a link that lives 7 days, and forwarded or found it would
-  be a week-long key. The page offers a sign-in mail to the invited address, and the invitation goes with that attempt
-  (`email_sign_in_attempts.invitation_id`): once the person is signed in, second factor included, IAM accepts it, with the
-  inviter's authority as it is then. A refusal leaves them signed in and says why.
+- **An invitation never signs in an account that exists.** It is a link that lives 7 days, and forwarded or found it
+  would be a week-long key. The page offers a sign-in mail to the invited address, and the invitation goes with that
+  attempt (`email_sign_in_attempts.invitation_id`): once the person is signed in, second factor included, IAM accepts
+  it, with the inviter's authority as it is then. A refusal leaves them signed in and says why. A new message in place
+  of one that ran out is for the same invitation.
 - **An invitation that no longer works offers the same mail**, and asks for the address only where IAM no longer knows
   the link. Whoever holds the token reads whether it was used; they hold the invited mailbox's mail.
 - **Asking to sign in with an invited address sends the invitation again**, with a new link in place of the old one and
-  the validity it had left, so asking forever keeps no invitation alive.
+  the validity it had left, so asking forever keeps no invitation alive. The old link works again when the message could
+  not be sent.
 
 ### A person sees where they are signed in, and ends it
 
@@ -138,9 +140,9 @@ An address gets 5 messages in 15 minutes and 20 a day, and 5 of the 20 at most b
 address makes 30 requests in 15 minutes, and an installation sends 1000 messages in 15 minutes. They are charged for an
 address nobody has too, or the limit would be the oracle; the installation's limit counts only messages that go out, so
 made-up addresses cannot spend it. Who showed that the address is theirs spends limits of their own, 5 and 20 again: a
-browser that already signed the person in (the known-device cookie), and whoever asks by a link that arrived there in
-the last day. So strangers who exhaust an address' limits do not lock its owner out of the browser they use, nor out of
-a new one while they have such a link.
+browser that already signed the person in (the known-device cookie), and whoever asks by an invitation's link or by a
+sign-in link that arrived there in the last day. So strangers who exhaust an address' limits do not lock its owner out
+of the browser they use, nor out of a new one while they have such a link.
 
 An installation may not see its clients' addresses. All of them then share 300 requests in 15 minutes, and the counts of
 one client, for an address and for codes, do not exist.

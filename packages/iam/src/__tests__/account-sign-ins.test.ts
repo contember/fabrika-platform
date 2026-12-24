@@ -262,6 +262,21 @@ for (const engine of mailEngines('account-sign-ins.test.ts')) {
 				const answer = await here.send(`${PAGE}?app=${APP}`, { sign_out: 'others' })
 				expect(answer.headers.get('Location')).toBe(`${PAGE}?app=${APP}&done=signed_out_elsewhere#sign-ins`)
 
+				// So do the passkey pages the account page leads to.
+				const passkeys = `/auth/passkeys?app=${APP}`
+				expect(html).toContain(`action="${passkeys}"`)
+				const adding = await (await here.send(passkeys, { step: 'add', label: 'Laptop' })).text()
+				expect(adding).toContain('<html lang="cs">')
+				expect(adding).toContain(`action="${passkeys}"`)
+				expect(adding).toContain(`<a href="${PAGE}?app=${APP}">`)
+				// With a passkey to confirm with, adding another and removing one are pages of their own.
+				await world.db.prepare(`INSERT INTO passkeys (id, principal_id, credential_id, public_key, sign_count, transports, label, created_at)
+					VALUES (?, ?, ?, ?, 0, '[]', 'Laptop', 1700000000)`).bind(`pk-${person.id}`, person.id, `cred-${person.id}`, 'key').run()
+				for (const [step, name, value] of [['add', 'label', 'Phone'], ['remove', 'passkey', `pk-${person.id}`]] as const) {
+					expect(await (await here.send(passkeys, { step, [name]: value })).text()).toContain(`<a href="${PAGE}?app=${APP}">`)
+				}
+				expect((await here.send(passkeys, { step: 'add', label: ' ' })).headers.get('Location')).toBe(`${PAGE}?app=${APP}&done=passkey_label#passkeys`)
+
 				const back = encodeURIComponent(`${ISSUER}${PAGE}?app=${APP}`)
 				const signedOut = await world.browser().send(`${PAGE}?app=${APP}`)
 				expect(signedOut.headers.get('Location')).toBe(`/auth/login?redirect=${back}&locale=cs`)
@@ -293,6 +308,17 @@ for (const engine of mailEngines('account-sign-ins.test.ts')) {
 			expect(listed).toHaveLength(ACCOUNT_SIGN_INS_SHOWN)
 			expect(listed[0]).toContain('this device')
 			expect(html).toContain(`Showing the latest ${ACCOUNT_SIGN_INS_SHOWN}.`)
+			// Sign-ins of a method the installation has switched off since take no place on the page.
+			const second = await signIn(world, person.email, FIREFOX)
+			await world.db.prepare('UPDATE sessions SET created_at = created_at - 100 WHERE token_hash = ?')
+				.bind(await hashToken(second.cookies.get(SESSION_COOKIE) ?? '')).run()
+			const without = world.browser({ services: world.configure({ authentication: { oidc: true, password: false, email: { enabled: true } } }) })
+			for (const [name, value] of here.cookies) without.cookies.set(name, value)
+			const working = await (await without.send(PAGE)).text()
+			expect(rows(working)).toHaveLength(2)
+			expect(rows(working)[1]).toContain('Firefox')
+			expect(working).not.toContain('Showing the latest')
+
 			await here.send(PAGE, { sign_out: 'others' })
 			expect(await live(world, person.id)).toBe(1)
 		})

@@ -51,16 +51,22 @@ export async function acceptedLanding(
 }
 
 /**
- * Accept the invitation a sign-in by mail was asked for from, once its session exists (ADR-0102), and say where the login
- * goes. The person is signed in whatever comes of it, so a refusal is a page with the way on, and a fault is logged and
- * answered as one: the invitation is still there to be opened again. Null when the login goes where it was going, because
- * the person had accepted meanwhile.
+ * Accept the invitation a sign-in by mail was asked for from, once its session exists (ADR-0102). The answer is null when the
+ * login goes on to `goOn`: the invitation's application, or where the page its code was typed into was going, as that
+ * page's `form-action` admits nothing else. The person is signed in whatever comes of it, so a refusal is a page with the
+ * way on, and a fault is logged and answered as one: the invitation is still there to be opened again.
  */
 export async function acceptAfterSignIn(
 	services: Services,
 	request: Request,
-	input: { readonly principalId: string; readonly invitationId: string; readonly goOn: string; readonly requestId: string },
-): Promise<InvitationLanding | null> {
+	input: {
+		readonly principalId: string
+		readonly invitationId: string
+		readonly goOn: string
+		readonly requestId: string
+		readonly brand?: InstallationBrand | null
+	},
+): Promise<Response | null> {
 	let presentation: AppPresentation | null = null
 	try {
 		const { membership, principals } = services.repositories
@@ -70,13 +76,13 @@ export async function acceptAfterSignIn(
 		])
 		if (principal === null || invitation === null) return null
 		if (invitation.accepted_by === principal.id) return null
-		presentation = await presentationFor(services, invitation.app, { request, locale: invitation.locale ?? principal.locale })
+		presentation = await presentationFor(services, invitation.app, { request, brand: input.brand, locale: invitation.locale ?? principal.locale })
 		const outcome = await acceptInvitationById(services, principal, input.invitationId, input.requestId)
-		return outcome.ok
-			? await acceptedLanding(services, request, outcome.invitation, { locale: principal.locale, brand: presentation.brand })
-			: { page: acceptanceRefusedPage(presentation, outcome.reason, input.goOn) }
+		if (!outcome.ok) return acceptanceRefusedPage(presentation, outcome.reason, input.goOn)
+		const landing = await acceptedLanding(services, request, outcome.invitation, { locale: principal.locale, brand: presentation.brand })
+		return 'page' in landing ? landing.page : null
 	} catch (err) {
 		logError(`the invitation of login for request '${input.requestId}' could not be accepted`, err)
-		return { page: invitationNotAcceptedPage(presentation ?? { ...INSTALLATION_PRESENTATION, locale: readerLocale(request) }) }
+		return invitationNotAcceptedPage(presentation ?? { ...INSTALLATION_PRESENTATION, locale: readerLocale(request) })
 	}
 }

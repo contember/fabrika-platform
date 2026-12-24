@@ -12,7 +12,7 @@ import { SECOND_FACTOR_COOKIE } from '../auth/second-factor-challenge'
 import { DataKeyring } from '../data-key'
 import type { Env } from '../env'
 import { BUN_PASSWORD_HASHING } from '../node/password-hashing'
-import type { SqlChange } from '../repositories/audit'
+import type { AuditEventInput, SqlChange } from '../repositories/audit'
 import { resolveUserPrincipal } from '../resolve'
 import { stateOf } from '../scim/resource'
 import { saveUser } from '../scim/users'
@@ -179,6 +179,19 @@ for (const engine of mailEngines('email-sign-in-sessions.test.ts')) {
 			}
 			expect(await world.logins(person.id)).toBe(0)
 			expect(await visit(world.services, theirs.session)).toBe(true)
+		})
+
+		test('two sessions opened from a login near its end both go on after a visit', async () => {
+			const world = await mailWorld(engine)
+			const { browser } = await signedIn(world)
+			await browser.enter()
+			const [first, second] = await after(89.5 * DAY, async () => {
+				const entered = [await browser.enter(), await browser.enter()] as const
+				// The first visit moves the login too, and the second session must not take that for its own.
+				for (const { session } of entered) expect(await visit(world.services, session)).toBe(true)
+				return entered
+			})
+			for (const { session } of [first, second]) expect(await after(91 * DAY, () => visit(world.services, session))).toBe(true)
 		})
 
 		test('without a visit the session ends after ninety days, in the application and at IAM', async () => {
@@ -505,19 +518,22 @@ for (const engine of mailEngines('email-sign-in-sessions.test.ts')) {
 		})
 
 		/** Sign a person out everywhere, as an administrator does. */
-		const signOut = async (world: MailWorld, person: { id: string; email: string }, during: readonly SqlChange[] = []) =>
-			world.repositories.sessions.revokeSessionsForPrincipal(
-				person.id,
-				{
-					requestId: 'sign-out',
-					principalId: null,
-					principalLabel: 'test',
-					app: 'propustka',
-					action: 'iam.session.revoke_all',
-					resourceType: 'principal',
-				},
-				[...during, await openMailSignIns(world.services, person)],
-			)
+		/** End every sign-in of `person`, or every one but `keptId`. */
+		const signOut = async (world: MailWorld, person: { id: string; email: string }, during: readonly SqlChange[] = [], keptId?: string) => {
+			const { sessions } = world.repositories
+			const audit: AuditEventInput = {
+				requestId: 'sign-out',
+				principalId: null,
+				principalLabel: 'test',
+				app: 'propustka',
+				action: 'iam.session.revoke_all',
+				resourceType: 'principal',
+			}
+			const ending = [...during, await openMailSignIns(world.services, person)]
+			return keptId === undefined
+				? sessions.revokeSessionsForPrincipal(person.id, audit, ending)
+				: sessions.revokeOtherSessions(person.id, keptId, audit, ending)
+		}
 
 		test('a sign-out everywhere ends a sign-in whose second factor is still asked for', async () => {
 			const keyring = new DataKeyring([crypto.getRandomValues(new Uint8Array(new ArrayBuffer(32)))])
@@ -578,23 +594,33 @@ for (const engine of mailEngines('email-sign-in-sessions.test.ts')) {
 
 			// At the same moment: the sign-out has read the sessions there are, and is still at work when the login opens.
 			const nap: SqlChange[] = engine.name === 'Postgres' ? [{ sql: 'SELECT pg_sleep(0.6)::text AS id', binds: [] }] : []
-			const browser = world.browser()
-			await browser.ask(person.email)
-			const create = sessions.createMailSession.bind(sessions)
-			let ending: Promise<number> | undefined
-			const opening = spyOn(sessions, 'createMailSession').mockImplementation(async (...input) => {
-				ending = signOut(world, person, nap)
-				await new Promise((resolve) => setTimeout(resolve, 200))
-				return create(...input)
-			})
-			try {
-				await browser.open(readMail(world.outbox.to(person.email).at(-1)).token)
-				expect(ending).toBeDefined()
-				await ending
-			} finally {
-				opening.mockRestore()
+			for (const scope of ['all', 'others'] as const) {
+				const kept = scope === 'all' ? null : await sessions.createSession({
+					tokenHash: await hashToken('kept'),
+					principalId: person.id,
+					authenticationMethod: 'password',
+					expiresAt: Math.floor(Date.now() / 1000) + 3_600,
+				})
+				const browser = world.browser()
+				await browser.ask(person.email)
+				const create = sessions.createMailSession.bind(sessions)
+				let ending: Promise<number> | undefined
+				const opening = spyOn(sessions, 'createMailSession').mockImplementation(async (...input) => {
+					ending = signOut(world, person, nap, kept ?? undefined)
+					await new Promise((resolve) => setTimeout(resolve, 200))
+					return create(...input)
+				})
+				try {
+					await browser.open(readMail(world.outbox.to(person.email).at(-1)).token)
+					expect(ending).toBeDefined()
+					await ending
+				} finally {
+					opening.mockRestore()
+				}
+				expect(await world.rows('SELECT id FROM sessions WHERE principal_id = ? AND revoked_at IS NULL', person.id)).toEqual(
+					kept === null ? [] : [{ id: kept }],
+				)
 			}
-			expect(await world.rows('SELECT id FROM sessions WHERE principal_id = ? AND revoked_at IS NULL', person.id)).toEqual([])
 		})
 
 		test('a mailbox the identity provider moves ends what the old one opened, and nothing else', async () => {

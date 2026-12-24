@@ -62,13 +62,12 @@ export async function signInsSection(
 	login: CurrentLogin,
 	input: { readonly catalog: Catalog; readonly presentation: AppPresentation; readonly action: string; readonly status: string },
 ): Promise<{ readonly html: string; readonly count: string }> {
-	const { principal, session: current } = login
+	const { session: current } = login
 	const text = input.catalog.pages.signIns
 	const now = unixNow()
-	const rows = await services.repositories.sessions.listLiveSignIns(principal.id, current.id, ACCOUNT_SIGN_INS_SHOWN + 1)
+	const rows = await workingSignIns(services, login, ACCOUNT_SIGN_INS_SHOWN + 1, now)
 	const more = rows.length > ACCOUNT_SIGN_INS_SHOWN
 	const shown = rows.slice(0, ACCOUNT_SIGN_INS_SHOWN)
-		.filter((row) => sessionUsable(row, services.config, now) && sessionAllowed(row, principal, services.config))
 	const others = shown.some((row) => row.id !== current.id)
 	const signOut = (scope: 'others' | 'all', label: string) =>
 		`<form method="post" action="${
@@ -87,6 +86,16 @@ export async function signInsSection(
 	}</tbody></table>${more ? `<p>${escapeHtml(text.more(ACCOUNT_SIGN_INS_SHOWN))}</p>` : ''}
 		${others || more ? signOut('others', text.signOutElsewhere) : ''}${signOut('all', text.signOutEverywhere)}</div></section>`
 	return { html, count: more ? `${ACCOUNT_SIGN_INS_SHOWN}+` : String(shown.length) }
+}
+
+/** The first `limit` sign-ins that still work. Ones the installation's rules ended since are passed over, not counted. */
+async function workingSignIns(services: Services, { principal, session }: CurrentLogin, limit: number, now: number): Promise<SignedInSessionRow[]> {
+	const working: SignedInSessionRow[] = []
+	for (let offset = 0;; offset += limit) {
+		const rows = await services.repositories.sessions.listLiveSignIns(principal.id, session.id, { limit, offset })
+		working.push(...rows.filter((row) => sessionUsable(row, services.config, now) && sessionAllowed(row, principal, services.config)))
+		if (working.length >= limit || rows.length < limit) return working.slice(0, limit)
+	}
 }
 
 function signInRow(

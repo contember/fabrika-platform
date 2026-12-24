@@ -213,10 +213,9 @@ export async function issueSession(
 			invitationId: input.invitationId,
 			goOn: location,
 			requestId: input.requestId,
+			brand: input.brand,
 		})
-	const response = invited !== null && 'page' in invited
-		? invited.page
-		: new Response(null, { status: 302, headers: redirectHeaders(invited?.location ?? location) })
+	const response = invited ?? new Response(null, { status: 302, headers: redirectHeaders(location) })
 	const { headers } = response
 	headers.append('Set-Cookie', sessionCookie(sessionToken, cookieSeconds))
 	// So a sign-in page this browser is sent back to can tell a login that never arrived from no login (`login-arrival.ts`).

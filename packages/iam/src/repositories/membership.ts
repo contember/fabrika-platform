@@ -1,7 +1,7 @@
 import type { PrincipalAffiliation, Scope } from '@fabrika/auth-core'
 import { type SqlDatabase, type SqlQueryResult, type SqlStatement, uuidv7 } from '@fabrika/platform'
 import type { StoredPasswordHash } from '../password-crypto'
-import { type AuditEventInput, auditEventStatement, AuditWriter, type SqlChange, type SqlDialect } from './audit'
+import { type AuditEventInput, AuditWriter, type SqlChange, type SqlDialect } from './audit'
 import { eligibleGrantBinds, eligibleGrantSql, grantRemovalStatement, type GrantRow } from './grants'
 import type { PrincipalRow } from './principals'
 import { unixNow } from './sql'
@@ -569,12 +569,15 @@ export class MembershipRepository {
 		return replaced ?? null
 	}
 
-	/** The open invitations of a normalized mailbox, newest first, `app`'s before the others, at most `limit`. */
-	async listOpenInvitationsFor(email: string, app: string | null, limit: number): Promise<InvitationRow[]> {
+	/**
+	 * The open invitations of a normalized mailbox to a role declared external, the only ones that create a person: newest
+	 * first, `app`'s before the others, at most `limit`.
+	 */
+	async listOpenExternalInvitations(email: string, app: string | null, limit: number): Promise<InvitationRow[]> {
 		const { results } = await this.db
-			.prepare(`SELECT * FROM membership_invitations
-				WHERE email = ? AND accepted_at IS NULL AND revoked_at IS NULL AND expires_at > ?
-				ORDER BY CASE WHEN app = ? THEN 0 ELSE 1 END, created_at DESC, id DESC LIMIT ?`)
+			.prepare(`SELECT i.* FROM membership_invitations i JOIN roles r ON r.app = i.app AND r.role_key = i.role_key AND r.external = 1
+				WHERE i.email = ? AND i.accepted_at IS NULL AND i.revoked_at IS NULL AND i.expires_at > ?
+				ORDER BY CASE WHEN i.app = ? THEN 0 ELSE 1 END, i.created_at DESC, i.id DESC LIMIT ?`)
 			.bind(email, unixNow(), app ?? '', limit)
 			.all<InvitationRow>()
 		return results
@@ -588,10 +591,16 @@ export class MembershipRepository {
 		return this.db.prepare('SELECT * FROM membership_invitations WHERE id = ?').bind(id).first<InvitationRow>()
 	}
 
-	/** Remove an invitation whose email could not be delivered, so a retry opens a fresh one; `audit` records the removal. */
-	async deleteInvitation(id: string, audit?: AuditEventInput): Promise<void> {
-		const remove = this.db.prepare('DELETE FROM membership_invitations WHERE id = ?').bind(id)
-		await this.db.batch(audit === undefined ? [remove] : [remove, auditEventStatement(this.db, audit)])
+	/**
+	 * Remove an invitation whose email could not be delivered, so a retry opens a fresh one, unless it was accepted or has
+	 * another link than the one that did not arrive: its mailbox may have been sent one meanwhile, and used it. `audit` is written
+	 * exactly when it was removed.
+	 */
+	async deleteInvitation(invitation: Pick<InvitationRow, 'id' | 'token_hash'>, audit?: AuditEventInput): Promise<void> {
+		await this.writer.run([{
+			sql: 'DELETE FROM membership_invitations WHERE id = ? AND token_hash = ? AND accepted_at IS NULL RETURNING id',
+			binds: [invitation.id, invitation.token_hash],
+		}], audit)
 	}
 
 	/** Close an open invitation. Answers whether it was still open; `audit` is written exactly then. */

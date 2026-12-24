@@ -86,12 +86,17 @@ export async function handleAccount(request: Request, services: Services, reques
 }
 
 /** The page's own address for the application a link named, with an outcome when a form had one. */
-function accountAddress(app: string | null, notice?: AccountNotice): string {
+export function accountAddress(app: string | null, notice?: AccountNotice): string {
 	const query = new URLSearchParams()
 	if (app !== null) query.set('app', app)
 	if (notice !== undefined) query.set(NOTICE_PARAM, notice)
 	const text = query.toString()
 	return text === '' ? ACCOUNT_PATH : `${ACCOUNT_PATH}?${text}`
+}
+
+/** Where the page's passkey forms post, which leads back to the page as that link named it. */
+export function passkeysAddress(app: string | null): string {
+	return app === null ? PASSKEYS_PATH : `${PASSKEYS_PATH}?${new URLSearchParams({ app })}`
 }
 
 /** IAM's sign-in, back to this page; for an application, in the language the page would speak. */
@@ -166,7 +171,7 @@ async function accountPage(services: Services, login: CurrentLogin, presentation
 		} <span class="count">${signIns.count}</span></a><a href="#connections">${escapeHtml(text.connectionsTitle)} <span class="count">${
 			rows.length > ACCOUNT_GRANTS_SHOWN ? `${ACCOUNT_GRANTS_SHOWN}+` : shown.length
 		}</span></a></nav>
-		${passkeysSection(held, catalog, status('passkeys'))}
+		${passkeysSection(held, catalog, status('passkeys'), passkeysAddress(presentation.app))}
 		${signIns.html}
 		${grantsSection(catalog, grants, rows.length > ACCOUNT_GRANTS_SHOWN, status('connections'), action)}
 		${revokeDialog(text)}`,
@@ -370,7 +375,7 @@ function confirmation(text: Catalog['pages']['account'], grant: OAuthGrantRow, p
  * The passkeys section, first on the page because registering one is what most people come for: the person's passkeys,
  * each with its removal (whose own page asks a passkey check first), and the form that adds one.
  */
-function passkeysSection(held: readonly PasskeyRow[], catalog: Catalog, status: string): string {
+function passkeysSection(held: readonly PasskeyRow[], catalog: Catalog, status: string, action: string): string {
 	const text = catalog.pages.passkeys
 	const list = held.length === 0
 		? `<p>${escapeHtml(text.none)}</p>`
@@ -385,7 +390,9 @@ function passkeysSection(held: readonly PasskeyRow[], catalog: Catalog, status: 
 				}</td><td class="when" data-label="${escapeHtml(text.lastUsed)}">${
 					passkey.last_used_at === null ? escapeHtml(text.neverUsed) : utc(passkey.last_used_at)
 				}</td>
-				<td class="act"><form method="post" action="${PASSKEYS_PATH}"><input type="hidden" name="step" value="remove"><input type="hidden" name="passkey" value="${
+				<td class="act"><form method="post" action="${
+					escapeHtml(action)
+				}"><input type="hidden" name="step" value="remove"><input type="hidden" name="passkey" value="${
 					escapeHtml(passkey.id)
 				}"><button type="submit" class="danger small" aria-label="${escapeHtml(text.removeLabel(passkey.label))}">${
 					escapeHtml(text.remove)
@@ -398,7 +405,7 @@ function passkeysSection(held: readonly PasskeyRow[], catalog: Catalog, status: 
 		<p>${escapeHtml(text.text)}</p>
 		${list}
 		<h3 class="subhead">${escapeHtml(text.addTitle)}</h3>
-		<form class="inline-form" method="post" action="${PASSKEYS_PATH}"><input type="hidden" name="step" value="add">
+		<form class="inline-form" method="post" action="${escapeHtml(action)}"><input type="hidden" name="step" value="add">
 		<label for="passkey-label">${escapeHtml(text.label)}
 		<input id="passkey-label" name="label" required maxlength="${MAX_PASSKEY_LABEL_LENGTH}" autocomplete="off" aria-describedby="passkey-label-hint"></label>
 		<button type="submit">${escapeHtml(text.add)}</button>

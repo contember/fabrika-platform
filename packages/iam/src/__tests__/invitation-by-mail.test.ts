@@ -3,6 +3,7 @@
 // they are in, after their second factor, under the inviter's authority at that moment.
 
 import { SESSION_COOKIE } from '@fabrika/auth-core'
+import { EmailDeliveryError } from '@fabrika/email'
 import { describe, expect, setSystemTime, spyOn, test } from 'bun:test'
 import { SECOND_FACTOR_COOKIE } from '../auth/second-factor-challenge'
 import { DataKeyring } from '../data-key'
@@ -230,11 +231,54 @@ for (const engine of mailEngines('invitation-by-mail.test.ts')) {
 				// The sign-in answers for the invitation's application, whatever another form says.
 				const response = proof === 'link'
 					? await browser.open(mail.token)
-					: await browser.send('/auth/email/code', { invitation: token, code: mail.code })
+					: await browser.send('/auth/email/code', { app: APP, redirect: '', invitation: token, code: mail.code })
 				expect([proof, response.status, response.headers.get('Location')]).toEqual([proof, 302, LANDING])
 				expect(await world.roles(person.id)).toEqual(['partner'])
 				expect(await world.invitation(row.id)).toMatchObject({ accepted_by: person.id })
 			}
+		})
+
+		test('whoever holds the link gets a sign-in mail when strangers used the address up, five times', async () => {
+			const world = await invitationWorld(engine)
+			const person = await world.person()
+			const { token } = await world.invite(person.email)
+			for (let i = 0; i < 6; i += 1) await world.browser().ask(person.email)
+			const before = world.outbox.to(person.email).length
+			const ask = (invitation: string) => world.browser().send('/auth/email/start', { app: '', redirect: '', invitation })
+			await ask('A'.repeat(43))
+			expect(world.outbox.to(person.email)).toHaveLength(before)
+			for (let i = 0; i < 6; i += 1) await ask(token)
+			expect(world.outbox.to(person.email)).toHaveLength(before + 5)
+		})
+
+		test('a new mail in place of one that ran out is still for the invitation', async () => {
+			const world = await invitationWorld(engine)
+			const person = await world.person()
+			const { token, row } = await world.invite(person.email)
+			const browser = world.browser()
+			const mail = await askFrom(world, browser, token, person.email)
+			await after(16 * 60, async () => {
+				expect(await (await browser.inspect(mail.token)).text()).toContain(`name="token" value="${mail.token}"`)
+				expect((await browser.send('/auth/email/start', { token: mail.token })).status).toBe(200)
+				const response = await browser.open(readMail(world.outbox.to(person.email).at(-1)).token)
+				expect([response.status, response.headers.get('Location')]).toEqual([302, LANDING])
+			})
+			expect(await world.roles(person.id)).toEqual(['partner'])
+			expect((await world.invitation(row.id)).accepted_by).toBe(person.id)
+		})
+
+		test("a code typed into another page's form gives the role and goes where that page may", async () => {
+			const world = await invitationWorld(engine)
+			const person = await world.person()
+			const { token } = await world.invite(person.email)
+			const browser = world.browser()
+			const elsewhere = await browser.ask(person.email, { app: '', redirect: '' })
+			const mail = await askFrom(world, browser, token, person.email)
+			const response = await browser.send('/auth/email/code', { app: '', redirect: '', email: person.email, code: mail.code })
+			expect(response.status).toBe(302)
+			expect(elsewhere.headers.get('Content-Security-Policy')).not.toContain(APP_ORIGIN)
+			expect(response.headers.get('Location')).not.toStartWith(APP_ORIGIN)
+			expect(await world.roles(person.id)).toEqual(['partner'])
 		})
 
 		test('accepting with an account leaves what the person may do to sign in as it was', async () => {
@@ -422,13 +466,21 @@ for (const engine of mailEngines('invitation-by-mail.test.ts')) {
 			const elsewhere = await world.invite(twice, {}, { scope: await world.workspace() })
 			const newest = await world.invite(twice)
 			await world.db.prepare("UPDATE membership_invitations SET app = 'other-app' WHERE id = ?").bind(newest.row.id).run()
+			// Nobody at that application may give the role, so its invitation is not the one to send.
+			await world.db
+				.prepare(
+					"INSERT INTO roles (app, role_key, name, permissions, origin, created_at, external, member_scope) VALUES ('other-app', 'partner', 'Partner', '[]', 'app', 1, 1, 'workspace') ON CONFLICT DO NOTHING",
+				)
+				.run()
 			expect(await sent(twice)).toBe(1)
 			expect((await world.invitation(elsewhere.row.id)).token_hash).not.toBe(elsewhere.row.token_hash)
 			expect((await world.invitation(newest.row.id)).token_hash).toBe(newest.row.token_hash)
 
 			// The application that asked comes first, then the newest; closed ones take no place among the few that are looked at.
+			// One that would create nobody takes none either.
+			await world.invite(twice, {}, { role: 'editor' })
 			const listed = async (app: string | null, limit = 5) =>
-				(await world.repositories.membership.listOpenInvitationsFor(twice, app, limit)).map((invitation) => invitation.id)
+				(await world.repositories.membership.listOpenExternalInvitations(twice, app, limit)).map((invitation) => invitation.id)
 			expect(await listed(APP)).toEqual([elsewhere.row.id, newest.row.id])
 			expect(await listed('other-app')).toEqual([newest.row.id, elsewhere.row.id])
 			expect(await listed(null)).toEqual([newest.row.id, elsewhere.row.id])
@@ -439,6 +491,62 @@ for (const engine of mailEngines('invitation-by-mail.test.ts')) {
 			await world.dismissInviter()
 			expect(await sent(orphan.row.email)).toBe(0)
 			expect((await world.invitation(orphan.row.id)).token_hash).toBe(orphan.row.token_hash)
+		})
+
+		test('an invitation that could not be sent again leaves the link the person has working', async () => {
+			const world = await invitationWorld(engine)
+			const quiet = spyOn(console, 'error').mockImplementation(() => {})
+			const failing = async (email: string, error: Error) => {
+				world.outbox.before = () => Promise.reject(error)
+				try {
+					expect((await world.browser().ask(email)).status).toBe(200)
+				} finally {
+					world.outbox.before = () => Promise.resolve()
+				}
+			}
+			try {
+				const { token, row } = await world.invite(world.address())
+				await failing(row.email, new EmailDeliveryError('refused', { code: 'provider_rejected' }))
+				expect(await world.invitation(row.id)).toEqual(row)
+				expect((await enterInvitation(world.browser(), token)).status).toBe(302)
+
+				// One whose fate nobody knows may be in the mailbox, so the link it holds is the one that works.
+				const lost = await world.invite(world.address())
+				await failing(lost.row.email, new EmailDeliveryError('no answer', { code: 'request_timeout' }))
+				expect((await world.invitation(lost.row.id)).token_hash).not.toBe(lost.row.token_hash)
+			} finally {
+				quiet.mockRestore()
+			}
+		})
+
+		test('an invitation whose first mail fails late stays while another mail holds its link, and once accepted', async () => {
+			const world = await invitationWorld(engine)
+			const quiet = spyOn(console, 'error').mockImplementation(() => {})
+			const email = world.address()
+			const transport = Promise.withResolvers<void>()
+			const sending = Promise.withResolvers<void>()
+			world.outbox.before = () => {
+				world.outbox.before = () => Promise.resolve()
+				sending.resolve()
+				return transport.promise
+			}
+			try {
+				const first = world.invite(email)
+				await sending.promise
+				await world.browser().ask(email)
+				const fresh = readInvitation(world.outbox.to(email).at(-1))
+				transport.reject(new EmailDeliveryError('refused', { code: 'provider_rejected' }))
+				await expect(first).rejects.toThrow('delivery_failed')
+				expect((await enterInvitation(world.browser(), fresh)).status).toBe(302)
+				const [row] = await world.rows('SELECT id, accepted_by FROM membership_invitations WHERE email = ?', email)
+				expect(row?.['accepted_by']).toBe((await world.personAt(email))?.id)
+				// Nor does an accepted one go under its own link.
+				await world.repositories.membership.deleteInvitation(await world.invitation(String(row?.['id'])))
+				expect(await world.rows('SELECT id FROM membership_invitations WHERE email = ?', email)).toHaveLength(1)
+				expect(await world.rows("SELECT id FROM audit_events WHERE action = 'iam.member.uninvite' AND metadata LIKE ?", `%${row?.['id']}%`)).toEqual([])
+			} finally {
+				quiet.mockRestore()
+			}
 		})
 
 		test('a mail over the installation’s limit is not sent and leaves the link the person has working', async () => {

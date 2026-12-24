@@ -123,7 +123,8 @@ remembered. Every page that asks for a message or opens a sign-in offers it, exc
 | nobody else, or a disabled person                                            | none                                        |
 
 The invitation sent again is the one of the application the person came from, else the newest. Its earlier link stops
-working, and it lasts as long as it had left. The mail counts to the address' limits like a sign-in mail.
+working, unless the message could not be sent, and it lasts as long as it had left. The mail counts to the address'
+limits like a sign-in mail.
 
 The page never says which it was, and neither does the time it takes. Who the address belongs to is looked up after
 the answer. An administrator sees a message that could not be sent as `email_send_failed` in the sign-in log.
@@ -144,9 +145,9 @@ An application words the message as `signIn` in its `mail` ([below](#language-an
 Over a limit the page is the same and no message goes out; the last one sent still works. The refusal lasts 15 minutes
 from the first refused request, however often the person asks meanwhile, and a day's limit then refuses until its day is
 over. Strangers who use up an address' limits do not lock its owner out: a browser the person signed in with before has
-limits of its own, and so does asking for a new message from a link that arrived in the last day. Used-up codes never
-close the link, and their page looks like the one after a wrong code. Refused codes count towards the unusual sign-in
-activity an administrator sees.
+limits of its own, and so does asking for a message from an invitation's link, or from a sign-in link that arrived in
+the last day. Used-up codes never close the link, and their page looks like the one after a wrong code. Refused codes
+count towards the unusual sign-in activity an administrator sees.
 
 Which clients IAM sees is the installation's `CLIENT_ADDRESS_HEADER`. Without it no limit of one client address applies.
 

@@ -309,14 +309,18 @@ export class SessionRepository {
 	 * A person's sign-ins that have not ended, `currentId` first and then by the last visit: the logins at IAM, not the app
 	 * sessions under them. The caller asks the installation's own rules of each (`sessionUsable`, `sessionAllowed`).
 	 */
-	async listLiveSignIns(principalId: string, currentId: string, limit: number): Promise<SignedInSessionRow[]> {
+	async listLiveSignIns(
+		principalId: string,
+		currentId: string,
+		page: { readonly limit: number; readonly offset: number },
+	): Promise<SignedInSessionRow[]> {
 		const { results } = await this.db
 			.prepare(`SELECT s.*, s.created_at AS signed_in_at, COALESCE(s.last_used_at, s.created_at) AS visited_at
 				FROM sessions s LEFT JOIN terminals t ON t.principal_id = s.terminal_id
 				WHERE s.principal_id = ? AND s.app IS NULL AND s.revoked_at IS NULL AND s.expires_at > ?
 					AND (s.terminal_id IS NULL OR (t.principal_id IS NOT NULL AND t.revoked_at IS NULL AND t.generation = s.terminal_generation))
-				ORDER BY CASE WHEN s.id = ? THEN 0 ELSE 1 END, visited_at DESC, s.id DESC LIMIT ?`)
-			.bind(principalId, unixNow(), currentId, limit)
+				ORDER BY CASE WHEN s.id = ? THEN 0 ELSE 1 END, visited_at DESC, s.id DESC LIMIT ? OFFSET ?`)
+			.bind(principalId, unixNow(), currentId, page.limit, page.offset)
 			.all<SignedInSessionRow>()
 		return results
 	}
@@ -332,7 +336,8 @@ export class SessionRepository {
 
 	/**
 	 * Revoke every live session of a person but the sign-in `keptId` and the app sessions under it, together with `ending`.
-	 * Returns how many this call revoked; `audit` is written only when it revoked any.
+	 * Returns how many this call revoked; `audit` is written only when it revoked any. The principal row is locked first, as
+	 * in `revokeSessionsForPrincipal`.
 	 */
 	async revokeOtherSessions(principalId: string, keptId: string, audit: AuditEventInput, ending: readonly SqlChange[]): Promise<number> {
 		const revoke: SqlChange = {
@@ -340,7 +345,7 @@ export class SessionRepository {
 				AND (parent_session_id IS NULL OR parent_session_id <> ?) RETURNING id`,
 			binds: [unixNow(), principalId, keptId, keptId],
 		}
-		return (await this.writer.run<{ id: string }>([...ending, revoke], audit)).length
+		return await this.endSessions(principalId, [...ending, revoke], audit)
 	}
 
 	/**
@@ -479,9 +484,14 @@ export class SessionRepository {
 	 * locked first, so a login by mail that is being opened is either seen here or refused (`createMailSession`).
 	 */
 	async revokeSessionsForPrincipal(principalId: string, audit?: AuditEventInput, ending: readonly SqlChange[] = []): Promise<number> {
+		return await this.endSessions(principalId, [...ending, this.revokeSessionsForPrincipalChange(principalId)], audit)
+	}
+
+	/** Run `changes` under the lock of the principal; the rows of the last one count. */
+	private async endSessions(principalId: string, changes: readonly SqlChange[], audit: AuditEventInput | undefined): Promise<number> {
 		const lock = principalLockStatements(this.db, this.writer.dialect, { sql: '?', binds: [principalId] })
-		const revoked = this.writer.changed([...ending, this.revokeSessionsForPrincipalChange(principalId)], audit)
-		return revoked.rows(await this.db.batch([...lock, ...revoked.statements]), lock.length).length
+		const ended = this.writer.changed(changes, audit)
+		return ended.rows(await this.db.batch([...lock, ...ended.statements]), lock.length).length
 	}
 
 	/** The revocation of every live session of a principal, as a change an audited deprovisioning groups with others. */

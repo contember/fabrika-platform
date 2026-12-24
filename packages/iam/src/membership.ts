@@ -552,7 +552,7 @@ async function invite(
 	const withdrawCreated = async (): Promise<void> => {
 		if (!opened.created) return
 		await services.repositories.membership.deleteInvitation(
-			invitation.id,
+			invitation,
 			memberEvent(caller, input.requestId, {
 				action: 'iam.member.uninvite',
 				resourceType: 'scope',
@@ -574,9 +574,7 @@ async function invite(
 		await services.email.send(invitationMessage, AbortSignal.timeout(EMAIL_SEND_DEADLINE_MS))
 	} catch (err) {
 		logError(`invitation email failed for request '${input.requestId}'`, err)
-		// The link may have arrived, so the invitation it names stays open.
-		const mayHaveArrived = err instanceof EmailDeliveryError && err.outcome === 'unknown'
-		if (!mayHaveArrived) await withdrawCreated()
+		if (!mayHaveArrived(err)) await withdrawCreated()
 		// A resent invitation stays open under a link that may not have arrived; resending again sends a new one.
 		return { ok: false, reason: 'delivery_failed' }
 	}
@@ -630,8 +628,8 @@ async function invitationEmail(
 	})
 }
 
-/** How many of a mailbox's open invitations a request for a sign-in mail looks at. */
-const REOFFERED_INVITATIONS = 5
+/** How many of a mailbox's open invitations a request for a sign-in mail looks at: each asks whether its inviter may still invite. */
+const REOFFERED_INVITATIONS = 10
 
 /** An invitation a mailbox nobody here holds may be sent again, with who sent it and its role. */
 export interface ReofferableInvitation {
@@ -647,7 +645,7 @@ export interface ReofferableInvitation {
  */
 export async function reofferableInvitation(services: Services, email: string, app: string | null): Promise<ReofferableInvitation | null> {
 	const { membership, principals, appSchema } = services.repositories
-	for (const invitation of await membership.listOpenInvitationsFor(email, app, REOFFERED_INVITATIONS)) {
+	for (const invitation of await membership.listOpenExternalInvitations(email, app, REOFFERED_INVITATIONS)) {
 		if (await createsPrincipal(services, invitation) !== 'email' || (await inviterAssigners(services, invitation)) === null) continue
 		const inviter = await principals.getPrincipalById(invitation.invited_by)
 		const role = await appSchema.getRole(invitation.app, invitation.role_key)
@@ -657,13 +655,14 @@ export async function reofferableInvitation(services: Services, email: string, a
 }
 
 /**
- * The invitation's message with a new link, because only the old one's hash is kept. Its expiry stays: asking must not
- * keep an invitation open for ever. Null when it was accepted, cancelled or sent again meanwhile.
+ * Send the invitation again with a new link, because only the old one's hash is kept. Its expiry stays: asking must not
+ * keep an invitation open for ever. Sends nothing when it was accepted, cancelled or sent again meanwhile. A message that
+ * did not go out gives the old link back, which may be the only one the person has, and throws.
  */
-export async function reofferInvitation(services: Services, offer: ReofferableInvitation, requestId: string): Promise<EmailMessage | null> {
+export async function reofferInvitation(services: Services, offer: ReofferableInvitation, requestId: string): Promise<void> {
 	const { invitation, inviter, role } = offer
-	const token = randomToken(32)
-	const replaced = await services.repositories.membership.replaceInvitationLink(invitation, await hashToken(token), {
+	const { membership } = services.repositories
+	const event = (reason: 'sign_in_requested' | 'delivery_failed'): AuditEventInput => ({
 		requestId,
 		// Nobody is signed in: the mailbox asked, whoever typed it.
 		principalId: null,
@@ -672,9 +671,24 @@ export async function reofferInvitation(services: Services, offer: ReofferableIn
 		action: 'iam.member.reinvite',
 		resourceType: 'scope',
 		resourceId: scopeId({ type: invitation.scope_type, value: invitation.scope_value }),
-		metadata: { invitationId: invitation.id, role: invitation.role_key, reason: 'sign_in_requested' },
+		metadata: { invitationId: invitation.id, role: invitation.role_key, reason },
 	})
-	return replaced === null ? null : invitationEmail(services, inviter.label, replaced, role, token, `iam-invitation-${invitation.id}-${uuidv7()}`)
+	const token = randomToken(32)
+	const replaced = await membership.replaceInvitationLink(invitation, await hashToken(token), event('sign_in_requested'))
+	if (replaced === null) return
+	try {
+		if (services.email === null) throw new Error('no transport')
+		const message = await invitationEmail(services, inviter.label, replaced, role, token, `iam-invitation-${invitation.id}-${uuidv7()}`)
+		await services.email.send(message, AbortSignal.timeout(EMAIL_SEND_DEADLINE_MS))
+	} catch (err) {
+		if (!mayHaveArrived(err)) await membership.replaceInvitationLink(replaced, invitation.token_hash, event('delivery_failed'))
+		throw err
+	}
+}
+
+/** Whether a message that was not confirmed may be in the mailbox all the same, so the link in it must keep working. */
+function mayHaveArrived(err: unknown): boolean {
+	return err instanceof EmailDeliveryError && err.outcome === 'unknown'
 }
 
 /**

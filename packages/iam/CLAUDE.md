@@ -625,7 +625,8 @@ fails if that stops being true — it is the guard, not documentation of one.
   written, under the checks of any acceptance. A refusal or a fault there never takes the sign-in away. An accepted
   invitation never sets `email_sign_in_at` on a principal that existed. A mailbox nobody holds that asks to sign in gets its
   open, creating invitation again (`reofferInvitation`): a new hash, the same expiry, charged to the installation's bucket
-  BEFORE the old link is replaced, and looked up only after the answer.
+  BEFORE the old link is replaced, and looked up only after the answer. A message that did not go out puts the old hash
+  back, and a first message that fails late removes only the invitation still under its own hash (`deleteInvitation`).
 - **A PERSON SEES AND ENDS THEIR OWN LOGINS ON `/auth/account#sign-ins`, AND ONLY THEIR OWN** (ADR-0102,
   `auth/account-sign-ins.ts`). The list holds logins (`app IS NULL`) that `sessionUsable` and `sessionAllowed` would let in
   now, and never an address or a raw `User-Agent`: `sessions.client_label` and `client_country` are what IAM read at

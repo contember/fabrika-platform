@@ -6,6 +6,7 @@
 import type { Locale } from '@fabrika/auth-core'
 import { PASSKEY_REGISTRATION_BINDING, passkeyRemovalBinding } from '@fabrika/iam-contract'
 import { IAM_APP } from '../admin/router'
+import { presentationFor } from '../app-presentation'
 import { type Catalog, catalogFor } from '../catalog'
 import { type AuditEventInput, auditLabelOf } from '../db'
 import { escapeHtml } from '../html'
@@ -25,11 +26,10 @@ import {
 	verifyPasskeyAssertion,
 } from '../passkeys'
 import { htmlPage } from '../password-pages'
-import { chooseLocale, parseLocale, requestLocales } from '../person-locale'
 import { unixNow } from '../repositories/sql'
 import type { Config } from '../services'
 import type { Services } from '../services'
-import { ACCOUNT_PATH, type AccountNotice, accountRedirect, PASSKEYS_PATH } from './account'
+import { accountAddress, type AccountNotice, accountRedirect, passkeysAddress } from './account'
 import { readForm, redirectHeaders, sameOrigin } from './http'
 import { type CurrentLogin, currentLogin } from './sessions'
 
@@ -53,14 +53,21 @@ const WEBAUTHN_SCRIPT =
 interface Page {
 	readonly services: Services
 	readonly login: CurrentLogin
+	/** The application whose link opened the account page, which the way back keeps; null for none IAM knows. */
+	readonly app: string | null
 	readonly locale: Locale
 	readonly text: Catalog['pages']['passkeys']
 	readonly requestId: string
 }
 
 async function pageFor(request: Request, services: Services, login: CurrentLogin, requestId: string): Promise<Page> {
-	const locale = chooseLocale({ person: parseLocale(login.principal.locale), ...requestLocales(request) })
-	return { services, login, locale, text: catalogFor(locale).pages.passkeys, requestId }
+	const { app, locale } = await presentationFor(services, new URL(request.url).searchParams.get('app'), {
+		request,
+		locale: login.principal.locale,
+		// Read with the page itself.
+		brand: null,
+	})
+	return { services, login, app, locale, text: catalogFor(locale).pages.passkeys, requestId }
 }
 
 function crossOrigin(): Response {
@@ -102,7 +109,8 @@ export async function ceremonyPage(
 		readonly options: unknown
 		readonly action: string
 		readonly fields: readonly (readonly [name: string, value: string])[]
-		readonly back: boolean
+		/** Where the person may go back to; null for a page with no way back. */
+		readonly back: string | null
 	},
 ): Promise<Response> {
 	const hidden = input.fields
@@ -120,7 +128,7 @@ export async function ceremonyPage(
 		}">${hidden}<input type="hidden" name="credential" value="">
 		<p id="webauthn-error" role="alert" class="error" hidden></p>
 		<button type="button" id="webauthn-start">${escapeHtml(p.text.continue)}</button></form>
-		${input.back ? `<p><a href="${ACCOUNT_PATH}">${escapeHtml(p.text.back)}</a></p>` : ''}`,
+		${input.back === null ? '' : `<p><a href="${escapeHtml(input.back)}">${escapeHtml(p.text.back)}</a></p>`}`,
 	)
 }
 
@@ -144,11 +152,13 @@ function personEvent(p: Page, action: string, passkeyId: string): AuditEventInpu
 export async function handlePasskeys(request: Request, services: Services, requestId: string): Promise<Response> {
 	if (!sameOrigin(request, services.config)) return crossOrigin()
 	const login = await currentLogin(request, services)
-	if (login === null) return toLogin(new URL(ACCOUNT_PATH, services.config.issuer).toString(), true)
-	const form = await readForm(request)
-	if (form === null) return accountRedirect('passkey_refused')
+	if (login === null) {
+		const { app } = await presentationFor(services, new URL(request.url).searchParams.get('app'), { request, brand: null })
+		return toLogin(new URL(accountAddress(app), services.config.issuer).toString(), true)
+	}
 	const p = await pageFor(request, services, login, requestId)
-	switch (form.get('step')) {
+	const form = await readForm(request)
+	switch (form?.get('step')) {
 		case 'add':
 			return beginAdding(p, form)
 		case 'add-confirm':
@@ -160,7 +170,7 @@ export async function handlePasskeys(request: Request, services: Services, reque
 		case 'remove-confirm':
 			return finishRemoving(p, form)
 		default:
-			return accountRedirect('passkey_refused')
+			return accountRedirect('passkey_refused', p.app)
 	}
 }
 
@@ -172,28 +182,28 @@ function labelOf(form: URLSearchParams): string | null {
 /** A person with a passkey confirms with it first; a person with none goes straight to creating one. */
 async function beginAdding(p: Page, form: URLSearchParams): Promise<Response> {
 	const label = labelOf(form)
-	if (label === null) return accountRedirect('passkey_label')
+	if (label === null) return accountRedirect('passkey_label', p.app)
 	const held = await p.services.repositories.passkeys.list(p.login.principal.id)
 	if (held.length === 0) return creationPage(p, label, false)
 	const issued = await issueAssertionChallenge(p.services, relyingParty(p.services.config), p.login.principal.id, PASSKEY_REGISTRATION_BINDING)
-	if (issued === 'too_many') return accountRedirect('passkey_busy')
+	if (issued === 'too_many') return accountRedirect('passkey_busy', p.app)
 	if (issued === 'no_passkey') return creationPage(p, label, false)
 	return ceremonyPage(p, {
 		title: p.text.confirmTitle,
 		text: p.text.confirmAddText,
 		ceremony: 'get',
 		options: issued.options,
-		action: PASSKEYS_PATH,
+		action: passkeysAddress(p.app),
 		fields: [['step', 'add-confirm'], ['label', label], ['challengeId', issued.challengeId]],
-		back: true,
+		back: accountAddress(p.app),
 	})
 }
 
 async function confirmAdding(p: Page, form: URLSearchParams): Promise<Response> {
 	const label = labelOf(form)
-	if (label === null) return accountRedirect('passkey_label')
+	if (label === null) return accountRedirect('passkey_label', p.app)
 	const assertion = assertionSchema.safeParse({ challengeId: form.get('challengeId') ?? '', credential: credentialField(form) })
-	if (!assertion.success) return accountRedirect('passkey_refused')
+	if (!assertion.success) return accountRedirect('passkey_refused', p.app)
 	const verified = await verifyPasskeyAssertion(
 		p.services,
 		relyingParty(p.services.config),
@@ -201,29 +211,29 @@ async function confirmAdding(p: Page, form: URLSearchParams): Promise<Response> 
 		PASSKEY_REGISTRATION_BINDING,
 		assertion.data,
 	)
-	return verified.ok ? creationPage(p, label, true) : accountRedirect('passkey_refused')
+	return verified.ok ? creationPage(p, label, true) : accountRedirect('passkey_refused', p.app)
 }
 
 /** The creation ceremony; `steppedUp` says an assertion bound to the registration was verified just before. */
 async function creationPage(p: Page, label: string, steppedUp: boolean): Promise<Response> {
 	const issued = await issueRegistrationChallenge(p.services, relyingParty(p.services.config), p.login.principal, steppedUp)
-	if (issued === null) return accountRedirect('passkey_busy')
+	if (issued === null) return accountRedirect('passkey_busy', p.app)
 	return ceremonyPage(p, {
 		title: p.text.createTitle,
 		text: p.text.createText(label),
 		ceremony: 'create',
 		options: issued.options,
-		action: PASSKEYS_PATH,
+		action: passkeysAddress(p.app),
 		fields: [['step', 'add-finish'], ['label', label], ['challengeId', issued.challengeId]],
-		back: true,
+		back: accountAddress(p.app),
 	})
 }
 
 async function finishAdding(p: Page, form: URLSearchParams): Promise<Response> {
 	const label = labelOf(form)
-	if (label === null) return accountRedirect('passkey_label')
+	if (label === null) return accountRedirect('passkey_label', p.app)
 	const credential = registrationCredentialSchema.safeParse(credentialField(form))
-	if (!credential.success) return accountRedirect('passkey_refused')
+	if (!credential.success) return accountRedirect('passkey_refused', p.app)
 	const registered = await completeRegistration(
 		p.services,
 		relyingParty(p.services.config),
@@ -231,34 +241,34 @@ async function finishAdding(p: Page, form: URLSearchParams): Promise<Response> {
 		{ challengeId: form.get('challengeId') ?? '', label, credential: credential.data },
 		(passkeyId) => personEvent(p, 'iam.passkey.register', passkeyId),
 	)
-	if (registered.ok) return accountRedirect('passkey_added')
+	if (registered.ok) return accountRedirect('passkey_added', p.app)
 	const notices: Partial<Record<PasskeyRefusal, AccountNotice>> = { duplicate: 'passkey_duplicate', limit: 'passkey_limit' }
-	return accountRedirect(notices[registered.reason] ?? 'passkey_refused')
+	return accountRedirect(notices[registered.reason] ?? 'passkey_refused', p.app)
 }
 
 async function beginRemoving(p: Page, form: URLSearchParams): Promise<Response> {
 	const passkeyId = form.get('passkey') ?? ''
 	const held = await p.services.repositories.passkeys.list(p.login.principal.id)
 	const passkey = held.find((row) => row.id === passkeyId)
-	if (passkey === undefined) return accountRedirect('passkey_refused')
+	if (passkey === undefined) return accountRedirect('passkey_refused', p.app)
 	const issued = await issueAssertionChallenge(p.services, relyingParty(p.services.config), p.login.principal.id, passkeyRemovalBinding(passkey.id))
-	if (issued === 'too_many') return accountRedirect('passkey_busy')
-	if (issued === 'no_passkey') return accountRedirect('passkey_refused')
+	if (issued === 'too_many') return accountRedirect('passkey_busy', p.app)
+	if (issued === 'no_passkey') return accountRedirect('passkey_refused', p.app)
 	return ceremonyPage(p, {
 		title: p.text.confirmTitle,
 		text: p.text.confirmRemoveText(passkey.label),
 		ceremony: 'get',
 		options: issued.options,
-		action: PASSKEYS_PATH,
+		action: passkeysAddress(p.app),
 		fields: [['step', 'remove-confirm'], ['passkey', passkey.id], ['challengeId', issued.challengeId]],
-		back: true,
+		back: accountAddress(p.app),
 	})
 }
 
 async function finishRemoving(p: Page, form: URLSearchParams): Promise<Response> {
 	const passkeyId = form.get('passkey') ?? ''
 	const assertion = assertionSchema.safeParse({ challengeId: form.get('challengeId') ?? '', credential: credentialField(form) })
-	if (passkeyId === '' || !assertion.success) return accountRedirect('passkey_refused')
+	if (passkeyId === '' || !assertion.success) return accountRedirect('passkey_refused', p.app)
 	const principalId = p.login.principal.id
 	const verified = await verifyPasskeyAssertion(
 		p.services,
@@ -267,7 +277,7 @@ async function finishRemoving(p: Page, form: URLSearchParams): Promise<Response>
 		passkeyRemovalBinding(passkeyId),
 		assertion.data,
 	)
-	if (!verified.ok) return accountRedirect('passkey_refused')
+	if (!verified.ok) return accountRedirect('passkey_refused', p.app)
 	const removed = await p.services.repositories.passkeys.remove(
 		principalId,
 		passkeyId,
@@ -282,7 +292,7 @@ async function finishRemoving(p: Page, form: URLSearchParams): Promise<Response>
 		},
 		unixNow(),
 	)
-	return accountRedirect(removed ? 'passkey_removed' : 'passkey_refused')
+	return accountRedirect(removed ? 'passkey_removed' : 'passkey_refused', p.app)
 }
 
 /**
@@ -309,7 +319,7 @@ export async function handleStepUp(request: Request, services: Services, request
 			options: open.options,
 			action: STEP_UP_PATH,
 			fields: [['challenge', open.challengeId]],
-			back: false,
+			back: null,
 		})
 	}
 	const assertion = form === null ? null : assertionSchema.safeParse({ challengeId, credential: credentialField(form) })

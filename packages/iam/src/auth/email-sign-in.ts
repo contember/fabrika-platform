@@ -128,7 +128,13 @@ async function handleStart(context: Context): Promise<Response> {
 	const form = await readForm(request)
 	if (form === null) return malformedForm(context)
 	const asked = readAddress(form)
-	const invitation = asked?.kind === 'invitation' ? await invitationOfLink(services, asked.token) : null
+	const earlier = asked?.kind === 'link' ? await services.repositories.emailSignIn.findByToken(await hashToken(asked.token)) : null
+	// A new mail in place of one that ran out is for the same invitation.
+	const invitation = asked?.kind === 'invitation'
+		? await invitationOfLink(services, asked.token)
+		: earlier?.invitation_id == null
+		? null
+		: await services.repositories.membership.getInvitationById(earlier.invitation_id)
 	// A sign-in for an invitation goes where the invitation does, whatever the form says.
 	const { presentation, destination } = invitation === null
 		? await readDestination(services, form.get('app'), form.get('redirect'), { request })
@@ -136,7 +142,7 @@ async function handleStart(context: Context): Promise<Response> {
 	const notMyComputer = form.get('ephemeral') === '1'
 	const device = await readKnownDevice(env, request)
 	const person = await knownPerson(services, device)
-	const email = asked === null ? null : await askedMailbox(services, asked, { person, invitation })
+	const email = asked === null ? null : await askedMailbox(services, asked, { person, invitation, earlier })
 	// Not an address, a browser that no longer knows its person, or a link too old to say whose it was: ask for the address.
 	if (asked === null || email === null) {
 		return loginPage({
@@ -156,8 +162,12 @@ async function handleStart(context: Context): Promise<Response> {
 
 	const emailHash = await emailAddressHash(email)
 	// Who showed that the address is theirs spends limits of their own, so nobody else can use them up: a browser that signed it
-	// in before, and a link that arrived there, for as long as IAM remembers it.
-	const ownLimit = asked.kind === 'link' ? `link:${emailHash}` : device !== null && person?.email === email ? `device:${device.deviceId}` : null
+	// in before, and a link that arrived there, a sign-in's or an invitation's, for as long as IAM remembers it.
+	const ownLimit = asked.kind === 'link' || asked.kind === 'invitation'
+		? `link:${emailHash}`
+		: device !== null && person?.email === email
+		? `device:${device.deviceId}`
+		: null
 	if (await requestRefused(services, { emailHash, ownLimit, clientAddress: context.clientAddress })) {
 		ctx.waitUntil(record(context, null, 'email_start_throttled'))
 		return response
@@ -302,11 +312,8 @@ async function deliverInvitation(
 	if (await attemptBlocked(services, await hashToken(INSTALLATION_KEY), INSTALLATION_MAILS)) {
 		return record(context, null, 'email_start_throttled')
 	}
-	const message = await reofferInvitation(services, offer, context.requestId)
-	if (message === null) return
 	try {
-		if (services.email === null) throw new Error('no transport')
-		await services.email.send(message, AbortSignal.timeout(EMAIL_SEND_DEADLINE_MS))
+		await reofferInvitation(services, offer, context.requestId)
 	} catch {
 		console.error('An invitation could not be sent again')
 		await record(context, null, 'email_send_failed')
@@ -569,28 +576,27 @@ function readAddress(form: URLSearchParams): RequestedAddress | null {
 	return email.success ? { kind: 'typed', email: email.data } : null
 }
 
-/** The mailbox a request names, or null when it no longer names one. `invitation` is the one its token is for. */
+/** The mailbox a request names, or null when it no longer names one. `invitation` and `earlier` are what its token is for. */
 async function askedMailbox(
 	services: Services,
 	asked: RequestedAddress,
-	known: { readonly person: PrincipalRow | null; readonly invitation: InvitationRow | null },
+	known: {
+		readonly person: PrincipalRow | null
+		readonly invitation: InvitationRow | null
+		readonly earlier: EmailSignInAttemptRow | null
+	},
 ): Promise<string | null> {
 	switch (asked.kind) {
 		case 'typed':
 			return asked.email
 		case 'known':
 			return known.person?.email ?? null
+		// The person the link was for, whether or not it still works: whoever holds it read that mailbox.
 		case 'link':
-			return linkOwner(services, asked.token)
+			return known.earlier === null ? null : (await attemptPerson(services, known.earlier))?.email ?? null
 		case 'invitation':
 			return known.invitation?.email ?? null
 	}
-}
-
-/** The address of the person a link was for, whether or not it still works: whoever holds it read that mailbox. */
-async function linkOwner(services: Services, token: string): Promise<string | null> {
-	const attempt = await services.repositories.emailSignIn.findByToken(await hashToken(token))
-	return attempt === null ? null : (await attemptPerson(services, attempt))?.email ?? null
 }
 
 /** The person this browser signed in before, while the method is on for them. */
