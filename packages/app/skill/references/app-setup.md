@@ -305,7 +305,7 @@ the build read it without running the file, and refuse a form they cannot settle
 human sets in Control per environment as a secret, never a variable, and which no `pipeline.secrets` or `pipeline.vars`
 names. The URL connects directly (no pooler) as a role that may create roles, with `sslmode=require`, `verify-ca` or
 `verify-full`, and a password of at least 20 characters. Each environment has a database of its own. `package.json` pins
-`@fabrika/app` at `0.9.0-dev.112` or later.
+`@fabrika/app` at `0.9.0-dev.113` or later.
 
 The deploy builds with `fabrika app build --provider=cloudflare --database=postgres`, migrates the environment's database
 before the Worker goes live, and binds the Worker to a Hyperdrive config of its own; declare none of it. The migrations

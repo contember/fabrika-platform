@@ -311,14 +311,15 @@ describe('the Postgres gate (ADR-0065 §10)', () => {
 	const assert = (version: string, source: SourceReader, gateSource: SourceReader | null = null) =>
 		assertPostgresGate({ tag: `v${version}`, version, gate, source, gateSource })
 
-	test("passes this checkout's own validation: its source version is below the gate or ships the runtime", async () => {
+	test('passes the validation of the release this checkout ships next: the gate, until the source version is past it', async () => {
 		const root = join(import.meta.dir, '..', '..')
 		const checkout: SourceReader = async (path) => {
 			const file = Bun.file(join(root, path))
 			return (await file.exists()) ? await file.text() : null
 		}
 		const version = z.object({ version: z.string() }).parse(JSON.parse(await readFile(join(root, 'packages', 'app', 'package.json'), 'utf8'))).version
-		await expect(assert(version, checkout)).resolves.toBeUndefined()
+		// Until the bump the source carries the version of the last release, which this source is not (`release:bump` moves it).
+		await expect(Bun.semver.order(version, gate) < 0 ? assert(gate, checkout) : assert(version, checkout, checkout)).resolves.toBeUndefined()
 	})
 
 	test('a release at or above the gate without the runtime is refused; one below needs none', async () => {
@@ -342,11 +343,23 @@ describe('the Postgres gate (ADR-0065 §10)', () => {
 	})
 
 	test('a gate that names a release already tagged without the runtime is refused, so a version check cannot let it through', async () => {
-		await expect(assert('0.9.0-dev.111', withRuntime, withoutRuntime)).rejects.toThrow(
+		await expect(assert('0.9.0-dev.111', withoutRuntime, withoutRuntime)).rejects.toThrow(
 			`the Postgres gate ${gate} names a release already tagged without the Postgres runtime on Cloudflare`,
 		)
-		await expect(assert('0.9.0-dev.111', withRuntime, withRuntime)).resolves.toBeUndefined()
+		await expect(assert('0.9.0-dev.111', withoutRuntime, withRuntime)).resolves.toBeUndefined()
 	})
+
+	test('a release below the gate that already holds the runtime, or a part of it, is refused', async () => {
+		for (const version of ['0.9.0-dev.111', '0.9.0-dev.112']) {
+			for (const markers of [POSTGRES_RUNTIME_MARKERS, POSTGRES_RUNTIME_MARKERS.slice(0, 1)]) {
+				const early = tree(Object.fromEntries(markers.map((marker) => [marker.path, marker.text])))
+				await expect(assert(version, early)).rejects.toThrow(
+					`v${version} is below the Postgres gate ${gate}, but its framework source already holds the Postgres runtime on Cloudflare`,
+				)
+			}
+		}
+	})
+
 	test('a release above the gate refuses an untagged gate, as the storage field gate does', async () => {
 		for (const version of ['0.9.0', '1.0.0']) {
 			await expect(assert(version, withRuntime, null)).rejects.toThrow(`v${version} is above the Postgres gate ${gate}, but no release is tagged at it`)

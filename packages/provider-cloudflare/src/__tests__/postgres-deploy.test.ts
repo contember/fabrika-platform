@@ -563,7 +563,7 @@ describe('what a Postgres deploy refuses before anything runs', () => {
 	})
 
 	test('an application below the gate', async () => {
-		expect(await refusal({ framework: '0.9.0-dev.111' })).toContain('which an application on framework 0.9.0-dev.111 cannot run on Cloudflare')
+		expect(await refusal({ framework: '0.9.0-dev.112' })).toContain('which an application on framework 0.9.0-dev.112 cannot run on Cloudflare')
 	})
 
 	test('a malformed database field', async () => {

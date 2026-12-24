@@ -440,6 +440,16 @@ export const assertPostgresGate = async (input: GateInput): Promise<void> => {
 			`${input.tag} is above the Postgres gate ${input.gate}, but no release is tagged at it.\nTag the Postgres runtime first, or move POSTGRES_DATABASE_SINCE up.`,
 		)
 	}
+	// A release below the gate that holds the runtime writes the storage field one release early: the release before it, a
+	// rollback's target, may not read the field yet.
+	if (compareVersions(input.version, input.gate, 'Postgres gate') < 0) {
+		const missing = await missingMarkers(POSTGRES_RUNTIME_MARKERS, input.source)
+		if (missing.length < POSTGRES_RUNTIME_MARKERS.length) {
+			throw new Error(
+				`${input.tag} is below the Postgres gate ${input.gate}, but its framework source already holds the Postgres runtime on Cloudflare.\nTag this source as v${input.gate}, or move POSTGRES_DATABASE_SINCE to the release that ships it.`,
+			)
+		}
+	}
 	await assertReleaseGate(
 		{ name: 'Postgres gate', constant: 'POSTGRES_DATABASE_SINCE', what: 'the Postgres runtime on Cloudflare', markers: POSTGRES_RUNTIME_MARKERS },
 		input,
