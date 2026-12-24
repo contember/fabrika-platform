@@ -6,6 +6,7 @@
 
 import { DEFAULT_LOCALE, type Locale } from './locale'
 import {
+	filledWordsNameAddress,
 	fillMailTemplate,
 	type MailHtmlToken,
 	mailHtmlTokens,
@@ -42,11 +43,9 @@ export interface PasswordActionValues {
 export interface SignInValues {
 	/** The application the person signs in to; `null` for a sign-in on the installation itself. */
 	readonly appName: string | null
-	readonly recipient: string
 	readonly actionUrl: string
-	/** Eight digits; the message shows them by four. */
+	/** Eight digits. */
 	readonly code: string
-	readonly expiresAt: number
 }
 
 /** How a person whose address may not sign in by mail signs in; both when either works. */
@@ -58,7 +57,8 @@ export interface OtherSignIn {
 
 /**
  * The closed set of values each IAM message is rendered from. Every value is plain text; a template escapes it. IAM
- * builds the action URL itself, and a template places it. `expiresAt` is the link's expiry in seconds since the epoch.
+ * builds the action URL itself, and a template places it, except a sign-in's, which IAM places too. `expiresAt` is the
+ * link's expiry in seconds since the epoch.
  */
 export interface MessageValues {
 	readonly invitation: {
@@ -86,7 +86,8 @@ export type MessageTemplates = { readonly [K in MessageKind]: (values: MessageVa
 
 /** IAM's words around an application's own wording of a message: the HTML part's button and the expiry. */
 export interface ApplicationMailText {
-	readonly button: { readonly [K in MessageKind]: string }
+	/** None for a sign-in, whose link stands in IAM's own words. */
+	readonly button: { readonly [K in Exclude<MessageKind, 'signIn'>]: string }
 	/** `expiresAt` in seconds since the epoch, as the `{{expiry}}` placeholder shows it. */
 	readonly expiry: (expiresAt: number) => string
 }
@@ -160,7 +161,7 @@ interface SignInWords {
 
 function signInMessage(words: SignInWords): MessageTemplates['signIn'] {
 	return ({ appName, actionUrl, code }) => ({
-		subject: words.subject(appName),
+		subject: words.subject(nameWithoutAddress(appName)),
 		text: [words.link, actionUrl, words.code, groupedCode(code), words.lifetime, words.ignore].join('\n\n'),
 		html: `<p>${escapeHtml(words.link)}</p><p><a href="${escapeHtml(actionUrl)}">${escapeHtml(words.button)}</a></p><p>${
 			escapeHtml(words.code)
@@ -171,6 +172,11 @@ function signInMessage(words: SignInWords): MessageTemplates['signIn'] {
 /** The code as people read it aloud and copy it: by four. */
 export function groupedCode(code: string): string {
 	return code.replaceAll(/(\d{4})(?=\d)/g, '$1 ')
+}
+
+/** An application's name in a message about signing in, or null when the name reads as an address: that message has no link but IAM's. */
+function nameWithoutAddress(appName: string | null): string | null {
+	return appName === null || filledWordsNameAddress(appName) ? null : appName
 }
 
 /** The words of the answer to an address that signs in another way. */
@@ -186,7 +192,7 @@ function otherSignInMessage(words: OtherSignInWords): IamMailCatalog['otherSignI
 		const way = singleSignOn && password ? words.way.either : singleSignOn ? words.way.singleSignOn : password ? words.way.password : words.way.none
 		const paragraphs = [words.asked, way, words.ignore]
 		return {
-			subject: words.subject(appName),
+			subject: words.subject(nameWithoutAddress(appName)),
 			text: paragraphs.join('\n\n'),
 			html: paragraphs.map((paragraph) => `<p>${escapeHtml(paragraph)}</p>`).join(''),
 		}
@@ -238,7 +244,7 @@ function enCatalog(): IamMailCatalog {
 			}),
 		},
 		applicationMail: {
-			button: { invitation: 'Accept the invitation', enrollment: 'Set your password', reset: 'Reset your password', signIn: 'Sign in' },
+			button: { invitation: 'Accept the invitation', enrollment: 'Set your password', reset: 'Reset your password' },
 			expiry: expiryIn('en-GB'),
 		},
 		otherSignIn: otherSignInMessage({
@@ -288,7 +294,7 @@ function csCatalog(): IamMailCatalog {
 			}),
 		},
 		applicationMail: {
-			button: { invitation: 'Přijmout pozvánku', enrollment: 'Nastavit heslo', reset: 'Obnovit heslo', signIn: 'Přihlásit se' },
+			button: { invitation: 'Přijmout pozvánku', enrollment: 'Nastavit heslo', reset: 'Obnovit heslo' },
 			expiry: expiryIn('cs'),
 		},
 		otherSignIn: otherSignInMessage({
@@ -342,7 +348,7 @@ function ukCatalog(): IamMailCatalog {
 			}),
 		},
 		applicationMail: {
-			button: { invitation: 'Прийняти запрошення', enrollment: 'Створити пароль', reset: 'Відновити пароль', signIn: 'Увійти' },
+			button: { invitation: 'Прийняти запрошення', enrollment: 'Створити пароль', reset: 'Відновити пароль' },
 			expiry: expiryIn('uk'),
 		},
 		otherSignIn: otherSignInMessage({
@@ -380,14 +386,35 @@ export function mailLocale(sources: { readonly person?: Locale | null; readonly 
 
 type Placeholders<K extends MessageKind> = { readonly [P in MailPlaceholder<K>]: string }
 
-/** The values an application's template of each message names, beside those every message names. */
-const PLACEHOLDER_VALUES: {
-	readonly [K in MessageKind]: (values: MessageValues[K]) => Omit<Placeholders<K>, 'displayName' | 'expiry' | 'appUrl'>
+/**
+ * How an application's template of each message is filled: the values it may name, beside those every message names, and
+ * IAM's button to the link. Null for a sign-in, whose template is an introduction to IAM's own message.
+ */
+const APPLICATION_MESSAGES: {
+	readonly [K in MessageKind]:
+		| null
+		| ((values: MessageValues[K], text: ApplicationMailText) => {
+			readonly placeholders: Omit<Placeholders<K>, 'displayName' | 'appUrl'>
+			readonly actionUrl: string
+			readonly button: string
+		})
 } = {
-	invitation: ({ recipient, inviterLabel, companyLabel, message, actionUrl }) => ({ recipient, inviterLabel, companyLabel, message, actionUrl }),
-	enrollment: ({ recipient, actionUrl }) => ({ recipient, actionUrl }),
-	reset: ({ recipient, actionUrl }) => ({ recipient, actionUrl }),
-	signIn: ({ recipient, actionUrl, code }) => ({ recipient, actionUrl, code: groupedCode(code) }),
+	invitation: ({ recipient, inviterLabel, companyLabel, message, actionUrl, expiresAt }, { button, expiry }) => ({
+		placeholders: { recipient, inviterLabel, companyLabel, message, actionUrl, expiry: expiry(expiresAt) },
+		actionUrl,
+		button: button.invitation,
+	}),
+	enrollment: ({ recipient, actionUrl, expiresAt }, { button, expiry }) => ({
+		placeholders: { recipient, actionUrl, expiry: expiry(expiresAt) },
+		actionUrl,
+		button: button.enrollment,
+	}),
+	reset: ({ recipient, actionUrl, expiresAt }, { button, expiry }) => ({
+		placeholders: { recipient, actionUrl, expiry: expiry(expiresAt) },
+		actionUrl,
+		button: button.reset,
+	}),
+	signIn: null,
 }
 
 /** What an IAM e-mail of one application is rendered with, beside its message's values. */
@@ -407,28 +434,54 @@ export interface MailRendering {
 /**
  * The template IAM renders a `kind` e-mail with: the application's own wording when it declares one in the e-mail's
  * language, else the catalog's. A template the rule no longer admits is the catalog's, and so is one that names
- * `{{appUrl}}` while the application has no registered return origin to build it from.
+ * `{{appUrl}}` while the application has no registered return origin to build it from. An application's `signIn` wording
+ * is the subject and an introduction; the link, the code and what to know about them are the catalog's.
  */
 export function iamMessageTemplate<K extends MessageKind>(kind: K, rendering: MailRendering): (values: MessageValues[K]) => RenderedMessage {
 	const catalog = iamMailCatalog(rendering.locale)
+	const ours = catalog.messages[kind]
 	const { template, appUrl } = rendering
-	if (template === null) return catalog.messages[kind]
+	if (template === null || mailTemplateProblems(kind, template).length > 0) return ours
+	const fill = APPLICATION_MESSAGES[kind]
+	if (fill === null) {
+		const introduction = signInIntroduction(template, rendering)
+		return introduction === null ? ours : (values) => introduced(introduction, ours(values))
+	}
 	const html = template.html === undefined ? null : mailHtmlTokens(template.html)
 	const namesAppUrl = [template.subject, template.text, template.html ?? ''].some((part) => part.includes('{{appUrl}}'))
-	if (mailTemplateProblems(kind, template).length > 0 || (namesAppUrl && appUrl === null)) {
-		return catalog.messages[kind]
-	}
+	if (namesAppUrl && appUrl === null) return ours
 	const tokens = html !== null && html.ok ? html.tokens : null
 	return (values) => {
-		const placeholders: Readonly<Record<string, string>> = {
-			...PLACEHOLDER_VALUES[kind](values),
-			displayName: rendering.displayName,
-			expiry: catalog.applicationMail.expiry(values.expiresAt),
-			appUrl: appUrl ?? '',
-		}
-		const message = applicationMessage(template, placeholders, values.actionUrl, catalog.applicationMail.button[kind], rendering.maxSubjectLength)
+		const { placeholders: own, actionUrl, button } = fill(values, catalog.applicationMail)
+		const placeholders: Readonly<Record<string, string>> = { ...own, displayName: rendering.displayName, appUrl: appUrl ?? '' }
+		const message = applicationMessage(template, placeholders, actionUrl, button, rendering.maxSubjectLength)
 		return tokens === null ? message : { ...message, html: renderHtml(tokens, placeholders) }
 	}
+}
+
+/** What an application says before IAM's own words: its subject and its introduction, filled. */
+type Introduction = Pick<RenderedMessage, 'subject' | 'text'>
+
+/** The application's introduction to a sign-in, or null when the filled one has an address: a name may bring one, alone or with the words around it. */
+function signInIntroduction(template: MailTemplate, { displayName, maxSubjectLength }: MailRendering): Introduction | null {
+	const text = fillMailTemplate(template.text, { displayName }).replaceAll('\r\n', '\n').trim()
+	const subject = filledSubject(template.subject, { displayName }, maxSubjectLength)
+	return filledWordsNameAddress(subject) || filledWordsNameAddress(text) ? null : { subject, text }
+}
+
+/** IAM's message under the application's subject and introduction, each paragraph escaped. */
+function introduced(introduction: Introduction, message: RenderedMessage): RenderedMessage {
+	return {
+		subject: introduction.subject,
+		text: `${introduction.text}\n\n${message.text}`,
+		html: `${htmlParagraphs(introduction.text)}${message.html}`,
+	}
+}
+
+/** Plain text as HTML: escaped paragraphs, line breaks kept. */
+function htmlParagraphs(text: string): string {
+	return text.split(/\n{2,}/).filter((paragraph) => paragraph.trim() !== '')
+		.map((paragraph) => `<p>${escapeHtml(paragraph).replaceAll('\n', '<br>')}</p>`).join('')
 }
 
 /**
@@ -458,13 +511,14 @@ function applicationMessage(
 	maxSubjectLength: number,
 ): RenderedMessage {
 	const text = fillMailTemplate(template.text, placeholders).replaceAll('\r\n', '\n')
+	const html = `${htmlParagraphs(text)}<p><a href="${escapeHtml(actionUrl)}">${escapeHtml(button)}</a></p>`
+	return { subject: filledSubject(template.subject, placeholders, maxSubjectLength), text, html }
+}
+
+/** A subject with its values on one line, as long as the sender accepts. */
+function filledSubject(subject: string, placeholders: Readonly<Record<string, string>>, max: number): string {
 	const oneLine = Object.fromEntries(Object.entries(placeholders).map(([name, value]) => [name, value.replaceAll(/\p{Cc}+/gu, ' ')]))
-	const paragraphs = text.split(/\n{2,}/).filter((paragraph) => paragraph.trim() !== '')
-	const html = [
-		...paragraphs.map((paragraph) => `<p>${escapeHtml(paragraph).replaceAll('\n', '<br>')}</p>`),
-		`<p><a href="${escapeHtml(actionUrl)}">${escapeHtml(button)}</a></p>`,
-	].join('')
-	return { subject: boundedSubject(fillMailTemplate(template.subject, oneLine), maxSubjectLength), text, html }
+	return boundedSubject(fillMailTemplate(subject, oneLine), max)
 }
 
 /** A filled subject the sender accepts: values can expand a short template past its limit, so the end gives way. */

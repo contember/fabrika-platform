@@ -176,7 +176,7 @@ async function handleStart(context: Context): Promise<Response> {
 		ephemeral: notMyComputer,
 		expiresAt,
 	})
-	ctx.waitUntil(afterAnswer(context, () => deliver(context, { id, token, email, presentation, expiresAt, exempt: ownLimit !== null })))
+	ctx.waitUntil(afterAnswer(context, () => deliver(context, { id, token, email, presentation, exempt: ownLimit !== null })))
 	return response
 }
 
@@ -233,7 +233,6 @@ async function deliver(
 		readonly token: string
 		readonly email: string
 		readonly presentation: AppPresentation
-		readonly expiresAt: number
 		readonly exempt: boolean
 	},
 ): Promise<void> {
@@ -259,10 +258,8 @@ async function deliver(
 				kind: 'signIn',
 				values: {
 					appName: presentation.displayName,
-					recipient: input.email,
 					actionUrl: linkUrl(services, presentation, input.token),
 					code: await (await getSigner(env)).emailCode(input.id),
-					expiresAt: input.expiresAt,
 				},
 				idempotencyKey,
 			})

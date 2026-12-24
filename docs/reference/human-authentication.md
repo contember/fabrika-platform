@@ -211,8 +211,8 @@ remembered.
 The page never says which it was, and neither does the time it takes. Who the address belongs to is looked up after
 the answer. An administrator sees a message that could not be sent as `email_send_failed` in the sign-in log.
 
-An application words the message as `signIn` in its `mail` ([below](#language-and-the-application)); the text must place
-`{{actionUrl}}` and `{{code}}`, and the subject may not name the code, because a locked phone shows subjects.
+An application words the subject and an introduction as `signIn` in its `mail` ([below](#language-and-the-application)).
+The link, the code, how long they last and the advice to read the code to nobody are IAM's words, in every message.
 
 ### Limits
 
@@ -708,11 +708,14 @@ application's or the browser's language.
 An application may also word IAM's e-mails itself with `mail` in its vocabulary:
 per message (`invitation`, `enrollment`, `reset`, `signIn`) and language, a one-line
 subject and a plain text with `{{name}}` placeholders from a closed set per
-message. The text must place `{{actionUrl}}`, the link IAM builds, and a `signIn`
-text `{{code}}` too. IAM fills the
+message. The text must place `{{actionUrl}}`, the link IAM builds. IAM fills the
 placeholders, sends the text as filled, and builds the HTML part itself: the
 escaped text as paragraphs and its own button to the link. The checker refuses
 an unknown placeholder or a text without the link, and so does the reconcile.
+A `signIn` template differs: its text is an introduction of at most 1000
+characters before IAM's own link and code, it fills `{{displayName}}` alone, and
+it has no `html`. IAM leaves the introduction out where the application's name
+makes an address in it.
 IAM picks the template of the e-mail's language, the person's where it knows
 one, so an application that serves people of several languages words each of
 them. A message or a language without a template gets IAM's catalog wording.

@@ -80,6 +80,13 @@ the browser that asked. Both spend the same attempt, once.**
   comparison, so two right codes at the very moment of the day's last try end like two wrong ones: one is refused and
   the day is over.
 
+### The message
+
+IAM writes the link, the code, how long they last and the advice to read the code to nobody. An application words the
+subject and an introduction that stands before them (`signIn` in its `mail`), with its name in it and no address but
+a mailbox: the message has one link, IAM's. The contract build and IAM refuse an introduction with one, and a name that
+reads as an address leaves IAM's own words.
+
 ### One attempt, spent once
 
 The link and the code are two proofs of one row (`email_sign_in_attempts`). It is spent by one guarded `UPDATE` that a

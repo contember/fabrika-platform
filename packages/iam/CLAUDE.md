@@ -994,6 +994,10 @@ fails if that stops being true — it is the guard, not documentation of one.
   principal's lock. It ends an attempt just spent too, because its login may wait for a second factor or be on its way:
   `createMailSession` takes the same lock and opens a session only while the attempt stands. The row holds hashes only;
   the code is derived (`Signer.emailCode`), not stored. Maintenance deletes a row a day after it ended.
+- **AN APPLICATION'S `signIn` WORDING IS AN INTRODUCTION; THE LINK, THE CODE AND THEIR ADVICE ARE IAM'S** (ADR-0102,
+  `mailTemplateProblems` and `iamMessageTemplate` in `@fabrika/auth-core`). It fills `{{displayName}}` alone and holds
+  no address, and IAM asks again once the name is in it (`filledWordsNameAddress`): with one, the message is IAM's alone. A new
+  placeholder there must not be able to bring an address.
 - **THE ANSWER TO A SIGN-IN MAIL REQUEST KNOWS NOTHING OF THE ADDRESS** (`auth/email-sign-in.ts`). `handleStart` answers
   the same page, headers and cookies whatever happened, and issues the same statements before it for every address; the
   lookup, `bindPrincipal` and the mail run in `deliver`, a turn of the event loop after the answer. Never read the

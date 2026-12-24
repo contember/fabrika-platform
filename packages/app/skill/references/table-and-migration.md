@@ -65,8 +65,9 @@ export const vocabulary = defineVocabulary({
   either: only `{{appUrl}}`, with a path after it if you need one, and an e-mail address. Without `html` IAM writes
   the HTML part itself. Every message fills
   `{{displayName}}`, `{{recipient}}`, `{{actionUrl}}`, `{{appUrl}}` and `{{expiry}}`; an invitation also `{{inviterLabel}}`,
-  `{{companyLabel}}` and `{{message}}`. `signIn`, the message of an installation that signs people in by e-mail, also fills
-  `{{code}}`, eight digits the text and the `html` must hold and the subject must not. Another placeholder is refused. A message or language without a template is IAM's
+  `{{companyLabel}}` and `{{message}}`. Another placeholder is refused. `signIn`, the message of an installation that
+  signs people in by e-mail, is the exception: its `text` is an introduction of at most 1000 characters, IAM writes the
+  link and the code below it, and it fills `{{displayName}}` alone, without `html`. A message or language without a template is IAM's
   own wording.
 - An `html` beside `subject` and `text` is the message's own HTML body, in a closed subset: `<p>`, `<br>`, `<strong>`,
   `<b>`, `<em>`, `<i>`, `<u>`, `<span>`, `<div>`, `<h1>`–`<h3>`, `<ul>`, `<ol>`, `<li>`, `<blockquote>`, `<hr>` and
