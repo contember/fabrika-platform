@@ -130,11 +130,18 @@ const CLOUDFLARE_ACCOUNT_TOKEN = 'CLOUDFLARE_API_TOKEN'
 export const PLATFORM_CREDENTIAL_NAMES: readonly string[] = [CLOUDFLARE_ACCOUNT_TOKEN, 'CLOUDFLARE_ACCOUNT_ID', 'FABRIKA_IAM_PROVISIONING_KEY']
 
 /**
+ * The names `pipeline.build` never gets, inherited or handed: the platform's credentials, and on Postgres the secret that
+ * holds the environment's provisioning URL, which a local deploy reads from the operator's environment (ADR-0065 §10).
+ */
+export const withheldFromBuild = (database: Pick<CloudflarePostgresDatabase, 'provisioningSecret'> | null): readonly string[] =>
+	database === null ? PLATFORM_CREDENTIAL_NAMES : [...PLATFORM_CREDENTIAL_NAMES, database.provisioningSecret]
+
+/**
  * What the checkout's build step gets of the run's values, over what it inherits: the secrets and vars the checkout's
  * config declares and the managed environment, as the runner once handed them through the executor's environment. An
- * undeclared name a secret's author chose never reaches it, and no value replaces a platform credential name.
+ * undeclared name a secret's author chose never reaches it, and no value replaces a `withheld` name.
  */
-const buildEnvironment = (run: CloudflareDeployRun): Record<string, string> => {
+const buildEnvironment = (run: CloudflareDeployRun, withheld: readonly string[]): Record<string, string> => {
 	const env: Record<string, string> = {}
 	for (const [name, value] of Object.entries(run.secrets)) env[name] = value
 	for (const [name, value] of Object.entries(run.vars)) env[name] = value
@@ -142,7 +149,7 @@ const buildEnvironment = (run: CloudflareDeployRun): Record<string, string> => {
 		const value = managedValue(run.managedEnvironment, name)
 		if (value !== null) env[name] = value
 	}
-	for (const name of PLATFORM_CREDENTIAL_NAMES) delete env[name]
+	for (const name of withheld) delete env[name]
 	return env
 }
 
@@ -1237,12 +1244,13 @@ const runStep = async (spec: CloudflareStep, env: StepEnv): Promise<void> => {
 				run.log(`  [dry-run] would run build: \`${build}\` in ${dir}`)
 			} else if (build !== undefined) {
 				assertRunning(signal)
+				const withheld = withheldFromBuild(env.database?.declared ?? null)
 				const result = await cf.runCommand({
 					command: 'sh',
 					args: ['-c', build],
 					cwd: dir,
-					env: buildEnvironment(run),
-					omitEnv: PLATFORM_CREDENTIAL_NAMES,
+					env: buildEnvironment(run, withheld),
+					omitEnv: withheld,
 					signal,
 				})
 				if (result.exitCode !== 0) throw commandError(`build (\`${build}\`)`, result)

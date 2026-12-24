@@ -38,7 +38,7 @@ import {
 	readFrameworkPostgresMigrations,
 	writeFrameworkMigrations,
 } from './postgres-bundle'
-import { type CheckTarget, entryBuildEnvironment, PLATFORM_CREDENTIAL_NAMES, runChecks, workerDir } from './provider'
+import { type CheckTarget, entryBuildEnvironment, runChecks, withheldFromBuild, workerDir } from './provider'
 import type { BuildValues, RunnerApprovedAccess } from './runner-protocol'
 import { assetMounts, stageSpaAssets } from './spa-assets'
 
@@ -200,14 +200,14 @@ const committedMigrations = async (dir: string): Promise<Record<string, unknown>
 }
 
 /** What `pipeline.build` gets over the sandbox's environment: the declared vars and the public managed values. */
-const pipelineBuildEnvironment = (declaredVars: readonly string[], values: BuildValues): Record<string, string> => {
+const pipelineBuildEnvironment = (declaredVars: readonly string[], values: BuildValues, withheld: readonly string[]): Record<string, string> => {
 	const env = new Map<string, string>()
 	for (const name of declaredVars) {
 		const value = Object.hasOwn(values.vars, name) ? values.vars[name] : undefined
 		if (value !== undefined) env.set(name, value)
 	}
 	for (const [name, value] of Object.entries(values.managed)) env.set(name, value)
-	for (const name of PLATFORM_CREDENTIAL_NAMES) env.delete(name)
+	for (const name of withheld) env.delete(name)
 	return Object.fromEntries(env)
 }
 
@@ -248,12 +248,13 @@ export const buildCloudflareBundle = async (options: CloudflareBuildOptions): Pr
 		log(`  [dry-run] would run build: \`${build}\` in ${dir}`)
 	} else if (build !== undefined) {
 		log(`  build: \`${build}\``)
+		const withheld = withheldFromBuild(database)
 		const result = await cf.runCommand({
 			command: 'sh',
 			args: ['-c', build],
 			cwd: dir,
-			env: pipelineBuildEnvironment(config.pipeline?.vars ?? [], options.values),
-			omitEnv: PLATFORM_CREDENTIAL_NAMES,
+			env: pipelineBuildEnvironment(config.pipeline?.vars ?? [], options.values, withheld),
+			omitEnv: withheld,
 			signal,
 			...(options.output === undefined ? {} : { onOutput: options.output }),
 		})

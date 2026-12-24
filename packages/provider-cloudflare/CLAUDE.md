@@ -75,7 +75,8 @@ this one import.
   own value. Outside a runner they come from the environment. In a runner the checkout's `pipeline.build` runs in the
   build and gets the declared vars and the managed values that are not credentials (`buildValuesOf`), never a secret,
   never a managed credential, never an undeclared var. A local deploy's `pipeline.build` still gets the declared secrets
-  and vars and the managed values (`buildEnvironment`), never under a platform credential name.
+  and vars and the managed values (`buildEnvironment`), never under a platform credential name or the name of a Postgres
+  environment's provisioning secret, which it does not inherit either (`withheldFromBuild`).
 - **A contract application from framework 0.9 runs in its Durable Object; an older one keeps its stateless Worker**
   (ADR-0065, ADR-0062). The release gate is `runsInObject` (`src/contract-support.ts`), read from the release the
   application pins: `applicationRelease(ProviderEnvironment.access)` in `control.ts`, which also fills

@@ -21,6 +21,7 @@ import { Worker } from 'oblaka-iac'
 import { notesArtifact } from '../../../auth-core/src/__tests__/fixtures/notes-artifact'
 import type { CloudflareAppConfig, CloudflareCollaborators, CommandResult, CommandSpec } from '..'
 import { createCloudflareDeployer, defineApp, generateWranglerConfigs } from '..'
+import { defaultCloudflareCollaborators } from '../collaborators'
 import { PENDING_HYPERDRIVE_ID } from '../database'
 import { buildPlan } from '../plan'
 import { POSTGRES_DATABASE_SINCE } from '../postgres-gate'
@@ -274,6 +275,25 @@ describe('a Postgres environment deploys', () => {
 		// No command of the deploy carries the provisioning URL, in its argv or its environment.
 		expect(JSON.stringify(rec.commands)).not.toContain('vision-secret')
 		expect(rec.logs.join('\n')).not.toContain('vision-secret')
+	})
+
+	test('a local `pipeline.build` never gets the provisioning URL the deploy reads from the same environment', async () => {
+		process.env['DATABASE_URL'] = PROVISIONING
+		try {
+			const config = appConfig({ pipeline: { build: 'bun run build' } })
+			expect(failure(await deploy({ config, approved: false, secrets: { DATABASE_URL: PROVISIONING } }))).toBe('')
+			const build = rec.commands.find((spec) => spec.args.includes('bun run build'))
+			if (build === undefined) throw new Error('the deploy ran no build')
+			// What the real runner hands that command, over the environment this process holds.
+			const printed = await defaultCloudflareCollaborators.runCommand({ ...build, command: 'env', args: [] })
+			// Names and a boolean only, so a failure prints no value of the environment the suite runs in.
+			const names = printed.stdout.trim().split('\n').map((line) => line.slice(0, line.indexOf('=')))
+			expect(names).toContain('PATH')
+			expect(names).not.toContain('DATABASE_URL')
+			expect(printed.stdout.includes('vision-secret')).toBe(false)
+		} finally {
+			delete process.env['DATABASE_URL']
+		}
 	})
 
 	test('provisions a first environment with its marker and a reset runtime password, and a later one keeping it', async () => {
