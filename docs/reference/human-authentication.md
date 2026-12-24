@@ -45,6 +45,67 @@ fail-closed. Password login never self-provisions, so it does not consult the li
 Enabling an email sender does not enable password login, and enabling password
 login does not provision a credential for any user.
 
+## Admitting one organization's accounts
+
+The allowlist above reads the address only, and only for a person IAM does not know yet. An address does not say which
+organization an account belongs to: a Google account can be opened on a company's address outside its Workspace, and
+closing the Workspace account does not close that one. Providers that host many organizations therefore name it in a
+claim of its own and ask for that one to be checked: Google
+[`hd`](https://developers.google.com/identity/openid-connect/openid-connect#id_token-hd), Microsoft Entra ID `tid`.
+
+`OIDC_REQUIRED_CLAIMS` names the claims a sign-in must carry, as a JSON object from a top-level claim to its allowed
+value, or to a list of 1 to 20:
+
+| Value                                            | Who signs in                                      |
+| ------------------------------------------------ | ------------------------------------------------- |
+| `{"hd":"example.com"}`                           | accounts of the Google organization `example.com` |
+| `{"hd":["example.com","example.org"]}`           | accounts of either organization                   |
+| `{"tid":"11111111-2222-3333-4444-555555555555"}` | accounts of one Entra ID tenant                   |
+
+- IAM compares the claims of the id_token it verified, never the address or a parameter of the URL. The claim must be a
+  string equal to an allowed value, case included. Every claim named must match.
+- It holds for **every** OIDC sign-in: a new person, one IAM knows, an invited one and a bootstrap administrator. The
+  allowlist still decides who may self-provision.
+- An account without the claim, or with another value, gets a 403 that offers the same sign-in with another account.
+  `auth_log` records the reason `oidc_claim_mismatch`, without the claim's value, and the proxy's access log redacts the
+  `hd` parameter of the URLs on the way to the provider and back.
+- With `hd` required to be one value, IAM also sends it to the provider, which then offers that organization's accounts
+  first. That is a convenience, not the check. With several values it sends none.
+- Unset or empty, nothing is checked. Anything IAM cannot read stops its start (on Cloudflare the deploy): text that is
+  no JSON, an empty object, a value of another shape, and `sub`, `iss`, `aud`, `exp` or `email`, which IAM checks itself.
+
+Password sign-in is not affected; turn it off, or give nobody a password, where only the organization's accounts may
+sign in.
+
+**Sessions already open are not checked again.** They end at the cap below at the latest. To end one sooner, sign the
+person out in the console. A sign-in that waits for its second factor is no session yet: when the required
+claims changed since it proved its first factor, it is refused as expired and the person starts again.
+
+Where it is set:
+
+- **Cloudflare:** `FABRIKA_IAM_OIDC_REQUIRED_CLAIMS` in the environment of `platform init`, which writes it as a variable
+  of the account's GitHub Environment; the workflow passes it to IAM's deploy. An installation from before it needs two
+  steps, in this order: raise `fabrika.ref` to a release that reads the variable, because an older one ignores it, then
+  re-run `platform init` with that release's CLI and the variable set, because the older workflow does not pass it. Read
+  [what a re-run writes](release-process.md#deployment-boundary) first: it needs the installer env file. A later `init`
+  without the variable keeps what the Environment holds, and stops where an earlier run saved another value on the
+  operator's machine: name the claims for that run. To require none again, delete the variable from the Environment and
+  its line from the installer env file, and re-run the workflow.
+- **Zerops:** `platform install` takes the same variable. Later, set `OIDC_REQUIRED_CLAIMS` on the `iam` service and
+  restart it, as for the other `OIDC_*` names.
+- **AWS, Google Cloud, Azure:** `platform install` takes the same variable; the provider's guide says how to change how
+  people sign in later.
+
+On a Bun runtime the name is `OIDC_REQUIRED_CLAIMS`, without the prefix: IAM refuses to start with the prefixed one,
+because a check that is silently off would look like one that is on. A release from before this check ignores the
+variable, so after a rollback nothing checks the claims; where the provider can restrict its client to the organization
+as well (Google's "Internal" user type), keep that on.
+
+**To verify it**, sign in once with an account of the organization and once with a private account whose address the
+allowlist admits. The second must get the 403, and `auth_log` the reason `oidc_claim_mismatch`. A provider that refuses
+the private account itself, as Google does for an "Internal" client, never sends IAM its token, so that refusal says
+nothing about this check: verify it before the client is restricted, or on an installation whose client is not.
+
 ## How long an OIDC login lasts
 
 An organization blocks a person at its identity provider, so IAM asks the provider

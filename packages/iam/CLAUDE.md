@@ -975,6 +975,15 @@ fails if that stops being true — it is the guard, not documentation of one.
   `OIDC_ISSUER`/`OIDC_CLIENT_ID`/`OIDC_CLIENT_SECRET` whenever the method is enabled. The Bun path
   always did; the Worker substituted empty strings and served a method that could only fail at the
   redirect. Refusing to boot beats booting misconfigured — so a local `wrangler dev` is password-only.
+- **`OIDC_REQUIRED_CLAIMS` IS CHECKED ON THE VERIFIED id_token, BEFORE ANYTHING ASKS WHO IT IS.** `verifyIdToken` answers
+  `claim_mismatch` for a missing, other or non-string claim, and the callback refuses it (`oidc_claim_mismatch`, 403,
+  `wrongAccountPage`) before the principal lookup, so no known person, invitation, bootstrap admin or allowlisted address
+  goes around it. Never compare the address, and never log a claim's value. `hd` on the authorization URL is a hint for
+  one required value and checks nothing. `parseOidcRequiredClaims` lives in `@fabrika/auth-core`, so the installers
+  refuse what IAM would refuse; it is parsed with OIDC off too. The second-factor cookie holds a digest
+  of the rule the token met (`claimRule`), and a changed rule ends the held sign-in as expired, so the five minutes of the
+  code form do not go around a rule set meanwhile. The deploy var is `FABRIKA_IAM_OIDC_REQUIRED_CLAIMS` on
+  Cloudflare; the Bun runtime reads the unprefixed name and refuses to start with the prefixed one.
 - **IAM IS THE OAUTH 2.1 AUTHORIZATION SERVER FOR MCP CLIENTS, AND ONLY FOR REGISTERED ONES (ADR-0049).**
   `OAUTH_CONFIG` (on Bun the deploy var `FABRIKA_IAM_OAUTH_CONFIG`; on Cloudflare computed by `fabrika.config.ts` from
   the console's origin and hosts, with the console's `/mcp` while `FABRIKA_PLATFORM_MCP_AUTHORING` is on, checked with `parseOAuthConfig` at deploy; unset = every OAuth path 404s, malformed

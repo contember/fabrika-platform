@@ -696,6 +696,13 @@ describe('the IAM Worker environment', () => {
 		expect(() => worker.getJwks()).toThrow(/ENVIRONMENT=local is refused/)
 	})
 
+	test('refuses to serve under required claims it cannot read, or that name a claim it checks on its own', () => {
+		for (const raw of ['{hd: example.com}', '{}', '{"iss":"https://idp.test"}', '{"hd":[]}']) {
+			const worker = makeEntrypoint(makeCtx(), { ...makeEnv(freshDb()), OIDC_REQUIRED_CLAIMS: raw })
+			expect(() => worker.getJwks()).toThrow('OIDC_REQUIRED_CLAIMS')
+		}
+	})
+
 	test('still serves a genuinely local Worker — `wrangler dev` issues on localhost', async () => {
 		const worker = makeEntrypoint(makeCtx(), { ...makeEnv(freshDb()), ISSUER: 'http://localhost:18191' })
 
