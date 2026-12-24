@@ -176,7 +176,7 @@ export type Decision =
 	 * session: `session` is host-only on this app's host, and `location` is where IAM said the browser
 	 * was going — read from the code server-side, never from the request.
 	 */
-	| { outcome: 'handoff'; status: 302; location: string; session: string; expiresAt: number; handoffState: string }
+	| { outcome: 'handoff'; status: 302; location: string; session: string; expiresAt: number; ephemeral: boolean; handoffState: string }
 	/**
 	 * A same-origin sign-out (ADR-0067 §5): the app session cookie is cleared and the browser goes to IAM's release,
 	 * which returns it to `location`'s own redirect on this app's origin. The account switch goes to IAM's sign-out
@@ -736,7 +736,15 @@ export class Authorizer {
 		if (!result.ok || !returnsToHost(resolved.app, request.url, result.returnUrl)) {
 			return { outcome: 'deny', status: 403, reason: 'invalid_session', clearHandoffState: state }
 		}
-		return { outcome: 'handoff', status: 302, location: result.returnUrl, session: result.session, expiresAt: result.expiresAt, handoffState: state }
+		return {
+			outcome: 'handoff',
+			status: 302,
+			location: result.returnUrl,
+			session: result.session,
+			expiresAt: result.expiresAt,
+			ephemeral: result.ephemeral === true,
+			handoffState: state,
+		}
 	}
 
 	/**

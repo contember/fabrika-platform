@@ -8,6 +8,7 @@ const ACTION_LABELS = new Map<string, string>([
 	['iam.admin.access', 'Administration request'],
 	['iam.principal.invite', 'Account created by an administrator'],
 	['iam.principal.create', 'Account created'],
+	['iam.principal.activate', 'First sign-in by e-mail'],
 	['iam.principal.bootstrap', 'Bootstrap account created'],
 	['iam.principal.claim', 'Organization identity linked'],
 	['iam.principal.refresh', 'Identity updated from the organization'],

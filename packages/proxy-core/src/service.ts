@@ -339,7 +339,8 @@ function isDownload(resolved: ResolvedApp, forwarded: ForwardedRequest): boolean
  * potentially trustworthy.
  */
 function handoffResponse(decision: Extract<Decision, { outcome: 'handoff' }>): Response {
-	const maxAge = Math.max(0, decision.expiresAt - Math.floor(Date.now() / 1000))
+	// A sign-in on somebody else's computer: no `Max-Age`, so the browser drops the session when it closes.
+	const maxAge = decision.ephemeral ? null : Math.max(0, decision.expiresAt - Math.floor(Date.now() / 1000))
 	const headers = new Headers({ location: decision.location, 'cache-control': 'no-store' })
 	headers.append('set-cookie', secureCookie(SESSION_COOKIE, decision.session, maxAge))
 	headers.append('set-cookie', clearHandoffCookie(decision.handoffState))
@@ -447,8 +448,8 @@ function clearHandoffCookie(state: string): string {
 	return secureCookie(name, '', 0)
 }
 
-function secureCookie(name: string, value: string, maxAge: number): string {
-	return [`${name}=${value}`, 'Path=/', `Max-Age=${maxAge}`, 'HttpOnly', 'SameSite=Lax', 'Secure'].join('; ')
+function secureCookie(name: string, value: string, maxAge: number | null): string {
+	return [`${name}=${value}`, 'Path=/', ...(maxAge === null ? [] : [`Max-Age=${maxAge}`]), 'HttpOnly', 'SameSite=Lax', 'Secure'].join('; ')
 }
 
 const DENY_TEXT: Record<Extract<Decision, { outcome: 'deny' }>['status'], string> = {
