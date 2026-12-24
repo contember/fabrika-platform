@@ -515,6 +515,20 @@ describe('a connection of the Hyperdrive engine, without a server', () => {
 		expect(await promptly(waiting)).toMatchObject({ sqlState: '08006' })
 	})
 
+	test('the reason a connection did not open reaches every reservation that waits for one, and every later one', async () => {
+		const options: ConnectionHooks = {}
+		const connections = connectionsOf(options)
+		let refuse: (error: Error) => void = () => undefined
+		const opening = connections.reserve({ reserve: () => new Promise<never>((_, reject) => void (refuse = reject)) })
+		const waiting = connections.reserve({ reserve: () => new Promise<never>(() => undefined) })
+		const refused = Promise.all([opening, waiting].map((reservation) => promptly(refusal(reservation))))
+		options.onclose?.(1)
+		refuse(Object.assign(new Error('password authentication failed'), { errno: '28P01' }))
+		expect(await refused).toMatchObject([{ sqlState: '28P01' }, { sqlState: '28P01' }])
+		const later = connections.reserve({ reserve: () => new Promise<never>(() => undefined) })
+		expect(await promptly(refusal(later))).toMatchObject({ sqlState: '28P01' })
+	})
+
 	test("the socket's own error, before its close, is the lost connection, which is not given back", async () => {
 		let released = 0
 		const options: ConnectionHooks = {}

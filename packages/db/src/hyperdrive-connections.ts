@@ -104,7 +104,8 @@ export class ClientConnections {
 	readonly #held = new Map<number, Reservation<Releasable>>()
 	/** The rejections of the reservations the pool has not served. */
 	readonly #waiting = new Set<(error: DatabaseError) => void>()
-	#lost = false
+	/** Why the client is not used again: a lost connection, or what refused the one it was opening. */
+	#lost: DatabaseError | null = null
 
 	constructor(options: ConnectionHooks) {
 		const { debug, onclose } = options
@@ -122,7 +123,7 @@ export class ClientConnections {
 
 	/** A connection of `client`'s pool; rejects once the client lost one. */
 	reserve<C extends Releasable>(client: { reserve(): Promise<C> }): Promise<Reservation<C>> {
-		if (this.#lost) return Promise.reject(new ConnectionLostError())
+		if (this.#lost !== null) return Promise.reject(this.#lost)
 		return new Promise((resolve, reject) => {
 			this.#waiting.add(reject)
 			client.reserve().then((connection) => {
@@ -130,7 +131,10 @@ export class ClientConnections {
 				else connection.release()
 			}, (error: unknown) => {
 				this.#waiting.delete(reject)
-				reject(databaseError(error))
+				const refused = databaseError(error)
+				// postgres.js gives the server's refusal to the first reservation alone; the others report it too.
+				if (this.#lost instanceof ConnectionLostError) this.#lost = refused
+				reject(refused)
 			})
 		})
 	}
@@ -147,11 +151,15 @@ export class ClientConnections {
 		// An idle connection: postgres.js opens another when it needs one. While a reservation waits none is idle, so an
 		// unheld one that closes then was being opened.
 		if (holder === undefined && this.#waiting.size === 0) return
-		this.#lost = true
+		const lost = this.#lost ?? new ConnectionLostError()
+		this.#lost = lost
 		this.#held.delete(connection)
 		holder?.lose()
-		for (const reject of this.#waiting) reject(new ConnectionLostError())
-		this.#waiting.clear()
+		// A connection that did not open closes before postgres.js rejects with the reason: the waiting ones let it come first.
+		setTimeout(() => {
+			for (const reject of this.#waiting) reject(this.#lost ?? lost)
+			this.#waiting.clear()
+		}, 0)
 	}
 }
 
