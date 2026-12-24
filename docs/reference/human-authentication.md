@@ -96,6 +96,13 @@ Where it is set:
 - **AWS, Google Cloud, Azure:** `platform install` takes the same variable; the provider's guide says how to change how
   people sign in later.
 
+**No run takes the claims away by leaving the variable out.** On Google Cloud, where `install` runs again to change the
+installation's choices, and on Azure, where it goes on with an install that stopped before its services, a run that names
+none is refused, `--yes` or not, until `--remove-oidc-required-claims` says that they go. On AWS an install that stopped
+keeps the claims its first run wrote, also when a later run names others; change or delete the parameter by hand and run
+`platform upgrade`. On Zerops `install` runs once, and no later command writes or removes the variable. Cloudflare's
+`init` keeps what the Environment holds, as above.
+
 On a Bun runtime the name is `OIDC_REQUIRED_CLAIMS`, without the prefix: IAM refuses to start with the prefixed one,
 because a check that is silently off would look like one that is on. A release from before this check ignores the
 variable, so after a rollback nothing checks the claims; where the provider can restrict its client to the organization

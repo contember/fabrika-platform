@@ -50,6 +50,8 @@ anything, and ask once before they change something; --yes answers yes for a run
 An install alone also takes --auth-methods=<oidc|password|oidc,password> (password unless named), --oidc-issuer and
 --oidc-client-id with FABRIKA_IAM_OIDC_CLIENT_SECRET (and FABRIKA_IAM_OIDC_REQUIRED_CLAIMS, optional) in the environment, and --email-provider, --email-from and
 --email-from-name with the provider's own variables. An upgrade keeps all of these, the hosts and the environment's name.
+An install run over an earlier one that required claims is refused when it names none, --yes or not;
+--remove-oidc-required-claims says that they go.
 
 \`admin\` registers the console and IAM's own vocabulary with the installation's IAM, as \`install\` and \`upgrade\` do too
 once the hosts have their certificates, and admits the first administrator. It asks nothing, and a second run admits

@@ -91,7 +91,11 @@ describe("the installation's credentials", () => {
 	test('an install over a document changes the choices and makes no credential again', async () => {
 		const { secrets, versions } = fakeSecrets()
 		const first = await settle(secrets, { choices })
-		const second = await settle(secrets, { choices: { ...choices, mcp: true, email: { kind: 'none' }, authentication: { passwordEnabled: true } } })
+		const fewer: GcpInstallationChoices = { ...choices, mcp: true, email: { kind: 'none' }, authentication: { passwordEnabled: true } }
+		// Claims another run required since this one looked are not taken away by accident.
+		await expect(settle(secrets, { choices: fewer })).rejects.toThrow('another run named the claims a sign-in must carry meanwhile')
+		expect(versions).toHaveLength(1)
+		const second = await settle(secrets, { choices: fewer, removesRequiredClaims: true })
 		expect(second.generated).toEqual(first.generated)
 		expect(versions).toHaveLength(2)
 		// The newest choices, however far behind `latest` is.

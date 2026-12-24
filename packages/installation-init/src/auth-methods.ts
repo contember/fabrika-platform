@@ -18,6 +18,9 @@ export const OIDC_CLIENT_SECRET_INPUT = 'FABRIKA_IAM_OIDC_CLIENT_SECRET'
 /** Optional JSON (`parseOidcRequiredClaims`), so environment only as well: no shell has to quote it on a command line. */
 export const OIDC_REQUIRED_CLAIMS_INPUT = 'FABRIKA_IAM_OIDC_REQUIRED_CLAIMS'
 
+/** Bare: this install takes away the claims an earlier run of it required. */
+export const REMOVE_OIDC_REQUIRED_CLAIMS_FLAG = '--remove-oidc-required-claims'
+
 const OIDC_ENABLED_VARIABLE = 'FABRIKA_IAM_OIDC_ENABLED'
 const PASSWORD_ENABLED_VARIABLE = 'FABRIKA_IAM_PASSWORD_ENABLED'
 
@@ -97,6 +100,33 @@ export const readRequiredClaims = (env: CommandEnv): { readonly requiredClaims?:
 	parseOidcRequiredClaims(given, OIDC_REQUIRED_CLAIMS_INPUT)
 	if (given === undefined || given === '') return {}
 	return { requiredClaims: JSON.stringify(JSON.parse(given)).replaceAll("'", '\\u0027') }
+}
+
+/** Whether the operator said that this install takes the required claims away. */
+export const readRequiredClaimsRemoval = (argv: readonly string[], env: CommandEnv): { readonly removesRequiredClaims?: true } => {
+	if (!argv.includes(REMOVE_OIDC_REQUIRED_CLAIMS_FLAG)) return {}
+	if (readRequiredClaims(env).requiredClaims !== undefined) {
+		throw new Error(`${REMOVE_OIDC_REQUIRED_CLAIMS_FLAG} was given, but ${OIDC_REQUIRED_CLAIMS_INPUT} names claims to require`)
+	}
+	return { removesRequiredClaims: true }
+}
+
+/**
+ * Refuses an install whose choices would replace an earlier run's and take away the claims that run required (`held`)
+ * without the operator saying so: a variable forgotten and one left out on purpose look the same, and IAM would admit
+ * accounts of every organization. An install that leaves OIDC out is refused too, because the next one that turns it on
+ * would find no claims to miss.
+ */
+export const checkRequiredClaimsKept = (
+	held: string | undefined,
+	authentication: InstallationAuthentication,
+	removesRequiredClaims = false,
+): void => {
+	if (held === undefined || held === '' || removesRequiredClaims || authentication.oidc?.requiredClaims !== undefined) return
+	throw new Error(
+		'the installation requires claims of every OIDC sign-in, and this run would take them away: '
+			+ `name them in ${OIDC_REQUIRED_CLAIMS_INPUT}, with oidc among ${AUTH_METHODS_FLAG}, or give ${REMOVE_OIDC_REQUIRED_CLAIMS_FLAG}`,
+	)
 }
 
 /**

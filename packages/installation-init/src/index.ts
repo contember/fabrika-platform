@@ -13,6 +13,7 @@ export {
 	AUTH_METHODS_FLAG,
 	type AuthMethods,
 	checkedOidcIssuer,
+	checkRequiredClaimsKept,
 	OIDC_CLIENT_ID_FLAG,
 	OIDC_CLIENT_ID_INPUT,
 	OIDC_CLIENT_SECRET_INPUT,
@@ -23,7 +24,9 @@ export {
 	readAuthMethods,
 	readInstallationAuthentication,
 	readRequiredClaims,
+	readRequiredClaimsRemoval,
 	refuseFlags,
+	REMOVE_OIDC_REQUIRED_CLAIMS_FLAG,
 } from './auth-methods'
 export { CHECKOUT_FLAG, sidecarCheckoutDir } from './checkout'
 export { type Confirmations, confirmations, UNATTENDED_FLAG } from './confirmations'

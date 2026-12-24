@@ -69,6 +69,10 @@ describe('the arguments', () => {
 		expect(parsed.operation).toMatchObject({
 			choices: { mcp: true, authentication: { passwordEnabled: false, oidc: { clientSecret: 'oidc-secret', requiredClaims: '{"hd":"example.com"}' } } },
 		})
+		const removal = '--remove-oidc-required-claims'
+		expect(parseGcpPlatformArgs('install', [...INSTALL, removal], {}).operation).toMatchObject({ kind: 'install', removesRequiredClaims: true })
+		expect(() => parseGcpPlatformArgs('install', [...INSTALL, `${removal}=yes`], {})).toThrow(`\`${removal}\` is not an argument`)
+		expect(() => parseGcpPlatformArgs('upgrade', [...BOTH, removal], {})).toThrow('is not an argument of this command')
 	})
 
 	test('an upgrade names MCP authoring or nothing, and refuses what it would not change', () => {
@@ -235,6 +239,13 @@ describe('a run', () => {
 		expect(lines.join('\n')).toContain('has its credentials already')
 		// And by which sign-in and mail, so a flag left out is seen.
 		expect(lines).toContain('gcp: sign-in by password; mail: none')
+		const sso = [...INSTALL, '--auth-methods=oidc', '--oidc-issuer=https://sso.example.com', '--oidc-client-id=fabrika']
+		for (const [claims, shown] of [[undefined, 'no required claims'], ['{"hd":"example.com"}', '{"hd":"example.com"}']] as const) {
+			const env = { FABRIKA_IAM_OIDC_CLIENT_SECRET: 'oidc-secret', FABRIKA_IAM_OIDC_REQUIRED_CLAIMS: claims }
+			await run('install', { options: parseGcpPlatformArgs('install', sso, env) })
+			expect(lines).toContain(`gcp: sign-in by oidc with ${shown}; mail: none`)
+		}
+		expect(lines.join('\n')).not.toContain('oidc-secret')
 	})
 
 	test('says why a sign-in was lost while it ran, once, though the clients say only that they had none', async () => {

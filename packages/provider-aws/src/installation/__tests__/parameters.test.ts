@@ -198,6 +198,11 @@ describe("each platform task's parameters", () => {
 		const { variables: names } = await writeAwsParameters(input(secrets, []))
 		expect(store.get(name)).toBe(claims)
 		expect(names.iam).toContain('OIDC_REQUIRED_CLAIMS')
+		// An install that stopped and is run again without them keeps them: nothing takes them away but a hand.
+		const without = { passwordEnabled: false, oidc } as const
+		const again = await writeAwsParameters({ ...input(secrets, []), bringUp: { authentication: without, email: { kind: 'none' } } })
+		expect(store.get(name)).toBe(claims)
+		expect(again.variables.iam).toContain('OIDC_REQUIRED_CLAIMS')
 	})
 
 	test("the proxy's secret for IAM is one value on both, and the manifest's OAuth reaches IAM and Operations", async () => {
