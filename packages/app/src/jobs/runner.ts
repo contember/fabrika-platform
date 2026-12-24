@@ -1121,6 +1121,9 @@ async function runLeased(
 		}
 		if (acquisition === 'wait') {
 			await surveil(job, context)
+			if (isStopped(control)) {
+				return { status: 'skipped' }
+			}
 			fence = await leases.acquire(job.name, attemptId(), job.timeoutMs, leaseMs)
 		} else {
 			fence = await leases.tryAcquire(job.name, attemptId(), job.timeoutMs, leaseMs)
@@ -1268,10 +1271,10 @@ async function runFrameworkJob(
 	try {
 		if (fence === null) {
 			await leases.register(bound.name)
+			await surveil(bound, context)
 			if (isStopped(control)) {
 				return { status: 'skipped' }
 			}
-			await surveil(bound, context)
 			fence = await leases.acquire(bound.name, attemptId(), bound.job.timeoutMs, bound.job.timeoutMs + LEASE_GRACE_MS)
 		}
 	} catch {

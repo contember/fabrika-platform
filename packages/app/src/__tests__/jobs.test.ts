@@ -495,6 +495,23 @@ describe.skipIf(!hasPostgres)('the job runner on Postgres', () => {
 		}])
 	})
 
+	test('a run stopped while it looks for missed runs takes no lease', async () => {
+		const { reports, reporter } = recorder()
+		await boot(passing).jobs.run('purge', { reporter })
+		await setLease('purge', `last_succeeded_at = now() - interval '3 days'`)
+		const stop = new AbortController()
+		const stopping = {
+			report: (report: OperationsReport) => {
+				stop.abort()
+				return reporter.report(report)
+			},
+		}
+		const { result, lines } = await logged(() => boot(passing).jobs.run('purge', { reporter: stopping, signal: stop.signal }))
+		expect(result).toEqual({ status: 'skipped' })
+		expect(lines.filter((line) => line.includes('lease'))).toEqual([])
+		expect(kinds(reports)).toEqual([['JobMissed', null]])
+	})
+
 	test('concurrent invocations that all skip claim one missed-run report', async () => {
 		await seedNote('expired')
 		const held = gate()
