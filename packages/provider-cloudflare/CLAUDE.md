@@ -124,6 +124,13 @@ this one import.
   (`servesServices: false`); the local composition always binds the object and says once that the service does not
   start locally: `FabrikaService` starts a container only where the intercepts exist, and Lopata's ignores
   `enableInternet`.
+- **Every application's Worker binds the hub of its live connections** (ADR-0105). From `servesLive` (`LIVE_SINCE` in the
+  import-free `src/live-gate.ts`) `withApplicationRuntime` binds `FABRIKA_LIVE` to `FabrikaLiveObject` third, so its
+  migration is `v0003`, whether or not the contract declares `realtime`: a class that came and went with the contract
+  would renumber the ones after it. `assertLiveRuntime` (`src/bounds.ts`) refuses any other binding or migration of the
+  class, and both below the gate. A hub nobody calls is never created and costs nothing. `liveHub` on the control
+  provider answers `servesLive`, and only then does Control hand over `FABRIKA_LIVE_KEYS`. The door is one-way like the
+  services' one, and `assertClassesKept` (`src/service-ownership.ts`) reads both from the script's `migration_tag`.
 - **Two kinds of release gate** (`src/contract-support.ts`). `releaseAtLeast` counts a prerelease as its minor:
   `runsInObject`, `pinsGeneratedEntry` and `servesOps` hold from every 0.9.0 prerelease. `releaseFrom` compares the whole
   version in semver precedence: `servesDataOperations` (the barrier's `state` and `migrate`, the backups, the migration
@@ -148,6 +155,7 @@ this one import.
   `release:validate` refuses a release at or above that gate whose framework source lacks that boot.
   `servesServices` holds from `SERVICES_SINCE` (`0.9.0-dev.91`, in the import-free `src/service-gate.ts`), and
   `release:validate` likewise refuses a release at or above it whose framework source lacks the service classes.
+  `servesLive` holds from `LIVE_SINCE` under the same rule, for `FabrikaLiveObject`.
 - **An application may keep its data in Postgres through Hyperdrive instead of its Durable Object's SQLite**
   (`database: { kind: 'postgres', provisioningSecret }` in `defineApp`, `configDatabase` in `src/authoring.ts`; the
   provisioning secret is the deploy's alone and is refused in `pipeline.secrets` or `pipeline.vars`). Control records

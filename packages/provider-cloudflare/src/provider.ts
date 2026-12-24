@@ -3,6 +3,8 @@ import {
 	CLOUDFLARE_APPLICATION_CLASS,
 	CLOUDFLARE_DATABASE_BINDING,
 	CLOUDFLARE_FILES_BINDING,
+	CLOUDFLARE_LIVE_BINDING,
+	CLOUDFLARE_LIVE_CLASS,
 	CLOUDFLARE_SERVICE_BINDING,
 	CLOUDFLARE_VERSION_BINDING,
 	type ContractCheck,
@@ -86,6 +88,7 @@ import {
 	recordsMigrationBookmark,
 	runsInObject,
 	servesAlarms,
+	servesLive,
 	servesOps,
 	servesPostgresDatabase,
 	servesRawSql,
@@ -116,7 +119,7 @@ import { assertResourcesOwned } from './resource-ownership'
 import { CHECKOUT_INSTALL_ARGS, type LocationHint, type RunnerApprovedAccess, workerTraces } from './runner-protocol'
 import { defaultReconcileSchema } from './schema'
 import { serviceContainerName, ServiceObjectBinding, serviceRuntime } from './service-container'
-import { assertServiceClassKept, assertServiceContainerOwned, deleteOwnServiceContainer, type ServiceContainerTarget } from './service-ownership'
+import { assertClassesKept, assertServiceContainerOwned, deleteOwnServiceContainer, type ServiceContainerTarget } from './service-ownership'
 import { type AssetMount, assetMounts, SPA_ASSETS, SPA_ASSETS_DIRECTORY, stageSpaAssets } from './spa-assets'
 import { postgresServerDirectories, THROWAWAY_POSTGRES_MAJOR, type ThrowawayPostgresOptions, withThrowawayPostgres } from './throwaway-postgres'
 import { assertWorkersOwned } from './worker-ownership'
@@ -213,6 +216,7 @@ const PLATFORM_BINDINGS: ReadonlySet<string> = new Set([
 	CLOUDFLARE_APPLICATION_BINDING,
 	CLOUDFLARE_FILES_BINDING,
 	CLOUDFLARE_SERVICE_BINDING,
+	CLOUDFLARE_LIVE_BINDING,
 	CLOUDFLARE_VERSION_BINDING,
 	CLOUDFLARE_DATABASE_BINDING,
 ])
@@ -332,12 +336,14 @@ const applicationRuntime = (
 	alarms: boolean,
 	version: boolean,
 	services: boolean,
+	live: boolean,
 ): ApplicationRuntime => ({
 	filesBucket: runFilesBucket(run),
 	crons: needsMinuteTick(contract) ? [alarms ? repairTick(run) : MINUTE_TICK] : [],
 	entry,
 	version,
 	service: services ? serviceRuntime(contract, remoteName(runRemoteEnv(run), serviceContainerName(run.appId))) : null,
+	live,
 })
 
 /** Where the check step works: the application directory, beside its config and contract, and the config it reads. */
@@ -729,6 +735,8 @@ const withApplicationRuntime = (
 			[CLOUDFLARE_APPLICATION_BINDING]: new DurableObject({ name: `${run.appId}-application`, className: CLOUDFLARE_APPLICATION_CLASS }),
 			// Second, so oblaka numbers its migration `v0002` (ADR-0097 §5).
 			...(runtime.service === null ? {} : { [CLOUDFLARE_SERVICE_BINDING]: new ServiceObjectBinding(runtime.service) }),
+			// Third, so `v0003` (ADR-0105).
+			...(runtime.live ? { [CLOUDFLARE_LIVE_BINDING]: new DurableObject({ name: CLOUDFLARE_LIVE_CLASS, className: CLOUDFLARE_LIVE_CLASS }) } : {}),
 			...application.options.bindings,
 			[CLOUDFLARE_FILES_BINDING]: filesBucketBinding(run),
 			...(runtime.version ? { [CLOUDFLARE_VERSION_BINDING]: new VersionMetadata() } : {}),
@@ -1099,25 +1107,25 @@ const serviceTarget = (env: StepEnv): ServiceContainerTarget => ({
 })
 
 /**
- * Before any upload: a release below the services gate does not replace a Worker that already carries the service's
- * class, and a declared service takes no container application of its name that another namespace holds (ADR-0097 §7).
+ * Before any upload: a release below a gate does not replace a Worker that already carries the class the gate's release
+ * added, and a declared service takes no container application of its name that another namespace holds (ADR-0097 §7).
  */
-const assertServiceAccount = async (env: StepEnv): Promise<void> => {
+const assertAccountTakesRelease = async (env: StepEnv): Promise<void> => {
 	const { run, bounds } = env
 	const service = bounds.application?.service ?? null
+	const live = bounds.application?.live ?? false
 	const target = serviceTarget(env)
 	if (run.dryRun) {
-		run.log(
-			service !== null && service.container !== null
-				? `  [dry-run] would check that no other namespace holds the container application ${target.container}`
-				: `  [dry-run] would check that ${target.script} does not carry the private service's class already`,
-		)
+		if (!live) run.log(`  [dry-run] would check that ${target.script} does not already carry a class of a later release`)
+		if (service !== null && service.container !== null) {
+			run.log(`  [dry-run] would check that no other namespace holds the container application ${target.container}`)
+		}
 		return
 	}
 	assertRunning(run.signal)
 	const api = { accountId: env.credentials.accountId, apiToken: env.credentials.apiToken, fetch: env.cf.cloudflareApi }
-	if (service === null) await assertServiceClassKept(api, target.script, run.signal)
-	else if (service.container !== null) await assertServiceContainerOwned(api, target, run.signal)
+	if (!live) await assertClassesKept(api, target.script, service === null ? 1 : 2, run.signal)
+	if (service !== null && service.container !== null) await assertServiceContainerOwned(api, target, run.signal)
 }
 
 /**
@@ -1298,7 +1306,7 @@ const runStep = async (spec: CloudflareStep, env: StepEnv): Promise<void> => {
 			// Fabrika, and no hostname another Worker or a DNS record holds.
 			if (env.platformResources === 'refuse') {
 				await assertOwnedWorkersAndResources(env, stateNamespace(config, run))
-				await assertServiceAccount(env)
+				await assertAccountTakesRelease(env)
 				await assertOwnedDomain(env)
 			}
 			assertRunning(signal)
@@ -1725,11 +1733,12 @@ export const createCloudflareDeployer = (options: CloudflareDeployerOptions) => 
 	const alarms = release !== undefined && servesAlarms(release)
 	const version = release !== undefined && recordsMigrationBookmark(release)
 	const services = release !== undefined && servesServices(release)
+	const live = release !== undefined && servesLive(release)
 	const databaseRuntime: DatabaseRuntime | null = database === null
 		? null
 		: { name: hyperdriveConfigName(namePrefixOf(run), { app: run.appId, env: run.env }), hyperdrive: { id: null } }
 	const runtime = platformResources === 'refuse' && contract !== null && objectRuntime
-		? { ...applicationRuntime(run, contract, entry, alarms, version, services), database: databaseRuntime }
+		? { ...applicationRuntime(run, contract, entry, alarms, version, services, live), database: databaseRuntime }
 		: null
 	const managed = withManagedEnvironment(loaded.config, proxied, run, contractEnvironment(run.managedEnvironment, served))
 	const identified = platformResources === 'refuse'
@@ -1954,6 +1963,6 @@ export const composeLocalApplication = (options: LocalApplicationOptions): Worke
 			'composeLocalApplication: the contract serves SPA files; stage them first with `await stageLocalAssets(contract, <application root>)` and pass its result as `assets`',
 		)
 	}
-	const runtime = applicationRuntime(target, contract, null, true, false, true)
+	const runtime = applicationRuntime(target, contract, null, true, false, true, true)
 	return withManifestVariable(withApplicationRuntime(connected, target, runtime, false, spaAssets))
 }

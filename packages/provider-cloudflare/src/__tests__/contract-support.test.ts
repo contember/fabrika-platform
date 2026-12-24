@@ -11,10 +11,12 @@ import {
 	runsInObject,
 	servesAlarms,
 	servesDataOperations,
+	servesLive,
 	servesOps,
 	servesRawSql,
 	servesServices,
 } from '../contract-support'
+import { LIVE_SINCE } from '../live-gate'
 import { SERVICES_SINCE } from '../service-gate'
 import { PUBLISHED_PRERELEASES } from './published-prereleases'
 
@@ -155,6 +157,22 @@ describe("the gates read the application's pin (applicationRelease), never the n
 		expect(applicationRelease({ checker: '0.8.4' })).toBe('0.8.0-0')
 		expect(minorGates('0.8.0-0')).toEqual([false, false, false])
 	})
+})
+
+describe('servesLive (ADR-0105)', () => {
+	const cases: ReadonlyArray<readonly [string, boolean]> = [
+		[LIVE_SINCE, true],
+		['0.9.0', true],
+		['0.9.0-dev.113', false],
+		[SERVICES_SINCE, false],
+		['0.9.0-0', false],
+		...PUBLISHED_PRERELEASES.map((release): readonly [string, boolean] => [release, false]),
+	]
+	for (const [release, expected] of cases) {
+		test(`${release} ${expected ? 'has' : 'has no'} hub of live connections`, () => {
+			expect(servesLive(release)).toBe(expected)
+		})
+	}
 })
 
 describe('servesServices (ADR-0097)', () => {

@@ -174,6 +174,8 @@ describe('Cloudflare control provider', () => {
 		expect(provider.migrationBookmark?.({ ...APPROVED, checker: '0.9.1', framework: '0.9.0-dev.5' })).toBe(false)
 		expect(provider.migrationBookmark?.({ ...APPROVED, checker: '0.8.2', framework: '0.8.2' })).toBe(false)
 		expect(provider.migrationBookmark?.(unpinned)).toBe(false)
+		// The keys of the live connections go only to a Worker that has their hub (ADR-0105).
+		expect([APPROVED, { ...APPROVED, framework: '0.9.0-dev.113' }, unpinned].map((access) => provider.liveHub?.(access))).toEqual([true, false, false])
 		const digests = `sha256:${'a'.repeat(64)}`
 		// A plain var lives in the generated config, so a deploy after a downgrade, which hands `null`, leaves it out.
 		expect(splitManagedEnvironment(parseManagedEnvironment({ FABRIKA_OPS_KEY_DIGESTS: digests }))).toEqual({
