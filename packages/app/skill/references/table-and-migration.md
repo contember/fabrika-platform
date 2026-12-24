@@ -60,7 +60,9 @@ export const vocabulary = defineVocabulary({
 - `mail` beside them words IAM's e-mails in the application's own way: per message (`invitation`, `enrollment`,
   `reset`) and language, a one-line `subject` and a plain `text` with `{{name}}` placeholders, for example
   `mail: { reset: { cs: { subject: 'Nové heslo do {{displayName}}', text: 'Heslo si nastavíte zde:\n{{actionUrl}}' } } }`.
-  The text must hold `{{actionUrl}}`, the one-time link IAM builds, and the subject must not. Without `html` IAM writes
+  The text must hold `{{actionUrl}}`, the one-time link IAM builds, and the subject must not. Leave only a space or a
+  line break on each side of it, no bracket and no full stop. Name no other address, in the subject and the HTML's words
+  either: only `{{appUrl}}`, with a path after it if you need one, and an e-mail address. Without `html` IAM writes
   the HTML part itself. Every message fills
   `{{displayName}}`, `{{recipient}}`, `{{actionUrl}}`, `{{appUrl}}` and `{{expiry}}`; an invitation also `{{inviterLabel}}`,
   `{{companyLabel}}` and `{{message}}`. Another placeholder is refused. A message or language without a template is IAM's
