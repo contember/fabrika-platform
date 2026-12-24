@@ -173,7 +173,7 @@ export async function writeHyperdriveConfig(
 const CREDENTIAL_SUBSTRING_LENGTH = 16
 
 /** A URL's password as it is written in the URL and percent-decoded; none when the URL does not parse. */
-export const passwordForms = (url: string): readonly string[] => {
+const passwordForms = (url: string): readonly string[] => {
 	let raw = ''
 	try {
 		raw = new URL(url).password

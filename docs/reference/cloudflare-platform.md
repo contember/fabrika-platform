@@ -152,8 +152,9 @@ probes each of them on an account and prints what it found.
   endpoint), of a role with `CREATEROLE` or a superuser. Only the runner's own code connects with it: it creates the
   environment's migration and runtime roles, applies the migrations, and derives each role's password from it. Control
   refuses a run of an environment that also has a variable of that name, and the runner refuses such a job before the
-  build: variables reach the build sandbox. Two rules on its value, each refused before the database is reached, by the
-  secret's name and never its value:
+  build: variables reach the build sandbox. A value that is no `postgres://` URL, or whose password holds a `%` that
+  starts no escape, is refused as unreadable. Two more rules on its value, each refused before the database is reached, by
+  the secret's name and never its value:
   - **TLS.** Its `sslmode` is `require`, `verify-ca` or `verify-full` (with `sslrootcert` naming the CA for the last
     two). An absent `sslmode`, `disable`, `allow` or `prefer` is refused, since the last two fall back to plain text.
     Every connection of the provisioning (the provisioning role's, the migration role's, the runtime role's login

@@ -563,6 +563,26 @@ describe.skipIf(provisioningUrl === null)('provision-database on a real Postgres
 		expect(account.hyperdriveWrites).toEqual([])
 	})
 
+	test('a provisioning URL that cannot be read is refused as that, not as a short password, before the database or Cloudflare is reached', async () => {
+		const account: FakeCloudflareAccount = { hyperdrive: [], hyperdriveWrites: [], seen: [] }
+		const directory = await migrationsDir()
+		const { host, password } = new URL(url)
+		const unreadable = [
+			// Not percent-encoded: the `/` ends the authority, and the `%` starts no escape.
+			`postgres://${PROVISIONER}:${password}/x@${host}/postgres`,
+			`postgres://${PROVISIONER}:${password}%zz@${host}/postgres`,
+			// The scheme left out: it parses, with the role as its scheme.
+			`${PROVISIONER.replace('_', '-')}:${password}@${host}/postgres`,
+			`"${url}"`,
+		]
+		for (const value of unreadable) {
+			const refused = await failureOf(provisionDatabase(input(value, 'pdunread', directory, account)))
+			expect(refused).toStartWith('provision-database: `DATABASE_URL` (`database.provisioningSecret`) cannot be read as a connection URL')
+			for (const part of [value, password, host]) expect(refused).not.toContain(part)
+		}
+		expect(account.seen).toEqual([])
+	})
+
 	test("another environment's schema is refused before a Hyperdrive config is written, and the error names no credential", async () => {
 		const appId = `pd${randomBytes(4).toString('hex')}`
 		created.push({ appId, scope: 'stage' }, { appId, scope: 'prod' })

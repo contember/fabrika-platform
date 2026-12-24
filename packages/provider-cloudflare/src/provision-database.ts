@@ -15,7 +15,7 @@ import type {
 	StandbyRetirement,
 } from '@fabrika/platform-node'
 import { environmentDatabaseRoleNames, RETIRE_ACTIVITY_WINDOW_MS } from '@fabrika/platform-node/sql'
-import { findHyperdriveConfig, passwordForms, writeHyperdriveConfig } from './database'
+import { findHyperdriveConfig, writeHyperdriveConfig } from './database'
 import type { WorkerSecretsOptions } from './worker-secrets'
 
 /** What provisions the database: `@fabrika/platform-node` by default, a stand-in in tests. */
@@ -112,11 +112,27 @@ export interface ProvisionDatabaseInput {
  */
 export const MIN_PROVISIONING_PASSWORD_LENGTH = 20
 
-/** Refuses a provisioning URL whose password is shorter than `MIN_PROVISIONING_PASSWORD_LENGTH`; names `secret`, never a value. */
+const POSTGRES_SCHEMES: ReadonlySet<string> = new Set(['postgres:', 'postgresql:'])
+
+/** The provisioning URL's password as the server checks it, percent-decoded; a URL that cannot be read is refused by the secret's name. */
+const provisioningPassword = (provisioningUrl: string, secret: string): string => {
+	try {
+		const url = new URL(provisioningUrl)
+		if (POSTGRES_SCHEMES.has(url.protocol)) return decodeURIComponent(url.password)
+	} catch {
+		// No URL, or a `%` in the password that starts no escape. The parser's error may quote the value, so it goes no further.
+	}
+	throw new Error(
+		`provision-database: \`${secret}\` (\`database.provisioningSecret\`) cannot be read as a connection URL: it must be \`postgres://<role>:<password>@<host>:<port>/<database>\`, with every \`/\`, \`?\`, \`#\`, \`@\` and \`%\` of the password percent-encoded`,
+	)
+}
+
+/**
+ * Refuses a provisioning URL that cannot be read, then one whose password is shorter than
+ * `MIN_PROVISIONING_PASSWORD_LENGTH`; names `secret`, never a value.
+ */
 export const assertProvisioningPasswordStrength = (provisioningUrl: string, secret: string): void => {
-	// The decoded form, the password the server checks; a URL that does not parse is refused later by the provisioning.
-	const password = passwordForms(provisioningUrl).at(-1) ?? ''
-	if (password.length < MIN_PROVISIONING_PASSWORD_LENGTH) {
+	if (provisioningPassword(provisioningUrl, secret).length < MIN_PROVISIONING_PASSWORD_LENGTH) {
 		throw new Error(
 			`provision-database: the password in \`${secret}\` (\`database.provisioningSecret\`) is shorter than ${MIN_PROVISIONING_PASSWORD_LENGTH} characters; the database roles' passwords derive from it and one reaches Hyperdrive, so a short one can be guessed offline: give the provisioning role a long random password`,
 		)
