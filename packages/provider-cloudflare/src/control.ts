@@ -60,6 +60,7 @@ import {
 	runnerApprovedAccessSchema,
 	type RunnerIamReconcile,
 } from './runner-protocol'
+import { createCloudflareSuspension } from './suspension'
 import { type CloudflareApiFetch, type WorkerSecretsOptions, writeApplicationSecrets } from './worker-secrets'
 import { cloudflareAuthoring } from './workspace-authoring'
 
@@ -291,7 +292,10 @@ export interface CloudflareControlOptions {
 	recoverRun?(runId: string): Promise<CloudflareRunRecovery>
 	/** Overridable for tests; the wait between two reads of Control's step boundary. */
 	readonly sleep?: (ms: number, signal: AbortSignal) => Promise<void>
-	/** Overridable for tests; the Cloudflare API calls Control makes itself (`managedCredentials`, a rollback's code update). */
+	/**
+	 * Overridable for tests; the Cloudflare API calls Control makes itself (`managedCredentials`, `suspension`, a rollback's
+	 * code update).
+	 */
 	readonly cloudflareFetch?: CloudflareApiFetch
 	/** Overridable for tests; how long a rollback's code update may take (`CODE_UPDATE_TIMEOUT_MS`). */
 	readonly codeUpdateTimeoutMs?: number
@@ -592,6 +596,9 @@ export const createCloudflareControlProvider = (options: CloudflareControlOption
 	managedCredentials: {
 		write: (input) => writeApplicationSecrets(cloudflareApi(options), input),
 	},
+	// An environment on Postgres is taken offline by `FABRIKA_SUSPENDED` on its Worker; one on SQLite by its object's
+	// maintenance `closed`, which Control drives over the ops channel.
+	suspension: createCloudflareSuspension(cloudflareApi(options)),
 	filesRelocation: createCloudflareFilesRelocation({ ...cloudflareApi(options), locationHint: options.locationHint }),
 	dumpUploads: createCloudflareDumpUploads(cloudflareApi(options)),
 	applicationRoot: (source) => checkoutRelativeDirectory(source.workerDir),
