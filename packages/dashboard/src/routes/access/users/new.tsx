@@ -16,20 +16,24 @@ import { ApiError } from '../../../lib/api'
  */
 export default createPage()
 	.loader(async () => {
-		const apps = await api.apps.list()
-		return { apps: apps.items }
+		const [apps, emailSignIn] = await Promise.all([api.apps.list(), api.emailSignIn.get()])
+		return { apps: apps.items, emailSignIn }
 	})
 	.route('/access/users/new')
 	.render(({ data }) => {
 		const navigate = useNavigate()
 		const [email, setEmail] = useState('')
 		const [external, setExternal] = useState(false)
+		/** Null until chosen: on for an external person, who has no organization sign-in, off for one of the organization. */
+		const [chosenByEmail, setByEmail] = useState<boolean | null>(null)
 		const [withGrant, setWithGrant] = useState(false)
 		const composer = useGrantComposerState()
 		const targets = grantTargets(data.apps, useAdministration())
 		const [expiry, setExpiry] = useState('')
 		const [busy, setBusy] = useState(false)
 		const [error, setError] = useState<string | null>(null)
+		const offersEmail = data.emailSignIn.enabled && (external || data.emailSignIn.audience === 'everyone')
+		const byEmail = offersEmail && (chosenByEmail ?? external)
 		const [pending, setPending] = useState<{ userId: string; request: GrantRequestDto } | null>(null)
 
 		async function submit(e: React.FormEvent) {
@@ -48,7 +52,9 @@ export default createPage()
 
 			setBusy(true)
 			try {
-				const invited = await api.principals.invite({ email, affiliation: external ? 'external' : 'internal' } satisfies InviteRequest)
+				const invited = await api.principals.invite(
+					{ email, affiliation: external ? 'external' : 'internal', ...(byEmail ? { emailSignIn: true } : {}) } satisfies InviteRequest,
+				)
 				if (authorization !== null) {
 					const body: CreateGrantRequest = {
 						principalId: invited.id,
@@ -78,8 +84,8 @@ export default createPage()
 					</Link>
 					<h1>Invite user</h1>
 					<p className="hint">
-						Pre-creates the user so you can grant a role before their first login. After creation, the Authentication section lets you send a password
-						enrollment link when password login is available.
+						Pre-creates the user so you can grant a role before their first login. After creation, their Sign-in tab lets you send a password setup link or
+						a sign-in link, where the installation offers them.
 					</p>
 				</div>
 
@@ -102,8 +108,15 @@ export default createPage()
 					</label>
 					{external && (
 						<p className="hint">
-							An external user signs in by password only and holds only roles an application declares external. OIDC never claims the account.
+							An external user holds only roles an application declares external, and OIDC never claims the account. They sign in by password
+							{data.emailSignIn.enabled ? ', or by e-mail' : ''}.
 						</p>
+					)}
+					{offersEmail && (
+						<label className="checkbox">
+							<input type="checkbox" checked={byEmail} onChange={(e) => setByEmail(e.target.checked)} />
+							Let them sign in with a link or a code from their mailbox
+						</label>
 					)}
 					<label className="checkbox">
 						<input type="checkbox" checked={withGrant} onChange={(e) => setWithGrant(e.target.checked)} />

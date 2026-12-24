@@ -17,6 +17,7 @@ export type NavPage =
 	| 'settings/backups'
 	| 'settings/branding'
 	| 'settings/passwords'
+	| 'settings/email-sign-in'
 	| 'settings/provisioning'
 	| 'access'
 	| 'access/users'
@@ -119,6 +120,8 @@ export function mayOpen(caller: ConsoleCaller, page: NavPage): boolean {
 		case 'settings/branding':
 		// IAM keeps the minimum password length too, under the same rule (ADR-0020).
 		case 'settings/passwords':
+		// Who may sign in by e-mail across the installation (ADR-0102).
+		case 'settings/email-sign-in':
 		// And the SCIM token, which deprovisions every person of the installation (ADR-0091).
 		case 'settings/provisioning':
 			return caller.iam === null || (caller.iam !== false && caller.iam.kind === 'installation')

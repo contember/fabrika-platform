@@ -55,6 +55,13 @@ export const SETTINGS_GROUPS: readonly SettingsGroup[] = [
 				match: '/settings/passwords',
 			},
 			{
+				to: 'settings/email-sign-in',
+				title: 'Sign-in by e-mail',
+				description: 'Who signs in with a link or a code instead of a password',
+				icon: 'mail',
+				match: '/settings/email-sign-in',
+			},
+			{
 				to: 'settings/provisioning',
 				title: 'Provisioning',
 				description: 'The identity provider that creates and removes people',
