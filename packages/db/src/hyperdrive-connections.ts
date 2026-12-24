@@ -127,8 +127,14 @@ export class ClientConnections {
 		return new Promise((resolve, reject) => {
 			this.#waiting.add(reject)
 			client.reserve().then((connection) => {
-				if (this.#waiting.delete(reject)) resolve(new Reservation(connection, this))
-				else connection.release()
+				const lost = this.#lost
+				if (this.#waiting.delete(reject) && lost === null) {
+					resolve(new Reservation(connection, this))
+					return
+				}
+				// Rejected already, or the client was lost and the waiting ones are about to be (`#closed`).
+				connection.release()
+				if (lost !== null) reject(lost)
 			}, (error: unknown) => {
 				this.#waiting.delete(reject)
 				const refused = databaseError(error)
