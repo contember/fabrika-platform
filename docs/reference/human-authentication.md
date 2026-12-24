@@ -556,7 +556,9 @@ body, with its character references read and inline elements ignored:
   text on each side, no bracket, quote or full stop.
 - No other address is named: no `//`, no `host.tld` with or without a scheme or
   a path, no IPv4 address. `{{appUrl}}`, also with a path after it, and an
-  e-mail address are allowed. A full stop without a space after it reads as an
+  e-mail address of letters, digits and `._%+-` are allowed. A character that is
+  not seen, or a named character reference the rule does not know, may stand
+  around an e-mail address, not inside it. A full stop without a space after it reads as an
   address. The subject follows this point too.
 
 The build and the checker refuse a template that breaks the rule and say what to
