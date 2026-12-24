@@ -16,7 +16,7 @@ export interface BackupRow {
 	env: string
 	/** The `backup` or `migrate` data operation that takes it. */
 	operation_id: string
-	/** 1 for the backup a migration phase takes before its deploy, 0 for any other. */
+	/** 1 for the backup a migration phase takes before its deploy, 0 for a daily one. */
 	pre_migration: number
 	/** 1 for the backup a side restore takes of its original once rewound: the rows at the target time. */
 	rewound: number
@@ -70,7 +70,7 @@ export interface BackupPartRow {
 export interface BackupScheduleRow {
 	app_id: string
 	env: string
-	/** 1, the default, or 0 once the environment opted out; no schedule reads it now (ADR-0070 §8). */
+	/** 1 while daily backups run, the default; 0 once the environment opted out. */
 	daily: number
 	actor: string
 	updated_at: number
@@ -117,7 +117,7 @@ export interface BackupCompletion {
 	tables: readonly BackupTableRows[]
 }
 
-/** A backup whose rehearsal passed, which a later one may rely on instead of rehearsing. */
+/** A backup whose rehearsal passed, which a later daily backup may rely on instead of rehearsing. */
 export interface RehearsalBasis {
 	readonly id: string
 	/** When its rehearsal passed. */
@@ -128,6 +128,16 @@ export interface RehearsalProgress {
 	step: RehearsalStep
 	parts?: number
 	cursor?: string
+}
+
+/** When an environment's newest succeeded backup began, and when failed ones ended; `null` while there is none. */
+export interface BackupHistory {
+	lastSucceeded: number | null
+	lastFailed: number | null
+	/** The first one that failed after the newest success. */
+	failingSince: number | null
+	/** Why the newest failed one did. */
+	lastFailureCode: string | null
 }
 
 const CODE = /^[a-z][a-z0-9_]{0,63}$/
@@ -191,7 +201,7 @@ export function backupCheckpoint(
 }
 
 /**
- * Control's record of an environment's consistent backups (ADR-0070) and each environment's stored choice of a daily one. Every write of a backup
+ * Control's record of an environment's consistent backups (ADR-0070) and their daily schedule. Every write of a backup
  * or its parts is fenced on the environment's deploy lease in the same statement, as the operation that takes it is.
  */
 export class BackupRepository {
@@ -255,6 +265,29 @@ export class BackupRepository {
 			.bind(...binds)
 			.all<BackupRow>()
 		return results
+	}
+
+	/** The schedule's history: the serving object's backups only, so a restore's backup of its rewound original counts for nothing. */
+	async history(appId: string, env: string): Promise<BackupHistory> {
+		const row = await firstRow<
+			{ last_succeeded: number | null; last_failed: number | null; failing_since: number | null; last_failure_code: string | null }
+		>(
+			this.d1
+				.prepare(`WITH taken AS (SELECT * FROM app_env_backups WHERE app_id = ? AND env = ? AND rewound = 0),
+						succeeded AS (SELECT MAX(id) AS id, MAX(created_at) AS at FROM taken WHERE state = 'succeeded')
+					SELECT (SELECT at FROM succeeded) AS last_succeeded,
+						MAX(finished_at) AS last_failed,
+						MIN(CASE WHEN id > COALESCE((SELECT id FROM succeeded), '') THEN finished_at END) AS failing_since,
+						(SELECT error_code FROM taken WHERE state = 'failed' ORDER BY id DESC LIMIT 1) AS last_failure_code
+					FROM taken WHERE state = 'failed'`)
+				.bind(appId, env),
+		)
+		return {
+			lastSucceeded: row.last_succeeded,
+			lastFailed: row.last_failed,
+			failingSince: row.failing_since,
+			lastFailureCode: row.last_failure_code,
+		}
 	}
 
 	/**

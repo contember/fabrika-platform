@@ -905,6 +905,41 @@ export interface ProviderDumpUploads {
 	read(bucket: string, key: string, maxBytes: number, signal: AbortSignal): Promise<Uint8Array | null | 'too_large'>
 }
 
+/** What a database export is taken of, and the dump it becomes. */
+export interface ProviderDatabaseExportInput {
+	readonly target: { readonly appId: string; readonly env: string }
+	readonly object: string
+	/** The dump's id, a UUID, which also names the job: one job makes one dump. */
+	readonly dump: string
+	/** The dump holds every write up to it and none after it. */
+	readonly bookmark: string
+	readonly databaseBytes: number
+	readonly contractDigest: string
+	/** The environment's files bucket. */
+	readonly bucket: string
+}
+
+export type ProviderDatabaseExportStatus =
+	| { readonly state: 'running' }
+	| { readonly state: 'succeeded' }
+	/** `code` is safe to record and to show. */
+	| { readonly state: 'failed'; readonly code: string }
+
+/**
+ * A consistent dump of an object that keeps serving and writing (ADR-0070 §2): the provider reads the database as it was
+ * at a bookmark from its own history and leaves the dump, its manifest and its parts' answers in the files bucket. The
+ * job runs apart from Control, which asks how it stands. No method logs or throws a credential.
+ */
+export interface ProviderDatabaseExports {
+	/** Idempotent: a job already started is left as it is. */
+	start(input: ProviderDatabaseExportInput, signal: AbortSignal): Promise<void>
+	/** How the job of `dump` stands; null when it was never started. */
+	status(dump: string): Promise<ProviderDatabaseExportStatus | null>
+	stop(dump: string): Promise<void>
+	/** The key of the parts' answers (`OpsExportPartAck[]`) a succeeded job left beside its dump. */
+	partsKey(source: { readonly object: string; readonly dump: string }): string
+}
+
 /** Where a data store lives: beside the installation's own services, or in a deployment namespace. */
 export type ProviderDataStorePlacement = { readonly kind: 'installation' } | { readonly kind: 'namespace'; readonly namespaceId: string }
 
@@ -1057,7 +1092,7 @@ export interface ControlProvider {
 	opsChannel?(access: ProviderApprovedAccess): boolean
 	/**
 	 * Whether the object at this approved access, served the ops channel, also holds the maintenance barrier (`state`,
-	 * `migrate`) and serves Control's data operations: the backups, a deploy's migration phase and the side restore
+	 * `migrate`) and serves Control's data operations: the daily backups, a deploy's migration phase and the side restore
 	 * (ADR-0069 §3, ADR-0070). A release can serve the channel without them. Absent means no environment of this
 	 * provider is.
 	 */
@@ -1081,6 +1116,8 @@ export interface ControlProvider {
 	readonly filesRelocation?: ProviderFilesRelocation
 	/** Absent means no environment of this provider imports a dump made elsewhere (ADR-0099); it needs `filesRelocation` too. */
 	readonly dumpUploads?: ProviderDumpUploads
+	/** Absent means a backup of this provider's environments stops their writes, so none runs on a schedule (ADR-0070 §8). */
+	readonly databaseExports?: ProviderDatabaseExports
 	/** Absent means the provider deploys public sources only. */
 	readonly source?: ProviderSourceCapabilities
 	/**

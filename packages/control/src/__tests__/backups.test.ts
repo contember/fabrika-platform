@@ -1,4 +1,5 @@
-// A backup a person starts and its rehearsal (ADR-0070 §7, §8) against a fake environment that keeps each object's
+// A backup that stops the environment's writes, which a provider without database exports takes when a person starts one,
+// and its rehearsal (ADR-0070 §7, §8) against a fake environment that keeps each object's
 // published state, produces a dump of a few parts and imports it into `rehearsal` the way the object does, with the
 // real SQL lease and records on SQLite always and on Postgres when FABRIKA_TEST_POSTGRES_URL is set.
 
@@ -20,6 +21,7 @@ import {
 	recordedMaintenance,
 	REHEARSAL_FAILED_CODE,
 	startBackup,
+	startRecovery,
 } from '../data-operations'
 import { type ControlRepositories, createControlRepositories } from '../db'
 import { LEASE_TTL_MS, runLeaseKey } from '../lease'
@@ -145,7 +147,7 @@ for (const backend of backends) {
 				...(options.passSpent === undefined ? {} : { passSpent: options.passSpent }),
 			})
 			const schedule = (
-				options: { passSpent?: () => boolean; provider?: Pick<ControlProvider, 'dataOperations'> } = {},
+				options: { passSpent?: () => boolean; provider?: BackupScheduleDeps['provider'] } = {},
 			): BackupScheduleDeps => ({
 				...deps(options.passSpent === undefined ? {} : { passSpent: options.passSpent }),
 				repositories: b.repositories,
@@ -452,8 +454,8 @@ for (const backend of backends) {
 			fake.sent.length = 0
 			const third = await runBackupSchedule(schedule({ passSpent: () => false }))
 			expect(third).toMatchObject({ continued: 1, succeeded: 1 })
+			// The object already serves again, so the pass that carries on its rehearsal sends it nothing.
 			expect(fake.requests()).toEqual([
-				'state application open @6',
 				'state rehearsal inspect @6',
 				'import part 3 @6',
 				'import link 2 @6',
@@ -464,6 +466,28 @@ for (const backend of backends) {
 			expect(fake.begins).toBe(1)
 			expect(await backupsOf(b)).toMatchObject([{ state: 'succeeded', parts: 3, rehearsal: 'passed', dump_id: begun?.id, upload_id: 'upload-1' }])
 			expect(await recordedMaintenance(b, TARGET)).toBe('open')
+		})
+
+		test('a resumed backup that serves again is not resumed once more, and its object stays open', async () => {
+			const { b, fake, deps, schedule } = await open()
+			await startBackup(deps(), { ...TARGET, actor: 'user:test' })
+			let budget = 4
+			await runBackupSchedule(schedule({ passSpent: () => budget-- <= 0 }))
+			const [backup] = await b.repositories.dataOperations.listForEnvironment(APP, ENV, { limit: 1 })
+			expect(backup).toMatchObject({ kind: 'backup', state: 'running', target_mode: 'read-only' })
+
+			fake.fault = (sent) => sent.op === 'import' ? 'down' : undefined
+			const resume = (operationId: string) => startRecovery(deps(), { ...TARGET, operationId, resolution: 'resume', actor: 'user:ops' })
+			expect(await resume(backup?.id ?? '')).toMatchObject({ kind: 'driven', result: 'interrupted' })
+			const [recovery] = await b.repositories.dataOperations.listForEnvironment(APP, ENV, { limit: 1 })
+			expect(recovery).toMatchObject({ kind: 'recovery', state: 'running' })
+			expect(fake.published.get(key(TARGET, 'application'))?.mode).toBe('open')
+			expect(await resume(recovery?.id ?? '')).toEqual({ kind: 'refused', reason: 'not_recoverable' })
+
+			fake.fault = () => undefined
+			await runBackupSchedule(schedule())
+			expect(await backupsOf(b)).toMatchObject([{ state: 'succeeded' }])
+			expect(fake.published.get(key(TARGET, 'application'))?.mode).toBe('open')
 		})
 
 		test('a dump whose stretch an open ended starts again under a new dump id, its recorded parts dropped', async () => {
@@ -535,7 +559,7 @@ for (const backend of backends) {
 			expect((await b.repositories.backups.parts(backup?.id ?? '')).map((part) => part.part)).toEqual([1, 2, 3])
 		})
 
-		test('no schedule puts an open environment into read-only: a pass starts no backup, whatever the stored choice', async () => {
+		test('without database exports a pass starts no backup, whatever the stored choice: it would put the environment into read-only', async () => {
 			const { b, fake, schedule } = await open()
 			await environment(b, 'stage')
 			await b.repositories.backups.setSchedule(APP, 'stage', true, 'user:ops')
@@ -544,6 +568,7 @@ for (const backend of backends) {
 				expect(await runBackupSchedule(schedule())).toEqual({
 					resumed: 0,
 					continued: 0,
+					started: 0,
 					succeeded: 0,
 					failed: 0,
 					unfinished: 0,
@@ -560,9 +585,10 @@ for (const backend of backends) {
 
 		test('a provider that serves no ops channel backs nothing up', async () => {
 			const { b, fake, schedule } = await open()
-			expect(await runBackupSchedule(schedule({ provider: {} }))).toEqual({
+			expect(await runBackupSchedule(schedule({ provider: { id: TEST_PROVIDER_ID } }))).toEqual({
 				resumed: 0,
 				continued: 0,
+				started: 0,
 				succeeded: 0,
 				failed: 0,
 				unfinished: 0,
@@ -813,20 +839,19 @@ describe('data.backups RPC', () => {
 		})
 	})
 
-	test('the daily schedule reads off under data.read; data.manage opts out, and turning it on is refused', async () => {
+	test('the daily schedule is on by default under data.read, and data.manage sets it', async () => {
 		const f = fixture()
 		await f.seed()
 		const reader = authWithPermissions([appGrant('data.read')])
-		expect(await f.call(reader, 'data.backups.schedule', TARGET)).toEqual({ status: 200, body: { ...TARGET, daily: false, updatedAt: null } })
+		expect(await f.call(reader, 'data.backups.schedule', TARGET)).toEqual({ status: 200, body: { ...TARGET, daily: true, updatedAt: null } })
 		expect((await f.call(reader, 'data.backups.setSchedule', { ...TARGET, daily: false })).status).toBe(404)
 		const manager = authWithPermissions([appGrant('data.read'), appGrant('data.manage')])
 		const set = await f.call(manager, 'data.backups.setSchedule', { ...TARGET, daily: false })
 		expect(set).toMatchObject({ status: 200, body: { ...TARGET, daily: false } })
 		expect(await f.call(reader, 'data.backups.schedule', TARGET)).toMatchObject({ status: 200, body: { daily: false } })
 		const on = await f.call(manager, 'data.backups.setSchedule', { ...TARGET, daily: true })
-		expect(on).toMatchObject({ status: 409 })
-		expect(JSON.stringify(on.body)).toContain('a backup stops all writes while it runs')
-		expect((await f.repositories.backups.getSchedule(APP, ENV))?.daily).toBe(0)
+		expect(on).toMatchObject({ status: 200, body: { ...TARGET, daily: true } })
+		expect((await f.repositories.backups.getSchedule(APP, ENV))?.daily).toBe(1)
 	})
 
 	test('data.start records a backup for the maintenance pass under data.manage, and restricts nothing itself', async () => {

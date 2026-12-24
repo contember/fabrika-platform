@@ -20,7 +20,7 @@ import { BACKUP_NOT_SUCCEEDED, NO_DEPLOYS } from '../../../api/data-operation-re
 import { type DataUseCaseContext, recoverDataOperationUseCase, requireFilesSource, startDataOperationUseCase } from '../../../api/data-operations'
 import { fail } from '../../../api/domain'
 import { resumeAppEnvUseCase, suspendAppEnvUseCase, type SuspensionUseCaseContext } from '../../../api/registry/suspension'
-import { DAILY_BACKUPS_STOPPED, dailyBackups } from '../../../backups'
+import { dailyBackups } from '../../../backups'
 import { recordedMaintenance, recordedObjects, toDataOperationDto } from '../../../data-operations'
 import type { BackupRow, DataOperationRow } from '../../../db'
 import {
@@ -56,9 +56,6 @@ export const setBackupScheduleKind = requestKind<ScheduleInput, ScheduleBefore>(
 	before: scheduleBefore,
 	coordinates: (input) => ({ appId: input.appId, env: input.env }),
 	requesterAction: CONTROL_ACTIONS.DATA_MANAGE,
-	admit: async (_c, input) => {
-		if (input.daily) fail(409, DAILY_BACKUPS_STOPPED)
-	},
 	captureBefore: async (c, input) => ({
 		generation: await generationOf(c, input.appId, input.env),
 		daily: await dailyNow(c, input),
@@ -72,9 +69,7 @@ export const setBackupScheduleKind = requestKind<ScheduleInput, ScheduleBefore>(
 	describe: (input, before) => ({
 		summary: [ownText(`${input.daily ? 'Take' : 'Stop taking'} daily backups of ${input.appId}@${input.env}`)],
 		facts: [
-			...(before === null
-				? []
-				: [{ label: 'Now', value: ownText(before.daily ? 'not opted out, though no daily backup runs at present' : 'opted out') }]),
+			...(before === null ? [] : [{ label: 'Now', value: ownText(before.daily ? 'daily backups on' : 'daily backups off') }]),
 			...(input.daily ? [] : [{ label: 'Kept', value: ownText('the restore point of each migration') }]),
 		],
 	}),
@@ -293,7 +288,7 @@ async function backupBeforeOf(
 function backupOrigin(backup: Pick<BackupRow, 'pre_migration' | 'rewound'>, taking: DataOperationRow['kind'] | undefined): BackupBefore['origin'] {
 	if (backup.pre_migration === 1) return 'pre-migration'
 	if (backup.rewound === 1) return 'rewound'
-	// A `backup` operation, which a schedule once started; a restore's other backup is the one it takes before it freezes.
+	// A `backup` operation, the schedule's or a person's; a restore's other backup is the one it takes before it freezes.
 	return taking === 'restore' ? 'freeze' : 'daily'
 }
 
@@ -328,6 +323,7 @@ function dataContext(c: RequestExecutionContext, execution: RequestExecution): D
 		...(c.deploys === undefined ? {} : { deploys: c.deploys }),
 		...(c.provider.filesRelocation === undefined ? {} : { files: c.provider.filesRelocation }),
 		...(c.provider.dumpUploads === undefined ? {} : { dumpUploads: c.provider.dumpUploads }),
+		...(c.provider.databaseExports === undefined ? {} : { databaseExports: c.provider.databaseExports }),
 		held: heldOperation(execution),
 		admission: c.admission,
 	}
@@ -475,13 +471,11 @@ export const startDataOperationKind = requestKind<StartInput, OperationBefore>({
 		}
 		if (input.kind === 'backup') {
 			return {
-				summary: [ownText(`Take a backup of ${input.appId}@${input.env}, which stops its writes`)],
+				summary: [ownText(`Take a backup of ${input.appId}@${input.env}`)],
 				facts: [
 					{
-						label: 'Read-only',
-						value: ownText(
-							'every write is refused with a 503 and no job runs until the backup is written; the time grows with the data, and a deploy waits at most 20 minutes for it',
-						),
+						label: 'Meanwhile',
+						value: ownText('the application keeps serving and writing; a deploy with a migration, or another data operation, ends the backup'),
 					},
 					...objectFacts(before),
 				],

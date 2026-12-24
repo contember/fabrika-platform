@@ -316,7 +316,12 @@ function Backup({ backup, now }: { backup: FleetRow['env']['backup']; now: numbe
 	if (backup === undefined) return <Unread problem="forbidden" />
 	// Control backs nothing up here and does not know whether the provider does: that is that page's live read.
 	if (backup === null) return <Link to="settings/backups">Provider backups</Link>
-	return backup.lastSucceededAt === null ? <span className="muted">Never</span> : <Ago at={backup.lastSucceededAt} now={now} />
+	return (
+		<>
+			{backup.lastSucceededAt === null ? <span className="muted">Never</span> : <Ago at={backup.lastSucceededAt} now={now} />}
+			{!backup.daily && <span className="muted small">daily off</span>}
+		</>
+	)
 }
 
 /** Who released it, in the words Control's actor allows; its id stays in the tooltip. */

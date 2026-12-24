@@ -820,6 +820,7 @@ export function createControlRpcRouter(
 			...(runDeps === undefined ? {} : { deploys: async () => operationDeploys(await runDeps()) }),
 			...(ctx.provider.filesRelocation === undefined ? {} : { files: ctx.provider.filesRelocation }),
 			...(ctx.provider.dumpUploads === undefined ? {} : { dumpUploads: ctx.provider.dumpUploads }),
+			...(ctx.provider.databaseExports === undefined ? {} : { databaseExports: ctx.provider.databaseExports }),
 			admission: { request: ctx.request },
 		}
 	}
