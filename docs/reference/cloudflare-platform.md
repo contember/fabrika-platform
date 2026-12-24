@@ -229,8 +229,8 @@ slot's login once the database shows the move has taken:
    old (`RETIRE_STANDBY_AFTER_MS`), and no session of the old slot is busy or was active in the last 15 minutes
    (`RETIRE_ACTIVITY_WINDOW_MS`), it sets the old slot `NOLOGIN` with no password and clears both records, so
    the old credential's derived password opens nothing and a later `LOGIN` alone would not revive it. It does so in
-   `provision-database`, before the migrations, so a migration that fails does not hold it back; `retire-database-role`
-   does it otherwise. Before that it logs why it waits and retires nothing. Sessions the old slot already holds run on
+   `provision-database`, before the migrations, so a migration that fails does not hold it back, and logs it at once, so
+   the run's log keeps it when a migration then fails; `retire-database-role` does it otherwise. Before that it logs why it waits and retires nothing. Sessions the old slot already holds run on
    until Hyperdrive closes them.
 
 **The run says when the rotation is not finished.** Until the old slot is retired, every deploy's run ends with a

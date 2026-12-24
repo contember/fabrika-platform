@@ -69,6 +69,11 @@ export interface ProvisionApplicationDatabaseInput {
 	readonly advisoryLockTimeoutMs?: number
 	/** How long the pooler holds a slot before the other may be retired (`RETIRE_STANDBY_AFTER_MS`); tests shorten it. */
 	readonly retireAfterMs?: number
+	/**
+	 * Called the moment this provisioning retires a slot an earlier rotation left, before its migrations: the caller's run
+	 * log keeps the retirement even when a migration then fails and no result comes back.
+	 */
+	readonly onRetired?: (role: string) => void
 }
 
 /**
@@ -112,7 +117,7 @@ export type ProvisionedApplicationDatabase =
 		readonly rotated: boolean
 		/**
 		 * The slot an earlier rotation left, retired by this provisioning before its migrations because the record of that
-		 * rotation qualified (`retireApplicationStandby`'s conditions); null when none was.
+		 * rotation qualified (`retireApplicationStandby`'s conditions); null when none was. `onRetired` heard of it already.
 		 */
 		readonly retired: string | null
 	}
@@ -220,6 +225,7 @@ export async function provisionApplicationDatabase(input: ProvisionApplicationDa
 		provisioningUrl: input.provisioningUrl,
 		lockKey: applicationMigrationLockKey(input.appId),
 		retireAfterMs: input.retireAfterMs ?? RETIRE_STANDBY_AFTER_MS,
+		onRetired: input.onRetired ?? (() => {}),
 	}
 	const slot: SlotChoice = input.runtimePassword === 'keep'
 		? await chooseRuntimeSlot(connect, input.provisioningUrl, migrations.roles, environment, retire)
@@ -266,13 +272,19 @@ interface RetireOnRecord {
 	readonly provisioningUrl: string
 	readonly lockKey: number
 	readonly retireAfterMs: number
+	/** Told of a retirement as soon as it is done (`ProvisionApplicationDatabaseInput.onRetired`). */
+	readonly onRetired: (role: string) => void
 }
 
-/** Retires `roles.standby` only on a qualifying record on `roles.runtime`, writing none (`retirePostgresStandby` with `record: false`). */
+/**
+ * Retires `roles.standby` only on a qualifying record on `roles.runtime`, writing none (`retirePostgresStandby` with
+ * `record: false`), and reports a retirement at once.
+ */
 async function retireOnRecord(retire: RetireOnRecord, roles: ApplicationDatabaseRoles): Promise<StandbyRetirement> {
 	const admin = retire.connect(retire.provisioningUrl)
+	let retirement: StandbyRetirement
 	try {
-		return await retirePostgresStandby(admin, roles, { key: retire.lockKey, timeoutMs: RETIRE_LOCK_TIMEOUT_MS }, {
+		retirement = await retirePostgresStandby(admin, roles, { key: retire.lockKey, timeoutMs: RETIRE_LOCK_TIMEOUT_MS }, {
 			moved: false,
 			retireAfterMs: retire.retireAfterMs,
 			record: false,
@@ -280,6 +292,8 @@ async function retireOnRecord(retire: RetireOnRecord, roles: ApplicationDatabase
 	} finally {
 		await admin.close()
 	}
+	if (retirement.state === 'retired') retire.onRetired(retirement.role)
+	return retirement
 }
 
 /** The runtime slot a `keep` provisioning hands the pooler, read before anything is written (`provisionApplicationDatabase`). */

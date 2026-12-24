@@ -809,11 +809,15 @@ describe.skipIf(!hasPostgres)('the application role family', () => {
 					])
 					await Bun.sleep(100)
 					// Once the record qualifies, the same deploy retires the slot the first rotation left and rotates onto it.
-					const rotatedAgain = provisioned(await provisionApplicationDatabase({ ...keep, provisioningUrl: third, retireAfterMs: 0 }))
-					expect({ user: rotatedAgain.runtime.user, rotated: rotatedAgain.rotated, retired: rotatedAgain.retired }).toEqual({
+					const heard: string[] = []
+					const rotatedAgain = provisioned(
+						await provisionApplicationDatabase({ ...keep, provisioningUrl: third, retireAfterMs: 0, onRetired: (role) => heard.push(role) }),
+					)
+					expect({ user: rotatedAgain.runtime.user, rotated: rotatedAgain.rotated, retired: rotatedAgain.retired, heard }).toEqual({
 						user: roles.runtime,
 						rotated: true,
 						retired: roles.runtime,
+						heard: [roles.runtime],
 					})
 					expect(await refusal(withCredential(superuserUrl, first.runtime.user, first.runtime.password), 'SELECT 1')).toContain(
 						'password authentication failed',
@@ -844,7 +848,12 @@ describe.skipIf(!hasPostgres)('the application role family', () => {
 							'20261012120000_more.sql': 'CREATE TABLE more (id INTEGER PRIMARY KEY); INSERT INTO more (id) VALUES (1), (1)',
 						}),
 					}
-					await expect(provisionApplicationDatabase(broken)).rejects.toThrow('Postgres migration app/20261012120000_more.sql failed')
+					const told: string[] = []
+					await expect(provisionApplicationDatabase({ ...broken, onRetired: (role) => told.push(role) })).rejects.toThrow(
+						'Postgres migration app/20261012120000_more.sql failed',
+					)
+					// The caller heard of the retirement when it happened, though no result came back.
+					expect(told).toEqual([roles.standby])
 					expect(await login(roles.standby)).toEqual({ login: false, none: true })
 					expect([await note(roles.runtime), await note(roles.standby)]).toEqual([null, null])
 				})

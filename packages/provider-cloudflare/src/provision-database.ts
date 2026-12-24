@@ -194,13 +194,13 @@ export const provisionDatabase = async (input: ProvisionDatabaseInput): Promise<
 		migrationsDirectory: input.migrations.app.directory,
 		framework: { bundle: FRAMEWORK_MIGRATION_BUNDLE, migrations: framework },
 		runtimePassword: existing === null ? 'reset' : 'keep',
+		// Logged when it happens, so a migration that fails afterwards leaves the retirement in the run's log.
+		onRetired: (role) =>
+			log(
+				`  ${role} no longer logs in: the record of the earlier rotation showed the Hyperdrive config had left it long enough ago, so it was retired before the migrations`,
+			),
 	})
 	if (provisioned.state === 'refused') throw new Error(slotRefusal(provisioned, secret, name))
-	if (provisioned.retired !== null) {
-		log(
-			`  ${provisioned.retired} no longer logs in: the record of the earlier rotation showed the Hyperdrive config had left it long enough ago, so it was retired before the migrations`,
-		)
-	}
 	log(
 		provisioned.applied.length === 0
 			? `  the Postgres database ${provisioned.schema} is up to date`

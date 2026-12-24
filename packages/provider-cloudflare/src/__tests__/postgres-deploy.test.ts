@@ -112,6 +112,8 @@ const provisioner = (database: FakeDatabase): DatabaseProvisioner => ({
 	provision: async (input): Promise<ProvisionedApplicationDatabase> => {
 		rec.order.push('provision-database')
 		rec.provisioned.push(input)
+		// The provisioning reports a retirement as it happens, before its migrations, which may fail after it.
+		if (database.retiredEarly !== undefined) input.onRetired?.(database.retiredEarly)
 		if (database.fails !== undefined) throw database.fails
 		if (database.refused !== undefined) {
 			return {
@@ -402,6 +404,14 @@ describe('a Postgres environment deploys', () => {
 		rec.logs.length = 0
 		const early = await deploy({ account, database: { retiredEarly: 'dml_previous' } })
 		expect(failure(early)).toBe('')
+		expect(rec.logs.join('\n')).toContain('dml_previous no longer logs in: the record of the earlier rotation showed')
+		// A migration that fails after the retirement still leaves it in the run's log.
+		rec.logs.length = 0
+		const failed = await deploy({
+			account,
+			database: { retiredEarly: 'dml_previous', fails: new Error('provision-database: Postgres migration app/0002_more.sql failed') },
+		})
+		expect(failure(failed)).toContain('Postgres migration app/0002_more.sql failed')
 		expect(rec.logs.join('\n')).toContain('dml_previous no longer logs in: the record of the earlier rotation showed')
 	})
 
