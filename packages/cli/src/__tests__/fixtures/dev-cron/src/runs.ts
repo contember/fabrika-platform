@@ -20,6 +20,16 @@ export const broken = app.cron('* * * * *', { actions: ['runs.record'], retries:
 	throw new Error('the broken job threw on purpose')
 })
 
+const Slept = z.strictObject({ slept: z.boolean() })
+
+/** A statement that outlasts any stop: only its cancellation ends it. Postgres only. */
+const sleeping = () =>
+	app.cron('* * * * *', { actions: ['runs.record'], retries: 0, sql: 'read' }).handle(async ({ ctx }) => {
+		await ctx.transaction((tx) => tx.sql(Slept)`select pg_sleep(600) is null as slept from runs`)
+	})
+export const sleeper = sleeping()
+export const dozer = sleeping()
+
 export const deaf = app.cron('* * * * *', { actions: ['runs.record'], retries: 0 }).handle(async () => {
 	console.error('the deaf job sleeps')
 	await Bun.sleep(600_000)

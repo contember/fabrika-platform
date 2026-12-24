@@ -73,7 +73,8 @@ fabrika app dev --no-cron          # none: only the seed and a kick start a job
 - A minute the machine slept through does not come back.
 - Each run prints one line, `cron mail_sync ok 1.2 s`; a job of every minute stops printing its successes after three in
   a row. A run that fails prints its stack too, and the server goes on.
-- `Ctrl-C` waits up to five seconds for running jobs, then cancels them (`ctx.signal`).
+- `Ctrl-C` waits up to five seconds for running jobs, then cancels them (`ctx.signal`). The command ends within six
+  seconds, whatever still runs.
 - A job calls the outside services its variables name whenever its minute comes: put stand-in values in `dev/dev.env`,
   which win over real ones in your shell.
 - The framework's own file jobs do not run: `app dev` has no scanner, so a file of a `scan: true` kind stays

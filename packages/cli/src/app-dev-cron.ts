@@ -35,6 +35,8 @@ const STOP_GRACE_MS = 5_000
 const CANCEL_GRACE_MS = 500
 /** The successful runs in a row an every-minute job prints; after them only a run that ends another way is. */
 const PRINTED_SUCCESSES = 3
+/** A clock corrected back by less than this runs no minute twice; one set back further is a new time to follow. */
+const CORRECTED_BACK_MINUTES = 60
 
 export interface CronOptions {
 	readonly jobs: readonly DevCronJob[]
@@ -132,8 +134,8 @@ export function startCron({ jobs, clock, print }: CronOptions): Cron {
 			const now = clock.now()
 			await clock.wait((minuteAt(now) + 1) * MINUTE_MS - now, stopping.signal)
 			const minute = minuteAt(clock.now())
-			// A timer may fire a moment early, still in the minute that already ran.
-			if (stopping.signal.aborted || minute === last) continue
+			// Still in a minute that already ran: a timer fired a moment early, or the clock was corrected a little back.
+			if (stopping.signal.aborted || (minute <= last && last - minute < CORRECTED_BACK_MINUTES)) continue
 			last = minute
 			tick(minute)
 		}

@@ -289,6 +289,8 @@ arguments and reports.
     and runs the due jobs of `devKit`'s `cronJobs()` through the kit; it decides only when, never how a job runs. Its
     `AppDevClock` is a test's to move (`AppDevOptions.clock`), so no test waits for a minute. A test that serves an
     application passes `--no-cron` unless the schedules are what it tests: a job due meanwhile changes what it reads.
+    With schedules on, the process ends at most `STOP_LIMIT_MS` after its stop signal; a schema it could not drop by
+    then is dropped by the next test database's reclaim. Without them nothing cuts what still runs short.
   - The outside (`src/app-dev-outside.ts`): `dev/dev.env` (`NAME=value`, no `FABRIKA_*`) sets the application's
     variables over the environment's; the dev outbox replaces the process's `fetch` for `DEV_OUTBOX_ORIGIN`
     (`https://outbox.invalid`) only, keeps each request's method, path, content type and body (never a header), and

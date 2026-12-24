@@ -147,7 +147,12 @@ export function devKit<C extends AnyContract>(app: ContractImplementation<C>, op
 		cronJobs: () =>
 			Object.entries(kit.artifact.jobs).map(([name, job]): DevCronJob => {
 				const schedule = scheduleOf(name, job.schedule)
-				return { name, everyMinute: isEveryMinute(schedule), isDueAt: (at) => isDueAt(schedule, at), run: (signal) => runScheduledJob(name, { signal }) }
+				return {
+					name,
+					everyMinute: isEveryMinute(schedule),
+					isDueAt: (at) => isDueAt(schedule, at),
+					run: (signal) => runScheduledJob(name, { signal, quietSkip: true }),
+				}
 			}),
 		personOf(value: unknown): PersonTestCaller | undefined {
 			const caller = callerOf(value)

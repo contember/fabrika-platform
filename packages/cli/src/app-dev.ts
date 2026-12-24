@@ -85,6 +85,10 @@ const MAIL_PATH = '/__fabrika/dev/mail/'
 const TOOLBAR_PATH = '/__fabrika/dev/toolbar.js'
 const CHOICE_COOKIE = 'fabrika-dev-as'
 const MAX_SCOPE_VALUE = 200
+/** With schedules on, the process ends this long after its stop signal: longer than `startCron` waits for its jobs. */
+const STOP_LIMIT_MS = 5_900
+/** With schedules on, the application's connections: two for its pages, as without, and for each of two jobs its own and its cancellation's. */
+const CRON_CONNECTIONS = 6
 
 /** What `app dev`'s own pages answer with: nothing runs there but the toolbar, which is a separate response. */
 const PAGE_HEADERS = {
@@ -267,7 +271,11 @@ export async function startAppDev(app: ContractImplementation<AnyContract>, opti
 		if ((options.env[TEST_POSTGRES_URL] ?? '') === '') {
 			throw new AppDevError(`app dev needs ${TEST_POSTGRES_URL}, the database the tests use: it migrates a throwaway schema there`)
 		}
-		testDb = await testDatabase({ migrations: join(options.root, 'db', 'migrations'), label: 'fabrika app dev' })
+		testDb = await testDatabase({
+			migrations: join(options.root, 'db', 'migrations'),
+			label: 'fabrika app dev',
+			...(scheduled.length > 0 ? { runtimeConnections: CRON_CONNECTIONS } : {}),
+		})
 	}
 	try {
 		return await serveThroughKit(app, options, testDb, scheduled)
@@ -691,7 +699,7 @@ function listen(serving: Parameters<typeof Bun.serve>[0]): ReturnType<typeof Bun
 	}
 }
 
-/** `fabrika app dev`: serves until the process is stopped, then drops the throwaway schema and exits. */
+/** `fabrika app dev`: serves until the process is stopped, then drops the throwaway schema. */
 export const runAppDevCli = async (argv: readonly string[], clock: AppDevClock = systemClock): Promise<void> => {
 	const { port, host, seed: given, cron } = parseAppDevArgs(argv)
 	const root = process.cwd()
@@ -718,11 +726,13 @@ export const runAppDevCli = async (argv: readonly string[], clock: AppDevClock =
 		process.once('SIGINT', resolve)
 		process.once('SIGTERM', resolve)
 	})
+	if (server.cron.length > 0) {
+		// Whatever still runs then: a job that heeds no signal, or the drop of a schema, which the next run's reclaim does.
+		setTimeout(() => process.exit(), STOP_LIMIT_MS).unref()
+	}
 	try {
 		await server.stop()
 	} catch {
 		throw new Error('app dev did not stop cleanly: stop_failed (the error is withheld: it may contain a credential)')
 	}
-	// A cancelled job whose handler does not heed its signal would keep the process alive.
-	process.exit(0)
 }

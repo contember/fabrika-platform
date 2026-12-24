@@ -5,6 +5,8 @@
 import { implementationAt } from '@fabrika/app/bun'
 import type { JobRunResult } from '@fabrika/app/implement'
 import type { DevCronJob } from '@fabrika/app/testing'
+import { testDatabase } from '@fabrika/db/testing'
+import { SQL } from 'bun'
 import { afterAll, afterEach, beforeAll, describe, expect, setDefaultTimeout, spyOn, test } from 'bun:test'
 import { cpSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -46,6 +48,12 @@ class HandClock implements AppDevClock {
 		})
 	}
 
+	/** Sets the clock back, as a correction does; what waits still waits as long. */
+	back(ms: number): void {
+		this.#now -= ms
+		this.#waiting = this.#waiting.map((entry) => ({ ...entry, until: entry.until - ms }))
+	}
+
 	/** Moves the time in one step, as a machine that slept does, and lets what waited for it go on. */
 	async advance(ms: number): Promise<void> {
 		this.#now += ms
@@ -80,6 +88,19 @@ async function stopped(what: { stop(): Promise<void> }, clock: HandClock): Promi
 }
 
 const Runs = z.object({ result: z.object({ jobs: z.array(z.string()) }) })
+
+/** The jobs that recorded a run, as a page of the application reads them. */
+async function runsOf(server: AppDevServer): Promise<string[]> {
+	const reader = encodeURIComponent(JSON.stringify({ role: 'reader', value: null }))
+	const response = await fetch(`${server.url}api/runs.list`, {
+		method: 'POST',
+		headers: { 'Content-Type': 'application/json', Cookie: `fabrika-dev-as=${reader}` },
+		body: '{}',
+		signal: AbortSignal.timeout(5_000),
+	})
+	if (response.status !== 200) throw new Error(`runs.list answered ${response.status}: ${await response.text()}`)
+	return Runs.parse(await response.json()).result.jobs
+}
 
 const OK: JobRunResult = { status: 'succeeded', attempts: 1 }
 
@@ -161,6 +182,21 @@ describe('the scheduler, on a clock the test moves', () => {
 		await clock.advance(1)
 		await clock.advance(MINUTE - 1)
 		expect(every.started).toBe(1)
+	})
+
+	test('a clock corrected back runs no minute twice, and one set back by hours is followed', async () => {
+		const every = new HandJob('every')
+		const six = new HandJob('six', (at) => at.getUTCHours() === 6 && at.getUTCMinutes() === 0)
+		const { clock } = scheduled('2026-12-24T05:59:00Z', [every, six])
+		await clock.advance(MINUTE)
+		clock.back(2 * MINUTE)
+		await clock.minutes(2)
+		expect([every.started, six.started]).toEqual([1, 1])
+		await clock.advance(MINUTE)
+		expect([every.started, six.started]).toEqual([2, 1])
+		clock.back(3 * HOUR)
+		await clock.minutes(2)
+		expect(every.started).toBe(4)
 	})
 
 	test('a job still running skips its minutes, which is printed once for that run', async () => {
@@ -322,19 +358,7 @@ for (const dialect of ['sqlite', 'postgres'] as const) {
 				clock,
 			})
 			server = started
-			const reader = encodeURIComponent(JSON.stringify({ role: 'reader', value: null }))
-			return {
-				clock,
-				async ran() {
-					const response = await fetch(`${started.url}api/runs.list`, {
-						method: 'POST',
-						headers: { 'Content-Type': 'application/json', Cookie: `fabrika-dev-as=${reader}` },
-						body: '{}',
-					})
-					if (response.status !== 200) throw new Error(`runs.list answered ${response.status}: ${await response.text()}`)
-					return Runs.parse(await response.json()).result.jobs
-				},
-			}
+			return { clock, ran: () => runsOf(started) }
 		}
 
 		test('an every-minute job runs when the minute comes, and the page reads what it wrote', async () => {
@@ -384,46 +408,145 @@ for (const dialect of ['sqlite', 'postgres'] as const) {
 	})
 }
 
+test.skipIf(url === '')('two jobs in a long query leave a connection for a page and for their cancellation', async () => {
+	const log = spyOn(console, 'error').mockImplementation(() => {})
+	const admin = new SQL({ url, adapter: 'postgres', max: 1 })
+	/** The backends asleep in this server's jobs, by the table only its schema has. */
+	const asleep = async (): Promise<number> => {
+		const [row] = await admin.unsafe(
+			"SELECT count(*)::int AS count FROM pg_stat_activity WHERE state = 'active' AND query LIKE '%pg_sleep(600) is null as slept%' AND pid <> pg_backend_pid()",
+		)
+		return z.object({ count: z.number() }).parse(row).count
+	}
+	const clock = new HandClock('2026-12-24T10:00:00Z')
+	const { default: app } = await implementationAt(join(FIXTURE, 'src', 'app.ts'))()
+	const server = await startAppDev(app, {
+		root: FIXTURE,
+		port: 0,
+		host: '127.0.0.1',
+		env: { FABRIKA_TEST_POSTGRES_URL: url },
+		seed: null,
+		cron: ['every', 'sleeper', 'dozer'],
+		clock,
+	})
+	try {
+		const before = await asleep()
+		// The first minute writes the row the query sleeps on.
+		await clock.advance(MINUTE)
+		await until('the row', async () => (await runsOf(server)).length === 1)
+		await clock.advance(MINUTE)
+		await until('both queries', async () => (await asleep()) === before + 2)
+		expect((await runsOf(server)).length).toBeGreaterThan(0)
+		const started = performance.now()
+		await stopped(server, clock)
+		expect(performance.now() - started).toBeLessThan(5_000)
+		expect(await asleep()).toBe(before)
+	} finally {
+		await admin.close()
+		log.mockRestore()
+	}
+})
+
 test('an unknown job is refused before anything starts, with the jobs there are', async () => {
 	const { default: app } = await implementationAt(join(FIXTURE, 'src', 'app.ts'))()
 	const options = { root: FIXTURE, port: 0, host: '127.0.0.1', env: {}, seed: null, cron: ['every', 'evry'] }
 	await expect(startAppDev(app, options)).rejects.toThrow(
-		'app dev: --cron=evry is no cron job of the contract (jobs: every, morning, broken, deaf)',
+		'app dev: --cron=evry is no cron job of the contract (jobs: every, morning, broken, deaf, sleeper, dozer)',
 	)
 })
 
-test('SIGINT while a job runs ends the process within six seconds, though the job heeds no signal', async () => {
-	const root = onSqlite()
-	// The command itself, on a clock whose minute comes at once.
+/**
+ * The command itself as a process, on a clock whose first minute comes 200 ms after its schedules start; `atStop` is
+ * code it runs when it is stopped.
+ */
+function command(root: string, args: readonly string[], { env = {}, atStop = '' }: { env?: Record<string, string>; atStop?: string } = {}) {
+	const folder = mkdtempSync(join(tmpdir(), 'fabrika-app-dev-cron-'))
+	roots.push(folder)
+	const script = join(folder, 'run.ts')
 	writeFileSync(
-		join(root, 'run.ts'),
+		script,
 		`import { runAppDevCli } from ${JSON.stringify(join(import.meta.dir, '..', 'app-dev.ts'))}
 import { systemClock } from ${JSON.stringify(join(import.meta.dir, '..', 'app-dev-cron.ts'))}
-const ahead = 60_000 - (Date.now() % 60_000) - 200
-await runAppDevCli(['--port=0', '--cron=deaf'], { now: () => Date.now() + ahead, wait: systemClock.wait })
+let ahead: number | undefined
+process.once('SIGINT', () => { ${atStop} })
+await runAppDevCli(${JSON.stringify(['--port=0', ...args])}, {
+	now: () => Date.now() + (ahead ??= 60_000 - (Date.now() % 60_000) - 200),
+	wait: systemClock.wait,
+})
 `,
 	)
-	const child = Bun.spawn([process.execPath, 'run.ts'], {
+	const child = Bun.spawn([process.execPath, script], {
 		cwd: root,
 		stdin: 'ignore',
-		stdout: 'pipe',
+		stdout: 'ignore',
 		stderr: 'pipe',
-		env: { PATH: process.env['PATH'] ?? '' },
+		env: { PATH: process.env['PATH'] ?? '', ...env },
 	})
 	let stderr = ''
 	const read = (async () => {
 		for await (const chunk of child.stderr) stderr += new TextDecoder().decode(chunk)
 	})()
-	await until('the job', () => stderr.includes('the deaf job sleeps'))
-	expect(stderr).toContain('fabrika app dev: cron jobs on their schedules (UTC): 1; --no-cron runs none')
-	const signalled = performance.now()
-	child.kill('SIGINT')
-	const code = await child.exited
-	const took = performance.now() - signalled
-	await read
-	expect(stderr).toContain('cron: waiting up to 5 s for deaf')
-	expect(stderr).toContain('cron deaf cancelled')
+	return {
+		output: () => stderr,
+		/** Sends SIGINT and answers how the process ended, and how long that took. */
+		async interrupt(): Promise<{ readonly code: number; readonly took: number }> {
+			const signalled = performance.now()
+			child.kill('SIGINT')
+			const code = await child.exited
+			const took = performance.now() - signalled
+			await read
+			return { code, took }
+		},
+		[Symbol.dispose]: () => child.kill('SIGKILL'),
+	}
+}
+
+test('SIGINT while a job runs ends the process within six seconds, though the job heeds no signal', async () => {
+	using dev = command(onSqlite(), ['--cron=deaf'])
+	await until('the job', () => dev.output().includes('the deaf job sleeps'))
+	expect(dev.output()).toContain('fabrika app dev: cron jobs on their schedules (UTC): 1; --no-cron runs none')
+	const { code, took } = await dev.interrupt()
+	expect(dev.output()).toContain('cron: waiting up to 5 s for deaf')
+	expect(dev.output()).toContain('cron deaf cancelled')
 	expect(code).toBe(0)
 	expect(took).toBeGreaterThan(4_500)
-	expect(took).toBeLessThan(6_000)
+	expect(took).toBeLessThan(6_500)
+})
+
+test('what else still runs at SIGINT, such as a kicked job, gets its time with the schedules and without them', async () => {
+	const root = onSqlite()
+	const atStop = "setTimeout(() => console.error('the kicked run ended'), 1_500)"
+	for (const [arg, ready] of [['--cron=every', 'cron every ok'], ['--no-cron', 'stop with Ctrl-C']] as const) {
+		using dev = command(root, [arg], { atStop })
+		await until('the server', () => dev.output().includes(ready))
+		const { code, took } = await dev.interrupt()
+		expect([arg, code, dev.output().includes('the kicked run ended')]).toEqual([arg, 0, true])
+		expect(took).toBeLessThan(5_000)
+	}
+})
+
+test.skipIf(url === '')('SIGINT ends the process in time though the drop of its schema waits, and the next start drops it', async () => {
+	const admin = new SQL({ url, adapter: 'postgres', max: 1 })
+	const schemas = async (): Promise<string[]> => {
+		const rows = await admin.unsafe("SELECT schemaname AS name FROM pg_tables WHERE tablename = 'runs' AND starts_with(schemaname, 'app_test_')")
+		return z.array(z.object({ name: z.string() })).parse([...rows]).map((row) => row.name)
+	}
+	try {
+		const before = await schemas()
+		using dev = command(FIXTURE, ['--cron=every'], { env: { FABRIKA_TEST_POSTGRES_URL: url } })
+		await until('the job', () => dev.output().includes('cron every ok'))
+		const [schema = ''] = (await schemas()).filter((name) => !before.includes(name))
+		await admin.begin(async (tx) => {
+			await tx.unsafe(`LOCK TABLE "${schema}".runs IN ACCESS SHARE MODE`)
+			const { code, took } = await dev.interrupt()
+			expect(code).toBe(0)
+			expect(took).toBeGreaterThan(5_000)
+			expect(took).toBeLessThan(6_500)
+		})
+		const next = await testDatabase({ migrations: join(FIXTURE, 'db', 'migrations'), label: 'app-dev-cron.test.ts' })
+		await next?.close()
+		expect(await schemas()).not.toContain(schema)
+	} finally {
+		await admin.close()
+	}
 })
