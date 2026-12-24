@@ -33,13 +33,16 @@ Keep every transaction well below 64 MiB of log. About 20 MB of rows leaves room
   changed `CHECK`, a dropped constraint):
   1. The first deploy's migration creates the new table, and the application repeats every insert, update and delete of
      the old table in the new one.
-  2. A cron job copies the old rows, each batch in a `ctx.transaction` of its own. It keeps the last copied key in a row
-     of its own, because the highest key of the new table may belong to a row the application has just written, and it
-     skips the rows the new table already has.
-  3. Once a query finds no old row missing from the new table, a second deploy uses the new table only.
-  4. Every table that references the old one is rebuilt the same way, so that it references the new one.
-  5. A later deploy drops the old table. **Never drop a table that another one still references**: the database enforces
-     foreign keys, so the drop first deletes the table's rows, and `ON DELETE CASCADE` deletes the rows of the other table.
+  2. A cron job copies the old rows in batches, each with one `INSERT … SELECT` in a `ctx.transaction` of its own: a
+     row read outside it may be changed or deleted before it is inserted. The job keeps the last copied key in a row of its own,
+     because the highest key of the new table may belong to a row the application has just written, and it skips the rows
+     the new table already has.
+  3. Once a query finds no old row missing from the new table, and while the application still writes both, every table
+     that references the old one is rebuilt the same way, its new version referencing the new table.
+  4. One deploy then switches the application to all the new tables at once.
+  5. A later deploy drops the old tables, the referencing ones first. **Never drop a table that another one still
+     references**: the database enforces foreign keys, so the drop first deletes the table's rows, and
+     `ON DELETE CASCADE` deletes the rows of the other table.
 - **The same holds outside migrations**: a job or an endpoint that updates or deletes a large part of a table does it in
   batches too.
 - A side restore and `fabrika env import` need no care: they write at most 16 MiB in a transaction.

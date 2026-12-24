@@ -206,11 +206,13 @@ database enforces foreign keys.
 - Keep every transaction, a migration's too, below about 20 MB of rows written. Above 64 MiB of log, indexes included,
   Cloudflare cannot export the database, and the environment may get no new backup for weeks. More migration files do
   not help: all that one deploy brings run in one transaction. To rebuild a large table, create the new one in the
-  first deploy and repeat every insert, update and delete in it, copy the old rows with a cron job, one
-  `ctx.transaction` per batch (`references/jobs.md`), and use only the new table from a second deploy, once no old row is
-  missing from it. The job keeps its last copied key in a row of its own and skips rows the new table already has.
-- Never drop a table that another one references: the drop deletes its rows first, and `ON DELETE CASCADE` deletes the
-  other table's. Rebuild the referencing tables onto the new one, then drop the old one in a later deploy.
+  first deploy and repeat every insert, update and delete in it, and copy the old rows with a cron job
+  (`references/jobs.md`) that writes each batch with one `INSERT … SELECT` in its own `ctx.transaction`, keeps its last copied key in a row
+  of its own and skips rows the new table already has. Once no old row is missing, and while the application still
+  writes both, rebuild every table that references the old one the same way, onto the new one. One deploy then switches
+  to all the new tables, and a later one drops the old ones, the referencing ones first.
+- Never drop a table that another one still references: the drop deletes its rows first, and `ON DELETE CASCADE` deletes
+  the other table's.
 - No transaction control (`BEGIN`, `COMMIT`, `SAVEPOINT`) and no Postgres syntax (`timestamptz`, `::` casts,
   `GENERATED ALWAYS AS IDENTITY`, `CREATE TYPE`).
 - SQLite has no `gen_random_uuid()`. A backfill that inserts rows gives each one a key with this expression, a UUID v4
