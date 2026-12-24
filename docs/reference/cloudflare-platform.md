@@ -39,8 +39,9 @@ references it (`0023_terminals.sql`, `0059_sessions_method.sql`). The tests comp
 installation with data worth keeping, run the file on a copy of the real one before the release that brings it:
 
 1. Outside working hours, `wrangler d1 export <iam database> --remote --output <file>`. The file holds people's addresses
-   and token hashes: keep it in an encrypted folder and delete it, and the copy, when the rehearsal is over. Whether an
-   export holds up other requests of the database for its duration is _not verified live_.
+   and token hashes: keep it in an encrypted folder and delete it, and the copy, when the rehearsal is over.
+   Until the export ends IAM signs nobody in and issues no token, because a running export blocks every other request of
+   its database ([Cloudflare documentation](https://developers.cloudflare.com/d1/best-practices/import-export-data/)).
 2. `wrangler d1 create iam-rehearsal`, then `wrangler d1 execute iam-rehearsal --remote --file <file>`.
 3. Write down the row count and a hash of the ordered rows of each table the file drops, one query per table, and the
    indexes (`SELECT name, sql FROM sqlite_master WHERE type = 'index'`).
