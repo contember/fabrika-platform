@@ -462,6 +462,8 @@ export interface BootedTestKit<C extends AnyContract> {
 	readonly standIn: KitMembership | null
 	/** The caller `value` is when `testCaller` or `acceptInvitation` of this kit made it; `undefined` for any other value. */
 	callerOf(value: unknown): TestCaller | undefined
+	/** One run of any job by its name, which waits for no kicked run, unlike `kit.runJob`: only its lease keeps two apart. */
+	runScheduledJob(name: string, options?: JobRunOptions): Promise<JobRunResult>
 }
 
 /** What only `fabrika app dev`'s kit boots with, never a test's. */
@@ -1168,5 +1170,6 @@ export function bootTestKit<C extends AnyContract>(
 		}),
 		standIn,
 		callerOf: (value) => [...memberships.keys()].find((caller) => caller === value),
+		runScheduledJob: (name, runOptions) => call(() => application.jobs.run(name, runOptions)),
 	}
 }

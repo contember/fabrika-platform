@@ -26,6 +26,7 @@ export type {
 export { passingChallenge } from './challenge'
 export {
 	DEV_OUTBOX_ORIGIN,
+	type DevCronJob,
 	type DevKit,
 	devKit,
 	type DevLink,
