@@ -965,7 +965,20 @@ fails if that stops being true — it is the guard, not documentation of one.
   the history may be squashed when installations are reinstalled (ADR-0017). A migration that cannot
   state a correct outcome for existing rows REFUSES rather than guesses. Bun's `Database.exec()`
   swallows a step error and runs on, so a test that proves a refusal applies the file one statement at
-  a time, the way `wrangler d1 migrations apply` does.
+  a time, the way `wrangler d1 migrations apply` does (`migrationStatements`, `__tests__/helpers/migrations.ts`). A rebuild of a
+  table on SQLite drops it, and the drop cascades: a file that rebuilds `sessions` or `oauth_grants` keeps aside and
+  restores every table that references them, and `__tests__/sessions-method-migration.test.ts` finds those from the
+  schema. A new such table belongs in the next rebuild.
+- **THE DATABASE LISTS NO SIGN-IN METHODS; `sessionUsable` DOES** (ADR-0102, `src/auth.ts`). A new `AuthenticationMethod`
+  gets a value in the type and an answer there, which the compiler asks for, and no migration. A method it does not know,
+  which a later release left before a rollback, opens nothing. The `CHECK`s on `sessions` keep only the shape: `idp_sub`
+  exactly with `oidc` and `local_dev`, a terminal exactly with `terminal_assertion`.
+- **AN ATTEMPT TO SIGN IN BY MAIL IS SPENT BY ONE GUARDED UPDATE** (ADR-0102, `email_sign_in_attempts`,
+  `repositories/email-sign-in.ts`). The link and the code race for the same row in `consume`, which never spends an
+  attempt that names nobody. `spendCodeAttempt` counts a code before anybody compares it, so the caller decides by the
+  count it returns. `open` ends the earlier attempts of the same browser and of no other. A change that takes a person's
+  sign-ins away groups `endForPrincipalChange` with its own. The row holds hashes only; the code is derived, not stored.
+  Maintenance deletes a row a day after it ended.
 - **Never log a secret, a key, or an error object that may quote a connection string.** Log which
   surfaces are enabled, not what enabled them. `src/log.ts` (`logError`/`logWarn`) is the ONE place a
   caught value becomes a log line, and it emits only an `Error`'s own message — a driver error
