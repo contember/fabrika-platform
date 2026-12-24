@@ -407,13 +407,32 @@ tools. A failure of any other kind is 502, and the environment stays registered 
 call (its renewal failed) is 409, retry. Deleting an application asks each of its environments first whether a Worker
 still holds the config, deleting nothing, so one that does refuses the delete before any config is deleted; should one
 still refuse after another's config went (a Worker deployed in between), the message names what was already removed.
-An environment on SQLite is asked nothing of Hyperdrive.
+An environment on SQLite is asked nothing of Hyperdrive (what a failed Postgres deploy may have left it: "Changing the
+database", below).
 
 The operator's database is never touched. The answer (`kept`, printed by `fabrika control apps environments delete`)
 names what stays: the schema `app_<id>` with its data and the roles `mig_<id>_<hash>`, `dml_<id>_<hash>` and
 `dm2_<id>_<hash>`, with the statements that drop them, run with the provisioning credential: `SET ROLE mig_…; DROP
 SCHEMA app_<id> CASCADE; DROP OWNED BY mig_…; RESET ROLE; DROP ROLE dm2_…, dml_…, mig_…;`. A new environment of the
 same name in the same database finds the schema's marker its own and adopts the data; drop it first to start empty.
+
+**Changing the database.** Control refuses a commit that names another database once a run of the environment deployed,
+because the application would start on an empty one. A run counts when its provider deploy succeeded, also when a later
+step (the IAM schema) failed it: that version serves and may hold rows. Until then the environment takes the database of
+its next commit, in either direction, although an earlier commit is published. A first deploy can fail after it already
+created something, and the change moves and deletes none of it; the run's log says so. What stays depends on how far
+that deploy got:
+
+- **From SQLite to Postgres:** the Worker and its object, if `deploy-worker` ran before the failure. The next deploy
+  replaces the Worker's version, and the job object takes the same class (`FabrikaApplication`, `v0001`), so nothing
+  collides. The rows the first version wrote to the object's SQLite stay in the object, unread by the application on
+  Postgres. A failed deploy may have served for a while, so check whether they matter before the new deploy succeeds:
+  until then a commit without `database` still brings the SQLite back, and afterwards it is refused.
+- **From Postgres to SQLite:** the schema and roles in the operator's database, and the Hyperdrive config
+  `<prefix><env>-<app>-database` if `provision-database` ran. The config carries the runtime role's password, and
+  deleting the environment later does not remove it, because nothing is asked of Hyperdrive for an environment on
+  SQLite. Delete it with Cloudflare's own tools (`wrangler hyperdrive delete <id>`), and drop the schema and roles with
+  the statements above. A later environment of the same name that chooses Postgres adopts both.
 
 **Taking it offline.** "Take offline" (`apps.environments.suspend`) cannot close the environment's object, which runs
 only the jobs, so Control switches the Worker instead (`packages/provider-cloudflare/src/suspension.ts`). Under the

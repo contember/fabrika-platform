@@ -173,7 +173,11 @@ in its Worker over Postgres through Hyperdrive, and its object only runs the job
     `database: { kind: 'postgres', provisioningSecret: '<SECRET>' }` in `defineApp`, with string literals. The
     environment's operator supplies the Postgres cluster: the secret, set in Control per environment, holds the direct
     (not pooled) URL of a role that may create roles. SQLite stays the default, an environment's database never changes
-    after its first publication, and nothing changes for an application that does not choose Postgres.
+    once a run of it deployed, and nothing changes for an application that does not choose Postgres. Control's record of
+    runs decides that, not the publication, which precedes the provider: an environment whose every deploy failed may
+    still change its database, so a first deploy on a platform that could not read the choice does not strand it. What
+    such a deploy left in the earlier store stays there
+    ([Cloudflare platform](../reference/cloudflare-platform.md#hyperdrive)).
     - **Control reads the choice statically** from the root `fabrika.config.ts` and records `storage: 'postgres'` in the
       access snapshot; the field is not the contract's `database: 'owned'`, which is refused beside it
       ([ADR-0098](0098-an-application-on-a-foreign-runtime-owns-its-database.md) rule 8). The approval page says that the environment's

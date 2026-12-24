@@ -6,7 +6,7 @@
 
 import type { AccessChangeDto } from '@fabrika/control-contract'
 import { uuidv7 } from '@fabrika/platform'
-import type { ControlProvider, ProviderDeployInput } from '@fabrika/provider-contract'
+import type { ControlProvider, ProviderDeployInput, ProviderDeployOutcome } from '@fabrika/provider-contract'
 import { describe, expect, test } from 'bun:test'
 import { ControlApiError } from '../api/domain'
 import { completeApprovalUseCase } from '../approval/api'
@@ -162,6 +162,8 @@ interface World {
 	readonly logs: Map<string, string>
 	files: Record<string, string>
 	readonly deploys: ProviderDeployInput[]
+	/** What the provider answers the next deploys, in order; it succeeds once they are used up. */
+	readonly outcomes: ProviderDeployOutcome[]
 }
 
 const ENVELOPE = JSON.stringify({ provider: 'harbor', version: 1, payload: {} })
@@ -179,7 +181,7 @@ function provider(w: World): ControlProvider {
 		environmentRemains: () => Promise.resolve('the Worker'),
 		deploy: (input) => {
 			w.deploys.push(input)
-			return Promise.resolve({ state: 'succeeded' })
+			return Promise.resolve(w.outcomes.shift() ?? { state: 'succeeded' })
 		},
 	}
 }
@@ -209,13 +211,16 @@ async function world(files: Record<string, string>): Promise<World> {
 		providerTargetJson: ENVELOPE,
 		providerArtifactJson: ENVELOPE,
 	})
-	return { db, logs: new Map(), files, deploys: [] }
+	return { db, logs: new Map(), files, deploys: [], outcomes: [] }
 }
 
-async function deploy(w: World): Promise<{ readonly runId: string; readonly status: string; readonly classification: StoredClassification | null }> {
+async function deploy(
+	w: World,
+	runDeps: RunDeps = deps(w),
+): Promise<{ readonly runId: string; readonly status: string; readonly classification: StoredClassification | null }> {
 	const runId = uuidv7()
 	await w.db.runs.createRun({ id: runId, appId: 'notes', env: 'prod', ref: 'refs/heads/main', trigger: 'manual', actor: 'user:test' })
-	const { status } = await executeDeploy(deps(w), { runId })
+	const { status } = await executeDeploy(runDeps, { runId })
 	const stored = (await w.db.runs.getRun(runId))?.classification_json ?? null
 	return { runId, status, classification: stored === null ? null : parseClassification(stored) }
 }
@@ -237,13 +242,23 @@ async function approve(w: World, runId: string, classification: StoredClassifica
 	}, { runId, decision: 'approve', candidateDigest: classification.candidateDigest, baselineDigest: classification.baselineDigest })
 }
 
-/** Deploys the world's commit to `prod`, approving it where it parks. */
-async function publish(w: World): Promise<void> {
-	const first = await deploy(w)
-	if (first.status === 'succeeded') return
-	expect(first.status).toBe('awaiting_approval')
+/** Deploys the world's commit to `prod`, approving it where it parks; answers how the run ended. */
+async function approvedDeploy(w: World, runDeps: RunDeps = deps(w)): Promise<string> {
+	const first = await deploy(w, runDeps)
+	if (first.status !== 'awaiting_approval') return first.status
 	await approve(w, first.runId, first.classification)
-	expect((await executeDeploy(deps(w), { runId: first.runId })).status).toBe('succeeded')
+	return (await executeDeploy(runDeps, { runId: first.runId })).status
+}
+
+/** `approvedDeploy` of a commit whose deploy succeeds. */
+async function publish(w: World): Promise<void> {
+	expect(await approvedDeploy(w)).toBe('succeeded')
+}
+
+const publishedStorage = async (w: World): Promise<string | undefined> => {
+	const row = await w.db.registry.getAppEnv('notes', 'prod')
+	if (row?.published_snapshot_json == null) throw new Error('nothing is published')
+	return parseSnapshot(row.published_snapshot_json).storage
 }
 
 describe('a data-changing migration on a protected environment on Postgres', () => {
@@ -313,8 +328,66 @@ describe('a data-changing migration on a protected environment on Postgres', () 
 		expect(after?.published_run_id).toBe(before?.published_run_id)
 		expect(w.deploys).toHaveLength(1)
 		expect([...w.logs.values()].join('\n')).toContain(
-			"environment `prod` keeps its data in its provider's default storage, and this commit's snapshot names `postgres` storage: an environment's storage never changes once published",
+			"environment `prod` keeps its data in its provider's default storage, and this commit's snapshot names `postgres` storage: an environment's storage never changes once a run of it deployed",
 		)
+	})
+
+	test('an environment whose every deploy failed takes the storage of its next commit, until a run of it deploys', async () => {
+		// A platform that cannot read `database` publishes the first commit without a storage, and its build then fails.
+		const w = await world(commitOf(SQLITE_CONFIG))
+		w.outcomes.push({ state: 'failed' })
+		expect(await approvedDeploy(w)).toBe('failed')
+		expect(await publishedStorage(w)).toBeUndefined()
+
+		// Upgraded, Control reads the same choice: a plan and the deploy take it, and the next deploy may fail too.
+		w.files = commitOf(POSTGRES_CONFIG)
+		const app = await w.db.registry.getApp('notes')
+		const appEnv = await w.db.registry.getAppEnv('notes', 'prod')
+		if (app === null || appEnv === null) throw new Error('the world has no prod')
+		const read = planCommitReader({ repositories: w.db, provider: provider(w), commits: deps(w).commits ?? memoryCommits() })
+		expect((await read(app, appEnv, COMMIT)).storage).toBe('postgres')
+		w.outcomes.push({ state: 'failed' })
+		expect(await approvedDeploy(w)).toBe('failed')
+		expect(await publishedStorage(w)).toBe('postgres')
+		expect([...w.logs.values()].join('\n')).toContain(
+			"environment `prod` changes from its provider's default storage to `postgres` storage, which it may because no run of it deployed; what a failed deploy already created for the earlier storage stays at the provider, neither moved nor deleted",
+		)
+
+		// Back to the default, as nothing deployed yet, and forward again: this one deploys, and from here on it stays.
+		w.files = commitOf(SQLITE_CONFIG)
+		w.outcomes.push({ state: 'failed' })
+		expect(await approvedDeploy(w)).toBe('failed')
+		expect(await publishedStorage(w)).toBeUndefined()
+		w.files = commitOf(POSTGRES_CONFIG)
+		await publish(w)
+		expect(w.deploys.at(-1)?.environment.access?.storage).toBe('postgres')
+		w.files = commitOf(SQLITE_CONFIG)
+		expect(await approvedDeploy(w)).toBe('failed')
+		expect(await publishedStorage(w)).toBe('postgres')
+		// Refused before the provider was asked: the fifth commit is the only one it never saw.
+		expect(w.deploys).toHaveLength(4)
+	})
+
+	test('a run whose provider deploy succeeded keeps the storage, though a later step failed the run', async () => {
+		const w = await world(commitOf(SQLITE_CONFIG))
+		const rejecting: RunDeps = { ...deps(w), iamSchema: { apply: () => Promise.reject(new Error('IAM is down')) } }
+		expect(await approvedDeploy(w, rejecting)).toBe('failed')
+		// The Worker of that run serves on its object's SQLite and may hold rows.
+		expect(w.deploys).toHaveLength(1)
+		w.files = commitOf(POSTGRES_CONFIG)
+		expect(await approvedDeploy(w)).toBe('failed')
+		expect(await publishedStorage(w)).toBeUndefined()
+		expect(w.deploys).toHaveLength(1)
+	})
+
+	test('the runs of a deleted environment of the same name do not count', async () => {
+		const w = await world(commitOf(SQLITE_CONFIG))
+		await publish(w)
+		const row = await w.db.registry.getAppEnv('notes', 'prod')
+		if (row === null) throw new Error('the world has no prod')
+		expect(await w.db.runs.hasDeployedRun(row)).toBe(true)
+		expect(await w.db.runs.hasDeployedRun({ ...row, created_at: row.created_at + 3600 })).toBe(false)
+		expect(await w.db.runs.hasDeployedRun({ ...row, env: 'stage' })).toBe(false)
 	})
 
 	test('a plan of a commit that changes the storage is refused in the words the deploy refuses it with', async () => {
@@ -331,7 +404,7 @@ describe('a data-changing migration on a protected environment on Postgres', () 
 		expect(refused).toBeInstanceOf(ControlApiError)
 		expect(refused instanceof ControlApiError ? [refused.httpStatus, refused.message] : null).toEqual([
 			409,
-			"the commit cannot be planned: environment `prod` keeps its data in its provider's default storage, and this commit's snapshot names `postgres` storage: an environment's storage never changes once published (a platform release that cannot read the commit's storage reads the provider's default; upgrade the platform), so deploy a change of storage to a new environment",
+			"the commit cannot be planned: environment `prod` keeps its data in its provider's default storage, and this commit's snapshot names `postgres` storage: an environment's storage never changes once a run of it deployed (a platform release that cannot read the commit's storage reads the provider's default; upgrade the platform), so deploy a change of storage to a new environment",
 		])
 	})
 

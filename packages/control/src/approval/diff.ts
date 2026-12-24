@@ -1214,9 +1214,10 @@ const OPERATOR_BACKUPS = "the platform takes no backup before it, because the en
 /**
  * The storage the application chose in `fabrika.config.ts` (Postgres through Hyperdrive on Cloudflare, ADR-0065). It
  * admits no one, so the line is neutral, but whoever approves should know where the environment's data lives and who
- * backs it up. A storage never changes once published: the deploy, the pull request check and a plan refuse a candidate
- * whose storage differs from the publication before they classify (`storageChangeRefusal` in `publish.ts`), so the line
- * stands only on a first publication, and no data ever moves between two stores.
+ * backs it up. A storage never changes once a run deployed: the deploy, the pull request check and a plan then refuse a
+ * candidate whose storage differs from the publication before they classify (`storageChangeRefusal` in `publish.ts`), so
+ * the line stands on a first publication, or on one after publications whose deploys all failed, and no data ever moves
+ * between two stores.
  */
 function compareStorage(changes: Changes, baseline: AccessSnapshot, candidate: AccessSnapshot): void {
 	if (candidate.storage !== 'postgres' || baseline.storage === 'postgres') return

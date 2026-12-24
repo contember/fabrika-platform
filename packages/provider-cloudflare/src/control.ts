@@ -536,8 +536,8 @@ const accessStorage = (access: ProviderApprovedAccess): 'sqlite' | 'postgres' =>
  * - Postgres from an application release whose entry cannot run on it (`servesPostgresDatabase`);
  * - Postgres in an environment that deploys a config other than the root one, which Control read it from.
  *
- * A database other than the one the environment's publication names is refused by Control for every provider
- * (`assertStorageKept`): Fabrika moves no data between the object's SQLite and Postgres.
+ * A database other than the one the environment's publication names is refused by Control for every provider once a run
+ * deployed (`assertStorageKept`): Fabrika moves no data between the object's SQLite and Postgres.
  */
 const validateStorage = (environment: ProviderEnvironment, access: ProviderApprovedAccess): void => {
 	const storage = accessStorage(access)

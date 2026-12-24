@@ -151,10 +151,14 @@ release from the second on.
 A platform rolled back to the first release keeps a Postgres environment as it runs and deploys nothing new to it: it
 does not serve Postgres, and moving the environment onto its object's SQLite would start it on an empty database. Its
 Control refuses every new commit of such an environment before publishing, because it cannot read the commit's
-storage and an environment's storage never changes once published; its Cloudflare provider refuses approved access on
+storage and that release never changes the storage of a published environment; its Cloudflare provider refuses approved access on
 Postgres in `validateAccess` and in every deploy, dry runs included; its runner refuses such a job before the clone. It
 sends the environment no ops request and takes no backup of it. Its proxy table and IAM reconcile still read the
 published snapshot, so the running Worker keeps serving. Upgrading again resumes deploys.
+
+An application that chooses Postgres on a platform that cannot read the choice yet publishes without a storage, and its
+build then fails. The upgrade repairs it: Control lets an environment's storage change until a run of it deployed
+([Cloudflare platform](cloudflare-platform.md#hyperdrive)), so deploy the same commit again.
 
 An installation whose applications choose Postgres adds **Hyperdrive Edit** to its account token
 ([Cloudflare platform](cloudflare-platform.md#hyperdrive)); the upgrade changes no generated file or variable of

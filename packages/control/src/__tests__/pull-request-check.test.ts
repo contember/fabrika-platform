@@ -319,6 +319,13 @@ describe('the access check of a pull request head', () => {
 		)
 		const live = w.posted.find((check) => check.input.name.includes('live'))
 		expect(live?.input.conclusion).toBe('success')
+
+		// The same publication by a run that never deployed: the deploy takes the change, so the check shows the diff.
+		w.posted.splice(0)
+		w.sqlite.query("UPDATE runs SET status = 'failed', deployed_at = NULL WHERE app_id = 'notes' AND env = 'stage'").run()
+		w.sqlite.query('DELETE FROM pull_request_access_checks').run()
+		await job(w, UNCHANGED)
+		expect(w.posted.find((check) => check.input.name.includes('stage'))?.input.conclusion).toBe('success')
 	})
 
 	test('a second delivery of the same head posts nothing; a new baseline replaces the check run the head has', async () => {

@@ -155,7 +155,7 @@ this one import.
   `ProviderApprovedAccess.storage` carries it. `servesPostgresDatabase` holds from `POSTGRES_DATABASE_SINCE` (in the
   import-free `src/postgres-gate.ts`). `validateAccess` (`validateStorage` in `src/control.ts`) refuses a Postgres access
   below that gate, one whose environment deploys a config other than the root `fabrika.config.ts`, a storage other than
-  the published access's (an environment's database never changes), and a contract that owns its database on either
+  the published access's once a run deployed (Control's `storageChangeRefusal`), and a contract that owns its database on either
   storage (ADR-0098 rule 8). On Postgres `opsChannel`, `dataOperations` and `migrationBookmark` answer false: the
   environment has no ops channel, and its backups are its operator's.
 - **The deploy of a Postgres environment** (`src/provider.ts`, `src/database.ts`, `src/provision-database.ts`,

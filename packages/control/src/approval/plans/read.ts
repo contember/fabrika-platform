@@ -51,7 +51,7 @@ export function planCommitReader(deps: {
 				dialect: deps.provider.applicationDialect ?? 'postgres',
 			})
 			// The deploy refuses a change of storage before it classifies anything, so no plan approves one.
-			const storage = storageChangeRefusal(candidate, published, appEnv.env)
+			const storage = await storageChangeRefusal(candidate, published, appEnv, deps.repositories.runs)
 			if (storage !== null) fail(409, `the commit cannot be planned: ${storage}`)
 			return candidate
 		} catch (error) {

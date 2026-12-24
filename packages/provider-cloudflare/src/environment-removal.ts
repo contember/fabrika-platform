@@ -28,7 +28,8 @@ export interface EnvironmentRemovalInput {
  *
  * - Only an environment whose approved access is Postgres is asked about Hyperdrive, so an environment on SQLite, whose
  *   token may lack Hyperdrive permission, is deleted as before without a Hyperdrive call. Control refuses a change of
- *   storage, so an environment on SQLite never had a config.
+ *   storage once a run deployed, so an environment on SQLite had a config only if a Postgres deploy of it failed after
+ *   `provision-database`, before it changed to SQLite. That config is the operator's to delete (`cloudflare-platform.md`).
  * - While a Worker of the environment exists, the answer is `running`, naming each and how to delete it: the Worker
  *   binds the config, and deleting it would take the database from a Worker that still serves. The operator deletes the
  *   Workers first, in the order every environment's removal documents (resources at the provider, then the environment,

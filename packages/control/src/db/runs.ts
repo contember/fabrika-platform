@@ -313,6 +313,19 @@ export class RunRepository {
 			ORDER BY finished_at DESC, id DESC LIMIT 1`).bind(input.appId, input.env).first<RunRow>()
 	}
 
+	/**
+	 * Whether any run of the environment deployed (`DEPLOYED_RUN_SQL`), even one a later step failed. Runs outlive their
+	 * environment, so those from before it was created belong to a deleted one of the same name (as the fleet list reads
+	 * them) and do not count.
+	 */
+	async hasDeployedRun(appEnv: { readonly app_id: string; readonly env: string; readonly created_at: number }): Promise<boolean> {
+		const row = await this.d1
+			.prepare(`SELECT 1 AS found FROM runs WHERE app_id = ? AND env = ? AND created_at >= ? AND ${DEPLOYED_RUN_SQL} LIMIT 1`)
+			.bind(appEnv.app_id, appEnv.env, appEnv.created_at)
+			.first<{ found: number }>()
+		return row !== null
+	}
+
 	async getRun(id: string): Promise<RunRow | null> {
 		return this.d1.prepare('SELECT * FROM runs WHERE id = ?').bind(id).first<RunRow>()
 	}

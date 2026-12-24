@@ -429,7 +429,7 @@ async function classifyHead(
 			dialect: deps.provider.applicationDialect ?? 'postgres',
 		})
 		// The deploy refuses it before it classifies anything, so the check does not show it as a change to approve.
-		const storage = storageChangeRefusal(candidate, active, appEnv.env)
+		const storage = await storageChangeRefusal(candidate, active, appEnv, deps.repositories.runs)
 		if (storage !== null) return { kind: 'refused', reason: storage }
 		const classification = classifyAccess(active.snapshot, candidate)
 		const waits = appEnv.protected === 1 && gate({ lines: classification.changes }, appEnvPolicy(appEnv)).kind !== 'pass'
