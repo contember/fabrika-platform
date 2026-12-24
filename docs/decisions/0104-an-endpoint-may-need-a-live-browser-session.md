@@ -98,7 +98,9 @@ for a new one, once, when such a row meets it, so nobody is refused for the age 
 
 ### 5. The test kit covers it
 
-The kit's person signs in by default and their token carries a session of their own. The leak sweep asks every procedure
+The kit's person signs in by default and their token carries a session of their own; two callers of one person are that
+person on two devices. `fabrika app dev` keeps one caller for each person it offers, so every browser that chose the person
+there shares one session. The leak sweep asks every procedure
 that declares the field with the own key of a person who holds its actions, and fails unless the answer is
 `session_required`.
 

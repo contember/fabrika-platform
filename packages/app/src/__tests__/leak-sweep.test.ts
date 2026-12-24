@@ -58,6 +58,7 @@ describe('the leak sweep plans in memory', () => {
 		const plan = planSweep(serve(app.contract((c) => ({ api: c.rpc('/api', { api }) })), { database: null }), {})
 		expect(plan).toEqual({
 			cases: [],
+			live: [],
 			hints: ['no endpoint is on, in or over a dimension, so no answer can hold rows of another scope; the sweep asks nothing'],
 		})
 	})

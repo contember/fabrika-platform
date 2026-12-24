@@ -326,6 +326,7 @@ leakSweep(
 - A caller of one scope asks after a caller of another. The case fails when the answer holds a value of the other
   scope's rows, or when a query's answer changes after rows were added in scopes its caller does not hold (a count or a
   sum that forgets its scope holds no foreign value, but it changes).
+- It also asks every procedure that declares `session: 'live'` with a person's own key, and fails unless the key is refused.
 - It fails only on a leak. What it cannot check is a hint printed after the run: an input no sample of the schema
   admits, a row the seeder cannot write, an answer other than the handler's (a 400, a 404 of a row the input names),
   an endpoint that declares `unscoped`, an `anyOf` endpoint (application-wide, so no scope of its own to compare).

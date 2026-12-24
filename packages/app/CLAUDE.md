@@ -657,6 +657,12 @@ vocabulary (`packages/db/CLAUDE.md`).
   an application table among them, since a scoped endpoint reads every row of one with its own action. `testKit` keeps the
   rule; the generated isolation cases boot `directlyHeld` of the contract (`testing/direct-holds.ts`), because each of
   their callers holds one action in one scope.
+- **`session: 'live'` is checked in `request-checks.ts` too** (ADR-0104), after the caller kind, over the token's claims
+  (`liveSession`): 403 `session_required`. The proxy's check is the first one; this one holds where the proxy is older or
+  missing. `ctx.session` exists only in a handler of such a row, in the types (`SessionContext`) and at run time
+  (`dispatch.ts`), so a value of it is never missing by surprise. Every builder carries the field to `buildArtifact`, the
+  `defineContract` one as well, because a guard a builder drops looks declared and is not. `testKit` signs a session of
+  its own into the token of every person who is not `via: 'key'`; `leakSweep` asks each such procedure with a key.
 - **A capability's facts are frozen at mint, and every resolution is a fresh copy.**
   The chain is stored as frozen pairs, copied into a new `Map` through built-ins
   captured at load, and `resolve` returns a new frozen grant each time. Whoever

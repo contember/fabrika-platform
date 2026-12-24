@@ -106,6 +106,12 @@ interface TestCallerCredential {
 	readonly key: string | null
 	/** The `Cookie` header a signed-in browser sends; `null` for a key caller. */
 	readonly cookie: string | null
+	/**
+	 * The id of the browser session a person is signed in with, which `ctx.session.id` answers in a procedure that declares
+	 * `session: 'live'`; `null` for a key caller, and absent on a caller a test wrote itself, which no such procedure admits.
+	 * Every `testCaller` signs in anew, so two callers with one `id` and `email` are one person on two devices.
+	 */
+	readonly session?: string | null
 }
 
 /** A person, a script or another application's connector: a principal with a label. */
