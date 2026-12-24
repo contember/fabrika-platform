@@ -357,7 +357,8 @@ nothing is deleted, and the message names each Worker that exists with its `wran
 delete the environment again. This is the order every environment's removal follows (the resources at the provider
 first, then the environment: [deployment-namespaces.md](./deployment-namespaces.md#releasing-a-claim)); the platform
 deletes no Worker. An environment on SQLite is not held to it, because nothing of it carries a credential: its delete
-goes through while its Workers run, and they keep serving until the operator deletes them. A Postgres environment's
+goes through while its Workers run, and they keep serving until the operator deletes them; nor does it wait for a run
+still marked running whose holder went (the provider answers `none`), only for a live run lease, as before. A Postgres environment's
 registration is not deleted first, because the config would then outlive the only record through which Control finds
 and deletes it, still carrying the runtime role's password, and a later environment of the same name would adopt it.
 A config already gone is no error, so a retried delete converges. A token without

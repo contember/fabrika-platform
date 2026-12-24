@@ -147,14 +147,11 @@ describe("removing an environment's Hyperdrive config", () => {
 		}
 	})
 
-	test('an environment on SQLite, or one approved before storage was recorded, makes no Cloudflare call', async () => {
+	test('an environment on SQLite, or one approved before storage was recorded, makes no Cloudflare call and holds nothing', async () => {
 		for (const storage of ['sqlite', null] as const) {
 			const seen: string[] = []
-			expect(await removal({ seen, hyperdriveRefused: true, workers: { 'fab-prod-crm': ISSUER } }, storage)).toEqual({
-				state: 'removed',
-				removed: [],
-				kept: [],
-			})
+			// `none`: Control neither asks it again nor holds the delete back for a run still marked running.
+			expect(await removal({ seen, hyperdriveRefused: true, workers: { 'fab-prod-crm': ISSUER } }, storage)).toEqual({ state: 'none' })
 			expect(seen).toEqual([])
 		}
 	})

@@ -1031,10 +1031,13 @@ export interface ProviderBackups {
 
 /**
  * `ControlProvider.removeEnvironment`'s answer, each item named for a person: `running`, what of the environment still
- * runs and keeps the delete waiting; otherwise what it deleted and what it left, with how the operator removes that.
+ * runs and keeps the delete waiting; `none`, the provider wrote nothing of the kind for this environment (Cloudflare: one
+ * on SQLite), so its removal deletes nothing and waits for no run; otherwise what it deleted and what it left, with how
+ * the operator removes that.
  */
 export type ProviderEnvironmentRemoval =
 	| { readonly state: 'running'; readonly running: string }
+	| { readonly state: 'none' }
 	| { readonly state: 'removed'; readonly removed: readonly string[]; readonly kept: readonly string[] }
 
 /**
@@ -1121,13 +1124,17 @@ export interface ControlProvider {
 	/**
 	 * Deletes what the provider wrote for the environment that holds no data and carries a credential the environment's
 	 * code reaches its operator's database with (Cloudflare: the Hyperdrive config of an environment on Postgres), and
-	 * names what stays the operator's. Control calls it when an environment is deleted, after every other refusal of the
-	 * delete and before the delete itself, so a failure leaves the environment registered and the delete can be retried.
-	 * Idempotent: what is already gone is not an error. `running` refuses the delete (409) while the environment's code
-	 * still runs and binds what would be deleted; a throw (it cannot tell, or the delete failed) refuses it with 502.
-	 * With `check`, it deletes nothing and answers only `running`, or `removed` with no lines: Control asks every
-	 * environment of an application's delete so first, so one that still runs refuses the delete before another's is
-	 * removed. Absent means the provider writes nothing of the kind.
+	 * names what stays the operator's. Control calls it when an environment is deleted, after the delete's admission
+	 * checks (protection, dev sandboxes, an exclusive namespace) and under the environments' run leases, and before the
+	 * registry delete, so a refusal or failure here leaves the environment registered and the delete can be retried. The
+	 * registry delete may still refuse after it (a resource claim it cannot release, the environment changed meanwhile);
+	 * that refusal names what this call removed, and a retry converges, since the call is idempotent: what is already
+	 * gone is not an error. `running` refuses the delete (409) while the environment's code still runs and binds what
+	 * would be deleted; a throw (it cannot tell, or the delete failed) refuses it with 502. With `check`, it deletes
+	 * nothing and answers only `running`, `none`, or `removed` with no lines: Control asks every environment of a delete
+	 * so first, so one that still runs refuses the delete before another's is removed, and one that answers `none` is
+	 * neither asked again nor held back by a run still marked running. Absent means the provider writes nothing of the
+	 * kind.
 	 */
 	removeEnvironment?(
 		input: { readonly environment: ProviderEnvironment; readonly signal: AbortSignal; readonly check?: boolean },

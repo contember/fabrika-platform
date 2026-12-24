@@ -43,7 +43,7 @@ export async function removeEnvironment(
 	input: EnvironmentRemovalInput,
 	signal: AbortSignal,
 ): Promise<ProviderEnvironmentRemoval> {
-	if (input.storage !== 'postgres') return { state: 'removed', removed: [], kept: [] }
+	if (input.storage !== 'postgres') return { state: 'none' }
 	const { self, installation } = input
 	const namePrefix = options.namePrefix ?? ''
 	const env = remoteEnvironment(namePrefix, self.env)

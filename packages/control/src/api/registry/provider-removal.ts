@@ -3,7 +3,7 @@ import { isLeaseLoss } from '@fabrika/provider-contract'
 import type { AppEnvRow, ClaimReleaseFence } from '../../db'
 import { acquireEachLease, type Lease, runLeaseKey } from '../../lease'
 import { providerEnvironment } from '../../run-lifecycle'
-import { fail } from '../domain'
+import { ControlApiError, fail } from '../domain'
 import type { RegistryUseCaseContext } from './context'
 
 /** How long the provider may take to remove what it deletes of one environment. */
@@ -13,18 +13,19 @@ const REMOVAL_TIMEOUT_MS = 60_000
  * What the provider deletes of the environments a delete removes (`ControlProvider.removeEnvironment`: the Cloudflare
  * provider deletes a Postgres environment's Hyperdrive config), asked before the registry delete, so a refusal or a
  * failure leaves the environment registered and the delete can be retried. The provider is asked under every
- * environment's run lease, taken here, and with no run of them still running (one whose holder went may still be
- * deploying): a run may be writing what the removal deletes, and one that started during the call would bind a config
- * the call deleted. The leases are held until the registry delete (`deleteUnder`) has committed, which takes them over
- * (`runLeaseFence`), so no run starts between the removal and the delete and deploys an environment Control no longer
- * knows. A provider that removes nothing (no `removeEnvironment`) takes no lease: `deleteUnder` gets null and the
- * delete takes the leases itself, as before.
+ * environment's run lease, taken here. Each environment is asked first whether it still runs (`check`); one the provider
+ * holds nothing of (`none`) is asked nothing more. Every other one is removed only with no run of it still running
+ * (one whose holder went may still be deploying): a run may be writing what the removal deletes, and one that started
+ * during the call would bind a config the call deleted. The leases are held until the registry delete (`deleteUnder`)
+ * has committed, which takes them over (`runLeaseFence`), so no run starts between the removal and the delete and
+ * deploys an environment Control no longer knows. A provider that removes nothing (no `removeEnvironment`) takes no
+ * lease: `deleteUnder` gets null and the delete takes the leases itself, as before.
  *
  * A provider that answers `running` refuses the delete with 409, one that fails with 502, and a lease lost during the
- * call or before the delete with 409; each names the environment and deletes nothing in Control. With more than one
- * environment, each is asked first whether it still runs (`check`), so a refusal comes before any removal; a refusal or
- * failure after one (a Worker deployed by hand in between) names what the provider already removed. The answer's lines
- * go back to the caller, for the person who deletes.
+ * call or before the delete with 409; each names the environment and deletes nothing in Control. A refusal or failure
+ * after a removal (a Worker deployed by hand in between), and a 409 of the registry delete after it (a lost lease, a
+ * claim it cannot release, the environment changed meanwhile), names what the provider already removed. The answer's
+ * lines go back to the caller, for the person who deletes.
  */
 export async function removeFromProvider<T>(
 	c: RegistryUseCaseContext,
@@ -42,17 +43,28 @@ export async function removeFromProvider<T>(
 	}
 	try {
 		const lines = await removeUnderLeases(c, remove, rows, leases.map((lease) => lease.signal))
+		const removed = lines.removed ?? []
+		const already = `the provider already removed ${removed.join('; ')}, which a retry does not need again`
 		try {
 			return { lines, result: await deleteUnder(leases) }
 		} catch (cause) {
-			if (!isLeaseLoss(cause)) throw cause
-			const removed = lines.removed ?? []
-			fail(
-				409,
-				`the lease on the environments was lost before the delete; nothing was deleted in Control${
-					removed.length === 0 ? '' : `, while the provider already removed ${removed.join('; ')}, which a retry does not need again`
-				}, retry`,
-			)
+			if (isLeaseLoss(cause)) {
+				fail(
+					409,
+					`the lease on the environments was lost before the delete; nothing was deleted in Control${
+						removed.length === 0 ? '' : `, while ${already}`
+					}, retry`,
+				)
+			}
+			// A refusal of the registry delete ("nothing was released or deleted") is about Control: the provider's removal stands.
+			if (cause instanceof ControlApiError && cause.httpStatus === 409 && removed.length > 0) {
+				throw new ControlApiError(
+					409,
+					`${cause.message} (in Control; ${already})`,
+					cause.data === undefined ? undefined : { type: cause.type, data: cause.data },
+				)
+			}
+			throw cause
 		}
 	} finally {
 		await Promise.all(leases.map((lease) => lease.release()))
@@ -77,11 +89,6 @@ export async function removeUnderLeases(
 	rows: readonly AppEnvRow[],
 	held: readonly AbortSignal[],
 ): Promise<ProviderRemovalLines> {
-	for (const row of rows) {
-		if ((await c.repositories.runs.listRuns({ appId: row.app_id, env: row.env, statuses: ['running'], limit: 1 })).length > 0) {
-			fail(409, `a deployment of app env ${row.app_id}/${row.env} is running; nothing was deleted, retry`)
-		}
-	}
 	const removed: string[] = []
 	const kept: string[] = []
 	/** What an error says was deleted already: an earlier environment's removal is not undone, and a retry converges. */
@@ -112,12 +119,20 @@ export async function removeUnderLeases(
 		if (answer.state === 'running') fail(409, `${label}: ${answer.running}; ${deleted()}`)
 		return { label, answer }
 	}
-	// Every environment is asked first whether it still runs, so one that does refuses the delete before any is removed.
-	if (rows.length > 1) {
-		for (const row of rows) await ask(row, true)
-	}
+	// Every environment is asked first whether it still runs, so one that does refuses the delete before any is removed,
+	// and whether the provider holds anything of it: one it holds nothing of waits for no run and is asked nothing more.
+	const acting: AppEnvRow[] = []
 	for (const row of rows) {
+		if ((await ask(row, true)).answer.state !== 'none') acting.push(row)
+	}
+	for (const row of acting) {
+		if ((await c.repositories.runs.listRuns({ appId: row.app_id, env: row.env, statuses: ['running'], limit: 1 })).length > 0) {
+			fail(409, `a deployment of app env ${row.app_id}/${row.env} is running; nothing was deleted, retry`)
+		}
+	}
+	for (const row of acting) {
 		const { label, answer } = await ask(row, false)
+		if (answer.state !== 'removed') continue
 		removed.push(...answer.removed.map((line) => `${label}: ${line}`))
 		kept.push(...answer.kept.map((line) => `${label}: ${line}`))
 	}

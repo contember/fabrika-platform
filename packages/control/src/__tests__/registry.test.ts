@@ -1490,13 +1490,13 @@ describe('the namespace proxy follows the registry', () => {
 			removed: ['app env notes/prod: the config `c`'],
 			kept: ['app env notes/prod: the schema `s`'],
 		})
-		expect(asked).toEqual(['notes/prod'])
+		expect(asked).toEqual(['check:notes/prod', 'notes/prod'])
 		expect(await deleteAppUseCase(context(deps, recording), 'notes')).toEqual({
 			ok: true,
 			removed: ['app env notes/stage: the config `c`'],
 			kept: ['app env notes/stage: the schema `s`'],
 		})
-		expect(asked).toEqual(['notes/prod', 'notes/stage'])
+		expect(asked).toEqual(['check:notes/prod', 'notes/prod', 'check:notes/stage', 'notes/stage'])
 	})
 
 	test('a provider that removed nothing adds no lines', async () => {
@@ -1509,7 +1509,10 @@ describe('the namespace proxy follows the registry', () => {
 	test('an environment the provider still runs, or a removal that fails, is refused and stays registered for a retry', async () => {
 		const audited: string[] = []
 		const running = makeDeps({
-			provider: removingProvider([], (env) => Promise.resolve({ state: 'running', running: `the Worker \`notes-${env}\` still runs` })),
+			provider: removingProvider(
+				[],
+				(env) => Promise.resolve({ state: 'running', running: `the Worker \`notes-${env.replace('check:', '')}\` still runs` }),
+			),
 		}).deps
 		await seedNamespaces(running)
 		await seedRoutedApp(running, 'notes', ['prod', 'stage'])
@@ -1611,7 +1614,10 @@ describe('the namespace proxy follows the registry', () => {
 		const { deps, sqlite } = makeDeps({
 			provider: removingProvider([], (env) => {
 				// A deploy that starts during the call cannot take the environment: the removal holds its lease.
-				const row = sqlite.query('SELECT holder FROM deploy_locks WHERE lock_key = ? AND expires_at > ?').get(`notes:${env}`, Date.now())
+				const row = sqlite.query('SELECT holder FROM deploy_locks WHERE lock_key = ? AND expires_at > ?').get(
+					`notes:${env.replace('check:', '')}`,
+					Date.now(),
+				)
 				held.push(row !== null)
 				return Promise.resolve({ state: 'removed', removed: ['the config `c`'], kept: [] })
 			}),
@@ -1641,7 +1647,7 @@ describe('the namespace proxy follows the registry', () => {
 			removed: ['app env notes/prod: the config `c`'],
 		})
 		expect(await deleteAppUseCase(context(deps, { synced: [] }), 'notes')).toMatchObject({ ok: true })
-		expect({ held, raced }).toEqual({ held: [true, true], raced: [false, false] })
+		expect({ held, raced }).toEqual({ held: [true, true, true, true], raced: [false, false] })
 		expect(await registry.listAppEnvs('notes')).toEqual([])
 		// The delete took the leases over and removed them: nothing is left held.
 		expect(sqlite.query('SELECT lock_key FROM deploy_locks WHERE lock_key LIKE ?').all('notes:%')).toEqual([])
@@ -1695,8 +1701,33 @@ describe('the namespace proxy follows the registry', () => {
 		}
 		const refused = deleteAppEnvUseCase(context(deps, { synced: [] }), 'notes', 'prod')
 		await expect(refused).rejects.toMatchObject({ httpStatus: 409 })
-		await expect(refused).rejects.toThrow('app env notes/prod changed while the request ran; nothing was released or deleted, retry')
+		await expect(refused).rejects.toThrow(
+			'app env notes/prod changed while the request ran; nothing was released or deleted, retry (in Control; the provider already removed app env notes/prod: the config `c`, which a retry does not need again)',
+		)
 		expect(await registry.getAppEnv('notes', 'prod')).not.toBeNull()
+	})
+
+	test("a refusal of an application's registry delete after the removal names what the provider removed", async () => {
+		const { deps, sqlite } = makeDeps({
+			provider: removingProvider(
+				[],
+				(env) => Promise.resolve({ state: 'removed', removed: env.startsWith('check:') ? [] : ['the config `c`'], kept: [] }),
+			),
+		})
+		await seedNamespaces(deps)
+		await seedRoutedApp(deps, 'notes', ['prod'])
+		const registry = deps.repositories.registry
+		const deleteApp = registry.deleteAppReleasingClaims.bind(registry)
+		registry.deleteAppReleasingClaims = async (...args) => {
+			sqlite.query('UPDATE deploy_locks SET holder = ? WHERE lock_key = ?').run('run-late', 'notes:prod')
+			return deleteApp(...args)
+		}
+		const refused = deleteAppUseCase(context(deps, { synced: [] }), 'notes')
+		await expect(refused).rejects.toMatchObject({ httpStatus: 409 })
+		await expect(refused).rejects.toThrow(
+			'app notes changed while the request ran; nothing was released or deleted, retry (in Control; the provider already removed app env notes/prod: the config `c`, which a retry does not need again)',
+		)
+		expect(await registry.getApp('notes')).not.toBeNull()
 	})
 
 	test('a removal is not asked while a run its holder left is still running', async () => {
@@ -1713,9 +1744,26 @@ describe('the namespace proxy follows the registry', () => {
 		const refused = deleteAppEnvUseCase(context(deps, { synced: [] }), 'notes', 'prod')
 		await expect(refused).rejects.toMatchObject({ httpStatus: 409 })
 		await expect(refused).rejects.toThrow('a deployment of app env notes/prod is running; nothing was deleted, retry')
-		expect(asked).toEqual([])
+		// Only asked whether it still runs and whether the provider holds anything of it: nothing was removed.
+		expect(asked).toEqual(['check:notes/prod'])
 		// Refused, it holds nothing: the lease it took is released.
 		expect(sqlite.query('SELECT holder FROM deploy_locks WHERE lock_key = ? AND expires_at > ?').get('notes:prod', Date.now())).toBeNull()
+	})
+
+	test('an environment the provider holds nothing of is deleted while a run its holder left is still running, as before', async () => {
+		const asked: string[] = []
+		const { deps, sqlite } = makeDeps({ provider: removingProvider(asked, () => Promise.resolve({ state: 'none' })) })
+		await seedNamespaces(deps)
+		await seedRoutedApp(deps, 'notes', ['prod', 'stage'])
+		for (const env of ['prod', 'stage']) {
+			const id = uuidv7()
+			await deps.repositories.runs.createRun({ id, appId: 'notes', env, ref: 'main', trigger: 'manual', actor: 'user:test' })
+			sqlite.query('UPDATE runs SET status = ? WHERE id = ?').run('running', id)
+		}
+		expect(await deleteAppEnvUseCase(context(deps, { synced: [] }), 'notes', 'prod')).toEqual({ ok: true, released: [] })
+		expect(await deleteAppUseCase(context(deps, { synced: [] }), 'notes')).toEqual({ ok: true })
+		expect(asked).toEqual(['check:notes/prod', 'check:notes/stage'])
+		expect(await deps.repositories.registry.getApp('notes')).toBeNull()
 	})
 
 	test('a failed republish is reported, and the registry change stands', async () => {
