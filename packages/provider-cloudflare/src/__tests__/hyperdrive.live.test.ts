@@ -384,6 +384,9 @@ async function suspensionOnHyperdrive(
 	}
 }
 
+/** The least `origin_connection_limit` Cloudflare takes. */
+const LOWEST_CONNECTION_LIMIT = 5
+
 describe.skipIf(live === null)('an application on Postgres through Hyperdrive, against a real account and cluster', () => {
 	const { accountId, apiToken, provisioningUrl, narrowToken } = live ?? { accountId: '', apiToken: '', provisioningUrl: '', narrowToken: '' }
 	const api: WorkerSecretsOptions = { accountId, apiToken, fetch: (url, init) => globalThis.fetch(url, init) }
@@ -462,11 +465,23 @@ describe.skipIf(live === null)('an application on Postgres through Hyperdrive, a
 			configs.push(id)
 			expect(id).not.toBe(PENDING_HYPERDRIVE_ID)
 			expect(await findHyperdriveConfig(api, name, signal())).toBe(id)
+			// The operator's limit for a server with few slots, which the deploy's own writes, sending none, must leave as it is.
+			// It also keeps this run from filling the cluster.
+			const limits = (config: unknown) => field(config, 'origin_connection_limit')
+			const created = await cloudflareResult(api, 'reading the config', `${configsUrl}/${id}`, { method: 'GET', codesOnly: true, signal: signal() })
+			console.info(`hyperdrive.live: a new config's origin_connection_limit: ${String(limits(created))}`)
+			await cloudflareResult(api, "lowering the config's connection limit", `${configsUrl}/${id}`, {
+				method: 'PATCH',
+				json: { origin_connection_limit: LOWEST_CONNECTION_LIMIT },
+				codesOnly: true,
+				signal: signal(),
+			})
 			// A PUT by id with the whole body keeps the id and reads back with caching disabled (`writeHyperdriveConfig` checks it).
 			expect(await writeHyperdriveConfig(api, { name, existing: id, origin }, signal())).toBe(id)
 			const read = await cloudflareResult(api, 'reading the config', `${configsUrl}/${id}`, { method: 'GET', codesOnly: true, signal: signal() })
 			console.info(`hyperdrive.live: the read-back carries ${JSON.stringify(Object.keys(field(read, 'origin') ?? {}).sort())} of its origin`)
 			expect(field(field(read, 'origin'), 'password')).toBeUndefined()
+			expect(limits(read)).toBe(LOWEST_CONNECTION_LIMIT)
 			// The deploy reads which runtime slot the config holds from the read-back's user.
 			expect(await hyperdriveConfigUser(api, { id, name }, signal())).toBe(origin.user)
 			// The leg from Hyperdrive to the origin: the deploy sends no TLS setting, so this is Cloudflare's default. `mtls`
