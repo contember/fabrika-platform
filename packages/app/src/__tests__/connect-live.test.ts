@@ -32,7 +32,7 @@ const contract = defineContract({
 function application(way?: 'socket' | 'poll') {
 	const live = new BunLive({ keys, release: 'v1', channel: null })
 	const asked: string[] = []
-	const state = { notes: ['first'], allowed: true }
+	const state = { notes: ['first'], allowed: true, person: 'ada' }
 	/** What each call of the typed client said of the page's connection. */
 	const named: [string, string | null][] = []
 	const change = async (origin: string | null, ...notes: readonly string[]): Promise<void> => {
@@ -48,8 +48,10 @@ function application(way?: 'socket' | 'poll') {
 			switch (pathname) {
 				case '/desk/__fabrika-config.json':
 					return Response.json({ dsn: null, release: 'v1', environment: 'test', ...(way === undefined ? {} : { live: way }) })
+				case '/desk/__fabrika-me.json':
+					return Response.json({ label: state.person, email: `${state.person}@example.com`, actions: { app: [], scopes: [] } })
 				case LIVE_SOCKET_PATH: {
-					const response = await live.open(request, caller('ada'), searchParams.get('v'))
+					const response = await live.open(request, caller(state.person), searchParams.get('v'))
 					return live.upgraded(request) ? undefined : response
 				}
 				case LIVE_RENEW_PATH:
@@ -147,6 +149,61 @@ describe('connectLive', () => {
 		await until(() => live.status.connection === null)
 		expect(store).toEqual({ notes: null, wipes: 1, again: [true] })
 		expect(live.status.state).toBe('connecting')
+	})
+
+	test('drops everything before it reads when the page comes back as another person’s', async () => {
+		const app = application('socket')
+		browser(`${app.origin}/desk/notes`)
+		const log: string[] = []
+		const { live } = page(app, {
+			refresh: async () => log.push('read') > 0,
+			wipe: () => void log.push('wipe'),
+		})
+		await until(() => live.status.state === 'live' && app.asked.includes('/desk/__fabrika-me.json'))
+		await Bun.sleep(50)
+		const restored = Object.assign(new Event('pageshow'), { persisted: true })
+		window.dispatchEvent(restored)
+		await until(() => log.length === 1)
+		app.state.person = 'bob'
+		window.dispatchEvent(restored)
+		await until(() => log.length === 3)
+		expect(log).toEqual(['read', 'wipe', 'read'])
+		// And the one after them, which takes to know whose it was since the wipe.
+		await Bun.sleep(50)
+		app.state.person = 'carl'
+		window.dispatchEvent(restored)
+		await until(() => log.length === 5)
+		expect(log.slice(3)).toEqual(['wipe', 'read'])
+	})
+
+	test('takes a person for another where it could not learn whose the page was', async () => {
+		const app = application('socket')
+		browser(`${app.origin}/desk/notes`)
+		const log: string[] = []
+		let down = true
+		const { live } = page(app, {
+			fetch: (input, init) => down && String(input).endsWith('me.json') ? Promise.reject(new TypeError('no answer')) : app.fetch(input, init),
+			refresh: async () => log.push('read') > 0,
+			wipe: () => void log.push('wipe'),
+		})
+		await until(() => live.status.state === 'live')
+		down = false
+		window.dispatchEvent(Object.assign(new Event('pageshow'), { persisted: true }))
+		await until(() => log.length === 2)
+		expect(log).toEqual(['wipe', 'read'])
+	})
+
+	test('drops everything once where the store has no `drop`, however many answers end together', async () => {
+		const app = application('socket')
+		browser(`${app.origin}/desk/notes`)
+		const { live, store } = page(app)
+		await until(() => live.status.state === 'live')
+		const endsAt = Date.now() + 300
+		for (let key = 0; key < 10; key++) {
+			live.reading(`${key}`).live?.().answered({ live: { grant: grantOf('ada', ['notes@*']), for: endsAt - Date.now(), ends: true } })
+		}
+		await Bun.sleep(600)
+		expect(store.wipes).toBe(1)
 	})
 
 	test('says which of its keys changed, and nothing of what its own write is read after anyway', async () => {

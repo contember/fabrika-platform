@@ -6,7 +6,7 @@
 import { createContext, type ReactNode, useContext, useEffect, useState } from 'react'
 import { z } from 'zod/v4'
 import { type PageConfig, withPageConfig } from '../client/browser-config'
-import { type PageCaller, parsePageCaller } from '../client/caller'
+import { type PageCaller, PagePerson, parsePageCaller, type WhosePage } from '../client/caller'
 import { attachmentAt, type ClientNode, clientNodeOf, type DownloadedFile, downloadFile } from '../client/contract'
 import { installErrorReporting, reportingTargetOf } from '../client/error-reporting'
 import { browserPorts, LiveClient } from '../client/live'
@@ -21,22 +21,39 @@ export type CallerState =
 	| { readonly status: 'ready'; readonly caller: PageCaller }
 	| { readonly status: 'error'; readonly error: FabrikaError }
 
-/** The caller document, read once per provider when a view first asks for it. */
+/** How long the caller document may take. */
+const ANSWER_MS = 10_000
+
+/** What `PagePerson` learns from: `null` for a refusal, `undefined` for no answer. */
+function documentOf(state: CallerState): PageCaller | null | undefined {
+	if (state.status === 'ready') return state.caller
+	return state.status === 'error' && (state.error.kind === 'unauthenticated' || state.error.kind === 'forbidden') ? null : undefined
+}
+
+/**
+ * The caller document, read when a view first asks for it, and again when the page may be another person's
+ * (`client/live.ts`).
+ */
 export class CallerSource {
 	state: CallerState = { status: 'loading' }
 	#started = false
 	#reads = 0
 	readonly #listeners = new Set<() => void>()
+	readonly #person = new PagePerson()
 
 	constructor(private readonly url: string, private readonly fetch: RpcFetch) {}
 
 	subscribe(listener: () => void): () => void {
 		this.#listeners.add(listener)
-		if (!this.#started) {
-			this.#started = true
-			void this.#load()
-		}
+		this.start()
 		return () => this.#listeners.delete(listener)
+	}
+
+	/** Reads them, unless that began before. */
+	start(): void {
+		if (this.#started) return
+		this.#started = true
+		void this.#load()
 	}
 
 	/** Forgets the caller, and reads them again when a view asked for them before. */
@@ -48,8 +65,27 @@ export class CallerSource {
 
 	async #load(): Promise<void> {
 		const read = ++this.#reads
+		const learned = this.#person.begins()
 		const state = await this.#read()
+		learned(documentOf(state))
 		if (read === this.#reads) this.#publish(state)
+	}
+
+	/**
+	 * Reads the caller again behind the view and answers whose the page is (`LiveQueries.whose`). Another person is shown
+	 * only once what the page holds of the one before is gone.
+	 */
+	async whose(): Promise<WhosePage> {
+		const read = this.#reads
+		const learned = this.#person.asks()
+		const state = await this.#read()
+		const whose = learned(documentOf(state))
+		if ((whose === 'same' || whose === 'signed in') && read === this.#reads) {
+			// An older read says nothing any more.
+			this.#reads++
+			if (JSON.stringify(state) !== JSON.stringify(this.state)) this.#publish(state)
+		}
+		return whose
 	}
 
 	#publish(state: CallerState): void {
@@ -59,7 +95,7 @@ export class CallerSource {
 
 	async #read(): Promise<CallerState> {
 		try {
-			const response = await this.fetch(this.url, { credentials: 'same-origin' })
+			const response = await this.fetch(this.url, { credentials: 'same-origin', signal: AbortSignal.timeout(ANSWER_MS) })
 			if (!response.ok) {
 				return {
 					status: 'error',
@@ -145,6 +181,7 @@ function fabrika(clients: readonly object[], spa: string, fetch: RpcFetch): Fabr
 			caller.wipe()
 		},
 		drop: (key) => store.drop(key),
+		whose: () => caller.whose(),
 	})
 	return {
 		store,
@@ -218,6 +255,8 @@ export function FabrikaProvider(
 			const target = reportErrors ? reportingTargetOf(config) : null
 			const uninstall = target === null ? null : installErrorReporting(window, target, send)
 			if (live) value.live.start(config, browserPorts(window, send))
+			// Whose page it is to begin with.
+			if (live && config.live !== undefined) value.caller.start()
 			return () => uninstall?.()
 		})
 		return () => {

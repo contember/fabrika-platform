@@ -257,7 +257,9 @@ within the 70 s above, and the news that another release is deployed.
 **A page that learns that its access ended drops everything it read**, also what no view shows, and asks again for what a
 view does. It learns that from a refused renewal, from a renewal of a connection that is no longer its own, as after
 another person signed in, and from the hub's `removed`, after which it waits out the margin of the clocks before it
-connects again. A request without an answer is none of these: a page keeps what
+connects again. Nobody renews anything for a page without a connection, so it asks for the caller document: once it has one
+again, before each round of the clock until then, and when its person comes back to it. That is one small request more
+every 15 s for a page that polls. A request without an answer is none of these: a page keeps what
 it shows through a network that fails. A person who has more than 20 pages open keeps the ones they look at: a page whose
 place was taken comes back for it when it is looked at.
 

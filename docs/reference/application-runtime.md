@@ -1593,6 +1593,13 @@ where it does not (AWS, Azure, Google Cloud, a database with too few connections
   same and connects again after the 5 s above. A connection that fails is tried again within 3 s, then after about 5, 15,
   30 and 60 s. Once it is back the page shows its grants again, and the hub says what changed since each was read; a person
   from outside is not told that something did, so their page reads. A WebSocket that a network blocks leaves the page with the clock;
+- reads the caller document (`<prefix>/__fabrika-me.json`) again when a connection or the person comes back, and before
+  each round of the clock while there is no connection. Is it another person's, everything the page read goes before
+  anything of theirs is shown. A page that looks at an open connection hears it from the renewal. A grant names its person
+  too, so an answer to another one than the answers before empties the page by itself. That is never a check: the page only
+  drops by it. Without a connection there are no grants, so what a page asks for between two rounds, or while the caller
+  document does not answer, may stand beside what the person before read, for 15 s or until it answers. The document has no
+  id: a person is their mailbox and name, and who is renamed reads everything anew;
 - answers `useLiveStatus()`: the state, `syncedAt` (what the page shows is no older), whether a newer release is deployed,
   and the connection's id.
 
@@ -1605,6 +1612,7 @@ const live = connectLive({
 	refresh: async (again, due) =>
 		await store.readAgain({ alsoUnauthenticated: again, only: due }),
 	wipe: () => store.dropAll(),
+	drop: (key) => store.drop(key), // one answer that is over; without it such an end wipes everything
 })
 const list = await api.tasks.list(input, live.reading('tasks')) // any name the store gives what it shows
 await api.tasks.close({ id }, live.writing())
@@ -1615,7 +1623,7 @@ live.stop()
 
 `refresh` reads again what the page shows, of it only the keys for which `due(key)` is true, and answers whether all of it
 was answered; a rejection counts as not. A query without `reading` is read by the clock. `live.reading(key, { more: true })`
-is for the next page of a list under one key, and `drop(key)`, where the store has it, for one answer that ended. `wipe`
+is for the next page of a list under one key. `drop(key)` drops one answer that ended and asks for it again. `wipe`
 drops everything the page read, because the person may read none of it any more, and asks again for what it shows; the
 store must also drop the answer to a request it sent before. What `wipe` throws is reported as an uncaught error, and the
 connection goes on. A page that has a `FabrikaProvider` too gives it `live={false}`, or it holds two connections.

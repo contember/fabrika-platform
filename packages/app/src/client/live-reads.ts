@@ -94,8 +94,10 @@ export interface LiveReadsPorts {
 	readonly send: (frame: ClientFrame) => void
 	/** Reads `keys`, which changed. */
 	readonly read: (keys: ReadonlySet<string>) => void
-	/** The person may see what `key` shows no longer. */
-	readonly drop: (key: string) => void
+	/** An answer is another person's than the ones before it: nothing of either is to be shown. */
+	readonly another: () => void
+	/** The person may see what `keys` show no longer. */
+	readonly drop: (keys: readonly string[]) => void
 }
 
 export class LiveReads {
@@ -104,6 +106,8 @@ export class LiveReads {
 	#order = 0
 	#writes = 0
 	#writing = { order: 0, since: 0 }
+	/** Whose the answers are that the page shows, as their grants say. The page cannot check one, so it only drops by it. */
+	#person: string | null = null
 	/** A write got no answer, so nobody knows whether it was committed before a read or will be after it. */
 	#unsure = false
 	#connection: string | null = null
@@ -113,6 +117,8 @@ export class LiveReads {
 	#looks = false
 	#cancelShow = NOTHING
 	#shows = false
+	/** When the timer of `over` runs out, by the page's clock. */
+	#end = Number.POSITIVE_INFINITY
 	#cancelEnd = NOTHING
 
 	constructor(ports: LiveReadsPorts) {
@@ -126,12 +132,13 @@ export class LiveReads {
 	reading(key: string, more: boolean): LiveCall {
 		const found = this.#keys.get(key)
 		if (more && found !== undefined && found.shown !== null) {
-			if (found.last !== found.shown) {
-				found.last = found.shown
-				found.changed = this.#next()
-			}
+			// The store gives up what it was reading, also where the first of its pages is here: it goes on with the rows of
+			// before, so they are read once more.
+			if (found.last !== found.shown || found.shown.open > 0) found.changed = this.#next()
+			found.last = found.shown
+			if (found.shown.open > 0) found.shown.ends = sooner(found.shown.ends, found.shown.before)
 			// Whoever adds to a list has all of it.
-			if (found.shown.open === 0) found.shown.before = null
+			else found.shown.before = null
 			return this.#call(key, found.shown)
 		}
 		const read = this.#read(found)
@@ -239,22 +246,36 @@ export class LiveReads {
 		for (const { shown } of this.#keys.values()) if (shown?.grants.some(({ text }) => texts.has(text)) === true) shown.poll = true
 	}
 
-	/** Drops what is no longer the person's by now. */
-	over(): void {
-		this.#cancelEnd()
-		const now = this.#ports.clock.now()
+	/** The hub counted to the end of the last grants of `topics` and tells of them no more, whatever the page's clock says. */
+	expired(topics: readonly string[]): void {
+		const change: Change = { order: this.#next(), topics: new Set(topics), own: false }
+		for (const found of this.#keys.values()) this.#mark(found, change, found.shown?.grants ?? [])
+		this.#lookSoon()
+	}
+
+	/** Drops what is no longer the person's by now, which is `at` where a timer for it ran out: a clock may be set back. */
+	over(at = Number.NEGATIVE_INFINITY): void {
+		if (at === this.#end) this.#end = Number.POSITIVE_INFINITY
+		const now = Math.max(this.#ports.clock.now(), at)
 		const over = [...this.#keys].filter(([, found]) => (endOf(found) ?? Number.POSITIVE_INFINITY) <= now).map(([key]) => key)
 		for (const key of over) this.#keys.delete(key)
-		for (const key of over) this.#ports.drop(key)
-		if (over.length > 0) this.#showSoon()
+		if (over.length > 0) {
+			this.#ports.drop(over)
+			this.#showSoon()
+		}
 		const ends = [...this.#keys.values()].flatMap(({ last }) => [last.ends ?? 0, last.before ?? 0]).filter((at) => at > now)
 		const next = Math.min(...ends)
-		this.#cancelEnd = Number.isFinite(next) ? this.#ports.clock.after(next - now, () => this.over()) : NOTHING
+		// One that counts to it goes on: asked again, a clock that was set back would have it wait longer.
+		if (next === this.#end) return
+		this.#cancelEnd()
+		this.#end = next
+		this.#cancelEnd = Number.isFinite(next) ? this.#ports.clock.after(next - now, () => this.over(next)) : NOTHING
 	}
 
 	/** Forgets everything. What a request brings that is under way is of a read nobody knows any more. */
 	clear(): void {
 		this.#keys.clear()
+		this.#person = null
 		this.#showSoon()
 	}
 
@@ -286,8 +307,17 @@ export class LiveReads {
 				if (--read.open === 0) read.missed = []
 				const found = this.#keys.get(key)
 				if (found?.last !== read) return
+				const parsed = liveTicketSchema.safeParse(answer?.live)
+				const ticket: LiveTicket = parsed.success ? parsed.data : {}
+				const granted = ticket.grant === undefined ? null : payloadOf(ticket.grant)
+				// The store shows an answer after this, and none from before a wipe.
+				if (granted !== null && this.#person !== null && granted.person !== this.#person) {
+					this.#ports.another()
+					return
+				}
+				this.#person = granted?.person ?? this.#person
 				if (answer !== null) found.shown = read
-				const grant = answer === null ? null : this.#taken(read, answer.live, at)
+				const grant = answer === null ? null : this.#taken(read, ticket, granted?.topics ?? null, at)
 				if (grant === null) {
 					// No answer, a refusal, or one that does not say when it ends: the page may go on showing the read before.
 					read.poll = true
@@ -304,13 +334,10 @@ export class LiveReads {
 	}
 
 	/** Adds what an answer says to its read, and answers its grant. */
-	#taken(read: Read, live: unknown, at: number): Grant | null {
-		const parsed = liveTicketSchema.safeParse(live)
-		const ticket: LiveTicket = parsed.success ? parsed.data : {}
+	#taken(read: Read, ticket: LiveTicket, topics: readonly string[] | null, at: number): Grant | null {
 		// The time runs from when the server answered: not before the request went out, and on a slow way not long after.
 		const until = Math.min(this.#ports.clock.now(), at + 1_000) + (ticket.for ?? 0)
 		if (ticket.ends === true) read.ends = Math.min(until, read.ends ?? until)
-		const topics = ticket.grant === undefined ? null : topicsOf(ticket.grant)
 		if (ticket.poll === true) read.poll = true
 		if (topics === null || ticket.grant === undefined) return null
 		const grant: Grant = { text: ticket.grant, topics, until, shown: false }
@@ -393,13 +420,14 @@ export class LiveReads {
 	}
 }
 
-/** The topics in a grant, which the hub names when they change; `null` for one of another release. */
-function topicsOf(grant: string): readonly string[] | null {
+/** Whose a grant is and its topics, which the hub names when they change; `null` for one of another release. */
+function payloadOf(grant: string): { readonly person: string; readonly topics: readonly string[] } | null {
 	try {
 		const [body = ''] = grant.split('.')
 		const payload: unknown = JSON.parse(atob(body.replaceAll('-', '+').replaceAll('_', '/')))
-		const packed: unknown = typeof payload === 'object' && payload !== null ? Reflect.get(payload, 't') : undefined
-		return typeof packed === 'string' ? unpackTopics(packed) : null
+		if (typeof payload !== 'object' || payload === null) return null
+		const [person, packed]: unknown[] = [Reflect.get(payload, 'p'), Reflect.get(payload, 't')]
+		return typeof person === 'string' && typeof packed === 'string' ? { person, topics: unpackTopics(packed) } : null
 	} catch {
 		return null
 	}

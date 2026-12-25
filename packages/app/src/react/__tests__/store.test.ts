@@ -22,7 +22,8 @@ function world() {
 	})
 	/** Shows `entry`, and counts how often what it shows changed. */
 	const show = (entry: QueryEntry | PagesEntry) => {
-		const seen = { changes: 0, hide: entry.subscribe(() => seen.changes++) }
+		const seen = { changes: 0, hide: () => {} }
+		seen.hide = entry.subscribe(() => seen.changes++)
 		return seen
 	}
 	return { asked, state, store, target, show }
@@ -125,6 +126,93 @@ describe('a read behind the view', () => {
 		expect([await store.refresh(false), asked.length]).toEqual([true, 1])
 		expect(store.query(target('api.get'), undefined).snapshot.status).toBe('loading')
 	})
+})
+
+describe('an entry that a view holds and does not show yet', () => {
+	test('is read again when it is shown, once the store let go of it, and from then on with all others', async () => {
+		const { asked, state, store, target, show } = world()
+		const entry = store.query(target('api.get'), undefined)
+		await entry.load()
+		await store.refresh(false)
+		state.answer = () => ({ n: 2 })
+		show(entry)
+		await Bun.sleep(0)
+		expect([asked.length, entry.snapshot.data]).toEqual([2, { n: 2 }])
+		state.answer = () => ({ n: 3 })
+		await store.refresh(false)
+		expect(entry.snapshot.data).toEqual({ n: 3 })
+		store.wipe()
+		expect(entry.snapshot.data).toBeUndefined()
+	})
+
+	test('shows nothing from before a wipe, not even what was under way', async () => {
+		for (const wiped of ['let go before', 'let go by it'] as const) {
+			const { state, store, target, show } = world()
+			const [entry, late] = [store.query(target('api.get'), 1), store.query(target('api.get'), 2)]
+			await entry.load()
+			const answers = later()
+			state.answer = answers.ask
+			void late.load()
+			if (wiped === 'let go before') await store.refresh(false)
+			store.wipe()
+			expect([entry.snapshot.data, late.snapshot.fetching]).toEqual([undefined, false])
+			// A view loads what is empty.
+			for (const each of [entry, late]) {
+				show(each)
+				void each.load()
+			}
+			expect([entry.snapshot.data, late.snapshot.data]).toEqual([undefined, undefined])
+			answers.give({ n: 'before' })
+			await Bun.sleep(0)
+			expect(late.snapshot.data).toBeUndefined()
+			for (let answer = 0; answer < 2; answer++) answers.give({ n: 'after' })
+			await Bun.sleep(0)
+			expect([entry.snapshot.data, late.snapshot.data]).toEqual([{ n: 'after' }, { n: 'after' }])
+		}
+	})
+
+	test('loses the one answer that ended, and nothing else', async () => {
+		const { store, target } = world()
+		const [ended, other] = [store.query(target('api.get'), 1), store.query(target('api.get'), 2)]
+		await Promise.all([ended.load(), other.load()])
+		await store.refresh(false)
+		store.drop(ended.key)
+		expect([ended.snapshot.data, other.snapshot.data]).toEqual([undefined, { n: 1 }])
+	})
+
+	test('is kept beside the entry another view asked for meanwhile', async () => {
+		const { state, store, target, show } = world()
+		const held = store.query(target('api.get'), undefined)
+		await held.load()
+		await store.refresh(false)
+		const other = store.query(target('api.get'), undefined)
+		show(other)
+		await other.load()
+		show(held)
+		await Bun.sleep(0)
+		state.answer = () => ({ n: 2 })
+		const keys: string[] = []
+		await store.refresh(false, (key) => keys.push(key) > 0)
+		expect([new Set(keys).size, held.snapshot.data, other.snapshot.data]).toEqual([2, { n: 2 }, { n: 2 }])
+	})
+})
+
+test('a load that finds nobody signed in takes the data away, and one that failed otherwise leaves it', async () => {
+	const { state, store, target, show } = world()
+	state.answer = () => ({ items: ['a'], next: '1' })
+	const [entry, list, more] = [store.query(target('api.get'), 1), store.pages(target('api.list'), 2, 1), store.pages(target('api.list'), 3, 1)]
+	for (const each of [entry, list, more]) {
+		show(each)
+		await each.load()
+	}
+	const again = () => Promise.all([entry.load(), list.load(), more.loadMore()])
+	state.answer = () => Promise.reject(refusal(502))
+	await again()
+	expect([entry.snapshot.data, list.snapshot.items, more.snapshot.items]).toEqual([{ items: ['a'], next: '1' }, ['a'], ['a']])
+	state.answer = () => Promise.reject(refusal(401, 'auth'))
+	await again()
+	expect([entry.snapshot.data, list.snapshot.items, more.snapshot.items]).toEqual([undefined, [], []])
+	expect([entry.snapshot.error?.kind, list.snapshot.error?.kind, more.snapshot.error?.kind]).toEqual(Array(3).fill('unauthenticated'))
 })
 
 describe('a cursor list', () => {

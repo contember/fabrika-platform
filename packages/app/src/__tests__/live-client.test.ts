@@ -2,7 +2,8 @@
 // what it answers, and what it does with what it shows when the proxy or the application ends its access.
 
 import { describe, expect, test } from 'bun:test'
-import { LiveClient, type LivePorts, type LiveSocketEvents, type LiveStatus, POLL_MS } from '../client/live'
+import type { WhosePage } from '../client/caller'
+import { LiveClient, type LivePorts, type LiveQueries, type LiveSocketEvents, type LiveStatus, POLL_MS, steadyClock } from '../client/live'
 import { LIVE_CLOSE, LIVE_LIMITS, LIVE_PING, LIVE_PONG, type ServerFrame } from '../live/protocol'
 import { keys } from './fixtures/live-pages'
 
@@ -56,7 +57,15 @@ class Side {
 	}
 }
 
-function world(options: { readonly live?: 'socket' | 'poll'; readonly blocked?: boolean; readonly random?: number; readonly waits?: boolean } = {}) {
+function world(
+	options: {
+		readonly live?: 'socket' | 'poll'
+		readonly blocked?: boolean
+		readonly random?: number
+		readonly waits?: boolean
+		readonly queries?: Partial<LiveQueries>
+	} = {},
+) {
 	const clock = new Clock()
 	const page = { online: true, visible: true, changed: (_restored: boolean): void => {} }
 	const sides: Side[] = []
@@ -73,6 +82,7 @@ function world(options: { readonly live?: 'socket' | 'poll'; readonly blocked?: 
 			return seen.whole
 		},
 		wipe: () => void seen.wipes++,
+		...options.queries,
 	})
 	client.subscribe(() => statuses.push(client.status))
 	const ports: LivePorts = {
@@ -406,6 +416,209 @@ describe('the visible queries', () => {
 		await clock.pass(15_000)
 		expect([seen.reads, client.status.syncedAt]).toEqual([4, clock.time])
 	})
+})
+
+describe('whose page it is', () => {
+	/** A page whose person a test changes; `log` is what happened, in its order. */
+	const someone = (live: 'socket' | 'poll' = 'socket') => {
+		const log: string[] = []
+		const state: { whose: WhosePage; answers: Promise<void> } = { whose: 'same', answers: Promise.resolve() }
+		const made = world({
+			live,
+			queries: {
+				async whose() {
+					log.push('who')
+					const { whose } = state
+					await state.answers
+					if (whose !== null) state.whose = 'same'
+					return whose
+				},
+				async refresh(again, due) {
+					log.push(again ? 'read again' : 'read')
+					due('list')
+					return true
+				},
+				wipe: () => void log.push('wipe'),
+			},
+		})
+		return { ...made, log, person: state }
+	}
+	const restart = async ({ last, sides, clock }: ReturnType<typeof someone>): Promise<void> => {
+		const count = sides.length
+		last().events.close(LIVE_CLOSE.restart)
+		while (sides.length === count) await clock.pass(100)
+	}
+
+	test('is asked once a connection is back, and nothing is read before the answer', async () => {
+		const page = someone()
+		const { last, log, person, clock } = page
+		last().hello()
+		await clock.pass(0)
+		expect(log.splice(0)).toEqual([])
+		await restart(page)
+		log.length = 0
+		const { promise, resolve } = Promise.withResolvers<void>()
+		Object.assign(person, { whose: 'another', answers: promise })
+		last().hello()
+		await clock.pass(1_000)
+		expect(log).toEqual(['who'])
+		resolve()
+		await clock.pass(0)
+		expect(log).toEqual(['who', 'wipe', 'read'])
+	})
+
+	test('is asked after a new sign-in too, and before what the hub says changed is read', async () => {
+		const { last, log, person, clock, state, client } = someone()
+		last().hello()
+		client.reading('list').live?.().answered({
+			live: { grant: keys.sign({ principal: 'ann', external: false, startedAt: 0, until: 9_000_000, topics: keys.topics(['a']) }), for: 300_000 },
+		})
+		state.renewal = 401
+		last().say({ type: 'renew' })
+		await clock.pass(0)
+		expect(log.splice(0)).toEqual(['wipe'])
+		state.renewal = 200
+		await clock.pass(60_000)
+		log.length = 0
+		const { promise, resolve } = Promise.withResolvers<void>()
+		Object.assign(person, { whose: 'another', answers: promise })
+		client.reading('list').live?.().answered({
+			live: { grant: keys.sign({ principal: 'ann', external: false, startedAt: 0, until: 9_000_000, topics: keys.topics(['a']) }), for: 300_000 },
+		})
+		last().hello()
+		last().say({ type: 'changed', cursor: 'y', topics: keys.topics(['a']) })
+		await clock.pass(5_000)
+		expect(log).toEqual(['who'])
+		resolve()
+		await clock.pass(0)
+		expect(log).toEqual(['who', 'wipe', 'read again'])
+	})
+
+	test('is asked in every round of a page without a connection, and in none of one that has it', async () => {
+		const polls = someone('poll')
+		await polls.clock.pass(POLL_MS)
+		polls.person.whose = 'another'
+		await polls.clock.pass(POLL_MS)
+		expect(polls.log).toEqual(['who', 'read', 'who', 'wipe', 'read'])
+		const live = someone()
+		live.last().hello()
+		await live.clock.pass(2 * POLL_MS)
+		expect(live.log).toEqual(['read', 'read'])
+	})
+
+	test('is asked by whoever comes back to the page, though its connection is open', async () => {
+		const { last, log, person, clock, turn } = someone()
+		last().hello()
+		turn({ visible: false })
+		person.whose = 'another'
+		turn({ visible: true })
+		await clock.pass(0)
+		expect(log).toEqual(['who', 'wipe', 'read again'])
+	})
+
+	test('is waited for no longer than ten seconds, and then asked again with the next round', async () => {
+		const { clock, log, person, stop } = someone('poll')
+		const first = Promise.withResolvers<void>()
+		person.answers = first.promise
+		await clock.pass(POLL_MS + 5_000)
+		person.answers = new Promise(() => {})
+		await clock.pass(4_999)
+		expect(log).toEqual(['who'])
+		await clock.pass(1)
+		expect(log.splice(0)).toEqual(['who', 'read'])
+		// The answer that comes after all leaves the next question its own time.
+		first.resolve()
+		await clock.pass(14_999)
+		expect(log.splice(0)).toEqual(['who'])
+		await clock.pass(1)
+		expect(log.splice(0)).toEqual(['read'])
+		await clock.pass(5_000)
+		stop()
+		expect(clock.waiting).toBe(0)
+	})
+
+	test('and whose it is after a sign-in where nobody was: what was refused is read too, once', async () => {
+		const { clock, log, person } = someone('poll')
+		person.whose = 'signed in'
+		await clock.pass(2 * POLL_MS)
+		expect(log).toEqual(['who', 'read again', 'who', 'read'])
+	})
+
+	test('so is what was still under way then, with the round that finds it answered', async () => {
+		const { client, clock, log, person } = someone('poll')
+		person.whose = 'signed in'
+		await clock.pass(POLL_MS - 1_000)
+		const slow = client.reading('list').live?.()
+		await clock.pass(2_000)
+		slow?.answered({})
+		await clock.pass(2 * POLL_MS)
+		expect(log.filter((entry) => entry !== 'who')).toEqual(['read again', 'read again', 'read'])
+	})
+
+	test('is asked again in the next round where nobody answered, and a page that the browser brought back asks', async () => {
+		const page = someone()
+		const { last, log, person, clock, turn } = page
+		last().hello()
+		person.whose = null
+		turn({}, true)
+		await clock.pass(0)
+		person.whose = 'another'
+		last().events.message(LIVE_PONG)
+		await clock.pass(POLL_MS)
+		expect(log).toEqual(['who', 'read again', 'who', 'wipe', 'read'])
+	})
+})
+
+test('a request that never ends holds up neither what else is due nor the person who comes back', async () => {
+	const { client, clock, turn, seen } = world({ live: 'poll', queries: {} })
+	const read: string[][] = []
+	seen.due = (due) => {
+		const keys = ['slow', 'list'].filter(due)
+		read.push(keys)
+		for (const key of keys) if (key === 'list') client.reading(key).live?.().answered({})
+		seen.unanswered = true
+	}
+	client.reading('slow').live?.()
+	await clock.pass(2 * POLL_MS)
+	turn({ visible: false })
+	turn({ visible: true })
+	expect(read).toEqual([['list'], ['list'], ['list']])
+})
+
+test('a page that cannot ask for each key is read again when the person comes back, also while it still reads', async () => {
+	const { clock, turn, seen } = world({ live: 'poll' })
+	seen.unanswered = true
+	await clock.pass(2 * POLL_MS)
+	expect(seen.reads).toBe(1)
+	turn({ visible: false })
+	turn({ visible: true })
+	expect([seen.reads, seen.again]).toEqual([2, 1])
+})
+
+test('what ended while the page slept goes though there is no network, and once however much ended', async () => {
+	const { client, clock, turn, seen, last } = world()
+	last().hello()
+	const grant = keys.sign({ principal: 'ann', external: false, startedAt: clock.time, until: clock.time + 60_000, topics: keys.topics(['a']) })
+	for (const key of ['one', 'two', 'three']) client.reading(key).live?.().answered({ live: { grant, for: 60_000, ends: true } })
+	turn({ online: false })
+	// Its timers stood still.
+	await clock.pass(1_000)
+	clock.time += 70_000
+	await clock.pass(POLL_MS)
+	expect(seen.wipes).toBe(1)
+})
+
+test('time passes as the clock says, also while the computer sleeps, and goes on where the clock is set back', () => {
+	let [date, ran] = [1_000_000, 0]
+	const clock = steadyClock(() => date, () => ran)
+	const steps: [date: number, ran: number][] = [[5_000, 5_000], [3_600_000, 10], [-3_600_000 + 2_000, 2_000], [1_000, 1_000]]
+	const times = steps.map(([dates, runs]) => {
+		date += dates
+		ran += runs
+		return clock.now() - 1_000_000
+	})
+	expect(times).toEqual([5_000, 3_605_000, 3_607_000, 3_608_000])
+	expect(clock.date(clock.now())).toBe(date)
 })
 
 test('a page that asks by the clock leaves a request alone that is under way', async () => {

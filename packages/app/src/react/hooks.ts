@@ -21,7 +21,7 @@ export type QueryState<T> =
 		| { readonly status: 'idle'; readonly data: undefined; readonly error: null }
 		| { readonly status: 'loading'; readonly data: undefined; readonly error: null }
 		| { readonly status: 'success'; readonly data: T; readonly error: null }
-		/** `data` keeps the last answer when a refetch failed. */
+		/** `data` keeps the last answer when a refetch failed, unless nobody is signed in any more. */
 		| { readonly status: 'error'; readonly data: T | undefined; readonly error: FabrikaError }
 	)
 
@@ -98,7 +98,9 @@ export function useQuery<I, O extends Schema>(
 	useEffect(() => {
 		if (state.status === 'success') previous.current = { data: state.data, wipes, entry }
 		// The person was refused what they saw.
-		else if (state.status === 'error' && state.data === undefined && previous.current?.entry === entry) previous.current = null
+		else if (state.status === 'error' && state.data === undefined && (previous.current?.entry === entry || state.error.kind === 'unauthenticated')) {
+			previous.current = null
+		}
 	}, [state, wipes, entry])
 	const kept = previous.current?.wipes === wipes ? previous.current.data : undefined
 	if (options.keepPrevious === true && state.status === 'loading' && kept !== undefined) {

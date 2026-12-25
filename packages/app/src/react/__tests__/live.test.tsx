@@ -6,7 +6,7 @@ import { mount, press, settle } from './dom'
 import { createClient, type RpcFetch } from '@fabrika/app/client'
 import { FabrikaProvider, useCaller, useLiveStatus, useMutation, useQuery } from '@fabrika/app/react'
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
-import { act, type ReactNode, useState } from 'react'
+import { act, Activity, type ReactNode, useState } from 'react'
 import { keys } from '../../__tests__/fixtures/live-pages'
 import { LIVE_CLOSE, LIVE_CONNECTION_HEADER } from '../../live/protocol'
 import { contract, liveContract } from './fixture'
@@ -64,7 +64,7 @@ afterEach(() => {
 /** An application whose note and answers a test changes, and the requests of its page. */
 function application(live?: string) {
 	const requests: string[] = []
-	const state = { title: 'First', status: 200, renewal: 200, grantMs: 60_000, ends: false }
+	const state = { title: 'First', status: 200, renewal: 200, grantMs: 60_000, ends: false, person: 'Ann' }
 	/** What each call said of the page's connection. */
 	const named: [string, string | null][] = []
 	const fetch: RpcFetch = async (input, init) => {
@@ -80,11 +80,11 @@ function application(live?: string) {
 			return Response.json({ error: { type: 'auth', message: 'Sign in', loginUrl: 'https://iam.test/login' } }, { status: state.status })
 		}
 		if (path === '/__fabrika-me.json') {
-			return Response.json({ label: 'Ann', email: 'ann@example.com', actions: { app: [], scopes: [] } })
+			return Response.json({ label: state.person, email: `${state.person}@example.com`, actions: { app: [], scopes: [] } })
 		}
 		if (path === '/api/notes.create') return Response.json({ result: { id: 'n2', title: 'New', version: 1 } })
 		const [startedAt, until] = [Date.now(), Date.now() + state.grantMs]
-		const grant = keys.sign({ principal: 'ann', external: false, startedAt, until, topics: keys.topics(['notes@workspace/w1']) })
+		const grant = keys.sign({ principal: state.person, external: false, startedAt, until, topics: keys.topics(['notes@workspace/w1']) })
 		const ticket = { grant, for: state.grantMs, ...(state.ends ? { ends: true } : {}) }
 		return Response.json({
 			result: { items: [{ id: 'n1', title: state.title, version: 1 }], total: 1 },
@@ -207,6 +207,97 @@ describe('the provider and the live connection', () => {
 		await comesBack()
 		await pass(800)
 		expect(page.notes()?.textContent).toBe('loading: nothing for Ann')
+		await page.unmount()
+	})
+
+	test('a page that is another person’s when it comes back shows nothing of the one before, their name included', async () => {
+		const world = application('socket')
+		const page = await open(world.fetch)
+		await Socket.opened[0]?.hello()
+		expect(page.notes()?.textContent).toBe('success: First for Ann')
+		Object.assign(world.state, { person: 'Bob', title: 'Of Bob' })
+		const seen: (string | null | undefined)[] = []
+		const watch = new MutationObserver(() => seen.push(page.notes()?.textContent))
+		watch.observe(page.container, { subtree: true, childList: true, characterData: true })
+		await comesBack()
+		watch.disconnect()
+		expect(page.notes()?.textContent).toBe('success: Of Bob for Bob')
+		expect(seen.filter((text) => text?.includes('Of Bob for Ann') === true || text?.includes('First for Bob') === true)).toEqual([])
+		await page.unmount()
+	})
+
+	test('an answer that comes late brings nobody back, and an answer to another person empties the page by itself', async () => {
+		const world = application('socket')
+		const held: (() => void)[] = []
+		let hold = false
+		const fetch: RpcFetch = async (input, init) => {
+			const answer = await world.fetch(input, init)
+			if (hold && String(input).endsWith('me.json')) await new Promise<void>((resolve) => held.push(resolve))
+			return answer
+		}
+		const page = await open(fetch)
+		await Socket.opened[0]?.hello()
+		expect(page.notes()?.textContent).toBe('success: First for Ann')
+		hold = true
+		Object.assign(world.state, { person: 'Bob', title: 'Of Bob' })
+		// Nobody says whose the page is, but a query that the page sends by itself is answered to Bob.
+		await comesBack()
+		await press(page.notes())
+		expect(page.notes()?.textContent).toBe('success: Of Bob for nobody')
+		hold = false
+		await comesBack()
+		for (const answer of held.splice(0)) await act(async () => answer())
+		await settle()
+		expect(page.notes()?.textContent).toBe('success: Of Bob for Bob')
+		await page.unmount()
+	})
+
+	test('who signs in after an access that ended is the caller of the page', async () => {
+		const { state, fetch } = application('socket')
+		const page = await open(fetch)
+		await Socket.opened[0]?.hello()
+		Object.assign(state, { status: 401, renewal: 401 })
+		await Socket.opened[0]?.says({ type: 'renew' })
+		expect(page.notes()?.textContent).toBe('unauthenticated')
+		Object.assign(state, { status: 200, renewal: 200 })
+		await comesBack()
+		expect(page.notes()?.textContent).toBe('success: First for Ann')
+		await page.unmount()
+	})
+
+	test('what a view hid and shows again is kept up to date, and goes when the access ends', async () => {
+		const world = application('socket')
+		world.state.grantMs = 0
+		let show = (_on: boolean): void => {}
+		function Hides(): ReactNode {
+			const [on, set] = useState(true)
+			show = set
+			return (
+				<Activity mode={on ? 'visible' : 'hidden'}>
+					<Notes />
+				</Activity>
+			)
+		}
+		let hold = false
+		const fetch: RpcFetch = (input, init) => (hold ? new Promise(() => {}) : world.fetch(input, init))
+		const page = await mount(
+			<FabrikaProvider clients={[createClient(liveContract, 'api', { fetch })]} fetch={fetch}>
+				<Hides />
+			</FabrikaProvider>,
+		)
+		await settle()
+		await Socket.opened[0]?.hello()
+		const text = () => page.container.querySelector('button')?.textContent
+		await act(async () => show(false))
+		await comesBack()
+		await act(async () => show(true))
+		await settle()
+		world.state.title = 'Second'
+		await comesBack()
+		expect(text()).toBe('success: Second for Ann')
+		hold = true
+		await Socket.opened[0]?.closes(LIVE_CLOSE.removed)
+		expect(text()).toBe('loading: nothing for nobody')
 		await page.unmount()
 	})
 

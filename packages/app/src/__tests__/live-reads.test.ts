@@ -638,31 +638,58 @@ describe('a page that comes back', () => {
 })
 
 /** The reads of a page alone: `ask` sends a request, and `answer` is what comes back for `topics`. */
-function alone() {
-	const clock = new Clock()
+function alone(drops: (keys: readonly string[]) => void = () => {}) {
+	const clock = Object.assign(new Clock(), { behind: 0 })
+	let waiting = 0
 	const [frames, read, dropped]: [ClientFrame[], string[], string[]] = [[], [], []]
 	const reads = new LiveReads({
-		clock: { now: () => clock.time, after: clock.after },
+		clock: {
+			now: () => clock.time - clock.behind,
+			after(ms, run) {
+				waiting++
+				let over = false
+				const end = (): void => {
+					if (!over) waiting--
+					over = true
+				}
+				const cancel = clock.after(ms, () => {
+					end()
+					run()
+				})
+				return () => {
+					end()
+					cancel()
+				}
+			},
+		},
 		random: () => 0,
 		hears: () => true,
 		asks: () => true,
 		send: (frame) => frames.push(frame),
 		read: (keys) => read.push(...keys),
-		drop: (key) => dropped.push(key),
+		another() {
+			reads.clear()
+			dropped.push('all')
+		},
+		drop(keys) {
+			dropped.push(...keys)
+			drops(keys)
+		},
 	})
 	reads.connected('me')
 	const names = keys.topics(['a', 'b', 'c'])
 	const [a = '', b = '', c = ''] = names
 	return {
 		clock,
+		timers: () => waiting,
 		reads,
 		frames,
 		read,
 		dropped,
 		topics: { a, b, c },
-		answer: (topics: readonly string[], says: LiveTicket = {}): { readonly live: LiveTicket } => ({
+		answer: (topics: readonly string[], says: LiveTicket = {}, principal = 'ann'): { readonly live: LiveTicket } => ({
 			live: {
-				grant: keys.sign({ principal: 'ann', external: false, startedAt: clock.time, until: clock.time + LIVE_LIMITS.grantMs, topics: [...topics] }),
+				grant: keys.sign({ principal, external: false, startedAt: clock.time, until: clock.time + LIVE_LIMITS.grantMs, topics: [...topics] }),
 				for: LIVE_LIMITS.grantMs,
 				...says,
 			},
@@ -697,6 +724,25 @@ describe('a list of several pages', () => {
 		whole.answered(answer([a]))
 		await clock.pass(0)
 		expect(read).toEqual(['list'])
+	})
+
+	test('that adds a page while only the first of all its pages is here again is read once more, and keeps the end it had', async () => {
+		const { reads, answer, topics: { a, b }, clock, read, dropped } = alone()
+		const list = reads.reading('list', false)
+		for (const topic of [a, b]) list().answered(answer([topic], { for: 20_000, ends: true }))
+		await clock.pass(1_000)
+		const again = reads.reading('list', false)
+		again().answered(answer([a]))
+		const second = again()
+		const more = reads.reading('list', true)()
+		// The store shows the rows of before and the new page: of the second page it has nothing new.
+		more.answered(answer([a]))
+		second.answered(answer([b]))
+		expect(reads.state('list')).toBe('due')
+		await clock.pass(1_000)
+		expect(read).toEqual(['list'])
+		await clock.pass(18_000)
+		expect(dropped).toEqual(['list'])
 	})
 
 	test('whose second page got no answer goes on showing what it did, until that ends', async () => {
@@ -745,6 +791,41 @@ describe('a list of several pages', () => {
 		more.answered(answer([b]))
 		await clock.pass(500)
 		expect(read).toEqual(['list'])
+	})
+
+	test('goes at its end though the clock was set back, whoever looks at the clock meanwhile', async () => {
+		const { reads, answer, topics: { a, b }, clock, dropped } = alone()
+		reads.reading('list', false)().answered(answer([a], { for: 20_000, ends: true }))
+		clock.behind = 3_600_000
+		await clock.pass(5_000)
+		reads.over()
+		reads.reading('other', false)().answered(answer([b]))
+		await clock.pass(14_999)
+		expect(dropped).toEqual([])
+		await clock.pass(1)
+		expect(dropped).toEqual(['list'])
+	})
+
+	test('whose grants the hub says are over is read again, though the page counts otherwise', async () => {
+		const { reads, answer, topics: { a, b }, clock, read } = alone()
+		reads.reading('list', false)().answered(answer([a]))
+		reads.reading('other', false)().answered(answer([b]))
+		await clock.pass(1_000)
+		reads.expired([a])
+		expect([reads.state('list'), reads.state('other')]).toEqual(['due', 'told'])
+		await clock.pass(0)
+		expect(read).toEqual(['list'])
+	})
+
+	test('leaves no timer behind, also where the store asks at once for what ended', async () => {
+		const { reads, answer, topics: { a, b }, clock, timers } = alone((keys) => {
+			for (const key of keys) reads.reading(key, false)()
+		})
+		reads.reading('list', false)().answered(answer([a], { for: 10_000, ends: true }))
+		reads.reading('other', false)().answered(answer([b], { for: 20_000, ends: true }))
+		await clock.pass(10_000)
+		reads.stop()
+		expect(timers()).toBe(0)
 	})
 
 	test('goes when the first of its pages is over', async () => {
@@ -849,6 +930,21 @@ describe('a request', () => {
 		reads.changed([b])
 		await clock.pass(2_000)
 		expect([read, dropped, reads.state('letters')]).toEqual([[], [], 'told'])
+	})
+
+	test('that is answered to another person than the ones before drops everything, before the store shows it', async () => {
+		const { reads, answer, topics: { a, b }, dropped } = alone()
+		reads.reading('letters', false)().answered(answer([a]))
+		const late = reads.reading('list', false)()
+		// One that says nothing of a person changes nothing.
+		reads.reading('other', false)().answered({ live: { poll: true } })
+		expect(dropped).toEqual([])
+		reads.reading('other', false)().answered(answer([b], {}, 'bob'))
+		expect([dropped, reads.state('letters'), reads.state('other')]).toEqual([['all'], 'due', 'due'])
+		reads.reading('other', false)().answered(answer([b], {}, 'bob'))
+		// Sent by the person before, and shown by nobody.
+		late.answered(answer([a]))
+		expect([dropped, reads.state('other'), reads.state('list')]).toEqual([['all'], 'told', 'due'])
 	})
 
 	test('from before everything was dropped brings nothing back', async () => {
