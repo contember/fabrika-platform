@@ -659,10 +659,11 @@ Invariants:
   names them again (the rerun command init prints on a declined step carries them).
 - **Idempotent + resumable.** Every captured value persists to that file; a re-run reuses generated
   values (vault key, provisioning, runner and signing keys) instead of rolling them.
-- **`init` never replaces a key in use.** `refuseToReplaceKeys` runs first, before any write, the env file included: a key
-  of `GENERATED_KEYS` that the Environment holds and the run does not name stops it, and so does a secret list it cannot
-  read. A new generated key joins that list. The keys are saved only after the scaffold, because a `gh` login that cannot
-  see the repository reads its Environment as missing.
+- **`init` generates no key the Environment already holds.** `refuseToReplaceKeys` runs first, before any write, the env
+  file included: a key of `GENERATED_KEYS` that the Environment holds and the run does not name stops it, and so does a
+  secret list it cannot read. It compares names, since GitHub gives no value back: an env file with another key passes.
+  A new generated key joins that list. The generated keys are saved only after the scaffold, because a `gh` login that
+  cannot see the repository reads its Environment as missing; everything the operator gave is saved before it.
 - **No GitHub credential in the Environment.** Every GitHub App key lives in Control's vault; the
   Environment and the Worker secrets carry none.
 - **The provisioning key is a SEEDED `px_` key:** the CLI generates one opaque `px_` bearer

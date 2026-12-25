@@ -120,6 +120,7 @@ export async function runInit(input: InitInput, collaborators: InitCollaborators
 		return
 	}
 	const collected = await collect(input, cfAccount, collaborators.effects)
+	const oidcClientSecret = input.oidc === undefined ? undefined : await ensureOidcClientSecret(input.oidc.clientSecret)
 
 	const { prompts, effects } = collaborators
 	const rerun = rerunCommand(input, collected.accountId)
@@ -138,13 +139,12 @@ export async function runInit(input: InitInput, collaborators: InitCollaborators
 		dir: input.checkout,
 	})
 
-	// After the scaffold: a `gh` login that cannot see the repository reads its Environment as missing and fails above. A
+	// Generated after the scaffold: a `gh` login that cannot see the repository reads its Environment as missing and fails above. A
 	// key saved before that would count as the installation's own on the next run.
 	const vaultKey = await ensureVaultKey()
 	const provisioning = await ensureProvisioningKey()
 	const operationsSyncKey = await ensureOperationsSyncKey()
 	const signingKeys = await ensureSigningKeys()
-	const oidcClientSecret = input.oidc === undefined ? undefined : await ensureOidcClientSecret(input.oidc.clientSecret)
 	const runnerKey = await ensureRunnerKey()
 	const dataKey = await ensureDataKey()
 
@@ -213,7 +213,7 @@ async function refuseToReplaceKeys(input: Pick<InitInput, 'account' | 'repo'>, e
 			`The ${input.account} Environment on ${input.repo} already holds ${replaced.join(', ')}, and neither the installer env file `
 				+ `(${envPath()}) nor this run's environment names ${replaced.length === 1 ? 'it' : 'them'}. A new value would replace the one in use, `
 				+ 'and what the old one encrypted or signed could not be read again. Restore that file from the machine that installed, or set '
-				+ 'each named variable to the value in use, then run init again (a lost key: docs/reference/key-rotation.md). Nothing was written.',
+				+ 'each named variable to the value in use (a new value replaces the key for good), then run init again. Nothing was written.',
 		)
 	}
 	ok('No key in use would be replaced.')
@@ -525,7 +525,7 @@ async function ensureOperationsSyncKey(): Promise<string> {
 	step('Operations catalog key (OPERATIONS_SYNC_KEY)')
 	const existing = fromEnv('OPERATIONS_SYNC_KEY')
 	if (existing !== undefined) {
-		if (existing.length < 32) throw new Error('OPERATIONS_SYNC_KEY must be at least 32 characters.')
+		await persistEnv('OPERATIONS_SYNC_KEY', existing)
 		ok('Reusing OPERATIONS_SYNC_KEY from the installer env file (resume).')
 		return existing
 	}

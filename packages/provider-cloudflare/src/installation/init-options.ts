@@ -227,6 +227,9 @@ export const parseInitArgs = (argv: readonly string[], env: CommandEnv, cwd: str
 	if (!methods.oidcEnabled) {
 		refuseFlags(argv, ['--oidc-issuer', '--oidc-client-id', '--human-email-domains'], 'OIDC is not among the IAM authentication methods')
 	}
+	// Checked here, so a value Operations would refuse stops the run before it writes anything.
+	const operationsSyncKey = readEnv(env, 'OPERATIONS_SYNC_KEY')
+	if (operationsSyncKey !== undefined && operationsSyncKey.length < 32) throw new Error('OPERATIONS_SYNC_KEY must be at least 32 characters.')
 	return {
 		account,
 		apiToken: credential(env, 'CLOUDFLARE_API_TOKEN', "the Cloudflare account API token; it also becomes the control plane's runtime token"),

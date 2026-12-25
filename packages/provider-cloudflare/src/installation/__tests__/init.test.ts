@@ -105,6 +105,10 @@ describe('Cloudflare init arguments', () => {
 		expect(refused).not.toContain(API_TOKEN)
 	})
 
+	test('a named Operations key that is too short is refused here, before anything is written', () => {
+		expect(() => parse(REQUIRED, { ...CREDENTIALS, OPERATIONS_SYNC_KEY: 'short' })).toThrow('OPERATIONS_SYNC_KEY must be at least 32 characters.')
+	})
+
 	test('unknown, valueless and repeated flags and a second account are refused', () => {
 		expect(() => parse([...REQUIRED, '--domain=x'])).toThrow('unexpected argument `--domain` (its value is not shown)')
 		expect(() => parse([...REQUIRED, '--repo'])).toThrow('unexpected argument `--repo`')
@@ -597,13 +601,28 @@ describe('Cloudflare init over an Environment that holds the keys', () => {
 	test('a run whose own environment names the keys writes those', async () => {
 		const named = Object.fromEntries(GENERATED_SECRETS.map((name) => [name, `${name}-in-use-by-the-installation`]))
 		const { recorded, collaborators } = recorder({ held: GENERATED_SECRETS })
-		await withEnvFile(async () => {
+		const { persisted } = await withEnvFile(async () => {
 			Object.assign(process.env, named)
 			await runInit(input, collaborators)
 		})
 
+		// Saved as well, so the next run on this machine names them too.
+		expect(persisted).toMatchObject(named)
 		expect(recorded.environments[0]?.secrets).toMatchObject(named)
 		expect(recorded.effects).toContain('triggerWorkflow acme/fabrika-platform')
+	})
+
+	test('a run that never reached the repository saves the OIDC client and its secret together, for the next one', async () => {
+		const oidc = parse([...required('--auth-methods=oidc'), '--oidc-client-id=client-2', '--yes'], {
+			...CREDENTIALS,
+			FABRIKA_IAM_OIDC_CLIENT_SECRET: 'secret-2',
+		})
+		const { collaborators } = recorder({ scaffoldFailure: 'the push failed' })
+		const { persisted } = await withEnvFile(async () => {
+			await expect(runInit(oidc, collaborators)).rejects.toThrow('the push failed')
+		})
+
+		expect(persisted).toMatchObject({ FABRIKA_IAM_OIDC_CLIENT_ID: 'client-2', FABRIKA_IAM_OIDC_CLIENT_SECRET: 'secret-2' })
 	})
 
 	test('a run that never reached the repository saves no generated key, so the next one is still refused', async () => {
