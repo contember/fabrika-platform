@@ -178,9 +178,6 @@ union all select 'trigger ' || c.relname || ' ' || t.tgname || ' ' || t.oid || '
 			[null, `alter table ${schema}.books disable trigger fabrika_live_insert`],
 			[null, `create or replace function ${schema}.fabrika_live_books() returns trigger language plpgsql as $$ begin return null; end $$`],
 			[null, `alter function ${schema}.fabrika_live_books() immutable`],
-			[null, `alter function ${schema}.fabrika_live_books() security invoker`],
-			[null, `alter function ${schema}.fabrika_live_books() reset search_path`],
-			[null, `alter function ${schema}.fabrika_live_books() set search_path to pg_temp`],
 			[null, `drop function ${schema}.fabrika_live_books() cascade`],
 			[
 				'fabrika_live_other, books.fabrika_live_extra',
@@ -297,25 +294,39 @@ union all select 'trigger ' || c.relname || ' ' || t.tgname || ' ' || t.oid || '
 		expect(failed).toEqual([])
 	}, 120_000)
 
-	test('a role that may write a live table and nothing else of the framework writes it, and that is told', async () => {
+	test('they run with the rights of whoever writes, and one changed to run otherwise stops the deploy, as any database code that escapes', async () => {
+		await deploy([initial('jsonb')], liveOf())
+		await owner.unsafe(`alter table ${schema}.fabrika_live_changes add column written_by text default current_user`)
+		await told("insert into shelves values ('a', 'A')", "insert into books (id, shelf_id, title) values ('1', 'a', 'One')")
+		await told("update books set title = 'Two'")
+		await told('delete from books')
+		const writers = await owner.unsafe(`select distinct written_by from ${schema}.fabrika_live_changes`)
+		expect(writers.map((row: { readonly written_by: string }) => row.written_by)).toEqual([
+			new URL(applicationRuntimeUrl(url ?? '', appId)).username,
+		])
+		await owner.unsafe(`alter function ${schema}.fabrika_live_books() security definer`)
+		expect(await deploy([initial('jsonb')], liveOf()).catch((error: unknown) => error)).toMatchObject({
+			message: expect.stringContaining('fabrika_live_books is SECURITY DEFINER'),
+		})
+	})
+
+	test('a role made by hand writes a live table once it may write what the triggers write', async () => {
 		await deploy([initial('jsonb')], liveOf())
 		const role = `import_${appId}`
 		await owner.unsafe(`create role ${role}`)
+		const add = (id: string) =>
+			owner.begin(async (tx) => {
+				await tx.unsafe(`set local role ${role}`)
+				await tx.unsafe(`insert into ${schema}.shelves values ('${id}', 'A')`)
+			})
 		try {
 			await owner.unsafe(`grant usage on schema ${schema} to ${role}`)
-			await owner.unsafe(`grant select, insert, update, delete on ${schema}.shelves, ${schema}.books to ${role}`)
-			await owner.begin(async (tx) => {
-				await tx.unsafe(`set local role ${role}`)
-				// Whatever its session looks names up in, and also where it has a table of the same name of its own.
-				await tx.unsafe('create temporary table fabrika_live_changes (tx xid8, topic text, primary key (tx, topic))')
-				await tx.unsafe('set local search_path to pg_temp')
-				await tx.unsafe(`insert into ${schema}.shelves values ('a', 'A')`)
-				await tx.unsafe(`insert into ${schema}.books (id, shelf_id, title) values ('1', 'a', 'One')`)
-				await tx.unsafe(`update ${schema}.books set title = 'Two'`)
-				await tx.unsafe(`delete from ${schema}.books`)
-			})
-			expect(bare(names.parse(await owner.unsafe(`select topic from ${schema}.fabrika_live_changes where ${WRITTEN}`)).map((row) => row.topic)))
-				.toEqual(['books@*', 'books@shelf/a', 'shelves@*', 'shelves@shelf/a'])
+			await owner.unsafe(`grant insert on ${schema}.shelves to ${role}`)
+			expect(await add('a').catch((error: unknown) => error)).toMatchObject({ message: 'permission denied for table fabrika_live_changes' })
+			await owner.unsafe(`grant select, insert on ${schema}.fabrika_live_changes to ${role}`)
+			await add('a')
+			expect(names.parse(await owner.unsafe(`select topic from ${schema}.fabrika_live_changes where ${WRITTEN} order by 1`)).map((row) => row.topic))
+				.toEqual(['shelves@*', 'shelves@shelf/a'])
 		} finally {
 			await owner.unsafe(`drop owned by ${role}`)
 			await owner.unsafe(`drop role ${role}`)

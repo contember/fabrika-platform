@@ -90,12 +90,12 @@ Read this before moving a service onto this driver.
   object created outside a migration fails `fabrika db migrate`, the init command, before a version activates.
   `@fabrika/db`'s codegen runs the same `databaseCodeQuery` against the whole manifest.
 - **The live triggers are the one database code that no migration declares** (ADR-0106, `live-triggers.ts`).
-  `installLiveTriggers` runs last, brings the triggers and trigger functions under
+  `installLiveTriggers` runs last, after the runtime role's grants (the version still serving writes through a trigger as
+  soon as it stands, with its own rights), brings the triggers and trigger functions under
   `fabrika_live_` to what the contract asks for and touches only a table that differs. **Whatever else has that name it
   never drops**: it fails with `live_triggers_foreign` before it changes anything, and in a database ahead of the release
   leaves it and logs it. `databaseCodeQuery` leaves that
-  prefix to it. Its functions are `SECURITY DEFINER` with a search path of their own, which no other code of the schema
-  may be: a role with a right to one application table alone must be able to write it. `liveTriggers` of the application's migrations carries the functions:
+  prefix to it, except code that escapes integrity. `liveTriggers` of the application's migrations carries the functions:
   `undefined` leaves what stands (a contract that cannot be read), `functions: null` refuses a
   database that has any (the same in a release), `functions: []` removes all. A migration's
   transaction writes no topic (`fabrika.live_off`), ends everybody's access once (`endLiveStanding`: it may have taken some
