@@ -95,17 +95,17 @@ export class Environment {
 	}
 
 	/** A page of `principal` that shows what `topics` are of, or shows `grant` once more. */
-	page(principal: string, topics: readonly string[], grant?: string): Page {
+	page(principal: string, topics: readonly string[], grant?: string, external = false): Page {
 		const now = this.now()
 		let page: Page | null = null
-		this.#hub.open({ principal, external: false, askedAt: now, validUntil: now + 300_000 }, '1', (connection) => {
+		this.#hub.open({ principal, external, askedAt: now, validUntil: now + 300_000 }, '1', (connection) => {
 			page = new Page(connection, this.wire)
 			this.#pages.push(page)
 			return page
 		})
 		const opened = this.#pages.at(-1)
 		if (page === null || opened === undefined) throw new Error('not accepted')
-		opened.grant = grant ?? keys.sign({ principal, external: false, startedAt: now, until: now + 300_000, topics: keys.topics(topics) })
+		opened.grant = grant ?? keys.sign({ principal, external, startedAt: now, until: now + 300_000, topics: keys.topics(topics) })
 		if (grant !== undefined || topics.length > 0) this.show(opened, opened.grant)
 		expect(opened.heard()).toMatchObject([{ type: 'hello' }, ...(grant === undefined ? [] : [{ type: 'stale' }])])
 		return opened

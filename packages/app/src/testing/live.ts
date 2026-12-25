@@ -1,6 +1,7 @@
 // The live connection in the test kit (ADR-0105, ADR-0106). No socket is opened: a page here is the grant that a query's
 // answer brought, and whoever tells the hub of a change tells it instead. The hub has tests of its own.
 
+import { manyOf } from '@fabrika/db/testing-live'
 import { type CallOptions, clientNodeOf } from '../client/contract'
 import { RpcError } from '../client/transport'
 import { ServerFault } from '../implement/faults'
@@ -146,6 +147,11 @@ export class LiveNames {
 		return topics.length === 0 ? 'nothing' : `${topics.slice(0, 10).join(', ')}${topics.length > 10 ? ` and ${topics.length - 10} more` : ''}`
 	}
 
+	/** What says that many rows changed at once beside those that the last answer of `query` shows, which its reader alone is not told. */
+	beside(query: string): readonly string[] {
+		return this.parts.keys.published((this.#reports.get(query) ?? []).map(manyOf))
+	}
+
 	/** The tables of which something was told in `news`. */
 	changed(news: readonly LiveNews[]): string {
 		const told = new Set(news.flatMap((one) => 'topics' in one ? [...one.topics] : []))
@@ -287,6 +293,8 @@ interface Answer {
 	readonly status: number
 	readonly text: string
 	readonly grant: Granted | null
+	/** `LiveNames.beside` */
+	readonly beside: readonly string[]
 }
 
 /**
@@ -337,20 +345,24 @@ export class LiveAudit {
 		return answers
 	}
 
-	async #ask({ url, headers, body }: Asked): Promise<Answer> {
+	async #ask({ id, url, headers, body }: Asked): Promise<Answer> {
 		const response = await this.parts.send(new Request(url, body === null ? { headers } : { method: 'POST', headers, body }))
-		if (response.status !== 200) return { status: response.status, text: await response.text(), grant: null }
+		const beside = this.names.beside(id)
+		if (response.status !== 200) return { status: response.status, text: await response.text(), grant: null, beside }
 		const { live, ...answer }: Record<string, unknown> = await response.json()
-		return { status: 200, text: JSON.stringify(answer), grant: granted(this.parts.keys, live) }
+		return { status: 200, text: JSON.stringify(answer), grant: granted(this.parts.keys, live), beside }
 	}
 
 	async #missed(before: ReadonlyMap<Asked, Answer>, since: number, writes: readonly string[]): Promise<string | null> {
 		await this.parts.settle()
 		const [news, count] = [this.parts.hub.news.slice(since), this.#writes]
-		for (const [asked, { text, grant }] of before) {
+		for (const [asked, { text, grant, beside }] of before) {
 			if (grant === null || grant.poll || hears(grant, news)) continue
 			const after = await this.#ask(asked)
 			if (after.text === text || await this.#restless(asked, after.text)) continue
+			// Whoever may read one row alone hears nothing of an import, and reads when the grant ends (`LIVE_MANY`).
+			const many = new Set([...beside, ...after.beside])
+			if (news.some((one) => 'topics' in one && [...one.topics].some((topic) => many.has(topic)))) continue
 			// Another write began meanwhile, which may have changed it, and looks itself.
 			if (count !== this.#writes) return null
 			const what = after.status === 200 ? 'something else than' : 'a refusal, and no longer what it said'

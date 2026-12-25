@@ -4,13 +4,9 @@
 import { attachment, defineApp, defineVocabulary } from '@fabrika/app/contract'
 import type { TypedColumnList } from '@fabrika/db'
 import { contractLiveTables, defineTables } from '@fabrika/db/tables'
-import { testDatabase as postgresDatabase } from '@fabrika/db/testing'
-import { testDatabase as sqliteDatabase } from '@fabrika/db/testing-sqlite'
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
 import { z } from 'zod/v4'
 import { compileContract } from '../../contract/compile'
+import { liveDatabases } from './live-databases'
 
 interface DB {
 	rooms: { id: string; name: string }
@@ -149,26 +145,7 @@ CREATE TABLE letters (id TEXT PRIMARY KEY, room_id TEXT NOT NULL REFERENCES room
 CREATE TABLE stamps (id TEXT PRIMARY KEY, room_id TEXT NOT NULL REFERENCES rooms (id), worth TEXT NOT NULL)${strict};
 `
 
-/** The databases of one test file, with the triggers a deploy puts in place, and how each is emptied and filled again. */
-export async function postDatabases(label: string) {
-	const directory = mkdtempSync(join(tmpdir(), 'fabrika-live-post-'))
-	for (const [name, strict] of [['sqlite', ' STRICT'], ['postgres', '']] as const) {
-		mkdirSync(join(directory, name))
-		writeFileSync(join(directory, name, '20261225120000_rooms.sql'), migration(strict))
-	}
-	const live = contractLiveTables(compileContract(contract, tables))
-	const sqlite = await sqliteDatabase({ migrations: join(directory, 'sqlite'), label, live })
-	const postgres = await postgresDatabase({ migrations: join(directory, 'postgres'), label, live })
-	return {
-		sqlite: sqlite.database,
-		postgres: postgres?.database ?? null,
-		async close() {
-			await sqlite.close()
-			await postgres?.close()
-			rmSync(directory, { recursive: true })
-		},
-	}
-}
+export const postDatabases = (label: string) => liveDatabases(label, contractLiveTables(compileContract(contract, tables)), migration)
 
 /** Two rooms: Ann works in one, Bob in both. */
 export const FILLED = [

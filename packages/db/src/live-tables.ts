@@ -279,6 +279,14 @@ export function topicNode(dimension: string, values: readonly string[]): string 
 /** Every row of the table, wherever it lies. */
 export const EVERYWHERE = '*'
 
+/** How many of the innermost nodes under one other a transaction may change and have each told by its name. */
+export const LIVE_MANY = 200
+/** How many topics one transaction may take of what a hub remembers (`LIVE_LIMITS.changedTopics` of `@fabrika/app`): a tenth. */
+export const LIVE_MOST = 10_000
+
+/** The topic that many nodes beside the one of `topic` changed, all under the same one. No part of a topic is the sign alone. */
+export const manyOf = (topic: string): string => `${topic.slice(0, topic.lastIndexOf('/') + 1)}~`
+
 /** The topic of `stream` at `node`; with `person`, of the rows there that are for them alone. */
 export function topicOf(stream: string, node: string, person?: string): string {
 	return `${stream}${person === undefined ? '' : `#${topicPart(person)}`}@${node}`

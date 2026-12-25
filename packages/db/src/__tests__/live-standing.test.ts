@@ -5,8 +5,10 @@ import { SQL } from 'bun'
 import { afterEach, describe, expect, test } from 'bun:test'
 import type { RefGrant, WithinGrant } from '../capability'
 import { type Database, sessionOf } from '../database'
-import { liveReach, referenceReach } from '../live-reach'
+import { liveReach, type ReachScope, referenceReach } from '../live-reach'
+import { toldOf } from '../live-readers'
 import { standingOf, standingQuestion } from '../live-standing'
+import { LIVE_MANY, liveTables, manyOf, topicOf } from '../live-tables'
 import { modelOf, readTables, tableModels } from '../policy'
 import { openSqlite } from '../sqlite'
 import { bunSqliteStorage } from '../sqlite-bun'
@@ -16,7 +18,7 @@ import { openTestPostgres } from '../testing'
 const url = process.env['FABRIKA_TEST_POSTGRES_URL']
 if (url === undefined) console.info('live-standing.test.ts: the Postgres half is skipped; set FABRIKA_TEST_POSTGRES_URL to run it')
 
-const models = tableModels(readTables(
+const world = readTables(
 	{
 		firms: { columns: ['id'], foreignKeys: [] },
 		projects: { columns: ['id', 'firm_id'], foreignKeys: [{ columns: ['firm_id'], table: 'firms', references: ['id'] }] },
@@ -66,7 +68,8 @@ const models = tableModels(readTables(
 		actions: { 'work.read': 'Read', 'work.count': 'Count', 'work.write': 'Write', 'work.audit': 'Audit' },
 		relations: { member: { dimension: 'project' }, lodger: { dimension: 'project' }, guest: { dimension: 'project' }, watcher: { dimension: 'task' } },
 	},
-))
+)
+const models = tableModels(world)
 const { relations } = layerReach(models)
 
 const id = (n: number): string => `0199f1d2-0000-7000-8000-${String(n).padStart(12, '0')}`
@@ -284,4 +287,94 @@ test('whoever may also write what they may not read hears of what they read, and
 	expect(reach('work.read', 'work.write')).toEqual({ topics: told, gaps: ['written'] })
 	expect(reach('work.count', 'work.write')).toEqual({ topics: ['settings@*'], gaps: [] })
 	expect(reach('work.count', 'work.audit')).toEqual({ topics: ['settings@*'], gaps: ['written'] })
+})
+
+test('many tasks of one project changed at once are told as one, whatever else changed elsewhere, and only of rows', () => {
+	const live = liveTables(world)
+	const tasks = (project: string, count: number) => Array.from({ length: count }, (_, index) => `tasks@task/${FIRM}/${project}/t${index}`)
+	const [few, many] = [tasks('few', LIVE_MANY), tasks('many', LIVE_MANY + 1)]
+	const above = ['tasks@*', `tasks@firm/${FIRM}`, ...Array.from({ length: LIVE_MANY + 1 }, (_, index) => `tasks@project/${FIRM}/p${index}`)]
+	expect([...toldOf(live, [...few, ...many, ...above]).topics].sort()).toEqual([...few, ...above, `tasks@task/${FIRM}/many/~`].sort())
+	// Nobody could be told of many firms but whoever reads them all, and they hear so anyway.
+	const firms = Array.from({ length: LIVE_MANY + 1 }, (_, index) => `firms@firm/f${index}`)
+	expect(toldOf(live, firms).topics).toEqual(firms)
+	// A stream that this release does not know is told as it is.
+	const unknown = many.map((topic) => topic.replace('tasks', 'tasks?0123'))
+	expect(toldOf(live, unknown).topics).toEqual(unknown)
+})
+
+test('one transaction takes a small part of what a hub remembers, however many nodes it changed rows under', () => {
+	const tasks = (projects: number, each: number) =>
+		Array.from({ length: projects }, (_, project) => [
+			`tasks@project/${FIRM}/${project}`,
+			...Array.from({ length: each }, (_, task) => `tasks@task/${FIRM}/${project}/${task}`),
+		]).flat()
+	const told = (projects: number, each: number) =>
+		toldOf(liveTables(world), ['tasks@*', `tasks@firm/${FIRM}`, 'other@*', ...tasks(projects, each)]).topics
+	expect(told(90, 110)).toHaveLength(3 + 90 * 111)
+	expect([...told(100, 110)].sort()).toEqual([
+		...['tasks@*', `tasks@firm/${FIRM}`, 'other@*'],
+		...Array.from({ length: 100 }, (_, project) => [`tasks@project/${FIRM}/${project}`, `tasks@task/${FIRM}/${project}/~`]).flat(),
+	].sort())
+	// Past that whoever looks at one place reads it when their grant ends.
+	expect(told(6_000, 2).filter((topic) => !/@project\/[^/]+\/\d+$/.test(topic))).toEqual(['tasks@*', `tasks@firm/${FIRM}`, 'other@*'])
+	expect(told(6_000, 2)).toHaveLength(3 + 6_000)
+	expect(told(12_000, 1)).toEqual(['tasks@*', `tasks@firm/${FIRM}`, 'other@*'])
+})
+
+test('whoever reads every task of a project hears that many changed, and whoever reads one of them alone does not', () => {
+	const tasks = modelOf(models, 'tasks')
+	if (tasks === undefined) throw new Error('no table')
+	const [task, node] = [id(71), { firm: FIRM, project: OWN, task: id(71) }]
+	const standing = {
+		relations: { member: [{ firm: FIRM, project: OWN }], watcher: [node] },
+		nodes: { task: { [task]: [node] }, project: { [OWN]: [{ firm: FIRM, project: OWN }] }, firm: { [FIRM]: [{ firm: FIRM }] } },
+	}
+	const ref: RefGrant = {
+		kind: 'ref',
+		dimension: 'task',
+		action: 'work.read',
+		principal: ANN,
+		id: task,
+		chain: new Map([['project', OWN], ['firm', FIRM]]),
+		relations: [],
+		revealing: [],
+		paths: [],
+	}
+	const within = (dimension: string, value: string): WithinGrant => ({
+		kind: 'within',
+		dimension,
+		action: 'work.read',
+		principal: ANN,
+		values: [value],
+		containers: [],
+		contained: [],
+		relations: [],
+		revealing: [],
+	})
+	const own = topicOf('tasks', `task/${FIRM}/${OWN}/${task}`)
+	const [one, all] = [[own], [own, manyOf(own)]]
+	const reach = (grant: RefGrant | WithinGrant, scope: ReachScope = {}) => liveReach(relations, tasks, grant, standing, scope)
+	const at = (dimension: string, value: string): ReachScope['holds'] => (action, ...held) =>
+		action === 'work.read' && held.join() === `${dimension},${value}`
+	// By a grant of IAM on the task, on its project, on the firm, and on another project.
+	expect(reach(ref)).toEqual({ topics: one, gaps: [] })
+	expect(reach(ref, { holds: at('task', task) })).toEqual({ topics: one, gaps: [] })
+	expect(reach(ref, { holds: at('project', OWN) })).toEqual({ topics: all, gaps: [] })
+	expect(reach(ref, { holds: at('firm', FIRM) })).toEqual({ topics: all, gaps: [] })
+	expect(reach(ref, { holds: at('project', OTHER) })).toEqual({ topics: one, gaps: [] })
+	// By a relation to the project, to the task, and to the project for this one task.
+	const by = (relation: string, inside: RefGrant['relations'][number]['inside'] = null) => reach({ ...ref, relations: [{ relation, inside }] })
+	expect(by('member')).toEqual({ topics: all, gaps: [] })
+	expect(by('member', { dimension: 'firm', values: [FIRM] })).toEqual({ topics: all, gaps: [] })
+	expect(by('watcher')).toEqual({ topics: one, gaps: [] })
+	expect(by('member', { dimension: 'task', values: [task] })).toEqual({ topics: one, gaps: [] })
+	// A list that the query narrows to one task.
+	const inside = [{ dimension: 'task', values: [task] }]
+	expect(reach(within('project', OWN), { inside })).toEqual({ topics: all, gaps: [] })
+	expect(reach(within('task', task), { inside })).toEqual({ topics: one, gaps: [] })
+	expect(reach({ ...within('project', OWN), values: 'all' }, { inside })).toEqual({ topics: all, gaps: [] })
+	expect(reach({ ...within('project', OWN), values: 'all' }, { inside, external: true })).toEqual({ topics: one, gaps: [] })
+	// The table itself has no node beside its own.
+	expect(reach(within('project', OWN))).toEqual({ topics: [`tasks@project/${FIRM}/${OWN}`], gaps: [] })
 })

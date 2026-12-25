@@ -622,7 +622,7 @@ test('a database that does not answer the question fails no query', async () => 
 	const answered = () => {
 		const query = new LiveQuery('letters', new Set(['room']), () => {})
 		query.read('letters', null)
-		const reader = { principal: 'ann', external: false, validUntil: Date.now() + 60_000 }
+		const reader = { principal: 'ann', external: false, holds: () => false, validUntil: Date.now() + 60_000 }
 		return answers.ticket({ id: 'api.letters.of', declared: null, outside: false, caller: null }, query, false, reader)
 	}
 	const log = spyOn(console, 'error').mockImplementation(() => {})

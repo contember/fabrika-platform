@@ -956,7 +956,12 @@ export class ContractRuntime {
 	): Promise<Response> {
 		const { answers } = this.#parts.live
 		if (answers === null || endpoint === undefined || query === null) return jsonResponse({ result: output }, 200)
-		const reader = { principal: caller.subject, external: isExternalPerson(caller.claims), validUntil: caller.claims.exp * 1000 }
+		const reader = {
+			principal: caller.subject,
+			external: isExternalPerson(caller.claims),
+			holds: (action: string, dimension: string, value: string) => permits(caller.perms, action, { type: dimension, value }),
+			validUntil: caller.claims.exp * 1000,
+		}
 		const ticket = await answers.ticket(endpoint, query, frame.readOutside, reader)
 		return jsonResponse({ result: output, ...(waitingPage(request) ? { live: ticket } : {}) }, 200)
 	}

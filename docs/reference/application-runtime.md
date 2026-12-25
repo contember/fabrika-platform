@@ -1566,6 +1566,10 @@ agent, a share link and an export.
 - **A query that is not live all the way** is asked by the clock too. The test kit prints each one with the table and the
   reason, once for a run, and keeps them in `kit.live.polls`. One that reads at too many places fails there with
   `live_scope_too_wide`.
+- **Of a change of many rows the page of one hears through all of them:** where a transaction changed more than 200 tasks of
+  a project, each of them is told as `tasks@task/<org>/<project>/~`, which is granted to whoever may read all tasks there
+  (`LIVE_MANY`, `manyOf` of `@fabrika/db`). The page of somebody who may read a single one reads when its grant ends. One
+  transaction tells 10,000 topics at most (`LIVE_MOST`), and what lies deepest is left out first.
 - The question what may be told is asked after the query's transaction, and never fails the query: the log says
   `live_answer_failed`, and the page asks by the clock. So it does without a grant while the triggers in the database are not
   this release's, or were put there while the query ran.
