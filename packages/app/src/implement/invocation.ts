@@ -416,7 +416,7 @@ export class Invocation {
 			)
 		}
 		await inTime()
-		if (this.#live !== null && this.#transaction.opened && !this.#transaction.ended) {
+		if (this.#live !== null && !this.#transaction.ended && (this.#transaction.opened || this.#live.closes())) {
 			await this.#live.beforeCommit(await this.#transaction.session())
 			await inTime()
 		}

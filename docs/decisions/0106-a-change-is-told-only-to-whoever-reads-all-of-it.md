@@ -205,9 +205,10 @@ database may hold it in another form (JSON) or take two spellings for one. A per
 person keeps their access, and where the hub does not take it, the page goes on until the proxy refuses it (ADR-0105).
 
 - **Right before a change is told, every end that waits in the table is told, whoever wrote it down and however lately**,
-  and taken out of it. While the hub does not take one, nothing is told at all: the pages read again when their grants run
-  out, and the log says `live_publish_failed`. So there is one order to keep, whichever process tells and whatever failed
-  before. The person's page drops everything it shows and comes back with what it may read now.
+  and taken out of it. While one cannot be told, nothing is told at all: the pages read again when their grants run out,
+  and the log says `live_publish_failed`. So there is one order to keep, whichever process tells and whatever failed before,
+  and no exception to it: also for an end of a site that wrote nothing else, one of `psql`, and one that was committed while
+  a view was asked. The person's page drops everything it shows and comes back with what it may read now.
 - **The answer of the write waits for its own ends**, for two seconds at most. So once the one who took the access away
   sees it done, nothing more reaches the other person. If the hub does not answer in time, the end waits in the table, and
   the grants run out by themselves.
@@ -217,6 +218,10 @@ person keeps their access, and where the hub does not take it, the page goes on 
   process while the answer is given, and a page there can hear that one: that something changed, before the access ended.
   Waiting until each process says that it is done would need a list of who is there, which nobody has for certain. With one
   hub, as on Cloudflare, nothing is on its way.
+- **An end that a release cannot read waits for one that can.** While a deploy replaces a release, or after a rollback, a
+  trigger may name a path to a person that the running release does not know. It tells of no change then, and says so once
+  in the log (`live_end_unknown`), until the other release told whose access that was. Where none is left, it goes on after
+  ten minutes, when no grant from before can be left.
 - **An end told late ends what was opened up to the moment it is told.** Nothing says when a transaction was committed, and
   until then a connection was admitted by what it took away. A page that came back meanwhile connects once more.
 - **A write that was under way does not come after it either.** A change carries the time its teller knew that it was
@@ -225,8 +230,7 @@ person keeps their access, and where the hub does not take it, the page goes on 
 - Whoever gained something hears one topic of their own, and their page reads again.
 
 Not covered at once: a relation that ends because a condition in another table's row changed, a view's list without a
-declared `access`, a role taken away in IAM, which the proxy finds out within 70 s (ADR-0105), and while a deploy replaces a
-release that does not know the path to a person which the new one's triggers name, what that release tells.
+declared `access`, and a role taken away in IAM, which the proxy finds out within 70 s (ADR-0105).
 
 ## Consequences
 

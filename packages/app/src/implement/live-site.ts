@@ -30,6 +30,8 @@ export interface LiveSite {
 	readonly context: { readonly live?: { readonly close: (person: unknown, options?: unknown) => void } }
 	/** The last statement of the site's transaction, once nothing else can write in it. */
 	readonly beforeCommit: (session: Session) => Promise<void>
+	/** Whether it took access from somebody: that is written down with the commit, also of a site that wrote nothing else. */
+	readonly closes: () => boolean
 	/**
 	 * After the commit: tells of the changes, its own and what others left, and sends what was asked for; `null` when that
 	 * is nothing. It never rejects: the changes a hub was not told of wait in the table, and a connection it was not told to
@@ -56,12 +58,13 @@ export function liveSite(reach: LiveReach, site: string, check: () => void, orig
 	const people = () => [...asked.values()].flatMap(({ principal, connection }) => connection === undefined ? [principal] : [])
 	return {
 		context: reach.declared ? { live: Object.freeze({ close }) } : {},
+		closes: () => reach.teller !== null && people().length > 0,
 		beforeCommit: async (session) => {
 			written = await reach.teller?.written(session, people()) ?? null
 			committed = true
 		},
 		send: () => {
-			// The table does not hold the end of a single connection, and a site that opened no transaction wrote nothing there.
+			// The table does not hold the end of a single connection.
 			const ends = [...asked.values()].filter((end) => end.connection !== undefined || written === null)
 			const closed = reach.hub === null || ends.length === 0 ? null : endLive(reach.hub, site, ends)
 			const telling = written === null ? null : reach.teller?.tell(written, origin, closed) ?? null

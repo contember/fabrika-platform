@@ -226,6 +226,7 @@ function suite(dialect: SqlDialect, open: (key: string) => Promise<World>): void
 					topics: expect.arrayContaining(['books@*', 'books@shelf/a']),
 					marked: [],
 					lost: null,
+					unknown: [],
 					gained: null,
 					// Postgres writes no mark of a large statement at all; SQLite sees one row at a time.
 					marks: dialect === 'postgres' ? 0 : count,

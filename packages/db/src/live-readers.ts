@@ -2,7 +2,7 @@
 // writes a mark and asks nobody; the view is asked here, once for a transaction and only after its commit. So a write
 // pays no more than the mark, a view that fails takes no write with it, and whoever has lost a right by then is not named.
 
-import type { LiveStreamArtifact } from '@fabrika/auth-core'
+import type { LiveAccessArtifact, LiveStreamArtifact } from '@fabrika/auth-core'
 import { runFixedStatement, type Session } from './database'
 import { QueryRefusedError } from './errors'
 import { EVERYWHERE, type LiveTables, topicNode, topicOf } from './live-tables'
@@ -34,6 +34,8 @@ export interface Told {
 	readonly marked: readonly MarkedRows[]
 	/** Whoever lost access to something by it; `null` where nobody did. */
 	readonly lost: ChangedAccess | null
+	/** What stands for those of them whom no path of `tables` leads to: only another release knows who they are. */
+	readonly unknown: readonly string[]
 	/** Whoever has access to something more. */
 	readonly gained: ChangedAccess | null
 }
@@ -72,6 +74,11 @@ export function toldOf(tables: LiveTables, written: readonly string[]): Told {
 		const row = topic.slice(at + LIVE_MARK.length)
 		view.rows.set(row, (view.rows.get(row) ?? new Set<string>()).add(stream.name))
 	}
+	// Only a path of the contract is asked, whatever stands in the table.
+	const paths = new Map(
+		Object.values(tables).flatMap(({ access = [] }) => access.flatMap(({ through }) => through === null ? [] : [through]))
+			.map((path) => [`${path.table}.${path.key}.${path.column}${LIVE_MARK}`, path] as const),
+	)
 	return {
 		topics,
 		marked: [...views].filter(([, { rows }]) => rows.size <= LIVE_MARKS.rows && written.length <= LIVE_MARKS.topics).map((
@@ -83,21 +90,19 @@ export function toldOf(tables: LiveTables, written: readonly string[]): Told {
 			marks,
 			topics: (session) => askView(tables, session, table, readers, rows),
 		})),
-		lost: accessOf(tables, lost),
-		gained: accessOf(tables, gained),
+		lost: accessOf(paths, lost),
+		unknown: lost.filter((name) => !name.startsWith('#') && ![...paths.keys()].some((path) => name.startsWith(path))).map((name) =>
+			`${LIVE_LOST}${name}`
+		),
+		gained: accessOf(paths, gained),
 	}
 }
 
 /** The people `named` says: `#<principal>`, or `<table>.<key>.<column>=<value>` for the row that holds the id of one. */
-function accessOf(tables: LiveTables, named: readonly string[]): ChangedAccess | null {
+function accessOf(paths: ReadonlyMap<string, NonNullable<LiveAccessArtifact['through']>>, named: readonly string[]): ChangedAccess | null {
 	if (named.length === 0) return null
 	return async (session) => {
 		const people = new Set(named.filter((name) => name.startsWith('#')).map((name) => name.slice(1)))
-		// Only a path of the contract is asked, whatever stands in the table.
-		const paths = new Map(
-			Object.values(tables).flatMap(({ access = [] }) => access.flatMap(({ through }) => through === null ? [] : [through]))
-				.map((path) => [`${path.table}.${path.key}.${path.column}${LIVE_MARK}`, path] as const),
-		)
 		for (const [prefix, { table, key, column }] of paths) {
 			const keys = named.filter((name) => name.startsWith(prefix)).map((name) => name.slice(prefix.length))
 			for (let from = 0; from < keys.length; from += KEYS_AT_ONCE) {

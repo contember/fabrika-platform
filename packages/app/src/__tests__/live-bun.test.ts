@@ -4,7 +4,9 @@
 
 import { serveContract } from '@fabrika/app/bun'
 import { ENDPOINT_HEADER, FABRIKA_LIVE_KEYS, LIVE_RENEW_PATH, LIVE_SOCKET_PATH, PROXY_SECRET_HEADER, PROXY_TOKEN_HEADER } from '@fabrika/auth-core'
+import { FRAMEWORK_MIGRATION_BUNDLE, FRAMEWORK_MIGRATIONS } from '@fabrika/db/migrations'
 import { openPostgresChannel } from '@fabrika/db/postgres'
+import { applicationRuntimeUrl, definePostgresApplicationMigrations, dropApplicationDatabase } from '@fabrika/platform-node'
 import { SQL } from 'bun'
 import { afterEach, describe, expect, setSystemTime, spyOn, test } from 'bun:test'
 import { connect, createServer, type Socket } from 'node:net'
@@ -583,7 +585,19 @@ describe.skipIf(url === '')('an application served on Bun', () => {
 		await keepingProcessEnvironment(async () => {
 			const iam = serveStandInIam(liveApp())
 			after(() => iam.stop())
-			const held = { [FABRIKA_LIVE_KEYS]: key(10).toString('base64url') }
+			// Whom it lets go of is written down, so its database has the tables of the framework as after a deploy.
+			const appId = `live-${Bun.randomUUIDv7().replaceAll('-', '').slice(-12)}`
+			const framework = { bundle: FRAMEWORK_MIGRATION_BUNDLE, migrations: FRAMEWORK_MIGRATIONS }
+			await definePostgresApplicationMigrations({ appId, directory: '/unused', framework }).migrate(url, [{
+				name: '20261225120000_rooms.sql',
+				sql: 'create table rooms (id text primary key)',
+			}])
+			after(() => dropApplicationDatabase(url, appId))
+			const held = {
+				[FABRIKA_LIVE_KEYS]: key(10).toString('base64url'),
+				FABRIKA_APP_ID: appId,
+				FABRIKA_APP_RUNTIME_DATABASE_URL: applicationRuntimeUrl(url, appId),
+			}
 			const [reached, gate] = [Promise.withResolvers<void>(), Promise.withResolvers<void>()]
 			const process = () =>
 				removingApp(async () => {

@@ -2,7 +2,7 @@
 // the open pages: read in that transaction right before its commit, told after it, and deleted once it was told. What
 // nobody told, because the process died between the two or the hub did not answer, somebody else finds here later.
 
-import { runFixedStatement, type Session } from './database'
+import { runFixedStatement, type Session, type SqlDialect } from './database'
 import { QueryRefusedError } from './errors'
 import type { DialectTexts } from './job-leases'
 import { type Told, toldOf } from './live-readers'
@@ -15,7 +15,8 @@ export const LIVE_LEFT_MS = 5_000
 /**
  * Nobody waits for an older change: whoever holds a grant now read the rows since, as no grant lasts longer than half of
  * this. It also bounds what a hub that never answers leaves in the table. A transaction may take as long before it commits,
- * so its newest row says how old it is, and whose access ended is kept until it was told.
+ * so its newest row says how old it is, and whose access ended is kept until it was told. What a release cannot read of that
+ * it keeps this long for another one.
  */
 export const LIVE_FORGOTTEN_MS = 10 * 60_000
 /** How many transactions one look finds: each has a thousand topics and a statement's more at most. */
@@ -49,9 +50,12 @@ export interface LiveChanges {
 	left(session: Session, after: string | null): Promise<readonly LiveBatch[]>
 	/** Whose access ended and nobody told, however lately: of `LIVE_LEFT_AT_ONCE` transactions at most, and nothing else of them. */
 	ends(session: Session): Promise<readonly LiveBatch[]>
-	/** Deletes whose access `batch` ended, once that was told. */
-	ended(session: Session, batch: LiveBatch): Promise<void>
-	/** Deletes `batch` once it was told, but for the topics in `kept`, which are to be told yet. */
+	/**
+	 * Deletes whose access `batch` ended, once that was told, but for `unknown`, which another release has to tell; that goes
+	 * once no grant from before it can be left. Answers whether nothing of it stays. An end is deleted in no other way.
+	 */
+	ended(session: Session, batch: LiveBatch, unknown: readonly string[]): Promise<boolean>
+	/** Deletes the rest of `batch` once it was told, but for the topics in `kept`, which are to be told yet. */
 	forget(session: Session, batch: LiveBatch, kept?: readonly string[]): Promise<void>
 }
 
@@ -87,11 +91,20 @@ where batch in (select distinct batch from ${T} where at < ?1 and batch > ?2 ord
 const waitingEnds = (key: string, transaction: string): string =>
 	`select ${key} as key, '' as at, topic from ${T} where ${IS_END} and ${transaction} in (select distinct ${transaction} from ${T}
 where ${IS_END} order by ${transaction} limit ${LIVE_LEFT_AT_ONCE}) order by ${transaction}`
-/** On SQLite one that is of no batch yet was written by hand, and gets one from the look for what was left. */
 const ENDS: DialectTexts = { postgres: waitingEnds('tx::text', 'tx'), sqlite: waitingEnds('batch', 'batch') }
-const ENDED: DialectTexts = {
-	postgres: `delete from ${T} where ${IS_END} and tx = $1::xid8`,
-	sqlite: `delete from ${T} where ${IS_END} and batch = ?1`,
+const OF_BATCH: DialectTexts = { postgres: 'tx = $1::xid8', sqlite: 'batch = ?1' }
+/** As in `keysOf` of live-readers.ts: a Durable Object binds a hundred values at most. */
+const bindTopics = (dialect: SqlDialect, topics: readonly string[]): { readonly listed: string; readonly bound: readonly string[] } =>
+	dialect === 'postgres'
+		? { listed: topics.map((_, index) => `$${index + 2}`).join(', '), bound: topics }
+		: { listed: 'select value from json_each(?2)', bound: [JSON.stringify(topics)] }
+
+/**
+ * What was written outside every transaction that names a batch: by hand, or by a runtime that has no hub to tell. In a
+ * transaction, which waits for one that is running: what that wrote is its own, and not committed yet.
+ */
+async function takeLoose(session: Session): Promise<void> {
+	if (session.dialect === 'sqlite') await session.transaction((own) => runFixedStatement(own, SQLITE_TAKE, [sqliteBatch()]))
 }
 
 export function liveChanges(): LiveChanges {
@@ -120,8 +133,7 @@ export function liveChanges(): LiveChanges {
 		async left(session: Session, after: string | null): Promise<readonly LiveBatch[]> {
 			const now = Date.now()
 			if (after === null) {
-				// Written outside every transaction that names a batch: by hand, or by a runtime that has no hub to tell.
-				if (session.dialect === 'sqlite') await runFixedStatement(session, `${SQLITE_TAKE} and at < ?2`, [sqliteBatch(), now - LIVE_LEFT_MS])
+				await takeLoose(session)
 				await run(session, FORGET_OLD, [now - LIVE_FORGOTTEN_MS])
 			}
 			return batchesOf(
@@ -130,19 +142,28 @@ export function liveChanges(): LiveChanges {
 					: await runFixedStatement(session, SQLITE_LEFT, [now - LIVE_LEFT_MS, after ?? '']),
 			)
 		},
-		ends: async (session: Session): Promise<readonly LiveBatch[]> => batchesOf(await run(session, ENDS, [])),
-		async ended(session: Session, { key }: LiveBatch): Promise<void> {
-			await run(session, ENDED, [key], 1)
+		async ends(session: Session): Promise<readonly LiveBatch[]> {
+			await takeLoose(session)
+			return batchesOf(await run(session, ENDS, []))
+		},
+		async ended(session: Session, { key }: LiveBatch, unknown: readonly string[]): Promise<boolean> {
+			const its = `${IS_END} and ${OF_BATCH[session.dialect]}`
+			if (unknown.length === 0) {
+				await runFixedStatement(session, `delete from ${T} where ${its}`, [key])
+				return true
+			}
+			const { listed, bound } = bindTopics(session.dialect, unknown)
+			const ago = session.dialect === 'postgres' ? POSTGRES_AGO(LIVE_FORGOTTEN_MS) : String(Date.now() - LIVE_FORGOTTEN_MS)
+			await runFixedStatement(session, `delete from ${T} where ${its} and (topic not in (${listed}) or at < ${ago})`, [key, ...bound])
+			return (await runFixedStatement(session, `select 1 as one from ${T} where ${its} limit 1`, [key])).length === 0
 		},
 		async forget(session: Session, { key }: LiveBatch, kept: readonly string[] = []): Promise<void> {
-			const postgres = session.dialect === 'postgres'
-			const own = postgres ? 'tx = $1::xid8' : 'batch = ?1'
-			// As in `keysOf` of live-readers.ts: a Durable Object binds a hundred values at most.
-			const listed = postgres ? kept.map((_, index) => `$${index + 2}`).join(', ') : 'select value from json_each(?2)'
+			const its = `not ${IS_END} and ${OF_BATCH[session.dialect]}`
+			const { listed, bound } = bindTopics(session.dialect, kept)
 			await runFixedStatement(
 				session,
-				`delete from ${T} where ${own}${kept.length === 0 ? '' : ` and topic not in (${listed})`}`,
-				kept.length === 0 ? [key] : [key, ...(postgres ? kept : [JSON.stringify(kept)])],
+				`delete from ${T} where ${its}${kept.length === 0 ? '' : ` and topic not in (${listed})`}`,
+				kept.length === 0 ? [key] : [key, ...bound],
 			)
 		},
 	})

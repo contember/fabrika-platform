@@ -1464,10 +1464,9 @@ The connection says that something changed, never what. It ends within 70 s of t
 - The answer waits for it, for two seconds at most, and nobody hears of what the site changed before that.
 - When the hub cannot be told, the write stands, the log says `live_publish_failed`, and the 70 s apply. Nobody is told of
   any change until the hub took the end, which every later write and renewal tries again; the pages refresh as their grants
-  run out. For a single connection, and for a site that opened no transaction, the log says `live_close_failed` and nobody
-  tries again. The 70 s apply too when the clock of the process that closes is too far behind the hub's. When it is far
-  ahead, the person gets no connection until then. The log says `live_clocks_apart` for a clock, also the proxy's, that is
-  more than 30 s off.
+  run out. For a single connection the log says `live_close_failed` and nobody tries again. The 70 s apply too when the
+  clock of the process that closes is too far behind the hub's. When it is far ahead, the person gets no connection until
+  then. The log says `live_clocks_apart` for a clock, also the proxy's, that is more than 30 s off.
 - A person holds at most 20 connections in one hub. One more closes the one the proxy admitted first.
 
 On Bun with Postgres the processes of an environment tell each other over one database client each, which holds two of the
@@ -1502,6 +1501,9 @@ and a _topic_, such as `notes@project/o1/p1`: something of `notes` in that proje
   database `testDatabase` opened, before its first call.
 - What nobody told within 5 s, because the process died or the hub was away, the next write or renewal of any process
   tells. After ten minutes it is deleted, but for whose access ended.
+- While two releases run, or after a rollback, access may end by a relation the running release does not know. It then
+  tells of no change, and its pages refresh by the clock, until the release that knows the relation told whose access it
+  was, or for ten minutes. The log of each process says `live_end_unknown` once.
 - A migration writes nothing down, and one that drops or retypes a column so that a trigger could not run drops the table's
   live triggers with it. They are back after the last migration. What is written in between is told to nobody.
 - A deploy that would leave a live table without triggers fails before it changes any: with `live_triggers_missing`, which

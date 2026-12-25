@@ -1,8 +1,8 @@
 // From the commit to the open pages (ADR-0106): what a transaction wrote down of its changes is read right before its
 // commit, told to the hub after it and only then deleted. The hub hears fingerprints, never a name. Whoever lost access to
 // something holds nothing any more before anybody hears of a change: right before each change is told, every end that the
-// table still holds is told and taken out of it, whoever wrote it down, and while the hub does not take one, nothing is told
-// at all. Nothing here fails a request: what was not told stays in the table, and the next transaction or the next page that
+// table still holds is told and taken out of it, whoever wrote it down, and while one cannot be told, nothing is told at
+// all. Nothing here fails a request: what was not told stays in the table, and the next transaction or the next page that
 // renews tells it.
 
 import type { DataAccess, LiveBatch, LiveChanges, Session, Told } from '@fabrika/db/framework'
@@ -44,6 +44,8 @@ export class LiveTeller {
 	#looked = Number.NEGATIVE_INFINITY
 	/** The transactions a view did not answer about once. */
 	readonly #unanswered = new Set<string>()
+	/** Whether the log says already that an end waits for another release. */
+	#silent = false
 
 	constructor(parts: LiveTellerParts) {
 		this.#parts = parts
@@ -71,8 +73,8 @@ export class LiveTeller {
 				await Promise.all([closed, this.#end(read)])
 				resolve()
 				await this.#publish(read, origin)
-			} catch {
-				failed()
+			} catch (error) {
+				failed(error)
 			}
 			resolve()
 			await this.rest()
@@ -98,6 +100,7 @@ export class LiveTeller {
 	async #rest(): Promise<void> {
 		const { changes, data } = this.#parts
 		try {
+			await this.#ends()
 			let after: string | null = null
 			do {
 				const left: readonly LiveBatch[] = await changes.left(data.direct(), after)
@@ -105,31 +108,45 @@ export class LiveTeller {
 				for (const batch of left) await this.#publish(this.#read(batch), null)
 				after = left.at(-1)?.key ?? null
 			} while (after !== null)
-		} catch {
-			failed()
+		} catch (error) {
+			failed(error)
 		}
 	}
 
-	/** Tells the hub whose access `batch` ended, and takes that out of the table: no later attempt ends anything again. */
-	async #end(batch: ReadBatch): Promise<void> {
+	/**
+	 * Tells the hub whose access `batch` ended, and takes that out of the table: no later attempt ends anything again. It
+	 * rejects while the hub does not take one, and answers whether all were told: one may be of somebody whom only another
+	 * release can name.
+	 */
+	async #end(batch: ReadBatch): Promise<boolean> {
 		const { to, changes, data } = this.#parts
-		if (to === null || batch.lost === null) return
+		if (to === null || batch.lost === null) return true
 		const session = data.direct()
 		const people = (await batch.lost(session)).filter((principal) => principal.length <= PRINCIPAL_LENGTH).map((principal) => ({ principal }))
 		// Up to now, also where the change is an older one that nobody told: nothing says when it was committed, and until then
 		// a connection was admitted by what it took away. Where that was long ago, a page connects once more than it had to.
 		for (const ends of chunks(people, LIVE_ENDS)) await to.hub.remove(ends, Date.now())
-		await changes.ended(session, batch)
+		return await changes.ended(session, batch, batch.unknown)
 	}
 
-	/** Tells every end that waits, of this process or another, however old. */
+	/** Tells every end that waits, of this process or another, however old, and rejects where one waits still. */
 	async #ends(): Promise<void> {
 		const { changes, data } = this.#parts
 		for (;;) {
 			const ends = await changes.ends(data.direct())
-			if (ends.length === 0) return
-			for (const batch of ends) await this.#end(this.#read(batch))
+			if (ends.length === 0) break
+			let waits = false
+			for (const batch of ends) if (!(await this.#end(this.#read(batch)))) waits = true
+			if (!waits) continue
+			if (!this.#silent) {
+				console.error(
+					'fabrika: live_end_unknown: access ended by a relation this release does not know; until a release that does says whose it was, or ten minutes have passed, open pages are told of no change',
+				)
+			}
+			this.#silent = true
+			throw new EndWaits()
 		}
+		this.#silent = false
 	}
 
 	/**
@@ -140,7 +157,6 @@ export class LiveTeller {
 	async #publish(batch: ReadBatch, origin: string | null): Promise<void> {
 		const { to, changes, data } = this.#parts
 		if (to === null) return
-		await this.#ends()
 		/** Before the views are asked: whoever loses access from here on is told nothing of what they answer. */
 		const at = Date.now()
 		// One question after another, so that telling holds one connection of the few there are.
@@ -150,20 +166,24 @@ export class LiveTeller {
 		// itself or with the rest again because the process died in between, it is news still.
 		const ids = topics.size === 0 ? [] : [batch.id]
 		const kept: string[] = []
-		const reports: Promise<void>[] = []
+		const failures: { readonly table: string; readonly view: string; readonly error: unknown }[] = []
 		for (const { table, view, name, marks, topics: ask } of batch.marked) {
 			try {
 				for (const topic of await ask(session)) topics.add(topic)
 				ids.push(`${batch.id}%${to.keys.topics([name]).join()}`)
 			} catch (error) {
 				kept.push(...marks)
-				reports.push(this.#parts.unanswered(table, view, error))
+				failures.push({ table, view, error })
 			}
 		}
-		if (topics.size > 0) await to.hub.publish({ ids, topics: to.keys.published(topics), at, origin })
+		if (topics.size > 0) {
+			// Right before it, with nothing to wait for in between: access may have ended while the views were asked.
+			await this.#ends()
+			await to.hub.publish({ ids, topics: to.keys.published(topics), at, origin })
+		}
 		const again = kept.length > 0 && this.#firstTry(batch.key)
 		await changes.forget(session, batch, again ? kept : [])
-		await Promise.all(reports)
+		for (const { table, view, error } of failures) await this.#parts.unanswered(table, view, error)
 	}
 
 	/** Whether this process asked about `key` for the first time. Another one may have the second try, so the oldest go. */
@@ -179,7 +199,11 @@ function chunks<T>(all: readonly T[], size: number): readonly (readonly T[])[] {
 	return Array.from({ length: Math.ceil(all.length / size) }, (_, index) => all.slice(index * size, (index + 1) * size))
 }
 
+/** Nothing is told while an end waits for a release that knows whose it is. The log said so once. */
+class EndWaits extends Error {}
+
 /** The driver's or the hub's message may name a row, so the line does not carry it. */
-function failed(): void {
+function failed(error: unknown): void {
+	if (error instanceof EndWaits) return
 	console.error('fabrika: open pages were not told of a change yet: live_publish_failed; a later transaction or renewal tells it')
 }
