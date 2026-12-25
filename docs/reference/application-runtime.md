@@ -984,7 +984,11 @@ deal_attachments: {
     staged ones — counts a try: the file waits one minute, doubled per try up to an hour, is then scanned
     alone, and is rejected after five tries. Missing, damaged or stale (older than three days) signatures and a
     missing scanner count no try. Neither does a scanner that was killed (`scanner_killed`, usually for memory): its
-    files wait a minute, then an hour after each further kill, are scanned alone, and are never rejected for it.
+    files wait a minute, then an hour after each further kill, are scanned alone, and are never rejected for it. A
+    scan that could not write its temporary files, on a full disk for example (`temporary_files_failed`), is treated
+    the same way, because `clamscan` may then answer OK for files it did not read in full. The scan recognizes this by
+    ClamAV's error output. ClamAV reports nothing when it runs out of inodes in some parsers, so keep free inodes in
+    the application's temporary directory.
     Every outcome is reported to Operations under a fixed code.
   - **A byte consumer reads only the scanned version**: one conditional read (`If-Match` on the recorded
     ETag) answers the bytes, so a replaced object answers 409 without a byte, and the file is quarantined
