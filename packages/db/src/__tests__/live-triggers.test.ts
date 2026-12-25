@@ -1,7 +1,15 @@
 // The live triggers in place (ADR-0106): put there by the step after the migrations on Postgres and by the migrating
 // boot on SQLite, never by a migration. What they tell, and whom, is `live-topics.test.ts`.
 
-import { applicationRuntimeUrl, definePostgresApplicationMigrations, dropApplicationDatabase, PostgresMigrationError } from '@fabrika/platform-node'
+import type { SqlDatabase, SqlStatement } from '@fabrika/platform'
+import {
+	applicationRuntimeUrl,
+	definePostgresApplicationMigrations,
+	dropApplicationDatabase,
+	installLiveTriggers,
+	PostgresDatabase,
+	PostgresMigrationError,
+} from '@fabrika/platform-node'
 import { SQL } from 'bun'
 import { afterAll, afterEach, beforeEach, describe, expect, test } from 'bun:test'
 import { z } from 'zod/v4'
@@ -402,6 +410,38 @@ union all select 'trigger ' || c.relname || ' ' || t.tgname || ' ' || t.oid || '
 		expect(await left()).toEqual([])
 	}, 60_000)
 
+	test('the row says that the old triggers stand no longer than all of them do', async () => {
+		await deploy([initial('jsonb')], liveOf())
+		const db = PostgresDatabase.connect(url ?? '', { max: 1 })
+		const state = async () =>
+			z.object({ triggers: z.string(), standing: z.string().nullable() }).parse(
+				await db.prepare(`select (select string_agg(tgrelid::regclass::text || tgname, ' ' order by tgrelid, tgname) from pg_trigger
+where tgname like 'fabrika\\_live%' and tgrelid in (select oid from pg_class where relnamespace = '${schema}'::regnamespace)) as triggers,
+(select topic from ${schema}.fabrika_live_changes where tx = '0') as standing`).first(),
+			)
+		const steps = [await state()]
+		const watched: SqlDatabase = {
+			prepare: (sql) => db.prepare(sql),
+			batch: async <T>(statements: SqlStatement[]) => {
+				const results = await db.batch<T>(statements)
+				steps.push(await state())
+				return results
+			},
+		}
+		const other = liveOf(BOOKS, { live: false })
+		try {
+			await installLiveTriggers(watched, schema, postgresLiveTriggers(schema, other))
+		} finally {
+			await db.close()
+		}
+		const [before, after] = [steps[0], steps.at(-1)]
+		expect(after?.triggers).not.toBe(before?.triggers)
+		expect([before?.standing, after?.standing]).toEqual([liveStanding(liveOf()), liveStanding(other)])
+		for (const { triggers, standing } of steps) {
+			if (standing !== null) expect(triggers).toBe(standing === before?.standing ? before.triggers : after?.triggers ?? '')
+		}
+	}, 60_000)
+
 	test('an application without `realtime` gets nothing but the empty table', async () => {
 		expect(await deploy([initial('jsonb')], {})).toEqual([])
 		expect(await kinds()).toEqual([])
@@ -660,7 +700,7 @@ describe('on SQLite', () => {
 		await boot(files, other)
 		storage.sql.exec("delete from fabrika_live_changes where topic like '!%'")
 		expect(await boot(files, other)).toBe(true)
-		expect(left()).toEqual([liveStanding(other)])
+		expect(left()).toEqual([liveStanding(other), '-*'])
 	})
 
 	test('a new contract alone changes them, also to none', async () => {

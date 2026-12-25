@@ -364,25 +364,9 @@ function holdsTriggers(target: SqliteMigrationTarget, planned: readonly PlannedB
 	const holds = (triggers: readonly SqliteTrigger[]): boolean =>
 		standing.size === triggers.length && triggers.every((trigger) => standing.get(trigger.name) === trigger.sql)
 	const [first] = wanted
-	if (holds(wanted)) return first === undefined || standingOf(target) === first.standing
-	return first !== undefined && holds(installable(target, wanted)) && isAhead(target, planned)
-}
-
-const hasTable = (target: SqliteMigrationTarget, name: string): boolean =>
-	target.exec(`SELECT 1 AS present FROM sqlite_schema WHERE type = 'table' AND name = ?`, name).toArray().length > 0
-
-/** What names all the triggers in the database, where whoever put them in place left it. */
-const standingOf = (target: SqliteMigrationTarget): unknown =>
-	hasTable(target, LIVE_CHANGES_TABLE) ? target.exec(`SELECT topic FROM ${LIVE_CHANGES_TABLE} WHERE batch = ''`).toArray()[0]?.['topic'] : undefined
-
-/**
- * No release's triggers stand from here on, and everybody's access may have ended, by the migrations or by a contract that
- * gives it in another way (ADR-0106). It writes nothing in an application that never had any.
- */
-function endStanding(target: SqliteMigrationTarget): void {
-	if (standingOf(target) === undefined) return
-	target.exec(`DELETE FROM ${LIVE_CHANGES_TABLE} WHERE batch = ''`)
-	target.exec(`INSERT INTO ${LIVE_CHANGES_TABLE} (topic, at) VALUES (?, ?) ON CONFLICT DO NOTHING`, LIVE_EVERYBODY, Date.now())
+	if (first === undefined) return standing.size === 0
+	if (!holds(wanted)) return holds(installable(target, wanted)) && isAhead(target, planned)
+	return target.exec(`SELECT topic FROM ${LIVE_CHANGES_TABLE} WHERE batch = ''`).toArray()[0]?.['topic'] === first.standing
 }
 
 /** Whether the database holds a migration of a later release, as after a rollback. */
@@ -391,8 +375,16 @@ function isAhead(target: SqliteMigrationTarget, planned: readonly PlannedBundle[
 	return [...readLedger(target).keys()].some((identity) => !files.has(identity))
 }
 
+/**
+ * No release's triggers stand from here on, and where any did, everybody's access may end: by the migrations, which tell of
+ * nothing they do, or by a contract that gives it in another way (ADR-0106).
+ */
 function dropTriggers(target: SqliteMigrationTarget): void {
-	for (const { name } of target.exec(LIVE_TRIGGERS).toArray()) target.exec(`DROP TRIGGER "${String(name).replaceAll('"', '""')}"`)
+	const standing = target.exec(LIVE_TRIGGERS).toArray()
+	if (standing.length === 0) return
+	for (const { name } of standing) target.exec(`DROP TRIGGER "${String(name).replaceAll('"', '""')}"`)
+	target.exec(`DELETE FROM ${LIVE_CHANGES_TABLE} WHERE batch = ''`)
+	target.exec(`INSERT INTO ${LIVE_CHANGES_TABLE} (topic, at) VALUES (?, ?) ON CONFLICT DO NOTHING`, LIVE_EVERYBODY, Date.now())
 }
 
 /**
@@ -406,7 +398,6 @@ function replaceTriggers(
 	log: (line: string) => void,
 ): void {
 	dropTriggers(target)
-	endStanding(target)
 	const fitting = installable(target, wanted)
 	if (fitting.length < wanted.length) {
 		const without = [...lackedBy(target, wanted)].map(([table, lacks]) => `${table} (${lacks.join(', ')})`).join(', ')

@@ -186,7 +186,8 @@ const strayOf = (standing: ReadonlyMap<string, string>): string[] =>
 /**
  * From here on no release's triggers stand, or only those of `standing`, and everybody's access may have ended: a migration
  * tells of nothing it does, and another contract may give access in another way. It does nothing where that is so already,
- * since no page is granted anything until some stand again, and in an application that never had any. A release that does not find the table as it knows it tells nobody anything.
+ * since no page is granted anything until some stand again, and in an application that never had any. Nor where a migration
+ * made the table another one: a release that does not find it as it knows it tells nobody anything.
  */
 export function endLiveStanding(schema: string, standing = ''): string {
 	const changes = `${quoted(schema)}.${CHANGES_TABLE}`
@@ -246,13 +247,6 @@ export async function installLiveTriggers(
 	{ settings = () => [], ahead = false }: LiveTriggersOptions = {},
 ): Promise<LiveTriggersResult> {
 	const run = (statements: readonly string[]) => db.batch([...settings(), ...statements.map((statement) => db.prepare(statement))])
-	/** The release that serves tells nobody anything from before the first trigger is another one. */
-	let ended = false
-	const change = async (statements: readonly string[]): Promise<void> => {
-		if (!ended) await run([endLiveStanding(schema)])
-		ended = true
-		await run(statements)
-	}
 	const now = await installed(db, schema)
 	if (!ahead) assertNoneForeign(now.foreign)
 	const lacks = ({ table, reads }: LiveTriggerFunction): string[] => {
@@ -280,22 +274,22 @@ export async function installLiveTriggers(
 	if (untold.length > 0 && !ahead) {
 		throw new PostgresMigrationError(`${UNFIT}the live triggers of the contract cannot run on the database: ${named(untold)}`)
 	}
-	const changed: string[] = []
-	for (const [table, triggers] of now.triggers) {
-		if (live.has(table)) continue
-		await change([...triggers.keys()].map((name) => dropTrigger(schema, table, name)))
-		changed.push(table)
-	}
-	for (const made of live.values()) {
-		const changes = changesOf(schema, made, now)
-		if (changes.length === 0) continue
-		await change(changes)
-		changed.push(made.table)
-	}
+	const changes = [
+		...[...now.triggers].filter(([table]) => !live.has(table)).map(([table, triggers]) => ({
+			table,
+			statements: [...triggers.keys()].map((name) => dropTrigger(schema, table, name)),
+		})),
+		...[...live.values()].map((made) => ({ table: made.table, statements: changesOf(schema, made, now) })),
+	].filter(({ statements }) => statements.length > 0)
 	const kept = new Set([...live.values()].map((made) => made.name))
 	const dropped = [...now.functions.keys()].filter((name) => !kept.has(name))
-	if (dropped.length > 0) await change(dropped.map((name) => `DROP FUNCTION ${quoted(schema)}.${escaped(name)}()`))
-	if (ended) assertInstalled([...live.values()], await installed(db, schema))
+	if (changes.length + dropped.length > 0) {
+		// First of all: the release that serves tells nobody anything by triggers that are not its own.
+		await run([endLiveStanding(schema)])
+		for (const { statements } of changes) await run(statements)
+		if (dropped.length > 0) await run(dropped.map((name) => `DROP FUNCTION ${quoted(schema)}.${escaped(name)}()`))
+		assertInstalled([...live.values()], await installed(db, schema))
+	}
 	const [first] = wanted
 	if (first !== undefined && untold.length === 0) {
 		await run([
@@ -305,7 +299,7 @@ export async function installLiveTriggers(
 	}
 	const stray = [...now.triggers].flatMap(([table, standing]) => strayOf(standing).map((name) => `${table}.${name}`))
 	return {
-		changed,
+		changed: changes.map(({ table }) => table),
 		removed: [...dropped, ...stray],
 		foreign: now.foreign,
 		untold,

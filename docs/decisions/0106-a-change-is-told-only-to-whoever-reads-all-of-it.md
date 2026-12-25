@@ -174,7 +174,7 @@ again anyway, and a backfill of a million rows would only slow the migration dow
 knows, so it ends everybody's, as below.
 
 **One row of the table says whose triggers stand**: a hash of what they were made of, which the step writes once all of them
-are in place. The first migration of a deploy and the first trigger it touches take it out, in the same transaction. A
+are in place. Each migration takes it out in its own transaction, and so does the step before it touches a trigger. A
 release that does not find its own hash there tells of no change. Its triggers may be gone, or those that stand may leave
 out what its own rules let people read by.
 
