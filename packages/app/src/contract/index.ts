@@ -35,6 +35,7 @@ export { type ClientInput, file, type FileBrand, type FileMark, fileOf, type Fil
 export type * from './group'
 export { withCaller } from './handled'
 export * from './kit'
+export type { LiveAnswerContext, LiveDeclaration, LiveField, LiveRead } from './live'
 export { schemaFromContract } from './platform'
 export { ContractError } from './problems'
 export { type Redirect, redirect, type RedirectBrand, type RedirectMark, redirectOf, type RedirectOptions } from './redirect'

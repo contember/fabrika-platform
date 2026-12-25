@@ -50,7 +50,7 @@ const json = { 'Content-Type': 'application/json' }
 
 describe('what a site may close', () => {
 	const site = (hub: LivePort | null = new Hub(), check = () => {}) => {
-		const { context, send } = liveSite({ declared: true, hub, teller: null }, "'api.people.remove'", check)
+		const { context, send } = liveSite({ declared: true, dimensions: new Set(), hub, teller: null, answers: null }, "'api.people.remove'", check)
 		if (context.live === undefined) throw new Error('the site has no ctx.live')
 		return { live: context.live, send }
 	}
@@ -100,7 +100,8 @@ describe('what a site may close', () => {
 	})
 
 	test('nor without `realtime`, where a site has no such thing, nor after its request ended', () => {
-		expect(liveSite({ declared: false, hub: null, teller: null }, "'api.people.remove'", () => {}).context).toEqual({})
+		expect(liveSite({ declared: false, dimensions: new Set(), hub: null, teller: null, answers: null }, "'api.people.remove'", () => {}).context)
+			.toEqual({})
 		const ended = () => {
 			throw new CapabilityRefusedError('ended', 'the request ended')
 		}
@@ -148,13 +149,13 @@ const people = app.group({ callers: ['human'] }, (r) => ({
 		access: { action: 'notes.write', app: true },
 		binds: 'alerts',
 	}).handle(({ input, ctx }) => ctx.webhooks('alerts').bind(ctx.app, input.account)),
-	// What a query's handler holds at run time: no such thing, as its type says.
+	// What a query's handler holds at run time: nothing that closes, as its type says.
 	peek: r.query({
 		input: z.strictObject({ workspaceId: z.string() }),
 		output: Done,
 		access: { action: 'notes.read', in: 'workspace', from: 'workspaceId' },
 	})
-		.handle(({ ctx }) => ({ ok: 'live' in ctx })),
+		.handle(({ ctx }) => ({ ok: 'live' in ctx && Object.hasOwn(Object(ctx.live), 'close') })),
 }))
 
 const visitors = app.group({}, (r) => ({

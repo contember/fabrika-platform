@@ -21,6 +21,7 @@ import {
 	type NewWake,
 	type QueryRefusal,
 	QueryRefusedError,
+	type ReadLog,
 	type Session,
 	type SqlTag,
 } from '@fabrika/db/framework'
@@ -28,6 +29,7 @@ import type { DataKind, UnscopedMode } from '@fabrika/db/tables'
 import type { CallerDeclaration } from '../contract/caller'
 import type { SqlMode } from '../contract/context'
 import { DECLARED_FIELDS } from '../contract/declaration'
+import type { LiveDeclaration } from '../contract/live'
 import { CapabilityRefusedError, isActiveRequest, type RequestFrame } from './capability'
 import { ServerFault } from './faults'
 import type { LiveSite } from './live-site'
@@ -69,13 +71,20 @@ export interface SiteHandler {
 	readonly declared: unknown
 	/** The caller's row the framework reads before the handler (`ctx.caller`); `null` for a site that has none. */
 	readonly caller: CallerDeclaration | null
+	/** `live` of a query (ADR-0106); `null` for a site that declares none. */
+	readonly live: LiveDeclaration | null
 }
 
 const sites = new WeakSet<object>()
 
 /** The leaf `serve` puts in the handler tree for one site. */
-export function siteHandler(handler: SiteFunction, declared: unknown, caller: CallerDeclaration | null = null): SiteHandler {
-	const site = Object.freeze({ handler, declared, caller })
+export function siteHandler(
+	handler: SiteFunction,
+	declared: unknown,
+	caller: CallerDeclaration | null = null,
+	live: LiveDeclaration | null = null,
+): SiteHandler {
+	const site = Object.freeze({ handler, declared, caller, live })
 	sites.add(site)
 	return site
 }
@@ -357,6 +366,7 @@ export class Invocation {
 		principal: string,
 		reach: PublicReach | 'declared' = 'declared',
 		files?: FileBinding,
+		reads?: ReadLog,
 	): DataHandles {
 		const transaction = this.#transaction
 		const site: DataSite = {
@@ -367,18 +377,20 @@ export class Invocation {
 			session: () => transaction.session(),
 			...(reach === 'declared' ? {} : { public: true, carried: reach.carried }),
 			...(files === undefined ? {} : { files }),
+			...(reads === undefined ? {} : { reads }),
 		}
 		return this.#data.handles(site)
 	}
 
 	/** `ctx.sql` of a site that declares it: its statements run in this invocation's transaction, like every handle's. */
-	sql(mode: SqlMode): SqlTag {
+	sql(mode: SqlMode, reads?: ReadLog): SqlTag {
 		const transaction = this.#transaction
 		return this.#data.sql({
 			mode,
 			check: boundTo(this.#frame, () => transaction.ended, 'ctx.sql'),
 			session: () => transaction.session(),
 			fail: () => transaction.fail(),
+			...(reads === undefined ? {} : { reads }),
 		})
 	}
 

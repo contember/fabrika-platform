@@ -35,7 +35,8 @@ export const CAPABILITY_REFUSALS = {
 	undeclared_binding: 'the site named a webhook it does not declare in binds',
 	undeclared_signs: 'the site signed a token of a purpose it does not declare in signs, or for longer than the purpose allows',
 	undeclared_egress: 'the site called an origin it does not declare in egress',
-	refused_live: 'ctx.live.close was handed no person, something beside a connection of theirs, or too many people',
+	refused_live:
+		'ctx.live was handed something it does not take: close no person, something beside a connection of theirs or too many people; until no time; nodes no dimension or no ids',
 	undeclared_notify: 'the site notified a person, and the contract declares no notifications',
 	refused_notification: 'ctx.notify was handed a person, a title, a body, a path or what the notification is about that the inbox does not store',
 	refused_egress:
@@ -86,6 +87,8 @@ export class RequestFrame {
 	readonly endpoint: string | null
 	/** What the request's caller holds of an action in a dimension; none for work without a caller (a job, a webhook). */
 	readonly standing: Standing | null
+	/** Whether it asked IAM about people, whose changes no trigger of the application's tells. */
+	readOutside = false
 	#ended = false
 
 	constructor(
@@ -123,6 +126,12 @@ export function runInRequest<T>(frame: RequestFrame, work: () => Promise<T>): Pr
 /** Whether `frame` is the request running now. */
 export function isActiveRequest(frame: RequestFrame): boolean {
 	return currentRequest.getStore() === frame
+}
+
+/** The request running now read something that is not in the application's database. */
+export function noteOutsideRead(): void {
+	const frame = currentRequest.getStore()
+	if (frame !== undefined) frame.readOutside = true
 }
 
 /** Whether a job attempt runs now: the frame holds a lease (`fence`). The Cloudflare job object routes its statements by it. */

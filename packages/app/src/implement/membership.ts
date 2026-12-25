@@ -17,7 +17,7 @@ import type {
 import type { CapabilityAuthority, RefGrant } from '@fabrika/db/capability'
 import { joinPath } from '../contract/defaults'
 import { ConflictError, ForbiddenError, HttpError, NotFoundError, UnauthorizedError } from '../errors'
-import { CapabilityRefusedError, type Ref } from './capability'
+import { CapabilityRefusedError, noteOutsideRead, type Ref } from './capability'
 import { ServerFault } from './faults'
 
 /** Who a membership is about: an address IAM invites, or a principal it already has. */
@@ -225,6 +225,7 @@ function refusal(failure: MembershipFailure): Error {
 /** Runs one IAM call; a thrown transport failure is a 503 that names nothing, a decided refusal is the caller's answer. */
 async function ask<T extends { readonly ok: true }>(work: () => Promise<T | MembershipFailure>, operation: string): Promise<T> {
 	let result: T | MembershipFailure
+	noteOutsideRead()
 	try {
 		result = await work()
 	} catch {
