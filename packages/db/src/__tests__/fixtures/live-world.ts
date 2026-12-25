@@ -287,7 +287,8 @@ export const liveWorld = defineTables(liveVocabulary, liveColumns)({
 		actions: work,
 		columns: { price: { read: 'money.read' } },
 		access: { readsPaper: { view: 'paper_readers', row: 'paper_id', principal: 'principal_id' } },
-		relationWhen: { readsPaper: { 'work.read': { state: { notEq: 'draft' } } } },
+		// The same rows by both rights, so that only the streams of a column keep them apart.
+		relationWhen: { readsPaper: { 'work.read': { state: { notEq: 'draft' } }, 'money.read': { state: { notEq: 'draft' } } } },
 		live: { ignore: ['draft'], readers: ['readsPaper'], published: { when: { state: { eq: 'out' } }, columns: ['title'] } },
 	},
 	paper_people: { scope: { child: 'projects' }, actions: work },

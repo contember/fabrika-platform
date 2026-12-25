@@ -80,7 +80,7 @@ export class Writes {
 			case 'shared':
 				return this.#chance(0.4)
 			case 'until':
-				return this.pick([null, null, '2099-01-01T00:00:00.000Z', '2001-01-01T00:00:00.000Z'])
+				return this.pick([null, '2099-01-01T00:00:00.000Z', '2001-01-01T00:00:00.000Z', '2001-01-01T00:00:00.000Z'])
 			case 'role':
 				return this.pick(['member', 'member', 'lead', 'other'])
 			case 'stage':

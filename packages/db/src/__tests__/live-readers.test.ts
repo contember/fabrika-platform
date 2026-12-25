@@ -47,9 +47,14 @@ const topicRows = z.array(z.object({ topic: z.string() }))
 
 interface World {
 	readonly database: Database
-	/** Runs the statements in one transaction and answers what it told, as whoever delivers takes it. */
-	readonly commit: (...statements: readonly string[]) => Promise<Told>
+	/** Runs the statements in one transaction and answers what it told, as whoever delivers takes it, and how many marks it wrote. */
+	readonly commit: (...statements: readonly string[]) => Promise<Told & { readonly marks: number }>
 	readonly close: () => Promise<void>
+}
+
+const toldBy = (written: z.infer<typeof topicRows>) => {
+	const topics = written.map((row) => row.topic)
+	return { ...toldOf(live, topics), marks: topics.filter((topic) => topic.startsWith('books%') && topic.includes('=')).length }
 }
 
 const TABLES = (key: string): string =>
@@ -73,7 +78,7 @@ async function openWorldOnSqlite(key: string): Promise<World> {
 				for (const statement of statements) storage.sql.exec(statement)
 				const told = topicRows.parse(storage.sql.exec('select topic from fabrika_live_changes').toArray())
 				storage.sql.exec('delete from fabrika_live_changes')
-				return toldOf(live, told.map((row) => row.topic))
+				return toldBy(told)
 			}),
 		close: async () => {},
 	}
@@ -94,7 +99,7 @@ async function openWorldOnPostgres(key: string): Promise<World> {
 			await sql.begin(async (tx) => {
 				for (const statement of statements) await tx.unsafe(statement)
 				const told = topicRows.parse(await tx.unsafe('select topic from fabrika_live_changes where tx = pg_current_xact_id()'))
-				return toldOf(live, told.map((row) => row.topic))
+				return toldBy(told)
 			}),
 		close: async () => {
 			await database.close()
@@ -177,7 +182,12 @@ function suite(dialect: SqlDialect, open: (key: string) => Promise<World>): void
 			expect((await world.commit(books(LIVE_MARKS.rows))).marked).toHaveLength(1)
 			await world.commit('delete from books')
 			// The rows are still told to whoever reads them all, so a large write is not lost, only slower to some.
-			expect(await world.commit(books(LIVE_MARKS.rows + 1))).toEqual({ topics: expect.arrayContaining(['books@*', 'books@shelf/a']), marked: [] })
+			expect(await world.commit(books(LIVE_MARKS.rows + 1))).toEqual({
+				topics: expect.arrayContaining(['books@*', 'books@shelf/a']),
+				marked: [],
+				// SQLite learns only at the end how many rows a statement had.
+				marks: dialect === 'postgres' ? 0 : LIVE_MARKS.rows + 1,
+			})
 			await world.commit('delete from books')
 
 			expect(await after(world, BOOK)).toHaveLength(2 * LIVE_READERS)
@@ -191,6 +201,7 @@ function suite(dialect: SqlDialect, open: (key: string) => Promise<World>): void
 			const told = await world.commit(numbered('books (id, shelf_id)', LIVE_MARKS.topics, "'x' || n, 's' || n"), BOOK)
 			expect(told.topics).toContain('books@shelf/a')
 			expect(told.marked).toEqual([])
+			expect(told.marks).toBeLessThan(LIVE_MARKS.topics)
 		})
 
 		test('a row for one person is told to them alone, whomever else the view lists', async () => {

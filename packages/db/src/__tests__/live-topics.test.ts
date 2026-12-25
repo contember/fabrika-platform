@@ -103,7 +103,7 @@ interface Read {
 	/** The table, or `undefined` for the target's own row. */
 	readonly table: string
 	readonly own: boolean
-	/** Rows an access view lists and the triggers ask it about (`live.readers`). */
+	/** Rows an access view lists, whose readers it is asked for after a write (`live.readers`). */
 	readonly viewed: boolean
 }
 
@@ -364,6 +364,10 @@ function suite(dialect: SqlDialect, open: () => Promise<Backend>): void {
 					const statement = insertion(writes, await worldOf(backend), table)
 					if (statement !== undefined) await backend.run(statement)
 				}
+				// Few of the writes put a task in a team, by whose people it is reached on a path of its own.
+				await backend.run(
+					'update tasks set team_id = (select min(id) from teams where teams.org_id = tasks.org_id) where id <> (select min(id) from tasks)',
+				)
 				await backend.run(`delete from ${LIVE_CHANGES_TABLE}`)
 				let told = 0
 				let changed = 0
