@@ -6,7 +6,6 @@ import { afterAll, afterEach, expect, spyOn, test } from 'bun:test'
 import { join } from 'node:path'
 import { act } from 'react'
 import { byText, click, mount, type Mounted, query } from '../../../../ui/src/__tests__/dom'
-import { pageRegistry } from '../../buzola.gen'
 import { reloadable } from '../../components/Reloadable'
 import { Snapshot } from '../../components/Snapshot'
 import data from '../../routes/apps/data'
@@ -58,7 +57,19 @@ async function open(component: typeof namespace.component, path: string, at: str
 	const router = new Router({
 		routes: buildRouteTree([{ path, component }]),
 		adapter: createMemoryNavigationAdapter({ initialURL: `http://localhost${at}` }),
-		pageRegistry,
+		pageRegistry: {
+			apps: '/apps',
+			namespaces: '/namespaces',
+			settings: '/settings',
+			'settings/backups': '/settings/backups',
+			'apps/detail': '/apps/:id',
+			'apps/data': '/apps/:id/data/:env',
+			'apps/deploys': '/apps/:id/deploys',
+			'apps/access-default': '/apps/:id/access',
+			'apps/secrets': '/apps/:id/secrets',
+			'apps/approvals': '/apps/:id/approvals',
+			'apps/settings': '/apps/:id/settings',
+		},
 	})
 	mounted = await mount(
 		<BuzolaProvider router={router}>
