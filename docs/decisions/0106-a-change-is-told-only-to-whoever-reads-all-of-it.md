@@ -233,6 +233,21 @@ whom it takes access away from has to be known before the answer.
   round is under way, and when it last said that it tells nothing. A Worker may forget all of it after each request. Then
   it looks with every write, several requests ask a view at once, the readers of the rows find out by the clock, and it
   says it more often. No promise rests on any of it.
+- **Many rows are one word.** Where a transaction changed more than 200 of the innermost nodes under the same one, such as
+  the tasks of a project, the hub hears one topic for all of them instead of each by its name, beside that of the project.
+  Whoever may read all tasks of the project is granted it with each of them, so the page of one task reads again, whatever
+  task it shows. Whoever may read that task alone hears nothing, as a word would be about the others too, and their page
+  reads when its grant ends, after five minutes at most. An import then takes little of what the hub remembers, and
+  a page that was away for a moment still learns what it missed. It is counted for each node and each stream by itself:
+  how a change is told says nothing of what else changed elsewhere, and a thousand rows changed inside say nothing where
+  what is shown outside stayed as it was.
+- **One transaction takes a tenth of what a hub remembers at most**, 10,000 topics. Where more are left, the innermost nodes
+  are one word under every other node, and past that nothing is told for what lies deepest: whoever looks at one place
+  reads it when their grant ends. Only up to there does how a change is told say nothing of what else changed: past it one
+  row changed in a project is told as many, so whoever may read all of the project learns that a transaction was large, and
+  not where or what it changed.
+- **That the hub forgot is not told to a person from outside.** It forgets when others change much at once, which is not
+  theirs to know. They hear what is still known, and what was forgotten with their next grant. Everybody else reads anew.
 - **The page names its own connection** in `Fabrika-Connection`, and the hub hands it on as the change's `origin`, only to
   that connection. A page is not told by whom something changed.
 - Where an environment runs no hub, nobody listens, and what was written down is deleted.
@@ -361,6 +376,10 @@ declared `access`, and a role taken away in IAM, which the proxy finds out withi
   table of 300,000 rows with `readers`, on Postgres, one insert took 0.1 to 0.2 ms longer (median), and a statement of
   10,000 rows about half as long again. The view was asked for 2 ms after the commit. Asked in the trigger it had made the
   same insert 1.5 to 3 ms longer, all of it inside the application's own locks.
+  An import pays for each row: over 50,000 rows about 6 µs of the server's processor time where one statement inserts them,
+  8 µs where one inserts 500, and 18 µs where one updates them all, on top of the 20 µs that the write takes itself. Such an
+  update is about twice the work, and that is known: every row is compared with what it was. To read the topics back and
+  make them fewer takes 2 µs more. Measured on macOS, on a busy machine.
 - A narrow right makes a stream of its own, so a table with many conditions is told under many names. The application
   pays for that with each write, and a reader with several of those rights subscribes to several topics.
 - A relation whose rows a view lists refreshes by the clock, or costs a query after each transaction that wrote the table.

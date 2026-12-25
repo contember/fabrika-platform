@@ -32,6 +32,8 @@ export interface LiveQuestion {
 	/** Epoch milliseconds before the first read. What ended since then the answer may still show, and it is over with that. */
 	readonly at: number
 	readonly external: boolean
+	/** Whether the caller holds an action in the whole of a node by a grant of IAM. */
+	readonly holds: (action: string, dimension: string, value: string) => boolean
 	readonly held: readonly CapabilityGrant[]
 	readonly reads: readonly SiteRead[]
 	/** `live.reads`: a table by its name, or what is shown of it as `<table>.published`; `null` where the query does not say. */
@@ -65,7 +67,7 @@ export async function liveAnswer(
 	question: LiveQuestion,
 	session: () => Promise<Session>,
 ): Promise<LiveAnswer> {
-	const { principal, at, external, held, reads, declared, inside } = question
+	const { principal, at, external, holds, held, reads, declared, inside } = question
 	/** What the query says it read replaces what nobody could tell from the read itself. */
 	const known = declared === null ? reads : reads.filter(({ table, grant, statement }) => {
 		const model = modelOf(models, table)
@@ -94,7 +96,9 @@ export async function liveAnswer(
 	}
 	for (const { table, grant } of known) {
 		const model = modelOf(models, table)
-		if (model !== undefined) add(table, grant === null ? referenceReach(model) : liveReach(relations, model, grant, standing, { inside, external }))
+		if (model !== undefined) {
+			add(table, grant === null ? referenceReach(model) : liveReach(relations, model, grant, standing, { inside, external, holds }))
+		}
 	}
 	for (const name of new Set(declared ?? [])) {
 		const model = modelOf(models, tableOf(name))
@@ -105,7 +109,7 @@ export async function liveAnswer(
 			continue
 		}
 		const by = held.length === 0 ? [null] : held
-		const reached = by.map((grant) => liveReach(relations, model, grant, standing, { published, inside, external }))
+		const reached = by.map((grant) => liveReach(relations, model, grant, standing, { published, inside, external, holds }))
 		// Of several capabilities, one that does not read the table at all is not the one it was read by.
 		const reading = reached.filter(({ gaps }) => !gaps.includes('unread'))
 		for (const reach of reading.length === 0 ? reached : reading) add(name, reach)

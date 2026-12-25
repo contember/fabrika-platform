@@ -17,7 +17,7 @@ import { bindScopedDatabaseProvisionally, type DataAccess, dataAccessOf, type Da
 import { type LiveReach, liveReach, type LiveStanding, referenceReach } from '../live-reach'
 import { toldOf } from '../live-readers'
 import { standingOf, type StandingQuestion, standingQuestion } from '../live-standing'
-import { liveTables, topicNode, topicOf } from '../live-tables'
+import { LIVE_MANY, liveTables, manyOf, topicNode, topicOf } from '../live-tables'
 import { postgresLiveTriggers, sqliteLiveTriggers } from '../live-triggers'
 import { FRAMEWORK_MIGRATIONS, LIVE_CHANGES_TABLE } from '../migrations'
 import { SQLITE_FRAMEWORK_MIGRATIONS } from '../migrations-sqlite'
@@ -283,8 +283,8 @@ interface Seen {
 }
 
 /** The topics a statement told, those of the readers of a view as whoever delivers asks for them after its commit. */
-async function deliver(backend: Backend): Promise<ReadonlySet<string>> {
-	const { topics, marked } = toldOf(live, (await backend.rows(`select topic from ${LIVE_CHANGES_TABLE}`)).map((row) => String(row['topic'])))
+async function deliver(backend: Backend, many: number): Promise<ReadonlySet<string>> {
+	const { topics, marked } = toldOf(live, (await backend.rows(`select topic from ${LIVE_CHANGES_TABLE}`)).map((row) => String(row['topic'])), many)
 	await backend.run(`delete from ${LIVE_CHANGES_TABLE}`)
 	const named = await Promise.all(marked.map((rows) => rows.topics(sessionOf({ database: backend.database }))))
 	return new Set([...topics, ...named.flat()])
@@ -324,6 +324,48 @@ async function see(database: Database, reads: readonly Read[]): Promise<Readonly
 		}
 	}))
 	return seen
+}
+
+/**
+ * Whoever hears that many tasks of a project changed reads all of them by the same right, and whoever does so hears it, whatever
+ * task of it their page shows.
+ */
+function besideOnly(seen: ReadonlyMap<string, Seen>): number {
+	let found = 0
+	const wide = new Map([...seen.values()].map(({ read, reach }) => [read.name, reach.topics] as const))
+	for (const { read: { name, own }, reach } of seen.values()) {
+		const around = own ? undefined : wide.get(name.replace(' on a task ', ' '))
+		if (around === undefined || !name.includes(' on a task ')) continue
+		for (const topic of reach.topics) {
+			const [stream = '', node = ''] = topic.split('@')
+			const [dimension, org = '', project = '', task] = node.split('/')
+			if (dimension !== 'task' || task === '~') continue
+			const whole = [`project/${org}/${project}`, `org/${org}`, '*'].some((above) => around.includes(topicOf(stream, above)))
+			expect(reach.topics.includes(manyOf(topic)), `${name}: ${topic}`).toBe(whole)
+			if (whole) found++
+		}
+	}
+	return found
+}
+
+/** Has Alice read all of the project of the task that `readsOf` looks at, and answers a write of the notes of two of its tasks. */
+async function manyAtOnce(backend: Backend, writes: Writes): Promise<string> {
+	const task = (await worldOf(backend)).get('tasks')?.[1]
+	if (task === undefined) throw new Error('the world begins with fewer than two tasks')
+	const place = `${writes.literal(String(task['project_id']))}, ${writes.literal(String(task['org_id']))}`
+	await backend.run(
+		`insert into project_people (id, project_id, org_id, principal_id, role, revoked) values ('many', ${place}, '${ALICE}', 'member', ${
+			writes.literal(false)
+		})`,
+	)
+	// Its name comes after those of all others, so the second task stays the second.
+	await backend.run(`insert into tasks (id, project_id, org_id, title) values ('zz', ${place}, 'beside')`)
+	for (const [id, of] of [['many1', String(task['id'])], ['many2', 'zz']] as const) {
+		await backend.run(
+			`insert into notes (id, task_id, project_id, org_id, body, visibility) values ('${id}', ${writes.literal(of)}, ${place}, 'one', 'all')`,
+		)
+	}
+	return "update notes set body = 'many' where id in ('many1', 'many2')"
 }
 
 /** What the application shows of its papers beside their readers, in a project or in all of them, with the topic that tells of it. */
@@ -381,6 +423,8 @@ function suite(dialect: SqlDialect, open: () => Promise<Backend>): void {
 		/** What the whole run met of the two kinds of topic few writes touch. */
 		let published = 0
 		let byName = 0
+		let beside = 0
+		let asMany = 0
 		const seeds = Number(process.env['LIVE_SEEDS'] ?? LENGTH[dialect].seeds)
 		const steps = Number(process.env['LIVE_STEPS'] ?? LENGTH[dialect].steps)
 		for (let seed = 1; seed <= seeds; seed++) {
@@ -395,6 +439,10 @@ function suite(dialect: SqlDialect, open: () => Promise<Backend>): void {
 				await backend.run(
 					'update tasks set team_id = (select min(id) from teams where teams.org_id = tasks.org_id) where id <> (select min(id) from tasks)',
 				)
+				// Every other run tells of two tasks of a project as an import does of hundreds. It starts with such a write, to
+				// somebody who reads the whole project: a short run of random ones may meet none.
+				const many = seed % 2 === 0 ? 1 : LIVE_MANY
+				const first = many === LIVE_MANY ? undefined : await manyAtOnce(backend, writes)
 				await backend.run(`delete from ${LIVE_CHANGES_TABLE}`)
 				let told = 0
 				let changed = 0
@@ -402,7 +450,7 @@ function suite(dialect: SqlDialect, open: () => Promise<Backend>): void {
 				// Everybody is asked after every write; what they answer is also what the next write starts from.
 				let before = await see(backend.database, readsOf(world))
 				for (let step = 0; step < steps; step++) {
-					const statement = randomWrite(writes, world)
+					const statement = step === 0 && first !== undefined ? first : randomWrite(writes, world)
 					try {
 						await backend.run(statement)
 					} catch (error) {
@@ -410,10 +458,11 @@ function suite(dialect: SqlDialect, open: () => Promise<Backend>): void {
 						if (error instanceof Error && /constraint/i.test(error.message)) continue
 						throw error
 					}
-					const written = await deliver(backend)
+					const written = await deliver(backend, many)
 					const changedWorld = await worldOf(backend)
 					const next = readsOf(changedWorld)
 					const after = await see(backend.database, next)
+					beside += besideOnly(after)
 					// The first project is another one now: whoever read the former still holds the right to it.
 					const former = new Set(next.map((read) => read.key))
 					const left = await see(backend.database, [...before.values()].map(({ read }) => read).filter((read) => !former.has(read.key)))
@@ -424,10 +473,15 @@ function suite(dialect: SqlDialect, open: () => Promise<Backend>): void {
 						const context = `${statement}\n${read.name}\nwritten: ${[...written].join(' ')}\nheard: ${heard.join(' ')}`
 						const quietly = movedQuietly(read.table, world, changedWorld)
 						const differs = !same(news(read, was.rows, quietly), news(read, is?.rows ?? [], quietly))
-						if (heard.length > 0 && !differs) throw new Error(`told of a change they do not see\n${context}`)
+						// Of many it is some other one, which the same reader may read: `besideOnly`.
+						const some = heard.length > 0 && heard.every((topic) => topic.endsWith('/~'))
+						if (some) asMany++
+						if (heard.length > 0 && !differs && !some) throw new Error(`told of a change they do not see\n${context}`)
 						if (heard.length > 0) told++
 						if (heard.length > 0 && read.viewed) byName++
-						const missed = was.reach.gaps.length === 0 && heard.length === 0 && differs
+						// Who reads one of them alone is told by the next grant.
+						const alone = was.reach.topics.some((topic) => written.has(manyOf(topic)))
+						const missed = was.reach.gaps.length === 0 && heard.length === 0 && differs && !alone
 						// A view is asked about the rows a statement wrote, as they are now: of those a reader misses none. It may
 						// also list a row nobody wrote, since it names one by its key, which another may come to share.
 						const [, target] = statement.match(/^(?:insert into|update|delete from) (\w+)/) ?? []
@@ -456,6 +510,7 @@ function suite(dialect: SqlDialect, open: () => Promise<Backend>): void {
 		test('the run met what the application shows of a table and the readers of a view', () => {
 			expect(published).toBeGreaterThan(0)
 			expect(byName).toBeGreaterThan(0)
+			expect([beside > 0, asMany > 0 || seeds < 2]).toEqual([true, true])
 		})
 	})
 }

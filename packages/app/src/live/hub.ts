@@ -306,7 +306,10 @@ export class LiveHub {
 		this.#expire(socket, now)
 		const { principal, external } = socket.connection()
 		const endedAt = this.#endedAt(principal)
-		const reach = gap === null ? Math.max(log.reach(now), now - LIVE_LIMITS.changesMs) : Number.NEGATIVE_INFINITY
+		// That so much changed since then that some of it is forgotten is not for an external person to know: they are told what
+		// is not, and read again when the grant ends.
+		const known = external ? log.startedAt : log.reach(now)
+		const reach = gap === null ? Math.max(known, now - LIVE_LIMITS.changesMs) : Number.NEGATIVE_INFINITY
 		const taken: { readonly text: string; readonly from: number; readonly until: number; readonly topics: readonly string[] }[] = []
 		const stale: string[] = []
 		for (const text of texts) {

@@ -51,6 +51,8 @@ export interface LiveEndpoint {
 export interface LiveReader {
 	readonly principal: string
 	readonly external: boolean
+	/** Whether the token holds an action in the whole of a node. */
+	readonly holds: (action: string, dimension: string, value: string) => boolean
 	/** Epoch milliseconds: the end of the token the query was answered by. */
 	readonly validUntil: number
 }
@@ -160,7 +162,7 @@ export class LiveAnswers {
 	}
 
 	/** `null` where the page may be granted nothing at all. */
-	async #answer({ declared, outside, caller }: LiveEndpoint, query: LiveQuery, readOutside: boolean, { principal, external }: LiveReader) {
+	async #answer({ declared, outside, caller }: LiveEndpoint, query: LiveQuery, readOutside: boolean, { principal, external, holds }: LiveReader) {
 		const { data, changes, standing } = this.#parts
 		// A deploy ends everybody's access once, with the first thing it changes. A query that began after that and before the
 		// triggers stood again may have read what a later migration took away, and nothing would take its grant back.
@@ -174,6 +176,7 @@ export class LiveAnswers {
 				principal,
 				at: query.startedAt,
 				external,
+				holds,
 				held,
 				reads: off ? [] : [...reads, ...(caller === null ? [] : [{ table: caller, grant: null, statement: false }])],
 				declared: named,
