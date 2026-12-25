@@ -4,6 +4,7 @@ import {
 	isActionAllowed,
 	matchAction,
 	narrowPermissions,
+	narrowToClientGrant,
 	permits,
 	scopedValues,
 	uniquePermissions,
@@ -230,6 +231,29 @@ describe('narrowPermissions', () => {
 		}])
 		expect(narrowPermissions(live, [{ action: 'deploy.run', scope: { type: 'app', value: 'beta' } }])).toEqual([])
 		expect(narrowPermissions(live, [{ action: 'admin.*' }])).toEqual([])
+	})
+})
+
+describe('narrowToClientGrant', () => {
+	const live: PermissionEntry[] = [
+		{ action: 'finance.read', scope: null, source: 'grant' },
+		{ action: 'finance.export', scope: null, source: 'grant' },
+		{ action: 'work.*', scope: null, source: 'grant' },
+	]
+	const catalog = ['finance.export', 'finance.read', 'work.read', 'work.write']
+	const held = (explicit: readonly string[], ...ceiling: string[]) =>
+		narrowToClientGrant(live, ceiling.map((action) => ({ action })), { catalog, explicit }).map(({ action }) => action)
+
+	test('holds an action that asks to be named only under a limit that names it', () => {
+		expect(held(['finance.read'], '*')).toEqual(['finance.export', 'work.*'])
+		expect(held(['finance.read'], 'finance.*')).toEqual(['finance.export'])
+		expect(held(['finance.read'], 'finance.*', 'finance.read')).toEqual(['finance.export', 'finance.read'])
+		expect(held(['work.write'], 'work.*')).toEqual(['work.read'])
+		expect(held(['work.write'], 'work.write')).toEqual(['work.write'])
+	})
+
+	test('is `narrowPermissions` where no action asks to be named', () => {
+		expect(held([], '*', 'finance.read')).toEqual(['finance.read', 'finance.export', 'work.*'])
 	})
 })
 

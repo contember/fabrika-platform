@@ -14,6 +14,7 @@ import {
 	buildResourceAccessClaims,
 	canonicalArtifactJson,
 	CLIENT_ADDRESS_HEADER,
+	type ConsentRule,
 	type ContractArtifact,
 	contractWorkloads,
 	FABRIKA_APP_ORIGIN,
@@ -787,7 +788,7 @@ export function bootTestKit<C extends AnyContract>(
 		const own = uniquePermissions(
 			agent === undefined ? (standIn?.permsOf(caller) ?? signedPermissions(caller, caller.perms)) : (standIn?.ownPermsOf(caller) ?? caller.perms),
 		)
-		const permissions = agent === undefined ? own : narrowToAgentGrant(own, agent.granted)
+		const permissions = agent === undefined ? own : narrowToAgentGrant(own, agent.granted, consentRule)
 		const claims = buildAccessClaims({
 			iss: TEST_ISSUER,
 			app: appId,
@@ -820,6 +821,9 @@ export function bootTestKit<C extends AnyContract>(
 		})
 		return { ok: true, token, expiresAt: claims.exp }
 	}
+
+	/** What the contract says of consent, as IAM reads it from the reconciled schema (ADR-0109). */
+	const consentRule: ConsentRule = { catalog: Object.keys(artifact.actions), explicit: artifact.consentActions ?? [] }
 
 	/** The agents' grants the kit's IAM approved, by id: whose they are, and their scope, actions and label. */
 	const agentGrants = new Map<string, { readonly person: PersonTestCaller; readonly act: AgentActClaims; readonly granted: AgentGrantScope }>()

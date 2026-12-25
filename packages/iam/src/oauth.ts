@@ -4,7 +4,7 @@ import {
 	buildResourceAccessClaims,
 	DEFAULT_TOKEN_TTL_SECONDS,
 	type KeyGrant,
-	narrowPermissions,
+	narrowToClientGrant,
 	OAUTH_CLI_CLIENT_ID,
 	parseAgentGrantScope,
 	parseOAuthScopes,
@@ -363,7 +363,7 @@ export async function grantAuthority(
 		return { principal, scopes, permissions: [], expiresAt, identity: { roles: held.keys } }
 	}
 	const live = await resolveAuthorityAt(services, principal, grant.app)
-	const permissions = narrowPermissions(live.permissions, ceiling.permissions)
+	const permissions = narrowToClientGrant(live.permissions, ceiling.permissions, await services.repositories.appSchema.getConsentRule(grant.app))
 	// A refreshed token ends with its login too: an OIDC login issued before the cap stores a later expiry than its end.
 	const expiresAt = Math.min(authorityDeadline(live, permissions, now) ?? Number.POSITIVE_INFINITY, sessionEndsAt(session, services.config))
 	return { principal, scopes, permissions, expiresAt }

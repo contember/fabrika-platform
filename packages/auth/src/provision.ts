@@ -64,6 +64,12 @@ export interface ReconcileSchemaOptions {
 	/** The app's declared vocabulary. */
 	schema: AppSchema
 	/**
+	 * Refuse an IAM that does not know actions an agent's grant has to name (ADR-0109), before a version that declares one.
+	 * A schema that marks an action says so itself: IAM then gets it as `{ needs, schema }`, which an IAM from before the
+	 * mark does not read as a schema. Sent plainly, it would be stored without the mark or without the action.
+	 */
+	needsConsent?: boolean
+	/**
 	 * Every origin IAM may hand this app a session at (ADR-0022), as known by the CONTROL PLANE.
 	 *
 	 * Omit to leave the registry alone; a supplied set REPLACES it, so it must be the complete set for
@@ -116,7 +122,7 @@ function errorMessage(value: unknown): string | null {
  * `ReconcileSchemaError` on a non-2xx response, or `Error` on a half-set service token.
  */
 export async function reconcileSchema(options: ReconcileSchemaOptions): Promise<void> {
-	const { url, app, schema, returnOrigins, keepDirectHolds, adminKey, onReconciled, signal } = options
+	const { url, app, schema, needsConsent, returnOrigins, keepDirectHolds, adminKey, onReconciled, signal } = options
 
 	if (returnOrigins !== undefined && returnOrigins.length === 0) {
 		throw new Error('reconcileSchema: returnOrigins must not be empty — omit it to leave the registry untouched')
@@ -130,16 +136,18 @@ export async function reconcileSchema(options: ReconcileSchemaOptions): Promise<
 	// Trim a trailing slash so `${base}${path}` never doubles up.
 	const base = url.replace(/\/+$/, '')
 	const schemaPath = `/admin/apps/${encodeURIComponent(app)}/schema`
+	const byName = needsConsent === true || (schema.consentActions ?? []).length > 0
 	const response = await fetch(`${base}${schemaPath}${keepDirectHolds === true ? '?directHolds=keep' : ''}`, {
 		method: 'PUT',
 		headers,
-		body: JSON.stringify(schema),
+		body: JSON.stringify(byName ? { needs: ['consent'], schema } : schema),
 		signal,
 		// The admin bearer and the body must never reach a redirect target; a 3xx is not ok below.
 		redirect: 'manual',
 	})
 	if (!response.ok) {
-		throw new ReconcileSchemaError(`PUT /admin/apps/${app}/schema failed (${response.status}): ${await detail(response)}`, response.status)
+		const hint = byName && response.status === 400 ? " (an IAM from before `consent: 'explicit'` answers this too: upgrade it first)" : ''
+		throw new ReconcileSchemaError(`PUT /admin/apps/${app}/schema failed (${response.status}): ${await detail(response)}${hint}`, response.status)
 	}
 
 	// Only a schema with such an action takes anything, so the answer to any other says nothing worth failing to read.

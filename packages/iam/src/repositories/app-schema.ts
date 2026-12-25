@@ -1,4 +1,11 @@
-import { type DimensionValue, type DimensionValueSource, parseJsonStringArray, terminalIdentifyProblem, type WorkloadKind } from '@fabrika/auth-core'
+import {
+	type ConsentRule,
+	type DimensionValue,
+	type DimensionValueSource,
+	parseJsonStringArray,
+	terminalIdentifyProblem,
+	type WorkloadKind,
+} from '@fabrika/auth-core'
 import { type SqlDatabase, type SqlStatement } from '@fabrika/platform'
 
 import { type AuditedChange, type AuditEventInput, auditEventStatement, AuditWriter, type SqlChange } from './audit'
@@ -103,6 +110,8 @@ export interface AppActionRow {
 	description: string | null
 	/** `relation`: held through a relation only (ADR-0103), so no grant, policy or key names it; NULL for any other action. */
 	held: 'relation' | null
+	/** `explicit`: an agent's grant holds it only when it names it (ADR-0109); NULL for any other action. */
+	consent: 'explicit' | null
 }
 
 /** One direct hold of an action the schema now declares held through a relation only, which its reconcile takes away. */
@@ -119,6 +128,13 @@ export interface RelationOnlyRemoval {
 	readonly stored: string
 }
 
+/** One action a reconcile declares; `consent` when an agent's grant must name it (ADR-0109). */
+export interface AppActionWrite {
+	action: string
+	description?: string | null
+	consent?: 'explicit' | null
+}
+
 /** An application's whole declared vocabulary, as a reconcile writes it. */
 export interface AppSchemaReconcile {
 	app: string
@@ -133,9 +149,9 @@ export interface AppSchemaReconcile {
 		valueSource?: DimensionValueSource | null
 		lookups?: string[] | null
 	}[]
-	actions: { action: string; description?: string | null }[]
+	actions: AppActionWrite[]
 	/** The actions held through a relation only; none of them is in `actions`. */
-	relationActions?: { action: string; description?: string | null }[]
+	relationActions?: AppActionWrite[]
 	roles: {
 		roleKey: string
 		name: string
@@ -226,6 +242,11 @@ export function contractAdminActionsOf(rows: readonly ContractAdminActionRow[]):
 /** What `listRelationActions` answers from the same read's rows. */
 export function relationActionsOf(rows: readonly ContractAdminActionRow[]): string[] {
 	return rows.filter((row) => row.kind === 'relation').map((row) => row.value).sort()
+}
+
+/** What `getConsentRule` answers from the app's rows. */
+export function consentRuleOf(rows: readonly AppActionRow[]): ConsentRule {
+	return { catalog: rows.map((row) => row.action), explicit: rows.filter((row) => row.consent === 'explicit').map((row) => row.action) }
 }
 
 /** What `getTerminalIdentifyPath` answers from the app's `app_terminals` row. */
@@ -456,6 +477,14 @@ export class AppSchemaRepository {
 	}
 
 	/**
+	 * What the app's contract says of consent (ADR-0109): its actions, and those a grant to a client holds only when it
+	 * names them. One statement, so a reconcile never pairs one revision's marks with another's catalog.
+	 */
+	async getConsentRule(app: string): Promise<ConsentRule> {
+		return consentRuleOf(await this.listAppActions(app))
+	}
+
+	/**
 	 * What a reconcile that declares `relationActions` takes away: every grant of the app and every custom policy whose
 	 * stored list names one. A grant written before the action was declared so gives it to nobody any more, so the row must
 	 * not say otherwise. Policies in key order and grants in the order of their principals (`byPrincipal`), as the reconcile
@@ -662,16 +691,17 @@ export class AppSchemaRepository {
 
 		const relationActions = input.relationActions ?? []
 		for (
-			const { held, action } of [
+			const { held, action: { action, description, consent } } of [
 				...input.actions.map((action) => ({ held: null, action })),
 				...relationActions.map((action) => ({ held: 'relation', action })),
 			]
 		) {
 			statements.push(
 				this.db
-					.prepare(`INSERT INTO app_actions (app, action, description, held) VALUES (?, ?, ?, ?)
-						ON CONFLICT (app, action) DO UPDATE SET description = excluded.description, held = excluded.held`)
-					.bind(app, action.action, action.description ?? null, held),
+					.prepare(`INSERT INTO app_actions (app, action, description, held, consent) VALUES (?, ?, ?, ?, ?)
+						ON CONFLICT (app, action) DO UPDATE SET
+							description = excluded.description, held = excluded.held, consent = excluded.consent`)
+					.bind(app, action, description ?? null, held, consent ?? null),
 			)
 		}
 		for (const { action } of keepsDirectHolds ? [] : relationActions) {

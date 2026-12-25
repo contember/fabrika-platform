@@ -162,6 +162,7 @@ describe.skipIf(!hasPostgres)('migrations-postgres — the runner', () => {
 			{ bundle: 'iam', name: '0056_requested_key_jwe_cleared.sql' },
 			{ bundle: 'iam', name: '0057_membership_key_sequence.sql' },
 			{ bundle: 'iam', name: '0060_relation_actions.sql' },
+			{ bundle: 'iam', name: '0066_action_consent.sql' },
 		])
 	})
 

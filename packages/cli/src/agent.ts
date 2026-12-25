@@ -52,8 +52,8 @@ application serves over GET, whose input is the path's query string. Files are n
 
 --scope is read (the default) or write, or either narrowed to one value of a dimension the application declares:
 read:project=p-1. --action cuts the grant to one action of the application's contract, --action=deals.update, and may be
-repeated; without it the agent gets every action the person holds. The person may take actions away from the request, and
-add none. Each scope with its actions is a grant of its own, so call takes the --scope and --action that login asked for.
+repeated; without it the agent gets every action the person holds, except those the application gives an agent only by
+name. The person may take actions away from the request, and add none. Each scope with its actions is a grant of its own, so call takes the --scope and --action that login asked for.
 
 The refresh token is stored through ${CREDENTIAL_HELPER_VARIABLE}, a command that takes get and store, and is never
 printed. The person ends the grant on their IAM account page.

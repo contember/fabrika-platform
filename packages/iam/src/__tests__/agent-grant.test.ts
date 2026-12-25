@@ -25,6 +25,7 @@ import { mintForGrant } from '../oauth'
 import { normalizeUserCode, startDeviceAuthorization, userCodeHash } from '../oauth-device'
 import type { AuditEventInput } from '../repositories/audit'
 import { unixNow } from '../repositories/sql'
+import { resolveAuthorityAt } from '../resolve'
 import { hashToken } from '../secret'
 import { getSigner } from '../signing'
 import { createHarness } from './helpers/harness'
@@ -70,12 +71,16 @@ const engines: { name: string; repositories: () => IamRepositories; skip: boolea
 async function reconcile(
 	repositories: IamRepositories,
 	app: string,
-	options: { agentCallers: boolean; project?: boolean; actions?: readonly string[] },
+	options: { agentCallers: boolean; project?: boolean; actions?: readonly string[]; consent?: readonly string[] },
 ): Promise<void> {
 	await repositories.appSchema.reconcileAppSchema({
 		app,
 		scopes: options.project === false ? [] : [{ scopeType: 'project', label: 'Project', values: [{ value: 'a', label: 'Alpha' }] }],
-		actions: (options.actions ?? ACTIONS).map((action) => (action === 'task.read' ? { action, description: 'Read a task' } : { action })),
+		actions: (options.actions ?? ACTIONS).map((action) => ({
+			action,
+			...(action === 'task.read' ? { description: 'Read a task' } : {}),
+			...(options.consent?.includes(action) === true ? { consent: 'explicit' as const } : {}),
+		})),
 		roles: [],
 		contract: true,
 		agentCallers: options.agentCallers,
@@ -829,6 +834,86 @@ for (const engine of engines) {
 			const { userCode } = await a.started({ scope: 'read' })
 			expect((await a.page({ user_code: userCode, decision: 'approve', lifetime: '3600', scope: 'read' }, ['task.read'])).status).toBe(400)
 			expect((await a.page({ user_code: userCode, decision: 'approve', lifetime: '3600', scope: 'read' })).status).toBe(200)
+		})
+
+		test('an action that asks to be named leaves every grant that names none at its next exchange, one given before it asked included', async () => {
+			const a = await agentFixture(engine.repositories())
+			await a.gate('open')
+			const held = async (token: string) => {
+				const exchanged = await a.exchange(token)
+				if (!exchanged.ok) throw new Error(`refused: ${exchanged.reason}`)
+				return (parseAccessClaims(decodeJwt(exchanged.token))?.perms ?? []).map((entry) => `${entry.action}@${entry.scope?.value ?? '*'}`).sort()
+			}
+			const everything = await a.directGrant('write')
+			const inProject = await a.directGrant('write:project=a')
+			const named = await a.directGrant('write action:task.read action:task.list')
+			const all = ['task.list@*', 'task.read@a', 'task.read@b', 'task.write@a']
+			expect(await held(everything.token)).toEqual(all)
+
+			await reconcile(a.repositories, a.app, { agentCallers: true, consent: ['task.read'] })
+			expect(await held(everything.token)).toEqual(['task.list@*', 'task.write@a'])
+			expect(await held(inProject.token)).toEqual(['task.list@a', 'task.write@a'])
+			// The person was asked about it by name, so the grant keeps it.
+			expect(await held(named.token)).toEqual(['task.list@*', 'task.read@a', 'task.read@b'])
+			// The person's own permissions are what they were.
+			expect((await resolveAuthorityAt(a.f.services, a.f.principal, a.app)).permissions.map(({ action }) => action).sort()).toEqual([
+				'task.list',
+				'task.read',
+				'task.read',
+				'task.write',
+			])
+
+			await reconcile(a.repositories, a.app, { agentCallers: true })
+			expect(await held(everything.token)).toEqual(all)
+		})
+
+		test('the page leaves an action that asks to be named unchecked, and names those a request without a list does not get', async () => {
+			const a = await agentFixture(engine.repositories())
+			await a.gate('open')
+			await reconcile(a.repositories, a.app, { agentCallers: true, consent: ['task.read', 'task.archive'] })
+
+			const listed = await a.started({ scope: 'write action:task.write action:task.read' })
+			const html = await (await a.page({ user_code: listed.userCode })).text()
+			expect(html).toContain('<input type="checkbox" name="action" value="task.write" checked>')
+			expect(html).toContain(
+				'<input type="checkbox" name="action" value="task.read"> <span><code>task.read</code> Read a task <small>(project a, project b)',
+			)
+			expect(html).toContain('The application asks you to allow these one by one')
+			// The form as the page offers it posts the checked one alone, and that is what the grant holds.
+			const decision = { decision: 'approve', lifetime: '3600', scope: 'write' }
+			expect((await a.page({ ...decision, user_code: listed.userCode }, ['task.write'])).status).toBe(200)
+			expect(field(await json(await a.poll(listed.deviceCode)), 'scope')).toBe('write action:task.write')
+
+			const only = await a.started({ scope: 'write action:task.read' })
+			expect((await a.page({ ...decision, user_code: only.userCode })).status).toBe(400)
+			const checked = await a.started({ scope: 'write action:task.read' })
+			expect((await a.page({ ...decision, user_code: checked.userCode }, ['task.read'])).status).toBe(200)
+			expect(field(await json(await a.poll(checked.deviceCode)), 'scope')).toBe('write action:task.read')
+
+			// Without a list the page names what the person holds and the agent does not get; `task.archive` the person does not hold.
+			const open = await a.started({ scope: 'write' })
+			const [granted = '', withheld = ''] = (await (await a.page({ user_code: open.userCode })).text()).split('It does not get these.')
+			expect(granted).toContain('<code>task.write</code>')
+			expect(granted).not.toContain('<code>task.read</code>')
+			expect(withheld).toContain('<li><code>task.read</code> Read a task</li>')
+			expect(withheld).not.toContain('task.archive')
+			expect(granted).toContain('it reaches everything you can reach here, except the actions listed below that it does not get')
+
+			// A person who holds nothing but such actions is not told that they hold none.
+			await reconcile(a.repositories, a.app, { agentCallers: true, consent: ['task.read', 'task.write', 'task.list'] })
+			const nothing = await (await a.page({ user_code: (await a.started({ scope: 'write' })).userCode })).text()
+			expect(nothing).toMatch(/<p>None\.<\/p>\s*<p>It does not get these\./)
+			expect(nothing).not.toContain('you hold none of these permissions yourself')
+		})
+
+		test('the page of an application that asks for no name stays as it was', async () => {
+			const a = await agentFixture(engine.repositories())
+			const { userCode } = await a.started({ scope: 'read action:task.read' })
+			const listed = await (await a.page({ user_code: userCode })).text()
+			expect(listed).toContain('<fieldset><legend>Allow these actions; clear any the agent should not have</legend><label class="choice">')
+			expect(listed).not.toContain('one by one')
+			const open = await a.started({ scope: 'read' })
+			expect(await (await a.page({ user_code: open.userCode })).text()).not.toContain('It does not get these.')
 		})
 
 		test('an IAM from before the actions refuses a grant cut to them, and serves it no wider, at the redemption and after a refresh', async () => {

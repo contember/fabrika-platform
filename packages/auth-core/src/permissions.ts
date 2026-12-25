@@ -91,11 +91,28 @@ export function withoutDirectRelationActions(
 	if (directRelationActions(entries, relationActions).length === 0) {
 		return entries
 	}
-	return uniquePermissions(entries.flatMap((entry) => {
-		if (directRelationActions([entry], relationActions).length === 0) return [entry]
-		return catalog.filter((action) => action !== entry.action && matchAction(entry.action, action) && !relationActions.includes(action))
-			.map((action): PermissionEntry => ({ ...entry, action }))
-	}))
+	return uniquePermissions(entries.flatMap((entry) => isRelationScope(entry.scope) ? [entry] : entryWithout(entry, relationActions, catalog)))
+}
+
+/** `entry` when it covers none of `actions`; else, for a pattern, the other actions of `catalog` it covers. */
+function entryWithout(entry: PermissionEntry, actions: readonly string[], catalog: readonly string[]): PermissionEntry[] {
+	if (!actions.some((action) => matchAction(entry.action, action))) return [entry]
+	return catalog.filter((action) => action !== entry.action && matchAction(entry.action, action) && !actions.includes(action))
+		.map((action): PermissionEntry => ({ ...entry, action }))
+}
+
+/** What an application's contract says about consent (ADR-0109 §1): its actions, and those a grant holds only when it names them. */
+export interface ConsentRule {
+	readonly catalog: readonly string[]
+	readonly explicit: readonly string[]
+}
+
+/** The rule of an application that asks for no action to be named. */
+export const NO_CONSENT: ConsentRule = Object.freeze({ catalog: [], explicit: [] })
+
+/** `entries` as a grant that names no action holds them: without the actions that ask to be named, whatever entry covers one. */
+export function withoutUnnamed(entries: readonly PermissionEntry[], { explicit, catalog }: ConsentRule): PermissionEntry[] {
+	return explicit.length === 0 ? [...entries] : uniquePermissions(entries.flatMap((entry) => entryWithout(entry, explicit, catalog)))
 }
 
 /**
@@ -172,6 +189,18 @@ export function narrowPermissions(live: readonly PermissionEntry[], ceiling: rea
 		}
 	}
 	return uniquePermissions(result)
+}
+
+/**
+ * `narrowPermissions` for the ceiling of a grant to a client: an action that asks to be named (`rule`) is held only under a
+ * limit that names it, never under a pattern that covers it.
+ */
+export function narrowToClientGrant(live: readonly PermissionEntry[], ceiling: readonly KeyGrant[], rule: ConsentRule): PermissionEntry[] {
+	if (rule.explicit.length === 0) return narrowPermissions(live, ceiling)
+	return uniquePermissions(ceiling.flatMap((limit) => {
+		const held = narrowPermissions(live, [limit])
+		return rule.catalog.includes(limit.action) ? held : withoutUnnamed(held, rule)
+	}))
 }
 
 /** `null` is global; `undefined` means the two scopes do not overlap. */

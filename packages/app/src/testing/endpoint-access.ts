@@ -6,6 +6,7 @@
 
 import {
 	type AccessForm,
+	agentGrantScopeTokens,
 	type Caller,
 	type CapabilitiesRequirement,
 	type ContractArtifact,
@@ -13,6 +14,7 @@ import {
 	endpointDirectory,
 	endpointMembers,
 	type EndpointMethod,
+	parseAgentGrantScope,
 	type ProcedureChallenge,
 	type SchemaShape,
 	type Scope,
@@ -48,6 +50,16 @@ import { servedDirectlyHeld } from './direct-holds'
 import { standInIamKit } from './kit'
 import { scopeTypeOf } from './policy-isolation'
 import { sampleFile } from './sample-file'
+
+/** The actions of `given` one agent grant can name, which has a limit of its own for each and for all; those of `first` before the rest. */
+function nameable(mode: 'read' | 'write', first: readonly string[], given: ReadonlySet<string>): string[] {
+	const named: string[] = []
+	for (const action of new Set([...first.filter((candidate) => given.has(candidate)), ...given])) {
+		const tokens = agentGrantScopeTokens({ scope: { mode, within: null }, actions: [...named, action] })
+		if (parseAgentGrantScope(tokens) !== null) named.push(action)
+	}
+	return named
+}
 
 export interface DeniedOutcome {
 	readonly status: number
@@ -637,9 +649,18 @@ export function endpointAccessKit<DB, P>(
 			return { caller, fetch: kit.browser(caller) }
 		}
 		if (kind === 'agent') {
-			// The person's agent with an unnarrowed grant: it holds the person's permissions, which the case gave.
+			// The person's agent with an unnarrowed grant: it holds the person's permissions, which the case gave. An action
+			// that asks to be named (ADR-0109) is in no such grant, so a case with one names every action it gave.
 			const caller = kit.testCaller(grants, named)
-			const granted = kit.agentGrant(caller, { scope: row.readOnly ? 'read' : 'write' })
+			const { roles, consentActions = [] } = kit.artifact
+			const given = new Set(grants.flatMap((grant) => {
+				if ('action' in grant) return [grant.action]
+				const role = roles[grant.role]
+				return [...(role?.grants ?? []), ...Object.values(role?.via ?? {}).flat()]
+			}))
+			const scope = row.readOnly ? 'read' : 'write'
+			const actions = consentActions.some((action) => given.has(action)) ? { actions: nameable(scope, [row.action, ...consentActions], given) } : {}
+			const granted = kit.agentGrant(caller, { scope, ...actions })
 			return {
 				caller,
 				fetch: async (input, init) => {

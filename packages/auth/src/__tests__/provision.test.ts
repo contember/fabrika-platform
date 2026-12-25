@@ -1,5 +1,6 @@
 import type { AppSchema } from '@fabrika/auth-core'
 import { afterEach, describe, expect, spyOn, test } from 'bun:test'
+import { appSchemaSchema } from '../app-schema'
 import { type ReconciledSchema, reconcileSchema, ReconcileSchemaError, type RelationOnlyRemoval } from '../provision'
 
 // reconcileSchema goes over the global fetch (HTTP to the admin origin). We spy on fetch, capture
@@ -96,6 +97,31 @@ describe('reconcileSchema', () => {
 		stubFetch(200, null)
 		await reconcileSchema({ ...call, schema: SCHEMA })
 		expect(told.at(-1)).toEqual({ relationOnlyRemovals: [] })
+	})
+
+	test('a schema with an action an agent holds only by name goes in a form an older IAM reads as no schema', async () => {
+		const marked: AppSchema = { ...SCHEMA, contract: true, consentActions: [{ action: 'report.write' }] }
+		const call = { url: 'https://iam.example.com', app: 'opice' }
+		const sent = async (options: { schema: AppSchema; needsConsent?: boolean }): Promise<unknown> => {
+			const spy = stubFetch(200)
+			await reconcileSchema({ ...call, ...options })
+			const { body } = captured(spy)
+			restore?.()
+			return body
+		}
+		const needing = { needs: ['consent'], schema: marked }
+		expect(await sent({ schema: marked })).toEqual(needing)
+		// The marks came as a field the parser of an older IAM drops; the three fields it requires are the same as then.
+		expect(appSchemaSchema.safeParse(marked).success).toBe(true)
+		expect(appSchemaSchema.safeParse(needing).error?.issues.map(({ path }) => path.join('.'))).toEqual(['scopes', 'actions', 'roles'])
+		// Asked before a version that will mark one; every other schema is sent as it always was.
+		expect(await sent({ schema: SCHEMA, needsConsent: true })).toEqual({ needs: ['consent'], schema: SCHEMA })
+		expect(await sent({ schema: SCHEMA })).toEqual(SCHEMA)
+
+		stubFetch(400, { error: 'scopes: required' })
+		await expect(reconcileSchema({ ...call, schema: marked })).rejects.toThrow(
+			"scopes: required (an IAM from before `consent: 'explicit'` answers this too: upgrade it first)",
+		)
 	})
 
 	test('asks IAM to keep the grants that name a relation-only action, and is told of none', async () => {

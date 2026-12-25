@@ -35,6 +35,7 @@ async function fixture() {
 	const scopeGrants = [
 		{ scope: 'deploy', parameter: 'app', permissions: [{ action: 'source.workspace.read' }, { action: 'deploy.run' }] },
 		{ scope: 'create', permissions: [{ action: 'app.create' }] },
+		{ scope: 'any-app', permissions: [{ action: 'app.*' }] },
 	]
 	const config: OAuthConfig = {
 		hosts: [],
@@ -466,6 +467,43 @@ describe('a device grant', () => {
 
 		expect(await errorOf(await poll(codes.device_code))).toBe('invalid_grant')
 		expect((await f.repositories.oauth.grant(grantId))?.revoked_at).not.toBeNull()
+	})
+
+	test('asks for each action the application wants named by a box of its own, and approves nothing without it', async () => {
+		const { f, started, poll, page } = await fixture()
+		await f.repositories.appSchema.reconcileAppSchema({
+			app: 'control',
+			scopes: [],
+			actions: [{ action: 'source.workspace.read' }, { action: 'deploy.run', consent: 'explicit' }],
+			roles: [],
+			contract: true,
+		})
+		const codes = await started()
+		const html = await (await page({ user_code: codes.user_code })).text()
+		expect(html).toContain('<input type="checkbox" name="named:0" value="yes" required> <span><code>deploy.run</code>')
+		expect(html).toContain('value="deny" formnovalidate')
+		const decision = { user_code: codes.user_code, decision: 'approve', lifetime: '3600' }
+		expect((await page(decision)).status).toBe(400)
+		expect(await errorOf(await poll(codes.device_code))).toBe('authorization_pending')
+		const named = /name="named" value="([0-9a-f]{64})"/.exec(html)?.[1] ?? ''
+		expect((await page({ ...decision, named, 'named:0': 'yes' })).status).toBe(200)
+		const claims = parseAccessClaims(decodeJwt((await tokenBody(await poll(codes.device_code))).access_token))
+		expect(claims?.perms.map((entry) => entry.action).sort()).toEqual(['deploy.run', 'source.workspace.read'])
+	})
+
+	test('says which action a scope covers by a pattern only, instead of saying the person does not hold it', async () => {
+		const { f, started, page } = await fixture()
+		await f.repositories.appSchema.reconcileAppSchema({
+			app: 'control',
+			scopes: [],
+			actions: [{ action: 'app.create', consent: 'explicit' }, { action: 'app.remove', consent: 'explicit' }],
+			roles: [],
+			contract: true,
+		})
+		const html = await (await page({ user_code: (await started('any-app')).user_code })).text()
+		expect(html).toMatch(/<p>None\.<\/p>\s*<p>It does not get these\.[^<]*<\/p>\s*<ul class="rows"><li><code>app\.create<\/code><\/li><\/ul>/)
+		expect(html).not.toContain('you hold none of these permissions yourself')
+		expect(html).not.toContain('app.remove')
 	})
 
 	test('writes nothing when the approving sign-in ended before the device redeemed it', async () => {

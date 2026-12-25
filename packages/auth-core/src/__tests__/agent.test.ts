@@ -127,11 +127,13 @@ describe('narrowToAgentGrant (ADR-0090 §3)', () => {
 		{ action: 'note.read', scope: projectA, source: 'grant' },
 		{ action: 'task.read', scope: { type: '~rel', value: 'owner' }, source: 'grant' },
 	]
-	const narrow = (...tokens: string[]) => {
+	const catalog = ['note.read', 'task.finance.read', 'task.read', 'task.write']
+	const narrowAsking = (explicit: readonly string[], ...tokens: string[]) => {
 		const granted = parseAgentGrantScope(tokens)
 		if (granted === null) throw new Error('no grant')
-		return narrowToAgentGrant(held, granted)
+		return narrowToAgentGrant(held, granted, { catalog, explicit })
 	}
+	const narrow = (...tokens: string[]) => narrowAsking([], ...tokens)
 
 	test('a held pattern becomes the granted actions it covers, each where it is held', () => {
 		expect(narrow('write', 'action:task.read')).toEqual([
@@ -151,6 +153,21 @@ describe('narrowToAgentGrant (ADR-0090 §3)', () => {
 
 	test('a grant that is not cut carries what the person holds', () => {
 		expect(narrow('write')).toEqual(held)
+	})
+
+	test('a grant that names no action holds none that asks to be named, held by a pattern or through a relation', () => {
+		expect(narrowAsking(['task.read'], 'write')).toEqual([
+			{ action: 'task.finance.read', scope: null, source: 'grant' },
+			{ action: 'task.write', scope: null, source: 'grant' },
+			{ action: 'note.read', scope: projectA, source: 'grant' },
+		])
+		expect(narrowAsking(['note.read'], 'write:project=a').map(({ action }) => action)).toEqual(['task.*'])
+		expect(narrowAsking(catalog, 'write')).toEqual([])
+	})
+
+	test('a grant that names such an action holds it as any other, and only it', () => {
+		expect(narrowAsking(['task.read'], 'write', 'action:task.read')).toEqual(narrow('write', 'action:task.read'))
+		expect(narrowAsking(['task.read'], 'write', 'action:task.write')).toEqual([{ action: 'task.write', scope: null, source: 'grant' }])
 	})
 })
 
