@@ -256,7 +256,8 @@ application that marks none sees no change.
 From the release after `0.9.0-dev.112`, a procedure may declare the MCP tool it is and an output may mark a text of
 outsiders with `untrusted()` ([ADR-0109](../decisions/0109-declared-procedures-are-mcp-tools-the-proxy-serves.md),
 [MCP tools](application-runtime.md#mcp-tools)). An older Control refuses a contract with `mcp` at its artifact schema, so
-upgrade the platform first. An application that declares no tool sees no change, and its contract keeps its digest.
+upgrade the platform first. An application that declares no tool sees no change, and its contract keeps its digest. A
+group that lists `agent` also has `ctx.via`: `'mcp'` when the agent called a tool, `'http'` otherwise.
 
 A webhook's `bind`, `unbind` and `setSecret` now refuse a `Ref` held through a relation, a member reveal or a secondary
 path (`conditional_binding`): bind with a `Ref` an IAM grant holds.

@@ -136,6 +136,8 @@ export interface ResourceSignOptions {
 	/** Default an MCP client's metadata document URL. */
 	clientId?: string
 	permissions?: PermissionEntry[]
+	subject?: string
+	grantId?: string
 }
 
 /** An OAuth resource access token, as IAM's token endpoint mints it for an MCP client. */
@@ -145,14 +147,14 @@ export async function signResourceToken(options: ResourceSignOptions = {}): Prom
 		iss: ISSUER,
 		app: options.app ?? APP,
 		resource: options.resource ?? RESOURCE,
-		subject: 'user-1',
+		subject: options.subject ?? 'user-1',
 		label: 'a@b.cz',
 		permissions: options.permissions ?? PERMS,
 		issuedAt: now,
 		expiresAt: now + (options.ttlSeconds ?? 300),
 		clientId: options.clientId ?? 'https://client.example.com/metadata.json',
 		scopes: options.scopes ?? ['mcp:read'],
-		grantId: 'grant-1',
+		grantId: options.grantId ?? 'grant-1',
 		tokenId: 'token-1',
 	})
 	const typ = options.typ === undefined ? RESOURCE_ACCESS_TOKEN_TYP : options.typ

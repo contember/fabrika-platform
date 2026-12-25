@@ -264,6 +264,16 @@ type BearerBinding =
 type OAuthBinding = Extract<BearerBinding, { kind: 'oauth' }>
 type AgentBinding = Extract<BearerBinding, { kind: 'agent' }>
 
+/** An agent's resource token of this environment, verified locally and not yet exchanged. */
+interface PresentedGrant {
+	readonly ok: true
+	readonly binding: AgentBinding
+	readonly bearer: string
+	readonly subject: string
+	readonly grant: string
+	readonly expiresAt: number
+}
+
 /** Who is behind a request to a credentialed endpoint, or the decision that ends it (a denial or the login bounce). */
 type EndpointCaller =
 	| { ok: true; token: string; claims: AccessTokenClaims; session: boolean }
@@ -389,14 +399,14 @@ export class Authorizer {
 		if (!caller.ok) {
 			return caller.decision
 		}
-		const kind = callerOf(caller.claims)
-		if (kind === null || !callers.includes(kind) || !callerAdmittedAt(kind, row.path)) {
+		const callerRefused = callerRefusal(row, caller.claims)
+		if (callerRefused === 'caller_kind') {
 			return withBearerChallenge({ outcome: 'deny', status: 403, reason: 'caller_kind' }, binding)
 		}
-		if (kind === AGENT_CALLER && (caller.claims.act === undefined || !agentScopeAdmits(caller.claims.act.scope.mode, row.kind))) {
+		if (callerRefused === 'scope') {
 			return scopeDenial(row.kind, binding, caller.claims.act?.scope.within ?? null)
 		}
-		if (!satisfies(row.requirement, caller.claims.perms)) {
+		if (callerRefused === 'insufficient_permission') {
 			return caller.session
 				? { outcome: 'deny', status: 403, reason: 'insufficient_permission', signedIn: caller.claims.terminal === undefined ? 'login' : 'terminal' }
 				: { outcome: 'deny', status: 403, reason: 'insufficient_permission' }
@@ -421,6 +431,60 @@ export class Authorizer {
 			crossOrigin,
 			forwardsAuthorization: false,
 		}
+	}
+
+	/**
+	 * The agent that presents its resource token to the application's tools (ADR-0109), verified locally: no session and
+	 * no `px_` key is read there, and IAM is not asked. It admits nothing. What the agent may call, the decision of each
+	 * endpoint says.
+	 */
+	presentedAgent(resolved: ResolvedApp, request: ForwardedRequest): Promise<{ ok: true; grant: string } | { ok: false; denial: Denial }> {
+		return this.guarded(async () => {
+			const presented = await this.verifyGrant(resolved.app, request)
+			return presented.ok ? { ok: true, grant: presented.grant } : presented
+		})
+	}
+
+	/**
+	 * The endpoints of `ids` the presented agent could call now, by the checks `decideRow` makes of its caller. It only
+	 * chooses the tools a list shows: a call is decided by `authorize`, like every request.
+	 */
+	callableByAgent(
+		resolved: ResolvedApp,
+		request: ForwardedRequest,
+		ids: ReadonlySet<string>,
+	): Promise<{ ok: true; endpoints: ReadonlySet<string> } | { ok: false; denial: Denial }> {
+		return this.guarded(async () => {
+			const presented = await this.verifyGrant(resolved.app, request)
+			if (!presented.ok) return presented
+			const agent = await this.exchangeVerifiedGrant(resolved.app, presented, request.requestId)
+			if (!agent.ok) return agent
+			const rows = resolved.app.endpoints.filter((row) => ids.has(row.id) && callerRefusal(row, agent.claims) === null)
+			return { ok: true, endpoints: new Set(rows.map((row) => row.id)) }
+		})
+	}
+
+	/** `authorize`'s fail-closed guarantee for the two steps above: every error is a denial. */
+	private async guarded<T>(step: () => Promise<T | { ok: false; denial: Denial }>): Promise<T | { ok: false; denial: Denial }> {
+		try {
+			return await step()
+		} catch (error) {
+			return {
+				ok: false,
+				denial: error instanceof IamUnavailableError
+					? { outcome: 'deny', status: 503, reason: 'iam_unavailable' }
+					: { outcome: 'deny', status: 403, reason: 'internal_error' },
+			}
+		}
+	}
+
+	private async verifyGrant(app: ProxyApp, request: ForwardedRequest): Promise<PresentedGrant | { ok: false; denial: Denial }> {
+		const resource = isApplicationEntry(app) ? agentResourceOf(app, request.url, this.options.issuer) : null
+		if (resource === null) {
+			// An origin that forms no resource serves no agent, as on a row that lists `agent`.
+			return { ok: false, denial: { outcome: 'deny', status: 403, reason: 'caller_kind' } }
+		}
+		return await this.verifyPresentedGrant(app, { kind: 'agent', resource }, readBearer(request.headers.get('Authorization')))
 	}
 
 	/**
@@ -520,30 +584,49 @@ export class Authorizer {
 	}
 
 	/**
-	 * An agent's resource token for this environment (ADR-0090), verified locally as `verifyOAuthBearer` verifies one —
-	 * `typ` `at+jwt`, `aud` the environment's origin, `oauth.app` the entry's audience — and minted by `agent-cli`; only
-	 * then exchanged at IAM for the person's application token, through the cache under the token's digest. A refusal is
-	 * a 401 with the challenge (`token_too_large` a 403, IAM unreachable a 503), never a session.
+	 * An agent's resource token for this environment (ADR-0090), verified and then exchanged at IAM for the person's
+	 * application token. A refusal is a 401 with the challenge (`token_too_large` a 403, IAM unreachable a 503), never a
+	 * session.
 	 */
 	private async exchangeGrant(app: ProxyApp, binding: AgentBinding, bearer: string | null, requestId: string): Promise<OAuthAttempt> {
+		const presented = await this.verifyPresentedGrant(app, binding, bearer)
+		return presented.ok ? await this.exchangeVerifiedGrant(app, presented, requestId) : presented
+	}
+
+	/**
+	 * The token as `verifyOAuthBearer` verifies one, with no IAM call: `typ` `at+jwt`, `aud` the environment's origin,
+	 * `oauth.app` the entry's audience, and minted by `agent-cli`.
+	 */
+	private async verifyPresentedGrant(
+		app: ProxyApp,
+		binding: AgentBinding,
+		bearer: string | null,
+	): Promise<PresentedGrant | { ok: false; denial: Denial }> {
 		const challenge: OAuthBearerChallenge = { resource_metadata: binding.resource.resourceMetadata }
 		if (bearer === null) {
 			return { ok: false, denial: { outcome: 'deny', status: 401, reason: 'no_credential', challenge } }
 		}
-		const refused = (reason: 'invalid_token' | 'invalid_grant' | 'write_refused'): OAuthAttempt => ({
+		const presented = await this.verifier.verify(bearer, { kind: 'resource', app: audienceOf(app), resource: binding.resource.resource })
+		if (!presented.ok && presented.reason === 'unavailable') {
+			return { ok: false, denial: { outcome: 'deny', status: 503, reason: 'iam_unavailable' } }
+		}
+		const oauth = presented.ok ? presented.claims.oauth : undefined
+		if (!presented.ok || oauth?.clientId !== AGENT_CLIENT_ID) {
+			return { ok: false, denial: { outcome: 'deny', status: 401, reason: 'invalid_token', challenge: { ...challenge, error: 'invalid_token' } } }
+		}
+		return { ok: true, binding, bearer, subject: presented.claims.sub, grant: oauth.grantId, expiresAt: presented.claims.exp }
+	}
+
+	/** The person's application token of a verified grant, through the cache under the resource token's digest. */
+	private async exchangeVerifiedGrant(app: ProxyApp, presented: PresentedGrant, requestId: string): Promise<OAuthAttempt> {
+		const { binding, bearer } = presented
+		const challenge: OAuthBearerChallenge = { resource_metadata: binding.resource.resourceMetadata }
+		const refused = (reason: 'invalid_grant' | 'write_refused'): OAuthAttempt => ({
 			ok: false,
 			denial: { outcome: 'deny', status: 401, reason, challenge: { ...challenge, error: 'invalid_token' } },
 		})
 		const unavailable: OAuthAttempt = { ok: false, denial: { outcome: 'deny', status: 503, reason: 'iam_unavailable' } }
 		const audience = audienceOf(app)
-		const presented = await this.verifier.verify(bearer, { kind: 'resource', app: audience, resource: binding.resource.resource })
-		if (!presented.ok) {
-			return presented.reason === 'unavailable' ? unavailable : refused('invalid_token')
-		}
-		if (presented.claims.oauth?.clientId !== AGENT_CLIENT_ID) {
-			return refused('invalid_token')
-		}
-
 		const key = cacheKey(app.id, 'grant', await grantCacheCredential(bearer))
 		const cached = this.cache?.get(key)
 		if (cached !== undefined && cached.expiresAt - this.now() > TOKEN_REFRESH_SKEW_SECONDS) {
@@ -572,13 +655,12 @@ export class Authorizer {
 			return verified.reason === 'unavailable' ? unavailable : refused('invalid_grant')
 		}
 		if (
-			verified.claims.act === undefined || verified.claims.sub !== presented.claims.sub
-			|| verified.claims.act.grant !== presented.claims.oauth?.grantId
+			verified.claims.act === undefined || verified.claims.sub !== presented.subject || verified.claims.act.grant !== presented.grant
 		) {
 			// IAM answered with a token that presents no agent, or another person or grant: never inject or cache it.
 			return refused('invalid_grant')
 		}
-		this.cache?.set(key, { token: minted.token, expiresAt: Math.min(minted.expiresAt, presented.claims.exp) })
+		this.cache?.set(key, { token: minted.token, expiresAt: Math.min(minted.expiresAt, presented.expiresAt) })
 		return { ok: true, token: minted.token, claims: verified.claims }
 	}
 
@@ -868,6 +950,22 @@ function signInLocale(headers: Headers): Locale | null {
 function returnsToHost(app: ProxyApp, callback: URL, returnUrl: string): boolean {
 	const target = URL.canParse(returnUrl) ? new URL(returnUrl) : null
 	return target !== null && target.hostname === callback.hostname && app.hosts.includes(target.hostname)
+}
+
+/**
+ * Why a verified caller may not use a credentialed row, or `null`: its kind, an agent's scope, the requirement. Pure, so
+ * the list of an application's tools shows what `decideRow` would admit.
+ */
+function callerRefusal(row: ManifestEndpointRow, claims: AccessTokenClaims): 'caller_kind' | 'scope' | 'insufficient_permission' | null {
+	const kind = callerOf(claims)
+	const callers: readonly TokenCaller[] = row.callers
+	if (row.requirement === null || kind === null || !callers.includes(kind) || !callerAdmittedAt(kind, row.path)) {
+		return 'caller_kind'
+	}
+	if (kind === AGENT_CALLER && (claims.act === undefined || !agentScopeAdmits(claims.act.scope.mode, row.kind))) {
+		return 'scope'
+	}
+	return satisfies(row.requirement, claims.perms) ? null : 'insufficient_permission'
 }
 
 function invalidKey(): Denial {

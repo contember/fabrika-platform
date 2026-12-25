@@ -42,9 +42,11 @@ export interface RequestContext<P> {
 
 /**
  * `ctx.agent` of a group that lists `agent` (ADR-0090): the agent the person's token acts for, or `null` when the person
- * calls. `ctx.principal` is the person either way. A group that does not list `agent` has none.
+ * calls. `ctx.principal` is the person either way. `ctx.via` is `mcp` when the agent called a tool at `/mcp` (ADR-0109) and
+ * `http` otherwise: information to record, never a check. A group that does not list `agent` has neither.
  */
-export type AgentContext<Caller extends string> = 'agent' extends Caller ? { readonly agent: AgentGrant | null } : unknown
+export type AgentContext<Caller extends string> = 'agent' extends Caller ? { readonly agent: AgentGrant | null; readonly via: 'mcp' | 'http' }
+	: unknown
 
 /**
  * The client of a request: its address as the proxy saw it, `null` where the platform cannot vouch for it (behind a

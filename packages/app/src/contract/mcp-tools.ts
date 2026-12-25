@@ -15,6 +15,7 @@ import {
 	mcpToolDefinitions,
 	planEndpoint,
 } from '@fabrika/auth-core'
+import { misreadScalar } from './url-scalar'
 
 /** One tool of the contract and why the proxy could not serve it. */
 export interface McpToolProblem {
@@ -52,7 +53,7 @@ export function mcpToolProblems(artifact: ContractArtifact): McpToolProblem[] {
 	if (taken !== null) {
 		problems.push({
 			where: `endpoint '${taken.id}'`,
-			problem: `serves ${MCP_PATH}, where the proxy serves the contract's tools (allowed: another path)`,
+			problem: `serves ${MCP_PATH}, where the proxy serves the contract's tools in any letter case (allowed: another path)`,
 		})
 	}
 	if (problems.length === 0) {
@@ -111,6 +112,18 @@ function wireProblems(tool: McpToolArtifact, row: EndpointRow, artifact: Contrac
 	if (input?.type === 'object' && Object.hasOwn(input.fields, MCP_KEY_FIELD)) {
 		problems.push(`its input has a field '${MCP_KEY_FIELD}', the name of the tool's own argument for a repeated call (allowed: another name)`)
 	}
+	if (row.method === 'GET' && input?.type === 'object') {
+		for (const [name, field] of Object.entries(input.fields)) {
+			const misread = misreadScalar(field)
+			if (misread !== undefined) {
+				problems.push(
+					`its input field '${name}' takes ${
+						JSON.stringify(misread)
+					}, which the URL of a GET gives back as another value (allowed: a field of one type, the texts of a union after its other options, or no http.method)`,
+				)
+			}
+		}
+	}
 	if (artifact.procedures?.[row.id]?.query !== undefined) {
 		problems.push('reads http.query beside its input, and a tool call carries one input (allowed: the fields in the input)')
 	}
@@ -127,8 +140,16 @@ function wireProblems(tool: McpToolArtifact, row: EndpointRow, artifact: Contrac
 function takesMcpPath(artifact: ContractArtifact): EndpointRow | null {
 	const table = compileEndpointTable(artifact)
 	for (const method of ['POST', 'GET', 'DELETE', 'PUT', 'PATCH', 'HEAD', 'OPTIONS']) {
-		const plan = planEndpoint(table, method, MCP_PATH)
-		if (plan.outcome === 'endpoint' && plan.endpoint.path !== '/*') return plan.endpoint
+		for (const path of MCP_PATH_SPELLINGS) {
+			const plan = planEndpoint(table, method, path)
+			if (plan.outcome === 'endpoint' && plan.endpoint.path !== '/*') return plan.endpoint
+		}
 	}
 	return null
 }
+
+/** The tools' path in every letter case: Caddy's matcher ignores it, so the proxy takes them all. */
+const MCP_PATH_SPELLINGS = [...MCP_PATH].reduce<readonly string[]>(
+	(starts, letter) => starts.flatMap((start) => [...new Set([letter, letter.toUpperCase()])].map((next) => start + next)),
+	[''],
+)

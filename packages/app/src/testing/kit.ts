@@ -53,7 +53,7 @@ import { refuseInProduction } from '@fabrika/db/production'
 import { MemoryEmailSender } from '@fabrika/email/memory'
 import type { FileObjectStore } from '@fabrika/platform'
 import { type IamGateway, REQUEST_ID_HEADER, stripFabrikaCookies } from '@fabrika/proxy-core'
-import { type ContractProxyTable, contractProxyTable } from '@fabrika/proxy-core/manifest'
+import { contractProxyMcp, type ContractProxyTable, contractProxyTable } from '@fabrika/proxy-core/manifest'
 import { exportJWK, generateKeyPair, jwtVerify, SignJWT } from 'jose'
 import { createHash } from 'node:crypto'
 import { existsSync } from 'node:fs'
@@ -959,6 +959,8 @@ export function bootTestKit<C extends AnyContract>(
 		getJwks: () => jwks,
 	}
 
+	// The tools of the contract, served at `/mcp` as a proxy serves them (ADR-0109).
+	const tools = contractProxyMcp(artifact, true)
 	const proxy = endpointProxy({
 		table,
 		appId,
@@ -968,6 +970,7 @@ export function bootTestKit<C extends AnyContract>(
 		delegations: membership ?? null,
 		grants: grantExchange,
 		...(options.crossOrigins === undefined ? {} : { crossOrigins: options.crossOrigins }),
+		...(tools === undefined ? {} : { mcp: { tools, forward: (_app, request) => application.fetch(request, exec) } }),
 	})
 
 	// What requests leave running: a job a site's `ctx.kick` sent, or a failure's report.
@@ -1020,7 +1023,8 @@ export function bootTestKit<C extends AnyContract>(
 		}
 		const headers = new Headers(request.headers)
 		stripClientAsserted(headers)
-		const outcome = await proxy({ method: request.method, url: request.url, headers: new Headers(headers) })
+		headers.set(CLIENT_ADDRESS_HEADER, options.clientIp ?? TEST_CLIENT_IP)
+		const outcome = await proxy({ method: request.method, url: request.url, headers: new Headers(headers), body: request.body, signal: request.signal })
 		if (outcome.outcome === 'answer') {
 			// The proxy's own answer carries its header policy, or the file treatment, as in production.
 			return outcome.response
@@ -1032,7 +1036,6 @@ export function bootTestKit<C extends AnyContract>(
 		for (const [header, value] of outcome.asserted) {
 			headers.set(header, value)
 		}
-		headers.set(CLIENT_ADDRESS_HEADER, options.clientIp ?? TEST_CLIENT_IP)
 		const answer = await application.fetch(withHeaders(request, headers), exec)
 		const decorated = new Headers(answer.headers)
 		outcome.decorate(decorated)

@@ -1,9 +1,9 @@
 import {
 	answersFile,
 	type EndpointCache,
-	FABRIKA_HOP_HEADERS,
 	type IamGrantRpc,
 	type IamRevocationRpc,
+	MCP_PATH,
 	parseEndpointHeader,
 	rawRequestTarget,
 	recordRequestId,
@@ -16,23 +16,23 @@ import {
 	consoleLogger,
 	createVerifyService,
 	DEFAULT_VERIFY_PATH,
-	DELEGATION_HEADER,
 	ENDPOINT_HEADER,
 	errorAnswer,
 	type ErrorPageStatus,
-	FORWARD_AUTHORIZATION_HEADER,
 	FORWARDED_HOST_HEADER,
 	FORWARDED_METHOD_HEADER,
 	FORWARDED_PROTO_HEADER,
 	FORWARDED_URI_HEADER,
 	isPageNavigation,
+	MCP_SERVICE_PATH,
 	MemoryTokenCache,
+	newRequestId,
 	OAUTH_METADATA_VERIFY_PATH,
 	PREFLIGHT_HEADER,
-	PROXY_TOKEN_HEADER,
 	REQUEST_ID_HEADER,
-	stripFabrikaCookies,
-	UNTRUSTED_FORWARD_HEADERS,
+	servesMcp,
+	stripClientAsserted,
+	upstreamHeaders,
 } from '@fabrika/proxy-core'
 import {
 	appFileTreatment,
@@ -134,6 +134,11 @@ export function createCloudflareProxyHandler(env: CloudflareProxyEnv, logger: Pr
 		grants: isGrantExchanger(env.IAM) ? env.IAM : null,
 		// The same holds for the revocation feed: an IAM without it rejects, and the proxy then serves no cached token.
 		revocations: isRevocationFeed(env.IAM) ? env.IAM : null,
+		forward: async (app, request) => {
+			const upstream = env[app.upstream]
+			if (!isWorkerService(upstream)) throw new Error('the application has no service binding')
+			return await upstream.fetch(request)
+		},
 	})
 	const handler = proxyHandler(env, manifest, verify)
 	cached = { manifestJson, iam: env.IAM, issuer, handler }
@@ -163,6 +168,7 @@ function proxyHandler(env: CloudflareProxyEnv, manifest: ProxyManifest, verify: 
 		const url = new URL(request.url)
 		const app = findApp(manifest, url)
 		const isMetadata = app !== null && isOAuthMetadataPath(app, url)
+		const isMcp = app !== null && isMcpPath(app, url)
 		const clientAddress = request.headers.get(CLOUDFLARE_CLIENT_ADDRESS_HEADER)
 		const headers = new Headers(request.headers)
 		// The same strips the generated Caddy route does: a client may assert neither the injected token,
@@ -178,11 +184,16 @@ function proxyHandler(env: CloudflareProxyEnv, manifest: ProxyManifest, verify: 
 		headers.set(FORWARDED_PROTO_HEADER, url.protocol === 'http:' ? 'http' : 'https')
 		if (clientAddress !== null && clientAddress !== '') headers.set(CLIENT_ADDRESS_HEADER, clientAddress)
 
+		// The tools' answer is the whole answer, and only their request keeps its method and its body (ADR-0109).
+		if (isMcp) {
+			// The id is made here, because the application's request is the service's: this Worker never sees it.
+			const requestId = newRequestId()
+			headers.set(REQUEST_ID_HEADER, requestId)
+			recordRequestId(context, requestId)
+			return await verify(new Request(new Request(`${SERVICE_ORIGIN}${MCP_SERVICE_PATH}`, request), { headers }))
+		}
 		const verification = await verify(
-			new Request(`https://fabrika-proxy.internal${isMetadata ? OAUTH_METADATA_VERIFY_PATH : DEFAULT_VERIFY_PATH}`, {
-				method: 'GET',
-				headers,
-			}),
+			new Request(`${SERVICE_ORIGIN}${isMetadata ? OAUTH_METADATA_VERIFY_PATH : DEFAULT_VERIFY_PATH}`, { method: 'GET', headers }),
 		)
 		if (!verification.ok || isMetadata) return verification
 		// The application's trace records the same id: the hop below carries no trace context.
@@ -200,29 +211,13 @@ function proxyHandler(env: CloudflareProxyEnv, manifest: ProxyManifest, verify: 
 			return treatment === undefined ? unavailable : withResponseHeaders(unavailable, treatment(endpoint, unavailable.status))
 		}
 
-		// Built from the ORIGINAL headers, so it is stripped again here — the set above was applied to the
-		// verify subrequest, not to this one.
-		const upstreamHeaders = new Headers(request.headers)
-		stripClientAsserted(upstreamHeaders)
-		stripFabrikaCookies(upstreamHeaders)
-		if (clientAddress !== null && clientAddress !== '') upstreamHeaders.set(CLIENT_ADDRESS_HEADER, clientAddress)
-		for (const header of PROXY_ASSERTED_HEADERS) {
-			const value = verification.headers.get(header)
-			if (value !== null && value !== '') upstreamHeaders.set(header, value)
-		}
-		// A contract app never receives the caller's `px_` key (ADR-0022 rule 3): an anonymous endpoint mints no token and
-		// loses the header, a credentialed one gets the minted token in its place, and a webhook the decision marked keeps its own.
-		const forwards = verification.headers.get(FORWARD_AUTHORIZATION_HEADER) === '1'
-		const minted = upstreamHeaders.get(PROXY_TOKEN_HEADER)
-		if (isApplicationEntry(app) && !forwards) {
-			if (minted === null) upstreamHeaders.delete('Authorization')
-			else if (upstreamHeaders.has('Authorization')) upstreamHeaders.set('Authorization', `Bearer ${minted}`)
-		}
+		// Built from the ORIGINAL headers: the strips above were applied to the verify subrequest, not to this one.
+		const forwarded = upstreamHeaders(request.headers, { decision: verification.headers, clientAddress, application: isApplicationEntry(app) })
 
 		let answer: Response
 		try {
 			// `manual`, as an incoming request already is: the application's own redirect is the answer, passed to the caller.
-			answer = await upstream.fetch(new Request(request, { headers: upstreamHeaders, redirect: 'manual' }))
+			answer = await upstream.fetch(new Request(request, { headers: forwarded, redirect: 'manual' }))
 		} catch {
 			// Nothing of the error is answered or logged: it can carry the upstream request, a token header included.
 			answer = failure(502, 'bad gateway', request, download, manifest)
@@ -236,6 +231,9 @@ function proxyHandler(env: CloudflareProxyEnv, manifest: ProxyManifest, verify: 
 		})
 	}
 }
+
+/** The service's own origin, which nothing dials: it runs in this Worker. */
+const SERVICE_ORIGIN = 'https://fabrika-proxy.internal'
 
 const ALLOW_ORIGIN_HEADER = 'Access-Control-Allow-Origin'
 
@@ -274,16 +272,6 @@ function selectsDownload(app: ProxyApp, endpoint: string | null): boolean {
 	return app.endpoints.some((row) => row.kind === 'download' && row.id === id)
 }
 
-/** What only the decision may assert to the app; each is copied from an allow, the way Caddy's `copy_headers` does. */
-const PROXY_ASSERTED_HEADERS = [PROXY_TOKEN_HEADER, REQUEST_ID_HEADER, ENDPOINT_HEADER, DELEGATION_HEADER]
-
-/** Delete every header only this hop may assert, so nothing downstream can read a caller's version. */
-function stripClientAsserted(headers: Headers): void {
-	for (const header of FABRIKA_HOP_HEADERS) headers.delete(header)
-	headers.delete(REQUEST_ID_HEADER)
-	for (const header of UNTRUSTED_FORWARD_HEADERS) headers.delete(header)
-}
-
 function findApp(manifest: ProxyManifest, url: URL): ProxyApp | null {
 	const host = url.host.toLowerCase()
 	const hostname = url.hostname.toLowerCase()
@@ -298,6 +286,11 @@ function isOAuthMetadataPath(app: ProxyApp, url: URL): boolean {
 	const path = url.pathname.toLowerCase()
 	if (isApplicationEntry(app)) return admitsAgent(app) && path === AGENT_METADATA_PATH
 	return app.oauthResources?.some((resource) => new URL(resource.resourceMetadata).pathname.toLowerCase() === path) ?? false
+}
+
+/** Mirrors the generated Caddy route of an application's tools, for the same reason. */
+function isMcpPath(app: ProxyApp, url: URL): boolean {
+	return servesMcp(app) && url.pathname.toLowerCase() === MCP_PATH
 }
 
 function validManifest(manifest: ProxyManifest): boolean {

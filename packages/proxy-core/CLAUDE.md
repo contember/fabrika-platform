@@ -140,6 +140,15 @@ bun test   # deny-matrix (fail-closed), endpoint-matrix (application tables) and
   an installation row's included. `admitBody` admits any media type on a row of kind `relay` (never by its admission),
   an absent `Content-Type` included; the body limit is the application's to enforce. An entry whose `reservedPrefixes`
   lacks a relay row's prefix is refused, so a method the relay does not declare is `no_endpoint`, never a root SPA's.
+- **`/mcp` decides nothing** (`src/mcp.ts`, ADR-0109). `createMcpService` answers `POST /mcp` of an entry that carries
+  `mcp`: a tool's call becomes an ordinary `ForwardedRequest` of its row and passes `Authorizer.authorize`, and the list
+  shows the rows `callerRefusal` admits, the same function `decideRow` reads. Never check an action, a scope or a caller
+  there. A tool outside the grant and one that does not exist answer alike; any other denial refuses the whole HTTP
+  request, with its challenge, so a client signs in again. The call is composed from nothing (`bareCall`): of the client's
+  own headers it carries the credential, `User-Agent` and `Accept-Language`, and `upstreamHeaders` (`src/hop.ts`), which
+  the Worker uses for every request, writes the rest. A composition gives `forward`, which sends the request and follows
+  no redirect. The protocol library loads with the first call, so a proxy without a tool never runs it. A producer sends
+  `mcp` only to a proxy that reads it: an older strict parser refuses the manifest.
 - **A suspended entry serves nothing** (`ContractProxyApp.suspended`, only ever `true`). `createVerifyService` answers
   every request that selects it 503 (`suspended`), the callback and the sign-out included, before any credential is
   read or IAM is called. Older proxies' strict parsers refuse the key; a producer sends it only to a proxy that declares

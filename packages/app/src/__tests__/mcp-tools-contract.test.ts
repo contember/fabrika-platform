@@ -336,6 +336,46 @@ describe('a tool the build refuses, by the name of its procedure', () => {
 		])
 	})
 
+	test('a field of a GET that takes a value its URL gives back as another one', () => {
+		const search =
+			(q: z.ZodType<string | number | boolean | null | undefined>, http?: { method: 'GET' }) => (r: Parameters<Parameters<typeof group>[0]>[0]) =>
+				r.query({ input: z.strictObject({ q }), output: Id, access: read, mcp: tool, ...(http === undefined ? {} : { http }) }).handle(() => ({
+					id: 'x',
+				}))
+		const said = (value: string) => [
+			`${at}: its input field 'q' takes ${value}, which the URL of a GET gives back as another value (allowed: a field of one type, the texts of a union after its other options, or no http.method)`,
+		]
+		const refused: [z.ZodType<string | number | boolean | null | undefined>, string][] = [
+			[z.string().nullable(), 'null'],
+			[z.enum(['a', 'b']).nullable(), 'null'],
+			[z.union([z.string(), z.number()]).optional(), '1'],
+			[z.union([z.number(), z.string()]), '"1"'],
+			[z.union([z.number(), z.literal('5')]), '"5"'],
+			[z.enum(['a', 'b']).or(z.literal(true)), 'true'],
+			[z.union([z.boolean(), z.string().min(5)]), '"false"'],
+			[z.union([z.number(), z.string().min(6)]), '"100000"'],
+			[z.union([z.number(), z.string().regex(/^\d{4}$/)]), '"1000"'],
+		]
+		for (const [q, value] of refused) expect(group(search(q, { method: 'GET' }))).toEqual(said(value))
+		for (
+			const q of [
+				z.string().optional(),
+				z.union([z.number(), z.string().startsWith('task-')]),
+				z.union([z.number(), z.string().regex(/^task-\d+$/)]),
+				z.number().nullable(),
+				z.union([z.literal(1), z.boolean(), z.null()]),
+				z.union([z.number(), z.literal('all')]),
+				z.union([z.null(), z.enum(['a', 'b'])]),
+				z.union([z.boolean(), z.string().min(6)]),
+				z.union([z.null(), z.boolean(), z.string().regex(/^[A-Z]+$/)]),
+				z.union([z.number(), z.uuid()]),
+			]
+		) {
+			expect(group(search(q, { method: 'GET' }))).toEqual([])
+		}
+		expect(group(search(z.string().nullable()))).toEqual([])
+	})
+
 	test('a mutation whose answer a default fills in, which its receipt could not give again', () => {
 		const answer = (output: AnySchema) => (r: Parameters<Parameters<typeof group>[0]>[0]) =>
 			r.mutation({ output, access: write, mcp: tool }).handle(() => {
@@ -369,12 +409,18 @@ describe('a tool the build refuses, by the name of its procedure', () => {
 			problemsOf(() =>
 				compileContract(app.contract((c) => ({ api: c.rpc('/api', { desk }), web: c.spa(prefix, { dir: 'dist', access: { member: true } }) })), {})
 			)
-		const taken = ["endpoint 'web.prefix': serves /mcp, where the proxy serves the contract's tools (allowed: another path)"]
+		const taken = ["endpoint 'web.prefix': serves /mcp, where the proxy serves the contract's tools in any letter case (allowed: another path)"]
 		expect(page('/')).toEqual([])
 		expect(page('/mcp')).toEqual(taken)
 		expect(problemsOf(() => compileContract(app.contract((c) => ({ api: c.rpc('/api', { desk }), up: c.health('/mcp') })), {}))).toEqual([
-			"endpoint 'up': serves /mcp, where the proxy serves the contract's tools (allowed: another path)",
+			"endpoint 'up': serves /mcp, where the proxy serves the contract's tools in any letter case (allowed: another path)",
 		])
+		// Caddy's matcher ignores letter case, so the application would never see this one either.
+		const health = (path: `/${string}`, tools: boolean) => () =>
+			compileContract(app.contract((c) => ({ ...(tools ? { api: c.rpc('/api', { desk }) } : {}), up: c.health(path) })), {})
+		expect(problemsOf(health('/Mcp', true))).toHaveLength(1)
+		expect(problemsOf(health('/mcps', true))).toEqual([])
+		expect(problemsOf(health('/Mcp', false))).toEqual([])
 	})
 
 	test('an artifact edited after the build', () => {

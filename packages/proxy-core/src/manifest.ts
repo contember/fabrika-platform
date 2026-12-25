@@ -1,4 +1,5 @@
 import {
+	AGENT_CALLER,
 	ANY_ORIGIN_KINDS,
 	APP_ENVIRONMENT_SEPARATOR,
 	type BodyAdmission,
@@ -21,6 +22,10 @@ import {
 	isRelayPath,
 	MAX_ANY_OF,
 	MAX_CACHE_AGE_SECONDS,
+	MCP_LIMITS,
+	MCP_TOOL_NAME,
+	type McpToolDefinition,
+	mcpToolDefinitions,
 	OPS_CONTENT_TYPE,
 	OPS_METHOD,
 	OPS_PREFIX,
@@ -31,6 +36,7 @@ import {
 	RELAY_MAX_BYTES,
 	RELAY_METHODS,
 	requirementDigest,
+	type UntrustedMarks,
 } from '@fabrika/auth-core'
 import { z } from 'zod'
 import { type InstallationBrand, installationBrandSchema } from './brand'
@@ -78,6 +84,19 @@ export interface ContractProxyApp extends ProxyAppBase {
 	 * an entry that serves. Older proxies' strict parsers refuse it; a producer sends it only to a proxy that reads it.
 	 */
 	suspended?: true
+	/**
+	 * What the proxy serves at `/mcp` (ADR-0109). Present only when the contract declares a tool, so the path is the
+	 * proxy's; absent, it is the application's as any other. Older proxies' strict parsers refuse it; a producer sends it
+	 * only to a proxy that reads it.
+	 */
+	mcp?: ProxyMcp
+}
+
+/** An application's MCP server. Without a tool the environment serves none, and `/mcp` answers 404. */
+export interface ProxyMcp {
+	/** The contract's `displayName`, which a client may show; absent without one. */
+	title?: string
+	tools: McpToolDefinition[]
 }
 
 /** The IAM app id an entry's tokens are minted for and verified against: its `audience`, or else its id. */
@@ -426,6 +445,51 @@ const cspOriginsSchema = z.object({
 	wasm: z.literal(true).optional(),
 }).strict() satisfies z.ZodType<CspOrigins, z.ZodTypeDef, unknown>
 
+const untrustedMarksSchema: z.ZodType<UntrustedMarks> = z.lazy(() =>
+	z.object({
+		source: z.enum(['call', 'chat', 'email', 'file', 'form', 'web', 'mixed']).optional(),
+		fields: z.record(untrustedMarksSchema).optional(),
+		elements: z.array(untrustedMarksSchema.nullable()).optional(),
+		items: untrustedMarksSchema.optional(),
+		values: untrustedMarksSchema.optional(),
+	}).strict()
+)
+const jsonSchemaSchema = z.record(z.unknown()).refine((schema) => schema['type'] === 'object', 'a tool takes and answers an object')
+const mcpSchema = z.object({
+	title: nameSchema.optional(),
+	tools: z.array(
+		z.object({
+			name: z.string().regex(MCP_TOOL_NAME),
+			description: nameSchema,
+			endpoint: nameSchema,
+			inputSchema: jsonSchemaSchema,
+			outputSchema: jsonSchemaSchema,
+			annotations: z.object({
+				readOnlyHint: z.boolean(),
+				destructiveHint: z.boolean().optional(),
+				idempotentHint: z.boolean().optional(),
+			}).strict(),
+			keyed: z.literal(true).optional(),
+			wrapped: z.literal(true).optional(),
+			untrusted: untrustedMarksSchema.optional(),
+		}).strict(),
+	).max(MCP_LIMITS.tools),
+}).strict() satisfies z.ZodType<ProxyMcp, z.ZodTypeDef, unknown>
+
+/** Each tool once by its name, each an RPC procedure of the entry that admits `agent`. */
+function checkMcp(app: Pick<ContractProxyApp, 'endpoints' | 'mcp'>, ctx: z.RefinementCtx): void {
+	const tools = app.mcp?.tools ?? []
+	const callable = new Set(
+		app.endpoints.filter((row) =>
+			(row.kind === 'query' || row.kind === 'mutation') && row.response === undefined && row.callers.some((caller) => caller === AGENT_CALLER)
+		)
+			.map((row) => row.id),
+	)
+	if (new Set(tools.map((tool) => tool.name)).size !== tools.length || tools.some((tool) => !callable.has(tool.endpoint))) {
+		ctx.addIssue({ code: 'custom', path: ['mcp'], message: 'a tool is a procedure an agent may call, under a name of its own' })
+	}
+}
+
 // Strict: a key the proxy does not read (`gates`, or an installation entry's field) is refused, never ignored.
 export const contractProxyAppSchema = z.object({
 	...proxyAppFields,
@@ -439,9 +503,11 @@ export const contractProxyAppSchema = z.object({
 	audience: z.string().refine((value) => parseAppEnvironmentId(value) !== null).optional(),
 	upstreamHost: z.string().refine(isProxyHost).optional(),
 	suspended: z.literal(true).optional(),
+	mcp: mcpSchema.optional(),
 }).strict().superRefine((app, ctx) => {
 	checkAudience(app, ctx)
 	checkCrossOrigins(app, ctx)
+	checkMcp(app, ctx)
 	// Only the ops row lies under the ops prefix: another row there would be an application route at a platform path.
 	if (app.endpoints.some((row) => row.path.startsWith(OPS_PREFIX) && row.kind !== 'protocol')) {
 		ctx.addIssue({ code: 'custom', message: 'only the ops row serves the ops prefix' })
@@ -579,6 +645,15 @@ export function contractProxyTable(
 	}
 }
 
+/**
+ * What an environment serves at `/mcp`: the contract's tools, or none of them when it is switched off. `undefined` for a
+ * contract that declares no tool, whose `/mcp` stays the application's own path.
+ */
+export function contractProxyMcp(artifact: ContractArtifact, served: boolean): ProxyMcp | undefined {
+	if (artifact.mcpTools === undefined) return undefined
+	return { ...(artifact.displayName === undefined ? {} : { title: artifact.displayName }), tools: served ? mcpToolDefinitions(artifact) : [] }
+}
+
 /** Where and how a producer serves one contract application. */
 export interface ContractEntryPlacement {
 	readonly id: string
@@ -595,6 +670,8 @@ export interface ContractEntryPlacement {
 	readonly upstreamHost?: string
 	/** See `ContractProxyApp.suspended`; false or absent serves the entry. */
 	readonly suspended?: boolean
+	/** `contractProxyMcp`'s, for a proxy that reads it; see `ContractProxyApp.mcp`. */
+	readonly mcp?: ProxyMcp
 }
 
 /**
@@ -618,7 +695,7 @@ export type OlderProxyReaders = readonly [OlderProxyReader, ...OlderProxyReader[
  * would refuse it, naming the fields and never their values, because an origin with userinfo may carry a key.
  */
 export function contractProxyEntry(placement: ContractEntryPlacement): ContractProxyApp {
-	const { table, operationsOrigin, crossOrigins = [], audience, upstreamHost, suspended = false } = placement
+	const { table, operationsOrigin, crossOrigins = [], audience, upstreamHost, suspended = false, mcp } = placement
 	const entry: ContractProxyApp = {
 		id: placement.id,
 		hosts: [...placement.hosts],
@@ -633,6 +710,7 @@ export function contractProxyEntry(placement: ContractEntryPlacement): ContractP
 		...(audience === undefined ? {} : { audience }),
 		...(upstreamHost === undefined ? {} : { upstreamHost }),
 		...(suspended ? { suspended: true } : {}),
+		...(mcp === undefined ? {} : { mcp }),
 	}
 	const parsed = contractProxyAppSchema.safeParse(entry)
 	if (!parsed.success) {

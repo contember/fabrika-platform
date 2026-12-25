@@ -338,6 +338,9 @@ this one import.
   the contract's `FABRIKA_<KIND>_<NAME>_KEY` variables, each a `px_` key) are written like the other framework values;
   `issueLocalWorkloadKeys` (`src/local-workload-keys.ts`) issues them through IAM's `workloads.issueKey` with the
   provisioning key, as Control does, over `createIamAdminClient` (no redirect followed).
+- **The proxy Worker sends a tool's call through the application's own binding** (`forward`, ADR-0109): `/mcp` of an entry
+  with `mcp` goes to the service with its method and body, and `mcp.test.ts` compares the call with the same request sent
+  directly, header by header.
 - **This package is one of the four that relax two strict flags for oblaka** — see the root
   CLAUDE.md. Keep our own code strict; never work around oblaka with a cast.
 - **A failed deploy reports whether it changed nothing** (`untouched`, `ProviderTerminalOutcome`). The executor writes its
