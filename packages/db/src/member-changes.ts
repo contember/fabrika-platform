@@ -55,8 +55,11 @@ export interface MemberStates {
 	 * a change waits for the job now.
 	 */
 	record(session: Session, page: readonly ListedMember[], from: number | null): Promise<boolean>
-	/** The recorded people after `after` by id, at most `limit`: what a listing of everyone is compared with. */
-	recorded(session: Session, after: string | null, limit: number): Promise<readonly string[]>
+	/**
+	 * The recorded people after `after` by id, at most `limit`: what a listing of everyone is compared with. `erased` ones
+	 * are expected to be missing from it.
+	 */
+	recorded(session: Session, after: string | null, limit: number): Promise<readonly { readonly principalId: string; readonly erased: boolean }[]>
 	/**
 	 * The recorded people a listing of everyone left out: IAM knows them no more, so each becomes `erased` and waits for
 	 * the job; one whose erasure the job already handled is forgotten. Answers whether a change waits for the job now.
@@ -132,8 +135,8 @@ on conflict (principal_id) do update set state = excluded.state, changed_at = ma
 }
 
 const SQL_RECORDED: DialectTexts = {
-	postgres: `select principal_id from ${S} where $1::text is null or principal_id > $1 order by principal_id limit $2::int`,
-	sqlite: `select principal_id from ${S} where ?1 is null or principal_id > ?1 order by principal_id limit ?2`,
+	postgres: `select principal_id, state from ${S} where $1::text is null or principal_id > $1 order by principal_id limit $2::int`,
+	sqlite: `select principal_id, state from ${S} where ?1 is null or principal_id > ?1 order by principal_id limit ?2`,
 }
 
 const SQL_FORGET: DialectTexts = {
@@ -261,8 +264,9 @@ export function memberStates(): MemberStates {
 			})
 		},
 
-		async recorded(session: Session, after: string | null, limit: number): Promise<readonly string[]> {
-			return (await run(session, SQL_RECORDED, [after, pageSize(limit)])).map((row) => text(row, 'principal_id'))
+		async recorded(session: Session, after: string | null, limit: number) {
+			const rows = await run(session, SQL_RECORDED, [after, pageSize(limit)])
+			return rows.map((row) => ({ principalId: text(row, 'principal_id'), erased: stateOf(row) === 'erased' }))
 		},
 
 		unlisted(session: Session, principalIds: readonly string[]): Promise<boolean> {

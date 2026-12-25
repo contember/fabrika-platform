@@ -32,13 +32,16 @@ nothing, runs no such job, and writes nothing into the two tables.
 2. **`tx.memberChanges.done(change)` marks it in the transaction that did the work.** So the work and the mark commit
    together or not at all, and the lease that fences a job's writes fences the mark. It answers `false`, and marks
    nothing, when the person changed again since the change was read: the newer change waits, whatever an older run does.
-   Delivery is at least once: work outside the database (a revoked token at a provider) must bear repeating.
+   Delivery is at least once: work outside the database (a revoked token at a provider) must bear repeating. So may the
+   same state be told again: a person without a role whose account is disabled and enabled between two questions is
+   `no_access` once more.
 3. **IAM records when access changed, in the transaction that changed it.** `app_access_changes` (migration 0067) holds
    one row per application and person: the last time a grant was removed, a role withdrawn, or the person disabled,
    enabled or erased. It is a table per application, not a column of the person, so an application is never told that
    something changed elsewhere. One function writes it (`accessChange`), and a test fails for a statement on grants,
    roles or people that does not go through it. A grant given and one that expires need no row: the reader finds both by
-   their own times.
+   their own times. A grant that starts to count again under an older time (an expired one extended, one moved from
+   another application, one whose role is declared again) does.
 4. **IAM answers one job about one application.** The transport pins the application; the token must be a job's whose
    reconciled declaration has `memberChanges`; a webhook, a public procedure, a person and an administrator are refused.
    The answer names people who hold or held a grant naming the application, or signed in to it. About anyone else it
@@ -61,7 +64,10 @@ nothing, runs no such job, and writes nothing into the two tables.
    person missing from the daily reading of everyone, which it takes as erased. A reading that leaves out more people
    than it names is not believed, and is reported instead, while the last one believed is younger than those 30 days: IAM
    would still name whoever it erased since, so it is another IAM's, or one restored from an old backup. After 30 days of
-   it the reading is believed, so no erasure waits for good, whatever the size of the application. Once the job handled the erasure, the next daily reading deletes the id from the application's table as well.
+   it the reading is believed, so no erasure waits for good, whatever the size of the application. One person stays
+   unknown: somebody given access and erased, both within a gap longer than 30 days in which the application served and its
+   question went unanswered. Neither side can name them any more, so Operations hears of the gap once it ends, beside the
+   hourly report while it lasts. Once the job handled the erasure, the next daily reading deletes the id from the application's table as well.
 8. **The declaration is reach.** The approval diff shows it as a widening, and dropping it as a narrowing. One job may
    declare it, since each change is handled once. Dropping it, moving it to another job or removing the job reaches IAM
    with the whole schema, once the new version is live, and not with the part that goes ahead of the publish: IAM would

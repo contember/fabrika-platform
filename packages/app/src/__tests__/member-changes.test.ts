@@ -614,7 +614,7 @@ for (const driver of drivers) {
 			for (const column of ['answered_at', 'listed_at', 'agreed_at'] as const) await longAgo(column, 41 * 24 * 60)
 			await read()
 			expect(await handled()).toEqual(['ann erased', 'ben erased'])
-			expect(reports).toEqual([])
+			expect(reports.map(({ type }) => type)).toEqual(['MemberChangesGap'])
 		})
 
 		test('a doubted listing is believed once it has been so for thirty days', async () => {
@@ -634,6 +634,49 @@ for (const driver of drivers) {
 			await read()
 			expect(await handled()).toEqual(['ann erased', 'ben erased'])
 			expect(reports).toHaveLength(2)
+		})
+
+		test('people whose erasure the job handled raise no doubt once IAM forgets them, and their ids go', async () => {
+			const { iam, read, reports, layer } = scripted()
+			for (const id of ['ann', 'ben', 'cat']) iam.add(id)
+			await read()
+			for (const id of ['ann', 'ben']) iam.erase(id)
+			await read()
+			expect(await handled()).toEqual(['ann erased', 'ben erased'])
+			iam.now += 16 * DAY
+			await read()
+			iam.now += 16 * DAY
+			iam.prune()
+			await longAgo('listed_at', 25 * 60)
+			await read()
+			expect(reports).toEqual([])
+			expect(await waiting(layer, true)).toEqual(['cat active'])
+			// Nor do they count for a doubt about somebody else.
+			for (const id of ['dan', 'eve', 'fay']) iam.add(id)
+			iam.now += 60
+			await read()
+			iam.people.delete('dan')
+			await longAgo('listed_at', 25 * 60)
+			await read()
+			expect(reports).toEqual([])
+			expect(await handled()).toEqual(['ann erased', 'ben erased', 'dan erased'])
+		})
+
+		test('Operations hears of a gap longer than IAM names an erased person: who came and went in it is unknown', async () => {
+			const { iam, read, reports } = scripted()
+			iam.add('ann')
+			await read()
+			iam.now += 29 * DAY
+			await read()
+			expect(reports).toEqual([])
+			iam.add('ben')
+			iam.erase('ben')
+			iam.now += 32 * DAY
+			iam.prune()
+			await read()
+			expect(reports).toMatchObject([{ type: 'MemberChangesGap', tags: { job: 'offboard' } }])
+			await read()
+			expect(reports).toHaveLength(1)
 		})
 
 		test('a listing that leaves out most people is not believed: nobody is taken for erased, and Operations hears', async () => {

@@ -99,6 +99,7 @@ export async function readMemberChanges(parts: MemberReadingParts, reporter: Ope
 		const reading = await data.transaction((session) => members.reading(session))
 		if (reading.since !== null) {
 			const started = await read(reading.since, null)
+			await reportGap(job, started - reading.since, reporter)
 			await data.transaction((session) => members.ended(session, started, null))
 		}
 		if (reading.since === null || reading.listedAt === null || reading.now - reading.listedAt >= listEveryMs) {
@@ -144,34 +145,55 @@ async function forgetUnlisted(
 	store: (work: (session: Session) => Promise<boolean>) => Promise<void>,
 	reporter: OperationsReporter,
 ): Promise<boolean> {
-	const missing: string[] = []
+	const missing: { readonly principalId: string; readonly erased: boolean }[] = []
 	let after: string | null = null
 	do {
 		const from: string | null = after
-		const page: readonly string[] = await data.transaction((session) => members.recorded(session, from, MEMBER_CHANGES_LIMITS.maxPage))
-		missing.push(...page.filter((principalId) => !listed.has(principalId)))
-		after = page.length < MEMBER_CHANGES_LIMITS.maxPage ? null : (page.at(-1) ?? null)
+		const page: Awaited<ReturnType<typeof members.recorded>> = await data.transaction((session) =>
+			members.recorded(session, from, MEMBER_CHANGES_LIMITS.maxPage)
+		)
+		missing.push(...page.filter(({ principalId }) => !listed.has(principalId)))
+		after = page.length < MEMBER_CHANGES_LIMITS.maxPage ? null : (page.at(-1)?.principalId ?? null)
 	} while (after !== null)
-	if (missing.length > listed.size && sinceAgreed < MEMBER_CHANGES_LIMITS.doubtMs) {
+	// Whoever is known to be erased is missing as expected: only the others can put the listing in doubt.
+	const unexplained = missing.filter(({ erased }) => !erased).length
+	const doubted = unexplained > listed.size && sinceAgreed < MEMBER_CHANGES_LIMITS.doubtMs
+	const gone = missing.filter(({ erased }) => erased || !doubted).map(({ principalId }) => principalId)
+	for (let start = 0; start < gone.length; start += MEMBER_CHANGES_LIMITS.maxPage) {
+		const batch = gone.slice(start, start + MEMBER_CHANGES_LIMITS.maxPage)
+		await store((session) => members.unlisted(session, batch))
+	}
+	if (doubted) {
 		console.error(
-			`fabrika: IAM's list of the application's people leaves out ${missing.length} of them and names ${listed.size}; nobody is taken for erased`,
+			`fabrika: IAM's list of the application's people leaves out ${unexplained} of them and names ${listed.size}; nobody is taken for erased`,
 		)
 		await reporter.report({
 			fingerprint: ['fabrika-member-listing-doubted'],
 			type: 'MemberListingDoubted',
 			message:
-				`IAM's list of the application's people leaves out ${missing.length} people the application knows and names ${listed.size}: nobody is taken for erased until the lists have disagreed for ${
+				`IAM's list of the application's people leaves out ${unexplained} people the application knows and names ${listed.size}: nobody is taken for erased until the lists have disagreed for ${
 					ERASED_ACCESS_RETENTION_SECONDS / 86_400
 				} days. Check that the application asks its own IAM, and that IAM was not restored from an old backup`,
 			tags: { job },
 		})
-		return false
 	}
-	for (let start = 0; start < missing.length; start += MEMBER_CHANGES_LIMITS.maxPage) {
-		const batch = missing.slice(start, start + MEMBER_CHANGES_LIMITS.maxPage)
-		await store((session) => members.unlisted(session, batch))
-	}
-	return true
+	return !doubted
+}
+
+/**
+ * Tells Operations that nothing was heard for longer than IAM names an erased person: whoever was given access in that gap
+ * and erased in it is named by no answer any more, and only the application's own rows still know.
+ */
+async function reportGap(job: string, seconds: number, reporter: OperationsReporter): Promise<void> {
+	if (seconds <= ERASED_ACCESS_RETENTION_SECONDS) return
+	const days = Math.floor(seconds / 86_400)
+	await reporter.report({
+		fingerprint: ['fabrika-member-changes-gap'],
+		type: 'MemberChangesGap',
+		message:
+			`The application asked IAM who lost access for the first time in ${days} days. Whoever was given access and erased in between is not among the changes of job '${job}': compare the people the application keeps data for with IAM's`,
+		tags: { job },
+	})
 }
 
 function isRecord(value: unknown): value is Readonly<Record<string, unknown>> {

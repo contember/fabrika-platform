@@ -182,15 +182,17 @@ function suite(name: string, backend: () => Backend, skip: boolean): void {
 
 		test('whoever a listing of everyone left out is erased and waits; once that is handled, the id is forgotten', async () => {
 			await settled([person('a', 'active'), person('b', 'no_access', T), person('c', 'active')])
-			expect(await members.recorded(session(), null, 2)).toEqual(['a', 'b'])
-			expect(await members.recorded(session(), 'b', 2)).toEqual(['c'])
+			const living = (principalId: string) => ({ principalId, erased: false })
+			expect(await members.recorded(session(), null, 2)).toEqual([living('a'), living('b')])
+			expect(await members.recorded(session(), 'b', 2)).toEqual([living('c')])
 			expect(await members.unlisted(session(), ['a', 'b'])).toBe(true)
+			expect(await members.recorded(session(), null, 1)).toEqual([{ principalId: 'a', erased: true }])
 			expect((await waiting()).sort()).toEqual(['a:erased', 'b:erased'])
 			// Still waiting: a later listing neither forgets it nor delivers it again.
 			expect(await members.unlisted(session(), ['a', 'b'])).toBe(false)
 			for (const change of await members.pending(session(), 10, false)) expect(await members.done(session(), change)).toBe(true)
 			expect(await members.unlisted(session(), ['a', 'b'])).toBe(false)
-			expect(await members.recorded(session(), null, 10)).toEqual(['c'])
+			expect(await members.recorded(session(), null, 10)).toEqual([living('c')])
 		})
 
 		test('a silence is reported by one caller, once per interval, and an answer ends it', async () => {

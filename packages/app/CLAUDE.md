@@ -1217,7 +1217,8 @@ vocabulary (`packages/db/CLAUDE.md`).
   quote an address.
 - **A person missing from a listing is taken for erased**, but a listing that leaves out more people than it names only once
   the last believed one is older than IAM keeps an erased person (`ERASED_ACCESS_RETENTION_SECONDS`): before that IAM
-  would still name them. Never doubt without that end, or an erasure is lost for good.
+  would still name them. Never doubt without that end, or an erasure is lost for good. People already known to be erased
+  are missing as expected and count for no doubt.
 
 ## The typed client and the test kit
 
