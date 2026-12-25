@@ -53,8 +53,15 @@ export function credentialLabel(actor: Extract<AuditActor, { kind: 'credential' 
 	return actor.owner === null ? 'A credential without an owner' : `A key of ${actor.owner}`
 }
 
+/** The agent the principal acted through, by the name it gave itself; null when the principal acted itself. */
+export function auditAgent(event: AuditEventDto): string | null {
+	return event.actorId == null ? null : event.actorLabel ?? 'an unnamed agent'
+}
+
 /** The same actor identity in a compact feed, without a separate link to the person. */
 export function auditActorLabel(event: AuditEventDto, resolved: ReadonlyMap<string, PrincipalListItem>): string {
 	const actor = auditActor(event, resolved)
-	return actor.kind === 'credential' ? credentialLabel(actor) : actor.label
+	const label = actor.kind === 'credential' ? credentialLabel(actor) : actor.label
+	const agent = auditAgent(event)
+	return agent === null ? label : `${label} via ${agent}`
 }

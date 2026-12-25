@@ -16,6 +16,8 @@ function event(overrides: Partial<AuditEventDto>): AuditEventDto {
 		principalId: USER_ID,
 		principalLabel: USER_ID,
 		credentialId: null,
+		actorId: null,
+		actorLabel: null,
 		app: 'vozka',
 		action: 'iam.admin.access',
 		resourceType: 'admin',
@@ -87,6 +89,13 @@ describe('audit actors', () => {
 			'A credential without an owner',
 		)
 		expect(auditActorLabel(event({ principalId: null, principalLabel: 'anonymous' }), resolved)).toBe('anonymous')
+	})
+
+	test('an event made through an agent names it beside the person, and one the person made does not', () => {
+		const resolved = new Map([[USER_ID, principal(USER_ID, 'Ada')]])
+		expect(auditActorLabel(event({ actorId: 'oauth:grant-1', actorLabel: 'release bot' }), resolved)).toBe('Ada via release bot')
+		expect(auditActorLabel(event({ actorId: 'oauth:grant-1' }), resolved)).toBe('Ada via an unnamed agent')
+		expect(auditActorLabel(event({}), resolved)).toBe('Ada')
 	})
 
 	test('a name narrows the log to its principal, as the rest of the row does', () => {
