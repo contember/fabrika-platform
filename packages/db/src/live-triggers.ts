@@ -273,7 +273,7 @@ function postgresFunction(schema: string, table: string, live: LiveTableArtifact
 	const transaction = 'pg_catalog.pg_current_xact_id()'
 	const write = (topics: readonly string[], from: string): string =>
 		topics.length === 0 ? '' : `insert into ${changes} (tx, topic)
-	select distinct ${transaction}, t.topic from (select ${pick(topics, 'k.i')} as topic
+	select distinct ${transaction}, t.topic collate pg_catalog."C" from (select ${pick(topics, 'k.i')} as topic
 	from ${from}${numbers(topics.length)} k (i)) t
 	where ${fits('postgres', 't.topic')}
 	on conflict (tx, topic) do nothing;`

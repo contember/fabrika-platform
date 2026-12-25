@@ -119,6 +119,10 @@ On Postgres one trigger function for a table judges a whole statement at once ov
 are none, so a trigger for each event judges row by row; a policy whose rights would make it larger than the 100 KB that a
 Durable Object takes for a statement gets several.
 
+**A topic is a name and no text for people, so it is compared byte by byte** (`COLLATE "C"`), whatever language the
+database sorts by. A large write compares its topics many times over, and by the rules of a language that was more
+than half of what the triggers cost it where it was measured. It also lets a table have columns of collations of their own.
+
 **A trigger function has no rights of its own** ([ADR-0017](0017-service-owned-postgres-migrations.md)): it runs with those
 of whoever writes. Where a foreign key deletes or changes rows in its turn, Postgres does it as the owner of the table, and
 since Postgres 18 the triggers of those rows run so too. The runtime role has every right a function needs. A role made by

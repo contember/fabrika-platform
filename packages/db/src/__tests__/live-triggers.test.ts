@@ -159,6 +159,15 @@ union all select 'trigger ' || c.relname || ' ' || t.tgname || ' ' || t.oid || '
 		expect(await told("update books set shelf_id = 'c' where false")).toEqual([])
 	})
 
+	test('a table whose columns are of collations of their own is told of as any other', async () => {
+		const text = (sql: string) => sql.replaceAll('id text', 'id text collate "C"').replace('note text', 'note text collate "POSIX"')
+		await deploy([{ ...initial('jsonb'), sql: text(initial('jsonb').sql) }], liveOf(BOOKS, { live: { person: 'note' } }))
+		await told("insert into shelves values ('a', 'A')")
+		expect(await told("insert into books values ('1', 'a', 'One', 'ann')")).toEqual(['books#ann@*', 'books#ann@shelf/a'])
+		expect(await told("update books set title = 'Two'")).toEqual(['books#ann@*', 'books#ann@shelf/a'])
+		expect(await told('delete from books')).toEqual(['books#ann@*', 'books#ann@shelf/a'])
+	})
+
 	test('whatever changed one by hand, the next deploy brings it back', async () => {
 		const files = [initial('jsonb')]
 		await deploy(files, liveOf())
