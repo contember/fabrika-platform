@@ -11,6 +11,14 @@ on:
   # Nightly, the test matrix adds every other supported PostgreSQL major, and the scan and local stack jobs run.
   schedule:
     - cron: '23 3 * * *'
+  # The nightly run by hand: `gh workflow run ci.yml`. The input tells it from another workflow's dispatch that calls this
+  # one: a called workflow sees its caller's event, but not its inputs.
+  workflow_dispatch:
+    inputs:
+      nightly:
+        description: Run what the nightly run does
+        type: boolean
+        default: true
 
 permissions:
   contents: read
@@ -27,7 +35,7 @@ jobs:
   # passed: the nightly run then runs everything.
   nightly-gate:
     name: Nightly gate
-    if: github.event_name == 'schedule'
+    if: github.event_name == 'schedule' || inputs.nightly
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -97,7 +105,7 @@ jobs:
         # The gate (pull requests, pushes, release tags) runs the major Zerops runs. The nightly run adds 17, the local
         # stack's major; `pg-catalog-names.ts` is the union of both.
         # When main's push run already passed the commit, the nightly run tests 17 alone.
-        postgres: ${{ fromJSON(github.event_name == 'schedule' && (needs.nightly-gate.outputs.tested == 'true' && '["17"]' || '["17","18"]') || '["18"]') }}
+        postgres: ${{ fromJSON((github.event_name == 'schedule' || inputs.nightly) && (needs.nightly-gate.outputs.tested == 'true' && '["17"]' || '["17","18"]') || '["18"]') }}
         # The serial main suite takes 10–16 minutes on one runner; `--shard` with `--timings` splits its files by measured time.
         shard: [1, 2, 3, 4]
     services:
@@ -360,7 +368,7 @@ jobs:
   clamscan:
     name: Scan files with a real ClamAV
     needs: nightly-gate
-    if: ${{ !cancelled() && github.event_name == 'schedule' }}
+    if: ${{ !cancelled() && (github.event_name == 'schedule' || inputs.nightly) }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     services:
@@ -395,7 +403,7 @@ jobs:
   local-smoke:
     name: Walk the local stack end to end
     needs: nightly-gate
-    if: ${{ !cancelled() && github.event_name == 'schedule' }}
+    if: ${{ !cancelled() && (github.event_name == 'schedule' || inputs.nightly) }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
