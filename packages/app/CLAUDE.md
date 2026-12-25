@@ -1161,8 +1161,8 @@ vocabulary (`packages/db/CLAUDE.md`).
   while the body streams.
 - **A range is read last.** `StoredFileKinds.download` looks at `Range` only after `#live` let the file be read, so a
   refusal never depends on it and never tells a size; keep anything about a file's bytes (`Content-Range`, `ETag`, 416)
-  after that line. `askedBytes` (`files/range.ts`) serves one range and answers everything else whole. A 206 goes through
-  `exactly`: neither Bun nor workerd ends a short body as an error on its own.
+  after that line. `askedBytes` (`files/range.ts`) serves one range and answers everything else whole. Every answer of
+  such a kind goes through `exactly`: neither Bun nor workerd ends a short body as an error on its own.
 - **`ctx.files` is `put` and `open` only** (`storedFilesHandle`): `open` reads a live file whose reference this request
   holds and may read (an input file, a put, or a file column read under its table's read action, or claimed with its queue row while the job holds that action), and refuses any
   other (`wrong_capability`). A query creates no file. Never read a file by its id alone.

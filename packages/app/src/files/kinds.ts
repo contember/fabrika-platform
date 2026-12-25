@@ -379,7 +379,7 @@ export class StoredFileKinds {
 		}
 		const part = asked.kind === 'range' ? asked.range : null
 		const { body } = await this.#object(file, part)
-		return new FileDownload({ ...answer, body: part === null ? body : exactly(body, part.length), ranges: { tag, part } })
+		return new FileDownload({ ...answer, body: exactly(body, part?.length ?? file.size), ranges: { tag, part } })
 	}
 
 	#serialized<T>(work: () => Promise<T>): Promise<T> {

@@ -14,5 +14,5 @@ const CONTENT_RANGE = /^bytes (\d{1,15})-(\d{1,15})\/(\d{1,15})$/
 /** The whole object's size, from the `Content-Range` of an answer that is exactly `range`; `null` for any other answer. */
 export function rangedObjectSize({ offset, length }: ObjectRange, contentRange: string | null): number | null {
 	const [, first, last, size] = CONTENT_RANGE.exec(contentRange ?? '') ?? []
-	return Number(first) === offset && Number(last) === offset + length - 1 ? Number(size) : null
+	return Number(first) === offset && Number(last) === offset + length - 1 && Number(last) < Number(size) ? Number(size) : null
 }

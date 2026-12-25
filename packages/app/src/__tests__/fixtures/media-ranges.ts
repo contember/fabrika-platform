@@ -21,8 +21,6 @@ export interface MediaRequest {
 /** One way to the media application (`media-fixture`). */
 export interface MediaTarget {
 	fetch(path: string, request: MediaRequest): Promise<Response>
-	/** The object store's stand-in, where the target has one: it can answer wrong, and counts the reads a client left. */
-	readonly objects?: ObjectServer
 	/** Set where a proxy stands before the application: it answers what no endpoint serves. */
 	readonly proxied?: boolean
 	close(): Promise<void>
@@ -71,7 +69,8 @@ export async function addMedia(
 	return id
 }
 
-export function describeMediaRanges(label: string, open: () => Promise<MediaTarget>): void {
+/** With `objects`, the target's object store is a stand-in that can answer wrong and counts the reads a client left. */
+export function describeMediaRanges(label: string, open: () => Promise<MediaTarget>, objects?: ObjectServer): void {
 	describe(`a recording played: ${label}`, () => {
 		let opened:
 			| { readonly target: MediaTarget; readonly recording: string; readonly page: string; readonly drawing: string; readonly clip: string }
@@ -235,7 +234,7 @@ export function describeMediaRanges(label: string, open: () => Promise<MediaTarg
 			const id = await addMedia(target, {
 				recording: { bytes: Uint8Array.from([...RECORDING.subarray(0, 20), ...pattern(4_000_000)]), type: 'video/mp4', name: 'long.mp4' },
 			})
-			const before = target.objects?.left() ?? 0
+			const before = objects?.left()
 			const leaving = new AbortController()
 			const answer = await target.fetch(`/api/media.recording?id=${id}`, { perms: OWNER, headers: { Range: 'bytes=20-' }, signal: leaving.signal })
 			expect(answer.status).toBe(206)
@@ -243,14 +242,16 @@ export function describeMediaRanges(label: string, open: () => Promise<MediaTarg
 			expect((await reader?.read())?.value?.at(1)).toBe(pattern(2)[1])
 			await reader?.cancel().catch(() => undefined)
 			leaving.abort()
-			for (let waited = 0; target.objects !== undefined && target.objects.left() === before && waited < 300; waited++) await Bun.sleep(10)
-			expect((target.objects?.left() ?? 1) - (target.objects === undefined ? 0 : before)).toBe(1)
+			if (objects !== undefined && before !== undefined) {
+				for (let waited = 0; objects.left() === before && waited < 300; waited++) await Bun.sleep(10)
+				expect(objects.left()).toBe(before + 1)
+			}
 			expect(await told(await get(recording(), { Range: 'bytes=0-9' }))).toMatchObject({ status: 206, bytes: RECORDING.slice(0, 10) })
 		}, 15_000)
 
+		if (objects === undefined) return
+
 		test('an object store that sends fewer or more bytes than it said breaks the download', async () => {
-			const { objects } = at().target
-			if (objects === undefined) return
 			try {
 				for (const fault of ['short', 'long'] as const) {
 					objects.fault = fault

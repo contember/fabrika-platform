@@ -70,7 +70,8 @@ deal_attachments: {
   a disk image, an attachment as it arrived. Nobody verified its type, so nothing may act on one. The type a client
   claims is dropped at the door; the file is stored, recorded and served as `application/octet-stream`, always an
   attachment, and its reference says `opaque: true`, so a screen can warn before the download. It names no `types` and is
-  never `inline`; the build and the artifact parser refuse either, and `application/octet-stream` among `types`.
+  never `inline`; the build refuses either. It refuses `application/octet-stream` among `types` too, so `opaque: true`
+  is the only way to admit a file nobody verified.
 - A **file column** (`files: { <column>: '<kind>' }` in a table policy) holds the id of a row of `fabrika_files`. The
   application's migration writes `<column> uuid references fabrika_files (id)` and an index the column leads; the
   checker's `file-column-migration` rule verifies both for every declared file column.

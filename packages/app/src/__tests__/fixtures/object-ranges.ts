@@ -11,19 +11,15 @@ export interface Bucket {
 	close?(): Promise<void>
 }
 
-/** A bucket of a store that takes writes: an object is written once, so placing over it deletes it first. Closing leaves none. */
-export function writingBucket(store: FileObjectStore): Required<Bucket> {
-	const placed = new Set<string>()
+/** A bucket of a store that takes writes: an object is written once, so placing over it deletes it first. */
+export function writingBucket(store: FileObjectStore, close: () => Promise<void> = async () => {}): Bucket {
 	return {
 		store,
 		place: async (key, bytes) => {
 			await store.delete(key)
 			await store.write(key, new Blob([bytes]).stream(), { contentType: 'video/mp4', maxBytes: 4_194_304 })
-			placed.add(key)
 		},
-		close: async () => {
-			for (const key of placed) await store.delete(key)
-		},
+		close,
 	}
 }
 

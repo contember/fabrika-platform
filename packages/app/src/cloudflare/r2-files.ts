@@ -51,7 +51,10 @@ function required(binding: unknown, name: string): (...args: unknown[]) => unkno
 	return found
 }
 
-/** Whether R2 says it answered another range than the one asked for: it cuts one that ends past the object without an error. */
+/**
+ * Whether R2 says it answered another range than the one asked for: it cuts one that ends past the object without an
+ * error. It may say nothing (`R2Object.range` is optional), and the bytes themselves are counted as they are sent.
+ */
 function isOtherRange(answer: unknown, { offset, length }: ObjectRange): boolean {
 	const range: unknown = typeof answer === 'object' && answer !== null ? Reflect.get(answer, 'range') : undefined
 	return typeof range === 'object' && range !== null && (Reflect.get(range, 'offset') !== offset || Reflect.get(range, 'length') !== length)
