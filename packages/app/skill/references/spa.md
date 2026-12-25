@@ -10,7 +10,7 @@ dependencies, `tsconfig.json` (`"jsx": "react-jsx"`) and `build-web.ts`.
 | ---------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `@fabrika/app/client`        | `createClient(contract, 'api')`: one function per procedure, its answer parsed by the output schema                                                                                        |
 | `@fabrika/app/client`        | `createGroupClient(groupMount<typeof contract>()('api', { app, prefix }), { tasks })`: some groups; not for the hooks                                                                      |
-| `@fabrika/app/client`        | `connectLive({ spa, refresh, wipe })`: a page's live updates over a store of its own; the hooks need no call (`realtime` below)                                                            |
+| `@fabrika/app/client`        | `connectLive({ spa, refresh, wipe, drop })`: a page's live updates over a store of its own; the hooks need no call (`realtime` below)                                                      |
 | `@fabrika/app/react`         | `FabrikaProvider`, `useQuery`, `useInfiniteQuery`, `useMutation`, `useAction`, `useDownload`, `useFetchFile`, `useInvalidate`, `skip`, `useCaller`, `Can`, `useLiveStatus`, `FabrikaError` |
 | `@fabrika/app/react/testing` | `installDom`, `type`, `controlByLabel`, `waitForText`: a screen test's DOM and typing                                                                                                      |
 | `@fabrika/ui`                | the components below, `createRouter`, and `@fabrika/ui/styles.css`                                                                                                                         |
@@ -525,12 +525,13 @@ signed-in people (`access: { member: true }`) and tables. It is a change the app
   something every refresh makes anew.
 - `FabrikaProvider` does it by itself. `live={false}` turns it off for a page, as for a kiosk that asks on demand.
 - A page that reads through a store of its own, not through the hooks, starts the same with
-  `connectLive({ spa, refresh, wipe })` of `@fabrika/app/client`; it answers `{ status, subscribe, reading, writing, stop }`.
+  `connectLive({ spa, refresh, wipe, drop })` of `@fabrika/app/client`; it answers `{ status, subscribe, reading, writing, stop }`.
   Hand each query of the typed client the options of the key its answer is shown under, `api.tasks.list(input,
   live.reading(key))`, and each mutation `live.writing()`. `refresh(again, due)` reads those of the keys on the page again
   for which `due(key)` is true, also where a request for one is still under way (`due` waits a minute for it), and answers
   whether all of it was answered. `wipe` drops everything the page read and asks
-  again; an answer to a request from before it must not come back into the store. It replaces the store's own timer.
+  again; an answer to a request from before it must not come back into the store. `drop(key)` does that for one answer
+  whose end came; without it such an end wipes everything. It replaces the store's own timer.
   Beside a `FabrikaProvider`, set `live={false}` there.
 
 ## A detail screen

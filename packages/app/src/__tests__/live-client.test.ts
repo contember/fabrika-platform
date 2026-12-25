@@ -2,7 +2,7 @@
 // what it answers, and what it does with what it shows when the proxy or the application ends its access.
 
 import { describe, expect, test } from 'bun:test'
-import { LiveClient, type LivePorts, type LiveSocketEvents, type LiveStatus, POLL_MS } from '../client/live'
+import { LiveClient, type LivePorts, type LiveQueries, type LiveSocketEvents, type LiveStatus, POLL_MS, steadyClock } from '../client/live'
 import { LIVE_CLOSE, LIVE_LIMITS, LIVE_PING, LIVE_PONG, type ServerFrame } from '../live/protocol'
 import { keys } from './fixtures/live-pages'
 
@@ -56,7 +56,15 @@ class Side {
 	}
 }
 
-function world(options: { readonly live?: 'socket' | 'poll'; readonly blocked?: boolean; readonly random?: number; readonly waits?: boolean } = {}) {
+function world(
+	options: {
+		readonly live?: 'socket' | 'poll'
+		readonly blocked?: boolean
+		readonly random?: number
+		readonly waits?: boolean
+		readonly queries?: Partial<LiveQueries>
+	} = {},
+) {
 	const clock = new Clock()
 	const page = { online: true, visible: true, changed: (_restored: boolean): void => {} }
 	const sides: Side[] = []
@@ -73,6 +81,7 @@ function world(options: { readonly live?: 'socket' | 'poll'; readonly blocked?: 
 			return seen.whole
 		},
 		wipe: () => void seen.wipes++,
+		...options.queries,
 	})
 	client.subscribe(() => statuses.push(client.status))
 	const ports: LivePorts = {
@@ -406,6 +415,58 @@ describe('the visible queries', () => {
 		await clock.pass(15_000)
 		expect([seen.reads, client.status.syncedAt]).toEqual([4, clock.time])
 	})
+})
+
+test('a request that never ends holds up neither what else is due nor the person who comes back', async () => {
+	const { client, clock, turn, seen } = world({ live: 'poll', queries: {} })
+	const read: string[][] = []
+	seen.due = (due) => {
+		const keys = ['slow', 'list'].filter(due)
+		read.push(keys)
+		for (const key of keys) if (key === 'list') client.reading(key).live?.().answered({})
+		seen.unanswered = true
+	}
+	client.reading('slow').live?.()
+	await clock.pass(2 * POLL_MS)
+	turn({ visible: false })
+	turn({ visible: true })
+	expect(read).toEqual([['list'], ['list'], ['list']])
+})
+
+test('a page that cannot ask for each key is read again when the person comes back, also while it still reads', async () => {
+	const { clock, turn, seen } = world({ live: 'poll' })
+	seen.unanswered = true
+	await clock.pass(2 * POLL_MS)
+	expect(seen.reads).toBe(1)
+	turn({ visible: false })
+	turn({ visible: true })
+	expect([seen.reads, seen.again]).toEqual([2, 1])
+})
+
+test('what ended while the page slept goes though there is no network, and once however much ended', async () => {
+	const { client, clock, turn, seen, last } = world()
+	last().hello()
+	const grant = keys.sign({ principal: 'ann', external: false, startedAt: clock.time, until: clock.time + 60_000, topics: keys.topics(['a']) })
+	for (const key of ['one', 'two', 'three']) client.reading(key).live?.().answered({ live: { grant, for: 60_000, ends: true } })
+	turn({ online: false })
+	// Its timers stood still.
+	await clock.pass(1_000)
+	clock.time += 70_000
+	await clock.pass(POLL_MS)
+	expect(seen.wipes).toBe(1)
+})
+
+test('time passes as the clock says, also while the computer sleeps, and goes on where the clock is set back', () => {
+	let [date, ran] = [1_000_000, 0]
+	const clock = steadyClock(() => date, () => ran)
+	const steps: [date: number, ran: number][] = [[5_000, 5_000], [3_600_000, 10], [-3_600_000 + 2_000, 2_000], [1_000, 1_000]]
+	const times = steps.map(([dates, runs]) => {
+		date += dates
+		ran += runs
+		return clock.now() - 1_000_000
+	})
+	expect(times).toEqual([5_000, 3_605_000, 3_607_000, 3_608_000])
+	expect(clock.date(clock.now())).toBe(date)
 })
 
 test('a page that asks by the clock leaves a request alone that is under way', async () => {

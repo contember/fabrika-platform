@@ -44,9 +44,15 @@ function guarded(run: () => void): void {
 /**
  * Keeps what the page shows up to date, the way the mount's browser config says: `refresh` runs when something it was read
  * with `reading` changed, and every 15 s while the page is visible, for what nobody tells of; `wipe` once the person's
- * access ended. A mount without `realtime` serves no such way, and the status stays `off`; so it does outside a browser.
+ * access ended. A mount without `realtime`
+ * serves no such way, and the status stays `off`; so it does outside a browser.
+ *
+ * Without `drop` one answer that ends has everything wiped. A write of the page that takes longer than a second no longer
+ * holds back the reads of what it changed: such a query is read then, and once more after the write.
  */
 export function connectLive(options: ConnectLiveOptions): PageConnection {
+	const send: RpcFetch = options.fetch ?? ((input, init) => fetch(input, init))
+	const { drop } = options
 	const client = new LiveClient({
 		async refresh(again, due) {
 			try {
@@ -57,9 +63,8 @@ export function connectLive(options: ConnectLiveOptions): PageConnection {
 			}
 		},
 		wipe: () => guarded(() => options.wipe()),
-		drop: (key) => guarded(() => options.drop === undefined ? options.wipe() : options.drop(key)),
+		...(drop === undefined ? {} : { drop: (key: string) => guarded(() => drop.call(options, key)) }),
 	})
-	const send: RpcFetch = options.fetch ?? ((input, init) => fetch(input, init))
 	const ports = typeof window === 'undefined' ? null : browserPorts(window, send)
 	if (ports !== null) client.expect(ports)
 	const cancel = ports === null

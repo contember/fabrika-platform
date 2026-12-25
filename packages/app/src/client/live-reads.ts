@@ -94,8 +94,8 @@ export interface LiveReadsPorts {
 	readonly send: (frame: ClientFrame) => void
 	/** Reads `keys`, which changed. */
 	readonly read: (keys: ReadonlySet<string>) => void
-	/** The person may see what `key` shows no longer. */
-	readonly drop: (key: string) => void
+	/** The person may see what `keys` show no longer. */
+	readonly drop: (keys: readonly string[]) => void
 }
 
 export class LiveReads {
@@ -113,6 +113,8 @@ export class LiveReads {
 	#looks = false
 	#cancelShow = NOTHING
 	#shows = false
+	/** When the timer of `over` runs out, by the page's clock. */
+	#end = Number.POSITIVE_INFINITY
 	#cancelEnd = NOTHING
 
 	constructor(ports: LiveReadsPorts) {
@@ -126,12 +128,13 @@ export class LiveReads {
 	reading(key: string, more: boolean): LiveCall {
 		const found = this.#keys.get(key)
 		if (more && found !== undefined && found.shown !== null) {
-			if (found.last !== found.shown) {
-				found.last = found.shown
-				found.changed = this.#next()
-			}
+			// The store gives up what it was reading, also where the first of its pages is here: it goes on with the rows of
+			// before, so they are read once more.
+			if (found.last !== found.shown || found.shown.open > 0) found.changed = this.#next()
+			found.last = found.shown
+			if (found.shown.open > 0) found.shown.ends = sooner(found.shown.ends, found.shown.before)
 			// Whoever adds to a list has all of it.
-			if (found.shown.open === 0) found.shown.before = null
+			else found.shown.before = null
 			return this.#call(key, found.shown)
 		}
 		const read = this.#read(found)
@@ -239,17 +242,30 @@ export class LiveReads {
 		for (const { shown } of this.#keys.values()) if (shown?.grants.some(({ text }) => texts.has(text)) === true) shown.poll = true
 	}
 
-	/** Drops what is no longer the person's by now. */
-	over(): void {
-		this.#cancelEnd()
-		const now = this.#ports.clock.now()
+	/** The hub counted to the end of the last grants of `topics` and tells of them no more, whatever the page's clock says. */
+	expired(topics: readonly string[]): void {
+		const change: Change = { order: this.#next(), topics: new Set(topics), own: false }
+		for (const found of this.#keys.values()) this.#mark(found, change, found.shown?.grants ?? [])
+		this.#lookSoon()
+	}
+
+	/** Drops what is no longer the person's by now, which is `at` where a timer for it ran out: a clock may be set back. */
+	over(at = Number.NEGATIVE_INFINITY): void {
+		if (at === this.#end) this.#end = Number.POSITIVE_INFINITY
+		const now = Math.max(this.#ports.clock.now(), at)
 		const over = [...this.#keys].filter(([, found]) => (endOf(found) ?? Number.POSITIVE_INFINITY) <= now).map(([key]) => key)
 		for (const key of over) this.#keys.delete(key)
-		for (const key of over) this.#ports.drop(key)
-		if (over.length > 0) this.#showSoon()
+		if (over.length > 0) {
+			this.#ports.drop(over)
+			this.#showSoon()
+		}
 		const ends = [...this.#keys.values()].flatMap(({ last }) => [last.ends ?? 0, last.before ?? 0]).filter((at) => at > now)
 		const next = Math.min(...ends)
-		this.#cancelEnd = Number.isFinite(next) ? this.#ports.clock.after(next - now, () => this.over()) : NOTHING
+		// One that counts to it goes on: asked again, a clock that was set back would have it wait longer.
+		if (next === this.#end) return
+		this.#cancelEnd()
+		this.#end = next
+		this.#cancelEnd = Number.isFinite(next) ? this.#ports.clock.after(next - now, () => this.over(next)) : NOTHING
 	}
 
 	/** Forgets everything. What a request brings that is under way is of a read nobody knows any more. */

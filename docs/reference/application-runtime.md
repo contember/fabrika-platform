@@ -1601,6 +1601,7 @@ const live = connectLive({
 	refresh: async (again, due) =>
 		await store.readAgain({ alsoUnauthenticated: again, only: due }),
 	wipe: () => store.dropAll(),
+	drop: (key) => store.drop(key), // one answer that is over; without it such an end wipes everything
 })
 const list = await api.tasks.list(input, live.reading('tasks')) // any name the store gives what it shows
 await api.tasks.close({ id }, live.writing())
@@ -1611,7 +1612,7 @@ live.stop()
 
 `refresh` reads again what the page shows, of it only the keys for which `due(key)` is true, and answers whether all of it
 was answered; a rejection counts as not. A query without `reading` is read by the clock. `live.reading(key, { more: true })`
-is for the next page of a list under one key, and `drop(key)`, where the store has it, for one answer that ended. `wipe`
+is for the next page of a list under one key. `drop(key)` drops one answer that ended and asks for it again. `wipe`
 drops everything the page read, because the person may read none of it any more, and asks again for what it shows; the
 store must also drop the answer to a request it sent before. What `wipe` throws is reported as an uncaught error, and the
 connection goes on. A page that has a `FabrikaProvider` too gives it `live={false}`, or it holds two connections.
