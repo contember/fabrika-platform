@@ -375,7 +375,8 @@ class SurfaceReader {
 		const csp = value.entries.get('csp')
 		const services = section('services')
 		const rooms = section('rooms')
-		const online = section('online')
+		const online = value.entries.get('online')
+		const seers = online === undefined || !isSection('online', online) ? undefined : this.#attempt(() => strictFields(online, 'online', ['action'], []))
 		return {
 			...mounts,
 			files: files === undefined ? undefined : this.#each(files, (_, entry) => this.#files(entry, form)),
@@ -385,7 +386,7 @@ class SurfaceReader {
 			csp: csp === undefined ? undefined : (this.#attempt(() => cspDeclaration(csp)) ?? undefined),
 			services: services === undefined ? undefined : this.#each(services, (name, entry) => serviceOptions(name, entry)),
 			...(rooms === undefined ? {} : { rooms: this.#each(rooms, (name, entry) => this.#room(name, entry)) }),
-			...(online === undefined ? {} : { online: { action: text(online.get('action'), value, 'action') } }),
+			...(seers == null ? {} : { online: { action: text(seers.get('action'), value, 'action') } }),
 		}
 	}
 

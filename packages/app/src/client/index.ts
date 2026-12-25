@@ -30,5 +30,17 @@ export {
 } from './contract'
 export type { LiveState, LiveStatus } from './live'
 export { rememberSignInLocale } from './locale'
+export {
+	joinRoom,
+	type Online,
+	type OnlineView,
+	type PresenceOptions,
+	type Present,
+	type Room,
+	type RoomName,
+	roomOf,
+	type RoomView,
+	watchOnline,
+} from './presence'
 export { shareKey } from './share'
 export { type BounceOption, RpcError, type RpcFetch } from './transport'

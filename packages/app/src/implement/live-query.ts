@@ -6,8 +6,9 @@
 import type { CapabilityGrant, ContainerGrant } from '@fabrika/db/capability'
 import type { DataAccess, LiveAnswer, LiveChanges, ReadLog, SiteRead } from '@fabrika/db/framework'
 import type { LiveDeclaration } from '../contract/live'
-import type { LiveKeys } from '../live/grant'
+import type { LiveKeys, RoomGrant } from '../live/grant'
 import { LIVE_LIMITS, type LiveTicket } from '../live/protocol'
+import { ROOM_WIRE, type RoomTicket } from '../live/room-protocol'
 import { gainTopic } from '../live/telling'
 import { CapabilityRefusedError } from './capability'
 import { ServerFault } from './faults'
@@ -159,6 +160,26 @@ export class LiveAnswers {
 		if (left <= 0) return POLL
 		const signed = this.#parts.keys.sign({ principal, external, startedAt, until, topics: this.#parts.keys.topics([gain, ...topics]) })
 		return { grant: signed, for: left, ...(until === ends ? { ends: true } : {}), ...(gaps.length > 0 ? { poll: true } : {}) }
+	}
+
+	/**
+	 * What lets the page of `reader` into a room (ADR-0112), by the capability it was decided on: until the first relation
+	 * that rests on ends by itself. `null` where nobody would say that the access was taken away, or it is over already.
+	 */
+	async admission(
+		held: CapabilityGrant | null,
+		startedAt: number,
+		{ principal, external, holds, validUntil }: LiveReader,
+		{ room, name }: Pick<RoomGrant, 'room' | 'name'>,
+	): Promise<RoomTicket | null> {
+		const { changes, data, keys, standing } = this.#parts
+		if (!await changes.stoodSince(data.direct(), standing, startedAt)) return null
+		const question = { principal, at: startedAt, external, holds, held: held === null ? [] : [held], reads: [], declared: [], inside: [] }
+		const { endsAt, gaps } = await data.live(question, () => Promise.resolve(data.direct()))
+		if (gaps.length > 0) return null
+		const until = Math.min(startedAt + ROOM_WIRE.grantMs, validUntil, endsAt ?? Number.POSITIVE_INFINITY)
+		const left = until - Date.now()
+		return left <= 0 ? null : { room, grant: keys.admit({ principal, external, startedAt, until, room, name }), for: left }
 	}
 
 	/** `null` where the page may be granted nothing at all. */

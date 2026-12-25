@@ -41,6 +41,10 @@ class Hub implements LivePort {
 		for (const { principal, connection } of ends) this.removed.push([principal, connection])
 	}
 
+	visible(): Promise<readonly string[]> {
+		return Promise.resolve([])
+	}
+
 	publish(): Promise<void> {
 		return Promise.resolve()
 	}
@@ -50,7 +54,11 @@ const json = { 'Content-Type': 'application/json' }
 
 describe('what a site may close', () => {
 	const site = (hub: LivePort | null = new Hub(), check = () => {}) => {
-		const { context, send } = liveSite({ declared: true, dimensions: new Set(), hub, teller: null, answers: null }, "'api.people.remove'", check)
+		const { context, send } = liveSite(
+			{ declared: true, dimensions: new Set(), hub, teller: null, answers: null, rules: {} },
+			"'api.people.remove'",
+			check,
+		)
 		if (context.live === undefined) throw new Error('the site has no ctx.live')
 		return { live: context.live, send }
 	}
@@ -100,7 +108,9 @@ describe('what a site may close', () => {
 	})
 
 	test('nor without `realtime`, where a site has no such thing, nor after its request ended', () => {
-		expect(liveSite({ declared: false, dimensions: new Set(), hub: null, teller: null, answers: null }, "'api.people.remove'", () => {}).context)
+		expect(
+			liveSite({ declared: false, dimensions: new Set(), hub: null, teller: null, answers: null, rules: {} }, "'api.people.remove'", () => {}).context,
+		)
 			.toEqual({})
 		const ended = () => {
 			throw new CapabilityRefusedError('ended', 'the request ended')

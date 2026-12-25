@@ -21,7 +21,7 @@ export {
 	FabrikaApplication,
 	type ImplementationLoader,
 } from './cloudflare/application.js'
-export { FabrikaLiveObject, type LiveObjectSocket, type LiveObjectState } from './cloudflare/live.js'
+export { FabrikaLiveObject, liveObjectOf, type LiveObjectSocket, type LiveObjectState } from './cloudflare/live.js'
 export { serviceClasses, type ServiceContainer, type ServiceState } from './cloudflare/service.js'
 
 /** Minimal structural view of a Workers `ExecutionContext`. */

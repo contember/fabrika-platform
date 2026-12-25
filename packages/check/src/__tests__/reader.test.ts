@@ -196,6 +196,8 @@ export const contract = defineServiceContract('vozka', (s) => ({ mcp: s.oauth('/
 		expect(read(", showToExternal: 'active'").rooms).toEqual(JSON.parse(JSON.stringify({ note: { ...room, showToExternal: 'active' } })))
 		expect(() => read(", showToExternal: 'always'")).toThrow("showToExternal is 'always'")
 		expect(() => read(', shows: true')).toThrow("'shows' is not a field of room 'note'")
+		expect(() => readContractSource(application(edited("health: c.health('/healthz'),", "online: { action: 'notes.read', all: true },"))))
+			.toThrow("'all' is not a field of online")
 		// A mount of that name was one before there were rooms.
 		const mounted = readContractSource(application(edited("health: c.health('/healthz'),", "rooms: c.health('/healthz'),")))
 		expect([Object.keys(mounted.mounts).includes('rooms'), mounted.rooms]).toEqual([true, undefined])

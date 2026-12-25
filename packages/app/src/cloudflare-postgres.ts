@@ -39,7 +39,7 @@ export { HYPERDRIVE_CLIENT_MAX } from '@fabrika/db/hyperdrive'
 export { markProductionProcess } from '@fabrika/db/production'
 export type { CloudflareExecutionContext, CloudflareScheduledController, ContractWorker } from './cloudflare.js'
 export type { ImplementationLoader } from './cloudflare/application.js'
-export { FabrikaLiveObject, type LiveObjectSocket, type LiveObjectState } from './cloudflare/live.js'
+export { FabrikaLiveObject, liveObjectOf, type LiveObjectSocket, type LiveObjectState } from './cloudflare/live.js'
 export {
 	connectHyperdrive,
 	POSTGRES_ALARM_REFRESH_MS,

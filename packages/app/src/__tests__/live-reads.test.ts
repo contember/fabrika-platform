@@ -158,6 +158,7 @@ class World {
 			keys,
 			now: () => this.clock.time,
 			release: 'v1',
+			rules: () => null,
 		})
 		return hub
 	}
@@ -195,6 +196,7 @@ class World {
 					if (link.connection === null) throw new Error('not accepted yet')
 					return link.connection
 				},
+				heardAt: () => null,
 				keep: (connection) => {
 					link.connection = connection
 				},

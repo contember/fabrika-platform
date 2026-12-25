@@ -8,7 +8,10 @@ import { bindingLive, FabrikaLiveObject, type LiveObjectSocket, type LiveObjectS
 import type { LiveCaller } from '../live/hub'
 import type { LivePort } from '../live/port'
 import { LIVE_CLOSE, LIVE_LIMITS, parseServerFrame } from '../live/protocol'
+import type { RoomRules } from '../live/rooms'
 import { caller, grantOf, keys, liveKey } from './fixtures/live-pages'
+import { RULES } from './fixtures/live-room-rules'
+import { roomOf, ticketOf } from './fixtures/live-rooms'
 
 class ObjectSide implements LiveObjectSocket {
 	readyState = 1
@@ -67,6 +70,10 @@ class State implements LiveObjectState {
 
 	setWebSocketAutoResponse(): void {}
 
+	getWebSocketAutoResponseTimestamp(): Date | null {
+		return null
+	}
+
 	blockConcurrencyWhile<T>(callback: () => Promise<T>): Promise<T> {
 		return callback()
 	}
@@ -97,9 +104,9 @@ afterEach(() => {
 })
 
 /** An environment whose Worker reaches the object; `sleep` drops its memory and nothing else. */
-async function environment() {
+async function environment(rules: RoomRules | null = null) {
 	const state = new State()
-	let object = new FabrikaLiveObject(state, ENV)
+	let object = new FabrikaLiveObject(state, ENV, rules)
 	await Promise.resolve()
 	let calls = 0
 	const env = {
@@ -124,7 +131,7 @@ async function environment() {
 		env,
 		open: (port: LivePort, person: string) => opened(port, env, caller(person)),
 		async sleep() {
-			object = new FabrikaLiveObject(state, ENV)
+			object = new FabrikaLiveObject(state, ENV, rules)
 			await Promise.resolve()
 		},
 	}
@@ -211,6 +218,26 @@ describe('the object', () => {
 		} finally {
 			log.mockRestore()
 		}
+	})
+
+	test('tells whom a closed page left alone in a room, and knows who is there and who looks after it slept', async () => {
+		const place = await environment(RULES)
+		const pages: ObjectSide[] = []
+		for (const person of ['ann', 'bob']) {
+			const { socket } = await place.open(place.live, person)
+			for (const frame of [{ type: 'page', visible: true }, { type: 'room', op: 'join', room: roomOf('1'), grant: ticketOf(person) }]) {
+				place.object().webSocketMessage(socket, JSON.stringify(frame))
+			}
+			pages.push(socket)
+		}
+		const [ann, bob] = pages
+		if (ann === undefined || bob === undefined) throw new Error('no pages')
+		await place.sleep()
+		expect(await place.live.visible(['ann', 'bob', 'cyd'])).toEqual(['ann', 'bob'])
+		expect(JSON.parse(ann.frames.at(-1) ?? '')).toMatchObject({ type: 'room', op: 'state', others: [{ principal: 'bob' }] })
+		place.object().webSocketClose(bob)
+		expect(JSON.parse(ann.frames.at(-1) ?? '')).toMatchObject({ type: 'room', op: 'state', others: [] })
+		expect(await place.live.visible(['ann', 'bob'])).toEqual(['ann'])
 	})
 
 	test('a page that says goodbye is answered, and told nothing more', async () => {

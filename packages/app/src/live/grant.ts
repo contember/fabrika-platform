@@ -17,6 +17,29 @@ export interface LiveGrant {
 	readonly topics: readonly string[]
 }
 
+/** What lets a page into one room (ADR-0112): who, where, since when they were being decided, and until when they may stay. */
+export interface RoomGrant {
+	readonly principal: string
+	readonly external: boolean
+	/** Epoch milliseconds: before the check of the person's access began. */
+	readonly startedAt: number
+	/** Epoch milliseconds: the end of the grant, or of the first permission it relies on. */
+	readonly until: number
+	/** The room's id. */
+	readonly room: string
+	/** The room of the contract; `null` for who is online. */
+	readonly name: string | null
+}
+
+const roomGrantSchema = z.object({
+	principal: z.string(),
+	external: z.boolean(),
+	startedAt: z.number(),
+	until: z.number(),
+	room: z.string(),
+	name: z.string().nullable(),
+})
+
 /** 32 random bytes, base64url without padding. */
 const KEY = /^[A-Za-z0-9_-]{43}$/
 const TOPIC_BYTES = 8
@@ -98,6 +121,18 @@ export class LiveKeys {
 		return this.#decrypted('line', sealed.split('.'))
 	}
 
+	/** A grant of a room, which the page can neither read nor use for anything else. */
+	admit(grant: RoomGrant): string {
+		return encrypted(this.#current(), 'room', JSON.stringify(grant))
+	}
+
+	/** The grant of a room in `text`, or `null` for anything this environment did not grant. */
+	admitted(text: string): RoomGrant | null {
+		const opened = this.#decrypted('room', [text])
+		const grant = opened === null ? null : roomGrantSchema.safeParse(JSON.parse(opened))
+		return grant?.success === true ? grant.data : null
+	}
+
 	/** `text` for a page to bring back. It looks different each time, so a page cannot tell whether two of them say the same. */
 	hide(text: string): string {
 		return encrypted(this.#current(), 'page', text)
@@ -136,8 +171,8 @@ function fingerprints(key: Buffer, names: Iterable<string>): string[] {
 	return [...names].map((name) => createHmac('sha256', key).update(`topic\0${name}`).digest().subarray(0, TOPIC_BYTES).toString('base64url'))
 }
 
-/** Whom a sealed text is for: what one was given is nothing to the other. */
-type Purpose = 'line' | 'page'
+/** What a sealed text is for: what was sealed for one is nothing to another. */
+type Purpose = 'line' | 'page' | 'room'
 
 const sealKey = (key: Buffer, purpose: Purpose): Buffer => createHmac('sha256', key).update(purpose).digest()
 

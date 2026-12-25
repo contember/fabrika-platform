@@ -8,6 +8,7 @@ import { z } from 'zod/v4'
 import type { LiveKeys } from './grant'
 import { randomId } from './log'
 import { callerSchema, changeSchema, endsSchema, LIVE_TELL_MS } from './port'
+import { presentSchema } from './rooms'
 
 /** One client of the medium, which comes back by itself after a connection of its was lost. */
 export interface Channel {
@@ -32,6 +33,14 @@ const messageSchema = z.discriminatedUnion('kind', [
 	z.object({ kind: z.literal('renew'), call: z.string(), connection: z.string(), caller: callerSchema }),
 	/** The renewal `call` found its connection. */
 	z.object({ kind: z.literal('renewed'), call: z.string() }),
+	/** The sender hears the others from now on, and knows of nobody in their rooms (ADR-0112). */
+	z.object({ kind: z.literal('began') }),
+	/** Who of `room` is at the sender now, all of them. */
+	z.object({ kind: z.literal('room'), room: z.string(), present: z.array(presentSchema) }),
+	/** Who of these looks at a page of the application? */
+	z.object({ kind: z.literal('look'), call: z.string(), principals: z.array(z.string()) }),
+	/** Those who do at the sender, which knows of `places` processes with itself. */
+	z.object({ kind: z.literal('looking'), call: z.string(), principals: z.array(z.string()), places: z.number() }),
 ])
 export type LineMessage = z.output<typeof messageSchema>
 
@@ -53,7 +62,9 @@ export interface LineOptions {
 	readonly open: OpenChannel
 	readonly keys: LiveKeys
 	/** A message of another process, or a change that this one told: both come in the one order in which all hear them. */
-	receive(message: LineMessage): void
+	receive(message: LineMessage, from: string): void
+	/** Another process is still there. */
+	beat?(from: string): void
 	/** Every message of others is received from now on. */
 	heard(): void
 	/** Messages of others may have been missed from now on, until `heard` again. */
@@ -235,7 +246,8 @@ export class LiveLine {
 		const message = envelope.success ? messageSchema.safeParse(envelope.data.message) : null
 		if (!envelope.success || message === null || !message.success) return
 		if (envelope.data.from !== this.#id || message.data.kind === 'changed') {
-			if (message.data.kind !== 'beat') this.#options.receive(message.data)
+			if (message.data.kind === 'beat') this.#options.beat?.(envelope.data.from)
+			else this.#options.receive(message.data, envelope.data.from)
 			return
 		}
 		if (message.data.kind === 'beat' && message.data.beat === this.#awaited) {

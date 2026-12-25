@@ -32,6 +32,8 @@ export interface PageConnection {
 	readonly reading: (key: string, options?: { readonly more?: boolean }) => CallOptions
 	/** What a mutation takes as its options, so the page does not read once more what the store reads after it anyway. */
 	readonly writing: () => CallOptions
+	/** What `joinRoom` and `watchOnline` take the connection by (ADR-0112). */
+	readonly line: LiveClient
 	/** Ends the connection and the clock for good. What the page shows stays. */
 	readonly stop: () => void
 }
@@ -108,6 +110,7 @@ export function connectLive(options: ConnectLiveOptions): PageConnection {
 		subscribe: (listener) => client.subscribe(listener),
 		reading: (key, read) => client.reading(key, read?.more),
 		writing: () => client.writing(),
+		line: client,
 		stop() {
 			cancel()
 			client.stop()

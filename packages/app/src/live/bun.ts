@@ -5,8 +5,9 @@ import type { LiveKeys } from './grant'
 import { type HubSocket, type LiveCaller, type LiveChange, type LiveConnection, type LiveEnd, LiveHub } from './hub'
 import { type LineMessage, LiveLine, type OpenChannel } from './line'
 import { MemoryChangeLog, randomId } from './log'
-import { type LivePort, liveUnavailable } from './port'
+import { LIVE_LOOK_MS, type LivePort, liveUnavailable } from './port'
 import { LIVE_LIMITS, LIVE_PING, LIVE_PONG } from './protocol'
+import { PLACE_SILENT_MS, type Present, type RoomRules } from './rooms'
 
 /** What the handshake was admitted as, and the connection it became. */
 export interface LiveSocketData {
@@ -26,6 +27,8 @@ export interface BunLiveOptions {
 
 /** How long a renewal waits for the process that holds the connection. */
 const RENEWED_ELSEWHERE_MS = 2_000
+/** How long a process that stops takes to say that nobody is there any more. */
+const LEAVE_MS = 1_000
 /** What a socket may lag behind before it is closed: a page that does not read is not one to keep news for. */
 const BACKPRESSURE_BYTES = 1024 * 1024
 /** Above the page's ping interval; Bun closes a socket that was silent for longer. */
@@ -35,6 +38,8 @@ class BunSocket implements HubSocket {
 	readonly #ws: Bun.ServerWebSocket<LiveSocketData>
 	readonly #closed: (socket: BunSocket) => void
 	#connection: LiveConnection
+	/** When the page last pinged. */
+	pingedAt: number | null = null
 
 	constructor(ws: Bun.ServerWebSocket<LiveSocketData>, connection: LiveConnection, closed: (socket: BunSocket) => void) {
 		this.#ws = ws
@@ -52,6 +57,10 @@ class BunSocket implements HubSocket {
 
 	keep(connection: LiveConnection): void {
 		this.#connection = connection
+	}
+
+	heardAt(): number | null {
+		return this.pingedAt
 	}
 
 	send(text: string): void {
@@ -73,6 +82,15 @@ export class BunLive implements LivePort {
 	readonly #upgraded = new WeakSet<Request>()
 	readonly #renewals = new Map<string, () => void>()
 	readonly #held: () => Request | undefined
+	#rules: RoomRules | null = null
+	/** Settles once this process hears the others. */
+	#hears = Promise.withResolvers<void>()
+	/** The other processes, by when each was last heard. */
+	readonly #places = new Map<string, number>()
+	readonly #looks = new Map<string, (place: string, principals: readonly string[], places: number) => void>()
+	/** What is to be said of rooms, a room only as it is by the time it is said. */
+	readonly #unsaid = new Map<string, LineMessage>()
+	#saying: Promise<void> | null = null
 	/** From when on this process knows what the application ended: since it started, and since it hears the others. */
 	#knowsSince = Date.now()
 	#log = new MemoryChangeLog(this.#knowsSince)
@@ -97,17 +115,30 @@ export class BunLive implements LivePort {
 			keys,
 			now: () => Date.now(),
 			release: options.release,
+			rules: () => this.#rules,
+			...(channel === null ? {} : { told: (room, present) => this.#tellRoom(room, present) }),
 		})
 		this.#line = channel === null ? null : new LiveLine({
 			open: channel,
 			keys,
-			receive: (message) => this.#heard(message),
+			beat: (from) => {
+				this.#places.set(from, Date.now())
+				this.#hub.beat(from)
+			},
+			receive: (message, from) => this.#heard(message, from),
 			heard: () => {
 				// What the others said before is in no memory here, so this one must not vouch for having told it.
 				this.#knowsSince = Date.now()
 				this.#log = new MemoryChangeLog(this.#knowsSince)
+				this.#hears.resolve()
+				if (this.#rules === null) return
+				this.#hub.began(null)
+				this.#say({ kind: 'began' })
 			},
-			lost: () => this.#hub.restart(),
+			lost: () => {
+				this.#hears = Promise.withResolvers<void>()
+				this.#hub.restart()
+			},
 		})
 	}
 
@@ -131,7 +162,7 @@ export class BunLive implements LivePort {
 		open: (ws) => {
 			const { caller, protocol } = ws.data
 			this.#hub.open(caller, protocol, (connection) => {
-				const socket = new BunSocket(ws, connection, (closed) => this.#gone(closed))
+				const socket = new BunSocket(ws, connection, (closed) => this.#sockets.delete(closed.connection().id))
 				ws.data.socket = socket
 				this.#sockets.set(connection.id, socket)
 				return socket
@@ -140,6 +171,7 @@ export class BunLive implements LivePort {
 		message: (ws, data) => {
 			if (data === LIVE_PING) {
 				ws.send(LIVE_PONG)
+				if (ws.data.socket !== null) ws.data.socket.pingedAt = Date.now()
 				return
 			}
 			const { socket } = ws.data
@@ -147,7 +179,9 @@ export class BunLive implements LivePort {
 			if (socket !== null && this.#sockets.has(socket.connection().id)) this.#hub.message(socket, data)
 		},
 		close: (ws) => {
-			if (ws.data.socket !== null) this.#gone(ws.data.socket)
+			const { socket } = ws.data
+			// One that the hub ended is out of its sight already.
+			if (socket !== null && this.#sockets.delete(socket.connection().id)) this.#hub.closed(socket.connection())
 		},
 	}
 
@@ -200,6 +234,69 @@ export class BunLive implements LivePort {
 		else await this.#line.send({ kind: 'changed', change: { ids: [...change.ids], topics: [...change.topics], at: change.at, origin: change.origin } })
 	}
 
+	present(rules: RoomRules): void {
+		this.#rules = rules
+	}
+
+	/**
+	 * Who looks at the application, here and in the other processes. Each answers with how many of them it knows, so this
+	 * is over once that many did, or once everybody was found; else after `LIVE_LOOK_MS` with those who were.
+	 */
+	async visible(principals: readonly string[]): Promise<readonly string[]> {
+		const found = new Set(this.#hub.visible(principals))
+		const line = this.#line
+		if (line === null || found.size === principals.length) return [...found]
+		const call = randomId()
+		const { promise: over, resolve } = Promise.withResolvers<void>()
+		const timer = setTimeout(resolve, LIVE_LOOK_MS)
+		const answered = new Set<string>()
+		let expected = this.#known().length
+		this.#looks.set(call, (place, theirs, places) => {
+			answered.add(place)
+			expected = Math.max(expected, places - 1)
+			for (const principal of theirs) if (principals.includes(principal)) found.add(principal)
+			if (answered.size >= expected || found.size === principals.length) resolve()
+		})
+		// A job's process does not listen before it has something to hear.
+		if (this.#server === null) line.start()
+		void this.#hears.promise.then(() => line.send({ kind: 'look', call, principals: [...principals] })).catch(() => resolve())
+		try {
+			await over
+		} finally {
+			clearTimeout(timer)
+			this.#looks.delete(call)
+		}
+		return [...found]
+	}
+
+	#known(): string[] {
+		for (const [place, at] of this.#places) if (at + PLACE_SILENT_MS <= Date.now()) this.#places.delete(place)
+		return [...this.#places.keys()]
+	}
+
+	#tellRoom(room: string, present: readonly Present[]): void {
+		this.#say({ kind: 'room', room, present: [...present] })
+	}
+
+	/** One after the other, so that nobody hears of a room as it was after they heard how it is. */
+	#say(message: LineMessage): void {
+		const key = message.kind === 'room' ? message.room : ''
+		this.#unsaid.delete(key)
+		this.#unsaid.set(key, message)
+		this.#saying ??= this.#sayAll().finally(() => {
+			this.#saying = null
+		})
+	}
+
+	async #sayAll(): Promise<void> {
+		for (let next = this.#unsaid.entries().next(); !next.done; next = this.#unsaid.entries().next()) {
+			const [key, message] = next.value
+			this.#unsaid.delete(key)
+			// A line that does not carry ends every connection here, and what it did not take is told anew when it does.
+			await this.#line?.send(message).catch(() => undefined)
+		}
+	}
+
 	/** Sends every page to another process, or to this one's successor, and takes none any more. */
 	release(): void {
 		this.#stopped = true
@@ -210,10 +307,12 @@ export class BunLive implements LivePort {
 	/** Leaves the line too: nothing is told to the others from now on. */
 	async stop(): Promise<void> {
 		this.release()
+		// The others need not wait until they miss this process.
+		if (this.#saying !== null) await Promise.race([this.#saying, Bun.sleep(LEAVE_MS)])
 		await this.#line?.close()
 	}
 
-	#heard(message: LineMessage): void {
+	#heard(message: LineMessage, from: string): void {
 		switch (message.kind) {
 			case 'changed':
 				this.#hub.publish(message.change)
@@ -230,13 +329,22 @@ export class BunLive implements LivePort {
 			case 'renewed':
 				this.#renewals.get(message.call)?.()
 				return
+			case 'began':
+				this.#places.set(from, Date.now())
+				this.#hub.began(from)
+				return
+			case 'room':
+				this.#hub.elsewhere(from, message.room, message.present)
+				return
+			case 'look':
+				// Unheard, whoever asked does without.
+				this.#line?.send({ kind: 'looking', call: message.call, principals: this.#hub.visible(message.principals), places: this.#known().length + 1 })
+					.catch(() => undefined)
+				return
+			case 'looking':
+				this.#looks.get(message.call)?.(from, message.principals, message.places)
+				return
 		}
-	}
-
-	#gone(socket: BunSocket): void {
-		const { id } = socket.connection()
-		this.#sockets.delete(id)
-		this.#hub.closed(id)
 	}
 
 	#wakeAt(at: number): void {

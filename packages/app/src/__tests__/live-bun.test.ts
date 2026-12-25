@@ -15,6 +15,7 @@ import { BunLive, type LiveSocketData } from '../live/bun'
 import { LiveKeys } from '../live/grant'
 import { type Channel, type LineMessage, type LineOptions, LiveLine, type OpenChannel } from '../live/line'
 import { LIVE_CLOSE, LIVE_LIMITS } from '../live/protocol'
+import type { RoomRules } from '../live/rooms'
 import {
 	endpointHeaderFor,
 	frameworkEnvFor,
@@ -42,6 +43,8 @@ import {
 	Page,
 	until,
 } from './fixtures/live-pages'
+import { RULES } from './fixtures/live-room-rules'
+import { join as enter, present, say, sees, shown } from './fixtures/live-rooms'
 import { freePort } from './workerd-server'
 
 const url = process.env['FABRIKA_TEST_POSTGRES_URL'] ?? ''
@@ -49,8 +52,9 @@ const url = process.env['FABRIKA_TEST_POSTGRES_URL'] ?? ''
 afterEach(cleaned)
 
 /** A process: a server whose handshakes are admitted as the person their address names. */
-function processOf(channel: OpenChannel | null, held = keys, askedAt?: () => number) {
+function processOf(channel: OpenChannel | null, held = keys, askedAt?: () => number, rules?: RoomRules) {
 	const live = new BunLive({ keys: held, release: 'v1', channel })
+	if (rules !== undefined) live.present(rules)
 	const server = Bun.serve<LiveSocketData>({
 		// Named, or the port may be one that another program holds on this address, which would answer the pages.
 		hostname: '127.0.0.1',
@@ -213,6 +217,29 @@ describe('a process', () => {
 	})
 })
 
+describe('rooms of one process', () => {
+	test('a page that closes is gone within a second, and nobody is asked who looks where nobody else runs', async () => {
+		const { live, origin } = processOf(null, keys, undefined, RULES)
+		const [ann, bob] = [await present(origin, 'ann'), await present(origin, 'bob')]
+		await sees(ann, ['bob'])
+		enter(bob, 'bob', '2')
+		expect([...await live.visible(['ann', 'bob', 'cyd'])].sort()).toEqual(['ann', 'bob'])
+		bob.socket.close()
+		await sees(ann, [], 1_000)
+		expect(await live.visible(['ann', 'bob'])).toEqual(['ann'])
+	}, 20_000)
+
+	test('a job asks a medium that says nothing for a second and no longer', async () => {
+		const wire = new Wire()
+		wire.silent = true
+		const job = new BunLive({ keys, release: null, channel: wire.open })
+		after(() => job.stop())
+		const asked = Date.now()
+		expect(await job.visible(['ann'])).toEqual([])
+		expect(Date.now() - asked).toBeLessThan(1_500)
+	})
+})
+
 describe('an end, where another process holds the page', () => {
 	test('a process that the line brings everything late tells of no change after an end, whoever told the two', async () => {
 		const wire = new Wire()
@@ -327,6 +354,49 @@ for (const [name, medium] of media) {
 			expect([page.closed, other.closed]).toEqual([LIVE_CLOSE.removed, null])
 			expect([opened.size, listened.size, open.size]).toEqual([1, 0, 0])
 		}, 15_000)
+
+		test('people in one room see each other wherever each of them is, and whoever closes the page or loses the process is gone', async () => {
+			const open = medium()
+			const roomy = () => processOf(open, keys, undefined, RULES)
+			const [a, b] = [roomy(), roomy()]
+			const [ann, bob] = [await present(a.origin, 'ann'), await present(b.origin, 'bob')]
+			await sees(ann, ['bob'])
+			await sees(bob, ['ann'])
+			// The last word is the one that stays, however close they follow.
+			for (let n = 0; n < 5; n++) say(bob, { typing: n % 2 === 0, at: `line ${n}` })
+			await until(() => JSON.stringify(shown(ann)?.[0]?.state) === JSON.stringify({ typing: true, at: 'line 4' }))
+			// One that hears the others only from now on is told who is there already.
+			const c = roomy()
+			const cyd = await present(c.origin, 'cyd')
+			await sees(cyd, ['ann', 'bob'])
+			const closed = Date.now()
+			bob.socket.close()
+			await sees(ann, ['cyd'])
+			await sees(cyd, ['ann'])
+			expect(Date.now() - closed).toBeLessThan(1_000)
+			await c.live.stop()
+			await sees(ann, [], 1_000)
+		}, 30_000)
+
+		test('who looks at a page is known in every process, and in one that serves none, within a second', async () => {
+			const open = medium()
+			const roomy = () => processOf(open, keys, undefined, RULES)
+			const [a, b] = [roomy(), roomy()]
+			await present(a.origin, 'ann')
+			const bob = await present(b.origin, 'bob')
+			await listening(b.origin, 'cyd', ['a'])
+			const job = new BunLive({ keys, release: null, channel: open })
+			job.present(RULES)
+			after(() => job.stop())
+			for (const live of [a.live, job]) {
+				expect([...await live.visible(['ann', 'bob', 'cyd', 'dan'])].sort()).toEqual(['ann', 'bob'])
+			}
+			bob.send({ type: 'page', visible: false })
+			await bob.settled()
+			const asked = Date.now()
+			expect(await a.live.visible(['bob'])).toEqual([])
+			expect(Date.now() - asked).toBeLessThan(1_500)
+		}, 30_000)
 
 		test('a change of more topics than one message holds arrives whole', async () => {
 			const open = medium()

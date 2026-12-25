@@ -259,7 +259,7 @@ const LIVE_ROWS: readonly EndpointRow[] = Object.freeze([
 		output: null,
 	},
 ])
-const LIVE_JOIN_ROW = Object.freeze(liveMutation(LIVE_JOIN_ROW_ID, 'join', LIVE_JOIN_PATH))
+const liveJoinRow = () => Object.freeze(liveMutation(LIVE_JOIN_ROW_ID, 'join', LIVE_JOIN_PATH))
 
 /** Whether people of the contract may see each other (ADR-0112): it declares a room, or who is online. */
 export const showsPeople = ({ rooms, online }: Pick<ContractArtifact, 'rooms' | 'online'>): boolean => rooms !== undefined || online !== undefined
@@ -270,7 +270,7 @@ export const showsPeople = ({ rooms, online }: Pick<ContractArtifact, 'rooms' | 
  * and whom they see by room.
  */
 export const liveRows = (contract: Pick<ContractArtifact, 'rooms' | 'online'>): readonly EndpointRow[] =>
-	showsPeople(contract) ? [LIVE_JOIN_ROW, ...LIVE_ROWS] : LIVE_ROWS
+	showsPeople(contract) ? [liveJoinRow(), ...LIVE_ROWS] : LIVE_ROWS
 
 export function challengePath(action: string): string {
 	return `${CHALLENGE_PREFIX}/${action}`
