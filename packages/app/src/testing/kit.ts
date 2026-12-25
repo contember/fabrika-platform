@@ -51,6 +51,8 @@ import {
 import type { Database } from '@fabrika/db'
 import { frameworkTablesOf, isScopedDatabase, type LeaseFence } from '@fabrika/db/framework'
 import { refuseInProduction } from '@fabrika/db/production'
+import { contractLiveTables } from '@fabrika/db/tables'
+import { testLiveTriggers } from '@fabrika/db/testing-live'
 import { MemoryEmailSender } from '@fabrika/email/memory'
 import type { FileObjectStore } from '@fabrika/platform'
 import { type IamGateway, REQUEST_ID_HEADER, stripFabrikaCookies } from '@fabrika/proxy-core'
@@ -994,6 +996,11 @@ export function bootTestKit<C extends AnyContract>(
 		},
 	}
 
+	// What a deploy puts in place for `realtime`, before the kit's first call: without it, no page would hear of a change.
+	const triggers = artifact.realtime !== true || options.database === undefined
+		? null
+		: testLiveTriggers(options.database, contractLiveTables(artifact))
+	triggers?.catch(() => {})
 	// The requests, job runs and due-job runs still running: a takeover waits for them, since they read the binding it moves.
 	const running = new Set<Promise<void>>()
 	let retired = false
@@ -1004,7 +1011,7 @@ export function bootTestKit<C extends AnyContract>(
 				new Error(`this test kit of '${name}' was replaced by a later testKit of the same application in this process; use that one`),
 			)
 		}
-		const result = work()
+		const result = triggers === null ? work() : triggers.then(work)
 		const settled = result.then(() => undefined, () => undefined)
 		running.add(settled)
 		void settled.then(() => running.delete(settled))

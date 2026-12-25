@@ -27,6 +27,7 @@ import { FILES_TABLE, FRAMEWORK_MIGRATION_BUNDLE, FRAMEWORK_MIGRATIONS } from '.
 import { openPostgres, type PostgresOptions } from './postgres'
 import { refuseInProduction } from './production'
 import type { TableProbe } from './store'
+import { takesLiveTriggers } from './testing-live'
 import {
 	type CheckConstraint,
 	checkLimit,
@@ -702,18 +703,23 @@ async function openTestDatabase(url: string, directory: string, live: LiveTables
 	const appId = `test-${randomHex()}${randomHex()}`
 	const schema = applicationSchema(appId)
 	// The framework's tables first, as `fabrika db migrate` applies them: a job's lease and a webhook's bindings live there.
-	const migrations = definePostgresApplicationMigrations({
-		appId,
-		directory,
-		framework: { bundle: FRAMEWORK_MIGRATION_BUNDLE, migrations: FRAMEWORK_MIGRATIONS },
-		...(live === undefined ? {} : { liveTriggers: { functions: postgresLiveTriggers(schema, live) } }),
-	})
+	const migrationsWith = (live: LiveTables | undefined) =>
+		definePostgresApplicationMigrations({
+			appId,
+			directory,
+			framework: { bundle: FRAMEWORK_MIGRATION_BUNDLE, migrations: FRAMEWORK_MIGRATIONS },
+			...(live === undefined ? {} : { liveTriggers: { functions: postgresLiveTriggers(schema, live) } }),
+		})
+	const migrations = migrationsWith(live)
 	const runtimeUrl = applicationRuntimeUrl(url, appId)
 	const admin = new SQL({ url, adapter: 'postgres', max: 1, prepare: false })
 	// The seeder's writes fire the application's triggers, which name its tables without the schema: it connects with the
 	// schema as its search_path, as the data layer and the migration runner do, so a trigger resolves names as at runtime.
 	const seeder = new SQL({ url: runtimeUrl, adapter: 'postgres', max: 1, prepare: false, connection: { search_path: schema } })
 	const database = openRuntimeDatabase(runtimeUrl, schema)
+	takesLiveTriggers(database, async (live) => {
+		await migrationsWith(live).migrate(url)
+	})
 	let lock: ReservedSQL | undefined
 	try {
 		lock = await admin.reserve()

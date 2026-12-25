@@ -264,7 +264,7 @@ describe.skipIf(!hasPostgres)('fabrika db against real Postgres', () => {
 		])
 	})
 
-	test('migrate keeps the live triggers of the contract, and leaves them where the contract does not read (ADR-0106)', async () => {
+	test('migrate keeps the live triggers of the contract, and migrates no release whose contract does not read (ADR-0106)', async () => {
 		const { root, source, schema } = application()
 		cpSync(join(import.meta.dir, 'fixtures', 'dev-app'), root, { recursive: true })
 		const edit = (path: string, from: string, to: string): void => {
@@ -297,8 +297,14 @@ describe.skipIf(!hasPostgres)('fabrika db against real Postgres', () => {
 
 		edit('src/db/tables.ts', "insert: ['title'", "insert: ['subtitle', 'title'")
 		expect(await run(root, 'migrate', [], { source })).toBe(
-			'db migrate: the table policies do not read, so the live triggers stay as they are; run fabrika-check\nmigrations: already up to date\n',
+			'db migrate: the table policies do not read, so the live triggers are not brought to the contract; run it again once fabrika-check passes\nmigrations: already up to date\n',
 		)
+		// A release is not migrated at all: the file would take the triggers of the one that serves with it.
+		writeMigration(root, '20990101000000_front.sql', 'ALTER TABLE cards DROP COLUMN title')
+		expect(await failure(run(root, 'migrate', [], { source: { ...source, FABRIKA_RELEASE: 'r1' } }))).toBe(
+			'db migrate: the table policies of this release do not read, so its live triggers are not known; run fabrika-check',
+		)
+		rmSync(join(root, 'db/migrations/20990101000000_front.sql'))
 		expect(await triggers()).toEqual(kept)
 
 		edit('src/db/tables.ts', "insert: ['subtitle', 'title'", "insert: ['title'")

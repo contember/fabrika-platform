@@ -94,6 +94,11 @@
 			"types": "./src/codegen.ts",
 			"default": "./src/codegen.ts"
 		},
+		"./testing-live": {
+			"bun": "./src/testing-live.ts",
+			"types": "./src/testing-live.ts",
+			"default": "./src/testing-live.ts"
+		},
 		"./testing": {
 			"bun": "./src/testing.ts",
 			"types": "./src/testing.ts",

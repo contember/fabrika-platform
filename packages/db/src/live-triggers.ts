@@ -228,6 +228,16 @@ function tableDiffers(stream: LiveStreamArtifact): string {
 	return `exists ((${rows('o')} except all ${rows('n')}) union all (${rows('n')} except all ${rows('o')}))`
 }
 
+/**
+ * Which row of `n` a row of `o` became. A key may be unique only within the node that holds the row, so the nodes count
+ * too: a row that moved pairs with none, and is told as one that went there and came here.
+ */
+const sameRow = (live: LiveTableArtifact, key: string): string =>
+	[
+		`n.${quoted(key)} = o.${quoted(key)}`,
+		...live.nodes.filter(({ column }) => column !== key).map(({ column }) => `n.${quoted(column)} is not distinct from o.${quoted(column)}`),
+	].join(' and ')
+
 function postgresFunction(schema: string, table: string, live: LiveTableArtifact): LiveTriggerFunction {
 	const changes = `${quoted(schema)}.${LIVE_CHANGES_TABLE}`
 	const transaction = 'pg_catalog.pg_current_xact_id()'
@@ -247,7 +257,7 @@ function postgresFunction(schema: string, table: string, live: LiveTableArtifact
 		)
 		: write(
 			changedRowTopics('postgres', live, streams, 'o', 'n', 'few'),
-			`${LIVE_OLD_ROWS} o full join ${LIVE_NEW_ROWS} n on n.${quoted(live.key)} = o.${quoted(live.key)}
+			`${LIVE_OLD_ROWS} o full join ${LIVE_NEW_ROWS} n on ${sameRow(live, live.key)}
 	cross join lateral ${answers} cross join `,
 		)
 	const marks = live.streams.some((stream) => stream.readers !== null)
@@ -295,8 +305,8 @@ export function sqliteLiveTriggers(tables: LiveTables): readonly SqliteLiveTrigg
 	from ${from}${numbers(topics.length)} k) t
 	where t.topic is not null
 	on conflict do nothing;`
-	// A trigger sees one row here and never the statement, so what the table holds, the transaction's own, stands for its size.
-	const few = `(select count(*) from (select 1 from ${LIVE_CHANGES_TABLE} limit ${LIVE_MARKS.topics})) < ${LIVE_MARKS.topics}`
+	// A trigger sees one row here and never the statement, so what the transaction has told so far stands for its size.
+	const few = `(select count(*) from (select 1 from ${LIVE_CHANGES_TABLE} where batch is null limit ${LIVE_MARKS.topics})) < ${LIVE_MARKS.topics}`
 	return Object.entries(tables).flatMap(([table, live]) => {
 		const reads = readsOf(live)
 		const { answers, streams } = askedOf('sqlite', live, 'old', 'new')

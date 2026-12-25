@@ -27,7 +27,8 @@ export interface Told {
 
 /**
  * Takes the marks out of `written`. A stream that `tables` does not have is another release's: its pages ask by the clock.
- * A transaction that marked more than `LIVE_MARKS.rows` rows for one view is an import, and nobody is asked about it.
+ * A transaction that marked more than `LIVE_MARKS.rows` rows for one view, or told more than `LIVE_MARKS.topics` topics
+ * once it was done, is an import, and nobody is asked about it.
  */
 export function toldOf(tables: LiveTables, written: readonly string[]): Told {
 	const streams = new Map(Object.entries(tables).flatMap(([table, live]) => live.streams.map((stream) => [stream.name, { table, stream }] as const)))
@@ -51,7 +52,9 @@ export function toldOf(tables: LiveTables, written: readonly string[]): Told {
 	}
 	return {
 		topics,
-		marked: [...views.values()].filter(({ rows }) => rows.size <= LIVE_MARKS.rows).map(({ table, readers, rows }) => ({
+		marked: [...views.values()].filter(({ rows }) => rows.size <= LIVE_MARKS.rows && written.length <= LIVE_MARKS.topics).map((
+			{ table, readers, rows },
+		) => ({
 			table,
 			view: readers.view,
 			topics: (session) => askView(tables, session, table, readers, rows),

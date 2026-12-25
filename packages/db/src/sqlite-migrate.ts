@@ -334,15 +334,20 @@ class ForeignKeyViolation extends Error {
 const LIVE_TRIGGERS =
 	`SELECT name, sql FROM sqlite_schema WHERE type = 'trigger' AND substr(name, 1, ${LIVE_OBJECT_PREFIX.length}) = '${LIVE_OBJECT_PREFIX}'`
 
+/** What the triggers of `wanted` read that the database lacks, by table: a column, or the table itself. */
+function lackedBy(target: SqliteMigrationTarget, wanted: readonly SqliteTrigger[]): ReadonlyMap<string, readonly string[]> {
+	const reads = new Map(wanted.map((trigger) => [trigger.table, trigger.reads]))
+	return new Map([...reads].flatMap(([table, columns]) => {
+		const known = new Set(target.exec(`PRAGMA table_xinfo('${table.replaceAll("'", "''")}')`).toArray().map((row) => row['name']))
+		const lacks = known.size === 0 ? [table] : columns.filter((column) => !known.has(column)).map((column) => `${table}.${column}`)
+		return lacks.length === 0 ? [] : [[table, lacks]]
+	}))
+}
+
 /** The triggers of `wanted` whose table has every column they read. */
 function installable(target: SqliteMigrationTarget, wanted: readonly SqliteTrigger[]): readonly SqliteTrigger[] {
-	const columns = new Map<string, ReadonlySet<unknown>>()
-	return wanted.filter((trigger) => {
-		const known = columns.get(trigger.table)
-			?? new Set(target.exec(`PRAGMA table_xinfo('${trigger.table.replaceAll("'", "''")}')`).toArray().map((row) => row['name']))
-		columns.set(trigger.table, known)
-		return trigger.reads.every((column) => known.has(column))
-	})
+	const lacks = lackedBy(target, wanted)
+	return wanted.filter((trigger) => !lacks.has(trigger.table))
 }
 
 /**
@@ -374,8 +379,8 @@ function replaceTriggers(target: SqliteMigrationTarget, planned: readonly Planne
 	dropTriggers(target)
 	const fitting = installable(target, wanted)
 	if (fitting.length < wanted.length && !isAhead(target, planned)) {
-		const without = [...new Set(wanted.filter((trigger) => !fitting.includes(trigger)).map((trigger) => trigger.table))]
-		throw new SqliteMigrationError(`live_triggers_missing: the database lacks what the live triggers of the contract read, on ${without.join(', ')}`)
+		const without = [...lackedBy(target, wanted)].map(([table, lacks]) => `${table} (${lacks.join(', ')})`)
+		throw new SqliteMigrationError(`live_triggers_missing: the database lacks what the live triggers of the contract read: ${without.join(', ')}`)
 	}
 	for (const trigger of fitting) target.exec(trigger.sql)
 }

@@ -141,7 +141,7 @@ export interface LiveTriggersResult {
 	readonly removed: readonly string[]
 	/** What else goes by the reserved name in a database ahead of the contract, left as it is. */
 	readonly foreign: readonly string[]
-	/** The tables of the contract that tell nothing, each with what its triggers read and the database lacks. */
+	/** The tables of a contract older than the database that tell nothing, each with what its triggers read and the database lacks. */
 	readonly untold: readonly { readonly table: string; readonly lacks: readonly string[] }[]
 }
 
@@ -155,12 +155,13 @@ export interface LiveTriggersOptions {
 /**
  * Brings the schema's live triggers to exactly `wanted`, each table in a transaction of its own. Any other trigger or
  * trigger function under the reserved name is dropped: a table that is no longer live, a hand-made one. A table, a view, a
- * sequence, a type or another routine is never dropped: it stops the run with `live_triggers_foreign` before anything is
- * changed, unless a later release may have made it. Fails with `live_triggers_mismatch` where the catalog then holds
- * anything else.
+ * sequence, a type or another routine is never dropped: it stops the run with `live_triggers_foreign`, unless a later
+ * release may have made it. So does a live table that lacks what its triggers read, with `live_triggers_missing`. Both
+ * before anything is changed, so the release that serves keeps the triggers it has. Fails with `live_triggers_mismatch`
+ * where the catalog then holds anything else.
  *
- * A database ahead of the contract, as after a rollback, may lack a column its triggers read. That table gets
- * none, so the application writes on, and its open pages ask on their own; whether that may be, the caller decides.
+ * Only a database ahead of the contract, as after a rollback, may lack a column its triggers read. That table gets none,
+ * so the application writes on, and its open pages ask by the clock.
  */
 export async function installLiveTriggers(
 	db: SqlDatabase,
@@ -185,6 +186,14 @@ export async function installLiveTriggers(
 		]
 	}
 	const live = new Map(wanted.filter((made) => lacks(made).length === 0).map((made) => [made.table, made]))
+	const untold = wanted.filter((made) => !live.has(made.table)).map((made) => ({ table: made.table, lacks: lacks(made) }))
+	if (untold.length > 0 && !ahead) {
+		throw new PostgresMigrationError(
+			`live_triggers_missing: the database lacks what the live triggers of the contract read: ${
+				untold.map(({ table, lacks }) => `${table} (${lacks.join(', ')})`).join(', ')
+			}`,
+		)
+	}
 	const changed: string[] = []
 	for (const [table, triggers] of now.triggers) {
 		if (live.has(table)) continue
@@ -206,7 +215,7 @@ export async function installLiveTriggers(
 		changed,
 		removed: [...dropped, ...stray],
 		foreign: now.foreign,
-		untold: wanted.filter((made) => !live.has(made.table)).map((made) => ({ table: made.table, lacks: lacks(made) })),
+		untold,
 	}
 }
 

@@ -1492,11 +1492,13 @@ and a _topic_, such as `notes@project/o1/p1`: something of `notes` in that proje
 - The triggers follow the contract, not the migrations: `fabrika db migrate` and the deploy of a Postgres environment on
   Cloudflare put them in place after the last migration, and a Durable Object when it boots. The log then says
   `live triggers brought to the contract: <tables>`, and nothing where nothing differed. The object names
-  under `fabrika_live_` are theirs; anything else found there is dropped.
+  under `fabrika_live_` are theirs. Another trigger or trigger function found there is dropped and named in the log; a
+  table, a view or anything else stops the deploy with `live_triggers_foreign`. A test kit puts them in place in the
+  database `testDatabase` opened, before its first call.
 - A migration writes nothing down, and one that drops a column a trigger reads drops the table's live triggers with it.
   They are back after the last migration. What is written in between is told to nobody.
-- A deploy that would leave a live table without triggers fails with `live_triggers_missing` and names what the database
-  lacks, usually a column that a migration dropped and the policy still reads. Only after a rollback, when the database is
+- A deploy that would leave a live table without triggers fails with `live_triggers_missing`, before it changes any, and
+  names what the database lacks, usually a column that a migration dropped and the policy still reads. Only after a rollback, when the database is
   ahead of the release, is the table left without them, and the log says
   `no live triggers, since a later release took away what they read`.
 

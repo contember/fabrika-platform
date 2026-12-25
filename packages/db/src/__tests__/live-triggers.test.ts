@@ -144,6 +144,21 @@ union all select 'trigger ' || c.relname || ' ' || t.tgname || ' ' || t.oid || '
 		expect(await told('delete from books', 'delete from books')).toEqual(['books@*', 'books@shelf/b~1~0'])
 	})
 
+	test('a row that shares its key with one elsewhere is told of for its own changes alone', async () => {
+		const files = [{
+			...initial('jsonb'),
+			sql: initial('jsonb').sql.replace('id text primary key, shelf_id text', 'id text, shelf_id text').replace(
+				'price integer)',
+				'price integer, primary key (id, shelf_id))',
+			),
+		}]
+		await deploy(files, liveOf())
+		await told("insert into shelves values ('a', 'A'), ('b', 'B')", "insert into books values ('1', 'a', 'One'), ('1', 'b', 'Two')")
+		expect(await told('update books set title = title')).toEqual([])
+		expect(await told("update books set title = title || case shelf_id when 'a' then '!' else '' end")).toEqual(['books@*', 'books@shelf/a'])
+		expect(await told("update books set shelf_id = 'c' where false")).toEqual([])
+	})
+
 	test('whatever changed one by hand, the next deploy brings it back', async () => {
 		const files = [initial('jsonb')]
 		await deploy(files, liveOf())
@@ -344,9 +359,15 @@ union all select 'trigger ' || c.relname || ' ' || t.tgname || ' ' || t.oid || '
 		const older = FRAMEWORK_MIGRATIONS.filter((migration) => !migration.name.endsWith('_live_changes.sql'))
 		const without = migrationsOf(liveOf(), undefined, older).migrate(url ?? '', [initial('jsonb')])
 		expect(await without.catch((error: unknown) => error)).toMatchObject({ message: expect.stringContaining('shelves (fabrika_live_changes)') })
-		expect(await deploy([initial('jsonb')], liveOf([...BOOKS, 'isbn'])).catch((error: unknown) => error)).toMatchObject({
-			message: 'live_triggers_missing: the database lacks what the live triggers of the contract read: books (books.isbn)',
-		})
+		await deploy([initial('jsonb')], liveOf())
+		const before = await objects()
+		expect(await deploy([initial('jsonb')], liveOf([...BOOKS, 'isbn'], { live: { ignore: ['note'] } })).catch((error: unknown) => error)).toMatchObject(
+			{
+				message: 'live_triggers_missing: the database lacks what the live triggers of the contract read: books (books.isbn)',
+			},
+		)
+		// The release that serves keeps its own.
+		expect(await objects()).toEqual(before)
 	})
 
 	test('where the step fails after its migrations, the release that serves writes on, and the next deploy or a rollback goes through', async () => {
@@ -503,11 +524,13 @@ alter table books_new rename to books;`,
 
 	test('no boot ends well with a live table that tells nothing, and nothing of it is written', async () => {
 		const { boot, triggers } = open()
-		const missing = { message: 'live_triggers_missing: the database lacks what the live triggers of the contract read, on books' }
-		expect(await boot([initial('text')], liveOf([...BOOKS, 'isbn'])).catch((error: unknown) => error)).toMatchObject(missing)
+		const missing = (column: string) => ({
+			message: `live_triggers_missing: the database lacks what the live triggers of the contract read: books (books.${column})`,
+		})
+		expect(await boot([initial('text')], liveOf([...BOOKS, 'isbn'])).catch((error: unknown) => error)).toMatchObject(missing('isbn'))
 		expect(triggers()).toEqual([])
 		await boot([initial('text'), dropped], liveOf(SHORTER))
-		expect(await boot([initial('text'), dropped], liveOf()).catch((error: unknown) => error)).toMatchObject(missing)
+		expect(await boot([initial('text'), dropped], liveOf()).catch((error: unknown) => error)).toMatchObject(missing('note'))
 		expect(triggers()).toEqual(EVERY)
 	})
 
@@ -516,7 +539,7 @@ alter table books_new rename to books;`,
 		await boot([initial('text')], {})
 		const onlyBooks = Object.fromEntries(Object.entries(liveOf([...BOOKS, 'isbn'])).filter(([table]) => table === 'books'))
 		expect(await boot([initial('text')], onlyBooks).catch((error: unknown) => error)).toMatchObject({
-			message: 'live_triggers_missing: the database lacks what the live triggers of the contract read, on books',
+			message: 'live_triggers_missing: the database lacks what the live triggers of the contract read: books (books.isbn)',
 		})
 		expect(triggers()).toEqual([])
 	})

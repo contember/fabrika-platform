@@ -67,7 +67,7 @@ export async function standingOf(
 ): Promise<StandingAnswer | null> {
 	const { dialect } = session
 	const held: Record<string, LiveNode[]> = {}
-	const nodes: Record<string, Record<string, LiveNode>> = {}
+	const nodes: Record<string, Record<string, LiveNode[]>> = {}
 	const parts: Part[] = []
 	for (const relation of new Set(question.relations)) {
 		const source = ownEntry(relations, relation)
@@ -88,7 +88,7 @@ export async function standingOf(
 		setOwn(nodes, dimension, known)
 		const owner = ownerOf(models, dimension)
 		if (isOutermost(models, dimension)) {
-			for (const value of values) setOwn(known, value, { [dimension]: value })
+			for (const value of values) setOwn(known, value, [{ [dimension]: value }])
 		} else if (owner?.scope.mode === 'dimension' && values.length > 0) {
 			const { key } = owner.scope
 			parts.push({
@@ -97,7 +97,7 @@ export async function standingOf(
 				from: (bind) => `${quoted(owner.name)} d where d.${quoted(key)} in ${listed(dialect, values, bind)}`,
 				add: (node) => {
 					const value = ownEntry(node, dimension)
-					if (value !== undefined) setOwn(known, value, node)
+					if (value !== undefined) setOwn(known, value, [...ownEntry(known, value) ?? [], node])
 				},
 			})
 		}

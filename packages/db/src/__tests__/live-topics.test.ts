@@ -5,7 +5,8 @@
 //   - the answer changed: was a topic of theirs written? If not, their page is stale and nothing says so.
 //
 // The answers come from the data layer itself, so the topics are judged by the same predicates a request is. Runs on
-// SQLite and, with FABRIKA_TEST_POSTGRES_URL, on Postgres. LIVE_SEEDS and LIVE_STEPS make it longer.
+// SQLite and, with FABRIKA_TEST_POSTGRES_URL, on Postgres. LIVE_SEEDS and LIVE_STEPS make it longer, and LIVE_ASKED=1
+// asks every reader of every step.
 
 import { openTestPostgres } from '@fabrika/db/testing'
 import { installLiveTriggers, PostgresDatabase } from '@fabrika/platform-node'
@@ -37,7 +38,11 @@ if (!hasPostgres) console.warn(`live-topics.test.ts: the Postgres half is skippe
 /** How long the run is, unless LIVE_SEEDS and LIVE_STEPS say otherwise. Postgres answers over a socket, so it gets less. */
 const LENGTH = { sqlite: { seeds: 3, steps: 120 }, postgres: { seeds: 2, steps: 40 } } as const
 
-/** The share of the readers asked of each step, of a table the write names and of any other: there are two thousand. */
+/**
+ * One step in so many asks every reader, of whom there are two thousand. The others ask half of those of a table the write
+ * names and a few of the rest, and in turn meet more writes.
+ */
+const EVERY_READER = { sqlite: 6, postgres: 10 } as const
 const SAMPLE = { named: 0.5, other: 0.03 }
 
 const live = liveTables(liveWorld)
@@ -375,7 +380,8 @@ function suite(dialect: SqlDialect, open: () => Promise<Backend>): void {
 					const world = await worldOf(backend)
 					const statement = randomWrite(writes, world)
 					const named = new Set(statement.split(/\W+/))
-					const reads = readsOf(world).filter((read) => writes.chance(named.has(read.table) ? SAMPLE.named : SAMPLE.other))
+					const all = step % (Number(process.env['LIVE_ASKED']) || EVERY_READER[dialect]) === 0
+					const reads = readsOf(world).filter((read) => all || writes.chance(named.has(read.table) ? SAMPLE.named : SAMPLE.other))
 					const before = await see(backend.database, reads)
 					try {
 						await backend.run(statement)

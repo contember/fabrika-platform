@@ -71,10 +71,15 @@ insert into shelves values ('a'), ('b');`
 const frameworkSql = (migrations: readonly { readonly name: string; readonly sql: string }[]): string =>
 	migrations.find((migration) => migration.name.endsWith('live_changes.sql'))?.sql ?? ''
 
-async function openWorldOnSqlite(key: string): Promise<World> {
+function migratedStorage(key: string) {
 	const storage = bunSqliteStorage()
 	for (const sql of [frameworkSql(SQLITE_FRAMEWORK_MIGRATIONS), TABLES(key)]) storage.sql.exec(sql)
 	for (const trigger of sqliteLiveTriggers(live)) storage.sql.exec(trigger.sql)
+	return storage
+}
+
+async function openWorldOnSqlite(key: string): Promise<World> {
+	const storage = migratedStorage(key)
 	return {
 		database: openSqlite(storage),
 		commit: async (...statements) =>
@@ -199,6 +204,14 @@ function suite(dialect: SqlDialect, open: (key: string) => Promise<World>): void
 			expect(await after(world, "update books set title = 'Two'")).toEqual([])
 		})
 
+		test('nor about a row that such a transaction wrote before the rest of it', async () => {
+			const { commit } = await worldOf()
+			const { topics, marked, marks } = await commit(BOOK, numbered('shelves (id)', LIVE_MARKS.topics, "'s' || n"))
+			expect(marks).toBeGreaterThan(0)
+			expect(topics).toContain('books@shelf/a')
+			expect(marked).toEqual([])
+		})
+
 		test('row by row an import stops being marked too', async () => {
 			const world = await worldOf()
 			await world.commit(numbered('shelves', LIVE_MARKS.topics, "'s' || n"))
@@ -284,4 +297,12 @@ test("a topic whose person or node holds the mark's sign is told as it is, and a
 	const { topics, marked } = toldOf(live, written)
 	expect(topics).toEqual(['books#a=b@*', 'books@shelf/a=b'])
 	expect(marked).toHaveLength(1)
+})
+
+test('on SQLite what earlier transactions told, and nobody took yet, does not count for this one', () => {
+	const { sql } = migratedStorage('text')
+	sql.exec(`insert into fabrika_live_changes (topic, at, batch)
+with recursive c (n) as (select 1 union all select n + 1 from c where n < ${LIVE_MARKS.topics + 100}) select 't' || n, 0, 'earlier' from c`)
+	sql.exec(BOOK)
+	expect(sql.exec("select topic from fabrika_live_changes where batch is null and topic = 'books%borrowed=1'").toArray()).toHaveLength(1)
 })

@@ -8,6 +8,7 @@ import { postgresLiveTriggers } from '@fabrika/db/live-triggers'
 import { FRAMEWORK_MIGRATION_BUNDLE, FRAMEWORK_MIGRATIONS } from '@fabrika/db/migrations'
 import { SQLITE_FRAMEWORK_MIGRATIONS } from '@fabrika/db/migrations-sqlite'
 import { contractLiveTables } from '@fabrika/db/tables'
+import { FABRIKA_RELEASE } from '@fabrika/operations-contract/releases'
 import {
 	APPLICATION_MIGRATION_BUNDLE,
 	ConnectionCapacityError,
@@ -148,8 +149,9 @@ const applicationMigrations = (appId: string, cwd: string, liveTriggers?: LiveTr
 
 /**
  * The live triggers of the application's contract (ADR-0106), read from its source as the platform reads it. `undefined`
- * where it cannot be read, which leaves the ones in place: before `db codegen` the table policies may name a column the
- * schema types do not have yet, and `fabrika-check` is what reports a contract.
+ * where it cannot be read, which puts none in place: before `db codegen` the table policies may name a column the
+ * schema types do not have yet, and `fabrika-check` is what reports a contract. A release was checked when it was built, so
+ * there it is a fault, and nothing is migrated: the migrations may take the triggers of the release that serves with them.
  */
 const contractLiveTriggers = (appId: string, deps: DbCommandDependencies): LiveTriggersStep | undefined => {
 	let live = false
@@ -160,7 +162,13 @@ const contractLiveTriggers = (appId: string, deps: DbCommandDependencies): LiveT
 		const functions = live ? postgresLiveTriggers(applicationSchema(appId), contractLiveTables(readContractSource(files))) : []
 		return { functions, log: (line) => deps.write(`${line}\n`) }
 	} catch {
-		if (live) deps.write('db migrate: the table policies do not read, so the live triggers stay as they are; run fabrika-check\n')
+		if (!live) return undefined
+		if ((deps.source[FABRIKA_RELEASE] ?? '') !== '') {
+			throw new Error('db migrate: the table policies of this release do not read, so its live triggers are not known; run fabrika-check')
+		}
+		deps.write(
+			'db migrate: the table policies do not read, so the live triggers are not brought to the contract; run it again once fabrika-check passes\n',
+		)
 		return undefined
 	}
 }

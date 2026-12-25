@@ -20,6 +20,7 @@ import { openSqlite, type SqliteValue } from './sqlite'
 import { bunSqliteStorage } from './sqlite-bun'
 import { migrateSqlite, planSqliteMigrations, type SqliteMigrationBundle } from './sqlite-migrate'
 import type { TableProbe } from './store'
+import { takesLiveTriggers } from './testing-live'
 import {
 	type CheckConstraint,
 	checkLimit,
@@ -114,7 +115,7 @@ async function migratedDatabase(migrations: SqliteMigrationBundle['migrations'],
  * copy of: in milliseconds, without migrating or seeding again.
  */
 export async function testDatabaseTemplate(
-	options: Omit<TestDatabaseOptions, 'template'> & { readonly seed?: (database: TestDatabase) => Promise<void> },
+	options: Omit<TestDatabaseOptions, 'template' | 'live'> & { readonly seed?: (database: TestDatabase) => Promise<void> },
 ): Promise<TestDatabaseTemplate> {
 	refuseInProduction(MODULE)
 	const { database, sqlite, migrations } = await openTestDatabase({ migrations: options.migrations, label: options.label })
@@ -573,15 +574,16 @@ async function openTestDatabase(
 		migratedImages.set(key, sqlite.serialize())
 	}
 	const storage = bunSqliteStorage(sqlite)
-	if (options.live !== undefined) {
+	const installLive = async (live: LiveTables): Promise<void> => {
 		const bundles = [
 			{ bundle: FRAMEWORK_MIGRATION_BUNDLE, migrations: SQLITE_FRAMEWORK_MIGRATIONS },
 			{ bundle: APPLICATION_MIGRATION_BUNDLE, migrations },
 		]
 		const target = { exec: storage.sql.exec, transactionSync: <T>(fn: () => T): T => storage.transactionSync(fn) }
-		const plan = await planSqliteMigrations(target, bundles, sqliteLiveTriggers(options.live))
+		const plan = await planSqliteMigrations(target, bundles, sqliteLiveTriggers(live))
 		plan.apply()
 	}
+	if (options.live !== undefined) await installLive(options.live)
 	const exec: Exec = (query, ...bindings) => storage.sql.exec(query, ...bindings).toArray()
 	const columns = readColumns(exec)
 	const withoutRowid = new Set(
@@ -704,6 +706,7 @@ async function openTestDatabase(
 		},
 	}
 	const database = openSqlite(storage)
+	takesLiveTriggers(database, installLive)
 	return {
 		database: {
 			...testSeeding(backend),

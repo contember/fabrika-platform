@@ -265,9 +265,6 @@ async function installLive(db: SqlDatabase, plan: PostgresMigrationPlan, applied
 		if (foreign.length > 0) log?.(`left as a later release made it: ${foreign.join(', ')}`)
 		if (untold.length === 0) return
 		const without = untold.map(({ table, lacks }) => `${table} (${lacks.join(', ')})`).join(', ')
-		if (!ahead) {
-			throw new PostgresMigrationError(`live_triggers_missing: the database lacks what the live triggers of the contract read: ${without}`)
-		}
 		log?.(`no live triggers, since a later release took away what they read: ${without}`)
 	} catch (error) {
 		if (error instanceof PostgresMigrationError) throw error

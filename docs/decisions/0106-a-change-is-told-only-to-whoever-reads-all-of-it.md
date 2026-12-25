@@ -61,8 +61,8 @@ rows and conditions that the reads themselves use.
 what there is. The hub and the page know a topic by its fingerprint under the environment's key (ADR-0105).
 
 **This is held by a test that knows nothing of topics.** `live-topics.test.ts` writes random rows into an application
-that has every form of the policy once, and asks each of some two thousand reads before and after. A reader whose topic
-was written while their answer stayed the same was told of something hidden; one whose answer changed while no topic of
+that has every form of the policy once, and asks some two thousand reads before and after, all of them every few writes and
+a part of them in between. A reader whose topic was written while their answer stayed the same was told of something hidden; one whose answer changed while no topic of
 theirs was written has a stale page. Both fail, on both databases.
 
 ### What an application may declare
@@ -136,7 +136,8 @@ such a table, and the step puts them back in their new form. What is written in 
 asks again when its grant ends.
 
 **A deploy does not end well while a live table has no triggers.** Where a migration took away a column that the contract
-still reads, the step fails with `live_triggers_missing`, and so does the deploy. A step that failed for another reason is
+still reads, the step fails with `live_triggers_missing`, and so does the deploy. It says so before it changes anything, so
+the release that serves keeps the triggers it has. A step that failed for another reason is
 made up by the next deploy, which compares the catalog again though it has no migration to run. One case is let through:
 after a rollback the database is ahead of the release, which its ledger shows, and may lack what the older contract reads.
 Refusing it would take away the way back. The log then names the tables, and their pages ask by the clock.
@@ -165,8 +166,8 @@ triggers must not make the same contract look like another.
 - **Not told:** `truncate` on Postgres, and on SQLite the row that `insert or replace` removes. Neither is a statement the
   data layer writes.
 - The triggers of an application on Postgres come from the release of the platform that deployed it, and the topics of a
-  read from the release the application runs. The two may differ after an upgrade, so an application compares the
-  triggers it finds with its own when it starts, and pages of a table that differs refresh by the clock.
+  read from the release the application runs. The two may differ after an upgrade, so whatever promises a page that it will
+  be told has to look at the triggers that stand, not at the contract alone.
 
 ## Alternatives considered
 

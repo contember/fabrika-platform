@@ -27,8 +27,8 @@ export type LiveNode = Readonly<Record<string, string>>
 export interface LiveStanding {
 	/** Relation → the nodes a row confers it on the caller at now; absent where that is not settled by its rows alone. */
 	readonly relations: Readonly<Record<string, readonly LiveNode[]>>
-	/** Dimension → value → its node. */
-	readonly nodes: Readonly<Record<string, Readonly<Record<string, LiveNode>>>>
+	/** Dimension → value → its nodes: more than one where a key is unique only within what holds it. */
+	readonly nodes: Readonly<Record<string, Readonly<Record<string, readonly LiveNode[]>>>>
 }
 
 /** The topics of a read, and whether they tell of every change that could change its answer. */
@@ -88,7 +88,10 @@ export function liveReach(relations: RelationSources, model: TableModel, grant: 
 		if (grant.public) return NOT_LIVE
 		const held = model.actions.readAny ? grant.actions : grant.actions.filter((action) => includes(readers(model), action))
 		const reach = { actions: held, narrowed: !model.actions.readAny }
-		return answer(held.length > 0 && held.map((action) => tell(action, reach, EVERYWHERE)).every((told) => told))
+		const told = held.map((action) => tell(action, reach, EVERYWHERE)).every((told) => told)
+		// Whoever only counts the rows may not hear that one of them changed, and the count says nothing by itself.
+		const counts = grant.actions.some((action) => includes(model.actions.appCount, action))
+		return answer(held.length > 0 && told && !counts)
 	}
 
 	const { action } = grant
@@ -101,17 +104,17 @@ export function liveReach(relations: RelationSources, model: TableModel, grant: 
 		return values === undefined ? undefined : topicNode(dimension, values)
 	}
 
-	/** The node a grant names by its value alone, as the database placed it. */
-	const named = (dimension: string, value: string): string | undefined => {
-		const nodes = ownEntry(standing.nodes, dimension)
-		const node = nodes === undefined ? undefined : ownEntry(nodes, value)
-		return node === undefined ? undefined : at(dimension, node)
+	/** The nodes a grant names by a value alone, as the database placed them. */
+	const named = (dimension: string, value: string): readonly (string | undefined)[] => {
+		const known = ownEntry(standing.nodes, dimension)
+		const nodes = known === undefined ? undefined : ownEntry(known, value)
+		return nodes === undefined ? [undefined] : nodes.map((node) => at(dimension, node))
 	}
 
 	/** Where the rows an access view lists for the hold may lie: a view that names the caller lists them anywhere. */
 	const listedAt = (hold: RelationHold, object: { readonly dimension: string; readonly node: LiveNode } | null): readonly (string | undefined)[] => {
 		const { inside } = hold
-		if (object === null) return inside === null ? [EVERYWHERE] : inside.values.map((value) => named(inside.dimension, value))
+		if (object === null) return inside === null ? [EVERYWHERE] : inside.values.flatMap((value) => named(inside.dimension, value))
 		if (inside !== null && !includes(inside.values, ownEntry(object.node, inside.dimension))) return []
 		return [at(object.dimension, object.node)]
 	}
@@ -183,8 +186,7 @@ export function liveReach(relations: RelationSources, model: TableModel, grant: 
 	for (const given of [{ dimension: grant.dimension, values: grant.values }, ...grant.containers, ...grant.contained]) {
 		// A node below the table's own rows reaches none of them.
 		if (nodeColumnOf(model, given.dimension) === undefined) continue
-		for (const value of given.values) {
-			const place = named(given.dimension, value)
+		for (const place of given.values.flatMap((value) => named(given.dimension, value))) {
 			if (place === undefined || !tell(action, reach, place)) whole = false
 		}
 	}
