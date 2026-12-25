@@ -235,8 +235,8 @@ describe('the stand-in issues a share link for a holder of issuedBy and every gr
 
 describe("a job's link operations, under its own workload key or token", () => {
 	const at = Math.floor(Date.now() / 1000)
-	const sharing = { id: 'job-share', actions: ['notes.read', 'notes.share'], issues: 'shared' }
-	const silent = { id: 'job-silent', actions: ['notes.read', 'notes.share'], issues: null }
+	const sharing = { id: 'job-share', actions: ['notes.read', 'notes.share'], issues: 'shared', memberChanges: false }
+	const silent = { id: 'job-silent', actions: ['notes.read', 'notes.share'], issues: null, memberChanges: false }
 	const jobs = new Map<string, JobCredential>([
 		['px_job_share', { job: sharing, expiresAt: null }],
 		['token-share', { job: sharing, expiresAt: at + 60 }],
@@ -265,6 +265,43 @@ describe("a job's link operations, under its own workload key or token", () => {
 			reason: 'not_allowed',
 		})
 		expect(await stand.rpc.listMembers({ ...asJob('px_job_share'), scope: ACME })).toEqual({ ok: false, reason: 'invalid_token' })
+	})
+
+	test('only the job that declares memberChanges hears whose access stands where, page by page', async () => {
+		const reader = { id: 'job-offboard', actions: ['notes.read'], issues: null, memberChanges: true }
+		const visitor = { ...person('visitor', []), lastSignInAt: at }
+		const people = [
+			{ caller: owner, memberships: [{ role: 'owner', scope: ACME }] },
+			{ caller: editor, memberships: [{ role: 'editor', scope: ACME }] },
+			{ caller: visitor, memberships: [] },
+			// Never held a grant and never signed in: the application hears nothing about it.
+			{ caller: person('stranger', []), memberships: [] },
+			{ caller: person('bot', [entry('notes.read')], 'machine'), memberships: [] },
+		]
+		const keys = new Map([[editor.key ?? '', editor]])
+		const stand = kitMembership(
+			artifact,
+			credentialCallers(APP, keys, new Map(), () => people, new Map([...jobs, ['px_job_offboard', { job: reader, expiresAt: null }]])),
+		)
+		const asked = (credential: string, page: { after?: string; limit?: number } = {}) =>
+			stand.rpc.memberChanges({ ...asJob(credential), since: null, ...page })
+		expect(await asked('px_job_silent')).toEqual({ ok: false, reason: 'not_allowed' })
+		expect(await asked(editor.key ?? '')).toEqual({ ok: false, reason: 'invalid_token' })
+		expect(await asked('px_job_offboard', { limit: 0 })).toMatchObject({ ok: false, reason: 'invalid_request' })
+		stand.setDisabled(owner, true)
+		stand.revokeAll(editor)
+		const first = await asked('px_job_offboard', { limit: 2 })
+		expect(first).toMatchObject({
+			ok: true,
+			changes: [{ principalId: 'editor', state: 'no_access', changedAt: expect.any(Number) }, { principalId: 'owner', state: 'disabled' }],
+			next: 'owner',
+		})
+		expect(await asked('px_job_offboard', { after: 'owner', limit: 2 })).toMatchObject({
+			changes: [{ principalId: 'visitor', state: 'no_access', changedAt: null }],
+			next: null,
+		})
+		stand.erase(editor)
+		expect(await asked('px_job_offboard', { limit: 1 })).toMatchObject({ changes: [{ principalId: 'editor', state: 'erased' }] })
 	})
 
 	test('a job revokes only a link it issued', async () => {

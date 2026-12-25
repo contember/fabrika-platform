@@ -22,7 +22,7 @@ import {
 	FABRIKA_IAM_ISSUER,
 	FABRIKA_TOKEN_KEYS,
 	type IamGrantRpc,
-	type IamMembershipRpc,
+	type IamMembershipTransport,
 	type IamTerminalRpc,
 	isActionAllowed,
 	isAgentLabel,
@@ -76,6 +76,7 @@ import type { ApplicationEnvironment, ContractImplementation } from '../implemen
 import type { JwksFetch } from '../implement/issuers'
 import { readTokenKeys, SignedTokens } from '../implement/tokens'
 import type { WorkloadKindOf, WorkloadTokenSource } from '../implement/workload'
+import type { MEMBER_CHANGES_JOB } from '../jobs/job-names'
 import type { MailKeyScope } from '../jobs/mail'
 import type { JobRunOptions, JobRunResult } from '../jobs/runner'
 import {
@@ -151,7 +152,7 @@ export interface TestKitOptions {
 	 * IAM's membership operations in place of the kit's own stand-in: `boot` asks it as the adapter's transport, and the
 	 * kit's proxy obtains each delegation grant from it. Without it the kit's IAM answers them under IAM's rules.
 	 */
-	readonly membership?: IamMembershipRpc
+	readonly membership?: IamMembershipTransport
 	/**
 	 * IAM's identifications at a terminal (ADR-0067), for a contract that declares one. Without it the kit's IAM answers
 	 * them under IAM's rules over the identifications `kit.openIdentification` opened.
@@ -262,6 +263,18 @@ export interface TestKit<C extends AnyContract> {
 	 */
 	acceptInvitation(invitationId: string, person?: LabelledTestCaller): LabelledTestCaller
 	/**
+	 * An administrator disables `person`, as in IAM's console: its requests are refused from now on, and the job that
+	 * declares `memberChanges` hears of it at its next `runJob(MEMBER_CHANGES_JOB)`. Throws for a caller that is not a
+	 * person of this kit, and in a kit given its own `membership`, as the three below do.
+	 */
+	disable(person: LabelledTestCaller): void
+	/** An administrator enables `person` again, with the roles it still holds. */
+	enable(person: LabelledTestCaller): void
+	/** `person` loses every role and action it holds at the application; it stays signed in, with no access. */
+	revokeRoles(person: LabelledTestCaller): void
+	/** `person` is erased from IAM: its credential is unknown, and all IAM still says of its id is that it is erased. */
+	erase(person: LabelledTestCaller): void
+	/**
 	 * Opens an identification on `terminal`, as IAM does when the enrolled terminal's browser arrives with no login: its
 	 * `id` is what IAM appends to the identification page, `url`. For two minutes `ctx.terminals` inspects it; an
 	 * assertion of an enabled internal person of this kit, or a cancellation, ends it. Throws in a contract that declares
@@ -274,9 +287,13 @@ export interface TestKit<C extends AnyContract> {
 	 * Runs the cron job `name` once, as `fabrika job run <name>` does: under its lease, with the actions IAM signs for
 	 * its key, its writes fenced. It first waits for the runs a site's `ctx.kick` sent, so it never races them.
 	 * `FILE_SCAN_JOB` runs the scan of `scan: true` file kinds with the kit's `scanner`, `FILE_SWEEP_JOB` the sweep of
-	 * unreferenced files. Needs the application's data layer on Postgres.
+	 * unreferenced files, and `MEMBER_CHANGES_JOB` reads whose access changed, and then the job that declares
+	 * `memberChanges` when a change waits for it. Needs the application's data layer on Postgres.
 	 */
-	runJob(name: JobName<C> | typeof FILE_SCAN_JOB | typeof FILE_SWEEP_JOB, options?: JobRunOptions): Promise<JobRunResult>
+	runJob(
+		name: JobName<C> | typeof FILE_SCAN_JOB | typeof FILE_SWEEP_JOB | typeof MEMBER_CHANGES_JOB,
+		options?: JobRunOptions,
+	): Promise<JobRunResult>
 	/**
 	 * Waits for the work requests left running (the runs a site's `ctx.kick` sent, a failure's report) and for the
 	 * requests and job runs of this kit not yet answered.
@@ -502,7 +519,10 @@ export function bootTestKit<C extends AnyContract>(
 	const jobCredentials = new Map<string, JobCredential>()
 	const jobCallerOf = (name: string): KitJobCaller | undefined => {
 		const job = Object.hasOwn(artifact.jobs, name) ? artifact.jobs[name] : undefined
-		return job === undefined ? undefined : { id: `job-${name}`, actions: job.actions, issues: artifact.declared?.[`job:${name}`]?.issues ?? null }
+		const reach = artifact.declared?.[`job:${name}`]
+		return job === undefined
+			? undefined
+			: { id: `job-${name}`, actions: job.actions, issues: reach?.issues ?? null, memberChanges: reach?.memberChanges === true }
 	}
 	for (const workload of contractWorkloads(artifact)) {
 		const key = `${API_KEY_PREFIX}test_${crypto.randomUUID().replaceAll('-', '')}`
@@ -564,7 +584,9 @@ export function bootTestKit<C extends AnyContract>(
 			const { publicKey } = await signing
 			return jwtVerify(credential, publicKey, { issuer: TEST_ISSUER, audience: appId }).then(() => true, () => false)
 		},
-		principals: (id) => [...memberships.keys()].filter((caller) => caller.id === id),
+		principals: (id) =>
+			[...memberships.keys()].filter((caller) => caller.id === id && standIn?.isErased(caller) !== true)
+				.map((caller) => standIn?.isDisabled(caller) === true ? { ...caller, disabled: true } : caller),
 	})
 	const mail = options.mail === undefined || options.mail === 'none' ? new MemoryEmailSender() : options.mail
 	const mailKeyScope: MailKeyScope = Object.freeze({ issuer: TEST_ISSUER, appId })
@@ -780,7 +802,7 @@ export function bootTestKit<C extends AnyContract>(
 		caller: TestCaller,
 		agent?: { readonly act: AgentActClaims; readonly granted: AgentGrantScope; readonly notAfter: number },
 	): Promise<{ readonly ok: true; readonly token: string; readonly expiresAt: number } | MintRefusal> {
-		if (caller.disabled) return { ok: false, reason: 'disabled' }
+		if (standIn?.isDisabled(caller) ?? caller.disabled) return { ok: false, reason: 'disabled' }
 		const now = Math.floor(Date.now() / 1000)
 		// IAM resolves an agent's token from the person's own live permissions, at no terminal (ADR-0090).
 		const terminal = agent === undefined ? caller.terminal : null
@@ -898,7 +920,7 @@ export function bootTestKit<C extends AnyContract>(
 			const held = oauth === undefined ? undefined : agentGrants.get(oauth.grantId)
 			if (
 				verified === null || oauth === undefined || held === undefined || audience !== appId || resource !== origin
-				|| oauth.app !== audience || oauth.clientId !== AGENT_CLIENT_ID || verified.sub !== held.person.id
+				|| oauth.app !== audience || oauth.clientId !== AGENT_CLIENT_ID || verified.sub !== held.person.id || standIn?.isErased(held.person) === true
 			) {
 				return { ok: false, reason: 'invalid_grant' }
 			}
@@ -942,14 +964,14 @@ export function bootTestKit<C extends AnyContract>(
 	const iam: IamGateway = {
 		async mintToken({ app: audience, session }) {
 			const caller = session === null || audience !== appId ? undefined : bySession.get(session)
-			if (caller === undefined) {
+			if (caller === undefined || standIn?.isErased(caller) === true) {
 				return { ok: false, reason: session === null ? 'no_session' : 'invalid_session' }
 			}
 			return mint(caller)
 		},
 		async mintFromKey({ app: audience, key }) {
 			const caller = audience === appId ? (byKey.get(key) ?? linkHolderOf(key)) : undefined
-			if (caller === undefined) {
+			if (caller === undefined || standIn?.isErased(caller) === true) {
 				return { ok: false, reason: 'invalid_key' }
 			}
 			return mint(caller)
@@ -1144,6 +1166,16 @@ export function bootTestKit<C extends AnyContract>(
 		}
 		return invitee
 	}
+	/** An administrator's change of one person's access, at the stand-in IAM. */
+	const administer = (operation: string, change: (iam: KitMembership, person: LabelledTestCaller) => void) => (person: LabelledTestCaller): void => {
+		if (standIn === null) {
+			throw new Error(`this kit was given its own membership transport, so its IAM holds no person for kit.${operation}`)
+		}
+		if (person.kind !== 'human' || !memberships.has(person)) {
+			throw new Error(`kit.${operation} takes a person of this kit: kit.testCaller(grants)`)
+		}
+		change(standIn, person)
+	}
 	return {
 		kit: Object.freeze({
 			origin,
@@ -1159,6 +1191,10 @@ export function bootTestKit<C extends AnyContract>(
 			drain,
 			runDueJobs,
 			acceptInvitation,
+			disable: administer('disable', (iam, person) => iam.setDisabled(person, true)),
+			enable: administer('enable', (iam, person) => iam.setDisabled(person, false)),
+			revokeRoles: administer('revokeRoles', (iam, person) => iam.revokeAll(person)),
+			erase: administer('erase', (iam, person) => iam.erase(person)),
 			openIdentification,
 			identification: (id: string) => identifications?.stateOf(id),
 			mail,
