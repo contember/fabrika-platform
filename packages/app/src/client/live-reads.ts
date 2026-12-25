@@ -311,7 +311,7 @@ export class LiveReads {
 		const until = Math.min(this.#ports.clock.now(), at + 1_000) + (ticket.for ?? 0)
 		if (ticket.ends === true) read.ends = Math.min(until, read.ends ?? until)
 		const topics = ticket.grant === undefined ? null : topicsOf(ticket.grant)
-		if (topics === null || ticket.poll === true) read.poll = true
+		if (ticket.poll === true) read.poll = true
 		if (topics === null || ticket.grant === undefined) return null
 		const grant: Grant = { text: ticket.grant, topics, until, shown: false }
 		read.grants.push(grant)

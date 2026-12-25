@@ -213,7 +213,7 @@ class Run {
 			clock: ports.clock,
 			random: ports.random,
 			hears: () => this.#link !== null && this.#link.id !== null && !this.#silent(this.#link),
-			asks: () => this.mode !== 'poll' && this.#state() !== 'polling',
+			asks: () => this.#state() !== 'polling',
 			send: (frame) => this.#link?.socket.send(JSON.stringify(frame)),
 			read: (keys) => {
 				// What a page nobody looks at missed is read when they come back.

@@ -53,6 +53,7 @@ const rowTexts = (): string[] => [...document.querySelectorAll('tbody tr')].map(
 if (postgres !== null) {
 	afterAll(() => postgres.close())
 	const kit = testKit(app, { database: postgres.database, files: new MemoryFileObjects() })
+	kit.live.audit()
 	const acme = kit.scope('org', 'acme')
 	const manager = kit.testCaller([{ role: 'manager', scope: acme }], { label: 'Mia Manager', email: 'mia@acme.example' })
 	const viewer = kit.testCaller([{ role: 'viewer', scope: acme }], { label: 'Vic Viewer' })
