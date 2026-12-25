@@ -52,10 +52,11 @@ export function clamscanArguments(database: string | undefined, size: number = F
 }
 
 /**
- * libclamav's reports that it could not make or write its temporary files. It stops reading that file there, yet
- * clamscan still prints `OK` for it and exits 0 (1.4.7).
+ * ClamAV's reports that it could not make or write its temporary files, a full disk included. It stops reading that file
+ * there, yet clamscan may still print `OK` for it and exit 0 (1.4.7). libclamav words them differently in each parser.
  */
-const TEMPORARY_FILES_FAILED = /\b(?:can't|cannot|failed to) (?:create|generate|write)\b.*\btemp/i
+const TEMPORARY_FILES_FAILED =
+	/\b(?:can't|cannot|failed to|unable to) (?:create|generate|write)\b|\bfailed write\b|\bwrite (?:error|failed)\b|\berror writing\b|\bcli_writen error\b|\bno space left on device\b/i
 
 /**
  * The verdicts of one finished run. Exit 0 (nothing found) and 1 (something found) carry per-file lines, unless stderr
@@ -161,27 +162,47 @@ function unlessAborted<T>(promise: Promise<T>, signal: AbortSignal): Promise<T |
 	})
 }
 
-/**
- * Streams `body` to `path`; `false` when `signal` aborted it, which cancels the reader. A reader and a file sink:
- * `Bun.write` of a stream that errors never settles (Bun 1.3).
- */
-async function writeStream(path: string, body: ReadableStream<Uint8Array>, signal: AbortSignal): Promise<boolean> {
-	const sink = Bun.file(path).writer()
-	const reader = body.getReader()
+/** Whether the disk took what `write` hands a sink. Bun reports a full disk only to a caller that awaits the write. */
+async function taken(write: () => number | Promise<number>): Promise<boolean> {
 	try {
-		for (let next = await unlessAborted(reader.read(), signal); next !== null; next = await unlessAborted(reader.read(), signal)) {
-			if (next.done) return true
-			sink.write(next.value)
-		}
+		await write()
+		return true
+	} catch {
 		return false
-	} finally {
-		await reader.cancel().catch(() => undefined)
-		await sink.end()
 	}
 }
 
-/** Writes each object to `<directory>/<id>`; a file whose object could not be read in full is left out. */
-async function write(directory: string, objects: readonly ScanObject[], signal: AbortSignal): Promise<Map<string, string>> {
+/**
+ * Streams `body` to `path`: `aborted` when `signal` aborted it, which cancels the reader, `refused` when the disk did not
+ * take all of it. A reader and a file sink: `Bun.write` of a stream that errors never settles (Bun 1.3).
+ */
+async function writeStream(path: string, body: ReadableStream<Uint8Array>, signal: AbortSignal): Promise<'written' | 'aborted' | 'refused'> {
+	let sink: Bun.FileSink
+	try {
+		sink = Bun.file(path).writer()
+	} catch {
+		await body.cancel().catch(() => undefined)
+		return 'refused'
+	}
+	const reader = body.getReader()
+	try {
+		for (let next = await unlessAborted(reader.read(), signal); next !== null; next = await unlessAborted(reader.read(), signal)) {
+			if (next.done) return (await taken(() => sink.end())) ? 'written' : 'refused'
+			const { value } = next
+			if (!(await taken(() => sink.write(value)))) return 'refused'
+		}
+		return 'aborted'
+	} finally {
+		await reader.cancel().catch(() => undefined)
+		await taken(() => sink.end())
+	}
+}
+
+/**
+ * Writes each object to `<directory>/<id>`; a file whose object could not be read in full is left out. `null` once the
+ * disk refuses a write, which is no file's fault.
+ */
+async function write(directory: string, objects: readonly ScanObject[], signal: AbortSignal): Promise<Map<string, string> | null> {
 	const paths = new Map<string, string>()
 	for (const object of objects) {
 		if (signal.aborted) break
@@ -189,7 +210,9 @@ async function write(directory: string, objects: readonly ScanObject[], signal: 
 		const path = join(directory, object.id)
 		try {
 			const body = await unlessAborted(object.open(signal), signal)
-			if (body !== null && (await writeStream(path, body, signal))) paths.set(object.id, path)
+			const outcome = body === null ? 'aborted' : await writeStream(path, body, signal)
+			if (outcome === 'refused') return null
+			if (outcome === 'written') paths.set(object.id, path)
 		} catch {
 			await rm(path, { force: true })
 		}
@@ -258,6 +281,9 @@ export function clamscanScanner(options: ClamscanOptions = {}): FileScanner {
 				const paths = await write(directory, objects, deadline)
 				if (deadline.aborted) {
 					return { ok: false, failure: 'timeout' }
+				}
+				if (paths === null) {
+					return { ok: false, failure: 'temporary_files_failed' }
 				}
 				if (paths.size === 0) {
 					return { ok: true, verdicts: new Map() }

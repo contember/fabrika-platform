@@ -1191,8 +1191,7 @@ vocabulary (`packages/db/CLAUDE.md`).
   takes the due files that waited longest first (`dueSince`, across every scanning kind) and scans a file that
   failed before on its own, so neither old failures nor a busy kind starve anything. Installation failures (no scanner;
   missing, stale or unusable signatures) count no try. A scanner that was killed
-  or could not make its temporary files only makes its files wait (`#waitUncounted`):
-  a rejection deletes the object, so a failure known to be the installation's never leads to one. A timeout still counts.
+  or could not write its temporary files only makes its files wait (`#waitUncounted`): a rejection deletes the object, so a failure known to be the installation's never leads to one. A timeout still counts.
 - **A verdict is written only under the scan job's lease.** `StoredFiles.promote`, `reject`, `deferScan` and `postponeScan`
   refuse to run without a fence and are one conditional update each (still quarantined, same digest), so a pass that lost its lease or timed out, or a file removed meanwhile, changes nothing. The scan job is
   a framework job of `bindJobs` (`FrameworkJob`): a reserved name with `-`, which no `c.cron` name can take, no handler
@@ -1200,8 +1199,9 @@ vocabulary (`packages/db/CLAUDE.md`).
 - **The scanner comes from the runtime adapter.** `runContractJob` passes `clamscanScanner()` (ClamAV on `PATH`), which
   runs with only `PATH` in its environment, its own limits alerting (`--alert-exceeds-max`, `--alert-encrypted`), and
   `--fail-if-cvd-older-than=3`; one deadline covers opening and writing the objects, the run and the cleanup, and no
-  scanner is spawned once it passed. `clamscanVerdicts` reads only an exact `<path>: OK` as clean, and none once stderr reports failed
-  temporary files, for which clamscan still answers OK; `--tempdir` is the batch directory. `boot` without a
+  scanner is spawned once it passed. `clamscanVerdicts` reads only an exact `<path>: OK` as clean, and none once stderr reports a
+  failed temporary file, after which clamscan may still answer OK; `--tempdir` is the batch directory. Every write of
+  the batch is awaited: Bun reports a full disk to no other caller, and a cut file would come back clean. `boot` without a
   scanner still serves: the scan job reports `scanner_missing` and leaves every file quarantined.
 
 ## The typed client and the test kit
