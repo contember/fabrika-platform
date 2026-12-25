@@ -2028,8 +2028,10 @@ stored token, assigned work) is the application's to clean up, and this job does
   (`fabrika_member_cursor`), a page and the job's kick commit together, and once a day everyone is read. Operations hears
   when IAM has not answered in full for 15 minutes, then hourly, and when the daily list leaves out more people than it
   names: that list is believed only once the last believed one is 30 days old, as long as IAM names an erased person. After
-  a gap longer than that it hears as well: who was given access and erased in it is named by nobody any more. A failing job keeps its change waiting and is not started again by
-  the reading: its own schedule is its retry, so give it one, daily at least.
+  a gap longer than that it hears as well (`MemberChangesGap`): who was given access and erased in it is named by nobody
+  any more, and `ctx.memberChanges` does not tell of it. The administrator compares the people the application keeps
+  data for with the people IAM lists, and removes the data of whoever IAM does not know. A failing job keeps its change
+  waiting and is not started again by the reading: its own schedule is its retry, so give it one, daily at least.
 - The first reading starts no work: it records everyone as they stand, except whoever left after the first question (or in
   the two minutes before it, as the clocks may differ). `includeInitial: true` also answers those people,
   until the job marks them.

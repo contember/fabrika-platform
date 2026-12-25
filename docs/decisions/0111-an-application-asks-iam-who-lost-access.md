@@ -65,13 +65,15 @@ nothing, runs no such job, and writes nothing into the two tables.
    than it names is not believed, and is reported instead, while the last one believed is younger than those 30 days: IAM
    would still name whoever it erased since, so it is another IAM's, or one restored from an old backup. After 30 days of
    it the reading is believed, so no erasure waits for good, whatever the size of the application. One person stays
-   unknown: somebody given access and erased, both within a gap longer than 30 days in which the application served and its
-   question went unanswered. Neither side can name them any more, so Operations hears of the gap once it ends, beside the
-   hourly report while it lasts. Once the job handled the erasure, the next daily reading deletes the id from the application's table as well.
+   unknown: somebody given access and erased, both within a gap longer than 30 days in which the application served and
+   its question went unanswered. Neither side can name them any more. Operations shows the gap once it ends
+   (`MemberChangesGap`), beside the hourly report while it lasts; the job is not told. The administrator then compares
+   the people the application keeps data for with the people IAM lists, and removes the data of whoever IAM does not
+   know. Once the job handled the erasure, the next daily reading deletes the id from the application's table as well.
 8. **The declaration is reach.** The approval diff shows it as a widening, and dropping it as a narrowing. One job may
    declare it, since each change is handled once. Dropping it, moving it to another job or removing the job reaches IAM
    with the whole schema, once the new version is live, and not with the part that goes ahead of the publish: IAM would
-   delete the application's transport key with it, under the version that still uses it.
+   refuse the question of the version that still runs.
 
 The delay is at most about two minutes: one for the question, and the kick. Offboarding that has to be faster than a
 minute is IAM's own: it mints no token from the moment of the change.
