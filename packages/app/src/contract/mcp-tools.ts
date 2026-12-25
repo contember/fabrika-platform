@@ -1,0 +1,134 @@
+// The MCP tools of a contract (ADR-0109): every rule an artifact's `mcpTools` keeps, in one list the build and the
+// artifact parser both read. A rule here is one the proxy could not make good at a call.
+
+import {
+	AGENT_CALLER,
+	compileEndpointTable,
+	type ContractArtifact,
+	type EndpointRow,
+	MCP_KEY_FIELD,
+	MCP_LIMITS,
+	MCP_PATH,
+	MCP_TOOL_NAME,
+	mcpDescriptionProblem,
+	type McpToolArtifact,
+	mcpToolDefinitions,
+	planEndpoint,
+} from '@fabrika/auth-core'
+
+/** One tool of the contract and why the proxy could not serve it. */
+export interface McpToolProblem {
+	readonly where: string
+	readonly problem: string
+}
+
+/** Every problem of the artifact's `mcpTools`; none when it declares none. */
+export function mcpToolProblems(artifact: ContractArtifact): McpToolProblem[] {
+	const tools = Object.entries(artifact.mcpTools ?? {})
+	if (tools.length === 0) {
+		return []
+	}
+	const problems: McpToolProblem[] = []
+	const names = new Map<string, string>()
+	for (const [id, tool] of tools) {
+		const where = `procedure '${id}' mcp`
+		const other = names.get(tool.name)
+		if (other !== undefined) {
+			problems.push({ where, problem: `its tool name '${tool.name}' is the name of '${other}' too (allowed: one tool per name)` })
+		}
+		names.set(tool.name, id)
+		const row = artifact.endpoints.find((endpoint) => endpoint.id === id)
+		const found = row === undefined ? ['names no procedure of the contract'] : [...toolProblems(tool, row), ...wireProblems(tool, row, artifact)]
+		problems.push(...found.map((problem) => ({ where, problem })))
+	}
+	const over = tools[MCP_LIMITS.tools]
+	if (over !== undefined) {
+		problems.push({
+			where: `procedure '${over[0]}' mcp`,
+			problem: `is tool ${MCP_LIMITS.tools + 1} of ${tools.length}, and a contract declares at most ${MCP_LIMITS.tools}`,
+		})
+	}
+	const taken = takesMcpPath(artifact)
+	if (taken !== null) {
+		problems.push({
+			where: `endpoint '${taken.id}'`,
+			problem: `serves ${MCP_PATH}, where the proxy serves the contract's tools (allowed: another path)`,
+		})
+	}
+	if (problems.length === 0) {
+		const bytes = new TextEncoder().encode(JSON.stringify(mcpToolDefinitions(artifact))).length
+		if (bytes > MCP_LIMITS.definitionBytes) {
+			problems.push({
+				where: 'mcp',
+				problem:
+					`the tools' names, descriptions and schemas take ${bytes} bytes, more than ${MCP_LIMITS.definitionBytes} (allowed: fewer tools, or smaller schemas)`,
+			})
+		}
+	}
+	return problems
+}
+
+/** What the declaration itself may say of this procedure. */
+function toolProblems(tool: McpToolArtifact, row: EndpointRow): string[] {
+	const problems: string[] = []
+	if (!MCP_TOOL_NAME.test(tool.name)) {
+		problems.push(`name '${tool.name}' is not a tool name (allowed: 3 to 64 lowercase letters, digits and '_', a letter first, such as 'tasks_list')`)
+	}
+	const description = mcpDescriptionProblem(tool.description)
+	if (description !== null) {
+		problems.push(`description ${description}`)
+	}
+	const hints = [tool.destructive, tool.idempotent]
+	if (row.kind === 'mutation' ? hints.includes(undefined) : hints.some((hint) => hint !== undefined)) {
+		problems.push(
+			row.kind === 'mutation'
+				? 'says neither whether the mutation is destructive nor whether it is idempotent'
+				: 'declares destructive or idempotent, which only a mutation has: a query changes nothing',
+		)
+	}
+	return problems
+}
+
+/** What keeps a call of the tool from being an ordinary request of an agent to this endpoint, or its answer from being a result. */
+function wireProblems(tool: McpToolArtifact, row: EndpointRow, artifact: ContractArtifact): string[] {
+	if (row.source.kind !== 'mount' || (row.kind !== 'query' && row.kind !== 'mutation')) {
+		return ['is no procedure an agent calls (allowed: a query or a mutation of a group with callers)']
+	}
+	if (!row.callers.includes(AGENT_CALLER)) {
+		return [`its group does not admit '${AGENT_CALLER}' callers, so no agent could call the tool (allowed: callers: ['human', '${AGENT_CALLER}'])`]
+	}
+	const problems: string[] = []
+	const input = row.input
+	if (input !== null && input.type !== 'object') {
+		problems.push('its input is not one object (allowed: z.strictObject({ … }))')
+	}
+	const types = row.admission?.contentTypes ?? ['application/json']
+	if (types.includes('multipart/form-data')) {
+		problems.push('takes a file, which a tool call does not carry')
+	} else if (!types.includes('application/json')) {
+		problems.push(`takes a body of ${types.join(', ')}, and a tool call sends JSON (allowed: no http.body)`)
+	}
+	if (input?.type === 'object' && Object.hasOwn(input.fields, MCP_KEY_FIELD)) {
+		problems.push(`its input has a field '${MCP_KEY_FIELD}', the name of the tool's own argument for a repeated call (allowed: another name)`)
+	}
+	if (artifact.procedures?.[row.id]?.query !== undefined) {
+		problems.push('reads http.query beside its input, and a tool call carries one input (allowed: the fields in the input)')
+	}
+	const output = row.output
+	if (output?.type === 'attachment' || output?.type === 'file' || output?.type === 'redirect') {
+		problems.push(`answers a ${output.type === 'redirect' ? 'redirect' : 'file'}, and a tool's result is JSON`)
+	} else if (row.kind === 'mutation' && tool.untrusted !== undefined) {
+		problems.push('is a mutation whose output holds an untrusted() text (allowed: answer the id, and read the text with a query)')
+	}
+	return problems
+}
+
+/** The endpoint that serves the tools' path. The root SPA's `/*` does not count: it answers only what nothing else claims. */
+function takesMcpPath(artifact: ContractArtifact): EndpointRow | null {
+	const table = compileEndpointTable(artifact)
+	for (const method of ['POST', 'GET', 'DELETE', 'PUT', 'PATCH', 'HEAD', 'OPTIONS']) {
+		const plan = planEndpoint(table, method, MCP_PATH)
+		if (plan.outcome === 'endpoint' && plan.endpoint.path !== '/*') return plan.endpoint
+	}
+	return null
+}
