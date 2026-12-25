@@ -269,7 +269,8 @@ export class ControlRegistryRepository {
 	/**
 	 * With `protectedAt`, the update applies only while every protected environment of the app is one it names, at the
 	 * generation it names (a protection or a mode change advances it), judged in the same statement; `[]` while none is
-	 * protected. Null when the app is missing or, with it, when that no longer holds.
+	 * protected. With `ownedBy`, only while that is the owner, null for nobody. Null when the app is missing or when one of
+	 * them no longer holds.
 	 */
 	async updateApp(id: string, patch: {
 		repoUrl?: string
@@ -280,7 +281,10 @@ export class ControlRegistryRepository {
 		githubConnectionId?: string | null
 		githubInstallationId?: number | null
 		ownerId?: string | null
-	}, options: { readonly protectedAt?: readonly { readonly env: string; readonly generation: number }[] } = {}): Promise<AppRow | null> {
+	}, options: {
+		readonly protectedAt?: readonly { readonly env: string; readonly generation: number }[]
+		readonly ownedBy?: string | null
+	} = {}): Promise<AppRow | null> {
 		const judged = options.protectedAt ?? null
 		const known = judged === null || judged.length === 0
 			? ''
@@ -288,6 +292,8 @@ export class ControlRegistryRepository {
 		const unprotected = judged === null
 			? ''
 			: ` AND NOT EXISTS (SELECT 1 FROM app_envs WHERE app_envs.app_id = apps.id AND app_envs.protected = 1${known})`
+		// An owner is never the empty string, so it stands for nobody.
+		const owned = options.ownedBy === undefined ? '' : ` AND COALESCE(owner_id, '') = ?`
 		return this.d1
 			.prepare(`UPDATE apps SET
 				repo_url = COALESCE(?, repo_url),
@@ -298,7 +304,7 @@ export class ControlRegistryRepository {
 				github_connection_id = CASE WHEN ? = 1 THEN ? ELSE github_connection_id END,
 				github_installation_id = CASE WHEN ? = 1 THEN ? ELSE github_installation_id END,
 				owner_id = CASE WHEN ? = 1 THEN ? ELSE owner_id END
-				WHERE id = ?${unprotected} RETURNING *`)
+				WHERE id = ?${unprotected}${owned} RETURNING *`)
 			.bind(
 				patch.repoUrl ?? null,
 				patch.defaultBranch ?? null,
@@ -313,6 +319,7 @@ export class ControlRegistryRepository {
 				patch.ownerId ?? null,
 				id,
 				...(judged ?? []).flatMap((appEnv) => [appEnv.env, appEnv.generation]),
+				...(options.ownedBy === undefined ? [] : [options.ownedBy ?? '']),
 			)
 			.first<AppRow>()
 	}

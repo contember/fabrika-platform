@@ -31,7 +31,7 @@ const FLAG_LABELS: Record<FleetFlag, string> = {
 const FLAG_HINTS: Record<FleetFlag, string> = {
 	'no-owner': 'The application names no owner, or the account of the one it names is disabled or gone.',
 	unused: `Older than ${UNUSED_AFTER_DAYS} days, and in the last ${UNUSED_AFTER_DAYS} nobody signed in and nothing was released. `
-		+ 'Public, API-key and job traffic does not count.',
+		+ 'Public, API-key and job traffic does not count, nor does a sign-in from before the installation ran Fabrika 0.4, which recorded none.',
 	'framework-refused': "The platform no longer deploys this framework release: raise the application's pin first.",
 	'framework-floor': 'The oldest framework release the platform deploys: a later platform release drops it.',
 	'framework-behind': 'An older framework release that the platform still deploys.',

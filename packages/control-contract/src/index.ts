@@ -326,8 +326,9 @@ export interface AppDto {
 	githubInstallationId: number | null
 	/**
 	 * The IAM principal to ask about the application; null while nobody is named, absent from a Control released before
-	 * it. It grants nothing, no check reads it, and Control does not look the id up. `apps.get` answers it to a person only
-	 * and a builder's receipt never holds it: a released builder parses both strictly.
+	 * it. It grants nothing, no check reads it, and Control does not look the id up. `apps.get` answers it to a person and
+	 * to an OAuth client acting for one, never to a key, and a builder's receipt never holds it: a released builder parses
+	 * both strictly. Every other answer holds it for any caller who manages the application.
 	 */
 	ownerId?: string | null
 	createdAt: number
@@ -463,7 +464,7 @@ export interface FleetEnvironmentDto {
 	/** The run whose snapshot is the environment's active access; null until a run publishes one. */
 	published: FleetRunDto | null
 	/**
-	 * The newest run that deployed the environment, which need not be the published one; it may have failed at a later step.
+	 * The run that deployed the environment last, which need not be the published one; it may have failed at a later step.
 	 * Null also for a recreated environment that only its deleted predecessor's runs deployed.
 	 */
 	lastRelease: FleetRunDto | null
