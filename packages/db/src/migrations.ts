@@ -21,6 +21,8 @@ export const REQUEST_RECEIPTS_TABLE = 'fabrika_request_receipts'
 export const LIST_CURSOR_KEY_TABLE = 'fabrika_list_cursor_key'
 export const PUSH_SUBSCRIPTIONS_TABLE = 'fabrika_push_subscriptions'
 export const NOTIFICATIONS_TABLE = 'fabrika_notifications'
+export const MEMBER_STATES_TABLE = 'fabrika_member_states'
+export const MEMBER_CURSOR_TABLE = 'fabrika_member_cursor'
 /** The function an application's last adoption migration calls with the name of a file collection it adopted. */
 export const FILES_RELEASE_FUNCTION = 'fabrika_files_release'
 /**
@@ -378,6 +380,39 @@ CREATE TABLE ${NOTIFICATIONS_TABLE} (
 );
 CREATE INDEX ${NOTIFICATIONS_TABLE}_principal ON ${NOTIFICATIONS_TABLE} (principal, id);
 CREATE INDEX ${NOTIFICATIONS_TABLE}_created_at ON ${NOTIFICATIONS_TABLE} (created_at);
+`,
+	}),
+	Object.freeze({
+		name: '0019_member_changes.sql',
+		sql: `-- Where each person's access to the application stands, as IAM last answered it, and which changes the job that declares
+-- memberChanges has still to handle (ADR-0111). Written only while a job declares it. changed_at (epoch milliseconds)
+-- names one change: it grows with every change of the person, so handling an older one leaves a newer one waiting.
+-- source_at is IAM's own time of the change (epoch seconds), null when it named none. handled_at is null while the
+-- change waits; initial marks a person recorded as first seen, who waits for nobody.
+CREATE TABLE ${MEMBER_STATES_TABLE} (
+	principal_id TEXT PRIMARY KEY,
+	state TEXT NOT NULL,
+	changed_at BIGINT NOT NULL,
+	source_at BIGINT,
+	initial BOOLEAN NOT NULL,
+	handled_at BIGINT,
+	CONSTRAINT ${MEMBER_STATES_TABLE}_state CHECK (state IN ('active', 'no_access', 'disabled', 'erased')),
+	CONSTRAINT ${MEMBER_STATES_TABLE}_initial CHECK (NOT initial OR handled_at IS NOT NULL)
+);
+CREATE INDEX ${MEMBER_STATES_TABLE}_waiting ON ${MEMBER_STATES_TABLE} (changed_at, principal_id) WHERE handled_at IS NULL;
+-- How far the reading got: one row. since is IAM's clock (epoch seconds) at the start of the last reading that ended,
+-- null until the first one did; every other time is this database's, in epoch milliseconds: when the reading was first
+-- tried, when everyone was last listed, when IAM last answered, when its silence was last reported, and when the job was
+-- last kicked.
+CREATE TABLE ${MEMBER_CURSOR_TABLE} (
+	id INTEGER PRIMARY KEY CHECK (id = 1),
+	started_at BIGINT NOT NULL,
+	since BIGINT,
+	listed_at BIGINT,
+	answered_at BIGINT,
+	reported_at BIGINT,
+	kicked_at BIGINT
+);
 `,
 	}),
 ])

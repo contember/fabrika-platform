@@ -94,6 +94,7 @@ import { fencedTransaction, jobLeases } from './job-leases'
 import { jobWakes, leaseProjection } from './job-wakes'
 import { jsonInput, type JsonSchema, schemaInput } from './json'
 import { linksPredicate, type LinkValue, linkValues } from './links'
+import { memberStates } from './member-changes'
 import {
 	acknowledgement,
 	acknowledgementNode,
@@ -3525,6 +3526,7 @@ export function scoped<DB, P>(tables: Tables<DB, P>): ScopedDatabase<DB, P> {
 			receipts: requestReceipts(),
 			push: pushSubscriptions(),
 			notifications: notifications(),
+			members: memberStates(),
 		}),
 		data: dataAccess({
 			models,
