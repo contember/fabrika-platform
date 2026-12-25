@@ -219,9 +219,10 @@ test('an id of a dimension without a table is a node only as a column of any typ
 		const standing = await standingOf(unowned, {}, session, { principal: ANN, relations: [], grants: [{ dimension: 'firm', values }] }, new Date(), 10)
 		return Object.keys(standing?.nodes['firm'] ?? {}).sort()
 	}
-	const asStored = ['-7', '0', '42', 'ACME', 'acme 1', 'o/1~', FIRM]
+	const asStored = ['-7', '0', '42', 'ACME', 'acme 1', 'o/1~', '0xyz', '1e', 'e2', '1.2.3', '2026-01-02', FIRM]
 	expect(await known(...asStored)).toEqual(asStored.sort())
 	expect(await known(FIRM.toUpperCase(), FIRM.replaceAll('-', ''), `{${FIRM}}`, '007', '+7', ' 7', '1_000', '-0')).toEqual([])
+	expect(await known('1e2', '100.0', '100.', '.5e1', '1E+2', '0x64', '0b11', '-0o7')).toEqual([])
 })
 
 test('whoever may count more rows than they read hears of those they read, and looks for the rest by the clock', () => {

@@ -50,6 +50,7 @@ create table files (
 create table remarks (
 	id text not null primary key, project_id text not null, org_id text not null, body text not null, for_principal text, ${project}
 );
+-- Its key is not unique alone, which the checker refuses under an access view (ADR-0076): what is told must hold without that.
 create table papers (
 	id text not null, project_id text not null, org_id text not null, title text not null, state text not null, draft text, price integer,
 	version integer not null default 1, unique (id, project_id, org_id), ${project}

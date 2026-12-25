@@ -324,9 +324,16 @@ WHERE n.nspname = '${schema}' AND NOT t.tgisinternal AND ${reserved('t.tgname')}
  * more: the file dropped a column it reads, or made another type of one. The version still serving would otherwise fail on
  * its next write there. The step puts them back once the last file has run; what is written in between is told to nobody,
  * and an open page asks again within its grant's time.
+ *
+ * Only a table is tried whose columns the file wrote to the catalog, and each of them where it wrote the label of an enum
+ * or the table of changes: a session keeps the plans of every trigger it ran, and goes through them all at each DDL.
  */
 export function dropBrokenLiveTriggers(schema: string): string {
 	const live = `t.tgrelid = c.oid AND NOT t.tgisinternal AND ${reserved('t.tgname')}`
+	const changes = `pg_catalog.to_regclass('${quoted(schema)}.${CHANGES_TABLE}')`
+	// Rows of this transaction, its savepoints and any later one; a frozen row is the oldest there is.
+	const written = (catalog: string, where = 'true'): string =>
+		`EXISTS (SELECT FROM pg_catalog.${catalog} w WHERE pg_catalog.age(w.xmin) <= 0 AND ${where})`
 	const drop = `FOR broken IN
 			SELECT t.tgname FROM pg_catalog.pg_trigger t JOIN pg_catalog.pg_class c ON ${live} WHERE c.oid = made.on_oid AND t.tgfoid = made.run_oid
 		LOOP
@@ -340,7 +347,10 @@ BEGIN
 	FOR made IN
 		SELECT DISTINCT c.oid AS on_oid, c.relname AS on_table, p.oid AS run_oid, p.proname AS run
 		FROM pg_catalog.pg_class c JOIN pg_catalog.pg_trigger t ON ${live} JOIN pg_catalog.pg_proc p ON p.oid = t.tgfoid
-		WHERE c.relnamespace = '${schema}'::pg_catalog.regnamespace
+		WHERE c.relnamespace = '${schema}'::pg_catalog.regnamespace AND (
+			${written('pg_attribute', `w.attrelid IN (c.oid, ${changes})`)}
+			OR ${written('pg_index', `w.indrelid = ${changes}`)} OR ${written('pg_enum')}
+		)
 	LOOP
 	${trial(schema, { table: 'made.on_table', run: 'made.run', failed: drop })}
 	END LOOP;

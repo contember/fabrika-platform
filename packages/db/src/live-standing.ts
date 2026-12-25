@@ -167,7 +167,7 @@ function rowOf(row: unknown): { readonly part: number; readonly values: readonly
  */
 function isAsStored(value: string): boolean {
 	if (/^[0-9a-f]{32}$/i.test(value.replaceAll(/[{}-]/g, ''))) return /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(value)
-	return !/^\s*[+-]?[\d_]+\s*$/.test(value) || /^(0|-?[1-9]\d*)$/.test(value)
+	return /^(0|-?[1-9]\d*)$/.test(value) || !/^\s*[+-]?(0[box][\da-f_]+|(\d[\d_]*\.?[\d_]*|\.\d[\d_]*)(e[+-]?\d+)?)\s*$/i.test(value)
 }
 
 /** Nothing lies above it, so a value of it is a whole node by itself. */

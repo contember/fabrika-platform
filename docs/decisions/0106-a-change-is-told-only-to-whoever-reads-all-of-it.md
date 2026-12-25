@@ -100,8 +100,8 @@ the day they joined. No topic fits all its members, as a message that one of the
 - **A view that fails takes no write with it.** Whoever delivers logs the error with the names of the table and the view,
   each time, and the readers' pages ask by the clock. The other choice, the view inside the trigger, was built and
   measured. A write would then fail for a reason that is not its own, or the trigger would have to swallow the error.
-- **An import asks about nobody.** A transaction that marks more than 100 rows of the table, or tells more than 1,000
-  topics, is not asked about, and where the view answers with more than 1,000 readers, counted for each row, none of them
+- **An import asks about nobody.** A transaction that marks more than 100 rows for one view, or tells more than 1,000
+  topics, is not asked about, and where the view answers with more than 1,000 pairs of a row and a reader, none of them
   is told. All of them learn of it by the clock, within 15 s, as they do of everything without this declaration. A person
   changes some rows at a time, so a larger write is an import or a backfill, and the limits keep what is asked after one
   transaction to a few milliseconds and what is told of it to one message to each hub.
@@ -116,7 +116,8 @@ rows there. The table is created in every application and stays empty in one wit
 cannot ask what the contract says.
 
 On Postgres one trigger function for a table judges a whole statement at once over its transition tables. On SQLite there
-are none, so three triggers judge row by row.
+are none, so a trigger for each event judges row by row; a policy whose rights would make it larger than the 100 KB that a
+Durable Object takes for a statement gets several.
 
 **The triggers follow the contract, not the migrations.** They are the only database code that no migration declares, all
 of it under `fabrika_live_`, which a migration may not use. The step that puts them in place is run
@@ -138,9 +139,9 @@ of the framework may have such a table.
 
 **A write never fails because of a trigger.** A migration may drop a column that a trigger reads, make another type of it, or
 rename the label of an enum that a condition names, and the version still serving would then fail on its next write.
-Postgres checks the body of a function only when it runs. So the migration's own transaction ends by running each live
-function over an empty copy of its table, taken back at once, and drops the triggers of one that fails. The step puts them
-back in their new form. What is written in between is told to nobody, and a page asks again when its grant ends.
+Postgres checks the body of a function only when it runs. So the migration's own transaction ends by running the live
+function of each table whose columns it wrote over an empty copy of the table, taken back at once, and drops the triggers of
+one that fails; after a change of an enum it runs them all. The step puts them back in their new form. What is written in between is told to nobody, and a page asks again when its grant ends.
 
 **A deploy does not end well while a live table has no triggers.** Where a migration took away a column that the contract
 still reads, the step fails with `live_triggers_missing`, and so does the deploy. It fails with `live_triggers_unfit` where
@@ -181,7 +182,8 @@ triggers must not make the same contract look like another.
   once. Readers of a view are asked about after the commit, so they are told of what the row became.
 - **Ids are compared byte by byte**, as the proxy and IAM compare them. Where the collation of a column that names a node
   takes two spellings for one (`citext`, `NOCASE`), a row spelled otherwise than its node is told under a name nobody
-  listens to, and its readers find out when their grant ends.
+  listens to, and its readers find out when their grant ends. So do the readers whom a view on SQLite lists by a foreign
+  key of another type than the key, with a text the key's type would write differently (`'007'` for `7`).
 - **Not told:** `truncate` on Postgres, and on SQLite the row that `insert or replace` removes. Neither is a statement the
   data layer writes.
 - The triggers of an application on Postgres come from the release of the platform that deployed it, and the topics of a

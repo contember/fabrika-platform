@@ -262,27 +262,25 @@ function postgresFunction(schema: string, table: string, live: LiveTableArtifact
 	const changes = `${quoted(schema)}.${LIVE_CHANGES_TABLE}`
 	const transaction = 'pg_catalog.pg_current_xact_id()'
 	const write = (topics: readonly string[], from: string): string =>
-		`insert into ${changes} (tx, topic)
+		topics.length === 0 ? '' : `insert into ${changes} (tx, topic)
 	select distinct ${transaction}, t.topic from (select ${pick(topics, 'k.i')} as topic
 	from ${from}${numbers(topics.length)} k (i)) t
 	where t.topic is not null
 	on conflict (tx, topic) do nothing;`
 	/**
-	 * The marks, unless the statement or its transaction has too many: a statement of its own, because how many rows really
-	 * changed is known only once they are compared. It stops at the first one over.
+	 * The marks, unless the statement has too many for one stream, or its transaction for all: a statement of its own, because
+	 * how many rows really changed is known only once they are compared. Each stream stops at its first one over.
 	 */
-	const mark = (marks: readonly string[], from: string): string => {
-		const most = LIVE_MARKS.rows * marks.length
-		return marks.length === 0 ? '' : `
+	const mark = (marks: readonly string[], from: string): string =>
+		marks.length === 0 ? '' : `
 	if (select pg_catalog.count(*) from (select 1 from ${changes} where tx = ${transaction} limit ${LIVE_MARKS.topics}) c) < ${LIVE_MARKS.topics} then
 	insert into ${changes} (tx, topic)
-	select ${transaction}, m.topic from (select t.topic, pg_catalog.count(*) over () as marks
+	select ${transaction}, m.topic from ${numbers(marks.length)} k (i) cross join lateral (select t.topic, pg_catalog.count(*) over () as marks
 	from (select r.topic from (select ${pick(marks, 'k.i')} as topic
-	from ${from}${numbers(marks.length)} k (i)) r where r.topic is not null limit ${most + 1}) t) m
-	where m.marks <= ${most}
+	from ${from}(values (0)) one) r where r.topic is not null limit ${LIVE_MARKS.rows + 1}) t) m
+	where m.marks <= ${LIVE_MARKS.rows}
 	on conflict (tx, topic) do nothing;
 	end if;`
-	}
 	/** Of an update, by the key that pairs each row before with the one it became. */
 	const updated = (key: string): string => {
 		const changed = (streams: LiveTableArtifact, into: (topics: readonly string[], from: string) => string): string => {
@@ -325,11 +323,17 @@ export function postgresLiveTriggers(schema: string, tables: LiveTables): readon
 	return Object.entries(tables).map(([table, live]) => postgresFunction(schema, table, live))
 }
 
-/** Each live table's three triggers on SQLite, by the contract. */
+/** How many bytes a statement may have; a Durable Object takes 100 KB. */
+const SQLITE_STATEMENT = 96_000
+
+/**
+ * Each live table's triggers on SQLite, by the contract: one for each event, and more of them where a policy of many rights
+ * makes a statement that a Durable Object would not take.
+ */
 export function sqliteLiveTriggers(tables: LiveTables): readonly SqliteLiveTrigger[] {
 	const now = "cast((julianday('now') - 2440587.5) * 86400000 as integer)"
 	const write = (topics: readonly string[], from: string): string =>
-		`	insert into ${LIVE_CHANGES_TABLE} (topic, at)
+		topics.length === 0 ? '' : `	insert into ${LIVE_CHANGES_TABLE} (topic, at)
 	select t.topic, ${now} from (select ${pick(topics, 'k.column1')} as topic
 	from ${from}${numbers(topics.length)} k) t
 	where t.topic is not null
@@ -341,18 +345,34 @@ export function sqliteLiveTriggers(tables: LiveTables): readonly SqliteLiveTrigg
 		)
 	return Object.entries(tables).flatMap(([table, live]) => {
 		const reads = readsOf(live)
-		const { answers, streams } = askedOf('sqlite', live, 'old', 'new')
-		const changed = (readers: boolean): string[] =>
-			changedRowTopics('sqlite', live, streams.filter(({ stream }) => (stream.readers !== null) === readers), 'old', 'new')
-		const trigger = (event: string, statement: string): SqliteLiveTrigger => {
-			const name = objectName(table, `_${event}`)
-			return { name, table, reads, sql: `CREATE TRIGGER ${quoted(name)} after ${event} on ${quoted(table)}\nbegin\n${statement}\nend` }
+		const triggers = (event: string, statement: (live: LiveTableArtifact) => string): SqliteLiveTrigger[] => {
+			const made: SqliteLiveTrigger[] = []
+			const add = (streams: readonly LiveStreamArtifact[]): void => {
+				const name = objectName(table, `_${event}${made.length === 0 ? '' : made.length + 1}`)
+				const body = statement({ ...live, streams })
+				const sql = `CREATE TRIGGER ${quoted(name)} after ${event} on ${quoted(table)}\nbegin\n${body}\nend`
+				if (streams.length > 1 && new TextEncoder().encode(sql).length > SQLITE_STATEMENT) {
+					const half = Math.ceil(streams.length / 2)
+					add(streams.slice(0, half))
+					add(streams.slice(half))
+				} else if (body !== '') made.push({ name, table, reads, sql })
+			}
+			add(live.streams)
+			return made
 		}
 		return [
-			trigger('insert', write([...wholeRowTopics('sqlite', told(live), 'new'), ...few(wholeRowTopics('sqlite', marked(live), 'new'))], '')),
-			trigger('update', write([...changed(false), ...few(changed(true))], `${answers} cross join `)),
+			...triggers(
+				'insert',
+				(some) => write([...wholeRowTopics('sqlite', told(some), 'new'), ...few(wholeRowTopics('sqlite', marked(some), 'new'))], ''),
+			),
+			...triggers('update', (some) => {
+				const { answers, streams } = askedOf('sqlite', some, 'old', 'new')
+				const changed = (readers: boolean): string[] =>
+					changedRowTopics('sqlite', some, streams.filter(({ stream }) => (stream.readers !== null) === readers), 'old', 'new')
+				return write([...changed(false), ...few(changed(true))], `${answers} cross join `)
+			}),
 			// Nobody is asked who read a row that is gone.
-			trigger('delete', write(wholeRowTopics('sqlite', told(live), 'old'), '')),
+			...triggers('delete', (some) => write(wholeRowTopics('sqlite', told(some), 'old'), '')),
 		]
 	})
 }

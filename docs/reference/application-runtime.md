@@ -1486,8 +1486,8 @@ and a _topic_, such as `notes@project/o1/p1`: something of `notes` in that proje
   `{ published: { when: { … }, columns: ['<column>'] } }` for what the application shows of the table to people who may
   not read it, and `{ readers: ['<relation>'] }` for rows that an access view lists.
 - For `readers` the trigger marks the row, `notes%member=<nodes>/<key>`, and the view is asked who reads it once the transaction is
-  committed, so a slow or failing view holds up no write. Where a transaction marked more than 100 rows of the table or
-  wrote 1,000 topics, or the view answers with more than 1,000 readers, counted for each row, none of them is told and
+  committed, so a slow or failing view holds up no write. Where a transaction marked more than 100 rows for one view or
+  wrote 1,000 topics, or the view answers with more than 1,000 pairs of a row and a reader, none of them is told and
   their pages ask by the clock.
 - The triggers follow the contract, not the migrations: `fabrika db migrate` and the deploy of a Postgres environment on
   Cloudflare put them in place after the last migration, and a Durable Object when it boots. The log then says

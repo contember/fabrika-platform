@@ -28,6 +28,9 @@ const live = liveTables(readTables(
 			foreignKeys: [{ columns: ['shelf_id'], table: 'shelves', references: ['id'] }],
 		},
 		borrowers: { columns: ['book', 'who'], foreignKeys: [], view: true },
+		maps: { columns: ['id', 'shelf_id', 'state'], foreignKeys: [{ columns: ['shelf_id'], table: 'shelves', references: ['id'] }] },
+		map_makers: { columns: ['map', 'who'], foreignKeys: [], view: true },
+		map_users: { columns: ['map', 'who'], foreignKeys: [], view: true },
 	},
 	{
 		shelves: { scope: { dimension: 'shelf' }, actions: { read: 'books.read' } },
@@ -39,11 +42,18 @@ const live = liveTables(readTables(
 			access: { borrowed: { view: 'borrowers', row: 'book', principal: 'who' } },
 			live: { readers: ['borrowed'], person: 'owner' },
 		},
+		maps: {
+			scope: { child: 'shelves' },
+			actions: { read: 'books.read' },
+			access: { made: { view: 'map_makers', row: 'map', principal: 'who' }, used: { view: 'map_users', row: 'map', principal: 'who' } },
+			relationWhen: { used: { 'books.read': { state: { eq: 'open' } } } },
+			live: { readers: ['made', 'used'] },
+		},
 	},
 	{
 		dimensions: { shelf: {} },
 		actions: { 'books.read': 'Read', 'books.browse': 'Browse', 'price.read': 'See the price' },
-		relations: { borrowed: { dimension: 'shelf' } },
+		relations: { borrowed: { dimension: 'shelf' }, made: { dimension: 'shelf' }, used: { dimension: 'shelf' } },
 	},
 ))
 
@@ -66,6 +76,9 @@ const TABLES = (key: string): string =>
 create table books (id ${key} not null, shelf_id text not null references shelves (id), title text not null default 'T', price integer, owner text, state text not null default 'closed', unique (id, shelf_id));
 create table loans (book_id ${key} not null, who text not null);
 create view borrowers as select book_id as book, who from loans where 1 = 1;
+create table maps (id text primary key, shelf_id text not null references shelves (id), state text not null);
+create view map_makers as select id as map, 'mia' as who from maps;
+create view map_users as select id as map, 'uwe' as who from maps;
 insert into shelves values ('a'), ('b');`
 
 const frameworkSql = (migrations: readonly { readonly name: string; readonly sql: string }[]): string =>
@@ -208,13 +221,12 @@ function suite(dialect: SqlDialect, open: (key: string) => Promise<World>): void
 			expect((await world.commit(books(LIVE_MARKS.rows))).marked).toHaveLength(1)
 			await world.commit('delete from books')
 			// The rows are still told to whoever reads them all, so a large write is not lost, only slower to some.
-			const large = LIVE_MARKS.rows * 5
-			for (const count of [LIVE_MARKS.rows + 1, large]) {
+			for (const count of [LIVE_MARKS.rows + 1, LIVE_MARKS.rows * 5]) {
 				expect(await world.commit(books(count))).toEqual({
 					topics: expect.arrayContaining(['books@*', 'books@shelf/a']),
 					marked: [],
 					// Postgres writes no mark of a large statement at all; SQLite sees one row at a time.
-					marks: dialect === 'postgres' && count === large ? 0 : count,
+					marks: dialect === 'postgres' ? 0 : count,
 				})
 				await world.commit('delete from books')
 			}
@@ -222,6 +234,19 @@ function suite(dialect: SqlDialect, open: (key: string) => Promise<World>): void
 			expect(await after(world, BOOK)).toHaveLength(2 * LIVE_READERS)
 			await world.commit("insert into loans values ('1', 'one more')")
 			expect(await after(world, "update books set title = 'Two'")).toEqual([])
+		})
+
+		test('too many rows for one view take nothing from the readers of another', async () => {
+			const world = await worldOf()
+			const told = await world.commit(
+				numbered('maps', 2 * LIVE_MARKS.rows + 1, "cast(n as text), 'a', case n when 7 then 'open' else 'closed' end"),
+			)
+			expect(told.marked.map(({ view }) => view)).toEqual(['map_users'])
+			expect(await ask(world, told)).toHaveLength(2)
+			const later = await world.commit(
+				"update maps set state = case state when 'open' then 'closed' else case id when '9' then 'open' else 'shut' end end",
+			)
+			expect(later.marked.map(({ view }) => view)).toEqual(['map_users'])
 		})
 
 		test('nor about a row that such a transaction wrote before the rest of it', async () => {

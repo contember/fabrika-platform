@@ -219,21 +219,21 @@ union all select 'trigger ' || c.relname || ' ' || t.tgname || ' ' || t.oid || '
 			// Nor is a migration applied before that: this one would take triggers away with their column.
 			for (const live of [liveOf(), {}]) {
 				expect(await deploy([...files, dropped], live).catch((error: unknown) => error), found).toMatchObject({
-					// Some of them the check for code that no migration declares stops first.
-					message: expect.stringMatching(new RegExp(`^(live_triggers_foreign|schema ${schema} holds database code).* ${found?.split(' ')[1]} `)),
+					message: expect.stringMatching(new RegExp(`^live_triggers_foreign: .* holds ${found} under it`)),
 				})
 			}
 			expect(await kinds(), found).toEqual(found?.startsWith('routine') ? [`function fabrika_live_books`, ...before].sort() : before)
 			expect(await owner.unsafe(`select note from ${schema}.books`), found).toHaveLength(0)
 			await owner.unsafe(`drop ${drop?.replace('%', schema)}`)
 		}
-		// A later release of the framework may have a table of that name: its rollback leaves it, with what it holds.
+		// A later release of the framework may have a table of that name: its rollback leaves it, with what it holds, and a view.
 		await deploy([...files, dropped], liveOf(SHORTER))
 		await owner.unsafe(`create table ${schema}.fabrika_live_notes as select 7 as id`)
+		await owner.unsafe(`create view ${schema}.fabrika_live_view as select id from ${schema}.fabrika_live_notes`)
 		expect(await deploy(files, {})).toEqual([
 			'live triggers brought to the contract: books, shelves',
 			'live triggers the contract does not ask for were dropped: fabrika_live_books, fabrika_live_shelves',
-			'left as a later release made it: table fabrika_live_notes',
+			'left as a later release made it: table fabrika_live_notes, view fabrika_live_view',
 		])
 		expect([...await owner.unsafe(`select id from ${schema}.fabrika_live_notes`)]).toEqual([{ id: 7 }])
 	})
@@ -384,6 +384,40 @@ union all select 'trigger ' || c.relname || ' ' || t.tgname || ' ' || t.oid || '
 			expect(await told("update books set title = title || '!'"), name).toContain('books@shelf/a')
 		}
 		expect(await owner.unsafe(`select relname from pg_class where relnamespace = '${schema}'::regnamespace and relname like '%trial%'`)).toHaveLength(0)
+	})
+
+	test('nor where the framework changed the table they write to, while a table that a file does not touch keeps its own', async () => {
+		const [files, live] = [[initial('jsonb')], liveOf()]
+		await deploy(files, live)
+		// One that cannot run, on a table the next file has nothing to do with: only what the file wrote is tried.
+		await owner.unsafe(`create or replace function ${schema}.fabrika_live_books() returns trigger language plpgsql as $$ begin return gone; end $$`)
+		files.push({ name: '20260102000000_place.sql', sql: 'alter table shelves add column place text;' })
+		await deploy(files, null)
+		expect(await kinds()).toEqual(EVERY)
+		await deploy(files, live)
+
+		let framework = [...FRAMEWORK_MIGRATIONS]
+		for (
+			const [name, sql, back] of [
+				[
+					'8001_column.sql',
+					'alter table fabrika_live_changes rename column topic to subject;',
+					'alter table fabrika_live_changes rename column subject to topic;',
+				],
+				[
+					'8003_key.sql',
+					'alter table fabrika_live_changes drop constraint fabrika_live_changes_pkey, add primary key (tx, topic, at);',
+					'alter table fabrika_live_changes drop constraint fabrika_live_changes_pkey, add primary key (tx, topic);',
+				],
+			] as const
+		) {
+			framework = [...framework, { name, sql }]
+			await migrationsOf(null, undefined, framework).migrate(url ?? '', files)
+			expect(await kinds(), name).toEqual(EVERY.filter((object) => object.startsWith('function')))
+			framework = [...framework, { name: name.replace('1_', '2_').replace('3_', '4_'), sql: back }]
+			await migrationsOf(live, undefined, framework).migrate(url ?? '', files)
+			expect(await kinds(), name).toEqual(EVERY)
+		}
 	})
 
 	test('a contract older than the database gets no triggers on the table it does not fit, and the application writes on', async () => {
@@ -603,6 +637,64 @@ alter table books_new rename to books;`,
 		told("insert into books values ('1', 'a', 'one', null, null, 1)")
 		expect(told("update books set title = 'One'")).toEqual(['books@*', 'books@shelf/a'])
 		expect(told('update books set title = title')).toEqual([])
+	})
+
+	test('a policy of many rights makes no statement larger than a Durable Object takes, and each right is told', async () => {
+		const reads = ['n.read', 'n.browse', 'n.cost', 'n.rate', 'n.bonus']
+		const names = ['id', 'project_id', 'org_id', 'title', 'state', 'level', 'for_whom', 'cost', 'rate', 'bonus']
+		const relations = ['lead', 'guest', 'auditor']
+		const whenOf = (action: string, index: number) => ({
+			anyOf: [{ state: { in: ['open', ...Array.from({ length: 60 }, (_, step) => `step ${step} of ${index}`)] } }, {
+				level: { gte: index },
+				title: { notEq: `${action} ' hidden` },
+			}],
+		})
+		const live = contractLiveTables({
+			tables: tablePolicies(readTables({
+				projects: { columns: ['id', 'org_id', ...relations], foreignKeys: [] },
+				notes: { columns: names, foreignKeys: [{ columns: ['project_id', 'org_id'], table: 'projects', references: ['id', 'org_id'] }] },
+			}, {
+				projects: {
+					scope: { dimension: 'project' },
+					actions: { read: reads },
+					confers: Object.fromEntries(relations.map((name) => [name, { principal: name }])),
+					live: false,
+				},
+				notes: {
+					scope: { child: 'projects', inherit: ['org_id'] },
+					actions: { read: reads },
+					when: Object.fromEntries(reads.map((action, index) => [action, whenOf(action, index)])),
+					relationWhen: Object.fromEntries(
+						relations.map((name, at) => [name, Object.fromEntries(reads.map((action, index) => [action, whenOf(name, 9 + at * 5 + index)]))]),
+					),
+					columns: { cost: { read: 'n.cost' }, rate: { read: 'n.rate' }, bonus: { read: 'n.bonus' } },
+					live: { person: 'for_whom' },
+				},
+			}, {
+				dimensions: { org: {}, project: { in: 'org' } },
+				actions: Object.fromEntries(reads.map((action) => [action, action])),
+				relations: Object.fromEntries(relations.map((name) => [name, { dimension: 'project' }])),
+			})),
+		})
+		const made = sqliteLiveTriggers(live)
+		expect(made.length).toBeGreaterThan(3)
+		expect(Math.max(...made.map(({ sql }) => new TextEncoder().encode(sql).length))).toBeLessThan(100_000)
+
+		const { boot, triggers, told } = open()
+		await boot([{
+			name: '20260101000000_init.sql',
+			sql: `create table notes (${
+				names.map((name) => `${name} ${['level', 'cost', 'rate', 'bonus'].includes(name) ? 'integer' : 'text'}`).join(', ')
+			});`,
+		}], live)
+		expect(triggers()).toEqual(made.map(({ name }) => name).sort())
+		const everywhere = (streams: readonly { readonly name: string }[]): string[] =>
+			streams.flatMap(({ name }) => ['*', 'org/o', 'project/o/p'].map((node) => `${name}@${node}`)).sort()
+		const streams = live['notes']?.streams ?? []
+		const rows = everywhere(streams.filter(({ kind }) => kind === 'rows'))
+		expect(told("insert into notes values ('1', 'p', 'o', 'One', 'open', 1, null, 1, 1, 1)")).toEqual(bare(rows))
+		expect(told("update notes set title = 'Two', cost = 2, rate = 2, bonus = 2")).toEqual(bare(everywhere(streams)))
+		expect(told('delete from notes')).toEqual(bare(rows))
 	})
 
 	test('a table may have as long a name as a name may be', async () => {

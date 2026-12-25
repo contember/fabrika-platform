@@ -2803,22 +2803,24 @@ function publishedChanges(name: string, was: LiveStreamArtifact | undefined, is:
 
 /** `live.readers`: whom the view lists is the relation's own line; here that they now hear of a write, and when it was. */
 function readerChanges(name: string, from: TablePolicyArtifact['live'], to: LiveTableArtifact): Line[] {
-	// Relations may share a view and read other columns of it.
-	const views = (live: TablePolicyArtifact['live']): string[] =>
-		[
-			...new Set((live?.streams ?? []).flatMap(({ readers }) =>
-				readers === null ? [] : [`\`${readers.view}\` lists in \`${readers.principal}\` for \`${readers.row}\``]
-			)),
-		].sort()
+	// Relations may share a view and read other columns of it, or be told of other rows.
+	const views = (live: TablePolicyArtifact['live']): ReadonlyMap<string, readonly [view: string, rows: string]> =>
+		new Map((live?.streams ?? []).flatMap(({ readers, when }) =>
+			readers === null ? [] : [[
+				canonicalJson([readers.view, readers.principal, readers.row, when]),
+				[
+					`\`${readers.view}\` lists in \`${readers.principal}\` for \`${readers.row}\``,
+					`${when === null ? 'a row' : `a row with ${shown(canonicalJson(when))}`} of \`${name}\``,
+				],
+			]]
+		))
 	const [before, after] = [views(from), views(to)]
+	const only = (one: typeof before, other: typeof before) => [...one].filter(([key]) => !other.has(key)).map(([, told]) => told).sort()
 	return [
-		...after.filter((view) => !before.includes(view))
-			.map((view) =>
-				widening(`An open page of whoever view ${view} hears at once that a row of \`${name}\` changed; the view is asked after each write`)
-			),
-		...before.filter((view) => !after.includes(view)).map((view) =>
-			narrowing(`An open page of whoever view ${view} asks by the clock whether a row of \`${name}\` changed`)
+		...only(after, before).map(([view, rows]) =>
+			widening(`An open page of whoever view ${view} hears at once that ${rows} changed; the view is asked after each write`)
 		),
+		...only(before, after).map(([view, rows]) => narrowing(`An open page of whoever view ${view} asks by the clock whether ${rows} changed`)),
 	]
 }
 

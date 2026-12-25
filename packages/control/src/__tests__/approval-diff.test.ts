@@ -418,10 +418,19 @@ describe('classifyAccess', () => {
 		expect(said(shows(['title']), shows(['title']))).toEqual([])
 
 		const readers = { view: 'note_readers', row: 'note', principal: 'who' }
-		const asks = (...views: readonly (typeof readers)[]) =>
+		const asks = (...views: readonly (typeof readers & { readonly of?: string })[]) =>
 			snapshot(
 				realtime,
-				told(null, views.map((readers, index) => ({ name: `notes%reads${index}`, when: null, columns: ['id'], kind: 'rows', readers }))),
+				told(
+					null,
+					views.map(({ of, ...readers }, index) => ({
+						name: `notes%reads${index}`,
+						when: of === undefined ? null : { state: { eq: of } },
+						columns: ['id'],
+						kind: 'rows',
+						readers,
+					})),
+				),
 			)
 		const asking = asks(readers)
 		expect(said(none, asking)).toEqual([
@@ -439,6 +448,16 @@ describe('classifyAccess', () => {
 					'An open page of whoever view `note_readers` lists in `editor` for `note` hears at once that a row of `notes` changed; the view is asked after each write',
 			},
 		])
+		// So is the news of rows that another relation over the same view does not show.
+		const some = asks({ ...readers, of: 'out' })
+		const rows = 'a row with `{"state":{"eq":"out"}}` of `notes`'
+		expect(said(some, asks({ ...readers, of: 'out' }, readers))).toEqual(said(none, asking))
+		expect(said(some, asking).map(({ effect }) => effect).sort()).toEqual(['narrows', 'widens'])
+		expect(said(none, some)).toEqual([{
+			effect: 'widens',
+			line:
+				`An open page of whoever view \`note_readers\` lists in \`who\` for \`note\` hears at once that ${rows} changed; the view is asked after each write`,
+		}])
 		expect(said(asking, none)).toEqual([{
 			effect: 'narrows',
 			line: 'An open page of whoever view `note_readers` lists in `who` for `note` asks by the clock whether a row of `notes` changed',

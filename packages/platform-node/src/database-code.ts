@@ -66,13 +66,13 @@ WITH objects AS (
 	WHERE c.relnamespace = ${namespace} AND r.rulename <> '_RETURN'
 	UNION ALL
 	SELECT CASE c.relkind WHEN 'm' THEN 'materialized view ' ELSE 'view ' END || c.relname
-	FROM pg_catalog.pg_class c WHERE c.relnamespace = ${namespace} AND c.relkind IN ('v', 'm')
+	FROM pg_catalog.pg_class c WHERE c.relnamespace = ${namespace} AND c.relkind IN ('v', 'm') AND ${migrated('c.relname')}
 	UNION ALL
 	SELECT 'policy ' || c.relname || '.' || p.polname
 	FROM pg_catalog.pg_policy p JOIN pg_catalog.pg_class c ON c.oid = p.polrelid
 	WHERE c.relnamespace = ${namespace}
 	UNION ALL
-	SELECT 'domain ' || t.typname FROM pg_catalog.pg_type t WHERE t.typnamespace = ${namespace} AND t.typtype = 'd'
+	SELECT 'domain ' || t.typname FROM pg_catalog.pg_type t WHERE t.typnamespace = ${namespace} AND t.typtype = 'd' AND ${migrated('t.typname')}
 ),
 dependents AS (
 	SELECT ${catalog('pg_class')} AS classid, c.oid AS objid,
