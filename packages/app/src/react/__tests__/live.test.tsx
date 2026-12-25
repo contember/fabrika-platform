@@ -9,6 +9,7 @@ import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
 import { act, Activity, type ReactNode, useState } from 'react'
 import { keys } from '../../__tests__/fixtures/live-pages'
 import { LIVE_CLOSE, LIVE_CONNECTION_HEADER } from '../../live/protocol'
+import { CallerSource } from '../provider'
 import { contract, liveContract } from './fixture'
 
 const names = createClient(contract, 'api', { fetch: () => Promise.reject(new Error('the module client is never called')) })
@@ -139,6 +140,26 @@ const comesBack = async (): Promise<void> => {
 	await act(async () => window.dispatchEvent(Object.assign(new Event('pageshow'), { persisted: true })))
 	await settle()
 }
+
+test('a caller document that comes after a later one says nothing any more', async () => {
+	const answers: ((action: string) => void)[] = []
+	const caller = new CallerSource(
+		'/__fabrika-me.json',
+		() =>
+			new Promise((resolve) =>
+				answers.push((action) => resolve(Response.json({ label: 'Ann', email: 'ann@example.com', actions: { app: [action], scopes: [] } })))
+			),
+	)
+	const allowed = () => caller.state.status === 'ready' ? caller.state.caller.actions.app : null
+	caller.start()
+	answers[0]?.('first')
+	await settle()
+	const asked = [caller.whose(), caller.whose()]
+	answers[2]?.('third')
+	expect(await asked[1]).toBe('same')
+	answers[1]?.('second')
+	expect([await asked[0], allowed()]).toEqual(['same', ['third']])
+})
 
 describe('the provider and the live connection', () => {
 	test('a mount that names it connects, and what a page shows is read again behind it when the page comes back', async () => {
@@ -339,6 +360,20 @@ describe('the provider and the live connection', () => {
 		await pass(1_000)
 		await Socket.opened[0]?.says({ type: 'changed', cursor: 'y', topics: keys.topics(['notes@workspace/w1']) })
 		await pass(200)
+		expect(page.notes()?.textContent).toBe('unauthenticated')
+		hold = true
+		await press(page.notes())
+		expect(page.notes()?.textContent).toBe('loading: nothing for Ann')
+		await page.unmount()
+	})
+
+	test('nor what another input showed, once nobody is signed in', async () => {
+		const world = application('socket')
+		let hold = false
+		const page = await open((input, init) => (hold ? new Promise(() => {}) : world.fetch(input, init)))
+		expect(page.notes()?.textContent).toBe('success: First for Ann')
+		world.state.status = 401
+		await press(page.notes())
 		expect(page.notes()?.textContent).toBe('unauthenticated')
 		hold = true
 		await press(page.notes())

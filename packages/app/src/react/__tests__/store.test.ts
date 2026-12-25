@@ -171,6 +171,19 @@ describe('an entry that a view holds and does not show yet', () => {
 		}
 	})
 
+	test('stays empty where an answer to a request from before a wipe comes', async () => {
+		const { state, store, target } = world()
+		const entry = store.query(target('api.get'), 1)
+		const answers = later()
+		state.answer = answers.ask
+		void entry.load()
+		await store.refresh(false)
+		store.wipe()
+		answers.give({ n: 'before' })
+		await Bun.sleep(0)
+		expect(entry.snapshot.data).toBeUndefined()
+	})
+
 	test('loses the one answer that ended, and nothing else', async () => {
 		const { store, target } = world()
 		const [ended, other] = [store.query(target('api.get'), 1), store.query(target('api.get'), 2)]
