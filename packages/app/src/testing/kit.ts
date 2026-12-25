@@ -12,9 +12,9 @@ import {
 	API_KEY_PREFIX,
 	buildAccessClaims,
 	buildResourceAccessClaims,
-	canonicalArtifactJson,
 	CLIENT_ADDRESS_HEADER,
 	type ContractArtifact,
+	contractDigestText,
 	contractWorkloads,
 	FABRIKA_APP_ORIGIN,
 	FABRIKA_CONTRACT_DIGEST,
@@ -400,7 +400,7 @@ function stripClientAsserted(headers: Headers): void {
  * JavaScript costs a test file about as much as everything else its kit does at boot.
  */
 export function kitContractDigest(artifact: ContractArtifact): string {
-	return `sha256:${createHash('sha256').update(canonicalArtifactJson(artifact)).digest('hex')}`
+	return `sha256:${createHash('sha256').update(contractDigestText(artifact)).digest('hex')}`
 }
 
 const NO_TABLES: Readonly<Record<string, never>> = Object.freeze({})

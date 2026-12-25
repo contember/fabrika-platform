@@ -115,8 +115,9 @@ are none, so three triggers judge row by row.
 **The triggers follow the contract, not the migrations.** They are the only database code that no migration declares, all
 of it under `fabrika_live_`, which a migration may not use. The step that puts them in place is run
 
-- on Postgres by the deploy, after the last migration and before the runtime role gets its rights, from the approved
-  contract; by `fabrika db migrate` locally, from the contract's source,
+- on Postgres by the deploy, after the last migration and after the runtime role got its rights, from the approved
+  contract; by `fabrika db migrate` locally, from the contract's source. The version still serving writes through the first
+  trigger the moment it stands, so it has to hold the right to `fabrika_live_changes` by then,
 - on SQLite by the object's boot, in the transaction of its migrations, from the contract of the release that boots.
 
 It compares the catalog with what the contract asks for and touches only a table that differs, so an ordinary deploy
@@ -152,6 +153,9 @@ triggers must not make the same contract look like another.
   pays for that with each write, and a reader with several of those rights subscribes to several topics.
 - A relation whose rows a view lists refreshes by the clock, or costs a query after each transaction that wrote the table.
   That is the price of a view: it can say anything.
+- **A transaction is told by its statements.** A row that somebody could read only between two of them, inserted open and
+  closed by the next, is told as one that came and went, though nobody saw it. A row for few people is written as such at
+  once. Readers of a view are asked about after the commit, so they are told of what the row became.
 - **Not told:** `truncate` on Postgres, and on SQLite the row that `insert or replace` removes. Neither is a statement the
   data layer writes.
 - The triggers of an application on Postgres come from the release of the platform that deployed it, and the topics of a

@@ -281,6 +281,24 @@ union all select 'trigger ' || c.relname || ' ' || t.tgname || ' ' || t.oid || '
 		expect(await told("update books set title = 'Four'")).toEqual(['books@*', 'books@shelf/a'])
 	})
 
+	test('the release that serves may write what they write before the first of them stands', async () => {
+		await deploy([initial('jsonb')], {})
+		// As in a database whose framework had no such table until this deploy.
+		await owner.unsafe(`revoke all on ${schema}.fabrika_live_changes from public, ${new URL(applicationRuntimeUrl(url ?? '', appId)).username}`)
+		const functions = postgresLiveTriggers(schema, liveOf()).map((made) => made.table === 'books' ? { ...made, body: 'no body' } : made)
+		const failing = definePostgresApplicationMigrations({
+			appId,
+			directory: '/unused',
+			framework: { bundle: FRAMEWORK_MIGRATION_BUNDLE, migrations: FRAMEWORK_MIGRATIONS },
+			liveTriggers: { functions },
+		})
+		expect(await failing.migrate(url ?? '', [initial('jsonb')]).catch((error: unknown) => error)).toMatchObject({
+			message: 'the live-triggers step failed',
+		})
+		expect(await kinds()).toContain('trigger shelves fabrika_live_insert')
+		expect(await told("insert into shelves values ('a', 'A')", "insert into books values ('1', 'a', 'One')")).toEqual(['shelves@*', 'shelves@shelf/a'])
+	})
+
 	test('migrations and codegen run over them, and no migration may name one', async () => {
 		await deploy([initial('jsonb')], liveOf())
 		const added = { name: '20260103000000_more.sql', sql: 'alter table books add column isbn text;' }
@@ -398,5 +416,41 @@ alter table books_new rename to books;`,
 		await boot([initial('text'), dropped], liveOf(SHORTER))
 		expect(await boot([initial('text'), dropped], liveOf()).catch((error: unknown) => error)).toMatchObject(missing)
 		expect(triggers()).toEqual(EVERY)
+	})
+
+	test('nor does one that turns `realtime` on without any migration', async () => {
+		const { boot, triggers } = open()
+		await boot([initial('text')], {})
+		const onlyBooks = Object.fromEntries(Object.entries(liveOf([...BOOKS, 'isbn'])).filter(([table]) => table === 'books'))
+		expect(await boot([initial('text')], onlyBooks).catch((error: unknown) => error)).toMatchObject({
+			message: 'live_triggers_missing: the database lacks what the live triggers of the contract read, on books',
+		})
+		expect(triggers()).toEqual([])
+	})
+
+	test('a text that only the collation of its column takes for the same is another one', async () => {
+		const { boot, told } = open()
+		const files = [{ ...initial('text'), sql: initial('text').sql.replace('title text not null', 'title text collate nocase not null') }]
+		await boot(files, liveOf())
+		told("insert into shelves values ('a', 'A')")
+		told("insert into books values ('1', 'a', 'one', null, null, 1)")
+		expect(told("update books set title = 'One'")).toEqual(['books@*', 'books@shelf/a'])
+		expect(told('update books set title = title')).toEqual([])
+	})
+
+	test('a table may have as long a name as a name may be', async () => {
+		const { storage, boot, triggers, told } = open()
+		const long = 'b'.repeat(63)
+		const other = `${long.slice(0, 62)}c`
+		const live = liveOf()['shelves']
+		const both = live === undefined ? {} : { [long]: live, [other]: live }
+		await boot([{
+			name: '20260101000000_init.sql',
+			sql: [long, other].map((name) => `create table ${name} (id text primary key, name text);`).join('\n'),
+		}], both)
+		expect(triggers()).toHaveLength(6)
+		expect(triggers().every((name) => name.length <= 63)).toBe(true)
+		expect(told(`insert into ${long} values ('a', 'A')`)).toHaveLength(2)
+		expect(storage.sql.exec("select count(*) as n from sqlite_schema where type = 'trigger'").toArray()).toEqual([{ n: 6 }])
 	})
 })

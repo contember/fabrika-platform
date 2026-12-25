@@ -312,7 +312,7 @@ export async function planSqliteMigrations(
 	const digests = readDigests(target, planned)
 	const stale = planned.filter((bundle) => digests.get(bundle.bundle) !== bundle.digest)
 	if (stale.length === 0) {
-		if (holdsTriggers(target, triggers)) return { ledger: null, pending: [], writes: false, apply: () => [] }
+		if (holdsTriggers(target, planned, triggers)) return { ledger: null, pending: [], writes: false, apply: () => [] }
 		return { ledger: null, pending: [], writes: true, apply: () => target.transactionSync(() => (replaceTriggers(target, planned, triggers), [])) }
 	}
 	const ledger = await readSqliteLedger(target)
@@ -345,12 +345,21 @@ function installable(target: SqliteMigrationTarget, wanted: readonly SqliteTrigg
 	})
 }
 
-/** Whether the live triggers in the database are the ones wanted. The columns are asked for only where the two differ. */
-function holdsTriggers(target: SqliteMigrationTarget, wanted: readonly SqliteTrigger[]): boolean {
+/**
+ * Whether the live triggers in the database are the ones wanted, or those of them that fit a database ahead of `planned`.
+ * The columns and the ledger are asked for only where the two differ.
+ */
+function holdsTriggers(target: SqliteMigrationTarget, planned: readonly PlannedBundle[], wanted: readonly SqliteTrigger[]): boolean {
 	const standing = new Map(target.exec(LIVE_TRIGGERS).toArray().map((row) => [row['name'], row['sql']]))
 	const holds = (triggers: readonly SqliteTrigger[]): boolean =>
 		standing.size === triggers.length && triggers.every((trigger) => standing.get(trigger.name) === trigger.sql)
-	return holds(wanted) || (wanted.length > 0 && holds(installable(target, wanted)))
+	return holds(wanted) || (wanted.length > 0 && holds(installable(target, wanted)) && isAhead(target, planned))
+}
+
+/** Whether the database holds a migration of a later release, as after a rollback. */
+function isAhead(target: SqliteMigrationTarget, planned: readonly PlannedBundle[]): boolean {
+	const files = new Set(planned.flatMap((bundle) => bundle.migrations.map((migration) => `${migration.bundle}/${migration.name}`)))
+	return [...readLedger(target).keys()].some((identity) => !files.has(identity))
 }
 
 function dropTriggers(target: SqliteMigrationTarget): void {
@@ -364,12 +373,9 @@ function dropTriggers(target: SqliteMigrationTarget): void {
 function replaceTriggers(target: SqliteMigrationTarget, planned: readonly PlannedBundle[], wanted: readonly SqliteTrigger[]): void {
 	dropTriggers(target)
 	const fitting = installable(target, wanted)
-	if (fitting.length < wanted.length) {
-		const files = new Set(planned.flatMap((bundle) => bundle.migrations.map((migration) => `${migration.bundle}/${migration.name}`)))
-		if ([...readLedger(target).keys()].every((identity) => files.has(identity))) {
-			const without = [...new Set(wanted.filter((trigger) => !fitting.includes(trigger)).map((trigger) => trigger.table))]
-			throw new SqliteMigrationError(`live_triggers_missing: the database lacks what the live triggers of the contract read, on ${without.join(', ')}`)
-		}
+	if (fitting.length < wanted.length && !isAhead(target, planned)) {
+		const without = [...new Set(wanted.filter((trigger) => !fitting.includes(trigger)).map((trigger) => trigger.table))]
+		throw new SqliteMigrationError(`live_triggers_missing: the database lacks what the live triggers of the contract read, on ${without.join(', ')}`)
 	}
 	for (const trigger of fitting) target.exec(trigger.sql)
 }

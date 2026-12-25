@@ -23,14 +23,18 @@ if (url === undefined) console.info('live-readers.test.ts: the Postgres half is 
 const live = liveTables(readTables(
 	{
 		shelves: { columns: ['id'], foreignKeys: [] },
-		books: { columns: ['id', 'shelf_id', 'title', 'price', 'owner'], foreignKeys: [{ columns: ['shelf_id'], table: 'shelves', references: ['id'] }] },
+		books: {
+			columns: ['id', 'shelf_id', 'title', 'price', 'owner', 'state'],
+			foreignKeys: [{ columns: ['shelf_id'], table: 'shelves', references: ['id'] }],
+		},
 		borrowers: { columns: ['book', 'who'], foreignKeys: [], view: true },
 	},
 	{
 		shelves: { scope: { dimension: 'shelf' }, actions: { read: 'books.read' } },
 		books: {
 			scope: { child: 'shelves' },
-			actions: { read: ['books.read', 'price.read'] },
+			actions: { read: ['books.read', 'price.read', 'books.browse'] },
+			when: { 'books.browse': { state: { eq: 'open' } } },
 			columns: { price: { read: 'price.read' } },
 			access: { borrowed: { view: 'borrowers', row: 'book', principal: 'who' } },
 			live: { readers: ['borrowed'], person: 'owner' },
@@ -38,7 +42,7 @@ const live = liveTables(readTables(
 	},
 	{
 		dimensions: { shelf: {} },
-		actions: { 'books.read': 'Read', 'price.read': 'See the price' },
+		actions: { 'books.read': 'Read', 'books.browse': 'Browse', 'price.read': 'See the price' },
 		relations: { borrowed: { dimension: 'shelf' } },
 	},
 ))
@@ -59,7 +63,7 @@ const toldBy = (written: z.infer<typeof topicRows>) => {
 
 const TABLES = (key: string): string =>
 	`create table shelves (id text primary key);
-create table books (id ${key} primary key, shelf_id text not null references shelves (id), title text not null default 'T', price integer, owner text);
+create table books (id ${key} primary key, shelf_id text not null references shelves (id), title text not null default 'T', price integer, owner text, state text not null default 'closed');
 create table loans (book_id ${key} not null, who text not null);
 create view borrowers as select book_id as book, who from loans where 1 = 1;
 insert into shelves values ('a'), ('b');`
@@ -224,6 +228,23 @@ function suite(dialect: SqlDialect, open: (key: string) => Promise<World>): void
 			expect(await ask(world, await world.commit("update books set title = 'Two'")).catch((error: unknown) => error)).toMatchObject({
 				name: 'DatabaseError',
 			})
+		})
+
+		test('a row is told of under a condition only while that still admits it, whatever marked it before', async () => {
+			const world = await worldOf()
+			await world.commit(BOOK)
+			const browsing = async (told: Told): Promise<number> =>
+				(await Promise.all(told.marked.map((rows) => rows.topics(sessionOf(world))))).flat().filter((topic) => topic.startsWith('books?')).length
+			expect(await browsing(await world.commit("update books set state = 'open'", "insert into loans values ('1', 'ann')"))).toBe(2)
+			// The reader never saw it open: neither before the transaction, nor after it.
+			await world.commit("update books set state = 'closed'")
+			expect(
+				await browsing(await world.commit("update books set state = 'open'", "update books set title = 'Two'", "update books set state = 'closed'")),
+			)
+				.toBe(0)
+			const told = await world.commit("update books set state = 'open'")
+			await world.commit("update books set state = 'closed'")
+			expect(await browsing(told)).toBe(0)
 		})
 
 		test('whoever lost the right by the time it is delivered is not named', async () => {

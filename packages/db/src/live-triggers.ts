@@ -99,12 +99,14 @@ function topicsSql(dialect: Dialect, nodes: LiveTableArtifact['nodes'], stream: 
 }
 
 /**
- * Whether `columns` differ between the row before and after, byte by byte: `1.0` and `1.00` are read as two values. One
- * comparison of two rows, since a Durable Object bounds how deep an expression nests.
+ * Whether `columns` differ between the row before and after, byte by byte: `1.0` and `1.00` are read as two values, and so
+ * are two texts the column's collation takes for one. One comparison of two rows, since a Durable Object bounds how deep an
+ * expression nests.
  */
 function differSql(dialect: Dialect, columns: readonly string[], before: string, after: string): string {
 	if (columns.length === 0) return dialect === 'postgres' ? 'false' : '0'
-	const row = (name: string): string => `(${columns.map((column) => `${name}.${quoted(column)}`).join(', ')})`
+	const exact = dialect === 'postgres' ? '' : ' collate binary'
+	const row = (name: string): string => `(${columns.map((column) => `${name}.${quoted(column)}${exact}`).join(', ')})`
 	return dialect === 'postgres'
 		? `(cast(row${row(before)} as pg_catalog.record) operator(pg_catalog.*<>) cast(row${row(after)} as pg_catalog.record))`
 		: `(${row(before)} is not ${row(after)})`
@@ -207,9 +209,9 @@ const pick = (topics: readonly string[], k: string): string => `case ${k}${topic
 const numbers = (count: number): string => `(values ${Array.from({ length: count }, (_, index) => `(${index})`).join(', ')})`
 
 /** A name of at most 63 bytes, Postgres's own bound, which still says whose it is. */
-const functionName = (table: string): string => {
-	const name = `${LIVE_OBJECT_PREFIX}${table}`
-	return name.length <= 63 ? name : `${name.slice(0, 50)}_${sha256Hex(table).slice(0, 12)}`
+const objectName = (table: string, event = ''): string => {
+	const name = `${LIVE_OBJECT_PREFIX}${table}${event}`
+	return name.length <= 63 ? name : `${name.slice(0, 50 - event.length)}_${sha256Hex(table).slice(0, 12)}${event}`
 }
 
 /**
@@ -251,7 +253,7 @@ function postgresFunction(schema: string, table: string, live: LiveTableArtifact
 	const marks = live.streams.some((stream) => stream.readers !== null)
 	const count = (from: string, limit: number): string => `(select pg_catalog.count(*) from (select 1 from ${from} limit ${limit}) c)`
 	return {
-		name: functionName(table),
+		name: objectName(table),
 		table,
 		reads: readsOf(live),
 		body: `${marks ? 'declare\n	few boolean;\n' : ''}begin
@@ -299,7 +301,7 @@ export function sqliteLiveTriggers(tables: LiveTables): readonly SqliteLiveTrigg
 		const reads = readsOf(live)
 		const { answers, streams } = askedOf('sqlite', live, 'old', 'new')
 		const trigger = (event: string, statement: string): SqliteLiveTrigger => {
-			const name = `${LIVE_OBJECT_PREFIX}${table}_${event}`
+			const name = objectName(table, `_${event}`)
 			return { name, table, reads, sql: `CREATE TRIGGER ${quoted(name)} after ${event} on ${quoted(table)}\nbegin\n${statement}\nend` }
 		}
 		return [

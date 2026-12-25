@@ -6,7 +6,7 @@ import type { LiveStreamArtifact } from '@fabrika/auth-core'
 import { runFixedStatement, type Session } from './database'
 import { QueryRefusedError } from './errors'
 import { EVERYWHERE, type LiveTables, topicNode, topicOf } from './live-tables'
-import { LIVE_MARK, LIVE_MARKS, quoted } from './live-triggers'
+import { conditionSql, LIVE_MARK, LIVE_MARKS, quoted } from './live-triggers'
 
 /** How many readers, counted for each row, a view may answer with: past that none is told by name, and their pages ask by the clock. */
 export const LIVE_READERS = 1000
@@ -72,6 +72,9 @@ async function askView(
 	if (live === undefined || live.key === null) return []
 	const text = (column: string): string => `cast(${column} as text)`
 	const columns = [`t.${quoted(live.key)}`, `v.${quoted(readers.principal)}`, ...live.nodes.map((node) => `t.${quoted(node.column)}`)]
+	// A later statement of the transaction, or somebody since, may have taken the row out of a stream that marked it.
+	const streams = live.streams.filter(({ name }) => [...rows.values()].some((marked) => marked.has(name)))
+	const carried = streams.map(({ when }) => when === null ? "'yes'" : `case when ${conditionSql(session.dialect, when, 't')} then 'yes' end`)
 	// A row for one person is news to nobody else, whomever the view lists for it.
 	const alone = live.person === null ? '' : ` and (t.${quoted(live.person)} is null or t.${quoted(live.person)} = v.${quoted(readers.principal)})`
 	const keys = [...rows.keys()]
@@ -84,7 +87,7 @@ async function askView(
 		`[${keys.flatMap((key) => /^(0|-?[1-9]\d{0,18})$/.test(key) ? [JSON.stringify(key), key] : [JSON.stringify(key)]).join(',')}]`
 	const found = await runFixedStatement(
 		session,
-		`select ${columns.map((column, index) => `${text(column)} as c${index}`).join(', ')}
+		`select ${[...columns.map(text), ...carried].map((column, index) => `${column} as c${index}`).join(', ')}
 from ${quoted(readers.view)} v join ${quoted(table)} t on t.${quoted(live.key)} = v.${quoted(readers.row)}
 where v.${quoted(readers.row)} in (${listed})${alone} limit ${LIVE_READERS + 1}`,
 		postgres ? keys : [list()],
@@ -99,8 +102,9 @@ where v.${quoted(readers.row)} in (${listed})${alone} limit ${LIVE_READERS + 1}`
 			const above = values.slice(0, index + 1).filter((value) => typeof value === 'string')
 			return above.length === index + 1 ? [topicNode(node.dimension, above)] : []
 		})
-		for (const stream of rows.get(key) ?? []) {
-			for (const node of [EVERYWHERE, ...nodes]) topics.add(topicOf(stream, node, person))
+		for (const [index, { name }] of streams.entries()) {
+			if (rows.get(key)?.has(name) !== true || values[live.nodes.length + index] !== 'yes') continue
+			for (const node of [EVERYWHERE, ...nodes]) topics.add(topicOf(name, node, person))
 		}
 	}
 	return [...topics]

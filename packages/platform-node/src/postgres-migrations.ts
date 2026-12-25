@@ -218,13 +218,13 @@ export async function applyPostgresMigrations(
 			}
 		}
 		if (plan.application !== undefined) await checkDatabaseCode(db, plan, manifests)
-		await installLive(db, plan, applied)
 		if (plan.application?.runtimeRole !== undefined) {
 			await grantRuntimeRole(db, plan.application.schema, plan.ledgerTable, plan.application.runtimeRole)
 			if (plan.application.standbyRole !== undefined) {
 				await grantRuntimeRole(db, plan.application.schema, plan.ledgerTable, plan.application.standbyRole)
 			}
 		}
+		await installLive(db, plan, applied)
 	} catch (error) {
 		migrationFailed = true
 		migrationError = error
@@ -244,7 +244,8 @@ export async function applyPostgresMigrations(
 }
 
 /**
- * The last step before the runtime role's grants, under the same lock and limits as a file. A live table left without its
+ * The last step, under the same lock and limits as a file. After the runtime role's grants: the triggers write a table with
+ * the rights of whoever writes the row, and the release that still serves is one. A live table left without its
  * triggers fails the run, so no deploy ends well with pages that are told nothing. Only a database ahead of the release,
  * as after a rollback, may lack what they read: the release then runs with those pages asking by the clock.
  */

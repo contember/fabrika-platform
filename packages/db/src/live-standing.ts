@@ -34,7 +34,10 @@ export interface StandingAnswer extends LiveStanding {
 	readonly endsAt: number | null
 }
 
-/** Makes a value a parameter of the statement and answers how it is written there. */
+/**
+ * Makes a value a parameter of the statement and answers how it is written there. Never the same one twice: Postgres gives
+ * a parameter the type of the column it is compared to, and a person's id may be text in one and a uuid in another.
+ */
 type Bind = (value: string) => string
 
 /** A node and every one above it, as a statement reads them. */
@@ -91,7 +94,7 @@ export async function standingOf(
 			parts.push({
 				...rowsChain(owner),
 				expires: NO_END[dialect],
-				from: (bind) => `${quoted(owner.name)} d where d.${quoted(key)} in ${listed(dialect, bind(JSON.stringify(values)))}`,
+				from: (bind) => `${quoted(owner.name)} d where d.${quoted(key)} in ${listed(dialect, values, bind)}`,
 				add: (node) => {
 					const value = ownEntry(node, dimension)
 					if (value !== undefined) setOwn(known, value, node)
@@ -128,10 +131,7 @@ const NO_END = { postgres: 'null::double precision', sqlite: 'null' }
  */
 function statement(dialect: SqlDialect, parts: readonly Part[], limit: number): { readonly text: string; readonly bound: readonly string[] } {
 	const bound: string[] = []
-	const bind: Bind = (value) => {
-		const known = bound.indexOf(value)
-		return `${dialect === 'postgres' ? '$' : '?'}${known === -1 ? bound.push(value) : known + 1}`
-	}
+	const bind: Bind = (value) => `${dialect === 'postgres' ? '$' : '?'}${bound.push(value)}`
 	const width = Math.max(...parts.map((part) => part.values.length))
 	const selects = parts.map((part, index) => {
 		const values = Array.from({ length: width }, (_, position) => `cast(${part.values[position] ?? 'null'} as text)`)
@@ -140,9 +140,9 @@ function statement(dialect: SqlDialect, parts: readonly Part[], limit: number): 
 	return { text: `select * from (${selects.join('\nunion all ')}) q limit ${limit + 1}`, bound }
 }
 
-/** One parameter however many values: a Durable Object binds a hundred at most. */
-const listed = (dialect: SqlDialect, list: string): string =>
-	dialect === 'postgres' ? `(select jsonb_array_elements_text(cast(${list} as jsonb)))` : `(select value from json_each(${list}))`
+/** On SQLite one parameter however many values: a Durable Object binds a hundred at most. */
+const listed = (dialect: SqlDialect, values: readonly string[], bind: Bind): string =>
+	dialect === 'postgres' ? `(${values.map(bind).join(', ')})` : `(select value from json_each(${bind(JSON.stringify(values))}))`
 
 function rowOf(row: unknown): { readonly part: number; readonly values: readonly unknown[]; readonly end: number | null } {
 	if (typeof row !== 'object' || row === null) throw new QueryRefusedError('unexpected_row', 'where a caller stands came back as no row')

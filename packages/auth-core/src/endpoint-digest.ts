@@ -110,7 +110,12 @@ function sortedCodeUnits(values: readonly string[]): string[] {
  * platform's, which may read a contract with `realtime` differently, agree on the digest.
  */
 export function contractDigest(artifact: ContractArtifact): string {
-	return digestOf(canonicalArtifactJson(declared(artifact)))
+	return digestOf(contractDigestText(artifact))
+}
+
+/** What `contractDigest` hashes. */
+export function contractDigestText(artifact: ContractArtifact): string {
+	return canonicalArtifactJson(declared(artifact))
 }
 
 function declared(artifact: ContractArtifact): ContractArtifact {
