@@ -14,6 +14,7 @@
 		"declarations.ts",
 		"check-local.ts",
 		"test-backends.ts",
+		"test-live.ts",
 		"test-pooler.ts",
 		"test-timings.ts",
 		"__tests__/**/*.ts"

@@ -217,7 +217,8 @@ jobs:
         run: bun run --filter @fabrika/proxy build:check
 
   # The namespace proxy's image, as the AWS build makes it: the commit's archive plus a compiled manifest, built by
-  # `packages/proxy/Dockerfile` for linux/amd64 and started once. Nothing is pushed and no registry is logged in to.
+  # `packages/proxy/Dockerfile` for linux/amd64 and started once. Its Caddy then runs the proxy's live suites, which skip
+  # in the test job. Nothing is pushed and no registry is logged in to.
   proxy-image:
     name: Build the proxy image
     needs: nightly-gate
@@ -234,7 +235,7 @@ jobs:
       - name: Install dependencies
         run: bun install --frozen-lockfile
 
-      - name: Build and start the proxy image
+      - name: Build and start the proxy image, and run the live suites on its Caddy
         run: bun run --filter @fabrika/provider-aws proxy-image:check
 
   # The platform services' image of each cloud that builds one: AWS's, then Azure's, which shares its layers, and Google
