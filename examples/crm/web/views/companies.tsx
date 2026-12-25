@@ -1,11 +1,27 @@
-// The companies of the person's orgs, and the dialog that creates one in an org they manage.
+// The companies of the person's orgs, the dialog that creates one in an org they manage, and one company with whoever else
+// has it open.
 
-import { Can, useInfiniteQuery, useMutation, useQuery } from '@fabrika/app/react'
-import { Button, type Column, DataTable, Dialog, Field, Form, FormActions, Input, PageHeader, Select } from '@fabrika/ui'
+import { Can, useInfiniteQuery, useMutation, usePresence, useQuery } from '@fabrika/app/react'
+import {
+	Button,
+	Card,
+	type Column,
+	DataTable,
+	Dialog,
+	Field,
+	FieldList,
+	Form,
+	FormActions,
+	Input,
+	PageHeader,
+	PresenceAvatars,
+	Select,
+} from '@fabrika/ui'
 import { type ReactNode, useState } from 'react'
-import { api, type Company } from '../api'
+import { api, type Company, companyRoom } from '../api'
 import { orOmitted, text } from '../format'
-import { describe, tableState, useReport } from './common'
+import { href, Link } from '../routes'
+import { describe, Loaded, tableState, useReport } from './common'
 
 function NewCompany({ open, onClose }: { readonly open: boolean; readonly onClose: () => void }) {
 	const orgs = useQuery(api.orgs.mine)
@@ -47,7 +63,7 @@ export function Companies(): ReactNode {
 	const companies = useInfiniteQuery(api.companies.list, {})
 	const [creating, setCreating] = useState(false)
 	const columns: readonly Column<Company>[] = [
-		{ key: 'name', header: 'Name', grow: true, cell: (company) => company.name },
+		{ key: 'name', header: 'Name', grow: true, cell: (company) => <Link to="company" params={{ id: company.id }}>{company.name}</Link> },
 		{
 			key: 'website',
 			header: 'Website',
@@ -76,5 +92,34 @@ export function Companies(): ReactNode {
 			/>
 			<NewCompany open={creating} onClose={() => setCreating(false)} />
 		</>
+	)
+}
+
+/** Who else has the company open, by the names the org knows them by. */
+function AlsoHere({ company }: { readonly company: Company }) {
+	const members = useQuery(api.orgs.members, { orgId: company.orgId })
+	const { others } = usePresence(companyRoom, { companyId: company.id })
+	const labels = new Map(members.status === 'success' ? members.data.items.map(({ principalId, label }) => [principalId, label]) : [])
+	return (
+		<PresenceAvatars
+			label="Also looking at this company"
+			people={others.map(({ principal }) => ({ id: principal, name: labels.get(principal) ?? 'Somebody' }))}
+		/>
+	)
+}
+
+export function CompanyView({ id }: { readonly id: string }): ReactNode {
+	const found = useQuery(api.companies.get, { id })
+	return (
+		<Loaded query={found}>
+			{(company) => (
+				<>
+					<PageHeader title={company.name} back={{ href: href('companies'), label: 'Companies' }} actions={<AlsoHere company={company} />} />
+					<Card title="Details">
+						<FieldList items={[{ label: 'Org', value: company.orgId }, { label: 'Website', value: company.website }]} />
+					</Card>
+				</>
+			)}
+		</Loaded>
 	)
 }

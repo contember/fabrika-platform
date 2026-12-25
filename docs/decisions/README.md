@@ -126,3 +126,4 @@ a commit message suffices.
 | [0101](0101-the-google-cloud-provider-runs-on-gke-autopilot-without-an-sdk.md)                     | The Google Cloud provider runs on GKE Autopilot and calls Google and Kubernetes without an SDK (proposed)                |
 | [0105](0105-an-open-page-learns-of-a-change-over-a-live-connection.md)                             | An open page learns of a change over a live connection (proposed)                                                        |
 | [0106](0106-a-change-is-told-only-to-whoever-reads-all-of-it.md)                                   | A change is told only to whoever reads all of it: triggers from the table policies write topics (proposed)               |
+| [0112](0112-people-in-a-room-see-each-other.md)                                                    | People in a room see each other: rooms on the live connection, kept beside the socket alone (proposed)                   |

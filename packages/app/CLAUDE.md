@@ -158,6 +158,9 @@ src/
     telling.ts        LiveTeller: what a transaction wrote down, told to the hub after its commit, and what others left untold
     bun.ts            BunLive: the hub over the Bun server's own sockets
     port.ts           LivePort: what `boot` needs of a hub
+    rooms.ts          Rooms: who is in which room and whom each page is shown (ADR-0112), worked out after each call of the hub
+    room-state.ts     the state of a person in a room, checked by the artifact's shape
+    room-protocol.ts  the frames, ticket and limits of rooms, read by the page and the hub
   dump-file.ts        @fabrika/app/dump — dumpSqliteFile: a SQLite file's consistent dump under the object `import`,
                       the export's own steps in one read transaction, its parts in memory (ADR-0099); Bun only.
                       dumpSqliteFileWithStoredFiles adds its stored files' keys from the same transaction
@@ -202,6 +205,7 @@ src/
                       (not exported; FabrikaProvider and connectLive start it)
     live-reads.ts     LiveReads: what the page shows, the grant of each answer, and which key a change has read again (ADR-0106)
     connect-live.ts   connectLive: the same for a page with a store of its own, without React
+    presence.ts       roomOf, joinRoom, watchOnline: the page's places in rooms (ADR-0112), over its one connection
     transport.ts      RpcError, the login bounce, reading the { result } / { error } envelope or a file
   react/              @fabrika/app/react — browser-safe; React is an optional peer dependency (ADR-0052)
     provider.tsx      FabrikaProvider: the clients by mount, the cache, the caller document, the page's error reporting
@@ -444,7 +448,7 @@ src/
   access, which answers 308 to `<prefix>/` so the bare prefix never falls through to the root SPA; both are anonymous
   (kind `public-spa`, no token) with `access: { public: true }`,
   which takes no other key, and answers `<prefix>/__fabrika-config.json` itself with `{ dsn, release, environment, live, public }` (the
-  browser-safe `FABRIKA_OPERATIONS_DSN`, `FABRIKA_RELEASE` and `FABRIKA_ENVIRONMENT`, `null` when unset; `live`, `'socket'` or `'poll'`, only on a credentialed mount of a contract with `realtime`; `public`, present only when non-empty, the values of
+  browser-safe `FABRIKA_OPERATIONS_DSN`, `FABRIKA_RELEASE` and `FABRIKA_ENVIRONMENT`, `null` when unset; `live`, `'socket'` or `'poll'`, only on a credentialed mount of a contract with `realtime`; `looks`, `true` beside it with `rooms` or `online`; `public`, present only when non-empty, the values of
   every public procedure's challenge `siteKey` and of the mount's own `browserConfig` list, `browserConfigs` in `browser-config.ts`, each one
   required at boot) and nothing else of the environment, and
   `<prefix>/__fabrika-me.json` (`PAGE_CALLER_FILE`) with the caller document (`pageCallerOf` in `principal.ts`) under
@@ -507,6 +511,13 @@ src/
   the hubs over the line, which it only sends on. **The end carries the time after the commit**, and the hub compares it with when the proxy decided the handshake (`isBefore`): what is not later by
   `LIVE_LIMITS.clocksMs` ends or does not open, so neither the order nor a repetition of messages matters. Without
   `realtime` a site has no `ctx.live` at all. A test reads `kit.live.closed`.
+- **`rooms` and `online` add `LIVE_JOIN_PATH` and the rooms of the hub, and nothing without them** (ADR-0112): neither the
+  digest, the rows, the generated entrypoint nor what the hub answers changes. `live/rooms.ts` alone decides whom a page is
+  shown, in `#refreshRoom`, and `#show` sends only what differs from the last frame of that page. **An external person must
+  not be able to tell from any frame, its time, its number or its size that somebody is there whom they may not see**:
+  never send one to them, close their connection or ask them to renew because of somebody else. A person is external by
+  `LiveConnection.external`, never by a grant or a frame. A state goes nowhere but the socket's attachment and the sealed
+  line: no log, no row, no error text. A room grant is encrypted for a purpose of its own (`LiveKeys.admit`).
 - **`kit.live(person)` and `kit.live.audit()`** (`testing/live.ts`) open no socket and no hub: a page there is a grant and
   what `RecordingLive` was told since its read. `live-page.test.ts` runs the real client over the kit and the real hub.
 - **A query's answer brings its page a grant** (ADR-0106, `implement/live-query.ts`), and only a page that asks for one:
