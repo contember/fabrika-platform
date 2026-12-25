@@ -207,7 +207,7 @@ export class LiveHub {
 			this.#tell(socket, now, {
 				type: 'changed',
 				topics: heard,
-				...this.#cursor(connection, now),
+				...(connection.external ? {} : { cursor: this.#place(now, logged.cursor) }),
 				...(change.origin === connection.id ? { origin: connection.id } : {}),
 			})
 		}
@@ -368,8 +368,8 @@ export class LiveHub {
 	}
 
 	/** Where the log is, for a page to come back with. Hidden: one that stays the same says that nobody did anything. */
-	#place(now: number): string {
-		return this.#ports.keys.hide(`${now} ${this.#ports.log.head()}`)
+	#place(now: number, at: string = this.#ports.log.head()): string {
+		return this.#ports.keys.hide(`${now} ${at}`)
 	}
 
 	/** Closes a connection that is past its time. Asked before every frame, because the wake-up that ends it may be late. */
