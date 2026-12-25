@@ -102,8 +102,8 @@ within one step either side of now, and only once: IAM keeps the last accepted s
 earlier one.
 
 A pending sign-in ends when the account changes under it, whichever way it began. The changes are: a sign-out from every
-session, a new, reset or switched-off password, a removed second factor, a disabled account, a mailbox that provisioning
-moved, and an external person made internal. The person then starts again. IAM checks before it takes the code, so a code
+session, a new, reset or switched-off password, a removed second factor, a disabled account, a mailbox moved or a person
+enabled by provisioning, and an external person made internal. The person then starts again. IAM checks before it takes the code, so a code
 entered on the old page is not spent, unless the change came in that very moment. IAM decides by
 `principals.sign_in_revision`, a number each of these changes raises: the pending sign-in carries the number its first
 step saw, and the session is written only while the account still has it. Two sign-ins pending at once do not end each
