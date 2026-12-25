@@ -9,7 +9,7 @@ import { type Database, scoped, type TypedColumnList } from '@fabrika/db'
 import { contractLiveTables, defineTables } from '@fabrika/db/tables'
 import { testDatabase as postgresDatabase } from '@fabrika/db/testing'
 import { testDatabase as sqliteDatabase } from '@fabrika/db/testing-sqlite'
-import { afterAll, beforeEach, describe, expect, spyOn, test } from 'bun:test'
+import { afterAll, beforeEach, describe, expect, setSystemTime, spyOn, test } from 'bun:test'
 import type { ColumnType, Generated } from 'kysely'
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -212,6 +212,8 @@ const names = new Map(
 /** A hub that keeps what it is told, and can be away. */
 class Hub implements LivePort {
 	readonly told: LiveChange[] = []
+	/** What it was ever told, by the names of the changes. */
+	readonly names: string[] = []
 	away = false
 	/** What was committed by the time the hub was told. */
 	during: () => Promise<void> = async () => {}
@@ -222,6 +224,7 @@ class Hub implements LivePort {
 		await this.during()
 		if (this.away) throw new Error('the hub is away')
 		this.told.push(change)
+		this.names.push(...change.ids)
 	}
 
 	/** The names of each change, and who made it, the oldest first. */
@@ -263,6 +266,8 @@ function suite(name: string, database: Database | null): void {
 		}
 		const add = (headers: Record<string, string> = {}) => call('letters.add', { room: 'a', title: 'Hello' }, headers)
 
+		/** A process looks for what waits only so often. */
+		const later = (ms: number) => void setSystemTime(Date.now() + ms)
 		/** What waits was written `ms` earlier. */
 		const age = async (ms: number) => await run(`update fabrika_live_changes set at = at - ${name === 'SQLite' ? ms : `interval '${ms} milliseconds'`}`)
 		const logged = async (work: () => Promise<void>): Promise<string> => {
@@ -276,6 +281,7 @@ function suite(name: string, database: Database | null): void {
 		}
 
 		beforeEach(async () => {
+			setSystemTime()
 			await kit.drain()
 			Object.assign(hub, { away: false, during: async () => {} })
 			for (
@@ -475,8 +481,11 @@ function suite(name: string, database: Database | null): void {
 			await start(other).renew()
 			release.resolve()
 			await kit.drain()
-			expect(other.told.map(({ ids }) => ids)).toEqual(name === 'SQLite' ? hub.told.map(({ ids }) => ids) : [[expect.any(String)]])
-			expect(hub.told).toHaveLength(1)
+			const [[first] = [], [again] = []] = [hub, other].map(({ told }) => told.flatMap(({ ids }) => ids))
+			// On Postgres the time of the transaction is a part of its name, and this test changed it.
+			const named = /^(\d+)\.(\d+)$/.exec(first ?? '')
+			expect(again).toBe(name === 'SQLite' ? first : `${named?.[1]}.${BigInt(named?.[2] ?? 0) - 6_000_000n}`)
+			expect([hub.told, other.told].map((told) => told.length)).toEqual([1, 1])
 			expect(await left()).toBe(0)
 		})
 
@@ -503,20 +512,41 @@ function suite(name: string, database: Database | null): void {
 				expect(log).toContain('letter_readers did not answer who reads the changed rows of letters: live_readers_failed')
 				expect(log).not.toContain('broken')
 				expect(hub.heard()).toEqual([{ names: LETTER, origin: null }])
+				// Only what is not told yet: whoever heard of the rest does not hear of it again.
+				expect(await run('select topic from fabrika_live_changes')).toEqual([{ topic: 'letters%copied=a/l' }])
 				await age(6_000)
 			}
 			const other = new Hub()
 			await write()
 			await run("delete from copies where who = 'broken'")
 			await start(other).renew()
-			expect(other.heard()).toEqual([{ names: [...COPY, ...LETTER], origin: null }])
+			expect(other.heard()).toEqual([{ names: COPY, origin: null }])
+			// The hub knows the name of what it was told before.
+			expect(other.names.every((id) => !hub.names.includes(id))).toBe(true)
 			expect(await left()).toBe(0)
 			// One that goes on failing is not asked for ever.
 			await run("insert into copies values ('l', 'broken')")
 			await write()
-			expect(await logged(() => start(other).renew())).toContain('live_readers_failed')
-			expect(other.heard()).toEqual([{ names: LETTER, origin: null }])
-			expect(await left()).toBe(0)
+			const next = start(other)
+			for (const waits of [1, 0]) {
+				expect(await logged(next.renew)).toContain('live_readers_failed')
+				expect([other.heard(), await left()]).toEqual([[], waits])
+				later(6_000)
+			}
+		})
+
+		test('what a view did not answer about at first is tried once more too where nobody told it in time', async () => {
+			await run(`insert into copies values ('l', '${ANN}'), ('l', 'broken')`)
+			await run("insert into letters (id, room_id, title, version) values ('l', 'a', 'Hello', 1)")
+			await age(6_000)
+			const other = new Hub()
+			const next = start(other)
+			expect(await logged(next.renew)).toContain('live_readers_failed')
+			expect([other.heard(), await left()]).toEqual([[{ names: LETTER, origin: null }], 1])
+			await run("delete from copies where who = 'broken'")
+			later(6_000)
+			await next.renew()
+			expect([other.heard(), await left()]).toEqual([[{ names: COPY, origin: null }], 0])
 		})
 
 		test('where no hub runs, nothing is kept', async () => {

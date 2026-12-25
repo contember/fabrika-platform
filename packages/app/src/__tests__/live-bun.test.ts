@@ -228,10 +228,10 @@ describe('a removal, where another process holds the page', () => {
 				done = true
 			})
 			await Bun.sleep(50)
-			// It has not heard of it, and tells her page of what it changes itself.
+			// It has not heard of it. What it changes itself comes to it after that, as to everybody.
 			await holding.live.publish(changed('1', ['a']))
-			await page.next('changed')
-			expect(done).toBe(false)
+			await page.settled()
+			expect([done, page.frames]).toEqual([false, []])
 			hears()
 			await removed
 			await holding.live.publish(changed('2', ['a']))
@@ -239,6 +239,24 @@ describe('a removal, where another process holds the page', () => {
 			expect([page.closed, page.frames]).toEqual([LIVE_CLOSE.removed, []])
 		})
 	}
+
+	test('one that nobody knew of, because the line brings it everything late, still tells of no change after it', async () => {
+		const wire = new Wire()
+		const holding = processOf(wire.open)
+		const { page: ada } = await listening(holding.origin, 'ada', ['a'])
+		const { page: bob } = await listening(holding.origin, 'bob', ['a'])
+		const hears = wire.hold(0)
+		const [asking, job] = [processOf(wire.open), new BunLive({ keys, release: 'v1', channel: wire.open })]
+		after(() => job.stop())
+		await connected(() => new Page(address(asking.origin, 'eva')))
+		await asking.live.remove([{ principal: 'ada' }], Date.now())
+		await job.remove([{ principal: 'ada' }], Date.now())
+		await holding.live.publish(changed('1', ['a']))
+		hears()
+		await bob.next('changed')
+		await until(() => ada.closed !== null)
+		expect([ada.closed, ada.frames]).toEqual([LIVE_CLOSE.removed, []])
+	})
 
 	test('waits two seconds for one that says nothing, and the log says so', async () => {
 		const log = spyOn(console, 'error').mockImplementation(() => {})

@@ -66,7 +66,7 @@ const HERE_MS = 1_000
 export interface LineOptions {
 	readonly open: OpenChannel
 	readonly keys: LiveKeys
-	/** A message of another process. */
+	/** A message of another process, or a change that this one told: both come in the one order in which all hear them. */
 	receive(message: LineMessage): void
 	/** Every message of others is received from now on. */
 	heard(): void
@@ -138,10 +138,11 @@ export class LiveLine {
 	}
 
 	/**
-	 * Has the others end connections, and answers whether every process that may hold one said that it did: what the
-	 * application changes after that, none of them tells those people any more. All hear the messages of the line in one
-	 * order, so once this process hears its own, it has heard the beat of everybody who took a connection before it. One
-	 * that only sends hears nobody and cannot know.
+	 * Has the others end connections, and answers whether every process that may hold one said that it did. All hear the
+	 * messages of the line in one order, so whatever is told on it from here on finds those connections ended, in every
+	 * process. The wait is for what was told right before, and may still be on its way to a page. Once this process hears its
+	 * own message, it has heard the beat of everybody who took a connection before it. One that only sends, a job's, hears
+	 * nobody and does not wait.
 	 */
 	async remove(ends: readonly LiveEnd[], at: number): Promise<boolean> {
 		const call = randomId()
@@ -297,6 +298,10 @@ export class LiveLine {
 		if (!envelope.success || message === null || !message.success) return
 		if (envelope.data.from !== this.#id) {
 			this.#heard(envelope.data.from, message.data)
+			return
+		}
+		if (message.data.kind === 'changed') {
+			this.#options.receive(message.data)
 			return
 		}
 		if (message.data.kind === 'remove') {

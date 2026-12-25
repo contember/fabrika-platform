@@ -37,7 +37,8 @@ export interface LiveChanges {
 	drop(session: Session): Promise<void>
 	/** What was committed and nobody told for `LIVE_LEFT_MS`, `LIVE_LEFT_AT_ONCE` transactions of it at most. */
 	left(session: Session): Promise<readonly LiveBatch[]>
-	forget(session: Session, keys: readonly string[]): Promise<void>
+	/** Deletes `batch` once it was told, but for the topics in `kept`, which are to be told yet. */
+	forget(session: Session, batch: LiveBatch, kept?: readonly string[]): Promise<void>
 }
 
 const T = LIVE_CHANGES_TABLE
@@ -89,11 +90,16 @@ export function liveChanges(): LiveChanges {
 			if (session.dialect === 'sqlite') await runFixedStatement(session, `${SQLITE_TAKE} and at < ?2`, [crypto.randomUUID(), now - LIVE_LEFT_MS])
 			return batchesOf(await run(session, LEFT, [now - LIVE_LEFT_MS]))
 		},
-		async forget(session: Session, keys: readonly string[]): Promise<void> {
-			if (keys.length === 0) return
+		async forget(session: Session, { key }: LiveBatch, kept: readonly string[] = []): Promise<void> {
 			const postgres = session.dialect === 'postgres'
-			const listed = postgres ? keys.map((_, index) => `$${index + 1}::xid8`).join(', ') : 'select value from json_each(?1)'
-			await runFixedStatement(session, `delete from ${T} where ${postgres ? 'tx' : 'batch'} in (${listed})`, postgres ? keys : [JSON.stringify(keys)])
+			const own = postgres ? 'tx = $1::xid8' : 'batch = ?1'
+			// As in `keysOf` of live-readers.ts: a Durable Object binds a hundred values at most.
+			const listed = postgres ? kept.map((_, index) => `$${index + 2}`).join(', ') : 'select value from json_each(?2)'
+			await runFixedStatement(
+				session,
+				`delete from ${T} where ${own}${kept.length === 0 ? '' : ` and topic not in (${listed})`}`,
+				kept.length === 0 ? [key] : [key, ...(postgres ? kept : [JSON.stringify(kept)])],
+			)
 		},
 	})
 }

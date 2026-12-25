@@ -15,6 +15,8 @@ export const LIVE_READERS = 1000
 export interface MarkedRows {
 	readonly table: string
 	readonly view: string
+	/** What stands for them in the table. */
+	readonly marks: readonly string[]
 	/** Asks the view who reads the rows now, in a session that sees the commit, and names each of them in a topic. */
 	readonly topics: (session: Session) => Promise<readonly string[]>
 }
@@ -42,7 +44,10 @@ export interface Told {
 export function toldOf(tables: LiveTables, written: readonly string[]): Told {
 	const streams = new Map(Object.entries(tables).flatMap(([table, live]) => live.streams.map((stream) => [stream.name, { table, stream }] as const)))
 	const topics: string[] = []
-	const views = new Map<string, { readonly table: string; readonly readers: Readers; readonly rows: Map<string, Set<string>> }>()
+	const views = new Map<
+		string,
+		{ readonly table: string; readonly readers: Readers; readonly marks: string[]; readonly rows: Map<string, Set<string>> }
+	>()
 	const [lost, gained]: [string[], string[]] = [[], []]
 	for (const topic of written) {
 		if (topic.startsWith(LIVE_LOST) || topic.startsWith(LIVE_GAINED)) {
@@ -59,18 +64,20 @@ export function toldOf(tables: LiveTables, written: readonly string[]): Told {
 		const { table, stream } = streams.get(name) ?? {}
 		if (table === undefined || stream === undefined || stream.readers === null) continue
 		const key = JSON.stringify([table, stream.readers])
-		const view = views.get(key) ?? { table, readers: stream.readers, rows: new Map<string, Set<string>>() }
+		const view = views.get(key) ?? { table, readers: stream.readers, marks: [], rows: new Map<string, Set<string>>() }
 		views.set(key, view)
+		view.marks.push(topic)
 		const row = topic.slice(at + LIVE_MARK.length)
 		view.rows.set(row, (view.rows.get(row) ?? new Set<string>()).add(stream.name))
 	}
 	return {
 		topics,
 		marked: [...views.values()].filter(({ rows }) => rows.size <= LIVE_MARKS.rows && written.length <= LIVE_MARKS.topics).map((
-			{ table, readers, rows },
+			{ table, readers, marks, rows },
 		) => ({
 			table,
 			view: readers.view,
+			marks,
 			topics: (session) => askView(tables, session, table, readers, rows),
 		})),
 		lost: accessOf(tables, lost),
@@ -85,7 +92,7 @@ function accessOf(tables: LiveTables, named: readonly string[]): ChangedAccess |
 		const people = new Set(named.filter((name) => name.startsWith('#')).map((name) => name.slice(1)))
 		// Only a path of the contract is asked, whatever stands in the table.
 		const paths = new Map(
-			Object.values(tables).flatMap(({ access }) => access.flatMap(({ through }) => through === null ? [] : [through]))
+			Object.values(tables).flatMap(({ access = [] }) => access.flatMap(({ through }) => through === null ? [] : [through]))
 				.map((path) => [`${path.table}.${path.key}.${path.column}${LIVE_MARK}`, path] as const),
 		)
 		for (const [prefix, { table, key, column }] of paths) {
